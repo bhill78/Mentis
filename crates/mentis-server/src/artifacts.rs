@@ -2664,6 +2664,224 @@ fn incoming_name() -> String {
     format!(".incoming-{:016x}", h.finish())
 }
 
+// -- the human door: staged bytes, recorded when a Turn names them -------------------------------
+
+/// `artifacts.stage`: the bytes held under their digest, and what they will be served as. No
+/// record. `Err` carries why they could not be held.
+pub(crate) fn stage(root: &Path, data: &[u8], claimed: Option<&str>) -> Result<Py, String> {
+    let digest = sha256_hex(data);
+    let target = root
+        .join("artifacts")
+        .join("sha256")
+        .join(&digest[..2])
+        .join(&digest);
+    let why = |stop: Stop| match stop {
+        Stop::Forward(why) => why.to_owned(),
+        Stop::Write(error) => error.to_string(),
+    };
+    let claimed = Py::opt_str(claimed);
+    let (served_as, view, _) = treatment(data, &claimed).map_err(why)?;
+    let fresh = put(&target, data, &digest).map_err(why)?;
+    let claim = claimed
+        .as_str()
+        .and_then(|claimed| claimed.split(';').next())
+        .map(|claim| claim.trim_matches(is_py_space).to_lowercase())
+        .filter(|claim| !claim.is_empty());
+    let agrees = if signature(data).is_some() {
+        claim.as_deref() == Some(served_as)
+    } else if view == "download" {
+        false
+    } else {
+        claim.as_deref().is_none_or(|claim| {
+            claim.starts_with("text/")
+                || ["application/json", "image/svg+xml", "application/xhtml+xml"].contains(&claim)
+        })
+    };
+    Ok(pyjson::dict([
+        ("staged", Py::str(format!("{LOCATOR}{digest}"))),
+        ("digest", Py::str(&digest)),
+        ("size", Py::int(data.len())),
+        ("new_blob", Py::Bool(fresh)),
+        ("view", Py::str(view)),
+        ("served_as", Py::str(served_as)),
+        ("claim_agrees", Py::Bool(agrees)),
+        ("recorded", Py::Bool(false)),
+        (
+            "note",
+            Py::str(
+                "held, not recorded: it becomes a submission only when a Turn that names it is \
+                 posted",
+            ),
+        ),
+    ]))
+}
+
+/// A Turn part's staged bytes, not yet submitted.
+pub(crate) struct Staged {
+    /// Which part names them.
+    at: usize,
+    digest: String,
+}
+
+/// One Admission written for a staged part, for the acts that follow its Turn.
+pub(crate) struct Submission {
+    admission: String,
+    digest: String,
+    size: usize,
+    name: Py,
+}
+
+/// `staged_parts`: every part naming staged bytes, or the words refusing one whose bytes are not
+/// here. Asked before anything is written.
+pub(crate) fn staged_parts(rec: &mut Rec<'_, '_>, parts: &[Py]) -> R<Result<Vec<Staged>, String>> {
+    let mut out = Vec::new();
+    for (at, part) in parts.iter().enumerate() {
+        let Some(r) = part.get("ref").and_then(Py::as_str) else {
+            continue;
+        };
+        let Some(digest) = r.strip_prefix(LOCATOR) else {
+            continue;
+        };
+        if !is_digest(digest) || !rec.blob_path(digest).is_file() {
+            return Ok(Err(format!("{r} was never received here; attach it again")));
+        }
+        out.push(Staged {
+            at,
+            digest: digest.to_owned(),
+        });
+    }
+    Ok(Ok(out))
+}
+
+/// `submit_staged`: an Admission for each staged part, before its Turn is written, and the part
+/// rewritten to name it -- an image or a file as the bytes themselves say.
+pub(crate) fn submit_staged(
+    rec: &mut Rec<'_, '_>,
+    parts: &mut [Py],
+    staged: &[Staged],
+    author: &str,
+    written_by: Option<&str>,
+    now: f64,
+    new_id: &mut dyn FnMut(&str) -> String,
+) -> R<Vec<Submission>> {
+    let mut pending = Vec::new();
+    for one in staged {
+        let Ok(data) = held_bytes(&rec.blob_path(&one.digest)) else {
+            return fwd("a held blob this can't read");
+        };
+        if sha256_hex(&data) != one.digest {
+            return fwd("a held blob that doesn't hash to its name");
+        }
+        let part = &mut parts[one.at];
+        let field = |name: &str| part.get(name).cloned().unwrap_or(Py::None);
+        let (media, name) = (field("media_type"), field("alt"));
+        let view = treatment(&data, &media)?.1;
+        let payload_type = if media.truthy() {
+            media.clone()
+        } else {
+            Py::str("application/octet-stream")
+        };
+        let admission = new_id("adm");
+        rec.tx.append_entry(&EntryRecord {
+            id: admission.clone(),
+            family: "admission".into(),
+            def_name: Some("admission".into()),
+            def_version: Some(1),
+            body: pyjson::dict([
+                ("source", Py::str(format!("submission:{author}"))),
+                ("locator", Py::str(format!("{LOCATOR}{}", one.digest))),
+                ("observed_at", Py::None),
+                ("admitted_at", Py::Float(now)),
+                ("payload", Py::None),
+                ("payload_type", payload_type),
+                (
+                    "envelope",
+                    pyjson::dict([
+                        ("size", Py::int(data.len())),
+                        ("door", Py::str("human-ingress")),
+                        ("claimed_name", name.clone()),
+                        ("claimed_media_type", media),
+                    ]),
+                ),
+                ("content", Py::str("held")),
+                ("batch", Py::None),
+            ]),
+            attributed_to: author.to_owned(),
+            written_by: written_by.map(str::to_owned),
+            recorded_at: now,
+            origin: None,
+            link_from: None,
+            link_to: None,
+            link_relation: None,
+            link_relation_version: None,
+        })?;
+        part.set("ref", Py::str(&admission));
+        part.set(
+            "type",
+            Py::str(if view == "image" { "image" } else { "file" }),
+        );
+        pending.push(Submission {
+            admission,
+            digest: one.digest.clone(),
+            size: data.len(),
+            name,
+        });
+    }
+    Ok(pending)
+}
+
+/// `record_submissions`: the `artifact-submitted` act and `produced` for each, once the Turn
+/// exists, in the same transaction.
+pub(crate) fn record_submissions(
+    rec: &mut Rec<'_, '_>,
+    pending: &[Submission],
+    author: &str,
+    conversation: &str,
+    turn: &str,
+    written_by: Option<&str>,
+    now: f64,
+    new_id: &mut dyn FnMut(&str) -> String,
+) -> R<()> {
+    for one in pending {
+        let Some(produced) = rec.relation_version(PRODUCED)? else {
+            return fwd("no `produced` relation");
+        };
+        let act = new_id("opr");
+        rec.tx.append_act(&ActRecord {
+            id: act.clone(),
+            at: now,
+            actor: author.to_owned(),
+            act: SUBMITTED.into(),
+            conversation: Some(conversation.to_owned()),
+            turn: Some(turn.to_owned()),
+            because: Some("attached by its author to this Turn".into()),
+            about: Some(Py::List(vec![Py::str(&one.admission)])),
+            detail: Some(pyjson::dict([
+                ("digest", Py::str(&one.digest)),
+                ("size", Py::int(one.size)),
+                ("claimed_name", one.name.clone()),
+            ])),
+            ..ActRecord::default()
+        })?;
+        rec.tx.append_entry(&EntryRecord {
+            id: new_id("ent"),
+            family: "entry".into(),
+            def_name: Some(PRODUCED.into()),
+            def_version: Some(produced),
+            body: pyjson::dict([("reason", Py::str("bytes crossed into Mentis"))]),
+            attributed_to: author.to_owned(),
+            written_by: written_by.map(str::to_owned),
+            recorded_at: now,
+            origin: None,
+            link_from: Some(act),
+            link_to: Some(one.admission.clone()),
+            link_relation: Some(PRODUCED.into()),
+            link_relation_version: Some(produced),
+        })?;
+    }
+    Ok(())
+}
+
 /// `held.put(root, data)`: the digest's blob, written once and never over one already there.
 /// `Ok(newly_written)`.
 pub(crate) fn put(target: &Path, data: &[u8], digest: &str) -> R<bool> {

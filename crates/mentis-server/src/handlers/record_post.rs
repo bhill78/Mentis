@@ -47,6 +47,20 @@ pub const CONVERSATION_PARTICIPANTS_COMPAT: Route = Route {
     answer,
 };
 
+/// Staging a browser's bytes (`POST /api/artifacts`, `front::stage`) in the Python-free core.
+pub const ARTIFACT_STAGE: Route = Route {
+    name: "artifact-stage",
+    door: Door::Api,
+    answer,
+};
+
+/// The same where a front with Python attached has not been opted in.
+pub const ARTIFACT_STAGE_COMPAT: Route = Route {
+    name: "artifact-stage-compat",
+    door: Door::Api,
+    answer,
+};
+
 /// Fluid's post commands (`POST /fluid/api/posts/{}/{}`) in the Python-free core.
 pub const FLUID_POST_COMMAND: Route = Route {
     name: "fluid-post-command",
