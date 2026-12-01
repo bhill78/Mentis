@@ -29,7 +29,7 @@ use mentis_ops::pyjson::Py;
 use mentis_ops::stored::{Object, Stored};
 use mentis_ops::window::Window;
 use mentis_ops::{Cursor, OpError, ReadAnswer, ReadClass, ReadOp, ReadRequest, python};
-use mentis_record::{READ_SCOPE_LIMIT, ReadClass, ReadScope, RecordReader};
+use mentis_record::{READ_SCOPE_LIMIT, ReadScope, RecordReader};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
