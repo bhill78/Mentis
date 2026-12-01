@@ -137,7 +137,7 @@ fn alias(rec: &mut Rec<'_, '_>, who: Option<&str>) -> R<Py> {
     }
 }
 
-fn alias_text(rec: &mut Rec<'_, '_>, who: Option<&str>) -> R<Option<String>> {
+pub(crate) fn alias_text(rec: &mut Rec<'_, '_>, who: Option<&str>) -> R<Option<String>> {
     Ok(match alias(rec, who)? {
         Py::Str(s) => Some(s),
         _ => None,
@@ -408,7 +408,7 @@ fn label_text(value: Option<&Py>) -> R<String> {
 
 /// `completion.claim_view(cv, expectation, own=own)`, with the claim act's write position, which
 /// `trunk_status` compares with the last run's.
-fn claim_view(
+pub(crate) fn claim_view(
     rec: &mut Rec<'_, '_>,
     exp: &Act,
     own: &[Act],
@@ -721,7 +721,7 @@ fn failed_handoff_from_acts(standing: &Py, own: &[Act]) -> R<Option<Py>> {
 
 /// `expectation_state` of each, at its full width (`mentis_ops::expectation_states`), read through
 /// the `Rec`'s own source.
-fn full_states(
+pub(crate) fn full_states(
     rec: &mut Rec<'_, '_>,
     ids: Vec<String>,
 ) -> R<HashMap<String, mentis_ops::expectation_states::ExpectationState>> {
@@ -2147,4 +2147,19 @@ fn pending_start(own: &[Act]) -> R<Py> {
             ]),
         )],
     ))
+}
+
+/// `cv.asked_on(exp)`: the post a decision was asked on -- its own Turn, or for a question of a
+/// decision form, the form's post (or none yet).
+pub(crate) fn asked_on(rec: &mut Rec<'_, '_>, exp: &Act) -> R<Option<String>> {
+    match exp.detail_get("form")? {
+        Some(Py::Str(form)) if !form.is_empty() => Reading::new(rec).form_post(form),
+        Some(v) if v.truthy() => fwd("a form that isn't an id"),
+        _ => Ok(exp.turn.clone()),
+    }
+}
+
+/// `cv.continuations_of(parent)`.
+pub(crate) fn continuations_of(rec: &mut Rec<'_, '_>, parent: &str) -> R<Vec<String>> {
+    Reading::new(rec).continuations_of(parent)
 }

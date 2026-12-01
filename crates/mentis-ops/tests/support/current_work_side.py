@@ -299,12 +299,36 @@ def status(brain, every=1):
     print(json.dumps({"viewer": viewer, "items": out}))
 
 
+def items(brain, every=1):
+    """`work_overview.project` of every trunk (every `every`th) for the record's owner, as the
+    kept model projects each (`current_work._project`: its own motion), without the result
+    index, which the Rust side does not project yet."""
+    cv = _cv(brain)
+    trunks = wo._trunks(cv)[::every]
+    viewer = wo.owner_of(cv)
+    ctx = wo._Ctx(cv)
+    out = {}
+    for a in trunks:
+        ctx.motion, ctx.visiting = {}, set()
+        try:
+            item = wo.project(ctx, a, viewer=viewer, runtime=cw.RUNTIME)
+        except Exception as exc:                          # noqa: BLE001
+            out[a["id"]] = f"error: {type(exc).__name__}: {exc}"
+            continue
+        item.pop("_result_index", None)
+        item.pop("update_turns", None)
+        out[a["id"]] = json.dumps(item, default=str)
+    print(json.dumps({"viewer": viewer, "items": out}))
+
+
 if __name__ == "__main__":
     what = sys.argv[1]
     if what == "step":
         step(*sys.argv[2:6])
     elif what == "owed":
         owed(sys.argv[2])
+    elif what == "items":
+        items(sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 1)
     elif what == "status":
         status(sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 1)
     else:

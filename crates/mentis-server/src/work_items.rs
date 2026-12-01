@@ -6,6 +6,8 @@
 
 use std::path::Path;
 
+pub(crate) mod project;
+
 use mentis_record::ReadScope;
 use mentis_record::pyjson::{self, Py};
 
@@ -143,6 +145,34 @@ impl Ctx {
             line = plain_line(act.because.as_deref());
         }
         Ok(Py::opt_str(clip(line.as_deref(), TITLE_MAX).as_deref()))
+    }
+}
+
+/// `work_overview.project(ctx, act, viewer=viewer, runtime=RUNTIME)` of one trunk, as JSON with
+/// Python's spelling and `_seen`/`_awaits` beside it, at `scope`'s position; `_result_index` and
+/// `update_turns` are not projected yet. `Err` says why Python words it.
+pub fn project_json(
+    scope: &mut dyn ReadScope,
+    root: &Path,
+    expectation: &str,
+    viewer: Option<&str>,
+    now: f64,
+) -> Result<String, String> {
+    let mut rec = Rec::reading(scope, root);
+    let got = (|| -> R<Py> {
+        let Some(act) = rec.act(Some(expectation))? else {
+            return fwd("not a request");
+        };
+        let mut ctx = Ctx::default();
+        let mut motion = project::Motion::default();
+        Ok(ctx
+            .project(&mut rec, &mut motion, &act, viewer, &Observed::none(), 0, now)?
+            .py)
+    })();
+    match got {
+        Ok(item) => Ok(item.dumps()),
+        Err(Stop::Forward(why)) => Err(why.to_owned()),
+        Err(Stop::Write(error)) => Err(error.to_string()),
     }
 }
 

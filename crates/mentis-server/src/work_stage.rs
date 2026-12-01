@@ -215,15 +215,21 @@ pub(crate) struct StageInputs<'a> {
     pub(crate) now: f64,
 }
 
+/// What the stage asks of the record beside the acts it is given.
+pub(crate) enum StageRead<'a> {
+    /// A Turn's own words (`ctx.text`).
+    Text(Option<&'a str>),
+    /// A Persona's name (`_persona_name`).
+    Persona(&'a str),
+}
+
 /// `stage.stage_of(ctx, act, ...)`, with where the trunk's worktree stands in the evidence.
-/// `text` reads a Turn's own words (`ctx.text`); `persona_name` a Persona's name.
 pub(crate) fn stage_of(
     trunk: &Act,
     i: &StageInputs<'_>,
-    text: &mut dyn FnMut(Option<&str>) -> R<Option<String>>,
-    persona_name: &mut dyn FnMut(&str) -> R<Option<String>>,
+    reads: &mut dyn FnMut(StageRead<'_>) -> R<Option<String>>,
 ) -> R<Py> {
-    let mut out = stage(trunk, i, text, persona_name)?;
+    let mut out = stage(trunk, i, reads)?;
     if let Some(Py::Dict(fields)) = out.get("stage_evidence").cloned().map(Some).unwrap_or(None) {
         let mut ev = Py::Dict(fields);
         ev.set("worktree", worktree_of(i.everything, &trunk.id));
@@ -235,8 +241,7 @@ pub(crate) fn stage_of(
 fn stage(
     trunk: &Act,
     i: &StageInputs<'_>,
-    text: &mut dyn FnMut(Option<&str>) -> R<Option<String>>,
-    persona_name: &mut dyn FnMut(&str) -> R<Option<String>>,
+    reads: &mut dyn FnMut(StageRead<'_>) -> R<Option<String>>,
 ) -> R<Py> {
     let state = i.state;
     let v = state.get("value").and_then(Py::as_str).unwrap_or("");
@@ -287,12 +292,12 @@ fn stage(
     for c in i.children {
         let persona = match deleg.get(&c.id) {
             Some(d) => match d.detail_get("persona")? {
-                Some(Py::Str(p)) if !p.is_empty() => persona_name(p)?,
+                Some(Py::Str(p)) if !p.is_empty() => reads(StageRead::Persona(p))?,
                 _ => None,
             },
             None => None,
         };
-        let brief = text(c.turn.as_deref())?;
+        let brief = reads(StageRead::Text(c.turn.as_deref()))?;
         if is_review(brief.as_deref(), c.because.as_deref(), persona.as_deref()) {
             review_ids.push(c.id.as_str());
         }
@@ -342,7 +347,7 @@ fn stage(
             a.detail_get("base_commit")?.cloned().unwrap_or(Py::None),
         );
     }
-    let reviews = reviews_of(i, &review_ids, &ends_of, &provisioned, text)?;
+    let reviews = reviews_of(i, &review_ids, &ends_of, &provisioned, reads)?;
     let review_ev = |rv: Option<&Review>| -> Py {
         match rv {
             None => Py::None,
@@ -637,7 +642,7 @@ fn reviews_of(
     review_ids: &[&str],
     ends_of: &std::collections::HashMap<String, Vec<&Act>>,
     provisioned: &std::collections::HashMap<String, Py>,
-    text: &mut dyn FnMut(Option<&str>) -> R<Option<String>>,
+    reads: &mut dyn FnMut(StageRead<'_>) -> R<Option<String>>,
 ) -> R<Vec<Review>> {
     // with no commit recorded, what a review reviewed is its worktree's base commit, if any
     let mut rows: Vec<(Review, (i64, f64))> = Vec::new();
@@ -649,7 +654,7 @@ fn reviews_of(
             && (last.is(RETURNED) || last.is(RECOVERED))
         {
             let from_turn = if last.is(RETURNED) {
-                text(last.turn.as_deref())?.filter(|t| !t.is_empty())
+                reads(StageRead::Text(last.turn.as_deref()))?.filter(|t| !t.is_empty())
             } else {
                 None
             };

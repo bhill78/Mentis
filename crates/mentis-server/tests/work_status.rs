@@ -12,7 +12,7 @@ mod support;
 use std::path::Path;
 
 use mentis_record::{Brain, BrainOpener, ReadClass, RecordReader};
-use mentis_server::work_items::trunk_status_json;
+use mentis_server::work_items::{project_json, trunk_status_json};
 use serde_json::Value as Json;
 
 const TRANSITIONS: [&str; 23] = [
@@ -81,9 +81,14 @@ fn order(seed: u64, more: usize) -> Vec<&'static str> {
     out
 }
 
-/// Every trunk's status, Rust's beside Python's. Returns how many were compared.
+/// Every trunk's status (`status`) or whole item (`items`), Rust's beside Python's. Returns how
+/// many were compared.
 fn same_as_python(dir: &Path, why: &str) -> usize {
-    let said: Json = serde_json::from_str(&side(&["status", &dir.to_string_lossy()])).unwrap();
+    same_as_python_in(dir, why, "status") + same_as_python_in(dir, why, "items")
+}
+
+fn same_as_python_in(dir: &Path, why: &str, what: &str) -> usize {
+    let said: Json = serde_json::from_str(&side(&[what, &dir.to_string_lossy()])).unwrap();
     let viewer = said["viewer"].as_str().map(str::to_owned);
     let brain = Brain::open(dir).unwrap();
     let now = std::time::SystemTime::now()
@@ -95,9 +100,14 @@ fn same_as_python(dir: &Path, why: &str) -> usize {
     for (trunk, python) in said["items"].as_object().unwrap() {
         let python = python.as_str().unwrap();
         let mut scope = brain.read_scope(ReadClass::Background).unwrap();
-        match trunk_status_json(scope.as_mut(), dir, trunk, viewer.as_deref(), now) {
+        let got = if what == "items" {
+            project_json(scope.as_mut(), dir, trunk, viewer.as_deref(), now)
+        } else {
+            trunk_status_json(scope.as_mut(), dir, trunk, viewer.as_deref(), now)
+        };
+        match got {
             Ok(rust) => {
-                assert_eq!(rust, python, "{why}: {trunk}");
+                assert_eq!(rust, python, "{why}: {what} {trunk}");
                 compared += 1;
             }
             Err(not_here) => forwarded.push(format!("{trunk}: {not_here} / python: {python:.80}")),
@@ -196,8 +206,9 @@ fn real_brain() -> std::path::PathBuf {
     to
 }
 
-/// On the master Brain's copy, a spread of its trunks (every `MENTIS_STATUS_EVERY`th, default 7),
-/// each Rust's beside Python's. What Rust leaves to Python is counted and listed, never silently.
+/// On the master Brain's copy, a spread of its trunks (every `MENTIS_STATUS_EVERY`th, default 7):
+/// each one's status and whole item, Rust's beside Python's. What Rust leaves to Python is counted
+/// and listed, never silently.
 #[test]
 fn on_a_real_brain_a_spread_of_trunks_reads_as_python_reads_them() {
     let dir = real_brain();
@@ -205,36 +216,46 @@ fn on_a_real_brain_a_spread_of_trunks_reads_as_python_reads_them() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(7);
-    let said: Json = serde_json::from_str(&side(&[
-        "status",
-        &dir.to_string_lossy(),
-        &every.to_string(),
-    ]))
-    .unwrap();
-    let viewer = said["viewer"].as_str().map(str::to_owned);
-    let brain = Brain::open(&dir).unwrap();
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs_f64();
-    let (mut same, mut forwarded, mut differ) = (0, Vec::new(), Vec::new());
-    for (trunk, python) in said["items"].as_object().unwrap() {
-        let python = python.as_str().unwrap();
-        let mut scope = brain.read_scope(ReadClass::Background).unwrap();
-        match trunk_status_json(scope.as_mut(), &dir, trunk, viewer.as_deref(), now) {
-            Ok(rust) if rust == python => same += 1,
-            Ok(rust) => differ.push(format!("{trunk}\n  rust:   {rust}\n  python: {python}")),
-            Err(why) => forwarded.push(format!("{trunk}: {why}")),
+    for what in ["status", "items"] {
+        let said: Json = serde_json::from_str(&side(&[
+            what,
+            &dir.to_string_lossy(),
+            &every.to_string(),
+        ]))
+        .unwrap();
+        let viewer = said["viewer"].as_str().map(str::to_owned);
+        let brain = Brain::open(&dir).unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs_f64();
+        let (mut same, mut forwarded, mut differ) = (0, Vec::new(), Vec::new());
+        for (trunk, python) in said["items"].as_object().unwrap() {
+            let python = python.as_str().unwrap();
+            let mut scope = brain.read_scope(ReadClass::Background).unwrap();
+            let got = if what == "items" {
+                project_json(scope.as_mut(), &dir, trunk, viewer.as_deref(), now)
+            } else {
+                trunk_status_json(scope.as_mut(), &dir, trunk, viewer.as_deref(), now)
+            };
+            match got {
+                Ok(rust) if rust == python => same += 1,
+                Ok(rust) => differ.push(format!("{trunk}
+  rust:   {rust}
+  python: {python}")),
+                Err(why) => forwarded.push(format!("{trunk}: {why}")),
+            }
         }
+        println!(
+            "real Brain {what}: {same} the same, {} forwarded, {} different",
+            forwarded.len(),
+            differ.len()
+        );
+        for f in &forwarded {
+            println!("  forwarded {f}");
+        }
+        assert!(differ.is_empty(), "{}", differ.join("
+"));
+        assert!(same > 50, "a spread of trunks compared");
     }
-    println!(
-        "real Brain: {same} the same, {} forwarded, {} different",
-        forwarded.len(),
-        differ.len()
-    );
-    for f in &forwarded {
-        println!("  forwarded {f}");
-    }
-    assert!(differ.is_empty(), "{}", differ.join("\n"));
-    assert!(same > 50, "a spread of trunks compared");
 }
