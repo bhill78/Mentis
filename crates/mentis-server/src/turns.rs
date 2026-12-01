@@ -2195,10 +2195,22 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
         return Ok(refused);
     }
     // AN ANCHORED ANSWER answers a passage of the request's own Turn (`anchors.check_parts`).
-    if !anchor_refs.is_empty()
-        && let Some(why) = anchored_refusal(rec, &anchor_refs, &here, &own_turn)?
-    {
-        return Ok(plain_refusal(format!("this reply cannot carry that anchor: {why}")));
+    if !anchor_refs.is_empty() {
+        let anchored: Vec<Py> = anchor_refs
+            .iter()
+            .map(|named| {
+                pyjson::dict([("type", Py::str("anchor")), ("ref", named.clone())])
+            })
+            .collect();
+        if let Some(refused) =
+            crate::anchors::check_parts(rec, &here, &anchored, Some(&own_turn))?
+        {
+            // `NotPermitted` words a structured refusal as its error alone.
+            let Some(why) = refused.get("error").and_then(Py::as_str) else {
+                return fwd("an anchor refusal without words");
+            };
+            return Ok(plain_refusal(format!("this reply cannot carry that anchor: {why}")));
+        }
     }
     // WHAT THE REPLY WRITES AS A CHOICE, OR ENDS ASKING LEAVE FOR (`prose_decisions`): read of
     // the Turn as posted (a claim's block is replaced by its line first), and before anything is
@@ -2318,62 +2330,6 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
         body.set("asked_as_decision_form", Py::str(form));
     }
     Ok(Answer { status: 200, body })
-}
-
-/// `anchors.check_parts(cv, here, parts, replies_to)` for a reply to `own_turn`, whose parts name
-/// `anchors` (the anchor parts' `ref`s): `Some(error)` in Python's words, `None` where the reply may
-/// carry it. Python's to word, with nothing written: an anchor that isn't one (a link reads as
-/// none there), a Turn included here rather than written here, and anything deleted that
-/// `inert_refusal` would refuse.
-fn anchored_refusal(
-    rec: &mut Rec<'_, '_>,
-    anchors: &[Py],
-    here: &str,
-    own_turn: &str,
-) -> R<Option<String>> {
-    if anchors.len() != 1 {
-        return Ok(Some("a Turn carries at most one anchor part".into()));
-    }
-    // `_one(corpus, aid, ANCHOR, "anchor")`.
-    let Some(aid) = anchors[0].as_str().filter(|a| !a.is_empty()) else {
-        return Ok(Some("the record holds no such anchor".into()));
-    };
-    let Some(entry) = rec.entry(aid)? else {
-        return Ok(Some("the record holds no such anchor".into()));
-    };
-    if entry.family.as_deref() != Some("entry") {
-        return Ok(Some("the record holds no such anchor".into()));
-    }
-    if entry.def_name.as_deref() != Some("anchor") {
-        return fwd("an anchor part naming something else (a link reads as no anchor)");
-    }
-    let root = rec.first_link_from(aid, "anchors-in")?;
-    if root.as_deref() != Some(own_turn) {
-        // Python's refusal names where the anchor is: words it gives as a structured refusal,
-        // which `NotPermitted` words as its error alone.
-        return Ok(Some("an anchored reply replies to the Turn its anchor is in".into()));
-    }
-    if rec.first_link_from(own_turn, "in-conversation")?.as_deref() != Some(here) {
-        return fwd("an anchored reply in a Conversation its Turn is included in");
-    }
-    // `_inert(corpus, root, aid)`: forwarded wherever anything it names may be deleted.
-    let selected = match entry.body.get("selector") {
-        Some(sel @ Py::Dict(_)) => match sel.get("version") {
-            Some(Py::Str(v)) if !v.is_empty() => Some(v.clone()),
-            None | Some(Py::None) => None,
-            Some(_) => return fwd("an anchor whose selector names its version oddly"),
-        },
-        _ => None,
-    };
-    for id in [Some(own_turn.to_owned()), Some(aid.to_owned()), selected]
-        .into_iter()
-        .flatten()
-    {
-        if !rec.presented(&id)?.is_some_and(|now| !now.deleted) {
-            return fwd("an anchor into what may be deleted, refused in Python's words");
-        }
-    }
-    Ok(None)
 }
 
 /// `attach_pending_forms`: every decision form this execution asked with no `on`, and that is on
