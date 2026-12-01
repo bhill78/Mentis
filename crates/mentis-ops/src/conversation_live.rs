@@ -8,7 +8,7 @@ use mentis_record::{Flow, Id, Param, ReadScope};
 use crate::conversation_secondary::{TurnFields, TurnFieldsArgs};
 use crate::expectation_states::{ExpectationState, ExpectationStates, ExpectationStatesArgs};
 use crate::overlay::{Overlay, execution_refs};
-use crate::pyjson::{Py, dict, float_repr, loads};
+use crate::pyjson::{Py, dict, loads};
 use crate::stored::python_says;
 use crate::views::ViewRow;
 use crate::vocabulary::{Ground, KindDefinition, Vocabulary};
@@ -977,17 +977,9 @@ fn said_by_content_of(value: &Py) -> bool {
     }
 }
 
+/// `str(value)`.
 fn python_scalar(value: &Py) -> Result<String, OpError> {
-    match value {
-        Py::None => Ok("None".to_owned()),
-        Py::Bool(true) => Ok("True".to_owned()),
-        Py::Bool(false) => Ok("False".to_owned()),
-        Py::Int(value) | Py::Str(value) => Ok(value.clone()),
-        Py::Float(value) => Ok(float_repr(*value)),
-        Py::List(_) | Py::Dict(_) => Err(python_says(
-            "procedural material with structured words Python has to render",
-        )),
-    }
+    crate::compose::reader::python_str(value)
 }
 
 fn field_label(name: &str) -> String {

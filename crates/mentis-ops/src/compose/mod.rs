@@ -814,7 +814,7 @@ fn activity_step(r: &mut Reader<'_>, label: &Py) -> Result<(Option<Component>, V
         .iter()
         .find(|row| row.get("key").and_then(Py::as_str) == Some(key))
     else {
-        let shown = reader::repr(key).ok_or_else(|| not_owned("an activity key Python spells"))?;
+        let shown = reader::repr(key);
         withheld.push(withheld_row(
             Some(entry.kind_of()),
             Some(&entry.id),
