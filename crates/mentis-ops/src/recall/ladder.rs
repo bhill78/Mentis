@@ -6,15 +6,15 @@
 //! the record.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 
 use mentis_record::{Flow, Id, Param, ReadScope, RecordError, Value};
 use mentis_rules::{Standing, standing_many};
-use sha2::{Digest, Sha256};
 
 use crate::pyjson::{Py, dict, loads};
 use crate::python;
 use crate::vocabulary::Vocabulary;
-use crate::window::Window;
+use crate::window::objects::held_bytes;
 use crate::window::reads::{self, text};
 use crate::OpError;
 
@@ -58,7 +58,6 @@ const ROOT_IDENTITY: &[&str] = &["contribution", "topic"];
 const TRAILER_OUTCOMES: usize = 3;
 /// `EXCERPT_BYTES`.
 const EXCERPT_BYTES: i128 = 400;
-const LOCATOR: &str = "mentis-held:sha256:";
 
 fn not_owned(why: &str) -> OpError {
     OpError::NotOwned {
@@ -487,26 +486,10 @@ fn span_of(cite: &Py) -> Result<Option<(i128, i128)>, OpError> {
 
 /// `data[from:to].decode("utf-8").strip() or None` of the held bytes, when the file is there and
 /// hashes to its name.
-fn excerpt(window: &Window, digest: &str, from: i128, to: i128) -> Result<Py, OpError> {
-    let digest_shaped = digest.len() == 64
-        && digest
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-    if !digest_shaped {
+fn excerpt(files: &Path, locator: &str, from: i128, to: i128) -> Result<Py, OpError> {
+    let Some(data) = held_bytes(files, locator)? else {
         return Ok(Py::None);
-    }
-    let path = window.held_path(digest);
-    if !path.is_file() {
-        return Ok(Py::None);
-    }
-    let data = std::fs::read(&path).map_err(|_| not_owned("a held file this can't read yet"))?;
-    let got: String = Sha256::digest(&data)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    if got != digest {
-        return Ok(Py::None);
-    }
+    };
     let length = data.len() as i128;
     let from = from.clamp(0, length) as usize;
     let to = to.clamp(0, length) as usize;
@@ -523,7 +506,7 @@ fn artifact(
     admission: Option<&Held>,
     cite: &Py,
     purged: bool,
-    window: Option<&Window>,
+    files: Option<&Path>,
 ) -> Result<(Py, Py, Py), OpError> {
     let span = span_of(cite)?;
     let range = match span {
@@ -566,25 +549,14 @@ fn artifact(
     ]);
     let quoted = match span {
         Some((from, to)) if !purged && to - from <= EXCERPT_BYTES => {
-            let window = window
-                .ok_or_else(|| not_owned("an artifact excerpt, read where no files are"))?;
-            let digest = body
-                .get("locator")
-                .and_then(Py::as_str)
-                .and_then(|locator| locator.strip_prefix(LOCATOR))
-                .unwrap_or("");
-            Some((window, digest.to_owned(), from, to))
+            let files =
+                files.ok_or_else(|| not_owned("an artifact excerpt, read where no files are"))?;
+            let locator = body.get("locator").and_then(Py::as_str).unwrap_or("");
+            excerpt(files, locator, from, to)?
         }
-        _ => None,
+        _ => Py::None,
     };
-    Ok((
-        shown,
-        range,
-        match quoted {
-            Some((window, digest, from, to)) => excerpt(window, &digest, from, to)?,
-            None => Py::None,
-        },
-    ))
+    Ok((shown, range, quoted))
 }
 
 /// `basis_of` of each: what it rests on, oldest first.
@@ -592,7 +564,7 @@ pub(super) fn basis_of(
     scope: &mut dyn ReadScope,
     ids: &[String],
     vocabulary: &Vocabulary,
-    window: Option<&Window>,
+    files: Option<&Path>,
 ) -> Result<HashMap<String, Vec<Py>>, OpError> {
     let mut links = links_from(scope, ids, GROUNDS)?;
     by_time(&mut links);
@@ -632,7 +604,7 @@ pub(super) fn basis_of(
                 targets.get(&link.to),
                 &cite,
                 purged.contains(&link.to),
-                window,
+                files,
             )?;
             if let Some(name) = shown.get("name").filter(|name| name.truthy()) {
                 label = name.clone();
@@ -1034,13 +1006,13 @@ pub(super) fn trailers(
     standing: &HashMap<Id, Standing>,
     ids: &[String],
     vocabulary: &Vocabulary,
-    window: Option<&Window>,
+    files: Option<&Path>,
 ) -> Result<HashMap<String, Py>, OpError> {
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
     let mut by = recorded_by(scope, held, ids)?;
-    let mut basis = basis_of(scope, ids, vocabulary, window)?;
+    let mut basis = basis_of(scope, ids, vocabulary, files)?;
     let mut outcomes = outcomes_of(scope, ids)?;
     let mut challenges = open_challenges(scope, ids)?;
     let mut asked = grouped(links_to(scope, ids, &[PROPOSES])?, |link| &link.to);
@@ -1088,7 +1060,7 @@ pub(super) fn why_this_holds(
     scope: &mut dyn ReadScope,
     ids: &[String],
     vocabulary: &Vocabulary,
-    window: Option<&Window>,
+    files: Option<&Path>,
 ) -> Result<HashMap<String, Py>, OpError> {
     let mut out = HashMap::new();
     if ids.is_empty() {
@@ -1097,7 +1069,7 @@ pub(super) fn why_this_holds(
     let supports = supports_of(scope, ids)?;
     let sources: Vec<String> = supports.values().flatten().cloned().collect();
     let sources = entries(scope, &sources)?;
-    let mut basis = basis_of(scope, ids, vocabulary, window)?;
+    let mut basis = basis_of(scope, ids, vocabulary, files)?;
     let mut outcomes = outcomes_of(scope, ids)?;
     let mut challenges = open_challenges(scope, ids)?;
     for id in ids {

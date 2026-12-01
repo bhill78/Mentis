@@ -22,11 +22,11 @@ mod reader;
 mod said;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 
 use mentis_record::{Flow, Param, ReadScope, Value};
 
 use crate::pyjson::{Py, dict};
-use crate::window::Window;
 use crate::window::reads::text;
 use crate::{OpError, python};
 
@@ -386,22 +386,32 @@ pub fn compose(scope: &mut dyn ReadScope, args: &Args<'_>) -> Result<Composition
     composed(scope, args, Frame::Oriented, None)
 }
 
+/// [`compose`] with the Brain's directory at hand, for the words a cited artifact range quotes:
+/// without it a composition whose knowledge cites a short range says that channel is unread.
+pub fn compose_with_files(
+    scope: &mut dyn ReadScope,
+    args: &Args<'_>,
+    files: &Path,
+) -> Result<Composition, OpError> {
+    composed(scope, args, Frame::Oriented, Some(files))
+}
+
 /// The composition `recall` shows: no orientation is read, and the Brain's files are at hand for
 /// a cited artifact's quoted words.
 pub(crate) fn compose_for_recall(
     scope: &mut dyn ReadScope,
     args: &Args<'_>,
     frame: Frame,
-    window: Option<&Window>,
+    files: Option<&Path>,
 ) -> Result<Composition, OpError> {
-    composed(scope, args, frame, window)
+    composed(scope, args, frame, files)
 }
 
 fn composed(
     scope: &mut dyn ReadScope,
     args: &Args<'_>,
     frame: Frame,
-    window: Option<&Window>,
+    files: Option<&Path>,
 ) -> Result<Composition, OpError> {
     let mut reader = Reader::new(scope);
     let r = &mut reader;
@@ -682,7 +692,7 @@ fn composed(
     // The knowledge channel: last, and after the request.
     let mut knowledge_unread = None;
     if let Some(question) = args.question.filter(|question| !question.is_empty()) {
-        match knowledge::channel(r, question, window) {
+        match knowledge::channel(r, question, files) {
             Ok((got, cut)) => {
                 components.extend(got);
                 withheld.extend(cut);
@@ -702,7 +712,7 @@ fn composed(
         .collect();
     let mut sorted = governing;
     sorted.sort();
-    let notes: HashMap<String, Py> = crate::recall::governing_notes(r.scope, &sorted, window)?;
+    let notes: HashMap<String, Py> = crate::recall::governing_notes(r.scope, &sorted, files)?;
     for c in components.iter_mut().filter(|c| c.governs()) {
         c.tier = Some("governing");
         c.trailer = c.source_id.as_ref().and_then(|id| notes.get(id).cloned());

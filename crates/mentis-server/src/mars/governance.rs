@@ -71,7 +71,8 @@ pub fn compose(writer: &Writer, root: &Path, authored: &Authored) -> Result<Comp
                 Err(why) => return Ok(Err(why)),
             };
             let mut scope = InTxn { tx, n: 0 };
-            Ok(composed_in(&mut scope, &authored, activity.as_ref()).map_err(|e| e.to_string()))
+            Ok(composed_in(&mut scope, &root, &authored, activity.as_ref())
+                .map_err(|e| e.to_string()))
         })
         .map_err(|error: WriteError| error.to_string())?;
     composed
@@ -79,12 +80,13 @@ pub fn compose(writer: &Writer, root: &Path, authored: &Authored) -> Result<Comp
 
 fn composed_in(
     scope: &mut InTxn<'_, '_>,
+    root: &Path,
     authored: &Authored,
     activity: Option<&Py>,
 ) -> Result<Composed, OpError> {
     // THE WORK TEXT IS THE QUESTION: the request's own words, on a resumed or restarted run too.
     let question = authored.work.as_str();
-    let composition = compose::compose(
+    let composition = compose::compose_with_files(
         scope,
         &Args {
             conversation: &authored.conversation,
@@ -96,6 +98,7 @@ fn composed_in(
             carrying: Some(&authored.turn),
             request: "",
         },
+        root,
     )?;
     let deliveries = compose::condense(
         scope,

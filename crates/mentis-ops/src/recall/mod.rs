@@ -17,6 +17,7 @@ mod ladder;
 mod rank;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 
 use mentis_record::{Flow, Param, READ_SCOPE_LIMIT, ReadClass, ReadScope, RecordReader};
 
@@ -161,12 +162,12 @@ fn statement_text(held: &ladder::Held) -> Result<Option<String>, OpError> {
 }
 
 /// `Conversations._knowledge_channel`: what the question brings, adopted first and then
-/// experience, and what it brought and cut. `window` is the Brain's files, for the words a cited
-/// artifact range quotes; without it such a quote is Python's.
+/// experience, and what it brought and cut. `files` is the Brain's directory, for the words a
+/// cited artifact range quotes; without it such a quote is Python's.
 pub(crate) fn channel(
     scope: &mut dyn ReadScope,
     question: &str,
-    window: Option<&Window>,
+    files: Option<&Path>,
 ) -> Result<(Vec<Brought>, Vec<Py>), OpError> {
     let said = said_tokens(question);
     let wanted = tokens(question);
@@ -407,7 +408,7 @@ pub(crate) fn channel(
         held.entry(id).or_insert(entry);
     }
     let mut trailers =
-        ladder::trailers(scope, &held, &standing, &delivered, &vocabulary, window)?;
+        ladder::trailers(scope, &held, &standing, &delivered, &vocabulary, files)?;
     let mut out = Vec::with_capacity(delivered.len());
     for row in adopted {
         out.push(Brought {
@@ -438,13 +439,13 @@ pub(crate) fn channel(
 pub(crate) fn governing_notes(
     scope: &mut dyn ReadScope,
     ids: &[String],
-    window: Option<&Window>,
+    files: Option<&Path>,
 ) -> Result<HashMap<String, Py>, OpError> {
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
     let vocabulary = Vocabulary::read(scope)?;
-    ladder::why_this_holds(scope, ids, &vocabulary, window)
+    ladder::why_this_holds(scope, ids, &vocabulary, files)
 }
 
 fn nodes_of(
@@ -676,7 +677,7 @@ impl Recall<'_> {
                 Some(_) => Frame::Counted,
                 None => Frame::Brain,
             },
-            self.window,
+            self.window.map(|window| window.root.as_path()),
         )?;
         if let Some(why) = composed.knowledge_unread {
             return Err(OpError::NotOwned { why });
