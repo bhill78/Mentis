@@ -1533,6 +1533,25 @@ fn steps(ids: &Value) -> Vec<Value> {
     {
         step(&coordinating, op, resume(which, &format!("ri_no{n}")));
     }
+    // A hand-started session resumes only under a request it recorded, and only with `coordinate`
+    // on its grant: refused without `under`, under somebody else's request, and (as minted, with
+    // no operations) for want of `coordinate`; then resumed, its acts the session's, `under` named
+    // on the resumption. Its resend replays; asked again, it is carried.
+    let mut cli_coord = cli.clone();
+    cli_coord["operations"] = json!(["coordinate"]);
+    let session_resume = |under: Option<String>, key: &str| {
+        let mut a = json!({"expectation": s("in_session"), "op_key": key});
+        if let Some(under) = under {
+            a["under"] = json!(under);
+        }
+        a
+    };
+    step(&cli_coord, op, session_resume(None, "rs1"));
+    step(&cli_coord, op, session_resume(Some(s("s_other")), "rs2"));
+    step(&cli, op, session_resume(Some(s("s_req")), "rs3"));
+    step(&cli_coord, op, session_resume(Some(format!(" {} ", s("s_req"))), "rs4"));
+    step(&cli_coord, op, session_resume(Some(format!(" {} ", s("s_req"))), "rs4"));
+    step(&cli_coord, op, session_resume(Some(s("s_req")), "rs5"));
     // `"all"`: every request still unassigned that nobody carried or answered, oldest first,
     // each as one alone; what was refused above is left out. Its resend is the first answer, and
     // asked again there is nothing left.
@@ -3652,7 +3671,7 @@ fn concurrent_claims_of_one_key_are_recorded_once() {
 }
 
 /// `resume_intake` leaves to Python what it does not read, with nothing written: a name that
-/// isn't text, a hand-started session, and a run the authority in force does not admit.
+/// isn't text, and a run the authority in force does not admit.
 #[test]
 fn what_resume_intake_forwards_it_leaves_unwritten() {
     let (base, ids) = seeded("resume-intake-forward");
@@ -3660,14 +3679,11 @@ fn what_resume_intake_forwards_it_leaves_unwritten() {
     let mut coordinating = grant(&s("coach"), "E-coord", Some(&s("coord_req")), &s("c1"));
     coordinating["scope"] = json!("organising");
     coordinating["operations"] = json!(["coordinate"]);
-    let mut session = coordinating.clone();
-    session["scope"] = json!("manual-session");
     // A run whose request the record grants no `coordinate`: what its grant was minted with is
     // not what decides (the authority in force is), so this is a request with none.
     let uncoordinated = grant(&s("coach"), "E-plain", Some(&s("plain")), &s("c1"));
     let cases = [
         (coordinating.clone(), json!({"expectation": ["a"], "op_key": "rf2"})),
-        (session, json!({"expectation": s("in_open"), "op_key": "rf3"})),
         // Not admitted by the authority in force: Python's door words that refusal.
         (uncoordinated, json!({"expectation": s("in_open"), "op_key": "rf4"})),
     ];

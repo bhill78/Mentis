@@ -64,7 +64,7 @@ pub const MOVED: [&str; 28] = [
 
 /// The writes of a Magnet's one exchange (`scope.EXCHANGE_WRITES`) this module answers for a
 /// Magnet-scoped grant too, each confined first in its own job (`magnet_scope::decide`). `answer`
-/// and `return_artifact` are other modules'.
+/// and `return_artifact` are other modules' (`return_artifact`: `artifacts::MAGNET_SERVED`).
 pub const MAGNET_SERVED: [&str; 6] = [
     "respond",
     "request_decision",
@@ -77,7 +77,7 @@ pub const MAGNET_SERVED: [&str; 6] = [
 /// The ops this module answers for a hand-started session (`manual-session`) too, with the
 /// session's annotations on every act (`_session_annotations`).
 /// (`request_input` is not among them: `permitted` gives a session no wait of its own.)
-pub const SESSION_SERVED: [&str; 20] = [
+pub const SESSION_SERVED: [&str; 21] = [
     "record_discovered_work",
     "contribute",
     "record_material",
@@ -98,6 +98,7 @@ pub const SESSION_SERVED: [&str; 20] = [
     "react",
     "deep_dive",
     "delegate",
+    "resume_intake",
 ];
 
 /// The ops whose admission the owner's later word can change (`ORGANISES`): the door doesn't

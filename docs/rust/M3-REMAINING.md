@@ -68,7 +68,7 @@ Status has three meanings:
 | `react` | Rust-owned | `conversation_interactions`; anchor reaction writer with change tracing and ownership enforcement. |
 | `deep_dive` | Rust-owned | `conversation_interactions`; child conversation opener linked to anchor with opening turn and causal acts. |
 | `attach_follow_up` | Rust-owned | `follow_ups`; hands follow-up requests to open work and claims its resumption natively (`resumption::claim`); the door starts the resumed work. A follow-up carrying a Permission Mode still forwards (`consent._after_set`). |
-| `resume_intake` | Rust-owned | `resume_intake`; a coordinating run carries requests intake could not assign (one, or `"all"`), as themselves: the resumption, the requester's assignment naming it, the request's authority, and its dispatch for the door. Sessions and managed requests forward. |
+| `resume_intake` | Rust-owned | `resume_intake`; a coordinating run carries requests intake could not assign (one, or `"all"`), as themselves: the resumption, the requester's assignment naming it, the request's authority, and its dispatch for the door. A hand-started session resumes under a request it recorded (`under`), with `coordinate` on its grant (2026-12-01). Managed (routed or Magnet) requests forward. |
 | `respond` | Rust-owned | `respond`; claims and written choices are native (2026-11-30). `results` are kept with a claim. Close approval-with-claim and multi-part variants. |
 | `record_material` | Rust-owned | `ladder_writes`; close `regarding`/outcome placement compatibility forwards. |
 | `request_adoption` | Rust-owned | `ladder_writes`; close uncommon revision/evidence compatibility forwards. |
@@ -226,7 +226,10 @@ Progress after the inventory commit:
   a resumption `claim_resumption` recorded is a continuation now; an intake resumption is a
   first run, as Python's dispatcher ran it.
 
-  Forwarded: a hand-started session, a request
+  A hand-started session (2026-12-01) resumes only under a request it recorded (`under`, else
+  Python's ownership or coordination refusal) and only with `coordinate` on its grant
+  (`may_coordinate`; a session minted with no operations is refused); its acts carry the
+  session's annotations and `under` is named on the resumption. Forwarded: a request
   Fluid routed or in a Magnet's Conversation, and a request whose Turn was deleted.
 
 - **`respond` with a claim (2026-11-30).** A reply that claims an outcome is native: `outcome`

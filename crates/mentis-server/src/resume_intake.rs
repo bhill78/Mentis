@@ -14,7 +14,10 @@
 //! `"all"` is every request intake left unassigned that nobody has since carried or answered,
 //! oldest first (`resumable_intake`), each carried as one alone is, in the one transaction.
 //!
-//! Forwarded, with nothing written: a hand-started session, a request Fluid routed or in a
+//! A hand-started session resumes under a request it recorded (`under`), with `coordinate` on its
+//! grant, its acts annotated as the session's.
+//!
+//! Forwarded, with nothing written: a request Fluid routed or in a
 //! Magnet's Conversation (its acceptance is read by Python), alone and among `"all"`, and a Turn
 //! named alone that was deleted.
 
@@ -23,9 +26,10 @@ use mentis_record::pyjson::{self, Py};
 
 use crate::agent_post_intake::{self as intake, Designated};
 use crate::artifacts::{Grant, R, Rec, fwd, text_arg};
-use crate::leases::Answer;
+use crate::leases::{Answer, structured};
 use crate::turns::{Who, World, act, admitted, link, who};
 
+const OP: &str = "resume_intake";
 const UNRESOLVED: &str = "assignment-unresolved";
 const ROUTED: &str = "agent-request-routed";
 const REPLIES_TO: &str = "replies-to";
@@ -63,10 +67,59 @@ pub(crate) fn resume_intake(
     if !admitted(rec, grant, "resume_intake")? {
         return fwd("resume_intake not admitted by the authority in force");
     }
+    let mut w = who(grant)?;
+    // A HAND-STARTED SESSION RESUMES ONLY UNDER A REQUEST IT RECORDED (`under`, `_operation`'s
+    // preamble: the ownership refusal, then the coordination one), and only when its grant records
+    // `coordinate` (`may_coordinate`, read off the grant as Python reads it). Its acts carry the
+    // session's annotations (`turns::SESSION_SERVED`); `under` names the request it carries.
     if grant.scope == crate::session_grant::SESSION_SCOPE {
-        return fwd("a hand-started session's resumption of intake");
+        match crate::session_work::carried(rec, args, OP, &w.actor)? {
+            Err(refused) => return Ok(refused),
+            Ok(None) => {
+                return Ok(structured(
+                    OP,
+                    "coordination",
+                    format!(
+                        "{OP} coordinates work, and a hand-started session coordinates only \
+                         under a request it recorded; this call names none in `under`"
+                    ),
+                    vec![
+                        format!(
+                            "record_request(conversation, text, authorized_by) for the work you \
+                             were asked to do, then call {OP}(..., under=<its expectation>)"
+                        ),
+                        "contribute(kind=\"proposed-work\", text) to propose the work to the \
+                         owner instead"
+                            .into(),
+                    ],
+                    Some(
+                        "the owner, by asking for the work (a recorded request carries \
+                         `coordinate` for this session)"
+                            .into(),
+                    ),
+                ));
+            }
+            Ok(Some((parent, conversation))) => {
+                w.parent = Some(parent);
+                w.here = conversation;
+            }
+        }
+        let coordinates = grant
+            .operations
+            .as_deref()
+            .is_some_and(|ops| ops.iter().any(|op| op == "coordinate"));
+        if !coordinates {
+            return Ok(structured(
+                OP,
+                "coordination",
+                "resuming a request intake could not assign is coordinating work this run does \
+                 not carry, and this run's request was not granted `coordinate`"
+                    .into(),
+                vec!["leave it for whoever coordinates".into()],
+                Some("the owner, by granting `coordinate` on the request".into()),
+            ));
+        }
     }
-    let w = who(grant)?;
     // Coordinating: the request resumed is not the one this run carries. `permitted` holds this
     // op only for a request granted `coordinate`, as the authority in force reads it, so a run
     // admitted here coordinates (Python's own `may_coordinate` refusal is unreachable past it).

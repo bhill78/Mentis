@@ -486,6 +486,8 @@ def seed(root, disputed=False):
     cv.record_act(actor=owner, act="expectation-met", conversation=c1, turn=in_met_turn,
                   caused_by=in_met)
     in_plain, _, _ = unassigned("no coordinating, please", {"coordinate": False})
+    # One a hand-started session resumes, under a request it recorded.
+    in_session, _, _ = unassigned("a session picks this one up")
     # Left for `"all"`, which no step names alone.
     unassigned("sweep this one up")
     unassigned("and this one", {"coordinate": False})
@@ -665,7 +667,7 @@ def seed(root, disputed=False):
         "arm": arm, "fu_req": fu_req, "fu_req2": fu_req2, "fu_child": fu_child,
         "fu_done": fu_done, "gone_req": gone_req, "care": care, "maker": maker,
         "build_workflow": build_workflow, "cli_agent": cli_agent, "manual": manual, "declares": declares, "rv_done": rv_done, "rv_dirty": rv_dirty, "ra_first": ra_first, "with_files": with_files, "in_open": in_open, "in_replied": in_replied,
-        "in_carried": in_carried, "in_met": in_met, "in_plain": in_plain,
+        "in_carried": in_carried, "in_met": in_met, "in_plain": in_plain, "in_session": in_session,
         "in_open_act": in_open_act, "designation": designation, "sf_attached": sf_attached, "t_a": t_a, "t_b": t_b, "rule_claims": rule_claims,
         "files": [m[0] for m in made],
         "owner": owner, "coach": coach, "builder": builder, "c1": c1, "c2": c2, "c3": c3,
