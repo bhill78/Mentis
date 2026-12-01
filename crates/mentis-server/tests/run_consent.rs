@@ -176,7 +176,10 @@ fn the_owner_changes_a_runs_consent_as_python_does() {
         };
         let (status, body) = match got {
             Ok(text) => (200, serde_json::from_str::<Value>(&text).unwrap()),
-            Err((status, error)) => (status, json!({"error": error})),
+            Err((status, error)) => (
+                status,
+                serde_json::from_str(&run_consent::refusal_body(status, &error)).unwrap(),
+            ),
         };
         let want = &expected[n];
         if want["status"] != json!(status) || want["body"] != body {

@@ -33,6 +33,16 @@ fn refused(words: impl Into<String>) -> Refused {
     (400, words.into())
 }
 
+/// The body of a refusal, as Python's `_BadRequest` words it.
+pub fn refusal_body(status: u16, words: &str) -> String {
+    let mut body = serde_json::Map::new();
+    body.insert("error".into(), Value::String(words.to_owned()));
+    if status == 400 {
+        body.insert("kind".into(), Value::String("_BadRequest".into()));
+    }
+    Value::Object(body).to_string()
+}
+
 fn rd(stop: Stop) -> WriteError {
     match stop {
         Stop::Write(error) => error,
@@ -77,6 +87,7 @@ impl Held {
 
 /// `GET`: what is in force and every permission request answered.
 pub fn get(writer: &Writer, root: &Path, run: &str, held: &Held) -> Result<String, Refused> {
+    start_of(writer, root, run)?;
     answer(writer, root, run, held, &[])
 }
 

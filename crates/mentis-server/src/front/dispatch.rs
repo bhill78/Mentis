@@ -90,7 +90,12 @@ pub(super) async fn answer_consent_read(run: String, shared: &Shared) -> Written
 fn consent_answer(result: Result<Result<String, crate::run_consent::Refused>, tokio::task::JoinError>) -> Written {
     match result {
         Ok(Ok(body)) => answers::send_json(200, &body, false, true),
-        Ok(Err((status, error))) => refuse(status, &error),
+        Ok(Err((status, error))) => answers::send_json(
+            status,
+            &crate::run_consent::refusal_body(status, &error),
+            false,
+            true,
+        ),
         Err(error) => {
             say(&format!("native consent task panicked: {error}"));
             refuse(500, "the native consent task failed")

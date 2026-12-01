@@ -72,7 +72,9 @@ def seed(root: str) -> None:
 
 
 def run(root: str, steps_file: str) -> None:
+    from mentis import owner_auth
     from mentis.web import _Handler, _State
+    owner_auth.for_brain(root).trust_local(owner_auth.TRUSTED_LOCAL_ACCEPTANCE)
     with open(steps_file, encoding="utf-8") as fh:
         steps = json.load(fh)
     state = _State(root)
