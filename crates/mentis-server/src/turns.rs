@@ -2363,7 +2363,7 @@ fn decide(
     if let (Keyed::Ran(body), Some((expectation, text))) = (&got, after) {
         let mut body = body.clone();
         let mut rec = Rec::new(tx, root);
-        let tail = crate::outcomes::learning(&mut rec, &expectation).and_then(|learned| {
+        let tail = crate::learning::after_outcome(&mut rec, &expectation).and_then(|learned| {
             body.set("learning", learned);
             rendering(&mut rec, world, &text)
         });
