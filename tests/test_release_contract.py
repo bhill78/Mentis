@@ -565,6 +565,70 @@ def test_build_binaries_archives_one_commit_and_records_what_each_file_is(w, mon
     assert any(e.get("attested") for e in me.binaries(w.cfg).values()), "kept as an attestation, said so"
 
 
+def windows_executable(imports=(), delayed=()) -> bytes:
+    """A 64-bit PE image of one section that names these DLLs in its two import tables."""
+    image = bytearray(0x600)
+
+    def put(at, value, size=4):
+        image[at:at + size] = value.to_bytes(size, "little")
+    image[:2], image[0x40:0x44] = b"MZ", b"PE\0\0"
+    put(0x3C, 0x40)
+    optional = 0x40 + 24
+    put(0x40 + 6, 1, 2)                  # one section
+    put(0x40 + 20, 240, 2)               # size of the optional header
+    put(optional, 0x20B, 2)
+    put(optional + 108, 16)              # data directories
+    section = optional + 240
+    for at, value in ((8, 0x400), (12, 0x1000), (16, 0x400), (20, 0x200)):
+        put(section + at, value)
+    names = 0x1200
+    for directory, names_in, table, entry_size, name_at in ((1, imports, 0x1000, 20, 12),
+                                                            (13, delayed, 0x1100, 32, 4)):
+        if not names_in:
+            continue
+        put(optional + 112 + 8 * directory, table)
+        for i, name in enumerate(names_in):
+            put(0x200 + table - 0x1000 + i * entry_size + name_at, names)
+            image[0x200 + names - 0x1000:0x200 + names - 0x1000 + len(name)] = name.encode()
+            names += len(name) + 1
+    return bytes(image)
+
+
+def test_a_binary_s_imports_are_read_from_both_its_import_tables(tmp_path):
+    exe = tmp_path / "a.exe"
+    exe.write_bytes(windows_executable(["KERNEL32.dll", "VCRUNTIME140.dll"], ["MSVCP140.dll", "msvcrt.dll"]))
+    assert me.pe_imports(exe) == ["KERNEL32.dll", "VCRUNTIME140.dll", "MSVCP140.dll", "msvcrt.dll"]
+    assert me.vc_runtime_imports(exe) == ["MSVCP140.dll", "VCRUNTIME140.dll"], "msvcrt.dll is Windows' own"
+    exe.write_bytes(windows_executable(["KERNEL32.dll"]))
+    assert me.vc_runtime_imports(exe) == []
+    exe.write_bytes(b"not an executable")
+    assert me.pe_imports(exe) is None
+    exe.write_bytes(b"MZ" + b"\0" * 58 + (4000).to_bytes(4, "little"))
+    assert me.pe_imports(exe) is None
+
+
+def test_build_binaries_refuses_one_that_loads_the_visual_c_runtime(w, monkeypatch):
+    real_run = me.run
+
+    def fake(args, cwd=None, env=None, check=True, timeout=None):
+        args = [str(a) for a in args]
+        if args[0] == "cargo" and args[1] == "build":
+            out = pathlib.Path(env["CARGO_TARGET_DIR"]) / "release"
+            out.mkdir(parents=True)
+            (out / "mars.exe").write_bytes(windows_executable(["KERNEL32.dll", "VCRUNTIME140.dll"]))
+            return subprocess.CompletedProcess(args, 0, "", "")
+        if args[0] == "cargo":
+            return subprocess.CompletedProcess(args, 0, "cargo 1.0", "")
+        return real_run(args, cwd=cwd, env=env, check=check, timeout=timeout)
+    monkeypatch.setattr(me, "run", fake)
+    monkeypatch.setattr(me.shutil, "which", lambda name: "cargo")
+    before = me.binaries(w.cfg)
+    with pytest.raises(me.Refused, match=r"mars\.exe .*loads VCRUNTIME140\.dll"):
+        me.cmd_build_binaries(w.cfg, Args(component="mars", commit="main"))
+    assert me.binaries(w.cfg) == before, "nothing is recorded"
+    assert not list((w.cfg.root / "binaries").glob("mars-*")), "and nothing is left to release"
+
+
 # -- corrections from independent review ------------------------------------------------
 
 def test_mars_main_advancing_after_verification_is_said_too(w):
