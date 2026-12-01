@@ -129,6 +129,8 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
         "/api/ladder/items",
         "/api/ladder/adopted",
         "/api/ladder/browse",
+        "/api/ladder/browse?view=needs-you&limit=1",
+        "/api/ladder/summaries/missing",
         "/api/ladder/adoption",
         "/api/ladder/resolve?ref=ent-000000000000",
         "/api/suitability",

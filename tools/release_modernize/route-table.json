@@ -428,6 +428,12 @@
       "owner": "rust"
     },
     {
+      "id": "ladder-summaries-missing",
+      "method": "GET",
+      "path": "/api/ladder/summaries/missing",
+      "owner": "rust"
+    },
+    {
       "id": "suitability",
       "method": "GET",
       "path": "/api/suitability",

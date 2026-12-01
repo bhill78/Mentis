@@ -357,6 +357,17 @@ fn asking<'a>(
     Ok((out, state))
 }
 
+/// `home.asking_owner`: the requests that ask the owner now, newest first, as the bell lists them.
+pub(crate) fn asking_the_owner(
+    scope: &mut dyn ReadScope,
+    views: &Registry<OwnerAsks>,
+    owner: &str,
+) -> Result<Vec<Act>, OpError> {
+    let asks = carried_by_owner(scope, views, owner)?;
+    let (open, _) = asking(scope, owner, &asks)?;
+    Ok(open.into_iter().map(|ask| ask.act.clone()).collect())
+}
+
 /// `read.needs_you_in`: of these Conversations' expectations, how many ask the owner. The owner's
 /// count, by the same rule. Only what they carry is read in full.
 pub(crate) fn counts_by_conversation(

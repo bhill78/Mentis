@@ -74,6 +74,12 @@ pub const LADDER_RESOLVE: Route = Route {
     answer: ladder,
 };
 
+pub const LADDER_MISSING: Route = Route {
+    name: "ladder-summaries-missing",
+    door: Door::Api,
+    answer: ladder,
+};
+
 pub const SUITABILITY: Route = Route {
     name: "suitability",
     door: Door::Api,
@@ -273,6 +279,7 @@ fn ladder(context: &Context, ask: &Ask) -> Reply {
         "items" => LadderAsk::Items { adopted: false },
         "adopted" => LadderAsk::Items { adopted: true },
         "resolve" => LadderAsk::Resolve,
+        "summaries/missing" => LadderAsk::Missing,
         _ => match rest.strip_prefix("items/") {
             // An id is plain; anything else is Python's to look for.
             Some(id) if is_plain_id(id) => LadderAsk::Item(id.to_owned()),
@@ -286,6 +293,7 @@ fn ladder(context: &Context, ask: &Ask) -> Reply {
         ask: which,
         query: query.pairs(),
         window: context.window.clone(),
+        needs_you: context.needs_you.clone(),
     };
     run(context, &LadderRead, args, None, false)
 }
