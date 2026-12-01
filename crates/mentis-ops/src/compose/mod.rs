@@ -380,6 +380,15 @@ fn posts_left_out(r: &mut Reader<'_>, conversation: &str) -> Result<usize, OpErr
     Ok(posts.saturating_sub(ORIENTED_POSTS))
 }
 
+/// `Conversations.orientation` as the detailed brief returns it: its keys, in order.
+pub(crate) fn oriented_whole(
+    scope: &mut dyn ReadScope,
+    conversation: &str,
+    participant: &str,
+) -> Result<Vec<(&'static str, Py)>, OpError> {
+    orientation::structured(&mut Reader::new(scope), conversation, participant)
+}
+
 /// `current_of`, for an op that follows a reference forward.
 pub(crate) fn current_of(scope: &mut dyn ReadScope, reference: &str) -> Result<Current, OpError> {
     Reader::new(scope).current_of(reference)
@@ -805,7 +814,7 @@ fn activity_step(r: &mut Reader<'_>, label: &Py) -> Result<(Option<Component>, V
         .iter()
         .find(|row| row.get("key").and_then(Py::as_str) == Some(key))
     else {
-        let shown = reader::repr(key).ok_or_else(|| not_owned("an activity key Python spells"))?;
+        let shown = reader::repr(key);
         withheld.push(withheld_row(
             Some(entry.kind_of()),
             Some(&entry.id),

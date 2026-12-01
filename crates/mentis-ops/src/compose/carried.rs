@@ -5,7 +5,7 @@
 
 use mentis_record::{Flow, Param, ReadScope};
 
-use super::orientation::owner_replied_later;
+use super::orientation::{Later, owner_replied_later};
 use super::reader::Reader;
 use crate::{OpError, python};
 
@@ -134,7 +134,7 @@ pub fn already_carried(
             ", carried by {alias}: {}",
             first_words(&mut reader, row.turn.as_deref())?
         ));
-        if let Some((turn, request)) = later {
+        if let Some(Later { turn, request, .. }) = later {
             line.push_str(&format!(
                 " [owner replied: {turn} → {request}: the owner has since replied to a later \
                  round of this work]"

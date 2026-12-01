@@ -477,9 +477,35 @@ pub(crate) fn python_str(value: &Py) -> Result<String, OpError> {
         Py::Bool(true) => Ok("True".to_owned()),
         Py::Bool(false) => Ok("False".to_owned()),
         Py::Int(value) | Py::Str(value) => Ok(value.clone()),
-        Py::Float(value) => Ok(crate::pyjson::float_repr(*value)),
-        Py::List(_) | Py::Dict(_) => Err(not_owned("structured words Python has to render")),
+        Py::Float(_) | Py::List(_) | Py::Dict(_) => python_repr(value),
     }
+}
+
+/// `repr(value)`: what `str` says of a list or an object, and of what is inside one.
+fn python_repr(value: &Py) -> Result<String, OpError> {
+    Ok(match value {
+        Py::Str(text) => repr(text),
+        Py::Float(value) if value.is_nan() => "nan".to_owned(),
+        Py::Float(value) if value.is_infinite() => {
+            if *value > 0.0 { "inf" } else { "-inf" }.to_owned()
+        }
+        Py::Float(value) => crate::pyjson::float_repr(*value),
+        Py::List(items) => {
+            let said = items
+                .iter()
+                .map(python_repr)
+                .collect::<Result<Vec<_>, _>>()?;
+            format!("[{}]", said.join(", "))
+        }
+        Py::Dict(items) => {
+            let mut said = Vec::with_capacity(items.len());
+            for (key, item) in items {
+                said.push(format!("{}: {}", repr(key), python_repr(item)?));
+            }
+            format!("{{{}}}", said.join(", "))
+        }
+        Py::None | Py::Bool(_) | Py::Int(_) => python_str(value)?,
+    })
 }
 
 /// `str(value or "").strip()`.
@@ -490,9 +516,9 @@ pub(crate) fn stripped_or_empty(value: Option<&Py>) -> Result<String, OpError> {
     }
 }
 
-/// `repr(text)` of a `str`, where its Python spelling is exact here: ASCII with the usual escapes,
-/// and other characters that are plainly printable. `None` leaves the words to Python.
-pub(crate) fn repr(text: &str) -> Option<String> {
+/// `repr(text)` of a `str`: its quotes, its escapes, and what prints as itself
+/// (`str.isprintable`).
+pub(crate) fn repr(text: &str) -> String {
     let quote = if text.contains('\'') && !text.contains('"') {
         '"'
     } else {
@@ -513,11 +539,12 @@ pub(crate) fn repr(text: &str) -> Option<String> {
             c if (c as u32) < 0x20 || c as u32 == 0x7f => {
                 out.push_str(&format!("\\x{:02x}", c as u32));
             }
-            c if c.is_ascii() => out.push(c),
-            c if c.is_alphanumeric() => out.push(c),
-            _ => return None,
+            c if c.is_ascii() || mentis_record::pyunicode::isprintable(c) => out.push(c),
+            c if (c as u32) < 0x100 => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c if (c as u32) < 0x1_0000 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push_str(&format!("\\U{:08x}", c as u32)),
         }
     }
     out.push(quote);
-    Some(out)
+    out
 }

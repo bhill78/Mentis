@@ -787,6 +787,18 @@ pub fn anchor_view(scope: &mut dyn ReadScope, aid: &str) -> Result<Option<Py>, O
         .map(|(_, view)| view))
 }
 
+/// `anchors.origin(cv, conversation)`, or `None` where it was not opened from an anchor.
+pub(crate) fn origin_of(
+    scope: &mut dyn ReadScope,
+    conversation: &str,
+) -> Result<Option<Py>, OpError> {
+    let opened = reads::links_from(scope, OPENED_FROM, &[conversation])?;
+    opened
+        .first()
+        .map(|link| conversation_origin(scope, conversation, link))
+        .transpose()
+}
+
 /// The dedicated `GET /api/conversations/<id>/origin` read.It resolves only the one
 /// `opened-from` lineage and the named anchor, Turn and parent Conversation; no parent history is
 /// reached. `anchor_views` is the one source/excerpt/deletion reading shared with anchor parts.

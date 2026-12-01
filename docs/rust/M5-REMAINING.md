@@ -139,22 +139,31 @@ Still forwarding (`recall`), all declared shapes Python spells or refuses by rai
 - Bodies, names and reasons that aren't the text the record's writers give them; a recalled Turn or
   Topic's line; an anchor drawn on by governing material (the composer's own limit).
 
-`brief` (worker op) is native for ordinary compact briefs over the kept per-Conversation
-`ConversationWork` candidate view. Still forwarding whole (`mentis-ops::brief`):
+**`brief` (worker op) is native whole** (2026-12-01; `mentis-server::brief_op` over
+`mentis-ops::brief`): the compact and the detailed (`detail: true`) forms, any Persona or Workflow,
+`work`, `follow_up`, and the request named by the call or carried by the grant (its Persona,
+Workflow, Task Gravity, declared repository and the post it replies to). Outstanding work is read
+from the kept current work (`mentis_ops::current_work`), so open runs, delegation trees at any
+depth, questions and forms are listed as `work_overview` projects them, with `standing` and the
+requests recorded since where the model can't be brought up in time. Composed from the record on
+every call (the answer's `cache` says so). `tests/brief_parity.rs` compares every shape with
+Python byte for byte, on a seeded Brain and on a real one (`MENTIS_PLAN_BRAIN`).
 
-- **Durable open runs** (a run recorded `execution-started` with no end changes CurrentWork
-  ordering `unknown` vs `in_flight`): needs the checked Rust live overlay plumbed into this
-  composer. MANDATORY — an open run is the normal state while work happens.
-- **Deeper or answered delegated trees** (nested delegation, a delegated child already answered or
-  failed). MANDATORY.
-- **Forms in outstanding work** (a fillable block on a carried post). MANDATORY.
-- Work titles are done (2026-11-30): `work_title.rs` is Python's `_title` (question, the post's
-  words without their opening mentions, the reason; plain text, cut at 90), read from the post as
-  first written, so edited, deleted and rich posts no longer forward. Native `brief` had cut plain
-  titles at 120. Left to Python only: a non-Latin letter deciding a mention or an emphasis mark.
-- **`detail: true` briefs** (the detailed form). MANDATORY.
-- Rich Persona/Workflow/expectation/current-work shapes in the durable caller composition.
-  MANDATORY where ordinary (a carried Workflow), forwarded only while unported.
+Still forwarding (`brief`), all shapes Python coerces, words from what only it observes, or
+refuses by raising:
+
+- Arguments Python would coerce from another type (`persona`, `workflow`, `work` or `expectation`
+  that isn't text), and a Conversation id Python would `repr` differently.
+- An outstanding item the kept work words as Python's: a run no end names where nothing observes
+  runs, and a state the shared projection does not word -- today a request with no Turn that
+  somebody answers (`expectation_states`: Python compares it with every reply in the record; the
+  real record's turnless requests are decision questions). MANDATORY for the projection's owner:
+  it forwards that Conversation's `brief` and `work_overview` alike.
+- A composition the composer forwards (its own limits, above), or a record value that isn't the
+  text its writers give it.
+
+Native `brief` before this change ignored the request a grant carries: a dispatched run's brief
+without `expectation` was composed as nobody's work (Task Gravity "ask"). Fixed here.
 
 ## 4. `find` — seams
 
@@ -241,8 +250,7 @@ report", head `38ebeec1`).
    questions, live-run consent recheck) and the production door (§1.2).
 2. **Mostly done** — Turn, thread, linked, response and whole-Conversation reads of every ordinary
    shape (§2). Left: the window's topic+thread/ids.
-3. **Brief live overlay + delegated trees + forms + detailed briefs** (§3). Recall's mixed ranks are
-   done (§3).
+3. **Done** — `brief` and `recall` (§3).
 4. **Forms family — done (m5forms)**: `answer`, `timer`, fillable-block `find` hits (§4, §5).
 5. **Done** — governance routes (§6), but for its listed seams.
 6. **Richer post bodies and Fluid post commands** (§1.3, §1.4), then retiring the Python routes

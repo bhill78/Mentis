@@ -12,9 +12,8 @@ use mentis_ops::python::PythonInt;
 use mentis_ops::recall::{Place, RecallArgs, recall};
 use mentis_ops::render_report::check_rendering;
 use mentis_ops::window::Window;
-use mentis_ops::working_views::{ConversationWork, Registry};
 use mentis_ops::{OpError, ReadClass};
-use mentis_record::{Flow, Param, RecordReader};
+use mentis_record::RecordReader;
 use serde_json::{Map, Value};
 
 use crate::worker_reads::Read;
@@ -24,15 +23,12 @@ use crate::worker_reads::Read;
 /// `recall` decides its argument refusals here and is composed by `mentis_ops::recall`. What that
 /// can't read as Python would forwards whole; a native partial answer must never hide material
 /// from the caller.
-pub const MOVED: [&str; 4] = ["find", "check_rendering", "recall", "brief"];
+pub const MOVED: [&str; 3] = ["find", "check_rendering", "recall"];
 
-/// Identity already checked by the front door for this read.
-///
-/// This is deliberately separate from tool arguments: reads such as `brief` are composed for the
-/// Participant the admitted grant names, never for a Participant supplied by the caller.
+/// Identity already checked by the front door for this read, deliberately separate from tool
+/// arguments.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReadIdentity {
-    pub participant: Option<String>,
     /// The grant's execution: the run `check_rendering` warns of a choice it has not asked.
     pub execution: Option<String>,
 }
@@ -147,113 +143,12 @@ fn recall_limit(limit: Option<&Value>) -> Result<Result<usize, String>, OpError>
     Ok(Ok(usize::try_from(asked.min(50)).unwrap_or(50)))
 }
 
-fn brief(
-    args: &Map<String, Value>,
-    record: &dyn RecordReader,
-    identity: &ReadIdentity,
-    work: &Registry<ConversationWork>,
-) -> Result<Py, OpError> {
-    let conversation = match args.get("conversation") {
-        Some(Value::String(conversation)) if !conversation.trim().is_empty() => conversation.trim(),
-        _ => {
-            return Ok(mentis_ops::pyjson::dict([
-                ("refused", Py::Bool(true)),
-                ("asked", Py::str("brief")),
-                (
-                    "why_not",
-                    Py::str(
-                        "brief needs `conversation`, a Conversation's ent-... id (`orient` lists \
-                         them)",
-                    ),
-                ),
-            ]));
-        }
-    };
-
-    // Python asks whether this exact id is a Conversation before it asks who the grant names.
-    // The primary-key lookup is independent of every unrelated entry in the Brain.
-    let mut scope = record.read_scope(ReadClass::Agent)?;
-    let mut is_conversation = false;
-    scope.query(
-        "SELECT family, def_name FROM entry WHERE id = ?1",
-        &[Param::Text(conversation)],
-        &mut |row| {
-            is_conversation = row.value(0)?.text() == Some("entry")
-                && row.value(1)?.text() == Some("conversation");
-            Ok(Flow::Stop)
-        },
-    )?;
-    if !is_conversation {
-        let shown = mentis_ops::python::repr(conversation)
-            .ok_or_else(|| forward("a Conversation id Python would represent differently"))?;
-        return Ok(mentis_ops::pyjson::dict([
-            ("refused", Py::Bool(true)),
-            ("asked", Py::str("brief")),
-            (
-                "why_not",
-                Py::str(&format!("{shown} is not a Conversation in this record")),
-            ),
-        ]));
-    }
-
-    if identity
-        .participant
-        .as_deref()
-        .is_none_or(|participant| participant.is_empty())
-    {
-        return Ok(mentis_ops::pyjson::dict([
-            ("refused", Py::Bool(true)),
-            ("asked", Py::str("brief")),
-            (
-                "why_not",
-                Py::str(
-                    "this caller's grant names no Participant, so there is nobody to compose the \
-                     brief for (what is owed to you depends on who you are)",
-                ),
-            ),
-        ]));
-    }
-
-    for field in ["persona", "workflow", "work", "expectation", "follow_up"] {
-        if args.get(field).is_some_and(|value| match value {
-            Value::Null => false,
-            Value::String(value) => !value.is_empty(),
-            _ => true,
-        }) {
-            return Err(forward("rich brief composition has not moved yet"));
-        }
-    }
-    if args
-        .get("detail")
-        .is_some_and(|value| !matches!(value, Value::Null | Value::Bool(false)))
-    {
-        return Err(forward("detailed brief composition has not moved yet"));
-    }
-
-    // The kept view proves the empty case from this Conversation's indexed operational tail. Any
-    // recorded candidate still forwards until its changing CurrentWork state is projected; it is
-    // never silently treated as complete or absent.
-    let recorded = work.with(&conversation.to_owned(), &mut *scope, |view, _| {
-        view.snapshot()
-    })?;
-    let outstanding = mentis_ops::brief::ordinary_outstanding(&mut *scope, &recorded)?;
-    let participant = identity.participant.as_deref().unwrap();
-    let mut shared =
-        mentis_ops::brief::durable_foundation(record, ReadClass::Agent, conversation, "brain")?;
-    shared.set("outstanding_work", Py::List(outstanding));
-    let mine =
-        mentis_ops::brief::durable_agent(record, ReadClass::Agent, conversation, participant)?;
-    let alias = mentis_ops::brief::participant_alias(&shared, participant)?;
-    mentis_ops::brief::compact(&shared, &mine, participant, alias, false)
-}
-
 fn answered(
     op: &str,
     args: &Map<String, Value>,
     record: &dyn RecordReader,
     window: &Window,
     identity: &ReadIdentity,
-    work: &Registry<ConversationWork>,
 ) -> Result<Py, OpError> {
     match op {
         "find" => find_in(record, ReadClass::Agent, &find_args(args)?, Some(window)),
@@ -268,33 +163,11 @@ fn answered(
             Err(refusal) => Ok(refusal),
             Ok(args) => recall(record, ReadClass::Agent, args, Some(window)),
         },
-        "brief" => brief(args, record, identity, work),
         _ => Err(forward("not one of these")),
     }
 }
 
 /// One of [`MOVED`], as the agent door asks it. Blocking.
-pub fn read_kept(
-    op: &str,
-    args: &Map<String, Value>,
-    record: &dyn RecordReader,
-    window: &Window,
-    identity: &ReadIdentity,
-    work: &Registry<ConversationWork>,
-) -> Read {
-    let got = crate::pressure::patiently(crate::pressure::patience(), || {
-        answered(op, args, record, window, identity, work)
-    });
-    match got {
-        Ok(value) => Read::Body(value.dumps().into_bytes()),
-        Err(error) if crate::pressure::under_pressure(&error) => Read::Busy,
-        Err(OpError::Record(_)) => Read::Unavailable,
-        Err(_) => Read::NotOwned,
-    }
-}
-
-/// A one-call adapter for tests and read sites that cannot keep a process registry. The serving
-/// agent door uses [`read_kept`]; this preserves the narrow read API for unrelated object reads.
 pub fn read(
     op: &str,
     args: &Map<String, Value>,
@@ -302,8 +175,15 @@ pub fn read(
     window: &Window,
     identity: &ReadIdentity,
 ) -> Read {
-    let work = Registry::<ConversationWork>::new(1);
-    read_kept(op, args, record, window, identity, &work)
+    let got = crate::pressure::patiently(crate::pressure::patience(), || {
+        answered(op, args, record, window, identity)
+    });
+    match got {
+        Ok(value) => Read::Body(value.dumps().into_bytes()),
+        Err(error) if crate::pressure::under_pressure(&error) => Read::Busy,
+        Err(OpError::Record(_)) => Read::Unavailable,
+        Err(_) => Read::NotOwned,
+    }
 }
 
 #[cfg(test)]

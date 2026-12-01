@@ -18,7 +18,6 @@ use mentis_server::worker_reads::Read;
 use serde_json::{Map, Value};
 
 const NO_IDENTITY: object_worker_reads::ReadIdentity = object_worker_reads::ReadIdentity {
-    participant: None,
     execution: None,
 };
 

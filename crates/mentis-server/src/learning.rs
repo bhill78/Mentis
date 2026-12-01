@@ -302,7 +302,7 @@ fn owner_acts(rec: &mut Rec<'_, '_>, exp: &Act, who: &[String]) -> R<Vec<Act>> {
 }
 
 /// `follow_up_label(value)`.
-fn follow_up_label(v: FollowUp) -> String {
+pub(crate) fn follow_up_label(v: FollowUp) -> String {
     match v {
         FollowUp::Ask => "Asks before pursuing side work".into(),
         FollowUp::Unrestricted => "May pursue side work freely".into(),

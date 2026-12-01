@@ -7,6 +7,7 @@ pub mod agent_post_intake;
 pub mod agent_post_reply;
 pub mod anchors;
 pub mod artifacts;
+pub mod brief_op;
 pub mod capability_host;
 mod contribute;
 mod decisions;

@@ -299,8 +299,7 @@ fn delivery(
         }
         // A DECLARED LEVEL NOTHING RECOGNISES reads as none: full, never a guess.
         Some(other) => {
-            let shown = super::reader::repr(other)
-                .ok_or_else(|| not_owned("a delivery level Python spells"))?;
+            let shown = super::reader::repr(other);
             Ok(Delivery::of(
                 Level::Full,
                 None,
@@ -369,7 +368,7 @@ fn out_of_projects(
     if covered {
         return Ok(None);
     }
-    let shown = super::reader::repr(repository).ok_or_else(|| not_owned("a path Python spells"))?;
+    let shown = super::reader::repr(repository);
     let mut out = Delivery::of(
         Level::Reference,
         None,
