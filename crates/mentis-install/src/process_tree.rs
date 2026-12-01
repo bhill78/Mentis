@@ -315,7 +315,7 @@ mod tests {
     /// `cmd` running `cmd` running `ping`, which would go on for a minute. Answers the outer
     /// `cmd`, and the other two as listed.
     fn three_deep() -> (Child, Listed, Listed) {
-        let root = quiet(
+        let mut root = quiet(
             "cmd.exe",
             &[
                 "/d",
@@ -343,7 +343,11 @@ mod tests {
             {
                 return (root, inner, ping);
             }
-            assert!(Instant::now() < until, "the tree did not start");
+            if Instant::now() >= until {
+                let _ = root.kill();
+                let _ = root.wait();
+                panic!("the tree did not start");
+            }
             thread::sleep(Duration::from_millis(50));
         }
     }
@@ -478,7 +482,10 @@ mod tests {
         );
         assert!(said.to_ascii_lowercase().contains(&named), "{said}");
         assert!(said.contains("within 3 seconds"), "{said}");
-        assert!(!said.contains(&format!("process {} (", inner.pid)), "{said}");
+        assert!(
+            !said.contains(&format!("process {} (", inner.pid)),
+            "{said}"
+        );
         assert!(
             took >= Duration::from_secs(3) && took < Duration::from_secs(20),
             "{took:?}"
