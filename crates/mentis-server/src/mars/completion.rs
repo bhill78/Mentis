@@ -12,10 +12,10 @@ use mentis_record::Flow;
 use mentis_record::pyjson::{self, Py};
 use mentis_record::write::{ActRecord, Appended, Writer};
 
+use super::NativeOutcome;
 use super::coordinator::EndBuilder;
 use super::evidence::{Boundary, EndIdentity};
 use super::reply::{NativeReply, ReplyIds};
-use super::{DeliveryState, NativeOutcome};
 
 const PENDING_PASS_LIMIT: usize = 100;
 
@@ -75,7 +75,8 @@ pub fn end_builder_after(
                     .as_ref()
                     .and_then(|answered| answered.unclaimed.clone()),
             );
-        if outcome.delivery.state != DeliveryState::Supplied || outcome.error.is_some() {
+        // NO REPLY IS POSTED for a run that did not report: it is not an answer.
+        if !super::evidence::reported_done(outcome) {
             return match answered {
                 Some(answered) => identity
                     .failed_answered(

@@ -308,6 +308,12 @@
       "owner": "rust"
     },
     {
+      "id": "capacity",
+      "method": "GET",
+      "path": "/api/capacity",
+      "owner": "rust"
+    },
+    {
       "id": "source-plan",
       "method": "POST",
       "path": "/api/sources/plan",
@@ -425,6 +431,12 @@
       "id": "ladder-resolve",
       "method": "GET",
       "path": "/api/ladder/resolve",
+      "owner": "rust"
+    },
+    {
+      "id": "ladder-summaries-missing",
+      "method": "GET",
+      "path": "/api/ladder/summaries/missing",
       "owner": "rust"
     },
     {

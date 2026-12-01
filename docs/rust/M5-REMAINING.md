@@ -196,7 +196,8 @@ byte for byte against Python's route on a changed seed (`tests/governance_reads.
 - Reads: `GET /api/governed` and `/fluid/api/governed`; `/api/governance/authoring` (and Fluid's),
   `/subjects`, `/history`, `/standing`, `/disputes`, `/applies`, `/conditions`, `/execution`,
   `/deliveries`, `/questions`, `/since`; `GET /api/ladder/items`, `/items/{id}`, `/adopted`,
-  `/browse`, `/adoption`, `/resolve`; `GET /api/suitability`.
+  `/browse` (every view, `needs-you` by Home's rule), `/adoption`, `/resolve`,
+  `/summaries/missing`; `GET /api/suitability`.
 - Writes, behind `MENTIS_RUST_WRITES` family `governance` while Python is attached and owned
   outright by the no-Python table: `POST /api/suitability`,
   `/api/suitability/<id>/establish|decline|supersede`, `POST /api/governance/arrive`.
@@ -207,12 +208,10 @@ reader, built once and brought forward by `delivery.seq` (`governance::delivered
 
 Still forwarding whole, all compatibility seams:
 
-- Ladder: `view=needs-you` of `/api/ladder/browse` (Home's Needs-you rule over the records), an
-  item, list or card whose basis cites a held file (`adm-`: the file's description and excerpt are
-  read from its bytes), `/api/ladder/resolve` of an `adm-` reference, an item path that isn't a
-  plain id, and values Python raises on or reads its own way (a time or number in another
-  spelling, a body that isn't an object).
-- `/api/ladder/summaries*` (the owner's presentation sidecar writes and `summaries/missing`) and
+- Ladder: `/api/ladder/resolve` of an `adm-` reference, an item path that isn't a plain id or names
+  what the reference index doesn't hold (`def-`), and values Python raises on or reads its own way
+  (a time or number in another spelling, a body that isn't an object).
+- `POST /api/ladder/summaries*` (the owner's presentation sidecar writes) and
   `POST /api/ladder/vocabulary` (the owner's one-time vocabulary repair).
 
 Not this section's: `/api/context` and `/api/context-cache` are the composer's public door (lane

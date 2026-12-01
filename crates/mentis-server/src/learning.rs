@@ -1764,6 +1764,8 @@ pub struct Opened {
     pub act: String,
     pub turn: String,
     pub carrier: String,
+    /// The brief it asks, as the run is told it.
+    pub words: String,
 }
 
 fn json(values: &[Py]) -> Vec<serde_json::Value> {
@@ -1936,6 +1938,7 @@ fn open(
         act,
         turn,
         carrier: who,
+        words,
     }))
 }
 

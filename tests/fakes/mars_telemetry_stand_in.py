@@ -8,7 +8,9 @@ in it: session `_meta` (timing, resume token, tooling), thought and message chun
 `mars/usage` (tokens, per-model rows, cost).
 
 `--case` picks how the turn ends: `returned`, `rate_limited`, `backend_exited`, `auth_required`,
-`option_rejected`, `permission_denied`, `turn_timeout`.
+`option_rejected`, `permission_denied`, `turn_timeout`, `cancelled` (the turn stopped with a call
+still running), `interrupted` (the node holding the run went away), `open` (an answer claiming
+only part of the work). A session asked to resume says it did (`mars/resumed`).
 """
 
 from __future__ import annotations
@@ -68,6 +70,18 @@ ANSWER = (
 )
 
 
+#: An answer that leaves its work open, so a later post can resume it.
+OPEN_ANSWER = (
+    "telemetry stand-in answer\n\n"
+    "```outcome\n"
+    "result: partial\n"
+    "summary: the first half is done\n"
+    "evidence:\n"
+    "- local ACP stand-in answered\n"
+    "```"
+)
+
+
 def _with_meta(update: Any, meta: dict[str, Any]) -> Any:
     update.field_meta = meta
     return update
@@ -82,7 +96,12 @@ class TelemetryAgent(NativeDispatchAgent):
         self, cwd: str, mcp_servers: list[Any] | None = None, **kwargs: Any
     ) -> NewSessionResponse:
         made = await super().new_session(cwd, mcp_servers, **kwargs)
-        return NewSessionResponse(session_id=made.session_id, field_meta=dict(OPENED_META))
+        meta = dict(OPENED_META)
+        # The session an earlier run left, asked for by its token: said to be continued.
+        asked = kwargs.get("mars/resume")
+        if isinstance(asked, dict) and asked.get("token"):
+            meta["mars/resumed"] = {"resumed": True, "why": "the stand-in holds that session"}
+        return NewSessionResponse(session_id=made.session_id, field_meta=meta)
 
     async def _say(self, session_id: str, update: Any) -> None:
         await self.conn.session_update(session_id=session_id, update=update)
@@ -135,6 +154,18 @@ class TelemetryAgent(NativeDispatchAgent):
                 {"mars/tool": {"name": "Bash", "parent": "call-w1"}},
             ),
         )
+        if self.case == "cancelled":
+            await self._say(
+                session_id,
+                start_tool_call("call-open", "cargo test", kind="execute", status="in_progress"),
+            )
+            return PromptResponse(stop_reason="cancelled", field_meta=dict(TURN_META))
+        if self.case == "interrupted":
+            raise acp.RequestError(
+                -32603,
+                "the node holding this run went away",
+                {"mars": {"kind": "interrupted"}},
+            )
         if self.case == "rate_limited":
             raise acp.RequestError(
                 -32603,
@@ -194,7 +225,8 @@ class TelemetryAgent(NativeDispatchAgent):
         await self._say(
             session_id, UsageUpdate(session_update="usage_update", used=38728, size=200000)
         )
-        await self._say(session_id, update_agent_message_text(ANSWER))
+        answer = OPEN_ANSWER if self.case == "open" else ANSWER
+        await self._say(session_id, update_agent_message_text(answer))
         return PromptResponse(stop_reason="end_turn", field_meta=dict(TURN_META))
 
 

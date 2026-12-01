@@ -15,6 +15,7 @@
 //! The knowledge channel (material chosen by the question, `_knowledge_channel`) is composed by
 //! [`crate::recall`]'s ranking; see [`knowledge`].
 
+mod carried;
 mod condense;
 mod knowledge;
 mod orientation;
@@ -30,6 +31,7 @@ use crate::pyjson::{Py, dict};
 use crate::window::reads::text;
 use crate::{OpError, python};
 
+pub use carried::already_carried;
 pub use condense::{Delivery, Level, Repository, condense, recorded, render};
 pub(crate) use reader::Current;
 use reader::{Reader, not_owned, stripped_or_empty, text_of};
@@ -38,6 +40,7 @@ use reader::{Reader, not_owned, stripped_or_empty, text_of};
 pub const STATEMENTS: &[&[&str]] = &[
     reader::STATEMENTS,
     orientation::STATEMENTS,
+    carried::STATEMENTS,
     FRAME_STATEMENTS,
 ];
 

@@ -51,6 +51,8 @@ pub struct EndHold {
 #[derive(Clone, Debug)]
 pub struct Claimed {
     pub appended: Appended,
+    /// The hold this claim releases.
+    pub hold: String,
     pub expectation: String,
     pub dispatch: Py,
     pub attempt: i64,
@@ -104,6 +106,32 @@ struct Standing {
     mine: i64,
 }
 
+impl Claimed {
+    /// What the released dispatch says: the held one's own words, and why it starts now
+    /// (`release_held`).
+    pub fn said(&self) -> super::handoff::CallerSaid {
+        let held = |name: &str| {
+            self.dispatch
+                .get(name)
+                .and_then(Py::as_str)
+                .filter(|words| !words.is_empty())
+                .map(str::to_owned)
+        };
+        let released = format!(
+            "released by {}: held for a deployment in {}",
+            self.appended.id, self.hold
+        );
+        super::handoff::CallerSaid {
+            because: Some(match held("because") {
+                Some(because) => format!("{because}; {released}"),
+                None => released,
+            }),
+            work: held("work"),
+            question: held("question"),
+        }
+    }
+}
+
 impl DurableHold {
     pub fn commit(self) -> Result<Appended, String> {
         validate_hold(&self.record, &self.drain)?;
@@ -139,6 +167,7 @@ impl ReleaseClaim {
                 let appended = tx.append_act(&claim)?;
                 Ok(Claimed {
                     appended,
+                    hold: hold_id,
                     expectation: hold.expectation,
                     dispatch: hold.dispatch,
                     attempt,

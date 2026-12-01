@@ -238,7 +238,9 @@ def consider(root, requests):
         answers.append({"why": got.get("why"), "fired": got["fired"],
                         "ruled_out": got["ruled_out"],
                         "deduped": [d["signal"] for d in got["deduped"]],
-                        "opened": bool(got["opened"])})
+                        "opened": bool(got["opened"]),
+                        # The words the evaluation's run is dispatched with.
+                        "work": next((k["work"] for k in got["dispatches"]), None)})
     corpus.close()
     print(json.dumps(answers, ensure_ascii=False))
 
