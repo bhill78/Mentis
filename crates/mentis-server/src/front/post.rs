@@ -121,6 +121,19 @@ pub async fn post(
     core: bool,
 ) -> Ended {
     let path = target.split('?').next().unwrap_or(target);
+    if let Some(cmd) = crate::fluid_commands::parse_path(path) {
+        return fluid_command(
+            client,
+            head,
+            cmd,
+            buffer,
+            still_unread,
+            shared,
+            client_closes,
+            core,
+        )
+        .await;
+    }
     let turns_cid = conversation_turns_id(path);
     if (turns_cid.is_none() && path != PATH)
         || head.get("Expect").is_some()
@@ -297,6 +310,146 @@ async fn record(
                     );
                 }
                 return response(200, &answer, client_closes);
+            }
+        }
+    }
+}
+
+async fn fluid_command(
+    client: &mut TcpStream,
+    head: &Head,
+    cmd: crate::fluid_commands::Command,
+    buffer: &mut Vec<u8>,
+    still_unread: &mut bool,
+    shared: &Shared,
+    client_closes: bool,
+    core: bool,
+) -> Ended {
+    if head.get("Expect").is_some()
+        || head.has_value("Transfer-Encoding")
+        || !head.has_value("Content-Length")
+        || head.content_length() > BODY_LOOK
+        || (head.content_length() > 0
+            && head
+                .get("Content-Type")
+                .and_then(|value| value.split(';').next())
+                .is_none_or(|value| !value.trim().eq_ignore_ascii_case("application/json")))
+    {
+        return Ended::NotOwned;
+    }
+    let length = head.content_length() as usize;
+    if !read_body(client, buffer, length).await {
+        return Ended::ClientGone;
+    }
+    let body: Json = if length == 0 {
+        Json::Object(serde_json::Map::new())
+    } else {
+        match serde_json::from_slice(&buffer[..length]) {
+            Ok(value) => value,
+            Err(_) => return Ended::NotOwned,
+        }
+    };
+    if !body.is_object() {
+        return Ended::NotOwned;
+    }
+    let asks = crate::fluid_commands::addresses_an_agent(&cmd, &body);
+    let owned = head.get("Authorization").is_none()
+        && if asks {
+            shared.native_dispatch() && (core || shared.writes(FAMILY))
+        } else {
+            core || shared.writes(FAMILY)
+        };
+    if !owned {
+        return Ended::NotOwned;
+    }
+    let Some(writer) = shared.writer() else {
+        return Ended::NotOwned;
+    };
+    if let Some(named) = head.get("X-Mentis-Brain") {
+        let here = shared
+            .brain_key
+            .as_ref()
+            .ok()
+            .and_then(|value| value.as_deref());
+        if here != Some(named.trim()) {
+            buffer.drain(..length);
+            *still_unread = false;
+            return response(
+                409,
+                &dict([
+                    (
+                        "error",
+                        Py::str(
+                            "Nothing was recorded: this page was opened on another Brain than the one this server serves now. Reload the page to see this Brain's own requests; what you typed is still on the page.",
+                        ),
+                    ),
+                    ("kind", Py::str("BrainChanged")),
+                ]),
+                client_closes,
+            );
+        }
+    }
+    let ended = record_fluid_command(cmd, body, writer, shared, client_closes).await;
+    if !matches!(ended, Ended::NotOwned) {
+        buffer.drain(..length);
+        *still_unread = false;
+    }
+    ended
+}
+
+async fn record_fluid_command(
+    cmd: crate::fluid_commands::Command,
+    body: Json,
+    writer: Writer,
+    shared: &Shared,
+    client_closes: bool,
+) -> Ended {
+    use crate::fluid_commands::Decision as CmdDecision;
+    let root = shared.mirror.brain().to_path_buf();
+    let mut offers = None;
+    loop {
+        let judged = offers.is_some();
+        let (writer_job, cmd_job, body_job, root_job, offered) = (
+            writer.clone(),
+            cmd.clone(),
+            body.clone(),
+            root.clone(),
+            offers.take(),
+        );
+        let ran = tokio::task::spawn_blocking(move || {
+            let decided = crate::fluid_commands::run(
+                &writer_job,
+                cmd_job,
+                body_job,
+                root_job,
+                now(),
+                Box::new(door::new_id),
+                offered,
+            )?;
+            let at = writer_job.run(position)?;
+            Ok::<_, WriteError>((decided, at))
+        })
+        .await;
+        let (decided, at) = match ran {
+            Ok(Ok(ran)) => ran,
+            Ok(Err(error)) => return write_refused(error, client_closes),
+            Err(error) => {
+                return write_refused(
+                    refused(format!("the command failed: {error}")),
+                    client_closes,
+                );
+            }
+        };
+        match decided {
+            CmdDecision::NeedsOffers if !judged => offers = Some(shared.mars.offers().await),
+            CmdDecision::NeedsOffers | CmdDecision::Forward(_) => return Ended::NotOwned,
+            CmdDecision::Refused { status, body } => return response(status, &body, client_closes),
+            CmdDecision::Done(mut done) => {
+                done.body.set("cursor", change_cursor(at));
+                for expectation in done.dispatch {
+                    super::dispatch::hand_off(shared, writer.clone(), expectation);
+                }
+                return response(200, &done.body, client_closes);
             }
         }
     }

@@ -741,9 +741,15 @@ async fn request(
                 | "record-only-post-compat"
                 | "conversation-turns"
                 | "conversation-turns-compat"
+                | "fluid-post-command"
+                | "fluid-post-command-compat"
+                | "fluid-reaction-withdraw"
+                | "fluid-reaction-withdraw-compat"
         )
         && method == "POST"
-        && (path == "/fluid/api/posts" || handler.starts_with("conversation-turns"))
+        && (path == "/fluid/api/posts"
+            || handler.starts_with("conversation-turns")
+            || handler.starts_with("fluid-"))
     {
         let door = if handler.starts_with("conversation-turns") {
             handlers::Door::Api
@@ -764,7 +770,13 @@ async fn request(
             return (give(client, answers::owner_required(false)).await,
                     format!("{filed}:refused"));
         }
-        let core = matches!(handler, "record-only-post" | "conversation-turns");
+        let core = matches!(
+            handler,
+            "record-only-post"
+                | "conversation-turns"
+                | "fluid-post-command"
+                | "fluid-reaction-withdraw"
+        );
         match super::post::post(client, &head, &target, buffer, still_unread, shared,
                                 client_closes, core).await {
             super::post::Ended::Answered(answer) => return (give(client, answer).await, filed),

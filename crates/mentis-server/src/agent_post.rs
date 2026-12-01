@@ -1564,7 +1564,14 @@ fn owe(
             },
         },
     };
-    let replied = match asked.replies_to.as_deref() {
+    let replied_to = match asked.replies_to.as_deref() {
+        Some(to) => Some(to.to_owned()),
+        None => links_from(rec, turn, REPLIES_TO)?
+            .into_iter()
+            .next()
+            .map(|(_, to)| to),
+    };
+    let replied = match replied_to.as_deref() {
         Some(to) => reply::in_reply_to(rec, to)?,
         None => None,
     };
@@ -1649,6 +1656,87 @@ fn owe(
         )?;
     }
     Ok(Ok(expectation))
+}
+
+/// `owe` for `posting.address` when `action` is `ask-participant`: an existing Turn addressed to
+/// one Participant with no reply continuation.
+pub(crate) fn owe_addressed(
+    rec: &mut Rec<'_, '_>,
+    world: &mut World<'_>,
+    conversation: &str,
+    turn: &str,
+    author: &str,
+    participant: &str,
+    because: Option<String>,
+) -> R<Result<String, ()>> {
+    let asked = Asked {
+        conversation: conversation.to_owned(),
+        author: author.to_owned(),
+        parts: Vec::new(),
+        addressed_to: Vec::new(),
+        replies_to: None,
+        topics: Vec::new(),
+        because,
+        specs: Vec::new(),
+        action: Action::AskParticipant,
+        chose: None,
+        op: None,
+        request: Py::None,
+    };
+    let spec = Spec {
+        participant: participant.to_owned(),
+        runtime: None,
+        node: None,
+        model: None,
+        effort: None,
+        persona: None,
+        coordinate: false,
+        authority: None,
+        follow_up: None,
+        consent: None,
+        governed: None,
+        solution: None,
+        reasoning: None,
+        difficulty: None,
+        relation: None,
+        relation_ref: None,
+        exploratory: None,
+        done_when: None,
+        scope: None,
+        requires: Vec::new(),
+        activity: None,
+        advisory_tier: None,
+        authority_sensitive: None,
+        execution_mode: None,
+        execution_mode_ack: None,
+        repository: None,
+        reach: None,
+    };
+    let by_owner = owner(rec)?.as_deref() == Some(author);
+    let plan = match reply::plan(
+        rec,
+        participant,
+        Said {
+            coordinate: false,
+            authority: None,
+            permissions: false,
+        },
+        author,
+        None,
+    )? {
+        Ok(plan) => plan,
+        Err(_) => return fwd("address continuation refusal"),
+    };
+    let planned = Planned {
+        plan,
+        follow_up: None,
+        consent: None,
+        execution_mode: None,
+        repository: None,
+        requirements: None,
+        warnings: Vec::new(),
+    };
+    owe(rec, world, &asked, &spec, &planned, turn, by_owner)
 }
 
 /// What an `ask-mentis` post said, judged before anything is written.
@@ -1847,7 +1935,14 @@ fn ask_mentis(
 ) -> R<Carried> {
     let cid = asked.conversation.as_str();
     rec.forget();
-    let replied = match asked.replies_to.as_deref() {
+    let replied_to = match asked.replies_to.as_deref() {
+        Some(to) => Some(to.to_owned()),
+        None => links_from(rec, turn, REPLIES_TO)?
+            .into_iter()
+            .next()
+            .map(|(_, to)| to),
+    };
+    let replied = match replied_to.as_deref() {
         Some(to) => reply::in_reply_to(rec, to)?,
         None => None,
     };
