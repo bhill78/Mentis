@@ -991,12 +991,17 @@ async fn run_once(
                 ));
             }
             // WHAT CROSSED TO THE RUN, recorded once it has ended (`record_delivery`): only for a
-            // run that started, and only what the governance composer composed for it.
-            if let (Some(composed), Some(end), true) = (
-                governance.as_ref(),
-                outcome.end.as_ref(),
-                outcome.start.is_some(),
-            ) {
+            // run whose agent session opened (Python's `outcome.started`; a managed exchange, one
+            // whose context was supplied), and only what the governance composer composed for it.
+            let crossed = outcome.start.is_some()
+                && if authored.managed.is_some() {
+                    outcome.outcome.delivery.state == crate::mars::DeliveryState::Supplied
+                } else {
+                    crate::mars::evidence::is_started(&outcome.outcome)
+                };
+            if let (Some(composed), Some(end), true) =
+                (governance.as_ref(), outcome.end.as_ref(), crossed)
+            {
                 let (writer, composed, authored, end) = (
                     writer.clone(),
                     composed.clone(),
