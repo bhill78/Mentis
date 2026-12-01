@@ -3411,7 +3411,6 @@ fn what_delegate_forwards_it_leaves_unwritten() {
     let g = handing(&ids);
     let mut session = g.clone();
     session["scope"] = json!("manual-session");
-    let under_finding = grant(&s("builder"), "E-found", Some(&s("finding")), &s("c1"));
     let to = |extra: Value| {
         let mut args = json!({"participant": s("builder"), "work": "a piece", "op_key": "k"});
         for (k, v) in extra.as_object().unwrap() {
@@ -3434,7 +3433,8 @@ fn what_delegate_forwards_it_leaves_unwritten() {
         (g.clone(), to(json!({"conversation": 7}))),
         (g.clone(), to(json!({"because": 7}))),
         (session, to(json!({}))),
-        (under_finding, to(json!({"participant": s("coach")}))),
+        // (Work under a finding is answered natively, its requester read from the owner's
+        // selection or permission: `tests/delegate_runtime.rs`.)
     ];
     let before = rows(&base);
     let w = window(&base);

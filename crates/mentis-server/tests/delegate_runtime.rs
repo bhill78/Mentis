@@ -310,6 +310,29 @@ fn a_delegation_s_runtime_model_and_effort_are_python_s() {
         steps.push(json!({"grant": handing, "op": "delegate", "args": args,
                           "at": T0 + n as f64, "ids": ids, "catalogue": cat}));
     }
+    // Under a finding pursued on the owner's follow-up permission: the requester is whoever asked
+    // for the original request (the owner), so handing it to the coach is plain, handing it back
+    // to the owner is refused as handing it back to who asked, and a basis is theirs to cite.
+    let under_finding = json!({"participant": builder, "instance": "E-found", "runtime": "claude",
+        "scope": "worker", "expectation": ids["finding"], "conversation": ids["c1"],
+        "delivered": []});
+    let owner_said = ids["runs"]["dg"]["turn"].clone();
+    for (n, args) in [
+        json!({"participant": ids["coach"], "work": "the slow build, measured"}),
+        json!({"participant": ids["owner"], "work": "the slow build, decided"}),
+        json!({"participant": ids["coach"], "work": "on codex", "runtime": "codex",
+               "constraint_basis": owner_said}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let n = steps.len() + n;
+        let mut args = args;
+        args["op_key"] = json!(format!("rf-{n}"));
+        let ids: Vec<String> = (0..24).map(|j| format!("opr-{n:04}{j:02}f1d2e3")).collect();
+        steps.push(json!({"grant": under_finding, "op": "delegate", "args": args,
+                          "at": T0 + n as f64, "ids": ids, "catalogue": ok}));
+    }
     // A resend of the first: replayed, nothing judged or written again.
     let mut again = steps[0].clone();
     again["at"] = json!(T0 + 5000.0);

@@ -758,7 +758,7 @@ pub(crate) fn owner_selected(rec: &mut Rec<'_, '_>, finding: &str) -> R<Option<S
 }
 
 /// `pursuit_permitted(cv, finding)`: its origin when the owner's permission covers it.
-fn pursuit_permitted(rec: &mut Rec<'_, '_>, finding: &Act) -> R<Option<Option<String>>> {
+pub(crate) fn pursuit_permitted(rec: &mut Rec<'_, '_>, finding: &Act) -> R<Option<Option<String>>> {
     if !is_finding(rec, finding)? || owner_decided(rec, &finding.id)?.is_some() {
         return Ok(None);
     }

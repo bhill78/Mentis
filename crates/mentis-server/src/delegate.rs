@@ -8,8 +8,8 @@
 //! reports judges them (`resolve_runtime`, `_named_runtime_lacks`, `runtime_judge`), read from
 //! the catalogues the door hands a second job when the first asks (`turns::NEEDS_OFFERS`).
 //! Everything this port does not read is decided before anything is written and forwards, so
-//! Python answers it whole: a hand-started session, picked-up discovered work, a parent that is a
-//! finding, and an unseen follow-up of the owner's whose request Fluid routed.
+//! Python answers it whole: a hand-started session, picked-up discovered work, and an unseen
+//! follow-up of the owner's whose request Fluid routed.
 //!
 //! One keyed transaction: the Participant's place in the Conversation, the Turn, the child
 //! request and the `work-delegated` act. The door is handed the child's dispatch and starts it.
@@ -599,12 +599,25 @@ pub(crate) fn delegate(
             Some("the owner, by addressing an agent participant".into()),
         ));
     }
-    // Not back at the person who asked. A finding the owner chose to pursue was asked for by the
-    // owner, which Python reads from the selection.
+    // Not back at the person who asked. A finding the owner chose to pursue was asked for by
+    // whoever chose it; one pursued under the owner's follow-up permission, by whoever asked for
+    // the original request that permission is on.
+    let mut asked_by = asked.actor.clone().unwrap_or_default();
     if crate::artifacts::is_finding(rec, &asked)? {
-        return fwd("work under a finding, whose requester Python reads");
+        if let Some(chosen) = crate::session_work::owner_selected(rec, &parent)? {
+            let Some(pursued) = rec.act(Some(&chosen))? else {
+                return fwd("a pursuit the record does not hold");
+            };
+            asked_by = pursued.actor.clone().unwrap_or_default();
+        } else if let Some(Some(origin)) = crate::session_work::pursuit_permitted(rec, &asked)?
+            && !origin.is_empty()
+        {
+            let Some(original) = rec.expectation(Some(&origin))? else {
+                return fwd("an origin that is not a request");
+            };
+            asked_by = original.actor.clone().unwrap_or_default();
+        }
     }
-    let asked_by = asked.actor.clone().unwrap_or_default();
     let person = about == OWNER_ABOUT || alias == SESSION_PARTICIPANT;
     if person && target != asked_by {
         return Ok(plain_refusal(
