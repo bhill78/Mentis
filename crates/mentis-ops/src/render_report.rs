@@ -1059,10 +1059,10 @@ pub const STATEMENTS: [&str; 1] = [RAISED_DECISION];
 fn block_syntax(block: &str) -> Result<Py, OpError> {
     let asked = crate::python::strip(block).to_lowercase();
     let all = asked.is_empty() || asked == "all";
-    let wanted: Vec<(&str, Py)> = BLOCKS
+    let wanted: Vec<(String, Py)> = BLOCKS
         .iter()
         .filter(|(name, _, _)| all || *name == asked)
-        .map(|(name, rules, example)| (*name, Py::str(format!("{rules}\n{example}"))))
+        .map(|(name, rules, example)| ((*name).to_owned(), Py::str(format!("{rules}\n{example}"))))
         .collect();
     if wanted.is_empty() {
         let shown = crate::python::repr(block)
@@ -1076,7 +1076,7 @@ fn block_syntax(block: &str) -> Result<Py, OpError> {
             ),
         ]));
     }
-    Ok(dict([("ok", Py::Bool(true)), ("syntax", dict(wanted))]))
+    Ok(dict([("ok", Py::Bool(true)), ("syntax", Py::Dict(wanted))]))
 }
 
 /// `_result`'s `check_rendering` branch, and the door's `with_choices` of it, where neither can say
