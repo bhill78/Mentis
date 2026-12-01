@@ -158,12 +158,20 @@ pub fn detail_json(
     if viewer != owner {
         return None;
     }
-    let (trunk, relations) = current_work
+    let (trunk, relations, moves) = current_work
         .current(record, WAIT, |model| {
-            (model.trunks.get(id).cloned(), model.relations.clone())
+            (
+                model.trunks.get(id).cloned(),
+                model.relations.clone(),
+                model.items.get(id).is_some_and(|p| p.moves),
+            )
         })
         .ok()?;
     let trunk = trunk?;
+    // a run no end names, in a model that observes no runs, is worded by what Python observes
+    if moves && !current_work.observes() {
+        return None;
+    }
     let projector = current_work.projector()?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

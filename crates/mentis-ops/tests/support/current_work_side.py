@@ -257,6 +257,56 @@ class Work:
     # MENTIS_STAGE_REPO; worktrees, commits on them, review children and their verdicts
     MISSING = "0123456789abcdef0123456789abcdef01234567"
 
+    def _workflows(self):
+        have = getattr(self, "wfs", None)
+        if have:
+            return have
+        body = lambda name, text: {
+            "name": name, "about": name, "text": text, "projects": [],
+            "activities": [{"key": "do", "what": "do the work", "who": {"role": "the carrier"},
+                            "done_when": "done"},
+                           {"key": "check", "what": "check it", "who": {"role": "a reviewer"},
+                            "done_when": "checked"}],
+            "decisions": [], "done_when": "all of it done", "requires": []}
+        self.wfs = [self.cv.corpus.create_and_establish(
+            kind="workflow", body=body(f"Flow {n}", f"text {n}"), attributed_to=self.owner)
+            for n in range(3)]
+        return self.wfs
+
+    def wf_named(self):
+        exp = self._pick(self.requests)
+        wf = self.rng.choice(self._workflows())
+        self.cv.record_act(actor=self.owner, act="expectation-assigned",
+                           conversation=self._cid(exp), caused_by=exp, about=[],
+                           detail={"governed": [wf]})
+
+    def wf_changed(self):
+        from mentis.conversation import workflow_change
+        exp = self._pick(self.requests)
+        wf = self.rng.choice(self._workflows())
+        change = workflow_change.check(self.cv, exp, wf, because="it turned out different",
+                                       evidence=[self.rng.choice(self.turns)], role="owner")
+        workflow_change.record(self.cv, change, by=self.owner)
+
+    def wf_placed(self):
+        from mentis.conversation import SCOPED_TO
+        wf = self.rng.choice(self._workflows())
+        where = self.rng.choice(self.cids + [self.cv.whole_brain(create=True, by=self.owner)])
+        self.cv._c.write(body={"reason": "applies here"}, attributed_to=self.owner,
+                         link={"from": wf, "to": where, "relation": SCOPED_TO})
+
+    def wf_delegated(self):
+        wf = self.rng.choice(self._workflows())
+        parent = self._pick(self.requests)
+        cid = self._cid(parent)
+        turn = self.cv.say(cid, self.doer, [text(self._words("a step"))])
+        child = self.cv.expect(turn, of=self.other, kind="result", by=self.doer,
+                               caused_by=parent, conversation=cid,
+                               detail={"activity": f"{wf}#" + self.rng.choice(["do", "check"])})
+        self.cv.record_act(actor=self.doer, act="work-delegated", conversation=cid,
+                           caused_by=parent, about=[child])
+        self.requests.append(child)
+
     def _git(self):
         import subprocess
         repo = os.environ.get("MENTIS_STAGE_REPO")
@@ -554,6 +604,24 @@ def work(brain, runtime=None):
     print(json.dumps(out))
 
 
+def detail(brain, runtime=None):
+    """`GET /api/work/<id>` as Python's route answers the owner (`wo.detail`, then the owner binding
+    `result_destinations.detail`), for every trunk, plain and with the owner named. `{id?query: body}`;
+    a cursor is asked too, and is Python's. The body is `json.dumps(answer, default=str)`."""
+    import urllib.parse
+    from mentis.operational import result_destinations as rd
+    cv = _cv(brain)
+    viewer = wo.owner_of(cv)
+    out = {}
+    for a in wo._trunks(cv):
+        for q in ({}, {"viewer": viewer}):
+            got = wo.detail(cv, a["id"], viewer=q.get("viewer") or viewer,
+                            runtime=runtime or cw.RUNTIME)
+            got = rd.detail(cv, got)
+            out[a["id"] + "?" + urllib.parse.urlencode(q)] = json.dumps(got, default=str)
+    print(json.dumps(out))
+
+
 def runtime_of(brain):
     """A run observation for every run the record leaves open, in turn going (its handle busy),
     ended by the runtime (one with a zero exit, one with an error), and not held here; the same
@@ -604,6 +672,8 @@ if __name__ == "__main__":
         op(args[2], rt)
     elif what == "work":
         work(args[2], rt)
+    elif what == "detail":
+        detail(args[2], rt)
     elif what == "items":
         items(args[2], int(args[3]) if len(args) > 3 else 1, rt)
     elif what == "status":
