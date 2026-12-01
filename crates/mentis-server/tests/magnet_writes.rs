@@ -1,5 +1,6 @@
 //! A Magnet exchange's writes (`scope.EXCHANGE_WRITES` the Turn job answers: `respond`,
-//! `request_decision`, `request_input`, `anchor`, `record_discovered_work`) through the Rust door's
+//! `request_decision`, `request_input`, `anchor`, `react`, `record_discovered_work`; and the
+//! artifact job's `return_artifact`) through the Rust door's
 //! job against Python's door, on two copies of one Magnet world built as the Python suite builds it
 //! (`support/magnet_scope_side.py`), under conversation, synthesis, unconfirmed and request-less
 //! Magnet grants, naming in-scope and out-of-scope records. Every step the job answers is answered
@@ -15,8 +16,8 @@ use std::sync::Arc;
 use mentis_ops::window::Window;
 use mentis_record::pyjson;
 use mentis_record::write::{Writer, WriterConfig};
-use mentis_server::artifacts::Grant;
-use mentis_server::leases::Answer;
+use mentis_server::artifacts::{self, Grant};
+use mentis_server::leases::{self, Answer};
 use mentis_server::turns::{self, World};
 use serde_json::{Value, json};
 
@@ -125,6 +126,18 @@ fn rust_answer(w: &Writer, window: &Arc<Window>, s: &Value) -> Value {
             .collect();
         let mut next = |_: &str| ids.remove(0);
         let token = || None;
+        let args = pyjson::loads(&s["args"].to_string()).unwrap();
+        let g = grant_of(&s["grant"]);
+        let op = s["op"].as_str().unwrap();
+        if artifacts::MOVED.contains(&op) {
+            let root = window.root().to_path_buf();
+            let mut world = artifacts::World {
+                now: s["at"].as_f64().unwrap(),
+                root: &root,
+                new_id: &mut next,
+            };
+            return artifacts::answer(tx, op, &g, &args, &mut world);
+        }
         let mut world = World {
             now: s["at"].as_f64().unwrap(),
             new_id: &mut next,
@@ -134,14 +147,12 @@ fn rust_answer(w: &Writer, window: &Arc<Window>, s: &Value) -> Value {
             token: &token,
             offers: None,
         };
-        let args = pyjson::loads(&s["args"].to_string()).unwrap();
-        let g = grant_of(&s["grant"]);
-        turns::job(tx, s["op"].as_str().unwrap(), &g, &args, &mut world)
+        turns::job(tx, op, &g, &args, &mut world)
     });
     match ran {
         Ok(Answer { status, body }) => json!({"status": status,
             "body": serde_json::from_str::<Value>(&body.dumps()).unwrap()}),
-        Err(e) => json!({"forwarded": turns::forwarded(&e).expect("a forward, not a failure")}),
+        Err(e) => json!({"forwarded": leases::forwarded(&e).expect("a forward, not a failure")}),
     }
 }
 
@@ -219,6 +230,16 @@ fn a_magnet_exchange_s_writes_are_python_s_step_for_step() {
         calls.push(("anchor".into(), json!({"version": r, "type": "version"})));
         calls.push(("respond".into(), json!({"text": format!("see {i}"), "results": [r]})));
     }
+    // Reactions on an anchor of the Magnet's own Conversation (also spaced), of another, and on
+    // an anchor in no Turn: confined by the anchor's Turn, then answered as any grant's.
+    for a in said["anchors"].as_array().unwrap() {
+        calls.push(("react".into(), json!({"anchor": a, "token": "+1"})));
+    }
+    // Bytes handed back by the exchange: held as any grant's return is, after the confinement.
+    calls.push(("return_artifact".into(),
+                json!({"bytes_b64": "aGVsbG8gbWFnbmV0", "claimed_name": "notes.txt",
+                       "media_type": "text/plain"})));
+    calls.push(("return_artifact".into(), json!({"bytes_b64": "c2Vjb25k"})));
     calls.push(("respond".into(), json!({"text": "plain words, nothing named"})));
     calls.push(("record_discovered_work".into(), json!({"work": "nothing named"})));
     let mut steps = Vec::new();
@@ -306,7 +327,8 @@ fn a_magnet_exchange_s_writes_are_python_s_step_for_step() {
         .sum();
     let refused = tally.get("refused: Magnet scope").copied().unwrap_or(0);
     assert!(written >= 30 && refused >= 40, "{tally:?}");
-    for op in ["respond", "record_discovered_work", "anchor", "request_decision"] {
+    for op in ["respond", "record_discovered_work", "anchor", "request_decision", "react",
+               "return_artifact"] {
         assert!(tally.contains_key(&format!("{op} written")), "{op}: {tally:?}");
     }
     assert!(tally.get("replayed").copied().unwrap_or(0) >= 1, "{tally:?}");

@@ -271,6 +271,7 @@ pub(super) async fn answer(
         if allowed.contains(&op.as_str())
             && !MAGNET_NATIVE.contains(&op.as_str())
             && !turns::MAGNET_SERVED.contains(&op.as_str())
+            && !artifacts::MAGNET_SERVED.contains(&op.as_str())
         {
             return Door::Forward("a Magnet scope Python confines");
         }
@@ -313,10 +314,12 @@ pub(super) async fn answer(
             Some(&granted.grant().scope),
             granted.grant().operations.as_deref(),
         );
-        // (A Magnet exchange's write is confined in its own job, inside its op key: `turns`.)
+        // (A Magnet exchange's write is confined in its own job, inside its op key: `turns`,
+        // `artifacts`.)
         let confined = if magnet
             && allowed.contains(&op.as_str())
             && !turns::MAGNET_SERVED.contains(&op.as_str())
+            && !artifacts::MAGNET_SERVED.contains(&op.as_str())
         {
             match magnet_confined(&op, &args, &granted, shared).await {
                 Ok(refused) => refused,
@@ -678,8 +681,10 @@ async fn artifact_answer(
 ) -> Result<(u16, String), &'static str> {
     let identity = granted.grant().identity.clone().ok_or("no identity mirrored")?;
     let quick = granted.grant().scope == rules::TRANSIENT_SCOPE;
-    let magnet_read = op == "read_artifact" && rules::magnet_kind(&granted.grant().scope).is_some();
-    if !(quick || magnet_read || matches!(granted.grant().scope.as_str(), "worker" | "organising")) {
+    // A Magnet-scoped grant's `read_artifact` was confined at the door; its `return_artifact` is
+    // confined in the job, inside its key.
+    let magnet = rules::magnet_kind(&granted.grant().scope).is_some();
+    if !(quick || magnet || matches!(granted.grant().scope.as_str(), "worker" | "organising")) {
         return Err("a scope whose reach is Python's");
     }
     if !quick && identity.participant.as_deref().is_none_or(str::is_empty) {

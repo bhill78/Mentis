@@ -370,6 +370,16 @@ Progress after the inventory commit:
   handed over with it. Test: `tests/magnet_native_door.rs`. **Open:** the confinement is not
   ported, so with no Python a Magnet run's tool calls are unavailable.
 
+  **Since ported (2026-12-01):** `magnet_scope::decide` is `scope.why_not`, held to it case for case
+  (`tests/magnet_scope.rs`). The door refuses an op outside the narrowed set natively; it confines
+  and answers `orient` of the Magnet's Conversation, `resolve`, `history`, `kinds`,
+  `capabilities`, `check_rendering`, the lease ops and `read_artifact` (`magnet_own_reach`); the
+  exchange writes `respond`, `request_decision`, `request_input`, `anchor`, `react` (an anchor's
+  Turn must be in the Magnet's Conversation, `_anchor_in_scope`), `record_discovered_work`
+  (`turns::MAGNET_SERVED`) and `return_artifact` (`artifacts::MAGNET_SERVED`) are confined inside
+  their op key, so a resend replays and a refusal records nothing (`tests/magnet_writes.rs`).
+  Still Python's: the source reads and acquired objects (m3src) and `answer` (m5forms).
+
 - **`orient` of the whole Brain (2026-11-30).** Native for any admitted worker grant: every
   Conversation as it now reads with its Turn count, the Participant count, the Kinds in brief
   (over the native `kinds`), the standing Brain-wide governance and `you_may` under the authority

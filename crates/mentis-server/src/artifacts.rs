@@ -39,6 +39,10 @@ use crate::leases::{Answer, Forward, is_py_space, plain_refusal, structured};
 /// The ops this answers.
 pub const MOVED: [&str; 2] = ["read_artifact", "return_artifact"];
 
+/// The write of a Magnet's one exchange (`scope.EXCHANGE_WRITES`) this module answers for a
+/// Magnet-scoped grant too, confined first inside its op key (`magnet_scope::decide`).
+pub const MAGNET_SERVED: [&str; 1] = ["return_artifact"];
+
 const RETURNED: &str = "artifact-returned";
 const SUBMITTED: &str = "artifact-submitted";
 const SUPPLIED: &str = "artifact-supplied";
@@ -2608,34 +2612,25 @@ fn decide(
     if !args.is_dict() || !MOVED.contains(&op) {
         return Ok(Err(Forward("not an artifact op this answers")));
     }
-    // A Magnet-scoped grant for `read_artifact` only (its `return_artifact` is Python's), and
-    // confined first in this same transaction (`worker._magnet_confined`, before the op is run):
+    // A Magnet-scoped grant is confined first (`worker._magnet_confined`, before the op is run):
     // refused in Python's words, or Python's to decide, before anything is read for the op.
+    // `read_artifact` is not keyed, so it is confined here; `return_artifact` is confined inside
+    // its key's transaction, after the key's look (`_operate` runs under `keyed`), so a resend of a
+    // recorded return replays whatever the confinement would now say.
     let magnet = crate::magnet_scope::parsed(&grant.scope).is_some();
-    if !(matches!(grant.scope.as_str(), "worker" | "organising" | TRANSIENT_SCOPE)
-        || (magnet && op == "read_artifact"))
-    {
+    if !(matches!(grant.scope.as_str(), "worker" | "organising" | TRANSIENT_SCOPE) || magnet) {
         return Ok(Err(Forward("a scope whose reach is Python's")));
     }
-    if magnet {
-        let granted = crate::magnet_scope::Granted {
-            scope: &grant.scope,
-            expectation: grant.expectation.as_deref(),
-            run: grant.run.as_deref(),
-        };
-        match crate::magnet_scope::decide(tx, world.root, &granted, op, args)? {
-            crate::magnet_scope::Decision::Allowed => {}
-            crate::magnet_scope::Decision::Refused(why) => {
-                return Ok(Ok(crate::leases::structured_with_message(
-                    op,
-                    "place",
-                    why.clone(),
-                    crate::magnet_scope::RECOVERY.iter().map(|r| (*r).to_owned()).collect(),
-                    Some(crate::magnet_scope::WHO.to_owned()),
-                    why,
-                )));
-            }
-            crate::magnet_scope::Decision::Python(why) => return Ok(Err(Forward(why))),
+    let granted = crate::magnet_scope::Granted {
+        scope: &grant.scope,
+        expectation: grant.expectation.as_deref(),
+        run: grant.run.as_deref(),
+    };
+    if magnet && op == "read_artifact" {
+        match confine(tx, world.root, &granted, op, args)? {
+            Ok(None) => {}
+            Ok(Some(refused)) => return Ok(Ok(refused)),
+            Err(f) => return Ok(Err(f)),
         }
     }
     let now = world.now;
@@ -2691,6 +2686,21 @@ fn decide(
         extra: None,
     };
     let got = opkeys::keyed(tx, &call, &mut || (ids.borrow_mut())("opr"), |tx, plain| {
+        if magnet {
+            match confine(tx, root, &granted, op, plain)? {
+                Ok(None) => {}
+                Ok(Some(refused)) => {
+                    status = refused.status;
+                    return Ok(Err(refused.body));
+                }
+                Err(f) => {
+                    forwarded = Some(f);
+                    return Err(WriteError::Refused {
+                        detail: "forwarded to Python".into(),
+                    });
+                }
+            }
+        }
         let mut next = |p: &str| (ids.borrow_mut())(p);
         let mut inner = World {
             now,
@@ -2728,6 +2738,31 @@ fn decide(
             None,
         ))),
     }
+}
+
+/// `_magnet_confined` for a Magnet-scoped grant, read in this transaction: `None` where the call
+/// goes on, its `place` refusal in Python's words, or Python's to decide.
+fn confine(
+    tx: &mut Txn<'_>,
+    root: &Path,
+    granted: &crate::magnet_scope::Granted<'_>,
+    op: &str,
+    args: &Py,
+) -> Result<Result<Option<Answer>, Forward>, WriteError> {
+    Ok(match crate::magnet_scope::decide(tx, root, granted, op, args)? {
+        crate::magnet_scope::Decision::Allowed => Ok(None),
+        crate::magnet_scope::Decision::Refused(why) => {
+            Ok(Some(crate::leases::structured_with_message(
+                op,
+                "place",
+                why.clone(),
+                crate::magnet_scope::RECOVERY.iter().map(|r| (*r).to_owned()).collect(),
+                Some(crate::magnet_scope::WHO.to_owned()),
+                why,
+            )))
+        }
+        crate::magnet_scope::Decision::Python(why) => Err(Forward(why)),
+    })
 }
 
 /// One artifact op as the door answers it: the writer job (see [`decide`]). A forward is the job's
