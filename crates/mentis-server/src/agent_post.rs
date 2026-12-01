@@ -2444,15 +2444,15 @@ pub(crate) fn decide(
             Err(body) => return Ok(refusal(body)),
         };
         if !resolved.repeat {
-            let (started, dispatch) = decided::pursue(
+            let pursued = decided::pursue(
                 rec,
                 world,
                 &resolved.pursued,
                 &asked.author,
                 &choice.expectation,
             )?;
-            resolved.answer.set("started", Py::List(started));
-            handed.extend(dispatch);
+            resolved.answer.set("started", Py::List(pursued.started));
+            handed.extend(pursued.dispatch);
         }
         reconsidered = Some(resolved.answer);
     }

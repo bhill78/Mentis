@@ -391,17 +391,23 @@ pub(crate) fn resolve(
     Ok(Ok(resolved(chosen, &met, false)))
 }
 
+/// What pursuing came to: `reconsidered.started`, and the dispatches to hand off once this is
+/// durable.
+pub(crate) struct Pursued {
+    pub(crate) started: Vec<Py>,
+    pub(crate) dispatch: Vec<(String, CallerSaid)>,
+}
+
 /// `pursue_chosen`: each finding the owner chose to pursue is assigned, where it stands, to the
 /// carrier designated for requests addressed to nobody, and started. One somebody already carries
-/// is left; with nobody designated it stays chosen and unassigned. Answers `reconsidered.started`
-/// and the dispatches to hand off once this is durable.
+/// is left; with nobody designated it stays chosen and unassigned.
 pub(crate) fn pursue(
     rec: &mut Rec<'_, '_>,
     world: &mut World<'_>,
     findings: &[String],
     by: &str,
     decision: &str,
-) -> R<(Vec<Py>, Vec<(String, CallerSaid)>)> {
+) -> R<Pursued> {
     let mut started = Vec::new();
     let mut dispatch = Vec::new();
     rec.forget();
@@ -477,7 +483,7 @@ pub(crate) fn pursue(
             ("carrier", Py::str(carrier)),
         ]));
     }
-    Ok((started, dispatch))
+    Ok(Pursued { started, dispatch })
 }
 
 /// `retry_if_chosen`: the owner's answer to an empty-run question starts the same request again
