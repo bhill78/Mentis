@@ -285,6 +285,11 @@ fn indexed_candidates(
 ) -> Result<Vec<Candidate>, OpError> {
     const CAP: i64 = 2000;
     let short = needle.chars().count() < 3;
+    // A number of one or two digits is asked for as a coordinate; its words, too, are in what
+    // Python reads of a Turn (a rendered reference's digits) and not in the index.
+    if short && needle.chars().all(char::is_numeric) {
+        return Err(python_says("a short number's text hits"));
+    }
     let grams = if short {
         Some(gram_variants(needle).ok_or_else(|| python_says("a short substring this index can't spell"))?)
     } else {

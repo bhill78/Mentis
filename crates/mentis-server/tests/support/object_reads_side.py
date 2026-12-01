@@ -751,7 +751,7 @@ def wire(brain):
                  "ent-000000000000", "opr-000000000000", "adm-000000000000", posts[0].upper(),
                  "ent-", "ent-zz",
                  # one and two characters: the gram index (migration 0008), cases and letters
-                 "e", "E", "ne", "NE", "wo", "n ", " w", "ca", "é", "É", "fé", "ς", "σα", "ß", "ſ", "ı", "i", "I", "k", "ki", "-", "_", "ab", "zz", "q", "x"]
+                 "e", "E", "wo", "WO", "n ", " w", "ca", "é", "É", "fé", "ς", "σα", "ß", "ſ", "ı", "i", "I", "k", "ki", "-", "_", "ab", "zz", "q", "x"]
     for question in questions:
         quoted = _quote(question)
         route("references", "", "find", f"q={quoted}", f"q={quoted}&limit=2", f"q={quoted}&limit=1",
