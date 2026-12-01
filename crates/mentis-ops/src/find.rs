@@ -114,6 +114,104 @@ const FTS_TRIGRAM_CANDIDATES: &str = "WITH RECURSIVE superseding(relation) AS ( 
                          root.conversation)), 9223372036854775807), \
                COALESCE((SELECT seq FROM entry WHERE id = h.ref), h.rowid), h.rowid LIMIT ?2";
 
+/// The one- and two-character form of [`FTS_TRIGRAM_CANDIDATES`]: the trigram tokenizer has no posting
+/// for so short a substring, so migration `0008-find-grams` keeps the distinct 1- and 2-grams of each
+/// searchable entry (`title` = 1 where the gram is in the title). A gram is looked up by its primary key
+/// and joined to its index row by rowid; what follows the join is the same walk as above. `?3`..`?10`
+/// are the spellings of the needle (see [`gram_variants`]), the first repeated to fill them.
+const GRAM_CANDIDATES: &str = "WITH RECURSIVE superseding(relation) AS ( \
+       SELECT json_extract(body, '$.relation') FROM entry \
+        WHERE family = 'definition' AND json_extract(body, '$.substrate_role') = 'supersedes' \
+        ORDER BY seq LIMIT 1), \
+     hits(rowid, source, kind, conversation) AS ( \
+       SELECT DISTINCT f.rowid, f.ref, f.kind, f.conversation \
+        FROM entry_gram g JOIN entry_fts_trigram f ON f.rowid = g.seq \
+        WHERE g.gram IN (?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) AND g.title >= ?1 AND f.family = 'entry' \
+          AND f.kind IN ('participant','conversation','topic','contribution')), \
+     line(rowid, source, ref, kind, conversation, depth) AS ( \
+       SELECT rowid, source, source, kind, conversation, 0 FROM hits \
+       UNION ALL \
+       SELECT n.rowid, n.source, l.link_to, n.kind, n.conversation, n.depth + 1 \
+        FROM line n JOIN entry l ON l.link_from = n.ref JOIN superseding s \
+          ON l.link_relation = s.relation WHERE n.depth < 64), \
+     roots(rowid, ref, kind, conversation) AS ( \
+       SELECT n.rowid, n.ref, n.kind, n.conversation FROM line n \
+        WHERE NOT EXISTS (SELECT 1 FROM entry l, superseding s \
+          WHERE l.link_from = n.ref AND l.link_relation = s.relation)) \
+     SELECT h.ref, h.kind, COALESCE(h.conversation, root.conversation) \
+      FROM roots h LEFT JOIN entry_fts_trigram root \
+        ON root.rowid = (SELECT seq FROM entry WHERE id = h.ref) \
+      ORDER BY COALESCE((SELECT seq FROM entry WHERE id = COALESCE(h.conversation, \
+                         root.conversation)), 9223372036854775807), \
+               COALESCE((SELECT seq FROM entry WHERE id = h.ref), h.rowid), h.rowid LIMIT ?2";
+
+/// Most spellings of a short needle asked for at once; a needle with more is Python's.
+const GRAM_VARIANTS_MOST: usize = 8;
+
+/// Every character whose Python `lower()` is this one, by the single-character lowering, built once.
+fn lowered_from() -> &'static HashMap<char, Vec<char>> {
+    static MAP: std::sync::OnceLock<HashMap<char, Vec<char>>> = std::sync::OnceLock::new();
+    MAP.get_or_init(|| {
+        let mut map: HashMap<char, Vec<char>> = HashMap::new();
+        for code in 0..=0x10FFFFu32 {
+            let Some(c) = char::from_u32(code) else { continue };
+            let mut lower = c.to_lowercase();
+            if let (Some(one), None) = (lower.next(), lower.next())
+                && one != c
+            {
+                map.entry(one).or_default().push(c);
+            }
+        }
+        // `Σ` lowers to `ς` at the end of a word and to `σ` elsewhere.
+        for sigma in ['σ', 'ς'] {
+            let spellings = map.entry(sigma).or_default();
+            if !spellings.contains(&'Σ') {
+                spellings.push('Σ');
+            }
+        }
+        map
+    })
+}
+
+/// The spellings the index may hold of a one- or two-character needle (the index holds each text
+/// lowered per character by SQLite, which folds ASCII only). `None` where this cannot answer: a
+/// combining dot (what U+0130 lowers into, which the index holds apart), or too many spellings.
+fn gram_variants(needle: &str) -> Option<Vec<String>> {
+    if needle.contains('\u{307}') {
+        return None;
+    }
+    let mut spellings: Vec<String> = vec![String::new()];
+    for c in needle.chars() {
+        let mut here: Vec<char> = vec![c];
+        if let Some(from) = lowered_from().get(&c) {
+            for &other in from {
+                // ASCII is folded by SQLite itself; the sign for K and the dotted İ are replaced first.
+                if !other.is_ascii() && other != '\u{130}' && other != '\u{212A}' {
+                    here.push(other);
+                }
+            }
+        }
+        if c == 'σ' || c == 'ς' {
+            here.extend(['σ', 'ς']);
+        }
+        here.sort_unstable();
+        here.dedup();
+        let mut next = Vec::with_capacity(spellings.len() * here.len());
+        for head in &spellings {
+            for &ch in &here {
+                let mut spelled = head.clone();
+                spelled.push(ch);
+                next.push(spelled);
+            }
+        }
+        if next.len() > GRAM_VARIANTS_MOST {
+            return None;
+        }
+        spellings = next;
+    }
+    Some(spellings)
+}
+
 #[derive(Clone, Debug)]
 struct Candidate {
     id: String,
@@ -144,30 +242,63 @@ fn indexed_candidates(
     _wanted: usize,
 ) -> Result<Vec<Candidate>, OpError> {
     const CAP: i64 = 2000;
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    for (trigram, query) in fts_queries(needle) {
-        let stage = step(record, class, |scope| {
-            let mut rows = Vec::new();
+    let short = needle.chars().count() < 3;
+    let grams = if short {
+        Some(gram_variants(needle).ok_or_else(|| python_says("a short substring this index can't spell"))?)
+    } else {
+        None
+    };
+    if short {
+        let held: bool = step(record, class, |scope| {
+            let mut held = false;
             scope.query(
-                if trigram {
-                    FTS_TRIGRAM_CANDIDATES
-                } else {
-                    FTS_CANDIDATES
-                },
-                &[Param::Text(&query), Param::Integer(CAP)],
-                &mut |row| {
-                    rows.push(Candidate {
-                        id: text(row, 0)?.unwrap_or_default(),
-                        kind: text(row, 1)?.unwrap_or_default(),
-                        conversation: text(row, 2)?,
-                    });
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'entry_gram'",
+                &[],
+                &mut |_| {
+                    held = true;
                     Ok(Flow::Continue)
                 },
             )?;
+            Ok(held)
+        })?;
+        if !held {
+            return Err(python_says("a short substring in a Brain without the gram index"));
+        }
+    }
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for (stage, (trigram, query)) in fts_queries(needle).into_iter().enumerate() {
+        let stage_rows = step(record, class, |scope| {
+            let mut rows = Vec::new();
+            let mut read = |row: &dyn mentis_record::Row| {
+                rows.push(Candidate {
+                    id: text(row, 0)?.unwrap_or_default(),
+                    kind: text(row, 1)?.unwrap_or_default(),
+                    conversation: text(row, 2)?,
+                });
+                Ok(Flow::Continue)
+            };
+            if let Some(spellings) = &grams
+                && trigram
+            {
+                // the second stage asks the title's substrings (title = 1), the third every one
+                let mut params = vec![Param::Integer(i64::from(stage == 1)), Param::Integer(CAP)];
+                params.extend((0..GRAM_VARIANTS_MOST).map(|n| Param::Text(&spellings[n.min(spellings.len() - 1)])));
+                scope.query(GRAM_CANDIDATES, &params, &mut read)?;
+            } else {
+                scope.query(
+                    if trigram {
+                        FTS_TRIGRAM_CANDIDATES
+                    } else {
+                        FTS_CANDIDATES
+                    },
+                    &[Param::Text(&query), Param::Integer(CAP)],
+                    &mut read,
+                )?;
+            }
             Ok(rows)
         })?;
-        for row in stage {
+        for row in stage_rows {
             if seen.insert(row.id.clone()) {
                 out.push(row);
             }
@@ -659,13 +790,9 @@ pub fn record_hits_in(
             ("why_not", Py::str("nothing to search for")),
         ]));
     }
-    // FTS5's trigram tokenizer deliberately has no posting for one- and two-character
-    // substrings. The Unicode word index can find whole short tokens but cannot prove Python's
-    // mid-token substring answer (and its case folds differ for e.g. the Kelvin sign), so these
-    // uncommon asks stay on the compatibility path rather than returning an incomplete answer.
-    if needle.chars().count() < 3 && !is_entry_ref(needle) {
-        return Err(python_says("a substring shorter than one trigram"));
-    }
+    // FTS5's trigram tokenizer has no posting for one- and two-character substrings: those are
+    // asked of migration 0008's gram index (see [`GRAM_CANDIDATES`]); a Brain without it, or a
+    // needle it can't spell, is Python's.
 
     let mut exact: Vec<Py> = Vec::new();
     if is_entry_ref(needle)
