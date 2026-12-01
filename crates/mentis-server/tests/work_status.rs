@@ -533,12 +533,10 @@ fn kept_through_git(dir: &Path, repo: &Path, deployed: &str) {
     }
     let mut moved = 0;
     for step in 0..2 {
-        if step == 0 {
-            commit(repo, 60);
-        } else {
-            // work not yet in main arrives there: items' stages move with no write
-            git(repo, &["merge", "-q", "--no-ff", "-X", "theirs", "-m", "side again", "side"]);
-            commit(repo, 61);
+        // every branch work may be measured against moves, with no write to the record
+        for (branch, n) in [("side", 60 + 20 * step), ("main", 70 + 20 * step)] {
+            git(repo, &["checkout", "-q", branch]);
+            commit(repo, n);
         }
         let (projected, _) = pass();
         assert!(projected > 0 && projected <= asked, "{projected} of {asked}");
