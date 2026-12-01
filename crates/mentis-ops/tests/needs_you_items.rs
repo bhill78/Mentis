@@ -17,7 +17,7 @@ use mentis_ops::overlay::{ActiveExecution, Overlay, RunObservations};
 use mentis_ops::pyjson::Py;
 use mentis_ops::working_views::Registry;
 use mentis_ops::{OpError, ReadClass, ReadRequest};
-use mentis_record::{Brain, BrainOpener, Position, RecordReader};
+use mentis_record::{Brain, BrainOpener, Position};
 use serde_json::Value;
 
 const PYTHON: &str = r###"
