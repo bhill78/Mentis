@@ -170,3 +170,252 @@ pub fn trunk_status_json(
         Err(Stop::Write(error)) => Err(error.to_string()),
     }
 }
+
+/// `work_overview.iso(at)`: an act's epoch time as ISO 8601 UTC, to the microsecond Python keeps.
+pub(crate) fn iso(at: f64) -> String {
+    let seconds = at.floor();
+    let micros = ((at - seconds) * 1e6).round_ties_even();
+    let base = mentis_ops::python::when(at);
+    if micros == 0.0 || micros >= 1e6 {
+        return base;
+    }
+    format!("{}.{:06}Z", &base[..base.len() - 1], micros as i64)
+}
+
+fn iso_or_none(at: Option<f64>) -> Py {
+    at.map_or(Py::None, |at| Py::str(iso(at)))
+}
+
+/// `runs.run_state`'s words in the contract's five (`_exec_state`). Nothing this projection asks
+/// observes a run (`RUNTIME`), so `runtime-ended` is never reported as having succeeded.
+fn exec_state(run: &str, ok: bool) -> &'static str {
+    match run {
+        "ended" | "completed" | "recovered" => "finished",
+        "failed" => "failed",
+        "tool-running" | "model-outstanding" | "helper-outstanding" => "running",
+        "not-launched" => "not_started",
+        "runtime-ended" if !ok => "failed",
+        _ => "unknown",
+    }
+}
+
+/// `run_state`'s words for a run this process holds and has not seen end (`_RUN_LIVE`).
+const RUN_LIVE: [&str; 5] = [
+    "tool-running",
+    "model-outstanding",
+    "helper-outstanding",
+    "not-launched",
+    "no-event",
+];
+
+/// One execution as an item counts and words it (`_executions_of`'s row).
+pub(crate) struct Exec {
+    pub(crate) py: Py,
+    pub(crate) expectation: String,
+    pub(crate) state: &'static str,
+    pub(crate) actor: Option<String>,
+    pub(crate) key: (i64, f64),
+    /// `_run`: `run_state`'s own word, for a run that started.
+    pub(crate) run: Option<String>,
+    /// `_open`: open by the record's rule, or observed going.
+    pub(crate) open: bool,
+    pub(crate) started_at: Option<String>,
+}
+
+fn int_code(v: Option<&Py>) -> Py {
+    match v {
+        Some(Py::Int(d)) => Py::Int(d.clone()),
+        Some(Py::Bool(b)) => Py::Bool(*b),
+        _ => Py::None,
+    }
+}
+
+impl Ctx {
+    /// `_executions_of(ctx, exp_act, runtime, task)`: every run of ONE request (its own acts
+    /// only), each in the contract's words; a request nothing has run for is one `not_started` row.
+    pub(crate) fn executions_of(
+        &mut self,
+        rec: &mut Rec<'_, '_>,
+        exp: &Act,
+        task: &Py,
+        now: f64,
+    ) -> R<Vec<Exec>> {
+        use crate::resumption::status::closed_starts;
+        use mentis_ops::current_work::text::{clip, plain_line, sentences};
+        let own = crate::outcomes::own_acts(rec, &exp.id)?;
+        let key = |a: &Act| (a.seq, a.at);
+        let mut starts: Vec<&Act> = own.iter().filter(|a| a.is(STARTED)).collect();
+        starts.sort_by(|a, b| key(a).partial_cmp(&key(b)).unwrap_or(std::cmp::Ordering::Equal));
+        let ends: Vec<&Act> = own.iter().filter(|a| ENDS.contains(&a.act.as_str())).collect();
+        let mut by_key = ends.clone();
+        by_key.sort_by(|a, b| key(a).partial_cmp(&key(b)).unwrap_or(std::cmp::Ordering::Equal));
+        let mut end_of: std::collections::HashMap<&str, &Act> = std::collections::HashMap::new();
+        for e in &by_key {
+            if let Some(cause) = e.caused_by.as_deref().filter(|c| !c.is_empty()) {
+                end_of.entry(cause).or_insert(e);
+            }
+        }
+        let mut both = starts.clone();
+        both.extend(ends.iter().copied());
+        let closed = closed_starts(&both);
+        let last_end = by_key.last().copied();
+        let origin = match self.link(rec, exp.turn.as_deref(), exp.conversation.as_deref())? {
+            Some(link) => link,
+            None => Py::None,
+        };
+        let zone = crate::zone::HostZone;
+        let mut out = Vec::new();
+        for s in &starts {
+            let end = end_of.get(s.id.as_str()).copied();
+            let (run, words) = if end.is_none() && closed.contains(&s.id) {
+                (
+                    "superseded".to_owned(),
+                    "no end recorded; a later run on the same handle ended, so it is not open"
+                        .to_owned(),
+                )
+            } else {
+                let rs = mentis_ops::working::run_state(
+                    &crate::resumption::act_dict(s),
+                    end.map(crate::resumption::act_dict).as_ref(),
+                    None,
+                    now,
+                    &zone,
+                );
+                (
+                    rs.get("state").and_then(Py::as_str).unwrap_or("").to_owned(),
+                    rs.get("words").and_then(Py::as_str).unwrap_or("").to_owned(),
+                )
+            };
+            let state = exec_state(&run, false);
+            let summary = if state == "finished" {
+                let from_turn = match end {
+                    Some(end) if end.is(RETURNED) => {
+                        sentences(self.text(rec, end.turn.as_deref())?.as_deref(), 160)
+                    }
+                    _ => None,
+                };
+                from_turn.or_else(|| clip(Some(&words), 160))
+            } else if state == "failed"
+                && let Some(end) = end
+            {
+                let said = plain_line(end.because.as_deref())
+                    .unwrap_or_else(|| "failed; no reason recorded".into());
+                clip(Some(&said), 160)
+            } else {
+                clip(Some(&words), 160)
+            };
+            let code = match end {
+                Some(end) => int_code(end.detail_get("exit_code")?),
+                None => Py::None,
+            };
+            let open = end.is_none()
+                && !closed.contains(&s.id)
+                && (last_end.is_none_or(|e| key(s) > key(e)) || RUN_LIVE.contains(&run.as_str()));
+            let started_at = Some(iso(s.at));
+            out.push(Exec {
+                py: pyjson::dict([
+                    ("expectation", Py::str(&exp.id)),
+                    ("execution", Py::opt_str(s.execution.as_deref())),
+                    ("runtime", Py::opt_str(s.runtime.as_deref())),
+                    ("task", task.clone()),
+                    ("state", Py::str(state)),
+                    ("summary", Py::opt_str(summary.as_deref())),
+                    ("started_at", Py::opt_str(started_at.as_deref())),
+                    ("ended_at", iso_or_none(end.map(|e| e.at))),
+                    ("exit_code", code),
+                    ("origin", origin.clone()),
+                ]),
+                expectation: exp.id.clone(),
+                state,
+                actor: s.actor.clone(),
+                key: key(s),
+                run: Some(run),
+                open,
+                started_at,
+            });
+        }
+        // A FAILURE THAT ENDED NO RUN: delivery failed before anything started.
+        let started: std::collections::HashSet<&str> =
+            starts.iter().map(|s| s.id.as_str()).collect();
+        for e in &ends {
+            if e.caused_by.as_deref().is_some_and(|c| started.contains(c)) || !e.is(FAILED) {
+                continue;
+            }
+            let said = plain_line(e.because.as_deref())
+                .unwrap_or_else(|| "failed before it started".into());
+            out.push(Exec {
+                py: pyjson::dict([
+                    ("expectation", Py::str(&exp.id)),
+                    ("execution", Py::opt_str(e.execution.as_deref())),
+                    ("runtime", Py::opt_str(e.runtime.as_deref())),
+                    ("task", task.clone()),
+                    ("state", Py::str("failed")),
+                    ("summary", Py::opt_str(clip(Some(&said), 160).as_deref())),
+                    ("started_at", Py::None),
+                    ("ended_at", Py::str(iso(e.at))),
+                    ("exit_code", int_code(e.detail_get("exit_code")?)),
+                    ("origin", origin.clone()),
+                ]),
+                expectation: exp.id.clone(),
+                state: "failed",
+                actor: e.actor.clone(),
+                key: key(e),
+                run: None,
+                open: false,
+                started_at: None,
+            });
+        }
+        if out.is_empty() && !own.iter().any(|a| a.is("expectation-met")) {
+            out.push(Exec {
+                py: pyjson::dict([
+                    ("expectation", Py::str(&exp.id)),
+                    ("execution", Py::None),
+                    ("runtime", Py::None),
+                    ("task", task.clone()),
+                    ("state", Py::str("not_started")),
+                    ("summary", Py::None),
+                    ("started_at", Py::None),
+                    ("ended_at", Py::None),
+                    ("exit_code", Py::None),
+                    ("origin", origin.clone()),
+                ]),
+                expectation: exp.id.clone(),
+                state: "not_started",
+                actor: None,
+                key: key(exp),
+                run: None,
+                open: false,
+                started_at: None,
+            });
+        }
+        Ok(out)
+    }
+}
+
+/// `EXEC_STATES`, and `_counts(execs)`.
+pub(crate) fn counts(execs: &[Exec]) -> Py {
+    let mut c = [0i64; 5];
+    for e in execs {
+        let i = match e.state {
+            "finished" => 0,
+            "failed" => 1,
+            "running" => 2,
+            "not_started" => 3,
+            _ => 4,
+        };
+        c[i] += 1;
+    }
+    pyjson::dict([
+        ("finished", Py::int(c[0])),
+        ("failed", Py::int(c[1])),
+        ("running", Py::int(c[2])),
+        ("not_started", Py::int(c[3])),
+        ("unknown", Py::int(c[4])),
+        ("total", Py::int(execs.len())),
+    ])
+}
+
+const STARTED: &str = "execution-started";
+const RETURNED: &str = "result-returned";
+const FAILED: &str = "delivery-failed";
+const ENDS: [&str; 3] = ["result-returned", "delivery-failed", "result-recovered"];
