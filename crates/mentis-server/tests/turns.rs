@@ -3802,6 +3802,57 @@ fn fill_steps(ids: &Value) -> Vec<Value> {
     step(&plain, op, json!({"post": f("away"), "block": "plan"}));
     step(&plain, op, json!({"post": "ent-ffffffffffff", "block": "focus"}));
     step(&none, op, json!({"post": timer, "block": "focus"}));
+
+    // Marks, on the owner's direction: the request this run carries names the timer exactly.
+    let tm = grant(&s("coach"), "E-tm", Some(&f("directed")), &c1);
+    let tm2 = grant(&s("coach"), "E-tm2", Some(&f("directed")), &c1);
+    let bare = grant(&s("coach"), "E-bare", Some(&f("undirected")), &c1);
+    let iso = |at: f64| {
+        let t = at as i64;
+        let (d, r) = (t.div_euclid(86_400), t.rem_euclid(86_400));
+        // 2026-11-18 is day 20775 since the epoch; the seed's clock never leaves it.
+        assert_eq!(d, 20775, "the fills' clock stays on 2026-11-18");
+        format!("2026-11-18T{:02}:{:02}:{:02}Z", r / 3600, r % 3600 / 60, r % 60)
+    };
+    let mk = |action: &str| json!({"post": timer, "block": "focus", "action": action});
+    // Refused: no carried request (lineage), a request not of the owner, one naming the timer by
+    // a bare word, a block that is not a timer, a timer the request does not name, an action
+    // that is none, a time on a start, a replaced mark on a start.
+    step(&none, op, mk("start"));
+    step(&found, op, mk("start"));
+    step(&bare, op, mk("start"));
+    step(&tm, op, json!({"post": plan, "block": "plan", "action": "start"}));
+    step(&tm, op, json!({"post": f("bare_timer"), "block": "idle", "action": "start"}));
+    step(&tm, op, mk("pause"));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "start", "at": iso(T0)}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "box-end", "replaces": f("first_stop")}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "start", "run": f("first_start")}));
+    // A second start while the owner's run goes is kept with its problem; box-end and continue
+    // belong to the run going now; a continue naming another run is refused.
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "start", "op_key": "tm1"}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "start", "op_key": "tm1"}));
+    step(&tm, op, mk("box-end"));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "continue", "run": f("first_start")}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "continue", "reason": "  still at it "}));
+    // Stops: a correction of the first run's stop needs its time, between its start and the next
+    // start; then the run going now; then nothing is.
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "stop", "run": f("first_start")}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "stop", "replaces": [f("first_stop")]}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "stop", "replaces": [f("first_stop")], "at": iso(T0 - 1000.0)}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "stop", "replaces": [f("first_stop")], "at": iso(T0 - 8000.0)}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "stop", "replaces": [f("first_stop")], "at": "yesterday"}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "stop", "replaces": [f("first_stop")], "at": "2026-11-18T10:00:00"}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "stop", "replaces": [f("first_stop")],
+                         "at": iso(T0 - 4000.0), "reason": "I stopped earlier", "op_key": "tm2"}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "stop", "replaces": [f("first_stop")],
+                         "at": iso(T0 - 3900.0)}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "stop", "run": "ent-ffffffffffff"}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "stop", "op_key": "tm3"}));
+    step(&tm, op, mk("stop"));
+    step(&tm, op, mk("box-end"));
+    step(&tm, op, json!({"post": timer, "block": "focus"}));
+    // Another run under the same request: the owner's direction ended with the first.
+    step(&tm2, op, mk("start"));
     out
 }
 

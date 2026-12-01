@@ -695,22 +695,12 @@ def seed(root, disputed=False):
 
 #: The fills' block: a text field that is required, a number with bounds, a checkbox; and a
 #: block with errors, which nothing can be filled in.
-PLAN = ("Plan it.
-
-```form version=1 name=plan
-"
-        "when: text \"When?\" required
-"
-        "count: number \"How many?\" min=1 max=5
-"
-        "ok: checkbox \"OK?\"
-```
-
-"
-        "```form version=1 name=broken
-"
-        "kind: choice \"Which?\" options=a,b
-```")
+PLAN = ("Plan it.\n\n```form version=1 name=plan\n"
+        "when: text \"When?\" required\n"
+        "count: number \"How many?\" min=1 max=5\n"
+        "ok: checkbox \"OK?\"\n```\n\n"
+        "```form version=1 name=broken\n"
+        "kind: choice \"Which?\" options=a,b\n```")
 
 
 def _fills(cv, c1, c2, owner, coach, builder):
@@ -731,16 +721,25 @@ def _fills(cv, c1, c2, owner, coach, builder):
     versions.delete(cv, gone, by=coach, because="not needed")
     away = cv.say(c2, coach, [text(PLAN)])
     timer = cv.say(c1, owner, [text(
-        f'```timer version=1 name=focus title="Deep work" box=25m break=5m about={c1}
-```')])
-    timers.mark(cv, timer, "focus", action="start", by=owner, now=T0 - 7200)
-    timers.mark(cv, timer, "focus", action="stop", by=owner, now=T0 - 3600)
+        f'```timer version=1 name=focus title="Deep work" box=25m break=5m about={c1}\n```')])
+    first_start = timers.mark(cv, timer, "focus", action="start", by=owner,
+                              now=T0 - 7200)["mark"]
+    first_stop = timers.mark(cv, timer, "focus", action="stop", by=owner,
+                             now=T0 - 3600)["mark"]
     timers.mark(cv, timer, "focus", action="start", by=owner, now=T0 - 1500)
-    bare_timer = cv.say(c1, coach, [text('```timer version=1 name=idle
-```')])
+    bare_timer = cv.say(c1, coach, [text('```timer version=1 name=idle\n```')])
+    # The owner's direction (R1): a request of @Coach naming the timer exactly, its run started;
+    # and one naming it only by a bare word.
+    said = cv.say(c1, owner, [text(f"@Coach please run {timer}#focus while you work")])
+    directed = cv.expect(said, of=coach, kind="result", by=owner)
+    cv.record_act(actor=coach, act="execution-started", conversation=c1, turn=said,
+                  execution="E-tm", runtime="claude", caused_by=directed)
+    bare = cv.say(c1, owner, [text("@Coach please start the focus timer")])
+    undirected = cv.expect(bare, of=coach, kind="result", by=owner)
     return {"plan": plan, "plan_set": plan_set, "first": first, "builder_own": builder_own,
             "edited": edited, "gone": gone, "gone_set": gone_set, "away": away,
-            "timer": timer, "bare_timer": bare_timer}
+            "timer": timer, "bare_timer": bare_timer, "first_start": first_start,
+            "first_stop": first_stop, "directed": directed, "undirected": undirected}
 
 
 def door(surface, corpus, op, args, grant):
