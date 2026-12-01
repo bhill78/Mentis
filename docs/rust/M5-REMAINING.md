@@ -317,3 +317,18 @@ and the `consent-set` rows equal Python's).
 `_replies_to(None)`), so a turnless decision reads as "answered" once its responder has replied anywhere. Native forwards it
 (`brief`, `work_overview`). Porting it faithfully is history-sized; changing it changes what Needs You shows. Owner decision:
 what should Needs You show for a turnless request? Not a lane task until decided.
+
+## Final state (lane completion, 2026-12-01)
+
+Every mandatory core shape in §§1-7 is native with oracle parity, EXPLAIN-indexed reads and tenfold guards, except the
+forwards the coordinator DECIDED on 2026-12-01 16:20 (they stay forwards, declared, not oversights):
+
+| Forward | Disposition |
+| --- | --- |
+| Object references (`objectref.refusal`) in a post; a reply to a non-Turn (§1.3) | Declared forward (coordinator decision 3). Python-free core answers 503 "unavailable". |
+| Window `topic=` combined with `window=thread|ids` (§2) | Skipped by decision 3; forwards. |
+| `expectation_states` of a turnless request (`brief`, `work_overview`) | Open owner decision (section above); forwards until decided. |
+| Staged parts with extra fields, unreadable claimed media types, posts carrying a worker grant (§1.3) | Declared forwards (Python observes the writing run / mature media sniffing). |
+| Restored/retracted-version recall and `_turn_line`-rendered words in `find` (§4) | Known recall gaps, not new, same at every needle length. |
+
+`find` now covers 1-2 character needles natively through migration 0008 (`entry_gram`), erasure-gated.
