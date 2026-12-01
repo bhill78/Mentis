@@ -47,7 +47,7 @@ fn read_error(error: impl std::fmt::Display) -> Refused {
 }
 
 /// What this process holds of the run (`agents_runs().get(run)`).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Held {
     pub held: bool,
     pub ended: bool,
@@ -313,10 +313,20 @@ fn consent_of(writer: &Writer, root: &Path, run: &str) -> Result<Py, Refused> {
     let (run_id, root) = (run.to_owned(), root.to_owned());
     writer
         .run(move |tx| {
-            let start = {
-                let mut rec = Rec::new(tx, &root);
-                rec.act(Some(&run_id)).map_err(rd)?
-            };
+            const START: &str = concat!(
+                "SELECT ",
+                mentis_ops::act_columns!(),
+                " FROM operational WHERE id = ?1 AND act = 'execution-started' LIMIT 1"
+            );
+            let mut start = None;
+            tx.query(
+                START,
+                &[mentis_record::Param::Text(&run_id)],
+                &mut |row| {
+                    start = Some(mentis_ops::acts::Act::read(row, 0)?);
+                    Ok(mentis_record::Flow::Stop)
+                },
+            )?;
             let Some(start) = start else {
                 return Ok(Py::None);
             };
@@ -421,11 +431,9 @@ fn read(writer: &Writer, root: &Path, run: &str) -> Result<Read, Refused> {
                     ("id", Py::str(act.id.as_str())),
                     ("at", Py::Float(act.at)),
                 ]);
-                if let Ok(stored) = act.detail() {
-                    if let Some(Py::Dict(fields)) = pyjson::loads(stored.text()) {
-                        for (key, value) in fields {
-                            row.set(&key, value);
-                        }
+                if let Py::Dict(fields) = &act.detail {
+                    for (key, value) in fields {
+                        row.set(key, value.clone());
                     }
                 }
                 operations.push(row);
@@ -437,11 +445,7 @@ fn read(writer: &Writer, root: &Path, run: &str) -> Result<Read, Refused> {
             });
             let halting = !ended && acts.iter().any(|act| act.is(RESTART_ASKED));
             let start_detail = match &start {
-                Some(act) => act
-                    .detail()
-                    .ok()
-                    .and_then(|stored| pyjson::loads(stored.text()))
-                    .unwrap_or(Py::None),
+                Some(act) => act.detail.clone(),
                 None => Py::None,
             };
             let ack = start_detail
