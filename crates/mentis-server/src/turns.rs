@@ -769,6 +769,8 @@ struct Claimed {
     summary: String,
     evidence: Vec<String>,
     owner_wait: Option<String>,
+    /// `decision_approval.normalize`d.
+    approval: Option<Py>,
     extra: Vec<(String, String)>,
 }
 
@@ -811,8 +813,12 @@ fn claimed_result(value: Option<&Py>) -> R<Option<&'static str>> {
 
 /// `completion.normalize(given, default_result=..)` of `respond`'s own `outcome`: the claim, or
 /// `None` where it names no result. Unknown keys are kept apart under `extra`, as Python keeps
-/// them. An approval, and a value Python would spell with `str()`, forward.
-fn claimed_by_argument(given: Option<&Py>, fulfils: bool) -> R<Option<Claimed>> {
+/// them. `Err` is an approval `decision_approval.normalize` refuses. A value Python would spell
+/// with `str()` forwards.
+fn claimed_by_argument(
+    given: Option<&Py>,
+    fulfils: bool,
+) -> R<Result<Option<Claimed>, crate::decisions::Invalid>> {
     let empty = Py::Dict(Vec::new());
     let outcome = match given {
         Some(d) if d.is_dict() => d,
@@ -821,9 +827,6 @@ fn claimed_by_argument(given: Option<&Py>, fulfils: bool) -> R<Option<Claimed>> 
     let Py::Dict(fields) = outcome else {
         return fwd("an outcome that isn't an object");
     };
-    if outcome.get("approval").is_some() {
-        return fwd("an outcome with an approval (decision_approval)");
-    }
     // `{str(k)[:40]: one_line(v, 300) ...}`, then `outcome["extra"]`'s own, in insertion order (a
     // key met again keeps its place and takes the later value), then the first ten.
     let mut extra: Vec<(String, String)> = Vec::new();
@@ -866,7 +869,14 @@ fn claimed_by_argument(given: Option<&Py>, fulfils: bool) -> R<Option<Claimed>> 
     let result = match claimed_result(outcome.get("result"))? {
         Some(result) => result,
         None if fulfils => "met",
-        None => return Ok(None),
+        None => return Ok(Ok(None)),
+    };
+    let approval = match outcome.get("approval") {
+        None => None,
+        Some(raw) => match crate::decisions::normalize_approval(raw)? {
+            Ok(approval) => Some(approval),
+            Err(invalid) => return Ok(Err(invalid)),
+        },
     };
     let line = |value: Option<&Py>, limit: usize| -> R<String> {
         match value {
@@ -900,13 +910,14 @@ fn claimed_by_argument(given: Option<&Py>, fulfils: bool) -> R<Option<Claimed>> 
         Some(v) if v.truthy() => Some(line(Some(v), 1000)?),
         _ => None,
     };
-    Ok(Some(Claimed {
+    Ok(Ok(Some(Claimed {
         result,
         summary: line(outcome.get("summary"), 1000)?,
         evidence,
         owner_wait,
+        approval,
         extra,
-    }))
+    })))
 }
 
 /// What a reply's claim adds to its Turn and its `turn-said`, and the claim itself.
@@ -936,10 +947,23 @@ fn reply_claim(
 ) -> R<Result<ReplyClaim, Answer>> {
     let fulfils = args.get("fulfils").is_some_and(Py::truthy);
     if args.get("outcome").is_some_and(|o| *o != Py::None) || fulfils {
-        let Some(claimed) = claimed_by_argument(args.get("outcome"), fulfils)? else {
-            return Ok(Err(plain_refusal(
-                "`outcome.result` is met, partly or not-met".into(),
-            )));
+        let claimed = match claimed_by_argument(args.get("outcome"), fulfils)? {
+            Ok(Some(claimed)) => claimed,
+            Ok(None) => {
+                return Ok(Err(plain_refusal(
+                    "`outcome.result` is met, partly or not-met".into(),
+                )));
+            }
+            // The route's answer to the `ValueError` it raises, with nothing written.
+            Err(invalid) => {
+                return Ok(Err(Answer {
+                    status: 400,
+                    body: pyjson::dict([
+                        ("error", Py::str(invalid.why)),
+                        ("kind", Py::str("InvalidDecision")),
+                    ]),
+                }));
+            }
         };
         if fulfils && claimed.result != "met" {
             return Ok(Err(plain_refusal(
@@ -963,14 +987,6 @@ fn reply_claim(
             spans: None,
         }));
     }
-    // A block's words are clipped to one printable line by Python's own tables: a reply holding
-    // anything those would drop is read there.
-    if text
-        .chars()
-        .any(|c| !(c == '\n' || c == '\r' || c == '\t' || mentis_record::pyunicode::isprintable(c)))
-    {
-        return fwd("an outcome block beside text Python's tables clip");
-    }
     let seen = crate::mars::outcome::inspect(text);
     if let Some(unclaimed) = seen.unclaimed {
         return Ok(Ok(ReplyClaim {
@@ -991,9 +1007,6 @@ fn reply_claim(
             spans: None,
         }));
     };
-    if got.approval.is_some() {
-        return fwd("an outcome block presenting work for approval (decision_approval.bind)");
-    }
     let result = match got.result.as_str() {
         "met" => "met",
         "partly" => "partly",
@@ -1034,6 +1047,7 @@ fn reply_claim(
             summary: got.summary,
             evidence: got.evidence,
             owner_wait: got.owner_wait,
+            approval: got.approval,
             extra: got.extra.into_iter().collect(),
         }),
         unclaimed: None,
@@ -1072,6 +1086,24 @@ fn claim_with_reply(
         }
     };
     let (because, result_kind) = (said("because")?, said("result_kind")?);
+    // `decision_approval.bind`, first in the claim's write. A refused one leaves the claim
+    // standing, with why.
+    let mut bound = None;
+    let mut refused = None;
+    if let Some(approval) = &claimed.approval {
+        let asking = crate::decisions::Asking {
+            request: parent,
+            actor,
+            execution: Some(execution),
+            runtime: grant.runtime.as_deref(),
+            reply_turn: Some(turn),
+        };
+        let (now, new_id) = (world.now, &mut *world.new_id);
+        match crate::decisions::bind_approval(rec, approval, &asking, now, new_id)? {
+            Ok(got) => bound = Some(got),
+            Err(invalid) => refused = Some(invalid),
+        }
+    }
     rec.forget();
     let mut detail = pyjson::dict([("result", Py::str(claimed.result))]);
     let mut continuation = Py::None;
@@ -1089,6 +1121,19 @@ fn claim_with_reply(
     }
     if let Some(wait) = &claimed.owner_wait {
         detail.set("owner_wait", Py::str(wait));
+    }
+    if let Some(bound) = &bound {
+        bound.keep(&mut detail);
+    }
+    let diagnostic = refused.as_ref().map(|invalid| {
+        pyjson::dict([
+            ("kind", Py::str("bad-approval")),
+            ("why", Py::str(&invalid.why)),
+            ("problems", invalid.problems.clone()),
+        ])
+    });
+    if let Some(diagnostic) = &diagnostic {
+        detail.set("outcome_unclaimed", diagnostic.clone());
     }
     detail.set("summary", Py::str(&claimed.summary));
     detail.set("evidence", Py::List(claimed.evidence.iter().map(Py::str).collect()));
@@ -1128,6 +1173,9 @@ fn claim_with_reply(
                 None,
                 world.now,
             )?;
+            if let Some(invalid) = &refused {
+                reasons.insert(0, format!("approval refused: {}", invalid.why));
+            }
         }
     }
     let summary_or = if claimed.summary.is_empty() {
@@ -1221,6 +1269,9 @@ fn claim_with_reply(
         )
     };
     body.set("claim", Py::str(&claim));
+    if let Some(diagnostic) = diagnostic {
+        body.set("outcome_unclaimed", diagnostic);
+    }
     body.set("reconciled", reconciled);
     // `expectation-met` is reconciliation's to write, when the run ends.
     body.set("fulfilled_by", Py::None);
@@ -2065,7 +2116,8 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
         // WORK WAITING ON AN UNANSWERED DECISION IS NOT ANSWERED WORK, nor is work waiting for
         // input the owner has not marked ready: marking it met is what makes it unanswerable.
         let (decisions, inputs) = crate::resumption::open_asks(rec, &parent)?;
-        if !decisions.is_empty() {
+        // (Work presented for approval asks the decision it waits on.)
+        if !decisions.is_empty() && said.claimed.as_ref().is_none_or(|c| c.approval.is_none()) {
             return Ok(plain_refusal(format!(
                 "this work is waiting on a decision you asked for and nobody has answered yet \
                  ({}), so it cannot be recorded as answered. Marking it met is what stops the \

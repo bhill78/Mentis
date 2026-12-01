@@ -12,7 +12,8 @@
 //! **Forwarded, decided before the job's commit** (the job rolls back, so nothing of it stays):
 //! - a claim short of met (`partial`, `abandoned`, `blocked`, `failed`): its continuation and the
 //!   adopted material `knowledge.considered` finds for its words are Python's (M5);
-//! - `approval` (`decision_approval.bind`);
+//! - an `approval` (the decision it asks holds the claim, which this reconciliation does not
+//!   record);
 //! - work the reconciliation rules would hold or annotate: a run, a delegation, a wait on a child,
 //!   a decision, an input, awaited or detached work, a review its Workflow requires, an
 //!   effectiveness evaluation (`_rules`; M4 reads runs);

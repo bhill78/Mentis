@@ -25,12 +25,11 @@
 
 use mentis_record::pyjson::{self, Py};
 use mentis_record::pyunicode;
-use mentis_record::write::ActRecord;
 use sha2::{Digest, Sha256};
 
 use crate::artifacts::{Act, Grant, R, Rec, fwd, repr, under_refused};
 use crate::leases::{Answer, is_py_space, plain_refusal};
-use crate::turns::{CONTRIBUTION, EXPECTATION, World, act, owner, who};
+use crate::turns::{CONTRIBUTION, EXPECTATION, World, act, act_at, owner, who};
 
 const DECISION_FORM: &str = "decision-form";
 const DECISION_REQUESTED: &str = "decision-requested";
@@ -785,281 +784,561 @@ fn validate_batch(args: &Py) -> R<Result<Vec<Py>, Vec<Problem>>> {
     })
 }
 
-/// Normalize an outcome claim's explicit approval descriptor without consulting the record.
-/// This is `decision_approval.normalize`: binding the normalized descriptor to an existing or
-/// newly-created Needs You form remains a separate, transactional step.
-pub(crate) fn normalize_approval(raw: &Py) -> Result<Py, String> {
-    let Py::Dict(fields) = raw else {
-        return Err("approval.mode: use_existing_or_create_not_artifact_shorthand".into());
-    };
-    let Some(mode @ ("existing" | "create")) = raw.get("mode").and_then(Py::as_str) else {
-        return Err("approval.mode: use_existing_or_create_not_artifact_shorthand".into());
+/// `str(InvalidDecision(problems))`, and the problems as a refused claim keeps them.
+pub(crate) struct Invalid {
+    pub(crate) why: String,
+    pub(crate) problems: Py,
+}
+
+impl Invalid {
+    fn of(problems: &[Problem]) -> Invalid {
+        Invalid {
+            why: invalid_words(problems),
+            problems: Py::List(
+                problems
+                    .iter()
+                    .map(|p| {
+                        pyjson::dict([
+                            ("path", Py::str(&p.path)),
+                            ("code", Py::str(&p.code)),
+                        ])
+                    })
+                    .collect(),
+            ),
+        }
+    }
+
+    fn at(path: impl Into<String>, code: &str) -> Invalid {
+        Invalid::of(&[Problem {
+            path: path.into(),
+            code: code.into(),
+        }])
+    }
+}
+
+/// `decision_approval.normalize`: an outcome claim's explicit approval descriptor, without
+/// consulting the record.
+pub(crate) fn normalize_approval(raw: &Py) -> R<Result<Py, Invalid>> {
+    let mode = raw.get("mode").and_then(Py::as_str);
+    let (Py::Dict(fields), Some(mode @ ("existing" | "create"))) = (raw, mode) else {
+        return Ok(Err(Invalid::at(
+            "approval.mode",
+            "use_existing_or_create_not_artifact_shorthand",
+        )));
     };
     let allowed: &[&str] = if mode == "existing" {
         &["mode", "questions", "form"]
     } else {
         &["mode", "questions", "because"]
     };
-    if let Some((key, _)) = fields
+    let mut unknown = fields
         .iter()
-        .find(|(key, _)| !allowed.contains(&key.as_str()))
-    {
-        return Err(format!("approval.{key}: unknown_key"));
+        .filter(|(key, _)| !allowed.contains(&key.as_str()));
+    if let Some((key, _)) = unknown.next() {
+        if unknown.next().is_some() {
+            return fwd("several unknown approval keys, which Python lists in a set's order");
+        }
+        return Ok(Err(Invalid::at(format!("approval.{key}"), "unknown_key")));
     }
     if mode == "create" {
         let mut args = raw.clone();
         if let Py::Dict(fields) = &mut args {
             fields.retain(|(key, _)| key != "mode");
         }
-        let questions = validate_batch(&args)
-            .map_err(|_| "approval.questions: invalid_descriptor".to_owned())?
-            .map_err(|problems| {
-                problems
+        return Ok(match validate_batch(&args)? {
+            Ok(questions) => Ok(pyjson::dict([
+                ("mode", Py::str("create")),
+                ("questions", Py::List(questions)),
+            ])),
+            Err(problems) => Err(Invalid::of(
+                &problems
                     .into_iter()
-                    .map(|problem| format!("approval.{}: {}", problem.path, problem.code))
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            })?;
-        return Ok(pyjson::dict([
-            ("mode", Py::str("create")),
-            ("questions", Py::List(questions)),
-        ]));
+                    .map(|p| Problem {
+                        path: format!("approval.{}", p.path),
+                        code: p.code,
+                    })
+                    .collect::<Vec<_>>(),
+            )),
+        });
     }
     let Some(form) = raw
         .get("form")
         .and_then(Py::as_str)
         .filter(|form| form.starts_with("opr-"))
     else {
-        return Err("approval.form: form_identity_required".into());
+        return Ok(Err(Invalid::at("approval.form", "form_identity_required")));
     };
-    let Some(Py::List(questions)) = raw.get("questions") else {
-        return Err("approval.questions: exact_unique_question_ids_required".into());
+    let questions = raw.get("questions").and_then(Py::as_list).filter(|qs| {
+        (1..=QUESTIONS_MAX).contains(&qs.len())
+            && qs
+                .iter()
+                .all(|q| q.as_str().is_some_and(|q| q.starts_with("opr-")))
+            && !qs.iter().enumerate().any(|(at, q)| qs[..at].contains(q))
+    });
+    let Some(questions) = questions else {
+        return Ok(Err(Invalid::at(
+            "approval.questions",
+            "exact_unique_question_ids_required",
+        )));
     };
-    if !(1..=20).contains(&questions.len())
-        || questions.iter().any(|question| {
-            question
-                .as_str()
-                .is_none_or(|question| !question.starts_with("opr-"))
-        })
-        || questions
-            .iter()
-            .enumerate()
-            .any(|(at, question)| questions[..at].iter().any(|prior| prior == question))
-    {
-        return Err("approval.questions: exact_unique_question_ids_required".into());
-    }
-    Ok(pyjson::dict([
+    Ok(Ok(pyjson::dict([
         ("mode", Py::str("existing")),
         ("form", Py::str(form)),
-        ("questions", Py::List(questions.clone())),
-    ]))
+        ("questions", Py::List(questions.to_vec())),
+    ])))
 }
 
-/// Bind a normalized `mode=create` outcome approval to the exact checked result post. The caller
-/// owns the surrounding writer transaction, so the form, questions, request act and eventual
-/// claim either all commit or none do.
-#[allow(clippy::too_many_arguments, reason = "the checked claim identity")]
-pub(crate) fn bind_outcome_approval(
+/// Whose claim an approval is bound for, and the post that presents the work.
+pub(crate) struct Asking<'a> {
+    pub(crate) request: &'a str,
+    pub(crate) actor: &'a str,
+    pub(crate) execution: Option<&'a str>,
+    pub(crate) runtime: Option<&'a str>,
+    pub(crate) reply_turn: Option<&'a str>,
+}
+
+/// What a claim keeps of its approval: the form, the exact questions and, for questions this
+/// claim asked, the digest of their descriptors.
+pub(crate) struct Bound {
+    pub(crate) form: Py,
+    pub(crate) questions: Py,
+    pub(crate) digest: Option<Py>,
+}
+
+impl Bound {
+    /// The claim's `approval`, `approval_questions` and `approval_digest`.
+    pub(crate) fn keep(&self, detail: &mut Py) {
+        detail.set("approval", self.form.clone());
+        detail.set("approval_questions", self.questions.clone());
+        if let Some(digest) = &self.digest {
+            detail.set("approval_digest", digest.clone());
+        }
+    }
+}
+
+/// One question of a form, as `decision_form` reads it.
+struct Drawn {
+    expectation: String,
+    index: i64,
+    of: Option<String>,
+    open: bool,
+    complete: bool,
+}
+
+/// `cv.decision_form(form)`, as far as binding an approval reads it.
+struct View {
+    act: Act,
+    post: Option<String>,
+    questions: Vec<Drawn>,
+}
+
+impl View {
+    fn closed(&self) -> bool {
+        !self.questions.is_empty() && !self.questions.iter().any(|q| q.open)
+    }
+}
+
+fn form_view(rec: &mut Rec<'_, '_>, form: &str) -> R<Option<View>> {
+    let Some(act) = rec.act(Some(form))?.filter(|a| a.is(DECISION_FORM)) else {
+        return Ok(None);
+    };
+    let Some(request) = act.caused_by.clone().filter(|c| !c.is_empty()) else {
+        return fwd("a decision form asked under no request");
+    };
+    let mut found: Vec<(i64, String)> = Vec::new();
+    for a in rec.children(&request)? {
+        if !a.is(EXPECTATION) || a.detail_get("form")?.and_then(Py::as_str) != Some(form) {
+            continue;
+        }
+        let index = match a.detail_get("index")? {
+            None => 0,
+            Some(Py::Int(index)) => match index.parse::<i64>() {
+                Ok(index) => index,
+                Err(_) => return fwd("a question index too large"),
+            },
+            Some(_) => return fwd("a question index that isn't a whole number"),
+        };
+        found.push((index, a.id.clone()));
+    }
+    found.sort_by_key(|(index, _)| *index);
+    let states = crate::resumption::status::full_states(
+        rec,
+        found.iter().map(|(_, id)| id.clone()).collect(),
+    )?;
+    let mut questions = Vec::new();
+    for (index, id) in found {
+        let Some(state) = states.get(&id) else {
+            return fwd("a form question without a state");
+        };
+        questions.push(Drawn {
+            expectation: id,
+            index,
+            of: state.expected_of.clone(),
+            open: !state.response_present,
+            complete: state
+                .presentation_fields
+                .as_ref()
+                .is_some_and(|f| f.presentation_status.state == "complete"),
+        });
+    }
+    let post = match act.turn.clone().filter(|t| !t.is_empty()) {
+        Some(turn) => Some(turn),
+        None => rec
+            .children(form)?
+            .into_iter()
+            .filter(|a| a.is(DECISION_FORM_ATTACHED))
+            .find_map(|a| a.turn.filter(|t| !t.is_empty())),
+    };
+    Ok(Some(View {
+        act,
+        post,
+        questions,
+    }))
+}
+
+/// `check_questions`: every question the owner's, asked for this request's requester; and each
+/// one named there, with a complete presentation.
+fn check_questions(
     rec: &mut Rec<'_, '_>,
-    normalized: &Py,
-    request: &str,
-    actor: &str,
-    execution: &str,
-    runtime: &str,
-    conversation: &str,
-    reply_turn: &str,
+    form: &View,
+    owner: Option<&str>,
+    requested_by: Option<&str>,
+    named: Option<&[Py]>,
+) -> R<Option<Invalid>> {
+    let mismatch = || Some(Invalid::at("approval.form", "owner_requester_mismatch"));
+    if form.questions.is_empty() {
+        return Ok(mismatch());
+    }
+    for q in &form.questions {
+        let requester = match rec.act(Some(&q.expectation))? {
+            Some(a) => match a.detail_get("requester")? {
+                None | Some(Py::None) => None,
+                Some(Py::Str(who)) => Some(who.clone()),
+                Some(_) => return Ok(mismatch()),
+            },
+            None => return fwd("a form question the record doesn't hold"),
+        };
+        if q.of.as_deref() != owner || requester.as_deref() != requested_by {
+            return Ok(mismatch());
+        }
+    }
+    for (i, id) in named.unwrap_or_default().iter().enumerate() {
+        let path = || format!("approval.questions[{i}]");
+        match form
+            .questions
+            .iter()
+            .find(|q| Some(q.expectation.as_str()) == id.as_str())
+        {
+            None => return Ok(Some(Invalid::at(path(), "not_in_named_form"))),
+            Some(q) if !q.complete => {
+                return Ok(Some(Invalid::at(path(), "complete_presentation_required")));
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(None)
+}
+
+/// `json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))`'s digest.
+fn approval_digest(normalized: &Py) -> String {
+    Sha256::digest(crate::mars::managed::canonical(normalized).as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// `decision_approval.bind`: a normalized approval bound to an existing form of the carried
+/// request, or asked on the checked result post. Inside the claim's own writer transaction, so
+/// the form, its questions and the claim all commit or none do. `Err` is the `InvalidDecision`
+/// Python raises, with nothing written here.
+pub(crate) fn bind_approval(
+    rec: &mut Rec<'_, '_>,
+    approval: &Py,
+    asking: &Asking<'_>,
     now: f64,
     new_id: &mut dyn FnMut(&str) -> String,
-) -> R<Py> {
-    if normalized.get("mode").and_then(Py::as_str) == Some("existing") {
-        let Some(form_id) = normalized.get("form").and_then(Py::as_str) else {
-            return fwd("an existing approval without a form identity");
-        };
-        let Some(form) = rec.act(Some(form_id))? else {
-            return fwd("an existing approval form the record doesn't hold");
-        };
-        if !form.is(DECISION_FORM)
-            || form.caused_by.as_deref() != Some(request)
-            || form.detail_get("permission")?.is_some_and(Py::truthy)
-            || form.detail_get("from_prose")?.is_some_and(Py::truthy)
-        {
-            return fwd("an existing approval that is not an ordinary form of this request");
-        }
-        let Some(parent) = rec.expectation(Some(request))? else {
-            return fwd("an approval for something that isn't a request");
-        };
-        let requested_by = parent.actor.clone();
-        let owner = owner(rec)?.or_else(|| requested_by.clone());
-        let Some(Py::List(questions)) = normalized.get("questions") else {
-            return fwd("an existing approval without exact question identities");
-        };
-        for question_id in questions.iter().filter_map(Py::as_str) {
-            let Some(question) = rec.act(Some(question_id))? else {
-                return fwd("an approval question the record doesn't hold");
-            };
-            if !question.is(EXPECTATION)
-                || question.caused_by.as_deref() != Some(request)
-                || question.detail_get("form")?.and_then(Py::as_str) != Some(form_id)
-                || question.detail_get("requester")?.and_then(Py::as_str)
-                    != requested_by.as_deref()
-                || owner.as_deref().is_some_and(|owner| {
-                    question.about_first().ok().flatten().and_then(Py::as_str) != Some(owner)
-                })
-            {
-                return fwd("an approval question that does not belong to the named form and owner");
-            }
-            let because = question.because.as_deref().unwrap_or(OWED_BECAUSE);
-            if presentation_status(&question.detail, because)?
-                .get("state")
-                .and_then(Py::as_str)
-                != Some("complete")
-            {
-                return fwd("an approval question without a complete presentation");
-            }
-        }
-        return Ok(pyjson::dict([
-            ("form", Py::str(form_id)),
-            ("questions", Py::List(questions.clone())),
-        ]));
-    }
-    if normalized.get("mode").and_then(Py::as_str) != Some("create") {
-        return fwd("an approval without a supported mode");
-    }
-    let Some(Py::List(questions)) = normalized.get("questions") else {
-        return fwd("a normalized approval without questions");
-    };
-    let Some(parent) = rec.expectation(Some(request))? else {
+) -> R<Result<Bound, Invalid>> {
+    rec.forget();
+    let request = asking.request;
+    let states = crate::resumption::status::full_states(rec, vec![request.to_owned()])?;
+    let Some(state) = states.get(request) else {
         return fwd("an approval for something that isn't a request");
     };
-    let requested_by = parent.actor.clone();
-    let of = owner(rec)?.or_else(|| requested_by.clone());
-    let form = new_id("opr");
-    rec.tx.append_act(&ActRecord {
-        id: form.clone(),
-        at: now,
-        actor: actor.into(),
-        act: DECISION_FORM.into(),
-        conversation: Some(conversation.into()),
-        turn: Some(reply_turn.into()),
-        execution: Some(execution.into()),
-        runtime: Some(runtime.into()),
-        caused_by: Some(request.into()),
-        because: Some(
-            normalized
-                .get("because")
-                .and_then(Py::as_str)
-                .unwrap_or("decisions only the owner can make")
-                .into(),
-        ),
-        about: Some(Py::List(Vec::new())),
-        detail: Some(pyjson::dict([
-            ("questions", Py::int(questions.len())),
-            ("on", Py::str(reply_turn)),
-            ("requester", Py::opt_str(requested_by.as_deref())),
-            ("approval_request", Py::str(request)),
-        ])),
-    })?;
-    let mut ids = Vec::with_capacity(questions.len());
-    for (index, question) in questions.iter().enumerate() {
-        let because = question
+    let requested_by = state.requested_by.clone();
+    let named_owner = owner(rec)?;
+    let owner = named_owner.clone().or_else(|| requested_by.clone());
+    let refuse = |path: &str, code: &str| Ok(Err(Invalid::at(path, code)));
+    let Some(Py::List(asked)) = approval.get("questions") else {
+        return fwd("an approval without its questions");
+    };
+    if approval.get("mode").and_then(Py::as_str) == Some("existing") {
+        let Some(id) = approval.get("form").and_then(Py::as_str) else {
+            return fwd("an existing approval without a form identity");
+        };
+        let form = form_view(rec, id)?;
+        let eligible = match &form {
+            Some(f) => {
+                f.act.caused_by.as_deref() == Some(request)
+                    && !f.act.detail_get("permission")?.is_some_and(Py::truthy)
+                    && !f.act.detail_get("from_prose")?.is_some_and(Py::truthy)
+            }
+            None => false,
+        };
+        let Some(form) = form.filter(|_| eligible) else {
+            return refuse("approval.form", "not_ordinary_form_of_carried_request");
+        };
+        if let Some(why) = check_questions(
+            rec,
+            &form,
+            owner.as_deref(),
+            requested_by.as_deref(),
+            Some(asked),
+        )? {
+            return Ok(Err(why));
+        }
+        return Ok(Ok(Bound {
+            form: Py::str(id),
+            questions: Py::List(asked.clone()),
+            digest: None,
+        }));
+    }
+    if approval.get("mode").and_then(Py::as_str) != Some("create") {
+        return fwd("an approval without a supported mode");
+    }
+    let digest = approval_digest(approval);
+    let execution = asking.execution.filter(|e| !e.is_empty());
+    let reply = asking.reply_turn.filter(|t| !t.is_empty());
+    // Only authored descriptors take part: a claim of the same reply that asked these is reused.
+    if let (Some(execution), Some(reply)) = (execution, reply) {
+        for prior in rec.children(request)? {
+            if !prior.is("outcome-claimed")
+                || prior.execution.as_deref() != Some(execution)
+                || prior.detail_get("reply_turn")?.and_then(Py::as_str) != Some(reply)
+            {
+                continue;
+            }
+            let Some(held) = prior.detail_get("approval_digest")?.filter(|d| d.truthy()) else {
+                continue;
+            };
+            if held.as_str() != Some(digest.as_str()) {
+                return refuse("approval", "conflicting_create_descriptors");
+            }
+            let (Some(form), Some(questions)) = (
+                prior.detail_get("approval")?,
+                prior.detail_get("approval_questions")?,
+            ) else {
+                return fwd("an earlier claim's approval, read incompletely");
+            };
+            return Ok(Ok(Bound {
+                form: form.clone(),
+                questions: questions.clone(),
+                digest: Some(Py::str(digest)),
+            }));
+        }
+    }
+    // Only the record's own word that this execution wrote this result post.
+    let Some(reply) = reply else {
+        return refuse("approval", "checked_result_post_required");
+    };
+    let mut checked = false;
+    for a in rec.children(request)? {
+        if a.turn.as_deref() == Some(reply)
+            && a.actor.as_deref() == Some(asking.actor)
+            && a.execution.as_deref() == asking.execution
+            && (a.is("manual-session-outcome-recorded")
+                || (a.is("turn-said")
+                    && a.detail_get("answers_request")?.and_then(Py::as_str) == Some(request)))
+        {
+            checked = true;
+            break;
+        }
+    }
+    if !checked {
+        return refuse("approval", "checked_result_post_required");
+    }
+    let mut ordinary = Vec::new();
+    if let Some(execution) = execution {
+        for a in rec.children(request)? {
+            if !a.is(DECISION_FORM)
+                || a.execution.as_deref() != Some(execution)
+                || a.detail_get("permission")?.is_some_and(Py::truthy)
+                || a.detail_get("from_prose")?.is_some_and(Py::truthy)
+            {
+                continue;
+            }
+            if !a.detail_get("on")?.is_some_and(Py::truthy)
+                || a.detail_get("approval_request")?.and_then(Py::as_str) == Some(request)
+            {
+                ordinary.push(a.id.clone());
+            }
+        }
+    }
+    let mut target = None;
+    if !ordinary.is_empty() {
+        let [id] = ordinary.as_slice() else {
+            return refuse("approval.form", "ambiguous_ordinary_forms");
+        };
+        let form = form_view(rec, id)?;
+        let Some(form) =
+            form.filter(|f| f.act.actor.as_deref() == Some(asking.actor) && !f.closed())
+        else {
+            return refuse("approval.form", "closed_or_ineligible_ordinary_form");
+        };
+        if form.post.as_deref().is_some_and(|post| post != reply) {
+            return refuse("approval.form", "attached_to_other_post");
+        }
+        if form.post.is_some()
+            && form.act.turn.as_deref().is_none_or(str::is_empty)
+            && !rec.children(id)?.iter().any(|a| {
+                a.is(DECISION_FORM_ATTACHED)
+                    && a.turn.as_deref() == Some(reply)
+                    && a.execution.as_deref() == asking.execution
+            })
+        {
+            return refuse("approval.form", "attachment_provenance_required");
+        }
+        for a in rec.children(request)? {
+            if !a.is("work-resumed") {
+                continue;
+            }
+            if let Some(event) = a.detail_get("event")?
+                && event.get("kind").and_then(Py::as_str) == Some("decision-form-closed")
+                && event.get("form").and_then(Py::as_str) == Some(id)
+            {
+                return refuse("approval.form", "closure_already_consumed");
+            }
+        }
+        if let Some(why) = check_questions(
+            rec,
+            &form,
+            owner.as_deref(),
+            requested_by.as_deref(),
+            None,
+        )? {
+            return Ok(Err(why));
+        }
+        if form.questions.len() + asked.len() > QUESTIONS_MAX {
+            return refuse("approval.questions", "form_limit_20");
+        }
+        target = Some(form);
+    }
+    // `_write_decision_form` on the reply (its own post, so within the work's thread).
+    let Some(on_conversation) = crate::thread_placement::conversation_of(rec, reply)? else {
+        return fwd("a result post in no Conversation");
+    };
+    if rec.presented(reply)?.is_none_or(|now| now.deleted) {
+        return fwd("a deleted result post, whose refusal is Python's");
+    }
+    let mut found = Vec::new();
+    for q in asked {
+        found.push(unheld(rec, q)?);
+    }
+    let asked_by = Py::opt_str(requested_by.as_deref());
+    let of = named_owner.or_else(|| requested_by.clone());
+    let run_execution = asking.execution.map(str::to_owned);
+    let run_runtime = asking.runtime.map(str::to_owned);
+    let run = Some((&run_execution, &run_runtime));
+    let (form, conversation, start, on) = match &target {
+        Some(target) => {
+            let Some(conversation) = target.act.conversation.clone() else {
+                return fwd("a waiting form in no Conversation");
+            };
+            let start = target
+                .questions
+                .iter()
+                .map(|q| q.index)
+                .max()
+                .map_or(0, |index| index.saturating_add(1));
+            (target.act.id.clone(), conversation, start, None)
+        }
+        None => {
+            let form = act_at(
+                rec,
+                now,
+                new_id,
+                asking.actor,
+                DECISION_FORM,
+                Some(&on_conversation),
+                Some(reply),
+                run,
+                Py::str(FORM_BECAUSE),
+                Some(request),
+                Vec::new(),
+                pyjson::dict([
+                    ("questions", Py::int(asked.len())),
+                    ("on", Py::str(reply)),
+                    ("requester", asked_by.clone()),
+                    ("approval_request", Py::str(request)),
+                ]),
+            )?;
+            (form, on_conversation, 0, Some(reply))
+        }
+    };
+    let mut ids = Vec::new();
+    for (i, (q, found)) in asked.iter().zip(&found).enumerate() {
+        let index = i64::try_from(i).map_or(start, |i| start.saturating_add(i));
+        let because = q
             .get("because")
             .and_then(Py::as_str)
-            .filter(|because| !because.is_empty())
-            .unwrap_or("a decision only the owner can make");
-        let mut detail = pyjson::dict([
-            ("form", Py::str(&form)),
-            ("index", Py::int(index)),
-            (
-                "question",
-                question.get("question").cloned().unwrap_or(Py::None),
-            ),
-            ("requester", Py::opt_str(requested_by.as_deref())),
-            ("expects", Py::str("decision")),
-        ]);
-        if let Some(options) = question.get("options").filter(|value| value.truthy()) {
+            .filter(|b| !b.is_empty())
+            .unwrap_or(OWED_BECAUSE)
+            .to_owned();
+        let mut detail = Py::Dict(Vec::new());
+        if let Some(options) = q.get("options").filter(|o| o.truthy()) {
             detail.set("options", options.clone());
         }
-        if let Some(presentation) = question.get("presentation") {
+        detail.set("form", Py::str(&form));
+        detail.set("index", Py::int(index));
+        detail.set("question", q.get("question").cloned().unwrap_or(Py::None));
+        if let Some(presentation) = q.get("presentation") {
             detail.set("presentation", presentation.clone());
         }
-        let found = unheld(rec, question)?;
         if !found.is_empty() {
             detail.set("unheld", Py::List(found.iter().map(Py::str).collect()));
         }
-        let id = new_id("opr");
-        rec.tx.append_act(&ActRecord {
-            id: id.clone(),
-            at: now,
-            actor: actor.into(),
-            act: EXPECTATION.into(),
-            conversation: Some(conversation.into()),
-            turn: Some(reply_turn.into()),
-            caused_by: Some(request.into()),
-            because: Some(because.into()),
-            about: Some(Py::List(of.iter().map(Py::str).collect())),
-            detail: Some(detail),
-            ..ActRecord::default()
-        })?;
-        ids.push(id);
+        detail.set("requester", asked_by.clone());
+        detail.set("expects", Py::str("decision"));
+        ids.push(act_at(
+            rec,
+            now,
+            new_id,
+            asking.actor,
+            EXPECTATION,
+            Some(&conversation),
+            on,
+            None,
+            Py::str(because),
+            Some(request),
+            of.iter().map(Py::str).collect(),
+            detail,
+        )?);
     }
-    let mut about = ids.iter().map(Py::str).collect::<Vec<_>>();
+    let mut about: Vec<Py> = ids.iter().map(Py::str).collect();
     about.push(Py::str(&form));
-    rec.tx.append_act(&ActRecord {
-        id: new_id("opr"),
-        at: now,
-        actor: actor.into(),
-        act: DECISION_REQUESTED.into(),
-        conversation: Some(conversation.into()),
-        turn: Some(reply_turn.into()),
-        execution: Some(execution.into()),
-        runtime: Some(runtime.into()),
-        caused_by: Some(request.into()),
-        about: Some(Py::List(about)),
-        detail: Some(pyjson::dict([("form", Py::str(&form))])),
-        ..ActRecord::default()
-    })?;
-    let digest = Sha256::digest(compact(&canonical(normalized)).as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    Ok(pyjson::dict([
-        ("form", Py::str(form)),
-        ("questions", Py::List(ids.iter().map(Py::str).collect())),
-        ("digest", Py::str(digest)),
-    ]))
-}
-
-fn canonical(value: &Py) -> Py {
-    match value {
-        Py::Dict(fields) => {
-            let mut fields = fields
-                .iter()
-                .map(|(key, value)| (key.clone(), canonical(value)))
-                .collect::<Vec<_>>();
-            fields.sort_by(|left, right| left.0.cmp(&right.0));
-            Py::Dict(fields)
-        }
-        Py::List(items) => Py::List(items.iter().map(canonical).collect()),
-        other => other.clone(),
+    let mut asked_detail = pyjson::dict([("form", Py::str(&form))]);
+    if target.is_some() {
+        asked_detail.set("added", Py::Bool(true));
     }
-}
-
-fn compact(value: &Py) -> String {
-    match value {
-        Py::List(items) => format!(
-            "[{}]",
-            items.iter().map(compact).collect::<Vec<_>>().join(",")
-        ),
-        Py::Dict(fields) => format!(
-            "{{{}}}",
-            fields
-                .iter()
-                .map(|(key, value)| format!("{}:{}", Py::str(key).dumps(), compact(value)))
-                .collect::<Vec<_>>()
-                .join(",")
-        ),
-        other => other.dumps(),
-    }
+    act_at(
+        rec,
+        now,
+        new_id,
+        asking.actor,
+        DECISION_REQUESTED,
+        Some(&conversation),
+        on,
+        run,
+        Py::None,
+        Some(request),
+        about,
+        asked_detail,
+    )?;
+    rec.forget();
+    Ok(Ok(Bound {
+        form: Py::str(form),
+        questions: Py::List(ids.iter().map(Py::str).collect()),
+        digest: Some(Py::str(digest)),
+    }))
 }
 
 /// `unheld(question, holds)`.

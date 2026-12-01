@@ -276,34 +276,35 @@ pub fn claim_after_end(
             let mut detail = claim.detail();
             let mut new_id = fresh;
             if let Some(approval) = claim.approval.as_ref() {
-                match crate::decisions::bind_outcome_approval(
+                let asking = crate::decisions::Asking {
+                    request: &expectation,
+                    actor: &actor,
+                    execution: Some(&execution),
+                    runtime: Some(&runtime),
+                    reply_turn: Some(&turn),
+                };
+                let unclaimed = |why: &str, problems: Py| {
+                    pyjson::dict([
+                        ("kind", Py::str("bad-approval")),
+                        ("why", Py::str(why)),
+                        ("problems", problems),
+                    ])
+                };
+                match crate::decisions::bind_approval(
                     &mut rec,
                     approval,
-                    &expectation,
-                    &actor,
-                    &execution,
-                    &runtime,
-                    &conversation,
-                    &turn,
+                    &asking,
                     now,
                     &mut new_id,
                 ) {
-                    Ok(bound) => {
-                        detail.set("approval", bound.get("form").cloned().unwrap_or(Py::None));
-                        detail.set(
-                            "approval_questions",
-                            bound
-                                .get("questions")
-                                .cloned()
-                                .unwrap_or(Py::List(Vec::new())),
-                        );
-                        if let Some(digest) = bound.get("digest") {
-                            detail.set("approval_digest", digest.clone());
-                        }
-                    }
+                    Ok(Ok(bound)) => bound.keep(&mut detail),
+                    Ok(Err(invalid)) => detail.set(
+                        "outcome_unclaimed",
+                        unclaimed(&invalid.why, invalid.problems),
+                    ),
                     Err(crate::artifacts::Stop::Forward(why)) => detail.set(
                         "outcome_unclaimed",
-                        pyjson::dict([("kind", Py::str("bad-approval")), ("why", Py::str(why))]),
+                        unclaimed(why, Py::List(Vec::new())),
                     ),
                     Err(crate::artifacts::Stop::Write(error)) => return Err(error),
                 }
