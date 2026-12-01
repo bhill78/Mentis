@@ -9,10 +9,11 @@
 //!   decision, and that takes the grant's `instance`, which the mirror doesn't hold, and `choices.find`'s
 //!   regular expressions. A choice is two or more list items, so a draft with fewer than two lines that
 //!   could start one holds none, and its answer can't depend on either.
-//! - **`syntax=`.** Its words are `renderers.py`'s, which composes every dispatch's prompt, and a second
-//!   copy of them would be the known divergence the rules forbid.
 //! - **Anything the engine fails at,** whose words name Python's own exception. And what the reader
 //!   hands back that isn't a well-formed report.
+//!
+//! `syntax=` without a draft is answered from [`crate::renderer_syntax`], `renderers.py`'s words,
+//! held to them byte for byte by `--test object_reads`.
 
 use std::collections::HashMap;
 
@@ -21,6 +22,7 @@ use mentis_record::{Flow, Param, READ_SCOPE_LIMIT, ReadClass, ReadScope, RecordR
 use serde_json::{Map, Value};
 
 use crate::pyjson::{self, Py, dict};
+use crate::renderer_syntax::BLOCKS;
 use crate::window::reads::{CONTRIBUTION, CONVERSATION, heads};
 use crate::window::{Prepared, Window, python_says};
 use crate::{Budget, OpError, ReadAnswer, ReadOp, ReadRequest, python};
@@ -1052,6 +1054,31 @@ const RAISED_DECISION: &str = "SELECT 1 FROM operational WHERE execution = ?1 \
 /// This module's own reads of the record, for the plan guard.
 pub const STATEMENTS: [&str; 1] = [RAISED_DECISION];
 
+/// `{"ok": True, "syntax": renderers.syntax(block)}`: the rules and example of one block, or of
+/// every block for "all" or blank, and Python's refusal of a name that is no block.
+fn block_syntax(block: &str) -> Result<Py, OpError> {
+    let asked = crate::python::strip(block).to_lowercase();
+    let all = asked.is_empty() || asked == "all";
+    let wanted: Vec<(String, Py)> = BLOCKS
+        .iter()
+        .filter(|(name, _, _)| all || *name == asked)
+        .map(|(name, rules, example)| ((*name).to_owned(), Py::str(format!("{rules}\n{example}"))))
+        .collect();
+    if wanted.is_empty() {
+        let shown = crate::python::repr(block)
+            .ok_or_else(|| python_says("a block name Python would spell differently"))?;
+        let there: Vec<&str> = BLOCKS.iter().map(|(name, _, _)| *name).collect();
+        return Ok(dict([
+            ("ok", Py::Bool(false)),
+            (
+                "error",
+                Py::str(format!("{shown} is not a block; there are: {}", there.join(", "))),
+            ),
+        ]));
+    }
+    Ok(dict([("ok", Py::Bool(true)), ("syntax", Py::Dict(wanted))]))
+}
+
 /// `_result`'s `check_rendering` branch, and the door's `with_choices` of it, where neither can say
 /// anything here that this doesn't. `args` is `payload["args"]`; `execution` is the asking grant's,
 /// whose run is warned of a choice written and not asked.
@@ -1070,8 +1097,8 @@ pub fn check_rendering(
     let text = given("text")?.filter(|text| !text.is_empty());
     let syntax = given("syntax")?.filter(|syntax| !syntax.is_empty());
     let Some(text) = text else {
-        if syntax.is_some() {
-            return Err(python_says("the blocks' rules are renderers.py's"));
+        if let Some(block) = syntax {
+            return block_syntax(block);
         }
         return Ok(dict([
             ("ok", Py::Bool(false)),

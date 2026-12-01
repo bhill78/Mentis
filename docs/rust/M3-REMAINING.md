@@ -471,7 +471,8 @@ Progress after the inventory commit:
 - **`check_rendering` of a draft that writes a choice (2026-11-30).** It forwarded; the draft
   is now checked and the run warned of each choice it has written and not asked
   (`render_check.with_choices`, the dry run's wording), read by the native reader. Forwarded:
-  `syntax`, odd arguments, a NUL, and a draft whose choices only Python reads.
+  odd arguments, a NUL, and a draft whose choices only Python reads. `syntax` without a draft
+  forwarded too until 2026-12-01; it is native (`mentis_ops::renderer_syntax`).
 
 - **A `kinds` read under pressure is no longer forwarded (2026-11-30).** The op turned every
   record failure into "Python answers", a read out of time or a busy pool included, so a slow
