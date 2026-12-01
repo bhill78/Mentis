@@ -869,13 +869,17 @@ fn judge(
         requires: reqs,
         model: asked_model.map(str::to_owned),
         need,
+        tier: routed
+            .and_then(|routed| routed.get("required_tier"))
+            .and_then(Py::as_str)
+            .map(str::to_owned),
         standing: model::standing(rec.tx)?,
         holds: quota::read(rec.tx, world.now)?,
         auth_holds: auth::read(rec.tx, world.now)?,
         ..selection::Request::default()
     };
-    Ok(match selection::select(offers, &request) {
-        Ok(decision) if decision.preferred_used => Judged::Binds,
+    Ok(match selection::preference_binds(offers, &request) {
+        Ok(true) => Judged::Binds,
         _ => Judged::Declines,
     })
 }

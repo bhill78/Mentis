@@ -31,6 +31,8 @@
 pub mod admission;
 pub mod auth;
 pub mod authority;
+pub mod capacity;
+pub mod chooser;
 pub mod completion;
 pub mod continuity;
 pub mod control;

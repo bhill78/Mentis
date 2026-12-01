@@ -86,22 +86,17 @@ OPEN.update({
     "after.magnet-context-execution[2].detail.reservation.prepared_payloads.full": "the prompts differ (see the `prompt` entry): their digests do too",
     "after.magnet-context-execution[3].detail.reservation.prepared_payloads.full": "the prompts differ (see the `prompt` entry): their digests do too",
 })
-# THE SELECTION RECORD. Native keeps its node-then-runtime record (`because`, `considered`,
-# `placement`, `model`, `preferred_*`); Python's candidate account (the need, every model candidate
-# with its suitability verdict, the ranking and its inputs) is not yet recorded beside it.
-for _field in ("candidates", "need"):
-    OPEN[f"start.detail.selection.{_field}"] = "Python's model candidate account is not recorded natively"
+# THE SELECTION RECORD. Python's account is recorded under Python's names (`selection.need`,
+# `selection.candidates`, `selection_inputs.*`; `tests/native_selection_parity.rs` compares the
+# selectors over generated scenarios); native keeps its node placement beside it.
 for _field in ("because", "considered", "model", "placement", "preferred_runtime", "preferred_used"):
     ACCEPTED[f"start.detail.selection.{_field}"] = "native node-then-runtime selection record, kept beside Python's"
-for _field in ("avoid", "backends", "candidates", "capacity", "capacity_age", "difficulty",
-               "effective_model", "effort", "eligible", "evaluated_at", "excluded", "holds",
-               "last_selected", "prefer", "ranking", "requires", "routing", "runtime",
-               "selection", "timing"):
-    OPEN[f"start.detail.selection_inputs.{_field}"] = "Python's selection inputs are not recorded natively"
-for _field in ("because", "placement", "preferred_runtime", "preferred_used"):
+for _field in ("because", "placement", "placements", "preferred_runtime", "preferred_used"):
     ACCEPTED[f"start.detail.selection_inputs.{_field}"] = "native node-then-runtime selection input, kept beside Python's"
-for _field in ("considered", "model"):
-    OPEN[f"start.detail.selection_inputs.{_field}"] = "native value where Python records its own candidate account"
+# How long selection itself took, a measurement: native asks MARS for the catalogue and capacity
+# before it (`timing.steps.offers_read`), so it spends nothing on either inside selection.
+for _field in ("backends_ms", "total_ms"):
+    ACCEPTED[f"start.detail.selection_inputs.timing.{_field}"] = "selection's own duration; native asks MARS before it"
 
 
 def _dispatch(root: str, case: str) -> None:
@@ -112,6 +107,9 @@ def _dispatch(root: str, case: str) -> None:
 
     execution = MarsExecution([sys.executable, str(STAND_IN), "--case", case])
     st = web._State(root, workspace=root, execution=execution)
+    # A SERVING SERVER HOLDS A CAPACITY ANSWER when it selects (`keep_current` primes it); without
+    # one, whether the first background read has landed yet decides what the record says.
+    st.agents._capacity_answer(30.0)
     # WHEN IT WAS ASKED FOR, as production's `dispatch_soon` gives it: before the dispatch began.
     triggered_at = time.time()
     try:
@@ -322,7 +320,25 @@ def _column(act: dict, column: str):
     value = act.get(column)
     if column == "about" and isinstance(value, str):
         return json.loads(value)
+    if column == "detail":
+        return _measured(value)
     return value
+
+
+def _measured(detail):
+    """`detail` with the one measurement that is not an instant named: how long the capacity answer
+    selection decided on had been held, in tenths of a second (native asks MARS as it selects;
+    Python's cache holds the answer it asked for just before)."""
+    text = isinstance(detail, str)
+    value = json.loads(detail) if text else detail
+    try:
+        age = value["selection_inputs"]["capacity_age"]
+        if not isinstance(age["held_s"], float) or age["held_s"] >= 5.0:
+            return detail
+        age["held_s"] = "<held under 5 s>"
+    except (KeyError, TypeError):
+        return detail
+    return json.dumps(value, sort_keys=True) if text else value
 
 
 def _compare_acts(a: dict, b: dict, nn, pn, path: str, out: list) -> None:

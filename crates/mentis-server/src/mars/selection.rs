@@ -2,42 +2,26 @@
 //!
 //! MARS reports one catalogue and one capacity answer per execution node.  Those reports must not
 //! be flattened: the same runtime name can exist on several nodes with different credentials,
-//! capabilities and capacity.  This module first chooses an eligible node, then chooses a runtime
-//! from that node.  Model/effort suitability remains the next layer of selection.
+//! capabilities and capacity.  This module decides which node runtimes are OFFERED the work (the
+//! node linked and named, the runtime listed available and signed in, no authentication hold);
+//! `chooser` then judges the offered ones as the Python selector does (capability, model
+//! suitability, capacity and quota holds, review independence, continuity, the capacity ranking)
+//! and says why. The node is the one the chosen runtime is on.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use mentis_record::pyjson::{self, Py};
 use serde_json::Value;
 
+use super::capacity::{self, State};
+use super::chooser::{self, Place};
 use super::model;
 use super::{NodeOffer, Placement};
 
-const KNOWN_CAPABILITIES: [&str; 18] = [
-    "build_ui",
-    "call_mentis_tools",
-    "deliver_at_start",
-    "deliver_to_live",
-    "discover",
-    "drive_browser",
-    "invoke_headless",
-    "isolate_from_machine_config",
-    "list_models",
-    "observe_actual_effort",
-    "observe_actual_model",
-    "observe_capacity",
-    "reach_local_models",
-    "request_effort",
-    "request_model",
-    "resume",
-    "session_identity",
-    "write_unattended",
-];
-
-/// Python's two requirements that may be tried when MARS has established neither support nor lack.
-const TRIABLE: [&str; 2] = ["build_ui", "drive_browser"];
 /// A runtime in this set participates only when the request names it.
-pub(crate) const NAMED_ONLY: [&str; 1] = ["gemini"];
+pub(crate) use super::chooser::NAMED_ONLY;
 
 #[derive(Clone, Debug, Default)]
 pub struct Request {
@@ -56,59 +40,56 @@ pub struct Request {
     pub preference_existing_binding: Option<String>,
     /// Exact prior placement for continuity.  A stale generation is intentionally ignored.
     pub prefer: Option<Placement>,
-    /// Process-local selection ordinals, keyed by `node\0runtime`; lower is older.
-    pub last_selected: BTreeMap<String, u64>,
     pub model: Option<String>,
     pub effort: Option<String>,
     pub need: Option<model::Need>,
+    /// The work's tier and what decided it (`routing.required_tier`, `routing.tier_sources`).
+    pub tier: Option<String>,
+    pub tier_sources: Vec<String>,
+    /// The request's recorded requirements, which say whether the work is exploratory.
+    pub requirements: Option<Value>,
+    /// What was weighed before selection, said first.
+    pub considered: Vec<String>,
     pub standing: Vec<Value>,
     pub holds: Vec<super::quota::Hold>,
     pub auth_holds: Vec<super::auth::Hold>,
+    /// Read where `requirements` is not given.
     pub exploratory: bool,
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct Decision {
     pub placement: Placement,
-    /// Stable, bounded evidence suitable for `selection_inputs`.
+    /// Stable, bounded evidence of every placement weighed.
     pub considered: Vec<Considered>,
     pub because: Vec<String>,
     pub preferred_runtime: Option<String>,
     pub preferred_used: bool,
     pub model: Option<model::Decision>,
+    /// The selector's own account (`Selection.inputs`): the need, every candidate with its verdict
+    /// and outcome, capacity, ranking and routing.
+    #[serde(skip)]
+    pub account: Py,
 }
 
+/// What this process remembers between selections: the last-selected order and the missed
+/// automatic choices the anti-starvation guard counts.
 #[derive(Clone, Debug, Default)]
 pub struct History {
-    state: Arc<Mutex<HistoryState>>,
-}
-
-#[derive(Debug, Default)]
-struct HistoryState {
-    ordinal: u64,
-    selected: BTreeMap<String, u64>,
+    state: Arc<Mutex<chooser::Memory>>,
 }
 
 impl History {
-    /// Select and advance the process-local least-recent choice under one lock, so concurrent
-    /// dispatches cannot all observe the same previous ordinal.
+    /// Select and advance the process-local memory under one lock, so concurrent dispatches
+    /// cannot all observe the same previous choice. A refused selection remembers nothing.
     pub fn select(&self, offers: &[NodeOffer], request: &Request) -> Result<Decision, String> {
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut request = request.clone();
-        request.last_selected = state.selected.clone();
-        let decision = select(offers, &request)?;
-        state.ordinal = state.ordinal.saturating_add(1);
-        let ordinal = state.ordinal;
-        state.selected.insert(
-            format!(
-                "{}\0{}",
-                decision.placement.node, decision.placement.runtime
-            ),
-            ordinal,
-        );
+        let mut memory = state.clone();
+        let decision = select_with(offers, request, &mut memory)?;
+        *state = memory;
         Ok(decision)
     }
 }
@@ -122,161 +103,48 @@ pub struct Considered {
     pub capacity: &'static str,
 }
 
-#[derive(Clone, Debug)]
-struct Candidate {
-    node_order: usize,
-    runtime_order: usize,
-    generation: u64,
-    node: String,
-    runtime: String,
-    capacity: Capacity,
-    model: Option<model::Decision>,
+fn epoch() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |duration| duration.as_secs_f64())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Capacity {
-    Available,
-    Unknown,
-    Exhausted,
-}
-
-impl Capacity {
-    fn word(self) -> &'static str {
-        match self {
-            Self::Available => "available",
-            Self::Unknown => "unknown",
-            Self::Exhausted => "exhausted",
-        }
-    }
-
-    fn rank(self) -> u8 {
-        match self {
-            Self::Available => 0,
-            Self::Unknown => 1,
-            Self::Exhausted => 2,
-        }
+fn place_of(offer: &NodeOffer, runtime: &str, backend: &Value) -> Place {
+    Place {
+        key: chooser::key_of(&offer.node, runtime),
+        node: offer.node.clone(),
+        runtime: runtime.to_owned(),
+        backend: backend.clone(),
+        report: offer.capacity.get(runtime).cloned(),
+        no_report: offer
+            .capacity_error
+            .as_ref()
+            .map(|error| format!("MARS answered no capacity question: {error}")),
     }
 }
 
-fn text_set(value: Option<&Value>) -> BTreeSet<&str> {
-    value
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect()
-}
-
-fn eligibility(backend: &Value, requires: &[String]) -> Result<bool, String> {
-    let runtime = backend
-        .get("id")
-        .and_then(Value::as_str)
-        .unwrap_or("(unnamed)");
-    let mut declared = text_set(backend.get("capabilities"));
-    let mcp = backend
-        .get("supports")
-        .and_then(|v| v.get("mcp"))
-        .and_then(Value::as_array);
-    if mcp.is_some_and(|items| items.iter().any(|item| item.as_str() == Some("stdio"))) {
-        declared.insert("call_mentis_tools");
-    }
-    let lacks = backend.get("lacks");
-    for need in requires {
-        if declared.contains(need.as_str()) {
-            continue;
-        }
-        let known_lack = match lacks {
-            Some(Value::Object(items)) => items.contains_key(need),
-            Some(Value::Array(items)) => items.iter().any(|item| item.as_str() == Some(need)),
-            _ => false,
-        };
-        if known_lack {
-            return Ok(false);
-        }
-        if !KNOWN_CAPABILITIES.contains(&need.as_str()) {
-            return Err(format!(
-                "{need:?} is not a capability any runtime can declare"
-            ));
-        }
-        if !TRIABLE.contains(&need.as_str()) {
-            return Ok(false);
-        }
-    }
-    if runtime.is_empty() {
-        return Err("MARS advertised a runtime with no id".into());
-    }
-    Ok(true)
-}
-
-fn capacity(offer: &NodeOffer, runtime: &str) -> Capacity {
-    let reading = offer.capacity.get(runtime);
-    match reading.and_then(|v| v.get("state")).and_then(Value::as_str) {
-        Some("exhausted") => Capacity::Exhausted,
-        Some("available") => Capacity::Available,
-        _ => capacity_windows(reading),
-    }
-}
-
-/// The quota part of Python's `_report_view` before model placement. A shared full window
-/// exhausts every model. With only grouped windows, the runtime is exhausted only when every
-/// reported group is full; otherwise a model in an open group remains placeable.
-fn capacity_windows(reading: Option<&Value>) -> Capacity {
-    let Some(windows) = reading
-        .and_then(|value| value.get("windows"))
-        .and_then(Value::as_array)
-    else {
-        return Capacity::Unknown;
-    };
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0.0, |duration| duration.as_secs_f64());
-    let live: Vec<(&Value, f64)> = windows
-        .iter()
-        .filter_map(|window| {
-            let used = window.get("usedFraction").and_then(Value::as_f64)?;
-            if !(0.0..=1.0).contains(&used) {
-                return None;
-            }
-            if window
-                .get("resetsAt")
-                .and_then(Value::as_f64)
-                .is_some_and(|reset| reset <= now)
-            {
-                return None;
-            }
-            Some((window, used))
-        })
-        .collect();
-    if live.is_empty() {
-        return Capacity::Unknown;
-    }
-
-    let shared: Vec<f64> = live
-        .iter()
-        .filter(|(window, _)| window.get("group").is_none_or(Value::is_null))
-        .map(|(_, used)| *used)
-        .collect();
-    if shared.iter().any(|used| *used >= 1.0) {
-        return Capacity::Exhausted;
-    }
-    if !shared.is_empty() {
-        return Capacity::Available;
-    }
-
-    let mut groups: BTreeMap<&str, bool> = BTreeMap::new();
-    for (window, used) in &live {
-        if let Some(group) = window.get("group").and_then(Value::as_str) {
-            groups
-                .entry(group)
-                .and_modify(|full| *full |= *used >= 1.0)
-                .or_insert(*used >= 1.0);
-        }
-    }
-    if !groups.is_empty() && groups.values().all(|full| *full) {
-        Capacity::Exhausted
-    } else {
-        Capacity::Available
-    }
+/// What a place's own capacity report and the quota holds say of it, for `model` or its default.
+fn view_of(
+    place: &Place,
+    model: Option<&str>,
+    holds: &[super::quota::Hold],
+    now: f64,
+) -> capacity::View {
+    let reading = capacity::reading(
+        &place.key,
+        &place.runtime,
+        place.report.as_ref(),
+        place.no_report.as_deref(),
+        now,
+    );
+    capacity::view(
+        &reading,
+        &place.runtime,
+        model,
+        holds,
+        now,
+        model::default_model(&place.backend),
+    )
 }
 
 /// The linked node a request named: its id, or the one node whose label is that name.
@@ -333,40 +201,56 @@ fn named_node(offers: &[NodeOffer], named: &str) -> Result<String, String> {
     }
 }
 
-/// The quota hold that keeps `runtime` out of an automatic selection: one on the whole runtime,
-/// or on the model named. A named runtime is run as named.
-fn quota_hold<'a>(request: &'a Request, runtime: &str) -> Option<&'a super::quota::Hold> {
-    if request.runtime.is_some() {
-        return None;
-    }
-    request.holds.iter().find(|hold| {
-        hold.runtime == runtime
-            && (hold.model.is_none()
-                || request
-                    .model
-                    .as_ref()
-                    .is_some_and(|model| hold.model.as_ref() == Some(model)))
-    })
-}
-
-fn key(candidate: &Candidate) -> String {
-    format!("{}\0{}", candidate.node, candidate.runtime)
-}
-
-fn same_placement(candidate: &Candidate, placement: &Placement) -> bool {
-    candidate.node == placement.node
-        && candidate.runtime == placement.runtime
-        && candidate.generation == placement.generation
-}
-
-/// Choose an execution node and only then a runtime from that node.
+/// Choose an execution node and a runtime on it.
 ///
-/// Catalogue availability is authoritative.  Capacity excludes automatic choices but cannot
-/// override an explicit runtime/node request; when every placement for a named runtime is
-/// exhausted, the oldest one is retained and the disclosure is recorded.
+/// Catalogue availability and authentication are authoritative.  Capacity excludes automatic
+/// choices but cannot override an explicit runtime/node request; when every placement of a named
+/// runtime is exhausted it runs as named and the disclosure is recorded.
 pub fn select(offers: &[NodeOffer], request: &Request) -> Result<Decision, String> {
+    select_with(offers, request, &mut chooser::Memory::default())
+}
+
+/// Whether a participant's default runtime could take this work now, so it binds
+/// (`dispatch.runtime_judge`): offered by some node, and `execution_usable`.
+pub fn preference_binds(offers: &[NodeOffer], request: &Request) -> Result<bool, String> {
+    let Some(preferred) = request.preferred_runtime.as_deref() else {
+        return Ok(false);
+    };
+    let now = epoch();
+    let offered = offered(offers, request, now)?;
+    Ok(chooser::usable(
+        &offered.places,
+        preferred,
+        &asking(request, None, None, &[]),
+        now,
+    )?
+    .is_none())
+}
+
+/// What the nodes offer this request, before anything is judged.
+struct Offered {
+    fixed_node: Option<String>,
+    considered: Vec<Considered>,
+    /// What is offered to the chooser, and each one's node generation.
+    places: Vec<Place>,
+    generations: Vec<u64>,
+    /// What is excluded before it, as the account lists it.
+    unlisted: Vec<Py>,
+    /// Every runtime weighed, offered or not, as the account's `backends` and `capacity_age` list
+    /// MARS's whole answers.
+    catalogued: Vec<Py>,
+    ages: Vec<(String, Py)>,
+    pending: BTreeSet<String>,
+}
+
+fn offered(offers: &[NodeOffer], request: &Request, now: f64) -> Result<Offered, String> {
     let mut considered = Vec::new();
-    let mut candidates = Vec::new();
+    let mut places: Vec<Place> = Vec::new();
+    let mut generations: Vec<u64> = Vec::new();
+    let mut unlisted = Vec::new();
+    let mut catalogued = Vec::new();
+    let mut ages = Vec::new();
+    let mut pending = BTreeSet::new();
     // A NAMED NODE IS THAT NODE OR A REFUSAL: resolved once, by its id or by the label it gave when
     // it linked, and never widened to another node afterwards.
     let fixed_node = request
@@ -374,11 +258,8 @@ pub fn select(offers: &[NodeOffer], request: &Request) -> Result<Decision, Strin
         .as_deref()
         .map(|named| named_node(offers, named))
         .transpose()?;
-    for (node_order, offer) in offers.iter().enumerate() {
-        if fixed_node
-            .as_deref()
-            .is_some_and(|node| node != offer.node)
-        {
+    for offer in offers {
+        if fixed_node.as_deref().is_some_and(|node| node != offer.node) {
             continue;
         }
         if let Some(error) = &offer.backends_error {
@@ -391,365 +272,420 @@ pub fn select(offers: &[NodeOffer], request: &Request) -> Result<Decision, Strin
             });
             continue;
         }
-        for (runtime_order, backend) in offer.backends.iter().enumerate() {
+        for backend in &offer.backends {
             let Some(runtime) = backend.get("id").and_then(Value::as_str) else {
                 continue;
             };
-            let cap = capacity(offer, runtime);
-            let mut exclude = None;
-            if backend.get("available") != Some(&Value::Bool(true)) {
+            let place = place_of(offer, runtime, backend);
+            catalogued.push(chooser::backend_row(&place));
+            if let Some(report) = place.report.as_ref().filter(|report| report.is_object()) {
+                let age = capacity::Num::read(report.get("ageSeconds"));
+                ages.push((place.key.clone(), age.map_or(Py::None, |age| age.py)));
+                if report.get("pending") == Some(&Value::Bool(true)) {
+                    pending.insert(place.key.clone());
+                }
+            }
+            let available = backend.get("available") == Some(&Value::Bool(true));
+            // Why it is not offered: as placement says it, and as the account lists it.
+            let exclude = if !available {
                 let reason = backend.get("reason").and_then(Value::as_str);
-                exclude = Some(match reason {
-                    Some(r) => format!("MARS lists it unavailable: {r}"),
-                    None => "MARS lists it unavailable".to_owned(),
-                });
-            } else if request
-                .runtime
-                .as_deref()
-                .is_some_and(|asked| asked != runtime)
-            {
-                exclude = Some("a different runtime was named".to_owned());
+                Some((
+                    match reason {
+                        Some(r) => format!("MARS lists it unavailable: {r}"),
+                        None => "MARS lists it unavailable".to_owned(),
+                    },
+                    format!(
+                        "not available: {}",
+                        reason.unwrap_or("MARS lists it unavailable")
+                    ),
+                ))
             } else if backend.get("authenticated") == Some(&Value::Bool(false)) {
-                exclude = Some("the runtime is not signed in, by MARS's own report".to_owned());
-            } else if request.runtime.is_none()
-                && request.preferred_runtime.as_deref() != Some(runtime)
-                && NAMED_ONLY.contains(&runtime)
-            {
-                exclude = Some("this runtime runs only when named".to_owned());
-            } else if let Some(hold) = quota_hold(request, runtime) {
-                exclude = Some(format!(
-                    "a recorded quota failure holds this runtime or named model: {}",
-                    hold.why
-                ));
+                let why = "the runtime is not signed in, by MARS's own report";
+                Some((why.to_owned(), why.to_owned()))
             } else if backend.get("authenticated") != Some(&Value::Bool(true))
-                && request.auth_holds.iter().any(|hold| {
-                    hold.node == offer.node && hold.runtime == runtime
-                })
+                && request
+                    .auth_holds
+                    .iter()
+                    .any(|hold| hold.node == offer.node && hold.runtime == runtime)
             {
                 // HELD UNTIL READINESS CHANGES, NAMED OR NOT: the last run here ended on MARS's
                 // own authentication failure. A named runtime is refused with this reason, never
                 // started to fail the same way and never replaced by another. The hold ends with a
                 // later success, its cooldown, or the runtime reporting itself signed in.
-                exclude = Some(format!(
+                let why = format!(
                     "a recorded authentication failure holds this runtime on node {}",
                     offer.node
-                ));
-            } else if !eligibility(backend, &request.requires)? {
-                exclude = Some("the runtime does not meet every required capability".to_owned());
-            }
-            if let Some(why) = exclude {
+                );
+                Some((why.clone(), why))
+            } else {
+                None
+            };
+            if let Some((why, listed)) = exclude {
+                let another = available
+                    && request
+                        .runtime
+                        .as_deref()
+                        .is_some_and(|asked| asked != runtime);
                 considered.push(Considered {
                     node: offer.node.clone(),
                     runtime: runtime.to_owned(),
                     outcome: "excluded",
-                    why,
-                    capacity: cap.word(),
+                    why: if another {
+                        "a different runtime was named".to_owned()
+                    } else {
+                        why
+                    },
+                    capacity: view_of(&place, None, &request.holds, now).state.word(),
                 });
+                unlisted.push(chooser::excluded_row(&place, None, &listed));
                 continue;
             }
-            let model = if let Some(need) = request.need.as_ref() {
-                if request.model.is_some()
-                    && request.runtime.is_none()
-                    && !model::candidates_of(backend).iter().any(|candidate| {
-                        candidate.model.as_deref() == request.model.as_deref()
-                            || candidate
-                                .aliases
-                                .iter()
-                                .any(|alias| Some(alias.as_str()) == request.model.as_deref())
-                    })
-                {
-                    considered.push(Considered {
-                        node: offer.node.clone(),
-                        runtime: runtime.to_owned(),
-                        outcome: "excluded",
-                        why: "the named model is not in this runtime's catalogue".into(),
-                        capacity: cap.word(),
-                    });
-                    continue;
-                }
-                let held_models: Vec<String> =
-                    if request.runtime.is_none() && request.model.is_none() {
-                        request
-                            .holds
-                            .iter()
-                            .filter(|hold| hold.runtime == runtime)
-                            .filter_map(|hold| hold.model.clone())
-                            .collect()
-                    } else {
-                        Vec::new()
-                    };
-                match model::select_with_holds(
-                    backend,
-                    &request.standing,
-                    &model::Request {
-                        need: need.clone(),
-                        model: request.model.clone(),
-                        effort: request.effort.clone(),
-                        runtime_named: request.runtime.as_deref() == Some(runtime),
-                        exploratory: request.exploratory,
-                    },
-                    &held_models,
-                ) {
-                    Ok(decision) => Some(decision),
-                    Err(error) if request.runtime.as_deref() == Some(runtime) => {
-                        return Err(error);
-                    }
-                    Err(error) => {
-                        considered.push(Considered {
-                            node: offer.node.clone(),
-                            runtime: runtime.to_owned(),
-                            outcome: "excluded",
-                            why: error,
-                            capacity: cap.word(),
-                        });
-                        continue;
-                    }
-                }
-            } else {
-                None
-            };
-            candidates.push(Candidate {
-                node_order,
-                runtime_order,
-                generation: offer.generation,
-                node: offer.node.clone(),
-                runtime: runtime.to_owned(),
-                capacity: cap,
-                model,
-            });
+            places.push(place);
+            generations.push(offer.generation);
         }
     }
+    Ok(Offered {
+        fixed_node,
+        considered,
+        places,
+        generations,
+        unlisted,
+        catalogued,
+        ages,
+        pending,
+    })
+}
 
-    if candidates.is_empty() {
-        let base = match (&fixed_node, &request.runtime) {
-            (Some(node), Some(runtime)) => {
-                format!("execution node {node} offers no eligible available runtime {runtime}")
-            }
-            (Some(node), None) => format!("execution node {node} offers no eligible runtime"),
-            (None, Some(runtime)) => {
-                format!("no execution node offers eligible available runtime {runtime}")
-            }
-            (None, None) => "no execution node offers an eligible available runtime".into(),
-        };
-        let mut reasons: Vec<String> = Vec::new();
-        for item in &considered {
-            if item.outcome == "excluded" && !item.why.contains("a different runtime was named") {
-                let note = if item.runtime == "(node)" {
-                    format!("node {}: {}", item.node, item.why)
-                } else {
-                    format!("{} on node {}: {}", item.runtime, item.node, item.why)
-                };
-                if !reasons.contains(&note) {
-                    reasons.push(note);
-                }
-            }
-        }
-        if reasons.is_empty() {
-            return Err(base);
-        }
-        return Err(format!("{base}: {}", reasons.join("; ")));
-    }
+fn select_with(
+    offers: &[NodeOffer],
+    request: &Request,
+    memory: &mut chooser::Memory,
+) -> Result<Decision, String> {
+    let began = Instant::now();
+    let now = epoch();
+    let Offered {
+        fixed_node,
+        mut considered,
+        places,
+        generations,
+        unlisted,
+        catalogued,
+        ages,
+        pending,
+    } = offered(offers, request, now)?;
 
-    let mut because = Vec::new();
-    let open: Vec<Candidate> = candidates
-        .iter()
-        .filter(|candidate| candidate.capacity != Capacity::Exhausted)
-        .cloned()
-        .collect();
-    if !open.is_empty() {
-        candidates = open;
-    } else if request.runtime.is_some() {
-        because.push(
-            "every placement of the named runtime is exhausted; run as named, not substituted"
-                .into(),
-        );
-    } else {
-        return Err("every eligible execution-node runtime is exhausted".into());
-    }
-
-    let mut preferred_used = false;
-    if let Some(preferred) = request.preferred_runtime.as_deref() {
-        let preferred_candidates: Vec<Candidate> = candidates
-            .iter()
-            .filter(|candidate| candidate.runtime == preferred)
-            .cloned()
-            .collect();
-        if preferred_candidates.is_empty() {
-            because.push(format!(
-                "participant default {preferred} could not take this work now; selection fell through"
-            ));
-        } else {
-            candidates = preferred_candidates;
-            preferred_used = true;
-            because.push(format!(
-                "participant default {preferred} is eligible and has capacity, so it binds"
-            ));
-        }
-    }
-
-    if let Some(avoid) = request.avoid_runtime.as_deref() {
-        let separate: Vec<Candidate> = candidates
-            .iter()
-            .filter(|candidate| candidate.runtime != avoid)
-            .cloned()
-            .collect();
-        if !separate.is_empty() {
-            candidates = separate;
-            because.push(format!(
-                "review separation avoided runtime {avoid}, which authored the reviewed work"
-            ));
-        } else {
-            because.push(format!(
-                "review runtime {avoid} could not be avoided; no other eligible placement exists"
-            ));
-        }
-    }
-
-    if request.model.is_none() && request.need.is_some() {
-        let category = |candidate: &Candidate| match candidate.model.as_ref() {
-            Some(model) if request.exploratory && model.exploratory => 0,
-            Some(model) if model.verdict.as_deref() == Some("established") => {
-                if request.exploratory { 1 } else { 0 }
-            }
-            Some(_) => 2,
-            None => 3,
-        };
-        let least = candidates
-            .iter()
-            .map(|candidate| {
-                (
-                    category(candidate),
-                    candidate
-                        .model
-                        .as_ref()
-                        .map_or((u8::MAX, i8::MAX, true, usize::MAX), |model| model.rank),
-                )
-            })
-            .min()
-            .expect("placement has candidates");
-        let sufficient: Vec<Candidate> = candidates
-            .iter()
-            .filter(|candidate| {
-                (
-                    category(candidate),
-                    candidate
-                        .model
-                        .as_ref()
-                        .map_or((u8::MAX, i8::MAX, true, usize::MAX), |model| model.rank),
-                ) == least
-            })
-            .cloned()
-            .collect();
-        if sufficient.len() < candidates.len() {
-            because.push(
-                "least sufficient native model/effort candidates retained before node choice"
-                    .into(),
-            );
-            candidates = sufficient;
-        }
-    }
-
-    let chosen = if let Some(prefer) = request.prefer.as_ref() {
-        if let Some(candidate) = candidates
-            .iter()
-            .find(|candidate| same_placement(candidate, prefer))
+    // Whether anything offered may take the work at all: the named runtime where one is named,
+    // lacking nothing the work requires.
+    let mut blocked = BTreeSet::new();
+    for (index, place) in places.iter().enumerate() {
+        for (name, verdict, _) in
+            chooser::eligibility(&place.backend, &place.runtime, &request.requires)
         {
-            because.push(format!(
-                "continued on execution node {} runtime {}",
-                candidate.node, candidate.runtime
-            ));
-            candidate.clone()
-        } else {
-            choose_node_then_runtime(&candidates, request, &mut because)
+            if chooser::blocks(&name, verdict) {
+                if !chooser::KNOWN_CAPABILITIES.contains(&name.as_str())
+                    && !lacks(&place.backend, &name)
+                {
+                    return Err(format!(
+                        "{name:?} is not a capability any runtime can declare"
+                    ));
+                }
+                blocked.insert(index);
+            }
         }
-    } else {
-        choose_node_then_runtime(&candidates, request, &mut because)
+    }
+    let wanted = |place: &Place| {
+        request
+            .runtime
+            .as_deref()
+            .is_none_or(|asked| asked == place.runtime)
     };
+    if !places
+        .iter()
+        .enumerate()
+        .any(|(index, place)| wanted(place) && !blocked.contains(&index))
+    {
+        for (index, place) in places.iter().enumerate() {
+            if wanted(place) && blocked.contains(&index) {
+                considered.push(Considered {
+                    node: place.node.clone(),
+                    runtime: place.runtime.clone(),
+                    outcome: "excluded",
+                    why: "the runtime does not meet every required capability".into(),
+                    capacity: view_of(place, None, &request.holds, now).state.word(),
+                });
+            }
+        }
+        return Err(refusal(&fixed_node, request, &considered));
+    }
 
-    for candidate in candidates {
+    // The place a held handle runs on. One not offered now is still named, so the account says it
+    // was not continued; one whose node has since reconnected is not that handle's place.
+    let continuing = request.prefer.as_ref().and_then(|prefer| {
+        let offered = places
+            .iter()
+            .zip(&generations)
+            .find(|(place, _)| place.node == prefer.node && place.runtime == prefer.runtime);
+        match offered {
+            Some((place, generation)) => {
+                (*generation == prefer.generation).then(|| place.key.clone())
+            }
+            None => Some(chooser::key_of(&prefer.node, &prefer.runtime)),
+        }
+    });
+    let mut weighed = request.considered.clone();
+    let mut native = Vec::new();
+    let mut preferred_used = false;
+    let mut runtime = request.runtime.clone();
+    if let (None, Some(preferred)) = (&request.runtime, &request.preferred_runtime) {
+        // A PREFERENCE, judged by whether it could take the work now (`execution_usable`).
+        match chooser::usable(&places, preferred, &asking(request, None, None, &[]), now)? {
+            None => {
+                runtime = Some(preferred.clone());
+                preferred_used = true;
+                native.push(format!(
+                    "participant default {preferred} is eligible and has capacity, so it binds"
+                ));
+                if request.avoid_runtime.as_deref() == Some(preferred) {
+                    native.push(format!(
+                        "review runtime {preferred} could not be avoided; the participant \
+                         default is kept"
+                    ));
+                }
+            }
+            Some(why) => {
+                weighed.push(format!(
+                    "participant default {preferred} not used: {why}; selection fell through"
+                ));
+                native.push(format!(
+                    "participant default {preferred} could not take this work now; selection \
+                     fell through"
+                ));
+            }
+        }
+    }
+    let chosen = chooser::choose(
+        &places,
+        unlisted,
+        &asking(request, runtime.as_deref(), continuing.as_deref(), &weighed),
+        memory,
+        now,
+    )?;
+    let mut account = chosen.inputs.clone();
+    account.set("backends", Py::List(catalogued));
+    let held = account
+        .get("capacity_age")
+        .and_then(|age| age.get("held_s"))
+        .cloned()
+        .unwrap_or(Py::None);
+    account.set(
+        "capacity_age",
+        pyjson::dict([
+            ("held_s", held),
+            ("mars_age_s", Py::Dict(ages)),
+            (
+                "pending",
+                Py::List(pending.into_iter().map(Py::Str).collect()),
+            ),
+        ]),
+    );
+    account.set(
+        "timing",
+        pyjson::dict([
+            // Selection spends nothing on either: each node's MARS is asked before it
+            // (`timing.steps.offers_read`).
+            ("backends_ms", Py::Float(0.0)),
+            ("capacity_ms", Py::Float(0.0)),
+            (
+                "total_ms",
+                Py::Float((began.elapsed().as_secs_f64() * 10_000.0).round() / 10.0),
+            ),
+        ]),
+    );
+
+    let selected = &places[chosen.place];
+    let excluded: Vec<&str> = account
+        .get("excluded")
+        .and_then(Py::as_list)
+        .into_iter()
+        .flatten()
+        .filter_map(Py::as_str)
+        .collect();
+    // Whether a named runtime had no placement with capacity, so it runs as named, disclosed.
+    let mut exhausted_named = request.runtime.is_some();
+    for (index, place) in places.iter().enumerate() {
+        let view = view_of(place, request.model.as_deref(), &request.holds, now);
+        if wanted(place) && view.state != State::Exhausted {
+            exhausted_named = false;
+        }
+        let (outcome, why) = if index == chosen.place {
+            (
+                "selected",
+                "chosen by native node-then-runtime placement".to_owned(),
+            )
+        } else if runtime
+            .as_deref()
+            .is_some_and(|asked| asked != place.runtime)
+        {
+            ("excluded", "a different runtime was named".to_owned())
+        } else if blocked.contains(&index) {
+            (
+                "excluded",
+                "the runtime does not meet every required capability".to_owned(),
+            )
+        } else if excluded.contains(&place.key.as_str()) {
+            let hold = request
+                .holds
+                .iter()
+                .find(|hold| hold.runtime == place.runtime && view.why.contains(&hold.why));
+            let why = if NAMED_ONLY.contains(&place.runtime.as_str()) {
+                "this runtime runs only when named".to_owned()
+            } else if let Some(hold) = hold {
+                format!(
+                    "a recorded quota failure holds this runtime or named model: {}",
+                    hold.why
+                )
+            } else if view.state == State::Exhausted {
+                view.why.clone()
+            } else {
+                "review separation: the reviewed work ran on this runtime".to_owned()
+            };
+            ("excluded", why)
+        } else {
+            (
+                "deferred",
+                "another eligible placement was chosen".to_owned(),
+            )
+        };
         considered.push(Considered {
-            node: candidate.node.clone(),
-            runtime: candidate.runtime.clone(),
-            outcome: if candidate.node == chosen.node && candidate.runtime == chosen.runtime {
-                "selected"
-            } else {
-                "deferred"
-            },
-            why: if candidate.node == chosen.node && candidate.runtime == chosen.runtime {
-                "chosen by native node-then-runtime placement".into()
-            } else {
-                "another eligible placement was chosen".into()
-            },
-            capacity: candidate.capacity.word(),
+            node: place.node.clone(),
+            runtime: place.runtime.clone(),
+            outcome,
+            why,
+            capacity: view.state.word(),
         });
     }
+
+    // The node-then-runtime facts first, then the selector's own account.
+    let mut because = vec![if exhausted_named {
+        "every placement of the named runtime is exhausted; run as named, not substituted"
+            .to_owned()
+    } else {
+        format!("execution node {} chosen before its runtime", selected.node)
+    }];
+    because.extend(native);
+    if let Some(avoid) = request.avoid_runtime.as_deref()
+        && runtime.is_none()
+        && places.iter().any(|place| place.runtime == avoid)
+    {
+        because.push(if selected.runtime == avoid {
+            format!(
+                "review runtime {avoid} could not be avoided; no other eligible placement exists"
+            )
+        } else {
+            format!("review separation avoided runtime {avoid}, which authored the reviewed work")
+        });
+    }
+    if continuing.as_deref() == Some(selected.key.as_str()) {
+        because.push(format!(
+            "continued on execution node {} runtime {}",
+            selected.node, selected.runtime
+        ));
+    }
+    because.extend(chosen.because.iter().cloned());
+    let picked = chosen.picked.as_ref();
     Ok(Decision {
         placement: Placement {
-            node: chosen.node,
-            runtime: chosen.runtime,
-            generation: chosen.generation,
+            node: selected.node.clone(),
+            runtime: selected.runtime.clone(),
+            generation: generations[chosen.place],
         },
         considered,
         because,
         preferred_runtime: request.preferred_runtime.clone(),
         preferred_used,
-        model: chosen.model,
+        model: Some(model::Decision {
+            model: chosen.model.clone(),
+            effort: chosen.effort.clone(),
+            effective_model: chosen.effective_model.clone(),
+            selected_effort: chosen.effort.clone(),
+            attempt: chosen.attempt.then_some("unverified"),
+            exploratory: chosen.exploratory,
+            effort_floor_unverified: chosen.effort_floor_unverified,
+            verdict: picked.map(|row| row.verdict.clone()),
+            by: picked.and_then(|row| row.by.clone()),
+            statement: picked.and_then(|row| row.statement.clone()),
+            why: chosen.why.clone(),
+            rank: picked
+                .map(model::Judged::rank)
+                .unwrap_or((u8::MAX, i8::MAX, true, usize::MAX)),
+        }),
+        account,
     })
 }
 
-fn choose_node_then_runtime(
-    candidates: &[Candidate],
-    request: &Request,
-    because: &mut Vec<String>,
-) -> Candidate {
-    let selected_at = |candidate: &Candidate| {
-        request
-            .last_selected
-            .get(&key(candidate))
-            .copied()
-            .unwrap_or(0)
-    };
-    let mut nodes: Vec<&str> = candidates
-        .iter()
-        .map(|candidate| candidate.node.as_str())
-        .collect();
-    nodes.sort_unstable();
-    nodes.dedup();
-    nodes.sort_by_key(|node| {
-        candidates
-            .iter()
-            .filter(|candidate| candidate.node == *node)
-            .map(|candidate| {
-                (
-                    candidate.capacity.rank(),
-                    selected_at(candidate),
-                    candidate.node_order,
-                )
-            })
-            .min()
-            .unwrap_or((u8::MAX, u64::MAX, usize::MAX))
-    });
-    let node = nodes[0];
-    because.push(format!("execution node {node} chosen before its runtime"));
+/// What the chooser is asked, from the placement request.
+fn asking<'a>(
+    request: &'a Request,
+    runtime: Option<&'a str>,
+    prefer: Option<&'a str>,
+    considered: &'a [String],
+) -> chooser::Asked<'a> {
+    chooser::Asked {
+        difficulty: chooser::ORDINARY,
+        runtime,
+        model: request.model.as_deref(),
+        effort: request.effort.as_deref(),
+        requires: &request.requires,
+        avoid: request.avoid_runtime.as_deref(),
+        considered,
+        prefer,
+        holds: &request.holds,
+        need: request.need.as_ref(),
+        tier: request.tier.as_deref(),
+        tier_sources: &request.tier_sources,
+        requirements: request.requirements.as_ref(),
+        exploratory: request.exploratory,
+        standing: &request.standing,
+    }
+}
 
-    let mut on_node: Vec<Candidate> = candidates
-        .iter()
-        .filter(|candidate| candidate.node == node)
-        .cloned()
-        .collect();
-    on_node.sort_by_key(|candidate| {
-        (
-            candidate.capacity.rank(),
-            selected_at(candidate),
-            candidate.runtime_order,
-        )
-    });
-    let chosen = on_node.remove(0);
-    because.push(format!(
-        "runtime {} chosen on execution node {} by capacity, least-recent selection, then catalogue order",
-        chosen.runtime, chosen.node
-    ));
-    chosen
+fn lacks(backend: &Value, name: &str) -> bool {
+    match backend.get("lacks") {
+        Some(Value::Object(items)) => items.contains_key(name),
+        Some(Value::Array(items)) => items.iter().any(|item| item.as_str() == Some(name)),
+        _ => false,
+    }
+}
+
+/// Why nothing offered may take the work, per node and runtime.
+fn refusal(fixed_node: &Option<String>, request: &Request, considered: &[Considered]) -> String {
+    let base = match (fixed_node, &request.runtime) {
+        (Some(node), Some(runtime)) => {
+            format!("execution node {node} offers no eligible available runtime {runtime}")
+        }
+        (Some(node), None) => format!("execution node {node} offers no eligible runtime"),
+        (None, Some(runtime)) => {
+            format!("no execution node offers eligible available runtime {runtime}")
+        }
+        (None, None) => "no execution node offers an eligible available runtime".into(),
+    };
+    let mut reasons: Vec<String> = Vec::new();
+    for item in considered {
+        if item.outcome == "excluded" && !item.why.contains("a different runtime was named") {
+            let note = if item.runtime == "(node)" {
+                format!("node {}: {}", item.node, item.why)
+            } else {
+                format!("{} on node {}: {}", item.runtime, item.node, item.why)
+            };
+            if !reasons.contains(&note) {
+                reasons.push(note);
+            }
+        }
+    }
+    if reasons.is_empty() {
+        return base;
+    }
+    format!("{base}: {}", reasons.join("; "))
 }
 
 #[cfg(test)]
@@ -908,7 +844,7 @@ mod tests {
             "node-a",
             1,
             json!([{"id": "codex", "available": true}]),
-            json!({"codex": {"state": "exhausted"}}),
+            json!({"codex": {"windows": [{"label": "five_hour", "usedFraction": 1.0}]}}),
         )];
         assert!(
             select(&offers, &Request::default())
@@ -937,7 +873,7 @@ mod tests {
                 {"id": "codex", "available": true}
             ]),
             json!({
-                "claude": {"state": "exhausted"},
+                "claude": {"windows": [{"label": "five_hour", "usedFraction": 1.0}]},
                 "codex": {"state": "available"}
             }),
         )];
@@ -1000,14 +936,14 @@ mod tests {
                 "node-full",
                 1,
                 json!([{"id": "codex", "available": true}]),
-                json!({"codex": {"windows": [{"usedFraction": 1.0,
+                json!({"codex": {"windows": [{"label": "weekly", "usedFraction": 1.0,
                     "resetsAt": future, "group": null}]}}),
             ),
             offer(
                 "node-open",
                 2,
                 json!([{"id": "codex", "available": true}]),
-                json!({"codex": {"windows": [{"usedFraction": 0.4,
+                json!({"codex": {"windows": [{"label": "weekly", "usedFraction": 0.4,
                     "resetsAt": future, "group": null}]}}),
             ),
         ];
@@ -1019,11 +955,15 @@ mod tests {
             3,
             json!([{"id": "antigravity", "available": true}]),
             json!({"antigravity": {"windows": [
-                {"usedFraction": 1.0, "resetsAt": future, "group": "pro"},
-                {"usedFraction": 0.2, "resetsAt": future, "group": "flash"}
+                {"label": "weekly", "usedFraction": 1.0, "resetsAt": future, "group": "pro"},
+                {"label": "weekly", "usedFraction": 0.2, "resetsAt": future, "group": "flash"}
             ]}}),
         );
-        assert_eq!(capacity(&grouped, "antigravity"), Capacity::Available);
+        let place = place_of(&grouped, "antigravity", &grouped.backends[0]);
+        assert_eq!(
+            view_of(&place, None, &[], future - 3600.0).state,
+            State::Available
+        );
     }
 
     #[test]
@@ -1234,7 +1174,9 @@ mod tests {
         let err = select(&offers, &Request::default()).unwrap_err();
         assert!(err.contains("no execution node offers an eligible available runtime"));
         assert!(err.contains("claude on node local: the runtime is not signed in"));
-        assert!(err.contains("codex on node node-devbox: MARS lists it unavailable: process stopped"));
+        assert!(
+            err.contains("codex on node node-devbox: MARS lists it unavailable: process stopped")
+        );
     }
 
     fn auth_hold(node: &str, runtime: &str) -> super::super::auth::Hold {
@@ -1469,6 +1411,126 @@ mod tests {
             error,
             "execution node name devbox is the label of 2 linked nodes (node-a, node-b); name one \
              by its id"
+        );
+    }
+
+    fn weekly(used: f64, resets_in: f64) -> Value {
+        json!({"label": "seven_day", "usedFraction": used, "windowSeconds": 604_800,
+               "resetsAt": epoch() + resets_in})
+    }
+
+    #[test]
+    fn a_model_scoped_window_at_its_limit_keeps_that_model_off_the_runtime() {
+        // Claude's own shape: a shared weekly window with room, a Fable-only one used up.
+        let mut fable = weekly(1.0, 3_600.0);
+        fable["group"] = json!("Fable");
+        let offers = vec![offer(
+            "local",
+            1,
+            json!([{"id": "claude", "available": true, "modelCatalogue": {"models": [
+                {"id": "claude-fable-5", "quotaGroup": "Fable", "efforts": ["high"]},
+                {"id": "claude-opus-5", "efforts": ["high"]}]}}]),
+            json!({"claude": {"windows": [weekly(0.2, 90_000.0), fable]}}),
+        )];
+        let request = Request {
+            need: Some(model::Need {
+                level: "deep".into(),
+                open: true,
+                soft: false,
+                sources: vec!["stated".into()],
+            }),
+            tier: Some("frontier".into()),
+            standing: model::legacy_standing(),
+            ..Request::default()
+        };
+        let got = select(&offers, &request).unwrap();
+        assert_eq!(
+            got.model.unwrap().model.as_deref(),
+            Some("claude-opus-5"),
+            "{:?}",
+            got.because
+        );
+    }
+
+    #[test]
+    fn capacity_that_would_expire_unused_is_preferred_across_nodes() {
+        // The same share left; the second node's window resets sooner.
+        let offers = vec![
+            offer(
+                "node-a",
+                1,
+                json!([{"id": "codex", "available": true}]),
+                json!({"codex": {"windows": [weekly(0.4, 500_000.0)]}}),
+            ),
+            offer(
+                "node-b",
+                2,
+                json!([{"id": "claude", "available": true}]),
+                json!({"claude": {"windows": [weekly(0.4, 50_000.0)]}}),
+            ),
+        ];
+        let history = History::default();
+        let got = history.select(&offers, &Request::default()).unwrap();
+        assert_eq!(got.placement.node, "node-b");
+        let because = got.because.join("; ");
+        assert!(
+            because.contains("would otherwise expire unused"),
+            "{because}"
+        );
+        // Passed over twice with most of its budget left, the other is not passed over for good.
+        let second = history.select(&offers, &Request::default()).unwrap();
+        assert_eq!(second.placement.node, "node-b");
+        let third = history.select(&offers, &Request::default()).unwrap();
+        assert_eq!(third.placement.node, "node-a");
+        assert!(third.because.join("; ").contains("anti-starvation guard"));
+    }
+
+    #[test]
+    fn a_named_runtime_on_several_nodes_ages_no_starvation_count() {
+        let offers = vec![
+            offer(
+                "node-a",
+                1,
+                json!([{"id": "codex", "available": true}]),
+                json!({"codex": {"windows": [weekly(0.4, 500_000.0)]}}),
+            ),
+            offer(
+                "node-b",
+                2,
+                json!([{"id": "codex", "available": true}]),
+                json!({"codex": {"windows": [weekly(0.4, 50_000.0)]}}),
+            ),
+        ];
+        let history = History::default();
+        let named = Request {
+            runtime: Some("codex".into()),
+            ..Request::default()
+        };
+        for _ in 0..4 {
+            assert_eq!(
+                history.select(&offers, &named).unwrap().placement.node,
+                "node-b"
+            );
+        }
+        assert!(history.state.lock().unwrap().missed.is_empty());
+    }
+
+    #[test]
+    fn exhaustion_is_refused_in_the_words_the_record_classifies_as_quota() {
+        let offers = vec![offer(
+            "local",
+            1,
+            json!([{"id": "codex", "available": true}]),
+            json!({"codex": {"windows": [weekly(1.0, 7_230.0)]}}),
+        )];
+        let error = select(&offers, &Request::default()).unwrap_err();
+        assert!(
+            error.starts_with("every eligible runtime is exhausted: codex: exhausted"),
+            "{error}"
+        );
+        assert!(
+            error.contains("the soonest back is codex, in 2h 0m"),
+            "{error}"
         );
     }
 }

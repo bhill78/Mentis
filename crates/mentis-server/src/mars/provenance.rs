@@ -311,31 +311,25 @@ pub fn routing_now(
     Ok(routed)
 }
 
-/// What native selection decided of the routing, added as Python adds its `selection.inputs
-/// ["routing"]` keys (`selected_tier`, `tier_unfulfilled`, `tier_unfulfilled_because`,
-/// `effort_floor_unverified`, only where set). Native selection places no tier tuple
-/// (`routingModels`), so it never says `selected_tier`, `no_adequate_tuple` or `fixed_binding`.
-/// Where no standing statement speaks of any model an eligible runtime offers (and, for
-/// exploratory work, none lists a model to explore) the tier is not applied:
-/// `no_catalogue_metadata`, in Python's words.
-pub fn decided(
-    mut routed: Py,
-    informed: bool,
-    effort_floor_unverified: bool,
-    effort_named: bool,
-) -> Py {
-    if routed.get("required_tier").is_some_and(Py::truthy) && !informed {
-        routed.set("tier_unfulfilled", Py::str("no_catalogue_metadata"));
-        routed.set(
-            "tier_unfulfilled_because",
-            Py::str(
-                "no standing suitability statement speaks of any model a capability-eligible \
-                 runtime offers, so the runtime's own defaults are used",
-            ),
-        );
+/// What selection decided of the routing (`inputs["routing"]`), added to the work's routing as
+/// the Python dispatcher adds it: `selected_tier`, `tier_unfulfilled`,
+/// `tier_unfulfilled_because` and `effort_floor_unverified`, each only where set.
+pub fn decided(mut routed: Py, selection: Option<&Py>) -> Py {
+    if !routed.get("required_tier").is_some_and(Py::truthy) {
+        return routed;
     }
-    if effort_floor_unverified && !effort_named {
-        routed.set("effort_floor_unverified", Py::Bool(true));
+    for name in [
+        "selected_tier",
+        "tier_unfulfilled",
+        "tier_unfulfilled_because",
+        "effort_floor_unverified",
+    ] {
+        if let Some(value) = selection
+            .and_then(|selection| selection.get(name))
+            .filter(|value| value.truthy())
+        {
+            routed.set(name, value.clone());
+        }
     }
     routed
 }
