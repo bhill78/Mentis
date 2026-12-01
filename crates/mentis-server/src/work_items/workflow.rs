@@ -342,9 +342,16 @@ pub(crate) fn progress(
             ids.push(id.clone());
         }
     }
-    let mut out = Vec::new();
+    // `corpus.read(ids)` answers in the record's own order, not the order asked
+    let mut held: Vec<(String, crate::artifacts::Entry)> = Vec::new();
     for id in &ids {
-        let Some(e) = rec.entry(id)? else { continue };
+        if let Some(e) = rec.entry(id)? {
+            held.push((id.clone(), e));
+        }
+    }
+    held.sort_by(|a, b| a.1.recorded_at.total_cmp(&b.1.recorded_at));
+    let mut out = Vec::new();
+    for (id, e) in &held {
         let Some(kind) = e.def_name.clone() else { continue };
         if crate::agent_post::fields_with_input(rec, &kind, "activities")?.is_empty() {
             continue;
