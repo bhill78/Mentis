@@ -25,7 +25,7 @@ Status has three meanings:
 | `recall` | Rust read only | `object_worker_reads::MOVED`; scoped native recall. |
 | `work_overview` | Rust-owned where the kept model words it (m3ops S6); Python otherwise | Its answer is Python's kept `CurrentWork` model (`operational/current_work.py`, `work_overview.project`, `work.trunk_status`, `stage.stage_of`). The Rust model is `mentis_ops::current_work`: S1 (obligations, trunks, `GET /api/owed`) is native; items, stage and the op follow. See "`work_overview`: what it needs" below. |
 | `resolve` | Rust read only | `worker_reads::MOVED`. |
-| `history` | Rust read only | `worker_reads::MOVED`. |
+| `history` | Rust read only | `worker_reads::MOVED`. A Conversation's posts view (the default for a Conversation alone) is native since 2026-12-01 (`mentis_ops::history_posts`). |
 | `find` | Rust read only | `object_worker_reads::MOVED`; native FTS5 route. |
 | `kinds` | Rust read only | `worker_reads::MOVED`. |
 | `check_rendering` | Rust read only | `object_worker_reads::MOVED`. |

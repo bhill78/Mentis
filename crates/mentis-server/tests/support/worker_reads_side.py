@@ -41,6 +41,7 @@ def change(brain):
                   detail={"f": 1.5e300, "small": 1e-7, "whole": 3.0, "n": -0.0, "u": "Ü\U0001f600",
                           "big": 123456789012345678901234567890, "nested": {"z": [1, {"y": None}]}})
     note = corpus.write(kind="note", attributed_to=owner, body={"text": "to copy"})
+    _posts(corpus, cv, owner)
     corpus.close()
     db = sqlite3.connect(f"{brain}/corpus.db")
     with db:
@@ -54,12 +55,61 @@ def change(brain):
     db.close()
 
 
+def _posts(corpus, cv, owner):
+    """A Conversation whose posts read every way `history`'s posts view shows them: replies, an
+    edit, a deletion, two of one moment, a long first line, one that starts on a later line,
+    and references and media with no words."""
+    from mentis.conversation import versions
+    from mentis.spine import seam
+    place = cv.open_conversation("R1 posts", attributed_to=owner)
+    writer = cv.create_participant("@r1-writer")
+    cv.join(owner, place)
+    cv.join(writer, place)
+    first = cv.say(place, owner, _text("  \n\n the first line \r\nand a second"))
+    reply = cv.say(place, writer, _text("a reply " + "é😀" * 150), replies_to=first)
+    edited = cv.say(place, owner, _text("before the edit"))
+    versions.edit(cv, edited, text="after the edit" + chr(0x2028) + "not shown", by=owner)
+    gone = cv.say(place, writer, _text("to be deleted"), replies_to=reply)
+    versions.delete(cv, gone, by=writer, because="never mind")
+    held = seam._now
+    moment = held()
+    seam._now = lambda: moment
+    cv.say(place, owner, _text("of one moment, written first"))
+    cv.say(place, writer, _text("of one moment, written second"))
+    seam._now = held
+    cv.say(place, owner, [{"type": "turn", "ref": first, "text": "#1"},
+                          {"type": "text", "text": " cited"}])
+    cv.say(place, owner, [{"type": "turn", "ref": first}])
+    cv.say(place, writer, _text(""))
+
+
+def posts_id(brain):
+    corpus, cv = python_side._open(brain)
+    print(next(c["id"] for c in cv.all_conversations() if c["body"]["name"] == "R1 posts"))
+    corpus.close()
+
+
+def grow(brain):
+    """Two thousand Turns and their acts in a Conversation that is none of the posts view's."""
+    corpus, cv = python_side._open(brain)
+    owner = cv.resolve_participant("@r1-owner")
+    place = cv.open_conversation("R1 unrelated", attributed_to=owner)
+    cv.join(owner, place)
+    with corpus.atomic():
+        for n in range(2000):
+            said = cv.say(place, owner, _text(f"unrelated {n}"))
+            cv.record_act(actor=owner, act="something-odd", conversation=place, turn=said)
+    corpus.close()
+
+
 def _sort_of(op, args, value):
     """What an answer is, for the counts: a `resolve` by what it says it is, the rest by branch."""
     if op == "resolve":
         return "not known" if value.get("known") is False else value.get("what", "?")
     if op == "history" and args.get("set"):
         return "set changes: refused" if "refused" in value else "set changes"
+    if op == "history" and value.get("view") == "posts":
+        return "posts"
     if op in ("history", "owner_decisions", "governed"):
         return "refused" if "refused" in value or "error" in value else "page"
     return "answer"
@@ -83,8 +133,9 @@ def wire(brain):
         "SELECT id FROM entry WHERE def_name = 'response-set' AND family = 'entry' ORDER BY seq DESC")]
     forms = [r[0] for r in db.execute(
         "SELECT id FROM operational WHERE act = 'decision-form' ORDER BY seq DESC")]
+    db_posts = next(c["id"] for c in cv.all_conversations() if c["body"]["name"] == "R1 posts")
     db.close()
-    known = conversations[0]
+    known = python_side._named(corpus, "conversation", "R1 known conversation")
 
     cases = []  # (op, args, must the door forward whatever Python says?)
     def answerable(op, *many):
@@ -116,12 +167,20 @@ def wire(brain):
     for one in filters:
         answerable("history", one, {**one, "limit": None},
                    *[{**one, "limit": n} for n in (1, 3, 40, 1000)])
-    # `view` (Workstream R): acts as before; a Conversation alone, or posts, is Python's.
+    # `view` (Workstream R): acts as before; a Conversation alone, or posts, its posts.
     answerable("history", *[{**one, "view": v} for one in filters[:3]
                             for v in ("acts", " acts ", "", None)],
                {"view": "acts", "turn": turns[0]})
-    forwarded("history", {"conversation": known, "view": "posts"}, {"view": "posts"},
-              {"view": "nonsense"}, {"view": 5}, {"conversation": known, "view": "  "})
+    place = db_posts
+    for c in [place, *conversations, "ent-nothing", turns[0], " " + place, "it's", "café"]:
+        given = {"conversation": c}
+        answerable("history", given, {**given, "view": "posts"}, {**given, "view": " posts "},
+                   {**given, "view": "  "}, *[{**given, "limit": n} for n in (1, 2, 3, 40, 1000)],
+                   {**given, "view": "posts", "turn": turns[0], "limit": 2})
+    answerable("history", {"view": "posts"}, {"view": "posts", "conversation": ""},
+               {"view": "posts", "conversation": None, "turn": turns[0]},
+               {"view": "nonsense"}, {"view": "it's", "conversation": known})
+    forwarded("history", {"view": 5})
     answerable("history", {"since": "x"}, {"since": "  "}, {"since": "it's", "limit": 3},
                {"since": "x", "conversation": known}, {"set": "", "since": "x"})
     forwarded("history", *[{"limit": n} for n in (0, -1, 1001, 1.5, 2.0, "3", "", True, False, [], {}, 1e3)],
@@ -190,5 +249,9 @@ if __name__ == "__main__":
         change(where)
     elif what == "wire":
         wire(where)
+    elif what == "posts-id":
+        posts_id(where)
+    elif what == "grow":
+        grow(where)
     else:
         raise SystemExit(f"no {what!r}")

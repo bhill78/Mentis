@@ -32,6 +32,7 @@ pub mod forms;
 pub mod governance;
 pub mod governed;
 pub mod history;
+pub mod history_posts;
 pub mod hostpath;
 pub mod kinds;
 pub mod lists;
