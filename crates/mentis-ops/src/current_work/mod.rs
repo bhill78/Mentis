@@ -73,6 +73,8 @@ pub struct Stats {
     pub obligations: u64,
     pub projected: u64,
     pub failures: u64,
+    /// The last build: from its start to its trunks, relations, obligations and items read.
+    pub built_in: [Duration; 4],
     pub rebuilt_because: Vec<(String, u64)>,
 }
 
@@ -157,19 +159,45 @@ impl CurrentWork {
         now: f64,
         relations: &Arc<Relations>,
     ) -> Result<Vec<items::Projected>, OpError> {
-        let Some(projector) = self.projector() else {
-            return Ok(Vec::new());
-        };
         let mut out = Vec::with_capacity(trunks.len());
+        self.project_each(reader, trunks, now, relations, &mut |batch| out.extend(batch))?;
+        Ok(out)
+    }
+
+    /// These trunks projected a batch a scope, each batch handed on as it is done: one pass, so
+    /// what the items read in common is read once for all of them.
+    fn project_each(
+        &self,
+        reader: &dyn RecordReader,
+        trunks: &[Arc<crate::acts::Act>],
+        now: f64,
+        relations: &Arc<Relations>,
+        keep: &mut dyn FnMut(Vec<items::Projected>),
+    ) -> Result<(), OpError> {
+        let Some(projector) = self.projector() else {
+            return Ok(());
+        };
+        // what the items shared is let go however the pass ends
+        struct Ended<'a>(&'a dyn Projector);
+        impl Drop for Ended<'_> {
+            fn drop(&mut self) {
+                self.0.pass_ended();
+            }
+        }
+        let _ended = Ended(projector.as_ref());
+        let mut projected = 0;
         let expired = mentis_record::RecordError::ScopeExpired.to_string();
         for chunk in trunks.chunks(PROJECT_BATCH) {
+            let began = Instant::now();
             let mut scope = scope_of(reader)?;
             let mut got = projector.project(scope.as_mut(), chunk, now, relations)?;
             drop(scope);
             // A BATCH'S SCOPE THAT RAN OUT ends every item still being read in it: each of those
-            // is read again in a scope of its own, once
+            // is read again in a scope of its own, once. A reading words an expiry its own way,
+            // so past the limit every item without words is read again
+            let over = began.elapsed() >= mentis_record::READ_SCOPE_LIMIT;
             for (at, p) in got.iter_mut().enumerate() {
-                if matches!(&p.item, Err(why) if *why == expired) {
+                if matches!(&p.item, Err(why) if over || *why == expired) {
                     let mut alone = scope_of(reader)?;
                     let again = projector.project(alone.as_mut(), &chunk[at..=at], now, relations)?;
                     if let Some(again) = again.into_iter().next() {
@@ -177,13 +205,14 @@ impl CurrentWork {
                     }
                 }
             }
-            out.extend(got);
+            projected += got.len() as u64;
+            keep(got);
         }
         self.stats
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .projected += out.len() as u64;
-        Ok(out)
+            .projected += projected;
+        Ok(())
     }
 
     pub fn stats(&self) -> Stats {
@@ -207,18 +236,31 @@ impl CurrentWork {
 
     /// A whole build from the record.
     fn build(&self, reader: &dyn RecordReader, why: &str) -> Result<(), OpError> {
-        let mut first = scope_of(reader)?;
-        let trunks = Trunks::build(first.as_mut())?;
-        let relations = Arc::new(Relations::build(first.as_mut())?);
-        let (cursor, obligations) =
-            obligations::build(first.as_mut(), &mut || scope_of(reader))?;
-        drop(first);
+        // EACH PART IN A SCOPE OF ITS OWN: together they can outlast one on a loaded machine, and
+        // a build that fails starts again. The cursor is the first's position; what a later one
+        // read beyond it the next update reads again, to the same end
+        let began = Instant::now();
+        let (cursor, trunks) = {
+            let mut scope = scope_of(reader)?;
+            (scope.position(), Trunks::build(scope.as_mut())?)
+        };
+        let read_trunks = began.elapsed();
+        let relations = Arc::new(Relations::build(scope_of(reader)?.as_mut())?);
+        let read_relations = began.elapsed();
+        let obligations = {
+            let mut listing = scope_of(reader)?;
+            obligations::build(listing.as_mut(), &mut || scope_of(reader))?.1
+        };
+        let read_obligations = began.elapsed();
         let held = obligations.len() as u64;
         let observed = self.projector().and_then(|p| p.observation());
         let mut items = Items::default();
         let every: Vec<Arc<crate::acts::Act>> = trunks.in_order().cloned().collect();
         let started = wall();
-        items.apply(self.project(reader, &every, started, &relations)?);
+        // kept a batch at a time: what a batch's items read is compacted before the next is read
+        self.project_each(reader, &every, started, &relations, &mut |batch| {
+            items.apply(batch)
+        })?;
         *self.model.write().unwrap_or_else(|e| e.into_inner()) = Some(Model {
             cursor,
             obligations,
@@ -231,13 +273,12 @@ impl CurrentWork {
         let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         stats.rebuilt(why);
         stats.obligations += held;
+        stats.built_in = [read_trunks, read_relations, read_obligations, began.elapsed()];
         Ok(())
     }
 
     /// `_update`: what was written after the cursor, placed; only what it reaches evaluated again.
     fn update(&self, reader: &dyn RecordReader, cursor: Position) -> Result<(), OpError> {
-        let mut scope = scope_of(reader)?;
-        let now = scope.position();
         let clock = wall();
         // ITEMS WHOSE TIME WINDOW HAS PASSED move with no write (`_window`)
         let due: Vec<String> = self.with(|model| {
@@ -246,8 +287,9 @@ impl CurrentWork {
                 .items
                 .due(clock)
         });
-        // A MERGE OR A DEPLOY WRITES NOTHING: items that asked git, every `GIT_S`
-        let git: Vec<String> = self.with(|model| {
+        // A MERGE OR A DEPLOY WRITES NOTHING: every `GIT_S`, what items asked git is asked again,
+        // and those whose answer differs are projected again
+        let asking: Vec<Arc<items::Projected>> = self.with(|model| {
             let model = model.expect("an update is asked only of a model");
             if clock - model.git_at >= items::GIT_S {
                 model.items.git()
@@ -255,7 +297,14 @@ impl CurrentWork {
                 Vec::new()
             }
         });
-        let git_due = !git.is_empty();
+        let git_due = !asking.is_empty();
+        // asked before any scope is open: git's answers take what the repositories take
+        let git: Vec<String> = match self.projector() {
+            Some(projector) if git_due => projector.git_moved(&asking),
+            _ => Vec::new(),
+        };
+        let mut scope = scope_of(reader)?;
+        let now = scope.position();
         // WHAT THIS PROCESS OBSERVES OF RUNS MOVES WITH NO WRITE (`rtsig`)
         let observed = self.projector().and_then(|p| p.observation());
         let (moved, handles) = self.with(|model| {
@@ -268,7 +317,12 @@ impl CurrentWork {
             }
             (moved, handles)
         });
-        if now == cursor && due.is_empty() && !moved && !git_due {
+        if now == cursor && due.is_empty() && !moved && git.is_empty() {
+            if git_due
+                && let Some(model) = self.model.write().unwrap_or_else(|e| e.into_inner()).as_mut()
+            {
+                model.git_at = clock;
+            }
             return Ok(());
         }
         let Some(tail) = since(scope.as_mut(), cursor, CAP)? else {
@@ -306,15 +360,10 @@ impl CurrentWork {
             Some(projector) => item_refs(projector.as_ref(), scope.as_mut(), &tail)?,
             None => Vec::new(),
         };
-        let mut fresh = Vec::with_capacity(asked.len());
-        let mut chunks = asked.chunks(obligations::BATCH);
-        if let Some(chunk) = chunks.next() {
-            fresh.extend(obligations::evaluate(scope.as_mut(), chunk)?);
-        }
         drop(scope);
-        for chunk in chunks {
-            let mut more = scope_of(reader)?;
-            fresh.extend(obligations::evaluate(more.as_mut(), chunk)?);
+        let mut fresh = Vec::with_capacity(asked.len());
+        for chunk in asked.chunks(obligations::BATCH) {
+            fresh.extend(obligations::evaluate_apart(&mut || scope_of(reader), chunk)?);
         }
         let evaluated = fresh.len() as u64;
         let (trunks, touched, relations) = self.with(|model| {
@@ -402,6 +451,13 @@ impl CurrentWork {
         *gate.lock().unwrap_or_else(|e| e.into_inner()) += 1;
         changed.notify_all();
         got
+    }
+
+    /// Make the pass that asks git again due now (a test, a measurement).
+    pub fn git_overdue(&self) {
+        if let Some(model) = self.model.write().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            model.git_at = 0.0;
+        }
     }
 
     /// Whether the items are projected with what this process observes of runs.

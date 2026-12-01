@@ -372,18 +372,105 @@ impl<'s> Source<'_, 's> {
 }
 
 /// What a [`Rec`] has read ([`Rec::read_set`]).
-#[derive(Clone, Debug, Default)]
-pub(crate) struct ReadSet {
+#[derive(Debug, Default)]
+pub(crate) struct ReadSet<'a> {
     /// Every node whose children were read.
-    pub(crate) parents: Vec<String>,
+    pub(crate) parents: Vec<&'a str>,
     /// Those children: (id, Turn, execution).
-    pub(crate) acts: Vec<(String, Option<String>, Option<String>)>,
+    pub(crate) acts: Vec<(&'a str, Option<&'a str>, Option<&'a str>)>,
     /// Those children whole, for what their details name.
-    pub(crate) details: Vec<Act>,
+    pub(crate) details: Vec<&'a Act>,
     /// Every act read by its id.
-    pub(crate) by_id: Vec<Act>,
+    pub(crate) by_id: Vec<&'a Act>,
     /// Every entry read, as it is or as it now reads.
-    pub(crate) entries: Vec<String>,
+    pub(crate) entries: Vec<&'a str>,
+    /// What readings shared with other items stand for here ([`Rec::contribute`]).
+    pub(crate) contributions: &'a [std::sync::Arc<Contribution>],
+}
+
+/// What a reading depends on, as the kept items count it (`work_items::kept`): the ids a write
+/// would reach it by, and what it says of runs. A reading that is done once for many items
+/// ([`Rec::scratch_read`]) leaves this for each of them, so each depends on what the reading
+/// read, however it came by the answer.
+#[derive(Debug, Default)]
+pub(crate) struct Contribution {
+    /// Every node whose children were read.
+    pub(crate) parents: HashSet<String>,
+    pub(crate) under: HashSet<String>,
+    /// (id, Turn) of each expectation read: its Turn counts where its children were read too.
+    pub(crate) expectations: Vec<(String, String)>,
+    /// Runs started, and the runs an end names.
+    pub(crate) starts: HashSet<String>,
+    pub(crate) ends: HashSet<String>,
+}
+
+impl Contribution {
+    /// What `set` stands for.
+    pub(crate) fn of(set: &ReadSet<'_>) -> Contribution {
+        let mut out = Contribution::default();
+        out.parents.extend(set.parents.iter().map(|p| (*p).to_owned()));
+        out.under.extend(set.parents.iter().map(|p| (*p).to_owned()));
+        for (id, turn, execution) in &set.acts {
+            out.under.insert((*id).to_owned());
+            out.under
+                .extend(turn.iter().filter(|t| !t.is_empty()).map(|t| (*t).to_owned()));
+            out.under.extend(
+                execution
+                    .iter()
+                    .filter(|e| !e.is_empty())
+                    .map(|e| (*e).to_owned()),
+            );
+        }
+        for a in set.details.iter().chain(set.by_id.iter()) {
+            if a.is("expectation-recorded")
+                && let Some(turn) = a.turn.as_deref().filter(|t| !t.is_empty())
+            {
+                out.expectations.push((a.id.clone(), turn.to_owned()));
+            }
+            for key in ["form", "response_set", "picked_up_under", "carried_under"] {
+                if let Ok(Some(Py::Str(id))) = a.detail_get(key)
+                    && !id.is_empty()
+                {
+                    out.under.insert(id.clone());
+                }
+            }
+        }
+        for e in &set.entries {
+            out.under.insert(format!("name:{e}"));
+        }
+        for a in &set.details {
+            if matches!(
+                a.act.as_str(),
+                "result-returned" | "delivery-failed" | "result-recovered"
+            ) && let Some(started) = a.caused_by.as_deref()
+            {
+                out.ends.insert(started.to_owned());
+            }
+            if a.is("execution-started") {
+                out.starts.insert(a.id.clone());
+            }
+        }
+        out
+    }
+
+    pub(crate) fn merge(&mut self, other: &Contribution) {
+        self.parents.extend(other.parents.iter().cloned());
+        self.under.extend(other.under.iter().cloned());
+        self.expectations.extend(other.expectations.iter().cloned());
+        self.starts.extend(other.starts.iter().cloned());
+        self.ends.extend(other.ends.iter().cloned());
+    }
+
+    /// An expectation's Turn counts where its children were read; and whether a run no end names
+    /// was read (`moves`).
+    pub(crate) fn settle(&mut self) -> bool {
+        for (id, turn) in &self.expectations {
+            if self.parents.contains(id) {
+                self.under.insert(turn.clone());
+            }
+        }
+        self.starts.iter().any(|s| !self.ends.contains(s))
+    }
 }
 
 /// A [`Rec`]'s source as a `ReadScope`, for the readers `mentis-ops` and `mentis-rules` share
@@ -454,6 +541,11 @@ pub(crate) struct Rec<'t, 's> {
     /// What every act of this call by its actor also says (`act_annotations`), set by the Turn
     /// writers' job for a hand-started session.
     pub(crate) annotation: Option<crate::turns::Annotation>,
+    /// Turn places shared with other readings beside the writer at the same position; never set
+    /// on a writer's job, whose own writes would move them.
+    shared_places: Option<std::sync::Arc<crate::work_items::Places>>,
+    /// What readings done for many items stand for in this one.
+    contributions: Vec<std::sync::Arc<Contribution>>,
     /// What an op answers after its key is recorded (`record_outcome`'s learning and rendering:
     /// its request and its Turn's text), left here for the job.
     pub(crate) after: Option<(String, String)>,
@@ -508,30 +600,104 @@ impl<'t, 's> Rec<'t, 's> {
             held: HashMap::new(),
             now: HashMap::new(),
             annotation: None,
+            shared_places: None,
+            contributions: Vec::new(),
             after: None,
             rendered_after: None,
             refused: false,
         }
     }
 
+    /// Share Turn places read at this position (a `Rec` reading beside the writer only).
+    pub(crate) fn share_places(&mut self, shared: std::sync::Arc<crate::work_items::Places>) {
+        if matches!(self.tx, Source::Read(_)) {
+            self.shared_places = Some(shared);
+        }
+    }
+
+    /// This Conversation's Turn places from those shared, read and kept where they weren't;
+    /// `None` where nothing is shared.
+    pub(crate) fn shared_places_of(
+        &mut self,
+        conversation: &str,
+    ) -> R<Option<std::sync::Arc<mentis_ops::conversation_window::TurnPlaces>>> {
+        let Some(shared) = self.shared_places.clone() else {
+            return Ok(None);
+        };
+        let mut scope = self.scope();
+        let position = scope.position();
+        if let Some(held) = shared.at(position, conversation) {
+            return Ok(Some(held));
+        }
+        let read = match mentis_ops::conversation_window::TurnPlaces::read(&mut scope, conversation)
+        {
+            Ok(read) => std::sync::Arc::new(read),
+            // as a statement's own failure is worded (`Source::query`)
+            Err(mentis_ops::OpError::Record(error)) => {
+                return Err(Stop::Write(WriteError::Refused {
+                    detail: error.to_string(),
+                }));
+            }
+            Err(_) => return fwd("a Conversation's Turns this can't read"),
+        };
+        shared.keep(position, conversation, read.clone());
+        Ok(Some(read))
+    }
+
     /// What this `Rec` has read, by reference: every node whose children it read, those children
     /// (each with its Turn and execution), every act it read by id, and every entry. What a kept
     /// projection depends on (`mentis_ops::current_work::items`).
-    pub(crate) fn read_set(&self) -> ReadSet {
+    pub(crate) fn read_set(&self) -> ReadSet<'_> {
         let mut out = ReadSet::default();
         for (parent, kids) in &self.children {
-            out.parents.push(parent.clone());
+            out.parents.push(parent);
             for a in kids {
-                out.acts.push((a.id.clone(), a.turn.clone(), a.execution.clone()));
-                out.details.push(a.clone());
+                out.acts.push((&a.id, a.turn.as_deref(), a.execution.as_deref()));
+                out.details.push(a);
             }
         }
         for got in self.acts.values().flatten() {
-            out.by_id.push(got.clone());
+            out.by_id.push(got);
         }
-        out.entries.extend(self.entries.keys().cloned());
-        out.entries.extend(self.now.keys().cloned());
+        out.entries.extend(self.entries.keys().map(String::as_str));
+        out.entries.extend(self.now.keys().map(String::as_str));
+        out.contributions = &self.contributions;
         out
+    }
+
+    /// This reading depends on what a reading done for many items read ([`Contribution`]).
+    pub(crate) fn contribute(&mut self, c: std::sync::Arc<Contribution>) {
+        if !self.contributions.iter().any(|held| std::sync::Arc::ptr_eq(held, &c)) {
+            self.contributions.push(c);
+        }
+    }
+
+    /// `read` on a `Rec` of its own over this one's scope, and what that read. `None` where this
+    /// reads in a transaction: what a job reads it reads itself.
+    pub(crate) fn scratch_read<T>(
+        &mut self,
+        read: impl FnOnce(&mut Rec<'_, '_>) -> R<T>,
+    ) -> R<Option<(T, Contribution)>> {
+        let root = self.root.clone();
+        let shared = self.shared_places.clone();
+        match &mut self.tx {
+            Source::Read(scope) => {
+                let mut own = Rec::reading(&mut **scope, &root);
+                own.shared_places = shared;
+                let got = read(&mut own)?;
+                let said = Contribution::of(&own.read_set());
+                Ok(Some((got, said)))
+            }
+            Source::Write(_) => Ok(None),
+        }
+    }
+
+    /// The review verdicts as read for every item at this position, where acts are shared.
+    pub(crate) fn shared_verdicts(&self) -> Option<(std::sync::Arc<crate::work_items::Places>, Position)> {
+        match (&self.shared_places, &self.tx) {
+            (Some(shared), Source::Read(scope)) => Some((shared.clone(), scope.position())),
+            _ => None,
+        }
     }
 
     /// The Brain's root directory.
@@ -652,13 +818,32 @@ impl<'t, 's> Rec<'t, 's> {
         if let Some(got) = self.children.get(id) {
             return Ok(got.clone());
         }
-        let got = self.acts_by(ACTS_CAUSED_BY, id)?;
+        // read by another item at this position: held, and counted read by this one all the same
+        let got = self.acts_shared(0, ACTS_CAUSED_BY, id)?;
         self.children.insert(id.to_owned(), got.clone());
         Ok(got)
     }
 
+    /// `acts_by`, read once for items projected at one position where acts are shared.
+    fn acts_shared(&mut self, which: u8, sql: &'static str, key: &str) -> R<Vec<Act>> {
+        let shared = match (&self.shared_places, &self.tx) {
+            (Some(shared), Source::Read(scope)) => Some((shared.clone(), scope.position())),
+            _ => None,
+        };
+        if let Some((shared, position)) = &shared
+            && let Some(held) = shared.acts_at(*position, which, key)
+        {
+            return Ok(held.as_ref().clone());
+        }
+        let got = self.acts_by(sql, key)?;
+        if let Some((shared, position)) = &shared {
+            shared.keep_acts(*position, which, key, &got);
+        }
+        Ok(got)
+    }
+
     pub(crate) fn on_turn(&mut self, turn: &str) -> R<Vec<Act>> {
-        self.acts_by(ACTS_ON_TURN, turn)
+        self.acts_shared(1, ACTS_ON_TURN, turn)
     }
 
     pub(crate) fn of_execution(&mut self, execution: &str) -> R<Vec<Act>> {
@@ -667,7 +852,7 @@ impl<'t, 's> Rec<'t, 's> {
 
     /// Every act of one kind, in record order (`idx_operational_act`).
     pub(crate) fn of_kind(&mut self, act: &str) -> R<Vec<Act>> {
-        self.acts_by(ACTS_OF_KIND, act)
+        self.acts_shared(2, ACTS_OF_KIND, act)
     }
 
     /// `corpus.read([id])[0]`.
@@ -789,6 +974,17 @@ impl<'t, 's> Rec<'t, 's> {
         if let Some(got) = self.now.get(id) {
             return Ok(got.clone());
         }
+        // found by another item at this position: held, and counted read by this one all the same
+        let shared = match (&self.shared_places, &self.tx) {
+            (Some(shared), Source::Read(scope)) => Some((shared.clone(), scope.position())),
+            _ => None,
+        };
+        if let Some((shared, position)) = &shared
+            && let Some(held) = shared.now_at(*position, id)
+        {
+            self.now.insert(id.to_owned(), held.clone());
+            return Ok(held);
+        }
         let ids = [Id(id.to_owned())];
         let read = match &mut self.tx {
             Source::Write(tx) => {
@@ -823,6 +1019,9 @@ impl<'t, 's> Rec<'t, 's> {
                 })
             }
         };
+        if let Some((shared, position)) = &shared {
+            shared.keep_now(*position, id, &got);
+        }
         self.now.insert(id.to_owned(), got.clone());
         Ok(got)
     }

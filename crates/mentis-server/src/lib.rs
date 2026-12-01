@@ -3,6 +3,7 @@
 
 pub mod agent_post;
 pub mod agent_post_chose;
+pub mod agent_post_decided;
 pub mod agent_post_intake;
 pub mod agent_post_reply;
 pub mod anchors;
@@ -43,6 +44,7 @@ pub mod session_grant;
 pub mod session_work;
 pub mod governance_writes;
 pub mod suitability_writes;
+pub mod summary_writes;
 mod summon_participant;
 mod follow_ups;
 mod delegate;
@@ -183,5 +185,9 @@ pub const HANDLERS: &[&str] = &[
     "governance-since",
     "governance-arrive",
     "governance-arrive-compat",
+    "ladder-summaries",
+    "ladder-summaries-compat",
+    "ladder-summary",
+    "ladder-summary-compat",
     "brain-identity",
 ];

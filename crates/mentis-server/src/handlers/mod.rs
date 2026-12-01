@@ -141,6 +141,10 @@ pub const ROUTES: &[Route] = &[
     governance::READ_SINCE,
     governance::ARRIVE,
     governance::ARRIVE_COMPAT,
+    governance::SUMMARIES,
+    governance::SUMMARIES_COMPAT,
+    governance::SUMMARY,
+    governance::SUMMARY_COMPAT,
     brain::ROUTE,
 ];
 

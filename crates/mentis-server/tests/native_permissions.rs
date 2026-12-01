@@ -11,8 +11,8 @@ use mentis_record::pyjson::Py;
 use mentis_record::write::{ActRecord, Writer, WriterConfig};
 use mentis_server::mars::permissions::{
     Consent, LivePolicy, NativeAudit, OperationEvidence, OwnerOption, OwnerQuestion,
-    OwnerQuestionState, RunIdentity, describe_request, open_owner_question, retire_owner_question,
-    retire_unconsumable, wait_for_owner_answer,
+    OwnerQuestionState, RunIdentity, consent_changed, describe_request, open_owner_question,
+    retire_owner_question, retire_unconsumable, wait_for_owner_answer,
 };
 use serde_json::{Value, json};
 
@@ -1166,4 +1166,247 @@ fn owner_routine_task_choice_is_committed_before_the_runtime_answer() {
     drop(task);
     let _ = std::fs::remove_dir_all(root);
     let _ = std::fs::remove_dir_all(workspace);
+}
+
+/// A run's question is waiting for the owner when the owner changes the Permission Mode of its
+/// work: `mode` set on the request (`consent-set`, as `consent.set_task` records it), then the
+/// stamp the posting doors move after such a commit. Returns what the run was answered with, the
+/// question's closing (`lapsed.reason`, nobody's answer) and the audited authority.
+fn asked_then_mode_changed(mode: &str, then_answer: bool) -> (Value, Option<String>, Option<String>) {
+    let root = brain();
+    let workspace = root.with_file_name(format!("native-permission-mode-{mode}-{then_answer}"));
+    std::fs::create_dir_all(&workspace).unwrap();
+    let owner = establish_owner(&root);
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let run = run();
+    committed_run(&writer, &run, &owner, &workspace, None);
+    let policy = LivePolicy::new(
+        writer.clone(),
+        &root,
+        run.clone(),
+        Some(&workspace),
+        Duration::from_secs(20),
+    )
+    .unwrap();
+    let outside = workspace.with_file_name("outside-of-the-workspace.txt");
+    let request = permission_request("edit", &outside.to_string_lossy());
+    let asking = thread::spawn(move || {
+        let mut policy = policy;
+        policy.handle(&request)
+    });
+    let question = |writer: &Writer| {
+        writer
+            .run(|tx| {
+                let mut found = None;
+                tx.query(
+                    "SELECT e.id FROM operational e JOIN operational f ON f.id = json_extract(e.detail, '$.form') WHERE e.act = 'expectation-recorded' AND json_extract(f.detail, '$.permission') = 1 ORDER BY e.seq DESC LIMIT 1",
+                    &[],
+                    &mut |row| {
+                        found = Some(row.value(0)?.text().unwrap().to_owned());
+                        Ok(Flow::Stop)
+                    },
+                )?;
+                Ok(found)
+            })
+            .unwrap()
+    };
+    let asked = (0..200)
+        .find_map(|_| {
+            let found = question(&writer);
+            if found.is_none() {
+                thread::sleep(Duration::from_millis(20));
+            }
+            found
+        })
+        .expect("the callback committed its permission form");
+    // The owner sets the mode, and the commit that carries it moves the stamp.
+    writer
+        .run({
+            let (owner, run) = (owner.clone(), run.clone());
+            let mode = mode.to_owned();
+            move |tx| {
+                consent_changed();
+                tx.append_act(&ActRecord {
+                    id: "opr-owner-mode".into(),
+                    at: run.at + 3.0,
+                    actor: owner,
+                    act: "consent-set".into(),
+                    conversation: Some(run.conversation.clone()),
+                    turn: Some(run.turn.clone()),
+                    caused_by: Some("opr-request".into()),
+                    detail: Some(mentis_record::pyjson::dict([
+                        ("scope", Py::str("task")),
+                        ("run", Py::str(&run.run)),
+                        (
+                            "consent",
+                            mentis_record::pyjson::dict([("mode", Py::str(&mode))]),
+                        ),
+                    ])),
+                    ..ActRecord::default()
+                })?;
+                Ok(())
+            }
+        })
+        .unwrap();
+    if then_answer {
+        // Still to be asked under that mode: the owner's own answer closes it.
+        thread::sleep(Duration::from_millis(300));
+        writer
+            .append_act(ActRecord {
+                id: "opr-late-owner-answer".into(),
+                at: run.at + 4.0,
+                actor: owner.clone(),
+                act: "decision-answered".into(),
+                conversation: Some(run.conversation.clone()),
+                turn: Some("ent-owner-answer-turn".into()),
+                caused_by: Some(asked.clone()),
+                detail: Some(mentis_record::pyjson::dict([(
+                    "label",
+                    Py::str("Deny"),
+                )])),
+                ..ActRecord::default()
+            })
+            .unwrap();
+    }
+    let answer = asking.join().unwrap();
+    let kept = asked.clone();
+    let (lapsed, by) = writer
+        .run(move |tx| {
+            let mut lapsed = None;
+            tx.query(
+                "SELECT json_extract(detail, '$.lapsed.reason') FROM operational WHERE act = 'expectation-met' AND caused_by = ?1 LIMIT 1",
+                &[mentis_record::Param::Text(&kept)],
+                &mut |row| {
+                    lapsed = row.value(0)?.text().map(str::to_owned);
+                    Ok(Flow::Stop)
+                },
+            )?;
+            let mut by = None;
+            tx.query(
+                "SELECT json_extract(detail, '$.by') FROM operational WHERE act = 'operation-answered' ORDER BY seq DESC LIMIT 1",
+                &[],
+                &mut |row| {
+                    by = row.value(0)?.text().map(str::to_owned);
+                    Ok(Flow::Stop)
+                },
+            )?;
+            Ok((lapsed, by))
+        })
+        .unwrap();
+    drop(writer);
+    drop(task);
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(workspace);
+    (answer.result, lapsed, by)
+}
+
+#[test]
+fn a_waiting_question_is_decided_again_under_the_mode_the_owner_sets() {
+    // Approve all: the waiting request is allowed, by that mode, and the question is closed by
+    // nobody's answer.
+    let (result, lapsed, by) = asked_then_mode_changed("all", false);
+    assert_eq!(result["outcome"]["optionId"], "allow-it", "{result}");
+    assert_eq!(lapsed.as_deref(), Some("consent-changed"));
+    assert_eq!(by.as_deref(), Some("all"));
+    // Never wait: what would be asked is refused.
+    let (result, lapsed, by) = asked_then_mode_changed("deny", false);
+    assert_eq!(result["outcome"]["optionId"], "reject-it", "{result}");
+    assert_eq!(lapsed.as_deref(), Some("consent-changed"));
+    assert_eq!(by.as_deref(), Some("deny"));
+}
+
+#[test]
+fn a_mode_that_still_asks_leaves_the_question_to_the_owner() {
+    // Routine work inside the approved workspaces proceeds, but this edit is outside them: it is
+    // still asked, and the owner's own answer is the one the run gets.
+    let (result, lapsed, by) = asked_then_mode_changed("task", true);
+    assert_eq!(result["outcome"]["optionId"], "reject-it", "{result}");
+    assert_eq!(lapsed, None, "the owner answered it");
+    assert_eq!(by.as_deref(), Some("owner"));
+}
+
+#[test]
+fn a_question_whose_run_ended_stops_being_asked() {
+    for (act, reason) in [("result-returned", "run-ended"), ("execution-stop-asked", "run-stopped")] {
+        let root = brain();
+        let workspace = root.with_file_name(format!("native-permission-over-{act}"));
+        std::fs::create_dir_all(&workspace).unwrap();
+        let owner = establish_owner(&root);
+        let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+        let run = run();
+        committed_run(&writer, &run, &owner, &workspace, None);
+        let policy = LivePolicy::new(
+            writer.clone(),
+            &root,
+            run.clone(),
+            Some(&workspace),
+            Duration::from_secs(60),
+        )
+        .unwrap();
+        let outside = workspace.with_file_name("outside-of-the-workspace.txt");
+        let request = permission_request("edit", &outside.to_string_lossy());
+        let asking = thread::spawn(move || {
+            let mut policy = policy;
+            policy.handle(&request)
+        });
+        // Asked, and nothing answers: then the run is over.
+        let asked = (0..200).find_map(|_| {
+            let found = writer
+                .run(|tx| {
+                    let mut found = false;
+                    tx.query(
+                        "SELECT 1 FROM operational WHERE act = 'decision-form' LIMIT 1",
+                        &[],
+                        &mut |_| {
+                            found = true;
+                            Ok(Flow::Stop)
+                        },
+                    )?;
+                    Ok(found)
+                })
+                .unwrap();
+            if !found {
+                thread::sleep(Duration::from_millis(20));
+            }
+            found.then_some(())
+        });
+        assert!(asked.is_some(), "the callback asked");
+        writer
+            .append_act(ActRecord {
+                id: "opr-run-over".into(),
+                at: run.at + 5.0,
+                actor: run.actor.clone(),
+                act: act.into(),
+                conversation: Some(run.conversation.clone()),
+                turn: Some(run.turn.clone()),
+                execution: Some(run.execution.clone()),
+                runtime: Some(run.runtime.clone()),
+                caused_by: Some(run.run.clone()),
+                ..ActRecord::default()
+            })
+            .unwrap();
+        let began = std::time::Instant::now();
+        let answer = asking.join().unwrap();
+        assert!(began.elapsed() < Duration::from_secs(30), "not after the whole wait");
+        assert_eq!(answer.result["outcome"]["optionId"], "reject-it", "{act}");
+        let lapsed = writer
+            .run(|tx| {
+                let mut lapsed = None;
+                tx.query(
+                    "SELECT json_extract(detail, '$.lapsed.reason') FROM operational WHERE act = 'expectation-met' LIMIT 1",
+                    &[],
+                    &mut |row| {
+                        lapsed = row.value(0)?.text().map(str::to_owned);
+                        Ok(Flow::Stop)
+                    },
+                )?;
+                Ok(lapsed)
+            })
+            .unwrap();
+        assert_eq!(lapsed.as_deref(), Some(reason), "{act}");
+        drop(writer);
+        drop(task);
+        let _ = std::fs::remove_dir_all(root);
+        let _ = std::fs::remove_dir_all(workspace);
+    }
 }

@@ -141,7 +141,7 @@ fn space(c: char) -> bool {
 }
 
 /// What a finding is: the words of its Turn, else its reason (`finding_words`).
-fn words_of(rec: &mut Rec<'_, '_>, finding: &Act) -> R<Option<String>> {
+pub(crate) fn words_of(rec: &mut Rec<'_, '_>, finding: &Act) -> R<Option<String>> {
     let mut words = String::new();
     if let Some(turn) = finding.turn.as_deref()
         && let Some(entry) = rec.entry(turn)?

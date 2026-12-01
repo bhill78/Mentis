@@ -1,8 +1,9 @@
 //! A post that chooses (`chose`): the answer to a decision asked of its author, or its
 //! withdrawal (`posting.chosen`, `withdrawal_refusal`, `form_answer_refusal`), checked before
 //! anything is written. The acts it records and the work a closed form resumes are written by
-//! `crate::agent_post`. A reconsideration of findings, a recovery question and a run's permission
-//! question are Python's.
+//! `crate::agent_post`; what a choice about findings or about empty runs then does is
+//! `crate::agent_post_decided`. An answer to a run's permission question is an ordinary answer to
+//! its form: the waiting run reads it from the record.
 
 use mentis_record::pyjson::{Py, dict};
 
@@ -26,6 +27,8 @@ pub(crate) struct Choice {
     pub(crate) answers: bool,
     /// A question of a decision form, whose closing may resume work.
     pub(crate) form: bool,
+    /// A choice about the findings a reconsideration offered.
+    pub(crate) reconsiders: bool,
 }
 
 fn worded(items: Vec<(&'static str, Py)>) -> Py {
@@ -91,19 +94,8 @@ pub(crate) fn choice(rec: &mut Rec<'_, '_>, said: &Said<'_>) -> R<Result<Choice,
     let Some(exp) = exp else {
         return refused("there is no such decision to choose an answer to", Vec::new());
     };
-    if exp.detail_get("reconsideration")?.is_some_and(Py::truthy)
-        || exp.detail_get("recovery")?.is_some_and(Py::truthy)
-    {
-        return fwd("a reconsideration or recovery question");
-    }
+    let reconsideration = exp.detail_get("reconsideration")?.is_some_and(Py::truthy);
     let form = exp.detail_text("form")?;
-    if let Some(form) = &form
-        && rec
-            .act(Some(form))?
-            .is_some_and(|a| a.detail_get("permission").ok().flatten().is_some_and(Py::truthy))
-    {
-        return fwd("a run's permission question");
-    }
     let asked_in = asked_on(rec, &exp, form.as_deref())?;
     let answered_here = said.replies_to == asked_in.as_deref();
     let there = || vec![("asked_in", Py::opt_str(asked_in.as_deref()))];
@@ -116,6 +108,7 @@ pub(crate) fn choice(rec: &mut Rec<'_, '_>, said: &Said<'_>) -> R<Result<Choice,
             asked_on: asked_in.clone(),
             answers: withdraws.is_none() && form.is_some(),
             form: form.is_some(),
+            reconsiders: reconsideration && withdraws.is_none(),
             withdraws,
         }
     };
@@ -196,17 +189,23 @@ pub(crate) fn choice(rec: &mut Rec<'_, '_>, said: &Said<'_>) -> R<Result<Choice,
                 ("offered", label),
             ])));
         }
+        let mut said = dict([
+            ("expectation", named.clone()),
+            ("option", Py::int(index)),
+            ("label", label),
+        ]);
+        // What the owner chose for each finding: only a reconsideration offers findings, and
+        // whose they are is checked against it.
         if given("selections") {
-            return refused("that decision offered no findings to choose for", Vec::new());
+            if !reconsideration {
+                return refused("that decision offered no findings to choose for", Vec::new());
+            }
+            said.set(
+                "selections",
+                chose.get("selections").cloned().unwrap_or(Py::None),
+            );
         }
-        made(
-            dict([
-                ("expectation", named.clone()),
-                ("option", Py::int(index)),
-                ("label", label),
-            ]),
-            None,
-        )
+        made(said, None)
     };
     if choice.withdraws.is_some() {
         if said.asks_work {
@@ -244,8 +243,25 @@ pub(crate) fn choice(rec: &mut Rec<'_, '_>, said: &Said<'_>) -> R<Result<Choice,
                 vec![("asked_of", Py::opt_str(state.of.as_deref()))],
             );
         }
-        if state.lapsed {
-            return fwd("a lapsed question");
+        // A late answer to a run's permission question reaches no run: nothing is recorded as
+        // allowed for work that can no longer use it.
+        if let Some((act, because)) = state.lapsed {
+            let because = match &because {
+                Py::Str(words) if !words.is_empty() => words.as_str(),
+                v if !v.truthy() => "its run no longer waits for an answer",
+                _ => return fwd("a lapse whose reason isn't text"),
+            };
+            let because = because
+                .strip_prefix("no longer asked: ")
+                .unwrap_or(because);
+            return Ok(Err(worded(vec![
+                (
+                    "error",
+                    Py::str(format!("this question is no longer asked: {because}")),
+                ),
+                ("expectation", named.clone()),
+                ("lapsed", act),
+            ])));
         }
         if state.closed {
             let mut more: Vec<(&'static str, Py)> = Vec::new();

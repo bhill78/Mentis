@@ -7,10 +7,14 @@
 //! repository, an object it cannot find or cannot read. The caller then leaves the question to
 //! the process that asks git.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+pub(super) static OBJECTS: AtomicU64 = AtomicU64::new(0);
+pub(super) static INDEXES: AtomicU64 = AtomicU64::new(0);
 
 pub type Oid = [u8; 20];
 
@@ -63,6 +67,7 @@ struct Pack {
 
 impl Pack {
     fn open(idx: &Path) -> Result<Pack, String> {
+        INDEXES.fetch_add(1, Ordering::Relaxed);
         let data = std::fs::read(idx).map_err(|e| format!("{}: {e}", idx.display()))?;
         if data.len() < 8 + 1024 || data[..4] != [0xff, b't', b'O', b'c'] {
             return Err(format!("{}: not a version 2 pack index", idx.display()));
@@ -119,16 +124,28 @@ impl Pack {
     }
 }
 
-/// One repository's object store, as far as it has been read. Parents of commits are kept:
-/// they never change.
+/// One repository's object store, as far as it has been read. What a commit or a tag names
+/// never changes, so parents, peeled tags and what a history holds are kept.
 pub struct Store {
     dir: PathBuf,
     packs: Vec<Pack>,
     scanned: Vec<PathBuf>,
     parents: HashMap<Oid, Vec<Oid>>,
+    peeled: HashMap<Oid, Oid>,
+    /// `(from, want)`: whether `want` is in `from`'s history, as a walk found it.
+    reached: HashMap<(Oid, Oid), bool>,
+    /// Whole histories lately walked to their end, the latest last.
+    whole: Vec<(Oid, HashSet<Oid>)>,
 }
 
 const DEPTH_MAX: usize = 64;
+
+/// How many answers a store keeps before it starts again.
+const REACHED_HELD: usize = 65_536;
+
+/// How many whole histories a store keeps: what a deployed commit and a target's tip hold is
+/// asked of many commits.
+const WHOLE_HELD: usize = 8;
 
 impl Store {
     /// The store under `objects` (the common git dir's).
@@ -141,6 +158,9 @@ impl Store {
             packs: Vec::new(),
             scanned: Vec::new(),
             parents: HashMap::new(),
+            peeled: HashMap::new(),
+            reached: HashMap::new(),
+            whole: Vec::new(),
         };
         s.rescan()?;
         Ok(s)
@@ -201,6 +221,7 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(Miss::Absent),
             Err(e) => return Err(Miss::Unsure(format!("{}: {e}", path.display()))),
         };
+        OBJECTS.fetch_add(1, Ordering::Relaxed);
         let body = miniz_oxide::inflate::decompress_to_vec_zlib(&raw)
             .map_err(|e| Miss::Unsure(format!("{}: {e:?}", path.display())))?;
         let nul = body
@@ -219,6 +240,7 @@ impl Store {
     }
 
     fn packed(&self, p: &Pack, at: u64, depth: usize) -> Result<(Kind, Vec<u8>), Miss> {
+        OBJECTS.fetch_add(1, Ordering::Relaxed);
         let bad = |why: &str| Miss::Unsure(format!("{} at {at}: {why}", p.pack.display()));
         let end = p.end_of(at);
         if end <= at {
@@ -282,6 +304,60 @@ impl Store {
             return Err(bad("a size that does not match"));
         }
         Ok((kind, body))
+    }
+
+    /// The commit `oid` was last read to name.
+    pub fn peeled(&self, oid: &Oid) -> Option<Oid> {
+        self.peeled.get(oid).copied()
+    }
+
+    pub fn keep_peeled(&mut self, oid: Oid, commit: Oid) {
+        self.peeled.insert(oid, commit);
+    }
+
+    /// Whether `want` is `from` or one of its ancestors; else the commit the walk could not
+    /// read, and why. Only an answer is kept, never a miss.
+    pub fn reaches(&mut self, from: Oid, want: Oid) -> Result<bool, (Oid, Miss)> {
+        if from == want {
+            return Ok(true);
+        }
+        if let Some(held) = self.reached.get(&(from, want)) {
+            return Ok(*held);
+        }
+        if let Some(at) = self.whole.iter().position(|(tip, _)| *tip == from) {
+            let kept = self.whole.remove(at);
+            let held = kept.1.contains(&want);
+            self.whole.push(kept);
+            return Ok(held);
+        }
+        let mut seen: HashSet<Oid> = HashSet::new();
+        let mut todo = vec![from];
+        let mut held = false;
+        while let Some(c) = todo.pop() {
+            if c == want {
+                held = true;
+                break;
+            }
+            if !seen.insert(c) {
+                continue;
+            }
+            match self.parents(&c) {
+                Ok(ps) => todo.extend(ps.into_iter().filter(|p| !seen.contains(p))),
+                Err(why) => return Err((c, why)),
+            }
+        }
+        if self.reached.len() >= REACHED_HELD {
+            self.reached.clear();
+        }
+        self.reached.insert((from, want), held);
+        if !held {
+            // walked to the end: this is all `from` holds
+            self.whole.push((from, seen));
+            if self.whole.len() > WHOLE_HELD {
+                self.whole.remove(0);
+            }
+        }
+        Ok(held)
     }
 
     /// A commit's parents; `Absent` when the store does not hold it, `Unsure` when it is no

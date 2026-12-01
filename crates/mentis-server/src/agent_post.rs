@@ -30,6 +30,7 @@ use mentis_record::{Flow, Param};
 use serde_json::{Map, Value as Json};
 
 use crate::agent_post_chose::{self as choosing, Choice};
+use crate::agent_post_decided as decided;
 use crate::agent_post_intake::{self as intake, Designated};
 use crate::agent_post_reply::{self as reply, Plan, Said};
 use crate::artifacts::{R, Rec, Stop, fwd, py_repr, standings, text_col};
@@ -1003,7 +1004,7 @@ fn act(
 }
 
 #[allow(clippy::too_many_arguments, reason = "the link's own columns")]
-fn link(
+pub(crate) fn link(
     rec: &mut Rec<'_, '_>,
     world: &mut World<'_>,
     from: &str,
@@ -1044,6 +1045,10 @@ pub(crate) fn home_name(rec: &mut Rec<'_, '_>, conversation: &str) -> R<String> 
 
 /// `cv.turn_number`: a Turn's place among `conversation`'s, in `(recorded_at, seq)` order.
 pub(crate) fn number_in(rec: &mut Rec<'_, '_>, conversation: &str, turn: &str) -> R<Option<i64>> {
+    // the same members in the same order as `NUMBER` ranks, read once for many readings
+    if let Some(places) = rec.shared_places_of(conversation)? {
+        return Ok(places.number(turn));
+    }
     let mut number = None;
     rec.tx.query(
         NUMBER,
@@ -1282,14 +1287,9 @@ fn planned(
         },
         None => None,
     };
-    // A continuation that says what the work may do reaches the runs still carrying it, which
-    // are rechecked after the commit; that recheck is not native yet.
-    if consent.is_some()
-        && let Some(continues) = &plan.continues
-        && reply::has_open_run(rec, continues)?
-    {
-        return fwd("a consent for work with a run open");
-    }
+    // (A continuation that says what the work may do reaches the runs still carrying it: a run
+    // that watches its compiled rules reads the consent after any commit, and a question waiting
+    // for the owner decides again when `consent_changed` moves, below.)
     let planned_mode = if spec.execution_mode.is_some() || spec.execution_mode_ack.is_some() {
         if let Some(mode_raw) = &spec.execution_mode {
             const MODES: [&str; 3] = ["sandboxed", "unrestricted-host", "container"];
@@ -2017,9 +2017,9 @@ fn ask_mentis(
         _ => None,
     };
     // The owner's Permission Mode on a follow-up governs the work from then on, and live runs of
-    // it are rechecked against it (`consent._after_set`): not native yet.
+    // it are rechecked against it (`consent._after_set`): the commit moves the consent stamp.
     if target.is_some() && plan.permissions.iter().any(|(key, _)| *key == "consent") {
-        return fwd("a follow-up carrying a Permission Mode");
+        crate::mars::permissions::consent_changed();
     }
     let expectation = act(
         rec,
@@ -2291,6 +2291,16 @@ pub(crate) fn decide(
         }
         None => None,
     };
+    // A choice about findings is by the person asked, among those offered.
+    let findings = match &choice {
+        Some(choice) if choice.reconsiders => {
+            match decided::choices(rec, &choice.expectation, &asked.author, &choice.chose)? {
+                Ok(findings) => Some(findings),
+                Err(body) => return Ok(refusal(body)),
+            }
+        }
+        _ => None,
+    };
     // Nothing new is built on a deleted Turn (`posting.post`): replying to it, or naming it as a
     // reference, would use it as new provenance.
     let mut used = vec![asked.replies_to.as_deref()];
@@ -2415,6 +2425,36 @@ pub(crate) fn decide(
     };
     let mut owed = Vec::new();
     let mut handed = Vec::new();
+    // The owner's answer to an empty-run question retries or parks the work; their choice about
+    // findings is recorded once, and what they chose to pursue is carried and started.
+    if let Some(choice) = choice.as_ref().filter(|c| c.withdraws.is_none()) {
+        handed.extend(decided::retry(
+            rec,
+            world,
+            &choice.chose,
+            &asked.author,
+            &turn,
+        )?);
+    }
+    let mut reconsidered = None;
+    if let (Some(findings), Some(choice)) = (&findings, &choice) {
+        let mut resolved = match decided::resolve(rec, world, findings, &asked.author, &turn)? {
+            Ok(resolved) => resolved,
+            Err(body) => return Ok(refusal(body)),
+        };
+        if !resolved.repeat {
+            let pursued = decided::pursue(
+                rec,
+                world,
+                &resolved.pursued,
+                &asked.author,
+                &choice.expectation,
+            )?;
+            resolved.answer.set("started", Py::List(pursued.started));
+            handed.extend(pursued.dispatch);
+        }
+        reconsidered = Some(resolved.answer);
+    }
     let mut authority = Vec::new();
     let mut warnings: Vec<&str> = Vec::new();
     for (spec, planned) in asked.specs.iter().zip(&plans) {
@@ -2475,6 +2515,11 @@ pub(crate) fn decide(
             Py::List(warnings.into_iter().map(Py::str).collect()),
         );
     }
+    // A continuation that says what the work may do reaches the runs still carrying it
+    // (`consent._after_set`): the commit moves the stamp the waiting questions watch.
+    if asked.specs.iter().any(|spec| spec.consent.is_some()) {
+        crate::mars::permissions::consent_changed();
+    }
     let mut resumed = Vec::new();
     if let Some(plan) = &unaddressed {
         let carried = ask_mentis(rec, world, asked, plan, &turn)?;
@@ -2483,6 +2528,9 @@ pub(crate) fn decide(
         }
         handed.extend(carried.dispatch);
         resumed.extend(carried.resumed);
+    }
+    if let Some(reconsidered) = reconsidered {
+        operation.set("reconsidered", reconsidered);
     }
     if let (Some(choice), Some(recorded)) = (&choice, chosen) {
         let key = if choice.withdraws.is_some() {

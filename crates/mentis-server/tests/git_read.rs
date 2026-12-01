@@ -10,7 +10,8 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use mentis_server::git_read::{Answer, contains, read_ref, tip};
+use mentis_ops::current_work::items::GitQuestion;
+use mentis_server::git_read::{Answer, Git, contains, counts, read_ref, tip};
 
 fn git(dir: &Path, args: &[&str]) -> (bool, String, String) {
     let out = Command::new("git")
@@ -188,6 +189,40 @@ fn the_reader_answers_every_question_as_git_does() {
     assert_eq!(contains(&nowhere, &shas[0], &shas[0]), Answer::Why(why(&out, &err)));
     assert_eq!(contains(&repo_s, "", &shas[0]), Answer::Why("no commit to look in".into()));
     assert!(matches!(contains(&repo_s, "main", &shas[0]), Answer::Unsure(_)));
+
+    // -- the same questions again: unchanged, no object is read; moved, said so --
+    let mut first = Git::default();
+    for place in [&repo_s, &wt_s] {
+        for name in ["main", "heavy", "origin", "nosuch"] {
+            let _ = first.tip(place, name);
+        }
+        for t in &tips {
+            for c in shas.iter().take(6) {
+                let _ = first.contains(place, t, c);
+            }
+        }
+    }
+    let kept = first.take_asked();
+    assert!(kept.len() > 100, "{}", kept.len());
+    let before = counts();
+    let mut again = Git::default();
+    for asked in &kept {
+        assert!(again.still(asked), "{asked:?}");
+    }
+    let after = counts();
+    assert_eq!(
+        (after.objects, after.indexes),
+        (before.objects, before.indexes),
+        "an unchanged repository is not read again"
+    );
+    commit(&repo, "a.txt", 40);
+    let mut moved = Git::default();
+    let differ: Vec<_> = kept.iter().filter(|asked| !moved.still(asked)).collect();
+    assert_eq!(differ.len(), 2, "main, in the repository and its worktree: {differ:?}");
+    assert!(differ.iter().all(|asked| matches!(
+        &asked.question,
+        GitQuestion::Tip { rev, .. } if rev == "main"
+    )));
 
     // a shallow history is git's to read
     std::fs::write(repo.join(".git").join("shallow"), format!("{}\n", shas[1])).unwrap();

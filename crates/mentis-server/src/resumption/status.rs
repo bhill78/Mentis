@@ -800,6 +800,7 @@ pub(crate) fn trunk_status(
     observed: &Observed,
     now: f64,
 ) -> R<Status> {
+    let mut at = std::time::Instant::now();
     let Some(exp) = rec.act(Some(expectation))? else {
         return fwd("work naming something that is not a request");
     };
@@ -810,7 +811,9 @@ pub(crate) fn trunk_status(
         .filter(|a| a.is("expectation-recorded"))
         .map(|a| a.id.clone())
         .collect();
+    at = crate::work_items::project::section(12, at);
     let states = full_states(rec, exp_ids)?;
+    at = crate::work_items::project::section(13, at);
     let Some(s) = states.get(expectation) else {
         return fwd("a request whose state this does not word");
     };
@@ -818,9 +821,11 @@ pub(crate) fn trunk_status(
     let carrier_alias = alias_text(rec, carrier.as_deref())?;
     let mut r = Reading::new(rec);
     let own = r.own(expectation)?;
+    at = crate::work_items::project::section(14, at);
 
     // -- children ----------------------------------------------------------
     let waiting = r.waiting(expectation)?;
+    at = crate::work_items::project::section(15, at);
     let required: HashSet<String> = waiting
         .required
         .iter()
@@ -899,6 +904,7 @@ pub(crate) fn trunk_status(
             last_act_key: Some(last_act_key),
         });
     }
+    at = crate::work_items::project::section(16, at);
     let mut counts: Vec<(String, i64)> = Vec::new();
     let mut count_sources: Vec<(String, &'static str)> = Vec::new();
     for k in &kids {
@@ -960,6 +966,7 @@ pub(crate) fn trunk_status(
         ),
     };
 
+    at = crate::work_items::project::section(17, at);
     // -- runs ---------------------------------------------------------------
     let (open_runs, _orphaned, seen) = runs(&own, observed);
     let open_runs = !open_runs.is_empty();
@@ -1079,6 +1086,7 @@ pub(crate) fn trunk_status(
         awaits.push(py);
     }
 
+    at = crate::work_items::project::section(18, at);
     // -- the agent's claim, and whether review verified it ------------------
     let claimed = claim_view(r.rec, &exp, &own, now)?;
     let standing = match &claimed {

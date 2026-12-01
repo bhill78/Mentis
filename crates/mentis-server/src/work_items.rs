@@ -5,6 +5,7 @@
 //! [`crate::artifacts::Rec::reading`] so it is the same reading `claim_resumption` does.
 
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 mod kept;
 mod drawer;
@@ -12,10 +13,12 @@ mod results;
 mod workflow;
 pub(crate) mod project;
 
-pub use kept::{KeptItems, Observer};
+pub use kept::{KeptItems, Observer, phases_us};
+pub use project::sections_us;
 pub(crate) use kept::front_observed as kept_front_observed;
 
-use mentis_record::ReadScope;
+use mentis_ops::conversation_window::TurnPlaces;
+use mentis_record::{Position, ReadScope};
 use mentis_record::pyjson::{self, Py};
 
 use crate::artifacts::{Act, R, Rec, Stop, fwd};
@@ -55,7 +58,7 @@ pub fn observed_from_json(runtime: &serde_json::Value) -> Observed {
 /// places and current name. Lives for one pass.
 #[derive(Default)]
 pub(crate) struct Ctx {
-    places: std::collections::HashMap<String, mentis_ops::conversation_window::TurnPlaces>,
+    places: std::collections::HashMap<String, Arc<TurnPlaces>>,
     names: std::collections::HashMap<String, Py>,
     /// `ctx.stage_git`: this read's questions of git, and whether an item asked any.
     pub(crate) stage_git: crate::work_stage::StageGit,
@@ -67,6 +70,147 @@ pub(crate) struct Ctx {
     pub(crate) full: bool,
     /// The record's owner, for the drawer's `changeable`.
     pub(crate) owner: Option<String>,
+}
+
+/// What items projected at one position of the record read in common, read once however many
+/// items are projected there: each Conversation's Turn places (the whole Conversation, which holds
+/// many items) and the acts under the nodes many items' lineages pass through. Dropped when the
+/// position moves. A place is no part of what an item is projected again for (a reply is placed by
+/// the Turns above it), and what an item reads of children it still counts as read (the item's
+/// `Rec` keeps it), so sharing hides no dependency.
+#[derive(Default)]
+pub(crate) struct Places(Mutex<Held>);
+
+#[derive(Default)]
+struct Held {
+    at: Position,
+    places: std::collections::HashMap<String, Arc<TurnPlaces>>,
+    /// Acts read by what they are under -- (which read, its key) -- that a second asking held.
+    acts: std::collections::HashMap<(u8, String), Arc<Vec<crate::artifacts::Act>>>,
+    /// What was asked once, not yet held.
+    asked: std::collections::HashSet<(u8, String)>,
+    /// Acts held under `acts`.
+    rows: usize,
+    /// The review verdicts, analysed once for every item (`outcomes::VerdictIndex`).
+    verdicts: Option<Arc<crate::outcomes::VerdictIndex>>,
+    /// Entries as they now read (`presented`), by id.
+    now: std::collections::HashMap<String, Option<crate::artifacts::Now>>,
+    /// How many times children were taken from what was held, and read.
+    kept: u64,
+    read: u64,
+}
+
+/// The most acts held for sharing at one position, and the most for one read: what repeats is the
+/// few nodes many lineages pass through (and the few kinds every one asks of), not the Brain. A
+/// read is held when it is asked a second time.
+const ACTS_ROWS_MOST: usize = 16_000;
+const ACTS_PER_READ_MOST: usize = 600;
+/// The most entries held as they now read: the Conversations and people many items name.
+const NOW_MOST: usize = 4_000;
+
+impl Places {
+    fn held(&self, position: Position) -> std::sync::MutexGuard<'_, Held> {
+        let mut held = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if held.at != position {
+            *held = Held {
+                at: position,
+                ..Held::default()
+            };
+        }
+        held
+    }
+
+    pub(crate) fn at(&self, position: Position, conversation: &str) -> Option<Arc<TurnPlaces>> {
+        self.held(position).places.get(conversation).cloned()
+    }
+
+    pub(crate) fn keep(&self, position: Position, conversation: &str, places: Arc<TurnPlaces>) {
+        self.held(position)
+            .places
+            .insert(conversation.to_owned(), places);
+    }
+
+    /// What another item read at this position under this key (`which`: which read).
+    pub(crate) fn acts_at(
+        &self,
+        position: Position,
+        which: u8,
+        key: &str,
+    ) -> Option<Arc<Vec<crate::artifacts::Act>>> {
+        let mut held = self.held(position);
+        let got = held.acts.get(&(which, key.to_owned())).cloned();
+        if got.is_some() {
+            held.kept += 1;
+        }
+        got
+    }
+
+    pub(crate) fn keep_acts(
+        &self,
+        position: Position,
+        which: u8,
+        key: &str,
+        acts: &[crate::artifacts::Act],
+    ) {
+        let mut held = self.held(position);
+        held.read += 1;
+        let key = (which, key.to_owned());
+        if acts.len() > ACTS_PER_READ_MOST || held.rows + acts.len() > ACTS_ROWS_MOST {
+            return;
+        }
+        // held when asked a second time: what is asked once is not what repeats
+        if held.asked.insert(key.clone()) {
+            return;
+        }
+        held.rows += acts.len();
+        held.acts.insert(key, Arc::new(acts.to_vec()));
+    }
+
+    /// `id` as another item found it now reads at this position.
+    pub(crate) fn now_at(
+        &self,
+        position: Position,
+        id: &str,
+    ) -> Option<Option<crate::artifacts::Now>> {
+        self.held(position).now.get(id).cloned()
+    }
+
+    pub(crate) fn keep_now(
+        &self,
+        position: Position,
+        id: &str,
+        now: &Option<crate::artifacts::Now>,
+    ) {
+        let mut held = self.held(position);
+        if held.now.len() < NOW_MOST {
+            held.now.insert(id.to_owned(), now.clone());
+        }
+    }
+
+    pub(crate) fn verdicts_at(&self, position: Position) -> Option<Arc<crate::outcomes::VerdictIndex>> {
+        self.held(position).verdicts.clone()
+    }
+
+    pub(crate) fn keep_verdicts(&self, position: Position, index: Arc<crate::outcomes::VerdictIndex>) {
+        self.held(position).verdicts = Some(index);
+    }
+
+    /// What was read in common is let go: nothing is held between passes.
+    pub(crate) fn release(&self) {
+        let mut held = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let (kept, read) = (held.kept, held.read);
+        *held = Held {
+            kept,
+            read,
+            ..Held::default()
+        };
+    }
+
+    /// How many times children were taken from what was held, and read (a measurement).
+    pub fn children_asked(&self) -> (u64, u64) {
+        let held = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        (held.kept, held.read)
+    }
 }
 
 /// `TITLE_MAX`.
@@ -86,12 +230,19 @@ impl Ctx {
         &mut self,
         rec: &mut Rec<'_, '_>,
         conversation: &str,
-    ) -> R<&mentis_ops::conversation_window::TurnPlaces> {
+    ) -> R<&TurnPlaces> {
         if !self.places.contains_key(conversation) {
-            let mut scope = rec.scope();
-            let read = mentis_ops::conversation_window::TurnPlaces::read(&mut scope, conversation)
-                .or_else(|_| fwd("a Conversation's Turns this can't read"))?;
-            self.places.insert(conversation.to_owned(), read);
+            let places = match rec.shared_places_of(conversation)? {
+                Some(shared) => shared,
+                None => {
+                    let mut scope = rec.scope();
+                    Arc::new(
+                        TurnPlaces::read(&mut scope, conversation)
+                            .or_else(|_| fwd("a Conversation's Turns this can't read"))?,
+                    )
+                }
+            };
+            self.places.insert(conversation.to_owned(), places);
         }
         Ok(&self.places[conversation])
     }

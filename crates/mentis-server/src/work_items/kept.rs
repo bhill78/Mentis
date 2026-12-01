@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use mentis_ops::OpError;
 use mentis_ops::acts::Act as OpsAct;
-use mentis_ops::current_work::items::{Below, Projected, Projector};
+use mentis_ops::current_work::items::{Below, GitAsked, GitQuestion, Projected, Projector};
 use mentis_ops::current_work::relations::Relations;
 use mentis_record::pyjson::Py;
 use mentis_record::{Flow, Param, ReadScope};
@@ -41,6 +41,8 @@ pub struct KeptItems {
     /// The commit the server runs (`stage.deployed_commit()`), once known: work that recorded
     /// commits is Python's until then.
     deployed: std::sync::RwLock<Option<Deployed>>,
+    /// The Turn places the items projected at one position share.
+    places: Arc<super::Places>,
 }
 
 impl KeptItems {
@@ -50,6 +52,7 @@ impl KeptItems {
             root,
             observe: None,
             deployed: std::sync::RwLock::new(None),
+            places: Arc::default(),
         })
     }
 
@@ -59,12 +62,14 @@ impl KeptItems {
             root,
             observe: Some(observe),
             deployed: std::sync::RwLock::new(None),
+            places: Arc::default(),
         })
     }
 
     /// What the server runs (`stage.deployed_commit()`: `code.commit`, `code.commit_why_not`), as
     /// `front::deployed` reads it from the code root at start.
-    /// Items that asked git are projected again within `GIT_S` of it.
+    /// Set before the first build: an item whose stage needed it and didn't have it is not
+    /// projected again for its coming.
     pub fn set_deployed(&self, deployed: Deployed) {
         *self.deployed.write().unwrap_or_else(|e| e.into_inner()) = Some(deployed);
     }
@@ -213,7 +218,34 @@ fn below(a: &Act) -> R<Below> {
     })
 }
 
+/// Where projecting spends its time, summed over items (microseconds): the projection, the
+/// awaited lineage, the tree, and the dependency set.
+static PHASES_US: [std::sync::atomic::AtomicU64; 4] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+
+fn phase(at: usize, since: std::time::Instant) -> std::time::Instant {
+    PHASES_US[at].fetch_add(
+        since.elapsed().as_micros() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    std::time::Instant::now()
+}
+
+/// What projecting has spent in each of its phases (a measurement).
+pub fn phases_us() -> [u64; 4] {
+    PHASES_US.each_ref().map(|p| p.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 impl KeptItems {
+    /// How many times children were taken from what other items read, and read (a measurement).
+    pub fn children_asked(&self) -> (u64, u64) {
+        self.places.children_asked()
+    }
+
     fn one(
         &self,
         scope: &mut dyn ReadScope,
@@ -224,6 +256,7 @@ impl KeptItems {
         relations: &Arc<Relations>,
     ) -> Projected {
         let mut rec = Rec::reading(scope, &self.root);
+        rec.share_places(self.places.clone());
         let mut ctx = Ctx {
             stage_git: StageGit::new(self.deployed()),
             relations: Some(relations.clone()),
@@ -234,14 +267,19 @@ impl KeptItems {
                 return crate::artifacts::fwd("a trunk the record doesn't hold");
             };
             let mut motion = Motion::default();
+            let mut at = std::time::Instant::now();
             let item = ctx.project(&mut rec, &mut motion, &act, viewer, observed, 0, now)?;
+            at = phase(0, at);
             read_awaited(&mut rec, &act)?;
+            at = phase(1, at);
             let mut tree = vec![below(&act)?];
             for a in descendants(&mut rec, &act.id)? {
                 tree.push(below(&a)?);
             }
+            phase(2, at);
             Ok((item.py, item.last_at, tree))
         })();
+        let under_began = std::time::Instant::now();
         let set = rec.read_set();
         let mut under: HashSet<String> = HashSet::new();
         under.insert(trunk.id.clone());
@@ -249,47 +287,26 @@ impl KeptItems {
         if let Some(turn) = trunk.turn.clone().filter(|t| !t.is_empty()) {
             under.insert(turn);
         }
-        let parents: HashSet<&str> = set.parents.iter().map(String::as_str).collect();
-        for p in &set.parents {
-            under.insert(p.clone());
+        // what the reads reached, and what readings done once for many items stand for here
+        let mut reads = crate::artifacts::Contribution::of(&set);
+        for shared in set.contributions {
+            reads.merge(shared);
         }
-        for (id, turn, execution) in &set.acts {
-            under.insert(id.clone());
-            under.extend(turn.iter().filter(|t| !t.is_empty()).cloned());
-            under.extend(execution.iter().filter(|e| !e.is_empty()).cloned());
+        let moves = reads.settle();
+        under.extend(reads.under);
+        phase(3, under_began);
+        let mut git = ctx.stage_git.git.take_asked();
+        // THE RECORD FAILED A PROJECTION THAT ASKED GIT: it is read again at the next git pass,
+        // as Python reads every item that asked git again
+        if matches!(got, Err(Stop::Write(_))) && ctx.stage_git.used {
+            git.push(GitAsked {
+                question: GitQuestion::Tip {
+                    repo: String::new(),
+                    rev: String::new(),
+                },
+                said: "".into(),
+            });
         }
-        for a in set.details.iter().chain(set.by_id.iter()) {
-            if a.is("expectation-recorded") && parents.contains(a.id.as_str()) {
-                under.extend(a.turn.iter().filter(|t| !t.is_empty()).cloned());
-            }
-            for key in ["form", "response_set", "picked_up_under", "carried_under"] {
-                if let Ok(Some(Py::Str(id))) = a.detail_get(key)
-                    && !id.is_empty()
-                {
-                    under.insert(id.clone());
-                }
-            }
-        }
-        for e in &set.entries {
-            under.insert(format!("name:{e}"));
-        }
-        // A RUN NO END NAMES -- open, or closed only by a later run -- is what the run observation
-        // is asked about: only such an item can move with it.
-        let ended: HashSet<&str> = set
-            .details
-            .iter()
-            .filter(|a| {
-                matches!(
-                    a.act.as_str(),
-                    "result-returned" | "delivery-failed" | "result-recovered"
-                )
-            })
-            .filter_map(|a| a.caused_by.as_deref())
-            .collect();
-        let moves = set
-            .details
-            .iter()
-            .any(|a| a.is("execution-started") && !ended.contains(a.id.as_str()));
         let got = match got {
             Ok(_) if moves && observed.faulty => Err(Stop::Forward(
                 "a run observation this can't read, which this item's words depend on",
@@ -308,7 +325,7 @@ impl KeptItems {
                     under,
                     due,
                     moves,
-                    git: ctx.stage_git.used,
+                    git,
                     scope: tree,
                 }
             }
@@ -318,7 +335,7 @@ impl KeptItems {
                 under,
                 due: None,
                 moves,
-                git: ctx.stage_git.used,
+                git,
                 scope: Vec::new(),
             },
         }
@@ -339,6 +356,20 @@ impl Projector for KeptItems {
             .iter()
             .map(|t| self.one(scope, t, viewer.as_deref(), &observed, now, relations))
             .collect())
+    }
+
+    fn git_moved(&self, asked: &[Arc<Projected>]) -> Vec<String> {
+        // ONE PASS ASKS EACH QUESTION ONCE, however many items asked it
+        let mut git = crate::git_read::Git::default();
+        asked
+            .iter()
+            .filter(|p| !p.git.iter().all(|said| git.still(said)))
+            .map(|p| p.id.clone())
+            .collect()
+    }
+
+    fn pass_ended(&self) {
+        self.places.release();
     }
 
     fn runtime_why_not(&self) -> Option<String> {

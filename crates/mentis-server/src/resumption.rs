@@ -2427,7 +2427,8 @@ pub(crate) struct QuestionState {
     pub(crate) answered: Option<Py>,
     /// The act that withdrew it.
     pub(crate) withdrawn: Option<Py>,
-    pub(crate) lapsed: bool,
+    /// Why it stopped being asked: `(the lapsing act, its because)`.
+    pub(crate) lapsed: Option<(Py, Py)>,
 }
 
 pub(crate) fn question_state(rec: &mut Rec<'_, '_>, expectation: &str) -> R<QuestionState> {
@@ -2440,7 +2441,10 @@ pub(crate) fn question_state(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Ques
         closed: state.present,
         answered: of(&state.answer, "reply"),
         withdrawn: of(&state.withdrawn, "act"),
-        lapsed: state.lapsed != Py::None,
+        lapsed: (state.lapsed != Py::None).then(|| {
+            let said = |key: &str| state.lapsed.get(key).cloned().unwrap_or(Py::None);
+            (said("act"), said("because"))
+        }),
     })
 }
 

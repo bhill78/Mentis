@@ -1774,7 +1774,7 @@ fn values(entry: &Entry) -> Result<String, OpError> {
 }
 
 /// `_said({"body": body})`.
-fn said_of_body(body: &Py) -> String {
+pub(super) fn said_of_body(body: &Py) -> String {
     let fields: &[(String, Py)] = match body {
         Py::Dict(fields) => fields,
         _ => &[],

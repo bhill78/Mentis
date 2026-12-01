@@ -24,7 +24,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use mentis_record::{Flow, Position, ReadScope};
+use mentis_record::{Flow, Position, ReadScope, RecordError};
 
 use crate::OpError;
 use crate::acts::{Act, text};
@@ -306,6 +306,31 @@ pub fn evaluate(scope: &mut dyn ReadScope, asked: &[Asked]) -> Result<Vec<Obliga
     }
 }
 
+/// A batch evaluated in a scope of its own, halved where the scope runs out before it answers:
+/// a loaded machine slows a reading, and one slow batch must not end the whole pass. One
+/// expectation alone that cannot be read in a scope is the read's failure.
+pub fn evaluate_apart(
+    more: &mut dyn FnMut() -> Result<Box<dyn ReadScope>, OpError>,
+    asked: &[Asked],
+) -> Result<Vec<Obligation>, OpError> {
+    if asked.is_empty() {
+        return Ok(Vec::new());
+    }
+    let got = {
+        let mut scope = more()?;
+        evaluate(scope.as_mut(), asked)
+    };
+    match got {
+        Err(OpError::Record(RecordError::ScopeExpired)) if asked.len() > 1 => {
+            let (some, rest) = asked.split_at(asked.len() / 2);
+            let mut out = evaluate_apart(more, some)?;
+            out.extend(evaluate_apart(more, rest)?);
+            Ok(out)
+        }
+        other => other,
+    }
+}
+
 fn kept(asked: &[Asked], states: Vec<ExpectationState>, under: &[Act]) -> Vec<Obligation> {
     let mut children: HashMap<&str, Vec<&Act>> = HashMap::new();
     for act in under {
@@ -365,13 +390,10 @@ pub fn build(
     let at = first.position();
     let every = every_expectation(first)?;
     let mut held = Obligations::default();
-    let mut chunks = every.chunks(BATCH);
-    if let Some(chunk) = chunks.next() {
-        held.apply(evaluate(first, chunk)?);
-    }
-    for chunk in chunks {
-        let mut scope = more()?;
-        held.apply(evaluate(scope.as_mut(), chunk)?);
+    // none in `first`, whose time the whole listing took: what a later scope reads beyond
+    // `at` the next update reads again from there
+    for chunk in every.chunks(BATCH) {
+        held.apply(evaluate_apart(more, chunk)?);
     }
     Ok((at, held))
 }
