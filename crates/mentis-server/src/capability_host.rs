@@ -37,7 +37,7 @@ fn command() -> Result<Vec<String>, String> {
 }
 
 /// Standard base64 with padding, as the host's strict decoder reads it.
-fn base64(bytes: &[u8]) -> String {
+pub(crate) fn base64(bytes: &[u8]) -> String {
     crate::front::activate::base64(bytes)
 }
 

@@ -2041,7 +2041,7 @@ const SIGNATURES: [(&[u8], &str); 5] = [
     (b"%PDF-", "application/pdf"),
 ];
 
-fn signature(data: &[u8]) -> Option<&'static str> {
+pub(crate) fn signature(data: &[u8]) -> Option<&'static str> {
     for (sig, ctype) in SIGNATURES {
         if data.starts_with(sig) {
             return Some(ctype);

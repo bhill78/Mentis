@@ -33,12 +33,12 @@ Status has three meanings:
 | `owner_decisions` | Rust read only | `worker_reads::MOVED`. |
 | `capabilities` | Rust read only | `worker_reads::MOVED`. |
 | `brief` | Still Python | Native composition over indexed context; no Python condensation/cache dependency. |
-| `sources` | Still Python | Reuse M6 Source listing primitives through the worker door. |
-| `source_history` | Still Python | Reuse M6 indexed Source history. |
-| `source_links` | Still Python | Reuse M6 indexed Source link reads. |
-| `read_source` | Still Python | Reuse M6 Source content/capability boundary. |
-| `search_sources` | Still Python | Reuse M6 indexed Source search. |
-| `write_source` | Still Python | M2-keyed worker family over the M6 Source writer. |
+| `sources` | Rust read only | `source_reads::MOVED`; collections and one collection's objects. Forwards values Python would coerce or raise on. |
+| `source_history` | Rust read only | `source_reads::MOVED`. |
+| `source_links` | Rust read only | `source_reads::MOVED`; latest and capture-time projections, same-content. Forwards a scope pattern holding `[`. |
+| `read_source` | Rust read only | `source_reads::MOVED`; bytes, text pages and extraction windows. An unstored `pdf-text` key is made by the optional capability host ("not reproducible here" when absent). Forwards a corrupt stored key, and an unstored `pdf-text` identity asked of bytes it doesn't take. |
+| `search_sources` | Rust read only | `source_reads::MOVED`; bounded slices, signed continuations, text and `pdf-text` representations (the optional host makes a missing key; absent = counted "unavailable"). Forwards a continuation this process didn't sign and text holding characters newer than Python's Unicode. |
+| `write_source` | Still Python | M2-keyed worker family. It takes only `web`, `rss-atom` and `web-search` collections; M6 owns natively just `plan` and `sweep` of an existing one under its scope in force (`plan_existing_web`, `sweep_existing_web_because`). A new collection's `preview`/`acquire`, a plan or sweep with a proposed `scope`, and `revise_scope` with connector `options` have no Rust path, for the owner's routes either (`front/source.rs` hands them on). |
 | `record_request` | Rust-owned | `record_request`; `turns` / `session_work`. |
 | `claim_resource` | Rust-owned | `leases`; sessions native. Still forwarded: a Windows path `realpath` would change, a session's lease with no grant known here. |
 | `release_resource` | Rust-owned | `leases`; as `claim_resource`. |
@@ -47,8 +47,8 @@ Status has three meanings:
 | `record_outcome` | Rust-owned | `record_outcome`; `turns` / `outcomes`.  Outcome dispatch/learning variants become fully native with M4. |
 | `request_decision` | Rust-owned | `decisions`; `turns` / `decisions`. |
 | `request_input` | Rust-owned | `request_input`; `turns` / `inputs`. |
-| `timer` | Still Python | M4 wait/wake family; durable keyed timer expectation and native continuation. |
-| `answer` | Still Python | M4 wait/wake family; durable keyed answer and native continuation. |
+| `timer` | Rust-owned | `fills`; `turns` / `fills`. Reads a timer (`timer_state`, IANA zones via `jiff`) and time spent (`time_spent`); marks the owner's timer on the owner's direction (`timers.mark`, `_directed` R1a-d). Nothing is stored but the marks and nothing wakes on them (Python's own semantics: no timer expectation exists to continue). Still forwarded: the inner conversation key `op`, an `about` that isn't text. |
+| `answer` | Rust-owned | `fills`; `turns` / `fills`. Opens the block's shared set and answers in one transaction; on a block addressed to the owner, and for `row`/`new_field`, records P2b's interpretation (`_propose_on_owner_form`, passage edges by UAX #29). An answer marks nothing ready and wakes nobody (Python's semantics); the wait it can end is `request_input`'s, read by the existing resumption. Still forwarded: the inner conversation key `op`, argument shapes Python's `str()`/`list()` read their own way. |
 | `arm_detached` | Rust-owned | `detached`; arms the helper on the M2 writer, token answered once and only its digest recorded. The helper's `POST /api/detached/{op}/report` (a route, not a worker op) is still Python. |
 | `await_work` | Rust-owned | `waits`; the awaited work's state (met, handed back, stopped, withdrawn, still moving) is read natively (`resumption::awaited_now`), and its end resumes the waiter natively. |
 | `record_discovered_work` | Rust-owned | `discovered_work`; close the documented `regarding` and unusual-value forwards. |

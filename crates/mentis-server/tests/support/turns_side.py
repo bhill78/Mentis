@@ -25,6 +25,9 @@ from mentis.spine import seam
 
 
 def _pin(ids, at):
+    from types import SimpleNamespace
+    from mentis.conversation import timers
+    timers.time = SimpleNamespace(time=lambda: at)
     ids = list(ids)
     seam._new_id = lambda prefix: ids.pop(0)        # noqa: E731
     seam._now = lambda: at                          # noqa: E731
@@ -281,6 +284,7 @@ def seed(root, disputed=False):
         "```form version=1 name=later\n"
         "why: text \"Why?\" required\n```")], addressed_to=[owner])
     cutover = responses.open_set(cv, block_post, block="cutover", by=coach)["set"]
+    _block_post[:] = [block_post]
     each = responses.open_set(cv, block_post, block="rollback", mode="each", by=coach)["set"]
     responses.answer(cv, cutover, field="when", value="tonight", by=owner)
     responses.mark_ready(cv, cutover, by=owner)
@@ -660,8 +664,10 @@ def seed(root, disputed=False):
     agent_run = cv.record_act(actor=coach, act="execution-started", conversation=c1, turn=at,
                               execution="E-pca", runtime="claude", caused_by=agent_asked)
     runs["pca"] = {"exp": agent_asked, "run": agent_run, "exe": "E-pca", "turn": at}
+    fills = _fills(cv, c1, c3, owner, coach, builder)
     corpus.close()
     print(json.dumps({
+        "fills": fills,
         "arm": arm, "fu_req": fu_req, "fu_req2": fu_req2, "fu_child": fu_child,
         "fu_done": fu_done, "gone_req": gone_req, "care": care, "maker": maker,
         "build_workflow": build_workflow, "cli_agent": cli_agent, "manual": manual, "declares": declares, "rv_done": rv_done, "rv_dirty": rv_dirty, "ra_first": ra_first, "with_files": with_files, "in_open": in_open, "in_replied": in_replied,
@@ -686,6 +692,67 @@ def seed(root, disputed=False):
         "review_workflow": review_workflow, "coord_req": coord_req,
         "review_request": review_request, "reviewed_claim": reviewed_claim},
         default=str))
+
+
+#: The post of blocks addressed to the owner the seed makes, for the fills' own words.
+_block_post: list = []
+
+#: The fills' block: a text field that is required, a number with bounds, a checkbox; and a
+#: block with errors, which nothing can be filled in.
+PLAN = ("Plan it.\n\n```form version=1 name=plan\n"
+        "when: text \"When?\" required\n"
+        "count: number \"How many?\" min=1 max=5\n"
+        "ok: checkbox \"OK?\"\n```\n\n"
+        "```form version=1 name=broken\n"
+        "kind: choice \"Which?\" options=a,b\n```")
+
+
+def _fills(cv, c1, c2, owner, coach, builder):
+    """What `answer` and `timer` read: a block not addressed to the owner with a shared set
+    @Builder answered, @Builder's own set on it; the same block on a post since edited, on one
+    since deleted, and in a Conversation the runs were not dispatched into; and the owner's timer
+    on a post about c1, run twice (the second still going, seed-pinned clock)."""
+    from mentis.conversation import responses, timers, versions
+    T0 = 1_795_000_100.5
+    plan = cv.say(c1, coach, [text(PLAN)])
+    plan_set = responses.open_set(cv, plan, block="plan", by=coach)["set"]
+    first = responses.answer(cv, plan_set, field="when", value="monday", by=builder)["answer"]
+    builder_own = responses.open_set(cv, plan, block="plan", mode="each", by=builder)["set"]
+    edited = cv.say(c1, coach, [text(PLAN)])
+    versions.edit(cv, edited, by=coach, text=PLAN.replace("When?", "When, exactly?"))
+    gone = cv.say(c1, coach, [text(PLAN)])
+    gone_set = responses.open_set(cv, gone, block="plan", by=coach)["set"]
+    versions.delete(cv, gone, by=coach, because="not needed")
+    away = cv.say(c2, coach, [text(PLAN)])
+    timer = cv.say(c1, owner, [text(
+        f'```timer version=1 name=focus title="Deep work" box=25m break=5m about={c1}\n```')])
+    first_start = timers.mark(cv, timer, "focus", action="start", by=owner,
+                              now=T0 - 7200)["mark"]
+    first_stop = timers.mark(cv, timer, "focus", action="stop", by=owner,
+                             now=T0 - 3600)["mark"]
+    timers.mark(cv, timer, "focus", action="start", by=owner, now=T0 - 1500)
+    bare_timer = cv.say(c1, coach, [text('```timer version=1 name=idle\n```')])
+    # The owner's direction (R1): a request of @Coach naming the timer exactly, its run started;
+    # and one naming it only by a bare word.
+    said = cv.say(c1, owner, [text(f"@Coach please run {timer}#focus while you work")])
+    directed = cv.expect(said, of=coach, kind="result", by=owner)
+    cv.record_act(actor=coach, act="execution-started", conversation=c1, turn=said,
+                  execution="E-tm", runtime="claude", caused_by=directed)
+    bare = cv.say(c1, owner, [text("@Coach please start the focus timer")])
+    undirected = cv.expect(bare, of=coach, kind="result", by=owner)
+    # Own words to quote (P2b): the owner's on the block in a post addressed to them, with a
+    # skin-toned emoji whose modifier a passage may not split; @Builder's on the plan.
+    cutover = next(x["id"] for x in responses.sets_on(cv, _block_post[0])
+                   if x["body"].get("block") == "cutover" and x["body"].get("mode") == "shared")
+    owner_words = responses.write_words(
+        cv, cutover, text="after 22:00 tonight \U0001F44D\U0001F3FD fine", by=owner)["words"]
+    builder_words = responses.write_words(
+        cv, plan_set, text="three of us, on Friday", by=builder)["words"]
+    return {"plan": plan, "plan_set": plan_set, "first": first, "builder_own": builder_own,
+            "edited": edited, "gone": gone, "gone_set": gone_set, "away": away,
+            "timer": timer, "bare_timer": bare_timer, "first_start": first_start,
+            "first_stop": first_stop, "directed": directed, "undirected": undirected,
+            "owner_words": owner_words, "builder_words": builder_words}
 
 
 def door(surface, corpus, op, args, grant):
