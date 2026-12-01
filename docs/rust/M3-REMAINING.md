@@ -21,7 +21,7 @@ Status has three meanings:
 
 | Operation | Baseline status | Rust family or route / remaining ownership work |
 |---|---|---|
-| `orient` | Rust-owned with a Conversation | `orient.rs`; without one it is still Python. |
+| `orient` | Rust-owned | `orient.rs`, with a Conversation and for the whole Brain. |
 | `recall` | Rust read only | `object_worker_reads::MOVED`; scoped native recall. |
 | `work_overview` | Still Python | No native work projection exists: the answer is Python's kept `CurrentWork` model (`operational/current_work.py`, `work_overview.project`, `work.trunk_status`, `stage.stage_of`), which Rust must own before this op can move. See "`work_overview`: what it needs" below. |
 | `resolve` | Rust read only | `worker_reads::MOVED`. |
@@ -385,8 +385,13 @@ Progress after the inventory commit:
   (`render_check.with_choices`, the dry run's wording), read by the native reader. Forwarded:
   `syntax`, odd arguments, a NUL, and a draft whose choices only Python reads.
 
-The remaining baseline count is therefore **12 still-Python names** (`delegate` keeps the
-forwarded shapes above).
+- **A `kinds` read under pressure is no longer forwarded (2026-11-30).** The op turned every
+  record failure into "Python answers", a read out of time or a busy pool included, so a slow
+  `kinds` (and whole-Brain `orient`, which composes it) was handed to Python. Pressure now stays
+  pressure: waited out, then answered busy (owner, 2026-11-29). Other failures forward as before.
+
+The remaining baseline count is therefore **11 still-Python names** (`orient` is now Rust-owned
+in both forms; `delegate` keeps the forwarded shapes above).
 
 ## M4 blockers that are now removed
 

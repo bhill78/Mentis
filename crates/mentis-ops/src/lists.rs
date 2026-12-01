@@ -1706,9 +1706,9 @@ fn cleanup_view(latest: Option<(String, Py, Option<String>)>) -> Result<Py, OpEr
 
 /// How many Turns each of these Conversations holds: `len(contributions(c))`, a deleted or edited
 /// Turn counted once under its root.
-const TURN_COUNTS: &str = "SELECT l.link_to,COUNT(DISTINCT e.id) FROM entry l JOIN entry e ON e.id=l.link_from \
+const TURN_COUNTS: &str = "SELECT l.link_to,COUNT(DISTINCT e.id) FROM entry l CROSS JOIN entry e ON e.id=l.link_from \
  WHERE l.link_relation='in-conversation' AND l.link_to IN (SELECT value FROM json_each(?1)) \
- AND +e.family='entry' AND e.def_name='contribution' AND e.link_relation IS NULL GROUP BY l.link_to";
+ AND +e.family='entry' AND +e.def_name='contribution' AND e.link_relation IS NULL GROUP BY l.link_to";
 
 /// `Surface.orient`'s Conversations: every one as it now reads, in the order the record holds
 /// them, the permanently deleted left out, each with its Turn count. Costs what Python's listing
