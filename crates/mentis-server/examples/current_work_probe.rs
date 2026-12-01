@@ -14,7 +14,7 @@ use mentis_ops::acts::Act;
 use mentis_ops::current_work::CurrentWork;
 use mentis_ops::current_work::items::{Projected, Projector};
 use mentis_ops::current_work::relations::Relations;
-use mentis_record::{Brain, BrainOpener, ReadScope, RecordReader};
+use mentis_record::{Brain, BrainOpener, ReadScope, RecordError, RecordReader};
 use mentis_server::work_items::KeptItems;
 
 /// The kept projector, each trunk timed.
@@ -34,7 +34,20 @@ impl Projector for Timed {
         let mut out = Vec::new();
         for at in 0..trunks.len() {
             let started = Instant::now();
-            let got = self.inner.project(scope, &trunks[at..=at], now, relations)?;
+            // each call asks the owner first, so a batch's scope can run out between two: that
+            // item is then read alone by the keeper, as one that ran out within is
+            let got = match self.inner.project(scope, &trunks[at..=at], now, relations) {
+                Ok(got) => got,
+                Err(_) => vec![Projected {
+                    id: trunks[at].id.clone(),
+                    item: Err(RecordError::ScopeExpired.to_string()),
+                    under: Default::default(),
+                    due: None,
+                    moves: false,
+                    git: Vec::new(),
+                    scope: Vec::new(),
+                }],
+            };
             let took = started.elapsed();
             let mut held = self.took.lock().unwrap();
             for p in &got {
