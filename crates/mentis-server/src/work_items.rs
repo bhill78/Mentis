@@ -56,8 +56,6 @@ pub fn observed_from_json(runtime: &serde_json::Value) -> Observed {
 #[derive(Default)]
 pub(crate) struct Ctx {
     places: std::collections::HashMap<String, Arc<TurnPlaces>>,
-    /// Places read for other items at the same position (`_Ctx` is one pass's in Python).
-    pub(crate) shared: Option<Arc<Places>>,
     names: std::collections::HashMap<String, Py>,
     /// `ctx.stage_git`: this read's questions of git, and whether an item asked any.
     pub(crate) stage_git: crate::work_stage::StageGit,
@@ -75,14 +73,14 @@ pub(crate) struct Ctx {
 pub(crate) struct Places(Mutex<(Position, std::collections::HashMap<String, Arc<TurnPlaces>>)>);
 
 impl Places {
-    fn at(&self, position: Position, conversation: &str) -> Option<Arc<TurnPlaces>> {
+    pub(crate) fn at(&self, position: Position, conversation: &str) -> Option<Arc<TurnPlaces>> {
         let held = self.0.lock().unwrap_or_else(|e| e.into_inner());
         (held.0 == position)
             .then(|| held.1.get(conversation).cloned())
             .flatten()
     }
 
-    fn keep(&self, position: Position, conversation: &str, places: Arc<TurnPlaces>) {
+    pub(crate) fn keep(&self, position: Position, conversation: &str, places: Arc<TurnPlaces>) {
         let mut held = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if held.0 != position {
             *held = (position, Default::default());
@@ -110,22 +108,14 @@ impl Ctx {
         conversation: &str,
     ) -> R<&TurnPlaces> {
         if !self.places.contains_key(conversation) {
-            let mut scope = rec.scope();
-            let position = scope.position();
-            let held = self
-                .shared
-                .as_ref()
-                .and_then(|shared| shared.at(position, conversation));
-            let places = match held {
-                Some(held) => held,
+            let places = match rec.shared_places_of(conversation)? {
+                Some(shared) => shared,
                 None => {
-                    let read = TurnPlaces::read(&mut scope, conversation)
-                        .or_else(|_| fwd("a Conversation's Turns this can't read"))?;
-                    let read = Arc::new(read);
-                    if let Some(shared) = &self.shared {
-                        shared.keep(position, conversation, read.clone());
-                    }
-                    read
+                    let mut scope = rec.scope();
+                    Arc::new(
+                        TurnPlaces::read(&mut scope, conversation)
+                            .or_else(|_| fwd("a Conversation's Turns this can't read"))?,
+                    )
                 }
             };
             self.places.insert(conversation.to_owned(), places);

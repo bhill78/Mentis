@@ -229,10 +229,10 @@ impl KeptItems {
         relations: &Arc<Relations>,
     ) -> Projected {
         let mut rec = Rec::reading(scope, &self.root);
+        rec.share_places(self.places.clone());
         let mut ctx = Ctx {
             stage_git: StageGit::new(self.deployed()),
             relations: Some(relations.clone()),
-            shared: Some(self.places.clone()),
             ..Ctx::default()
         };
         let got = (|| -> R<(Py, Option<f64>, Vec<Below>)> {

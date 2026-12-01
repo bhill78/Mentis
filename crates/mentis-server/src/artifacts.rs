@@ -456,6 +456,9 @@ pub(crate) struct Rec<'t, 's> {
     /// What every act of this call by its actor also says (`act_annotations`), set by the Turn
     /// writers' job for a hand-started session.
     pub(crate) annotation: Option<crate::turns::Annotation>,
+    /// Turn places shared with other readings beside the writer at the same position; never set
+    /// on a writer's job, whose own writes would move them.
+    shared_places: Option<std::sync::Arc<crate::work_items::Places>>,
     /// What an op answers after its key is recorded (`record_outcome`'s learning and rendering:
     /// its request and its Turn's text), left here for the job.
     pub(crate) after: Option<(String, String)>,
@@ -507,9 +510,41 @@ impl<'t, 's> Rec<'t, 's> {
             held: HashMap::new(),
             now: HashMap::new(),
             annotation: None,
+            shared_places: None,
             after: None,
             rendered_after: None,
         }
+    }
+
+    /// Share Turn places read at this position (a `Rec` reading beside the writer only).
+    pub(crate) fn share_places(&mut self, shared: std::sync::Arc<crate::work_items::Places>) {
+        if matches!(self.tx, Source::Read(_)) {
+            self.shared_places = Some(shared);
+        }
+    }
+
+    /// This Conversation's Turn places from those shared, read and kept where they weren't;
+    /// `None` where nothing is shared.
+    pub(crate) fn shared_places_of(
+        &mut self,
+        conversation: &str,
+    ) -> R<Option<std::sync::Arc<mentis_ops::conversation_window::TurnPlaces>>> {
+        let Some(shared) = self.shared_places.clone() else {
+            return Ok(None);
+        };
+        let mut scope = self.scope();
+        let position = scope.position();
+        if let Some(held) = shared.at(position, conversation) {
+            return Ok(Some(held));
+        }
+        let read = match mentis_ops::conversation_window::TurnPlaces::read(&mut scope, conversation)
+        {
+            Ok(read) => std::sync::Arc::new(read),
+            Err(mentis_ops::OpError::Record(error)) => return Err(error.into()),
+            Err(_) => return fwd("a Conversation's Turns this can't read"),
+        };
+        shared.keep(position, conversation, read.clone());
+        Ok(Some(read))
     }
 
     /// What this `Rec` has read, by reference: every node whose children it read, those children
