@@ -316,12 +316,13 @@ def test_the_migration_is_declared_and_its_triggers_are_required(world):
     from mentis.spine import migrations as M
     st = M.status_of(world["root"])
     # The indexes and FTS corrections follow it compatibly, raising no reader.
-    assert st.state == M.OPEN and st.version == 7 and st.min_reader == 2
+    assert st.state == M.OPEN and st.version == 8 and st.min_reader == 2
     assert [r["id"] for r in st.ledger] == ["0001-adopt", "0002-erasure",
                                             "0003-operational-act-index",
                                             "0004-entry-fts", "0005-entry-fts-plan",
                                          "0006-entry-fts-upkeep",
-                                         "0007-recall-index"]
+                                         "0007-recall-index",
+                                         "0008-find-grams"]
     assert "erasure_attested" in M.required_triggers(st.ledger)
     # a migration may not drop an append-only trigger it does not re-create
     assert M.forbidden("DROP TRIGGER entry_no_update")
@@ -340,7 +341,8 @@ def test_a_version_1_brain_upgrades_and_its_index_is_the_rebuild(tmp_path):
     assert M.apply(root)["applied"] == ["0002-erasure", "0003-operational-act-index",
                                          "0004-entry-fts", "0005-entry-fts-plan",
                                          "0006-entry-fts-upkeep",
-                                         "0007-recall-index"]
+                                         "0007-recall-index",
+                                         "0008-find-grams"]
     c = api.open_corpus(root)
     cv = api.brain(c).conversations
     p = cv.resolve_participant("@o", about="the owner")

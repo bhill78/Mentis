@@ -30,7 +30,7 @@ fn rust_migrates_a_python_version_one_brain_and_python_accepts_it() {
 
     let changed = migrate(&root).unwrap();
     assert_eq!(changed.from_version, 1);
-    assert_eq!(changed.to_version, 7);
+    assert_eq!(changed.to_version, 8);
     assert_eq!(
         changed.applied,
         [
@@ -39,14 +39,15 @@ fn rust_migrates_a_python_version_one_brain_and_python_accepts_it() {
             "0004-entry-fts",
             "0005-entry-fts-plan",
             "0006-entry-fts-upkeep",
-            "0007-recall-index"
+            "0007-recall-index",
+            "0008-find-grams"
         ]
     );
     Brain::open(&root).unwrap();
 
     let checked = Command::new(python)
         .current_dir(repo)
-        .args(["-c", "import sys; from mentis.spine.migrations import verify; r=verify(sys.argv[1]); print(r['explain']); raise SystemExit(0 if r['ok'] and r['status']['version']==7 and r['chain']['intact'] and not r['missing_indexes'] else 1)"])
+        .args(["-c", "import sys; from mentis.spine.migrations import verify; r=verify(sys.argv[1]); print(r['explain']); raise SystemExit(0 if r['ok'] and r['status']['version']==8 and r['chain']['intact'] and not r['missing_indexes'] else 1)"])
         .arg(&root)
         .output().unwrap();
     assert!(
@@ -58,5 +59,5 @@ fn rust_migrates_a_python_version_one_brain_and_python_accepts_it() {
 
     let again = migrate(&root).unwrap();
     assert!(again.applied.is_empty());
-    assert_eq!((again.from_version, again.to_version), (7, 7));
+    assert_eq!((again.from_version, again.to_version), (8, 8));
 }

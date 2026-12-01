@@ -59,6 +59,12 @@ pub const LEDGER: &[(&str, &str)] = &[
         "0007-recall-index",
         "2e2ef3de02ac6fc29c9187fb2d4b3b30915b58e2e8d05639c2feaf36c267d6d6",
     ),
+    // `find` on one and two characters: the distinct 1- and 2-grams of each searchable entry, kept by
+    // triggers in every writer's transaction and deleted with an erased entry. Additive, min_reader 2.
+    (
+        "0008-find-grams",
+        "9e734b2a608481e55d1e1306b5d4b6a71904ad738f32bb8d822a2b85505aa7ca",
+    ),
 ];
 
 /// The schema version this build reads to: the last of [`LEDGER`]. A Brain at a later version is
