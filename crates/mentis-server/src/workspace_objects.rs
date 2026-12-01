@@ -716,8 +716,10 @@ impl<'g> Reach<'g> {
     }
 
     fn artifact(&mut self, rec: &mut Rec<'_, '_>, r: &str) -> R<Option<&'static str>> {
-        if rec.is_bulk(r)? {
-            return fwd("an acquired admission, which the Sources rules reach");
+        // An acquired object is read with `read_source` by whoever holds a grant, though
+        // `reachable` serves only its images.
+        if artifacts::acquired_reach(rec, r)?.is_some() {
+            return Ok(None);
         }
         Ok(artifacts::reachable(rec, self.grant, r)?
             .err()

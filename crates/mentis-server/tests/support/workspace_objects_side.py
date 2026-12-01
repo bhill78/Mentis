@@ -30,6 +30,8 @@ from mentis.conversation import versions                           # noqa: E402
 from mentis.fluid import workspace_manifest as wm                  # noqa: E402
 from mentis.fluid.inspect import brain_key                          # noqa: E402
 from mentis.web import _Handler, _State, _surface, fixture         # noqa: E402
+from mentis.sources import apply, latest, source_id                 # noqa: E402
+from mentis.spine import held as blobs                              # noqa: E402
 import mentis.web as web                                           # noqa: E402
 from tests._loop import _answer, _continue, a_conversation, say    # noqa: E402
 from tests.gravity_choice import owner_chooses                     # noqa: E402
@@ -118,6 +120,26 @@ def world(root):
                               source="test", door="test", conversation=conversation)["admission"]
 
     here, there = attached(cid, b"here bytes"), attached(outside, b"there bytes")
+
+    def swept(col, obj, data):
+        """One acquired object, by the real sweep: read with `read_source` by any grant."""
+        cv.record_act(actor=owner, act="source-collection-declared", about=[col],
+                      because="a Bulk Source collection declared",
+                      detail={"collection": col, "name": col, "connector": "filesystem",
+                              "include": ["*"], "exclude": [], "declared_by": owner,
+                              "declared_at": 1700000000.0, "written_by": None})
+        digest, _ = blobs.put(cv.corpus.root, data)
+        source = source_id("filesystem", col)
+        apply(cv.corpus, cv, source=source, collection=col, connector="filesystem",
+              observations=[{"object": obj, "state": "present", "retention": "held",
+                             "digest": digest, "size": len(data),
+                             "payload_type": "text/markdown", "encoding": {"text": True},
+                             "relations": []}],
+              examined=lambda o: True, withheld=set(), scope={"include": ["*"], "exclude": []},
+              act_detail={}, actor=owner, observed_at=1700000000.0)
+        return latest(cv.corpus, source)[obj]["id"]
+
+    words = swept("col-refs", "notes/words.md", b"words of the folder")
     d12 = "0123456789ab"
     extractor = f"pdf-text@1.2+{d12}"
     objects = [
@@ -142,6 +164,8 @@ def world(root):
         reference("evidence", f"{there}@{d12}~{extractor}/{d12}[2:9]{{page/1:3}}"),
         reference("other", f"see {theirs}", source=("other", "free words")),
         reference("magnet", "mag-two", source=("magnet", "mag-chosen"), brain=owner),
+        reference("file", words, source=("file", words)),
+        reference("evidence", f"{words}@{d12}[0:4]"),
         reference("evidence", first["post"], source=("report", first["post"])),
     ]
     objects[0]["observed"] = {"version": f"seen in {outside}"}

@@ -5,24 +5,36 @@
 //! case by `tests/magnet_scope.rs` and `tests/test_magnet_scope_native.py`.
 //!
 //! **Three answers, never a fourth:** allowed (`Ok(None)`), refused with Python's words
-//! (`Ok(Some(why))`), or Python's to decide (a forward, `Stop::Forward`). It forwards wherever this
-//! can't be sure it would say what Python says: an acquired (Bulk Source) object, whose collection
-//! is the Sources' to read; the source reads; an exchange asked on a decision form; a purged
-//! artifact; text whose `repr` it can't spell. It never widens: nothing
-//! here admits what the ordinary door would refuse, and the authorized-widening path (the owner's
-//! `magnet-exchange-authorized`, `magnet-outside-source-read`) is reached only through acquired
-//! objects and source reads, which forward.
+//! (`Ok(Some(why))`), or Python's to decide (a forward, `Stop::Forward`). It forwards only where it
+//! can't be sure it would say what Python says: text whose `repr` it can't spell, and record shapes
+//! Python would read its own way. It never widens: nothing here admits what the ordinary door would
+//! refuse. The one path beyond the configured sources is the owner's own act on that one exchange
+//! (`magnet-exchange-authorized`), never an execution's, never for a synthesis run, and each read
+//! through it is noted once per execution (`magnet-outside-source-read`), the one thing a decision
+//! writes.
 //!
 //! **Read from the record and the definition alone**, never from the call's claim about itself:
 //! the grant's request, the Turn it was asked on, the managed context the request door froze on
-//! it (`agent-request-routed`), and the Magnet's definition file.
+//! it (`agent-request-routed`), the Magnet's definition file, and the owner's authorization.
 
-use mentis_record::pyjson::Py;
+use std::collections::BTreeSet;
+
+use mentis_record::pyjson::{self, Py};
+use mentis_record::write::ActRecord;
 
 use crate::artifacts::{R, Rec, fwd};
 use crate::leases::is_py_space;
 
 const ROUTED: &str = "agent-request-routed";
+/// `scope.AUTHORIZED`, the owner's per-exchange authorization.
+const AUTHORIZED: &str = "magnet-exchange-authorized";
+/// `scope.OUTSIDE_READ`.
+const OUTSIDE_READ: &str = "magnet-outside-source-read";
+/// `scope.RUNTIME_SEARCH` and `scope.COLLECTION`.
+const RUNTIME_SEARCH: &str = "runtime-web-search";
+const COLLECTION: &str = "collection";
+/// `scope.OPENS_MOST`.
+const OPENS_MOST: usize = 4;
 const IN_CONVERSATION: &str = "in-conversation";
 const PARTICIPATES_IN: &str = "participates-in";
 const TOPIC_OF: &str = "topic-of";
@@ -79,6 +91,16 @@ pub struct Granted<'a> {
     pub scope: &'a str,
     pub expectation: Option<&'a str>,
     pub run: Option<&'a str>,
+    /// Whom an outside read is noted for (`participant`, `instance`, `runtime`).
+    pub participant: Option<&'a str>,
+    pub execution: Option<&'a str>,
+    pub runtime: Option<&'a str>,
+}
+
+/// The clock and fresh ids of an outside read's note.
+pub struct Stamp<'a> {
+    pub now: f64,
+    pub new_id: &'a mut dyn FnMut(&str) -> String,
 }
 
 /// `scope.parsed`: `(conversation exchange?, Magnet id or None)` for a Magnet-scoped grant.
@@ -99,13 +121,20 @@ fn magnet_id(mid: &str) -> bool {
     })
 }
 
-/// `scope.Reach`, as far as the native decision reads it.
+/// `scope.Reach`. What the owner opened is read only where something asks (`opened`).
 struct Reach {
+    /// A conversation exchange, not a synthesis run.
+    exchange: bool,
     magnet: Option<String>,
     conversation: Option<String>,
     turn: Option<String>,
+    /// The collections the Magnet's definition configures as sources.
+    collections: BTreeSet<String>,
     selected: Vec<String>,
 }
+
+/// What an allowed read reached only by the owner's authorization: the note's own fields.
+type Outside = Vec<(&'static str, Py)>;
 
 /// `_selected_refs(context)`.
 fn selected_refs(context: Option<&Py>) -> Vec<String> {
@@ -149,11 +178,8 @@ fn context(rec: &mut Rec<'_, '_>, expectation: Option<&str>) -> R<(Option<String
     let Some(act) = rec.act(expectation)? else {
         return Ok((None, None));
     };
-    // `asked_on`: a decision form's question is asked on the form's post, which is Python's.
-    if act.detail.get("form").is_some_and(Py::truthy) {
-        return fwd("an exchange asked on a decision form");
-    }
-    let Some(turn) = act.turn.clone().filter(|t| !t.is_empty()) else {
+    // A decision form's question is asked on the form's post.
+    let Some(turn) = crate::resumption::status::asked_on(rec, &act)?.filter(|t| !t.is_empty()) else {
         return Ok((None, None));
     };
     let routed = rec.on_turn(&turn)?.into_iter().find(|a| a.is(ROUTED));
@@ -176,16 +202,23 @@ fn definition(rec: &Rec<'_, '_>, mid: &str) -> Option<serde_json::Value> {
     serde_json::from_str(&text).ok()
 }
 
-/// `scope.reach`, less what only the forwarded paths read (the configured collections and the
-/// owner's authorization).
-fn reach(rec: &mut Rec<'_, '_>, magnet: Option<&str>, grant: &Granted<'_>) -> R<Reach> {
+/// `scope.reach`, less the owner's authorization ([`opened`]).
+fn reach(
+    rec: &mut Rec<'_, '_>,
+    exchange: bool,
+    magnet: Option<&str>,
+    grant: &Granted<'_>,
+) -> R<Reach> {
+    let nothing = |magnet: Option<&str>, turn: Option<String>| Reach {
+        exchange,
+        magnet: magnet.map(str::to_owned),
+        conversation: None,
+        turn,
+        collections: BTreeSet::new(),
+        selected: Vec::new(),
+    };
     let Some(mid) = magnet else {
-        return Ok(Reach {
-            magnet: None,
-            conversation: None,
-            turn: None,
-            selected: Vec::new(),
-        });
+        return Ok(nothing(None, None));
     };
     let (turn, context) = context(rec, grant.expectation)?;
     let config = definition(rec, mid);
@@ -196,12 +229,7 @@ fn reach(rec: &mut Rec<'_, '_>, magnet: Option<&str>, grant: &Granted<'_>) -> R<
         .map(str::to_owned);
     if let Some(context) = &context {
         if context.get("magnet").and_then(Py::as_str) != Some(mid) {
-            return Ok(Reach {
-                magnet: Some(mid.to_owned()),
-                conversation: None,
-                turn,
-                selected: Vec::new(),
-            });
+            return Ok(nothing(Some(mid), turn));
         }
         match context.get("conversation") {
             None | Some(Py::None) => {}
@@ -209,12 +237,144 @@ fn reach(rec: &mut Rec<'_, '_>, magnet: Option<&str>, grant: &Granted<'_>) -> R<
             Some(_) => conversation = None,
         }
     }
+    let collections = config
+        .as_ref()
+        .and_then(|c| c.get("sources"))
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s.get("collection").and_then(serde_json::Value::as_str))
+        .map(str::to_owned)
+        .collect();
     Ok(Reach {
+        exchange,
         magnet: Some(mid.to_owned()),
         conversation,
         turn,
+        collections,
         selected: selected_refs(context.as_ref()),
     })
+}
+
+/// `_opens`: the collections an authorization opens, or `None` for one that opens nothing because
+/// it is not what it claims to be.
+fn opens(value: Option<&Py>) -> Option<Vec<String>> {
+    let items = value?.as_list()?;
+    if items.is_empty() || items.len() > OPENS_MOST {
+        return None;
+    }
+    let mut seen: Vec<(&str, Option<String>)> = Vec::new();
+    for one in items {
+        let Py::Dict(fields) = one else {
+            return None;
+        };
+        let kind = one.get("kind").and_then(Py::as_str)?;
+        let (kind, collection) = match kind {
+            COLLECTION => {
+                let named = one.get("collection").and_then(Py::as_str).map(strip)?;
+                if named.is_empty() {
+                    return None;
+                }
+                (COLLECTION, Some(named.to_owned()))
+            }
+            RUNTIME_SEARCH => (RUNTIME_SEARCH, None),
+            _ => return None,
+        };
+        let known = |key: &str| key == "kind" || (collection.is_some() && key == "collection");
+        if fields.iter().any(|(key, _)| !known(key)) {
+            return None;
+        }
+        seen.push((kind, collection));
+    }
+    let mut distinct = seen.clone();
+    distinct.sort();
+    distinct.dedup();
+    if distinct.len() != seen.len() {
+        return None;
+    }
+    Some(seen.into_iter().filter_map(|(_, c)| c).collect())
+}
+
+/// `scope.authorization` and `Reach.outside`: the collections the owner opened for this one
+/// exchange. None for a synthesis run, whatever the record holds; an act an execution wrote, or
+/// anyone but the owner, opens nothing; nor does another Turn's.
+fn opened(rec: &mut Rec<'_, '_>, reach: &Reach) -> R<Vec<String>> {
+    let (true, Some(magnet), Some(turn)) = (reach.exchange, &reach.magnet, &reach.turn) else {
+        return Ok(Vec::new());
+    };
+    let owner = crate::turns::owner(rec)?;
+    let said = |detail: &Py, key: &str| detail.get(key).and_then(Py::as_str).map(str::to_owned);
+    let newest: Vec<_> = rec
+        .on_turn(turn)?
+        .into_iter()
+        .rev()
+        .filter(|a| a.is(AUTHORIZED) && said(&a.detail, "magnet").as_ref() == Some(magnet))
+        .take(4)
+        .collect();
+    for row in newest {
+        if row.execution.as_deref().is_some_and(|e| !e.is_empty())
+            || owner.is_none()
+            || row.actor != owner
+            || said(&row.detail, "turn").as_ref() != Some(turn)
+        {
+            continue;
+        }
+        if let Some(collections) = opens(row.detail.get("opens")) {
+            return Ok(collections);
+        }
+    }
+    Ok(Vec::new())
+}
+
+/// `scope.note_outside_read`: that this answer reached an authorized source outside the Magnet's
+/// collection, once per execution and target.
+fn note_outside_read(
+    rec: &mut Rec<'_, '_>,
+    grant: &Granted<'_>,
+    reach: &Reach,
+    stamp: &mut Stamp<'_>,
+    what: Outside,
+) -> R<()> {
+    let text = |value: &Option<String>| value.clone().map_or(Py::None, Py::str);
+    let mut detail = pyjson::dict([("magnet", text(&reach.magnet)), ("turn", text(&reach.turn))]);
+    for (key, value) in what {
+        detail.set(key, value);
+    }
+    let execution = grant.execution.filter(|e| !e.is_empty());
+    if let Some(execution) = execution {
+        let Py::Dict(wanted) = &detail else {
+            return fwd("an outside read this can't describe");
+        };
+        // `detail_is`: each of these fields equal, as `json_extract` compares them.
+        let noted = rec.of_execution(execution)?.iter().any(|a| {
+            a.is(OUTSIDE_READ)
+                && wanted
+                    .iter()
+                    .all(|(key, value)| value.as_str().is_some() && a.detail.get(key) == Some(value))
+        });
+        if noted {
+            return Ok(());
+        }
+    }
+    let Some(actor) = grant.participant.filter(|p| !p.is_empty()) else {
+        return fwd("an outside read by a grant naming no participant");
+    };
+    let id = (stamp.new_id)("opr");
+    rec.tx.append_act(&ActRecord {
+        id,
+        at: stamp.now,
+        actor: actor.to_owned(),
+        act: OUTSIDE_READ.into(),
+        conversation: reach.conversation.clone(),
+        turn: reach.turn.clone(),
+        execution: grant.execution.map(str::to_owned),
+        runtime: grant.runtime.map(str::to_owned),
+        caused_by: grant.expectation.map(str::to_owned),
+        detail: Some(detail),
+        ..ActRecord::default()
+    })?;
+    rec.forget();
+    Ok(())
 }
 
 /// `str.strip()`.
@@ -313,23 +473,45 @@ pub(crate) fn own_material(rec: &mut Rec<'_, '_>, magnet: &str, r: &str) -> R<bo
             || source == Some(&format!("magnet-perspective:{magnet}"))))
 }
 
-/// `_artifact_in_scope`, where it needs no Sources reading: selected, this Magnet's own material,
-/// or held in its Conversation. An acquired object forwards.
+/// `_acquired_collection`: `Some(its collection)` for an acquired (Bulk Source) object.
+fn acquired_collection(rec: &mut Rec<'_, '_>, r: &str) -> R<Option<String>> {
+    let Some((_, observed)) = rec.bulk_observation(r)? else {
+        return Ok(None);
+    };
+    match observed.get("collection").and_then(Py::as_str) {
+        Some(collection) => Ok(Some(collection.to_owned())),
+        None => fwd("a collection named by something other than text"),
+    }
+}
+
+/// `_artifact_in_scope`: `None` where this artifact is not readable, else what outside source it
+/// came from where it is readable only by the owner's authorization.
 fn artifact_in_scope(
     rec: &mut Rec<'_, '_>,
     reach: &Reach,
     grant: &Granted<'_>,
     r: &str,
-) -> R<bool> {
+) -> R<Option<Option<Outside>>> {
     let magnet = reach.magnet.as_deref().unwrap_or("");
     if reach.selected.iter().any(|s| s == r) || own_material(rec, magnet, r)? {
-        return Ok(true);
+        return Ok(Some(None));
     }
-    if rec.acquired(r)? {
-        return fwd("an acquired object, whose collection the Sources read");
+    if let Some(collection) = acquired_collection(rec, r)? {
+        if reach.collections.contains(&collection) {
+            return Ok(Some(None));
+        }
+        if opened(rec, reach)?.contains(&collection) {
+            return Ok(Some(Some(vec![
+                ("what", Py::str("artifact")),
+                ("collection", Py::str(collection)),
+                ("ref", Py::str(r)),
+            ])));
+        }
+        return Ok(None);
     }
-    Ok(crate::artifacts::in_conversation(rec, reach.conversation.as_deref(), r, grant.expectation)?
-        .is_ok())
+    let held =
+        crate::artifacts::in_conversation(rec, reach.conversation.as_deref(), r, grant.expectation)?;
+    Ok(held.is_ok().then_some(None))
 }
 
 /// `_named_refs(name, args)`.
@@ -371,27 +553,98 @@ fn named_refs(name: &str, args: &Py) -> Vec<String> {
     seen
 }
 
-/// `_named_in_scope`, without the widening path (an acquired object forwards).
-fn named_in_scope(rec: &mut Rec<'_, '_>, reach: &Reach, grant: &Granted<'_>, r: &str) -> R<bool> {
+/// `_named_in_scope`, for a record one of the exchange's writes names: as [`artifact_in_scope`]
+/// answers.
+fn named_in_scope(
+    rec: &mut Rec<'_, '_>,
+    reach: &Reach,
+    grant: &Granted<'_>,
+    r: &str,
+) -> R<Option<Option<Outside>>> {
     if Some(r) == reach.conversation.as_deref()
         || Some(r) == reach.turn.as_deref()
         || reach.selected.iter().any(|s| s == r)
     {
-        return Ok(true);
+        return Ok(Some(None));
     }
     if Some(r) == grant.expectation || Some(r) == grant.run {
-        return Ok(true);
+        return Ok(Some(None));
     }
     if r.starts_with("adm-") {
         return artifact_in_scope(rec, reach, grant, r);
     }
-    if r.starts_with("opr-") {
+    let in_scope = if r.starts_with("opr-") {
         let act = rec.act(Some(r))?;
-        return Ok(act.is_some_and(|a| {
+        act.is_some_and(|a| {
             a.conversation.is_some() && a.conversation.as_deref() == reach.conversation.as_deref()
-        }));
+        })
+    } else {
+        entry_in_scope(rec, reach, r)?
+    };
+    Ok(in_scope.then_some(None))
+}
+
+/// `_collection_outside(reach_, col)`.
+fn collection_outside(reach: &Reach, collection: &str) -> R<String> {
+    Ok(format!(
+        "collection {} is not a configured source of Magnet {} (configured: {}), and the owner \
+         authorized no other collection for this exchange. An authorization is the owner's own act \
+         on one exchange, it names what it opens, and it does not carry into the next exchange.",
+        repr(collection)?,
+        none_or(reach.magnet.as_deref()),
+        configured(reach)
+    ))
+}
+
+fn configured(reach: &Reach) -> String {
+    let named: Vec<&str> = reach.collections.iter().map(String::as_str).collect();
+    if named.is_empty() {
+        "none".to_owned()
+    } else {
+        named.join(", ")
     }
-    entry_in_scope(rec, reach, r)
+}
+
+/// `why_not`'s `OUTSIDE_READS` branch: one of the Magnet's configured source collections, or one
+/// the owner opened for this exchange.
+fn source_read(
+    rec: &mut Rec<'_, '_>,
+    reach: &Reach,
+    grant: &Granted<'_>,
+    stamp: &mut Stamp<'_>,
+    name: &str,
+    args: &Py,
+) -> R<Option<String>> {
+    if !reach.exchange {
+        return Ok(Some(SYNTHESIS_NEVER.to_owned()));
+    }
+    let mut collection = text_arg(args, "collection").map(str::to_owned);
+    if collection.is_none()
+        && name == "read_source"
+        && let Some(r) = text_arg(args, "ref")
+    {
+        collection = acquired_collection(rec, r)?.filter(|c| !c.is_empty());
+        if collection.is_none() {
+            return Ok(Some(outside_scope(reach, &repr(r)?)));
+        }
+    }
+    let Some(collection) = collection else {
+        return Ok(Some(format!(
+            "{name} names one of Magnet {}'s configured source collections: a Magnet-scoped \
+             execution does not read across this Brain's acquired material. Configured: {}.",
+            none_or(reach.magnet.as_deref()),
+            configured(reach)
+        )));
+    };
+    if reach.collections.contains(&collection) {
+        return Ok(None);
+    }
+    if opened(rec, reach)?.contains(&collection) {
+        let what = vec![("what", Py::str(name)), ("collection", Py::str(&collection))];
+        note_outside_read(rec, grant, reach, stamp, what)?;
+        return Ok(None);
+    }
+    Ok(Some(collection_outside(reach, &collection)?))
 }
 
 /// What the native decision says of one call.
@@ -405,16 +658,18 @@ pub enum Decision {
     Python(&'static str),
 }
 
-/// [`why_not`] in one writer job's transaction, which it reads and never writes.
+/// [`why_not`] in one writer job's transaction, which writes only an authorized outside read's
+/// note.
 pub fn decide(
     tx: &mut mentis_record::write::Txn<'_>,
     root: &std::path::Path,
     grant: &Granted<'_>,
+    stamp: &mut Stamp<'_>,
     name: &str,
     args: &Py,
 ) -> Result<Decision, mentis_record::write::WriteError> {
     let mut rec = Rec::new(tx, root);
-    match why_not(&mut rec, grant, name, args) {
+    match why_not(&mut rec, grant, stamp, name, args) {
         Ok(None) => Ok(Decision::Allowed),
         Ok(Some(why)) => Ok(Decision::Refused(why)),
         Err(crate::artifacts::Stop::Forward(why)) => Ok(Decision::Python(why)),
@@ -427,6 +682,7 @@ pub fn decide(
 pub(crate) fn why_not(
     rec: &mut Rec<'_, '_>,
     grant: &Granted<'_>,
+    stamp: &mut Stamp<'_>,
     name: &str,
     args: &Py,
 ) -> R<Option<String>> {
@@ -435,7 +691,7 @@ pub(crate) fn why_not(
     };
     let empty = Py::Dict(Vec::new());
     let args = if matches!(args, Py::Dict(_)) { args } else { &empty };
-    let reach = reach(rec, magnet, grant)?;
+    let reach = reach(rec, conversation_kind, magnet, grant)?;
     if reach.magnet.is_none() || reach.conversation.is_none() {
         return Ok(Some(unconfirmed(&reach)));
     }
@@ -465,13 +721,15 @@ pub(crate) fn why_not(
             let ok = if r.starts_with("adm-") {
                 artifact_in_scope(rec, &reach, grant, r)?
             } else {
-                entry_in_scope(rec, &reach, r)?
+                entry_in_scope(rec, &reach, r)?.then_some(None)
             };
-            Ok(if ok {
-                None
-            } else {
-                Some(outside_scope(&reach, &repr(r)?))
-            })
+            let Some(outside) = ok else {
+                return Ok(Some(outside_scope(&reach, &repr(r)?)));
+            };
+            if let Some(what) = outside {
+                note_outside_read(rec, grant, &reach, stamp, what)?;
+            }
+            Ok(None)
         }
         "history" => {
             if args.get("set").is_some_and(Py::truthy) {
@@ -508,17 +766,16 @@ pub(crate) fn why_not(
             let Some(r) = text_arg(args, "ref") else {
                 return Ok(None);
             };
-            Ok(if artifact_in_scope(rec, &reach, grant, r)? {
-                None
-            } else {
-                Some(outside_scope(&reach, &repr(r)?))
-            })
+            let Some(outside) = artifact_in_scope(rec, &reach, grant, r)? else {
+                return Ok(Some(outside_scope(&reach, &repr(r)?)));
+            };
+            if let Some(what) = outside {
+                note_outside_read(rec, grant, &reach, stamp, what)?;
+            }
+            Ok(None)
         }
         _ if OUTSIDE_READS.contains(&name) => {
-            if !conversation_kind {
-                return Ok(Some(SYNTHESIS_NEVER.to_owned()));
-            }
-            fwd("a source read, whose collections the Sources read")
+            source_read(rec, &reach, grant, stamp, name, args)
         }
         _ if EXCHANGE_WRITES.contains(&name) => {
             if name == "react"
@@ -528,8 +785,11 @@ pub(crate) fn why_not(
                 return Ok(Some(outside_scope(&reach, &repr(aid)?)));
             }
             for r in named_refs(name, args) {
-                if !named_in_scope(rec, &reach, grant, &r)? {
+                let Some(outside) = named_in_scope(rec, &reach, grant, &r)? else {
                     return Ok(Some(outside_scope(&reach, &repr(&r)?)));
+                };
+                if let Some(what) = outside {
+                    note_outside_read(rec, grant, &reach, stamp, what)?;
                 }
             }
             Ok(None)

@@ -66,9 +66,10 @@ pub const MOVED: [&str; 30] = [
 ];
 
 /// The writes of a Magnet's one exchange (`scope.EXCHANGE_WRITES`) this module answers for a
-/// Magnet-scoped grant too, each confined first in its own job (`magnet_scope::decide`). `answer`
-/// and `return_artifact` are other modules' (`return_artifact`: `artifacts::MAGNET_SERVED`).
-pub const MAGNET_SERVED: [&str; 6] = [
+/// Magnet-scoped grant too, each confined first in its own job (`magnet_scope::decide`).
+/// `return_artifact` is another module's (`artifacts::MAGNET_SERVED`).
+pub const MAGNET_SERVED: [&str; 7] = [
+    "answer",
     "respond",
     "request_decision",
     "request_input",
@@ -2563,8 +2564,15 @@ fn decide(
                 scope: &grant.scope,
                 expectation: grant.expectation.as_deref(),
                 run: grant.run.as_deref(),
+                participant: grant.participant.as_deref(),
+                execution: grant.execution.as_deref(),
+                runtime: grant.runtime.as_deref(),
             };
-            match crate::magnet_scope::decide(tx, root, &granted, op, plain)? {
+            let mut stamp = crate::magnet_scope::Stamp {
+                now,
+                new_id: &mut *inner.new_id,
+            };
+            match crate::magnet_scope::decide(tx, root, &granted, &mut stamp, op, plain)? {
                 crate::magnet_scope::Decision::Allowed => {}
                 crate::magnet_scope::Decision::Refused(why) => {
                     let refused = crate::leases::structured_with_message(

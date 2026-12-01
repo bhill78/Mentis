@@ -512,12 +512,20 @@ pub(super) async fn answer(
 }
 
 /// The operations a Magnet-scoped grant is confined for here (`magnet_scope::decide`) and then
-/// answered as any grant's: reads of the grant's Participant and execution at most (`worker_reads`,
+/// answered as any grant's: the Source reads, reads of the grant's Participant and execution at
+/// most (`worker_reads`,
 /// `object_worker_reads`' `check_rendering`, a Conversation's `orient`), `read_artifact` (its reach
 /// is `artifacts::reachable`'s, this Magnet's own material first), and the leases, held by the
-/// grant's Participant and execution as any grant's are (`worker._resource_operation`). Every
-/// other operation it may call is Python's, with its grant handed over.
-const MAGNET_NATIVE: [&str; 10] = [
+/// grant's Participant and execution as any grant's are (`worker._resource_operation`). The
+/// exchange's writes are confined inside their own op keys (`turns::MAGNET_SERVED`,
+/// `artifacts::MAGNET_SERVED`). Every other operation it may call is Python's, with its grant
+/// handed over.
+const MAGNET_NATIVE: [&str; 15] = [
+    "sources",
+    "source_history",
+    "source_links",
+    "read_source",
+    "search_sources",
     "kinds",
     "read_artifact",
     "capabilities",
@@ -532,7 +540,9 @@ const MAGNET_NATIVE: [&str; 10] = [
 
 /// `worker._magnet_confined` for one of [`MAGNET_NATIVE`]: `Ok(None)` to answer it as any grant's,
 /// `Ok(Some(refusal))` in Python's words, and `Err` to forward (Python decides) or answer busy. Read
-/// in one writer job that writes nothing.
+/// in one writer job, which writes only the note of a read the owner authorized outside the
+/// Magnet's collection (`magnet-outside-source-read`, once per execution and target), so a grant
+/// that no longer stands is not asked.
 async fn magnet_confined(
     op: &str,
     args: &Map<String, Value>,
@@ -545,6 +555,7 @@ async fn magnet_confined(
         return Err("arguments pyjson can't hold");
     };
     let writer = shared.writer().ok_or("no writer to read a Magnet's scope through")?;
+    check_grant(granted, shared)?;
     let root = shared.mirror.brain().to_path_buf();
     let (scope, name) = (grant.scope.clone(), op.to_owned());
     let ran = tokio::task::spawn_blocking(move || {
@@ -553,8 +564,19 @@ async fn magnet_confined(
                 scope: &scope,
                 expectation: identity.expectation.as_deref(),
                 run: identity.run.as_deref(),
+                participant: identity.participant.as_deref(),
+                execution: identity.instance.as_deref(),
+                runtime: identity.runtime.as_deref(),
             };
-            crate::magnet_scope::decide(tx, &root, &granted, &name, &parsed)
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0.0, |since| since.as_secs_f64());
+            let mut next = new_id;
+            let mut stamp = crate::magnet_scope::Stamp {
+                now,
+                new_id: &mut next,
+            };
+            crate::magnet_scope::decide(tx, &root, &granted, &mut stamp, &name, &parsed)
         })
     })
     .await;

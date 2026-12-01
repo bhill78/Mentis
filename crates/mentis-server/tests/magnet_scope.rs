@@ -1,35 +1,51 @@
 //! `magnet_scope::decide` against `mentis.magnet.scope.why_not`, case for case, on one Brain built
 //! as the Python suite builds a Magnet world (`support/magnet_scope_side.py`): a committed
 //! collection batch, the Magnet's own Conversation, a managed exchange and one with a selected
-//! reference, another Conversation; seven grants (conversation and synthesis exchanges, no
+//! reference, another Conversation, three acquired collections (configured, opened by the owner
+//! for one exchange, neither), a forged authorization and an exchange asked on a decision form;
+//! every kind of Magnet grant (conversation and synthesis exchanges, authorized and forged ones, no
 //! request, a Magnet with no definition, no id, a malformed id) × every operation a Magnet run may
-//! call and some it may not, over in-scope and out-of-scope targets. Allowed where Python allows,
-//! refused in Python's words where Python refuses, and Python's to decide only where this says it
-//! forwards (the source reads). A reaction naming an anchor is decided natively: anchors on a post
-//! of the Magnet's own Conversation, of another, and in no Turn.
+//! call and some it may not, over in-scope and out-of-scope targets. Allowed where Python allows
+//! and refused in Python's words where Python refuses, every one decided natively, and the notes of
+//! authorized outside reads are Python's row for row.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use mentis_record::pyjson;
 use mentis_record::write::{Writer, WriterConfig};
-use mentis_server::magnet_scope::{Decision, Granted, decide};
+use mentis_server::magnet_scope::{Decision, Granted, Stamp, decide};
 use serde_json::Value;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
 }
 
-const SOURCE_READS: [&str; 5] = [
-    "sources",
-    "source_history",
-    "source_links",
-    "read_source",
-    "search_sources",
-];
+/// The notes of outside reads in the Brain at `root`, in record order, less their ids and times.
+fn notes(root: &Path) -> Vec<Value> {
+    let exe = std::env::var_os("MENTIS_PARITY_PYTHON").unwrap();
+    let out = Command::new(exe)
+        .arg("-c")
+        .arg(
+            "import json, sqlite3, sys\nc = sqlite3.connect(sys.argv[1])\n\
+             print(json.dumps([list(r) for r in c.execute(\"SELECT actor, act, conversation, turn, \
+             execution, runtime, because, caused_by, about, detail FROM operational WHERE act = \
+             'magnet-outside-source-read' ORDER BY seq\")]))",
+        )
+        .arg(root.join("corpus.db"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
 
-/// The Magnet world Python builds at `root`, and what Python said of it.
-fn side(root: &Path, scratch: &Path) -> Value {
+/// The Magnet world Python builds at `root`, and what Python said of it; `pristine`, where named,
+/// takes the Brain as it stood before Python decided anything.
+fn side(root: &Path, scratch: &Path, pristine: Option<&Path>) -> Value {
     let exe =
         std::env::var_os("MENTIS_PARITY_PYTHON").expect("MENTIS_PARITY_PYTHON names the oracle");
     let made = Command::new(exe)
@@ -41,6 +57,7 @@ fn side(root: &Path, scratch: &Path) -> Value {
         .env("TEMP", scratch)
         .arg(repo_root().join("crates/mentis-server/tests/support/magnet_scope_side.py"))
         .arg(root)
+        .args(pristine)
         .output()
         .unwrap();
     assert!(
@@ -57,13 +74,16 @@ fn the_native_decision_is_python_s_case_for_case() {
         .join(format!("magnet-scope-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
     std::fs::create_dir_all(&scratch).unwrap();
-    let root = scratch.join("brain");
-    let said = side(&root, &scratch);
+    let python_s = scratch.join("brain");
+    let root = scratch.join("rust-brain");
+    let said = side(&python_s, &scratch, Some(&root));
     let cases = said["cases"].as_array().unwrap().clone();
-    assert!(cases.len() > 1000, "{}", cases.len());
+    assert!(cases.len() > 2000, "{}", cases.len());
+    let agent = said["agent"].as_str().unwrap().to_owned();
 
     let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
-    let (mut allowed, mut refused, mut python) = (0, 0, 0);
+    let (mut allowed, mut refused) = (0, 0);
+    let mut minted = 0;
     let mut wrong = Vec::new();
     for case in &cases {
         let args = pyjson::loads(&case["args"].to_string()).unwrap();
@@ -71,25 +91,31 @@ fn the_native_decision_is_python_s_case_for_case() {
         let expectation = case["expectation"].as_str().map(str::to_owned);
         let run = case["run"].as_str().map(str::to_owned);
         let (root_at, scope_at, op_at) = (root.clone(), scope.to_owned(), op.to_owned());
+        let agent = agent.clone();
+        minted += 1;
+        let id = format!("opr-{minted:012}");
         let got = writer
             .run(move |tx| {
                 let grant = Granted {
                     scope: &scope_at,
                     expectation: expectation.as_deref(),
                     run: run.as_deref(),
+                    participant: Some(&agent),
+                    execution: Some("magnet-run"),
+                    runtime: Some("claude"),
                 };
-                decide(tx, &root_at, &grant, &op_at, &args)
+                let mut next = |_: &str| id.clone();
+                let mut stamp = Stamp {
+                    now: 1_700_000_100.0,
+                    new_id: &mut next,
+                };
+                decide(tx, &root_at, &grant, &mut stamp, &op_at, &args)
             })
             .unwrap();
         let expected = case["python"].as_str();
         match (&got, expected) {
             (Decision::Allowed, None) => allowed += 1,
             (Decision::Refused(why), Some(said)) if why == said => refused += 1,
-            (Decision::Python(_), _)
-                if SOURCE_READS.contains(&op) && scope.starts_with("magnet:") =>
-            {
-                python += 1
-            }
             _ => wrong.push(format!(
                 "{} {op} {}: Rust {got:?}, Python {expected:?}",
                 case["grant"], case["args"]
@@ -98,7 +124,7 @@ fn the_native_decision_is_python_s_case_for_case() {
     }
     drop(writer);
     task.join();
-    println!("{allowed} allowed, {refused} refused alike, {python} Python's to decide");
+    println!("{allowed} allowed, {refused} refused alike");
     assert!(
         wrong.is_empty(),
         "{} of {} differ:\n{}",
@@ -107,6 +133,12 @@ fn the_native_decision_is_python_s_case_for_case() {
         wrong.join("\n")
     );
     assert!(allowed > 100 && refused > 500, "the matrix exercises both answers");
+    let (theirs, ours) = (notes(&python_s), notes(&root));
+    println!("{} outside reads noted", theirs.len());
+    assert_eq!(ours, theirs, "the outside-read notes");
+    // Each opened object, each of its three reads by ref, and each source read of the opened
+    // collection: once per execution and target, and only under the authorized exchange.
+    assert!(theirs.len() >= 8, "{theirs:?}");
     let _ = std::fs::remove_dir_all(&scratch);
 }
 
@@ -232,7 +264,7 @@ mod door {
         let _ = std::fs::remove_dir_all(&scratch);
         std::fs::create_dir_all(&scratch).unwrap();
         let root = scratch.join("brain");
-        let said = super::side(&root, &scratch);
+        let said = super::side(&root, &scratch, None);
         let dist = scratch.join("dist");
         std::fs::create_dir_all(&dist).unwrap();
         std::fs::write(dist.join("index.html"), "<index>").unwrap();
@@ -268,7 +300,7 @@ mod door {
         let mut prepared = Vec::new();
         // Each with a request, as a dispatched Magnet run's grant always is (Python is handed no
         // other kind: `web._handed_grant`).
-        for name in ["conversation", "synthesis", "unknown-magnet"] {
+        for name in ["conversation", "synthesis", "unknown-magnet", "authorized"] {
             let g = &said["grants"][name];
             let grant = table
                 .prepare(Grant {
@@ -322,6 +354,25 @@ mod door {
             ("read_artifact".into(), json!({})),
             ("resources".into(), json!({"kind": "port"})),
         ];
+        for collection in ["col-configured", "col-opened", "col-unrelated"] {
+            calls.push(("sources".into(), json!({"collection": collection})));
+            calls.push((
+                "source_history".into(),
+                json!({"collection": collection, "path": "notes/a.md"}),
+            ));
+            calls.push((
+                "source_links".into(),
+                json!({"collection": collection, "path": "notes/a.md"}),
+            ));
+            calls.push((
+                "read_source".into(),
+                json!({"collection": collection, "path": "notes/a.md"}),
+            ));
+        }
+        calls.push(("sources".into(), json!({})));
+        for name in ["configured text", "opened text", "unrelated text"] {
+            calls.push(("read_source".into(), json!({"ref": refs[name]})));
+        }
         for r in refs.values() {
             calls.push(("resolve".into(), json!({"ref": r})));
             calls.push(("history".into(), json!({"turn": r})));

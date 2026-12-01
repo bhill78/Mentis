@@ -23,6 +23,7 @@ import sys
 from mentis import artifacts, opkeys, refusal, worker
 from mentis.api import open_corpus
 from mentis.conversation import text, versions
+from mentis.sources import apply, latest, source_id
 from mentis.spine import held, seam
 
 
@@ -33,6 +34,53 @@ def _pin(ids, at):
 
 
 PNG = b"\x89PNG\r\n\x1a\n"
+
+
+def acquired(corpus, cv, root, owner):
+    """Two swept collections: images, a text file, a PDF, an object since gone, a purged image,
+    one whose blob is lost and one over the read cap. Returns the Admissions by name."""
+    def declare(col, name):
+        cv.record_act(actor=owner, act="source-collection-declared", about=[col],
+                      because="a Bulk Source collection declared",
+                      detail={"collection": col, "name": name, "connector": "filesystem",
+                              "include": ["*"], "exclude": [], "declared_by": owner,
+                              "declared_at": 1700000000.0, "written_by": None})
+
+    def sweep(col, files, then=None):
+        observed = []
+        for obj, data, kind in files:
+            digest, _ = held.put(root, data)
+            observed.append({"object": obj, "state": "present", "retention": "held",
+                             "digest": digest, "size": len(data), "payload_type": kind,
+                             "encoding": None, "relations": []})
+        source = source_id("filesystem", col)
+        for batch in [observed] + ([observed[:then]] if then is not None else []):
+            apply(corpus, cv, source=source, collection=col, connector="filesystem",
+                  observations=batch, examined=lambda o: True, withheld=set(),
+                  scope={"include": ["*"], "exclude": []}, act_detail={}, actor=owner,
+                  observed_at=1700000000.0)
+        return {o: e["id"] for o, e in latest(corpus, source).items()}
+
+    declare("col-maps", "Maps é")
+    now = sweep("col-maps", [
+        ("map.png", PNG + b"the map", "image/png"),
+        ("words.md", b"# words\n", "text/markdown"),
+        ("paper.pdf", b"%PDF-1.7 paper", "application/pdf"),
+        ("photo.jpg", b"\xff\xd8\xff photo", "text/plain"),
+        ("purged.png", PNG + b"to be purged", "image/png"),
+        ("lost.png", PNG + b"to be lost", "image/png"),
+        ("huge.png", PNG + b"\0" * (artifacts.READ_IMAGE_MAX + 1), "image/png"),
+        ("gone.png", PNG + b"going", "image/png"),
+    ], then=7)
+    artifacts.purge(corpus, cv, now["purged.png"], by=owner, because="the owner ended it")
+    lost = corpus.read([now["lost.png"]])[0]["body"]["locator"]
+    os.remove(held.path(root, held.digest_of(lost)))
+    out = {"acq " + name.split(".")[0] + "_" + name.split(".")[1]: ref
+           for name, ref in now.items()}
+    # A collection never declared: it is named all the same.
+    out["acq undeclared"] = sweep("col-undeclared", [
+        ("loose.png", PNG + b"loose", "image/png")])["loose.png"]
+    return out
 
 
 def seed(root):
@@ -140,8 +188,15 @@ def seed(root):
                              attributed_to=owner)
     corpus.write(body={"role": "reference"}, attributed_to=owner,
                  link={"from": candidate, "to": extra, "relation": "draws-on"})
+    # Acquired material, and a request asked with two pieces of it.
+    swept = acquired(corpus, cv, root, owner)
+    t6 = cv.say(c1, owner, [text("@Stranger look at these"),
+                            {"type": "image", "ref": swept["acq map_png"]},
+                            {"type": "file", "ref": swept["acq words_md"]}])
+    sourced = cv.expect(t6, of=stranger, kind="result", by=owner, detail={"reach": "work"})
     corpus.close()
     print(json.dumps({
+        **swept, "sourced": sourced,
         "owner": owner, "coach": coach, "planner": planner, "builder": builder,
         "stranger": stranger, "c1": c1, "c2": c2,
         "root": root_exp, "child": child, "grand": grand, "finding": finding,

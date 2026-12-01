@@ -13,7 +13,6 @@
 //! byte is put in `artifacts/`:
 //! - a Magnet, session or Quick Ask grant at the door (the mirror holds none of their reach), though
 //!   the Quick Ask reach is here for when it does ([`quick_reach`]);
-//! - an acquired (Bulk Source) admission, which `read_source`'s rules reach;
 //! - an asking Turn carrying an object reference (`objectref.for_request`), a request that declared
 //!   it waits on other work (`awaited_returns`, whose continuation line reads authority), a
 //!   `draws-on` link that could offer the artifact (the grant's `delivered` is not mirrored);
@@ -23,7 +22,7 @@
 //!   doesn't hash to its name, a value of a type Python would spell with `str()`.
 
 use std::collections::{HashMap, HashSet};
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use mentis_ops::rules;
@@ -281,7 +280,6 @@ struct HeldBody {
     source: Py,
     name: Py,
     door: Py,
-    bulk: bool,
 }
 
 impl Possession {
@@ -851,7 +849,6 @@ impl<'t, 's> Rec<'t, 's> {
                     Some(v @ Py::Dict(_)) => v.clone(),
                     Some(_) => return fwd("an envelope that isn't an object"),
                 };
-                let bulk = env.get(BULK_ENVELOPE).is_some_and(Py::truthy);
                 if !self.links_to(r, PURGED)?.is_empty() {
                     Possession::Purged
                 } else {
@@ -870,17 +867,10 @@ impl<'t, 's> Rec<'t, 's> {
                         source: e.body.get("source").cloned().unwrap_or(Py::None),
                         name: get("claimed_name"),
                         door: get("door"),
-                        bulk,
                     }))
                 }
             }
         };
-        if let Possession::Held(b) = &got
-            && b.bulk
-        {
-            // `acquired_reach`: the Sources rules, which are Python's.
-            return fwd("an acquired admission");
-        }
         self.held.insert(r.to_owned(), got.clone());
         Ok(got)
     }
@@ -921,31 +911,85 @@ impl<'t, 's> Rec<'t, 's> {
     }
 
     /// `artifacts.describe(corpus, r, verify=False)`'s `door` and `source` for a held artifact, and
-    /// `None` for one `describe` says neither of (unknown, not an artifact, not held). A purged one
-    /// forwards.
+    /// `None` for one `describe` says neither of (unknown, not an artifact, not held).
     pub(crate) fn held_origin(&mut self, r: &str) -> R<Option<(Py, Py)>> {
         match self.held(r)? {
             Possession::Held(body) => Ok(Some((body.door.clone(), body.source.clone()))),
-            Possession::Purged => fwd("a purged artifact's origin"),
+            // `describe` says a purged artifact's door and source all the same.
+            Possession::Purged => {
+                let Some(e) = self.entry(r)? else {
+                    return Ok(None);
+                };
+                let said = |value: Option<&Py>| value.cloned().unwrap_or(Py::None);
+                let door = said(e.body.get("envelope").and_then(|env| env.get("door")));
+                Ok(Some((door, said(e.body.get("source")))))
+            }
             Possession::Unknown | Possession::NotAnArtifact | Possession::NotHeld => Ok(None),
         }
     }
 
-    /// Whether this admission is a Bulk Source acquisition (`sources.reading._bulk_admission`).
-    pub(crate) fn acquired(&mut self, r: &str) -> R<bool> {
-        self.is_bulk(r)
+    /// `sources.reading._bulk_admission` and `observation(e)`: the Admission's body and the
+    /// observation it carries, where `r` is a Bulk Source acquisition (its source is the
+    /// observation's `<connector>:<collection>`), else `None`.
+    pub(crate) fn bulk_observation(&mut self, r: &str) -> R<Option<(Py, Py)>> {
+        let Some(e) = self.entry(r)? else {
+            return Ok(None);
+        };
+        if e.family.as_deref() != Some("admission") {
+            return Ok(None);
+        }
+        let Py::Dict(_) = &e.body else {
+            return fwd("an admission body that isn't an object");
+        };
+        let envelope = match e.body.get("envelope") {
+            Some(v @ Py::Dict(_)) => v,
+            Some(v) if v.truthy() => return fwd("an envelope that isn't an object"),
+            _ => return Ok(None),
+        };
+        let observed = match envelope.get(BULK_ENVELOPE) {
+            Some(v @ Py::Dict(_)) if v.truthy() => v.clone(),
+            Some(v) if v.truthy() => return fwd("an observation that isn't an object"),
+            _ => return Ok(None),
+        };
+        let part = |key: &str| observed.get(key).filter(|v| v.truthy());
+        let (Some(connector), Some(collection)) = (part("connector"), part("collection")) else {
+            return Ok(None);
+        };
+        let source = match e.body.get("source") {
+            Some(v) if v.truthy() => py_str(v)?,
+            _ => String::new(),
+        };
+        if source != format!("{}:{}", py_str(connector)?, py_str(collection)?) {
+            return Ok(None);
+        }
+        Ok(Some((e.body.clone(), observed)))
     }
 
-    /// Whether this admission is a Bulk Source acquisition, which forwards wherever it is asked.
-    pub(crate) fn is_bulk(&mut self, r: &str) -> R<bool> {
-        match self.entry(r)? {
-            Some(e) if e.family.as_deref() == Some("admission") => match e.body.get("envelope") {
-                None => Ok(false),
-                Some(v) if !v.truthy() => Ok(false),
-                Some(v @ Py::Dict(_)) => Ok(v.get(BULK_ENVELOPE).is_some_and(Py::truthy)),
-                Some(_) => fwd("an envelope that isn't an object"),
-            },
-            _ => Ok(false),
+    /// The name of a collection's first declaration (`declarations`, in append order).
+    fn collection_name(&mut self, collection: &str) -> R<Py> {
+        let mut scope = SourceScope {
+            source: &mut self.tx,
+            n: 0,
+        };
+        let detail = crate::source_records::first_declaration_detail(&mut scope, collection)
+            .map_err(|e| {
+                Stop::Write(WriteError::Refused {
+                    detail: e.to_string(),
+                })
+            })?;
+        let Some(detail) = detail else {
+            return Ok(Py::None);
+        };
+        let Some(detail @ Py::Dict(_)) = detail.as_deref().and_then(pyjson::loads) else {
+            return fwd("a collection declaration this can't read");
+        };
+        // `declarations` skips one naming no connector, and takes the next.
+        if !detail.get("connector").is_some_and(Py::truthy) {
+            return fwd("a collection declaration naming no connector");
+        }
+        match detail.get("name") {
+            Some(name) => Ok(name.clone()),
+            None => fwd("a collection declaration with no name"),
         }
     }
 
@@ -1451,8 +1495,10 @@ fn available(rec: &mut Rec<'_, '_>, grant: &Grant, target: Option<&str>) -> R<Ve
             return fwd("an offered ref that isn't text");
         };
         if seen.insert(r.clone()) {
-            if rec.is_bulk(&r)? {
-                return fwd("an acquired admission among what is offered");
+            // NOT OFFERED WHAT THE DOOR WOULD REFUSE: an acquired file that is no image is
+            // read with `read_source`, never `read_artifact`.
+            if matches!(acquired_reach(rec, &r)?, Some(Err(_))) {
+                continue;
             }
             out.push(w);
         }
@@ -1999,7 +2045,7 @@ fn magnet_own_reach(rec: &mut Rec<'_, '_>, grant: &Grant, r: &str) -> R<Option<R
         (
             "reach",
             Py::str(format!(
-                "this execution is confined to Magnet {mid}'s collection scope, and this is                  that Magnet's own held material"
+                "this execution is confined to Magnet {mid}'s collection scope, and this is that Magnet's own held material"
             )),
         ),
     ]))))
@@ -2011,8 +2057,8 @@ pub(crate) fn reachable(rec: &mut Rec<'_, '_>, grant: &Grant, r: &str) -> R<Resu
     if let Some(own) = magnet_own_reach(rec, grant, r)? {
         return Ok(own);
     }
-    if rec.is_bulk(r)? {
-        return fwd("an acquired admission");
+    if let Some(acquired) = acquired_reach(rec, r)? {
+        return Ok(acquired);
     }
     for w in available(rec, grant, Some(r))? {
         if w.get("ref").and_then(Py::as_str) == Some(r) {
@@ -2138,8 +2184,12 @@ pub(crate) fn handed_part(rec: &mut Rec<'_, '_>, grant: &Grant, r: &str) -> R<Re
 /// `quick_ask_reach`, and whether `deleted_from` would mark it (which the banner's in-memory note
 /// needs, so a marked one forwards).
 fn quick_reach(rec: &mut Rec<'_, '_>, r: &str) -> R<Result<Py, String>> {
-    if rec.is_bulk(r)? {
-        return fwd("an acquired admission");
+    if let Some(acquired) = acquired_reach(rec, r)? {
+        // `deleted_from` marks only what a producing act carried, which no sweep records.
+        if producing_act(rec, r)?.is_some_and(|m| m.is(RETURNED) || m.is(SUBMITTED)) {
+            return fwd("an acquired admission a run returned or a person attached");
+        }
+        return Ok(acquired);
     }
     let st = rec.held(r)?;
     if !st.is_held() {
@@ -2188,6 +2238,75 @@ fn quick_reach(rec: &mut Rec<'_, '_>, r: &str) -> R<Result<Py, String>> {
         ("because", Py::str("held-unrestricted")),
         ("producer", producer(&made, false)),
     ])))
+}
+
+// -- acquired images: what `read_artifact` reaches of a collection ---------------------------------
+
+/// `artifacts.ACQUIRED_SOURCE`.
+const ACQUIRED_SOURCE: &str = "acquired-source";
+const ACQUIRED_NOTE: &str = "an acquired observation, held exactly as swept; cite it by its ref, \
+     which pins this observation. The digest is the identity";
+
+/// `artifacts.acquired_reach`: `None` when `r` is not a Bulk Source acquisition, so the ordinary
+/// rules decide; else why an acquired image is read (by any grant, `read_source`'s own reach), or
+/// why it is not. Images only, judged by the held bytes' own signature.
+pub(crate) fn acquired_reach(rec: &mut Rec<'_, '_>, r: &str) -> R<Option<Result<Py, String>>> {
+    let Some((body, observed)) = rec.bulk_observation(r)? else {
+        return Ok(None);
+    };
+    let said = |key: &str| observed.get(key).cloned().unwrap_or(Py::None);
+    let (object, state) = (said("object"), said("state"));
+    if state.as_str() != Some("present") || body.get("content").and_then(Py::as_str) != Some("held")
+    {
+        return Ok(Some(Err(format!(
+            "it records {} as {}; there are no bytes for it",
+            py_repr(&object)?,
+            py_str(&state)?
+        ))));
+    }
+    let digest = match rec.held(r)? {
+        Possession::Held(held) => held.digest,
+        Possession::Purged => return Ok(Some(Err("it is purged".into()))),
+        _ => return fwd("an acquired admission neither held nor purged"),
+    };
+    // `_head`: no file to read is no signature to judge by (the read then says it is missing).
+    if let Some(head) = head_of(&rec.blob_path(&digest))
+        && matches!(signature(&head), None | Some("application/pdf"))
+    {
+        return Ok(Some(Err(format!(
+            "it is acquired material that is not an image ({}); read_artifact serves acquired \
+             images only. Read it with read_source, which pages its exact bytes and cites them",
+            py_repr(&object)?
+        ))));
+    }
+    let collection = said("collection");
+    let Some(id) = collection.as_str() else {
+        return fwd("a collection named by something other than text");
+    };
+    let name = rec.collection_name(id)?;
+    Ok(Some(Ok(pyjson::dict([
+        ("ref", Py::str(r)),
+        ("because", Py::str(ACQUIRED_SOURCE)),
+        ("collection", collection),
+        ("collection_name", name),
+        ("key", object),
+        (
+            "reach",
+            Py::str(
+                "an acquired image: read_artifact reaches it wherever read_source would serve it",
+            ),
+        ),
+    ]))))
+}
+
+fn head_of(path: &Path) -> Option<Vec<u8>> {
+    let mut head = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(16)
+        .read_to_end(&mut head)
+        .ok()?;
+    Some(head)
 }
 
 // -- what is served ----------------------------------------------------------------------------------
@@ -2266,7 +2385,11 @@ fn held_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
     std::fs::read(path)
 }
 
-fn artifact_bytes(rec: &mut Rec<'_, '_>, r: &str) -> R<Result<(Py, String, Py), Answer>> {
+fn artifact_bytes(
+    rec: &mut Rec<'_, '_>,
+    r: &str,
+    why: &Py,
+) -> R<Result<(Py, String, Py), Answer>> {
     let held = rec.held(r)?;
     let body = match held {
         Possession::Held(b) => b,
@@ -2311,7 +2434,7 @@ fn artifact_bytes(rec: &mut Rec<'_, '_>, r: &str) -> R<Result<(Py, String, Py), 
         Py::None => Py::int(data.len()),
         s => s.clone(),
     };
-    let answer = pyjson::dict([
+    let mut answer = pyjson::dict([
         ("ref", Py::str(r)),
         ("digest", Py::str(&body.digest)),
         ("size", size),
@@ -2323,6 +2446,14 @@ fn artifact_bytes(rec: &mut Rec<'_, '_>, r: &str) -> R<Result<(Py, String, Py), 
         ("note", Py::str(NAME_NOTE)),
         ("bytes_b64", Py::str(mentis_mcp::files::b64encode(&data))),
     ]);
+    // WHAT TO CITE IT BY: an acquired observation is named by its collection and key.
+    if why.get("because").and_then(Py::as_str) == Some(ACQUIRED_SOURCE) {
+        for key in ["collection", "collection_name", "key"] {
+            answer.set(key, why.get(key).cloned().unwrap_or(Py::None));
+        }
+        answer.set("name_metadata", why.get("key").cloned().unwrap_or(Py::None));
+        answer.set("note", Py::str(ACQUIRED_NOTE));
+    }
     Ok(Ok((answer, body.digest.clone(), body.size.clone())))
 }
 
@@ -2412,7 +2543,7 @@ fn read_artifact(
                 "{} is not reachable by this Quick Ask: {why_not}",
                 repr(&r)?
             ))),
-            Ok(_) => Ok(match artifact_bytes(rec, &r)? {
+            Ok(why) => Ok(match artifact_bytes(rec, &r, &why)? {
                 Ok((answer, _, _)) => Answer {
                     status: 200,
                     body: answer,
@@ -2447,7 +2578,7 @@ fn read_artifact(
             )));
         }
     };
-    let (answer, digest, size) = match artifact_bytes(rec, &r)? {
+    let (answer, digest, size) = match artifact_bytes(rec, &r, &why)? {
         Ok(got) => got,
         Err(refused) => return Ok(refused),
     };
@@ -2780,9 +2911,16 @@ fn decide(
         scope: &grant.scope,
         expectation: grant.expectation.as_deref(),
         run: grant.run.as_deref(),
+        participant: grant.participant.as_deref(),
+        execution: grant.execution.as_deref(),
+        runtime: grant.runtime.as_deref(),
     };
     if magnet && op == "read_artifact" {
-        match confine(tx, world.root, &granted, op, args)? {
+        let mut stamp = crate::magnet_scope::Stamp {
+            now: world.now,
+            new_id: &mut *world.new_id,
+        };
+        match confine(tx, world.root, &granted, &mut stamp, op, args)? {
             Ok(None) => {}
             Ok(Some(refused)) => return Ok(Ok(refused)),
             Err(f) => return Ok(Err(f)),
@@ -2842,7 +2980,12 @@ fn decide(
     };
     let got = opkeys::keyed(tx, &call, &mut || (ids.borrow_mut())("opr"), |tx, plain| {
         if magnet {
-            match confine(tx, root, &granted, op, plain)? {
+            let mut next = |p: &str| (ids.borrow_mut())(p);
+            let mut stamp = crate::magnet_scope::Stamp {
+                now,
+                new_id: &mut next,
+            };
+            match confine(tx, root, &granted, &mut stamp, op, plain)? {
                 Ok(None) => {}
                 Ok(Some(refused)) => {
                     status = refused.status;
@@ -2901,10 +3044,11 @@ fn confine(
     tx: &mut Txn<'_>,
     root: &Path,
     granted: &crate::magnet_scope::Granted<'_>,
+    stamp: &mut crate::magnet_scope::Stamp<'_>,
     op: &str,
     args: &Py,
 ) -> Result<Result<Option<Answer>, Forward>, WriteError> {
-    Ok(match crate::magnet_scope::decide(tx, root, granted, op, args)? {
+    Ok(match crate::magnet_scope::decide(tx, root, granted, stamp, op, args)? {
         crate::magnet_scope::Decision::Allowed => Ok(None),
         crate::magnet_scope::Decision::Refused(why) => {
             Ok(Some(crate::leases::structured_with_message(

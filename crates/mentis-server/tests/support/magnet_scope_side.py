@@ -1,22 +1,31 @@
 """Python's side of `tests/magnet_scope.rs`: a Magnet world built as `tests/test_magnet_scope.py`
 builds it (a real committed collection batch, a real managed exchange through the request door),
-then `mentis.magnet.scope.why_not` asked of a matrix of calls under several grants. Prints the
-cases and Python's answers as JSON, and leaves the Brain closed for Rust to open.
+with acquired collections (configured, opened by the owner for one exchange, and neither), a
+forged authorization and an exchange asked on a decision form; then `mentis.magnet.scope.why_not`
+asked of a matrix of calls under several grants. Prints the cases and Python's answers as JSON,
+and leaves the Brain closed for Rust to open. With a second path, the Brain is first copied there
+as it stood before Python decided anything, so Rust writes its own outside-read notes.
 
-Usage: magnet_scope_side.py <root>
+Usage: magnet_scope_side.py <root> [<pristine copy>]
 """
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import sqlite3
 import sys
 import uuid
 
 import tests.conftest  # noqa: F401  -- the suite's owner credential, as the door expects it
+from mentis import worker
 from mentis.conversation import text as text_part
 from mentis.conversation.owner import _owner
 from mentis.fluid import commands, message_context as MC
 from mentis.fluid.inspect import brain_key
 from mentis.magnet import scope as S
+from mentis.sources import apply, latest, source_id
+from mentis.spine import held
 from mentis.web import _surface, dispatch as D, fixture
 from tests.test_magnet_activation import MAGNET, World, artifact_of, ask_commit, define_from
 from tests.test_magnet_scope import CONFIGURED_COLLECTION, elsewhere, exchange
@@ -68,7 +77,100 @@ def anchors_for(w, mine, other):
     return out
 
 
-def main(root):
+FORM = ('When may it start?\n\n```form version=1 name=cutover\n'
+        'when: text "When?" required\n```')
+OPENED = "col-opened"
+UNRELATED = "col-unrelated"
+PNG = b"\x89PNG\r\n\x1a\n"
+
+
+def acquire(w):
+    """Three declared and swept collections: the configured one, one the owner opens for one
+    exchange, and one nobody does. Each holds an image and a text file; the configured one also an
+    object since gone. Returns the Admissions by name."""
+    refs = {}
+    for col, name in ((CONFIGURED_COLLECTION, "Configured"), (OPENED, "Opened"),
+                      (UNRELATED, "Unrelated")):
+        w.cv.record_act(
+            actor=w.owner, act="source-collection-declared", about=[col],
+            because="a Bulk Source collection declared",
+            detail={"collection": col, "name": name, "connector": "filesystem",
+                    "include": ["*"], "exclude": [], "declared_by": w.owner,
+                    "declared_at": 1700000000.0, "written_by": None})
+        observed = []
+        for obj, data, kind in (("pictures/map.png", PNG + col.encode(), "image/png"),
+                                ("notes/a.md", b"words of " + col.encode(), "text/markdown"),
+                                ("gone.md", b"going " + col.encode(), "text/markdown")):
+            digest, _ = held.put(w.corpus.root, data)
+            observed.append({"object": obj, "state": "present", "retention": "held",
+                             "digest": digest, "size": len(data), "payload_type": kind,
+                             "encoding": {"text": True} if "markdown" in kind else None,
+                             "relations": []})
+        source = source_id("filesystem", col)
+        for batch in (observed, observed[:2]):
+            apply(w.corpus, w.cv, source=source, collection=col, connector="filesystem",
+                  observations=batch, examined=lambda o: True, withheld=set(),
+                  scope={"include": ["*"], "exclude": []}, act_detail={}, actor=w.owner,
+                  observed_at=1700000000.0)
+        now = latest(w.corpus, source)
+        first = {}
+        for e in w.corpus.admissions_from(source):
+            first.setdefault(e["body"]["envelope"]["bulk_source"]["object"], e["id"])
+        label = col[4:]
+        refs[f"{label} image"] = now["pictures/map.png"]["id"]
+        refs[f"{label} text"] = now["notes/a.md"]["id"]
+        refs[f"{label} gone"] = now["gone.md"]["id"]
+        refs[f"{label} gone, as it was"] = first["gone.md"]
+    return refs
+
+
+def authorizations(w, ex, forged, agent):
+    """The owner opens one collection and the runtime's search for `ex`; on `forged` stand only
+    acts that open nothing: an execution's, an agent's, and the owner's naming too much."""
+    S.authorize(w.state, MAGNET, turn=ex["turn"], by=w.owner, op="open-for-one",
+                opens=[{"kind": "collection", "collection": f" {OPENED} "},
+                       {"kind": "runtime-web-search"}])
+    detail = {"magnet": MAGNET, "turn": forged["turn"], "exchange": forged["turn"],
+              "opens": [{"kind": "collection", "collection": OPENED}]}
+    w.cv.record_act(actor=w.owner, act=S.AUTHORIZED, conversation=w.cid, turn=forged["turn"],
+                    execution="exe-forged", runtime="claude", detail=detail)
+    w.cv.record_act(actor=agent, act=S.AUTHORIZED, conversation=w.cid, turn=forged["turn"],
+                    detail=detail)
+    w.cv.record_act(actor=w.owner, act=S.AUTHORIZED, conversation=w.cid, turn=forged["turn"],
+                    detail={**detail, "opens": [{"kind": "collection", "collection": OPENED,
+                                                 "and": "more"}]})
+
+
+def question_of_a_form(surface, w, ex, run):
+    """A question the exchange's run asks the owner: an expectation asked on the form's post."""
+    grant = {"scope": "worker", "instance": "exe-conversation", "participant": ex["agent"],
+             "runtime": "claude", "expectation": ex["expectation"], "conversation": w.cid,
+             "run": run, "operations": ["request_decision"], "corpus": w.state.path}
+    worker._operate(surface, "request_decision",
+                    {"questions": [{
+                        "question": "Which row?", "because": "two rows fit the words",
+                        "options": [{"label": "The first", "consequence": "it is read"},
+                                    {"label": "The second", "consequence": "it is read"}],
+                        "presentation": {"version": 1, "type": "choice", "scope": "this answer",
+                                         "stages": ["design"], "primary": None,
+                                         "primary_reason": "nothing to show yet"}}]}, grant)
+    asked = [a for a in w.corpus.operational(act="expectation-recorded")
+             if (a.get("detail") or {}).get("form")]
+    return asked[-1]["id"]
+
+
+def copied(root, to):
+    shutil.copytree(root, to, ignore=shutil.ignore_patterns("corpus.db*"))
+    source = sqlite3.connect(os.path.join(root, "corpus.db"))
+    target = sqlite3.connect(os.path.join(to, "corpus.db"))
+    with target:
+        source.backup(target)
+    target.execute("PRAGMA journal_mode=WAL")
+    target.close()
+    source.close()
+
+
+def main(root, pristine=None):
     w = build(root)
     away = elsewhere(w)
     mine = w.cv.say(w.cid, w.owner, [text_part("a post in the Magnet's own Conversation")])
@@ -76,6 +178,13 @@ def main(root):
     ex = exchange(w)
     picked = w.cv.say(w.cid, w.owner, [text_part("the row I mean")])
     selected = exchange(w, selector=selector_for(w, picked))
+    blocks = {name: w.cv.say(where, who, [text_part(FORM)])
+              for name, where, who in (("own form", w.cid, w.owner),
+                                       ("other form", away["conversation"], away["participant"]))}
+    acquired = acquire(w)
+    opening = exchange(w, words="and the other folder?")
+    forged = exchange(w, words="and again?")
+    authorizations(w, opening, forged, ex["agent"])
     in_scope_participants = w.cv.participants(w.cid)
     anchors = anchors_for(w, mine, away["post"])
     batch = w.batch["ref"]
@@ -87,13 +196,17 @@ def main(root):
         "unknown-magnet": {"scope": "magnet:mag-nothinghere", "expectation": ex["expectation"]},
         "no-id": {"scope": "magnet:", "expectation": ex["expectation"]},
         "bad-id": {"scope": "magnet-synthesis:not an id", "expectation": ex["expectation"]},
+        "authorized": {"scope": "magnet:" + MAGNET, "expectation": opening["expectation"]},
+        "authorized-synthesis": {"scope": "magnet-synthesis:" + MAGNET,
+                                 "expectation": opening["expectation"]},
+        "forged": {"scope": "magnet:" + MAGNET, "expectation": forged["expectation"]},
     }
     for g in grants.values():
         g["run"] = "opr-" + uuid.uuid4().hex[:12]
     # The exchange grants' runs, started as a dispatch records them (one execution per grant name,
     # `exe-<name>`), so a write that checks its run's identity (`respond`) finds it.
-    asking = {ex["expectation"]: ex["turn"], selected["expectation"]: selected["turn"]}
-    for gname in ("conversation", "selected", "synthesis"):
+    asking = {e["expectation"]: e["turn"] for e in (ex, selected, opening, forged)}
+    for gname in ("conversation", "selected", "synthesis", "authorized"):
         g = grants[gname]
         g["run"] = w.cv.record_act(actor=ex["agent"], act="execution-started",
                                    conversation=w.cid, turn=asking[g["expectation"]],
@@ -108,6 +221,12 @@ def main(root):
         "spaced own post": f"  {mine}\t", "empty": "", "quoted": "it's \"odd\"",
     }
     refs.update({f"participant {i}": p for i, p in enumerate(in_scope_participants)})
+    refs.update(acquired)
+    refs.update(blocks)
+    surface = _surface(w.state)
+    grants["form"] = {"scope": "magnet:" + MAGNET, "run": grants["conversation"]["run"],
+                      "expectation": question_of_a_form(surface, w, ex,
+                                                        grants["conversation"]["run"])}
     calls = [("kinds", {}), ("capabilities", {}), ("check_rendering", {"parts": []}),
              ("claim_resource", {"kind": "port", "name": 1}), ("resources", {}),
              ("orient", {}), ("orient", {"conversation": w.cid}),
@@ -127,7 +246,16 @@ def main(root):
                   ("respond", {"parts": [{"type": "artifact", "ref": r}]}),
                   ("request_input", {"post": r}), ("request_decision", {"on": r}),
                   ("record_discovered_work", {"regarding": r}), ("anchor", {"version": r})]
-    surface = _surface(w.state)
+    reads = ("sources", "source_history", "source_links", "read_source", "search_sources")
+    named = [{}, {"collection": CONFIGURED_COLLECTION}, {"collection": f"  {OPENED}  "},
+             {"collection": OPENED}, {"collection": UNRELATED}, {"collection": "it's \"odd\""},
+             {"collection": ""}, {"collection": 5}, {"collections": [CONFIGURED_COLLECTION]},
+             {"ref": "  "}, {"ref": 7}]
+    named += [{"ref": r} for r in refs.values()]
+    named += [{"collection": UNRELATED, "ref": acquired["configured text"]}]
+    calls += [(op, args) for op in reads for args in named]
+    if pristine:
+        copied(root, pristine)
     cases = []
     for gname, g in grants.items():
         grant = {**g, "instance": "magnet-run", "participant": ex["agent"], "runtime": "claude"}
@@ -146,4 +274,4 @@ def main(root):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(*sys.argv[1:3])
