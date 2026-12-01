@@ -6,8 +6,10 @@
 //! asked, its last pass good) and words every item in scope; otherwise the op forwards, and
 //! Python answers from its own model. Where the kept items are projected with no run observation
 //! (a model nothing observes for), an item with a run in its tree that no end names forwards the
-//! answer: Python words it by what its server observes of runs. `owner_replied` is read for each item shown, as Python reads
-//! it (`threads.owner_replied_later`).
+//! answer: Python words it by what its server observes of runs. The server's own model observes
+//! what the front holding MARS holds (`work_items::kept_front_observed`), so it answers them.
+//!
+//! `owner_replied` is read for each item shown, as Python reads it (`threads.owner_replied_later`).
 
 use std::collections::HashSet;
 use std::path::Path;

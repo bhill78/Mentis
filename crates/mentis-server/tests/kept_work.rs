@@ -116,11 +116,15 @@ fn op_is_pythons(
 ) -> (bool, usize) {
     use mentis_server::worker_reads::Read;
     let said: serde_json::Map<String, Json> =
-        serde_json::from_str(&side(&match runtime {
-            None => vec!["op", &dir.to_string_lossy()],
-            Some(path) => vec!["op", &dir.to_string_lossy(), "--runtime", &path.to_string_lossy()],
-        }))
-        .unwrap();
+        {
+            let dir_text = dir.to_string_lossy().into_owned();
+            let path_text = runtime.map(|p| p.to_string_lossy().into_owned());
+            let mut asked = vec!["op", dir_text.as_str()];
+            if let Some(path) = path_text.as_deref() {
+                asked.extend(["--runtime", path]);
+            }
+            serde_json::from_str(&side(&asked)).unwrap()
+        };
     assert!(said.len() > 2, "{why}: Conversations to ask about");
     let brain = Brain::open(dir).unwrap();
     let mut replied = false;
