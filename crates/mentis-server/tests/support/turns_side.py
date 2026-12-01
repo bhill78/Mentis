@@ -284,6 +284,7 @@ def seed(root, disputed=False):
         "```form version=1 name=later\n"
         "why: text \"Why?\" required\n```")], addressed_to=[owner])
     cutover = responses.open_set(cv, block_post, block="cutover", by=coach)["set"]
+    _block_post[:] = [block_post]
     each = responses.open_set(cv, block_post, block="rollback", mode="each", by=coach)["set"]
     responses.answer(cv, cutover, field="when", value="tonight", by=owner)
     responses.mark_ready(cv, cutover, by=owner)
@@ -663,7 +664,7 @@ def seed(root, disputed=False):
     agent_run = cv.record_act(actor=coach, act="execution-started", conversation=c1, turn=at,
                               execution="E-pca", runtime="claude", caused_by=agent_asked)
     runs["pca"] = {"exp": agent_asked, "run": agent_run, "exe": "E-pca", "turn": at}
-    fills = _fills(cv, c1, c2, owner, coach, builder)
+    fills = _fills(cv, c1, c3, owner, coach, builder)
     corpus.close()
     print(json.dumps({
         "fills": fills,
@@ -692,6 +693,9 @@ def seed(root, disputed=False):
         "review_request": review_request, "reviewed_claim": reviewed_claim},
         default=str))
 
+
+#: The post of blocks addressed to the owner the seed makes, for the fills' own words.
+_block_post: list = []
 
 #: The fills' block: a text field that is required, a number with bounds, a checkbox; and a
 #: block with errors, which nothing can be filled in.
@@ -736,10 +740,19 @@ def _fills(cv, c1, c2, owner, coach, builder):
                   execution="E-tm", runtime="claude", caused_by=directed)
     bare = cv.say(c1, owner, [text("@Coach please start the focus timer")])
     undirected = cv.expect(bare, of=coach, kind="result", by=owner)
+    # Own words to quote (P2b): the owner's on the block in a post addressed to them, with a
+    # skin-toned emoji whose modifier a passage may not split; @Builder's on the plan.
+    cutover = next(x["id"] for x in responses.sets_on(cv, _block_post[0])
+                   if x["body"].get("block") == "cutover" and x["body"].get("mode") == "shared")
+    owner_words = responses.write_words(
+        cv, cutover, text="after 22:00 tonight \U0001F44D\U0001F3FD fine", by=owner)["words"]
+    builder_words = responses.write_words(
+        cv, plan_set, text="three of us, on Friday", by=builder)["words"]
     return {"plan": plan, "plan_set": plan_set, "first": first, "builder_own": builder_own,
             "edited": edited, "gone": gone, "gone_set": gone_set, "away": away,
             "timer": timer, "bare_timer": bare_timer, "first_start": first_start,
-            "first_stop": first_stop, "directed": directed, "undirected": undirected}
+            "first_stop": first_stop, "directed": directed, "undirected": undirected,
+            "owner_words": owner_words, "builder_words": builder_words}
 
 
 def door(surface, corpus, op, args, grant):

@@ -8,10 +8,13 @@
 //! shape) rolls back the set it would have opened, and the job rolls back whatever a forward had
 //! appended.
 //!
-//! **Forwarded, with nothing written** (Python words or does them): a proposal (`row`,
-//! `new_field`, or any answer on a block in a post addressed to the owner: P2b's interpretation,
-//! `_propose_on_owner_form`); an inner conversation key (`op`); a mark (`timer` with `action`);
-//! arguments of a shape Python's `str()`/`list()` would spell its own way; and whatever
+//! A proposal (`row`, `new_field`, or any answer on a block in a post addressed to the owner) is
+//! P2b's interpretation (`_propose_on_owner_form`, `responses.interpret`), quoting a passage of
+//! somebody's own words on grapheme boundaries (UAX #29, `unicode-segmentation`). A mark (`timer`
+//! with `action`) is `timers.mark` on the owner's direction (R1a-d).
+//!
+//! **Forwarded, with nothing written** (Python words or does them): an inner conversation key
+//! (`op`); arguments of a shape Python's `str()`/`list()` would spell its own way; and whatever
 //! `fill`/`timers` leave to Python ([`fill::Stop::Unowned`]).
 
 use mentis_ops::fill::{self, ANSWER, Checker, IN_RESPONSE_SET, RESPONDS_TO, RESPONSE_SET};
@@ -430,21 +433,25 @@ pub(crate) fn answer(
             "propose one thing at a time: a `row` or a `new_field`, not both".into(),
         ));
     }
-    if row.is_some() || new_field.is_some() {
-        return fwd("a proposal (_propose_on_owner_form)");
-    }
-    let field = match args.get("field") {
-        Some(Py::Str(f)) if !f.is_empty() => f.clone(),
-        _ => {
-            return Ok(plain_refusal(
-                "name the `field` to answer, as `resolve` on the post or its response set lists \
-                 it, or propose a `row` or a `new_field`"
-                    .into(),
-            ));
-        }
-    };
-    let Some(value) = args.get("value").cloned() else {
-        return Ok(plain_refusal("an answer needs a `value`".into()));
+    let proposes = if let Some(row) = row {
+        Proposes::AddRow(row.clone())
+    } else if let Some(spec) = new_field {
+        Proposes::AddField(spec.clone())
+    } else {
+        let field = match args.get("field") {
+            Some(Py::Str(f)) if !f.is_empty() => f.clone(),
+            _ => {
+                return Ok(plain_refusal(
+                    "name the `field` to answer, as `resolve` on the post or its response set \
+                     lists it, or propose a `row` or a `new_field`"
+                        .into(),
+                ));
+            }
+        };
+        let Some(value) = args.get("value").cloned() else {
+            return Ok(plain_refusal("an answer needs a `value`".into()));
+        };
+        Proposes::SetField { field, value }
     };
     let replaces = replaces_arg(args)?;
     let mut sid = text_arg(args, "set")?;
@@ -488,9 +495,6 @@ pub(crate) fn answer(
         },
         _ => false,
     };
-    if addressed {
-        return fwd("an answer on a block addressed to the owner (_propose_on_owner_form)");
-    }
     let run = Run {
         grant,
         parent,
@@ -498,6 +502,15 @@ pub(crate) fn answer(
         wrote: w.wrote.clone(),
     };
     let path = world.window.bundle_text();
+    let (field, value) = match &proposes {
+        Proposes::SetField { field, value } if !addressed => (field.clone(), value.clone()),
+        _ => {
+            let owner = owner.as_deref().filter(|_| addressed);
+            return propose(
+                rec, world, &run, args, &root, &sid, &block, &part, owner, &proposes, &path,
+            );
+        }
+    };
     if sid.is_empty() {
         sid = match open_set(rec, world, &run, &root, &block, &part, &path)? {
             Ok(s) => s,
@@ -1253,6 +1266,405 @@ fn mark(
         }
     }
     out.set("note", Py::str(MARKED_NOTE));
+    Ok(Answer {
+        status: 200,
+        body: out,
+    })
+}
+
+// -- a proposal (P2b's interpretation) -------------------------------------------------------------
+
+/// `responses.OWN_WORDS`.
+const OWN_WORDS: &str = "own-words";
+/// `responses.INTERPRETATION`.
+const INTERPRETATION: &str = "interpretation";
+
+/// A whole number of a passage, as far as Rust holds it.
+fn whole(v: Option<&Py>) -> R<Option<i64>> {
+    match v {
+        Some(Py::Int(d)) => match d.parse::<i64>() {
+            Ok(n) => Ok(Some(n)),
+            Err(_) => fwd("a passage offset beyond what Rust counts"),
+        },
+        _ => Ok(None),
+    }
+}
+
+/// `graphemes.boundaries(text)`, as code-point offsets: every extended grapheme cluster's end.
+fn boundaries(text: &str) -> std::collections::HashSet<usize> {
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut out = std::collections::HashSet::from([0]);
+    let mut at = 0;
+    for g in text.graphemes(true) {
+        at += g.chars().count();
+        out.insert(at);
+    }
+    out
+}
+
+/// `graphemes.utf16_to_codepoint(text, offset)`.
+fn utf16_to_codepoint(text: &str, offset: i64) -> Result<i64, String> {
+    if offset < 0 {
+        return Err("a UTF-16 offset is not negative".into());
+    }
+    let mut units: i64 = 0;
+    let mut count: i64 = 0;
+    for (i, ch) in text.chars().enumerate() {
+        if units == offset {
+            return Ok(i as i64);
+        }
+        units += ch.len_utf16() as i64;
+        if units > offset {
+            return Err(format!(
+                "UTF-16 offset {offset} falls inside a surrogate pair (code point {i})"
+            ));
+        }
+        count += 1;
+    }
+    if units == offset {
+        return Ok(count);
+    }
+    Err(format!("UTF-16 offset {offset} is past the end of the text"))
+}
+
+/// `responses._passage(text, passage)`: the cited passage as stored, or the refusal's words.
+fn passage_of(text: &str, passage: &Py) -> R<Result<Py, String>> {
+    if !passage.is_dict() {
+        return Ok(Err(
+            "an interpretation cites the passage it came from: {start, end, unit, expected_excerpt}"
+                .into(),
+        ));
+    }
+    let (Some(mut start), Some(mut end)) = (whole(passage.get("start"))?, whole(passage.get("end"))?)
+    else {
+        return Ok(Err("a passage's start and end are integers".into()));
+    };
+    let unit = passage.get("unit").cloned().unwrap_or_else(|| Py::str("codepoint"));
+    match unit.as_str() {
+        Some("codepoint") => {}
+        Some("utf16") => {
+            start = match utf16_to_codepoint(text, start) {
+                Ok(n) => n,
+                Err(e) => return Ok(Err(e)),
+            };
+            end = match utf16_to_codepoint(text, end) {
+                Ok(n) => n,
+                Err(e) => return Ok(Err(e)),
+            };
+        }
+        _ => return Ok(Err("unit is 'codepoint', or 'utf16' as a browser counts".into())),
+    }
+    let length = text.chars().count() as i64;
+    if !(0 <= start && start < end && end <= length) {
+        return Ok(Err("the passage is not inside these words (a passage is non-empty)".into()));
+    }
+    let edges = boundaries(text);
+    for edge in [start, end] {
+        if !edges.contains(&(edge as usize)) {
+            return Ok(Err("the passage edge splits a user-perceived character".into()));
+        }
+    }
+    let excerpt: String = text.chars().skip(start as usize).take((end - start) as usize).collect();
+    if passage.get("expected_excerpt").and_then(Py::as_str) != Some(excerpt.as_str()) {
+        return Ok(Err(
+            "the excerpt you saw does not match these words at that passage; nothing was proposed"
+                .into(),
+        ));
+    }
+    Ok(Ok(pyjson::dict([
+        ("start", Py::int(start)),
+        ("end", Py::int(end)),
+        ("unit", Py::str("codepoint")),
+    ])))
+}
+
+/// What a proposal says it proposes, as `answer`'s arguments give it.
+enum Proposes {
+    SetField { field: String, value: Py },
+    AddRow(Py),
+    AddField(Py),
+}
+
+/// `responses._proposal(corpus, sb, root, proposes)`: (what is kept, the field it maps to, the
+/// check of a proposed value).
+fn proposal(
+    rec: &mut Rec<'_, '_>,
+    world: &World<'_>,
+    set: &fill::Set,
+    proposes: &Proposes,
+    path: &str,
+) -> R<Result<(Py, Py, Option<Py>), Answer>> {
+    let part = set.part();
+    let block = match set.block() {
+        Ok(b) => b.to_owned(),
+        Err(e) => return got(Err(e)),
+    };
+    match proposes {
+        Proposes::SetField { field, value } => {
+            let (check, _) = take!(fill::block_check(
+                &mut scope(rec),
+                checker(world, path),
+                &set.root,
+                &part,
+                &block,
+                pyjson::dict([(field.as_str(), value.clone())]),
+            ));
+            take!(fill::refuse_unsaveable(&check, &block));
+            let mapped = check
+                .get("fields")
+                .and_then(Py::as_list)
+                .and_then(|fs| fs.iter().find(|f| f.get("id").and_then(Py::as_str) == Some(field)))
+                .cloned()
+                .unwrap_or(Py::None);
+            let kept = take!(fill::recorded_check(&check, field));
+            Ok(Ok((
+                pyjson::dict([
+                    ("type", Py::str("set-field")),
+                    ("field", Py::str(field)),
+                    ("value", value.clone()),
+                ]),
+                mapped,
+                Some(kept),
+            )))
+        }
+        Proposes::AddRow(row) => {
+            let fine = match row {
+                Py::Dict(items) => {
+                    !items.is_empty()
+                        && items.iter().all(|(k, v)| !k.is_empty() && matches!(v, Py::Str(_)))
+                }
+                _ => false,
+            };
+            if !fine {
+                return Ok(Err(plain_refusal(
+                    "a proposed row is an object of column names to text, with at least one".into(),
+                )));
+            }
+            Ok(Ok((
+                pyjson::dict([("type", Py::str("add-row")), ("row", row.clone())]),
+                Py::None,
+                None,
+            )))
+        }
+        Proposes::AddField(spec) => {
+            let said = |k: &str| match spec.get(k) {
+                Some(Py::Str(t)) => !t.trim_matches(is_py_space).is_empty(),
+                _ => false,
+            };
+            if !spec.is_dict() || !said("id") || !said("kind") {
+                return Ok(Err(plain_refusal(
+                    "a proposed field says at least its id and its kind: {id, kind, label?}".into(),
+                )));
+            }
+            let id = spec.get("id").and_then(Py::as_str).unwrap_or_default().to_owned();
+            let now = take!(fill::fields_now(
+                &mut scope(rec),
+                checker(world, path),
+                &set.root,
+                &part,
+                &block
+            ));
+            if now.iter().any(|(f, _)| *f == id) {
+                return Ok(Err(plain_refusal("the form already has a field with that id".into())));
+            }
+            Ok(Ok((
+                pyjson::dict([("type", Py::str("add-field")), ("field", spec.clone())]),
+                Py::None,
+                None,
+            )))
+        }
+    }
+}
+
+/// `worker._propose_on_owner_form` and `responses.interpret`: a proposal quoting somebody's own
+/// words in the block's shared set, pending until they confirm it.
+#[allow(clippy::too_many_arguments, reason = "the proposal's own arguments")]
+fn propose(
+    rec: &mut Rec<'_, '_>,
+    world: &mut World<'_>,
+    run: &Run<'_>,
+    args: &Py,
+    root: &str,
+    sid: &str,
+    block: &str,
+    part: &Py,
+    owner: Option<&str>,
+    proposes: &Proposes,
+    path: &str,
+) -> R<Answer> {
+    let actor = run.actor.as_str();
+    let sid = if sid.is_empty() {
+        let mut found = None;
+        for s in take!(fill::sets_on(&mut scope(rec), root)) {
+            let b = &s.body;
+            let stored_part = match b.get("part") {
+                None => Py::int(0),
+                Some(p) if !p.truthy() => Py::int(0),
+                Some(p @ Py::Int(_)) => p.clone(),
+                Some(_) => return fwd("a set's part Python compares its own way"),
+            };
+            if stored_part == *part
+                && b.get("block").and_then(Py::as_str) == Some(block)
+                && b.get("mode").and_then(Py::as_str) == Some("shared")
+                && matches!(b.get("started_from"), None | Some(Py::None))
+            {
+                found = Some(s.id);
+                break;
+            }
+        }
+        found
+    } else {
+        Some(sid.to_owned())
+    };
+    let heads: Vec<fill::Member> = match &sid {
+        Some(sid) => {
+            let every = take!(fill::members(&mut scope(rec), sid, OWN_WORDS));
+            let refs: Vec<&fill::Member> = every.iter().collect();
+            take!(fill::words_heads(&refs))
+                .into_iter()
+                .filter(|w| match owner {
+                    Some(o) => w.by.as_deref() == Some(o),
+                    None => w.by.as_deref() != Some(actor),
+                })
+                .cloned()
+                .collect()
+        }
+        None => Vec::new(),
+    };
+    let whose = if owner.is_some() { "the owner's" } else { "somebody else's" };
+    let lead = if owner.is_some() {
+        format!(
+            "the block is in a post addressed to the owner ({root}), so only the owner answers it; \
+             you may propose an answer for them to confirm, quoting the passage of their own words \
+             it comes from. "
+        )
+    } else {
+        "a new row or a new field is proposed, never written into the post, and a proposal \
+         quotes the passage of somebody else's own words in the block it comes from. "
+            .to_owned()
+    };
+    let (Some(sid), false) = (sid, heads.is_empty()) else {
+        let who = if owner.is_some() {
+            "They have written no own words"
+        } else {
+            "Nobody else has written own words"
+        };
+        return Ok(plain_refusal(format!(
+            "{lead}{who} in this block yet, so there is nothing to quote and nothing was \
+             recorded. Say what you would propose in your reply instead"
+        )));
+    };
+    let words = text_arg(args, "words")?;
+    let passage = args.get("passage").cloned().unwrap_or(Py::None);
+    let mut offered = Vec::new();
+    for w in &heads {
+        let Some(Py::Str(t)) = w.body.get("text") else {
+            return fwd("own words Python counts its own way");
+        };
+        offered.push(format!("{} ({} code points)", w.id, t.chars().count()));
+    }
+    let offered = offered.join("; ");
+    if words.is_empty() || !passage.is_dict() {
+        return Ok(plain_refusal(format!(
+            "{lead}Name `words` ({whose} own words: {offered}) and `passage` {{start, end, \
+             expected_excerpt}}, as `resolve` on the response set shows them. Nothing was recorded"
+        )));
+    }
+    let named = rec.entry(&words)?;
+    let theirs = named.as_ref().is_some_and(|e| match owner {
+        Some(o) => e.attributed_to.as_deref() == Some(o),
+        None => e.attributed_to.as_deref() != Some(actor),
+    });
+    if !theirs {
+        return Ok(plain_refusal(format!(
+            "{lead}{} is not {whose} own words in this block ({offered}). Nothing was recorded",
+            repr(&words)?
+        )));
+    }
+    // `responses.interpret`.
+    take!(fill::one(&mut scope(rec), actor, "participant", "participant"));
+    let set = take!(fill::read_set(&mut scope(rec), &sid));
+    let root = set.root.clone();
+    take!(fill::inert(&mut scope(rec), &root));
+    let w = take!(fill::one(&mut scope(rec), &words, OWN_WORDS, "own words"));
+    if w.body.get("set").and_then(Py::as_str) != Some(sid.as_str()) {
+        return Ok(plain_refusal("those own words are in another response set".into()));
+    }
+    if w.by.as_deref() == Some(actor) {
+        return Ok(plain_refusal(
+            "these are your own words: an interpretation is somebody else's reading of them, for \
+             you to confirm. Answer the field yourself instead"
+                .into(),
+        ));
+    }
+    let Some(Py::Str(text)) = w.body.get("text") else {
+        return fwd("own words Python reads its own way");
+    };
+    let cited = match passage_of(text, &passage)? {
+        Ok(c) => c,
+        Err(e) => return Ok(plain_refusal(e)),
+    };
+    let (kept, mapped, check) = match proposal(rec, world, &set, proposes, path)? {
+        Ok(p) => p,
+        Err(refused) => return Ok(refused),
+    };
+    let (version, _) = take!(fill::current_version(&mut scope(rec), &root));
+    let mut body = pyjson::dict([
+        ("set", Py::str(&sid)),
+        ("words", Py::str(&words)),
+        ("passage", cited.clone()),
+        ("proposes", kept.clone()),
+        ("version", Py::str(&version)),
+        ("mapped", mapped),
+    ]);
+    if let Some(c) = &check {
+        body.set("check", c.clone());
+    }
+    let iid = run.entry(rec, world, INTERPRETATION, body)?;
+    link(rec, world, &iid, &sid, IN_RESPONSE_SET, "an interpretation in this set", &run.actor, &run.wrote)?;
+    let conv = take!(fill::conversation_of(&mut scope(rec), &root));
+    let kind = kept.get("type").cloned().unwrap_or(Py::None);
+    run.act(
+        rec,
+        world,
+        "interpretation-proposed",
+        conv.as_deref(),
+        &root,
+        vec![Py::str(&iid), Py::str(&sid), Py::str(&words)],
+        pyjson::dict([
+            ("set", Py::str(&sid)),
+            ("proposes", kind),
+            ("for", Py::opt_str(w.by.as_deref())),
+        ]),
+    )?;
+    let (s, e) = (
+        whole(cited.get("start"))?.unwrap_or(0) as usize,
+        whole(cited.get("end"))?.unwrap_or(0) as usize,
+    );
+    let excerpt: String = text.chars().skip(s).take(e.saturating_sub(s)).collect();
+    let mut out = pyjson::dict([
+        ("ok", Py::Bool(true)),
+        ("proposed", Py::Bool(true)),
+        ("interpretation", Py::str(&iid)),
+        ("set", Py::str(&sid)),
+        ("words", Py::str(&words)),
+        ("excerpt", Py::Str(excerpt)),
+        ("for", Py::opt_str(w.by.as_deref())),
+        ("version", Py::str(&version)),
+    ]);
+    if let Some(c) = check {
+        out.set("checked", Py::Bool(true));
+        out.set("problems", c.get("problems").cloned().unwrap_or(Py::None));
+    }
+    out.set("revision", Py::str(&iid));
+    out.set(
+        "note",
+        Py::Str(format!(
+            "recorded as YOUR PROPOSAL, quoting {whose} words, not as an answer: it is pending \
+             until the owner confirms, changes or declines it, and it marks nothing ready and \
+             wakes nobody. `resolve` the response set to see its state"
+        )),
+    );
     Ok(Answer {
         status: 200,
         body: out,

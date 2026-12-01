@@ -3779,8 +3779,58 @@ fn fill_steps(ids: &Value) -> Vec<Value> {
     // What it replaces: another field's answer, one not in the set; a single id as a list of one.
     step(&plain, op, json!({"set": set, "field": "count", "value": "2", "replaces": first, "op_key": "f23"}));
     step(&plain, op, json!({"set": set, "field": "when", "value": "2", "replaces": ["ent-ffffffffffff"], "op_key": "f24"}));
-    // A holder answers in their own set.
+    // A holder answers in their own set; a part Python's `or 0` reads as 0.
     step(&found, op, json!({"set": f("builder_own"), "field": "when", "value": "friday", "op_key": "f25"}));
+    step(&plain, op, json!({"post": plan, "block": "plan", "part": 0.0, "field": "when", "value": "y"}));
+
+    // Proposals (P2b): on the block addressed to the owner an agent only proposes, quoting the
+    // owner's own words; a new row or field anywhere quotes somebody else's.
+    let (cut, ow, bw) = (s("cutover"), f("owner_words"), f("builder_words"));
+    let words = "after 22:00 tonight \u{1F44D}\u{1F3FD} fine";
+    let cp = |a: usize, b: usize| words.chars().skip(a).take(b - a).collect::<String>();
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "22:00"}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "22:00", "words": ow, "passage": "x"}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "22:00", "words": bw,
+                            "passage": {"start": 0, "end": 5, "expected_excerpt": "after"}}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "22:00", "words": ow,
+                            "passage": {"start": 6, "end": 11, "expected_excerpt": cp(6, 11)}, "op_key": "p1"}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "22:00", "words": ow,
+                            "passage": {"start": 6, "end": 11, "expected_excerpt": cp(6, 11)}, "op_key": "p1"}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": 5, "words": ow,
+                            "passage": {"start": 6, "end": 11, "expected_excerpt": cp(6, 11)}}));
+    // Edges: inside the emoji's modifier, the whole emoji, in UTF-16 units, a mismatched excerpt,
+    // an empty passage, a unit that is none, offsets that aren't integers.
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "x", "words": ow,
+                            "passage": {"start": 20, "end": 21, "expected_excerpt": cp(20, 21)}}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "x", "words": ow,
+                            "passage": {"start": 20, "end": 22, "expected_excerpt": cp(20, 22)}}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "x", "words": ow,
+                            "passage": {"start": 20, "end": 24, "unit": "utf16", "expected_excerpt": cp(20, 22)}}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "x", "words": ow,
+                            "passage": {"start": 20, "end": 23, "unit": "utf16", "expected_excerpt": "x"}}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "x", "words": ow,
+                            "passage": {"start": 0, "end": 99, "unit": "utf16", "expected_excerpt": "x"}}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "x", "words": ow,
+                            "passage": {"start": 0, "end": 5, "expected_excerpt": "AFTER"}}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "x", "words": ow,
+                            "passage": {"start": 3, "end": 3, "expected_excerpt": ""}}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "x", "words": ow,
+                            "passage": {"start": 0, "end": 5, "unit": "bytes", "expected_excerpt": "after"}}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "x", "words": ow,
+                            "passage": {"start": "0", "end": 5, "expected_excerpt": "after"}}));
+    // A block of the post with no set yet: no own words to quote.
+    step(&plain, op, json!({"post": s("block_post"), "block": "later", "field": "why", "value": "x"}));
+    // A row and a field on the plan, quoting @Builder's words; a field it already has; a row of
+    // nothing; one's own words.
+    let quote = json!({"start": 0, "end": 5, "expected_excerpt": "three"});
+    step(&plain, op, json!({"set": set, "row": {"who": "three", "when": "Friday"}, "words": bw, "passage": quote, "op_key": "p2"}));
+    step(&plain, op, json!({"set": set, "row": {}, "words": bw, "passage": quote}));
+    step(&plain, op, json!({"set": set, "row": {"who": 3}, "words": bw, "passage": quote}));
+    step(&plain, op, json!({"set": set, "new_field": {"id": "when", "kind": "text"}, "words": bw, "passage": quote}));
+    step(&plain, op, json!({"set": set, "new_field": {"id": "who", "kind": "text", "label": "Who?"}, "words": bw, "passage": quote, "op_key": "p3"}));
+    step(&plain, op, json!({"set": set, "new_field": {"id": " ", "kind": "text"}, "words": bw, "passage": quote}));
+    step(&plain, op, json!({"post": plan, "block": "plan", "new_field": "why", "words": bw, "passage": quote}));
+    step(&found, op, json!({"set": set, "row": {"who": "me"}, "words": bw, "passage": quote}));
 
     let op = "timer";
     let timer = f("timer");
@@ -3890,9 +3940,8 @@ fn the_rust_door_fills_as_python_s_door_does() {
     same_rows(&a, &b);
 }
 
-/// What the fills leave to Python forwards, with nothing written: a proposal (a row, a field, any
-/// answer on a block in a post addressed to the owner), an inner conversation key, a mark, and a
-/// part Python compares its own way.
+/// What the fills leave to Python forwards, with nothing written: an inner conversation key (`op`),
+/// and arguments Python's `str()`/`list()`/equality would read its own way.
 #[test]
 fn what_the_fills_leave_to_python_forwards_with_nothing_written() {
     let (base, ids) = seeded("fills-forward");
@@ -3901,14 +3950,13 @@ fn what_the_fills_leave_to_python_forwards_with_nothing_written() {
     let plain = grant(&s("coach"), "E-plain", Some(&s("plain")), &s("c1"));
     let set = f("plan_set");
     let cases = [
-        ("answer", json!({"set": set, "row": {"when": "x"}, "op_key": "x1"})),
-        ("answer", json!({"set": set, "new_field": "why", "op_key": "x2"})),
-        ("answer", json!({"post": s("block_post"), "block": "later", "field": "why", "value": "x", "op_key": "x3"})),
-        ("answer", json!({"set": s("cutover"), "field": "when", "value": "x", "op_key": "x4"})),
         ("answer", json!({"set": set, "field": "when", "value": "x", "op": "k", "op_key": "x5"})),
-        ("answer", json!({"post": f("plan"), "block": "plan", "part": 0.0, "field": "when", "value": "x"})),
+        ("answer", json!({"set": set, "row": {"who": "x"}, "op": "k"})),
         ("answer", json!({"set": set, "field": "when", "value": "x", "replaces": [1]})),
-        ("timer", json!({"post": f("timer"), "block": "focus", "action": "stop", "op_key": "x6"})),
+        ("answer", json!({"set": set, "field": "when", "value": "x", "replaces": {"a": 1}})),
+        ("answer", json!({"post": f("plan"), "block": "plan", "part": "0", "field": "when", "value": "x"})),
+        ("timer", json!({"post": f("timer"), "block": "focus", "action": "stop", "op": "k"})),
+        ("timer", json!({"about": ["x"]})),
     ];
     let before = rows(&base);
     let w = window(&base);
