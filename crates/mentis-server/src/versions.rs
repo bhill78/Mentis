@@ -272,6 +272,11 @@ pub(crate) fn inert_refusal(rec: &mut Rec<'_, '_>, ids: &[Option<&str>]) -> R<Op
         let Some(e) = entry_row(rec, eid)? else {
             continue;
         };
+        // A Turn nothing supersedes was never edited or deleted: the ordinary post's case, told
+        // by one indexed look instead of its line.
+        if e.is_kind(CONTRIBUTION) && rec.links_to(eid, SUPERSEDES)?.is_empty() {
+            continue;
+        }
         if e.is_deletion() {
             return Ok(Some(dict([
                 (
