@@ -9,6 +9,7 @@
 
 use std::path::Path;
 use std::path::{Component, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::artifacts::{Rec, Stop};
@@ -18,6 +19,21 @@ use mentis_record::{Flow, Param};
 use serde_json::{Value, json};
 
 use super::PermissionDecision;
+
+/// Counts the commits that may have changed what a run is allowed without asking (the owner's
+/// Permission Mode on a continuation or a follow-up: Python's `consent._after_set`). A question
+/// that waits decides its request again when it moves, under the consent then in force.
+static CONSENT_STAMP: AtomicU64 = AtomicU64::new(0);
+
+/// A commit that may change a run's consent is being made. Called inside the writer job, so the
+/// commit that follows wakes every waiting question after the stamp has moved.
+pub fn consent_changed() {
+    CONSENT_STAMP.fetch_add(1, Ordering::SeqCst);
+}
+
+fn consent_stamp() -> u64 {
+    CONSENT_STAMP.load(Ordering::SeqCst)
+}
 
 pub const ASK: &str = "ask";
 pub const TASK: &str = "task";
@@ -525,73 +541,82 @@ pub fn retire_owner_question(
     let run = run.clone();
     let reason = reason.to_owned();
     writer
-        .run(move |tx| {
-            let state = owner_question_state_in(tx, &opened)?;
-            if state != OwnerQuestionState::Open {
-                return Ok(state);
-            }
-            let mut exact = false;
-            tx.query(
-                "SELECT 1 FROM operational WHERE id = ?1 AND act = 'decision-form' \
-                 AND conversation = ?2 AND turn = ?3 AND execution = ?4 \
-                 AND json_extract(detail, '$.run') = ?5 LIMIT 1",
-                &[
-                    Param::Text(&opened.form),
-                    Param::Text(&run.conversation),
-                    Param::Text(&run.turn),
-                    Param::Text(&run.execution),
-                    Param::Text(&run.run),
-                ],
-                &mut |_| {
-                    exact = true;
-                    Ok(Flow::Stop)
-                },
-            )?;
-            if !exact {
-                return Err(WriteError::Refused {
-                    detail: "the permission lapse does not name the exact form and run".into(),
-                });
-            }
-            let words = match reason.as_str() {
-                "timed-out" => {
-                    "it waited for an answer as long as a run may, and was refused for want of one"
-                }
-                "run-stopped" => "its run was stopped while it waited",
-                "run-ended" => "its run ended while it waited",
-                "wait-failed" => "the wait for its answer failed, and its run was refused",
-                "consent-changed" => {
-                    "the owner changed the run's Permission Mode while it waited, and its request \
-                     was answered under the mode now in force"
-                }
-                _ => unreachable!(),
-            };
-            tx.append_act(&ActRecord {
-                id: permission_id()?,
-                at,
-                actor: "mentis".into(),
-                act: "expectation-met".into(),
-                conversation: Some(run.conversation.clone()),
-                turn: Some(run.turn.clone()),
-                execution: Some(run.execution.clone()),
-                caused_by: Some(opened.expectation),
-                because: Some(format!(
-                    "no longer asked: {words}; nothing was allowed by this question"
-                )),
-                detail: Some(pyjson::dict([(
-                    "lapsed",
-                    pyjson::dict([
-                        ("reason", Py::str(&reason)),
-                        ("run", Py::str(&run.run)),
-                        ("form", Py::str(&opened.form)),
-                    ]),
-                )])),
-                ..ActRecord::default()
-            })?;
-            Ok(OwnerQuestionState::Lapsed {
-                reason: Some(reason),
-            })
-        })
+        .run(move |tx| lapse_in(tx, &opened, &run, at, &reason))
         .map_err(|error| format!("owner permission question was not retired: {error}"))
+}
+
+/// [`retire_owner_question`] inside a writer job that is already open.
+fn lapse_in(
+    tx: &mut mentis_record::write::Txn<'_>,
+    opened: &OpenedQuestion,
+    run: &RunIdentity,
+    at: f64,
+    reason: &str,
+) -> Result<OwnerQuestionState, WriteError> {
+    let state = owner_question_state_in(tx, opened)?;
+    if state != OwnerQuestionState::Open {
+        return Ok(state);
+    }
+    let mut exact = false;
+    tx.query(
+        "SELECT 1 FROM operational WHERE id = ?1 AND act = 'decision-form' \
+         AND conversation = ?2 AND turn = ?3 AND execution = ?4 \
+         AND json_extract(detail, '$.run') = ?5 LIMIT 1",
+        &[
+            Param::Text(&opened.form),
+            Param::Text(&run.conversation),
+            Param::Text(&run.turn),
+            Param::Text(&run.execution),
+            Param::Text(&run.run),
+        ],
+        &mut |_| {
+            exact = true;
+            Ok(Flow::Stop)
+        },
+    )?;
+    if !exact {
+        return Err(WriteError::Refused {
+            detail: "the permission lapse does not name the exact form and run".into(),
+        });
+    }
+    let words = match reason {
+        "timed-out" => {
+            "it waited for an answer as long as a run may, and was refused for want of one"
+        }
+        "run-stopped" => "its run was stopped while it waited",
+        "run-ended" => "its run ended while it waited",
+        "wait-failed" => "the wait for its answer failed, and its run was refused",
+        "consent-changed" => {
+            "the owner changed the run's Permission Mode while it waited, and its request \
+             was answered under the mode now in force"
+        }
+        _ => unreachable!(),
+    };
+    tx.append_act(&ActRecord {
+        id: permission_id()?,
+        at,
+        actor: "mentis".into(),
+        act: "expectation-met".into(),
+        conversation: Some(run.conversation.clone()),
+        turn: Some(run.turn.clone()),
+        execution: Some(run.execution.clone()),
+        caused_by: Some(opened.expectation.clone()),
+        because: Some(format!(
+            "no longer asked: {words}; nothing was allowed by this question"
+        )),
+        detail: Some(pyjson::dict([(
+            "lapsed",
+            pyjson::dict([
+                ("reason", Py::str(reason)),
+                ("run", Py::str(&run.run)),
+                ("form", Py::str(&opened.form)),
+            ]),
+        )])),
+        ..ActRecord::default()
+    })?;
+    Ok(OwnerQuestionState::Lapsed {
+        reason: Some(reason.to_owned()),
+    })
 }
 
 fn owner_question_state_in(
@@ -758,6 +783,8 @@ impl LivePolicy {
     }
 
     pub fn handle(&mut self, request: &Value) -> PermissionDecision {
+        // Taken before the consent is read: a change after this is decided again while waiting.
+        let stamp = consent_stamp();
         let consent = match self.consent_now() {
             Ok(consent) => consent,
             Err(error) => {
@@ -776,22 +803,32 @@ impl LivePolicy {
                 );
             }
         };
-        let operation = classify(request, self.workspace.as_deref(), &self.root, &consent);
+        let (operation, verdict, by) = self.decide_under(request, &consent);
+        match verdict {
+            Verdict::Allow => self.recorded(request, &operation, "allowed", by, None),
+            Verdict::Deny => self.recorded(request, &operation, "refused", by, None),
+            Verdict::Ask => self.ask_owner(request, &operation, &consent, stamp),
+        }
+    }
+
+    /// `permissions.decide` of this request under this consent: what it is, whether it is allowed,
+    /// refused or asked, and whose authority says so.
+    fn decide_under(
+        &self,
+        request: &Value,
+        consent: &Consent,
+    ) -> (OperationEvidence, Verdict, &'static str) {
+        let operation = classify(request, self.workspace.as_deref(), &self.root, consent);
         // A CARRIER'S WORKFLOW CHANGE AUTHORISES NO IMPLEMENTATION: while one is pending the
         // run's implicit allowance to edit in its own workspace does not apply.
         let standing_edit = operation.kind != "edit" || !operation.within || !self.carrier_change();
-        let verdict = live_verdict(request, &operation, &consent, standing_edit);
-        match verdict {
-            Verdict::Allow => self.recorded(
-                request,
-                &operation,
-                "allowed",
-                authority(&operation, &consent, standing_edit),
-                None,
-            ),
-            Verdict::Deny => self.recorded(request, &operation, "refused", "deny", None),
-            Verdict::Ask => self.ask_owner(request, &operation, &consent),
-        }
+        let verdict = live_verdict(request, &operation, consent, standing_edit);
+        let by = match verdict {
+            Verdict::Allow => authority(&operation, consent, standing_edit),
+            Verdict::Deny => "deny",
+            Verdict::Ask => "",
+        };
+        (operation, verdict, by)
     }
 
     /// Whether the carrier's Workflow change is pending on this run's work
@@ -824,45 +861,9 @@ impl LivePolicy {
     }
 
     pub(super) fn consent_now(&self) -> Result<Consent, String> {
-        const START: &str = concat!(
-            "SELECT ",
-            mentis_ops::act_columns!(),
-            " FROM operational WHERE id = ?1 AND act = 'execution-started' AND at = ?2 \
-             AND actor = ?3 AND conversation = ?4 AND turn = ?5 AND execution = ?6 \
-             AND runtime = ?7 LIMIT 1"
-        );
         let run = self.run.clone();
         self.writer
-            .run(move |tx| {
-                let mut start = None;
-                tx.query(
-                    START,
-                    &[
-                        Param::Text(&run.run),
-                        Param::Real(run.at),
-                        Param::Text(&run.actor),
-                        Param::Text(&run.conversation),
-                        Param::Text(&run.turn),
-                        Param::Text(&run.execution),
-                        Param::Text(&run.runtime),
-                    ],
-                    &mut |row| {
-                        start = Some(mentis_ops::acts::Act::read(row, 0)?);
-                        Ok(Flow::Stop)
-                    },
-                )?;
-                let start = start.ok_or_else(|| WriteError::Refused {
-                    detail: "live consent does not name the exact committed run".into(),
-                })?;
-                let mut scope = crate::artifacts::InTxn { tx, n: 0 };
-                let asked = mentis_ops::asked::asked_with(&mut scope, &start).map_err(|error| {
-                    WriteError::Refused {
-                        detail: format!("live consent could not be projected: {error}"),
-                    }
-                })?;
-                Consent::from_projection(asked.get("consent"))
-                    .map_err(|detail| WriteError::Refused { detail })
-            })
+            .run(move |tx| project_consent(tx, &run))
             .map_err(|error| format!("current durable consent is unavailable: {error}"))
     }
 
@@ -871,6 +872,7 @@ impl LivePolicy {
         request: &Value,
         operation: &OperationEvidence,
         consent: &Consent,
+        stamp: u64,
     ) -> PermissionDecision {
         if option(request, "allow_once").is_none() {
             return self.recorded(request, operation, "refused", "unanswered", None);
@@ -934,7 +936,24 @@ impl LivePolicy {
             Ok(opened) => opened,
             Err(_) => return self.recorded(request, operation, "refused", "unanswered", None),
         };
-        let state = wait_for_owner_answer(&self.writer, &opened, self.wait);
+        let state = match self.wait_deciding(request, &opened, consent, stamp) {
+            Waited::Decided {
+                operation,
+                allowed,
+                by,
+            } => {
+                // The owner changed the mode while this waited, and the request is answered
+                // under the mode now in force (recorded as the answer of that authority).
+                return self.recorded(
+                    request,
+                    &operation,
+                    if allowed { "allowed" } else { "refused" },
+                    by,
+                    Some(&opened.form),
+                );
+            }
+            Waited::State(state) => state,
+        };
         let state = match state {
             Ok(OwnerQuestionState::Open) => {
                 retire_owner_question(&self.writer, &opened, &self.run, epoch(), "timed-out")
@@ -1005,6 +1024,102 @@ impl LivePolicy {
             }
             _ => self.recorded(request, operation, "refused", "owner", Some(&opened.form)),
         }
+    }
+
+    /// [`wait_for_owner_answer`], and one thing more (Python's `again()` in `web.permissions`): when
+    /// the owner's consent may have moved (`consent_changed`), this request is decided again under
+    /// the consent now in force, as a new request would be. Allowed or refused by that, the
+    /// question is closed as `consent-changed` in the same writer job that read the consent, so
+    /// an answer or a further change that landed first stands; still to be asked, it keeps
+    /// waiting. Nothing widens beyond what the consent says: the verdict is the one a request
+    /// made now would get.
+    fn wait_deciding(
+        &self,
+        request: &Value,
+        opened: &OpenedQuestion,
+        asked_under: &Consent,
+        mut stamp: u64,
+    ) -> Waited {
+        let deadline = Instant::now() + self.wait;
+        loop {
+            // Captured before reading: a commit between this and the read is either seen by the
+            // read, or moves the position and makes the wait return at once.
+            let position = self.writer.commit_position();
+            match owner_question_state(&self.writer, opened) {
+                Ok(OwnerQuestionState::Open) => {}
+                other => return Waited::State(other),
+            }
+            if consent_stamp() != stamp {
+                stamp = consent_stamp();
+                match self.decide_again(request, opened, asked_under) {
+                    Ok(Again::Decided {
+                        operation,
+                        allowed,
+                        by,
+                    }) => {
+                        return Waited::Decided {
+                            operation,
+                            allowed,
+                            by,
+                        };
+                    }
+                    Ok(Again::Answered(state)) => return Waited::State(Ok(state)),
+                    Ok(Again::Asks) => {}
+                    // Moved again between reading and closing: look once more.
+                    Ok(Again::Moved) => stamp = stamp.wrapping_sub(1),
+                    // Fails closed: the question is retired as a failed wait.
+                    Err(error) => return Waited::State(Err(error)),
+                }
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() || self.writer.wait_for_commit_after(position, left).is_none() {
+                return Waited::State(Ok(OwnerQuestionState::Open));
+            }
+        }
+    }
+
+    fn decide_again(
+        &self,
+        request: &Value,
+        opened: &OpenedQuestion,
+        asked_under: &Consent,
+    ) -> Result<Again, String> {
+        let consent = self.consent_now()?;
+        if consent == *asked_under {
+            return Ok(Again::Asks);
+        }
+        let (operation, verdict, by) = self.decide_under(request, &consent);
+        let allowed = match verdict {
+            Verdict::Ask => return Ok(Again::Asks),
+            Verdict::Allow => true,
+            Verdict::Deny => false,
+        };
+        let (run, form, at) = (self.run.clone(), opened.clone(), epoch());
+        let held = consent.clone();
+        let closed = self
+            .writer
+            .run(move |tx| {
+                // The consent is read in the same job that closes the question.
+                if project_consent(tx, &run)? != held {
+                    return Ok(None);
+                }
+                let state = owner_question_state_in(tx, &form)?;
+                if state != OwnerQuestionState::Open {
+                    return Ok(Some(Err(state)));
+                }
+                lapse_in(tx, &form, &run, at, "consent-changed")?;
+                Ok(Some(Ok(())))
+            })
+            .map_err(|error| format!("the question was not decided again: {error}"))?;
+        Ok(match closed {
+            None => Again::Moved,
+            Some(Ok(())) => Again::Decided {
+                operation,
+                allowed,
+                by,
+            },
+            Some(Err(state)) => Again::Answered(state),
+        })
     }
 
     fn persist_choice(
@@ -1167,6 +1282,75 @@ impl LivePolicy {
             )
         }
     }
+}
+
+/// The consent in force for the committed run, as the record projects it now.
+fn project_consent(
+    tx: &mut mentis_record::write::Txn<'_>,
+    run: &RunIdentity,
+) -> Result<Consent, WriteError> {
+    const START: &str = concat!(
+        "SELECT ",
+        mentis_ops::act_columns!(),
+        " FROM operational WHERE id = ?1 AND act = 'execution-started' AND at = ?2 \
+         AND actor = ?3 AND conversation = ?4 AND turn = ?5 AND execution = ?6 \
+         AND runtime = ?7 LIMIT 1"
+    );
+    let mut start = None;
+    tx.query(
+        START,
+        &[
+            Param::Text(&run.run),
+            Param::Real(run.at),
+            Param::Text(&run.actor),
+            Param::Text(&run.conversation),
+            Param::Text(&run.turn),
+            Param::Text(&run.execution),
+            Param::Text(&run.runtime),
+        ],
+        &mut |row| {
+            start = Some(mentis_ops::acts::Act::read(row, 0)?);
+            Ok(Flow::Stop)
+        },
+    )?;
+    let start = start.ok_or_else(|| WriteError::Refused {
+        detail: "live consent does not name the exact committed run".into(),
+    })?;
+    let mut scope = crate::artifacts::InTxn { tx, n: 0 };
+    let asked = mentis_ops::asked::asked_with(&mut scope, &start).map_err(|error| {
+        WriteError::Refused {
+            detail: format!("live consent could not be projected: {error}"),
+        }
+    })?;
+    Consent::from_projection(asked.get("consent"))
+        .map_err(|detail| WriteError::Refused { detail })
+}
+
+/// How a wait for the owner ended.
+enum Waited {
+    State(Result<OwnerQuestionState, String>),
+    /// Decided again under a consent the owner changed, and closed for it.
+    Decided {
+        operation: OperationEvidence,
+        allowed: bool,
+        by: &'static str,
+    },
+}
+
+/// What deciding a waiting question again under the consent now in force came to.
+enum Again {
+    /// Still to be asked.
+    Asks,
+    /// Closed as `consent-changed`; this is its answer.
+    Decided {
+        operation: OperationEvidence,
+        allowed: bool,
+        by: &'static str,
+    },
+    /// The owner's answer, or another closing, landed first.
+    Answered(OwnerQuestionState),
+    /// The consent moved again before this could close it.
+    Moved,
 }
 
 fn selected(request: &Value, kind: &str, reason: &str) -> PermissionDecision {

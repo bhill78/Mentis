@@ -149,9 +149,9 @@ pub(crate) fn attach_follow_up(
     }
 
     // The owner's Permission Mode on the follow-up governs the work from here, and a live run of
-    // it is rechecked against it (`consent._after_set`): Python's.
+    // it is rechecked against it (`consent._after_set`): the commit moves the consent stamp.
     if req.detail_get("consent")?.is_some_and(|mode| *mode != Py::None) {
-        return fwd("a follow-up carrying a Permission Mode, which Python rechecks live runs against");
+        crate::mars::permissions::consent_changed();
     }
 
     let because_text = match args.get("because") {
