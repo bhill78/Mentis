@@ -691,27 +691,31 @@ impl<'t, 's> Rec<'t, 's> {
             return Ok(got.clone());
         }
         // read by another item at this position: held, and counted read by this one all the same
+        let got = self.acts_shared(0, ACTS_CAUSED_BY, id)?;
+        self.children.insert(id.to_owned(), got.clone());
+        Ok(got)
+    }
+
+    /// `acts_by`, read once for items projected at one position where acts are shared.
+    fn acts_shared(&mut self, which: u8, sql: &'static str, key: &str) -> R<Vec<Act>> {
         let shared = match (&self.shared_places, &self.tx) {
             (Some(shared), Source::Read(scope)) => Some((shared.clone(), scope.position())),
             _ => None,
         };
         if let Some((shared, position)) = &shared
-            && let Some(held) = shared.children_at(*position, id)
+            && let Some(held) = shared.acts_at(*position, which, key)
         {
-            let got = held.as_ref().clone();
-            self.children.insert(id.to_owned(), got.clone());
-            return Ok(got);
+            return Ok(held.as_ref().clone());
         }
-        let got = self.acts_by(ACTS_CAUSED_BY, id)?;
+        let got = self.acts_by(sql, key)?;
         if let Some((shared, position)) = &shared {
-            shared.keep_children(*position, id, &got);
+            shared.keep_acts(*position, which, key, &got);
         }
-        self.children.insert(id.to_owned(), got.clone());
         Ok(got)
     }
 
     pub(crate) fn on_turn(&mut self, turn: &str) -> R<Vec<Act>> {
-        self.acts_by(ACTS_ON_TURN, turn)
+        self.acts_shared(1, ACTS_ON_TURN, turn)
     }
 
     pub(crate) fn of_execution(&mut self, execution: &str) -> R<Vec<Act>> {
@@ -720,7 +724,7 @@ impl<'t, 's> Rec<'t, 's> {
 
     /// Every act of one kind, in record order (`idx_operational_act`).
     pub(crate) fn of_kind(&mut self, act: &str) -> R<Vec<Act>> {
-        self.acts_by(ACTS_OF_KIND, act)
+        self.acts_shared(2, ACTS_OF_KIND, act)
     }
 
     /// `corpus.read([id])[0]`.

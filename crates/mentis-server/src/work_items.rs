@@ -78,8 +78,11 @@ pub(crate) struct Places(Mutex<Held>);
 struct Held {
     at: Position,
     places: std::collections::HashMap<String, Arc<TurnPlaces>>,
-    children: std::collections::HashMap<String, Arc<Vec<crate::artifacts::Act>>>,
-    /// Acts held under `children`.
+    /// Acts read by what they are under -- (which read, its key) -- that a second asking held.
+    acts: std::collections::HashMap<(u8, String), Arc<Vec<crate::artifacts::Act>>>,
+    /// What was asked once, not yet held.
+    asked: std::collections::HashSet<(u8, String)>,
+    /// Acts held under `acts`.
     rows: usize,
     /// Entries as they now read (`presented`), by id.
     now: std::collections::HashMap<String, Option<crate::artifacts::Now>>,
@@ -88,10 +91,11 @@ struct Held {
     read: u64,
 }
 
-/// The most acts held for sharing at one position, and the most under one node: what repeats is
-/// the few nodes many lineages pass through, not the Brain.
-const CHILDREN_ROWS_MOST: usize = 10_000;
-const CHILDREN_PER_NODE_MOST: usize = 400;
+/// The most acts held for sharing at one position, and the most for one read: what repeats is the
+/// few nodes many lineages pass through (and the few kinds every one asks of), not the Brain. A
+/// read is held when it is asked a second time.
+const ACTS_ROWS_MOST: usize = 30_000;
+const ACTS_PER_READ_MOST: usize = 1_000;
 /// The most entries held as they now read: the Conversations and people many items name.
 const NOW_MOST: usize = 4_000;
 
@@ -117,34 +121,40 @@ impl Places {
             .insert(conversation.to_owned(), places);
     }
 
-    /// The children of `node` another item read at this position.
-    pub(crate) fn children_at(
+    /// What another item read at this position under this key (`which`: which read).
+    pub(crate) fn acts_at(
         &self,
         position: Position,
-        node: &str,
+        which: u8,
+        key: &str,
     ) -> Option<Arc<Vec<crate::artifacts::Act>>> {
         let mut held = self.held(position);
-        let got = held.children.get(node).cloned();
+        let got = held.acts.get(&(which, key.to_owned())).cloned();
         if got.is_some() {
             held.kept += 1;
         }
         got
     }
 
-    pub(crate) fn keep_children(
+    pub(crate) fn keep_acts(
         &self,
         position: Position,
-        node: &str,
+        which: u8,
+        key: &str,
         acts: &[crate::artifacts::Act],
     ) {
         let mut held = self.held(position);
         held.read += 1;
-        if acts.len() > CHILDREN_PER_NODE_MOST || held.rows + acts.len() > CHILDREN_ROWS_MOST {
+        let key = (which, key.to_owned());
+        if acts.len() > ACTS_PER_READ_MOST || held.rows + acts.len() > ACTS_ROWS_MOST {
+            return;
+        }
+        // held when asked a second time: what is asked once is not what repeats
+        if held.asked.insert(key.clone()) {
             return;
         }
         held.rows += acts.len();
-        held.children
-            .insert(node.to_owned(), Arc::new(acts.to_vec()));
+        held.acts.insert(key, Arc::new(acts.to_vec()));
     }
 
     /// `id` as another item found it now reads at this position.
