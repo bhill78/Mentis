@@ -1798,6 +1798,8 @@ fn rust_answer(w: &Writer, window: &Arc<Window>, s: &Value) -> Value {
         let g = grant_of(&s["grant"]);
         turns::job(tx, s["op"].as_str().unwrap(), &g, &args, &mut world)
     });
+    // As the door answers a refusal that rolled the job's writes back.
+    let ran = ran.or_else(|e| turns::unwritten(&e).ok_or(e));
     match ran {
         Ok(Answer { status, body }) => json!({"status": status,
             "body": serde_json::from_str::<Value>(&body.dumps()).unwrap()}),
@@ -3108,6 +3110,156 @@ fn an_open_challenge_to_governing_material_is_read_as_python_reads_it() {
     same_rows(&python_copy, &base);
 }
 
+/// A session's outcome whose claim isn't simply met: short of met (what can continue a partial
+/// one, or that nothing will), met but held pending (an open question, work still running, a
+/// review its Workflow requires), and presenting work for approval (asked on the outcome's post,
+/// an existing form bound, each refusal answered with nothing written and its key unspent) --
+/// every answer and row Python's.
+#[test]
+fn an_outcome_held_short_of_met_or_presenting_work_is_recorded_as_python_records_it() {
+    let (base, ids) = seeded_with("outcome-claims", &["closing"]);
+    let (a, b) = (base.with_file_name("claims-python"), base.with_file_name("claims-rust"));
+    copy(&base, &a);
+    copy(&base, &b);
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let h = |k: &str| ids["held"][k].as_str().unwrap().to_owned();
+    let cli = session_grant(&ids, "S-33333333-cccc", Some("devbox"));
+    let other = json!({"participant": ids["other_session"], "instance": "S-77777777-gggg",
+                       "runtime": "codex", "scope": "manual-session", "operations": null,
+                       "expectation": null, "conversation": null, "host": null, "delivered": []});
+    let close = |exp: String, result: &str, key: &str| {
+        json!({"expectation": exp, "result": result, "outcome": format!("Said {key}."),
+               "op_key": key})
+    };
+    let mut steps: Vec<Value> = Vec::new();
+    let mut step = |g: &Value, args: Value| {
+        let n = steps.len() + 1;
+        // (A form an approval names is an `opr-` id, as the record mints them; an outcome's
+        // writes before it are the Turn, then acts.)
+        steps.push(json!({"grant": g, "op": "record_outcome", "args": args, "at": T0 + n as f64,
+                          "ids": (0..40).map(|i| format!("opr-{n:06}{i:06x}")).collect::<Vec<_>>()}));
+        n
+    };
+    // Short of met: nothing will continue it; the owner is waited on; its handed work runs.
+    step(&cli, close(s("s_close"), "partial", "sh1"));
+    let mut waited = close(h("tried"), "partial", "sh2");
+    waited["owner_wait"] = json!("  the owner's\nmerge ");
+    waited["references"] = json!(["a note", "  ", {"ref": s("plain")}]);
+    step(&cli, waited);
+    step(&cli, close(h("handed"), "partial", "sh3"));
+    step(&cli, close(h("asked"), "partial", "sh4"));
+    step(&cli, close(h("tried"), "failed", "sh5"));
+    step(&cli, close(h("tried"), "blocked", "sh6"));
+    step(&cli, close(s("s_changed"), "abandoned", "sh7"));
+    let mut empty_wait = close(s("s_child"), "partial", "sh8");
+    empty_wait["owner_wait"] = json!("   ");
+    empty_wait["remaining"] = json!(["the rest of it"]);
+    step(&cli, empty_wait);
+    // Met, and held: questions open, handed work running, a review required; said again, a
+    // second claim is held the same way, and a resend answers the first.
+    step(&cli, close(h("asked"), "done", "pe1"));
+    step(&cli, close(h("asked"), "done", "pe2"));
+    step(&cli, close(h("asked"), "done", "pe1"));
+    step(&cli, close(h("handed"), "done", "pe3"));
+    step(&cli, close(h("reviewed"), "done", "pe4"));
+    step(&cli, close(h("plain_one"), "done", "pe5"));
+    step(&cli, close(h("plain_one"), "partial", "pe6"));
+    // Presented for approval: asked on the outcome's post, and the claim held on it.
+    let question = || {
+        let mut q = one_choice("x");
+        q.as_object_mut().unwrap().remove("op_key");
+        q
+    };
+    let presented = |exp: String, result: &str, key: &str, approval: Value| {
+        let mut args = close(exp, result, key);
+        args["approval"] = approval;
+        args
+    };
+    let create = json!({"mode": "create", "questions": [question()]});
+    step(&cli, presented(h("shown"), "done", "ap1", create.clone()));
+    step(&cli, presented(h("shown"), "done", "ap1", create.clone()));
+    // Refused as the descriptor is read: nothing written, the key unspent.
+    step(&cli, presented(h("other_shown"), "done", "ap2", Value::Null));
+    step(&cli, presented(h("other_shown"), "done", "ap2", json!({"mode": "create", "questions": []})));
+    step(&cli, presented(h("other_shown"), "done", "ap2", json!({"mode": "existing",
+        "form": "opr-ffffffffffff", "questions": ["opr-ffffffffffff"]})));
+    // The key the refusals left unspent is taken by the first claim that can be written.
+    step(&cli, presented(h("other_shown"), "partial", "ap2", create.clone()));
+    // Another session claims nothing, so its approval is not read.
+    step(&other, presented(h("handed"), "done", "ap3", Value::Null));
+    let file = base.with_file_name("claims-steps.json");
+    std::fs::write(&file, Value::from(steps.clone()).to_string()).unwrap();
+    let python_says: Vec<Value> =
+        serde_json::from_str(&side(&["run", a.to_str().unwrap(), file.to_str().unwrap()])).unwrap();
+    let w = window(&b);
+    let (writer, task) = Writer::open(&b, WriterConfig::default()).unwrap();
+    let rust_says: Vec<Value> = steps.iter().map(|s| rust_answer(&writer, &w, s)).collect();
+    for (i, (p, r)) in python_says.iter().zip(&rust_says).enumerate() {
+        println!(
+            "step {i} {}: {} {} {}",
+            steps[i]["args"]["op_key"],
+            p["status"],
+            p["body"]["error"].as_str().unwrap_or_default(),
+            p["body"]["reconciled"],
+        );
+        assert_eq!(p, r, "step {i}: {}", steps[i]);
+    }
+    same_rows(&a, &b);
+    // THE EXISTING FORM OF A REQUEST, asked above, presented again by its own questions; and one
+    // refused when bound, after the outcome's writes, with nothing written.
+    let at = |key: &str| {
+        steps.iter().position(|s| s["args"]["op_key"] == json!(key)).unwrap()
+    };
+    let asked_on = &rust_says[at("ap1")]["body"]["claim"];
+    assert!(asked_on.is_string(), "{}", rust_says[at("ap1")]);
+    let (form, questions) = {
+        let out = python()
+            .arg("-c")
+            .arg(
+                "import sqlite3, sys, json\nc = sqlite3.connect(sys.argv[1])\n\
+                 d = json.loads(c.execute('SELECT detail FROM operational WHERE id=?', \
+                 (sys.argv[2],)).fetchone()[0])\n\
+                 print(json.dumps([d['approval'], d['approval_questions']]))",
+            )
+            .arg(a.join("corpus.db"))
+            .arg(asked_on.as_str().unwrap())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let got: Value = serde_json::from_slice(&out.stdout).unwrap();
+        (got[0].clone(), got[1].clone())
+    };
+    let existing = |questions: &Value| json!({"mode": "existing", "form": form, "questions": questions});
+    let mut more: Vec<Value> = Vec::new();
+    for (n, args) in [
+        presented(h("shown"), "done", "ex1", existing(&questions)),
+        presented(h("reviewed"), "done", "ex2", existing(&questions)),
+        presented(h("shown"), "done", "ex3", existing(&json!(["opr-ffffffffffff"]))),
+        presented(h("shown"), "partial", "ex2", existing(&questions)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let n = steps.len() + n + 1;
+        more.push(json!({"grant": cli, "op": "record_outcome", "args": args, "at": T0 + n as f64,
+                         "ids": (0..40).map(|i| format!("opr-{n:06}{i:06x}")).collect::<Vec<_>>()}));
+    }
+    std::fs::write(&file, Value::from(more.clone()).to_string()).unwrap();
+    let python_says: Vec<Value> =
+        serde_json::from_str(&side(&["run", a.to_str().unwrap(), file.to_str().unwrap()])).unwrap();
+    let rust_says: Vec<Value> = more.iter().map(|s| rust_answer(&writer, &w, s)).collect();
+    drop(writer);
+    task.join();
+    for (i, (p, r)) in python_says.iter().zip(&rust_says).enumerate() {
+        println!("existing {i}: {} {}", p["status"], p["body"]);
+        assert_eq!(p, r, "existing step {i}: {}", more[i]);
+    }
+    same_rows(&a, &b);
+    assert_eq!(rust_says[0]["status"], 200, "{}", rust_says[0]);
+    assert_eq!(rust_says[1]["body"]["kind"], "InvalidDecision", "{}", rust_says[1]);
+    assert_eq!(rust_says[2]["body"]["kind"], "InvalidDecision", "{}", rust_says[2]);
+}
+
 /// A session's outcome on which a learning signal fires (work handed out after the request was
 /// claimed met): the evaluation is opened in the outcome's job, after its key -- its brief, request,
 /// opening act and key carrying the session's annotation -- and its dispatch goes back for the
@@ -3287,22 +3439,18 @@ fn what_rust_forwards_it_leaves_unwritten() {
     ] {
         cases.push((g, args));
     }
-    // `record_outcome`: a claim short of met, an approval, a learning signal
-    // (found after its writes), a finished trunk the owner is asked about, words `str()` spells.
+    // `record_outcome`: words `str()` spells. (Claims short of met or held pending, approvals
+    // and learning signals are native: `an_outcome_held_short_of_met_or_presenting_work_..`.)
     let close = |exp: &str, key: &str| {
         json!({"expectation": s(exp), "result": "done", "outcome": "closed", "op_key": key})
     };
-    let mut partial = close("s_close", "p1");
-    partial["result"] = json!("partial");
-    let mut approving = close("s_close", "p2");
-    approving["approval"] = json!({"mode": "existing"});
     let mut spelled = close("s_close", "p6");
     spelled["references"] = json!("a string");
     let mut runtimes = close("s_close", "p7");
     runtimes["runtimes"] = json!([5]);
     // (A learning signal that fires opens its evaluation natively now:
     // `a_learning_signal_on_an_outcome_opens_its_evaluation_as_python_does`.)
-    for args in [partial, approving, spelled, runtimes] {
+    for args in [spelled, runtimes] {
         cases.push((cli.clone(), args));
     }
     let op_of = |args: &Value| {
@@ -3918,19 +4066,6 @@ fn the_rust_door_binds_approvals_as_python_s_door_does() {
     drop(writer);
     task.join();
     same_rows(&a, &b);
-    // A session's outcome presented for approval is Python's: nothing written.
-    let before = rows(&b);
-    let (writer, task) = Writer::open(&b, WriterConfig::default()).unwrap();
-    let cli = session_grant(&ids, "S-11111111-aaaa", Some("devbox"));
-    let step = json!({"grant": cli, "op": "record_outcome", "at": T0,
-        "args": {"expectation": s("s_req"), "result": "done", "outcome": "Closed.",
-                 "op_key": "apf", "approval": create(vec![one()])},
-        "ids": (0..30).map(|i| format!("apf-{i}")).collect::<Vec<_>>()});
-    let got = rust_answer(&writer, &w, &step);
-    assert!(got.get("forwarded").is_some(), "{got}");
-    drop(writer);
-    task.join();
-    assert_eq!(rows(&b), before, "nothing written");
     // What was bound, and what was only kept as refused.
     let body = |key: &str| -> &Value {
         let at = steps.iter().position(|s| s["args"]["op_key"] == json!(key)).unwrap();

@@ -2565,6 +2565,7 @@ fn decide(
     let root = window.root();
     let mut after: Option<(String, String)> = None;
     let mut rendered_after: Option<String> = None;
+    let mut unwritten: Option<Answer> = None;
     let got = opkeys::keyed(tx, &call, &mut || (ids.borrow_mut())("opr"), |tx, plain| {
         let mut next = |p: &str| (ids.borrow_mut())(p);
         let mut inner = World {
@@ -2619,6 +2620,7 @@ fn decide(
         let ran = run(&mut rec, op, grant, plain, &mut inner);
         after = rec.after.take();
         rendered_after = rec.rendered_after.take();
+        let refused = rec.refused;
         match ran {
             Err(Stop::Forward(f)) => {
                 forwarded = Some(Forward(f));
@@ -2634,6 +2636,12 @@ fn decide(
                 })
             }
             Err(Stop::Write(e)) => Err(e),
+            Ok(a) if refused => {
+                unwritten = Some(a);
+                Err(WriteError::Refused {
+                    detail: "refused after writing".into(),
+                })
+            }
             Ok(a) if a.status == 200 => Ok(Ok(a.body)),
             Ok(a) => {
                 status = a.status;
@@ -2643,6 +2651,9 @@ fn decide(
     });
     if let Some(f) = forwarded {
         return Ok(Err(f));
+    }
+    if let Some(answer) = unwritten {
+        return Err(crate::leases::refused_unwritten(&answer));
     }
     let got = got?;
     // WHAT AN OP ANSWERS AFTER ITS KEY (`record_outcome`): the learning hook and the Turn's
@@ -2731,7 +2742,7 @@ pub fn job(
     crate::leases::rolled_back(decide(tx, op, grant, args, world))
 }
 
-pub use crate::leases::forwarded;
+pub use crate::leases::{forwarded, unwritten};
 
 /// One start an op asked the door for once its write is durable.
 #[derive(Clone, Debug, PartialEq, Eq)]

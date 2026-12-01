@@ -459,6 +459,9 @@ pub(crate) struct Rec<'t, 's> {
     /// (`delegate`: Python keys the write inside the op, then checks the Turn), so a resend is
     /// answered without it.
     pub(crate) rendered_after: Option<String>,
+    /// The refusal an op answers with is one it found after writing (`record_outcome`'s
+    /// approval): the job writes none of it (`leases::refused_unwritten`).
+    pub(crate) refused: bool,
 }
 
 pub(crate) fn text_col(row: &dyn Row, i: usize) -> Result<Option<String>, RecordError> {
@@ -505,6 +508,7 @@ impl<'t, 's> Rec<'t, 's> {
             annotation: None,
             after: None,
             rendered_after: None,
+            refused: false,
         }
     }
 

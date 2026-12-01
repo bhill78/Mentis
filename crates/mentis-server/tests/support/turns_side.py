@@ -47,7 +47,7 @@ def _id(written):
     return written if isinstance(written, str) else written["entry"]
 
 
-def seed(root, disputed=False):
+def seed(root, disputed=False, closing=False):
     corpus = open_corpus(root)
     surface = worker.Surface(root, corpus=corpus)
     cv = surface.cv
@@ -686,9 +686,36 @@ def seed(root, disputed=False):
                               execution="E-pca", runtime="claude", caused_by=agent_asked)
     runs["pca"] = {"exp": agent_asked, "run": agent_run, "exe": "E-pca", "turn": at}
     fills = _fills(cv, c1, c3, owner, coach, builder)
+    # Requests a session closes whose claim the record holds or continues (`closing`): one with a
+    # decision and an input open, one with work handed out and still running, one its Workflow
+    # makes wait on a review.
+    held = {}
+    if closing:
+        asked = session_request(session, "waits on an answer")
+        cv.expect(cv.say(c1, session, [text("which way?")]), of=owner, kind="decision",
+                  by=session, caused_by=asked)
+        cv.expect(cv.say(c1, session, [text("what time?")]), of=owner, kind="input",
+                  by=session, caused_by=asked)
+        handed = session_request(session, "handed on")
+        ht = cv.say(c1, session, [text("@Builder a piece of it")])
+        piece = cv.expect(ht, of=builder, kind="result", by=session, caused_by=handed,
+                          detail={"returns_to": session})
+        cv.record_act(actor=session, act="work-delegated", conversation=c1, turn=ht,
+                      caused_by=handed, about=[piece],
+                      detail={"participant": builder, "return_expected": True,
+                              "resume_on_return": True})
+        cv.record_act(actor=builder, act="execution-started", conversation=c1, turn=ht,
+                      execution="E-piece", runtime="claude", caused_by=piece)
+        held = {"asked": asked, "handed": handed, "piece": piece,
+                "reviewed": session_request(session, "needs a review",
+                                            {"governed": [review_workflow]}),
+                "shown": session_request(session, "to be shown"),
+                "other_shown": session_request(session, "another to be shown"),
+                "plain_one": session_request(session, "nothing holds it"),
+                "tried": session_request(session, "tried and tried")}
     corpus.close()
     print(json.dumps({
-        "fills": fills,
+        "fills": fills, "held": held,
         "arm": arm, "fu_req": fu_req, "fu_req2": fu_req2, "fu_child": fu_child,
         "fu_done": fu_done, "gone_req": gone_req, "care": care, "maker": maker,
         "build_workflow": build_workflow, "cli_agent": cli_agent, "manual": manual, "declares": declares, "rv_done": rv_done, "rv_dirty": rv_dirty, "ra_first": ra_first, "with_files": with_files, "in_open": in_open, "in_replied": in_replied,
@@ -1029,7 +1056,8 @@ def rules(root, claims_file):
 
 
 if __name__ == "__main__":
-    {"seed": lambda: seed(sys.argv[2], disputed=sys.argv[3:] == ["disputed"]),
+    {"seed": lambda: seed(sys.argv[2], disputed=sys.argv[3:] == ["disputed"],
+                          closing=sys.argv[3:] == ["closing"]),
      "seed-managed": lambda: seed_managed(sys.argv[2], sys.argv[3:] == ["unedited"]),
      "run": lambda: run(sys.argv[2], sys.argv[3]),
      "rules": lambda: rules(sys.argv[2], sys.argv[3])}[sys.argv[1]]()
