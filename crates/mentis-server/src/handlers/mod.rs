@@ -32,6 +32,7 @@ mod worker;
 mod record_post;
 mod working;
 mod owed;
+pub mod work;
 
 pub use crate::pressure::READ_PATIENCE;
 
@@ -48,6 +49,10 @@ pub const ROUTES: &[Route] = &[
     record_post::CONVERSATION_TURNS_COMPAT,
     record_post::CONVERSATION_PARTICIPANTS,
     record_post::CONVERSATION_PARTICIPANTS_COMPAT,
+    record_post::FLUID_POST_COMMAND,
+    record_post::FLUID_POST_COMMAND_COMPAT,
+    record_post::FLUID_REACTION_WITHDRAW,
+    record_post::FLUID_REACTION_WITHDRAW_COMPAT,
     static_files::ROUTE,
     window::POSTS,
     window::CONVERSATION,
@@ -96,6 +101,7 @@ pub const ROUTES: &[Route] = &[
     working::ACTIVITY,
     capacity::ROUTE,
     owed::ROUTE,
+    work::ROUTE,
     source::PLAN,
     source::SWEEP,
     source::REVISE_SWEEP,

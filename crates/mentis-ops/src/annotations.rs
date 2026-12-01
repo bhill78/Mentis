@@ -776,7 +776,18 @@ pub(crate) fn anchor_views(
     Ok(out)
 }
 
-/// The dedicated `GET /api/conversations/<id>/origin` read. It resolves only the one
+/// `anchors.view(cv, aid)` of one anchor; `None` where Python refuses the ref.
+pub fn anchor_view(scope: &mut dyn ReadScope, aid: &str) -> Result<Option<Py>, OpError> {
+    let Some(keys) = anchor_views(scope, &[aid])?.remove(aid) else {
+        return Ok(None);
+    };
+    Ok(keys?
+        .into_iter()
+        .find(|(key, value)| key == "anchor_view" && !matches!(value, Py::None))
+        .map(|(_, view)| view))
+}
+
+/// The dedicated `GET /api/conversations/<id>/origin` read.It resolves only the one
 /// `opened-from` lineage and the named anchor, Turn and parent Conversation; no parent history is
 /// reached. `anchor_views` is the one source/excerpt/deletion reading shared with anchor parts.
 #[derive(Clone, Copy, Debug, Default)]

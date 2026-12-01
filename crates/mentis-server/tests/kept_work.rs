@@ -12,7 +12,7 @@ use mentis_record::{Brain, BrainOpener, ReadClass, RecordReader};
 use mentis_server::work_items::KeptItems;
 use serde_json::Value as Json;
 
-const TRANSITIONS: [&str; 24] = [
+const TRANSITIONS: [&str; 30] = [
     "request",
     "reply",
     "run_started",
@@ -37,6 +37,12 @@ const TRANSITIONS: [&str; 24] = [
     "turn_deleted",
     "conversation_renamed",
     "owner_followed",
+    "returned_artifact",
+    "attached",
+    "claimed_results",
+    "picked_up",
+    "carried",
+    "follow_up",
 ];
 
 fn side(args: &[&str]) -> String {
@@ -181,6 +187,74 @@ fn op_is_pythons(
     (replied, compared)
 }
 
+/// `availability_checked_at` says when the answer was made: the same field, either side.
+fn timeless(body: &str) -> String {
+    let key = "\"availability_checked_at\": \"";
+    let mut out = String::new();
+    let mut rest = body;
+    while let Some(at) = rest.find(key) {
+        out.push_str(&rest[..at + key.len()]);
+        rest = &rest[at + key.len()..];
+        rest = &rest[rest.find('"').unwrap_or(0)..];
+        out.push_str("WHEN");
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `GET /api/work` for the owner from the kept model, beside Python's route answer (`wo.overview`
+/// then `result_destinations.overview`), for every query the side asks. Python's where a page cites
+/// With no run observation, Python's where an item in scope has a run no end names. Returns
+/// (answers compared, ones with results, ones citing records).
+fn api_work_is_pythons(
+    dir: &std::path::Path,
+    kept: &CurrentWork,
+    runtime: Option<&std::path::Path>,
+    why: &str,
+) -> (usize, usize, usize) {
+    let dir_text = dir.to_string_lossy().into_owned();
+    let path_text = runtime.map(|p| p.to_string_lossy().into_owned());
+    let mut asked = vec!["work", dir_text.as_str()];
+    if let Some(path) = path_text.as_deref() {
+        asked.extend(["--runtime", path]);
+    }
+    let said: serde_json::Map<String, Json> = serde_json::from_str(&side(&asked)).unwrap();
+    let brain = Brain::open(dir).unwrap();
+    let (mut compared, mut with_results, mut with_records) = (0, 0, 0);
+    for (query, python) in said {
+        let python = python.as_str().unwrap();
+        match mentis_server::handlers::work::work_json(&brain, kept, dir, &query) {
+            Some(rust) => {
+                assert_eq!(timeless(&rust), timeless(python), "{why}: /api/work?{query}");
+                compared += 1;
+                if python.contains("\"returned-by-run\"") || python.contains("\"attached-to-turn\"") {
+                    with_results += 1;
+                }
+                if python.contains("\"inspection\"") {
+                    with_records += 1;
+                }
+            }
+            None => {
+                let cid = query
+                    .split('&')
+                    .find_map(|kv| kv.strip_prefix("conversation="))
+                    .unwrap_or("");
+                let moving = runtime.is_none()
+                    && kept.with(|m| {
+                        let m = m.unwrap();
+                        m.trunks.in_order().any(|t| {
+                            (cid.is_empty() || t.conversation.as_deref() == Some(cid))
+                                && m.items.get(&t.id).is_some_and(|p| p.moves)
+                        })
+                    });
+                assert!(moving, "{why}: /api/work?{query} forwarded: {python:.300}");
+            }
+        }
+    }
+    println!("  {why}: /api/work {compared} answered, {with_records} citing records");
+    (compared, with_results, with_records)
+}
+
 fn run(seed: u64, observed: bool) {
     let dir = support::changed_seed(
         env!("CARGO_TARGET_TMPDIR").as_ref(),
@@ -212,6 +286,7 @@ fn run(seed: u64, observed: bool) {
     let mut done = Vec::new();
     let mut answered = 0;
     let mut saw_replied = false;
+    let (mut work_answers, mut work_results, mut work_records) = (0, 0, 0);
     for (n, name) in order(seed, 20).into_iter().enumerate() {
         if side(&["step", &brain_dir, &state, &seed_text, name]).trim() != "true" {
             continue;
@@ -235,15 +310,30 @@ fn run(seed: u64, observed: bool) {
             })
         });
         assert!(differ.is_empty(), "step {n} {name}: {differ:?}");
-        if n % 5 == 0 {
+        if n % 3 == 0 {
             let (replied, n) = op_is_pythons(&dir, &kept, runtime, &format!("step {n} {name}"));
             answered += n;
             saw_replied |= replied;
+            let (w, r, c) = api_work_is_pythons(&dir, &kept, runtime, &format!("step {n}"));
+            work_answers += w;
+            work_results += r;
+            work_records += c;
         }
     }
     let (replied, last) = op_is_pythons(&dir, &kept, runtime, "last");
     answered += last;
     saw_replied |= replied;
+    let (w, r, c) = api_work_is_pythons(&dir, &kept, runtime, "last");
+    work_answers += w;
+    work_results += r;
+    work_records += c;
+    let (with_results, with_records) = (work_results, work_records);
+    println!(
+        "/api/work: {work_answers} answers compared, {with_results} with results, {with_records}          citing records"
+    );
+    assert!(work_answers > 10, "/api/work answers compared: {work_answers}");
+    assert!(with_results > 0, "/api/work answers with results compared: {with_results}");
+    assert!(with_records > 0, "/api/work answers citing records compared: {with_records}");
     assert!(answered > 10, "answers compared: {answered}");
     assert!(saw_replied, "an item the owner has since replied past was compared");
     assert_eq!(
@@ -286,10 +376,57 @@ fn run(seed: u64, observed: bool) {
 
 #[test]
 fn kept_items_are_a_fresh_build_after_every_transition_and_pythons() {
-    run(5, false);
+    run(6, false);
 }
 
 #[test]
 fn kept_items_follow_what_is_observed_of_runs_and_answer_as_python() {
     run(9, true);
+}
+
+/// How long the kept current work takes to build on R1's master Brain copy, and to answer
+/// `/api/work` for its busiest Conversation -- in whatever profile it runs (`--release` for the
+/// numbers that matter). Reads the copy `door_query_plans` leaves in `CARGO_TARGET_TMPDIR`.
+#[test]
+#[ignore = "timing: run door_query_plans first, then this with --release --ignored"]
+fn the_kept_build_on_the_brain_copy_is_timed() {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("door-plans-brain");
+    let brain = Brain::open(&dir).expect("door_query_plans' Brain copy");
+    let kept = CurrentWork::new();
+    let observe: mentis_server::work_items::Observer = std::sync::Arc::new(|| {
+        mentis_server::work_items::observed_from_json(
+            &serde_json::json!({"runs": {}, "instances": {}, "why_not": null}),
+        )
+    });
+    let items = KeptItems::observing(dir.clone(), observe);
+    items.set_deployed((None, Some("an installed build, not a checkout".into())));
+    kept.set_projector(items);
+    let started = std::time::Instant::now();
+    kept.refresh(&brain).unwrap();
+    let built = started.elapsed();
+    let (n, obligations) = kept.with(|m| {
+        let m = m.unwrap();
+        (m.items.len(), m.obligations.len())
+    });
+    let busiest = kept.with(|m| {
+        let m = m.unwrap();
+        let mut by: std::collections::BTreeMap<String, usize> = Default::default();
+        for t in m.trunks.in_order() {
+            if let Some(c) = &t.conversation {
+                *by.entry(c.clone()).or_default() += 1;
+            }
+        }
+        by.into_iter().max_by_key(|(_, n)| *n).map(|(c, _)| c).unwrap_or_default()
+    });
+    let asked = std::time::Instant::now();
+    let got = mentis_server::handlers::work::work_json(&brain, &kept, &dir, &format!("conversation={busiest}"));
+    let answered = asked.elapsed();
+    let again = std::time::Instant::now();
+    kept.refresh(&brain).unwrap();
+    let idle = again.elapsed();
+    println!(
+        "kept build: {n} items + {obligations} obligations in {built:?}; /api/work?conversation= \
+         ({}) in {answered:?}; an update with nothing new in {idle:?}",
+        got.map_or("forwarded".into(), |b| format!("{} bytes", b.len()))
+    );
 }

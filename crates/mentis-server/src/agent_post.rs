@@ -35,6 +35,8 @@ use crate::agent_post_reply::{self as reply, Plan, Said};
 use crate::artifacts::{R, Rec, Stop, fwd, py_repr, standings, text_col};
 use crate::mars::handoff::CallerSaid;
 use crate::mars::{NodeOffer, admission, auth, model, quota, selection};
+use crate::outcomes::strip;
+use crate::pypath;
 use crate::resumption;
 use crate::turns::{CONTRIBUTION, IN_CONVERSATION, definition, links_from, owner};
 
@@ -380,11 +382,16 @@ fn strings(value: Option<&Json>) -> Option<Vec<String>> {
 /// The inline references a part may be, beside text.
 const REFERENCES: [&str; 4] = ["topic", "turn", "conversation", "acquired"];
 
-/// One content part this module records as sent: text, or an inline reference by id. Staged bytes,
-/// objects and anchors are Python's to check.
+/// One content part this module records as sent: text, an inline reference by id, or an anchor
+/// (`anchors::check_parts`). Staged bytes and objects are Python's to check.
 fn part(value: &Json) -> Option<Py> {
     let object = value.as_object()?;
     let kind = object.get("type")?.as_str()?;
+    if kind == "anchor" {
+        let anchor = object.get("ref")?.as_str()?;
+        return (object.len() == 2 && !anchor.starts_with("staged:"))
+            .then(|| dict([("type", Py::str("anchor")), ("ref", Py::str(anchor))]));
+    }
     let text = object.get("text")?.as_str()?;
     if kind == "text" {
         return (object.len() == 2)
@@ -1101,33 +1108,34 @@ impl Planned {
     }
 }
 
-fn is_abs_path(s: &str) -> bool {
-    let s = s.trim();
-    s.starts_with('/')
-        || s.starts_with('\\')
-        || (s.len() >= 3
-            && s.as_bytes()[1] == b':'
-            && (s.as_bytes()[2] == b'/' || s.as_bytes()[2] == b'\\'))
-}
-
-fn normpath(p: &str) -> String {
-    let is_abs = p.starts_with('/') || p.starts_with('\\');
-    let mut parts: Vec<&str> = Vec::new();
-    for part in p.split(['/', '\\']) {
-        match part {
-            "" | "." => continue,
-            ".." => {
-                parts.pop();
-            }
-            other => parts.push(other),
-        }
+/// The directory a spec's `repository` declares, as `post` records it: this platform's
+/// `os.path.isabs` and `os.path.normpath` of the named path, stripped as `str.strip` strips.
+/// A Mark IV `base` is recorded as said. `Err` is the refusal's words.
+fn repository(raw: &Py) -> Result<Py, &'static str> {
+    const NAMES_ITS_DIRECTORY: &str =
+        "a repository request names its directory: {\"repository\": {\"path\": \"<directory>\"}}";
+    let (path, base) = match raw {
+        Py::Dict(_) => (
+            raw.get("path").and_then(Py::as_str),
+            raw.get("base").and_then(Py::as_str),
+        ),
+        Py::Str(path) => (Some(path.as_str()), None),
+        _ => return Err(NAMES_ITS_DIRECTORY),
+    };
+    fn said(text: Option<&str>) -> Option<&str> {
+        text.map(strip).filter(|text| !text.is_empty())
     }
-    if is_abs {
-        format!("/{}", parts.join("/"))
-    } else if parts.is_empty() {
-        ".".into()
+    if let Some(path) = said(path) {
+        if !pypath::isabs(path) {
+            return Err(
+                "a repository is an absolute directory: {\"repository\": {\"path\": \"<directory>\"}}",
+            );
+        }
+        Ok(dict([("path", Py::str(pypath::normpath(path)))]))
+    } else if let Some(base) = said(base) {
+        Ok(dict([("base", Py::str(base))]))
     } else {
-        parts.join("/")
+        Err(NAMES_ITS_DIRECTORY)
     }
 }
 
@@ -1233,48 +1241,12 @@ fn planned(
         Ok(plan) => plan,
         Err(refusal) => return refused(refusal),
     };
-    let planned_repo = if let Some(repo_raw) = &spec.repository {
-        match repo_raw {
-            Py::Dict(_) => {
-                let path = repo_raw.get("path").and_then(Py::as_str);
-                let base = repo_raw.get("base").and_then(Py::as_str);
-                if let Some(path) = path.filter(|p| !p.trim().is_empty()) {
-                    let trimmed = path.trim();
-                    if !is_abs_path(trimmed) {
-                        return refused(dict([(
-                            "error",
-                            Py::str("a repository is an absolute directory: {\"repository\": {\"path\": \"<directory>\"}}"),
-                        )]));
-                    }
-                    Some(dict([("path", Py::str(normpath(trimmed)))]))
-                } else if let Some(base) = base.filter(|b| !b.trim().is_empty()) {
-                    Some(dict([("base", Py::str(base.trim()))]))
-                } else {
-                    return refused(dict([(
-                        "error",
-                        Py::str("a repository request names its directory: {\"repository\": {\"path\": \"<directory>\"}}"),
-                    )]));
-                }
-            }
-            Py::Str(path) if !path.trim().is_empty() => {
-                let trimmed = path.trim();
-                if !is_abs_path(trimmed) {
-                    return refused(dict([(
-                        "error",
-                        Py::str("a repository is an absolute directory: {\"repository\": {\"path\": \"<directory>\"}}"),
-                    )]));
-                }
-                Some(dict([("path", Py::str(normpath(trimmed)))]))
-            }
-            _ => {
-                return refused(dict([(
-                    "error",
-                    Py::str("a repository request names its directory: {\"repository\": {\"path\": \"<directory>\"}}"),
-                )]));
-            }
-        }
-    } else {
-        None
+    let planned_repo = match &spec.repository {
+        Some(raw) => match repository(raw) {
+            Ok(repository) => Some(repository),
+            Err(words) => return refused(dict([("error", Py::str(words))])),
+        },
+        None => None,
     };
     let follow_up = match spec.follow_up.as_ref().map(follow_up_value) {
         Some(Err(words)) => return refused(dict([("error", Py::str(words))])),
@@ -1573,7 +1545,14 @@ fn owe(
             },
         },
     };
-    let replied = match asked.replies_to.as_deref() {
+    let replied_to = match asked.replies_to.as_deref() {
+        Some(to) => Some(to.to_owned()),
+        None => links_from(rec, turn, REPLIES_TO)?
+            .into_iter()
+            .next()
+            .map(|(_, to)| to),
+    };
+    let replied = match replied_to.as_deref() {
         Some(to) => reply::in_reply_to(rec, to)?,
         None => None,
     };
@@ -1658,6 +1637,88 @@ fn owe(
         )?;
     }
     Ok(Ok(expectation))
+}
+
+/// `owe` for `posting.address` when `action` is `ask-participant`: an existing Turn addressed to
+/// one Participant with no reply continuation.
+pub(crate) fn owe_addressed(
+    rec: &mut Rec<'_, '_>,
+    world: &mut World<'_>,
+    conversation: &str,
+    turn: &str,
+    author: &str,
+    participant: &str,
+    because: Option<String>,
+) -> R<Result<String, ()>> {
+    let asked = Asked {
+        conversation: conversation.to_owned(),
+        author: author.to_owned(),
+        parts: Vec::new(),
+        addressed_to: Vec::new(),
+        replies_to: None,
+        topics: Vec::new(),
+        because,
+        text: None,
+        specs: Vec::new(),
+        action: Action::AskParticipant,
+        chose: None,
+        op: None,
+        request: Py::None,
+    };
+    let spec = Spec {
+        participant: participant.to_owned(),
+        runtime: None,
+        node: None,
+        model: None,
+        effort: None,
+        persona: None,
+        coordinate: false,
+        authority: None,
+        follow_up: None,
+        consent: None,
+        governed: None,
+        solution: None,
+        reasoning: None,
+        difficulty: None,
+        relation: None,
+        relation_ref: None,
+        exploratory: None,
+        done_when: None,
+        scope: None,
+        requires: Vec::new(),
+        activity: None,
+        advisory_tier: None,
+        authority_sensitive: None,
+        execution_mode: None,
+        execution_mode_ack: None,
+        repository: None,
+        reach: None,
+    };
+    let by_owner = owner(rec)?.as_deref() == Some(author);
+    let plan = match reply::plan(
+        rec,
+        participant,
+        Said {
+            coordinate: false,
+            authority: None,
+            permissions: false,
+        },
+        author,
+        None,
+    )? {
+        Ok(plan) => plan,
+        Err(_) => return fwd("address continuation refusal"),
+    };
+    let planned = Planned {
+        plan,
+        follow_up: None,
+        consent: None,
+        execution_mode: None,
+        repository: None,
+        requirements: None,
+        warnings: Vec::new(),
+    };
+    owe(rec, world, &asked, &spec, &planned, turn, by_owner)
 }
 
 /// What an `ask-mentis` post said, judged before anything is written.
@@ -1885,7 +1946,14 @@ fn ask_mentis(
 ) -> R<Carried> {
     let cid = asked.conversation.as_str();
     rec.forget();
-    let replied = match asked.replies_to.as_deref() {
+    let replied_to = match asked.replies_to.as_deref() {
+        Some(to) => Some(to.to_owned()),
+        None => links_from(rec, turn, REPLIES_TO)?
+            .into_iter()
+            .next()
+            .map(|(_, to)| to),
+    };
+    let replied = match replied_to.as_deref() {
         Some(to) => reply::in_reply_to(rec, to)?,
         None => None,
     };
@@ -2070,7 +2138,11 @@ fn ask_mentis(
     })
 }
 
-fn decide(rec: &mut Rec<'_, '_>, asked: &Asked, world: &mut World<'_>) -> R<Decision> {
+pub(crate) fn decide(
+    rec: &mut Rec<'_, '_>,
+    asked: &Asked,
+    world: &mut World<'_>,
+) -> R<Decision> {
     let cid = asked.conversation.as_str();
     if !found(rec, CONVERSATION_ENTRY, &[Param::Text(cid)])? {
         return Ok(Decision::Refused {
@@ -2149,18 +2221,6 @@ fn decide(rec: &mut Rec<'_, '_>, asked: &Asked, world: &mut World<'_>) -> R<Deci
         if !turn {
             return fwd("a reply to something that isn't a Turn");
         }
-        if rec.presented(to)?.is_none_or(|now| now.deleted) {
-            return fwd("a reply to deleted material");
-        }
-    }
-    // Nothing new is built on a deleted Turn: referring to one is new use of it.
-    for part in &asked.parts {
-        if part.get("type").and_then(Py::as_str) == Some("turn")
-            && let Some(to) = part.get("ref").and_then(Py::as_str)
-            && rec.presented(to)?.is_some_and(|now| now.deleted)
-        {
-            return fwd("a reference to deleted material");
-        }
     }
     let unaddressed = match &asked.action {
         Action::AskMentis(said) => match intake_plan(rec, asked, said)? {
@@ -2209,6 +2269,24 @@ fn decide(rec: &mut Rec<'_, '_>, asked: &Asked, world: &mut World<'_>) -> R<Deci
         }
         None => None,
     };
+    // Nothing new is built on a deleted Turn (`posting.post`): replying to it, or naming it as a
+    // reference, would use it as new provenance.
+    let mut used = vec![asked.replies_to.as_deref()];
+    used.extend(
+        asked
+            .parts
+            .iter()
+            .filter(|part| part.get("type").and_then(Py::as_str) == Some("turn"))
+            .map(|part| part.get("ref").and_then(Py::as_str)),
+    );
+    if let Some(body) = crate::versions::inert_refusal(rec, &used)? {
+        return Ok(refusal(body));
+    }
+    if let Some(body) =
+        crate::anchors::check_parts(rec, cid, &asked.parts, asked.replies_to.as_deref())?
+    {
+        return Ok(refusal(body));
+    }
     let mut writable = vec![cid];
     writable.extend(asked.replies_to.as_deref());
     rec.tx.ensure_writable(&writable)?;

@@ -243,7 +243,7 @@ fn who(participant: &str, extra: Value) -> Value {
     Value::Object(spec)
 }
 
-fn steps(ids: &Value) -> Vec<Value> {
+fn steps(ids: &Value) -> Vec<(Value, Value)> {
     let s = |k: &str| ids[k].as_str().unwrap().to_owned();
     let (owner, c1) = (s("owner"), s("c1"));
     let one = |name: &str, extra: Value| json!([who(&s(name), extra)]);
@@ -379,7 +379,7 @@ fn steps(ids: &Value) -> Vec<Value> {
     unaddressed(ids, &mut out);
     recorded(ids, &mut out);
     choices(ids, &mut out);
-    numbered(out)
+    out
 }
 
 /// Answers, withdrawals and their refusals: forms that close and resume work, questions asked
@@ -529,6 +529,43 @@ fn recorded(ids: &Value, out: &mut Vec<(Value, Value)>) {
         {"type": "turn", "ref": s("done_result"), "text": "#9"}
     ]);
     out.push((referring, json!({})));
+}
+
+/// Replies and references to deleted material, and anchor parts: refused and recorded in Python's
+/// words.
+fn quoting(ids: &Value, out: &mut Vec<(Value, Value)>) {
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let (owner, c1, c4) = (s("owner"), s("c1"), s("c4"));
+    let anchor = |k: &str| json!({"type": "anchor", "ref": s(k)});
+    let words = json!({"type": "text", "text": "about that"});
+    let gone = json!({"type": "turn", "ref": s("gone"), "text": "#gone"});
+    let steps = [
+        ("q1", &c1, json!({"replies_to": s("gone")})),
+        ("q2", &c1, json!({"parts": [words, gone]})),
+        ("q3", &c1, json!({"replies_to": s("quoted"),
+              "parts": [anchor("quoted_anchor"), words]})),
+        ("q3", &c1, json!({"replies_to": s("quoted"),
+              "parts": [anchor("quoted_anchor"), words]})),
+        ("q4", &c1, json!({"replies_to": s("silent"),
+              "parts": [anchor("quoted_anchor"), words]})),
+        ("q5", &c4, json!({"replies_to": s("quoted"),
+              "parts": [anchor("quoted_anchor"), words]})),
+        ("q6", &c4, json!({"replies_to": s("linked"),
+              "parts": [anchor("linked_anchor"), words]})),
+        ("q7", &c1, json!({"parts": [anchor("quoted_anchor"), words]})),
+        ("q8", &c1, json!({"replies_to": s("quoted"),
+              "parts": [anchor("quoted_anchor"), anchor("linked_anchor")]})),
+        ("q9", &c1, json!({"replies_to": s("quoted"),
+              "parts": [{"type": "anchor", "ref": s("quoted")}, words]})),
+        ("q10", &c1, json!({"replies_to": s("quoted"),
+              "parts": [{"type": "anchor", "ref": "ent-000000000000"}]})),
+        ("q11", &c1, json!({"parts": [anchor("gone_anchor"), words], "replies_to": s("quoted")})),
+        ("q12", &c1, json!({"replies_to": s("gone"),
+              "parts": [anchor("gone_anchor"), words]})),
+    ];
+    for (op, conversation, extra) in steps {
+        out.push((note(conversation, &owner, op, extra), json!({})));
+    }
 }
 
 /// Each step with its moment and the ids it may mint.
@@ -779,6 +816,45 @@ fn execution_and_workspace(ids: &Value, out: &mut Vec<(Value, Value)>) {
             "coach",
             json!({"execution_mode": "sandboxed"}),
         ),
+        // A directory is recorded as this platform's `os.path` writes it: each of these is
+        // judged and normalised differently by `ntpath` and `posixpath`.
+        (
+            "ew17",
+            None,
+            "coach",
+            json!({"repository": {"path": " \t/work//mentis/./src/../docs/ \u{1f}"}}),
+        ),
+        (
+            "ew18",
+            None,
+            "coach",
+            json!({"repository": "C:/Work/Mentis\\..\\MARS\\."}),
+        ),
+        (
+            "ew19",
+            None,
+            "coach",
+            json!({"repository": {"path": "\\\\server\\share\\a\\..\\b\\"}}),
+        ),
+        (
+            "ew20",
+            None,
+            "coach",
+            json!({"repository": {"path": "C:relative"}}),
+        ),
+        ("ew21", None, "coach", json!({"repository": "//host/share"})),
+        (
+            "ew22",
+            None,
+            "coach",
+            json!({"repository": {"path": "\\rooted\\..\\.."}}),
+        ),
+        (
+            "ew23",
+            None,
+            "coach",
+            json!({"repository": {"path": "  ", "base": " mentis-base "}}),
+        ),
     ];
     for (op, to, carrier, extra) in said {
         let dispatch = json!([who(&s(carrier), extra)]);
@@ -845,11 +921,25 @@ fn requirements(ids: &Value, out: &mut Vec<(Value, Value)>) {
 
 #[test]
 fn an_agent_post_is_recorded_as_python_s_door_records_it() {
-    let (base, ids) = seeded("parity");
+    let (base, mut ids) = seeded("parity");
+    let of = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let quoted: Value = serde_json::from_str(&side(&[
+        "quoted",
+        base.to_str().unwrap(),
+        &of("owner"),
+        &of("c1"),
+        &of("c4"),
+    ]))
+    .unwrap();
+    for (key, value) in quoted.as_object().unwrap() {
+        ids[key] = value.clone();
+    }
     let (a, b) = (base.with_file_name("python"), base.with_file_name("rust"));
     copy(&base, &a);
     copy(&base, &b);
-    let steps = steps(&ids);
+    let mut bodies = steps(&ids);
+    quoting(&ids, &mut bodies);
+    let steps = numbered(bodies);
     let file = base.with_file_name("steps.json");
     std::fs::write(&file, Value::from(steps.clone()).to_string()).unwrap();
     let python_says: Vec<Value> =
@@ -1098,8 +1188,12 @@ fn what_an_agent_post_forwards_writes_nothing() {
 fn agent_post_cost_is_independent_of_tenfold_unrelated_history() {
     let (base, ids) = seeded("tenfold");
     let s = |k: &str| ids[k].as_str().unwrap().to_owned();
-    let time = |phase: &str| {
-        let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    // Both phases start from the seeded Brain, one of them grown: the posts a phase makes are its
+    // Conversations' own history, which this guard doesn't ask about.
+    let larger = base.with_file_name("larger");
+    copy(&base, &larger);
+    let time = |brain: &Path, phase: &str| {
+        let (writer, task) = Writer::open(brain, WriterConfig::default()).unwrap();
         // The writer's SQLite instructions, triggers and the search index's included: a count
         // that a walk of unrelated history raises, however fast the machine.
         let steps = Arc::new(AtomicU64::new(0));
@@ -1139,7 +1233,7 @@ fn agent_post_cost_is_independent_of_tenfold_unrelated_history() {
                     "ids": (0..24).map(|i| format!("{key}-{n}-{i}")).collect::<Vec<_>>()});
                 let before = steps.load(Ordering::Relaxed);
                 let started = Instant::now();
-                let said = decide(&writer, &base, &step, Some(offers(&step["judge"]))).unwrap();
+                let said = decide(&writer, brain, &step, Some(offers(&step["judge"]))).unwrap();
                 took += started.elapsed();
                 spent += steps.load(Ordering::Relaxed) - before;
                 assert!(matches!(said, Decision::Posted(_)), "{said:?}");
@@ -1152,15 +1246,15 @@ fn agent_post_cost_is_independent_of_tenfold_unrelated_history() {
         task.join();
         (best, least)
     };
-    let (small, small_steps) = time("small");
+    let (small, small_steps) = time(&base, "small");
     let mut grow = python();
     grow.arg(repo_root().join("crates/mentis-server/tests/support/object_reads_side.py"))
         .arg("grow-unrelated")
-        .arg(&base)
+        .arg(&larger)
         .arg("2000");
     let grown: Value = serde_json::from_str(&ran(grow)).unwrap();
     assert_eq!(grown["turns"], 2_000);
-    let (large, large_steps) = time("large");
+    let (large, large_steps) = time(&larger, "large");
     eprintln!(
         "agent post over +2000 unrelated Turns: {small:?} -> {large:?},          {small_steps} -> {large_steps} instructions"
     );

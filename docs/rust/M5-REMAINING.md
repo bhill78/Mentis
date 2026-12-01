@@ -53,30 +53,32 @@ Native target shapes, in order (each richer element stays a compat forward until
    recovery questions (they dispatch pursued findings or retries), and answers to a run's
    permission question (a live run waits on them: M4's permission seam).
 
-### 1.2 The production posting door (mandatory)
+### 1.2 The production posting door — done
 
-`POST /api/conversations/<id>/turns` has no Rust route at all; every post through it forwards.
-It is the same `posting.post` operation behind another door, so it lands with §1.1, not as separate
-work.
+`POST /api/conversations/<id>/turns` is native for the shapes §1.1 owns (routes
+`conversation-turns[-compat]`, batch `62481698`, which also took `execution_mode`, `repository`,
+`reach` and stated requirements on a spec; item 3 above is read with that).
 
 ### 1.3 Richer post bodies (mandatory)
 
-Text and inline references by id (`topic`, `turn`, `conversation`, `acquired`), `addressed_to`,
-`topics` and `because` are native. Still forwarding: staged artifact submissions
-(`artifacts.staged_parts`/`submit_staged`), anchor parts (`anchors.check_parts`), object
-references (`objectref.refusal`), a reply or reference to deleted material (Python's refusal
-words), and a post carrying a worker grant (Python observes which run wrote it). Anchors and
-inert/version refusals are record reads that exist in Rust for the read side; staged submissions
-attach to the artifacts family.
+Text, inline references by id (`topic`, `turn`, `conversation`, `acquired`), anchor parts
+(`anchors.check_parts`: an anchored reply, or the opening Turn of a dive), `addressed_to`, `topics`
+and `because` are native, and a reply or reference to deleted material is refused in Python's words
+(`versions.inert_refusal`). Still forwarding: staged artifact submissions
+(`artifacts.staged_parts`/`submit_staged`), object references (`objectref.refusal`), a reply to
+something that isn't a Turn, and a post carrying a worker grant (Python observes which run wrote
+it). Staged submissions attach to the artifacts family.
 
-### 1.4 Fluid post commands (mandatory)
+### 1.4 Fluid post commands — done (`M5-fluid-commands.md`)
 
-`POST /fluid/api/posts/<id>/address` (late addressing and `ask-participant` on an existing Turn),
-`.../edit`, `.../delete`, `.../topics`, `.../unfile`, `.../move`, `.../reactions`,
-`.../comments` (anchored replies), `.../deep-dives` and `DELETE /fluid/api/reactions/<id>` are
-Python-only routes (`mentis/fluid/commands.py`). The `anchor`/`react` *worker ops* are native
-(`conversation_interactions`); the owner-facing routes are not. `POST /fluid/api/requests` (managed
-Magnet requests) is the M6/M4 managed door, not M5.
+`POST /fluid/api/posts/<id>/address`, `/edit`, `/delete`, `/topics`, `/unfile`, `/move`,
+`/reactions`, `/comments`, `/deep-dives` and `/fluid/api/reactions/<id>/withdraw` are native, on the
+one implementation the agent ops `anchor`/`react`/`deep_dive` use (`anchors.rs`, `versions.rs`).
+Still forwarding (listed in that document): Magnet/managed comments and addressing (M4/M6's managed
+door), an `address` continuation refusal, and Python's exception paths. `POST /fluid/api/requests`
+(managed Magnet requests) is the M6/M4 managed door, not M5. The other `/fluid/api/` POSTs
+(Conversations, arrangements, workspaces, response sets) are not post commands and are listed by
+their own rows.
 
 ## 2. Conversation and Turn reads — MANDATORY CORE seams
 

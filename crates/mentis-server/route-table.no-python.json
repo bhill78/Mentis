@@ -52,6 +52,7 @@
     {"id": "activity", "method": "GET", "path": "/api/activity", "owner": "rust"},
     {"id": "capacity", "method": "GET", "path": "/api/capacity", "owner": "rust"},
     {"id": "owed", "method": "GET", "path": "/api/owed", "owner": "rust"},
+    {"id": "work", "method": "GET", "path": "/api/work", "owner": "rust"},
     {"id": "source-plan", "method": "POST", "path": "/api/sources/plan", "owner": "rust"},
     {"id": "source-sweep", "method": "POST", "path": "/api/sources/sweep", "owner": "rust"},
     {"id": "source-revise-sweep", "method": "POST", "path": "/api/sources/revise-scope", "owner": "rust"},
@@ -88,6 +89,8 @@
     {"id": "governance-arrive", "method": "POST", "path": "/api/governance/arrive", "owner": "rust", "python_handler": false},
     {"id": "brain-identity", "method": "GET", "path": "/api/brain", "owner": "rust"},
     {"id": "record-only-post", "method": "POST", "path": "/fluid/api/posts", "owner": "rust", "python_handler": false},
+    {"id": "fluid-post-command", "method": "POST", "path": "/fluid/api/posts/{}/{}", "owner": "rust", "python_handler": false},
+    {"id": "fluid-reaction-withdraw", "method": "POST", "path": "/fluid/api/reactions/{}/withdraw", "owner": "rust", "python_handler": false},
     {"id": "python-capability-host-api", "method": "*", "path": "/api/*", "owner": "unavailable"},
     {"id": "python-capability-host-fluid", "method": "*", "path": "/fluid/api/*", "owner": "unavailable"},
     {"id": "static", "method": "GET", "path": "*", "owner": "rust"}

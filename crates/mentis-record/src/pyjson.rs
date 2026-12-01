@@ -133,6 +133,45 @@ impl Py {
     }
 }
 
+/// `json.dumps(value, separators=(",", ":"), sort_keys=sort_keys)`: ASCII-escaped like
+/// [`Py::dumps`], without the spaces.
+pub fn dumps_compact(value: &Py, sort_keys: bool) -> String {
+    fn go(value: &Py, sort_keys: bool, out: &mut String) {
+        match value {
+            Py::List(items) => {
+                out.push('[');
+                for (at, item) in items.iter().enumerate() {
+                    if at > 0 {
+                        out.push(',');
+                    }
+                    go(item, sort_keys, out);
+                }
+                out.push(']');
+            }
+            Py::Dict(items) => {
+                let mut fields: Vec<&(String, Py)> = items.iter().collect();
+                if sort_keys {
+                    fields.sort_by(|a, b| a.0.cmp(&b.0));
+                }
+                out.push('{');
+                for (at, (key, item)) in fields.into_iter().enumerate() {
+                    if at > 0 {
+                        out.push(',');
+                    }
+                    write_string(key, out);
+                    out.push(':');
+                    go(item, sort_keys, out);
+                }
+                out.push('}');
+            }
+            other => other.write(out),
+        }
+    }
+    let mut out = String::new();
+    go(value, sort_keys, &mut out);
+    out
+}
+
 /// A `dict` from a literal list of fields.
 pub fn dict<const N: usize>(fields: [(&str, Py); N]) -> Py {
     Py::Dict(

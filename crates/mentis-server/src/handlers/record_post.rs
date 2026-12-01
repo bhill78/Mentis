@@ -47,6 +47,34 @@ pub const CONVERSATION_PARTICIPANTS_COMPAT: Route = Route {
     answer,
 };
 
+/// Fluid's post commands (`POST /fluid/api/posts/{}/{}`) in the Python-free core.
+pub const FLUID_POST_COMMAND: Route = Route {
+    name: "fluid-post-command",
+    door: Door::FluidPost,
+    answer,
+};
+
+/// Fluid's post commands where unowned shapes forward to Python.
+pub const FLUID_POST_COMMAND_COMPAT: Route = Route {
+    name: "fluid-post-command-compat",
+    door: Door::FluidPost,
+    answer,
+};
+
+/// Fluid's reaction withdrawal (`POST /fluid/api/reactions/{}/withdraw`) in the Python-free core.
+pub const FLUID_REACTION_WITHDRAW: Route = Route {
+    name: "fluid-reaction-withdraw",
+    door: Door::FluidPost,
+    answer,
+};
+
+/// Fluid's reaction withdrawal where unowned shapes forward to Python.
+pub const FLUID_REACTION_WITHDRAW_COMPAT: Route = Route {
+    name: "fluid-reaction-withdraw-compat",
+    door: Door::FluidPost,
+    answer,
+};
+
 fn answer(_context: &Context, _ask: &Ask) -> Reply {
     Reply::NotOwned
 }
