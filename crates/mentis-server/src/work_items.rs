@@ -5,6 +5,7 @@
 //! [`crate::artifacts::Rec::reading`] so it is the same reading `claim_resumption` does.
 
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 mod kept;
 mod results;
@@ -13,7 +14,8 @@ pub(crate) mod project;
 pub use kept::{KeptItems, Observer};
 pub(crate) use kept::front_observed as kept_front_observed;
 
-use mentis_record::ReadScope;
+use mentis_ops::conversation_window::TurnPlaces;
+use mentis_record::{Position, ReadScope};
 use mentis_record::pyjson::{self, Py};
 
 use crate::artifacts::{Act, R, Rec, Stop, fwd};
@@ -53,7 +55,9 @@ pub fn observed_from_json(runtime: &serde_json::Value) -> Observed {
 /// places and current name. Lives for one pass.
 #[derive(Default)]
 pub(crate) struct Ctx {
-    places: std::collections::HashMap<String, mentis_ops::conversation_window::TurnPlaces>,
+    places: std::collections::HashMap<String, Arc<TurnPlaces>>,
+    /// Places read for other items at the same position (`_Ctx` is one pass's in Python).
+    pub(crate) shared: Option<Arc<Places>>,
     names: std::collections::HashMap<String, Py>,
     /// `ctx.stage_git`: this read's questions of git, and whether an item asked any.
     pub(crate) stage_git: crate::work_stage::StageGit,
@@ -61,6 +65,30 @@ pub(crate) struct Ctx {
     pub(crate) relations: Option<std::sync::Arc<mentis_ops::current_work::relations::Relations>>,
     /// What the result indexes read (`structural`'s `deps`).
     pub(crate) result_deps: std::collections::BTreeSet<String>,
+}
+
+/// Each Conversation's Turn places at one position of the record, read once however many items
+/// are projected there: reading them is the whole Conversation, and a Conversation holds many
+/// items. Dropped when the position moves. A place is no part of what an item is projected again
+/// for (a reply is placed by the Turns above it), so sharing it hides no dependency.
+#[derive(Default)]
+pub(crate) struct Places(Mutex<(Position, std::collections::HashMap<String, Arc<TurnPlaces>>)>);
+
+impl Places {
+    fn at(&self, position: Position, conversation: &str) -> Option<Arc<TurnPlaces>> {
+        let held = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        (held.0 == position)
+            .then(|| held.1.get(conversation).cloned())
+            .flatten()
+    }
+
+    fn keep(&self, position: Position, conversation: &str, places: Arc<TurnPlaces>) {
+        let mut held = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if held.0 != position {
+            *held = (position, Default::default());
+        }
+        held.1.insert(conversation.to_owned(), places);
+    }
 }
 
 /// `TITLE_MAX`.
@@ -80,12 +108,27 @@ impl Ctx {
         &mut self,
         rec: &mut Rec<'_, '_>,
         conversation: &str,
-    ) -> R<&mentis_ops::conversation_window::TurnPlaces> {
+    ) -> R<&TurnPlaces> {
         if !self.places.contains_key(conversation) {
             let mut scope = rec.scope();
-            let read = mentis_ops::conversation_window::TurnPlaces::read(&mut scope, conversation)
-                .or_else(|_| fwd("a Conversation's Turns this can't read"))?;
-            self.places.insert(conversation.to_owned(), read);
+            let position = scope.position();
+            let held = self
+                .shared
+                .as_ref()
+                .and_then(|shared| shared.at(position, conversation));
+            let places = match held {
+                Some(held) => held,
+                None => {
+                    let read = TurnPlaces::read(&mut scope, conversation)
+                        .or_else(|_| fwd("a Conversation's Turns this can't read"))?;
+                    let read = Arc::new(read);
+                    if let Some(shared) = &self.shared {
+                        shared.keep(position, conversation, read.clone());
+                    }
+                    read
+                }
+            };
+            self.places.insert(conversation.to_owned(), places);
         }
         Ok(&self.places[conversation])
     }

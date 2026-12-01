@@ -41,6 +41,8 @@ pub struct KeptItems {
     /// The commit the server runs (`stage.deployed_commit()`), once known: work that recorded
     /// commits is Python's until then.
     deployed: std::sync::RwLock<Option<Deployed>>,
+    /// The Turn places the items projected at one position share.
+    places: Arc<super::Places>,
 }
 
 impl KeptItems {
@@ -50,6 +52,7 @@ impl KeptItems {
             root,
             observe: None,
             deployed: std::sync::RwLock::new(None),
+            places: Arc::default(),
         })
     }
 
@@ -59,6 +62,7 @@ impl KeptItems {
             root,
             observe: Some(observe),
             deployed: std::sync::RwLock::new(None),
+            places: Arc::default(),
         })
     }
 
@@ -228,6 +232,7 @@ impl KeptItems {
         let mut ctx = Ctx {
             stage_git: StageGit::new(self.deployed()),
             relations: Some(relations.clone()),
+            shared: Some(self.places.clone()),
             ..Ctx::default()
         };
         let got = (|| -> R<(Py, Option<f64>, Vec<Below>)> {
