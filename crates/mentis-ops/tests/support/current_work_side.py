@@ -225,7 +225,7 @@ def owed(brain):
     who = sorted({s["expected_of"] for s in model.states.values() if s["expected_of"]}
                  | {s["requested_by"] for s in model.states.values() if s["requested_by"]}
                  | {"ent-nobody"})
-    out = {}
+    out = {"trunks": list(model.trunks)}
     for p in who:
         rows = model.owed(participant=p)
         for limit in (10, 1000):

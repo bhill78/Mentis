@@ -21,6 +21,8 @@
 pub mod obligations;
 pub mod owed;
 pub mod tail;
+pub mod text;
+pub mod trunks;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
@@ -31,6 +33,7 @@ use mentis_record::{Position, ReadClass, RecordReader};
 use crate::OpError;
 use obligations::{Asked, Obligations};
 use tail::{CAP, at_or_past, since};
+use trunks::Trunks;
 
 /// How long a reader waits for the model to catch up with the record as it stood when asked
 /// (`current_work.WAIT_S`).
@@ -45,6 +48,8 @@ pub struct Model {
     /// The record's position it was brought up to: where its next update reads from.
     pub cursor: Position,
     pub obligations: Obligations,
+    /// The work items' trunks (`work_overview._trunks`), in write order.
+    pub trunks: Trunks,
 }
 
 /// What the keeper has done since it started.
@@ -124,6 +129,7 @@ impl CurrentWork {
     /// A whole build from the record.
     fn build(&self, reader: &dyn RecordReader, why: &str) -> Result<(), OpError> {
         let mut first = scope_of(reader)?;
+        let trunks = Trunks::build(first.as_mut())?;
         let (cursor, obligations) =
             obligations::build(first.as_mut(), &mut || scope_of(reader))?;
         drop(first);
@@ -131,6 +137,7 @@ impl CurrentWork {
         *self.model.write().unwrap_or_else(|e| e.into_inner()) = Some(Model {
             cursor,
             obligations,
+            trunks,
         });
         let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         stats.rebuilt(why);
@@ -174,6 +181,7 @@ impl CurrentWork {
             }
         }
         asked.sort_by_key(|a| a.seq);
+        let fetched = Trunks::fetch(scope.as_mut(), &tail)?;
         let mut fresh = Vec::with_capacity(asked.len());
         let mut chunks = asked.chunks(obligations::BATCH);
         if let Some(chunk) = chunks.next() {
@@ -189,6 +197,7 @@ impl CurrentWork {
             let mut held = self.model.write().unwrap_or_else(|e| e.into_inner());
             let model = held.as_mut().expect("an update is asked only of a model");
             model.obligations.apply(fresh);
+            model.trunks.after(&tail, fetched);
             model.cursor = now;
         }
         let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
@@ -239,7 +248,11 @@ impl CurrentWork {
                 // the record moved between the two: compare what the newer one holds
                 return Vec::new();
             }
-            kept.obligations.differences(&now.obligations)
+            let mut differ = kept.obligations.differences(&now.obligations);
+            if !kept.trunks.same_as(&now.trunks) {
+                differ.push("trunks".into());
+            }
+            differ
         }))
     }
 

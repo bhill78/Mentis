@@ -78,11 +78,20 @@ fn order(seed: u64, more: usize) -> Vec<&'static str> {
     out
 }
 
-fn same_as_python(brain: &Brain, path: &str, kept: &CurrentWork, why: &str) {
+fn same_as_python(brain: &dyn RecordReader, path: &str, kept: &CurrentWork, why: &str) {
     let said: serde_json::Map<String, Json> =
         serde_json::from_str(&side(&["owed", path])).unwrap();
-    assert!(said.len() > 2, "{why}: somebody owes something");
+    assert!(said.len() > 3, "{why}: somebody owes something");
+    let trunks: Vec<String> = kept.with(|model| model.unwrap().trunks.ids());
+    assert_eq!(
+        Json::from(trunks),
+        said["trunks"],
+        "{why}: the trunks, in write order"
+    );
     for (key, python) in said {
+        if key == "trunks" {
+            continue;
+        }
         let (who, limit) = key.rsplit_once(' ').unwrap();
         let limit: i64 = limit.parse().unwrap();
         let rows = kept
