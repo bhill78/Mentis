@@ -770,12 +770,17 @@ async fn request(
                 | "suitability-decide-compat"
                 | "governance-arrive"
                 | "governance-arrive-compat"
+                | "fluid-post-command"
+                | "fluid-post-command-compat"
+                | "fluid-reaction-withdraw"
+                | "fluid-reaction-withdraw-compat"
         )
         && method == "POST"
         && (path == "/fluid/api/posts"
             || handler.starts_with("conversation-")
             || handler.starts_with("suitability-")
-            || handler.starts_with("governance-arrive"))
+            || handler.starts_with("governance-arrive")
+            || handler.starts_with("fluid-"))
     {
         let participants = handler.starts_with("conversation-participants");
         let governance =
@@ -801,7 +806,11 @@ async fn request(
         }
         let core = matches!(
             handler,
-            "record-only-post" | "conversation-turns" | "conversation-participants"
+            "record-only-post"
+                | "conversation-turns"
+                | "conversation-participants"
+                | "fluid-post-command"
+                | "fluid-reaction-withdraw"
         ) || (governance && !handler.ends_with("-compat"));
         let ended = if governance {
             super::governance::post(client, &head, &target, buffer, still_unread, shared,

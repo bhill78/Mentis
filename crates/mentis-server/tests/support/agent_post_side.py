@@ -1,6 +1,7 @@
 """Python's side of `tests/agent_post.rs`: the owner's post that asks an agent for work.
 
     python agent_post_side.py seed <brain dir>               what the posts name; prints the ids
+    python agent_post_side.py quoted <brain dir> <owner> <c1> <c4>   what the quoting posts name
     python agent_post_side.py run <brain dir> <steps.json>   one answer per step
 
 `seed` builds, through Mentis's own writers, every fact `posting.owe` reads: the owner, Participants
@@ -22,6 +23,7 @@ from types import SimpleNamespace
 
 from mentis import worker
 from mentis.api import open_corpus
+from mentis.conversation import anchors, versions
 from mentis.conversation.erasure import ConversationNotWritable
 from mentis.execution.mode import Refused as _ExecutionModeRefused
 from mentis.fluid import commands
@@ -295,6 +297,30 @@ def _earlier_work(cv, corpus, owner, people, c1, c4, review_p):
     return out
 
 
+def quoted(root, owner, c1, c4):
+    """Anchors to quote and material taken back, added to a seeded Brain for the quoting steps: an
+    anchor on a Turn, one on a Turn linked into another Conversation, and one on a Turn deleted
+    since. Prints their ids."""
+    corpus = open_corpus(root)
+    cv = worker.Surface(root, corpus=corpus).cv
+
+    def say(words, cid=c1):
+        return cv.say(cid, owner, [{"type": "text", "text": words}])
+
+    def anchor(turn):
+        return anchors.create_anchor(cv, {"version": turn, "type": "version"}, by=owner)["anchor"]
+
+    quoted = say("worth quoting")
+    linked = say("shared with the browser work")
+    cv.link_into(linked, c4, by=owner)
+    gone = say("to be taken back")
+    out = {"quoted": quoted, "quoted_anchor": anchor(quoted), "linked": linked,
+           "linked_anchor": anchor(linked), "gone": gone, "gone_anchor": anchor(gone)}
+    versions.delete(cv, gone, by=owner)
+    corpus.close()
+    print(json.dumps(out))
+
+
 class Judge:
     """`execution_usable`, as the catalogue the step describes answers it."""
 
@@ -344,4 +370,5 @@ def run(root, steps_file):
 
 if __name__ == "__main__":
     {"seed": lambda: seed(*sys.argv[2:]),
+     "quoted": lambda: quoted(*sys.argv[2:]),
      "run": lambda: run(sys.argv[2], sys.argv[3])}[sys.argv[1]]()

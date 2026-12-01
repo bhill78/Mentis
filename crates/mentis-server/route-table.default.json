@@ -6,6 +6,8 @@
     {"id": "names", "method": "GET", "path": "/fluid/api/names", "owner": "rust"},
     {"id": "posts", "method": "GET", "path": "/fluid/api/posts", "owner": "rust"},
     {"id": "record-only-post-compat", "method": "POST", "path": "/fluid/api/posts", "owner": "rust"},
+    {"id": "fluid-post-command-compat", "method": "POST", "path": "/fluid/api/posts/{}/{}", "owner": "rust"},
+    {"id": "fluid-reaction-withdraw-compat", "method": "POST", "path": "/fluid/api/reactions/{}/withdraw", "owner": "rust"},
     {"id": "conversation-collection", "method": "GET", "path": "/fluid/api/collections/conversation", "owner": "rust"},
     {"id": "thread-collection", "method": "GET", "path": "/fluid/api/collections/thread", "owner": "rust"},
     {"id": "objects", "method": "GET", "path": "/fluid/api/objects", "owner": "rust"},

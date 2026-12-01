@@ -647,6 +647,11 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&plain, op, json!({"version": bp, "type": "text-range", "part": 0, "start": 0, "end": 4, "unit": "invalid", "op_key": "an_bad_unit"}));
     // Anchor text-range with utf16 unit:
     step(&plain, op, json!({"version": bp, "type": "text-range", "part": 0, "start": 0, "end": 4, "unit": "utf16", "expected_excerpt": "Fill", "op_key": "an_utf16"}));
+    // Anchor text-range that says no excerpt: refused, as the excerpt seen must match.
+    step(&plain, op, json!({"version": bp, "type": "text-range", "part": 0, "start": 0, "end": 4, "unit": "codepoint", "op_key": "an_no_ex"}));
+    // A range outside the part, and one that starts before it: refused with the range.
+    step(&plain, op, json!({"version": bp, "type": "text-range", "part": 0, "start": -1, "end": 4, "unit": "codepoint", "expected_excerpt": "Fill", "op_key": "an_before"}));
+    step(&plain, op, json!({"version": bp, "type": "text-range", "part": 0, "start": 0, "end": 100000, "unit": "utf16", "expected_excerpt": "Fill", "op_key": "an_past"}));
     // Session anchoring in conversation it didn't open: refused
     step(&cli, op, json!({"version": bp, "type": "version", "op_key": "an_session_refused"}));
 
@@ -669,6 +674,9 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&plain, op, json!({"anchor": anchor_id, "token": "rocket", "changes": r1_id, "because": "upgraded", "op_key": "re2"}));
     // Changing already changed reaction: refused
     step(&plain, op, json!({"anchor": anchor_id, "token": "eyes", "changes": r1_id, "op_key": "re_already_changed"}));
+    // Changing something that is no reaction, or nothing the record holds: refused.
+    step(&plain, op, json!({"anchor": anchor_id, "token": "eyes", "changes": anchor_id, "op_key": "re_not_reaction"}));
+    step(&plain, op, json!({"anchor": anchor_id, "token": "eyes", "changes": "ent-ffffffffffff", "op_key": "re_no_such"}));
     // Another actor reacting to the same anchor:
     let other_react = grant(&s("coach"), "E-other-react", Some(&s("plain")), &c1);
     let r3_step = step(&other_react, op, json!({"anchor": anchor_id, "token": "heart", "op_key": "re3"}));

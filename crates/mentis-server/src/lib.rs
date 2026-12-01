@@ -5,11 +5,13 @@ pub mod agent_post;
 pub mod agent_post_chose;
 pub mod agent_post_intake;
 pub mod agent_post_reply;
+pub mod anchors;
 pub mod artifacts;
 pub mod capability_host;
 mod contribute;
 mod decisions;
 mod fills;
+pub mod fluid_commands;
 pub mod front;
 pub mod git_read;
 pub mod handlers;
@@ -50,6 +52,7 @@ pub mod requirements;
 pub mod resume_intake;
 pub mod reconsider;
 pub mod resumption;
+pub mod versions;
 mod waits;
 pub mod change_workflow;
 pub mod conversation_interactions;
@@ -87,6 +90,10 @@ pub const HANDLERS: &[&str] = &[
     "conversation-turns-compat",
     "conversation-participants",
     "conversation-participants-compat",
+    "fluid-post-command",
+    "fluid-post-command-compat",
+    "fluid-reaction-withdraw",
+    "fluid-reaction-withdraw-compat",
     "static",
     "posts",
     "conversation-collection",
