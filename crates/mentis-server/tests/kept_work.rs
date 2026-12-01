@@ -241,7 +241,7 @@ fn run(seed: u64, observed: bool) {
             })
         });
         assert!(differ.is_empty(), "step {n} {name}: {differ:?}");
-        if n % 5 == 0 {
+        if n % 3 == 0 {
             let (replied, n) = op_is_pythons(&dir, &kept, runtime, &format!("step {n} {name}"));
             answered += n;
             saw_replied |= replied;
@@ -292,7 +292,7 @@ fn run(seed: u64, observed: bool) {
 
 #[test]
 fn kept_items_are_a_fresh_build_after_every_transition_and_pythons() {
-    run(5, false);
+    run(6, false);
 }
 
 #[test]
