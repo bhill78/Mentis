@@ -1161,6 +1161,12 @@ fn steps(ids: &Value) -> Vec<Value> {
     by_fulfils["fulfils"] = json!(true);
     step(&pc("an7"), "respond", by_fulfils);
     step(&pc("an8"), "respond", mp("an8", json!([{"type": "anchor"}, tp("no ref")])));
+    // The request's Turn was deleted, and a part naming what isn't an anchor.
+    step(&pc("an9"), "respond", mp("an9", json!([anchor("an9"), tp("late")])));
+    let mut not_one = mp("an9", json!([{"type": "anchor", "ref": ids["runs"]["an9"]["turn"]},
+        tp("a Turn")]));
+    not_one["op_key"] = json!("an9b");
+    step(&pc("an9"), "respond", not_one);
     // A HELD ARTIFACT A REPLY CARRIES is one this run may read itself (`artifacts.reachable`):
     // the request's own Conversation's attachments, as a file and as an image; refused for one the
     // record lacks; the attachment whose bytes have gone. A Turn a reply cites, standing.
@@ -3164,18 +3170,6 @@ fn what_rust_forwards_it_leaves_unwritten() {
             json!({"parts": [{"type": "text", "text": "see"},
                              {"type": "turn", "ref": ids["runs"]["an9"]["turn"]}],
                    "op_key": "g4d"}),
-        ),
-        // An anchored answer whose request's Turn was deleted (`inert_refusal`'s words), and an
-        // anchor part naming what isn't an anchor.
-        (
-            answering(&ids, "an9"),
-            json!({"parts": [{"type": "anchor", "ref": ids["anchors"]["an9"]},
-                             {"type": "text", "text": "late"}], "op_key": "g4b"}),
-        ),
-        (
-            answering(&ids, "an9"),
-            json!({"parts": [{"type": "anchor", "ref": ids["runs"]["an9"]["turn"]},
-                             {"type": "text", "text": "a Turn"}], "op_key": "g4c"}),
         ),
         // (`replies_to` another post is refused natively now: `pl*` in the parity script.)
         (r("f6"), json!({"text": "cited", "results": ["ent-x"], "op_key": "g6"})),
