@@ -229,6 +229,16 @@ const UNRELATED: &[(&str, &str, &str)] = &[
     ("governance-subjects", "/api/governance/subjects", ""),
 ];
 
+/// The answer without what counts the whole record: the register says how many entries each Kind it
+/// doesn't walk holds, and unrelated Turns are entries.
+fn steady(body: &[u8]) -> Value {
+    let mut value: Value = serde_json::from_slice(body).unwrap();
+    if let Some(kinds) = value.get_mut("kinds").and_then(Value::as_object_mut) {
+        kinds.remove("standing_apt_unknown");
+    }
+    value
+}
+
 #[test]
 fn unrelated_history_changes_neither_the_answer_nor_its_cost() {
     let (brain, _) = world();
@@ -266,8 +276,8 @@ fn unrelated_history_changes_neither_the_answer_nor_its_cost() {
         let (before, quick) = run(&small, name, path, query);
         let (after, slow) = run(&large, name, path, query);
         assert_eq!(
-            String::from_utf8_lossy(&after),
-            String::from_utf8_lossy(&before),
+            steady(&after),
+            steady(&before),
             "unrelated history cannot change {name}"
         );
         eprintln!("{name} over +2000 unrelated Turns: {quick:?} -> {slow:?}");
