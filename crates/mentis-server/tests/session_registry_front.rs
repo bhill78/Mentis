@@ -267,8 +267,13 @@ async fn a_session_grant_lives_in_the_front_alone_from_issue_to_end() {
     assert_eq!(worker(), 0, "the leases of the front's sessions are judged by the front");
 
     // A CALL PYTHON STILL ANSWERS is answered under the grant the front hands it for that call.
-    // (`sources` is Python's today; if it moves, pick another op the front forwards.)
-    let (status, listed) = op(a_grant, "sources", json!({})).await;
+    // (A write of a family this front is not told to own; if that changes, pick another.)
+    let (status, listed) = op(
+        a_grant,
+        "open_conversation",
+        json!({"name": "Asked of Python", "op_key": "a-2"}),
+    )
+    .await;
     assert_eq!(status, 200, "{listed}");
     assert_eq!(worker(), 1, "forwarded");
     // A caller's own hand-over of a session grant is taken out: Python sees no grant.
@@ -281,7 +286,7 @@ async fn a_session_grant_lives_in_the_front_alone_from_issue_to_end() {
         "/api/worker",
         Some("a-token-nobody-issued"),
         &forged,
-        json!({"op": "sources", "args": {}}),
+        json!({"op": "open_conversation", "args": {"name": "x"}}),
     )
     .await;
     assert_eq!(status, 403, "{refused}");
