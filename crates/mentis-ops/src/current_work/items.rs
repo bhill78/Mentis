@@ -147,6 +147,11 @@ impl Items {
         self.held.get(id)
     }
 
+    /// Every item held (a measurement).
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &Arc<Projected>)> {
+        self.held.iter()
+    }
+
     /// The items `refs` reach.
     pub fn reached<'a>(&self, refs: impl Iterator<Item = &'a str>) -> HashSet<String> {
         let mut out = HashSet::new();

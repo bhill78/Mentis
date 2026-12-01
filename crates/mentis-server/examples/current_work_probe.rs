@@ -110,6 +110,20 @@ fn main() {
         kept.refresh(reader.as_ref()).unwrap();
         say(&format!("pass {pass}, git due"), started, &timed);
     }
+    kept.with(|m| {
+        let items = &m.expect("built").items;
+        let (mut under, mut tree, mut said, mut questions) = (0, 0, 0, 0);
+        for (_, p) in items.iter() {
+            under += p.under.len();
+            tree += p.scope.len();
+            said += p.item.as_ref().map_or(0, |i| i.dumps().len());
+            questions += p.git.len();
+        }
+        println!(
+            "held: {} items, {under} dependency ids, {tree} tree acts, {said} bytes of item words, {questions} git answers",
+            items.len()
+        );
+    });
     println!("built; sleeping 20 s so the process's memory can be read");
     std::thread::sleep(Duration::from_secs(20));
 }

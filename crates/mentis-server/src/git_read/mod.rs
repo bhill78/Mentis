@@ -29,21 +29,32 @@ use mentis_record::pyunicode::isspace;
 use objects::{Kind, Miss, Oid, Store, hex, parse_hex, tag_target};
 
 /// What reading repositories has cost this process: ref files read, objects read from a store
-/// (loose or packed, a delta's bases included), pack indexes opened.
+/// (loose or packed, a delta's bases included), pack indexes opened, and the time [`Git`]'s
+/// questions took.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
     pub files: u64,
     pub objects: u64,
     pub indexes: u64,
+    pub asking_us: u64,
 }
 
 static FILES: AtomicU64 = AtomicU64::new(0);
+static ASKING_US: AtomicU64 = AtomicU64::new(0);
+
+fn timed<T>(ask: impl FnOnce() -> T) -> T {
+    let started = std::time::Instant::now();
+    let got = ask();
+    ASKING_US.fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
+    got
+}
 
 pub fn counts() -> Counts {
     Counts {
         files: FILES.load(Ordering::Relaxed),
         objects: objects::OBJECTS.load(Ordering::Relaxed),
         indexes: objects::INDEXES.load(Ordering::Relaxed),
+        asking_us: ASKING_US.load(Ordering::Relaxed),
     }
 }
 
@@ -455,7 +466,7 @@ impl Git {
         if let Some(got) = self.tips.get(&key) {
             return got.clone();
         }
-        let got = tip(repo, r);
+        let got = timed(|| tip(repo, r));
         self.asked.push(GitQuestion::Tip {
             repo: key.0.clone(),
             rev: key.1.clone(),
@@ -469,7 +480,7 @@ impl Git {
         if let Some(got) = self.held.get(&key) {
             return got.clone();
         }
-        let got = contains_in(&mut self.altered, repo, tip, commit);
+        let got = timed(|| contains_in(&mut self.altered, repo, tip, commit));
         self.asked.push(GitQuestion::Contains {
             repo: key.0.clone(),
             tip: key.1.clone(),
