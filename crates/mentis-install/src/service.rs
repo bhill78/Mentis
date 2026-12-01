@@ -26,7 +26,9 @@ use std::time::{Duration, Instant};
 #[cfg(windows)]
 use std::{ffi::OsString, thread};
 
-use crate::{Configuration, Refused, logs};
+#[cfg(windows)]
+use crate::logs;
+use crate::{Configuration, Refused};
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
