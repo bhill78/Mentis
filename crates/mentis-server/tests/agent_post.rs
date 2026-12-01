@@ -1091,12 +1091,12 @@ fn an_agent_post_is_recorded_as_python_s_door_records_it() {
     // designated for requests addressed to nobody, on a runtime that can call Mentis; a retried
     // request as it was asked.
     let (writer, task) = Writer::open(&b, WriterConfig::default()).unwrap();
-    let pursued = mentis_server::mars::admission::read(&writer, &b, of("f1")).unwrap();
-    assert_eq!(pursued.participant, of("intake"));
+    let pursued = mentis_server::mars::admission::read(&writer, &b, ids["f1"].as_str().unwrap()).unwrap();
+    assert_eq!(pursued.participant, ids["intake"].as_str().unwrap());
     assert_eq!(pursued.requires, ["call_mentis_tools"]);
     assert!(pursued.persona.is_some());
-    let retried = mentis_server::mars::admission::read(&writer, &b, of("empty_work")).unwrap();
-    assert_eq!(retried.participant, of("coach"));
+    let retried = mentis_server::mars::admission::read(&writer, &b, ids["empty_work"].as_str().unwrap()).unwrap();
+    assert_eq!(retried.participant, ids["coach"].as_str().unwrap());
     assert_eq!(retried.model.as_deref(), Some("m-1"));
     assert_eq!(retried.effort.as_deref(), Some("high"));
     drop(writer);
