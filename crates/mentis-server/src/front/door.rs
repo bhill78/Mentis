@@ -458,11 +458,13 @@ pub(super) async fn answer(
 
 /// The operations a Magnet-scoped grant is confined for here (`magnet_scope::decide`) and then
 /// answered as any grant's: reads of the grant's Participant and execution at most (`worker_reads`,
-/// `object_worker_reads`' `check_rendering`, a Conversation's `orient`), and the leases, held by the
+/// `object_worker_reads`' `check_rendering`, a Conversation's `orient`), `read_artifact` (its reach
+/// is `artifacts::reachable`'s, this Magnet's own material first), and the leases, held by the
 /// grant's Participant and execution as any grant's are (`worker._resource_operation`). Every
 /// other operation it may call is Python's, with its grant handed over.
-const MAGNET_NATIVE: [&str; 9] = [
+const MAGNET_NATIVE: [&str; 10] = [
     "kinds",
+    "read_artifact",
     "capabilities",
     "history",
     "resolve",
@@ -669,7 +671,8 @@ async fn artifact_answer(
 ) -> Result<(u16, String), &'static str> {
     let identity = granted.grant().identity.clone().ok_or("no identity mirrored")?;
     let quick = granted.grant().scope == rules::TRANSIENT_SCOPE;
-    if !(quick || matches!(granted.grant().scope.as_str(), "worker" | "organising")) {
+    let magnet_read = op == "read_artifact" && rules::magnet_kind(&granted.grant().scope).is_some();
+    if !(quick || magnet_read || matches!(granted.grant().scope.as_str(), "worker" | "organising")) {
         return Err("a scope whose reach is Python's");
     }
     if !quick && identity.participant.as_deref().is_none_or(str::is_empty) {

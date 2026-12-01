@@ -241,7 +241,7 @@ mod door {
         let upstream = Python::start(&root);
         let reader = front::brain::open::<front::brain::Opener>(&root).unwrap();
         // The only test in this process that reads the environment.
-        unsafe { std::env::set_var("MENTIS_RUST_WRITES", "leases") };
+        unsafe { std::env::set_var("MENTIS_RUST_WRITES", "leases,artifacts") };
         let running = front::start_with(
             Config {
                 brain: root.clone(),
@@ -319,12 +319,14 @@ mod door {
 - [ ] this
 - [ ] that"})),
             ("resources".into(), json!({})),
+            ("read_artifact".into(), json!({})),
             ("resources".into(), json!({"kind": "port"})),
         ];
         for r in refs.values() {
             calls.push(("resolve".into(), json!({"ref": r})));
             calls.push(("history".into(), json!({"turn": r})));
             calls.push(("history".into(), json!({"conversation": r})));
+            calls.push(("read_artifact".into(), json!({"ref": r})));
         }
         // Python's answer to each, asked of Python itself with the grant handed over.
         let mut python_said = Vec::new();
@@ -338,6 +340,16 @@ mod door {
                 assert_eq!(front, python, "{name} {op} {args}");
                 python_said.push(((*name, op.clone(), args.clone()), python));
             }
+        }
+        // The Magnet's own collection batch is read (its bytes, `magnet-own-material`), not only
+        // refused alike, under each confirmed grant.
+        for name in ["conversation", "synthesis"] {
+            let batch = python_said.iter().find(|((n, op, args), _)| {
+                *n == name && op == "read_artifact" && args["ref"] == refs["batch"]
+            });
+            let (_, (status, body)) = batch.expect("the batch was read");
+            assert_eq!(*status, 200, "{name}: {body}");
+            assert!(body.contains("\"bytes_b64\"") && body.contains("magnet-extract"), "{name}: {body}");
         }
         let refused = python_said.iter().filter(|(_, (s, _))| *s == 403).count();
         let answered = python_said.iter().filter(|(_, (s, _))| *s == 200).count();
