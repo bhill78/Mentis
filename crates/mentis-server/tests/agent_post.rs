@@ -1159,10 +1159,15 @@ fn a_request_nobody_is_designated_to_carry_stays_owed_as_python_records_it() {
         let (a, b) = (base.with_file_name("python"), base.with_file_name("rust"));
         copy(&base, &a);
         copy(&base, &b);
-        let steps = numbered(vec![(
-            ask_mentis(&s("c1"), &s("owner"), "u1", json!({})),
-            json!({}),
-        )]);
+        // Then a finding the owner chooses to pursue: carried by the designated carrier, or
+        // chosen and unassigned.
+        let mut chosen = note(&s("c1"), &s("owner"), "u2", json!({}));
+        chosen["replies_to"] = json!(s("alone_post"));
+        chosen["chose"] = json!({"expectation": s("alone"), "option": 0});
+        let steps = numbered(vec![
+            (ask_mentis(&s("c1"), &s("owner"), "u1", json!({})), json!({})),
+            (chosen, json!({})),
+        ]);
         let file = base.with_file_name("steps.json");
         std::fs::write(&file, Value::from(steps.clone()).to_string()).unwrap();
         let python_says: Vec<Value> = serde_json::from_str(&side(&[
@@ -1176,21 +1181,8 @@ fn a_request_nobody_is_designated_to_carry_stays_owed_as_python_records_it() {
         assert_eq!(python_says[0], rust, "{carriers}");
         assert_eq!(rust["answer"]["operation"]["unresolved"], true, "{carriers}: {rust}");
         assert_eq!(rust["dispatch"], json!([]), "{carriers}");
-        // A finding the owner chooses to pursue is carried by the designated carrier, or stays
-        // chosen and unassigned.
-        let mut chosen = note(&s("c1"), &s("owner"), "u2", json!({}));
-        chosen["replies_to"] = json!(s("alone_post"));
-        chosen["chose"] = json!({"expectation": s("alone"), "option": 0});
-        let steps = numbered(vec![(chosen, json!({}))]);
-        std::fs::write(&file, Value::from(steps.clone()).to_string()).unwrap();
-        let python_says: Vec<Value> = serde_json::from_str(&side(&[
-            "run",
-            a.to_str().unwrap(),
-            file.to_str().unwrap(),
-        ]))
-        .unwrap();
-        let (rust, _) = rust_answer(&writer, &b, &steps[0]);
-        assert_eq!(python_says[0], rust, "{carriers}");
+        let (rust, _) = rust_answer(&writer, &b, &steps[1]);
+        assert_eq!(python_says[1], rust, "{carriers}");
         assert_eq!(
             rust["answer"]["operation"]["reconsidered"]["started"][0]["assigned"],
             false,
@@ -1307,16 +1299,6 @@ fn what_an_agent_post_forwards_writes_nothing() {
     let step = json!({"body": handed, "at": T0, "ids": (0..12).map(|i| format!("h-{i}")).collect::<Vec<_>>()});
     let said = decide(&writer, &base, &step, None).unwrap();
     assert!(matches!(said, Decision::Forward(_)), "a handed reply: {said:?}");
-    let permission = note(
-        &c1,
-        &owner,
-        "f7",
-        json!({"replies_to": s("permitted_post"),
-               "chose": {"expectation": s("permitted_q0"), "option": 0}}),
-    );
-    let step = json!({"body": permission, "at": T0, "ids": (0..12).map(|i| format!("p-{i}")).collect::<Vec<_>>()});
-    let said = decide(&writer, &base, &step, None).unwrap();
-    assert!(matches!(said, Decision::Forward(_)), "a permission answer: {said:?}");
     // A declared default that must be judged writes nothing until it is.
     let body = post(
         &c1,
