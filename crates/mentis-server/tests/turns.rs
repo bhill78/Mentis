@@ -1927,11 +1927,15 @@ fn the_rust_door_writes_turns_as_python_s_door_does() {
     assert!(outcomes.iter().any(|p| p["body"]["remaining"].as_array().is_some_and(|r| r.len() == 2)));
     // `request_input`: a wait already held answered again, and a set opened for a block.
     assert!(python_says.iter().any(|p| p["body"]["already"] == json!(true)), "a wait already held");
-    let opened = rows(&b)["operational"]
-        .iter()
-        .filter(|r| r.contains("\"response-set-opened\""))
-        .count();
-    assert_eq!(opened, 3, "the seed's two sets and the one a wait opened");
+    let opened_in = |root: &Path| {
+        rows(root)["operational"]
+            .iter()
+            .filter(|r| r.contains("\"response-set-opened\""))
+            .count()
+    };
+    // The seed's sets (two for the waits, four for the fills) and the one a wait opened.
+    assert_eq!(opened_in(&base), 6, "the seed's sets");
+    assert_eq!(opened_in(&b), 7, "the seed's sets and the one a wait opened");
     same_rows(&a, &b);
 
     // What Rust wrote, Python answers again from its key, and the other way round.
