@@ -147,3 +147,113 @@ def test_a_handed_grant_is_held_for_its_call_alone(server):
 def test_it_opens_no_other_route(server):
     status, body = ask(server, said=handed(server["grant"]), path="/api/conversations")
     assert status == 403, body
+
+
+# -- a hand-started session's grant, held by the front alone (M3, session_grant) ---------------
+
+def session_grant(server):
+    from mentis.worker import AUTHORITY
+    agent = server["grant"]["participant"]
+    return {"instance": "6f1c1d0e-0000-4000-8000-00000000a11d", "scope": "manual-session",
+            "operations": list(AUTHORITY), "expectation": None, "run": None,
+            "conversation": None, "participant": agent, "runtime": "claude",
+            "persona": None, "host": "devbox", "delivered": []}
+
+
+def test_a_handed_session_grant_admits_exactly_a_session_s_authority(server):
+    from mentis.worker import SESSION_SCOPE, permitted
+    status, body = ask(server, said=handed(session_grant(server)))
+    assert status == 200, body
+    assert sorted(body["you_may"] + body["you_may_only_under_a_request"]) == sorted(
+        permitted(SESSION_SCOPE))
+    # What Python answers a session it granted itself: the same authority.
+    st = server["st"]
+    token, _ = st.agents.authority.grant_session(
+        st.path, runtime="claude", participant=server["grant"]["participant"], host="devbox")
+    status, same = ask(server, token=token, secret=None)
+    assert status == 200, same
+    assert (same["you_may"], same["you_may_only_under_a_request"]) == (
+        body["you_may"], body["you_may_only_under_a_request"])
+    # And it is held for its call alone.
+    assert st.agents.authority.grant_for(TOKEN, st.path) is None
+
+
+@pytest.mark.parametrize("spoil", [
+    lambda g: {**g, "expectation": "opr-somebody-s-request"},
+    lambda g: {**g, "conversation": "ent-a-conversation"},
+    lambda g: {**g, "run": "opr-a-run"},
+    lambda g: {**g, "persona": "ent-a-persona"},
+    lambda g: {**g, "operations": None},
+    lambda g: {**g, "operations": ["coordinate"]},
+    lambda g: {**g, "operations": g["operations"] + ["delegate"]},
+    lambda g: {**g, "delivered": ["ent-told"]},
+    lambda g: {**g, "instance": None},
+    lambda g: {**g, "participant": None},
+    lambda g: {**g, "runtime": None},
+])
+def test_what_is_not_exactly_a_session_grant_is_nothing(server, spoil):
+    status, body = ask(server, said=handed(spoil(session_grant(server))))
+    assert status == 403 and "live worker grant" in body["error"], body
+
+
+def session_route(server, body, *, said=None, secret=SECRET):
+    from mentis.web import SESSIONS_HELD_HEADER
+    headers = {"Content-Type": "application/json", "X-Mentis-Client": "1"}
+    if secret is not None:
+        headers[BOOT_SECRET_HEADER] = secret
+    if said is not None:
+        headers[SESSIONS_HELD_HEADER] = said
+    conn = http.client.HTTPConnection("127.0.0.1", server["port"], timeout=30)
+    conn.request("POST", "/api/worker/session", body=json.dumps(body).encode(),
+                 headers=headers)
+    answered = conn.getresponse()
+    out = answered.status, json.loads(answered.read())
+    conn.close()
+    return out
+
+
+@pytest.fixture
+def lost_session(server):
+    """A session this record shows started and not ended, whose grant Python's table does not
+    hold: as one the front issued, which Python never held. Asked by its Participant's name, so
+    the front forwards its renewal to Python (`session_grant::asked`)."""
+    st = server["st"]
+    status, started = session_route(server, {"runtime": "claude", "host": "devbox"})
+    assert status == 200, started
+    assert st.agents.authority.end_session(started["grant"], st.path) is not None
+    return {"runtime": "claude", "host": "devbox", "participant": started["participant"],
+            "continues": started["execution"]}
+
+
+def test_a_session_the_front_holds_is_not_granted_again(server, lost_session):
+    for said in (json.dumps([lost_session["continues"], "another"]), "true"):
+        status, body = session_route(server, lost_session, said=said)
+        assert status == 403 and "no live grant" in body["error"], body
+
+
+@pytest.mark.parametrize("secret,said", [
+    (None, None),                     # the front says nothing: Python's own table decides
+    ("not-the-boot-secret", "true"),  # not the front's word
+    (SECRET, '["another-execution"]'),
+    (SECRET, '"true"'),
+    (SECRET, "not json"),
+])
+def test_only_the_front_s_word_for_this_session_holds_it(server, lost_session, secret, said):
+    status, body = session_route(server, lost_session, said=said, secret=secret)
+    assert status == 200, body
+    assert body["execution"] == lost_session["continues"]
+
+
+def test_the_front_s_word_is_for_its_call_alone():
+    from mentis.authority import Authority, front_holds
+    from mentis.worker import SESSION_SCOPE
+    authority = Authority()
+    with front_holds(frozenset({"exe-front"})):
+        assert authority.session_held("exe-front", "/b")
+        assert not authority.session_held("exe-other", "/b")
+    with front_holds(True):
+        assert authority.session_held("exe-other", "/b")
+    assert not authority.session_held("exe-front", "/b")
+    token, execution = authority.grant_session("/b", runtime="claude", participant="ent-p")
+    assert authority.session_held(execution, "/b")
+    assert authority.grant_for(token, "/b")["scope"] == SESSION_SCOPE

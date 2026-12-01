@@ -31,20 +31,38 @@ pub const NATIVE_GRANT_HEADER: &str = "X-Mentis-Native-Grant";
 /// grant header, plus the real ones if [`Head::may_carry_proof`] says so. `peer` is the IP alone,
 /// as `self.client_address[0]` is.
 pub fn for_python(head: &Head, peer: &str, secret: &str) -> Vec<u8> {
-    for_python_handing(head, peer, secret, None)
+    for_python_handing(head, peer, secret, Handed::default())
 }
 
-/// [`for_python`], handing over the native grant this front admitted for the call: one line, said
-/// only beside the proof that it is this front that says it.
-pub fn for_python_handing(head: &Head, peer: &str, secret: &str, handed: Option<&str>) -> Vec<u8> {
+/// What this front says to Python beside one forwarded call, each a line of its own and only
+/// beside the proof that it is this front that says it.
+#[derive(Clone, Copy, Default)]
+pub struct Handed<'a> {
+    /// The native grant this front admitted the call by ([`NATIVE_GRANT_HEADER`]).
+    pub grant: Option<&'a str>,
+    /// The hand-started sessions whose grants this front holds ([`SESSIONS_HELD_HEADER`]).
+    pub sessions: Option<&'a str>,
+}
+
+/// The header a forwarded call says which sessions' grants this front holds in
+/// (`NativeGrants::sessions_said`). Only this front says it: any a caller sent is taken out.
+pub use super::native_grants::SESSIONS_HELD_HEADER;
+
+/// [`for_python`], handing over what this front says of the call ([`Handed`]).
+pub fn for_python_handing(head: &Head, peer: &str, secret: &str, handed: Handed<'_>) -> Vec<u8> {
     let mut out = Vec::with_capacity(
-        head.raw.len() + secret.len() + handed.map_or(0, str::len) + 96,
+        head.raw.len()
+            + secret.len()
+            + handed.grant.map_or(0, str::len)
+            + handed.sessions.map_or(0, str::len)
+            + 128,
     );
     let mut at = 0;
     for header in &head.headers {
         if header.name.eq_ignore_ascii_case(PEER_HEADER)
             || header.name.eq_ignore_ascii_case(SECRET_HEADER)
             || header.name.eq_ignore_ascii_case(NATIVE_GRANT_HEADER)
+            || header.name.eq_ignore_ascii_case(SESSIONS_HELD_HEADER)
         {
             out.extend_from_slice(&head.raw[at..header.raw.start]);
             at = header.raw.end;
@@ -58,8 +76,11 @@ pub fn for_python_handing(head: &Head, peer: &str, secret: &str, handed: Option<
     if head.may_carry_proof() {
         out.extend_from_slice(format!("{PEER_HEADER}: {peer}\r\n").as_bytes());
         out.extend_from_slice(format!("{SECRET_HEADER}: {secret}\r\n").as_bytes());
-        if let Some(handed) = handed {
-            out.extend_from_slice(format!("{NATIVE_GRANT_HEADER}: {handed}\r\n").as_bytes());
+        if let Some(grant) = handed.grant {
+            out.extend_from_slice(format!("{NATIVE_GRANT_HEADER}: {grant}\r\n").as_bytes());
+        }
+        if let Some(sessions) = handed.sessions {
+            out.extend_from_slice(format!("{SESSIONS_HELD_HEADER}: {sessions}\r\n").as_bytes());
         }
     }
     if head.add_at == head.raw.len() {
@@ -475,7 +496,15 @@ mod tests {
         let got = latin1(&for_python(&head, "100.64.0.9", "s3"));
         assert!(!got.to_lowercase().contains("native-grant"), "{got:?}");
         assert!(!got.contains("forged"), "{got:?}");
-        let handed = latin1(&for_python_handing(&head, "100.64.0.9", "s3", Some("{\"k\": 1}")));
+        let handed = latin1(&for_python_handing(
+            &head,
+            "100.64.0.9",
+            "s3",
+            Handed {
+                grant: Some("{\"k\": 1}"),
+                sessions: None,
+            },
+        ));
         assert_eq!(handed.matches("Native-Grant").count(), 1, "{handed:?}");
         assert!(
             handed.contains(
@@ -483,6 +512,33 @@ mod tests {
             ),
             "{handed:?}"
         );
+    }
+
+    /// Only the front says which sessions' grants it holds: a caller's own header never reaches
+    /// Python, and the front's comes after its proof, beside the grant it hands over.
+    #[test]
+    fn a_sessions_held_header_is_the_front_s_alone() {
+        let raw = b"POST /api/worker HTTP/1.1\r\nx-mentis-SESSIONS-held: true\r\nA: 1\r\n\r\n";
+        let head = parse(raw.to_vec());
+        let got = latin1(&for_python(&head, "100.64.0.9", "s3"));
+        assert!(!got.to_lowercase().contains("sessions-held"), "{got:?}");
+        let said = latin1(&for_python_handing(
+            &head,
+            "100.64.0.9",
+            "s3",
+            Handed {
+                grant: Some("{}"),
+                sessions: Some("[\"e-1\"]"),
+            },
+        ));
+        assert!(
+            said.ends_with(
+                "X-Mentis-Boot-Secret: s3\r\nX-Mentis-Native-Grant: {}\r\n\
+                 X-Mentis-Sessions-Held: [\"e-1\"]\r\n\r\n"
+            ),
+            "{said:?}"
+        );
+        assert_eq!(said.to_lowercase().matches("sessions-held").count(), 1, "{said:?}");
     }
 
     #[test]

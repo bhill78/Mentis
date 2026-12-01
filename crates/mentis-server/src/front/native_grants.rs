@@ -52,6 +52,41 @@ pub enum Scope<'a> {
 /// The longest handed-over grant: Python reads no header line past 65,536 bytes.
 const HANDOVER_MOST: usize = 60_000;
 
+/// `worker.SESSION_SCOPE`: a hand-started session's grant (`crate::session_grant`).
+pub const SESSION_SCOPE: &str = crate::session_grant::SESSION_SCOPE;
+
+/// The header a forwarded call tells Python which hand-started sessions this front holds the
+/// grants of ([`NativeGrants::sessions_said`]); Python believes it only beside the boot secret.
+pub const SESSIONS_HELD_HEADER: &str = "X-Mentis-Sessions-Held";
+
+/// A hand-started session's grant as `authority._session_shape` holds it: its own execution, the
+/// runtime and host it asked as, its Participant, `worker.AUTHORITY`, and no request,
+/// Conversation, run, Persona or delivered source.
+pub fn session_grant(
+    corpus: &str,
+    execution: &str,
+    participant: &str,
+    runtime: &str,
+    host: &str,
+) -> Grant {
+    Grant {
+        corpus: corpus.to_owned(),
+        scope: SESSION_SCOPE.to_owned(),
+        operations: Some(mentis_ops::rules::permitted::authority()),
+        identity: Some(Identity {
+            instance: Some(execution.to_owned()),
+            participant: Some(participant.to_owned()),
+            runtime: Some(runtime.to_owned()),
+            expectation: None,
+            conversation: None,
+            run: None,
+            persona: None,
+            host: Some(host.to_owned()),
+        }),
+        delivered: Some(Vec::new()),
+    }
+}
+
 const MCP_POLICY_FILE: &str = "mcp-policy.json";
 const MCP_POLICY_FORMAT: &str = "mentis.mcp-policy";
 const MCP_POLICY_VERSION: u64 = 1;
@@ -161,6 +196,8 @@ struct PreparedInner {
     key: String,
     execution: String,
     token: String,
+    /// Outlives this handle ([`Prepared::keep`]): a session's grant, retired by its end.
+    kept: std::sync::atomic::AtomicBool,
 }
 
 /// A currently active grant retained through one worker request.
@@ -178,6 +215,27 @@ pub struct Hold {
 impl NativeGrants {
     /// Reserve an OS-random token. The token cannot authorize anything until [`Prepared::activate`].
     pub fn prepare(&self, grant: Grant) -> Result<Prepared, String> {
+        let token = crate::session_grant::token()
+            .map_err(|error| format!("could not mint a native run grant: {error}"))?;
+        self.prepare_with(grant, token)
+    }
+
+    /// Reserve a hand-started session's grant under the token its write job minted
+    /// (`session_grant::World::token`), unusable until [`Prepared::activate`]. THE FRONT'S TABLE IS
+    /// THE SESSION'S ONLY GRANT (M3): Python holds none, and is handed this one for each call it
+    /// still answers, as a native run's is ([`NativeGrants::handover`]). Refused for anything but
+    /// a `manual-session` grant, and for an execution this table already holds a grant for.
+    pub fn prepare_session(&self, grant: Grant, token: String) -> Result<Prepared, String> {
+        if grant.scope != SESSION_SCOPE {
+            return Err("a session grant has the session scope".into());
+        }
+        if token.len() != 43 {
+            return Err("a session grant's token is token_urlsafe(32)".into());
+        }
+        self.prepare_with(grant, token)
+    }
+
+    fn prepare_with(&self, grant: Grant, token: String) -> Result<Prepared, String> {
         let execution = grant
             .identity
             .as_ref()
@@ -188,8 +246,6 @@ impl NativeGrants {
         if grant.corpus.is_empty() || grant.scope.is_empty() {
             return Err("a native grant needs its corpus and scope".into());
         }
-        let token = crate::session_grant::token()
-            .map_err(|error| format!("could not mint a native run grant: {error}"))?;
         let key = key_of(&token);
         let entry = Arc::new(Entry {
             grant,
@@ -212,6 +268,7 @@ impl NativeGrants {
                 key,
                 execution,
                 token,
+                kept: std::sync::atomic::AtomicBool::new(false),
             }),
         })
     }
@@ -276,6 +333,112 @@ impl NativeGrants {
         .dumps();
         (said.len() <= HANDOVER_MOST && said.bytes().all(|b| (b' '..=b'~').contains(&b)))
             .then_some(said)
+    }
+
+    /// Whether this table holds a hand-started session's grant naming `execution`, live, being
+    /// issued or being ended (`authority.session_held`): what decides whether that session's
+    /// leases hold, and that no second grant is issued for it.
+    pub fn session_held(&self, execution: &str) -> bool {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state
+            .by_execution
+            .get(execution)
+            .and_then(|key| state.by_key.get(key))
+            .is_some_and(|entry| entry.grant.scope == SESSION_SCOPE)
+    }
+
+    /// What Python is told of the sessions this table holds, beside a forwarded call that may ask
+    /// `authority.session_held` ([`SESSIONS_HELD_HEADER`]): their executions as a sorted JSON
+    /// list, `None` when it holds none, and `true` (every execution held) when the list would not
+    /// fit one header line. Failing toward "held" keeps a lease a little longer and refuses a
+    /// second grant; failing toward "not held" could issue a second grant for a held session.
+    pub fn sessions_said(&self) -> Option<String> {
+        let mut held: Vec<String> = {
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state
+                .by_key
+                .values()
+                .filter(|entry| entry.grant.scope == SESSION_SCOPE)
+                .filter_map(|entry| entry.grant.identity.as_ref()?.instance.clone())
+                .collect()
+        };
+        if held.is_empty() {
+            return None;
+        }
+        held.sort();
+        let said = Value::from(held).to_string();
+        Some(
+            if said.len() <= HANDOVER_MOST && said.bytes().all(|b| (b' '..=b'~').contains(&b)) {
+                said
+            } else {
+                "true".to_owned()
+            },
+        )
+    }
+
+    /// Begin ending the live session grant `key` names (`authority.end_session`): no call is
+    /// admitted under it from here on, and the grant it was is returned for the end's write job.
+    /// `None` for a key that is no live session grant here. [`NativeGrants::ended`] retires it once
+    /// the end is recorded; [`NativeGrants::not_ended`] makes it live again if it could not be.
+    pub fn ending_session(&self, key: &str) -> Option<Grant> {
+        let entry = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .by_key
+            .get(key)
+            .cloned()?;
+        if entry.grant.scope != SESSION_SCOPE {
+            return None;
+        }
+        let mut live = entry
+            .live
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !live.active {
+            return None;
+        }
+        live.active = false;
+        Some(entry.grant.clone())
+    }
+
+    /// The session's end is recorded: its grant goes.
+    pub fn ended(&self, key: &str) {
+        let execution = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .by_key
+            .get(key)
+            .and_then(|entry| entry.grant.identity.as_ref()?.instance.clone());
+        if let Some(execution) = execution {
+            self.remove(key, &execution);
+        }
+    }
+
+    /// The session's end could not be recorded (a busy writer): its grant is live again, so the
+    /// session can ask to end once more and nothing it holds was given up unrecorded.
+    pub fn not_ended(&self, key: &str) {
+        let entry = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .by_key
+            .get(key)
+            .cloned();
+        if let Some(entry) = entry {
+            entry
+                .live
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .active = true;
+        }
     }
 
     fn remove(&self, key: &str, execution: &str) {
@@ -396,6 +559,15 @@ impl Prepared {
         }
         live.active = true;
         Ok(())
+    }
+
+    /// Let the grant outlive this handle. A run's grant ends when the run's handle goes; a
+    /// hand-started session has no such handle, and its grant ends with the session
+    /// ([`NativeGrants::ending_session`], [`NativeGrants::ended`]) or this process.
+    pub fn keep(&self) {
+        self.inner
+            .kept
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Retire the grant. Existing tail holds remain valid; no later request can acquire one.
@@ -578,7 +750,9 @@ fn string_list(value: Option<&Value>, name: &str) -> Result<Vec<String>, String>
 
 impl Drop for PreparedInner {
     fn drop(&mut self) {
-        self.table.remove(&self.key, &self.execution);
+        if !self.kept.load(std::sync::atomic::Ordering::SeqCst) {
+            self.table.remove(&self.key, &self.execution);
+        }
     }
 }
 
@@ -612,7 +786,7 @@ impl Drop for Hold {
     }
 }
 
-fn key_of(token: &str) -> String {
+pub(crate) fn key_of(token: &str) -> String {
     Sha256::digest(token.as_bytes())
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -867,5 +1041,81 @@ mod tests {
         assert!(table.serve(&key).is_none());
         assert!(served.check().is_err());
         drop(hold);
+    }
+
+    /// A hand-started session's grant: reserved under its job's token, live once activated, said
+    /// to Python as held, handed over in exactly `authority._session_shape`, and ended in two steps
+    /// that can be undone if the end isn't recorded.
+    #[test]
+    fn a_session_grant_is_held_here_from_issue_to_end() {
+        let table = NativeGrants::default();
+        assert_eq!(table.sessions_said(), None);
+        let token = crate::session_grant::token().unwrap();
+        let session = session_grant("brain", "exe-s", "ent-p", "claude", "devbox");
+        assert!(
+            table.prepare_session(grant("exe-w"), token.clone()).is_err(),
+            "only the session scope"
+        );
+        assert!(table.prepare_session(session.clone(), "short".into()).is_err());
+        let prepared = table.prepare_session(session.clone(), token.clone()).unwrap();
+        assert!(table.session_held("exe-s"), "held while it is issued");
+        assert!(
+            table
+                .prepare_session(session.clone(), crate::session_grant::token().unwrap())
+                .is_err(),
+            "never a second grant for the execution"
+        );
+        let key = key_of(&token);
+        assert!(table.serve(&key).is_none(), "nothing admitted before it commits");
+        prepared.activate().unwrap();
+        prepared.keep();
+        drop(prepared);
+        assert!(table.serve(&key).is_some(), "a kept grant outlives its handle");
+        assert_eq!(table.sessions_said().as_deref(), Some(r#"["exe-s"]"#));
+        let said: Value = serde_json::from_str(&table.handover(&token).unwrap()).unwrap();
+        assert_eq!(
+            said["grant"],
+            json!({"instance": "exe-s", "scope": "manual-session",
+                   "operations": ["open_topic", "open_conversation", "summon_participant",
+                                  "propose_material", "respond", "write_source", "coordinate"],
+                   "expectation": null, "run": null, "conversation": null,
+                   "participant": "ent-p", "runtime": "claude", "persona": null,
+                   "host": "devbox", "delivered": []})
+        );
+        // A run's grant is never ended as a session's.
+        let run = table.prepare(grant("exe-w")).unwrap();
+        run.activate().unwrap();
+        assert!(table.ending_session(run.key()).is_none());
+        assert!(!table.session_held("exe-w"));
+        // Ending: no call admitted meanwhile; undone if not recorded; then gone.
+        assert_eq!(table.ending_session(&key), Some(session));
+        assert!(table.serve(&key).is_none());
+        assert!(table.ending_session(&key).is_none(), "one end at a time");
+        table.not_ended(&key);
+        assert!(table.serve(&key).is_some(), "live again");
+        assert!(table.ending_session(&key).is_some());
+        table.ended(&key);
+        assert!(table.serve(&key).is_none());
+        assert!(!table.session_held("exe-s"));
+        assert_eq!(table.sessions_said(), None);
+        assert!(table.handover(&token).is_none());
+    }
+
+    /// Too many sessions to say on one line are said as all of them held.
+    #[test]
+    fn sessions_too_many_to_say_are_said_as_all_held() {
+        let table = NativeGrants::default();
+        for n in 0..1700 {
+            let execution = format!("{n:036}");
+            let prepared = table
+                .prepare_session(
+                    session_grant("brain", &execution, "ent-p", "codex", "h"),
+                    crate::session_grant::token().unwrap(),
+                )
+                .unwrap();
+            prepared.activate().unwrap();
+            prepared.keep();
+        }
+        assert_eq!(table.sessions_said().as_deref(), Some("true"));
     }
 }
