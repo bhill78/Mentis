@@ -20,6 +20,15 @@ use mentis_ops::window::Window;
 use mentis_server::worker_reads::{MOVED, Read, python_text, read, read_with};
 use serde_json::{Map, Value};
 
+/// The UI build both sides check a fill with (`render-check.js`).
+fn dist() -> PathBuf {
+    PathBuf::from(std::env::var_os("MENTIS_R1_FIXTURES").expect("MENTIS_R1_FIXTURES"))
+        .join("py-b8e324c")
+        .join("apps")
+        .join("fluid-web")
+        .join("dist")
+}
+
 fn side(arg: &str, brain: &Path) -> String {
     let script = support::repo_root()
         .join("crates")
@@ -28,6 +37,7 @@ fn side(arg: &str, brain: &Path) -> String {
         .join("support")
         .join("worker_reads_side.py");
     let done = support::python()
+        .env("MENTIS_FLUID_DIST", dist())
         .arg(script)
         .arg(arg)
         .arg(brain)
@@ -84,8 +94,8 @@ fn why_forwarded(reader: &dyn RecordReader, args: &Map<String, Value>) -> String
 fn every_moved_read_is_python_s_bytes_or_forwarded() {
     let (brain, world) = world();
     let reader = Brain::open(brain).unwrap();
-    // A held file is asked of the Brain's own folder; no engine's bundle is read for it.
-    let window = Window::new(brain, &support::repo_root().join("no-bundle"));
+    // A held file is asked of the Brain's own folder; a response set's fill check reads the bundle.
+    let window = Window::new(brain, &dist());
     let at = world["at"].as_f64().unwrap();
     let cases = world["cases"].as_array().unwrap();
 
@@ -229,6 +239,7 @@ fn every_moved_read_is_python_s_bytes_or_forwarded() {
         "a Link",
         "a held artifact",
         "an Anchor",
+        "a response set",
         "not known",
     ] {
         assert!(answered("resolve", what) > 0, "no {what} answered");
