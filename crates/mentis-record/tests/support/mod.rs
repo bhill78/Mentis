@@ -72,6 +72,14 @@ pub fn scratch_dir(name: &str) -> PathBuf {
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
+    // Process ids repeat (a restarted WSL starts low again): a folder an earlier run left under this name would be
+    // read as this test's, so it goes first.
+    match std::fs::remove_dir_all(&dir) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            panic!("a stale scratch folder at {}: {error}", dir.display())
+        }
+        _ => {}
+    }
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
