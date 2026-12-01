@@ -31,7 +31,7 @@ with optional `runtime`, `model`, `effort`, `persona` (an id or `none`), `new_in
 `coordinate`, `authority`, `follow_up`, `consent` and `governed` (the composer's permission and
 Workflow selections).
 
-Still forwarded: `chose`, top-level `governed` and `requires`, a spec's `requires`,
+Still forwarded: top-level `governed` and `requires`, a spec's `requires`,
 `execution_mode`, `continues`, `repository`, `reach`, a consent Python refuses in words (unknown
 mode or category, a workspace that is missing or protected), a consent stated on a continuation
 whose work has a run open (Python rechecks live runs after the commit; that recheck is not native
@@ -58,8 +58,27 @@ question (`crates/mentis-server/src/agent_post_chose.rs`): `chosen`, `withdrawal
 `expectation-met` act; a closed form resumes the work that asked, or the work a returned child
 returns to, once, through the native claim (`resume_closed_form`, with the questions the owner
 could not act on as asked), dispatched natively after the commit; and the held claims are
-reconciled. Needs native dispatch. Forwarded: a reconsideration of findings, a recovery
-(empty-run) question, a run's permission question or a lapsed one.
+reconciled. Needs native dispatch. Forwarded: a lapsed question.
+
+**A run's permission question** is answered as any form question: `decision-answered` is written
+and the waiting run (native or Python) reads it from the record; the run is live, so nothing is
+resumed.
+
+**A choice about findings** (`crates/mentis-server/src/agent_post_decided.rs`,
+`reconsideration_choices`, `resolve_reconsideration_decision`, `pursue_chosen`): by the person
+asked, among the options and findings offered, refused in Python's words otherwise; one
+`work-pursued` / `work-dismissed` per finding so chosen and the decision's `expectation-met` with
+every selection, once (the same choice again is answered with the first, another is refused, as is
+a withdrawn decision or a finding another decision already settled, and then nothing of the post is
+written). Each pursued finding nobody carries is assigned to the designated intake carrier, joined
+to the Conversation, and dispatched; with none designated it stays chosen and unassigned. The
+native hand-off reads placement from the record, so a pursued finding's first run requires
+`call_mentis_tools` from its assignment (`chosen_in`), as Python's dispatch passed it.
+
+**An empty-run question** (`retry_if_chosen`; no new ones are asked, recorded ones are still
+answered): option 0 records `work-retried` and dispatches the request again in the retry's words,
+any other records `work-parked`; only the person asked, once per question. Forwarded: a retry of a
+managed request that may no longer be carried, or by a carrier the request no longer names.
 
 ## A request addressed to nobody
 
@@ -132,7 +151,8 @@ Rust, whoever recorded the post.
 
 ## Verified
 
-- `tests/agent_post.rs`: 99 posts (permissions, replies and unaddressed requests among them)
+- `tests/agent_post.rs`: about 200 posts (permissions, replies, unaddressed requests, choices
+  about findings, empty runs and a running run's permission question among them)
   through Python's door and Rust's on two copies of one Brain: same status and answer, same
   requests dispatched, every row of every table the same (chain hashes included); the three ways
   intake finds nobody; forwarded shapes write nothing; cost of new work, an unaddressed request, a

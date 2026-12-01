@@ -49,9 +49,10 @@ Native target shapes, in order (each richer element stays a compat forward until
    straight to open work. Still forwarded (mandatory): such a hand-over carrying a Permission Mode
    (live-run recheck, M4), and `resume_intake` (M4).
 5. **Done:** `chose` — answers, withdrawals and the resumption a closed form starts
-   (`agent_post_chose.rs`, on the native claim). Still forwarded (mandatory): reconsideration and
-   recovery questions (they dispatch pursued findings or retries), and answers to a run's
-   permission question (a live run waits on them: M4's permission seam).
+   (`agent_post_chose.rs`, on the native claim), answers to a run's permission question, choices
+   about findings with what they start, and answers to recorded empty-run questions
+   (`agent_post_decided.rs`). Still forwarded: a lapsed question; a retry of a managed request
+   that may no longer be carried (Python records the refusal).
 
 ### 1.2 The production posting door — done
 
@@ -250,8 +251,7 @@ report", head `38ebeec1`).
 1. **Mostly done** — posting through `/fluid/api/posts` (§1.1 items 1-5: record-only, requests,
    replies, permissions, unaddressed requests and their hand-over, choices). Behind
    `MENTIS_RUST_WRITES` family `posting` while Python is attached. Left: §1.1's residual forwards
-   (execution mode, stated requirements, repository/reach, reconsideration/recovery/permission
-   questions, live-run consent recheck) and the production door (§1.2).
+   (a continuation's consent with a run open, a lapsed question).
 2. **Mostly done** — Turn, thread, linked, response and whole-Conversation reads of every ordinary
    shape (§2). Left: the window's topic+thread/ids.
 3. **Done** — `brief` and `recall` (§3).
