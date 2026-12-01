@@ -35,6 +35,8 @@ use crate::agent_post_reply::{self as reply, Plan, Said};
 use crate::artifacts::{R, Rec, Stop, fwd, py_repr, standings, text_col};
 use crate::mars::handoff::CallerSaid;
 use crate::mars::{NodeOffer, admission, auth, model, quota, selection};
+use crate::outcomes::strip;
+use crate::pypath;
 use crate::resumption;
 use crate::turns::{CONTRIBUTION, IN_CONVERSATION, definition, links_from, owner};
 
@@ -1101,33 +1103,32 @@ impl Planned {
     }
 }
 
-fn is_abs_path(s: &str) -> bool {
-    let s = s.trim();
-    s.starts_with('/')
-        || s.starts_with('\\')
-        || (s.len() >= 3
-            && s.as_bytes()[1] == b':'
-            && (s.as_bytes()[2] == b'/' || s.as_bytes()[2] == b'\\'))
-}
-
-fn normpath(p: &str) -> String {
-    let is_abs = p.starts_with('/') || p.starts_with('\\');
-    let mut parts: Vec<&str> = Vec::new();
-    for part in p.split(['/', '\\']) {
-        match part {
-            "" | "." => continue,
-            ".." => {
-                parts.pop();
-            }
-            other => parts.push(other),
+/// The directory a spec's `repository` declares, as `post` records it: this platform's
+/// `os.path.isabs` and `os.path.normpath` of the named path, stripped as `str.strip` strips.
+/// A Mark IV `base` is recorded as said. `Err` is the refusal's words.
+fn repository(raw: &Py) -> Result<Py, &'static str> {
+    const NAMES_ITS_DIRECTORY: &str =
+        "a repository request names its directory: {\"repository\": {\"path\": \"<directory>\"}}";
+    let (path, base) = match raw {
+        Py::Dict(_) => (
+            raw.get("path").and_then(Py::as_str),
+            raw.get("base").and_then(Py::as_str),
+        ),
+        Py::Str(path) => (Some(path.as_str()), None),
+        _ => return Err(NAMES_ITS_DIRECTORY),
+    };
+    let said = |text: Option<&str>| text.map(strip).filter(|text| !text.is_empty());
+    if let Some(path) = said(path) {
+        if !pypath::isabs(path) {
+            return Err(
+                "a repository is an absolute directory: {\"repository\": {\"path\": \"<directory>\"}}",
+            );
         }
-    }
-    if is_abs {
-        format!("/{}", parts.join("/"))
-    } else if parts.is_empty() {
-        ".".into()
+        Ok(dict([("path", Py::str(pypath::normpath(path)))]))
+    } else if let Some(base) = said(base) {
+        Ok(dict([("base", Py::str(base))]))
     } else {
-        parts.join("/")
+        Err(NAMES_ITS_DIRECTORY)
     }
 }
 
@@ -1233,48 +1234,12 @@ fn planned(
         Ok(plan) => plan,
         Err(refusal) => return refused(refusal),
     };
-    let planned_repo = if let Some(repo_raw) = &spec.repository {
-        match repo_raw {
-            Py::Dict(_) => {
-                let path = repo_raw.get("path").and_then(Py::as_str);
-                let base = repo_raw.get("base").and_then(Py::as_str);
-                if let Some(path) = path.filter(|p| !p.trim().is_empty()) {
-                    let trimmed = path.trim();
-                    if !is_abs_path(trimmed) {
-                        return refused(dict([(
-                            "error",
-                            Py::str("a repository is an absolute directory: {\"repository\": {\"path\": \"<directory>\"}}"),
-                        )]));
-                    }
-                    Some(dict([("path", Py::str(normpath(trimmed)))]))
-                } else if let Some(base) = base.filter(|b| !b.trim().is_empty()) {
-                    Some(dict([("base", Py::str(base.trim()))]))
-                } else {
-                    return refused(dict([(
-                        "error",
-                        Py::str("a repository request names its directory: {\"repository\": {\"path\": \"<directory>\"}}"),
-                    )]));
-                }
-            }
-            Py::Str(path) if !path.trim().is_empty() => {
-                let trimmed = path.trim();
-                if !is_abs_path(trimmed) {
-                    return refused(dict([(
-                        "error",
-                        Py::str("a repository is an absolute directory: {\"repository\": {\"path\": \"<directory>\"}}"),
-                    )]));
-                }
-                Some(dict([("path", Py::str(normpath(trimmed)))]))
-            }
-            _ => {
-                return refused(dict([(
-                    "error",
-                    Py::str("a repository request names its directory: {\"repository\": {\"path\": \"<directory>\"}}"),
-                )]));
-            }
-        }
-    } else {
-        None
+    let planned_repo = match &spec.repository {
+        Some(raw) => match repository(raw) {
+            Ok(repository) => Some(repository),
+            Err(words) => return refused(dict([("error", Py::str(words))])),
+        },
+        None => None,
     };
     let follow_up = match spec.follow_up.as_ref().map(follow_up_value) {
         Some(Err(words)) => return refused(dict([("error", Py::str(words))])),
