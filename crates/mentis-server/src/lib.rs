@@ -130,4 +130,5 @@ pub const HANDLERS: &[&str] = &[
     "source-bind",
     "source-unbind",
     "model-evidence",
+    "brain-identity",
 ];

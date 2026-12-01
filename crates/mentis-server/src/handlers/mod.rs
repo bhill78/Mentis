@@ -10,6 +10,7 @@ use mentis_record::RecordReader;
 
 use crate::front::snapshot::Snapshots;
 
+pub mod brain;
 mod capacity;
 pub mod evidence;
 mod lists;
@@ -100,6 +101,7 @@ pub const ROUTES: &[Route] = &[
     source::BIND,
     source::UNBIND,
     evidence::ROUTE,
+    brain::ROUTE,
 ];
 
 /// Routes whose work ends if the client leaves. A short read just finishes, and goes unread.
@@ -158,6 +160,8 @@ pub struct Route {
 pub struct Context {
     /// `--dist`.
     pub dist: PathBuf,
+    /// The Brain directory, as given to the front (and by the launcher to Python, as `corpus.root`).
+    pub brain: PathBuf,
     /// The Brain, read only, holding `.mentis.lock` shared.
     pub record: Arc<dyn RecordReader>,
     /// What the front knows of run state, for the pulse's live half.
