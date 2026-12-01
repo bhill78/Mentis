@@ -18,7 +18,7 @@ use mentis_record::{Brain, BrainOpener, RecordReader};
 use mentis_server::source_reads::{
     MOVED, folds_as, pinned_pdf_identity, read, search_within, sign_searches_with,
 };
-use mentis_server::worker_reads::Read;
+use mentis_server::worker_reads::{Read, read_with};
 use serde_json::Value;
 
 fn side(arg: &str, brain: &Path) -> String {
@@ -142,6 +142,25 @@ const NEEDLES: &[&str] = &[
     "a phrase is at most 500 characters",
     "search_sources needs `q`",
     "\\u00df",
+    // `resolve` of an acquired observation (`reading.provenance`).
+    "\"what\": \"an acquired observation\"",
+    "\"connector_label\": \"Git repository\", \"live\": null",
+    "\"connector_label\": \"no-such-connector\", \"live\": null",
+    "\"live\": \"local-reveal\"",
+    "\"live\": \"permalink\"",
+    "\"collection_name\": null",
+    "\"nature\": \"acquired file\"",
+    "\"sweep\": {\"act\": \"opr-",
+    "\"version\": {\"n\": 1, \"of\": 2}",
+    "\"newer_exists\": true",
+    "\"latest_state\": \"absent\"",
+    "\"name\": \"pdf-text\", \"state\": \"ok\", \"status\": \"ok\", \"current\": true",
+    "\"state\": \"empty\", \"status\": \"empty: no text layer\", \"current\": true",
+    "\"state\": \"failed\", \"status\": \"failed: not a paper\", \"current\": false",
+    "\"state\": \"purged\", \"purged_by\": ",
+    "\"state\": \"held-but-missing\"",
+    "\"state\": \"not-held\"",
+    "\"what\": \"an Admission\", \"why_not\": ",
 ];
 
 /// Every case of one world: Python's bytes, or a forward. Returns (answered, by_the_door, raised).
@@ -158,6 +177,9 @@ fn compare(world: &World, reader: &dyn RecordReader, label: &str) -> (u32, u32, 
         let body = case.get("body").and_then(Value::as_str);
         let got = match case.get("budget").and_then(Value::as_u64) {
             Some(budget) => search_within(args, reader, &world.window, budget),
+            None if op == "resolve" => {
+                read_with(op, args, reader, 0.0, Some(&world.window))
+            }
             None => read(op, args, reader, &world.window),
         };
         match got {

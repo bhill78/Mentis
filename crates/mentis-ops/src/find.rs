@@ -397,6 +397,8 @@ fn identity_row(needle: &str, got: &Resolved) -> Result<Py, OpError> {
             conversation = Py::opt_str(home.as_deref());
         }
         Shape::Reaction { .. } | Shape::Other { .. } | Shape::Artifact {} => {}
+        // Its name is its label, which the door reads (`reading.provenance`).
+        Shape::Observation {} => return Err(python_says("an acquired observation's label")),
     }
     let what = got
         .kind

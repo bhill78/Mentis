@@ -611,6 +611,63 @@ fn standing_sentence(row: &Resolved, knowing: &str) -> &'static str {
     }
 }
 
+/// What `resolve` says of an acquired observation (B7): its provenance, what stands behind its
+/// bytes, and its label as its name. One that is no Bulk Source acquisition is said as an
+/// Admission, with why.
+fn observation(
+    out: &mut Dict,
+    reference: &str,
+    record: &dyn RecordReader,
+    window: &Window,
+) -> Result<(), Forward> {
+    use crate::source_reads::Provenance;
+    let fields = match crate::source_reads::provenance(record, window.root(), reference) {
+        Provenance::Said(fields) => fields,
+        Provenance::Refused(why) => {
+            out.say("what", "an Admission").say("why_not", &why);
+            return Ok(());
+        }
+        Provenance::Python => return Err(Forward::Case),
+        Provenance::Unreadable => return Err(Forward::Unreadable),
+        Provenance::Pressure => return Err(Forward::Pressure),
+    };
+    for (key, value) in &fields.0 {
+        out.put(key, value.clone());
+    }
+    let mut scope = record
+        .read_scope(ReadClass::Agent)
+        .map_err(OpError::from)?;
+    let about = behind(reference, scope.as_mut(), window)?;
+    out.put("artifact", stored_py(&about)?);
+    out.put("name", fields.get("label").cloned().ok_or(Forward::Case)?);
+    Ok(())
+}
+
+/// `public(describe(corpus, ref, verify=False))` without its `url`, and whether it is a picture,
+/// by the bytes' signature and never the name.
+fn behind(
+    reference: &str,
+    scope: &mut dyn ReadScope,
+    window: &Window,
+) -> Result<Py, Forward> {
+    let mut about = mentis_ops::window::objects::held_artifact(window, scope, reference)?;
+    let digest = about
+        .get("digest")
+        .and_then(Py::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let rec = crate::artifacts::Rec::reading(scope, window.root());
+    if let Some((content_type, view)) = crate::artifacts::sniffed(&rec, &digest) {
+        about.set("view", Py::str(view));
+        about.set("served_as", content_type);
+    }
+    Ok(about)
+}
+
+fn stored_py(value: &Py) -> Result<Stored, Forward> {
+    Stored::parse(&value.dumps()).ok_or(Forward::Case)
+}
+
 /// What `resolve` adds for a held artifact: what stands behind it, read from the record and
 /// its file, and that what it came in on has been deleted.
 fn held_artifact(
@@ -622,25 +679,13 @@ fn held_artifact(
     let mut scope = record
         .read_scope(ReadClass::Agent)
         .map_err(OpError::from)?;
-    let mut about =
-        mentis_ops::window::objects::held_artifact(window, scope.as_mut(), reference)?;
+    let about = behind(reference, scope.as_mut(), window)?;
     let mut rec = crate::artifacts::Rec::reading(scope.as_mut(), window.root());
-    let digest = about
-        .get("digest")
-        .and_then(Py::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    // WHETHER IT IS A PICTURE, by the bytes' signature and never the name.
-    if let Some((content_type, view)) = crate::artifacts::sniffed(&rec, &digest) {
-        about.set("view", Py::str(view));
-        about.set("served_as", content_type);
-    }
     let marked =
         crate::artifacts::deleted_marking(&mut rec, reference).map_err(|_| Forward::Case)?;
-    let stored = |value: &Py| Stored::parse(&value.dumps()).ok_or(Forward::Case);
-    out.put("artifact", stored(&about)?);
+    out.put("artifact", stored_py(&about)?);
     if let Some((deleted, note)) = marked {
-        out.put("deleted", stored(&deleted)?).say("note", &note);
+        out.put("deleted", stored_py(&deleted)?).say("note", &note);
     }
     Ok(())
 }
@@ -703,12 +748,17 @@ fn resolve(
             }
         }
     }
-    if matches!(row.shape, Shape::Artifact {}) {
+    if matches!(row.shape, Shape::Artifact {} | Shape::Observation {}) {
         // A Kind that says what it knows would put its sentence after these: Python's to order.
         if row.knowing.is_some() {
             return Err(Forward::Case);
         }
-        held_artifact(&mut out, reference, record, window.ok_or(Forward::Case)?)?;
+        let window = window.ok_or(Forward::Case)?;
+        if matches!(row.shape, Shape::Observation {}) {
+            observation(&mut out, reference, record, window)?;
+        } else {
+            held_artifact(&mut out, reference, record, window)?;
+        }
     }
     if let Some(knowing) = &row.knowing {
         out.say("standing", standing_sentence(&row, knowing));
