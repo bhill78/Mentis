@@ -106,6 +106,8 @@ pub struct PreparedDispatch {
     tooling: super::tooling::Facts,
     /// The chosen node says it applies the secret-file read deny over its own files.
     node_denies: bool,
+    /// The caller's words for the task, which a held start keeps for its release.
+    said_work: Option<String>,
 }
 
 /// Everything the production caller may open and perform. Its prompt has the concrete permission
@@ -122,6 +124,7 @@ pub struct PreparedLifecycle {
     watch: Option<(LivePolicy, super::stale::Compiled)>,
     /// The server's Window, whose render engine checks the reply the run's end writes.
     window: Option<std::sync::Arc<mentis_ops::window::Window>>,
+    said_work: Option<String>,
 }
 
 pub enum DispatchOutcome {
@@ -167,7 +170,7 @@ impl PreparedLifecycle {
                 })
             }
             super::drain::Admission::Held { drain, expired } => {
-                let record = hold_record(&self.start.record, &drain)?;
+                let record = hold_record(&self.start.record, &drain, self.said_work.as_deref())?;
                 let DurableStart {
                     writer,
                     check,
@@ -339,6 +342,7 @@ impl PreparedLifecycle {
 fn hold_record(
     start: &ActRecord,
     drain: &super::drain::DrainSnapshot,
+    said_work: Option<&str>,
 ) -> Result<ActRecord, String> {
     let request = start
         .caused_by
@@ -374,20 +378,22 @@ fn hold_record(
                     ("phase", Py::str(phase)),
                 ]),
             ),
-            ("dispatch", held_dispatch(start)),
+            ("dispatch", held_dispatch(start, said_work)),
         ])),
         ..ActRecord::default()
     })
 }
 
-fn held_dispatch(start: &ActRecord) -> Py {
+/// The dispatch a held start would have made, as its release makes it: with why it says it
+/// starts, and the caller's words where it was given any (`_held_dispatch` keeps both).
+fn held_dispatch(start: &ActRecord, said_work: Option<&str>) -> Py {
     let detail = start.detail.as_ref();
     let resumed_from = detail
         .and_then(|detail| detail.get("dispatch_admission"))
         .and_then(|admission| admission.get("resumed_from"))
         .cloned()
         .unwrap_or(Py::None);
-    pyjson::dict([
+    let mut held = pyjson::dict([
         ("expectation", Py::opt_str(start.caused_by.as_deref())),
         ("participant", Py::str(&start.actor)),
         ("conversation", Py::opt_str(start.conversation.as_deref())),
@@ -402,7 +408,12 @@ fn held_dispatch(start: &ActRecord) -> Py {
                 .unwrap_or(Py::None),
         ),
         ("requested", requested(start)),
-    ])
+        ("because", Py::opt_str(start.because.as_deref())),
+    ]);
+    if let Some(work) = said_work {
+        held.set("work", Py::str(work));
+    }
+    held
 }
 
 fn before_start_outcome(
@@ -471,6 +482,12 @@ impl PreparedDispatch {
             &consent,
             self.node_denies,
         ))
+    }
+
+    /// The caller's words for the task, kept on a held start for its release.
+    pub fn with_said_work(mut self, work: Option<String>) -> Self {
+        self.said_work = work;
+        self
     }
 
     /// The Disciplines this run is delivered, whose tools its tooling block places.
@@ -583,6 +600,14 @@ impl PreparedDispatch {
             Ok(leases) => notes.push_str(&leases),
             Err(error) => eprintln!("the run is told of no leases: {error}"),
         }
+        // WHAT THIS PARTICIPANT'S LAST REPLY HERE WILL NOT RENDER, where nobody has been told.
+        notes.push_str(&super::owed::note(
+            &writer,
+            &root,
+            &self.start.actor,
+            self.start.conversation.as_deref().unwrap_or_default(),
+            &self.start.id,
+        ));
         super::prompt::add_consent(&mut request.prompt, &notes);
         if let Some(continuation) = request.continuation.as_mut() {
             super::prompt::add_consent(continuation, &notes);
@@ -677,6 +702,7 @@ impl PreparedDispatch {
             on_delivery,
         };
         Ok(PreparedLifecycle {
+            said_work: self.said_work,
             run: self.run,
             start,
             prompt,
@@ -975,6 +1001,7 @@ pub fn compose_decided(
         .and_then(Value::as_bool)
         == Some(true);
     Ok(PreparedDispatch {
+        said_work: None,
         node_denies,
         tooling,
         start,
@@ -1286,7 +1313,7 @@ mod tests {
             held_starts: 1,
             children_admitted: 0,
         };
-        let hold = hold_record(&prepared.start, &drain).unwrap();
+        let hold = hold_record(&prepared.start, &drain, Some("the words")).unwrap();
         assert_eq!(hold.act, super::super::holds::HELD);
         assert_eq!(hold.caused_by, prepared.start.caused_by);
         let dispatch = hold.detail.unwrap().get("dispatch").cloned().unwrap();

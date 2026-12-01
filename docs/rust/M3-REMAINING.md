@@ -23,7 +23,7 @@ Status has three meanings:
 |---|---|---|
 | `orient` | Rust-owned | `orient.rs`, with a Conversation and for the whole Brain. |
 | `recall` | Rust read only | `object_worker_reads::MOVED`; scoped native recall. |
-| `work_overview` | Still Python | No native work projection exists: the answer is Python's kept `CurrentWork` model (`operational/current_work.py`, `work_overview.project`, `work.trunk_status`, `stage.stage_of`), which Rust must own before this op can move. See "`work_overview`: what it needs" below. |
+| `work_overview` | Rust-owned where the kept model words it (m3ops S6); Python otherwise | Its answer is Python's kept `CurrentWork` model (`operational/current_work.py`, `work_overview.project`, `work.trunk_status`, `stage.stage_of`). The Rust model is `mentis_ops::current_work`: S1 (obligations, trunks, `GET /api/owed`) is native; items, stage and the op follow. See "`work_overview`: what it needs" below. |
 | `resolve` | Rust read only | `worker_reads::MOVED`. |
 | `history` | Rust read only | `worker_reads::MOVED`. |
 | `find` | Rust read only | `object_worker_reads::MOVED`; native FTS5 route. |
@@ -33,12 +33,12 @@ Status has three meanings:
 | `owner_decisions` | Rust read only | `worker_reads::MOVED`. |
 | `capabilities` | Rust read only | `worker_reads::MOVED`. |
 | `brief` | Still Python | Native composition over indexed context; no Python condensation/cache dependency. |
-| `sources` | Still Python | Reuse M6 Source listing primitives through the worker door. |
-| `source_history` | Still Python | Reuse M6 indexed Source history. |
-| `source_links` | Still Python | Reuse M6 indexed Source link reads. |
-| `read_source` | Still Python | Reuse M6 Source content/capability boundary. |
-| `search_sources` | Still Python | Reuse M6 indexed Source search. |
-| `write_source` | Still Python | M2-keyed worker family over the M6 Source writer. |
+| `sources` | Rust read only | `source_reads::MOVED`; collections and one collection's objects. Forwards values Python would coerce or raise on. |
+| `source_history` | Rust read only | `source_reads::MOVED`. |
+| `source_links` | Rust read only | `source_reads::MOVED`; latest and capture-time projections, same-content. Forwards a scope pattern holding `[`. |
+| `read_source` | Rust read only | `source_reads::MOVED`; bytes, text pages and extraction windows. An unstored `pdf-text` key is made by the optional capability host ("not reproducible here" when absent). Forwards a corrupt stored key, and an unstored `pdf-text` identity asked of bytes it doesn't take. |
+| `search_sources` | Rust read only | `source_reads::MOVED`; bounded slices, signed continuations, text and `pdf-text` representations (the optional host makes a missing key; absent = counted "unavailable"). Forwards a continuation this process didn't sign and text holding characters newer than Python's Unicode. |
+| `write_source` | Still Python | M2-keyed worker family. It takes only `web`, `rss-atom` and `web-search` collections; M6 owns natively just `plan` and `sweep` of an existing one under its scope in force (`plan_existing_web`, `sweep_existing_web_because`). A new collection's `preview`/`acquire`, a plan or sweep with a proposed `scope`, and `revise_scope` with connector `options` have no Rust path, for the owner's routes either (`front/source.rs` hands them on). |
 | `record_request` | Rust-owned | `record_request`; `turns` / `session_work`. |
 | `claim_resource` | Rust-owned | `leases`; sessions native. Still forwarded: a Windows path `realpath` would change, a session's lease with no grant known here. |
 | `release_resource` | Rust-owned | `leases`; as `claim_resource`. |
@@ -47,8 +47,8 @@ Status has three meanings:
 | `record_outcome` | Rust-owned | `record_outcome`; `turns` / `outcomes`.  Outcome dispatch/learning variants become fully native with M4. |
 | `request_decision` | Rust-owned | `decisions`; `turns` / `decisions`. |
 | `request_input` | Rust-owned | `request_input`; `turns` / `inputs`. |
-| `timer` | Still Python | M4 wait/wake family; durable keyed timer expectation and native continuation. |
-| `answer` | Still Python | M4 wait/wake family; durable keyed answer and native continuation. |
+| `timer` | Rust-owned | `fills`; `turns` / `fills`. Reads a timer (`timer_state`, IANA zones via `jiff`) and time spent (`time_spent`); marks the owner's timer on the owner's direction (`timers.mark`, `_directed` R1a-d). Nothing is stored but the marks and nothing wakes on them (Python's own semantics: no timer expectation exists to continue). Still forwarded: the inner conversation key `op`, an `about` that isn't text. |
+| `answer` | Rust-owned | `fills`; `turns` / `fills`. Opens the block's shared set and answers in one transaction; on a block addressed to the owner, and for `row`/`new_field`, records P2b's interpretation (`_propose_on_owner_form`, passage edges by UAX #29). An answer marks nothing ready and wakes nobody (Python's semantics); the wait it can end is `request_input`'s, read by the existing resumption. Still forwarded: the inner conversation key `op`, argument shapes Python's `str()`/`list()` read their own way. |
 | `arm_detached` | Rust-owned | `detached`; arms the helper on the M2 writer, token answered once and only its digest recorded. The helper's `POST /api/detached/{op}/report` (a route, not a worker op) is still Python. |
 | `await_work` | Rust-owned | `waits`; the awaited work's state (met, handed back, stopped, withdrawn, still moving) is read natively (`resumption::awaited_now`), and its end resumes the waiter natively. |
 | `record_discovered_work` | Rust-owned | `discovered_work`; close the documented `regarding` and unusual-value forwards. |
@@ -386,8 +386,8 @@ Progress after the inventory commit:
   grant's read scope, and `cache` saying it was computed. Forwarded: `orient` without a
   Conversation (the whole-Brain listing, Kinds, standing governance and `you_may`) and any
   foundation shape the composer does not read. Its parity test found that the foundation
-  summarised an edited recent Turn by its first words (so did native `brief`); a recent Turn that
-  was edited or deleted now forwards.
+  summarised an edited recent Turn by its first words (so did native `brief`); M5 has since made
+  the foundation read such a Turn as it now reads (2026-11-30), and it no longer forwards.
 
 - **`respond` asks a written choice natively (2026-11-30).** A reply that writes a choice for the
   owner, or ends asking leave, was forwarded whole. It raises the decision form on itself after the
@@ -501,3 +501,17 @@ no live, stage or rich state), `work_title`, `working_views` (scoped incremental
 `resumption::awaited_now`. The same model answers `/api/work`, `/api/owed`, Home's Work and `brief`'s outstanding
 work (`routes.md`, R6), so it is one design and not a worker op. A native answer per call is excluded: unscoped it
 reads all history, which is what the model was built to stop (2026-10-31, M0).
+
+**Being built (coordinator's decision, 2026-12-01; lane m3ops).** `mentis_ops::current_work` keeps it in Rust: built
+from the record at a start, brought up from the record's tail (`tail`, Python's `Store.since`) by a keeper thread with
+Python's bounds (a reader's ask, else every 5 s), read through `CurrentWork::current` (a reader waits at most 2 s for
+it to catch up with the record as it stood when asked). Steps, each READY on its own:
+
+| Step | What | State |
+|---|---|---|
+| S1 | every expectation's state (`obligations`, placed by the ids each read), the trunks (`trunks`), `GET /api/owed` (`work.owed_by`), title text (`text`) | native; parity tests `tests/current_work.rs`, `tests/current_work_text.rs` |
+| S2 | an item's base fields: title, origin link and number, replies, follow-up, generation, claim, later findings, proposed work | native (`work_items`); the result index (`_result_index`, `update_turns`) not yet: the worker op doesn't read it |
+| S3 | `trunk_status` as an item reads it, over `resumption::Reading` (`artifacts::Rec` reads through a `Source`: the writer's `Txn` or a read scope) | native; `tests/work_status.rs` (every trunk, 24 transitions, real-Brain spread 308/308) |
+| S4 | the whole item (`work_overview.project`): executions, agents, decisions, group, words, `_seen_open`, `_motion`, `_continued`, detached | native; every item byte for byte Python's per transition; real Brain 299 same, 9 forwarded (git) |
+| S5 | `stage_of` | native but git: work that recorded commits forwards until a native git object reader lands |
+| S6 | items kept in `CurrentWork` (`work_items::KeptItems`, per-item reads placed from the tail); the `work_overview` op at the door | op native (`work_overview_op`), forwarding a model not current, an item Python words, and an item with a run no end names (until the projector reads the front's run observation); `/api/work`, Home's Work, `brief` next |

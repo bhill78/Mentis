@@ -1047,7 +1047,7 @@ fn choices_said(
 
 /// `render_check.raised_decision`: whether the run has asked the owner for a decision.
 const RAISED_DECISION: &str = "SELECT 1 FROM operational WHERE execution = ?1 \
-     AND act = 'decision-requested' LIMIT 1";
+     AND +act = 'decision-requested' LIMIT 1";
 
 /// This module's own reads of the record, for the plan guard.
 pub const STATEMENTS: [&str; 1] = [RAISED_DECISION];

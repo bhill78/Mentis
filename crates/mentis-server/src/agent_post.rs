@@ -33,6 +33,7 @@ use crate::agent_post_chose::{self as choosing, Choice};
 use crate::agent_post_intake::{self as intake, Designated};
 use crate::agent_post_reply::{self as reply, Plan, Said};
 use crate::artifacts::{R, Rec, Stop, fwd, py_repr, standings, text_col};
+use crate::mars::handoff::CallerSaid;
 use crate::mars::{NodeOffer, admission, auth, model, quota, selection};
 use crate::resumption;
 use crate::turns::{CONTRIBUTION, IN_CONVERSATION, definition, links_from, owner};
@@ -134,6 +135,8 @@ pub struct Asked {
     pub conversation: String,
     author: String,
     parts: Vec<Py>,
+    /// The post's `text`, as sent: the words an agent is asked in (`body.get("text")`).
+    text: Option<String>,
     addressed_to: Vec<Py>,
     replies_to: Option<String>,
     topics: Vec<String>,
@@ -178,8 +181,9 @@ impl Asked {
 pub struct Posted {
     /// `posting.post`'s own answer (a replay carries `replayed`).
     pub operation: Py,
-    /// The requests recorded now, each to be handed to dispatch once. Empty on a replay.
-    pub dispatch: Vec<String>,
+    /// The requests recorded now, each to be handed to dispatch once, with why and in what
+    /// words (`dispatch_soon`'s `because` and `work`). Empty on a replay.
+    pub dispatch: Vec<(String, CallerSaid)>,
     /// The work a closed decision form resumes, as `(work, its work-resumed act)`.
     pub resumed: Vec<(String, String)>,
     /// The Conversation's current name.
@@ -523,6 +527,7 @@ pub fn asked(body: &Json) -> Option<Asked> {
         conversation,
         author,
         parts,
+        text: object.get("text").and_then(Json::as_str).map(str::to_owned),
         specs,
         action,
         chose: said(object.get("chose"))?,
@@ -873,9 +878,9 @@ fn judge(
             .and_then(|routed| routed.get("required_tier"))
             .and_then(Py::as_str)
             .map(str::to_owned),
-        standing: model::standing(rec.tx)?,
-        holds: quota::read(rec.tx, world.now)?,
-        auth_holds: auth::read(rec.tx, world.now)?,
+        standing: model::standing(&mut rec.tx)?,
+        holds: quota::read(&mut rec.tx, world.now)?,
+        auth_holds: auth::read(&mut rec.tx, world.now)?,
         ..selection::Request::default()
     };
     Ok(match selection::preference_binds(offers, &request) {
@@ -1756,9 +1761,38 @@ fn chose(
 struct Carried {
     said: Vec<(&'static str, Py)>,
     /// The request, to be dispatched to the carrier just assigned.
-    dispatch: Option<String>,
+    dispatch: Option<(String, CallerSaid)>,
     /// The open work it was handed to, resumed with it.
     resumed: Option<(String, String)>,
+}
+
+/// The words a request recorded here asks its agent in: the post's `text` (its parts' words when
+/// it sent none) and what the same person already has being carried in the Conversation.
+fn asked_words(
+    rec: &mut Rec<'_, '_>,
+    asked: &Asked,
+    text: Option<&str>,
+    expectation: &str,
+    turn: &str,
+    continues: Option<&str>,
+) -> String {
+    let mut words = match text.filter(|text| !text.trim().is_empty()) {
+        Some(text) => text.to_owned(),
+        None => asked
+            .parts
+            .iter()
+            .filter_map(|part| part.get("text").and_then(Py::as_str))
+            .collect(),
+    };
+    words.push_str(&crate::resumption::carried_note(
+        rec,
+        &asked.conversation,
+        &asked.author,
+        expectation,
+        turn,
+        continues,
+    ));
+    words
 }
 
 /// `attach_at_posting`: hand the request to the open work it follows up, as its carrier would
@@ -2017,9 +2051,21 @@ fn ask_mentis(
         ("designation", Py::str(&designation)),
         ("assignment", Py::str(&assignment)),
     ]);
+    let said = CallerSaid {
+        because: Some("assigned as the carrier designated for unaddressed requests".into()),
+        work: Some(asked_words(
+            rec,
+            asked,
+            asked.text.as_deref(),
+            &expectation,
+            turn,
+            None,
+        )),
+        question: None,
+    };
     Ok(Carried {
         said: out,
-        dispatch: Some(expectation),
+        dispatch: Some((expectation, said)),
         resumed: None,
     })
 }
@@ -2237,6 +2283,7 @@ fn decide(rec: &mut Rec<'_, '_>, asked: &Asked, world: &mut World<'_>) -> R<Deci
         None => None,
     };
     let mut owed = Vec::new();
+    let mut handed = Vec::new();
     let mut authority = Vec::new();
     let mut warnings: Vec<&str> = Vec::new();
     for (spec, planned) in asked.specs.iter().zip(&plans) {
@@ -2249,6 +2296,21 @@ fn decide(rec: &mut Rec<'_, '_>, asked: &Asked, world: &mut World<'_>) -> R<Deci
             }
         }
         authority.push((expectation.clone(), planned.answered()));
+        // The same facts an Ask Mentis intake is given: what the author already has being
+        // carried here, so a follow-up about it is handed over, not carried twice.
+        let said = CallerSaid {
+            because: Some("the author addressed this work to them here".into()),
+            work: Some(asked_words(
+                rec,
+                asked,
+                asked.text.as_deref(),
+                &expectation,
+                &turn,
+                planned.plan.continues.as_deref(),
+            )),
+            question: None,
+        };
+        handed.push((expectation.clone(), said));
         owed.push(expectation);
     }
     rec.forget();
@@ -2288,7 +2350,7 @@ fn decide(rec: &mut Rec<'_, '_>, asked: &Asked, world: &mut World<'_>) -> R<Deci
         for (key, value) in carried.said {
             operation.set(key, value);
         }
-        owed.extend(carried.dispatch);
+        handed.extend(carried.dispatch);
         resumed.extend(carried.resumed);
     }
     if let (Some(choice), Some(recorded)) = (&choice, chosen) {
@@ -2364,7 +2426,7 @@ fn decide(rec: &mut Rec<'_, '_>, asked: &Asked, world: &mut World<'_>) -> R<Deci
     let home_name = home_name(rec, cid)?;
     Ok(Decision::Posted(Box::new(Posted {
         operation,
-        dispatch: owed,
+        dispatch: handed,
         resumed,
         home_name,
     })))

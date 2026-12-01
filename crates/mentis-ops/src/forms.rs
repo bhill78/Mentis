@@ -29,7 +29,7 @@ const QUESTIONS: &str = concat!(
     "SELECT ",
     act_columns!(),
     " FROM operational WHERE caused_by IN (SELECT value FROM json_each(?1)) \
-     AND act = 'expectation-recorded' ORDER BY seq"
+     AND +act = 'expectation-recorded' ORDER BY seq"
 );
 
 /// `_own_acts` of every question at once: everything under them, going no further than another
@@ -47,7 +47,7 @@ pub(crate) const UNDER: &str = concat!(
 
 /// The forms' attachments, for `_form_post`.
 pub(crate) const ATTACHED: &str = "SELECT caused_by, turn FROM operational \
-     WHERE caused_by IN (SELECT value FROM json_each(?1)) AND act = 'decision-form-attached' \
+     WHERE caused_by IN (SELECT value FROM json_each(?1)) AND +act = 'decision-form-attached' \
      ORDER BY seq";
 
 /// The statements [`forms`] runs: the forms, the questions, what is under them, the attachments.
@@ -534,5 +534,8 @@ pub fn on_turn(scope: &mut dyn ReadScope, root: &str) -> Result<Vec<Form>, OpErr
         }
         Ok(Flow::Continue)
     })?;
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
     forms(scope, &ids)
 }

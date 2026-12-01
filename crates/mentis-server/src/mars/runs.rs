@@ -1146,6 +1146,26 @@ impl Runs {
         (Arc::new(active), Arc::new(RunObservations(rows)))
     }
 
+    /// `MentisService.live_now` as the front holds it: each instance and its liveness, those the
+    /// dispatcher reported and every native run still open (busy).
+    pub fn instances(&self) -> Vec<(String, String)> {
+        let inner = self.lock();
+        let mut instances = inner
+            .dispatch
+            .as_ref()
+            .map_or_else(Vec::new, |(_, dispatch)| dispatch.instances.clone());
+        instances.extend(
+            inner
+                .native_runs
+                .iter()
+                .filter(|run| run.ended_at.is_none())
+                .map(|run| (run.instance.clone(), "busy".into())),
+        );
+        instances.sort();
+        instances.dedup();
+        instances
+    }
+
     /// The stable encoding the live hash is taken of: the instances, each run's marks (as
     /// `run_marks` lists them, sorted by run) and the live executions. Every one of them can change
     /// an answer a reader holds, so each moves the hash.

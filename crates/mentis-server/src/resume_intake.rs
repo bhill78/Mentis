@@ -423,6 +423,20 @@ fn one(
         ]),
     )?;
     let alias = crate::contribute::alias(rec, carrier)?;
+    // `carry_unaddressed` hands the post's words as recorded, and what the same person already
+    // has being carried there.
+    let mut words = match rec.entry(&turn)? {
+        Some(post) => mentis_ops::post_search::flow_text(&post.body).unwrap_or_default(),
+        None => String::new(),
+    };
+    words.push_str(&crate::resumption::carried_note(
+        rec,
+        conversation.as_deref().unwrap_or_default(),
+        &author,
+        which,
+        &turn,
+        None,
+    ));
     Ok(Answer {
         status: 200,
         body: pyjson::dict([
@@ -444,6 +458,11 @@ fn one(
                 Py::List(vec![pyjson::dict([
                     ("expectation", Py::str(which)),
                     ("resumed_from", Py::None),
+                    (
+                        "because",
+                        Py::str("assigned as the carrier designated for unaddressed requests"),
+                    ),
+                    ("work", Py::str(words)),
                 ])]),
             ),
         ]),

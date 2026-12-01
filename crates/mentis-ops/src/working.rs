@@ -648,7 +648,7 @@ impl ReadOp for Working {
 }
 
 /// `agents_runs()[run]`: what the front holds of a run, in the shape [`run_state`] and `_row` read.
-fn observation(o: &crate::overlay::RunObservation) -> Result<Py, OpError> {
+pub fn observation(o: &crate::overlay::RunObservation) -> Result<Py, OpError> {
     let load = |held: &crate::stored::Stored| {
         crate::pyjson::loads(held.text())
             .ok_or_else(|| python_says("a run's member this can't read"))

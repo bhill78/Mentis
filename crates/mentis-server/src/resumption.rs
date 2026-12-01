@@ -24,6 +24,7 @@ use mentis_record::{Flow, Param};
 
 use crate::artifacts::{Act, R, Rec, Stop, fwd, text_col};
 
+pub(crate) mod status;
 mod words;
 pub use words::Told;
 pub(crate) use words::{referenced_posts_block, reply_target_block};
@@ -2776,4 +2777,38 @@ fn notice(
             Ok(())
         })
         .map_err(|error| format!("the unread resumption was not recorded: {error}"))
+}
+
+/// `posting.already_carried` for a request being recorded in this writer job: what the same person
+/// already has being carried in the Conversation, as the words appended to the new request's
+/// task. A shape it does not read yet is said and left out: it never refuses the request.
+pub(crate) fn carried_note(
+    rec: &mut crate::artifacts::Rec<'_, '_>,
+    conversation: &str,
+    author: &str,
+    expectation: &str,
+    turn: &str,
+    continues: Option<&str>,
+) -> String {
+    let mut scope = crate::artifacts::InTxn {
+        tx: &mut *rec.tx,
+        n: 0,
+    };
+    match mentis_ops::compose::already_carried(
+        &mut scope,
+        conversation,
+        author,
+        expectation,
+        Some(turn),
+        continues,
+    ) {
+        Ok(said) => said,
+        Err(why) => {
+            eprintln!(
+                "native dispatch of {expectation}: what its author already has being carried is \
+                 not told: {why}"
+            );
+            String::new()
+        }
+    }
 }

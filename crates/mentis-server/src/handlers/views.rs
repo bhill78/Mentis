@@ -7,6 +7,7 @@ use mentis_ops::conversation_live::{
 };
 use mentis_ops::conversation_secondary::{self, ConversationSecondary, ConversationSecondaryArgs};
 use mentis_ops::conversation_secondary::{TurnFields, TurnFieldsArgs};
+use mentis_ops::conversation_whole::{ConversationWhole, ConversationWholeArgs};
 use mentis_ops::conversation_window::{self, ConversationWindow, ConversationWindowArgs, Mode};
 use mentis_ops::pyjson::{Py, dict};
 use mentis_ops::views::{
@@ -423,6 +424,8 @@ fn conversation_fields(context: &Context, ask: &Ask) -> Reply {
             Some((mode, size, replies, topic)) => {
                 conversation_window(context, rest, mode, size, replies, topic)
             }
+            // Without `window=` this is the whole read; a window this does not name is Python's.
+            None if query.first("window").is_none() => conversation_whole(context, rest, &query),
             None => Reply::NotOwned,
         };
     };
@@ -582,6 +585,30 @@ fn conversation_secondary(context: &Context, conversation: &str, ids: Vec<String
                 .0,
             &live,
         ),
+        Err(error) => failed(error),
+    }
+}
+
+/// The whole read of a Conversation: Fluid's facts and flows.
+fn conversation_whole(context: &Context, conversation: &str, query: &Query) -> Reply {
+    let live = context.snapshots.for_read();
+    let sent = |name: &str| query.first(name).map(str::to_owned);
+    let asked = ConversationWholeArgs {
+        conversation: conversation.to_owned(),
+        topic: sent("topic"),
+        batch: sent("batch"),
+        before: sent("before"),
+        after: sent("after"),
+        around: sent("around"),
+        overlay: live.overlay.clone(),
+    };
+    let op = ConversationWhole {
+        window: Some(&context.window),
+    };
+    match read(context, &op, &asked, None) {
+        Ok(mut read) => answer_live(read.rows.pop().expect("the whole read answers one row").0, &live),
+        // Python's read of a Conversation it hasn't is its own to answer.
+        Err(OpError::NotFound { .. }) => Reply::NotOwned,
         Err(error) => failed(error),
     }
 }
