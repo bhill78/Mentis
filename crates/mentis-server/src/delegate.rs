@@ -1415,9 +1415,9 @@ pub(crate) fn delegate(
             requires: judged_requires.clone(),
             model: named.model.clone(),
             tier: tier.map(str::to_owned),
-            standing: crate::mars::model::standing(rec.tx)?,
-            holds: crate::mars::quota::read(rec.tx, now)?,
-            auth_holds: crate::mars::auth::read(rec.tx, now)?,
+            standing: crate::mars::model::standing(&mut rec.tx)?,
+            holds: crate::mars::quota::read(&mut rec.tx, now)?,
+            auth_holds: crate::mars::auth::read(&mut rec.tx, now)?,
             ..crate::mars::selection::Request::default()
         })
     };

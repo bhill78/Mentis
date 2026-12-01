@@ -17,7 +17,7 @@ use crate::artifacts::{InTxn, R, Rec, Stop};
 use crate::turns::{DECISION_FORM, EXPECTATION, act_at, owner};
 
 /// Whom a post was addressed to after it was written (`idx_operational_turn`).
-const ADDRESSED_LATER: &str = "SELECT json_extract(about, '$[0]') FROM operational WHERE turn = ?1      AND act = 'turn-addressed'";
+const ADDRESSED_LATER: &str = "SELECT json_extract(about, '$[0]') FROM operational WHERE turn = ?1      AND +act = 'turn-addressed'";
 
 /// The statements this module adds to the door's plan guard: `respond` asks a written choice in
 /// its writer job.

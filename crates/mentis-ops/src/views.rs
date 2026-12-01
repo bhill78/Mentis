@@ -41,11 +41,6 @@ const LINKS_TO: &str = "SELECT id, link_from FROM entry WHERE link_relation = ?1
     ORDER BY seq";
 const TOPICS: &str = "SELECT e.id FROM entry l JOIN entry e ON e.id = l.link_from \
     WHERE l.link_relation = 'topic-of' AND l.link_to = ?1 ORDER BY e.recorded_at, e.seq";
-/// Each ending link is looked for by what it ends (`idx_entry_link_to`): `id NOT IN (SELECT link_to
-/// FROM entry WHERE link_relation = ...)` walked that whole index for every count.
-const TOPIC_TURNS: &str = "SELECT COUNT(DISTINCT l.link_from) FROM entry l WHERE l.link_relation = \
-    'about-topic' AND l.link_to = ?1 AND NOT EXISTS (SELECT 1 FROM entry s WHERE s.link_to = l.id \
-    AND s.link_relation = (SELECT body FROM entry WHERE def_name = 'superseding-relation' LIMIT 1))";
 
 pub(crate) fn py_body(text: &str) -> Result<Py, OpError> {
     loads(text).ok_or_else(|| python_says("a body this cannot read"))
@@ -233,17 +228,8 @@ fn participants(scope: &mut dyn ReadScope, conversation: &str) -> Result<Py, OpE
             Ok(Flow::Continue)
         },
     )?;
-    let link_ids: Vec<String> = links.iter().map(|x| x.0.clone()).collect();
-    let live_links = standing(scope, &link_ids)?;
-    let mut ids: Vec<String> = links
-        .into_iter()
-        .filter(|(link, _)| {
-            !live_links
-                .get(link)
-                .is_some_and(|s| !s.superseded_by.is_empty())
-        })
-        .map(|(_, p)| p)
-        .collect();
+    // `sorted(set(_linked(PARTICIPATES_IN, to=)))`: every participation link, as Python reads them.
+    let mut ids: Vec<String> = links.into_iter().map(|(_, p)| p).collect();
     ids.sort();
     ids.dedup();
     let names = aliases(scope, &ids)?;
@@ -290,6 +276,13 @@ fn topics(scope: &mut dyn ReadScope, conversation: &str) -> Result<Py, OpError> 
         Ok(Flow::Continue)
     })?;
     ids.dedup();
+    // `len(topic_contributions(t))`: the filings of each still in force, read for all at once.
+    let named: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let filed = reads::links_to(scope, reads::ABOUT_TOPIC, &named)?;
+    let mut filed_under: HashMap<String, HashSet<String>> = HashMap::new();
+    for link in reads::in_force(scope, filed)? {
+        filed_under.entry(link.to).or_default().insert(link.from);
+    }
     let asked: Vec<Id> = ids.iter().cloned().map(Id).collect();
     let reads = now_reads(scope, &asked)?;
     let mut rows = Vec::new();
@@ -305,11 +298,7 @@ fn topics(scope: &mut dyn ReadScope, conversation: &str) -> Result<Py, OpError> 
         if body.get("name").is_none() || body.get("about").is_none() {
             return Err(python_says("a Topic missing a field"));
         }
-        let mut count = 0i64;
-        scope.query(TOPIC_TURNS, &[Param::Text(&id)], &mut |row| {
-            count = row.value(0)?.integer().unwrap_or_default();
-            Ok(Flow::Stop)
-        })?;
+        let count = filed_under.get(&id).map_or(0, HashSet::len);
         rows.push(dict([
             ("id", Py::str(id)),
             ("name", Py::opt_str(body_text(&body, "name")?.as_deref())),
@@ -381,6 +370,7 @@ impl ReadOp for TurnView<'_> {
             conversation: None,
             detail: true,
             window: self.window,
+            flow: None,
         };
         let row = turn_view(scope, &request.args.turn, &request.args.overlay, shown)?;
         Ok(ReadAnswer {
@@ -605,7 +595,7 @@ fn expectation_py(
     entry: Option<AskedOn<'_>>,
 ) -> Result<Py, OpError> {
     let mut unresolved = None;
-    let sql = "SELECT because FROM operational WHERE caused_by = ?1 AND act = 'assignment-unresolved' ORDER BY seq";
+    let sql = "SELECT because FROM operational WHERE caused_by = ?1 AND +act = 'assignment-unresolved' ORDER BY seq";
     scope.query(sql, &[Param::Text(&state.expectation)], &mut |row| {
         unresolved = reads::text(row, 0)?;
         Ok(Flow::Stop)
@@ -751,6 +741,103 @@ struct Shown<'a> {
     conversation: Option<&'a str>,
     detail: bool,
     window: Option<&'a Window>,
+    /// What was read for many Turns at once, this one among them.
+    flow: Option<&'a Flowing>,
+}
+
+/// What `_turn_view` reads of each Turn that is read once for a whole flow: a thread's, or a
+/// batch's. A number ranks the whole Conversation and the secondary read's statements don't
+/// follow the number of Turns, so asking per Turn cost a page its whole time.
+pub(crate) struct Flowing {
+    /// The Conversation `numbers` ranks whole.
+    home: String,
+    numbers: HashMap<String, i64>,
+    /// The Turns whose acts were read, and the acts of those that have any.
+    read: HashSet<String>,
+    acts: HashMap<String, Vec<Act>>,
+    /// Each shown Turn's line of versions.
+    lines: HashMap<Id, mentis_rules::Line>,
+    /// The authors whose aliases were asked, and those that have one.
+    named: HashSet<String>,
+    names: HashMap<String, String>,
+    addressees: HashMap<String, Py>,
+    expectations: HashMap<String, Py>,
+    work: HashMap<String, Py>,
+}
+
+/// [`Flowing`] for `shown`, whose numbers are in `numbers`: every Turn of `home`, ranked.
+pub(crate) fn flowing(
+    scope: &mut dyn ReadScope,
+    home: &str,
+    shown: &[String],
+    numbers: HashMap<String, i64>,
+    overlay: &Overlay,
+) -> Result<Flowing, OpError> {
+    let mut pending = secondary::Pending::default();
+    let turns = secondary::read_turns(scope, shown, &mut pending)?;
+    let acts = secondary::turn_acts_held(scope, shown)?;
+    if let Some((_, why)) = pending.0.first() {
+        return Err(python_says(why));
+    }
+    let addressees = secondary::addressees(scope, shown, &turns, &acts, &mut pending)?;
+    let expectations = secondary::expectations(
+        scope,
+        shown,
+        &turns,
+        &acts,
+        overlay,
+        Some(&numbers),
+        &mut pending,
+    )?;
+    if let Some((_, why)) = pending.0.first() {
+        return Err(python_says(why));
+    }
+    let named: Vec<&str> = shown.iter().map(String::as_str).collect();
+    // Each as `_turn_view` asks it, alone.
+    let work = if named.is_empty() {
+        HashMap::new()
+    } else {
+        classify::classify_each(scope, &named)?
+    };
+    let lines = lines_of(scope, &shown.iter().cloned().map(Id).collect::<Vec<_>>())?;
+    let named: HashSet<String> = turns
+        .values()
+        .filter_map(|turn| turn.author.clone())
+        .collect();
+    let names = if named.is_empty() {
+        HashMap::new()
+    } else {
+        aliases(scope, &named.iter().cloned().collect::<Vec<_>>())?
+    };
+    Ok(Flowing {
+        lines,
+        named,
+        names,
+        home: home.to_owned(),
+        numbers,
+        read: shown.iter().cloned().collect(),
+        acts,
+        addressees,
+        expectations,
+        work,
+    })
+}
+
+/// `_turn_view` of a Turn as the Conversation's own flow shows it.
+pub(crate) fn turn_in_flow(
+    scope: &mut dyn ReadScope,
+    turn: &str,
+    overlay: &Overlay,
+    window: Option<&Window>,
+    flow: &Flowing,
+) -> Result<Py, OpError> {
+    let shown = Shown {
+        conversation: None,
+        detail: false,
+        window,
+        flow: Some(flow),
+    };
+    turn_view(scope, turn, overlay, shown)
 }
 
 /// `_turn_view` of a Turn as another Conversation shows it (a linked Turn).
@@ -765,6 +852,7 @@ pub(crate) fn turn_shown_in(
         conversation: Some(conversation),
         detail: false,
         window,
+        flow: None,
     };
     turn_view(scope, turn, overlay, shown)
 }
@@ -779,11 +867,15 @@ fn turn_view(
 ) -> Result<Py, OpError> {
     let entry = turn_entry(scope, turn)?;
     let id = Id(turn.to_owned());
-    let line = lines_of(scope, std::slice::from_ref(&id))?
-        .remove(&id)
-        .ok_or_else(|| OpError::NotFound {
-            what: turn.to_owned(),
-        })?;
+    let held = shown.flow.and_then(|flow| flow.lines.get(&id)).cloned();
+    let line = match held {
+        Some(line) => line,
+        None => lines_of(scope, std::slice::from_ref(&id))?
+            .remove(&id)
+            .ok_or_else(|| OpError::NotFound {
+                what: turn.to_owned(),
+            })?,
+    };
     if line.root != turn {
         return Err(python_says("a later version asked by its own id"));
     }
@@ -853,25 +945,48 @@ fn turn_view(
     })?;
     let showing = shown.conversation.unwrap_or(&home);
 
-    let ops = acts(scope, turn)?;
+    // The flow read every shown Turn's acts at once, in the same statement's order.
+    let ops: std::borrow::Cow<'_, [Act]> = match shown.flow {
+        Some(flow) if flow.read.contains(turn) => {
+            std::borrow::Cow::Borrowed(flow.acts.get(turn).map_or(&[][..], Vec::as_slice))
+        }
+        _ => std::borrow::Cow::Owned(acts(scope, turn)?),
+    };
     let ids = [turn.to_owned()];
     // `addressees` and `expectations` are the secondary read's, which answers these two fields of
     // `_turn_view` for many Turns; what it would leave pending forwards this whole read.
-    let turns = HashMap::from([(
-        turn.to_owned(),
-        secondary::Turn {
-            author: entry.by.clone(),
-            addressed_to: addressed,
-        },
-    )]);
-    let by_turn = HashMap::from([(turn.to_owned(), ops.clone())]);
-    let mut pending = secondary::Pending::default();
-    let mut addressees = secondary::addressees(scope, &ids, &turns, &by_turn, &mut pending)?;
-    let mut expectations =
-        secondary::expectations(scope, &ids, &turns, &by_turn, overlay, &mut pending)?;
-    if let Some((_, why)) = pending.0.first() {
-        return Err(python_says(why));
-    }
+    let (addressees, expectations) = match shown.flow {
+        Some(flow) => (
+            flow.addressees.get(turn).cloned(),
+            flow.expectations.get(turn).cloned(),
+        ),
+        None => {
+            let turns = HashMap::from([(
+                turn.to_owned(),
+                secondary::Turn {
+                    author: entry.by.clone(),
+                    addressed_to: addressed,
+                },
+            )]);
+            let by_turn = HashMap::from([(turn.to_owned(), ops.to_vec())]);
+            let mut pending = secondary::Pending::default();
+            let mut addressees =
+                secondary::addressees(scope, &ids, &turns, &by_turn, &mut pending)?;
+            let mut expectations = secondary::expectations(
+                scope,
+                &ids,
+                &turns,
+                &by_turn,
+                overlay,
+                None,
+                &mut pending,
+            )?;
+            if let Some((_, why)) = pending.0.first() {
+                return Err(python_says(why));
+            }
+            (addressees.remove(turn), expectations.remove(turn))
+        }
+    };
     let forms = forms::on_turn(scope, turn)?;
 
     // A DELETED TURN SHOWS NOTHING AS CURRENTLY USABLE, what its run returned included.
@@ -896,7 +1011,11 @@ fn turn_view(
         }
     }
     let recovered = turn_parts::recovered(scope, &ops)?;
-    let discovered = turn_parts::discovered_under(scope, &ops)?;
+    let discovered = turn_parts::discovered_under(
+        scope,
+        &ops,
+        shown.flow.map(|flow| (flow.home.as_str(), &flow.numbers)),
+    )?;
     let filed = turn_parts::filed(scope, &filings, showing, shown.detail)?;
     let mut anchors = Vec::new();
     if anchored {
@@ -920,18 +1039,27 @@ fn turn_view(
             .as_ref()
             .and_then(|d| d.by.as_ref().map(|by| by.0.clone())),
     );
-    let names = aliases(scope, &who)?;
+    // The flow named every shown Turn's author at once.
+    let names = match shown.flow {
+        Some(flow) if who.iter().all(|id| flow.named.contains(id)) => flow.names.clone(),
+        _ => aliases(scope, &who)?,
+    };
     let alias = |id: &str| names.get(id).cloned().unwrap_or_else(|| id.to_owned());
     let author_alias = entry.by.as_deref().map(alias);
-    let number = number_in(scope, turn)?;
+    let number = match shown.flow.and_then(|flow| flow.numbers.get(turn)) {
+        Some(number) => Some(*number),
+        None => number_in(scope, turn)?,
+    };
     let ran = ops.iter().rfind(|a| {
         a.execution.as_deref().is_some_and(|run| !run.is_empty())
             && !a.is("execution-started")
             && a.conversation.as_deref() == Some(showing)
     });
-    let agent_work = classify::classify(scope, &[turn])?
-        .remove(turn)
-        .unwrap_or(Py::None);
+    let agent_work = match shown.flow {
+        Some(flow) => flow.work.get(turn).cloned(),
+        None => classify::classify(scope, &[turn])?.remove(turn),
+    }
+    .unwrap_or(Py::None);
     let revision = revision.map_or(Py::None, |revision| {
         dict([
             ("versions", Py::int(revision.versions)),
@@ -972,10 +1100,7 @@ fn turn_view(
         ("author_alias", Py::opt_str(author_alias.as_deref())),
         ("written_by", Py::opt_str(entry.written_by.as_deref())),
         ("at", Py::Float(entry.at)),
-        (
-            "addressees",
-            addressees.remove(turn).unwrap_or(Py::List(vec![])),
-        ),
+        ("addressees", addressees.unwrap_or(Py::List(vec![]))),
         ("topics", Py::List(filed.topics)),
         ("linked_into", Py::List(filed.linked_into)),
         ("answering", Py::opt_str(answering.as_deref())),
@@ -984,10 +1109,7 @@ fn turn_view(
             Py::List(replies.into_iter().map(Py::str).collect()),
         ),
         ("chose", chose_of(&ops)?),
-        (
-            "expectations",
-            expectations.remove(turn).unwrap_or(Py::List(vec![])),
-        ),
+        ("expectations", expectations.unwrap_or(Py::List(vec![]))),
         ("decision_forms", forms_py(&forms)?),
         ("operational_acts", Py::int(ops.len())),
         ("discovered_under", discovered),
@@ -1346,6 +1468,7 @@ impl ReadOp for TurnsView<'_> {
             conversation: None,
             detail: true,
             window: self.window,
+            flow: None,
         };
         for id in &request.args.turns {
             match turn_view(scope, id, &request.args.overlay, shown) {
@@ -1464,11 +1587,25 @@ fn thread_of(
         return Err(python_says("a thread with more than 512 Turns"));
     }
     let mut views: HashMap<String, Py> = HashMap::new();
+    let shown_here: Vec<String> = members.iter().map(|turn| (*turn).to_owned()).collect();
+    let numbers: HashMap<String, i64> = turns
+        .iter()
+        .enumerate()
+        .map(|(at, turn)| (turn.clone(), at as i64 + 1))
+        .collect();
+    let flow = flowing(
+        scope,
+        &args.conversation,
+        &shown_here,
+        numbers,
+        &args.overlay,
+    )?;
     for turn in &members {
         let shown = Shown {
             conversation: Some(&args.conversation),
             detail: false,
             window,
+            flow: Some(&flow),
         };
         let view = turn_view(scope, turn, &args.overlay, shown)?;
         views.insert((*turn).to_owned(), view);
@@ -1611,6 +1748,7 @@ impl ReadOp for DecisionsView<'_> {
                 conversation: None,
                 detail: false,
                 window: self.window,
+                flow: None,
             };
             let view = turn_view(scope, post, &request.args.overlay, shown)?;
             let home = reads::homes_of(scope, &[post.as_str()])?.remove(post);

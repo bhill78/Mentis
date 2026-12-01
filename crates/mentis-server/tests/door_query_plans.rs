@@ -422,6 +422,57 @@ fn turn_views_on(reader: &dyn RecordReader, window: &Window) {
     println!("turn views: {answered} answered, forwarded {forwarded:?}");
 }
 
+/// The whole read of the largest Conversation, as Fluid asks it: its facts, and a page.
+fn whole_on(reader: &dyn RecordReader, window: &Window, conversation: &str) {
+    use mentis_ops::ReadOp;
+    use mentis_ops::conversation_whole::{ConversationWhole, ConversationWholeArgs};
+    for batch in ["0", "30"] {
+        let mut scope = reader.read_scope(ReadClass::Foreground).unwrap();
+        let before = scope.statements();
+        let started = std::time::Instant::now();
+        let got = ConversationWhole {
+            window: Some(window),
+        }
+        .read(
+            scope.as_mut(),
+            &mentis_ops::ReadRequest {
+                args: ConversationWholeArgs {
+                    conversation: conversation.to_owned(),
+                    topic: None,
+                    batch: Some(batch.to_owned()),
+                    before: None,
+                    after: None,
+                    around: None,
+                    overlay: mentis_ops::overlay::Overlay::default().tolerant(
+                        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    ),
+                },
+                cursor: None,
+                limit: None,
+                deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            },
+        );
+        let said = match &got {
+            Ok(read) => format!("{} bytes", read.rows[0].0.dumps().len()),
+            Err(error) => format!("forwarded ({error})"),
+        };
+        println!(
+            "whole batch={batch} on {conversation}: {} statements, {said}, {:?}",
+            scope.statements() - before,
+            started.elapsed()
+        );
+        // Quiet Chat's one read of a Conversation: on the largest one it ends inside the read
+        // scope's budget, and is never handed to Python for running out of time.
+        assert!(
+            !matches!(
+                got,
+                Err(mentis_ops::OpError::Record(mentis_record::RecordError::ScopeExpired))
+            ),
+            "the whole read of {conversation} (batch={batch}) ran out of time: {said}"
+        );
+    }
+}
+
 /// M5's dedicated instructions piece: active placements and current Kind declarations only.
 fn instructions_on(reader: &dyn RecordReader, conversation: &str) {
     use mentis_ops::ReadOp;
@@ -532,6 +583,50 @@ fn owed_on(reader: &dyn RecordReader, conversation: &str) {
     );
 }
 
+/// The kept current work (`mentis_ops::current_work`): its build at a start, an update from the
+/// record's tail, and `GET /api/owed`'s wording for one participant. What each cost is printed.
+fn current_work_on(reader: &dyn RecordReader, root: &Path, participant: &str) {
+    let kept = mentis_ops::current_work::CurrentWork::new();
+    kept.set_projector(mentis_server::work_items::KeptItems::new(root.to_path_buf()));
+    let started = std::time::Instant::now();
+    kept.refresh(reader).expect("the kept current work builds on the Brain copy");
+    let built = started.elapsed();
+    let (items, by_python) = kept.with(|m| {
+        let m = m.unwrap();
+        let python = m
+            .trunks
+            .ids()
+            .iter()
+            .filter(|t| m.items.get(t).is_some_and(|p| p.item.is_err()))
+            .count();
+        (m.items.len(), python)
+    });
+    println!("current work: {items} items ({by_python} Python's) built with the obligations");
+    let op = mentis_server::work_overview_op::read(&serde_json::Map::new(), reader, &kept, root);
+    println!(
+        "work_overview over the whole Brain: {}",
+        match op {
+            worker_reads::Read::Body(body) => format!("answered, {} bytes", body.len()),
+            _ => "forwarded".into(),
+        }
+    );
+    kept.refresh(reader).expect("and is brought up to date");
+    let rows = kept
+        .with(|model| model.unwrap().obligations.owed(Some(participant), None))
+        .unwrap_or_default();
+    let mut scope = reader.read_scope(ReadClass::Foreground).unwrap();
+    let before = scope.statements();
+    let got = mentis_ops::current_work::owed::owed_by(scope.as_mut(), participant, &rows, 10);
+    println!(
+        "current work: {} obligations built in {built:?}; owed by {participant}: {} rows, {} \
+         statements, {}",
+        kept.with(|model| model.map_or(0, |m| m.obligations.len())),
+        rows.len(),
+        scope.statements() - before,
+        if got.is_ok() { "answered" } else { "forwarded" }
+    );
+}
+
 fn scans_chained(line: &str) -> bool {
     let Some(rest) = line.strip_prefix("SCAN ") else {
         return false;
@@ -568,6 +663,21 @@ fn walks_history(sql: &str, line: &str) -> bool {
             })
         })
     };
+    // Every act of a kind, walked for rows the statement already names by an indexed column.
+    let named = |column: &str| {
+        [" = ", "=", " IN "].iter().any(|eq| {
+            let term = format!("{column}{eq}");
+            sql.match_indices(&term).any(|(at, _)| {
+                let before = sql[..at].chars().next_back().unwrap_or(' ');
+                !(before == '+' || before == '_' || before.is_alphanumeric())
+            })
+        })
+    };
+    if line.contains("idx_operational_act (act=?)")
+        && ["turn", "caused_by", "execution", "conversation"].into_iter().any(named)
+    {
+        return true;
+    }
     // A delivery's words searched among everything one participant was ever sent.
     (line.contains("idx_delivery_participant")
         && (sql.contains("material LIKE") || sql.contains("instr(material")))
@@ -579,6 +689,15 @@ fn walks_history(sql: &str, line: &str) -> bool {
 
 #[test]
 fn the_plan_guard_names_the_history_walks_it_was_taught() {
+    let by_act = "SEARCH operational USING INDEX idx_operational_act (act=?)";
+    assert!(walks_history(
+        "SELECT turn FROM operational WHERE turn IN (SELECT 1) AND act = 'result-returned'",
+        by_act
+    ));
+    assert!(!walks_history(
+        "SELECT id FROM operational WHERE act = 'result-returned' ORDER BY seq",
+        by_act
+    ));
     let walk = "SEARCH entry USING INDEX idx_entry_family (family=?)";
     assert!(walks_history(
         "SELECT id FROM entry WHERE family = 'entry' AND def_name = ?1",
@@ -752,6 +871,7 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     window_on(&reader, &root, &largest);
     secondary_on(&reader, &window, &largest);
     turn_views_on(&reader, &window);
+    whole_on(&reader, &window, &largest);
     let placed = pick(
         "SELECT l.link_to FROM entry l JOIN entry c ON c.id=l.link_to \
          WHERE l.link_relation='scoped-to' AND c.family='entry' \
@@ -772,6 +892,7 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     linked_on(&reader, if linked.is_empty() { &largest } else { &linked });
     responses_on(&reader, &largest);
     owed_on(&reader, &largest);
+    current_work_on(&reader, &root, &participant);
     // The whole-Brain orientation: every Conversation and Kind is its answer, each read by index.
     let caller = mentis_server::orient::Caller {
         path: root.to_string_lossy().into_owned(),
@@ -997,10 +1118,12 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_ops::views::DELIVERY_STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
-    // What a Turn view reads beyond its row and acts, and whether a reply would continue work.
+    // What a Turn view reads beyond its row and acts, whether a reply would continue work, and
+    // the whole read's Turns.
     for sql in mentis_ops::turn_parts::STATEMENTS
         .iter()
         .chain(&mentis_ops::continuation::STATEMENTS)
+        .chain(&mentis_ops::conversation_whole::STATEMENTS)
     {
         statements.entry((*sql).to_owned()).or_default();
     }

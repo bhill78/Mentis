@@ -217,7 +217,7 @@ impl NativeRunStop {
                 .map_err(read_error)?
                 .and_then(Py::as_str)
                 .map(str::to_owned);
-            fresh_id(rec.tx, &id)?;
+            fresh_id(&mut rec.tx, &id)?;
             rec.tx.append_act(&ActRecord {
                 id: id.clone(),
                 at,
@@ -271,7 +271,7 @@ fn park(
         .map_err(read_error)?
         .filter(|owner| !owner.is_empty())
         .ok_or_else(|| refused("only the owner may stop work, and this Brain has no owner yet"))?;
-    fresh_id(rec.tx, id)?;
+    fresh_id(&mut rec.tx, id)?;
     let requests = descendants(&mut rec, request)?;
     rec.tx.append_act(&ActRecord {
         id: id.into(),
