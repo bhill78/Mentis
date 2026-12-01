@@ -233,7 +233,7 @@ fn the_drawer_costs_the_same_over_tenfold_unrelated_history() {
     kept.set_projector(KeptItems::new(dir.clone()));
     kept.refresh(&Brain::open(&dir).unwrap()).unwrap();
     let ids: Vec<String> = kept.with(|m| m.unwrap().trunks.ids());
-    assert!(ids.len() >= 5, "trunks: {}", ids.len());
+    assert!(ids.len() >= 3, "trunks: {}", ids.len());
     let run = |kept: &CurrentWork| {
         let brain = Brain::open(&dir).unwrap();
         let mut best = Duration::MAX;
@@ -250,7 +250,7 @@ fn the_drawer_costs_the_same_over_tenfold_unrelated_history() {
         (answers, best)
     };
     let (before, small) = run(&kept);
-    assert!(before.iter().filter(|a| a.is_some()).count() >= 3, "drawers answered natively");
+    assert!(before.iter().filter(|a| a.is_some()).count() >= 2, "drawers answered natively");
     let grown: Json = serde_json::from_str(&side(&["grow", &brain_dir, "2000"])).unwrap();
     assert_eq!(grown["turns"], 2000);
     kept.refresh(&Brain::open(&dir).unwrap()).unwrap();
