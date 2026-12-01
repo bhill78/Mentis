@@ -3863,11 +3863,6 @@ fn the_rust_door_binds_approvals_as_python_s_door_does() {
     let vague = create(vec![json!({"question": "See ent-0123abcd", "because": "b"})]).to_string();
     step(&r("cm10"), "respond", json!({"op_key": "ap10", "text": format!(
         "Here.\n\n```outcome\nresult: met\nsummary: ready\napproval: {vague}\n```")}));
-    // A session's outcome presented for approval.
-    let cli = session_grant(&ids, "S-11111111-aaaa", Some("devbox"));
-    step(&cli, "record_outcome", json!({"expectation": s("s_req"), "result": "done",
-        "outcome": "Closed it.", "op_key": "ap11", "approval": create(vec![one()])}));
-
     let file = base.with_file_name("steps.json");
     std::fs::write(&file, Value::from(steps.clone()).to_string()).unwrap();
     let python_says: Vec<Value> =
@@ -3886,27 +3881,19 @@ fn the_rust_door_binds_approvals_as_python_s_door_does() {
         println!("    {}", p["body"]["outcome_unclaimed"]);
         assert_eq!(p, r, "step {i}: {}", steps[i]);
     }
-    // What `record_outcome` refuses of an approval is Python's to word: nothing written.
     drop(writer);
     task.join();
     same_rows(&a, &b);
+    // A session's outcome presented for approval is Python's: nothing written.
     let before = rows(&b);
     let (writer, task) = Writer::open(&b, WriterConfig::default()).unwrap();
-    for (n, approval) in [
-        json!({"mode": "shorthand"}),
-        json!({"mode": "existing", "form": "opr-ffffffffffff", "questions": ["opr-ffffffffffff"]}),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let step = json!({"grant": cli, "op": "record_outcome", "at": T0,
-            "args": {"expectation": s("s_other"), "result": "done", "outcome": "Closed.",
-                     "op_key": format!("apf{n}"), "approval": approval},
-            "ids": (0..30).map(|i| format!("apf{n}-{i}")).collect::<Vec<_>>()});
-        let got = rust_answer(&writer, &w, &step);
-        println!("session refusal {n}: {got}");
-        assert!(got.get("forwarded").is_some() || got["status"] != 200, "{got}");
-    }
+    let cli = session_grant(&ids, "S-11111111-aaaa", Some("devbox"));
+    let step = json!({"grant": cli, "op": "record_outcome", "at": T0,
+        "args": {"expectation": s("s_req"), "result": "done", "outcome": "Closed.",
+                 "op_key": "apf", "approval": create(vec![one()])},
+        "ids": (0..30).map(|i| format!("apf-{i}")).collect::<Vec<_>>()});
+    let got = rust_answer(&writer, &w, &step);
+    assert!(got.get("forwarded").is_some(), "{got}");
     drop(writer);
     task.join();
     assert_eq!(rows(&b), before, "nothing written");
@@ -3923,7 +3910,6 @@ fn the_rust_door_binds_approvals_as_python_s_door_does() {
         assert_eq!(body(key)["outcome_unclaimed"]["kind"], json!("bad-approval"), "{key}");
     }
     assert_eq!(body("ap10")["outcome_unclaimed"]["kind"], json!("bad-approval"));
-    assert!(body("ap11").get("claim").is_some_and(Value::is_string), "{}", body("ap11"));
 }
 
 /// Requests Fluid routed (`message_context.accepted`): each resumed or refused as Python's door

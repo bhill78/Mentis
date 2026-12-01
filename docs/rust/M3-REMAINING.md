@@ -69,7 +69,7 @@ Status has three meanings:
 | `deep_dive` | Rust-owned | `conversation_interactions`; child conversation opener linked to anchor with opening turn and causal acts. |
 | `attach_follow_up` | Rust-owned | `follow_ups`; hands follow-up requests to open work and claims its resumption natively (`resumption::claim`); the door starts the resumed work. A follow-up carrying a Permission Mode still forwards (`consent._after_set`). |
 | `resume_intake` | Rust-owned | `resume_intake`; a coordinating run carries requests intake could not assign (one, or `"all"`), as themselves: the resumption, the requester's assignment naming it, the request's authority, and its dispatch for the door. A hand-started session resumes under a request it recorded (`under`), with `coordinate` on its grant (2026-12-01). A routed or Magnet request is accepted natively (`message_context`, 2026-12-01); see its note for what forwards. |
-| `respond` | Rust-owned | `respond`; claims and written choices are native (2026-11-30). `results` are kept with a claim. Several text parts, an anchored answer, a held artifact as a file or image part and a cited Turn are native (2026-12-01). Close approval-with-claim, object references and other reference parts. |
+| `respond` | Rust-owned | `respond`; claims and written choices are native (2026-11-30). `results` are kept with a claim. Several text parts, an anchored answer, a held artifact as a file or image part and a cited Turn are native (2026-12-01). Work presented for approval with its claim is native (2026-12-01). Close object references and other reference parts. |
 | `record_material` | Rust-owned | `ladder_writes`; close `regarding`/outcome placement compatibility forwards. |
 | `request_adoption` | Rust-owned | `ladder_writes`; close uncommon revision/evidence compatibility forwards. |
 | `challenge` | Rust-owned | `ladder_writes`; close `regarding` compatibility forwards. |
@@ -255,7 +255,7 @@ Progress after the inventory commit:
   naming a result this does not understand said `got "x"` (Rust's quoting) where Python says
   `got 'x'`.
 
-  Forwarded: an approval presented with the claim (`decision_approval.bind`), a `because`/`result_kind` that is not text, a result that
+  Forwarded: a `because`/`result_kind` that is not text, a result that
   is deleted or not held material, a
   block beside characters Python's tables clip, and a claim made after its run's end.
 
@@ -357,6 +357,18 @@ Progress after the inventory commit:
 - **`resume_intake("all")` is native (2026-11-30):** every request intake left unassigned that
   nobody has since carried or answered, oldest first, each as one alone, in one transaction.
   One that `message_context` cannot word forwards the whole call.
+
+- **Work presented for approval (2026-12-01).** `decision_approval.normalize` / `bind` are one
+  port in `decisions.rs` (`normalize_approval`, `bind_approval`), shared by `respond` (an
+  `outcome.approval` or an outcome block's) and a native run's end:
+  an existing form's exact questions, or new ones on the checked result post, joined to the run's
+  open form, an earlier claim of the same reply reused; a refusal kept beside the claim
+  (`outcome_unclaimed` with its problems), a bad descriptor in `respond`'s argument answered 400
+  `InvalidDecision`. The native run end's earlier port always opened a new form, asked on a post
+  nothing showed this execution wrote, worded refusals differently and digested non-ASCII
+  descriptors differently. Parity `--test turns approvals`. Forwarded: several unknown descriptor
+  keys (Python lists them in a set's order), and a session's `record_outcome` with an approval
+  (the decision it asks holds the claim, which that path does not record).
 
 - **A managed request's acceptance (2026-12-01), `message_context.rs`** (`MC.accepted`,
   `request_words`). `resume_intake` asks it of a Fluid-routed or Magnet request (alone: the

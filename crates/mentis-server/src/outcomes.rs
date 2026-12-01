@@ -12,7 +12,8 @@
 //! **Forwarded, decided before the job's commit** (the job rolls back, so nothing of it stays):
 //! - a claim short of met (`partial`, `abandoned`, `blocked`, `failed`): its continuation and the
 //!   adopted material `knowledge.considered` finds for its words are Python's (M5);
-//! - `approval` (`decision_approval.bind`);
+//! - an `approval` (the decision it asks holds the claim, which this reconciliation does not
+//!   record);
 //! - work the reconciliation rules would hold or annotate: a run, a delegation, a wait on a child,
 //!   a decision, an input, awaited or detached work, a review its Workflow requires, an
 //!   effectiveness evaluation (`_rules`; M4 reads runs);
@@ -1410,15 +1411,9 @@ pub(crate) fn record_outcome(
     )? {
         return Ok(refused);
     }
-    // `record_outcome` is all or nothing: an approval Python would refuse forwards, nothing
-    // written, to be refused in its words.
-    let approval = match args.get("approval").filter(|_| may_claim) {
-        None => None,
-        Some(raw) => match crate::decisions::normalize_approval(raw)? {
-            Ok(approval) => Some(approval),
-            Err(_) => return fwd("an approval descriptor Python refuses"),
-        },
-    };
+    if may_claim && args.get("approval").is_some() {
+        return fwd("an approval with the claim (decision_approval.bind)");
+    }
     if may_claim && claimed != "met" {
         return fwd(
             "a claim short of met (its continuation, and the adopted material it is read against)",
@@ -1499,29 +1494,9 @@ pub(crate) fn record_outcome(
                 evidence.push(Py::str(one_line(r, 300)));
             }
         }
-        let bound = match &approval {
-            None => None,
-            Some(approval) => {
-                let asking = crate::decisions::Asking {
-                    request: &expectation,
-                    actor: &actor,
-                    execution: grant.execution.as_deref(),
-                    runtime: grant.runtime.as_deref(),
-                    reply_turn: Some(&turn),
-                };
-                let (now, new_id) = (world.now, &mut *world.new_id);
-                match crate::decisions::bind_approval(rec, approval, &asking, now, new_id)? {
-                    Ok(bound) => Some(bound),
-                    Err(_) => return fwd("an approval Python refuses to bind"),
-                }
-            }
-        };
         let mut detail = pyjson::dict([("result", Py::str("met"))]);
         if let Some(wait) = &owner_wait {
             detail.set("owner_wait", Py::str(wait));
-        }
-        if let Some(bound) = &bound {
-            bound.keep(&mut detail);
         }
         detail.set("summary", Py::str(one_line(&summary, 1000)));
         detail.set("evidence", Py::List(evidence));

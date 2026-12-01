@@ -1372,6 +1372,24 @@ fn native_completion_binds_an_approval_and_keeps_the_met_claim_pending() {
         "Candidate ready.\n\n```outcome\nresult: met\nsummary: candidate prepared\napproval: {}\n```",
         approval
     );
+    // The run's answer post, as dispatch completion writes it: only the record's own word that
+    // this execution wrote it lets an approval's questions be asked on it.
+    let reply = mentis_server::mars::reply::NativeReply {
+        writer: writer.clone(),
+        start: proposed.clone(),
+        ids: mentis_server::mars::reply::ReplyIds {
+            turn: "ent-native-approval-reply".into(),
+            in_conversation: "ent-native-approval-in".into(),
+            replies_to: "ent-native-approval-answers".into(),
+            said: "opr-native-approval-said".into(),
+        },
+        at: 1_796_300_210.0,
+        text: "Candidate ready.".into(),
+        written_by: "codex/session".into(),
+        appended: None,
+    }
+    .commit()
+    .unwrap();
     let returned = writer
         .append_act(ActRecord {
             id: "opr-native-approval-end".into(),
@@ -1379,7 +1397,7 @@ fn native_completion_binds_an_approval_and_keeps_the_met_claim_pending() {
             actor: proposed.actor.clone(),
             act: "result-returned".into(),
             conversation: proposed.conversation.clone(),
-            turn: Some("ent-native-approval-reply".into()),
+            turn: Some(reply.turn),
             execution: proposed.execution.clone(),
             runtime: proposed.runtime.clone(),
             caused_by: Some(proposed.id.clone()),
