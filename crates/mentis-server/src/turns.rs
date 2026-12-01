@@ -2321,6 +2321,16 @@ fn decide(
             now,
             &mut next,
         );
+        // Python's hook owns a separate transaction, so a failure in it cannot undo the outcome.
+        // This one shares the outcome's: a write the evaluation could not make is therefore not
+        // allowed to fail the outcome here -- nothing is written and Python records both.
+        let learned = match learned {
+            Err(Stop::Write(e)) => {
+                eprintln!("the learning hook after record_outcome could not write ({e}); Python's");
+                return Ok(Err(Forward("the learning hook's write failed")));
+            }
+            other => other,
+        };
         let tail = learned.and_then(|mut learned| {
             // `{k: v for k, v in learned.items() if k != "dispatches"}`, and the dispatches beside.
             let dispatches = crate::turns::take_dispatches_raw(&mut learned);
