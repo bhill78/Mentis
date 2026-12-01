@@ -1433,6 +1433,30 @@ pub fn rolled_back(
     }
 }
 
+/// What a job's error says first where its op refused after it had written
+/// ([`refused_unwritten`]): [`unwritten`] reads the answer back.
+const UNWRITTEN: &str = "refused with nothing written: ";
+
+/// An op's refusal found after its writes (a claim's approval, bound after the Turn it is asked
+/// on): the job's error, so nothing of it is committed, carrying the refusal it answers.
+pub(crate) fn refused_unwritten(answer: &Answer) -> WriteError {
+    WriteError::Refused {
+        detail: format!("{UNWRITTEN}{} {}", answer.status, answer.body.dumps()),
+    }
+}
+
+/// The refusal a rolled-back job answers ([`refused_unwritten`]), or `None` for any other error.
+pub fn unwritten(e: &WriteError) -> Option<Answer> {
+    let WriteError::Refused { detail } = e else {
+        return None;
+    };
+    let (status, body) = detail.strip_prefix(UNWRITTEN)?.split_once(' ')?;
+    Some(Answer {
+        status: status.parse().ok()?,
+        body: mentis_record::pyjson::loads(body)?,
+    })
+}
+
 /// Why a door job forwarded (it was rolled back), or `None` for any other error.
 pub fn forwarded(e: &WriteError) -> Option<&str> {
     match e {

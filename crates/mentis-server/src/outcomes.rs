@@ -1,27 +1,19 @@
 //! `record_outcome` on the Turn-writing core's job (M3): a hand-started session closes a request
 //! it carries (`worker._operation`'s branch): the outcome Turn under the request's own post, its
-//! `manual-session-outcome-recorded` act, the session's claim (`completion.claim`), the remaining
-//! work it names, the claim's reconciliation (`completion.reconcile`), the finished trunk's offer
-//! (`reconsider_after`), and what the learning hook read (`learning.after_outcome`), in one
-//! transaction with the op key.
+//! `manual-session-outcome-recorded` act, the session's claim (`completion.claim`, with the
+//! approval it presents and, short of met, what can continue it), the remaining work it names, the
+//! claim's reconciliation (`completion.reconcile`: met, or pending for what `completion._rules`
+//! holds it on), the finished trunk's offer (`reconsider_after`), and what the learning hook read
+//! and opened (`learning.after_outcome`), in one transaction with the op key. A refused approval
+//! writes none of it.
 //!
 //! **Authority is the record's, in the job**: who may close it (`_session_side`, `_taken_up_by`,
 //! the owner's grant), who may claim it, and the owner's stop over remaining work are read where the
 //! writer stands.
 //!
 //! **Forwarded, decided before the job's commit** (the job rolls back, so nothing of it stays):
-//! - a claim short of met (`partial`, `abandoned`, `blocked`, `failed`): its continuation and the
-//!   adopted material `knowledge.considered` finds for its words are Python's (M5);
-//! - an `approval` (the decision it asks holds the claim, which this reconciliation does not
-//!   record);
-//! - work the reconciliation rules would hold or annotate: a run, a delegation, a wait on a child,
-//!   a decision, an input, awaited or detached work, a review its Workflow requires, an
-//!   effectiveness evaluation (`_rules`; M4 reads runs);
-//! - **the learning hook, where it would apply**: a signal that fires (it opens an evaluation and
-//!   its `dispatches`, after the commit in Python; M4), an open challenge to material that could
-//!   govern work (`_contested` then reads the brief's governance, M5), adopted material the claim
-//!   names where the carrier was ever delivered anything, a failed run;
-//! - a value Python would spell with `str()`, and text `repr` can't quote.
+//! what a reading it shares can't answer as Python does (a value Python would spell with `str()`,
+//! text `repr` can't quote, a record shape `completion._rules` or the learning hook can't read).
 //!
 //! Everything the hook reads is read after the writes, in the same transaction: what Python reads
 //! after its commit. Its answer (`learning`) and the Turn's `rendering` are not part of the key's
@@ -38,6 +30,7 @@ use crate::artifacts::{
     Act, Grant, R, Rec, fwd, repr, standings, text_arg, text_col,
 };
 use crate::leases::{Answer, is_py_space, plain_refusal, structured};
+use crate::resumption::status::NO_CONTINUATION;
 use crate::session_work::{
     assigned_carrier, governed_named, granted, parked_over, session_side, stop_words, taken_up_by, under_not_taken,
 };
@@ -307,45 +300,6 @@ pub(crate) fn expects(a: &Act) -> R<Option<String>> {
     Ok(a.detail_get("expects")?
         .and_then(Py::as_str)
         .map(str::to_owned))
-}
-
-/// Whether a direct child of this request is something `waiting_on` reads: a child it waits on
-/// (`returns_to`), a decision or an input it asked, work it awaits (`outstanding`'s sources).
-fn waits(rec: &mut Rec<'_, '_>, expectation: &str) -> R<bool> {
-    for c in rec.children(expectation)? {
-        if c.is("work-awaited") {
-            return Ok(true);
-        }
-        if c.is(EXPECTATION) {
-            let kind = expects(&c)?;
-            if matches!(kind.as_deref(), Some("input" | "decision")) || says(&c, "returns_to")? {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
-}
-
-/// `completion._rules` has nothing to say of this request: no run, delegation, wait, detached
-/// work or evaluation it reads. Anything it would read forwards (M4 reads runs and children).
-fn rules_quiet(rec: &mut Rec<'_, '_>, exp: &Act) -> R<()> {
-    if says(exp, MARK)? || says(exp, "returns_to")? {
-        return fwd("an evaluation, or work that returns to its parent (completion's rules)");
-    }
-    for a in own_acts(rec, &exp.id)? {
-        if a.is(STARTED) || a.is(FAILED) || a.is("detached-armed") || a.is("detached-reported") {
-            return fwd("a run or detached work of the request (completion's rules)");
-        }
-    }
-    for c in rec.children(&exp.id)? {
-        if c.is(DELEGATED) {
-            return fwd("work the request delegated (completion's rules)");
-        }
-    }
-    if waits(rec, &exp.id)? {
-        return fwd("something the request waits on (completion's rules)");
-    }
-    review_quiet(rec, exp)
 }
 
 /// `cv.activity_named(expectation)`: the newest assignment that says, else the request's own.
@@ -1210,57 +1164,126 @@ fn epoch_now() -> f64 {
 
 // -- reconciliation and the trunk ------------------------------------------------------------------
 
-/// `completion.reconcile` of the claim just written, met: recorded met, or met by another path
-/// already. Where any rule could hold or annotate it, forward.
+/// What a claim written here says of itself, which its reconciliation answers with.
+struct Written {
+    claim: String,
+    /// `met`, `partly` or `not-met`.
+    result: &'static str,
+    /// A partial claim's `continuation`, and whether nothing can continue it.
+    continuation: Py,
+    stopped: bool,
+}
+
+/// `completion.reconcile` of the claim just written. Short of met: what it says, a partial claim
+/// nothing will continue said to be stopped. Met: recorded met, met by another path already, or
+/// pending for what `completion._rules` holds it on.
 #[allow(clippy::too_many_arguments, reason = "the claim's own columns")]
 fn reconcile(
     rec: &mut Rec<'_, '_>,
     world: &mut World<'_>,
     exp: &Act,
-    claim: &str,
+    written: Written,
     actor: &str,
     conversation: &str,
     turn: &str,
     run: (&Option<String>, &Option<String>),
     outcome: &str,
 ) -> R<(Py, Option<String>)> {
+    let Written {
+        claim,
+        result,
+        continuation,
+        stopped,
+    } = written;
+    let strs = |items: &[String]| Py::List(items.iter().map(Py::str).collect());
+    if result != "met" {
+        let notes = if stopped {
+            vec![NO_CONTINUATION.to_owned()]
+        } else {
+            Vec::new()
+        };
+        let mut out = reconciled(result, &[], &notes, Py::None, false);
+        if result == "partly" {
+            out.set("no_continuation", Py::Bool(stopped));
+            out.set("continuation", continuation);
+        }
+        return Ok((out, None));
+    }
     let own = own_acts(rec, &exp.id)?;
     for a in &own {
-        if a.is(MET) && a.detail_get("reconciled_from")?.and_then(Py::as_str) == Some(claim) {
-            return Ok((reconciled("met", Py::str(&a.id), true), Some(a.id.clone())));
+        if a.is(MET) && a.detail_get("reconciled_from")?.and_then(Py::as_str) == Some(&claim) {
+            let met = reconciled("met", &[], &[], Py::str(&a.id), true);
+            return Ok((met, Some(a.id.clone())));
         }
     }
     if own.iter().any(|a| a.is(MET)) {
-        return Ok((reconciled("met", Py::None, true), None));
+        return Ok((reconciled("met", &[], &[], Py::None, true), None));
     }
-    rules_quiet(rec, exp)?;
-    let met = act(
+    let Some(claimed) = rec.act(Some(&claim))? else {
+        return fwd("a claim the record does not hold");
+    };
+    let (reasons, notes) = claim_reasons(
         rec,
-        world,
-        actor,
-        MET,
-        Some(conversation),
-        Some(turn),
-        Some(run),
-        Py::str(one_line(outcome, 400)),
-        Some(&exp.id),
-        vec![Py::str(turn)],
-        pyjson::dict([
+        exp,
+        Some(actor),
+        run.0.as_deref(),
+        Some(claimed.seq),
+        world.now,
+    )?;
+    if reasons.is_empty() {
+        let mut detail = pyjson::dict([
             ("claimed_by", Py::opt_str(run.0.as_deref())),
-            ("reconciled_from", Py::str(claim)),
+            ("reconciled_from", Py::str(&claim)),
             ("reconciled_by", Py::str("mentis")),
             ("via", Py::str("record_outcome")),
             ("result_kind", Py::str("done")),
-        ]),
+        ]);
+        if !notes.is_empty() {
+            detail.set("notes", strs(&notes));
+        }
+        let met = act(
+            rec,
+            world,
+            actor,
+            MET,
+            Some(conversation),
+            Some(turn),
+            Some(run),
+            Py::str(one_line(outcome, 400)),
+            Some(&exp.id),
+            vec![Py::str(turn)],
+            detail,
+        )?;
+        let out = reconciled("met", &[], &notes, Py::str(&met), false);
+        return Ok((out, Some(met)));
+    }
+    let mut detail = pyjson::dict([("claim", Py::str(&claim)), ("reasons", strs(&reasons))]);
+    if !notes.is_empty() {
+        detail.set("notes", strs(&notes));
+    }
+    let held = act(
+        rec,
+        world,
+        "mentis",
+        PENDING,
+        Some(conversation),
+        Some(turn),
+        None,
+        Py::str(format!("claimed met; pending: {}", reasons[0])),
+        Some(&exp.id),
+        vec![Py::str(&exp.id), Py::str(&claim)],
+        detail,
     )?;
-    Ok((reconciled("met", Py::str(&met), false), Some(met)))
+    let out = reconciled("pending", &reasons, &notes, Py::str(held), false);
+    Ok((out, None))
 }
 
-fn reconciled(recorded: &str, act: Py, already: bool) -> Py {
+fn reconciled(recorded: &str, reasons: &[String], notes: &[String], act: Py, already: bool) -> Py {
+    let strs = |items: &[String]| Py::List(items.iter().map(Py::str).collect());
     let mut out = pyjson::dict([
         ("recorded", Py::str(recorded)),
-        ("reasons", Py::List(Vec::new())),
-        ("notes", Py::List(Vec::new())),
+        ("reasons", strs(reasons)),
+        ("notes", strs(notes)),
         ("act", act),
     ]);
     if already {
@@ -1285,6 +1308,17 @@ fn reconsideration(rec: &mut Rec<'_, '_>, world: &mut World<'_>, expectation: &s
 }
 
 // -- the op ----------------------------------------------------------------------------------------
+
+/// The route's answer to the `InvalidDecision` a strict claim raises.
+fn invalid_decision(invalid: &crate::decisions::Invalid) -> Answer {
+    Answer {
+        status: 400,
+        body: pyjson::dict([
+            ("error", Py::str(&invalid.why)),
+            ("kind", Py::str("InvalidDecision")),
+        ]),
+    }
+}
 
 /// `completion.RECORD_OUTCOME_RESULTS`.
 fn result_of(word: &str) -> Option<&'static str> {
@@ -1411,14 +1445,14 @@ pub(crate) fn record_outcome(
     )? {
         return Ok(refused);
     }
-    if may_claim && args.get("approval").is_some() {
-        return fwd("an approval with the claim (decision_approval.bind)");
-    }
-    if may_claim && claimed != "met" {
-        return fwd(
-            "a claim short of met (its continuation, and the adopted material it is read against)",
-        );
-    }
+    // `completion.normalize` of the claim's approval, refused strictly: nothing is recorded.
+    let approval = match args.get("approval").filter(|_| may_claim) {
+        None => None,
+        Some(raw) => match crate::decisions::normalize_approval(raw)? {
+            Ok(approval) => Some(approval),
+            Err(invalid) => return Ok(invalid_decision(&invalid)),
+        },
+    };
     let owner_wait = match args.get("owner_wait") {
         Some(v) if v.truthy() => match v {
             Py::Str(s) => Some(one_line(s, 1000)).filter(|w| !w.is_empty()),
@@ -1487,6 +1521,28 @@ pub(crate) fn record_outcome(
         ]),
     )?;
     let claim = if may_claim {
+        // `decision_approval.bind`, first in the claim's write: the outcome's post is the result
+        // it is asked on.
+        let mut bound = None;
+        if let Some(approval) = &approval {
+            let asking = crate::decisions::Asking {
+                request: &expectation,
+                actor: &actor,
+                execution: grant.execution.as_deref(),
+                runtime: grant.runtime.as_deref(),
+                reply_turn: Some(&turn),
+            };
+            rec.forget();
+            let (now, new_id) = (world.now, &mut *world.new_id);
+            match crate::decisions::bind_approval(rec, approval, &asking, now, new_id)? {
+                Ok(got) => bound = Some(got),
+                Err(invalid) => {
+                    rec.refused = true;
+                    return Ok(invalid_decision(&invalid));
+                }
+            }
+        }
+        rec.forget();
         let summary = one_line(&outcome, 1000);
         let mut evidence: Vec<Py> = Vec::new();
         for r in &refs {
@@ -1494,9 +1550,25 @@ pub(crate) fn record_outcome(
                 evidence.push(Py::str(one_line(r, 300)));
             }
         }
-        let mut detail = pyjson::dict([("result", Py::str("met"))]);
+        let mut detail = pyjson::dict([("result", Py::str(claimed))]);
+        let mut continuation = Py::None;
+        let mut stopped = false;
+        if claimed == "partly" {
+            continuation = crate::resumption::continuation(
+                rec,
+                &recorded,
+                owner_wait.as_deref(),
+                world.now,
+            )?;
+            stopped = !continuation.get("recorded").is_some_and(Py::truthy);
+            detail.set("continuation", continuation.clone());
+            detail.set("no_continuation", Py::Bool(stopped));
+        }
         if let Some(wait) = &owner_wait {
             detail.set("owner_wait", Py::str(wait));
+        }
+        if let Some(bound) = &bound {
+            bound.keep(&mut detail);
         }
         detail.set("summary", Py::str(one_line(&summary, 1000)));
         detail.set("evidence", Py::List(evidence));
@@ -1508,11 +1580,11 @@ pub(crate) fn record_outcome(
         detail.set("via", Py::str("record_outcome"));
         detail.set("reply_turn", Py::str(&turn));
         let because = if summary.is_empty() {
-            "claimed met".to_owned()
+            format!("claimed {claimed}")
         } else {
             summary.clone()
         };
-        Some(act(
+        let written = act(
             rec,
             world,
             &actor,
@@ -1524,7 +1596,13 @@ pub(crate) fn record_outcome(
             Some(&expectation),
             vec![Py::str(&expectation)],
             detail,
-        )?)
+        )?;
+        Some(Written {
+            claim: written,
+            result: claimed,
+            continuation,
+            stopped,
+        })
     } else {
         None
     };
@@ -1596,27 +1674,30 @@ pub(crate) fn record_outcome(
         ]));
     }
     rec.forget();
-    let (reconciled, met) = match &claim {
-        Some(c) => {
-            let (r, met) = reconcile(
-                rec,
-                world,
-                &recorded,
-                c,
-                &actor,
-                &conversation,
-                &turn,
-                run,
-                &outcome,
-            )?;
-            (r, met)
-        }
+    let claim_act = claim.as_ref().map(|c| c.claim.clone());
+    let (reconciled, met) = match claim {
+        Some(written) => reconcile(
+            rec,
+            world,
+            &recorded,
+            written,
+            &actor,
+            &conversation,
+            &turn,
+            run,
+            &outcome,
+        )?,
         None => (Py::None, None),
     };
-    let fulfilled = match (&reconciled, &met) {
-        (Py::Dict(_), Some(m)) => Py::str(m),
-        _ => Py::None,
-    };
+    let fulfilled = Py::opt_str(met.as_deref());
+    let mut note = NOTE.to_owned();
+    if let Some(Py::List(notes)) = reconciled.get("notes")
+        && !notes.is_empty()
+    {
+        let notes: Vec<&str> = notes.iter().filter_map(Py::as_str).collect();
+        note.push_str(". ");
+        note.push_str(&notes.join("; "));
+    }
     let mut reconsidered = Py::None;
     if result == "done" {
         rec.forget();
@@ -1630,7 +1711,7 @@ pub(crate) fn record_outcome(
         ("outcome_act", Py::str(&outcome_act)),
         ("result", Py::str(&result)),
         ("fulfilled_by", fulfilled),
-        ("claim", Py::opt_str(claim.as_deref())),
+        ("claim", Py::opt_str(claim_act.as_deref())),
         ("reconciled", reconciled),
     ]);
     if !may_claim {
@@ -1638,7 +1719,7 @@ pub(crate) fn record_outcome(
     }
     body.set("remaining", Py::List(kept));
     body.set("reconsideration", reconsidered);
-    body.set("note", Py::str(NOTE));
+    body.set("note", Py::str(note));
     rec.after = Some((expectation, text));
     Ok(Answer { status: 200, body })
 }

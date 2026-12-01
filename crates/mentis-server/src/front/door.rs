@@ -853,6 +853,10 @@ fn job_answered(
     match ran {
         Ok(Ok(leases::Answer { status, body })) => Ok((status, body.dumps())),
         Ok(Err(e)) if writer_busy(&e) => Err(WRITER_BUSY),
+        Ok(Err(e)) if leases::unwritten(&e).is_some() => {
+            let leases::Answer { status, body } = leases::unwritten(&e).expect("just read");
+            Ok((status, body.dumps()))
+        }
         Ok(Err(e)) => match leases::forwarded(&e) {
             Some(why) => {
                 say(&format!("a {what} op forwards: {why}"));
