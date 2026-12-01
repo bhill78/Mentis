@@ -106,6 +106,25 @@ pub fn resolve(
     }
 }
 
+/// The variables the configuration's own server settings give this start: a service has no shell
+/// to take them from. A variable the operator set is left as they set it, and a configuration that
+/// names no setting gives nothing.
+pub fn server_settings(
+    config: &Configuration,
+    operator: impl Fn(&str) -> Option<String>,
+) -> BTreeMap<String, String> {
+    [
+        (config.native_dispatch, "MENTIS_DISPATCH", "rust"),
+        (config.node_links, "MENTIS_NODE_LINKS", "1"),
+    ]
+    .into_iter()
+    .filter(|(named, variable, _)| {
+        *named && operator(variable).is_none_or(|value| value.trim().is_empty())
+    })
+    .map(|(_, variable, value)| (variable.to_owned(), value.to_owned()))
+    .collect()
+}
+
 fn path_text(path: PathBuf) -> String {
     path.to_string_lossy().into_owned()
 }

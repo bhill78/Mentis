@@ -82,6 +82,13 @@ function Wait-Until([int]$Seconds, [scriptblock]$Condition) {
     return $null
 }
 
+# One of the service's log files, '' where there is none.
+function Service-Log([string]$Name = 'service.log') {
+    $at = Join-Path $testRoot "installed\data\logs\$Name"
+    if (Test-Path -LiteralPath $at) { return [string](Get-Content -Raw -LiteralPath $at) }
+    return ''
+}
+
 function Wait-Ready {
     return [bool](Wait-Until 60 {
         try { (Invoke-WebRequest -UseBasicParsing "$script:base/" -TimeoutSec 5).StatusCode -eq 200 } catch { $false }
@@ -201,6 +208,10 @@ try {
     $query = & schtasks.exe /Query /TN $taskName /FO LIST
     Check 'the service task stops' ($LASTEXITCODE -eq 0 -and ($query -join "`n") -notmatch 'Running')
     Check 'no service runtime state remains' (-not (Test-Path (Join-Path $testRoot 'installed\config\service-runtime.json')))
+    $firstLog = Service-Log
+    Check 'the service keeps what the launcher and the server say' (
+        $firstLog.Contains('mentis: starting the installation') -and $firstLog.Contains('answering on') -and
+        $firstLog.Contains('mentis: the server ended')) $firstLog
 
     # -- the installed service with its own MARS -------------------------------------------------
     # The runtime files are transferred beside the installation, never part of it. A service has
@@ -238,6 +249,12 @@ try {
         if (-not $left) { $true }
     }
     Check 'stopping the service leaves no process of the installation' ([bool]$gone)
+    $secondLog = Service-Log
+    Check 'the next start keeps the earlier log and begins its own' (
+        (Service-Log 'service.1.log') -eq $firstLog -and $secondLog.Contains('dispatch: native production owner')) $secondLog
+    $token = $script:headers.Authorization.Substring('Bearer '.Length)
+    Check 'the service log holds no passphrase or session token' (
+        -not ($firstLog + $secondLog).Contains($passphrase) -and -not ($firstLog + $secondLog).Contains($token))
 
     # -- the same installation in the foreground, with only Windows and itself on PATH -----------
     $front = Start-Process -FilePath (Join-Path $testRoot 'installed\app\bin\mentis.exe') `
@@ -245,6 +262,8 @@ try {
         -RedirectStandardOutput (Join-Path $testRoot 'server.log') `
         -RedirectStandardError (Join-Path $testRoot 'server.err.log')
     Need 'the server with a runtime answers' (Wait-Ready)
+    Check 'a start by hand still shows what the server says' (
+        [bool](Wait-Until 10 { "$(Get-Content -Raw -LiteralPath (Join-Path $testRoot 'server.err.log'))".Contains('answering on') }))
     Sign-In
 
     $asked = Ask-Agent 'Say the offline answer.' "ask-$PID"
@@ -324,7 +343,7 @@ try {
     if ($Evidence) {
         New-Item -ItemType Directory -Path $Evidence -Force | Out-Null
         Stop-Front
-        foreach ($log in 'server.log','server.err.log') {
+        foreach ($log in 'server.log','server.err.log','installed\data\logs\service.log','installed\data\logs\service.1.log') {
             $at = Join-Path $testRoot $log
             if (Test-Path -LiteralPath $at) { Copy-Item -LiteralPath $at -Destination $Evidence -Force }
         }

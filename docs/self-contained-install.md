@@ -67,6 +67,54 @@ the topology remains entirely in `mentis.json`. Linux replaces the launcher proc
 Windows retains the installer product's per-user, no-administrator boundary. Neither platform
 silently restarts a failed core (`Restart=no` on Linux); a recovery policy remains an owner choice.
 
+### Service settings
+
+A service has no operator's shell to take variables from, so `mentis service install` records its
+settings in `mentis.json`. A setting not named on the command line stays as it is.
+
+| Option | In `mentis.json` | What a start is given |
+|---|---|---|
+| `--runtime DIR` | `runtime` | the agent runtime in `DIR` (below) |
+| `--native-dispatch on` | `native_dispatch: true` | `MENTIS_DISPATCH=rust` |
+| `--node-links on` | `node_links: true` | `MENTIS_NODE_LINKS=1`: execution nodes may link on the server's port |
+
+`off` removes a setting. A variable already set in the environment of `mentis start` wins over the
+recorded setting, and an installation that names neither starts as it did without them. Only a
+topology with a server (`standalone`, `central-server`) takes the last two. Settings take effect at
+the next start.
+
+A central server that runs no agents itself and dispatches only to linked nodes needs both, and no
+runtime of its own (`mentis owner set` gives the credential node pairing needs):
+
+```
+mentis service install --config FILE --native-dispatch on --node-links on
+```
+
+An installation with its own MARS (below) dispatches natively without `--native-dispatch`, so
+`--native-dispatch off` does not stop it dispatching.
+
+### Service logs
+
+On Linux the unit's output is in the journal (`journalctl --user -u NAME`). A Windows task keeps no
+output, so where a Windows service is installed, `mentis start` writes the launcher's start-up notes,
+the reason a start was refused, and everything the server (or the execution node and its MARS) says
+on stdout and stderr to `<data>\logs\service.log`, each line with its UTC time. It still passes
+the output to its own console.
+
+The log is bounded: at most 5 files of at most 4 MiB each. A start moves the last file to
+`service.1.log` (the newest earlier one, through `service.4.log`), and so does a write that would
+pass the size; the oldest is dropped. There is no timer or background service for it. A second start
+refused because the installation is already running leaves the running one's log alone. A log that
+cannot be opened is reported on the console and does not stop the start. A start that cannot read
+`mentis.json` has no data directory to log to.
+
+Secrets are written as `[redacted]`: the boot secret, a node's token, the values of environment
+variables named like secrets (`SECRET`, `TOKEN`, `PASSWORD`, `PASSPHRASE`, `API_KEY`), and any
+bearer token, node join code or owner setup code a line shows. So the one-time owner setup code is
+not in the log: set the credential with `mentis owner set`, or run `mentis start` in a console.
+An installation whose Windows service was registered by an earlier release logs from its next start
+after the update, with no re-registration.
+
 ## Windows binaries
 
 The Windows binaries (`mentis`, `mentis-server`, `mentis-mcp`, `mentis-launch`, and MARS) link the C
