@@ -373,7 +373,12 @@ fn every_entry_resolves_as_python_s_or_goes_to_python() {
                 }
                 // An acquired observation's provenance and what stands behind it are the door's
                 // too, as is saying one is no Bulk Source acquisition (`source_reads` compares it).
-                let row = resolve_row_as_python_s(only(&answer));
+                let mut row = resolve_row_as_python_s(only(&answer));
+                // A Turn that may hold a block or a response set is marked, and the door says its
+                // `fillable` (`mentis-server`'s `worker_reads` test compares it).
+                if row.as_object_mut().unwrap().remove("fill").is_some() {
+                    python.as_object_mut().unwrap().remove("fillable");
+                }
                 if row["what"] == json!("an acquired observation")
                     || row["what"] == json!("an Anchor")
                     || row["what"] == json!("a response set")
@@ -424,11 +429,7 @@ fn every_entry_resolves_as_python_s_or_goes_to_python() {
         same.contains_key("an acquired observation") || same.contains_key("an Admission"),
         "{same:?}"
     );
-    for why in [
-        "a Turn with a response set: the render engine",
-        "a Turn with a fillable block: the render engine",
-        "a Turn holding an anchor part",
-    ] {
+    for why in ["a Turn holding an anchor part"] {
         assert!(
             forwarded.contains_key(why),
             "nothing forwarded as {why}: {forwarded:#?}"

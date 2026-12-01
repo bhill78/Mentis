@@ -293,6 +293,10 @@ fn every_moved_read_is_python_s_bytes_or_forwarded() {
         "\"state\": \"held-but-missing\"",
         "\"state\": \"purged\"",
         "DELETED MATERIAL: this came in on a turn",
+        // A Turn's fillable blocks with their response sets, and a deleted post's.
+        "\"fillable\": {\"checked\": true, \"blocks\": [",
+        "\"sets\": [{\"set\": ",
+        "\"source_deleted\": true",
     ] {
         assert!(
             compared.iter().any(|answer| answer.contains(needle)),
@@ -302,8 +306,6 @@ fn every_moved_read_is_python_s_bytes_or_forwarded() {
     // Section 4's: these wait for `held` and R2's `extract`, and this build keeps them.
     for why in [
         "a response set: the render engine",
-        "a Turn with a response set: the render engine",
-        "a Turn with a fillable block: the render engine",
         "a Turn holding an anchor part",
     ] {
         assert!(

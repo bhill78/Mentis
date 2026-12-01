@@ -61,6 +61,7 @@ pub mod source_bindings;
 pub mod source_capability;
 pub mod source_extraction;
 pub mod source_filesystem;
+pub mod fillable;
 pub mod set_view;
 pub mod source_reads;
 pub mod source_records;

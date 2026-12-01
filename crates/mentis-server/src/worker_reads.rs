@@ -29,7 +29,7 @@ use mentis_ops::pyjson::Py;
 use mentis_ops::stored::{Object, Stored};
 use mentis_ops::window::Window;
 use mentis_ops::{Cursor, OpError, ReadAnswer, ReadClass, ReadOp, ReadRequest, python};
-use mentis_record::{READ_SCOPE_LIMIT, ReadScope, RecordReader};
+use mentis_record::{READ_SCOPE_LIMIT, ReadClass, ReadScope, RecordReader};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
@@ -703,6 +703,39 @@ fn response_set(
     Ok(())
 }
 
+/// `_fillable` of a Turn, or `None` for one with neither a block nor a response set.
+fn fillable_of(
+    reference: &str,
+    deleted: bool,
+    record: &dyn RecordReader,
+    window: &Window,
+) -> Result<Option<Stored>, Forward> {
+    use crate::fillable::{Said, fillable};
+    let mut scope = record
+        .read_scope(ReadClass::Agent)
+        .map_err(OpError::from)?;
+    let stale = |e: mentis_ops::fill::Stop| match Said::from(e) {
+        Said::Op(error) => Forward::from(error),
+        Said::Python => Forward::Case,
+    };
+    let Some(now) = mentis_ops::fill::reading(scope.as_mut(), reference).map_err(stale)? else {
+        return Err(Forward::Case);
+    };
+    let Some(body) = mentis_ops::pyjson::loads(&now.body_json) else {
+        return Err(Forward::Case);
+    };
+    let parts = match body.get("parts") {
+        Some(p) if p.truthy() => p.clone(),
+        _ => Py::List(Vec::new()),
+    };
+    match fillable(scope.as_mut(), record, window, reference, &parts, deleted) {
+        Ok(Some(py)) => Ok(Some(stored_py(&py)?)),
+        Ok(None) => Ok(None),
+        Err(Said::Python) => Err(Forward::Case),
+        Err(Said::Op(error)) => Err(error.into()),
+    }
+}
+
 fn stored_py(value: &Py) -> Result<Stored, Forward> {
     Stored::parse(&value.dumps()).ok_or(Forward::Case)
 }
@@ -767,6 +800,20 @@ fn resolve(
             }
             // The fact the sentence below is chosen by. Python has no such key.
             "knowing" => {}
+            "fill" => {
+                let Shape::Turn {
+                    fill_wanted: Some(deleted),
+                    ..
+                } = &row.shape
+                else {
+                    return Err(Forward::Case);
+                };
+                let deleted = *deleted;
+                let window = window.ok_or(Forward::Case)?;
+                if let Some(fillable) = fillable_of(reference, deleted, record, window)? {
+                    out.put("fillable", fillable);
+                }
+            }
             "decision_forms" => {
                 let Shape::Turn { decision_forms, .. } = &row.shape else {
                     return Err(Forward::Case);
