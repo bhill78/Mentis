@@ -9,6 +9,7 @@
 
 use crate::OpError;
 use crate::pyjson::Py;
+use crate::window::Window;
 
 use super::reader::{Reader, not_owned, python_str};
 use super::{Component, challenger, quote};
@@ -19,8 +20,9 @@ const EXPERIENCE_SAYS: &str = "recorded, not adopted; weigh it as evidence and c
 pub(crate) fn channel(
     r: &mut Reader<'_>,
     question: &str,
+    window: Option<&Window>,
 ) -> Result<(Vec<Component>, Vec<Py>), OpError> {
-    let (brought, withheld) = crate::recall::channel(r.scope, question)?;
+    let (brought, withheld) = crate::recall::channel(r.scope, question, window)?;
     let mut out = Vec::with_capacity(brought.len());
     for item in brought {
         let mut c = Component::new(&item.kind, Some(&item.id), &item.scope, item.text, item.why);

@@ -1,0 +1,202 @@
+//! **Worker `recall` against Python, byte for byte**, on a Brain that reaches both knowledge
+//! bounds, the length floor, ties of rank, every trailer shape and the persona and whole-Brain
+//! forms (`support/recall_side.py`). No case may forward. And its cost must not follow history the
+//! question's statements are no part of.
+
+#[path = "../../mentis-rules/tests/support/mod.rs"]
+mod support;
+
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use mentis_ops::window::Window;
+use mentis_record::{Brain, BrainOpener};
+use mentis_server::object_worker_reads;
+use mentis_server::worker_reads::Read;
+use serde_json::{Map, Value};
+
+const NO_IDENTITY: object_worker_reads::ReadIdentity = object_worker_reads::ReadIdentity {
+    participant: None,
+    execution: None,
+};
+
+fn side(args: &[&str]) -> Value {
+    let script = support::repo_root().join("crates/mentis-server/tests/support/recall_side.py");
+    let done = support::python()
+        .arg(script)
+        .args(args)
+        .output()
+        .expect("Python starts");
+    assert!(
+        done.status.success(),
+        "Python failed: {}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    let out = String::from_utf8(done.stdout).expect("Python's output is UTF-8");
+    let last = out
+        .lines()
+        .rev()
+        .find(|line| line.starts_with('{'))
+        .expect("Python printed its answer");
+    serde_json::from_str(last).unwrap()
+}
+
+fn world() -> &'static (PathBuf, Value) {
+    static WORLD: OnceLock<(PathBuf, Value)> = OnceLock::new();
+    WORLD.get_or_init(|| {
+        let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("recall-ranking-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let seeded = side(&["seed", root.to_str().unwrap()]);
+        (root, seeded)
+    })
+}
+
+fn asked(root: &Path, args: &Map<String, Value>) -> Read {
+    let record = Brain::open(root).unwrap();
+    let window = Window::new(root, &root.join("no-dist"));
+    object_worker_reads::read("recall", args, &record, &window, &NO_IDENTITY)
+}
+
+/// Where two answers first differ, with what surrounds it.
+fn first_difference(python: &str, rust: &str) -> String {
+    let at = python
+        .bytes()
+        .zip(rust.bytes())
+        .position(|(left, right)| left != right)
+        .unwrap_or_else(|| python.len().min(rust.len()));
+    let around = |text: &str| {
+        let from = (at.saturating_sub(200)..=at.min(text.len()))
+            .rev()
+            .find(|i| text.is_char_boundary(*i))
+            .unwrap_or(0);
+        text[from..].chars().take(420).collect::<String>()
+    };
+    format!("python: {}\n  rust:   {}", around(python), around(rust))
+}
+
+#[test]
+fn every_recall_answers_as_python_does() {
+    let (root, seeded) = world();
+    let cases = seeded["cases"].as_array().unwrap();
+    assert!(cases.len() >= 200, "the oracle lost cases: {}", cases.len());
+    let mut failures = Vec::new();
+    let mut compared = String::new();
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let python = case["body"].as_str().unwrap();
+        match asked(root, case["args"].as_object().unwrap()) {
+            Read::Body(body) => {
+                let rust = String::from_utf8(body).unwrap();
+                if rust != python {
+                    failures.push(format!(
+                        "{name} {}:\n  {}",
+                        case["args"],
+                        first_difference(python, &rust)
+                    ));
+                }
+                compared.push_str(&rust);
+            }
+            other => failures.push(format!("{name} {}: {other:?}", case["args"])),
+        }
+    }
+    let shown = failures.len().min(6);
+    assert!(
+        failures.is_empty(),
+        "{} of {} differ, first {shown}:\n{}",
+        failures.len(),
+        cases.len(),
+        failures[..shown].join("\n")
+    );
+    // What is hardest to get right was among what compared equal.
+    for needle in [
+        "adopted knowledge carries the 5 most relevant",
+        "relevant experience carries the 5 most relevant",
+        "and not delivered as experience: the words of an act",
+        "and not delivered as experience: superseded",
+        "and not delivered as experience: deleted",
+        "concluded from ent-",
+        "an outcome of ent-",
+        "\"status\": \"adoption_requested\"",
+        "\"status\": \"declined\"",
+        "\"outcomes_total\": 6",
+        "\"resolution\": \"open\"",
+        "Gharial notes",
+        "\"artifact\": {\"name\": \"gharial.md\"",
+        "\"artifact\": null",
+        "why this holds: ",
+        "persona_note",
+        "was superseded; its standing successor",
+        "standing personas are named 'Twin'",
+        "conversations are named but their contents are not included",
+        "earlier contributions not included in compact orientation",
+        "is not a Conversation in this record",
+        "`limit` is a whole number, not 'none'",
+        "Zebrafish flow",
+    ] {
+        assert!(compared.contains(needle), "no answer compared held {needle}");
+    }
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+#[test]
+fn recall_cost_does_not_follow_unrelated_history() {
+    let (root, seeded) = world();
+    let home = seeded["home"].as_str().unwrap();
+    let small = root.with_file_name(format!("recall-small-{}", std::process::id()));
+    let large = root.with_file_name(format!("recall-large-{}", std::process::id()));
+    for copy in [&small, &large] {
+        let _ = std::fs::remove_dir_all(copy);
+        copy_dir(root, copy);
+    }
+    let questions = [
+        "zebrafish pipeline",
+        "quokka census",
+        "okapi gate",
+        "checkpoint wal logger release lease",
+        "narwhal tusk",
+    ];
+    let best = |brain: &Path, question: &str| {
+        let args = Map::from_iter([
+            ("work".to_owned(), Value::from(question)),
+            ("conversation".to_owned(), Value::from(home)),
+        ]);
+        let mut fastest = Duration::MAX;
+        let mut answer = Vec::new();
+        for _ in 0..5 {
+            let started = Instant::now();
+            let got = asked(brain, &args);
+            fastest = fastest.min(started.elapsed());
+            answer = match got {
+                Read::Body(body) => body,
+                other => panic!("recall not answered: {other:?}"),
+            };
+        }
+        (answer, fastest)
+    };
+    let before: Vec<_> = questions.iter().map(|q| best(&small, q)).collect();
+    assert_eq!(side(&["grow", large.to_str().unwrap(), "2000"])["grown"], 2000);
+    for (question, (answer, fast)) in questions.iter().zip(before) {
+        let (after, slow) = best(&large, question);
+        // Only the whole-Brain count of named Conversations could change, and this asks at one.
+        assert_eq!(after, answer, "unrelated history cannot change recall");
+        eprintln!("recall ({question}) over +2000 unrelated Conversations: {fast:?} -> {slow:?}");
+        assert!(
+            slow <= fast.saturating_mul(3).max(Duration::from_millis(60)),
+            "unrelated-history guard ({question}): {fast:?} -> {slow:?}"
+        );
+    }
+}

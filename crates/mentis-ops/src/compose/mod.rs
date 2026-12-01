@@ -23,16 +23,23 @@ mod said;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use mentis_record::ReadScope;
+use mentis_record::{Flow, Param, ReadScope, Value};
 
 use crate::pyjson::{Py, dict};
+use crate::window::Window;
+use crate::window::reads::text;
 use crate::{OpError, python};
 
 pub use condense::{Delivery, Level, Repository, condense, recorded, render};
+pub(crate) use reader::Current;
 use reader::{Reader, not_owned, stripped_or_empty, text_of};
 
 /// The statements this module adds to the door-wide plan guard.
-pub const STATEMENTS: &[&[&str]] = &[reader::STATEMENTS, orientation::STATEMENTS];
+pub const STATEMENTS: &[&[&str]] = &[
+    reader::STATEMENTS,
+    orientation::STATEMENTS,
+    FRAME_STATEMENTS,
+];
 
 pub const WHOLE_BRAIN_SCOPE: &str = "whole-brain";
 const PERSONA_SCOPE: &str = "invocation:persona";
@@ -289,8 +296,113 @@ fn holds(withheld: &[Py], id: &str) -> bool {
         .any(|row| row.get("source_id").and_then(Py::as_str) == Some(id))
 }
 
+/// What a composition says about where the work is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Frame {
+    /// The Conversation's compact orientation, as a run is given it.
+    Oriented,
+    /// Only how many posts that orientation leaves out: `recall` shows no orientation, and its
+    /// `withheld` says the number.
+    Counted,
+    /// No Conversation (`Brain.compose`): nothing placed at one, and how many are only named.
+    Brain,
+}
+
+/// How many posts an orientation shows (`recent=4`).
+const ORIENTED_POSTS: usize = 4;
+/// How many Conversations a Brain orientation names (`conversations=12`).
+const NAMED_CONVERSATIONS: usize = 12;
+const POSTS: &str = "SELECT COUNT(DISTINCT e.id) FROM entry l JOIN entry e ON e.id = l.link_from \
+     WHERE l.link_to = ?1 AND l.link_relation = 'in-conversation' \
+       AND +e.family = 'entry' AND +e.def_name = 'contribution'";
+const CONVERSATIONS: &str = "SELECT id, seq FROM entry WHERE def_name = 'conversation' \
+     AND seq > ?1 AND +family = 'entry' AND link_relation IS NULL ORDER BY seq LIMIT 64";
+const SUPERSEDING: &str = "SELECT link_from FROM entry \
+     WHERE link_from IN (SELECT value FROM json_each(?1)) AND +link_relation = ?2";
+const DELETED: &str = "SELECT conversation FROM operational \
+     WHERE conversation IN (SELECT value FROM json_each(?1)) \
+       AND +act = 'conversation-deleted'";
+const FRAME_STATEMENTS: &[&str] = &[POSTS, CONVERSATIONS, SUPERSEDING, DELETED];
+
+/// How many Conversations a Brain orientation would name: every one once, under its first entry,
+/// the permanently deleted left out, at most [`NAMED_CONVERSATIONS`]. Reads only until it has
+/// that many.
+fn named_conversations(r: &mut Reader<'_>) -> Result<usize, OpError> {
+    let superseding = crate::vocabulary::Vocabulary::read(r.scope)?.superseding_relation()?;
+    let mut counted = 0;
+    let mut after = 0i64;
+    while counted < NAMED_CONVERSATIONS {
+        let mut ids = Vec::new();
+        r.scope
+            .query(CONVERSATIONS, &[Param::Integer(after)], &mut |row| {
+                ids.push(text(row, 0)?.unwrap_or_default());
+                if let Value::Integer(seq) = row.value(1)? {
+                    after = seq;
+                }
+                Ok(Flow::Continue)
+            })?;
+        if ids.is_empty() {
+            break;
+        }
+        let list = mentis_rules::id_list(ids.iter().map(String::as_str));
+        let mut gone = HashSet::new();
+        r.scope.query(
+            SUPERSEDING,
+            &[Param::Text(&list), Param::Text(&superseding)],
+            &mut |row| {
+                gone.insert(text(row, 0)?.unwrap_or_default());
+                Ok(Flow::Continue)
+            },
+        )?;
+        r.scope.query(DELETED, &[Param::Text(&list)], &mut |row| {
+            gone.insert(text(row, 0)?.unwrap_or_default());
+            Ok(Flow::Continue)
+        })?;
+        counted += ids.iter().filter(|id| !gone.contains(*id)).count();
+    }
+    Ok(counted.min(NAMED_CONVERSATIONS))
+}
+
+/// How many of a Conversation's posts its orientation leaves out.
+fn posts_left_out(r: &mut Reader<'_>, conversation: &str) -> Result<usize, OpError> {
+    let mut posts = 0usize;
+    r.scope
+        .query(POSTS, &[Param::Text(conversation)], &mut |row| {
+            if let Value::Integer(found) = row.value(0)? {
+                posts = usize::try_from(found).unwrap_or(0);
+            }
+            Ok(Flow::Continue)
+        })?;
+    Ok(posts.saturating_sub(ORIENTED_POSTS))
+}
+
+/// `current_of`, for an op that follows a reference forward.
+pub(crate) fn current_of(scope: &mut dyn ReadScope, reference: &str) -> Result<Current, OpError> {
+    Reader::new(scope).current_of(reference)
+}
+
 /// `Conversations.compose`.
 pub fn compose(scope: &mut dyn ReadScope, args: &Args<'_>) -> Result<Composition, OpError> {
+    composed(scope, args, Frame::Oriented, None)
+}
+
+/// The composition `recall` shows: no orientation is read, and the Brain's files are at hand for
+/// a cited artifact's quoted words.
+pub(crate) fn compose_for_recall(
+    scope: &mut dyn ReadScope,
+    args: &Args<'_>,
+    frame: Frame,
+    window: Option<&Window>,
+) -> Result<Composition, OpError> {
+    composed(scope, args, frame, window)
+}
+
+fn composed(
+    scope: &mut dyn ReadScope,
+    args: &Args<'_>,
+    frame: Frame,
+    window: Option<&Window>,
+) -> Result<Composition, OpError> {
     let mut reader = Reader::new(scope);
     let r = &mut reader;
     let mut components: Vec<Component> = Vec::new();
@@ -429,7 +541,11 @@ pub fn compose(scope: &mut dyn ReadScope, args: &Args<'_>) -> Result<Composition
 
     // What is placed here and directs work.
     let here_scope = format!("conversation:{conversation}");
-    for ins in r.placed_procedural(conversation)? {
+    let placed_here = match frame {
+        Frame::Brain => Vec::new(),
+        Frame::Oriented | Frame::Counted => r.placed_procedural(conversation)?,
+    };
+    for ins in placed_here {
         let kind = ins.kind_of().to_owned();
         if let Some(why) = r.why_not(&ins.id)? {
             if !holds(&withheld, &ins.id) {
@@ -510,23 +626,44 @@ pub fn compose(scope: &mut dyn ReadScope, args: &Args<'_>) -> Result<Composition
     }
 
     // Topic reaches composition only through orientation.
-    let oriented = orientation::orientation(r, conversation, args.participant, args.carrying)?;
-    components.push(Component::new(
-        "orientation",
-        Some(conversation),
-        &here_scope,
-        oriented.rendered,
-        "compact orientation, computed now".to_owned(),
-    ));
-    if oriented.withheld > 0 {
+    let left_out = match frame {
+        Frame::Oriented => {
+            let oriented =
+                orientation::orientation(r, conversation, args.participant, args.carrying)?;
+            components.push(Component::new(
+                "orientation",
+                Some(conversation),
+                &here_scope,
+                oriented.rendered,
+                "compact orientation, computed now".to_owned(),
+            ));
+            oriented.withheld
+        }
+        Frame::Counted => posts_left_out(r, conversation)?,
+        Frame::Brain => 0,
+    };
+    if left_out > 0 {
         withheld.push(withheld_row(
             Some("contribution"),
             None,
             vec![(
                 "why",
                 Py::str(format!(
-                    "{} earlier contributions not included in compact orientation",
-                    oriented.withheld
+                    "{left_out} earlier contributions not included in compact orientation"
+                )),
+            )],
+        ));
+    }
+    if frame == Frame::Brain {
+        let named = named_conversations(r)?;
+        withheld.push(withheld_row(
+            Some("conversation"),
+            None,
+            vec![(
+                "why",
+                Py::str(format!(
+                    "{named} conversations are named but their contents are not included; ask \
+                     each one"
                 )),
             )],
         ));
@@ -545,7 +682,7 @@ pub fn compose(scope: &mut dyn ReadScope, args: &Args<'_>) -> Result<Composition
     // The knowledge channel: last, and after the request.
     let mut knowledge_unread = None;
     if let Some(question) = args.question.filter(|question| !question.is_empty()) {
-        match knowledge::channel(r, question) {
+        match knowledge::channel(r, question, window) {
             Ok((got, cut)) => {
                 components.extend(got);
                 withheld.extend(cut);
@@ -565,8 +702,7 @@ pub fn compose(scope: &mut dyn ReadScope, args: &Args<'_>) -> Result<Composition
         .collect();
     let mut sorted = governing;
     sorted.sort();
-    let kinds = r.kinds()?.clone();
-    let notes: HashMap<String, Py> = crate::recall::governing_notes(r.scope, &sorted, &kinds)?;
+    let notes: HashMap<String, Py> = crate::recall::governing_notes(r.scope, &sorted, window)?;
     for c in components.iter_mut().filter(|c| c.governs()) {
         c.tier = Some("governing");
         c.trailer = c.source_id.as_ref().and_then(|id| notes.get(id).cloned());

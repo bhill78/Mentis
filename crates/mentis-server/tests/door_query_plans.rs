@@ -916,7 +916,7 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
         statements.entry(sql.to_owned()).or_default();
     }
     // A recalled material entry reaches its recording act by candidate id and the act's unique id.
-    for sql in mentis_ops::recall::STATEMENTS {
+    for sql in mentis_ops::recall::STATEMENTS.iter().copied().flatten() {
         statements.entry((*sql).to_owned()).or_default();
     }
     // The governance composer: what a run is told governs it, keyed by its Conversation, its
