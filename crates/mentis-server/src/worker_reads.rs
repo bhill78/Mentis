@@ -25,7 +25,9 @@ use mentis_ops::kinds::{Kinds, KindsArgs};
 use mentis_ops::owner_decisions::{OwnerDecisions, OwnerDecisionsArgs};
 use mentis_ops::resolve::{Resolve, ResolveArgs, Resolved, Shape};
 use mentis_ops::set_changes::{SetChanges, SetChangesArgs};
+use mentis_ops::pyjson::Py;
 use mentis_ops::stored::{Object, Stored};
+use mentis_ops::window::Window;
 use mentis_ops::{Cursor, OpError, ReadAnswer, ReadClass, ReadOp, ReadRequest, python};
 use mentis_record::{READ_SCOPE_LIMIT, RecordReader};
 use serde::Serialize;
@@ -90,10 +92,21 @@ impl From<OpError> for Forward {
 
 type Answered = Result<Vec<u8>, Forward>;
 
+/// [`read_with`] with no window: a `resolve` that reads a held file isn't answered.
+pub fn read(op: &str, args: &Map<String, Value>, record: &dyn RecordReader, at: f64) -> Read {
+    read_with(op, args, record, at, None)
+}
+
 /// One moved read as the agent door asks it. `args` is `payload["args"]`, or empty. `at` is the time
 /// `kinds` reports. Runs one op from `mentis_ops` with [`ReadClass::Agent`], patiently: a read under
 /// pressure is tried again within the calling lane's patience (`crate::pressure`). Blocking.
-pub fn read(op: &str, args: &Map<String, Value>, record: &dyn RecordReader, at: f64) -> Read {
+pub fn read_with(
+    op: &str,
+    args: &Map<String, Value>,
+    record: &dyn RecordReader,
+    at: f64,
+    window: Option<&Window>,
+) -> Read {
     let answered = crate::pressure::patiently_while(
         crate::pressure::patience(),
         || match op {
@@ -102,7 +115,7 @@ pub fn read(op: &str, args: &Map<String, Value>, record: &dyn RecordReader, at: 
             "history" => history(args, record),
             "owner_decisions" => owner_decisions(args, record),
             "governed" => governed(args, record),
-            "resolve" => resolve(args, record),
+            "resolve" => resolve(args, record, window),
             _ => Err(Forward::Case),
         },
         |answered| matches!(answered, Err(Forward::Pressure)),
@@ -598,7 +611,45 @@ fn standing_sentence(row: &Resolved, knowing: &str) -> &'static str {
     }
 }
 
-fn resolve(args: &Map<String, Value>, record: &dyn RecordReader) -> Answered {
+/// What `resolve` adds for a held artifact: what stands behind it, read from the record and
+/// its file, and that what it came in on has been deleted.
+fn held_artifact(
+    out: &mut Dict,
+    reference: &str,
+    record: &dyn RecordReader,
+    window: &Window,
+) -> Result<(), Forward> {
+    let mut scope = record
+        .read_scope(ReadClass::Agent)
+        .map_err(OpError::from)?;
+    let mut about =
+        mentis_ops::window::objects::held_artifact(window, scope.as_mut(), reference)?;
+    let mut rec = crate::artifacts::Rec::reading(scope.as_mut(), window.root());
+    let digest = about
+        .get("digest")
+        .and_then(Py::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    // WHETHER IT IS A PICTURE, by the bytes' signature and never the name.
+    if let Some((content_type, view)) = crate::artifacts::sniffed(&rec, &digest) {
+        about.set("view", Py::str(view));
+        about.set("served_as", content_type);
+    }
+    let marked =
+        crate::artifacts::deleted_marking(&mut rec, reference).map_err(|_| Forward::Case)?;
+    let stored = |value: &Py| Stored::parse(&value.dumps()).ok_or(Forward::Case);
+    out.put("artifact", stored(&about)?);
+    if let Some((deleted, note)) = marked {
+        out.put("deleted", stored(&deleted)?).say("note", &note);
+    }
+    Ok(())
+}
+
+fn resolve(
+    args: &Map<String, Value>,
+    record: &dyn RecordReader,
+    window: Option<&Window>,
+) -> Answered {
     // `args["ref"]`: absent raises, and what isn't text reaches a read that isn't Rust's to imitate.
     if !matches!(args.get("ref"), Some(Value::String(_))) {
         return Err(Forward::Case);
@@ -651,6 +702,13 @@ fn resolve(args: &Map<String, Value>, record: &dyn RecordReader) -> Answered {
                 out.put(key, value.clone());
             }
         }
+    }
+    if matches!(row.shape, Shape::Artifact {}) {
+        // A Kind that says what it knows would put its sentence after these: Python's to order.
+        if row.knowing.is_some() {
+            return Err(Forward::Case);
+        }
+        held_artifact(&mut out, reference, record, window.ok_or(Forward::Case)?)?;
     }
     if let Some(knowing) = &row.knowing {
         out.say("standing", standing_sentence(&row, knowing));

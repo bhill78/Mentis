@@ -42,6 +42,7 @@ def change(brain):
                           "big": 123456789012345678901234567890, "nested": {"z": [1, {"y": None}]}})
     note = corpus.write(kind="note", attributed_to=owner, body={"text": "to copy"})
     _posts(corpus, cv, owner)
+    _held_files(brain, corpus, cv, owner)
     corpus.close()
     db = sqlite3.connect(f"{brain}/corpus.db")
     with db:
@@ -81,6 +82,46 @@ def _posts(corpus, cv, owner):
                           {"type": "text", "text": " cited"}])
     cv.say(place, owner, [{"type": "turn", "ref": first}])
     cv.say(place, writer, _text(""))
+
+
+def _held_files(brain, corpus, cv, owner):
+    """Held artifacts as `resolve` shows them: an image, a PDF and a text file attached by their
+    author, one purged, one whose file is lost, one returned on a Turn since deleted, one whose
+    attaching Turn was deleted, and one nothing produced."""
+    from mentis import artifacts
+    from mentis.conversation import versions
+    from mentis.spine import held
+    place = cv.open_conversation("R1 files", attributed_to=owner)
+    cv.join(owner, place)
+
+    def attach(data, name, act=artifacts.SUBMITTED, media="application/octet-stream"):
+        digest, _ = held.put(brain, data)
+        with corpus.atomic():
+            adm = artifacts.admit_generated(
+                corpus, digest, len(data), source=f"submission:{owner}",
+                door="human-ingress", name=name, media_type=media, actor=owner)
+            turn = cv.say(place, owner, [*_text(f"here is {name}"),
+                                         {"type": "file", "ref": adm, "alt": name}])
+            artifacts.record_generated(
+                corpus, cv, adm, act=act, actor=owner, conversation=place, turn=turn,
+                because="attached by its author to this Turn",
+                detail={"digest": digest, "size": len(data), "claimed_name": name})
+        return adm, turn, digest
+
+    attach(b"\x89PNG\r\n\x1a\n a picture", "shot é.png", media="image/png")
+    attach(b"%PDF-1.7 paper", "paper.pdf", media="application/pdf")
+    attach(b"# words\n", "words.md", media="text/markdown")
+    purged = attach(b"to be purged", "gone.txt")[0]
+    artifacts.purge(corpus, cv, purged, by=owner, because="the owner ended it")
+    lost = attach(b"lost bytes", "lost.txt")[2]
+    pathlib.Path(held.path(brain, lost)).unlink()
+    for data, act in ((b"returned then deleted", artifacts.RETURNED),
+                      (b"attached then deleted", artifacts.SUBMITTED)):
+        _, turn, _ = attach(data, "deleted.txt", act=act)
+        versions.delete(cv, turn, by=owner, because="withdrawn")
+    digest, _ = held.put(brain, b"nothing produced this")
+    artifacts.admit_generated(corpus, digest, 21, source="import", door="import",
+                              name=None, media_type="text/plain", actor=owner)
 
 
 def posts_id(brain):

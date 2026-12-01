@@ -484,8 +484,11 @@ pub(super) async fn answer(
                 .duration_since(UNIX_EPOCH)
                 .map_or(0.0, |since| since.as_secs_f64());
             let patience = shared.flights.lanes().read_patience(super::lanes::Lane::Agent);
+            let window = shared.context.window.clone();
             let read = tokio::task::spawn_blocking(move || {
-                crate::pressure::within(patience, || worker_reads::read(&op, &args, &*record, at))
+                crate::pressure::within(patience, || {
+                    worker_reads::read_with(&op, &args, &*record, at, Some(&window))
+                })
             })
             .await;
             match read {

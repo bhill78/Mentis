@@ -244,6 +244,20 @@ pub(crate) fn described_without_hashing(
     window.describe(&described, reference, Verify::Exists)
 }
 
+/// `public(describe(corpus, ref, verify=False))` without its `url`: what `resolve` says stands
+/// behind a held artifact.
+pub fn held_artifact(
+    window: &Window,
+    scope: &mut dyn ReadScope,
+    reference: &str,
+) -> Result<Py, OpError> {
+    let mut about = described_without_hashing(window, scope, reference)?;
+    if let Py::Dict(items) = &mut about {
+        items.retain(|(key, _)| key != "url");
+    }
+    Ok(about)
+}
+
 /// `_artifacts.annotate_part(corpus, part)` of a part whose `ref` is this, read ahead: the
 /// `artifact` it adds (`public(describe(corpus, ref, verify="cached"))`), or `None` where it leaves
 /// the part as it is. Hashes a held file once per file version, so never under a scope.

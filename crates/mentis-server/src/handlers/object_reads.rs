@@ -63,7 +63,8 @@ fn references(context: &Context, ask: &Ask) -> Reply {
     if let Some(reference) = query.first("ref") {
         let mut args = Map::new();
         args.insert("ref".to_owned(), Value::String(reference.to_owned()));
-        return match worker_reads::read("resolve", &args, &*context.record, 0.0) {
+        let window = Some(&*context.window);
+        return match worker_reads::read_with("resolve", &args, &*context.record, 0.0, window) {
             Read::Body(body) => Reply::Answer {
                 status: 200,
                 content_type: JSON,

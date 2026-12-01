@@ -736,7 +736,8 @@ def wire(brain):
 
     # -- /api/references: resolve --------------------------------------------------------------------
     route("references", "", "resolve", *[f"ref={p}" for p in posts[:12]], *[f"ref={c}" for c in conversations],
-          *[f"ref={t}" for t in topics], "ref=ent-000000000000", "ref=it%27s")
+          *[f"ref={t}" for t in topics], "ref=ent-000000000000", "ref=it%27s",
+          *[f"ref={w[name]}" for name in ("plain", "latin", "missing", "corrupt", "purged")])
 
     # -- find, at both doors -------------------------------------------------------------------------
     questions = ["", " ", "#", "@", "##@", "needle", "NEEDLE", "#needle", "@r1", "@r1-owner", "r1", "known",

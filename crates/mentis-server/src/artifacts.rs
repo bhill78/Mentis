@@ -2022,6 +2022,78 @@ fn came_in_deleted(rec: &mut Rec<'_, '_>, made: &Act) -> R<bool> {
     Ok(true)
 }
 
+/// `worker._deleted_marking(surface, ref)`: the `deleted` facts and the `note` an answer showing
+/// these bytes' name and size carries, when what they came in on has been deleted.
+pub(crate) fn deleted_marking(rec: &mut Rec<'_, '_>, r: &str) -> R<Option<(Py, String)>> {
+    let Some(made) = producing_act(rec, r)? else {
+        return Ok(None);
+    };
+    if !(made.is(RETURNED) || made.is(SUBMITTED)) {
+        return Ok(None);
+    }
+    if let Some(conversation) = made.conversation.clone().filter(|c| !c.is_empty())
+        && let Some(gone) = marking_of(rec, &conversation)?
+    {
+        return Ok(Some(gone));
+    }
+    let mut carriers: Vec<String> = made.turn.clone().into_iter().collect();
+    if made.is(RETURNED) {
+        carriers.extend(result_turns(rec, &made)?);
+    }
+    let mut seen: HashSet<String> = HashSet::new();
+    carriers.retain(|t| !t.is_empty() && seen.insert(t.clone()));
+    for t in &carriers {
+        if live(rec, t)? {
+            return Ok(None);
+        }
+    }
+    match carriers.first() {
+        Some(first) => marking_of(rec, first),
+        None => Ok(None),
+    }
+}
+
+/// `artifacts._deletion(corpus, ref)` as `_deleted_marking` says it.
+fn marking_of(rec: &mut Rec<'_, '_>, r: &str) -> R<Option<(Py, String)>> {
+    if !rec.presented(r)?.is_some_and(|now| now.deleted) {
+        return Ok(None);
+    }
+    let Some(deletion) = crate::versions::deletion_of(rec, r)? else {
+        return fwd("an entry deleted by a record this can't read");
+    };
+    let kind = rec.entry(r)?.and_then(|entry| entry.def_name.clone());
+    let what = match kind.as_deref() {
+        Some("contribution") => "turn",
+        Some(kind) if !kind.is_empty() => kind,
+        _ => "entry",
+    };
+    let facts = pyjson::dict([
+        ("what", Py::str(what)),
+        ("ref", Py::str(r)),
+        ("when", deletion.at.map_or(Py::None, Py::Float)),
+        ("by", Py::opt_str(deletion.by.as_deref())),
+    ]);
+    let note = format!(
+        "DELETED MATERIAL: this came in on a {what} that has been deleted ({r}). Mark any \
+         passage that uses it as deleted material."
+    );
+    Ok(Some((facts, note)))
+}
+
+/// `artifacts.sniffed(corpus, digest)`: what held bytes are by their own signature, without
+/// reading them whole, as `(content_type, view)`; `None` when no file is there.
+pub(crate) fn sniffed(rec: &Rec<'_, '_>, digest: &str) -> Option<(Py, &'static str)> {
+    if !is_digest(digest) {
+        return None;
+    }
+    let head = head_of(&rec.blob_path(digest))?;
+    Some(match signature(&head) {
+        None => (Py::None, "other"),
+        Some(kind) if kind == "application/pdf" => (Py::str(kind), "pdf"),
+        Some(kind) => (Py::str(kind), "image"),
+    })
+}
+
 /// `artifacts.magnet_own_reach`: `Some` when a Magnet-confined grant reaches this Magnet's own held
 /// material (or is refused it for being gone, deleted or restricted), `None` when this is not that
 /// case and the ordinary rules decide.
