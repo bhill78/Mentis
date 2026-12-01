@@ -24,7 +24,7 @@ Status has three meanings:
 | `orient` | Rust-owned | `orient.rs`, with a Conversation and for the whole Brain. |
 | `recall` | Rust read only | `object_worker_reads::MOVED`; scoped native recall. |
 | `work_overview` | Rust-owned where the kept model words it (m3ops S6); Python otherwise | Its answer is Python's kept `CurrentWork` model (`operational/current_work.py`, `work_overview.project`, `work.trunk_status`, `stage.stage_of`). The Rust model is `mentis_ops::current_work` with `mentis-server::work_items::KeptItems`: obligations, trunks, items (stage and git included), the op, `GET /api/owed` and `GET /api/work` are native (S1-S7). Forwarded: a model not yet built or not current, an item Python words. See "`work_overview`: what it needs" below. |
-| `resolve` | Rust read only | `worker_reads::MOVED`. |
+| `resolve` | Rust read only | `worker_reads::MOVED`; held artifacts too (2026-12-01). Forwarded: an acquired observation, an Anchor, a response set, a fillable or anchored Turn. |
 | `history` | Rust read only | `worker_reads::MOVED`. A Conversation's posts view (the default for a Conversation alone) is native since 2026-12-01 (`mentis_ops::history_posts`). |
 | `find` | Rust read only | `object_worker_reads::MOVED`; native FTS5 route. |
 | `kinds` | Rust read only | `worker_reads::MOVED`. |
@@ -386,6 +386,13 @@ Progress after the inventory commit:
   (`leases::refused_unwritten`), so nothing is written and the key is unspent. The learning hook
   opens its evaluation natively (M4). Forwarded still: a value Python would spell with `str()`
   and a record shape those readings can't take. Parity `--test turns an_outcome_held`.
+
+- **`resolve` of a held artifact (2026-12-01).** `mentis_ops::resolve` answers its common facts
+  (`Shape::Artifact`) and the door reads what stands behind it beside the record
+  (`window::objects::held_artifact`, `artifacts::sniffed`, `artifacts::deleted_marking`), at the
+  agent door and `/api/references`. No new file read: the sniff is `artifacts::head_of`'s. An
+  acquired observation still forwards (`reading.provenance`). Parity `--test worker_reads`,
+  `--test object_reads`.
 
 - **A managed request's acceptance (2026-12-01), `message_context.rs`** (`MC.accepted`,
   `request_words`). `resume_intake` asks it of a Fluid-routed or Magnet request (alone: the

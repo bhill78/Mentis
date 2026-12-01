@@ -11,7 +11,7 @@ use mentis_record::{Flow, Id, Param, Value};
 
 use crate::agent_post::World;
 use crate::anchors::{self, anchor_turn, conversation_of};
-use crate::artifacts::{InTxn, R, Rec, Stop, fwd, json_col, text_col};
+use crate::artifacts::{R, Rec, Stop, fwd, json_col, text_col};
 use crate::leases::is_py_space;
 use crate::turns::{CONTRIBUTION, CONVERSATION, SUPERSEDES, definition, links_from};
 
@@ -99,10 +99,7 @@ pub(crate) fn entry_row(rec: &mut Rec<'_, '_>, id: &str) -> R<Option<Row>> {
 
 pub(crate) fn line_of(rec: &mut Rec<'_, '_>, id: &str) -> R<Option<rules::Line>> {
     let ids = [Id(id.to_owned())];
-    let mut scope = InTxn {
-        tx: &mut *rec.tx,
-        n: 0,
-    };
+    let mut scope = rec.scope();
     let mut lines = rules::lines_of(&mut scope, &ids).map_err(|e| {
         Stop::Write(WriteError::Refused {
             detail: e.to_string(),
@@ -113,10 +110,7 @@ pub(crate) fn line_of(rec: &mut Rec<'_, '_>, id: &str) -> R<Option<rules::Line>>
 
 pub(crate) fn standing_of(rec: &mut Rec<'_, '_>, id: &str) -> R<rules::Standing> {
     let ids = [Id(id.to_owned())];
-    let mut scope = InTxn {
-        tx: &mut *rec.tx,
-        n: 0,
-    };
+    let mut scope = rec.scope();
     let mut map = rules::standing_many(&mut scope, &ids, None).map_err(|e| {
         Stop::Write(WriteError::Refused {
             detail: e.to_string(),

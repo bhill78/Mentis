@@ -177,6 +177,9 @@ pub enum Shape {
     Other {
         body: Stored,
     },
+    /// A held artifact. What stands behind it is read beside the record, from its file: the
+    /// door's to add (`window::objects::held_artifact`).
+    Artifact {},
 }
 
 /// What a Link joins.
@@ -242,6 +245,34 @@ struct Near {
     relation: String,
     from: Option<String>,
     to: Option<String>,
+}
+
+/// Whether the entry is a held artifact's Admission. An acquired observation, which is one too,
+/// is Python's (its provenance is), and so is one whose locator names no digest (Python raises).
+fn held_admission(family: Option<&str>, body: &str) -> Result<bool, OpError> {
+    if family != Some("admission") {
+        return Ok(false);
+    }
+    let body = Object::exactly(body)?;
+    let envelope = Object::or_empty(body.get_or_null("envelope").text())?;
+    if envelope.is_truthy("bulk_source")? {
+        return Err(forward("an acquired observation: held files"));
+    }
+    if !body.says("content", "held")? {
+        return Ok(false);
+    }
+    let locator = body.get_or_null("locator").text().to_owned();
+    let digest = serde_json::from_str::<String>(&locator).ok();
+    if !digest
+        .as_deref()
+        .and_then(|locator| locator.strip_prefix("sha256:"))
+        .is_some_and(|d| {
+            d.len() == 64 && d.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+    {
+        return Err(forward("a held artifact whose locator names no digest"));
+    }
+    Ok(true)
 }
 
 impl ReadOp for Resolve {
@@ -381,17 +412,10 @@ fn read_one(scope: &mut dyn ReadScope, reference: &str) -> Result<Resolved, OpEr
                 },
             )
         }
+        _ if held_admission(head.family.as_deref(), &reading.body_json)? => {
+            ("a held artifact".to_owned(), Shape::Artifact {})
+        }
         _ => {
-            if head.family.as_deref() == Some("admission") {
-                let body = Object::exactly(&reading.body_json)?;
-                let envelope = Object::or_empty(body.get_or_null("envelope").text())?;
-                if envelope.is_truthy("bulk_source")? {
-                    return Err(forward("an acquired observation: held files"));
-                }
-                if body.says("content", "held")? {
-                    return Err(forward("a held artifact: held files"));
-                }
-            }
             let shown = match kind {
                 None => "None".to_owned(),
                 Some(kind) => {

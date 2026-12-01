@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 use mentis_ops::resolve::{Resolve, ResolveArgs};
 use mentis_ops::{OpError, ReadClass, ReadRequest};
 use mentis_record::{Brain, BrainOpener, RecordReader};
-use mentis_server::worker_reads::{MOVED, Read, python_text, read};
+use mentis_ops::window::Window;
+use mentis_server::worker_reads::{MOVED, Read, python_text, read, read_with};
 use serde_json::{Map, Value};
 
 fn side(arg: &str, brain: &Path) -> String {
@@ -83,6 +84,8 @@ fn why_forwarded(reader: &dyn RecordReader, args: &Map<String, Value>) -> String
 fn every_moved_read_is_python_s_bytes_or_forwarded() {
     let (brain, world) = world();
     let reader = Brain::open(brain).unwrap();
+    // A held file is asked of the Brain's own folder; no engine's bundle is read for it.
+    let window = Window::new(brain, &support::repo_root().join("no-bundle"));
     let at = world["at"].as_f64().unwrap();
     let cases = world["cases"].as_array().unwrap();
 
@@ -98,7 +101,7 @@ fn every_moved_read_is_python_s_bytes_or_forwarded() {
         let must_forward = case["forward"].as_bool().unwrap();
         let body = case.get("body").and_then(Value::as_str);
         let sort = case["sort"].as_str().unwrap();
-        let got = read(op, args, &reader, at);
+        let got = read_with(op, args, &reader, at, Some(&window));
         let count = counts.entry((op.to_owned(), sort.to_owned())).or_default();
         match got {
             Read::Body(got) => {
@@ -224,6 +227,7 @@ fn every_moved_read_is_python_s_bytes_or_forwarded() {
         "a Topic",
         "a Reaction",
         "a Link",
+        "a held artifact",
         "not known",
     ] {
         assert!(answered("resolve", what) > 0, "no {what} answered");
@@ -246,9 +250,23 @@ fn every_moved_read_is_python_s_bytes_or_forwarded() {
     ] {
         assert!(answered(op, sort) > 0, "no {op} {sort} answered");
     }
+    // What is hardest to get right of a held artifact, shown to have been among what compared
+    // equal: a picture and a PDF by their bytes, each state of possession, and deleted material.
+    for needle in [
+        "\"view\": \"image\"",
+        "\"view\": \"pdf\"",
+        "\"view\": \"other\"",
+        "\"state\": \"held-but-missing\"",
+        "\"state\": \"purged\"",
+        "DELETED MATERIAL: this came in on a turn",
+    ] {
+        assert!(
+            compared.iter().any(|answer| answer.contains(needle)),
+            "no held artifact answered with {needle}"
+        );
+    }
     // Section 4's: these wait for `held` and R2's `extract`, and this build keeps them.
     for why in [
-        "a held artifact: held files",
         "an acquired observation: held files",
         "a response set: the render engine",
         "a Turn with a response set: the render engine",
