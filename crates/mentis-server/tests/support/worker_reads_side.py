@@ -106,8 +106,8 @@ def _response_sets(corpus, cv, owner):
     shared = responses.open_set(cv, post, block="cutover", by=coach)["set"]
     responses.answer(cv, shared, field="when", value="tonight", by=owner)
     responses.answer(cv, shared, field="how", value="by hand é", by=coach, note="a note")
-    responses.answer(cv, shared, field="when", value="tomorrow", by=coach)
     responses.mark_ready(cv, shared, by=owner)
+    responses.answer(cv, shared, field="when", value="tomorrow", by=coach)
     responses.answer(cv, shared, field="extra", value={"z": 1, "a": [1.5]}, by=owner)
     words_set = responses.open_set(cv, post, block="rollback", mode="each", by=owner)["set"]
     one = responses.write_words(cv, words_set, text="tonight, maybe", by=owner)["words"]
