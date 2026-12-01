@@ -160,3 +160,39 @@ fn an_installed_execution_node_declares_its_workspace() {
     assert!(config.workspace().is_dir());
     let _ = fs::remove_dir_all(top);
 }
+
+#[test]
+fn a_server_that_only_dispatches_to_nodes_takes_its_settings_from_the_installation() {
+    // An operator's own settings would be what is composed, as they should be.
+    if [
+        "MENTIS_MARS_COMMAND",
+        "MENTIS_DISPATCH",
+        "MENTIS_NODE_LINKS",
+    ]
+    .iter()
+    .any(|name| std::env::var_os(name).is_some())
+    {
+        return;
+    }
+    let (top, mut config) = installed("nodes only", Mode::CentralServer, None);
+    fs::create_dir_all(config.brain().unwrap()).unwrap();
+    let composed = |config: &Configuration| {
+        let launch = prepare_start(config).unwrap();
+        Config::from_args(&words(&launch.command), secret_in(&launch.command))
+            .unwrap_or_else(|why| panic!("the front refused the installed command: {why}"));
+        ["MENTIS_DISPATCH", "MENTIS_NODE_LINKS"].map(|variable| {
+            launch
+                .command
+                .get_envs()
+                .find(|(name, _)| *name == variable)
+                .and_then(|(_, value)| value)
+                .map(|value| value.to_str().unwrap().to_owned())
+        })
+    };
+    assert_eq!(composed(&config), [None, None]);
+    config.set_server(Some(true), Some(true)).unwrap();
+    config.write().unwrap();
+    let read = Configuration::read(&config.layout.config_file()).unwrap();
+    assert_eq!(composed(&read), [Some("rust".into()), Some("1".into())]);
+    let _ = fs::remove_dir_all(top);
+}
