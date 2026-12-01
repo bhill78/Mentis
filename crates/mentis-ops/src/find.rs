@@ -86,7 +86,11 @@ const FTS_CANDIDATES: &str = "WITH RECURSIVE superseding(relation) AS ( \
       FROM roots h LEFT JOIN entry_fts root \
         ON root.rowid = (SELECT seq FROM entry WHERE id = h.ref) \
       ORDER BY COALESCE((SELECT seq FROM entry WHERE id = COALESCE(h.conversation, \
-                         root.conversation)), 9223372036854775807), \
+                         root.conversation)), \
+                        CASE WHEN h.kind = 'conversation' THEN \
+                             (SELECT seq FROM entry WHERE id = h.ref) END, \
+                        9223372036854775807), \
+               h.kind <> 'conversation', \
                COALESCE((SELECT seq FROM entry WHERE id = h.ref), h.rowid), h.rowid LIMIT ?2";
 
 const FTS_TRIGRAM_CANDIDATES: &str = "WITH RECURSIVE superseding(relation) AS ( \
@@ -111,7 +115,11 @@ const FTS_TRIGRAM_CANDIDATES: &str = "WITH RECURSIVE superseding(relation) AS ( 
       FROM roots h LEFT JOIN entry_fts_trigram root \
         ON root.rowid = (SELECT seq FROM entry WHERE id = h.ref) \
       ORDER BY COALESCE((SELECT seq FROM entry WHERE id = COALESCE(h.conversation, \
-                         root.conversation)), 9223372036854775807), \
+                         root.conversation)), \
+                        CASE WHEN h.kind = 'conversation' THEN \
+                             (SELECT seq FROM entry WHERE id = h.ref) END, \
+                        9223372036854775807), \
+               h.kind <> 'conversation', \
                COALESCE((SELECT seq FROM entry WHERE id = h.ref), h.rowid), h.rowid LIMIT ?2";
 
 /// The one- and two-character form of [`FTS_TRIGRAM_CANDIDATES`]: the trigram tokenizer has no posting
@@ -142,7 +150,11 @@ const GRAM_CANDIDATES: &str = "WITH RECURSIVE superseding(relation) AS ( \
       FROM roots h LEFT JOIN entry_fts_trigram root \
         ON root.rowid = (SELECT seq FROM entry WHERE id = h.ref) \
       ORDER BY COALESCE((SELECT seq FROM entry WHERE id = COALESCE(h.conversation, \
-                         root.conversation)), 9223372036854775807), \
+                         root.conversation)), \
+                        CASE WHEN h.kind = 'conversation' THEN \
+                             (SELECT seq FROM entry WHERE id = h.ref) END, \
+                        9223372036854775807), \
+               h.kind <> 'conversation', \
                COALESCE((SELECT seq FROM entry WHERE id = h.ref), h.rowid), h.rowid LIMIT ?2";
 
 /// Most spellings of a short needle asked for at once; a needle with more is Python's.
