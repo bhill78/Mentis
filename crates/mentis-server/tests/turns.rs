@@ -1153,6 +1153,20 @@ fn steps(ids: &Value) -> Vec<Value> {
     by_fulfils["fulfils"] = json!(true);
     step(&pc("an7"), "respond", by_fulfils);
     step(&pc("an8"), "respond", mp("an8", json!([{"type": "anchor"}, tp("no ref")])));
+    // A HELD ARTIFACT A REPLY CARRIES is one this run may read itself (`artifacts.reachable`):
+    // the request's own Conversation's attachments, as a file and as an image; refused for one the
+    // record lacks; the attachment whose bytes have gone. A Turn a reply cites, standing.
+    let files = ids["files"].as_array().unwrap().clone();
+    step(&pc("ar1"), "respond", mp("ar1", json!([tp("See the notes."),
+        {"type": "file", "ref": files[1], "alt": "notes.md"}])));
+    step(&pc("ar2"), "respond", mp("ar2", json!([{"type": "image", "ref": files[0],
+        "alt": "shot.png"}, tp("The shot.")])));
+    step(&pc("ar3"), "respond", mp("ar3", json!([tp("Made this."),
+        {"type": "file", "ref": "adm-000000000000"}])));
+    step(&pc("ar4"), "respond", mp("ar4", json!([tp("As said in "),
+        {"type": "turn", "ref": ids["runs"]["ar4"]["turn"], "text": "the request"}])));
+    step(&pc("ar5"), "respond", mp("ar5", json!([tp("The lost one."),
+        {"type": "file", "ref": files[2]}])));
     // One part with keys beside its text, claimed: the part is kept, its text replaced in place.
     step(&pc("mp7"), "respond", mp("mp7", json!([{"text": "Done.\n\n```outcome\nresult: met\n```",
         "type": "text", "lang": "en"}])));
@@ -3108,6 +3122,13 @@ fn what_rust_forwards_it_leaves_unwritten() {
             r("f4"),
             json!({"parts": [{"type": "text", "text": "a"}, {"type": "turn", "ref": "ent-x"}],
                    "op_key": "g4"}),
+        ),
+        // A reply citing a deleted Turn (`inert_refusal`'s words).
+        (
+            r("f4"),
+            json!({"parts": [{"type": "text", "text": "see"},
+                             {"type": "turn", "ref": ids["runs"]["an9"]["turn"]}],
+                   "op_key": "g4d"}),
         ),
         // An anchored answer whose request's Turn was deleted (`inert_refusal`'s words), and an
         // anchor part naming what isn't an anchor.

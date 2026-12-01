@@ -69,7 +69,7 @@ Status has three meanings:
 | `deep_dive` | Rust-owned | `conversation_interactions`; child conversation opener linked to anchor with opening turn and causal acts. |
 | `attach_follow_up` | Rust-owned | `follow_ups`; hands follow-up requests to open work and claims its resumption natively (`resumption::claim`); the door starts the resumed work. A follow-up carrying a Permission Mode still forwards (`consent._after_set`). |
 | `resume_intake` | Rust-owned | `resume_intake`; a coordinating run carries requests intake could not assign (one, or `"all"`), as themselves: the resumption, the requester's assignment naming it, the request's authority, and its dispatch for the door. A hand-started session resumes under a request it recorded (`under`), with `coordinate` on its grant (2026-12-01). Managed (routed or Magnet) requests forward. |
-| `respond` | Rust-owned | `respond`; claims and written choices are native (2026-11-30). `results` are kept with a claim. Several plain text parts and an anchored answer are native (2026-12-01). Close approval-with-claim and artifact, Turn and object reference parts. |
+| `respond` | Rust-owned | `respond`; claims and written choices are native (2026-11-30). `results` are kept with a claim. Several text parts, an anchored answer, a held artifact as a file or image part and a cited Turn are native (2026-12-01). Close approval-with-claim, object references and other reference parts. |
 | `record_material` | Rust-owned | `ladder_writes`; close `regarding`/outcome placement compatibility forwards. |
 | `request_adoption` | Rust-owned | `ladder_writes`; close uncommon revision/evidence compatibility forwards. |
 | `challenge` | Rust-owned | `ladder_writes`; close `regarding` compatibility forwards. |
@@ -278,6 +278,13 @@ Progress after the inventory commit:
   an anchor (a link reads as no anchor there), a Turn included in the Conversation rather than
   written in it, and anything `inert_refusal` might refuse (the Turn, the anchor or the version
   it selects deleted).
+
+  **A held artifact** carried as a `file` or `image` part is native: only what this execution may
+  read itself (`artifacts.reachable`, the same reach `read_artifact` is held to), refused in
+  Python's words otherwise, then written as given. **A cited Turn** (a `turn` part) is native
+  where it is usable material; one `inert_refusal` might refuse forwards. Still forwarded: an
+  object reference (`objectref.refusal`), other reference parts, and an artifact named by another
+  part type.
 
 - **Replies with lists stay native (2026-11-30).** `respond` (and `check_rendering` of a draft)
   forwarded every text with two lines that could start list items, because a list can be a

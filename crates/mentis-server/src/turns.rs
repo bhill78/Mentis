@@ -26,7 +26,8 @@ use mentis_record::write::{ActRecord, EntryRecord, Txn, WriteError};
 use mentis_record::{Flow, Param};
 
 use crate::artifacts::{
-    Act, Grant, InTxn, R, Rec, Stop, fwd, is_finding, standings, text_arg, text_col, under_refused,
+    Act, Grant, InTxn, R, Rec, Stop, fwd, is_finding, repr, standings, text_arg, text_col,
+    under_refused,
 };
 use crate::leases::{Answer, Forward, is_py_space, plain_refusal, structured};
 
@@ -540,8 +541,9 @@ pub(crate) fn say_at(
     )
 }
 
-/// [`say_at`]; `anchored`: the parts may hold the anchor part its caller already checked by
-/// `anchors.check_parts` (an anchored reply), which `say` asks again and finds the same.
+/// [`say_at`]; `checked`: the parts may hold an anchor part its caller already checked by
+/// `anchors.check_parts` (an anchored reply), which `say` asks again and finds the same, and a
+/// Turn reference its caller found usable (`inert_refusal`).
 #[allow(clippy::too_many_arguments, reason = "`say`'s own arguments")]
 fn say_written(
     rec: &mut Rec<'_, '_>,
@@ -554,7 +556,7 @@ fn say_written(
     written_by: &Option<String>,
     addressed_to: Vec<Py>,
     handing: bool,
-    anchored: bool,
+    checked: bool,
 ) -> R<String> {
     for p in &parts {
         match p.get("type") {
@@ -564,7 +566,9 @@ fn say_written(
                     && matches!(t.as_str(), "file" | "image")
                     && matches!(p.get("ref"), Some(Py::Str(_))) => {}
             Some(Py::Str(t))
-                if anchored && t == "anchor" && matches!(p.get("ref"), Some(Py::Str(_))) => {}
+                if checked
+                    && matches!(t.as_str(), "anchor" | "turn")
+                    && matches!(p.get("ref"), Some(Py::Str(_))) => {}
             // An anchor part is `anchors.check_parts`', and every other part type is read by its
             // own rules: Python's.
             _ => return fwd("a part that isn't plain text"),
@@ -1950,29 +1954,40 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
             vec![pyjson::dict([("type", Py::str("text")), ("text", Py::str(said))])]
         }
     };
-    // Plain text parts, one or several, and anchor parts (an anchored answer, checked below by
-    // `anchors.check_parts`). Anything else a reply's checks read (an artifact or Turn reference,
-    // an object reference) is read by its own rule, Python's.
+    // Plain text parts, one or several; anchor parts (an anchored answer, checked below by
+    // `anchors.check_parts`); a held artifact as a `file` or `image` part (`artifacts.reachable`);
+    // and a Turn reference (`inert_refusal`). Anything else a reply's checks read (an object
+    // reference, another reference part) is read by its own rule, Python's.
     let mut texts: Vec<(usize, String)> = Vec::new();
     let mut anchor_refs: Vec<Py> = Vec::new();
+    let mut artifact_refs: Vec<String> = Vec::new();
+    let mut cited: Vec<String> = Vec::new();
     for (i, p) in parts.iter().enumerate() {
         if !p.is_dict() {
             return fwd("a part that isn't an object");
         }
+        let named = p.get("ref").cloned().unwrap_or(Py::None);
+        // `if ref and str(ref).startswith("adm-")`: an artifact named is reached by its own rule.
+        let artifact = match &named {
+            Py::Str(r) if r.starts_with("adm-") => Some(r.clone()),
+            v if !v.truthy() => None,
+            Py::Str(_) => None,
+            _ => return fwd("a part naming something `str()` spells"),
+        };
         match p.get("type").and_then(Py::as_str) {
             Some("text") if p.get("ref").is_none() => match p.get("text") {
                 Some(Py::Str(t)) => texts.push((i, t.clone())),
                 _ => return fwd("a text part whose text isn't text"),
             },
-            Some("anchor") => {
-                let named = p.get("ref").cloned().unwrap_or(Py::None);
-                // `ref.startswith("adm-")`: an artifact named is reached by its own rule.
-                if named.truthy() && py_str_of(&named).is_none_or(|r| r.starts_with("adm-")) {
-                    return fwd("an anchor part naming an artifact, or something `str()` spells");
-                }
-                anchor_refs.push(named);
+            Some("anchor") if artifact.is_none() => anchor_refs.push(named),
+            Some("file" | "image") if artifact.is_some() => {
+                artifact_refs.extend(artifact);
             }
-            _ => return fwd("a part other than plain text or an anchor"),
+            Some("turn") if artifact.is_none() => match named {
+                Py::Str(r) if !r.is_empty() => cited.push(r),
+                _ => return fwd("a Turn reference naming nothing"),
+            },
+            _ => return fwd("a part other than text, an anchor, a held artifact or a Turn"),
         }
     }
     let Some(last) = parts.len().checked_sub(1) else {
@@ -2027,6 +2042,22 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
                  stand and leave the request open.",
                 inputs.join(", ")
             )));
+        }
+    }
+    // A REPLY IS NOT A WAY TO REACH BYTES: an artifact part names only what this execution may
+    // read itself (`artifacts.reachable`), in Python's words.
+    for r in &artifact_refs {
+        if let Err(why_not) = crate::artifacts::reachable(rec, grant, r)? {
+            return Ok(plain_refusal(format!(
+                "{} is not reachable by this execution ({why_not}), so a reply cannot carry it",
+                repr(r)?
+            )));
+        }
+    }
+    // A Turn a part cites is new use of it: forwarded wherever `inert_refusal` might refuse it.
+    for r in &cited {
+        if !crate::delegate::usable(rec, r)? {
+            return fwd("a cited Turn that is deleted or not material (inert_refusal)");
         }
     }
     // `results` name what answers the request, chosen by this caller, now, as support: nothing
@@ -2095,8 +2126,8 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
             Some(&own_turn),
             &w.wrote,
             Vec::new(),
-            false,
-            !anchor_refs.is_empty(),
+            !artifact_refs.is_empty(),
+            !anchor_refs.is_empty() || !cited.is_empty(),
         )?
     };
     let mut said_detail = pyjson::dict([
@@ -2194,11 +2225,6 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
         body.set("asked_as_decision_form", Py::str(form));
     }
     Ok(Answer { status: 200, body })
-}
-
-/// `str(value)` where it is text.
-fn py_str_of(value: &Py) -> Option<&str> {
-    value.as_str()
 }
 
 /// `anchors.check_parts(cv, here, parts, replies_to)` for a reply to `own_turn`, whose parts name

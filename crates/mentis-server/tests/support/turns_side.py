@@ -667,6 +667,9 @@ def seed(root, disputed=False):
         anchors[key] = A.create_anchor(cv, {"version": vid, "type": "version",
                                             "op": f"anchor-{key}"}, by=owner)["anchor"]
     V.delete(cv, runs["an9"]["turn"], by=owner, because="withdrawn")
+    # Replies carrying a held artifact, or citing a Turn.
+    for key in ("ar1", "ar2", "ar3", "ar4", "ar5"):
+        answerable(key, f"@Coach answer with what you made {key}", ops=["respond"])
     asker = cv.create_participant("@Asker")
     at = cv.say(c1, asker, [text("@Coach another agent asks")])
     agent_asked = cv.expect(at, of=coach, kind="result", by=asker)
