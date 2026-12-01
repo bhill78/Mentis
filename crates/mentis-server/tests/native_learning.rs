@@ -96,6 +96,7 @@ fn a_run_end_reads_and_opens_as_python_does() {
             "ruled_out": considered.ruled_out,
             "deduped": considered.deduped,
             "opened": considered.opened.is_some(),
+            "work": considered.opened.map(|opened| opened.words),
         }));
     }
     // Adopted material the claim's words share: `knowledge.considered` is Python's. Nothing is

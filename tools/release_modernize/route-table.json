@@ -308,6 +308,12 @@
       "owner": "rust"
     },
     {
+      "id": "capacity",
+      "method": "GET",
+      "path": "/api/capacity",
+      "owner": "rust"
+    },
+    {
       "id": "source-plan",
       "method": "POST",
       "path": "/api/sources/plan",

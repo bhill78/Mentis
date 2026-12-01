@@ -9,6 +9,7 @@ after the native thread launched.
 import collections
 import contextlib
 import inspect
+import json
 import sys
 import threading
 from types import SimpleNamespace
@@ -59,6 +60,22 @@ def test_rust_launch_owner_hands_the_durable_expectation_and_resume_identity_to_
     headers = {name.lower(): value for name, value in request.header_items()}
     assert headers[web.BOOT_SECRET_HEADER.lower()] == "boot-secret"
     assert timeout == 5
+
+
+def test_the_hand_off_carries_why_and_in_what_words_its_caller_dispatches():
+    said = D._handoff_body("opr-durable", None, {
+        "because": "the author addressed this work to them here",
+        "work": "do it — now", "question": None})
+    assert json.loads(said) == {
+        "expectation": "opr-durable", "resumed_from": None,
+        "because": "the author addressed this work to them here",
+        "work": "do it — now"}
+    # Words past the hand-off's bound are left to the record's: the start is
+    # never refused for them.
+    long = D._handoff_body("opr-durable", None, {
+        "because": "why", "work": "x" * D._HANDOFF_MOST, "question": "q"})
+    assert json.loads(long) == {
+        "expectation": "opr-durable", "resumed_from": None, "because": "why"}
 
 
 def test_production_dispatch_fails_closed_without_the_native_launch_setting(monkeypatch):

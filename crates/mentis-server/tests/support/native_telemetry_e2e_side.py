@@ -4,6 +4,10 @@
 `mentis.web.dispatch.dispatch` and the real `MarsExecution`, against the scripted MARS stand-in
 `tests/fakes/mars_telemetry_stand_in.py`. Nothing of the dispatcher is copied here.
 
+`prior <root>` (seed JSON on stdin) makes the seeded request one that is RESUMED: a first Python
+run that leaves the work open, then the owner's reply to it, handed to that work as production
+hands it (`posting.post`), which claims the resumption. Prints the seed with `resumed_from`.
+
 `compare <native root> <python root>` (both seeds' JSON on stdin) reads the run's start and end acts
 out of each Brain, and what `mentis.evidence` (`per_execution`, `report`, `failure_class`) and
 `operational.runs.recorded_end` return for the run over each Brain (paths under `read.`), and reports
@@ -79,6 +83,8 @@ ACCEPTED["refusal.delivery-failed.detail.traceback"] = "a Python traceback; nati
 # execution, the id every act of the run carries, which the same reader takes first.
 ACCEPTED["delivery[0].execution"] = (
     "native names the run's own execution; Python a boundary reference no act carries")
+# The same of a resumed run's delivery, the second record in that Brain.
+ACCEPTED["delivery[1].execution"] = ACCEPTED["delivery[0].execution"]
 
 OPEN = {}
 # THE SELECTION RECORD. Python's account is recorded under Python's names (`selection.need`,
@@ -94,8 +100,8 @@ for _field in ("backends_ms", "total_ms"):
     ACCEPTED[f"start.detail.selection_inputs.timing.{_field}"] = "selection's own duration; native asks MARS before it"
 
 
-def _dispatch(root: str, case: str) -> None:
-    seeded = json.loads(sys.stdin.read())
+def _dispatch(root: str, case: str, seeded: dict | None = None, *, quiet=False) -> None:
+    seeded = seeded or json.loads(sys.stdin.read())
     import mentis.web as web
     from mentis.execution.mars import MarsExecution
     from mentis.web import dispatch as D
@@ -105,24 +111,61 @@ def _dispatch(root: str, case: str) -> None:
     # A SERVING SERVER HOLDS A CAPACITY ANSWER when it selects (`keep_current` primes it); without
     # one, whether the first background read has landed yet decides what the record says.
     st.agents._capacity_answer(30.0)
+    if seeded.get("resumed_from"):
+        # A SERVING SERVER STILL HOLDS THE EARLIER RUN'S HANDLE IN MEMORY, and prefers its runtime
+        # (`agents_resolve`); native reads that placement from the record. This fresh process is
+        # told what the server would hold.
+        resolve = st.agents.agents_resolve
+
+        def held(address, *, participant=None):
+            got = resolve(address, participant=participant)
+            return {**got, "would_reuse_runtime":
+                    got.get("would_reuse_runtime") or "native-stand-in"}
+
+        st.agents.agents_resolve = held
     # WHEN IT WAS ASKED FOR, as production's `dispatch_soon` gives it: before the dispatch began.
     triggered_at = time.time()
     try:
-        result = D.dispatch(
-            st,
-            triggered_at=triggered_at,
-            conversation=seeded["conversation"],
-            turn=seeded["turn"],
-            participant=seeded["agent"],
-            work=seeded["words"],
-            expectation=seeded["request"],
-        )
+        if seeded.get("resumed_from"):
+            # The resumption production hands on (`resume_dispatch`).
+            kw = D.resume_dispatch(st.cv, seeded["request"], seeded["resumed_from"])
+        else:
+            kw = dict(conversation=seeded["conversation"], turn=seeded["turn"],
+                      participant=seeded["agent"], work=seeded["words"],
+                      expectation=seeded["request"])
+        result = D.dispatch(st, triggered_at=triggered_at, **kw)
     finally:
         close = getattr(execution, "close", None)
         if callable(close):
             close()
         st.corpus.close()
-    print(json.dumps({"result": {k: v for k, v in result.items() if isinstance(v, (str, bool, int, type(None)))}}))
+    if not quiet:
+        print(json.dumps({"result": {k: v for k, v in result.items()
+                                     if isinstance(v, (str, bool, int, type(None)))}}))
+
+
+def _prior(root: str) -> None:
+    seeded = json.loads(sys.stdin.read())
+    _dispatch(root, "open", seeded, quiet=True)
+    import mentis.web as web
+    from mentis.conversation import posting
+
+    st = web._State(root, workspace=root, execution=None)
+    try:
+        ran = next(a for a in st.cv.history(conversation=seeded["conversation"])
+                   if a["act"] == "result-returned")
+        out, later = posting.post(
+            st.cv, st.corpus, seeded["conversation"],
+            {"author": seeded["owner"], "action": "ask-mentis", "replies_to": ran["turn"],
+             "text": "Now finish the second half \u2014 \u201call\u201d of it.", "op": "follow-1"},
+            agents=st.agents, written_by=lambda: seeded["owner"])
+        resumed = out.get("resumed")
+        if not resumed or out.get("attached_to") != seeded["request"]:
+            raise SystemExit(f"the follow-up resumed nothing: {out}")
+        seeded["resumed_from"] = resumed
+    finally:
+        st.corpus.close()
+    print(json.dumps(seeded, ensure_ascii=False))
 
 
 def _acts(root: str) -> list[dict]:
@@ -143,8 +186,11 @@ def _acts(root: str) -> list[dict]:
 
 def _run(root: str, seeded: dict) -> dict:
     acts = _acts(root)
+    # A resumed case compares the run the resumption started, not the one before it.
+    after_seq = next((a["seq"] for a in acts if a["id"] == seeded.get("resumed_from")), 0)
     start = next(
-        (a for a in acts if a["act"] == "execution-started" and a["caused_by"] == seeded["request"]),
+        (a for a in acts if a["act"] == "execution-started" and a["caused_by"] == seeded["request"]
+         and a["seq"] > after_seq),
         None,
     )
     if start is None:
@@ -497,6 +543,8 @@ def _tables() -> None:
 def main() -> None:
     if sys.argv[1] == "dispatch":
         _dispatch(sys.argv[2], sys.argv[3])
+    elif sys.argv[1] == "prior":
+        _prior(sys.argv[2])
     elif sys.argv[1] == "compare":
         _compare(sys.argv[2], sys.argv[3])
     elif sys.argv[1] == "tables":

@@ -937,6 +937,10 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_ops::compose::STATEMENTS.iter().copied().flatten() {
         statements.entry((*sql).to_owned()).or_default();
     }
+    // What a run is told of its last reply's rendering: three reads of its own Conversation.
+    for sql in mentis_server::mars::owed::STATEMENTS {
+        statements.entry((*sql).to_owned()).or_default();
+    }
     // The delivery record of a native run: its end act by id, and its supplied audit by execution.
     for sql in mentis_server::mars::governance::STATEMENTS {
         statements.entry((*sql).to_owned()).or_default();
