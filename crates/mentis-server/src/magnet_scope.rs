@@ -1,14 +1,14 @@
 //! `mentis.magnet.scope.why_not` (M3): what a Magnet-scoped execution may name, decided from the
-//! record, in the words Python refuses with. NOT YET ASKED BY THE DOOR: the door still hands every
-//! call of a Magnet-scoped grant to Python (`front/door.rs`, since `1d7e8dd5`). This is the
-//! decision the door will ask once every operation a Magnet run calls is answered natively; until
-//! then it is held to Python's by `tests/test_magnet_scope_native.py`, case for case.
+//! record, in the words Python refuses with. Asked by the door for the reads it answers for a
+//! Magnet-scoped grant (`front/door.rs`'s `MAGNET_NATIVE`) and inside the op key of each exchange
+//! write it answers (`turns::MAGNET_SERVED`, `artifacts::MAGNET_SERVED`); held to Python's case for
+//! case by `tests/magnet_scope.rs` and `tests/test_magnet_scope_native.py`.
 //!
 //! **Three answers, never a fourth:** allowed (`Ok(None)`), refused with Python's words
 //! (`Ok(Some(why))`), or Python's to decide (a forward, `Stop::Forward`). It forwards wherever this
 //! can't be sure it would say what Python says: an acquired (Bulk Source) object, whose collection
-//! is the Sources' to read; the source reads; a reaction naming an anchor; an exchange asked on a
-//! decision form; a purged artifact; text whose `repr` it can't spell. It never widens: nothing
+//! is the Sources' to read; the source reads; an exchange asked on a decision form; a purged
+//! artifact; text whose `repr` it can't spell. It never widens: nothing
 //! here admits what the ordinary door would refuse, and the authorized-widening path (the owner's
 //! `magnet-exchange-authorized`, `magnet-outside-source-read`) is reached only through acquired
 //! objects and source reads, which forward.
@@ -265,6 +265,17 @@ fn repr(text: &str) -> R<String> {
 
 /// `_entry_in_scope`: the Conversation itself, a selected reference, or a post, Topic or
 /// Participant of it. Not another Conversation.
+/// `_anchor_in_scope`: whether this anchor is in a Turn of the Magnet's own Conversation, read as
+/// `anchors._anchored_conversation` reads it (the first `anchors-in` link, then that Turn's first
+/// `in-conversation` link). An anchor in no Turn refuses, as Python's raised `Refused` does.
+fn anchor_in_scope(rec: &mut Rec<'_, '_>, reach: &Reach, aid: &str) -> R<bool> {
+    let Some(root) = rec.first_link_from(aid, "anchors-in")? else {
+        return Ok(false);
+    };
+    let conversation = rec.first_link_from(&root, IN_CONVERSATION)?;
+    Ok(conversation.is_some() && conversation == reach.conversation)
+}
+
 fn entry_in_scope(rec: &mut Rec<'_, '_>, reach: &Reach, r: &str) -> R<bool> {
     let Some(conversation) = reach.conversation.as_deref() else {
         return Ok(false);
@@ -510,8 +521,11 @@ pub(crate) fn why_not(
             fwd("a source read, whose collections the Sources read")
         }
         _ if EXCHANGE_WRITES.contains(&name) => {
-            if name == "react" && text_arg(args, "anchor").is_some() {
-                return fwd("a reaction naming an anchor");
+            if name == "react"
+                && let Some(aid) = text_arg(args, "anchor")
+                && !anchor_in_scope(rec, &reach, aid)?
+            {
+                return Ok(Some(outside_scope(&reach, &repr(aid)?)));
             }
             for r in named_refs(name, args) {
                 if !named_in_scope(rec, &reach, grant, &r)? {

@@ -5,7 +5,8 @@
 //! request, a Magnet with no definition, no id, a malformed id) × every operation a Magnet run may
 //! call and some it may not, over in-scope and out-of-scope targets. Allowed where Python allows,
 //! refused in Python's words where Python refuses, and Python's to decide only where this says it
-//! forwards (the source reads, a reaction naming an anchor).
+//! forwards (the source reads). A reaction naming an anchor is decided natively: anchors on a post
+//! of the Magnet's own Conversation, of another, and in no Turn.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -81,12 +82,11 @@ fn the_native_decision_is_python_s_case_for_case() {
             })
             .unwrap();
         let expected = case["python"].as_str();
-        let anchored = op == "react" && case["args"]["anchor"].is_string();
         match (&got, expected) {
             (Decision::Allowed, None) => allowed += 1,
             (Decision::Refused(why), Some(said)) if why == said => refused += 1,
             (Decision::Python(_), _)
-                if (SOURCE_READS.contains(&op) && scope.starts_with("magnet:")) || anchored =>
+                if SOURCE_READS.contains(&op) && scope.starts_with("magnet:") =>
             {
                 python += 1
             }

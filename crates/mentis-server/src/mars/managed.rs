@@ -1401,7 +1401,7 @@ fn text_digest(text: &str) -> String {
 
 /// `message_context.canonical`: sorted keys, no spaces, and every character written as itself
 /// (`ensure_ascii=False`): the managed digests are of these bytes.
-pub(super) fn canonical(value: &Py) -> String {
+pub(crate) fn canonical(value: &Py) -> String {
     match value {
         Py::None => "null".into(),
         Py::Bool(true) => "true".into(),

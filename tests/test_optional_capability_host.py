@@ -72,6 +72,34 @@ def test_web_source_survey_protocol_is_strict_and_declares_requirements(connecto
     assert host.run(malformed)["state"] == "protocol-error"
 
 
+def test_web_source_check_checks_options_without_a_fetch(monkeypatch):
+    from mentis.sources import fetch
+
+    def unreachable(*args, **kwargs):
+        raise AssertionError("a check fetched")
+
+    monkeypatch.setattr(fetch, "get", unreachable)
+
+    def check(options, base=None, connector="rss-atom"):
+        return host.run({"version": 1, "capability": "source-web-check",
+                         "connector": connector, "options": options,
+                         "base": base})
+
+    got = check({"feeds": ["https://example.test/feed"]})
+    assert got["outcome"] == "checked"
+    assert got["options"] == {"feeds": ["https://example.test/feed"],
+                              "since": ""}
+    merged = check({"since": "2026-11-15"}, base=got["options"])
+    assert merged["options"]["since"] == "2026-11-15"
+    assert merged["options"]["feeds"] == got["options"]["feeds"]
+    assert check({"bogus": 1})["stage"] == "fields"
+    assert check({"feeds": []})["stage"] == "connector"
+    assert check([])["stage"] == "fields"
+    assert check({}, connector="filesystem")["state"] == "unavailable"
+    assert host.run({"version": 1, "capability": "source-web-check"})[
+        "state"] == "protocol-error"
+
+
 def test_local_git_survey_is_brainless_and_returns_exact_custody(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
