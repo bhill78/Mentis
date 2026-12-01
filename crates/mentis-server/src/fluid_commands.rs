@@ -523,6 +523,13 @@ fn current_filing(rec: &mut Rec<'_, '_>, tid: &str, topic: &str) -> R<Option<Str
     Ok(links.into_iter().rfind(|id| !ended.contains(id)))
 }
 
+/// `anchors.included_in(corpus, turn, conversation)`.
+pub(crate) fn included_in(rec: &mut Rec<'_, '_>, turn: &str, conversation: &str) -> R<bool> {
+    Ok(linked_into_now(rec, turn)?
+        .iter()
+        .any(|here| here == conversation))
+}
+
 /// `cv.linked_into(tid)`.
 fn linked_into_now(rec: &mut Rec<'_, '_>, tid: &str) -> R<Vec<String>> {
     let links = links_from(rec, tid, LINKED_INTO)?;
@@ -1159,34 +1166,18 @@ fn comment_post(
     };
     let (by, aid) = (on.by.clone(), on.anchor.clone());
     let cid = match body.get("conversation") {
-        None | Some(Json::Null) => home_conv.clone().unwrap_or_default(),
-        Some(Json::String(s)) if s.is_empty() => home_conv.clone().unwrap_or_default(),
-        Some(Json::String(s)) => s.clone(),
-        Some(_) => {
-            return Ok(bad_request(
-                "name the conversation this post is written into: \"conversation\": \"<id>\"",
-            ));
-        }
+        Some(Json::String(s)) if !s.is_empty() => s.clone(),
+        None | Some(Json::Null) => home_conv.unwrap_or_default(),
+        Some(Json::String(_)) => home_conv.unwrap_or_default(),
+        Some(_) => return fwd("a comment's conversation that isn't text"),
     };
     if py_strip(&cid).is_empty() {
         return Ok(bad_request(
             "name the conversation this post is written into: \"conversation\": \"<id>\"",
         ));
     }
-    let Some(conv_row) = entry_row(rec, &cid)? else {
-        return Ok(Decision::Refused {
-            status: 400,
-            body: dict([
-                (
-                    "error",
-                    Py::str(format!("{cid} is not a conversation in this record")),
-                ),
-                ("kind", Py::str("BadRequest")),
-                ("conversation", Py::str(&cid)),
-            ]),
-        });
-    };
-    if !conv_row.is_kind(CONVERSATION) {
+    // `fluid.commands.write_post`: a Conversation, and not a rename's version of one.
+    if !entry_row(rec, &cid)?.is_some_and(|row| row.is_kind(CONVERSATION)) {
         return Ok(Decision::Refused {
             status: 400,
             body: dict([
@@ -1199,148 +1190,48 @@ fn comment_post(
             ]),
         });
     }
-    if let Some(conv_line) = line_of(rec, &cid)?
-        && conv_line.root != cid
-    {
+    if let Some(of) = crate::session_work::version_of(rec, &cid)? {
         return Ok(refused_dict(dict([
             (
                 "error",
-                Py::str(format!(
-                    "{cid} is a later version of conversation {} (its name), not a conversation of its own; name {} instead",
-                    conv_line.root, conv_line.root
-                )),
+                Py::str(crate::session_work::version_words(&cid, &of)),
             ),
             ("conversation", Py::str(&cid)),
-            ("version_of", Py::str(&conv_line.root)),
+            ("version_of", Py::str(of)),
         ])));
     }
     if agent_post::claimed_by_a_magnet(rec, &cid)? {
         return fwd("comment in a Magnet Conversation");
     }
-    let parts = vec![
-        dict([("type", Py::str("anchor")), ("ref", Py::str(&aid))]),
-        dict([("type", Py::str("text")), ("text", Py::str(text))]),
-    ];
-    let keyed_request = dict([
-        ("route", Py::str("turn")),
-        ("conversation", Py::str(&cid)),
-        ("parts", Py::List(parts.clone())),
-        ("text", Py::None),
-        ("replies_to", Py::str(tid)),
-        ("addressed_to", Py::None),
-        ("action", Py::str(RECORD_ONLY)),
-        ("dispatch", Py::None),
-        ("chose", Py::None),
-        ("topics", Py::None),
-        ("because", Py::None),
-        ("requires", Py::None),
-        ("ask_mentis", Py::None),
-        ("governed", Py::None),
-    ]);
-    let operation = match prior_outcome(rec, &by, body.get("op"), &keyed_request)? {
-        Some(Ok(replayed)) => replayed,
-        Some(Err(refusal)) => return Ok(refused_dict(refusal)),
-        None => {
-            if home_conv.as_deref() != Some(cid.as_str())
-                && !linked_into_now(rec, tid)?.iter().any(|c| c == &cid)
-            {
-                return Ok(refused_dict(dict([
-                    (
-                        "error",
-                        Py::str(
-                            "an anchored reply is said in a Conversation the Turn it answers is in: its own, or one it is included in",
-                        ),
-                    ),
-                    ("anchor_conversation", Py::opt_str(home_conv.as_deref())),
-                ])));
-            }
-            rec.tx.ensure_writable(&[cid.as_str(), tid])?;
-            let new_turn = append_entry(
-                rec,
-                world,
-                CONTRIBUTION,
-                dict([
-                    ("parts", Py::List(parts)),
-                    ("addressed_to", Py::List(Vec::new())),
-                ]),
-                &by,
-                Some(UNATTRIBUTED),
-                None,
-            )?;
-            append_link(
-                rec,
-                world,
-                &new_turn,
-                &cid,
-                IN_CONVERSATION,
-                "said here",
-                &by,
-                Some(UNATTRIBUTED),
-            )?;
-            append_link(
-                rec,
-                world,
-                &new_turn,
-                tid,
-                REPLIES_TO,
-                "answers",
-                &by,
-                Some(UNATTRIBUTED),
-            )?;
-            append_act(
-                rec,
-                world,
-                &by,
-                "turn-said",
-                Some(&cid),
-                Some(&new_turn),
-                None,
-                None,
-                Vec::new(),
-                Some(dict([("action", Py::str(RECORD_ONLY))])),
-            )?;
-            rec.forget();
-            let number = agent_post::number_in(rec, &cid, &new_turn)?.unwrap_or(0);
-            let op_out = dict([
-                ("turn", Py::str(&new_turn)),
-                ("number", Py::int(number)),
-                ("action", Py::str(RECORD_ONLY)),
-                ("dispatched", Py::int(0)),
-                ("expectations", Py::List(Vec::new())),
-                ("nothing_is_owed", Py::Bool(true)),
-            ]);
-            if let Some(op) = body
-                .get("op")
-                .and_then(Json::as_str)
-                .filter(|s| !s.is_empty())
-            {
-                record_keyed_outcome(rec, world, &by, op, &keyed_request, &op_out, Some(&cid))?;
-            }
-            op_out
-        }
+    // The reply is an ordinary record-only post: `posting.post`, in this transaction.
+    let mut post = serde_json::json!({
+        "conversation": cid,
+        "author": by,
+        "action": RECORD_ONLY,
+        "replies_to": tid,
+        "parts": [{"type": "text", "text": text}],
+    });
+    if let Some(op) = body.get("op") {
+        post["op"] = op.clone();
+    }
+    let Some(mut asked) = agent_post::asked(&post) else {
+        // Python's words: an operation key it refuses.
+        return fwd("a comment the post door doesn't take");
     };
-    let home_name = agent_post::home_name(rec, &cid)?;
-    let posted = dict([
-        ("post", operation.get("turn").cloned().unwrap_or(Py::None)),
-        ("home", Py::str(&cid)),
-        ("home_name", Py::str(&home_name)),
-        (
-            "number",
-            operation.get("number").cloned().unwrap_or(Py::None),
-        ),
-        (
-            "action",
-            operation.get("action").cloned().unwrap_or(Py::None),
-        ),
-        ("expectations", Py::List(Vec::new())),
-        ("dispatched", Py::int(0)),
-        (
-            "replayed",
-            Py::Bool(operation.get("replayed").is_some_and(Py::truthy)),
-        ),
-        ("operation", operation),
-    ]);
-    Ok(finish_anchored(tid, on, posted))
+    asked.anchor_reply(&aid);
+    let posted = match agent_post::decide(rec, &asked, world)? {
+        agent_post::Decision::Posted(posted) => posted,
+        agent_post::Decision::Refused { status, body } => {
+            return Ok(Decision::Refused { status, body });
+        }
+        agent_post::Decision::Forward(why) => return fwd(why),
+        _ => return fwd("a comment the post door can't finish"),
+    };
+    Ok(finish_anchored(
+        tid,
+        on,
+        agent_post::answer(&cid, &posted, None),
+    ))
 }
 
 // -- addressing (`POST /fluid/api/posts/<id>/address`) -------------------------------------------

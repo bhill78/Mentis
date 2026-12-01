@@ -645,7 +645,7 @@ pub(crate) fn react(
         Some(asked) => {
             let (old_id, old) = step!(one(rec, &asked, REACTION, "reaction"));
             let on = |message: &str| {
-                refuse::<()>([("error", Py::str(message)), ("changes", Py::str(&old_id))])
+                refuse::<(), _>([("error", Py::str(message)), ("changes", Py::str(&old_id))])
             };
             if old.body.get("about").and_then(Py::as_str) != Some(aid) {
                 step!(on("a change names an earlier reaction on THIS anchor"));

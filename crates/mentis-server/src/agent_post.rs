@@ -164,6 +164,14 @@ struct Intake {
 }
 
 impl Asked {
+    /// The post as `fluid.commands.comment` sends it: its first part the anchor it comments on, in
+    /// the Turn and in what the operation key's digest covers.
+    pub(crate) fn anchor_reply(&mut self, anchor: &str) {
+        let part = dict([("type", Py::str("anchor")), ("ref", Py::str(anchor))]);
+        self.parts.insert(0, part);
+        self.request.set("parts", Py::List(self.parts.clone()));
+    }
+
     fn action(&self) -> &'static str {
         match self.action {
             Action::AskParticipant => ACTION,
@@ -2119,7 +2127,11 @@ fn ask_mentis(
     })
 }
 
-fn decide(rec: &mut Rec<'_, '_>, asked: &Asked, world: &mut World<'_>) -> R<Decision> {
+pub(crate) fn decide(
+    rec: &mut Rec<'_, '_>,
+    asked: &Asked,
+    world: &mut World<'_>,
+) -> R<Decision> {
     let cid = asked.conversation.as_str();
     if !found(rec, CONVERSATION_ENTRY, &[Param::Text(cid)])? {
         return Ok(Decision::Refused {
@@ -2200,6 +2212,35 @@ fn decide(rec: &mut Rec<'_, '_>, asked: &Asked, world: &mut World<'_>) -> R<Deci
         }
         if rec.presented(to)?.is_none_or(|now| now.deleted) {
             return fwd("a reply to deleted material");
+        }
+    }
+    // An anchored reply (`anchors.check_parts`; only `Asked::anchor_reply` makes one): it replies
+    // to the Turn its anchor is in, said in a Conversation that Turn is in.
+    for part in &asked.parts {
+        if part.get("type").and_then(Py::as_str) != Some("anchor") {
+            continue;
+        }
+        let Some(aid) = part.get("ref").and_then(Py::as_str) else {
+            return fwd("an anchor part naming nothing");
+        };
+        let root = crate::anchors::anchor_turn(rec, aid)?;
+        if root.as_deref() != asked.replies_to.as_deref() {
+            return fwd("an anchored reply to another Turn");
+        }
+        let Some(root) = root else {
+            return fwd("an anchor in no Turn");
+        };
+        let home = crate::anchors::conversation_of(rec, &root)?;
+        if home.as_deref() != Some(cid) && !crate::fluid_commands::included_in(rec, &root, cid)? {
+            return Ok(refusal(dict([
+                (
+                    "error",
+                    Py::str(
+                        "an anchored reply is said in a Conversation the Turn it answers is in: its own, or one it is included in",
+                    ),
+                ),
+                ("anchor_conversation", Py::opt_str(home.as_deref())),
+            ])));
         }
     }
     // Nothing new is built on a deleted Turn: referring to one is new use of it.
