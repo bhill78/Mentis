@@ -369,13 +369,47 @@ enum Verify {
     Exists,
 }
 
+/// Where the Brain at `root` holds the bytes of this digest.
+fn held_under(root: &std::path::Path, digest: &str) -> PathBuf {
+    let mut path = root.to_path_buf();
+    path.extend(STORE);
+    path.push(&digest[..2]);
+    path.push(digest);
+    path
+}
+
+/// The bytes of a held file, where they hash to the name they are held under.
+fn read_held(path: &std::path::Path, digest: &str) -> Result<Option<Vec<u8>>, OpError> {
+    let data = std::fs::read(path).map_err(|_| python_says("a held file this can't read yet"))?;
+    let mut got = String::with_capacity(64);
+    for byte in Sha256::digest(&data).iter() {
+        got.push_str(&format!("{byte:02x}"));
+    }
+    Ok((got == digest).then_some(data))
+}
+
+/// `held.state(root, digest, verify=True)`'s bytes: those of the digest an Admission's locator
+/// names, or `None` where there are none to quote (no such name, no file, or other bytes).
+pub(crate) fn held_bytes(
+    root: &std::path::Path,
+    locator: &str,
+) -> Result<Option<Vec<u8>>, OpError> {
+    let Some(digest) = locator
+        .strip_prefix(LOCATOR)
+        .filter(|digest| is_digest(digest))
+    else {
+        return Ok(None);
+    };
+    let path = held_under(root, digest);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    read_held(&path, digest)
+}
+
 impl Window {
     pub(crate) fn held_path(&self, digest: &str) -> PathBuf {
-        let mut path = self.root.clone();
-        path.extend(STORE);
-        path.push(&digest[..2]);
-        path.push(digest);
-        path
+        held_under(&self.root, digest)
     }
 
     /// `_state_cached`.
@@ -405,13 +439,11 @@ impl Window {
         let state = if !meta.is_file() {
             "missing"
         } else {
-            let data =
-                std::fs::read(&path).map_err(|_| python_says("a held file this can't read yet"))?;
-            let mut got = String::with_capacity(64);
-            for byte in Sha256::digest(&data).iter() {
-                got.push_str(&format!("{byte:02x}"));
+            if read_held(&path, digest)?.is_some() {
+                "present"
+            } else {
+                "corrupt"
             }
-            if got == digest { "present" } else { "corrupt" }
         };
         poison_is_nothing(&self.verified).insert(version, state);
         Ok(state)

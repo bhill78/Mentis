@@ -27,7 +27,7 @@ use crate::artifacts::{Act, R, Rec, Stop, fwd, text_col};
 pub(crate) mod status;
 mod words;
 pub use words::Told;
-pub(crate) use words::{referenced_posts_block, reply_target_block};
+pub(crate) use words::{referenced_posts_block, reply_target_block, repr as quoted_repr};
 pub(crate) use words::words as resume_words;
 
 const EXPECTATION: &str = "expectation-recorded";

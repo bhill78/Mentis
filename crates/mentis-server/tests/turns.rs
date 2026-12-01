@@ -3108,6 +3108,39 @@ fn an_open_challenge_to_governing_material_is_read_as_python_reads_it() {
     same_rows(&python_copy, &base);
 }
 
+/// A session's outcome on which a learning signal fires (work handed out after the request was
+/// claimed met): the evaluation is opened in the outcome's job, after its key -- its brief, request,
+/// opening act and key carrying the session's annotation -- and its dispatch goes back for the
+/// door, exactly as Python's door answers and writes.
+#[test]
+fn a_learning_signal_on_an_outcome_opens_its_evaluation_as_python_does() {
+    let (base, ids) = seeded("learning-fires");
+    let python_copy = base.with_file_name("learning-fires-python");
+    copy(&base, &python_copy);
+    let cli = session_grant(&ids, "S-33333333-cccc", Some("devbox"));
+    let step = json!({"grant": cli, "op": "record_outcome",
+        "args": {"expectation": ids["s_after"], "result": "done", "outcome": "closed",
+                 "op_key": "p4"},
+        "at": T0, "ids": (0..20).map(|n| format!("lf-{n}")).collect::<Vec<_>>()});
+    let file = base.with_file_name("learning-fires-steps.json");
+    std::fs::write(&file, Value::from(vec![step.clone()]).to_string()).unwrap();
+    let python_says: Vec<Value> = serde_json::from_str(&side(&[
+        "run",
+        python_copy.to_str().unwrap(),
+        file.to_str().unwrap(),
+    ]))
+    .unwrap();
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let got = rust_answer(&writer, &w, &step);
+    drop(writer);
+    task.join();
+    assert!(got.get("forwarded").is_none(), "{got}");
+    assert_eq!(got["body"]["learning"]["evaluated"], true, "{got}");
+    assert_eq!(got, python_says[0]);
+    same_rows(&python_copy, &base);
+}
+
 #[test]
 fn what_rust_forwards_it_leaves_unwritten() {
     let (base, ids) = seeded("forward");
@@ -3267,13 +3300,9 @@ fn what_rust_forwards_it_leaves_unwritten() {
     spelled["references"] = json!("a string");
     let mut runtimes = close("s_close", "p7");
     runtimes["runtimes"] = json!([5]);
-    for args in [
-        partial,
-        approving,
-        close("s_after", "p4"),
-        spelled,
-        runtimes,
-    ] {
+    // (A learning signal that fires opens its evaluation natively now:
+    // `a_learning_signal_on_an_outcome_opens_its_evaluation_as_python_does`.)
+    for args in [partial, approving, spelled, runtimes] {
         cases.push((cli.clone(), args));
     }
     let op_of = |args: &Value| {

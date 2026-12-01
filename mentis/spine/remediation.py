@@ -60,6 +60,9 @@ from mentis.spine import brainlock, migrations
 DB = migrations.DB
 #: the two search indexes and the files SQLite keeps beside the database
 INDEXES = ("entry_fts", "entry_fts_trigram")
+#: tables 0007 derives from live content (its index `recall_words` with them):
+#: no record, so not compared as one; checked against live content instead
+DERIVED = ("recall_entry", "recall_length")
 DB_FILES = (DB, DB + "-wal", DB + "-shm", DB + "-journal")
 #: shortest word looked for in raw bytes: shorter ones occur by chance
 WORD_LEAST = 6
@@ -137,6 +140,35 @@ def index_findings(conn) -> dict:
             f"FROM main.{table} f WHERE f.rowid = e.seq)").fetchone()[0]
         out[table] = {"rows_not_live": bad, "entries_without_row": missing}
     return out
+
+
+def recall_findings(conn) -> dict:
+    """What 0007's recall index says that live content does not, and what live
+    content says that it lacks; nothing where the Brain has no such index."""
+    if "recall_words" not in _tables(conn):
+        return {}
+    node = migrations._RECALL_NODE.format(row="e")
+    words = (f"SELECT e.seq, {migrations._RECALL_WORDS.format(row='e')} FROM "
+             f"main.entry e WHERE {node} AND "
+             f"{migrations._RECALL_STATES.format(row='e')}")
+    held = "SELECT rowid, words FROM main.recall_words"
+    entries = ("SELECT w.rowid, e.def_name, length(w.words) FROM "
+               "main.recall_words w JOIN main.entry e ON e.seq = w.rowid "
+               "UNION ALL SELECT e.seq, e.def_name, NULL FROM main.entry e "
+               f"WHERE {node} AND {migrations._RECALL_ODD.format(row='e')}")
+    counted = "SELECT seq, kind, length FROM main.recall_entry"
+    lengths = ("SELECT kind, length, COUNT(*) FROM main.recall_entry WHERE "
+               "length IS NOT NULL GROUP BY kind, length")
+    histogram = "SELECT kind, length, entries FROM main.recall_length"
+
+    def differs(one, other):
+        return conn.execute(
+            f"SELECT (SELECT COUNT(*) FROM (SELECT * FROM ({one}) EXCEPT "
+            f"SELECT * FROM ({other}))) + (SELECT COUNT(*) FROM (SELECT * "
+            f"FROM ({other}) EXCEPT SELECT * FROM ({one})))").fetchone()[0]
+
+    return {"words": differs(held, words), "entries": differs(counted, entries),
+            "lengths": differs(histogram, lengths)}
 
 
 def _create_sql(conn, table: str) -> str:
@@ -335,7 +367,7 @@ def _record_tables(conn) -> list:
     shadows = {v + suffix for v in virtual for suffix in (
         "_data", "_idx", "_content", "_docsize", "_config")}
     return sorted(n for n, _ in rows if n not in virtual and n not in shadows
-                  and not n.startswith("sqlite_stat"))
+                  and n not in DERIVED and not n.startswith("sqlite_stat"))
 
 
 def _words_of(text: str) -> set:
@@ -636,6 +668,8 @@ def _checks(store, root: str, where: str, recovered: set,
     rows = index_findings(conn)
     check("every index row is live content",
           all(not any(v.values()) for v in rows.values()), rows)
+    recall = recall_findings(conn)
+    check("the recall index is live content", not any(recall.values()), recall)
     with _Scratch(conn, where):
         vocab, physical = {}, {}
         for table in INDEXES:

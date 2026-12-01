@@ -245,6 +245,7 @@ fn every_read_is_python_s_bytes_or_forwarded() {
         ("find", "find"),
         ("recall", "refused before composition"),
         ("recall", "empty composition"),
+        ("recall", "whole brain"),
         ("brief", "refused before composition"),
         ("check_rendering", "checked"),
         ("check_rendering", "too long"),
