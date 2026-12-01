@@ -607,7 +607,7 @@ impl Ladder<'_, '_> {
         let attribution = out.get("recorded_by").cloned().unwrap_or(Py::None);
         let delivered = self.delivered(id)?;
         let citing = facts::citations(&mut self.rec, id)?;
-        let shown = &delivered[delivered.len().saturating_sub(limit)..];
+        let shown = &delivered[shown_from(delivered.len(), limit)..];
         let standing = self.rec.stands(id)?;
         let mut adopted = Py::None;
         if standing.stands
@@ -1529,6 +1529,17 @@ impl Ladder<'_, '_> {
     }
 }
 
+/// Where `delivered[len(delivered) - limit:] if limit else []` starts. Fewer records than the
+/// limit make the start negative, which Python counts back from the end: 24 records under a limit
+/// of 25 show one. Python's route does this, so this does too.
+fn shown_from(len: usize, limit: usize) -> usize {
+    match len.checked_sub(limit) {
+        _ if limit == 0 => len,
+        Some(start) => start,
+        None => len.saturating_sub(limit - len),
+    }
+}
+
 /// `dict([...])` whose keys are chosen at run time.
 fn ordered(fields: Vec<(&str, Py)>) -> Py {
     Py::Dict(
@@ -1660,5 +1671,21 @@ impl ReadOp for LadderRead {
             Ask::Unknown => error("no such ladder read", Vec::new()),
         };
         Ok(answer(as_of, value))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_newest_deliveries_shown_are_cut_as_python_slices_them() {
+        assert_eq!(shown_from(24, 25), 23);
+        assert_eq!(shown_from(13, 25), 1);
+        assert_eq!(shown_from(12, 25), 0);
+        assert_eq!(shown_from(0, 25), 0);
+        assert_eq!(shown_from(30, 25), 5);
+        assert_eq!(shown_from(25, 25), 0);
+        assert_eq!(shown_from(7, 0), 7);
     }
 }

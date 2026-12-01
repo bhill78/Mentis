@@ -371,6 +371,12 @@ def _ladder_cases(st, api):
         api("ladder-item", f"/api/ladder/items/{eid}", "limit", "delivered_limit=0",
             "delivered_limit=2", "delivered_limit=500", "delivered_limit=501",
             "delivered_limit=x")
+    # The newest few, where there are fewer records than the limit but more than half of it.
+    for eid in material:
+        if len([d for d in corpus.deliveries() if any(
+                s.get("source_id") == eid for s in d.get("behavioural_sources") or ())]) > 2:
+            api("ladder-item", f"/api/ladder/items/{eid}", "limit",
+                *[f"delivered_limit={n}" for n in (1, 16, 30, 31, 32, 33, 34, 40, 61, 62, 64)])
     api("ladder-item", "/api/ladder/items/ent-000000000000", "missing", "", "delivered_limit=x")
     browse = ["", "view=all", "view=knowledge", "view=governing", "past=1", "limit=3",
               "limit=3&offset=3", "offset=1000", "kind=lesson", "kind=nothing", "status=adopted",
