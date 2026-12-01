@@ -218,6 +218,28 @@ fn below(a: &Act) -> R<Below> {
     })
 }
 
+/// Where projecting spends its time, summed over items (microseconds): the projection, the
+/// awaited lineage, the tree, and the dependency set.
+static PHASES_US: [std::sync::atomic::AtomicU64; 4] = [
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+    std::sync::atomic::AtomicU64::new(0),
+];
+
+fn phase(at: usize, since: std::time::Instant) -> std::time::Instant {
+    PHASES_US[at].fetch_add(
+        since.elapsed().as_micros() as u64,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    std::time::Instant::now()
+}
+
+/// What projecting has spent in each of its phases (a measurement).
+pub fn phases_us() -> [u64; 4] {
+    PHASES_US.each_ref().map(|p| p.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 impl KeptItems {
     /// How many times children were taken from what other items read, and read (a measurement).
     pub fn children_asked(&self) -> (u64, u64) {
@@ -245,14 +267,19 @@ impl KeptItems {
                 return crate::artifacts::fwd("a trunk the record doesn't hold");
             };
             let mut motion = Motion::default();
+            let mut at = std::time::Instant::now();
             let item = ctx.project(&mut rec, &mut motion, &act, viewer, observed, 0, now)?;
+            at = phase(0, at);
             read_awaited(&mut rec, &act)?;
+            at = phase(1, at);
             let mut tree = vec![below(&act)?];
             for a in descendants(&mut rec, &act.id)? {
                 tree.push(below(&a)?);
             }
+            phase(2, at);
             Ok((item.py, item.last_at, tree))
         })();
+        let under_began = std::time::Instant::now();
         let set = rec.read_set();
         let mut under: HashSet<String> = HashSet::new();
         under.insert(trunk.id.clone());
@@ -301,6 +328,7 @@ impl KeptItems {
             .details
             .iter()
             .any(|a| a.is("execution-started") && !ended.contains(a.id.as_str()));
+        phase(3, under_began);
         let mut git = ctx.stage_git.git.take_asked();
         // THE RECORD FAILED A PROJECTION THAT ASKED GIT: it is read again at the next git pass,
         // as Python reads every item that asked git again
@@ -372,6 +400,10 @@ impl Projector for KeptItems {
             .filter(|p| !p.git.iter().all(|said| git.still(said)))
             .map(|p| p.id.clone())
             .collect()
+    }
+
+    fn pass_ended(&self) {
+        self.places.release();
     }
 
     fn runtime_why_not(&self) -> Option<String> {

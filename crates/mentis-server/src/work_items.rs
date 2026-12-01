@@ -11,7 +11,7 @@ mod kept;
 mod results;
 pub(crate) mod project;
 
-pub use kept::{KeptItems, Observer};
+pub use kept::{KeptItems, Observer, phases_us};
 pub(crate) use kept::front_observed as kept_front_observed;
 
 use mentis_ops::conversation_window::TurnPlaces;
@@ -81,14 +81,14 @@ struct Held {
     children: std::collections::HashMap<String, Arc<Vec<crate::artifacts::Act>>>,
     /// Acts held under `children`.
     rows: usize,
-    /// How many times children were asked of what was held, and not.
+    /// How many times children were taken from what was held, and read.
     kept: u64,
     read: u64,
 }
 
 /// The most acts held for sharing at one position, and the most under one node: what repeats is
 /// the few nodes many lineages pass through, not the Brain.
-const CHILDREN_ROWS_MOST: usize = 20_000;
+const CHILDREN_ROWS_MOST: usize = 10_000;
 const CHILDREN_PER_NODE_MOST: usize = 400;
 
 impl Places {
@@ -141,6 +141,17 @@ impl Places {
         held.rows += acts.len();
         held.children
             .insert(node.to_owned(), Arc::new(acts.to_vec()));
+    }
+
+    /// What was read in common is let go: nothing is held between passes.
+    pub(crate) fn release(&self) {
+        let mut held = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let (kept, read) = (held.kept, held.read);
+        *held = Held {
+            kept,
+            read,
+            ..Held::default()
+        };
     }
 
     /// How many times children were taken from what was held, and read (a measurement).

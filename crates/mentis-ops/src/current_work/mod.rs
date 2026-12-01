@@ -184,6 +184,7 @@ impl CurrentWork {
             }
             out.extend(got);
         }
+        projector.pass_ended();
         self.stats
             .lock()
             .unwrap_or_else(|e| e.into_inner())

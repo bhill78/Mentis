@@ -235,6 +235,7 @@ fn main() {
             items.len()
         );
     });
+    println!("projecting spent (project, awaited lineage, tree, dependencies) us: {:?}", mentis_server::work_items::phases_us());
     println!("children taken from another item's reading, and read: {:?}", timed.inner.children_asked());
     println!("built; sleeping 20 s so the process's memory can be read");
     std::thread::sleep(Duration::from_secs(20));
