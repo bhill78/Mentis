@@ -614,6 +614,7 @@ fn r4_2_routes_answer_a_markerless_overlay_and_mark_only_what_it_changed() {
     let no_dist = brain.with_file_name("no-dist");
     let context = Context {
         dist: no_dist.clone(),
+        brain: brain.to_path_buf(),
         record: Arc::new(reader),
         snapshots: snapshots.clone(),
         window: Arc::new(Window::new(&brain, &no_dist)),
@@ -685,6 +686,7 @@ fn held_live_state_is_answered_from_and_marked_never_forwarded() {
         let no_dist = brain.with_file_name("no-dist");
         Context {
             dist: no_dist.clone(),
+            brain: brain.to_path_buf(),
             record: reader.clone(),
             snapshots,
             window: Arc::new(Window::new(&brain, &no_dist)),
@@ -781,6 +783,7 @@ async fn a_busy_record_is_waited_on_and_answered_within_the_budget_not_forwarded
     let no_dist = brain.with_file_name("no-dist");
     let context = Context {
         dist: no_dist.clone(),
+        brain: brain.to_path_buf(),
         record: reader.clone(),
         snapshots: snapshots.clone(),
         window: Arc::new(Window::new(&brain, &no_dist)),

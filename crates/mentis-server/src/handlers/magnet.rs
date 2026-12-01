@@ -230,6 +230,7 @@ mod tests {
     fn asking(root: &Path, id: &str, query: &str) -> Reply {
         let context = Context {
             dist: root.join("no-dist"),
+            brain: root.join("brain"),
             record: Arc::new(Full),
             snapshots: Arc::new(
                 crate::front::snapshot::Snapshots::held_without_record_for_server_test(Arc::new(

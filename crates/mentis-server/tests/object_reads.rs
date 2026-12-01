@@ -78,6 +78,7 @@ fn context(brain: &Path) -> Context {
     let record: Arc<dyn RecordReader> = Arc::new(Brain::open(brain).unwrap());
     Context {
         dist: dist(),
+        brain: brain.to_path_buf(),
         record,
         snapshots: Arc::new(Snapshots::held_without_record_for_server_test(Arc::new(
             Runs::new(),
@@ -1160,6 +1161,7 @@ fn a_missing_bundle_forwards_what_needs_it_and_answers_what_does_not() {
     let record: Arc<dyn RecordReader> = Arc::new(Brain::open(brain).unwrap());
     let context = Context {
         dist: dist(),
+        brain: brain.to_path_buf(),
         record,
         snapshots: Arc::new(Snapshots::held_without_record_for_server_test(Arc::new(
             Runs::new(),
