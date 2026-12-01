@@ -44,7 +44,7 @@ Status has three meanings:
 | `release_resource` | Rust-owned | `leases`; as `claim_resource`. |
 | `resources` | Rust-owned | `leases` read through the worker route. |
 | `take_up` | Rust-owned | `take_up`; `turns` / `session_work`. |
-| `record_outcome` | Rust-owned | `record_outcome`; `turns` / `outcomes`.  Outcome dispatch/learning variants become fully native with M4. |
+| `record_outcome` | Rust-owned | `record_outcome`; `turns` / `outcomes`: every result, approval, held claim and learning evaluation. |
 | `request_decision` | Rust-owned | `decisions`; `turns` / `decisions`. |
 | `request_input` | Rust-owned | `request_input`; `turns` / `inputs`. |
 | `timer` | Rust-owned | `fills`; `turns` / `fills`. Reads a timer (`timer_state`, IANA zones via `jiff`) and time spent (`time_spent`); marks the owner's timer on the owner's direction (`timers.mark`, `_directed` R1a-d). Nothing is stored but the marks and nothing wakes on them (Python's own semantics: no timer expectation exists to continue). Still forwarded: the inner conversation key `op`, an `about` that isn't text. |
@@ -374,8 +374,18 @@ Progress after the inventory commit:
   `InvalidDecision`. The native run end's earlier port always opened a new form, asked on a post
   nothing showed this execution wrote, worded refusals differently and digested non-ASCII
   descriptors differently. Parity `--test turns approvals`. Forwarded: several unknown descriptor
-  keys (Python lists them in a set's order), and a session's `record_outcome` with an approval
-  (the decision it asks holds the claim, which that path does not record).
+  keys (Python lists them in a set's order).
+
+- **A session's outcome held, short of met, or presenting work (2026-12-01).** `record_outcome`
+  reconciles its claim with the rules a dispatched run's claim has (`outcomes::claim_reasons`,
+  `resumption::continuation`): a claim of met a run, an open question, handed work, a required
+  review or a missing effectiveness verdict holds is written `outcome-pending`; a claim short of
+  met is recorded with what can continue a partial one, or said to be stopped; an `approval` is
+  normalized and bound as `respond`'s is, refused strictly (400 `InvalidDecision`). A refusal
+  found when binding, after the outcome's writes, rolls the whole job back
+  (`leases::refused_unwritten`), so nothing is written and the key is unspent. The learning hook
+  opens its evaluation natively (M4). Forwarded still: a value Python would spell with `str()`
+  and a record shape those readings can't take. Parity `--test turns an_outcome_held`.
 
 - **A managed request's acceptance (2026-12-01), `message_context.rs`** (`MC.accepted`,
   `request_words`). `resume_intake` asks it of a Fluid-routed or Magnet request (alone: the

@@ -1043,8 +1043,8 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&cli, "record_outcome", close("s_req", "of2"));
 
     // A challenge records its own established objection note and evidence on the dispute. It
-    // changes no standing and revokes nothing. These go late because an open challenge to
-    // material that could govern work (the Persona below) forwards every later record_outcome.
+    // changes no standing and revokes nothing. These go late, so that the outcomes above are
+    // read beside no open challenge.
     let op = "challenge";
     let disputed = json!({"target": ids["runs"]["r1"]["turn"],
                           "because": "  measurements disagree  ",
@@ -3962,7 +3962,6 @@ fn the_rust_door_binds_approvals_as_python_s_door_does() {
     let (a, b) = (base.with_file_name("python"), base.with_file_name("rust"));
     copy(&base, &a);
     copy(&base, &b);
-    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
     let question = |v: Value| {
         let mut q = v;
         q.as_object_mut().unwrap().remove("op_key");
