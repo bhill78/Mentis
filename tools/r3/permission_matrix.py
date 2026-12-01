@@ -23,6 +23,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from mentis.refusal import body as refusal_body  # noqa: E402
 from mentis.web import _routes  # noqa: E402
 from mentis.worker import (AUTHORITY, OPERATIONS, SESSION_ACTS, NotPermitted,  # noqa: E402
                            TRANSIENT_SCOPE, SESSION_SCOPE, permitted)
@@ -63,20 +64,29 @@ def _door(scope, grant, op):
     try:
         _routes(state, "/api/worker", {}, {"op": op}, "POST", "a-token")
     except PermissionError as refused:
-        return type(refused), str(refused)
+        return refused
     return None
 
 
 def words(op: str, scope: str | None, grant) -> str:
     """What the door says refusing `op` under this grant. Raises what isn't such a refusal."""
-    kind, text = _door(scope, grant, op)
-    assert kind is NotPermitted
-    return text
+    return str(refusal(op, scope, grant))
+
+
+def refusal(op: str, scope: str | None, grant) -> NotPermitted:
+    """The door's refusal of `op` under this grant, its fields and all."""
+    refused = _door(scope, grant, op)
+    assert type(refused) is NotPermitted
+    return refused
 
 
 def _handler_still_says_this() -> None:
-    """The 403's body is `_Handler`'s, which needs a socket, so its source is what is asked."""
+    """The 403's body is `_Handler`'s, which needs a socket, so its source is what is asked: a
+    structured refusal (every `NotPermitted` this door raises) is `mentis.refusal.body`, any other
+    `PermissionError` `{error, kind}`."""
     source = (ROOT / "mentis" / "web" / "__init__.py").read_text(encoding="utf-8")
+    assert "except _StructuredRefusal as exc:" in source
+    assert "return self._send(403, _refusal_body(exc))" in source
     said = "\n".join(["except PermissionError as exc:",
                       '            return self._send(403, {"error": str(exc),',
                       '                                    "kind": "PermissionError"})'])
@@ -104,16 +114,17 @@ def generate() -> dict:
         for at, op in enumerate(NAMES):
             if op in allowed:
                 continue
-            text = words(op, scope, grant)
+            refused_now = refusal(op, scope, grant)
+            text = str(refused_now)
             refused.append([at, hashlib.sha256(text.encode("utf-8")).hexdigest()])
             if _sampled(scope, grant, op):
                 samples.append({"scope": scope, "operations": grant, "op": op, "text": text,
-                                "body": json.dumps({"error": text, "kind": "PermissionError"},
-                                                   default=str)})
+                                "body": json.dumps(refusal_body(refused_now), default=str)})
         shapes.append({"scope": scope, "operations": grant,
                        "permitted": results.index(listed), "refused": refused})
-    kind, other = _door(None, NO_GRANT, "resolve")
-    assert kind is PermissionError
+    other_refused = _door(None, NO_GRANT, "resolve")
+    assert type(other_refused) is PermissionError
+    other = str(other_refused)
     return {"names": NAMES, "results": results, "shapes": shapes, "samples": samples,
             "other_corpus": {"text": other,
                              "body": json.dumps({"error": other, "kind": "PermissionError"},

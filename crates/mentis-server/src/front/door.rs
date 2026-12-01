@@ -252,20 +252,26 @@ pub(super) async fn answer(
     };
     // A MAGNET-SCOPED GRANT is confined per target against one Magnet's collection scope
     // (`worker._magnet_confined`). Python's mirror never carries one (`mirror.mirrored`); a natively
-    // dispatched Magnet run's own does. The reads in [`MAGNET_NATIVE`] its narrowed set holds are
-    // confined here (`magnet_scope::decide`, held to Python's case for case) and then answered as
-    // any grant's; everything else, a refusal of what the set doesn't hold included (Python's
-    // carries `refusal` fields this door's doesn't say), is handed to Python with the grant
+    // dispatched Magnet run's own does. The operations in [`MAGNET_NATIVE`] its narrowed set holds
+    // are confined here (`magnet_scope::decide`, held to Python's case for case) and then answered
+    // as any grant's; an operation the narrowed set doesn't hold is refused here as Python's door
+    // refuses it, before any confinement (`web._routes`; `_authority_now` never moves a Magnet
+    // scope). Every other operation it holds is handed to Python with the grant
     // (`connection::handed_over`).
     let magnet = rules::magnet_kind(&granted.grant().scope).is_some();
+    // NOTHING BEYOND A MAGNET'S NARROWED SET IS JUDGED BY THE AUTHORITY IN FORCE: Python never
+    // moves a Magnet scope (`_authority_now`), so such an op is refused below, before any branch
+    // that would read the work's authority (`turns::admits_in_job`) or write.
+    let mut magnet_refuses = false;
     if magnet {
         let allowed = rules::permitted(
             Some(&granted.grant().scope),
             granted.grant().operations.as_deref(),
         );
-        if !(allowed.contains(&op.as_str()) && MAGNET_NATIVE.contains(&op.as_str())) {
+        if allowed.contains(&op.as_str()) && !MAGNET_NATIVE.contains(&op.as_str()) {
             return Door::Forward("a Magnet scope Python confines");
         }
+        magnet_refuses = !allowed.contains(&op.as_str());
     }
     // Python resolves the path and words the refusal. Exactly the pull's says the same as it would.
     let brain = shared.mirror.brain().to_string_lossy();
@@ -283,9 +289,12 @@ pub(super) async fn answer(
     // supply act, a second lease). So the tail's checks are asked first, and a refusal forwards
     // with nothing written; once the job has run, the tail sends what it committed whatever its
     // checks then say (`tail::answer_committed`).
-    let writes = (artifacts::MOVED.contains(&op.as_str()) && shared.writes("artifacts"))
-        || (leases::MOVED.contains(&op.as_str()) && op != "resources" && shared.writes("leases"))
-        || turn_writes(shared, &op);
+    let writes = !magnet_refuses
+        && ((artifacts::MOVED.contains(&op.as_str()) && shared.writes("artifacts"))
+            || (leases::MOVED.contains(&op.as_str())
+                && op != "resources"
+                && shared.writes("leases"))
+            || turn_writes(shared, &op));
     if writes && granted.of_this_brain() {
         if let Err(why) = check_grant(&granted, shared) {
             return Door::Forward(why);
@@ -311,6 +320,8 @@ pub(super) async fn answer(
         };
         if let Some(refused) = confined {
             refused
+        } else if magnet_refuses {
+            (403, rules::not_permitted_body(&op, Some(&granted.grant().scope), &allowed))
         } else if allowed.contains(&op.as_str()) && artifacts::MOVED.contains(&op.as_str()) {
             match artifact_answer(&op, &args, &granted, shared).await {
                 Ok(answered) => answered,
@@ -428,8 +439,7 @@ pub(super) async fn answer(
             // the minted grant lacks is Python's to admit or word (secverify area 2).
             return Door::Forward("an organising op the minted grant lacks");
         } else {
-            let words = rules::not_permitted_words(&op, Some(&granted.grant().scope), &allowed);
-            (403, rules::refused_body(&words))
+            (403, rules::not_permitted_body(&op, Some(&granted.grant().scope), &allowed))
         }
     };
     let answered = answers::send_json(status, &body, false, client_closes);
@@ -446,10 +456,22 @@ pub(super) async fn answer(
     .await
 }
 
-/// The reads a Magnet-scoped grant is confined for here (`magnet_scope::decide`) and then answered
-/// as any grant's (`worker_reads`, which reads nothing of the grant). Every other operation it may
-/// call is Python's, with its grant handed over.
-const MAGNET_NATIVE: [&str; 4] = ["kinds", "capabilities", "history", "resolve"];
+/// The operations a Magnet-scoped grant is confined for here (`magnet_scope::decide`) and then
+/// answered as any grant's: reads of the grant's Participant and execution at most (`worker_reads`,
+/// `object_worker_reads`' `check_rendering`, a Conversation's `orient`), and the leases, held by the
+/// grant's Participant and execution as any grant's are (`worker._resource_operation`). Every
+/// other operation it may call is Python's, with its grant handed over.
+const MAGNET_NATIVE: [&str; 9] = [
+    "kinds",
+    "capabilities",
+    "history",
+    "resolve",
+    "orient",
+    "check_rendering",
+    "claim_resource",
+    "release_resource",
+    "resources",
+];
 
 /// `worker._magnet_confined` for one of [`MAGNET_NATIVE`]: `Ok(None)` to answer it as any grant's,
 /// `Ok(Some(refusal))` in Python's words, and `Err` to forward (Python decides) or answer busy. Read

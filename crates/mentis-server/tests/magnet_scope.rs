@@ -199,16 +199,27 @@ mod door {
         (status, unstamped(body))
     }
 
-    /// The answer less the moment it was read at (`as_read_at`), which two asks never share.
+    /// The answer less the moment it was read at (`as_read_at`), which two asks never share, and
+    /// less a Conversation `orient`'s `cache` (whether Python's cache held it; the front keeps none
+    /// and says `hit: false`, for every grant alike).
     fn unstamped(body: &str) -> String {
         const STAMP: &str = "\"as_read_at\": \"";
-        match body.find(STAMP) {
+        const CACHE: &str = "\"cache\": {\"hit\": ";
+        let body = match body.find(STAMP) {
             Some(at) => {
                 let from = at + STAMP.len();
                 let to = body[from..].find('"').map_or(body.len(), |end| from + end);
                 format!("{}<at>{}", &body[..from], &body[to..])
             }
             None => body.to_owned(),
+        };
+        match body.find(CACHE) {
+            Some(at) => {
+                let from = at + CACHE.len();
+                let to = body[from..].find(',').map_or(body.len(), |end| from + end);
+                format!("{}<hit>{}", &body[..from], &body[to..])
+            }
+            None => body,
         }
     }
 
@@ -280,13 +291,35 @@ mod door {
             grant.activate().unwrap();
             prepared.push((name, grant));
         }
-        let refs = said["refs"].as_object().unwrap();
+        let refs = said["refs"].as_object().unwrap().clone();
         let mut calls: Vec<(String, Value)> = vec![
             ("kinds".into(), json!({})),
             ("capabilities".into(), json!({})),
             ("history".into(), json!({})),
             ("history".into(), json!({"participant": said["agent"]})),
             ("find".into(), json!({"text": "anything"})),
+            // Outside every Magnet's narrowed set: refused as Python's door refuses, fields and
+            // all, and never judged by the work's authority in force (`turns::admits_in_job`).
+            ("open_topic".into(), json!({"title": "a Topic", "op_key": "t"})),
+            ("delegate".into(), json!({"to": "someone", "text": "work"})),
+            ("brief".into(), json!({})),
+            ("work_overview".into(), json!({})),
+            ("".into(), json!({})),
+            ("orient".into(), json!({})),
+            ("orient".into(), json!({"conversation": refs["own conversation"]})),
+            (
+                "orient".into(),
+                json!({"conversation": format!(" {} ", refs["own conversation"].as_str().unwrap())}),
+            ),
+            ("orient".into(), json!({"conversation": refs["other conversation"]})),
+            ("orient".into(), json!({"conversation": "ent-000000000000"})),
+            ("check_rendering".into(), json!({"text": "plain words"})),
+            ("check_rendering".into(), json!({"parts": []})),
+            ("check_rendering".into(), json!({"text": "**Choose one:**
+- [ ] this
+- [ ] that"})),
+            ("resources".into(), json!({})),
+            ("resources".into(), json!({"kind": "port"})),
         ];
         for r in refs.values() {
             calls.push(("resolve".into(), json!({"ref": r})));
@@ -313,14 +346,77 @@ mod door {
             "{refused} refused, {answered} answered"
         );
 
+        // A Magnet run's leases are the front's, held by the grant's Participant and execution, and
+        // Python (the grant handed over) lists them as the front does. An unconfirmed Magnet's claim
+        // is refused by both alike, before anything is written.
+        for (name, grant) in &prepared {
+            let handed = table.handover(grant.token()).unwrap();
+            let extra =
+                format!("X-Mentis-Boot-Secret: {SECRET}
+X-Mentis-Native-Grant: {handed}
+");
+            let claim = json!({"kind": "port", "name": 7001, "op_key": format!("claim-{name}")});
+            let listed = json!({});
+            if *name == "unknown-magnet" {
+                let python =
+                    ask(upstream.address, &root, grant.token(), &extra, "claim_resource", &claim)
+                        .await;
+                let front = ask(at, &root, grant.token(), "", "claim_resource", &claim).await;
+                assert_eq!(python.0, 403, "{python:?}");
+                assert_eq!(front, python);
+                continue;
+            }
+            // A release of nothing held, each side under its own key: the same answer.
+            let none = |side: &str| {
+                json!({"kind": "port", "name": 7999, "op_key": format!("none-{side}-{name}")})
+            };
+            let python = ask(
+                upstream.address,
+                &root,
+                grant.token(),
+                &extra,
+                "release_resource",
+                &none("python"),
+            )
+            .await;
+            let front = ask(at, &root, grant.token(), "", "release_resource", &none("front")).await;
+            assert_eq!(front, python, "{name}: a release of nothing held");
+            let claimed = ask(at, &root, grant.token(), "", "claim_resource", &claim).await;
+            assert_eq!(claimed.0, 200, "{name}: {claimed:?}");
+            let lease: Value = serde_json::from_str(&claimed.1).unwrap();
+            let lease = lease["lease"].as_str().unwrap().to_owned();
+
+            // Sent again under its key: the first answer, nothing claimed twice.
+            let again = ask(at, &root, grant.token(), "", "claim_resource", &claim).await;
+            let replayed: Value = serde_json::from_str(&again.1).unwrap();
+            assert_eq!(again.0, 200, "{name}: {again:?}");
+            assert_eq!(replayed["replayed"], json!(true), "{name}: {again:?}");
+            assert_eq!(replayed["lease"].as_str(), Some(lease.as_str()), "{name}: {again:?}");
+            let front = ask(at, &root, grant.token(), "", "resources", &listed).await;
+            let python =
+                ask(upstream.address, &root, grant.token(), &extra, "resources", &listed).await;
+            assert_eq!(front, python, "{name}: resources after the front's claim");
+            assert!(front.1.contains(&lease), "{name}: {front:?}");
+            let release = json!({"kind": "port", "name": 7001, "op_key": format!("release-{name}")});
+            let released = ask(at, &root, grant.token(), "", "release_resource", &release).await;
+            assert_eq!(released.0, 200, "{name}: {released:?}");
+            let front = ask(at, &root, grant.token(), "", "resources", &listed).await;
+            let python =
+                ask(upstream.address, &root, grant.token(), &extra, "resources", &listed).await;
+            assert_eq!(front, python, "{name}: resources after the front's release");
+        }
+
         // With Python gone, every confinement refusal is still the front's, the same words, and
         // every read the front answers is the same answer. A read the ordinary native path hands
         // to Python whatever the grant (`worker_reads`' `NotOwned`) is unavailable, never other.
         drop(upstream);
         let (mut native, mut unavailable) = (0, 0);
+        // Operations this front takes from no grant in this configuration (no Turn family is on,
+        // and `delegate`/`work_overview` are not its): Python's for everybody, so not compared.
+        let taken_by_nobody = ["open_topic", "delegate", "work_overview", ""];
         for ((name, op, args), python) in &python_said {
-            if op == "find" {
-                continue; // outside the narrowed set: Python's refusal, with its fields
+            if taken_by_nobody.contains(&op.as_str()) {
+                continue;
             }
             let grant = &prepared.iter().find(|(n, _)| n == name).unwrap().1;
             let front = ask(at, &root, grant.token(), "", op, args).await;
@@ -331,6 +427,7 @@ mod door {
                     python.0 == 200 && front.0 == 503 && front.1.contains("Python is not answering"),
                     "{name} {op} {args}, Python gone: front {front:?}, Python {python:?}"
                 );
+                println!("unavailable with Python gone: {name} {op} {args}");
                 unavailable += 1;
             }
         }
