@@ -512,6 +512,39 @@ mod tests {
         assert_eq!(mode(links.credential()), 0o600, "after revoke");
     }
 
+    /// SECVERIFY (area 4): Links followed the file by (mtime, size) alone and wrote back what it
+    /// held. An owner session ended by another writer (Python's console, the front's logout) in
+    /// the same timestamp tick as Links' last read, at the same size, was restored by the next
+    /// pairing: the revoked session lived again.
+    #[test]
+    fn a_pairing_never_restores_a_session_another_writer_ended() {
+        let links = credential("racy");
+        let with = |digest: &str| {
+            format!(
+                r#"{{"format": 1, "install": "abc", "mode": "trusted-local", "sessions": [{{"sha256": "{digest}", "kind": "cookie", "expires": 4000000000.0}}]}}"#
+            )
+        };
+        let (ended, begun) = ("e".repeat(64), "b".repeat(64));
+        std::fs::write(links.credential(), with(&ended)).unwrap();
+        assert!(links.paired().is_empty(), "Links has read the file");
+        let was = std::fs::metadata(links.credential()).unwrap();
+        std::fs::write(links.credential(), with(&begun)).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(links.credential())
+            .unwrap()
+            .set_modified(was.modified().unwrap())
+            .unwrap();
+        assert_eq!(
+            std::fs::metadata(links.credential()).unwrap().len(),
+            was.len()
+        );
+        links.pair("x").unwrap();
+        let text = std::fs::read_to_string(links.credential()).unwrap();
+        assert!(!text.contains(&ended), "the ended session stays ended");
+        assert!(text.contains(&begun), "the other writer's session is kept");
+    }
+
     #[test]
     fn a_revoked_token_no_longer_links() {
         let links = credential("revoked");

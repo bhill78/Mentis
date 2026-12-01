@@ -412,6 +412,34 @@ mod tests {
 
     const LATER: f64 = 4_000_000_000.0;
 
+    /// secverify area 4: the gate followed the file by (mtime, size) alone. A revoke written in the
+    /// same timestamp tick as the read the gate keeps (a coarse filesystem clock), giving a file of
+    /// the same size -- one session ended and another begun, digests and expiries being fixed width
+    /// -- left the ended session admitted until the file next changed.
+    #[test]
+    fn a_session_ended_in_the_same_tick_at_the_same_size_is_refused() {
+        let path = file("racy", &credential(&[("stolen", LATER)]));
+        let gate = OwnerGate::new(path.clone(), "exposed".into(), true);
+        let stolen = head_with("Authorization: Bearer stolen\r\n");
+        assert!(gate.admits(&stolen));
+        let was = std::fs::metadata(&path).unwrap();
+        std::fs::write(&path, credential(&[("fresh1", LATER)])).unwrap();
+        // the clock had not moved on: the rewrite carries the same time (and the same size)
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(was.modified().unwrap())
+            .unwrap();
+        let now = std::fs::metadata(&path).unwrap();
+        assert_eq!(
+            (now.modified().unwrap(), now.len()),
+            (was.modified().unwrap(), was.len())
+        );
+        assert!(!gate.admits(&stolen), "the ended session is refused");
+        assert!(gate.admits(&head_with("Authorization: Bearer fresh1\r\n")));
+    }
+
     #[test]
     fn origins_parse_as_python_parses_them() {
         let ok = |raw: &str| public_origin(Some(raw)).unwrap().unwrap();
