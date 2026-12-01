@@ -12,6 +12,7 @@ mod decisions;
 pub mod front;
 pub mod git_read;
 pub mod handlers;
+mod inspect;
 mod inputs;
 mod ladder_writes;
 pub mod launch;

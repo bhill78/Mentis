@@ -89,15 +89,18 @@ pub fn work_json(
         runtime_why_not,
         observes: current_work.observes(),
     };
-    let answer = current_work
-        .current(record, WAIT, |model| overview(model, &asked))
+    let (answer, relations) = current_work
+        .current(record, WAIT, |model| {
+            overview(model, &asked).map(|a| (a, model.relations.clone()))
+        })
         .ok()?
         .ok()?;
+    let found = |id: &str| relations.found(id);
     let brain = crate::front::brain::key(brain_root, record).ok()?;
     // the files the page cites, described as they are now (Python reads them after its overview)
     let mut scope = record.read_scope(ReadClass::Foreground).ok()?;
     let mut rec = Rec::reading(scope.as_mut(), brain_root);
-    owner_binding(&mut rec, &answer, brain.as_deref())
+    owner_binding(&mut rec, &answer, brain.as_deref(), &found)
         .ok()
         .map(|out| out.dumps())
 }

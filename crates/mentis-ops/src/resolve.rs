@@ -454,7 +454,7 @@ fn alias(seen: &HashMap<Id, Seen>, id: &Id) -> Result<String, OpError> {
 }
 
 /// `knowing_of`, the first of the newest version, and only the two ladders.
-fn knowing_of(scope: &mut dyn ReadScope, kind: &str) -> Result<Option<String>, OpError> {
+pub fn knowing_of(scope: &mut dyn ReadScope, kind: &str) -> Result<Option<String>, OpError> {
     let mut best: Option<(i64, Option<String>)> = None;
     scope.query(KNOWING, &[Param::Text(kind)], &mut |row| {
         let version = match row.value(0)? {

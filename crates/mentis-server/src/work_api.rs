@@ -645,7 +645,12 @@ fn describe_cached(rec: &mut Rec<'_, '_>, r: &str) -> R<Py> {
 
 /// `enrich(cv, selected, memo=)` for a page that cites only files; a page citing a record is
 /// Python's (Fluid's inspect resolver).
-fn enrich(rec: &mut Rec<'_, '_>, selected: &Py, memo: &mut HashMap<String, Py>) -> R<Py> {
+fn enrich(
+    rec: &mut Rec<'_, '_>,
+    selected: &Py,
+    memo: &mut HashMap<String, Py>,
+    resolver: &mut crate::inspect::Resolver<'_>,
+) -> R<Py> {
     let mut out = selected.clone();
     let Some(Py::List(groups)) = out.get("groups").cloned() else {
         return fwd("a page with no groups");
@@ -658,7 +663,20 @@ fn enrich(rec: &mut Rec<'_, '_>, selected: &Py, memo: &mut HashMap<String, Py>) 
         let mut items_out = Vec::with_capacity(items.len());
         for mut item in items {
             if item.get("kind").and_then(Py::as_str) != Some("artifact") {
-                return fwd("a result citing a record: Fluid's inspect resolver is Python's");
+                let Some(r) = item.get("ref").and_then(Py::as_str).map(str::to_owned) else {
+                    return fwd("a result with no ref");
+                };
+                let inspection = resolver.of(rec, &r)?;
+                let available = inspection.get("available").is_some_and(Py::truthy)
+                    && inspection.get("opens").is_some_and(Py::truthy);
+                let reason = inspection.get("why").cloned().unwrap_or(Py::None);
+                item.set("inspection", inspection);
+                item.set("available", Py::Bool(available));
+                item.set("actionable", Py::Bool(available));
+                item.set("reason", reason);
+                item.set("association", Py::str("referenced"));
+                items_out.push(item);
+                continue;
             }
             if !item.get("actionable").is_some_and(Py::truthy) {
                 items_out.push(item);
@@ -701,12 +719,18 @@ fn enrich(rec: &mut Rec<'_, '_>, selected: &Py, memo: &mut HashMap<String, Py>) 
 
 /// `result_destinations.overview(cv, answer)`: each item's result index replaced by its compact
 /// page, described now.
-pub(crate) fn owner_binding(rec: &mut Rec<'_, '_>, answer: &Py, brain: Option<&str>) -> R<Py> {
+pub(crate) fn owner_binding(
+    rec: &mut Rec<'_, '_>,
+    answer: &Py,
+    brain: Option<&str>,
+    found: &dyn Fn(&str) -> bool,
+) -> R<Py> {
     let mut out = answer.clone();
     let Some(Py::List(items)) = out.get("items").cloned() else {
         return Ok(out);
     };
     let mut memo = HashMap::new();
+    let mut resolver = crate::inspect::Resolver::new(found);
     let mut items_out = Vec::with_capacity(items.len());
     for mut item in items {
         let Py::Dict(fields) = &mut item else {
@@ -719,7 +743,7 @@ pub(crate) fn owner_binding(rec: &mut Rec<'_, '_>, answer: &Py, brain: Option<&s
         if let Some(index) = index {
             let work = item.get("expectation").and_then(Py::as_str).unwrap_or("").to_owned();
             let selected = page(&index, &work, brain)?;
-            let summary = enrich(rec, &selected, &mut memo)?;
+            let summary = enrich(rec, &selected, &mut memo, &mut resolver)?;
             item.set("result_summary", summary);
         }
         items_out.push(item);
