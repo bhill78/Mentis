@@ -16,6 +16,8 @@ use std::process::{Command, ExitStatus};
 mod initialize;
 pub mod logs;
 pub mod owner_auth;
+#[cfg(windows)]
+mod process_tree;
 pub mod runtime;
 pub mod service;
 pub mod updater;
