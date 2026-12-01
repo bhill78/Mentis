@@ -672,6 +672,22 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
                 "conversation": conversation
             })),
         ),
+        // Every statement the knowledge channel, the Persona's name and the whole-Brain form read.
+        (
+            "recall",
+            args(json!({
+                "work": "the release record and its route",
+                "conversation": conversation
+            })),
+        ),
+        (
+            "recall",
+            args(json!({"work": "the release record and its route", "persona": "Builder"})),
+        ),
+        (
+            "recall",
+            args(json!({"work": "the release record and its route"})),
+        ),
     ];
     for r in [&conversation, &turn, &participant, &act] {
         asked.push(("resolve", args(json!({"ref": r}))));

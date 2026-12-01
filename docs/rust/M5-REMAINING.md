@@ -117,21 +117,25 @@ aggregate.
 
 ## 3. Composition: `recall` and `brief` — MANDATORY CORE seams
 
-`recall` (worker op) is native for: no-overlap answers, simple and formed governing material,
-Workflow/Discipline guidance, plain adopted knowledge with provably equivalent (newest-first)
-ranking, plain recorded experience, recording provenance, ordinary basis, adoption status, outcomes,
-modern challenges, derived neighbourhoods and `why_this_holds` evidence. Still forwarding whole
-(`mentis-ops::recall`):
+**`recall` (worker op) is native whole** (`mentis-ops::recall`, 2026-12-01): the Conversation and
+whole-Brain forms, a Persona by id or name, mixed corpus-statistical ranks with any number of matches,
+every trailer (including legacy challenge evidence and artifact bases with their quoted words), and
+guidance. The same ranking composes the knowledge channel of a dispatched run (`compose`).
 
-- **Mixed, non-equivalent corpus-statistical ranks.** Python orders unequal matches by BM25 over
-  corpus-wide term frequency and median propositional length; scanning unrelated material would
-  violate the scoped-cost rule. Closing this needs transactionally maintained ranking statistics
-  (or a proved equivalent indexed statistic) in an additive migration, with tenfold coverage.
-  MANDATORY: retrieval accuracy is not tradeable (RULES.md), and mixed-rank questions are ordinary.
-- More than 64 FTS candidates for a question's tokens (bounded-candidate proof breaks).
-- Links outside the owned vocabulary on a matched entry (any `KNOWLEDGE_LINK` not in the ported
-  set), legacy objection-to-evidence `supports` links, and a recording act Python prefers that Rust
-  cannot resolve.
+The ranking's statistics are migration `0007-recall-index` (additive, `min_reader` 2; apply it with
+the release): an FTS5 trigram index of the words of every entry that states something, and a length
+histogram by Kind, kept by triggers in every writer's transaction. Its erasure trigger removes an
+erased entry's words and merges the index itself, so a release that predates the step leaves none
+behind. A question costs the statements its words reach, not the record's history.
+
+Still forwarding (`recall`), all declared shapes Python spells or refuses by raising:
+
+- A Brain without `0007-recall-index` (the knowledge channel is said to be unread by `compose`).
+- Arguments Python would coerce from another type (`work` or `persona` that isn't text, a `limit` in
+  another script's digits).
+- More than 64 entries whose bodies SQL can't judge (not strict JSON, or holding a NUL).
+- Bodies, names and reasons that aren't the text the record's writers give them; a recalled Turn or
+  Topic's line; an anchor drawn on by governing material (the composer's own limit).
 
 `brief` (worker op) is native for ordinary compact briefs over the kept per-Conversation
 `ConversationWork` candidate view. Still forwarding whole (`mentis-ops::brief`):
@@ -213,8 +217,8 @@ report", head `38ebeec1`).
    questions, live-run consent recheck) and the production door (§1.2).
 2. **Mostly done** — Turn, thread, linked and response reads of every ordinary shape (§2). Left:
    topic+thread/ids and the legacy aggregate.
-3. **Brief live overlay + delegated trees + forms + detailed briefs** (§3), then **recall mixed
-   ranks** with maintained ranking statistics (needs its own additive migration).
+3. **Brief live overlay + delegated trees + forms + detailed briefs** (§3). Recall's mixed ranks are
+   done (§3).
 4. **Forms family**: `answer`, `timer`, fillable-block `find` hits (§4, §5).
 5. **Governance routes** (§6), reads then suitability writes.
 6. **Richer post bodies and Fluid post commands** (§1.3, §1.4), then legacy aggregate retirement

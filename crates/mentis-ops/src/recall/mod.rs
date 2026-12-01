@@ -18,7 +18,7 @@ mod rank;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use mentis_record::{Flow, Id, Param, READ_SCOPE_LIMIT, ReadClass, ReadScope, RecordReader, Value};
+use mentis_record::{Flow, Param, READ_SCOPE_LIMIT, ReadClass, ReadScope, RecordReader};
 
 use crate::compose::{self, Args as Composed, Frame};
 use crate::pyjson::{Py, dict};
