@@ -62,6 +62,18 @@ pub const MOVED: [&str; 28] = [
     "resume_intake",
 ];
 
+/// The writes of a Magnet's one exchange (`scope.EXCHANGE_WRITES`) this module answers for a
+/// Magnet-scoped grant too, each confined first in its own job (`magnet_scope::decide`). `answer`
+/// and `return_artifact` are other modules'.
+pub const MAGNET_SERVED: [&str; 6] = [
+    "respond",
+    "request_decision",
+    "request_input",
+    "anchor",
+    "react",
+    "record_discovered_work",
+];
+
 /// The ops this module answers for a hand-started session (`manual-session`) too, with the
 /// session's annotations on every act (`_session_annotations`).
 /// (`request_input` is not among them: `permitted` gives a session no wait of its own.)
@@ -2216,8 +2228,10 @@ fn decide(
         return Ok(Err(Forward("not a Turn op this answers")));
     }
     let session = grant.scope == SESSION_SCOPE;
+    let magnet = crate::magnet_scope::parsed(&grant.scope).is_some();
     if !matches!(grant.scope.as_str(), "worker" | "organising")
         && !(session && SESSION_SERVED.contains(&op))
+        && !(magnet && MAGNET_SERVED.contains(&op))
     {
         return Ok(Err(Forward("a scope whose reach is Python's")));
     }
@@ -2275,6 +2289,37 @@ fn decide(
             report_at,
             token,
         };
+        // A MAGNET-SCOPED CALL IS CONFINED FIRST, inside the key's transaction and after its look
+        // (`_operation`'s `_magnet_confined`, run by `keyed`): a resend of a recorded write replays
+        // whatever the confinement would now say, and a refusal records nothing.
+        if magnet {
+            let granted = crate::magnet_scope::Granted {
+                scope: &grant.scope,
+                expectation: grant.expectation.as_deref(),
+                run: grant.run.as_deref(),
+            };
+            match crate::magnet_scope::decide(tx, root, &granted, op, plain)? {
+                crate::magnet_scope::Decision::Allowed => {}
+                crate::magnet_scope::Decision::Refused(why) => {
+                    let refused = crate::leases::structured_with_message(
+                        op,
+                        "place",
+                        why.clone(),
+                        crate::magnet_scope::RECOVERY.iter().map(|r| (*r).to_owned()).collect(),
+                        Some(crate::magnet_scope::WHO.to_owned()),
+                        why,
+                    );
+                    status = refused.status;
+                    return Ok(Err(refused.body));
+                }
+                crate::magnet_scope::Decision::Python(why) => {
+                    forwarded = Some(Forward(why));
+                    return Err(WriteError::Refused {
+                        detail: "forwarded to Python".into(),
+                    });
+                }
+            }
+        }
         let mut rec = Rec::new(tx, root);
         rec.annotation = annotation.clone();
         let ran = run(&mut rec, op, grant, plain, &mut inner);

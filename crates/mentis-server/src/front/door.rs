@@ -268,7 +268,10 @@ pub(super) async fn answer(
             Some(&granted.grant().scope),
             granted.grant().operations.as_deref(),
         );
-        if allowed.contains(&op.as_str()) && !MAGNET_NATIVE.contains(&op.as_str()) {
+        if allowed.contains(&op.as_str())
+            && !MAGNET_NATIVE.contains(&op.as_str())
+            && !turns::MAGNET_SERVED.contains(&op.as_str())
+        {
             return Door::Forward("a Magnet scope Python confines");
         }
         magnet_refuses = !allowed.contains(&op.as_str());
@@ -310,7 +313,11 @@ pub(super) async fn answer(
             Some(&granted.grant().scope),
             granted.grant().operations.as_deref(),
         );
-        let confined = if magnet && allowed.contains(&op.as_str()) {
+        // (A Magnet exchange's write is confined in its own job, inside its op key: `turns`.)
+        let confined = if magnet
+            && allowed.contains(&op.as_str())
+            && !turns::MAGNET_SERVED.contains(&op.as_str())
+        {
             match magnet_confined(&op, &args, &granted, shared).await {
                 Ok(refused) => refused,
                 Err(why) => return forward_or_busy(why),
@@ -814,6 +821,8 @@ async fn turn_answer(
     let identity = granted.grant().identity.clone().ok_or("no identity mirrored")?;
     if !matches!(granted.grant().scope.as_str(), "worker" | "organising")
         && !(granted.grant().scope == "manual-session" && turns::SESSION_SERVED.contains(&op))
+        && !(rules::magnet_kind(&granted.grant().scope).is_some()
+            && turns::MAGNET_SERVED.contains(&op))
     {
         return Err("a scope whose reach is Python's");
     }
