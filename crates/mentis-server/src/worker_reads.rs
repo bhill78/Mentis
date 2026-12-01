@@ -681,6 +681,28 @@ fn behind(
     Ok(about)
 }
 
+/// What `resolve` adds for a response set: its whole view, read on one scope.
+fn response_set(
+    out: &mut Dict,
+    reference: &str,
+    record: &dyn RecordReader,
+    window: &Window,
+) -> Result<(), Forward> {
+    use crate::set_view::{Said, view};
+    let mut scope = record
+        .read_scope(ReadClass::Agent)
+        .map_err(OpError::from)?;
+    let items = match view(scope.as_mut(), window, reference) {
+        Ok(items) => items,
+        Err(Said::Python) => return Err(Forward::Case),
+        Err(Said::Op(error)) => return Err(error.into()),
+    };
+    for (key, value) in &items {
+        out.put(key, stored_py(value)?);
+    }
+    Ok(())
+}
+
 fn stored_py(value: &Py) -> Result<Stored, Forward> {
     Stored::parse(&value.dumps()).ok_or(Forward::Case)
 }
@@ -770,6 +792,13 @@ fn resolve(
             return Err(Forward::Case);
         }
         anchor(&mut out, reference, record)?;
+    }
+    if matches!(row.shape, Shape::ResponseSet {}) {
+        if row.knowing.is_some() {
+            return Err(Forward::Case);
+        }
+        let window = window.ok_or(Forward::Case)?;
+        response_set(&mut out, reference, record, window)?;
     }
     if matches!(row.shape, Shape::Artifact {} | Shape::Observation {}) {
         // A Kind that says what it knows would put its sentence after these: Python's to order.
