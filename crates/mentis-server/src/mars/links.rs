@@ -159,12 +159,15 @@ pub struct Admitted {
     pub digest: String,
 }
 
+/// What Links last read of the credential: its (time, size), when it was read, and the document.
+type Held = Option<((SystemTime, u64), SystemTime, Value)>;
+
 /// The node link's checks, on one owner credential file.
 #[derive(Debug)]
 pub struct Links {
     credential: PathBuf,
     /// Serializes this process's read-modify-writes, and holds the last read (stamp, data).
-    held: Mutex<Option<((SystemTime, u64), Value)>>,
+    held: Mutex<Held>,
 }
 
 impl Links {
@@ -191,16 +194,18 @@ impl Links {
     }
 
     /// The credential as `owner_auth.Credential.data` accepts it, or why not.
-    fn data(&self, held: &mut Option<((SystemTime, u64), Value)>) -> Result<Value, String> {
+    fn data(&self, held: &mut Held) -> Result<Value, String> {
         let unset = || {
             format!(
                 "no owner credential is set at {}: set it first (python -m mentis.owner_auth set)",
                 self.credential.display()
             )
         };
+        let read_at = SystemTime::now();
         let stamp = self.stamp().ok_or_else(unset)?;
-        if let Some((seen, data)) = held.as_ref()
+        if let Some((seen, at, data)) = held.as_ref()
             && *seen == stamp
+            && crate::front::owner::settled(seen.0, *at)
         {
             return Ok(data.clone());
         }
@@ -212,13 +217,13 @@ impl Links {
         if !accepted {
             return Err(unset());
         }
-        *held = Some((stamp, data.clone()));
+        *held = Some((stamp, read_at, data.clone()));
         Ok(data)
     }
 
     fn write(
         &self,
-        held: &mut Option<((SystemTime, u64), Value)>,
+        held: &mut Held,
         data: &Value,
     ) -> Result<(), String> {
         let text = serde_json::to_string_pretty(data).map_err(|e| e.to_string())?;
@@ -265,7 +270,7 @@ impl Links {
         Ok(())
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<((SystemTime, u64), Value)>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Held> {
         self.held.lock().expect("no panic is held across this")
     }
 
@@ -273,6 +278,8 @@ impl Links {
     /// name, the code's secret). Only the secret's digest is kept.
     pub fn pair(&self, label: &str) -> Result<(String, String), String> {
         let mut held = self.lock();
+        // a rewrite reads the file afresh: what it writes back is the file as it is now
+        *held = None;
         let mut data = self.data(&mut held)?;
         let at = now();
         let node = format!("node-{}", random_hex(6)?);
@@ -310,6 +317,8 @@ impl Links {
             return Err(refused());
         }
         let mut held = self.lock();
+        // a rewrite reads the file afresh: what it writes back is the file as it is now
+        *held = None;
         let mut data = self.data(&mut held)?;
         let at = now();
         let want = digest(CODE_DOMAIN, secret);
@@ -413,6 +422,8 @@ impl Links {
     /// End node `node`'s tokens. How many were ended.
     pub fn revoke(&self, node: &str) -> Result<usize, String> {
         let mut held = self.lock();
+        // a rewrite reads the file afresh: what it writes back is the file as it is now
+        *held = None;
         let mut data = self.data(&mut held)?;
         let Some(Value::Array(sessions)) = data.get_mut("sessions") else {
             return Ok(0);

@@ -13,7 +13,7 @@
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -230,6 +230,21 @@ fn same(a: &[u8], b: &[u8]) -> bool {
 
 type Stamp = (SystemTime, u64);
 
+/// How far past a file's modification time a reading of it must have been taken to stand for that
+/// time and size. Filesystems stamp with a coarse clock (ext4 on Linux 6.12: 98% of back-to-back
+/// rewrites share `st_mtime_ns`), so a rewrite in the same tick as a reading, at the same size --
+/// one session ended and another begun -- would otherwise look unchanged (secverify area 4).
+pub(crate) const SETTLED: Duration = Duration::from_secs(2);
+
+/// Whether a reading taken at `read_at` of a file stamped `modified` may be kept for as long as the
+/// stamp is unchanged: only once the clock had moved well past the stamp ("racily clean"), so any
+/// later write gives a later stamp. A stamp in the future is never settled.
+pub(crate) fn settled(modified: SystemTime, read_at: SystemTime) -> bool {
+    read_at
+        .duration_since(modified)
+        .is_ok_and(|after| after >= SETTLED)
+}
+
 /// The gate an exposed front holds: the credential file, re-read when it changes.
 pub struct OwnerGate {
     file: PathBuf,
@@ -238,7 +253,7 @@ pub struct OwnerGate {
     /// An exposed front never treats trusted-local as owner authority. A loopback-only front does,
     /// exactly as `Credential.check_request` does for Python's owner-write doors.
     exposed: bool,
-    cache: Mutex<Option<(Stamp, Option<Parsed>)>>,
+    cache: Mutex<Option<(Stamp, SystemTime, Option<Parsed>)>>,
 }
 
 impl OwnerGate {
@@ -255,8 +270,10 @@ impl OwnerGate {
         &self.file
     }
 
-    /// The file as it is now, read again only when its time or size has changed.
+    /// The file as it is now, read again when its time or size has changed or the last reading
+    /// was taken too close to its time to be sure of it ([`settled`]).
     fn current(&self) -> Option<Parsed> {
+        let read_at = SystemTime::now();
         let stamp = std::fs::metadata(&self.file)
             .ok()
             .map(|meta| (meta.modified().unwrap_or(UNIX_EPOCH), meta.len()))?;
@@ -264,15 +281,16 @@ impl OwnerGate {
             .cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some((seen, parsed)) = cache.as_ref()
+        if let Some((seen, at, parsed)) = cache.as_ref()
             && *seen == stamp
+            && settled(seen.0, *at)
         {
             return parsed.clone();
         }
         let parsed = std::fs::read_to_string(&self.file)
             .ok()
             .and_then(|text| parse(&text));
-        *cache = Some((stamp, parsed.clone()));
+        *cache = Some((stamp, read_at, parsed.clone()));
         parsed
     }
 
