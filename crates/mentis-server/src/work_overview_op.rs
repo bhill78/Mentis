@@ -4,9 +4,9 @@
 //!
 //! Answered here when the kept model is current (caught up with the record as it stood when
 //! asked, its last pass good) and words every item in scope; otherwise the op forwards, and
-//! Python answers from its own model. An item with a run in its tree that no end names forwards
-//! the answer too: Python words it by what its server observes of runs, which the kept items do
-//! not read yet. `owner_replied` is read for each item shown, as Python reads
+//! Python answers from its own model. Where the kept items are projected with no run observation
+//! (a model nothing observes for), an item with a run in its tree that no end names forwards the
+//! answer: Python words it by what its server observes of runs. `owner_replied` is read for each item shown, as Python reads
 //! it (`threads.owner_replied_later`).
 
 use std::collections::HashSet;
@@ -135,6 +135,7 @@ pub fn read(
     let cap = cap.min(100) as usize;
 
     // -- the kept items in scope, as the overview orders them -------------------------------------
+    let observes = kept.observes();
     let got = kept.current(record, WAIT, |model| {
         let mut items: Vec<(usize, Py)> = Vec::new();
         for (pos, act) in model.trunks.in_order().enumerate() {
@@ -147,7 +148,7 @@ pub fn read(
             // AN ITEM WITH A RUN NO END NAMES is worded by what this process observes of runs,
             // which the kept items do not read yet: Python's, until they do
             match model.items.get(&act.id) {
-                Some(p) if !p.moves => match &p.item {
+                Some(p) if observes || !p.moves => match &p.item {
                     Ok(item) => items.push((pos, item.clone())),
                     Err(_) => return None,
                 },

@@ -54,6 +54,9 @@ pub struct Model {
     pub trunks: Trunks,
     /// Each trunk's item, where a projector is set ([`CurrentWork::set_projector`]).
     pub items: Items,
+    /// The run observation the items were projected with (`rtsig`), and the requests its held
+    /// executions name.
+    pub observed: Option<(String, std::collections::HashSet<String>)>,
 }
 
 /// What the keeper has done since it started.
@@ -100,6 +103,9 @@ pub struct CurrentWork {
     kept: AtomicBool,
     stats: Mutex<Stats>,
     projector: RwLock<Option<Arc<dyn Projector>>>,
+    /// Passes begun, and passes finished: one keeper, so pass n begins after pass n-1 ends.
+    began: std::sync::atomic::AtomicU64,
+    passes: std::sync::atomic::AtomicU64,
 }
 
 /// Trunks projected in one read scope.
@@ -186,6 +192,7 @@ impl CurrentWork {
             obligations::build(first.as_mut(), &mut || scope_of(reader))?;
         drop(first);
         let held = obligations.len() as u64;
+        let observed = self.projector().and_then(|p| p.observation());
         let mut items = Items::default();
         let every: Vec<Arc<crate::acts::Act>> = trunks.in_order().cloned().collect();
         items.apply(self.project(reader, &every, wall())?);
@@ -194,6 +201,7 @@ impl CurrentWork {
             obligations,
             trunks,
             items,
+            observed,
         });
         let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         stats.rebuilt(why);
@@ -213,7 +221,19 @@ impl CurrentWork {
                 .items
                 .due(clock)
         });
-        if now == cursor && due.is_empty() {
+        // WHAT THIS PROCESS OBSERVES OF RUNS MOVES WITH NO WRITE (`rtsig`)
+        let observed = self.projector().and_then(|p| p.observation());
+        let (moved, handles) = self.with(|model| {
+            let model = model.expect("an update is asked only of a model");
+            let old = model.observed.as_ref();
+            let moved = old.map(|o| &o.0) != observed.as_ref().map(|o| &o.0);
+            let mut handles: Vec<String> = Vec::new();
+            if let (Some(old), Some(new)) = (old, observed.as_ref()) {
+                handles.extend(old.1.symmetric_difference(&new.1).cloned());
+            }
+            (moved, handles)
+        });
+        if now == cursor && due.is_empty() && !moved {
             return Ok(());
         }
         let Some(tail) = since(scope.as_mut(), cursor, CAP)? else {
@@ -271,6 +291,10 @@ impl CurrentWork {
                 model.items.reached(refs.iter().map(String::as_str));
             touched.extend(due.iter().cloned());
             touched.extend(changed);
+            if moved {
+                touched.extend(model.items.moving());
+                touched.extend(model.items.reached(handles.iter().map(String::as_str)));
+            }
             (trunks, touched)
         });
         let mut forget: Vec<String> = Vec::new();
@@ -291,6 +315,7 @@ impl CurrentWork {
                 model.items.forget(id);
             }
             model.items.apply(projected);
+            model.observed = observed;
             model.cursor = now;
         }
         let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
@@ -303,6 +328,7 @@ impl CurrentWork {
     /// the next refresh rebuilds, and the failure is kept and said until one succeeds.
     pub fn refresh(&self, reader: &dyn RecordReader) -> Result<(), OpError> {
         let _one = self.updating.lock().unwrap_or_else(|e| e.into_inner());
+        self.began.fetch_add(1, Ordering::AcqRel);
         let got = match self.cursor() {
             None => self.build(reader, "first"),
             Some(_) if self.broken.load(Ordering::Acquire) => self.build(reader, "after a failure"),
@@ -319,10 +345,16 @@ impl CurrentWork {
                 self.stats.lock().unwrap_or_else(|e| e.into_inner()).failures += 1;
             }
         }
+        self.passes.fetch_add(1, Ordering::AcqRel);
         let (gate, changed) = &self.moved;
         *gate.lock().unwrap_or_else(|e| e.into_inner()) += 1;
         changed.notify_all();
         got
+    }
+
+    /// Whether the items are projected with what this process observes of runs.
+    pub fn observes(&self) -> bool {
+        self.projector().is_some_and(|p| p.observation().is_some())
     }
 
     /// Rebuild in full and say what differed from what was kept, brought up to now
@@ -414,13 +446,23 @@ impl CurrentWork {
             self.refresh(reader)
                 .map_err(|e| NotCurrent::Failed(e.to_string()))?;
         } else {
+            // CAUGHT UP WITH THE RECORD AS IT STOOD WHEN ASKED, and -- the runs moving with no
+            // write -- a pass begun after the ask, where one comes within the wait
+            let asked = self.began.load(Ordering::Acquire);
+            let observed_now = self.projector().and_then(|p| p.observation()).map(|o| o.0);
             self.want();
             let deadline = Instant::now() + wait;
             let (gate, changed) = &self.moved;
             let mut seen = gate.lock().unwrap_or_else(|e| e.into_inner());
             loop {
                 let caught_up = self.cursor().is_some_and(|at| at_or_past(at, target))
-                    && !self.broken.load(Ordering::Acquire);
+                    && !self.broken.load(Ordering::Acquire)
+                    && (observed_now.is_none()
+                        || self.with(|m| {
+                            m.and_then(|m| m.observed.as_ref()).map(|o| &o.0)
+                                == observed_now.as_ref()
+                        })
+                        || self.passes.load(Ordering::Acquire) > asked);
                 if caught_up {
                     break;
                 }

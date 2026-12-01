@@ -9,7 +9,8 @@ use std::path::Path;
 mod kept;
 pub(crate) mod project;
 
-pub use kept::KeptItems;
+pub use kept::{KeptItems, Observer};
+pub(crate) use kept::front_observed as kept_front_observed;
 
 use mentis_record::ReadScope;
 use mentis_record::pyjson::{self, Py};
@@ -43,6 +44,7 @@ pub fn observed_from_json(runtime: &serde_json::Value) -> Observed {
         runs,
         why_not,
         held_for: std::collections::HashSet::new(),
+        faulty: false,
     }
 }
 
@@ -250,6 +252,11 @@ pub(crate) fn iso(at: f64) -> String {
 
 fn iso_or_none(at: Option<f64>) -> Py {
     at.map_or(Py::None, |at| Py::str(iso(at)))
+}
+
+/// `_runtime_ok(obs)`, for the kept model's signature.
+pub(crate) fn runtime_ok_of(obs: Option<&Py>) -> bool {
+    runtime_ok(obs)
 }
 
 /// `_runtime_ok(obs)`: whether the runtime itself reported a run that ended as succeeding.

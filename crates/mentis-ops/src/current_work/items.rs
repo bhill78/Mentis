@@ -53,6 +53,14 @@ pub trait Projector: Send + Sync {
 
     /// The first entry of `id`'s supersession line: what a name is kept under (`_root_of`).
     fn root_of(&self, scope: &mut dyn ReadScope, id: &str) -> Result<String, OpError>;
+
+    /// What this process observes of runs, as far as a projection reads it (`current_work.
+    /// signature`), and the requests its held executions name; `None` with no live feed. When it
+    /// moves, the items with a run no end names are projected again, and the work a held
+    /// execution that came or went names.
+    fn observation(&self) -> Option<(String, HashSet<String>)> {
+        None
+    }
 }
 
 /// The kept items, and what reaches each.
@@ -84,6 +92,15 @@ impl Items {
             }
         }
         out
+    }
+
+    /// The items a run no end names can move (`rt`).
+    pub fn moving(&self) -> Vec<String> {
+        self.held
+            .values()
+            .filter(|p| p.moves)
+            .map(|p| p.id.clone())
+            .collect()
     }
 
     /// The items whose time window has passed by `now`.

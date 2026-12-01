@@ -29,15 +29,99 @@ const SUPERSEDES: &str = "SELECT link_to FROM entry WHERE link_from = ?1 AND lin
 /// `_thread_above`'s bound.
 const THREAD_MOST: usize = 256;
 
-/// The kept items' projector: this Brain's, for its owner, with no live feed (`RUNTIME`).
+/// What this process observes of runs, asked at each pass (`CurrentWork.observe`).
+pub type Observer = Arc<dyn Fn() -> Observed + Send + Sync>;
+
+/// The kept items' projector: this Brain's, for its owner, with what `observe` says of runs --
+/// or no live feed (`RUNTIME`) where nothing observes.
 pub struct KeptItems {
     root: PathBuf,
+    observe: Option<Observer>,
 }
 
 impl KeptItems {
+    /// With no live feed, as a worker's own read projects.
     pub fn new(root: PathBuf) -> Arc<KeptItems> {
-        Arc::new(KeptItems { root })
+        Arc::new(KeptItems {
+            root,
+            observe: None,
+        })
     }
+
+    /// With what this process observes of runs, as the server's model projects.
+    pub fn observing(root: PathBuf, observe: Observer) -> Arc<KeptItems> {
+        Arc::new(KeptItems {
+            root,
+            observe: Some(observe),
+        })
+    }
+
+    fn observed(&self) -> Observed {
+        self.observe.as_ref().map_or_else(Observed::none, |o| o())
+    }
+}
+
+/// `_obs_key(obs)`: every member of one observed run a projection reads.
+fn obs_key(obs: &Py) -> Py {
+    let last = obs.get("last_event").filter(|l| l.truthy());
+    Py::List(vec![
+        obs.get("ended_at").cloned().unwrap_or(Py::None),
+        obs.get("opened_at").cloned().unwrap_or(Py::None),
+        obs.get("performing_since").cloned().unwrap_or(Py::None),
+        Py::Bool(obs.get("running").is_some_and(Py::truthy)),
+        match last {
+            Some(l) => Py::List(vec![
+                l.get("what").cloned().unwrap_or(Py::None),
+                l.get("at").cloned().unwrap_or(Py::None),
+            ]),
+            None => Py::None,
+        },
+        Py::Bool(super::runtime_ok_of(Some(obs))),
+    ])
+}
+
+/// `current_work.signature(runtime, handles)`, as text to compare.
+fn signature(o: &Observed) -> String {
+    let mut runs: Vec<(&String, Py)> = o
+        .runs
+        .as_ref()
+        .map(|r| r.iter().map(|(k, v)| (k, obs_key(v))).collect())
+        .unwrap_or_default();
+    runs.sort_by(|a, b| a.0.cmp(b.0));
+    let mut instances: Vec<(&String, bool)> = o
+        .instances
+        .as_ref()
+        .map(|i| {
+            i.iter()
+                .map(|(k, v)| (k, matches!(v.as_str(), "starting" | "alive" | "busy")))
+                .collect()
+        })
+        .unwrap_or_default();
+    instances.sort();
+    let mut held: Vec<&String> = o.held_for.iter().collect();
+    held.sort();
+    Py::List(vec![
+        o.why_not.clone(),
+        match &o.runs {
+            None => Py::None,
+            Some(_) => Py::List(
+                runs.into_iter()
+                    .map(|(k, v)| Py::List(vec![Py::str(k), v]))
+                    .collect(),
+            ),
+        },
+        match &o.instances {
+            None => Py::None,
+            Some(_) => Py::List(
+                instances
+                    .into_iter()
+                    .map(|(k, v)| Py::List(vec![Py::str(k), Py::Bool(v)]))
+                    .collect(),
+            ),
+        },
+        Py::List(held.into_iter().map(Py::str).collect()),
+    ])
+    .dumps()
 }
 
 fn op_error(stop: Stop) -> String {
@@ -94,7 +178,14 @@ fn awaits(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Vec<String>> {
 }
 
 impl KeptItems {
-    fn one(&self, scope: &mut dyn ReadScope, trunk: &OpsAct, viewer: Option<&str>, now: f64) -> Projected {
+    fn one(
+        &self,
+        scope: &mut dyn ReadScope,
+        trunk: &OpsAct,
+        viewer: Option<&str>,
+        observed: &Observed,
+        now: f64,
+    ) -> Projected {
         let mut rec = Rec::reading(scope, &self.root);
         let got = (|| -> R<(Py, Option<f64>)> {
             let Some(act) = rec.act(Some(&trunk.id))? else {
@@ -102,7 +193,7 @@ impl KeptItems {
             };
             let mut ctx = Ctx::default();
             let mut motion = Motion::default();
-            let item = ctx.project(&mut rec, &mut motion, &act, viewer, &Observed::none(), 0, now)?;
+            let item = ctx.project(&mut rec, &mut motion, &act, viewer, observed, 0, now)?;
             read_awaited(&mut rec, &act)?;
             Ok((item.py, item.last_at))
         })();
@@ -153,6 +244,12 @@ impl KeptItems {
             .details
             .iter()
             .any(|a| a.is("execution-started") && !ended.contains(a.id.as_str()));
+        let got = match got {
+            Ok(_) if moves && observed.faulty => Err(Stop::Forward(
+                "a run observation this can't read, which this item's words depend on",
+            )),
+            other => other,
+        };
         match got {
             Ok((item, last_at)) => {
                 // `_window`: until when its stage may still move with no write
@@ -186,10 +283,17 @@ impl Projector for KeptItems {
         now: f64,
     ) -> Result<Vec<Projected>, OpError> {
         let viewer = mentis_ops::window::classify::owner_of(scope)?;
+        let observed = self.observed();
         Ok(trunks
             .iter()
-            .map(|t| self.one(scope, t, viewer.as_deref(), now))
+            .map(|t| self.one(scope, t, viewer.as_deref(), &observed, now))
             .collect())
+    }
+
+    fn observation(&self) -> Option<(String, HashSet<String>)> {
+        self.observe.as_ref()?;
+        let observed = self.observed();
+        Some((signature(&observed), observed.held_for.clone()))
     }
 
     fn thread_above(&self, scope: &mut dyn ReadScope, turn: &str) -> Result<Vec<String>, OpError> {
@@ -232,5 +336,32 @@ impl Projector for KeptItems {
             cur = next;
         }
         Ok(cur)
+    }
+}
+
+/// What the front holding MARS observes of runs, in `web._runtime_observation`'s shape: each run
+/// it holds (`agents_runs`, the rows `/api/working` reads), each instance's liveness, and the
+/// requests its live executions name.
+pub(crate) fn front_observed(runs: &crate::mars::runs::Runs) -> Observed {
+    let (active, rows) = runs.observed();
+    let mut by_run = std::collections::HashMap::new();
+    let mut faulty = false;
+    for row in &rows.0 {
+        match mentis_ops::working::observation(row) {
+            Ok(py) => {
+                by_run.insert(row.run.clone(), py);
+            }
+            Err(_) => faulty = true,
+        }
+    }
+    Observed {
+        instances: Some(runs.instances().into_iter().collect()),
+        runs: Some(by_run),
+        why_not: Py::None,
+        held_for: active
+            .iter()
+            .filter_map(|e| e.for_expectation.clone())
+            .collect(),
+        faulty,
     }
 }

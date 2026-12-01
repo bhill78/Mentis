@@ -668,10 +668,16 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
     // THE KEPT CURRENT WORK (`mentis_ops::current_work`): built from the record now, on a thread of
     // its own, and brought up to date as readers ask or every `MAINTAIN` -- Python's approved
     // keeper (`current_work.CurrentWork.start`), with its bounds. No request builds it.
+    let held_runs = shared.context.snapshots.runs().clone();
+    let observe: crate::work_items::Observer =
+        Arc::new(move || crate::work_items::kept_front_observed(&held_runs));
     shared
         .context
         .current_work
-        .set_projector(crate::work_items::KeptItems::new(shared.context.brain.clone()));
+        .set_projector(crate::work_items::KeptItems::observing(
+            shared.context.brain.clone(),
+            observe,
+        ));
     shared
         .context
         .current_work

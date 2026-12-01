@@ -83,9 +83,24 @@ fn order(seed: u64, more: usize) -> Vec<&'static str> {
     out
 }
 
-fn kept_model(dir: &std::path::Path) -> std::sync::Arc<CurrentWork> {
+/// A kept model of `dir`, projected with the run observation in `runtime` (a file the Python side
+/// writes from the record's open runs) when given, with no live feed otherwise.
+fn kept_model(
+    dir: &std::path::Path,
+    runtime: Option<&std::path::Path>,
+) -> std::sync::Arc<CurrentWork> {
     let kept = CurrentWork::new();
-    kept.set_projector(KeptItems::new(dir.to_path_buf()));
+    match runtime {
+        None => kept.set_projector(KeptItems::new(dir.to_path_buf())),
+        Some(path) => {
+            let path = path.to_path_buf();
+            let observe: mentis_server::work_items::Observer = std::sync::Arc::new(move || {
+                let text = std::fs::read_to_string(&path).unwrap();
+                mentis_server::work_items::observed_from_json(&serde_json::from_str(&text).unwrap())
+            });
+            kept.set_projector(KeptItems::observing(dir.to_path_buf(), observe));
+        }
+    }
     kept
 }
 
@@ -93,17 +108,26 @@ fn kept_model(dir: &std::path::Path) -> std::sync::Arc<CurrentWork> {
 /// Brain-wide and for every Conversation with work, at two limits. A scope holding an item with a
 /// run no end names forwards (Python words it by what its server observes of runs); no other
 /// forwards. Returns (whether an owner-replied item was shown, how many answers were compared).
-fn op_is_pythons(dir: &std::path::Path, kept: &CurrentWork, why: &str) -> (bool, usize) {
+fn op_is_pythons(
+    dir: &std::path::Path,
+    kept: &CurrentWork,
+    runtime: Option<&std::path::Path>,
+    why: &str,
+) -> (bool, usize) {
     use mentis_server::worker_reads::Read;
     let said: serde_json::Map<String, Json> =
-        serde_json::from_str(&side(&["op", &dir.to_string_lossy()])).unwrap();
+        serde_json::from_str(&side(&match runtime {
+            None => vec!["op", &dir.to_string_lossy()],
+            Some(path) => vec!["op", &dir.to_string_lossy(), "--runtime", &path.to_string_lossy()],
+        }))
+        .unwrap();
     assert!(said.len() > 2, "{why}: Conversations to ask about");
     let brain = Brain::open(dir).unwrap();
     let mut replied = false;
     let mut compared = 0;
     for (key, python) in said {
         let (cid_of, _) = key.split_once('|').unwrap();
-        let moving = kept.with(|m| {
+        let moving = runtime.is_none() && kept.with(|m| {
             let m = m.unwrap();
             m.trunks.in_order().any(|t| {
                 (cid_of.is_empty() || t.conversation.as_deref() == Some(cid_of))
@@ -153,10 +177,10 @@ fn op_is_pythons(dir: &std::path::Path, kept: &CurrentWork, why: &str) -> (bool,
     (replied, compared)
 }
 
-fn run(seed: u64) {
+fn run(seed: u64, observed: bool) {
     let dir = support::changed_seed(
         env!("CARGO_TARGET_TMPDIR").as_ref(),
-        &format!("kept-work-{seed}"),
+        &format!("kept-work-{seed}-{observed}"),
     );
     let brain_dir = dir.to_string_lossy().into_owned();
     let state = dir.with_file_name("work.pickle");
@@ -166,7 +190,15 @@ fn run(seed: u64) {
         side(&["step", &brain_dir, &state, &seed_text, "init"]).trim(),
         "true"
     );
-    let kept = kept_model(&dir);
+    let runtime_file = dir.with_file_name("runtime.json");
+    let runtime = observed.then_some(runtime_file.as_path());
+    let observe_now = || {
+        if observed {
+            side(&["runtime", &dir.to_string_lossy(), &runtime_file.to_string_lossy()]);
+        }
+    };
+    observe_now();
+    let kept = kept_model(&dir, runtime);
     {
         let brain = Brain::open(&dir).unwrap();
         kept.refresh(&brain).unwrap();
@@ -183,7 +215,9 @@ fn run(seed: u64) {
         done.push(name);
         let brain = Brain::open(&dir).unwrap();
         kept.refresh(&brain).unwrap();
-        let fresh = kept_model(&dir);
+        observe_now();
+        kept.refresh(&brain).unwrap();
+        let fresh = kept_model(&dir, runtime);
         fresh.refresh(&brain).unwrap();
         let differ = kept.with(|a| {
             fresh.with(|b| {
@@ -198,12 +232,12 @@ fn run(seed: u64) {
         });
         assert!(differ.is_empty(), "step {n} {name}: {differ:?}");
         if n % 5 == 0 {
-            let (replied, n) = op_is_pythons(&dir, &kept, &format!("step {n} {name}"));
+            let (replied, n) = op_is_pythons(&dir, &kept, runtime, &format!("step {n} {name}"));
             answered += n;
             saw_replied |= replied;
         }
     }
-    let (replied, last) = op_is_pythons(&dir, &kept, "last");
+    let (replied, last) = op_is_pythons(&dir, &kept, runtime, "last");
     answered += last;
     saw_replied |= replied;
     assert!(answered > 10, "answers compared: {answered}");
@@ -219,7 +253,12 @@ fn run(seed: u64) {
     assert!(done.len() >= TRANSITIONS.len() - 3, "{done:?}");
 
     // and every kept item is Python's own
-    let said: Json = serde_json::from_str(&side(&["items", &brain_dir])).unwrap();
+    let runtime_text = runtime_file.to_string_lossy().into_owned();
+    let mut asked = vec!["items", brain_dir.as_str()];
+    if observed {
+        asked.extend(["--runtime", runtime_text.as_str()]);
+    }
+    let said: Json = serde_json::from_str(&side(&asked)).unwrap();
     let brain = Brain::open(&dir).unwrap();
     let _ = brain.read_scope(ReadClass::Background).unwrap();
     let mut compared = 0;
@@ -243,5 +282,10 @@ fn run(seed: u64) {
 
 #[test]
 fn kept_items_are_a_fresh_build_after_every_transition_and_pythons() {
-    run(5);
+    run(5, false);
+}
+
+#[test]
+fn kept_items_follow_what_is_observed_of_runs_and_answer_as_python() {
+    run(9, true);
 }

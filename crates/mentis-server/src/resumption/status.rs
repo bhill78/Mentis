@@ -78,6 +78,8 @@ pub struct Observed {
     pub(crate) why_not: Py,
     /// The executions this process holds, by the request each names (`active_executions`).
     pub(crate) held_for: HashSet<String>,
+    /// A run observation this could not read: what it would move is Python's to word.
+    pub(crate) faulty: bool,
 }
 
 impl Observed {
@@ -88,6 +90,7 @@ impl Observed {
             runs: None,
             why_not: Py::str("the worker read has no live MARS feed"),
             held_for: HashSet::new(),
+            faulty: false,
         }
     }
 }
