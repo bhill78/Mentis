@@ -47,8 +47,8 @@ Status has three meanings:
 | `record_outcome` | Rust-owned | `record_outcome`; `turns` / `outcomes`.  Outcome dispatch/learning variants become fully native with M4. |
 | `request_decision` | Rust-owned | `decisions`; `turns` / `decisions`. |
 | `request_input` | Rust-owned | `request_input`; `turns` / `inputs`. |
-| `timer` | Still Python | M4 wait/wake family; durable keyed timer expectation and native continuation. |
-| `answer` | Still Python | M4 wait/wake family; durable keyed answer and native continuation. |
+| `timer` | Rust-owned | `fills`; `turns` / `fills`. Reads a timer (`timer_state`, IANA zones via `jiff`) and time spent (`time_spent`); marks the owner's timer on the owner's direction (`timers.mark`, `_directed` R1a-d). Nothing is stored but the marks and nothing wakes on them (Python's own semantics: no timer expectation exists to continue). Still forwarded: the inner conversation key `op`, an `about` that isn't text. |
+| `answer` | Rust-owned | `fills`; `turns` / `fills`. Opens the block's shared set and answers in one transaction; on a block addressed to the owner, and for `row`/`new_field`, records P2b's interpretation (`_propose_on_owner_form`, passage edges by UAX #29). An answer marks nothing ready and wakes nobody (Python's semantics); the wait it can end is `request_input`'s, read by the existing resumption. Still forwarded: the inner conversation key `op`, argument shapes Python's `str()`/`list()` read their own way. |
 | `arm_detached` | Rust-owned | `detached`; arms the helper on the M2 writer, token answered once and only its digest recorded. The helper's `POST /api/detached/{op}/report` (a route, not a worker op) is still Python. |
 | `await_work` | Rust-owned | `waits`; the awaited work's state (met, handed back, stopped, withdrawn, still moving) is read natively (`resumption::awaited_now`), and its end resumes the waiter natively. |
 | `record_discovered_work` | Rust-owned | `discovered_work`; close the documented `regarding` and unusual-value forwards. |

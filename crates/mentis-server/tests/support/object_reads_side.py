@@ -151,6 +151,24 @@ def change(brain):
                   "x" * 300 + " needle " + "y" * 300, "café \U0001f600 needle",
                   "Sigma Σ at the end Σ", "aaa " + "longphrase " * 30 + "bbb", "fencedword\n```form version=1 name=q\nx\n```"):
         cv.say(known, owner, _text(words))
+    # Fillable blocks `find` offers as `block` hits (forms build, P6): a titled form whose field
+    # labels match, a checklist, a pad, an editable table and one nobody edits, a block with no
+    # name and two with one name, a block with errors; and a fence word that runs on.
+    for words in (
+            'budget plan\n\n```form version=1 name=plan title="Budget plan"\n'
+            'when: text "Budget deadline" required\nwho: text "Owner name"\n```\n\n'
+            '```checklist version=1 name=steps title="Budget steps"\n- [ ] budget review\n- [x] other\n```',
+            'budget pad\n\n```pad version=1 name=notes title="Budget notes"\n```\n\n'
+            '```table version=1 name=sheet title="Budget sheet" key=item editable=value\n'
+            'item,value\nbudget,1\n```\n\n```table version=1 name=view title="Budget view"\nitem,value\nb,2\n```',
+            'budget unnamed\n\n```form version=1 title="Budget anon"\nhow: text "Budget how"\n```\n\n'
+            '```form version=1 name=dup title="Budget dup"\na: text "Budget a"\n```\n\n'
+            '```form version=1 name=dup\nb: text "Budget b"\n```',
+            'budget broken\n\n```form version=1 name=bad title="Budget bad"\nkind: choice "Budget?" options=a,b\n```',
+            'budget formal\n\n```formal words\n```'):
+        cv.say(known, owner, _text(words))
+    cv.say(second, owner, _text('budget elsewhere\n\n```form version=1 name=far title="Budget far"\n'
+                                'x: text "Budget x"\n```'))
     cv.say(second, owner, [{"type": "text", "text": "a turn "},
                            {"type": "topic", "ref": known, "text": "needle in a reference"},
                            {"type": "media", "ref": known, "text": "needle not in flow"}])
@@ -675,7 +693,9 @@ def wire(brain):
     questions = ["", " ", "#", "@", "##@", "needle", "NEEDLE", "#needle", "@r1", "@r1-owner", "r1", "known",
                  "second", "R1 KNOWN", "topic", "needle topic", "plain", "café", "café", "σ",
                  "Σ", "a b", "two  spaces", "kelvin", "K", "İ", "stanbul", "1", "2", "3", "#2",
-                 "9", "0", "007", "99999", "٣", "²", "fencedword", "no-such-relation",
+                 "9", "0", "007", "99999", "٣", "²", "fencedword", "budget", "BUDGET DEADLINE",
+                 "owner name", "budget plan", "notes", "budget sheet", "budget view", "anon", "budget b",
+                 "budget bad", "formal", "budget x", "no-such-relation",
                  "zzz-no-such", "said", "words", " words ", "turn", "x" * 501, "x" * 500, "#" + "x" * 500,
                  *relations[:8], *[p for p in posts[:6]], *conversations[:3], *topics[:2], *others[:10],
                  "ent-000000000000", "opr-000000000000", "adm-000000000000", posts[0].upper(),

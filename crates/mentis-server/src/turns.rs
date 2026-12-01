@@ -31,7 +31,7 @@ use crate::artifacts::{
 use crate::leases::{Answer, Forward, is_py_space, plain_refusal, structured};
 
 /// The ops this module answers.
-pub const MOVED: [&str; 28] = [
+pub const MOVED: [&str; 30] = [
     "record_discovered_work",
     "respond",
     "request_decision",
@@ -60,6 +60,8 @@ pub const MOVED: [&str; 28] = [
     "await_work",
     "delegate",
     "resume_intake",
+    "answer",
+    "timer",
 ];
 
 /// The writes of a Magnet's one exchange (`scope.EXCHANGE_WRITES`) this module answers for a
@@ -134,6 +136,7 @@ pub fn family(op: &str) -> Option<&'static str> {
         "take_up" => Some("take_up"),
         "request_input" => Some("request_input"),
         "record_outcome" => Some("record_outcome"),
+        "answer" | "timer" => Some("fills"),
         _ => None,
     }
 }
@@ -184,6 +187,8 @@ pub const OUTCOME_STATEMENTS: [&str; 5] = crate::outcomes::STATEMENTS;
 pub const REVIEW_STATEMENTS: [&str; 5] = crate::outcomes::STATEMENTS;
 /// Material-ladder reads that run in the writer transaction.
 pub const LADDER_STATEMENTS: [&str; 3] = crate::ladder_writes::STATEMENTS;
+/// The fills' own (`fills.rs`: `fill` and `timers` inside the job).
+pub const FILL_STATEMENTS: [&str; 5] = crate::fills::STATEMENTS;
 /// Thread placement's own (`thread_placement.rs`).
 pub const PLACEMENT_STATEMENTS: [&str; 1] = crate::thread_placement::STATEMENTS;
 
@@ -2216,6 +2221,8 @@ fn run(rec: &mut Rec<'_, '_>, op: &str, grant: &Grant, args: &Py, world: &mut Wo
         "await_work" => crate::waits::await_work(rec, grant, args, world),
         "delegate" => crate::delegate::delegate(rec, grant, args, world),
         "resume_intake" => crate::resume_intake::resume_intake(rec, grant, args, world),
+        "answer" => crate::fills::answer(rec, grant, args, world),
+        "timer" => crate::fills::timer(rec, grant, args, world),
         _ => fwd("not a Turn op this answers"),
     }
 }

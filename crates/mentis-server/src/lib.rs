@@ -9,6 +9,7 @@ pub mod artifacts;
 pub mod capability_host;
 mod contribute;
 mod decisions;
+mod fills;
 pub mod front;
 pub mod handlers;
 mod inputs;
