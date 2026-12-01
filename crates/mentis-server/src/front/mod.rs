@@ -33,6 +33,7 @@ mod probe;
 mod session_door;
 pub mod snapshot;
 pub mod source;
+mod governance;
 pub mod tail;
 pub mod write_door;
 mod dispatch;

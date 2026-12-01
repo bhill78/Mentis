@@ -793,6 +793,14 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_server::leases::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
+    // The owner's governance writes (`governance_writes::STATEMENTS`).
+    for sql in mentis_server::governance_writes::STATEMENTS {
+        statements.entry(sql.to_string()).or_default();
+    }
+    // The owner's governance reads (`governance::statements`).
+    for sql in mentis_ops::governance::statements() {
+        statements.entry(sql.to_owned()).or_default();
+    }
     // Whether the run a draft is checked for has asked a decision (`render_report::STATEMENTS`).
     for sql in mentis_ops::render_report::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
@@ -820,6 +828,11 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     // And `record_outcome`'s (`turns::OUTCOME_STATEMENTS`): the record's challenges, the links
     // that close one, and whether a carrier was ever delivered anything.
     for sql in mentis_server::turns::OUTCOME_STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
+    // And the learning reading's (`learning::STATEMENTS`): the establishing Relations, and the
+    // links of one, for the adopted material a claim's words could touch.
+    for sql in mentis_server::learning::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
     // And review evidence's completion reconciliation. Point and caused-by reads are already in

@@ -117,6 +117,9 @@ FILE_DOORS = {
         1, "a validated `presentation/magnets/<id>.json` definition under the Brain, read-only, "
            "rechecked transactionally by native managed-context admission"),
     "mentis-server/src/logs.rs": (6, "`front.log`/`python.log` in the run directory: appended to, rotated to numbered copies"),
+    "mentis-ops/src/governance/summaries.rs": (
+        1, "`presentation/record-summaries.json` under the Brain, the list rows' kept sentences, "
+           "read-only"),
     "mentis-server/src/workspace_objects.rs": (
         1, "`presentation/fluid-workspaces/<id>.json` under the Brain, `<id>` checked as `wsp-[a-z0-9_-]`, "
            "a plain file (never a link) of at most 256 KiB, read-only"),

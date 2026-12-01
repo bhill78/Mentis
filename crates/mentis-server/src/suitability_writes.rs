@@ -16,27 +16,22 @@ fn refused(words: &str) -> R<Answer> {
     Ok(plain_refusal(words.to_owned()))
 }
 
-/// `suitability.validate({**args, "proposed_by": actor}, cv)` followed by the proposal act.
-pub(crate) fn propose_suitability(
-    rec: &mut Rec<'_, '_>,
-    grant: &Grant,
-    args: &Py,
-    world: &mut World<'_>,
-) -> R<Answer> {
-    let w = who(grant)?;
-    let Some(pattern) = args.get("pattern").and_then(Py::as_str) else {
-        return refused("pattern must be non-empty");
+/// `suitability.validate(body, cv)`: the checked copy, or its `ValueError`'s words.
+pub(crate) fn validate(rec: &mut Rec<'_, '_>, body: &Py) -> R<Result<Py, String>> {
+    let said = |words: &str| Ok(Err(words.to_owned()));
+    let Some(pattern) = body.get("pattern").and_then(Py::as_str) else {
+        return said("pattern must be non-empty");
     };
     if pattern.trim_matches(is_py_space).is_empty() {
-        return refused("pattern must be non-empty");
+        return said("pattern must be non-empty");
     }
-    let Some(reasoning_max) = args.get("reasoning_max").and_then(Py::as_str) else {
-        return refused("reasoning_max is one of ('light', 'substantial', 'deep')");
+    let Some(reasoning_max) = body.get("reasoning_max").and_then(Py::as_str) else {
+        return said("reasoning_max is one of ('light', 'substantial', 'deep')");
     };
     if !LEVELS.contains(&reasoning_max) {
-        return refused("reasoning_max is one of ('light', 'substantial', 'deep')");
+        return said("reasoning_max is one of ('light', 'substantial', 'deep')");
     }
-    let runtimes = match args.get("runtimes") {
+    let runtimes = match body.get("runtimes") {
         None | Some(Py::None) => Py::None,
         Some(Py::List(items))
             if items.iter().all(|runtime| {
@@ -48,26 +43,26 @@ pub(crate) fn propose_suitability(
             Py::List(items.clone())
         }
         Some(_) => {
-            return refused("runtimes is a list of non-empty runtime names or null");
+            return said("runtimes is a list of non-empty runtime names or null");
         }
     };
-    let open = match args.get("open") {
+    let open = match body.get("open") {
         None => false,
         Some(Py::Bool(value)) => *value,
-        Some(_) => return refused("open is a boolean"),
+        Some(_) => return said("open is a boolean"),
     };
-    let insufficient = match args.get("insufficient") {
+    let insufficient = match body.get("insufficient") {
         None => false,
         Some(Py::Bool(value)) => *value,
-        Some(_) => return refused("insufficient is a boolean"),
+        Some(_) => return said("insufficient is a boolean"),
     };
-    let Some(basis) = args.get("basis").and_then(Py::as_str) else {
-        return refused("basis must say what the statement rests on");
+    let Some(basis) = body.get("basis").and_then(Py::as_str) else {
+        return said("basis must say what the statement rests on");
     };
     if basis.trim_matches(is_py_space).is_empty() {
-        return refused("basis must say what the statement rests on");
+        return said("basis must say what the statement rests on");
     }
-    let evidence = match args.get("evidence") {
+    let evidence = match body.get("evidence") {
         None => Vec::new(),
         Some(Py::List(items))
             if items
@@ -80,20 +75,19 @@ pub(crate) fn propose_suitability(
                 .map(str::to_owned)
                 .collect()
         }
-        Some(_) => return refused("evidence is a list of act or entry ids"),
+        Some(_) => return said("evidence is a list of act or entry ids"),
     };
     for reference in &evidence {
         if rec.act(Some(reference))?.is_none() && rec.entry(reference)?.is_none() {
-            return refused(&format!("evidence {} does not exist", repr(reference)?));
+            return Ok(Err(format!("evidence {} does not exist", repr(reference)?)));
         }
     }
-    let supersedes = match args.get("supersedes") {
+    let supersedes = match body.get("supersedes") {
         None | Some(Py::None) => Py::None,
         Some(Py::Str(id)) if !id.is_empty() => Py::str(id),
-        Some(_) => return refused("supersedes is a statement id or null"),
+        Some(_) => return said("supersedes is a statement id or null"),
     };
-
-    let detail = pyjson::dict([
+    Ok(Ok(pyjson::dict([
         ("pattern", Py::str(pattern)),
         ("runtimes", runtimes),
         ("reasoning_max", Py::str(reasoning_max)),
@@ -101,9 +95,34 @@ pub(crate) fn propose_suitability(
         ("insufficient", Py::Bool(insufficient)),
         ("basis", Py::str(basis)),
         ("evidence", Py::List(evidence.iter().map(Py::str).collect())),
-        ("proposed_by", Py::str(&w.actor)),
+        ("proposed_by", body.get("proposed_by").cloned().unwrap_or(Py::None)),
         ("supersedes", supersedes),
-    ]);
+    ])))
+}
+
+/// `suitability.validate({**args, "proposed_by": actor}, cv)` followed by the proposal act.
+pub(crate) fn propose_suitability(
+    rec: &mut Rec<'_, '_>,
+    grant: &Grant,
+    args: &Py,
+    world: &mut World<'_>,
+) -> R<Answer> {
+    let w = who(grant)?;
+    let mut proposed_body = match args {
+        Py::Dict(_) => args.clone(),
+        _ => Py::Dict(Vec::new()),
+    };
+    proposed_body.set("proposed_by", Py::str(&w.actor));
+    let detail = match validate(rec, &proposed_body)? {
+        Ok(detail) => detail,
+        Err(words) => return refused(&words),
+    };
+    let basis = detail.get("basis").and_then(Py::as_str).unwrap_or_default().to_owned();
+    let evidence: Vec<Py> = detail
+        .get("evidence")
+        .and_then(Py::as_list)
+        .unwrap_or_default()
+        .to_vec();
     let proposed = act(
         rec,
         world,
@@ -114,7 +133,7 @@ pub(crate) fn propose_suitability(
         Some((&grant.execution, &grant.runtime)),
         Py::str(&basis.chars().take(400).collect::<String>()),
         w.parent.as_deref(),
-        evidence.iter().map(Py::str).collect(),
+        evidence,
         detail,
     )?;
     Ok(Answer {

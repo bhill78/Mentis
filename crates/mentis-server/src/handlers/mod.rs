@@ -12,6 +12,7 @@ use crate::front::snapshot::Snapshots;
 
 pub mod brain;
 pub mod evidence;
+mod governance;
 mod lists;
 pub(crate) mod magnet;
 pub mod magnet_collection;
@@ -99,6 +100,34 @@ pub const ROUTES: &[Route] = &[
     source::BIND,
     source::UNBIND,
     evidence::ROUTE,
+    governance::GOVERNED,
+    governance::FLUID_GOVERNED,
+    governance::AUTHORING,
+    governance::FLUID_AUTHORING,
+    governance::SUBJECTS,
+    governance::LADDER_ITEM,
+    governance::LADDER_ITEMS,
+    governance::LADDER_ADOPTED,
+    governance::LADDER_BROWSE,
+    governance::LADDER_ADOPTION,
+    governance::LADDER_RESOLVE,
+    governance::LADDER_MISSING,
+    governance::SUITABILITY,
+    governance::SUITABILITY_NEW,
+    governance::SUITABILITY_NEW_COMPAT,
+    governance::SUITABILITY_DECIDE,
+    governance::SUITABILITY_DECIDE_COMPAT,
+    governance::READ_HISTORY,
+    governance::READ_STANDING,
+    governance::READ_DISPUTES,
+    governance::READ_APPLIES,
+    governance::READ_CONDITIONS,
+    governance::READ_EXECUTION,
+    governance::READ_DELIVERIES,
+    governance::READ_QUESTIONS,
+    governance::READ_SINCE,
+    governance::ARRIVE,
+    governance::ARRIVE_COMPAT,
     brain::ROUTE,
 ];
 
