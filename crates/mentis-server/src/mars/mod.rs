@@ -31,6 +31,8 @@
 pub mod admission;
 pub mod auth;
 pub mod authority;
+pub mod capacity;
+pub mod chooser;
 pub mod completion;
 pub mod continuity;
 pub mod control;
@@ -38,6 +40,7 @@ pub mod coordinator;
 pub mod drain;
 pub mod durable;
 pub mod evidence;
+pub mod governance;
 pub mod failure;
 pub mod handoff;
 pub mod holds;

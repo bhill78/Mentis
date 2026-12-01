@@ -31,6 +31,16 @@ const PARTICIPANT_EXECUTIONS: &str = "SELECT actor,detail FROM operational WHERE
 const PLACEMENTS: &str = "SELECT id,link_from,link_to,body,recorded_at FROM entry \
      WHERE link_relation = 'scoped-to' AND link_to IN (SELECT value FROM json_each(?1)) \
      ORDER BY seq LIMIT 65";
+/// Every Participant once: a renamed one's later versions are that Participant's alias.
+const PARTICIPANT_COUNT: &str = "SELECT COUNT(*) FROM entry e WHERE e.def_name = 'participant' \
+     AND +e.family = 'entry' AND e.link_relation IS NULL AND NOT EXISTS (SELECT 1 FROM entry v \
+     WHERE v.link_from = e.id AND v.link_relation = (SELECT def_name FROM entry \
+     WHERE family = 'definition' AND json_extract(body, '$.substrate_role') = 'supersedes' \
+     ORDER BY seq LIMIT 1))";
+const BRAIN_PLACEMENTS: &str = "SELECT id,link_from,link_to FROM entry \
+     WHERE link_relation = 'scoped-to' AND link_to IN (SELECT value FROM json_each(?1)) ORDER BY seq";
+const PLACED_ENTRIES: &str = "SELECT id,def_name,body FROM entry WHERE +family = 'entry' \
+     AND link_relation IS NULL AND id IN (SELECT value FROM json_each(?1)) ORDER BY seq";
 const MATERIAL: &str = "SELECT id,def_name,body,recorded_at FROM entry WHERE +family = 'entry' \
      AND link_relation IS NULL AND id IN (SELECT value FROM json_each(?1)) ORDER BY recorded_at,seq";
 const RECENT: &str = "SELECT e.id,e.body FROM entry l JOIN entry e ON e.id = l.link_from \
@@ -772,6 +782,103 @@ fn recent(scope: &mut dyn ReadScope, conversation: &str) -> Result<Vec<Py>, OpEr
     Ok(rows)
 }
 
+/// `len(all_participants())`.
+pub fn participant_count(scope: &mut dyn ReadScope) -> Result<i64, OpError> {
+    let mut count = 0;
+    scope.query(PARTICIPANT_COUNT, &[], &mut |row| {
+        count = row.value(0)?.integer().unwrap_or_default();
+        Ok(Flow::Stop)
+    })?;
+    Ok(count)
+}
+
+/// `Surface._applicable_governance()` with no Conversation: standing material placed on the whole
+/// Brain whose Kind directs work, each by id and title.
+pub fn brain_wide_governance(scope: &mut dyn ReadScope) -> Result<Vec<Py>, OpError> {
+    let mut whole = Vec::new();
+    scope.query(WHOLE_BRAIN, &[], &mut |row| {
+        whole.push(text(row, 0)?.unwrap_or_default());
+        Ok(Flow::Continue)
+    })?;
+    if whole.is_empty() {
+        return Ok(Vec::new());
+    }
+    whole.sort();
+    let list = mentis_rules::id_list(whole.iter().map(String::as_str));
+    let mut placed = Vec::new();
+    scope.query(BRAIN_PLACEMENTS, &[Param::Text(&list)], &mut |row| {
+        placed.push(reads::Link {
+            id: text(row, 0)?.unwrap_or_default(),
+            from: text(row, 1)?.unwrap_or_default(),
+            to: text(row, 2)?.unwrap_or_default(),
+            attributed_to: None,
+            recorded_at: Py::None,
+        });
+        Ok(Flow::Continue)
+    })?;
+    let live = reads::in_force(scope, placed)?;
+    if live.is_empty() {
+        return Ok(Vec::new());
+    }
+    let list = mentis_rules::id_list(live.iter().map(|link| link.from.as_str()));
+    let mut held = Vec::new();
+    scope.query(PLACED_ENTRIES, &[Param::Text(&list)], &mut |row| {
+        held.push((
+            text(row, 0)?.unwrap_or_default(),
+            text(row, 1)?.unwrap_or_default(),
+            text(row, 2)?.unwrap_or_default(),
+        ));
+        Ok(Flow::Continue)
+    })?;
+    let vocabulary = Vocabulary::read(scope)?.kinds()?;
+    // Each whole-Brain destination in id order, its material in the record's; one piece once.
+    let mut ordered = Vec::new();
+    let mut seen = HashSet::new();
+    for destination in &whole {
+        let here: HashSet<&str> = live
+            .iter()
+            .filter(|link| &link.to == destination)
+            .map(|link| link.from.as_str())
+            .collect();
+        for (at, (id, kind, _)) in held.iter().enumerate() {
+            let directs = match vocabulary.get(kind) {
+                Some(definition) => definition.ground()? == Ground::DirectsWork,
+                None => false,
+            };
+            if directs && here.contains(id.as_str()) && seen.insert(id.as_str()) {
+                ordered.push(at);
+            }
+        }
+    }
+    let named: Vec<Id> = ordered.iter().map(|at| Id(held[*at].0.clone())).collect();
+    let standing = standing_many(scope, &named, None)?;
+    let mut rows = Vec::new();
+    for at in ordered {
+        let (id, kind, body) = &held[at];
+        if !standing.get(&Id(id.clone())).is_some_and(|state| state.stands) {
+            continue;
+        }
+        let body = loads(body).ok_or_else(|| OpError::NotOwned {
+            why: "material body is not JSON".into(),
+        })?;
+        let definition = &vocabulary[kind];
+        let mut title = formed_title(&body, definition)?;
+        if title.is_empty() {
+            let content = crate::conversation_live::content_of(&body, definition)?;
+            title = python::first_line(&content, 160).to_string();
+        }
+        if title.is_empty() {
+            title = id.clone();
+        }
+        rows.push(dict([
+            ("id", Py::str(id)),
+            ("title", Py::str(&title)),
+            ("scope", Py::List(vec![Py::str("whole-brain")])),
+        ]));
+    }
+    Ok(rows)
+}
+
 /// Compose `orientation.foundation` without its live `outstanding_work` addition.
 pub fn durable_foundation(
     record: &dyn RecordReader,
@@ -837,7 +944,7 @@ fn formed_title(
         .into_iter()
         .filter(|wanted| declared.iter().any(|field| field == wanted))
         .filter_map(|name| body.get(name).and_then(Py::as_str))
-        .map(str::trim)
+        .map(python::strip)
         .filter(|value| !value.is_empty())
         .collect::<Vec<_>>()
         .join(" — "))

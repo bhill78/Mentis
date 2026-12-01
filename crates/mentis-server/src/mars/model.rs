@@ -177,7 +177,8 @@ fn validate_statement(id: &str, statement: &serde_json::Map<String, Value>) -> R
     Ok(())
 }
 
-fn legacy_standing() -> Vec<Value> {
+/// The owner-approved tier table as standing statements (`suitability.LEGACY_STANDING`).
+pub(crate) fn legacy_standing() -> Vec<Value> {
     [
         ("claude-haiku-4-5-20251001", "light", false),
         ("claude-sonnet-5", "substantial", false),
@@ -341,7 +342,9 @@ pub fn candidates_of(backend: &Value) -> Vec<Candidate> {
             return;
         }
         let efforts = efforts.or_else(|| {
+            // A model tagged twice is read from its last tag, as Python's mapping keeps it.
             tags.iter()
+                .rev()
                 .find(|(id, _)| *id == model)
                 .map(|(_, tag)| *tag)
                 .and_then(|tag| canonical_efforts(tag.get("efforts")))

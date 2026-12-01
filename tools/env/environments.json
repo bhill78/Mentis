@@ -51,7 +51,7 @@
         "MARS_RESUME_KEY_FILE": "C:\\Work\\Mentis-env\\test\\mars-data\\resume.key",
         "MENTIS_PROTECTED_PATHS": "C:\\Work\\Mentis-env\\test\\brain",
         "MENTIS_WRITE_DOOR": "rust",
-        "MENTIS_RUST_WRITES": "leases,artifacts,discovered_work,respond,decisions,contribute,record_request,take_up,request_input,record_outcome,session_grant,ladder_writes,conversation_writes,review_evidence,summon_participant,follow_ups,workflow_writes,conversation_interactions,detached,posting,waits,delegation,resume_intake,detached_report",
+        "MENTIS_RUST_WRITES": "leases,artifacts,discovered_work,respond,decisions,contribute,record_request,take_up,request_input,record_outcome,session_grant,ladder_writes,conversation_writes,review_evidence,summon_participant,follow_ups,workflow_writes,conversation_interactions,detached,posting,waits,delegation,resume_intake,detached_report,participants,governance",
         "MENTIS_DISPATCH": "rust"
       },
       "unset": [

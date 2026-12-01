@@ -316,6 +316,11 @@ def _kept(old: dict) -> tuple[dict, list]:
     return out, others
 
 
+#: How far past a credential file's modification time a reading must have been taken to be kept
+#: while its (time, size) is unchanged (the front's `owner::SETTLED`).
+SETTLED_NS = 2_000_000_000
+
+
 class Credential:
     """One credential file. Reads follow the file (by mtime and size), so a passphrase set at the
     console takes effect without a restart; writes replace it whole."""
@@ -325,6 +330,7 @@ class Credential:
         self._lock = threading.RLock()
         self._seen: tuple | None = None
         self._data: dict | None = None
+        self._read_at: int | None = None
         self._fails: list[float] = []
         self._scheduled_token: str | None = None
         #: MFA enrolments begun and not yet confirmed: holder -> (secret, expires). Memory only.
@@ -388,11 +394,17 @@ class Credential:
 
     def data(self) -> dict | None:
         with self._lock:
+            read_at = time.time_ns()
             stamp = self._stamp()
             if stamp is None:
                 self._seen, self._data = None, None
                 return None
-            if stamp != self._seen:
+            # RACILY CLEAN ONLY (secverify area 4): filesystems stamp with a coarse clock (ext4 on
+            # Linux 6.12: 98% of back-to-back rewrites share st_mtime_ns), so a rewrite in the
+            # same tick at the same size -- one session ended, another begun -- keeps the stamp.
+            # A reading is kept only once it was taken well after the stamp's time.
+            if (stamp != self._seen or self._read_at is None
+                    or self._read_at - stamp[0] < SETTLED_NS):
                 try:
                     loaded = json.loads(self.path.read_text(encoding="utf-8"))
                 except (OSError, ValueError):
@@ -401,7 +413,7 @@ class Credential:
                         and (isinstance(loaded.get("passphrase"), dict)
                              or loaded.get("mode") == TRUSTED_LOCAL)):
                     loaded = None
-                self._seen, self._data = stamp, loaded
+                self._seen, self._data, self._read_at = stamp, loaded, read_at
             return self._data
 
     def _write(self, data: dict) -> None:

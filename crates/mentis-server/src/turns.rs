@@ -64,6 +64,18 @@ pub const MOVED: [&str; 30] = [
     "timer",
 ];
 
+/// The writes of a Magnet's one exchange (`scope.EXCHANGE_WRITES`) this module answers for a
+/// Magnet-scoped grant too, each confined first in its own job (`magnet_scope::decide`). `answer`
+/// and `return_artifact` are other modules'.
+pub const MAGNET_SERVED: [&str; 6] = [
+    "respond",
+    "request_decision",
+    "request_input",
+    "anchor",
+    "react",
+    "record_discovered_work",
+];
+
 /// The ops this module answers for a hand-started session (`manual-session`) too, with the
 /// session's annotations on every act (`_session_annotations`).
 /// (`request_input` is not among them: `permitted` gives a session no wait of its own.)
@@ -93,7 +105,7 @@ pub const SESSION_SERVED: [&str; 19] = [
 /// refuse them from the mirror's operations; the job reads the authority in force and forwards
 /// what it doesn't admit, so Python words the refusal.
 pub fn admits_in_job(op: &str) -> bool {
-    matches!(op, "respond" | "open_conversation" | "open_topic" | "summon_participant" | "attach_follow_up" | "change_workflow" | "deep_dive" | "resume_intake")
+    matches!(op, "respond" | "open_conversation" | "open_topic" | "summon_participant" | "propose_material" | "attach_follow_up" | "change_workflow" | "deep_dive" | "resume_intake")
 }
 
 /// The `MENTIS_RUST_WRITES` family each op is opted into by.
@@ -194,7 +206,13 @@ pub struct World<'a> {
     pub report_at: Option<&'a str>,
     /// `secrets.token_urlsafe(32)`, or `None` where the OS gives no randomness.
     pub token: &'a dyn Fn() -> Option<String>,
+    /// The nodes' catalogues, given to a second job only when the first forwarded
+    /// [`NEEDS_OFFERS`] (a runtime to judge against what MARS reports: `delegate`).
+    pub offers: Option<&'a [crate::mars::NodeOffer]>,
 }
+
+/// The forward that asks the door for the catalogues and a second job (nothing was written).
+pub const NEEDS_OFFERS: &str = "a runtime to judge against the MARS catalogue";
 
 pub(crate) fn definition(rec: &mut Rec<'_, '_>, name: &str) -> R<Option<(i64, Py)>> {
     let mut got = None;
@@ -264,7 +282,7 @@ pub(crate) fn link(
 
 /// [`link`] for a writer that has a clock and fresh ids but no worker call's world.
 #[allow(clippy::too_many_arguments, reason = "the link's own columns")]
-fn link_at(
+pub(crate) fn link_at(
     rec: &mut Rec<'_, '_>,
     now: f64,
     new_id: &mut dyn FnMut(&str) -> String,
@@ -1641,20 +1659,33 @@ pub(crate) fn authority_for_start(rec: &mut Rec<'_, '_>, expectation: &str) -> R
 /// the operations the record holds now. Never from the mirror: the owner may have widened or
 /// narrowed the work since the grant was minted.
 pub(crate) fn admitted(rec: &mut Rec<'_, '_>, grant: &Grant, op: &str) -> R<bool> {
-    let minted: Vec<String> = grant.operations.clone().unwrap_or_default();
-    let (scope, ops) = match grant.expectation.as_deref().filter(|e| !e.is_empty()) {
-        Some(exp) if matches!(grant.scope.as_str(), "organising" | "worker") => {
-            let now = authority_in_force(rec, exp)?;
-            if now == minted {
-                (grant.scope.clone(), grant.operations.clone())
-            } else {
-                let scope = if now.is_empty() { "worker" } else { "organising" };
-                (scope.to_owned(), Some(now))
-            }
+    let held = permitted_now(
+        rec,
+        &grant.scope,
+        grant.operations.as_deref(),
+        grant.expectation.as_deref(),
+    )?;
+    Ok(held.contains(&op))
+}
+
+/// Everything [`admitted`] admits of a grant, in `permitted`'s order.
+pub(crate) fn permitted_now(
+    rec: &mut Rec<'_, '_>,
+    scope: &str,
+    operations: Option<&[String]>,
+    expectation: Option<&str>,
+) -> R<Vec<&'static str>> {
+    use mentis_ops::rules::permitted::permitted;
+    if let Some(exp) = expectation.filter(|e| !e.is_empty())
+        && matches!(scope, "organising" | "worker")
+    {
+        let now = authority_in_force(rec, exp)?;
+        if now.as_slice() != operations.unwrap_or_default() {
+            let scope = if now.is_empty() { "worker" } else { "organising" };
+            return Ok(permitted(Some(scope), Some(&now)));
         }
-        _ => (grant.scope.clone(), grant.operations.clone()),
-    };
-    Ok(mentis_ops::rules::permitted::permitted(Some(&scope), ops.as_deref()).contains(&op))
+    }
+    Ok(permitted(Some(scope), operations))
 }
 
 /// Open one established Conversation, join its opener, and record where the work went.
@@ -2210,8 +2241,10 @@ fn decide(
         return Ok(Err(Forward("not a Turn op this answers")));
     }
     let session = grant.scope == SESSION_SCOPE;
+    let magnet = crate::magnet_scope::parsed(&grant.scope).is_some();
     if !matches!(grant.scope.as_str(), "worker" | "organising")
         && !(session && SESSION_SERVED.contains(&op))
+        && !(magnet && MAGNET_SERVED.contains(&op))
     {
         return Ok(Err(Forward("a scope whose reach is Python's")));
     }
@@ -2237,7 +2270,7 @@ fn decide(
         .map(|an| Py::Dict(an.extra.clone()));
     let now = world.now;
     let (window, bundle) = (world.window, world.bundle);
-    let (report_at, token) = (world.report_at, world.token);
+    let (report_at, token, offers) = (world.report_at, world.token, world.offers);
     let ids = std::cell::RefCell::new(&mut *world.new_id);
     let mut forwarded: Option<Forward> = None;
     let mut status = 200;
@@ -2268,7 +2301,39 @@ fn decide(
             bundle,
             report_at,
             token,
+            offers,
         };
+        // A MAGNET-SCOPED CALL IS CONFINED FIRST, inside the key's transaction and after its look
+        // (`_operation`'s `_magnet_confined`, run by `keyed`): a resend of a recorded write replays
+        // whatever the confinement would now say, and a refusal records nothing.
+        if magnet {
+            let granted = crate::magnet_scope::Granted {
+                scope: &grant.scope,
+                expectation: grant.expectation.as_deref(),
+                run: grant.run.as_deref(),
+            };
+            match crate::magnet_scope::decide(tx, root, &granted, op, plain)? {
+                crate::magnet_scope::Decision::Allowed => {}
+                crate::magnet_scope::Decision::Refused(why) => {
+                    let refused = crate::leases::structured_with_message(
+                        op,
+                        "place",
+                        why.clone(),
+                        crate::magnet_scope::RECOVERY.iter().map(|r| (*r).to_owned()).collect(),
+                        Some(crate::magnet_scope::WHO.to_owned()),
+                        why,
+                    );
+                    status = refused.status;
+                    return Ok(Err(refused.body));
+                }
+                crate::magnet_scope::Decision::Python(why) => {
+                    forwarded = Some(Forward(why));
+                    return Err(WriteError::Refused {
+                        detail: "forwarded to Python".into(),
+                    });
+                }
+            }
+        }
         let mut rec = Rec::new(tx, root);
         rec.annotation = annotation.clone();
         let ran = run(&mut rec, op, grant, plain, &mut inner);
@@ -2305,7 +2370,7 @@ fn decide(
     if let (Keyed::Ran(body), Some((expectation, text))) = (&got, after) {
         let mut body = body.clone();
         let mut rec = Rec::new(tx, root);
-        let tail = crate::outcomes::learning(&mut rec, &expectation).and_then(|learned| {
+        let tail = crate::learning::after_outcome(&mut rec, &expectation).and_then(|learned| {
             body.set("learning", learned);
             rendering(&mut rec, world, &text)
         });

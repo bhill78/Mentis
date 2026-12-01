@@ -66,7 +66,7 @@ const PARTICIPANTS: &str = "SELECT id, family, link_from, body FROM entry \
 const LATER: &str = "SELECT link_from FROM entry WHERE link_relation = 'supersedes' \
      AND link_from IN (SELECT value FROM json_each(?1))";
 /// `links(relation=supersedes, to_any=ids)`: those with a later version or a deletion.
-const RENAMED: &str = "SELECT link_to FROM entry WHERE link_relation = 'supersedes' \
+pub(crate) const RENAMED: &str = "SELECT link_to FROM entry WHERE link_relation = 'supersedes' \
      AND link_to IN (SELECT value FROM json_each(?1))";
 /// A dispatched run as this Participant (`bindable_problem`'s `execution-started`), read by its
 /// actor (`+act` keeps the planner off the act index, whose run grows with the Brain).
@@ -216,8 +216,16 @@ fn fold(name: &str) -> String {
 
 /// `participant_names.reserved_as(alias) is not None`.
 pub(crate) fn reserved(alias: &str) -> bool {
+    reserved_as(alias).is_some()
+}
+
+/// `participant_names.reserved_as(alias)`: the reserved name this alias matches.
+pub(crate) fn reserved_as(alias: &str) -> Option<&'static str> {
     let f = fold(alias);
-    !f.is_empty() && RESERVED.iter().any(|n| fold(n) == f)
+    if f.is_empty() {
+        return None;
+    }
+    RESERVED.iter().find(|n| fold(n) == f).copied()
 }
 
 /// `session_identity._HOST_OK.sub("-", text)`: every run of anything but ASCII letters, digits,
@@ -687,6 +695,51 @@ pub fn job(tx: &mut Txn<'_>, asked: &Asked, world: &mut World<'_>) -> Result<Ans
 }
 
 pub use crate::leases::forwarded;
+
+/// The session a grant being ended was issued to (`authority.end_session`'s grant).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ending {
+    pub execution: String,
+    pub participant: String,
+    pub runtime: String,
+}
+
+/// `POST /api/worker/session/end` for a grant this front holds, in one writer job: the session's
+/// `manual-session-ended`, then the release of every lease it holds outside a run
+/// (`leases.end_session`), and `{"ok": true, "ended": execution}`. Python records the two in two
+/// transactions; here they commit together. The grant itself is the door's to retire
+/// (`NativeGrants::ending_session`), and it stops admitting calls before this runs, as Python
+/// drops it before it records the end.
+pub fn end_job(
+    tx: &mut Txn<'_>,
+    ending: &Ending,
+    now: f64,
+    new_id: &mut dyn FnMut(&str) -> String,
+) -> Result<Answer, WriteError> {
+    tx.append_act(&ActRecord {
+        id: new_id("opr"),
+        at: now,
+        actor: ending.participant.clone(),
+        act: ENDED.into(),
+        conversation: None,
+        turn: None,
+        execution: Some(ending.execution.clone()),
+        runtime: Some(ending.runtime.clone()),
+        because: None,
+        caused_by: None,
+        about: None,
+        detail: None,
+    })?;
+    let mut lease_id = || new_id("opr");
+    crate::leases::end_session(tx, &ending.execution, now, &mut lease_id)?;
+    Ok(Answer {
+        status: 200,
+        body: pyjson::dict([
+            ("ok", Py::Bool(true)),
+            ("ended", Py::str(&ending.execution)),
+        ]),
+    })
+}
 
 // -- what the door's world is made of --------------------------------------------------------------
 

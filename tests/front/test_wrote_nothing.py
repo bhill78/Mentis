@@ -51,7 +51,9 @@ FILE_DOORS = {
     "mentis-server/src/session_grant.rs": (1, "`/dev/urandom`, read-only, on unix, for a session grant's token bytes"),
     "mentis-server/src/route_table.rs": (2, "`--route-table`'s file"),
     "mentis-server/src/front/mod.rs": (1, "the digest of `--route-table`'s file"),
+    "mentis-server/src/handlers/brain.rs": (1, "`mentis-corpus.json`, the manifest beside the record, `root.join(MARKER)`, read-only"),
     "mentis-server/src/handlers/magnet.rs": (1, "`presentation/magnets/<id>.json` under the Brain, `<id>` checked against `mag-[A-Za-z0-9_-]`, read-only"),
+    "mentis-server/src/magnet_scope.rs": (1, "`presentation/magnets/<id>.json` under the Brain, `<id>` checked against `mag-[A-Za-z0-9_-]{1,60}` (`parsed`), read-only: the Magnet a confined run's scope is read from"),
     "mentis-server/src/front/activate.rs": (
         5, "`presentation/magnets/<id>.json` under the Brain: a validated Magnet definition's "
            "reads, and its correction through a new temporary, replacement and failure cleanup"),
@@ -100,7 +102,7 @@ FILE_DOORS = {
         1, "the Brain-local `mcp-policy.json`, read-only, after the record root is supplied by the "
            "native dispatcher; malformed or missing policy fails closed or uses the documented default"),
     "mentis-server/src/session_grant.rs": (1, "`/dev/urandom`, for a session grant's token, read-only"),
-    "mentis-server/src/mars/links.rs": (4, "the owner credential file (`MENTIS_OWNER_AUTH_FILE`, else `<brain>.owner-auth.json`): its stamp and text read, and node pairing written by a temporary beside it and a rename, the temporary removed on failure"),
+    "mentis-server/src/mars/links.rs": (5, "the owner credential file (`MENTIS_OWNER_AUTH_FILE`, else `<brain>.owner-auth.json`): its stamp and text read, and node pairing written by a temporary beside it (created 0600 on POSIX, as Python's `owner_auth._write`) and a rename, the temporary removed on a failed write or rename"),
     "mentis-server/src/mars/node.rs": (2, "a node's own `--token-file`: read, and written once at `node join` (mode 0600 on POSIX)"),
     "mentis-extract/src/lib.rs": (1, "`Bundle::read`: `render-check.js` under `--dist`, joined in `window/mod.rs`, read-only"),
     "mentis-ops/src/window/objects.rs": (1, "`artifacts/sha256/<2>/<digest>` under the Brain, the name checked by `is_digest`, read-only"),
@@ -115,6 +117,12 @@ FILE_DOORS = {
         1, "a validated `presentation/magnets/<id>.json` definition under the Brain, read-only, "
            "rechecked transactionally by native managed-context admission"),
     "mentis-server/src/logs.rs": (6, "`front.log`/`python.log` in the run directory: appended to, rotated to numbered copies"),
+    "mentis-ops/src/governance/summaries.rs": (
+        1, "`presentation/record-summaries.json` under the Brain, the list rows' kept sentences, "
+           "read-only"),
+    "mentis-server/src/workspace_objects.rs": (
+        1, "`presentation/fluid-workspaces/<id>.json` under the Brain, `<id>` checked as `wsp-[a-z0-9_-]`, "
+           "a plain file (never a link) of at most 256 KiB, read-only"),
     "mentis-mcp/src/files.rs": (2, "the agent's workspace: a file it names for `return_artifact` (resolved and confined "
                                    "to its workroot), and an artifact's bytes saved there for `read_artifact`"),
     "mentis-mcp/src/lib.rs": (1, "`/etc/hostname`, read-only, for the session's claimed host"),

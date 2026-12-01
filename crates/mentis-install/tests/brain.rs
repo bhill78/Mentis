@@ -124,3 +124,74 @@ fn installed_configuration_creates_a_brain_without_python() {
         planned["corpus_id"].as_str().unwrap()
     );
 }
+
+/// Opens the Brain Rust created with the Python library, which must find nothing to define, then
+/// does what m7offline2 finding 1 could not: adds an agent Participant and supersedes an entry.
+const OPENED_BY_PYTHON: &str = r#"
+import json, sqlite3, sys, tempfile
+from pathlib import Path
+from mentis import api
+
+COLUMNS = ("SELECT family, def_name, def_version, body, attributed_to, written_by, origin, "
+           "link_from, link_to, link_relation, link_relation_version FROM entry "
+           "WHERE family = 'definition' ORDER BY seq")
+
+def definitions(root):
+    database = sqlite3.connect(Path(root) / "corpus.db")
+    try:
+        return database.execute(COLUMNS).fetchall()
+    finally:
+        database.close()
+
+root = sys.argv[1]
+made = definitions(root)
+with tempfile.TemporaryDirectory() as scratch:
+    theirs = str(Path(scratch) / "brain")
+    corpus = api.create_corpus(theirs)
+    api.conversations(corpus)
+    corpus.close()
+    assert made == definitions(theirs), "the definitions differ from the library's own"
+
+corpus = api.open_corpus(root, access="write")
+try:
+    cv = api.conversations(corpus)
+    assert definitions(root) == made, "opening it defined something"
+    helper = cv.create_participant("@Helper", about="an agent")
+    assert cv.find_participant("@Helper") == helper
+    assert corpus.superseding_relation() == "supersedes"
+    assert corpus.proposal_relation("supersedes") == "proposes-to-supersede"
+    from mentis.conversation.owner import _owner
+    assert _owner(cv) == sys.argv[2]
+    assert corpus.verify_chain()["intact"] is True
+finally:
+    corpus.close()
+print("ok")
+"#;
+
+#[test]
+fn the_library_finds_a_rust_made_brain_complete() {
+    let Some(python) = std::env::var_os("MENTIS_PARITY_PYTHON") else {
+        eprintln!("skipped: MENTIS_PARITY_PYTHON is not set");
+        return;
+    };
+    let brain = root().join("brain");
+    mentis_record::Brain::create(&brain).unwrap();
+    let (owner, _) = mentis_install::initialize_new_brain(&brain).unwrap();
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..");
+    let done = Command::new(python)
+        .current_dir(&repo)
+        .env("PYTHONPATH", &repo)
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .args(["-c", OPENED_BY_PYTHON])
+        .arg(&brain)
+        .arg(&owner)
+        .output()
+        .unwrap();
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+}

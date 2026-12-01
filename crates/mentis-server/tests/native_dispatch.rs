@@ -318,23 +318,16 @@ async fn launch_selected_native_dispatch_drains_releases_and_completes_through_l
     assert_eq!(act_count(reader.as_ref(), "outcome-claimed"), 1);
     assert_eq!(act_count(reader.as_ref(), "expectation-met"), 1);
 
-    // THE RUN'S END ASKS THE LEARNING QUESTION, once, naming the request and the run's start.
-    let asked_deadline = Instant::now() + Duration::from_secs(10);
-    while learned.lock().unwrap().is_empty() {
-        assert!(
-            Instant::now() < asked_deadline,
-            "the run's end asked no learning evaluation"
-        );
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(
-        *learned.lock().unwrap(),
-        [serde_json::json!({
-            "expectation": request,
-            "execution": started_act(reader.as_ref(), &request).unwrap(),
-        })]
+    // THE RUN'S END READS THE LEARNING QUESTION NATIVELY (`learning::after_run`): an ordinary
+    // met end fires nothing, opens nothing, and Python is not asked.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        learned.lock().unwrap().is_empty(),
+        "an ordinary end was asked of Python: {:?}",
+        learned.lock().unwrap()
     );
+    assert_eq!(act_count(reader.as_ref(), "learning-evaluation-opened"), 0);
+    assert!(started_act(reader.as_ref(), &request).is_some());
 
     let refused = post(
         address,

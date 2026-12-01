@@ -387,6 +387,11 @@ impl<'t, 's> Rec<'t, 's> {
         }
     }
 
+    /// The Brain's root directory.
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// Forget what was read, after the job has written: a level's children (and an id looked up
     /// before it was written) read again from the transaction.
     pub(crate) fn forget(&mut self) {
@@ -589,6 +594,20 @@ impl<'t, 's> Rec<'t, 's> {
         Ok(out)
     }
 
+    /// `cv._linked(relation, frm=from)[0]`: where the first such link, in append order, goes.
+    pub(crate) fn first_link_from(&mut self, from: &str, relation: &str) -> R<Option<String>> {
+        let mut got = None;
+        self.tx.query(
+            LINKS_FROM,
+            &[Param::Text(from), Param::Text(relation)],
+            &mut |row| {
+                got = text_col(row, 1)?;
+                Ok(Flow::Stop)
+            },
+        )?;
+        Ok(got)
+    }
+
     fn exists(&mut self, sql: &'static str, params: &[Param<'_>]) -> R<bool> {
         let mut any = false;
         self.tx.query(sql, params, &mut |_| {
@@ -755,8 +774,24 @@ impl<'t, 's> Rec<'t, 's> {
         }))
     }
 
+    /// `artifacts.describe(corpus, r, verify=False)`'s `door` and `source` for a held artifact, and
+    /// `None` for one `describe` says neither of (unknown, not an artifact, not held). A purged one
+    /// forwards.
+    pub(crate) fn held_origin(&mut self, r: &str) -> R<Option<(Py, Py)>> {
+        match self.held(r)? {
+            Possession::Held(body) => Ok(Some((body.door.clone(), body.source.clone()))),
+            Possession::Purged => fwd("a purged artifact's origin"),
+            Possession::Unknown | Possession::NotAnArtifact | Possession::NotHeld => Ok(None),
+        }
+    }
+
+    /// Whether this admission is a Bulk Source acquisition (`sources.reading._bulk_admission`).
+    pub(crate) fn acquired(&mut self, r: &str) -> R<bool> {
+        self.is_bulk(r)
+    }
+
     /// Whether this admission is a Bulk Source acquisition, which forwards wherever it is asked.
-    fn is_bulk(&mut self, r: &str) -> R<bool> {
+    pub(crate) fn is_bulk(&mut self, r: &str) -> R<bool> {
         match self.entry(r)? {
             Some(e) if e.family.as_deref() == Some("admission") => match e.body.get("envelope") {
                 None => Ok(false),
@@ -821,7 +856,7 @@ pub(crate) fn repr(text: &str) -> R<String> {
 // -- the reach rules ------------------------------------------------------------------------------
 
 /// `_asking_turns(cv, expectation)`.
-fn asking_turns(rec: &mut Rec<'_, '_>, exp: &str) -> R<Vec<String>> {
+pub(crate) fn asking_turns(rec: &mut Rec<'_, '_>, exp: &str) -> R<Vec<String>> {
     let Some(e) = rec.expectation(Some(exp))? else {
         return Ok(Vec::new());
     };
@@ -1068,6 +1103,21 @@ pub(crate) fn is_finding(rec: &mut Rec<'_, '_>, exp: &Act) -> R<bool> {
         }
     }
     Ok(false)
+}
+
+/// `handed_out_under`: the request whose execution handed this work out, by the acts
+/// [`delegation`] reads, or `None` if it was not handed out. A child's is its `caused_by`;
+/// picked-up work's is what its latest pick-up was under.
+pub(crate) fn handed_out_under(rec: &mut Rec<'_, '_>, exp: &Act) -> R<Option<Act>> {
+    if delegated_on_its_turn(rec, exp)? {
+        return rec.expectation(exp.caused_by.as_deref());
+    }
+    let picked = pick_ups(rec, exp)?;
+    let Some(last) = picked.last() else {
+        return Ok(None);
+    };
+    let under = last.detail_text("picked_up_under")?;
+    rec.expectation(under.as_deref())
 }
 
 /// `_handed_down_from`.
@@ -1472,7 +1522,7 @@ pub(crate) fn restriction_of(rec: &mut Rec<'_, '_>, exp: Option<&str>) -> R<Opti
     Ok(None)
 }
 
-fn lineage(rec: &mut Rec<'_, '_>, exp: Option<&str>) -> R<HashSet<String>> {
+pub(crate) fn lineage(rec: &mut Rec<'_, '_>, exp: Option<&str>) -> R<HashSet<String>> {
     let mut out = HashSet::new();
     let mut cur = rec.expectation(exp)?;
     while let Some(c) = cur {
@@ -1493,7 +1543,7 @@ fn producing_act(rec: &mut Rec<'_, '_>, r: &str) -> R<Option<Act>> {
     Ok(None)
 }
 
-fn live(rec: &mut Rec<'_, '_>, turn: &str) -> R<bool> {
+pub(crate) fn live(rec: &mut Rec<'_, '_>, turn: &str) -> R<bool> {
     Ok(rec.presented(turn)?.is_some_and(|n| !n.deleted))
 }
 
@@ -1613,7 +1663,7 @@ pub(crate) fn in_conversation(
 }
 
 /// `reach_of(cv, expectation)`: (reach, Conversation, because).
-fn reach_of(
+pub(crate) fn reach_of(
     rec: &mut Rec<'_, '_>,
     exp: Option<&str>,
 ) -> R<(Option<&'static str>, Option<String>, String)> {
@@ -1724,8 +1774,84 @@ pub(crate) fn asked_with_refs(
     }).collect()
 }
 
-/// `artifacts.reachable` for a worker or organising grant: `Ok(why)` or `Err(why_not)`.
-fn reachable(rec: &mut Rec<'_, '_>, grant: &Grant, r: &str) -> R<Result<Py, String>> {
+/// `artifacts.MAGNET_OWN`.
+const MAGNET_OWN: &str = "magnet-own-material";
+
+/// `artifacts.magnet_own_reach`: `Some` when a Magnet-confined grant reaches this Magnet's own held
+/// material (or is refused it for being gone, deleted or restricted), `None` when this is not that
+/// case and the ordinary rules decide.
+fn magnet_own_reach(rec: &mut Rec<'_, '_>, grant: &Grant, r: &str) -> R<Option<Result<Py, String>>> {
+    let Some((_, Some(mid))) = crate::magnet_scope::parsed(&grant.scope) else {
+        return Ok(None);
+    };
+    if r.is_empty() || !crate::magnet_scope::own_material(rec, mid, r)? {
+        return Ok(None);
+    }
+    // `describe(verify=False)["state"]`: own material is held (`own_material` read it so), and a
+    // held blob missing or corrupt is in the held family too; `artifact_bytes` refuses those after.
+    let st = rec.held(r)?;
+    if !st.is_held() {
+        return Ok(Some(Err(format!("it is {}", st.state()))));
+    }
+    let made = producing_act(rec, r)?;
+    // `deleted_from`: the Turn or Conversation the bytes came in on, for a return or an attachment.
+    if let Some(made) = made.as_ref().filter(|m| m.is(RETURNED) || m.is(SUBMITTED)) {
+        let mut gone = false;
+        if let Some(c) = made.conversation.clone().filter(|c| !c.is_empty()) {
+            gone = rec.presented(&c)?.is_some_and(|n| n.deleted);
+        }
+        if !gone {
+            let mut carriers: Vec<String> = made.turn.clone().into_iter().collect();
+            if made.is(RETURNED) {
+                carriers.extend(result_turns(rec, made)?);
+            }
+            let mut seen: HashSet<String> = HashSet::new();
+            carriers.retain(|t| !t.is_empty() && seen.insert(t.clone()));
+            if !carriers.is_empty() {
+                let mut any = false;
+                for t in &carriers {
+                    if live(rec, t)? {
+                        any = true;
+                        break;
+                    }
+                }
+                gone = !any;
+            }
+        }
+        if gone {
+            return Ok(Some(Err(
+                "the Magnet material it belongs to has been deleted".into(),
+            )));
+        }
+    }
+    if let Some(c) = made.as_ref().and_then(|m| m.caused_by.clone()).filter(|c| !c.is_empty())
+        && let Some(barred) = restriction_of(rec, Some(&c))?
+        && !lineage(rec, grant.expectation.as_deref())?.contains(&barred)
+    {
+        return Ok(Some(Err(format!(
+            "it was produced under restricted work ({barred})"
+        ))));
+    }
+    Ok(Some(Ok(pyjson::dict([
+        ("ref", Py::str(r)),
+        ("because", Py::str(MAGNET_OWN)),
+        ("magnet", Py::str(mid)),
+        ("scope", Py::str(&grant.scope)),
+        (
+            "reach",
+            Py::str(format!(
+                "this execution is confined to Magnet {mid}'s collection scope, and this is                  that Magnet's own held material"
+            )),
+        ),
+    ]))))
+}
+
+/// `artifacts.reachable` for a worker, organising or Magnet-scoped grant: `Ok(why)` or
+/// `Err(why_not)`.
+pub(crate) fn reachable(rec: &mut Rec<'_, '_>, grant: &Grant, r: &str) -> R<Result<Py, String>> {
+    if let Some(own) = magnet_own_reach(rec, grant, r)? {
+        return Ok(own);
+    }
     if rec.is_bulk(r)? {
         return fwd("an acquired admission");
     }
@@ -2482,11 +2608,35 @@ fn decide(
     if !args.is_dict() || !MOVED.contains(&op) {
         return Ok(Err(Forward("not an artifact op this answers")));
     }
-    if !matches!(
-        grant.scope.as_str(),
-        "worker" | "organising" | TRANSIENT_SCOPE
-    ) {
+    // A Magnet-scoped grant for `read_artifact` only (its `return_artifact` is Python's), and
+    // confined first in this same transaction (`worker._magnet_confined`, before the op is run):
+    // refused in Python's words, or Python's to decide, before anything is read for the op.
+    let magnet = crate::magnet_scope::parsed(&grant.scope).is_some();
+    if !(matches!(grant.scope.as_str(), "worker" | "organising" | TRANSIENT_SCOPE)
+        || (magnet && op == "read_artifact"))
+    {
         return Ok(Err(Forward("a scope whose reach is Python's")));
+    }
+    if magnet {
+        let granted = crate::magnet_scope::Granted {
+            scope: &grant.scope,
+            expectation: grant.expectation.as_deref(),
+            run: grant.run.as_deref(),
+        };
+        match crate::magnet_scope::decide(tx, world.root, &granted, op, args)? {
+            crate::magnet_scope::Decision::Allowed => {}
+            crate::magnet_scope::Decision::Refused(why) => {
+                return Ok(Ok(crate::leases::structured_with_message(
+                    op,
+                    "place",
+                    why.clone(),
+                    crate::magnet_scope::RECOVERY.iter().map(|r| (*r).to_owned()).collect(),
+                    Some(crate::magnet_scope::WHO.to_owned()),
+                    why,
+                )));
+            }
+            crate::magnet_scope::Decision::Python(why) => return Ok(Err(Forward(why))),
+        }
     }
     let now = world.now;
     let root = world.root;

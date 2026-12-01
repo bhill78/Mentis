@@ -479,12 +479,24 @@ pub(super) async fn answer(
         return refuse(503, "the native dispatcher could not open the Brain writer");
     };
 
+    // While draining, necessary child work still starts: the hand-over names no parent, so the
+    // record says which requests would make it one.
+    let child_of = if shared.native_drain.read().0.draining.is_some() {
+        let (reading, asked) = (writer.clone(), expectation.clone());
+        tokio::task::spawn_blocking(move || {
+            crate::mars::drain::handed_over_children(&reading, &asked)
+        })
+        .await
+        .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let logged = expectation.clone();
     spawn(
         writer,
         expectation,
         ReleaseLaunch::from_shared(shared),
-        Vec::new(),
+        child_of,
         resumed_from,
         logged,
     );
@@ -755,14 +767,12 @@ async fn perform(
             format!("restart {request} under the consent now in force"),
         ),
         Ok(Ran::Ended(Restart::Ordinary, started)) => {
-            let python = launch.python.clone();
-            resume_waiting(writer, launch, expectation.clone()).await;
-            ask_learning(python, expectation, started.clone()).await;
+            resume_waiting(writer.clone(), launch.clone(), expectation.clone()).await;
+            learn(writer, launch, expectation.clone(), started.clone()).await;
         }
         Err(_) => {
-            let python = launch.python.clone();
-            resume_waiting(writer, launch, expectation.clone()).await;
-            ask_learning(python, expectation, None).await;
+            resume_waiting(writer.clone(), launch.clone(), expectation.clone()).await;
+            learn(writer, launch, expectation.clone(), None).await;
         }
     }
     ended.map(|_| ())
@@ -807,9 +817,43 @@ enum Ran {
     Ended(Restart, Option<String>),
 }
 
-/// DID THIS WORK GO IN A WAY WORTH UNDERSTANDING (`learning.after_run`)? Asked of Python, which
-/// still owns that reading, after what resumes is claimed and however the run ended. A BRIDGE,
-/// retired when the reading is native. A server with no Python behind it says so and goes on.
+/// DID THIS WORK GO IN A WAY WORTH UNDERSTANDING (`learning.after_run`)? Read natively, after
+/// what resumes is claimed and however the run ended; an evaluation it opens is dispatched here
+/// (`dispatch_soon`'s native seam). A shape still Python's (`learning::AfterRun::Forward`: nothing
+/// was written) is asked of Python, as before; a server with no Python says so and goes on.
+async fn learn(
+    writer: mentis_record::write::Writer,
+    launch: ReleaseLaunch,
+    expectation: String,
+    started: Option<String>,
+) {
+    let (asked_writer, root) = (writer.clone(), launch.root.clone());
+    let (ended, run) = (expectation.clone(), started.clone());
+    let read = tokio::task::spawn_blocking(move || {
+        crate::learning::after_run(&asked_writer, &root, &ended, run.as_deref(), epoch(), fresh)
+    })
+    .await;
+    match read {
+        Ok(Ok(crate::learning::AfterRun::Native(considered))) => {
+            if let Some(opened) = considered.opened {
+                let logged = format!("learning evaluation opened by {}", opened.act);
+                spawn(writer, opened.evaluation, launch, Vec::new(), None, logged);
+            }
+        }
+        Ok(Ok(crate::learning::AfterRun::Forward(why))) => {
+            say(&format!(
+                "the learning reading after {expectation} is Python's ({why}); asking it"
+            ));
+            ask_learning(launch.python.clone(), expectation, started).await;
+        }
+        Ok(Err(error)) => say(&format!("after {expectation} ended: {error}")),
+        Err(error) => say(&format!(
+            "the learning reading after {expectation} ended panicked: {error}"
+        )),
+    }
+}
+
+/// The bridge for what [`learn`] can't yet read natively: `learning.after_run` asked of Python.
 async fn ask_learning(
     python: (std::net::SocketAddr, String),
     expectation: String,
@@ -940,6 +984,7 @@ async fn run_once(
     )?;
     let handoff::Prepared {
         authored,
+        governance,
         prompt,
         dispatch,
     } = prepared;
@@ -988,6 +1033,34 @@ async fn run_once(
                 return Err(format!(
                     "the run ended but its evidence did not commit: {error}"
                 ));
+            }
+            // WHAT CROSSED TO THE RUN, recorded once it has ended (`record_delivery`): only for a
+            // run whose agent session opened (Python's `outcome.started`; a managed exchange, one
+            // whose context was supplied), and only what the governance composer composed for it.
+            let crossed = outcome.start.is_some()
+                && (authored.managed.is_some()
+                    || crate::mars::evidence::is_started(&outcome.outcome));
+            if let (Some(composed), Some(end), true) =
+                (governance.as_ref(), outcome.end.as_ref(), crossed)
+            {
+                let (writer, composed, authored, end) = (
+                    writer.clone(),
+                    composed.clone(),
+                    authored.clone(),
+                    end.appended.id.clone(),
+                );
+                let id = super::door::new_id("dlv");
+                let recorded = tokio::task::spawn_blocking(move || {
+                    crate::mars::governance::record_delivery(
+                        &writer, id, &composed, &authored, &end, epoch(),
+                    )
+                })
+                .await;
+                match recorded {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(error)) => say(&error),
+                    Err(error) => say(&format!("recording the delivery panicked: {error}")),
+                }
             }
             let started = outcome.start.is_some().then(|| run.clone());
             let restart = if outcome.start.is_some() {

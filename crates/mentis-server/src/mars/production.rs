@@ -411,6 +411,23 @@ fn before_start_outcome(
     outcome: NativeOutcome,
     error: String,
 ) -> super::coordinator::CoordinatedOutcome {
+    let raw = outcome
+        .error
+        .as_ref()
+        .and_then(|failure| failure.raw.as_ref())
+        .map_or_else(String::new, Value::to_string);
+    // The record keeps Python's words ("Protocol: Internal error"); what MARS said went wrong is
+    // in the traceback it keeps, and said here so an operator's log names it too.
+    eprintln!(
+        "native dispatch {} failed before its run started: asked {}: {error}{}",
+        start.caused_by.as_deref().unwrap_or_default(),
+        requested(start).dumps(),
+        if raw.is_empty() {
+            String::new()
+        } else {
+            format!("; MARS: {}", raw.chars().take(600).collect::<String>())
+        }
+    );
     let audit = failure::record(
         FailureIdentity {
             id: fresh_operation_id(),
@@ -424,11 +441,7 @@ fn before_start_outcome(
         &error,
         requested(start),
         None,
-        outcome
-            .error
-            .as_ref()
-            .and_then(|failure| failure.raw.as_ref())
-            .map_or_else(String::new, Value::to_string),
+        raw,
     )
     .and_then(|record| {
         BeforeStartFailure::new(writer, start.caused_by.clone().unwrap_or_default(), record)
@@ -778,7 +791,9 @@ pub fn compose_decided(
         .get("provider")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    request.decision.runtime_chosen_by_caller = request.selection.runtime.is_some();
+    // Whether a runtime was in force, named or a participant's default that binds.
+    request.decision.runtime_chosen_by_caller =
+        request.selection.runtime.is_some() || selected.preferred_used;
     let binding = if selected.preferred_used {
         request.decision.runtime_source = Some("participant-default".into());
         if let Some(existing) = request.selection.preference_existing_binding.clone() {
@@ -805,19 +820,13 @@ pub fn compose_decided(
     };
     request.decision.model_chosen_by_caller = request.selection.model.is_some();
     // WHAT SELECTION DECIDED OF THE WORK'S ROUTING (Python's `routed_record`).
+    let decided = selected.account.get("routing");
     if let Some(routed) = request.context.routing.take() {
-        let informed = informed(offers, &selected, &request.selection)?;
-        let floor = selected
-            .model
-            .as_ref()
-            .is_some_and(|model| model.effort_floor_unverified);
-        request.context.routing = Some(super::provenance::decided(
-            routed,
-            informed,
-            floor,
-            request.selection.effort.is_some(),
-        ));
+        request.context.routing = Some(super::provenance::decided(routed, decided));
     }
+    let tier_met = decided
+        .and_then(|route| route.get("selected_tier"))
+        .is_some_and(Py::truthy);
     // WHERE EACH FIELD CAME FROM AND HOW IT BINDS (`dispatch.field_provenance`). The binding is
     // `resolve_runtime`'s: one the record already holds (`recorded_runtime`) cites no
     // declaration; a Participant's default applied now cites its declaration.
@@ -858,19 +867,17 @@ pub fn compose_decided(
                 .model
                 .as_ref()
                 .and_then(|model| model.effort.clone()),
-            // Native selection places no tier tuple (`routingModels`): nothing is ever
-            // `selected_tier`, so a runtime it chose is `automatic`.
-            tier_met: false,
+            tier_met,
         },
         request.context.routing.as_ref(),
     );
     request.context.field_sources = Some(super::provenance::sources(&field_binding));
     request.context.field_binding = Some(field_binding);
-    request.decision.selection_inputs = to_py(&selected)?;
+    request.decision.selection_inputs = selection_inputs(&selected)?;
     request.decision.selection_because = selected.because.join("; ");
     request.context.workspace = Some(workspace.clone());
     request.context.node = Some(selected.placement.node.clone());
-    request.context.selection = Some(to_py(&selected)?);
+    request.context.selection = Some(selection_record(&selected)?);
     request.context.execution_mode = Some(to_py(&mode.record)?);
     let start = start::record(request.identity, request.decision, request.context)?;
 
@@ -985,42 +992,33 @@ pub fn compose_decided(
     })
 }
 
-/// Python's `active` (`service.select`): whether a standing statement speaks of any model a
-/// capability-eligible runtime offers (`_informed`), or, for exploratory work, whether one lists a
-/// model to explore. Eligible: every runtime native selection did not exclude, the named-only
-/// ones aside.
-fn informed(
-    offers: &[NodeOffer],
-    selected: &selection::Decision,
-    request: &selection::Request,
-) -> Result<bool, String> {
-    let Some(need) = request.need.as_ref() else {
-        return Ok(false);
-    };
-    for considered in &selected.considered {
-        if considered.outcome == "excluded"
-            || selection::NAMED_ONLY.contains(&considered.runtime.as_str())
-        {
-            continue;
-        }
-        let Some(backend) = offers
-            .iter()
-            .filter(|offer| offer.node == considered.node)
-            .flat_map(|offer| offer.backends.iter())
-            .find(|backend| {
-                backend.get("id").and_then(Value::as_str) == Some(considered.runtime.as_str())
-            })
-        else {
-            continue;
-        };
-        let rows = super::model::judged(backend, &request.standing, need, None, None)?;
-        if rows.iter().any(|row| row.by.is_some())
-            || (request.exploratory && rows.iter().any(|row| row.candidate.model.is_some()))
-        {
-            return Ok(true);
+/// `selection_inputs`: the selector's account (`Selection.inputs`) under Python's names, with the
+/// node placement beside it under its own (`placement`, `placements`).
+fn selection_inputs(selected: &selection::Decision) -> Result<Py, String> {
+    let native = to_py(selected)?;
+    let mut inputs = selected.account.clone();
+    for (name, from) in [
+        ("placement", "placement"),
+        ("placements", "considered"),
+        ("because", "because"),
+        ("preferred_runtime", "preferred_runtime"),
+        ("preferred_used", "preferred_used"),
+    ] {
+        inputs.set(name, native.get(from).cloned().unwrap_or(Py::None));
+    }
+    Ok(inputs)
+}
+
+/// The start's `selection`: the node placement, and the need, every candidate with its verdict and
+/// outcome and any recommendation, as Python records them (`inputs["selection"]`).
+fn selection_record(selected: &selection::Decision) -> Result<Py, String> {
+    let mut record = to_py(selected)?;
+    if let Some(Py::Dict(account)) = selected.account.get("selection") {
+        for (name, value) in account {
+            record.set(name, value.clone());
         }
     }
-    Ok(false)
+    Ok(record)
 }
 
 fn runtime_binding(
@@ -1073,9 +1071,11 @@ fn active_from(start: &ActRecord) -> Result<ActiveExecution, String> {
     })
 }
 
+/// What a start that never ran had asked for (`requested`): Python's four, and the execution node
+/// the request named, as a refusal before selection records it.
 fn requested(start: &ActRecord) -> Py {
     let detail = start.detail.as_ref();
-    pyjson::dict([
+    let mut out = pyjson::dict([
         (
             "runtime",
             detail
@@ -1104,7 +1104,14 @@ fn requested(start: &ActRecord) -> Py {
                 .cloned()
                 .unwrap_or_else(|| Py::List(Vec::new())),
         ),
-    ])
+    ]);
+    if let Some(node) = detail
+        .and_then(|detail| detail.get("requested_node"))
+        .filter(|node| node.truthy())
+    {
+        out.set("node", node.clone());
+    }
+    out
 }
 
 fn fresh_operation_id() -> String {
