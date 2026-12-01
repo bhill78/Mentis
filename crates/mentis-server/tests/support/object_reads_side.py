@@ -742,7 +742,7 @@ def wire(brain):
     # -- find, at both doors -------------------------------------------------------------------------
     questions = ["", " ", "#", "@", "##@", "needle", "NEEDLE", "#needle", "@r1", "@r1-owner", "r1", "known",
                  "second", "R1 KNOWN", "topic", "needle topic", "plain", "café", "café", "σ",
-                 "Σ", "a b", "two  spaces", "kelvin", "K", "İ", "stanbul", "1", "2", "3", "#2",
+                 "Σ", "a b", "two  spaces", "kelvin", "KK", "İ", "stanbul", "1", "2", "3", "#2",
                  "9", "0", "007", "99999", "٣", "²", "fencedword", "budget", "BUDGET DEADLINE",
                  "owner name", "budget plan", "notes", "budget sheet", "budget view", "anon", "budget b",
                  "budget bad", "formal", "budget x", "no-such-relation",
