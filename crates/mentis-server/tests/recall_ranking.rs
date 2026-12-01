@@ -141,6 +141,58 @@ fn every_recall_answers_as_python_does() {
     }
 }
 
+/// The same on a COPY of a real Brain, migrated through 0007 first (`MENTIS_RECALL_BRAIN`). Both
+/// sides' times are printed; every question must be answered, and equally.
+#[test]
+#[ignore = "needs MENTIS_RECALL_BRAIN, a migrated Brain copy made with the backup API"]
+fn a_real_brain_copy_recalls_as_python_does() {
+    let root = PathBuf::from(std::env::var("MENTIS_RECALL_BRAIN").expect("a Brain copy"));
+    let sampled = side(&["sample", root.to_str().unwrap()]);
+    let record = Brain::open(&root).unwrap();
+    let window = Window::new(&root, &root.join("no-dist"));
+    let (mut python_ms, mut rust_ms) = (Vec::new(), Vec::new());
+    let mut failures = Vec::new();
+    for case in sampled["cases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let Some(python) = case["body"].as_str() else {
+            println!("{name}: Python raises {}", case["raises"]);
+            continue;
+        };
+        let args = case["args"].as_object().unwrap();
+        let started = Instant::now();
+        let got = object_worker_reads::read("recall", args, &record, &window, &NO_IDENTITY);
+        rust_ms.push(started.elapsed().as_secs_f64() * 1e3);
+        python_ms.push(case["py_ms"].as_f64().unwrap());
+        match got {
+            Read::Body(body) => {
+                let rust = String::from_utf8(body).unwrap();
+                if rust != python {
+                    failures.push(format!("{name}:\n  {}", first_difference(python, &rust)));
+                }
+            }
+            other => failures.push(format!("{name} {}: {other:?}", case["args"])),
+        }
+    }
+    for (who, times) in [("python", &mut python_ms), ("rust", &mut rust_ms)] {
+        times.sort_by(f64::total_cmp);
+        let at = |share: f64| times[((times.len() - 1) as f64 * share) as usize];
+        println!(
+            "{who}: {} asked, p50 {:.1} ms, p95 {:.1} ms, most {:.1} ms",
+            times.len(),
+            at(0.5),
+            at(0.95),
+            at(1.0)
+        );
+    }
+    let shown = failures.len().min(6);
+    assert!(
+        failures.is_empty(),
+        "{} differ, first {shown}:\n{}",
+        failures.len(),
+        failures[..shown].join("\n")
+    );
+}
+
 #[test]
 fn considered_material_is_python_s_in_python_s_order() {
     let (root, seeded) = world();

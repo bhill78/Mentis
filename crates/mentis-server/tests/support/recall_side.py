@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import json
 import random
+import sqlite3
 import sys
+import time
 
 from mentis import artifacts, worker
 from mentis.api import brain as api_brain, create_corpus, open_corpus
@@ -352,6 +354,53 @@ def grow(root, count):
     print(json.dumps({"grown": int(count)}))
 
 
+def sample(root, count="120"):
+    """What a migrated COPY of a real Brain answers: questions made of the words its own posts
+    and statements say, at its busiest Conversations and at none, as each of its standing
+    Personas; with how long Python took."""
+    corpus = open_corpus(root)
+    surface = worker.Surface(root, corpus=corpus)
+    pick = random.Random(7)
+    db = sqlite3.connect(f"file:{root}/corpus.db?mode=ro", uri=True)
+    homes = [r[0] for r in db.execute(
+        "SELECT l.link_to FROM entry l WHERE l.link_relation = 'in-conversation' "
+        "GROUP BY l.link_to ORDER BY COUNT(*) DESC LIMIT 40")]
+    said = [r[0] for r in db.execute(
+        "SELECT json_extract(body, '$.text') FROM entry WHERE family = 'entry' "
+        "AND link_relation IS NULL AND json_valid(body) "
+        "AND json_type(body, '$.text') = 'text' ORDER BY seq")]
+    said += [r[0] for r in db.execute(
+        "SELECT json_extract(body, '$.parts[0].text') FROM entry "
+        "WHERE def_name = 'contribution' AND family = 'entry' AND link_relation IS NULL "
+        "AND json_valid(body) AND json_type(body, '$.parts[0].text') = 'text' "
+        "ORDER BY seq DESC LIMIT 600")]
+    personas = [r[0] for r in db.execute(
+        "SELECT id FROM entry WHERE def_name = 'persona' AND family = 'entry' "
+        "AND link_relation IS NULL")]
+    db.close()
+    personas = [p for p in personas if corpus.stands(p)["stands"]]
+    cases = []
+    for n in range(int(count)):
+        words = pick.choice(said).split()
+        size = pick.choice((3, 6, 12, 40, 120))
+        at = pick.randrange(max(1, len(words) - size))
+        args = {"work": " ".join(words[at:at + size]) or "release",
+                "conversation": None if n % 10 == 9 else pick.choice(homes)}
+        if n % 7 == 3 and personas:
+            args["persona"] = pick.choice(personas)
+        if n % 11 == 5:
+            args["full"] = True
+        started = time.perf_counter()
+        try:
+            _ask(surface, cases, f"sample {n}", args)
+        except Exception as exc:                          # noqa: BLE001
+            cases.append({"name": f"sample {n}", "args": args,
+                          "raises": f"{type(exc).__name__}: {exc}"})
+        cases[-1]["py_ms"] = (time.perf_counter() - started) * 1e3
+    corpus.close()
+    print(json.dumps({"cases": cases}))
+
+
 if __name__ == "__main__":
     what, *rest = sys.argv[1:]
-    {"seed": seed, "grow": grow}[what](*rest[:2])
+    {"seed": seed, "grow": grow, "sample": sample}[what](*rest[:2])
