@@ -104,6 +104,7 @@ pub const ROUTES: &[Route] = &[
     capacity::ROUTE,
     owed::ROUTE,
     work::ROUTE,
+    work::DETAIL,
     source::PLAN,
     source::SWEEP,
     source::REVISE_SWEEP,

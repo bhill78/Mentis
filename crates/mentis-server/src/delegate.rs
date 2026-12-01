@@ -302,7 +302,7 @@ fn needs_ui(work: &str) -> Option<bool> {
 
 /// `current_of(corpus, ref)`: what a pinned reference names now: (the version to use, whether it
 /// stands, why not).
-fn current_of(rec: &mut Rec<'_, '_>, pinned: &str) -> R<(Option<String>, bool, Option<&'static str>)> {
+pub(crate) fn current_of(rec: &mut Rec<'_, '_>, pinned: &str) -> R<(Option<String>, bool, Option<&'static str>)> {
     if pinned.is_empty() || rec.entry(pinned)?.is_none() {
         return Ok((None, false, Some("not in this record")));
     }
@@ -320,7 +320,7 @@ fn current_of(rec: &mut Rec<'_, '_>, pinned: &str) -> R<(Option<String>, bool, O
 }
 
 /// The activity rows material carries (`activities_of`), each with its key.
-fn activities_of(rec: &mut Rec<'_, '_>, reference: &str) -> R<Vec<Py>> {
+pub(crate) fn activities_of(rec: &mut Rec<'_, '_>, reference: &str) -> R<Vec<Py>> {
     let Some(entry) = rec.entry(reference)? else {
         return Ok(Vec::new());
     };

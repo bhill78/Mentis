@@ -26,7 +26,7 @@ const AWAITED_MOVING: [&str; 5] = [
     "waiting-on-you",
 ];
 const AWAIT_DEPTH: usize = 12;
-const ENDED: [&str; 7] = [
+pub(super) const ENDED: [&str; 7] = [
     "returned",
     "recovered",
     "replied",
@@ -36,13 +36,13 @@ const ENDED: [&str; 7] = [
     "claimed-not-met",
 ];
 const MET: [&str; 2] = ["claimed-met", "verified"];
-const STALLED: [&str; 4] = [
+pub(super) const STALLED: [&str; 4] = [
     "handoff-failed",
     "not-resumed",
     "resumable-not-resumed",
     "consent-stopped",
 ];
-const NOT_STARTED: [&str; 3] = ["owed", "unassigned", "resumed-no-run"];
+pub(super) const NOT_STARTED: [&str; 3] = ["owed", "unassigned", "resumed-no-run"];
 const RUN_LIVE: [&str; 5] = [
     "tool-running",
     "model-outstanding",
@@ -81,7 +81,7 @@ pub(crate) struct Motion {
 }
 
 /// `_name(cv, pid)`: the alias without its `@`.
-fn name(rec: &mut Rec<'_, '_>, pid: Option<&str>) -> R<Py> {
+pub(super) fn name(rec: &mut Rec<'_, '_>, pid: Option<&str>) -> R<Py> {
     Ok(match alias_text(rec, pid)? {
         Some(a) => Py::Str(a.trim_start_matches('@').to_owned()),
         None => Py::None,
@@ -869,6 +869,28 @@ impl Ctx {
         let detached = self.detached(rec, &act.id, now)?;
         item.set("detached", detached);
         self.continued(rec, m, act, &mut item, viewer, observed, depth, now)?;
+        if self.full && depth == 0 {
+            let value = v.clone();
+            self.drawer(
+                rec,
+                &mut item,
+                &super::drawer::Drawer {
+                    act,
+                    value: &value,
+                    seen,
+                    awaits,
+                    execs: &execs,
+                    agents: &agents,
+                    carrier_of: &carrier_of,
+                    decision_acts: &decision_acts,
+                    decision_states: &decision_states,
+                    everything: &everything,
+                    kids: &ts.kids,
+                    waiting_decisions: &ts.decisions,
+                    met,
+                },
+            )?;
+        }
         let last_at = match last_at {
             Some(Py::Float(at)) => Some(at),
             _ => None,

@@ -345,6 +345,38 @@ impl Projector for KeptItems {
         self.observed().why_not.as_str().map(str::to_owned)
     }
 
+    fn detail(
+        &self,
+        scope: &mut dyn ReadScope,
+        trunk: &Arc<OpsAct>,
+        now: f64,
+        relations: &Arc<Relations>,
+    ) -> Result<Py, String> {
+        let viewer = mentis_ops::window::classify::owner_of(scope).map_err(|e| e.to_string())?;
+        let observed = self.observed();
+        if observed.faulty {
+            return Err("a run observation this can't read".into());
+        }
+        let mut rec = Rec::reading(scope, &self.root);
+        let mut ctx = Ctx {
+            stage_git: StageGit::new(self.deployed()),
+            relations: Some(relations.clone()),
+            full: true,
+            owner: viewer.clone(),
+            ..Ctx::default()
+        };
+        let got = (|| -> R<Py> {
+            let Some(act) = rec.act(Some(&trunk.id))? else {
+                return crate::artifacts::fwd("a trunk the record doesn't hold");
+            };
+            let mut motion = Motion::default();
+            Ok(ctx
+                .project(&mut rec, &mut motion, &act, viewer.as_deref(), &observed, 0, now)?
+                .py)
+        })();
+        got.map_err(op_error)
+    }
+
     fn observation(&self) -> Option<(String, HashSet<String>)> {
         self.observe.as_ref()?;
         let observed = self.observed();

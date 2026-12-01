@@ -80,6 +80,18 @@ pub trait Projector: Send + Sync {
     /// it in its thread (`_thread_above`).
     fn thread_above(&self, scope: &mut dyn ReadScope, turn: &str) -> Result<Vec<String>, OpError>;
 
+    /// One trunk projected in full, for its owner's drawer (`work_overview.project(..., full=True)`):
+    /// not kept, projected for this request. `Err` says why Python words it.
+    fn detail(
+        &self,
+        _scope: &mut dyn ReadScope,
+        _trunk: &Arc<crate::acts::Act>,
+        _now: f64,
+        _relations: &Arc<Relations>,
+    ) -> Result<Py, String> {
+        Err("this projector does not word a drawer".into())
+    }
+
     /// The first entry of `id`'s supersession line: what a name is kept under (`_root_of`).
     fn root_of(&self, scope: &mut dyn ReadScope, id: &str) -> Result<String, OpError>;
 

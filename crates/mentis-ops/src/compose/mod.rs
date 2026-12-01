@@ -394,6 +394,48 @@ pub(crate) fn current_of(scope: &mut dyn ReadScope, reference: &str) -> Result<C
     Reader::new(scope).current_of(reference)
 }
 
+/// `Conversations.governing_now(conversation, (), persona)`: every piece of governing material
+/// work here would be delivered and that stands now -- placed at the Conversation (or only on the
+/// whole Brain, with no Conversation), placed on the whole Brain, and carried by the Persona it
+/// is done as -- sorted.
+pub fn governing_now(
+    scope: &mut dyn ReadScope,
+    conversation: Option<&str>,
+    persona: Option<&str>,
+) -> Result<Vec<String>, OpError> {
+    let mut reader = Reader::new(scope);
+    let r = &mut reader;
+    let mut holding: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut placed: Vec<String> = Vec::new();
+    if let Some(conversation) = conversation.filter(|c| !c.is_empty()) {
+        for e in r.placed_procedural(conversation)? {
+            placed.push(e.id);
+        }
+    }
+    for place in r.whole_brain()? {
+        for e in r.placed_procedural(&place)? {
+            placed.push(e.id);
+        }
+    }
+    for id in placed {
+        if r.stands(&id)?.0 {
+            holding.insert(id);
+        }
+    }
+    if let Some(persona) = persona.filter(|p| !p.is_empty())
+        && let Some(entry) = r.entry(persona)?
+        && r.stands(persona)?.0
+        && entry.is("persona")
+    {
+        for e in r.placed_procedural(persona)? {
+            if r.stands(&e.id)?.0 {
+                holding.insert(e.id);
+            }
+        }
+    }
+    Ok(holding.into_iter().collect())
+}
+
 /// `Conversations.compose`.
 pub fn compose(scope: &mut dyn ReadScope, args: &Args<'_>) -> Result<Composition, OpError> {
     composed(scope, args, Frame::Oriented, None)

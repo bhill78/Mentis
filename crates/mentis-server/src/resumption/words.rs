@@ -123,7 +123,7 @@ fn alias(rec: &mut Rec<'_, '_>, participant: &str) -> R<String> {
 }
 
 /// `cv.turn_number(turn)`.
-pub(super) fn turn_number(rec: &mut Rec<'_, '_>, turn: &str) -> R<Option<i64>> {
+pub(crate) fn turn_number(rec: &mut Rec<'_, '_>, turn: &str) -> R<Option<i64>> {
     let Some(home) = crate::thread_placement::conversation_of(rec, turn)? else {
         return Ok(None);
     };
