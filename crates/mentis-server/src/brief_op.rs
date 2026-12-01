@@ -223,7 +223,7 @@ fn own(rec: &mut Rec<'_, '_>, expectation: Option<&str>, said: Option<Py>) -> R<
         if given.is_none() {
             given = Some(follow_up_py(&crate::turns::follow_up_for(rec, expectation)?));
         }
-        in_reply_to = crate::resumption::words::reply_target_block(rec, expectation)?;
+        in_reply_to = crate::resumption::reply_target_block(rec, expectation)?;
         repository = declared(rec, expectation)?;
     }
     // `follow_up_value`, an invalid one read as `ask`
