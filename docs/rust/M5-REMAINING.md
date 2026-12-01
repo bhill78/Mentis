@@ -175,11 +175,33 @@ without `expectation` was composed as nobody's work (Task Gravity "ask"). Fixed 
 Native: identity, coordinates, record names, title and prose retrieval over the FTS5 indexes with
 progressive expansion (`docs/rust/M5-find.md`). Still forwarding:
 
-- **One- and two-character substring questions.** FTS5 trigram postings cannot prove completeness
-  below three characters, so Rust forwards rather than answer partially. MANDATORY (retrieval
-  completeness): needs a bounded completeness proof for short needles (e.g. a candidate scan
-  confined to the trigram index's vocabulary, or an accepted documented widening of the seam with
-  owner sign-off — decision to record when the family is picked up).
+- ~~One- and two-character substring questions.~~ **Done (2026-12-01, coordinator decision 2):**
+  migration `0008-find-grams` (additive, `min_reader` 2; Rust `migration_0008.sql`, `new_brain.sql`,
+  Python `mentis/spine/migrations.py`, ledger checksum in `open.rs`) keeps `entry_gram(gram, seq, title)`: the
+  distinct one- and two-character substrings of the title and text of every participant, conversation,
+  topic and contribution entry, lowered per character (SQLite folds ASCII; U+0130 and U+212A are
+  replaced first, as 0007), `title` = 1 where the gram is in the title. Three triggers keep it in every
+  writer's transaction: `entry_gram_insert`, `entry_gram_supersede` (the successor holds its
+  predecessor's, as `entry_fts_trigram` does) and `entry_gram_erasure` (an erased entry's rows are
+  deleted, `secure_delete` zeroes them; a writer that predates 0008 runs the trigger all the same).
+  The migration backfills from `entry_fts_trigram` (live content) in the migrate transaction (one
+  statement per column; kill = nothing changed; rerunnable) -- 99 s on a 386 MB Brain (8,239 indexed
+  entries, 18.4 M characters, 3.29 M grams). **Size: +70.7 MB (+18% of the Brain: table 33 MB, the by-seq
+  index the rest).** **Write cost:** ~11 ms for a 2 K-character entry, 118 ms for 20 K (linear in the entry,
+  history-independent; tenfold guard `find_cost_is_independent_of_tenfold_unrelated_history`
+  runs a two-character needle). `find` asks it for a needle of 1-2 characters: the gram is a primary-key lookup
+  joined to `entry_fts_trigram` by rowid (`door_query_plans`: 341/341 statements indexed), then the same
+  walk and the same confirmation by Python's `lower` as every candidate. A needle character SQLite does
+  not fold is asked as every spelling that lowers to it (at most 8 spellings; more is Python's).
+  **Still Python's:** a short number (a coordinate's words), a needle holding U+0307, a Brain without
+  `0008`, and (every length) a needle inside `[deleted]`, which Python matches in a deleted Turn.
+  **Known recall gaps, not new (every needle length, FTS-based retrieval):** a Turn whose *current*
+  reading differs from its original's text through a retraction/restore ("kept after all" restored over
+  "never current text"), and words Python's `_turn_line` renders that are not words of the Turn
+  (`None` for a null `exact`, the `[entry:...]` frame). The parity questions avoid them; the first is
+  open for the coordinator (needs the index to follow a restore).
+  **Deliberate order change:** `find` lists Participants as they were added and each Conversation before
+  its own Topics, as Python walks them (progressive expansion had put a title's exact-word hits first).
 - ~~A matching Turn carrying a fillable block.~~ **Done (m5forms):** `find_in` reads the post's objects
   and the UI's fill rules (`_fill_blocks`/`_form_hits`) and answers the `block` hits, at both doors (the
   agent's `find` and `/api/references`). Asked without a Window (`record_hits`), such a Turn still forwards.
