@@ -289,20 +289,34 @@ pub fn is_secret(path: &str) -> bool {
 /// What `consent_value` says: a consent, the default, or `ValueError`.
 enum Said {
     Valid(Option<Consent>),
-    Invalid,
+    /// `ValueError`, in Python's words.
+    Invalid(String),
 }
 
 /// `consent._workspaces(raw, roots=[])`.
-fn workspaces(flavour: Flavour, raw: &Py) -> Result<Option<Vec<String>>, OpError> {
+fn workspaces(
+    flavour: Flavour,
+    raw: &Py,
+    owner_roots: bool,
+) -> Result<Result<Vec<String>, String>, OpError> {
     let items: Vec<Py> = match raw {
-        Py::None => return Ok(Some(Vec::new())),
-        Py::Str(text) if text.is_empty() => return Ok(Some(Vec::new())),
+        Py::None => return Ok(Ok(Vec::new())),
+        Py::Str(text) if text.is_empty() => return Ok(Ok(Vec::new())),
         Py::Str(text) => splitlines(&text.replace(';', "\n"))
             .into_iter()
             .map(Py::Str)
             .collect(),
         Py::List(items) => items.clone(),
-        _ => return Ok(None),
+        _ => {
+            return Ok(Err(
+                "consent workspaces is a list of absolute directories".to_owned()
+            ));
+        }
+    };
+    let roots = if owner_roots {
+        protected_roots(flavour)?
+    } else {
+        Vec::new()
     };
     let mut out: Vec<String> = Vec::new();
     for item in items {
@@ -313,14 +327,25 @@ fn workspaces(flavour: Flavour, raw: &Py) -> Result<Option<Vec<String>>, OpError
         }
         let p = flavour.normpath(stripped.trim_matches('"'));
         if !flavour.isabs(&p) || !hostpath::isdir(&p) {
-            return Ok(None);
+            return Ok(Err(format!(
+                "a workspace is an existing absolute directory: {}",
+                crate::governance::records::repr_of(&Py::str(p.as_str()))
+            )));
         }
-        if is_secret(&p) {
-            return Ok(None);
+        let mut held = is_secret(&p);
+        for root in &roots {
+            held = held || hostpath::inside(flavour, &p, root)? || hostpath::inside(flavour, root, &p)?;
+        }
+        if held {
+            return Ok(Err(format!(
+                "{} holds a Brain, MARS's data or credentials, so it cannot be a workspace",
+                crate::governance::records::repr_of(&Py::str(p.as_str()))
+            )));
         }
         let (_, rest) = flavour.splitdrive(&p);
-        if rest.is_empty() || rest == "/" || rest == flavour.sep().to_string() {
-            return Ok(None);
+        let whole = rest.is_empty() || rest == "/" || rest == flavour.sep().to_string();
+        if whole {
+            return Ok(Err(not_a_workspace(&p)));
         }
         if flavour == Flavour::Nt && hostpath::WINDOWS_UNVERIFIED_FORWARD && !p.is_ascii() {
             return Err(python_says(
@@ -328,54 +353,91 @@ fn workspaces(flavour: Flavour, raw: &Py) -> Result<Option<Vec<String>>, OpError
             ));
         }
         if flavour.normcase(&p) == hostpath::home(flavour)? {
-            return Ok(None);
+            return Ok(Err(not_a_workspace(&p)));
         }
         if !out.contains(&p) {
             out.push(p);
         }
     }
-    Ok(Some(out))
+    Ok(Ok(out))
 }
 
-/// `consent_value(raw, roots=[])`.
-fn consent_value(flavour: Flavour, raw: &Py) -> Result<Said, OpError> {
+fn not_a_workspace(p: &str) -> String {
+    format!(
+        "{} is a whole drive or the home directory, not a workspace",
+        crate::governance::records::repr_of(&Py::str(p))
+    )
+}
+
+/// `consent_value(raw, roots=[])` (`owner_roots` false) or `consent_value(raw)` (true: the
+/// workspaces are also refused where they hold or lie in a protected root).
+fn consent_value(flavour: Flavour, raw: &Py, owner_roots: bool) -> Result<Said, OpError> {
+    let repr = crate::governance::records::repr_of;
     let raw = match raw {
         Py::None => return Ok(Said::Valid(None)),
         Py::Str(mode) if mode == ASK => return Ok(Said::Valid(None)),
         Py::Str(mode) => dict([("mode", Py::str(mode.as_str()))]),
         Py::Dict(_) => raw.clone(),
-        _ => return Ok(Said::Invalid),
+        _ => {
+            return Ok(Said::Invalid(
+                "consent is {\"mode\": \"ask\"|\"task\"|\"deny\"|\"all\", \"workspaces\": [...], \"categories\": [...]}"
+                    .to_owned(),
+            ));
+        }
     };
     let mode = match raw.get("mode") {
         None => TASK,
         Some(said) => match mode_of(said) {
             Some(mode) => mode,
-            None => return Ok(Said::Invalid),
+            None => {
+                return Ok(Said::Invalid(format!(
+                    "consent mode is \"ask\", \"task\", \"deny\" or \"all\", not {}",
+                    repr(said)
+                )));
+            }
         },
     };
-    let Some(workspaces) = workspaces(flavour, get(&raw, "workspaces"))? else {
-        return Ok(Said::Invalid);
+    let workspaces = match workspaces(flavour, get(&raw, "workspaces"), owner_roots)? {
+        Ok(workspaces) => workspaces,
+        Err(said) => return Ok(Said::Invalid(said)),
     };
     let categories = match get(&raw, "categories") {
         Py::None => defaults(),
         Py::List(cats) => {
+            if !cats.iter().all(|cat| matches!(cat, Py::Str(_))) {
+                return Ok(Said::Invalid("consent categories is a list of names".to_owned()));
+            }
+            let bad: Vec<Py> = cats
+                .iter()
+                .filter(|cat| {
+                    let name = cat.as_str().unwrap_or_default();
+                    !DEFAULT_CATEGORIES.contains(&name) && !OPTIONAL_CATEGORIES.contains(&name)
+                })
+                .cloned()
+                .collect();
+            if !bad.is_empty() {
+                let all: Vec<&str> = DEFAULT_CATEGORIES
+                    .iter()
+                    .chain(OPTIONAL_CATEGORIES.iter())
+                    .copied()
+                    .collect();
+                return Ok(Said::Invalid(format!(
+                    "unknown consent categories {}; they are {}",
+                    repr(&Py::List(bad)),
+                    all.join(", ")
+                )));
+            }
             let mut out: Vec<Py> = Vec::new();
             for cat in cats {
-                let Py::Str(name) = cat else {
-                    return Ok(Said::Invalid);
-                };
-                if !DEFAULT_CATEGORIES.contains(&name.as_str())
-                    && !OPTIONAL_CATEGORIES.contains(&name.as_str())
-                {
-                    return Ok(Said::Invalid);
-                }
                 if !out.contains(cat) {
                     out.push(cat.clone());
                 }
             }
             out
         }
-        _ => return Ok(Said::Invalid),
+        _ => {
+            return Ok(Said::Invalid("consent categories is a list of names".to_owned()));
+        }
     };
     if mode == ASK && workspaces.is_empty() && categories == defaults() {
         return Ok(Said::Valid(None));
@@ -385,6 +447,16 @@ fn consent_value(flavour: Flavour, raw: &Py) -> Result<Said, OpError> {
         workspaces,
         categories,
     })))
+}
+
+/// What the owner's consent is as a run's route records it, `consent_value(raw)` with the
+/// protected roots: the fields, `None` for the default (nothing is stored), or the `ValueError`.
+pub fn owner_value(raw: &Py) -> Result<Result<Option<Py>, String>, OpError> {
+    Ok(match consent_value(hostpath::host(), raw, true)? {
+        Said::Valid(None) => Ok(None),
+        Said::Valid(Some(said)) => Ok(Some(dict(said.fields()))),
+        Said::Invalid(why) => Err(why),
+    })
 }
 
 /// `operations.protected_roots()`: Brains, MARS's data and credential stores, as named.
@@ -444,8 +516,8 @@ fn protected_roots(flavour: Flavour) -> Result<Vec<String>, OpError> {
 /// unknown mode or category, or a workspace that isn't an existing directory a task may have.
 pub fn stated(raw: &Py) -> Result<Option<Py>, OpError> {
     let flavour = hostpath::host();
-    let said = match consent_value(flavour, raw)? {
-        Said::Invalid => return Ok(None),
+    let said = match consent_value(flavour, raw, false)? {
+        Said::Invalid(_) => return Ok(None),
         Said::Valid(None) => return Ok(Some(dict([("mode", Py::str(ASK))]))),
         Said::Valid(Some(said)) => said,
     };
@@ -466,7 +538,7 @@ pub fn stated(raw: &Py) -> Result<Option<Py>, OpError> {
 
 /// `said or {"mode": "ask"}`, of a consent the owner handed on.
 fn handed(flavour: Flavour, raw: &Py) -> Result<Consent, OpError> {
-    Ok(match consent_value(flavour, raw)? {
+    Ok(match consent_value(flavour, raw, false)? {
         Said::Valid(Some(said)) => said,
         _ => Consent::ask(),
     })
@@ -701,9 +773,9 @@ fn of_request(
         let raw = get(&detail, "consent");
         let mut here = match raw {
             Py::None => None,
-            raw => match consent_value(flavour, raw)? {
+            raw => match consent_value(flavour, raw, false)? {
                 Said::Valid(said) => said,
-                Said::Invalid => None,
+                Said::Invalid(_) => None,
             },
         };
         if here.is_none() && !matches!(raw, Py::None) && eff.is_some() {

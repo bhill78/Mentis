@@ -40,6 +40,7 @@ mod pyurl;
 mod review_writes;
 pub mod add_participant;
 pub mod route_table;
+pub mod run_consent;
 pub mod session_grant;
 pub mod session_work;
 pub mod governance_writes;

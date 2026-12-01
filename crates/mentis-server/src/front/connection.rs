@@ -396,6 +396,14 @@ async fn request(
         };
     }
 
+    if method == "GET"
+        && shared.native_dispatch()
+        && let Some(run) = super::dispatch::consent_run(&path)
+    {
+        let answer = super::dispatch::answer_consent_read(run, shared).await;
+        return (give(client, answer).await, "native-consent".into());
+    }
+
     if method == "POST" && shared.native_dispatch() && super::dispatch::control_path(&path) {
         if let Some(why) = owner::origin_refusal(
             &head,
