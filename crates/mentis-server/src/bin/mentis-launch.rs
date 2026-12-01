@@ -23,8 +23,8 @@ use std::process::{Child, Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
 use mentis_server::launch::{
-    DRAIN_LIMIT, EXIT_REFUSED, LaunchState, SECRET_BYTES, SECRET_ENV, SECRET_HEADER, STATE_FORMAT,
-    STOP_PATH, Started, StartedWith, default_private_port,
+    CODE_ENV, DRAIN_LIMIT, EXIT_REFUSED, LaunchState, SECRET_BYTES, SECRET_ENV, SECRET_HEADER,
+    STATE_FORMAT, STOP_PATH, Started, StartedWith, default_private_port,
 };
 use mentis_server::logs::{MOST_LOG_BYTES, OLD_LOGS_KEPT, Rotating, pipe, pipe_echo};
 use serde::{Deserialize, Serialize};
@@ -1080,7 +1080,7 @@ fn start_front(
         front,
         &front_args(brain, host, port, upstream, remembered),
         None,
-        &[(SECRET_ENV, secret)],
+        &[(SECRET_ENV, secret), (CODE_ENV, remembered.code.as_str())],
         &run_dir.join("front.log"),
         attached,
     )?;

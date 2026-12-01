@@ -8,6 +8,15 @@ mod facts;
 pub mod history;
 pub mod ladder;
 pub(crate) mod records;
+
+/// `ladder.adoption_status(corpus, eid)`: where this entry is on the ladder, read now.
+pub fn adoption_status_of(
+    scope: &mut dyn mentis_record::ReadScope,
+    id: &str,
+) -> Result<&'static str, crate::OpError> {
+    let mut rec = records::Records::new(scope);
+    facts::adoption_status(&mut rec, id)
+}
 pub mod suitability;
 mod summaries;
 

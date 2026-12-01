@@ -11,7 +11,9 @@ mod contribute;
 mod decisions;
 mod fills;
 pub mod front;
+pub mod git_read;
 pub mod handlers;
+mod inspect;
 mod inputs;
 mod ladder_writes;
 pub mod message_context;
@@ -63,6 +65,7 @@ pub mod source_service;
 pub mod source_sweep;
 pub mod source_write;
 pub mod turns;
+pub mod work_api;
 pub mod work_items;
 pub mod work_overview_op;
 pub mod work_stage;
@@ -132,6 +135,7 @@ pub const HANDLERS: &[&str] = &[
     "activity",
     "capacity",
     "owed",
+    "work",
     "source-plan",
     "source-sweep",
     "source-revise-sweep",

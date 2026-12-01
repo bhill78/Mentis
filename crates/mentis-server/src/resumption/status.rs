@@ -746,6 +746,11 @@ pub(crate) fn full_states(
             .into_iter()
             .map(|s| (s.expectation.clone(), s))
             .collect()),
+        // A READ THAT FAILED (the scope ran out, SQLite) is the read's failure, as every other read
+        // through this `Rec` says it: a kept build reads an item whose scope ran out again alone.
+        Err(mentis_ops::OpError::Record(e)) => Err(crate::artifacts::Stop::Write(
+            mentis_record::write::WriteError::Refused { detail: e.to_string() },
+        )),
         Err(_) => fwd("an expectation state this does not word"),
     }
 }

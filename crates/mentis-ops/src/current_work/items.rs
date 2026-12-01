@@ -12,6 +12,9 @@
 //! **Time.** An item whose stage may move with no write (a resumption still inside its grace,
 //! `stage.RESUME_GRACE_S`) carries when that ends ([`Projected::due`]); the next pass after it
 //! projects the item again, once.
+//!
+//! **Git.** A merge or a deploy writes nothing to the record: an item whose stage asked git
+//! ([`Projected::git`]) is projected again every [`GIT_S`] (`current_work.GIT_S`).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -35,16 +38,42 @@ pub struct Projected {
     /// A run in its tree that no end names (`_project`'s `rt`): what this process observes of runs
     /// can move it with no write.
     pub moves: bool,
+    /// Its stage asked git (`ctx.git_used`).
+    pub git: bool,
+    /// The trunk and every act under it (`[act, *ctx.descendants(act)]`, the model's `below`), as
+    /// much of each as a scoped read asks (`_in_scope`, `_left_out_unseen`).
+    pub scope: Vec<Below>,
 }
+
+/// One act of a trunk's tree, as the `active_since` ledger reads it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Below {
+    pub id: String,
+    pub act: String,
+    /// `a.get("at") or 0`.
+    pub at: f64,
+    pub caused_by: Option<String>,
+    /// `a["about"][0]` when `about` is a non-empty list of ids.
+    pub about0: Option<String>,
+    /// A request's `detail.returns_to` is set.
+    pub returns_to: bool,
+    /// A claim's `detail.no_continuation` is set.
+    pub no_continuation: bool,
+}
+
+/// How often items whose stage asked git are projected again (s).
+pub const GIT_S: f64 = 60.0;
 
 /// What projects the items: the server's, over its own readers.
 pub trait Projector: Send + Sync {
-    /// Each of `trunks` projected at `scope`'s position, at `now`.
+    /// Each of `trunks` projected at `scope`'s position, at `now`, with the pick-ups and carried
+    /// completions as kept to that position.
     fn project(
         &self,
         scope: &mut dyn ReadScope,
         trunks: &[Arc<Act>],
         now: f64,
+        relations: &Arc<super::relations::Relations>,
     ) -> Result<Vec<Projected>, OpError>;
 
     /// The Turns a reply link to `turn` changes the reply counts of: `turn` and every Turn above
@@ -59,6 +88,11 @@ pub trait Projector: Send + Sync {
     /// moves, the items with a run no end names are projected again, and the work a held
     /// execution that came or went names.
     fn observation(&self) -> Option<(String, HashSet<String>)> {
+        None
+    }
+
+    /// `(runtime or {}).get("why_not")` of the observation the items are projected with.
+    fn runtime_why_not(&self) -> Option<String> {
         None
     }
 }
@@ -99,6 +133,15 @@ impl Items {
         self.held
             .values()
             .filter(|p| p.moves)
+            .map(|p| p.id.clone())
+            .collect()
+    }
+
+    /// The items whose stage asked git.
+    pub fn git(&self) -> Vec<String> {
+        self.held
+            .values()
+            .filter(|p| p.git)
             .map(|p| p.id.clone())
             .collect()
     }

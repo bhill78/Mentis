@@ -2,9 +2,11 @@
 //! owner's decision, ready to deploy, deployed, blocked -- or ended with nothing produced. Derived,
 //! never stored, from what the record holds about the trunk and everything under it.
 //!
-//! **Git.** Python reads branch tips and containment from git for work that recorded commits in a
-//! repository (`worktree-committed` under a `worktree-provisioned`). That path is not read here
-//! yet: such work forwards (`Stop::Forward`), every other rule is answered.
+//! **Git.** Work that recorded commits in a repository (`worktree-committed` under a
+//! `worktree-provisioned`) reads branch tips and containment from git: here from the repository's
+//! own files ([`crate::git_read`]), with git's answers and git's words for what it cannot say.
+//! What that reader leaves to git, and a stage that needs the commit this server runs where that
+//! isn't known here ([`StageGit::deployed`]), forwards (`Stop::Forward`).
 //!
 //! `is_review` and `verdict_of` are Python's `re` patterns matched by hand, `re`'s Unicode `\w`,
 //! `\s` and case folding for ASCII letters (the patterns are ASCII); `tests/work_stage_text.rs`
@@ -14,6 +16,49 @@ use mentis_record::pyjson::{self, Py};
 use mentis_record::pyunicode::{is_word, isspace};
 
 use crate::artifacts::{Act, R, fwd};
+use crate::git_read::{Answer, Git};
+
+/// `stage.deployed_commit()`: the commit the server runs, and why not when it can't say.
+pub type Deployed = (Option<String>, Option<String>);
+
+/// One read's questions of git (`stage.Git`, kept on the read's context as `ctx.stage_git`):
+/// tips resolved once a read, the commit the server runs, and whether an item asked git
+/// (`ctx.git_used`, which makes the kept model project it again every `GIT_S`).
+#[derive(Default)]
+pub struct StageGit {
+    pub(crate) git: Git,
+    /// `None`: what this server runs isn't known here; a stage that needs it forwards.
+    pub(crate) deployed: Option<Deployed>,
+    pub(crate) used: bool,
+}
+
+impl StageGit {
+    pub fn new(deployed: Option<Deployed>) -> StageGit {
+        StageGit { git: Git::default(), deployed, used: false }
+    }
+}
+
+/// `sha[:10]`.
+fn short(s: &str) -> String {
+    s.chars().take(10).collect()
+}
+
+/// A recorded commit's `detail.commit`, as text (it is truthy: only such are produced work).
+fn commit_of(a: &Act) -> R<String> {
+    match a.detail_get("commit")? {
+        Some(Py::Str(s)) => Ok(s.clone()),
+        _ => fwd("a recorded commit that isn't text"),
+    }
+}
+
+/// Git's answer, or git's words for what it can't say; what this reader leaves to git forwards.
+fn asked<T>(got: Answer<T>) -> R<Result<T, String>> {
+    match got {
+        Answer::Is(v) => Ok(Ok(v)),
+        Answer::Why(w) => Ok(Err(w)),
+        Answer::Unsure(_) => fwd("a question of git this reader leaves to git"),
+    }
+}
 
 pub(crate) const WORDS_BUILDING: &str = "Building";
 const COMMITTED: &str = "worktree-committed";
@@ -228,8 +273,9 @@ pub(crate) fn stage_of(
     trunk: &Act,
     i: &StageInputs<'_>,
     reads: &mut dyn FnMut(StageRead<'_>) -> R<Option<String>>,
+    sg: &mut StageGit,
 ) -> R<Py> {
-    let mut out = stage(trunk, i, reads)?;
+    let mut out = stage(trunk, i, reads, sg)?;
     if let Some(Py::Dict(fields)) = out.get("stage_evidence").cloned().map(Some).unwrap_or(None) {
         let mut ev = Py::Dict(fields);
         ev.set("worktree", worktree_of(i.everything, &trunk.id));
@@ -242,6 +288,7 @@ fn stage(
     trunk: &Act,
     i: &StageInputs<'_>,
     reads: &mut dyn FnMut(StageRead<'_>) -> R<Option<String>>,
+    sg: &mut StageGit,
 ) -> R<Py> {
     let state = i.state;
     let v = state.get("value").and_then(Py::as_str).unwrap_or("");
@@ -335,19 +382,25 @@ fn stage(
         }
     }
     commits.sort_by(|a, b| key(a).partial_cmp(&key(b)).unwrap_or(std::cmp::Ordering::Equal));
-    if !commits.is_empty() {
-        return fwd("work that recorded commits: its stage reads git");
-    }
-    let mut provisioned: std::collections::HashMap<String, Py> = std::collections::HashMap::new();
+    // the newest produced commit by the record; section 5 narrows it to the newest one the
+    // trunk's branch does not already hold
+    let head: Py = match commits.last() {
+        Some(a) => a.detail_get("commit")?.cloned().unwrap_or(Py::None),
+        None => Py::None,
+    };
+    // each worktree's detail by what it was provisioned under, in the order a dict keeps them
+    let mut provisioned = Provisioned::default();
     let mut prov: Vec<&Act> = i.everything.iter().filter(|a| a.is(PROVISIONED)).collect();
     prov.sort_by(|a, b| key(a).partial_cmp(&key(b)).unwrap_or(std::cmp::Ordering::Equal));
     for a in prov {
-        provisioned.insert(
-            a.caused_by.clone().unwrap_or_default(),
-            a.detail_get("base_commit")?.cloned().unwrap_or(Py::None),
-        );
+        let detail = match &a.detail {
+            Py::Dict(_) => a.detail.clone(),
+            d if !d.truthy() => Py::Dict(Vec::new()),
+            _ => return fwd("an act whose `detail` isn't an object"),
+        };
+        provisioned.insert(a.caused_by.clone(), detail);
     }
-    let reviews = reviews_of(i, &review_ids, &ends_of, &provisioned, reads)?;
+    let reviews = reviews_of(i, &review_ids, &ends_of, &provisioned, &commits, reads)?;
     let review_ev = |rv: Option<&Review>| -> Py {
         match rv {
             None => Py::None,
@@ -365,7 +418,7 @@ fn stage(
             format!("Blocked: {}", clip(&why, 90)),
             source,
             evidence(vec![
-                ("head", Py::None),
+                ("head", head.clone()),
                 ("review", review_ev(rv)),
                 ("blocked", blocked_ev(&why, act.as_deref())),
             ]),
@@ -382,13 +435,13 @@ fn stage(
             "Parked \u{b7} by your decision, where it stopped".into(),
             "computed",
             evidence(vec![
-                ("head", Py::None),
+                ("head", head.clone()),
                 ("blocked", blocked_ev("the owner chose to park it", Some(&parked.id))),
             ]),
         ));
     }
     if v == "failed" && i.owed_n > 0 {
-        return Ok(awaiting_owner(i.owed_n, " \u{b7} its last run failed"));
+        return Ok(awaiting_owner(i.owed_n, " \u{b7} its last run failed", head.clone()));
     }
     if v == "failed" {
         let f = newest(
@@ -453,6 +506,7 @@ fn stage(
     if let Some(latest) = latest
         && !impl_moving
         && !review_moving
+        && !commits.iter().any(|a| key(a) > latest.key)
     {
         let act = latest.act.clone().or_else(|| latest.ended.clone());
         let source = latest.source.clone().unwrap_or_default();
@@ -474,14 +528,23 @@ fn stage(
     }
     // -- 2. the owner's decision --------------------------------------------
     if i.owed_n > 0 {
-        return Ok(awaiting_owner(i.owed_n, ""));
+        return Ok(awaiting_owner(i.owed_n, "", head.clone()));
     }
     // -- 3. building ---------------------------------------------------------
     if impl_moving || v == "waiting-on-decision" {
-        return Ok(building(v));
+        return Ok(building(v, head.clone()));
     }
-    if NOT_STARTED.contains(&v) {
+    if commits.is_empty() && NOT_STARTED.contains(&v) {
         return Ok(not_started(v, i.everything, i.now));
+    }
+    if !commits.is_empty() {
+        return produced(ProducedIn {
+            trunk: &trunk.id,
+            commits: &commits,
+            provisioned: &provisioned,
+            reviews: &reviews,
+            review_moving,
+        }, sg);
     }
     // -- 4. nothing produced ------------------------------------------------
     if review_moving {
@@ -509,7 +572,377 @@ fn stage(
     ))))
 }
 
-fn awaiting_owner(owed_n: usize, tail: &str) -> Py {
+/// What section 5 reads.
+struct ProducedIn<'a> {
+    trunk: &'a str,
+    /// The produced commits, in record order.
+    commits: &'a [&'a Act],
+    provisioned: &'a Provisioned,
+    reviews: &'a [Review],
+    review_moving: bool,
+}
+
+fn review_json(rv: Option<&Review>) -> Py {
+    match rv {
+        None => Py::None,
+        Some(rv) => pyjson::dict([
+            ("expectation", rv.expectation.clone()),
+            ("verdict", Py::opt_str(rv.verdict.as_deref())),
+            ("source", Py::opt_str(rv.source.as_deref())),
+            ("commit", rv.reviewed.clone()),
+        ]),
+    }
+}
+
+fn texts(list: &[String]) -> Py {
+    Py::List(list.iter().map(|s| Py::str(s)).collect())
+}
+
+fn said(r: Option<&str>) -> bool {
+    r.is_some_and(|v| !v.is_empty())
+}
+
+/// `-- 5. produced work`: what is not yet in the trunk's branch must all be merged, deployed and
+/// covered by a PASS; the head is the newest of it. Git read from the repository's files.
+fn produced(p: ProducedIn<'_>, sg: &mut StageGit) -> R<Py> {
+    let ProducedIn {
+        trunk,
+        commits,
+        provisioned,
+        reviews,
+        review_moving,
+    } = p;
+    fn say(why: String) -> R<Py> {
+        Ok(unknown(Some(&why)))
+    }
+    let newest_commit = *commits.last().expect("produced work has a commit");
+    // `provisioned.get(trunk) or provisioned.get(head's cause) or next(iter(values), None)`
+    let info = [
+        provisioned.get(Some(trunk)),
+        provisioned.get(newest_commit.caused_by.as_deref()),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|d| d.truthy())
+    .or(provisioned.values().next());
+    let repo = match field(info, "repo") {
+        Some(Py::Str(r)) if !r.is_empty() => r.clone(),
+        Some(r) if r.truthy() => return fwd("a repository that isn't text"),
+        _ => {
+            return say(
+                "commits are recorded, and no worktree under it says which repository holds them"
+                    .into(),
+            );
+        }
+    };
+    sg.used = true;
+    // each branch's commits in record order, and its newest, by what they were committed under
+    let mut branch_of: Vec<(Option<&str>, Vec<String>)> = Vec::new();
+    let mut newest_of: Vec<(Option<&str>, &Act)> = Vec::new();
+    for c in commits {
+        let under = c.caused_by.as_deref();
+        let sha = commit_of(c)?;
+        match branch_of.iter_mut().find(|(k, _)| *k == under) {
+            Some(row) => row.1.push(sha),
+            None => branch_of.push((under, vec![sha])),
+        }
+        match newest_of.iter_mut().find(|(k, _)| *k == under) {
+            Some(row) => row.1 = *c,
+            None => newest_of.push((under, *c)),
+        }
+    }
+    let mut every_tip: Vec<&Act> = newest_of.iter().map(|(_, a)| *a).collect();
+    every_tip.sort_by(|a, b| key(a).partial_cmp(&key(b)).unwrap_or(std::cmp::Ordering::Equal));
+    let mut open_tips = every_tip.clone();
+    if let Some(trunk_tip) = newest_of
+        .iter()
+        .find(|(k, _)| *k == Some(trunk))
+        .map(|(_, a)| *a)
+    {
+        let t = commit_of(trunk_tip)?;
+        let mut kept = Vec::new();
+        for c in open_tips {
+            if std::ptr::eq(c, trunk_tip) {
+                kept.push(c);
+                continue;
+            }
+            let sha = commit_of(c)?;
+            match asked(sg.git.contains(&repo, &t, &sha))? {
+                Ok(true) => {}
+                Ok(false) => kept.push(c),
+                Err(why) => {
+                    return say(format!(
+                        "git could not say whether {} is in {}: {why}",
+                        short(&sha),
+                        short(&t)
+                    ));
+                }
+            }
+        }
+        open_tips = kept;
+    }
+    if open_tips.len() > 1 {
+        let shas: Vec<String> = open_tips.iter().map(|c| commit_of(c)).collect::<R<_>>()?;
+        let mut kept = Vec::new();
+        for (c, sha) in open_tips.iter().zip(&shas) {
+            let mut held = false;
+            for o in &shas {
+                if o == sha {
+                    continue;
+                }
+                match asked(sg.git.contains(&repo, o, sha))? {
+                    Ok(true) => {
+                        held = true;
+                        break;
+                    }
+                    Ok(false) => {}
+                    Err(why) => {
+                        return say(format!(
+                            "git could not say whether {} is in {}: {why}",
+                            short(sha),
+                            short(o)
+                        ));
+                    }
+                }
+            }
+            if !held {
+                kept.push(*c);
+            }
+        }
+        if !kept.is_empty() {
+            open_tips = kept;
+        }
+    }
+    // the integration target: the first worktree's that isn't a `mentis/` branch, else main
+    let mut target = None;
+    for d in std::iter::once(provisioned.get(Some(trunk)))
+        .chain(provisioned.values().map(Some))
+        .flatten()
+        .filter(|d| d.truthy())
+    {
+        match d.get("integration_target") {
+            Some(Py::Str(t)) if !t.is_empty() && !t.starts_with("mentis/") => {
+                target = Some(t.clone());
+                break;
+            }
+            Some(t) if t.truthy() && !matches!(t, Py::Str(_)) => {
+                return fwd("an integration target that isn't text");
+            }
+            _ => {}
+        }
+    }
+    let target = target.unwrap_or_else(|| "main".to_owned());
+    let tip = match asked(sg.git.tip(&repo, &target))? {
+        Ok(tip) => tip,
+        Err(why) => return say(format!("git could not say where {target} is: {why}")),
+    };
+    let mut in_target: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+    for c in &every_tip {
+        let t = commit_of(c)?;
+        match asked(sg.git.contains(&repo, &tip, &t))? {
+            Ok(b) => {
+                in_target.insert(t, b);
+            }
+            Err(why) => {
+                return say(format!(
+                    "git could not say whether {} is in {target}: {why}",
+                    short(&t)
+                ));
+            }
+        }
+    }
+    let held_in = |c: &&Act| -> R<bool> {
+        Ok(in_target.get(&commit_of(c)?).copied().unwrap_or(false))
+    };
+    // SUPERSEDED: an open tip committed before the newest tip of this tree already in the
+    // target -- a competing branch that lost. Listed, never waited on.
+    let mut newest_in: Option<&Act> = None;
+    for c in &every_tip {
+        if held_in(c)? && newest_in.is_none_or(|n| key(c) > key(n)) {
+            newest_in = Some(*c);
+        }
+    }
+    let mut superseded: Vec<&Act> = Vec::new();
+    let mut live: Vec<&Act> = Vec::new();
+    for c in &open_tips {
+        let lost = match newest_in {
+            Some(n) => !held_in(c)? && key(c) < key(n),
+            None => false,
+        };
+        if lost {
+            superseded.push(*c);
+        } else {
+            live.push(*c);
+        }
+    }
+    let Some(head_act) = live
+        .iter()
+        .copied()
+        .reduce(|a, b| if key(b) > key(a) { b } else { a })
+    else {
+        return fwd("every open tip superseded (Python's max() of nothing)");
+    };
+    let head = commit_of(head_act)?;
+    let mut tips: Vec<String> = Vec::new();
+    for c in &live {
+        let t = commit_of(c)?;
+        if !tips.contains(&t) {
+            tips.push(t);
+        }
+    }
+    let unmerged: Vec<String> = tips
+        .iter()
+        .filter(|t| !in_target.get(*t).copied().unwrap_or(false))
+        .cloned()
+        .collect();
+    let merged = unmerged.is_empty();
+    let Some((dep, why_dep)) = sg.deployed.clone() else {
+        return fwd("the commit this server runs isn't known here");
+    };
+    let dep_said = said(dep.as_deref());
+    let mut undeployed: Vec<String> = Vec::new();
+    let mut deployed = None;
+    if let Some(d) = dep.as_deref().filter(|d| !d.is_empty()) {
+        for t in &tips {
+            let got = match asked(sg.git.contains(&repo, d, t))? {
+                Ok(b) => b,
+                Err(why) => {
+                    let low = why.to_lowercase();
+                    if !why.is_empty() && !low.contains("bad") && !low.contains("unknown revision")
+                    {
+                        return say(format!(
+                            "git could not say whether {} is deployed: {why}",
+                            short(t)
+                        ));
+                    }
+                    false
+                }
+            };
+            if !got {
+                undeployed.push(t.clone());
+            }
+        }
+        deployed = Some(undeployed.is_empty());
+    }
+    // a PASS covers a commit: the same one, one later on its branch, else by git
+    let git = &mut sg.git;
+    let mut covers = |rv: &&Review, c: &str| -> R<bool> {
+        let r = match &rv.reviewed {
+            r if !r.truthy() => return Ok(false),
+            Py::Str(r) => r.clone(),
+            _ => return fwd("a reviewed commit that isn't text"),
+        };
+        if r == c {
+            return Ok(true);
+        }
+        for (_, line) in &branch_of {
+            let ri = line.iter().position(|x| *x == r);
+            let ci = line.iter().position(|x| x == c);
+            if let (Some(ri), Some(ci)) = (ri, ci) {
+                return Ok(ri >= ci);
+            }
+        }
+        Ok(asked(git.contains(&repo, &r, c))?.unwrap_or(false))
+    };
+    let passes: Vec<&Review> = reviews
+        .iter()
+        .filter(|r| r.verdict.as_deref() == Some("pass"))
+        .collect();
+    let mut covering: Option<&Review> = None;
+    for r in passes.iter().rev() {
+        if covers(r, head.as_str())? {
+            covering = Some(*r);
+            break;
+        }
+    }
+    if covering.is_some() {
+        'tips: for t in &tips {
+            for r in &passes {
+                if covers(r, t.as_str())? {
+                    continue 'tips;
+                }
+            }
+            covering = None;
+            break;
+        }
+    }
+    let superseded_tips: Vec<Py> = superseded
+        .iter()
+        .map(|c| commit_of(c).map(Py::Str))
+        .collect::<R<_>>()?;
+    let ev = evidence(vec![
+        ("head", Py::str(&head)),
+        ("merged", Py::Bool(merged)),
+        ("deployed_commit", Py::opt_str(dep.as_deref())),
+        ("target", Py::str(&target)),
+        (
+            "deployed_why",
+            if dep_said {
+                Py::None
+            } else {
+                Py::opt_str(why_dep.as_deref())
+            },
+        ),
+        ("unmerged_tips", texts(&unmerged)),
+        (
+            "undeployed_tips",
+            if dep_said { texts(&undeployed) } else { Py::None },
+        ),
+        ("superseded_tips", Py::List(superseded_tips)),
+        ("review", review_json(covering.or(reviews.last()))),
+    ]);
+    if deployed == Some(true) {
+        let src = match covering {
+            Some(c) => c.source.clone().unwrap_or_default(),
+            None => "computed".into(),
+        };
+        let words = format!(
+            "Deployed{}",
+            if covering.is_some() { "" } else { " \u{b7} not reviewed" }
+        );
+        return Ok(result("deployed", words, &src, ev));
+    }
+    if let Some(c) = covering {
+        let mut words = if merged {
+            "Ready to deploy \u{b7} merged, not deployed".to_owned()
+        } else {
+            "Ready to deploy \u{b7} reviewed, not merged".to_owned()
+        };
+        if dep.is_none() {
+            words.push_str(" (what is deployed is unknown)");
+        }
+        let src = c.source.clone().unwrap_or_default();
+        return Ok(result("ready_to_deploy", words, &src, ev));
+    }
+    let src_rv = reviews
+        .last()
+        .and_then(|r| r.source.clone())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "computed".into());
+    let words = if review_moving {
+        "Awaiting review \u{b7} in review".to_owned()
+    } else if reviews
+        .iter()
+        .any(|r| r.ended.is_none() && !said(r.verdict.as_deref()))
+    {
+        "Awaiting review \u{b7} review delegated, not yet run".to_owned()
+    } else {
+        // NOBODY HAS IT: no run, no review pending, no PASS covering the head
+        let why = match reviews.last() {
+            Some(last) if last.ended.is_some() && !said(last.verdict.as_deref()) => {
+                "last review stated no verdict; nobody is working on it"
+            }
+            _ if reviews.iter().any(|r| said(r.verdict.as_deref())) => {
+                "repaired after a review; re-review not started"
+            }
+            _ => "built, not reviewed; nobody is working on it",
+        };
+        return Ok(result("parked", format!("Parked \u{b7} {why}"), &src_rv, ev));
+    };
+    Ok(result("awaiting_review", words, &src_rv, ev))
+}
+
+fn awaiting_owner(owed_n: usize, tail: &str, head: Py) -> Py {
     let open = if owed_n > 1 {
         format!(" \u{b7} {owed_n} open")
     } else {
@@ -519,11 +952,11 @@ fn awaiting_owner(owed_n: usize, tail: &str) -> Py {
         "awaiting_owner",
         format!("Needs your decision{open}{tail}"),
         "computed",
-        evidence(vec![]),
+        evidence(vec![("head", head)]),
     )
 }
 
-fn building(v: &str) -> Py {
+fn building(v: &str, head: Py) -> Py {
     result(
         "building",
         format!(
@@ -535,7 +968,7 @@ fn building(v: &str) -> Py {
             }
         ),
         "computed",
-        evidence(vec![]),
+        evidence(vec![("head", head)]),
     )
 }
 
@@ -556,7 +989,7 @@ fn plain(state: &Py, v: &str, i: &StageInputs<'_>, trunk: &str) -> R<Py> {
         ));
     }
     if v == "failed" && i.owed_n > 0 {
-        return Ok(awaiting_owner(i.owed_n, " \u{b7} its last run failed"));
+        return Ok(awaiting_owner(i.owed_n, " \u{b7} its last run failed", Py::None));
     }
     if v == "failed" {
         let mut fails: Vec<&Act> = i.everything.iter().filter(|a| a.is(FAILED)).collect();
@@ -596,14 +1029,14 @@ fn plain(state: &Py, v: &str, i: &StageInputs<'_>, trunk: &str) -> R<Py> {
         ));
     }
     if i.owed_n > 0 {
-        return Ok(awaiting_owner(i.owed_n, ""));
+        return Ok(awaiting_owner(i.owed_n, "", Py::None));
     }
     if RUNNING.contains(&v)
         || (v == "started-no-end" && i.seen == Some("live"))
         || (v == "waiting-on-work" && i.awaits == Some("moving"))
         || v == "waiting-on-decision"
     {
-        return Ok(building(v));
+        return Ok(building(v, Py::None));
     }
     if NOT_STARTED.contains(&v) {
         return Ok(not_started(v, i.everything, i.now));
@@ -634,6 +1067,35 @@ struct Review {
     ended: Option<String>,
     act: Option<String>,
     lacks: Vec<String>,
+    /// `_key`: where it sorts (its last end, else the request; a recorded verdict's act).
+    key: (i64, f64),
+}
+
+/// `provisioned`: each `worktree-provisioned` detail by what it was provisioned under (a `dict`
+/// keyed by `caused_by`, None a key of its own), in the order the dict keeps them.
+#[derive(Default)]
+struct Provisioned(Vec<(Option<String>, Py)>);
+
+impl Provisioned {
+    fn insert(&mut self, under: Option<String>, detail: Py) {
+        match self.0.iter_mut().find(|(k, _)| *k == under) {
+            Some(row) => row.1 = detail,
+            None => self.0.push((under, detail)),
+        }
+    }
+
+    fn get(&self, under: Option<&str>) -> Option<&Py> {
+        self.0.iter().find(|(k, _)| k.as_deref() == under).map(|(_, d)| d)
+    }
+
+    fn values(&self) -> impl Iterator<Item = &Py> {
+        self.0.iter().map(|(_, d)| d)
+    }
+}
+
+/// `(d or {}).get(key)` of a detail.
+fn field<'a>(d: Option<&'a Py>, key: &str) -> Option<&'a Py> {
+    d.filter(|d| d.truthy()).and_then(|d| d.get(key))
 }
 
 /// Each review child's verdict from its answer, then every `review-verdict` recorded, in order.
@@ -641,10 +1103,11 @@ fn reviews_of(
     i: &StageInputs<'_>,
     review_ids: &[&str],
     ends_of: &std::collections::HashMap<String, Vec<&Act>>,
-    provisioned: &std::collections::HashMap<String, Py>,
+    provisioned: &Provisioned,
+    commits: &[&Act],
     reads: &mut dyn FnMut(StageRead<'_>) -> R<Option<String>>,
 ) -> R<Vec<Review>> {
-    // with no commit recorded, what a review reviewed is its worktree's base commit, if any
+    // what a review reviewed: its worktree's base commit, else the newest commit before it
     let mut rows: Vec<(Review, (i64, f64))> = Vec::new();
     for r in i.children.iter().filter(|c| review_ids.contains(&c.id.as_str())) {
         let ends = ends_of.get(&r.id).map(Vec::as_slice).unwrap_or_default();
@@ -672,16 +1135,19 @@ fn reviews_of(
         rows.push((
             Review {
                 expectation: Py::str(&r.id),
-                reviewed: provisioned
-                    .get(&r.id)
-                    .filter(|b| b.truthy())
-                    .cloned()
-                    .unwrap_or(Py::None),
+                reviewed: match field(provisioned.get(Some(r.id.as_str())), "base_commit") {
+                    Some(b) if b.truthy() => b.clone(),
+                    _ => match commits.iter().rev().find(|a| key(a) < key(r)) {
+                        Some(a) => a.detail_get("commit")?.cloned().unwrap_or(Py::None),
+                        None => Py::None,
+                    },
+                },
                 verdict: verdict.map(str::to_owned),
                 source,
                 ended: last.map(|l| l.id.clone()),
                 act: None,
                 lacks: Vec::new(),
+                key: k,
             },
             k,
         ));
@@ -733,13 +1199,20 @@ fn reviews_of(
                     ended: None,
                     act: Some(a.id.clone()),
                     lacks,
+                    key: key(a),
                 },
                 key(a),
             )),
         }
     }
     rows.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
-    Ok(rows.into_iter().map(|(r, _)| r).collect())
+    Ok(rows
+        .into_iter()
+        .map(|(mut r, k)| {
+            r.key = k;
+            r
+        })
+        .collect())
 }
 
 // -- the review and verdict patterns, as `re` matches them -----------------------------------------

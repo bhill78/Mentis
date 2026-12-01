@@ -587,7 +587,17 @@ fn owed_on(reader: &dyn RecordReader, conversation: &str) {
 /// record's tail, and `GET /api/owed`'s wording for one participant. What each cost is printed.
 fn current_work_on(reader: &dyn RecordReader, root: &Path, participant: &str) {
     let kept = mentis_ops::current_work::CurrentWork::new();
-    kept.set_projector(mentis_server::work_items::KeptItems::new(root.to_path_buf()));
+    // observing an empty run feed, so no item is left to Python for a run no end names and every
+    // read `/api/work` makes is traced
+    let observe: mentis_server::work_items::Observer = std::sync::Arc::new(|| {
+        mentis_server::work_items::observed_from_json(
+            &serde_json::json!({"runs": {}, "instances": {}, "why_not": null}),
+        )
+    });
+    let items = mentis_server::work_items::KeptItems::observing(root.to_path_buf(), observe);
+    // what the server runs, as a server that is no checkout says it
+    items.set_deployed((None, Some("an installed build, not a checkout".into())));
+    kept.set_projector(items);
     let started = std::time::Instant::now();
     kept.refresh(reader).expect("the kept current work builds on the Brain copy");
     let built = started.elapsed();
@@ -602,6 +612,18 @@ fn current_work_on(reader: &dyn RecordReader, root: &Path, participant: &str) {
         (m.items.len(), python)
     });
     println!("current work: {items} items ({by_python} Python's) built with the obligations");
+    let why: std::collections::BTreeMap<String, usize> = kept.with(|m| {
+        let mut out = std::collections::BTreeMap::new();
+        for t in m.unwrap().trunks.ids() {
+            if let Some(Err(e)) = m.unwrap().items.get(&t).map(|p| &p.item) {
+                *out.entry(e.clone()).or_insert(0) += 1;
+            }
+        }
+        out
+    });
+    for (e, n) in &why {
+        println!("  Python's: {n} x {e:.160}");
+    }
     let op = mentis_server::work_overview_op::read(&serde_json::Map::new(), reader, &kept, root);
     println!(
         "work_overview over the whole Brain: {}",
@@ -610,6 +632,31 @@ fn current_work_on(reader: &dyn RecordReader, root: &Path, participant: &str) {
             _ => "forwarded".into(),
         }
     );
+    // and a Conversation all of whose work is worded here, the one with the most of it
+    let busiest: Option<String> = kept.with(|m| {
+        let m = m.unwrap();
+        let mut by: std::collections::BTreeMap<String, (usize, bool)> = Default::default();
+        for t in m.trunks.in_order() {
+            if let Some(c) = &t.conversation {
+                let e = by.entry(c.clone()).or_default();
+                e.0 += 1;
+                e.1 |= m.items.get(&t.id).is_none_or(|p| p.item.is_err());
+            }
+        }
+        by.into_iter().filter(|(_, (_, odd))| !odd).max_by_key(|(_, (n, _))| *n).map(|(c, _)| c)
+    });
+    let scoped = busiest.map(|c| format!("conversation={c}")).unwrap_or_default();
+    let scoped_ledger = format!("{scoped}&active_since=2026-11-01T00:00:00Z");
+    for query in ["", "limit=5", "active_since=2026-11-20T00:00:00Z", &scoped, &scoped_ledger] {
+        let got = mentis_server::handlers::work::work_json(reader, &kept, root, query);
+        println!(
+            "/api/work?{query}: {}",
+            match got {
+                Some(body) => format!("answered, {} bytes", body.len()),
+                None => "forwarded".into(),
+            }
+        );
+    }
     kept.refresh(reader).expect("and is brought up to date");
     let rows = kept
         .with(|model| model.unwrap().obligations.owed(Some(participant), None))
