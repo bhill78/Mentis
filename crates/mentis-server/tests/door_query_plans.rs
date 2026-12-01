@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use mentis_ops::window::Window;
 use mentis_record::{Brain, BrainOpener, Flow, Param, ReadClass, RecordReader};
-use mentis_server::{object_worker_reads, worker_reads};
+use mentis_server::{object_worker_reads, source_reads, worker_reads};
 use serde_json::{Map, Value, json};
 
 const CHAINED: [&str; 3] = ["entry", "operational", "delivery"];
@@ -663,6 +663,22 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
         ),
         ("governed", args(json!({}))),
         ("governed", args(json!({"kind": "rule", "q": "test"}))),
+        ("sources", args(json!({}))),
+        ("sources", args(json!({"q": "release", "limit": 5}))),
+        (
+            "source_history",
+            args(json!({"collection": "col-none", "path": "a.md"})),
+        ),
+        (
+            "source_links",
+            args(json!({"collection": "col-none", "path": "a.md"})),
+        ),
+        ("read_source", args(json!({"ref": &act}))),
+        (
+            "read_source",
+            args(json!({"collection": "col-none", "path": "a.md"})),
+        ),
+        ("search_sources", args(json!({"q": "release"}))),
         ("find", args(json!({"q": "release"}))),
         ("find", args(json!({"q": conversation}))),
         (
@@ -689,6 +705,8 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
                 &window,
                 &object_worker_reads::ReadIdentity::default(),
             )
+        } else if source_reads::MOVED.contains(op) {
+            source_reads::read(op, a, &reader, &window)
         } else {
             worker_reads::read(op, a, &reader, 1_764_340_000.0)
         };
@@ -914,6 +932,11 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     }
     // Source declarations and revisions are bounded to their indexed act families.
     for sql in mentis_server::source_records::STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
+    // The Source worker reads: the same act families, and one source's Admissions through the
+    // partial source index.
+    for sql in mentis_server::source_reads::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
     // A sweep replays only its source's Admissions through the partial source index.

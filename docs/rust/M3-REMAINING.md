@@ -33,12 +33,12 @@ Status has three meanings:
 | `owner_decisions` | Rust read only | `worker_reads::MOVED`. |
 | `capabilities` | Rust read only | `worker_reads::MOVED`. |
 | `brief` | Still Python | Native composition over indexed context; no Python condensation/cache dependency. |
-| `sources` | Still Python | Reuse M6 Source listing primitives through the worker door. |
-| `source_history` | Still Python | Reuse M6 indexed Source history. |
-| `source_links` | Still Python | Reuse M6 indexed Source link reads. |
-| `read_source` | Still Python | Reuse M6 Source content/capability boundary. |
-| `search_sources` | Still Python | Reuse M6 indexed Source search. |
-| `write_source` | Still Python | M2-keyed worker family over the M6 Source writer. |
+| `sources` | Rust read only | `source_reads::MOVED`; collections and one collection's objects. Forwards values Python would coerce or raise on. |
+| `source_history` | Rust read only | `source_reads::MOVED`. |
+| `source_links` | Rust read only | `source_reads::MOVED`; latest and capture-time projections, same-content. Forwards a scope pattern holding `[`. |
+| `read_source` | Rust read only | `source_reads::MOVED`; bytes, text pages and extraction windows. An unstored `pdf-text` key is made by the optional capability host ("not reproducible here" when absent). Forwards a corrupt stored key, and an unstored `pdf-text` identity asked of bytes it doesn't take. |
+| `search_sources` | Rust read only | `source_reads::MOVED`; bounded slices, signed continuations, text and `pdf-text` representations (the optional host makes a missing key; absent = counted "unavailable"). Forwards a continuation this process didn't sign and text holding characters newer than Python's Unicode. |
+| `write_source` | Still Python | M2-keyed worker family. It takes only `web`, `rss-atom` and `web-search` collections; M6 owns natively just `plan` and `sweep` of an existing one under its scope in force (`plan_existing_web`, `sweep_existing_web_because`). A new collection's `preview`/`acquire`, a plan or sweep with a proposed `scope`, and `revise_scope` with connector `options` have no Rust path, for the owner's routes either (`front/source.rs` hands them on). |
 | `record_request` | Rust-owned | `record_request`; `turns` / `session_work`. |
 | `claim_resource` | Rust-owned | `leases`; sessions native. Still forwarded: a Windows path `realpath` would change, a session's lease with no grant known here. |
 | `release_resource` | Rust-owned | `leases`; as `claim_resource`. |

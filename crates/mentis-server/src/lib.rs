@@ -54,6 +54,7 @@ pub mod source_bindings;
 pub mod source_capability;
 pub mod source_extraction;
 pub mod source_filesystem;
+pub mod source_reads;
 pub mod source_records;
 pub mod source_runs;
 pub mod source_service;
