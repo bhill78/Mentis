@@ -4,6 +4,7 @@
 //! while every fact that can change placement, authority, workspace, or execution mode comes from
 //! [`super::admission`] and is fenced again by the durable start.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -35,6 +36,28 @@ pub struct Environment<'a> {
     pub cleanup_timeout: Duration,
     /// True only for the record's explicit resume path, never an inferred retry.
     pub resumed_from: Option<&'a str>,
+}
+
+/// What the caller of a dispatch says beside the request it names (`dispatch_soon`'s
+/// keywords). None of it can change placement, authority, workspace or mode: those are the
+/// record's.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CallerSaid {
+    /// Why the start says it was dispatched.
+    pub because: Option<String>,
+    /// The words the run is told as its task, where they are more than the request's post (what
+    /// the same person already has being carried, a choice's own words).
+    pub work: Option<String>,
+    /// What governing and recorded material is matched against, where it is not those words.
+    pub question: Option<String>,
+}
+
+impl CallerSaid {
+    fn said(value: Option<&String>) -> Option<&str> {
+        value
+            .map(String::as_str)
+            .filter(|words| !words.trim().is_empty())
+    }
 }
 
 pub struct Prepared {
@@ -70,6 +93,18 @@ pub fn compose_timed(
     expectation: impl Into<String>,
     environment: Environment<'_>,
     asked: Asked,
+) -> Result<Prepared, String> {
+    let said = CallerSaid::default();
+    compose_said(writer, expectation, environment, asked, &said)
+}
+
+/// [`compose_timed`], with what the caller says of this dispatch.
+pub fn compose_said(
+    writer: &Writer,
+    expectation: impl Into<String>,
+    environment: Environment<'_>,
+    asked: Asked,
+    said: &CallerSaid,
 ) -> Result<Prepared, String> {
     let composing = now();
     let authored = admission::read(writer, environment.root, expectation)?;
@@ -112,12 +147,19 @@ pub fn compose_timed(
             None,
         ))
     });
-    let mut preference = recorded_default.or(fresh_default);
-    if preference.as_ref().is_some_and(|(runtime, _, _)| {
+    // A RECORDED default that is the reviewed work's runtime has yielded already; a fresh one is
+    // judged first, and yields only if it could have bound (`resolve_runtime`, `yield_to_review`).
+    let yields = |runtime: &String| {
         authored.review_default_yields && authored.avoid_runtime.as_ref() == Some(runtime)
-    }) {
-        preference = None;
-    }
+    };
+    let recorded_yields = recorded_default
+        .as_ref()
+        .is_some_and(|(runtime, _, _)| yields(runtime));
+    let preference = if recorded_yields {
+        None
+    } else {
+        recorded_default.or(fresh_default)
+    };
     let fixed_runtime = if authored.runtime_source.as_deref() == Some("participant-default") {
         None
     } else {
@@ -155,11 +197,18 @@ pub fn compose_timed(
             request: authored.expectation.clone(),
             execution,
             runtime: String::new(),
-            // Python's own words for a start nobody gave another reason for (`dispatch._started`).
-            because: match (authored.restarted.as_ref(), authored.resume_words.as_ref()) {
-                (Some(restarted), _) => restarted.because.clone(),
-                (None, Some(resumed)) => resumed.because.clone(),
-                (None, None) => "this work was dispatched here".into(),
+            // Why the caller says it dispatches this; else what the record says of a restart or
+            // a resumption; else Python's own words for a start nobody gave a reason for
+            // (`dispatch._started`).
+            because: match (
+                CallerSaid::said(said.because.as_ref()),
+                authored.restarted.as_ref(),
+                authored.resume_words.as_ref(),
+            ) {
+                (Some(because), _, _) => because.to_owned(),
+                (None, Some(restarted), _) => restarted.because.clone(),
+                (None, None, Some(resumed)) => resumed.because.clone(),
+                (None, None, None) => "this work was dispatched here".into(),
             },
         },
         decision: StartDecision {
@@ -176,7 +225,7 @@ pub fn compose_timed(
             effective_model: None,
             provider: None,
             runtime_chosen_by_caller: fixed_runtime.is_some(),
-            runtime_source: initial_runtime_source,
+            runtime_source: initial_runtime_source.clone(),
             runtime_binding: initial_runtime_binding,
             model_chosen_by_caller: authored.model.is_some(),
             selection_inputs: Py::Dict(Vec::new()),
@@ -223,6 +272,13 @@ pub fn compose_timed(
             auth_holds: authored.auth_holds.clone(),
             exploratory: authored.exploratory,
             prefer: previous.placement.clone(),
+            review: authored.review.then(|| selection::Review {
+                said: authored.review_said.clone(),
+                author: authored.avoid_runtime.clone(),
+                yields: authored.review_default_yields,
+                yielded: yielded_recorded_default,
+                source: initial_runtime_source.clone(),
+            }),
             ..selection::Request::default()
         },
         declared_workspace,
@@ -289,10 +345,28 @@ pub fn compose_timed(
         let _ = record_before_start_failure(writer, &authored, None, "workflow-authority", &because);
         return Err(because);
     }
+    // THE CALLER'S WORDS stand for the request's post on a first run only: a resumed or a
+    // restarted run is told the record's words for that, and a managed exchange its own
+    // question. Admission's facts, and the fence the start re-reads, are untouched.
+    let first = authored.resumed_from.is_none()
+        && authored.restarted.is_none()
+        && authored.managed.is_none();
+    let work = CallerSaid::said(said.work.as_ref()).filter(|_| first);
+    let question = CallerSaid::said(said.question.as_ref())
+        .filter(|_| authored.managed.is_none())
+        .or(work);
+    let told = |words: Option<&str>| match words {
+        Some(words) => {
+            let mut told = authored.clone();
+            told.work = words.to_owned();
+            Cow::Owned(told)
+        }
+        None => Cow::Borrowed(&authored),
+    };
     // WHAT GOVERNS THE RUN, composed once: the prompt says it, the grant names it and the delivery
     // record keeps it. A shape the composer does not read yet is said, and the governing material
     // is then rendered from the admission's own read.
-    let governance = match super::governance::compose(writer, environment.root, &authored) {
+    let governance = match super::governance::compose(writer, environment.root, &told(question)) {
         Ok(composed) => {
             if let Some(why) = composed.knowledge_unread.as_deref() {
                 eprintln!(
@@ -310,7 +384,7 @@ pub fn compose_timed(
             None
         }
     };
-    let prompt = match prompt::compose_with(&authored, governance.as_ref()) {
+    let prompt = match prompt::compose_with(&told(work), governance.as_ref()) {
         Ok(prompt) => prompt,
         Err(error) => {
             let _ = record_before_start_failure(writer, &authored, Some(&bound), "selection-or-summon", &error);
@@ -339,7 +413,9 @@ pub fn compose_timed(
         request,
         selected,
     ) {
-        Ok(dispatch) => dispatch.with_disciplines(disciplines),
+        Ok(dispatch) => dispatch
+            .with_disciplines(disciplines)
+            .with_said_work(said.work.clone()),
         Err(error) => {
             let _ = record_before_start_failure(writer, &authored, Some(&bound), "selection-or-summon", &error);
             return Err(error);

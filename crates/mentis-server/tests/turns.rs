@@ -1758,6 +1758,7 @@ fn dispatches_are_taken_out_of_the_answer_for_the_door() {
             expectation: expectation.to_owned(),
             resumed_from: resumed_from.map(str::to_owned),
             child_of: child_of.map(str::to_owned),
+            said: Default::default(),
         }
     };
     assert_eq!(

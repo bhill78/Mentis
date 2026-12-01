@@ -80,6 +80,8 @@ pub struct Authored {
     pub work: String,
     pub persona: Option<String>,
     pub review: bool,
+    /// What selection is told of review work (`review_signal`'s words), or empty.
+    pub review_said: String,
     pub avoid_runtime: Option<String>,
     pub review_default_yields: bool,
     pub runtime_default: Option<RuntimeDefault>,
@@ -299,8 +301,12 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
     }
     let (runtime, mut runtime_source, runtime_binding, runtime_declaration) =
         runtime_binding(&children, constraints.as_ref(), expectation)?;
-    let (review, avoid_runtime, review_default_yields) =
-        review_signal(&mut rec, persona.as_deref(), repository.as_ref())?;
+    let ReviewSignal {
+        review,
+        said: review_said,
+        avoid_runtime,
+        default_yields: review_default_yields,
+    } = review_signal(&mut rec, persona.as_deref(), repository.as_ref())?;
     let runtime_default = if runtime.is_none() {
         runtime_default(&mut rec, &participant)?
     } else {
@@ -402,6 +408,7 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         work,
         persona,
         review,
+        review_said,
         avoid_runtime,
         review_default_yields,
         runtime_default,
@@ -527,6 +534,15 @@ fn newest_persona<'a>(acts: impl Iterator<Item = &'a Act>) -> Option<String> {
     newest.map(|(_, _, persona)| persona)
 }
 
+/// What a run's record says of review separation.
+#[derive(Default)]
+struct ReviewSignal {
+    review: bool,
+    said: String,
+    avoid_runtime: Option<String>,
+    default_yields: bool,
+}
+
 /// Python's `review_signal_of`: review is declared by the established Persona name or by a
 /// `repository.review_of`. The runtime to avoid is the latest non-review run that authored the
 /// reviewed request, preferring its delegated descendants when it coordinated other work.
@@ -534,20 +550,33 @@ fn review_signal(
     rec: &mut Rec<'_, '_>,
     persona: Option<&str>,
     repository: Option<&Py>,
-) -> Result<(bool, Option<String>, bool), WriteError> {
-    let worn = persona_name(rec, persona)?
-        .to_lowercase()
-        .contains("review");
+) -> Result<ReviewSignal, WriteError> {
+    let name = persona_name(rec, persona)?;
+    let worn = name.to_lowercase().contains("review");
     let author = repository
         .filter(|value| matches!(value, Py::Dict(_)))
         .and_then(|value| value.get("review_of"))
         .and_then(Py::as_str)
         .filter(|value| !value.is_empty());
     if !worn && author.is_none() {
-        return Ok((false, None, false));
+        return Ok(ReviewSignal::default());
     }
+    let label = if worn {
+        name.as_str()
+    } else {
+        "declared review_of"
+    };
+    let unknown = ReviewSignal {
+        review: true,
+        said: format!(
+            "review work ({label}); the reviewed work's runtime is not known from its lineage, \
+             so no runtime was avoided"
+        ),
+        avoid_runtime: None,
+        default_yields: persona.is_none() || worn,
+    };
     let Some(author) = author else {
-        return Ok((true, None, persona.is_none() || worn));
+        return Ok(unknown);
     };
     let mut seen = vec![author.to_owned()];
     let mut frontier = vec![author.to_owned()];
@@ -581,8 +610,22 @@ fn review_signal(
             latest = Some(run);
         }
     }
-    let runtime = latest.and_then(|run| run.runtime);
-    Ok((true, runtime, persona.is_none() || worn))
+    let Some(last) = latest else {
+        return Ok(unknown);
+    };
+    let ran = last.runtime.clone().unwrap_or_default();
+    let by = match last.caused_by.as_deref() {
+        Some(under) if !under.is_empty() && under != author => {
+            format!(" (its latest authoring run, under {under})")
+        }
+        _ => String::new(),
+    };
+    Ok(ReviewSignal {
+        review: true,
+        said: format!("review work ({label}) of {author}, which ran on {ran}{by}"),
+        avoid_runtime: last.runtime,
+        default_yields: persona.is_none() || worn,
+    })
 }
 
 fn authoring_runs(rec: &mut Rec<'_, '_>, request: &str) -> Result<Vec<Act>, WriteError> {

@@ -4499,7 +4499,9 @@ def dispatch_soon(st, **kw) -> None:
     if os.environ.get("MENTIS_DISPATCH") != "rust":
         raise RuntimeError(
             "Python dispatch is retired; launch with MENTIS_DISPATCH=rust")
-    _native_dispatch_soon(st, kw.get("expectation"), kw.get("resumed_from"))
+    _native_dispatch_soon(st, kw.get("expectation"), kw.get("resumed_from"),
+                          **{k: kw.get(k)
+                             for k in ("because", "work", "question")})
 
 
 def dispatch_oracle_soon(st, **kw) -> None:
@@ -4588,8 +4590,15 @@ def dispatch_oracle_soon(st, **kw) -> None:
         raise
 
 
-def _native_dispatch_soon(st, expectation, resumed_from=None) -> None:
-    """Hand one already-durable request to the Rust owner selected at launch."""
+#: The most the native hand-off takes (`front/dispatch.rs`, HANDOFF_MOST).
+_HANDOFF_MOST = 1024 * 1024
+
+
+def _native_dispatch_soon(st, expectation, resumed_from=None, **said) -> None:
+    """Hand one already-durable request to the Rust owner selected at launch,
+    with what this caller says of it: why (`because`), the words the run is
+    told as its task (`work`) and what material is matched against
+    (`question`). Words past the hand-off's bound are left to the record's."""
     if not expectation:
         raise ValueError("a native dispatch hand-off needs its durable expectation")
     from mentis.web import BOOT_SECRET_HEADER, _Handler
@@ -4600,14 +4609,23 @@ def _native_dispatch_soon(st, expectation, resumed_from=None) -> None:
         raise RuntimeError("native dispatch needs the launcher's front address and boot secret")
     request = urllib.request.Request(
         front.rstrip("/") + "/private/dispatch",
-        data=json.dumps({"expectation": expectation,
-                         "resumed_from": resumed_from}).encode("utf-8"),
+        data=_handoff_body(expectation, resumed_from, said),
         headers={"Content-Type": "application/json", BOOT_SECRET_HEADER: secret},
         method="POST",
     )
     with urllib.request.urlopen(request, timeout=5) as response:
         if response.status != 202:
             raise RuntimeError(f"native dispatch hand-off answered {response.status}")
+
+
+def _handoff_body(expectation, resumed_from, said) -> bytes:
+    body = {"expectation": expectation, "resumed_from": resumed_from,
+            **{k: v for k, v in said.items() if isinstance(v, str) and v}}
+    data = json.dumps(body).encode("utf-8")
+    if len(data) > _HANDOFF_MOST:
+        data = json.dumps({k: v for k, v in body.items()
+                           if k not in ("work", "question")}).encode("utf-8")
+    return data
 
 
 #: Guards every server's `dispatching` count (`dispatch_soon`): its creation

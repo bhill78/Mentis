@@ -2376,6 +2376,8 @@ pub struct Dispatch {
     /// The request of the run that made it, for a delegated child: child work of a run this
     /// server carries starts while it drains.
     pub child_of: Option<String>,
+    /// Why it is started and in whose words, where the op says either.
+    pub said: crate::mars::handoff::CallerSaid,
 }
 
 /// What the door starts after an op's write is durable (`web._routes`: `out.pop("dispatches")`
@@ -2399,6 +2401,11 @@ pub fn take_dispatches(body: &mut Py) -> Vec<Dispatch> {
                 expectation: text(one, "expectation")?,
                 resumed_from: text(one, "resumed_from"),
                 child_of: text(one, "child_of"),
+                said: crate::mars::handoff::CallerSaid {
+                    because: text(one, "because"),
+                    work: text(one, "work"),
+                    question: text(one, "question"),
+                },
             })
         })
         .collect()
