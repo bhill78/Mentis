@@ -386,3 +386,27 @@ def test_trust_local_from_the_console_records_the_acceptance(tmp_path, capsys):
     assert "passphrase" not in data
     owner_auth.main(["status", "--file", str(target)])
     assert '"mode": "trusted-local"' in capsys.readouterr().out
+
+
+def test_a_rewrite_in_the_same_tick_at_the_same_size_is_read(tmp_path):
+    """secverify area 4: the credential was followed by (mtime, size) alone. On a coarse
+    filesystem clock a rewrite in the same tick, at the same size -- one session ended and
+    another begun -- kept the stamp, so the ended session stayed live in this reader and the
+    next read-modify-write put it back."""
+    import os
+    path = tmp_path / "brain.owner-auth.json"
+
+    def write(digest):
+        path.write_text(json.dumps({"format": owner_auth.FORMAT, "install": "abc",
+                                    "passphrase": {"scheme": "scrypt"},
+                                    "sessions": [{"sha256": digest, "kind": "cookie",
+                                                  "expires": 4000000000.0}]}))
+
+    write("e" * 64)
+    cred = owner_auth.Credential(path)
+    assert cred.data()["sessions"][0]["sha256"] == "e" * 64
+    was = path.stat()
+    write("b" * 64)
+    os.utime(path, ns=(was.st_atime_ns, was.st_mtime_ns))
+    assert (path.stat().st_mtime_ns, path.stat().st_size) == (was.st_mtime_ns, was.st_size)
+    assert cred.data()["sessions"][0]["sha256"] == "b" * 64
