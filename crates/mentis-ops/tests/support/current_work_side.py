@@ -622,6 +622,22 @@ def detail(brain, runtime=None):
     print(json.dumps(out))
 
 
+def grow(brain, count):
+    """`count` Turns in unrelated Conversations (none linked to any request): history the drawer must not read."""
+    cv = _cv(brain)
+    owner = wo.owner_of(cv)
+    count = int(count)
+    turns = 0
+    for at in range(max(1, count // 20)):
+        home = cv.open_conversation(f"Unrelated archive {at}", attributed_to=owner)
+        for number in range(20):
+            if turns >= count:
+                break
+            cv.say(home, owner, [text(f"archived background material {at} {number}")])
+            turns += 1
+    print(json.dumps({"turns": turns}))
+
+
 def runtime_of(brain):
     """A run observation for every run the record leaves open, in turn going (its handle busy),
     ended by the runtime (one with a zero exit, one with an error), and not held here; the same
@@ -674,6 +690,8 @@ if __name__ == "__main__":
         work(args[2], rt)
     elif what == "detail":
         detail(args[2], rt)
+    elif what == "grow":
+        grow(args[2], args[3])
     elif what == "items":
         items(args[2], int(args[3]) if len(args) > 3 else 1, rt)
     elif what == "status":

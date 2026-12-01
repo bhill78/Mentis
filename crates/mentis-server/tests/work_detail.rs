@@ -217,3 +217,48 @@ fn a_result_cursor_and_another_viewer_are_pythons() {
         "not a trunk is Python's 404"
     );
 }
+
+#[test]
+fn the_drawer_costs_the_same_over_tenfold_unrelated_history() {
+    use std::time::{Duration, Instant};
+    let dir = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "work-detail-tenfold");
+    let brain_dir = dir.to_string_lossy().into_owned();
+    let state = dir.with_file_name("work.pickle");
+    let state = state.to_string_lossy().into_owned();
+    assert_eq!(side(&["step", &brain_dir, &state, "7", "init"]).trim(), "true");
+    for name in order(7, 0).into_iter().take(30) {
+        side(&["step", &brain_dir, &state, "7", name]);
+    }
+    let kept = CurrentWork::new();
+    kept.set_projector(KeptItems::new(dir.clone()));
+    kept.refresh(&Brain::open(&dir).unwrap()).unwrap();
+    let ids: Vec<String> = kept.with(|m| m.unwrap().trunks.ids());
+    assert!(ids.len() >= 5, "trunks: {}", ids.len());
+    let run = |kept: &CurrentWork| {
+        let brain = Brain::open(&dir).unwrap();
+        let mut best = Duration::MAX;
+        let mut answers = Vec::new();
+        for _ in 0..5 {
+            let started = Instant::now();
+            let got: Vec<Option<String>> = ids
+                .iter()
+                .map(|id| mentis_server::handlers::work::detail_json(&brain, kept, &dir, id, "").map(|b| timeless(&b)))
+                .collect();
+            best = best.min(started.elapsed());
+            answers = got;
+        }
+        (answers, best)
+    };
+    let (before, small) = run(&kept);
+    assert!(before.iter().filter(|a| a.is_some()).count() >= 3, "drawers answered natively");
+    let grown: Json = serde_json::from_str(&side(&["grow", &brain_dir, "2000"])).unwrap();
+    assert_eq!(grown["turns"], 2000);
+    kept.refresh(&Brain::open(&dir).unwrap()).unwrap();
+    let (after, large) = run(&kept);
+    assert_eq!(after, before, "unrelated history cannot change a drawer");
+    eprintln!("drawers ({}) over +2000 unrelated Turns: {small:?} -> {large:?}", ids.len());
+    assert!(
+        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
+}
