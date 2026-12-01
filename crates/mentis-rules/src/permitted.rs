@@ -81,6 +81,16 @@ const COORDINATE: &str = "coordinate";
 /// `worker.SESSION_SCOPE`.
 const SESSION_SCOPE: &str = "manual-session";
 
+/// `worker.AUTHORITY` (`ORGANISES + (COORDINATE,)`): the `operations` a hand-started session's
+/// grant carries (`authority._session_shape`).
+pub fn authority() -> Vec<String> {
+    ORGANISES
+        .into_iter()
+        .chain([COORDINATE])
+        .map(str::to_owned)
+        .collect()
+}
+
 /// `worker.SESSION_ACTS`.
 const SESSION_ACTS: [&str; 4] = [
     "record_request",

@@ -456,7 +456,10 @@ async fn request(
         let answer = answers::capability_unavailable(capability, body_unread);
         return (give(client, answer).await, format!("{filed}:unavailable"));
     }
-    if method == "POST" && path == super::session_door::PATH && shared.writes("session_grant") {
+    if method == "POST"
+        && (path == super::session_door::PATH || path == super::session_door::END_PATH)
+        && shared.writes("session_grant")
+    {
         let ended = super::session_door::answer(
             client,
             &head,
@@ -1211,6 +1214,22 @@ fn handed_over(head: &Head, shared: &Shared) -> Option<String> {
         .handover(head.get(checks::GRANT_HEADER)?)
 }
 
+/// The hand-started sessions this front holds the grants of, said beside a forwarded call that may
+/// ask Python whether one is held (`authority.session_held`): the agent door (a session's leases)
+/// and the session route (a renewal). `None` for any other request, and when it holds none.
+fn sessions_held(head: &Head, shared: &Shared) -> Option<String> {
+    let Line::Plain { method, target, .. } = &head.line else {
+        return None;
+    };
+    let path = target.split('?').next();
+    if method != "POST"
+        || !matches!(path, Some("/api/worker" | super::session_door::PATH))
+    {
+        return None;
+    }
+    shared.native_grants.sessions_said()
+}
+
 async fn send_on(
     client: &mut TcpStream,
     peer: SocketAddr,
@@ -1223,11 +1242,15 @@ async fn send_on(
     // A NATIVE RUN'S CALL THAT PYTHON ANSWERS carries the grant this front admitted it by, which
     // Python holds nowhere (`front/forward.rs`).
     let handed = handed_over(head, shared);
+    let sessions = sessions_held(head, shared);
     let request = forward::for_python_handing(
         head,
         &peer.ip().to_canonical().to_string(),
         &shared.secret,
-        handed.as_deref(),
+        forward::Handed {
+            grant: handed.as_deref(),
+            sessions: sessions.as_deref(),
+        },
     );
     let framed_by_length =
         matches!(head.line, Line::Plain { .. }) && !head.has_value("Transfer-Encoding");

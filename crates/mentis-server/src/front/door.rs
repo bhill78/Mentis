@@ -514,15 +514,18 @@ async fn lease_answer(
         session,
     };
     let op = op.to_owned();
-    // Asked inside the job, of the mirror as it stands then.
+    // Asked inside the job, of the mirror and this front's own session grants as they stand then.
     let mirror = shared.mirror.clone();
+    let native = shared.native_grants.clone();
     let ran = tokio::task::spawn_blocking(move || {
         writer.run(move |tx| {
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0.0, |since| since.as_secs_f64());
             let mut next = || new_id("opr");
-            let session_held = |execution: &str| mirror.session_held(execution);
+            let session_held = |execution: &str| {
+                native.session_held(execution) || mirror.session_held(execution)
+            };
             let mut world = leases::World {
                 now,
                 new_id: &mut next,
