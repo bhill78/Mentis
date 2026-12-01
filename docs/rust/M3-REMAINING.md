@@ -23,7 +23,7 @@ Status has three meanings:
 |---|---|---|
 | `orient` | Rust-owned | `orient.rs`, with a Conversation and for the whole Brain. |
 | `recall` | Rust read only | `object_worker_reads::MOVED`; scoped native recall. |
-| `work_overview` | Still Python | No native work projection exists: the answer is Python's kept `CurrentWork` model (`operational/current_work.py`, `work_overview.project`, `work.trunk_status`, `stage.stage_of`), which Rust must own before this op can move. See "`work_overview`: what it needs" below. |
+| `work_overview` | Still Python; the native kept model is being built (m3ops) | Its answer is Python's kept `CurrentWork` model (`operational/current_work.py`, `work_overview.project`, `work.trunk_status`, `stage.stage_of`). The Rust model is `mentis_ops::current_work`: S1 (obligations, trunks, `GET /api/owed`) is native; items, stage and the op follow. See "`work_overview`: what it needs" below. |
 | `resolve` | Rust read only | `worker_reads::MOVED`. |
 | `history` | Rust read only | `worker_reads::MOVED`. |
 | `find` | Rust read only | `object_worker_reads::MOVED`; native FTS5 route. |
@@ -455,3 +455,17 @@ no live, stage or rich state), `work_title`, `working_views` (scoped incremental
 `resumption::awaited_now`. The same model answers `/api/work`, `/api/owed`, Home's Work and `brief`'s outstanding
 work (`routes.md`, R6), so it is one design and not a worker op. A native answer per call is excluded: unscoped it
 reads all history, which is what the model was built to stop (2026-10-31, M0).
+
+**Being built (coordinator's decision, 2026-12-01; lane m3ops).** `mentis_ops::current_work` keeps it in Rust: built
+from the record at a start, brought up from the record's tail (`tail`, Python's `Store.since`) by a keeper thread with
+Python's bounds (a reader's ask, else every 5 s), read through `CurrentWork::current` (a reader waits at most 2 s for
+it to catch up with the record as it stood when asked). Steps, each READY on its own:
+
+| Step | What | State |
+|---|---|---|
+| S1 | every expectation's state (`obligations`, placed by the ids each read), the trunks (`trunks`), `GET /api/owed` (`work.owed_by`), title text (`text`) | native; parity tests `tests/current_work.rs`, `tests/current_work_text.rs` |
+| S2 | an item's base fields: title, origin link and number, replies, follow-up, generation, claim, later findings, proposed work, result index | next |
+| S3 | `trunk_status` with `waiting_on`, `_child_state`, continuations, holds (native only in `resumption.rs` over a writer `Txn`: ported over a read scope) | |
+| S4 | executions (`run_state` is native), agents, decisions, group, status words, `_seen_open`, `_motion`, `_continued`, detached | |
+| S5 | `stage_of`, git read natively (no git binary) | |
+| S6 | `overview()`; the `work_overview` op, `/api/work`, Home's Work, `brief`'s outstanding work | |

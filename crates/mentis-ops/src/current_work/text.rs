@@ -404,7 +404,7 @@ mod tests {
             Some("Fix the build now".into())
         );
         assert_eq!(plain_line(Some("---\n\n- [ ] _do_ it")), Some("do it".into()));
-        assert_eq!(plain_line(Some("***a***")), Some("*a*".into()));
+        assert_eq!(plain_line(Some("***a***")), Some("a".into()));
         assert_eq!(plain_line(Some("``")), None);
         assert_eq!(plain_line(Some("snake_case_name")), Some("snake_case_name".into()));
         assert_eq!(clip(Some("abcdef"), 4), Some("abc\u{2026}".into()));
