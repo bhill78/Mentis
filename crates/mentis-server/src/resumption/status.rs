@@ -68,9 +68,12 @@ fn not_recovered_words(reason: &str) -> Option<&'static str> {
 
 /// What this process observes of runs (`trunk_status`'s `runtime`).
 #[derive(Clone, Debug)]
-pub(crate) struct Observed {
+pub struct Observed {
     /// `runtime["instances"]`: execution -> liveness, or `None` when it could not be asked.
     pub(crate) instances: Option<HashMap<String, String>>,
+    /// `runtime["runs"]`: what this process holds of each run, by its start act (`agents_runs`),
+    /// or `None` when it could not be asked.
+    pub(crate) runs: Option<HashMap<String, Py>>,
     /// `runtime.get("why_not")`.
     pub(crate) why_not: Py,
     /// The executions this process holds, by the request each names (`active_executions`).
@@ -79,9 +82,10 @@ pub(crate) struct Observed {
 
 impl Observed {
     /// `current_work.RUNTIME`: no live feed.
-    pub(crate) fn none() -> Observed {
+    pub fn none() -> Observed {
         Observed {
             instances: None,
+            runs: None,
             why_not: Py::str("the worker read has no live MARS feed"),
             held_for: HashSet::new(),
         }

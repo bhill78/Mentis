@@ -15,7 +15,36 @@ use mentis_record::ReadScope;
 use mentis_record::pyjson::{self, Py};
 
 use crate::artifacts::{Act, R, Rec, Stop, fwd};
-use crate::resumption::status::{Observed, trunk_status};
+pub use crate::resumption::status::Observed;
+use crate::resumption::status::trunk_status;
+
+/// `web._runtime_observation`'s shape -- `{"runs": {start: observation}, "instances": {execution:
+/// liveness}, "why_not": ...}` -- as the projection reads it. A member that is `null` could not be
+/// asked.
+pub fn observed_from_json(runtime: &serde_json::Value) -> Observed {
+    let runs = runtime.get("runs").and_then(|r| r.as_object()).map(|runs| {
+        runs.iter()
+            .filter_map(|(run, o)| {
+                mentis_record::pyjson::loads(&o.to_string()).map(|py| (run.clone(), py))
+            })
+            .collect()
+    });
+    let instances = runtime.get("instances").and_then(|i| i.as_object()).map(|i| {
+        i.iter()
+            .filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_owned())))
+            .collect()
+    });
+    let why_not = runtime
+        .get("why_not")
+        .and_then(|w| mentis_record::pyjson::loads(&w.to_string()))
+        .unwrap_or(Py::None);
+    Observed {
+        instances,
+        runs,
+        why_not,
+        held_for: std::collections::HashSet::new(),
+    }
+}
 
 /// What one projection pass has already looked up (`work_overview._Ctx`): each Conversation's Turn
 /// places and current name. Lives for one pass.
@@ -160,7 +189,9 @@ pub fn project_json(
     expectation: &str,
     viewer: Option<&str>,
     now: f64,
+    runtime: Option<&serde_json::Value>,
 ) -> Result<String, String> {
+    let observed = runtime.map_or_else(Observed::none, observed_from_json);
     let mut rec = Rec::reading(scope, root);
     let got = (|| -> R<Py> {
         let Some(act) = rec.act(Some(expectation))? else {
@@ -169,7 +200,7 @@ pub fn project_json(
         let mut ctx = Ctx::default();
         let mut motion = project::Motion::default();
         Ok(ctx
-            .project(&mut rec, &mut motion, &act, viewer, &Observed::none(), 0, now)?
+            .project(&mut rec, &mut motion, &act, viewer, &observed, 0, now)?
             .py)
     })();
     match got {
@@ -188,9 +219,11 @@ pub fn trunk_status_json(
     expectation: &str,
     viewer: Option<&str>,
     now: f64,
+    runtime: Option<&serde_json::Value>,
 ) -> Result<String, String> {
+    let observed = runtime.map_or_else(Observed::none, observed_from_json);
     let mut rec = Rec::reading(scope, root);
-    match trunk_status(&mut rec, expectation, viewer, &Observed::none(), now) {
+    match trunk_status(&mut rec, expectation, viewer, &observed, now) {
         Ok(st) => Ok(pyjson::dict([
             ("state", st.state),
             ("you_owe", st.you_owe),
@@ -219,8 +252,36 @@ fn iso_or_none(at: Option<f64>) -> Py {
     at.map_or(Py::None, |at| Py::str(iso(at)))
 }
 
-/// `runs.run_state`'s words in the contract's five (`_exec_state`). Nothing this projection asks
-/// observes a run (`RUNTIME`), so `runtime-ended` is never reported as having succeeded.
+/// `_runtime_ok(obs)`: whether the runtime itself reported a run that ended as succeeding.
+fn runtime_ok(obs: Option<&Py>) -> bool {
+    let Some(obs) = obs.filter(|o| o.truthy()) else {
+        return false;
+    };
+    let given = |k: &str| obs.get(k).filter(|v| !matches!(v, Py::None));
+    let code = if given("exited_at").is_some() {
+        obs.get("process_exit")
+    } else if given("ended_at").is_some() {
+        obs.get("exit_code")
+    } else {
+        None
+    };
+    let term = obs.get("terminal").filter(|t| t.truthy());
+    if let Some(term) = term
+        && !term.get("ok").is_some_and(Py::truthy)
+    {
+        return false;
+    }
+    match code.filter(|c| !matches!(c, Py::None)) {
+        Some(Py::Int(d)) => d == "0",
+        Some(Py::Float(x)) => *x == 0.0,
+        Some(Py::Bool(b)) => !*b,
+        Some(_) => false,
+        None => term.is_some_and(|t| t.get("ok").is_some_and(Py::truthy)),
+    }
+}
+
+/// `runs.run_state`'s words in the contract's five (`_exec_state`); a runtime that reported its
+/// run succeeding is `unknown` rather than `failed` until the record says how it ended.
 fn exec_state(run: &str, ok: bool) -> &'static str {
     match run {
         "ended" | "completed" | "recovered" => "finished",
@@ -271,6 +332,7 @@ impl Ctx {
         rec: &mut Rec<'_, '_>,
         exp: &Act,
         task: &Py,
+        observed: &Observed,
         now: f64,
     ) -> R<Vec<Exec>> {
         use crate::resumption::status::closed_starts;
@@ -300,26 +362,33 @@ impl Ctx {
         let mut out = Vec::new();
         for s in &starts {
             let end = end_of.get(s.id.as_str()).copied();
-            let (run, words) = if end.is_none() && closed.contains(&s.id) {
+            // what this process holds of the run, where the record has not ended it
+            let obs = match (&observed.runs, end) {
+                (Some(runs), None) => runs.get(&s.id),
+                _ => None,
+            };
+            let (run, words, ok) = if end.is_none() && closed.contains(&s.id) {
                 (
                     "superseded".to_owned(),
                     "no end recorded; a later run on the same handle ended, so it is not open"
                         .to_owned(),
+                    false,
                 )
             } else {
                 let rs = mentis_ops::working::run_state(
                     &crate::resumption::act_dict(s),
                     end.map(crate::resumption::act_dict).as_ref(),
-                    None,
+                    obs,
                     now,
                     &zone,
                 );
                 (
                     rs.get("state").and_then(Py::as_str).unwrap_or("").to_owned(),
                     rs.get("words").and_then(Py::as_str).unwrap_or("").to_owned(),
+                    runtime_ok(obs),
                 )
             };
-            let state = exec_state(&run, false);
+            let state = exec_state(&run, ok);
             let summary = if state == "finished" {
                 let from_turn = match end {
                     Some(end) if end.is(RETURNED) => {

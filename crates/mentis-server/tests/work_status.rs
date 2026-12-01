@@ -82,14 +82,28 @@ fn order(seed: u64, more: usize) -> Vec<&'static str> {
     out
 }
 
-/// Every trunk's status (`status`) or whole item (`items`), Rust's beside Python's. Returns how
-/// many were compared.
+/// Every trunk's status (`status`) or whole item (`items`), Rust's beside Python's, with no live
+/// feed and with a run observation for every open run (`runtime_of`: going, ended by the runtime
+/// either way, not held). Returns how many were compared.
 fn same_as_python(dir: &Path, why: &str) -> usize {
-    same_as_python_in(dir, why, "status") + same_as_python_in(dir, why, "items")
+    let runtime = dir.with_file_name("runtime.json");
+    let path = runtime.to_string_lossy().into_owned();
+    side(&["runtime", &dir.to_string_lossy(), &path]);
+    let observed: Json = serde_json::from_str(&std::fs::read_to_string(&runtime).unwrap()).unwrap();
+    same_as_python_in(dir, why, "status", None)
+        + same_as_python_in(dir, why, "items", None)
+        + same_as_python_in(dir, why, "status", Some((&path, &observed)))
+        + same_as_python_in(dir, why, "items", Some((&path, &observed)))
 }
 
-fn same_as_python_in(dir: &Path, why: &str, what: &str) -> usize {
-    let said: Json = serde_json::from_str(&side(&[what, &dir.to_string_lossy()])).unwrap();
+fn same_as_python_in(dir: &Path, why: &str, what: &str, observed: Option<(&str, &Json)>) -> usize {
+    let dir_text = dir.to_string_lossy().into_owned();
+    let mut asked = vec![what, dir_text.as_str()];
+    if let Some((path, _)) = observed {
+        asked.extend(["--runtime", path]);
+    }
+    let runtime = observed.map(|(_, json)| json.clone());
+    let said: Json = serde_json::from_str(&side(&asked)).unwrap();
     let viewer = said["viewer"].as_str().map(str::to_owned);
     let brain = Brain::open(dir).unwrap();
     let now = std::time::SystemTime::now()
@@ -102,9 +116,9 @@ fn same_as_python_in(dir: &Path, why: &str, what: &str) -> usize {
         let python = python.as_str().unwrap();
         let mut scope = brain.read_scope(ReadClass::Background).unwrap();
         let got = if what == "items" {
-            project_json(scope.as_mut(), dir, trunk, viewer.as_deref(), now)
+            project_json(scope.as_mut(), dir, trunk, viewer.as_deref(), now, runtime.as_ref())
         } else {
-            trunk_status_json(scope.as_mut(), dir, trunk, viewer.as_deref(), now)
+            trunk_status_json(scope.as_mut(), dir, trunk, viewer.as_deref(), now, runtime.as_ref())
         };
         match got {
             Ok(rust) => {
@@ -235,9 +249,9 @@ fn on_a_real_brain_a_spread_of_trunks_reads_as_python_reads_them() {
             let python = python.as_str().unwrap();
             let mut scope = brain.read_scope(ReadClass::Background).unwrap();
             let got = if what == "items" {
-                project_json(scope.as_mut(), &dir, trunk, viewer.as_deref(), now)
+                project_json(scope.as_mut(), &dir, trunk, viewer.as_deref(), now, None)
             } else {
-                trunk_status_json(scope.as_mut(), &dir, trunk, viewer.as_deref(), now)
+                trunk_status_json(scope.as_mut(), &dir, trunk, viewer.as_deref(), now, None)
             };
             match got {
                 Ok(rust) if rust == python => same += 1,

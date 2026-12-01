@@ -297,7 +297,7 @@ def owed(brain):
     print(json.dumps(out))
 
 
-def status(brain, every=1):
+def status(brain, every=1, runtime=None):
     """`trunk_status` of every trunk (every `every`th), as an item reads it, for the record's
     owner."""
     from mentis.operational.work import trunk_status
@@ -307,7 +307,7 @@ def status(brain, every=1):
     out = {}
     for t in trunks:
         try:
-            ts = trunk_status(cv, t, viewer=viewer, runtime=cw.RUNTIME)
+            ts = trunk_status(cv, t, viewer=viewer, runtime=runtime or cw.RUNTIME)
         except Exception as exc:                          # noqa: BLE001
             out[t] = f"error: {type(exc).__name__}: {exc}"
             continue
@@ -318,7 +318,7 @@ def status(brain, every=1):
     print(json.dumps({"viewer": viewer, "items": out}))
 
 
-def items(brain, every=1):
+def items(brain, every=1, runtime=None):
     """`work_overview.project` of every trunk (every `every`th) for the record's owner, as the
     kept model projects each (`current_work._project`: its own motion), without the result
     index, which the Rust side does not project yet."""
@@ -330,7 +330,7 @@ def items(brain, every=1):
     for a in trunks:
         ctx.motion, ctx.visiting = {}, set()
         try:
-            item = wo.project(ctx, a, viewer=viewer, runtime=cw.RUNTIME)
+            item = wo.project(ctx, a, viewer=viewer, runtime=runtime or cw.RUNTIME)
         except Exception as exc:                          # noqa: BLE001
             out[a["id"]] = f"error: {type(exc).__name__}: {exc}"
             continue
@@ -340,13 +340,15 @@ def items(brain, every=1):
     print(json.dumps({"viewer": viewer, "items": out}))
 
 
-def op(brain):
+def op(brain, runtime=None):
     """`Surface.work_overview` Brain-wide and for every Conversation with work, at two limits,
     as the agent door answers it (`json.dumps(result, default=str)`)."""
     from mentis.worker import Surface
     cv = _cv(brain)
     cids = sorted({a.get("conversation") for a in wo._trunks(cv) if a.get("conversation")})
     surface = Surface(brain)
+    if runtime is not None:
+        cw.current_work(surface.cv, observe=lambda: runtime)
     out = {}
     for cid in [None] + cids:
         for limit in (None, 2):
@@ -355,17 +357,60 @@ def op(brain):
     print(json.dumps(out))
 
 
+def runtime_of(brain):
+    """A run observation for every run the record leaves open, in turn going (its handle busy),
+    ended by the runtime (one with a zero exit, one with an error), and not held here; the same
+    JSON both sides project with. `why_not` None: it could be asked."""
+    cv = _cv(brain)
+    starts = [a for a in cv.history(act="execution-started") if a.get("execution")]
+    ended = {a.get("caused_by") for a in cv.history(
+        act=("result-returned", "delivery-failed", "result-recovered"))}
+    runs, instances = {}, {}
+    for n, s in enumerate(a for a in starts if a["id"] not in ended):
+        at = float(s["at"])
+        kind = n % 4
+        if kind == 3:
+            continue
+        o = {"run": s["id"], "instance": s["execution"], "opened_at": at,
+             "performing_since": at + 1.0, "ended_at": None, "running": kind == 0,
+             "last_event": {"kind": "tool", "at": at + 2.0, "what": "tool call: Read"},
+             "activity": "Reading a file" if kind == 0 else None,
+             "activity_at": at + 2.0 if kind == 0 else None,
+             "stop": None, "outcome": None, "permission": None, "permissions": [],
+             "workers": []}
+        if kind in (1, 2):
+            o["ended_at"] = at + 3.0
+            o["exit_code"] = 0 if kind == 1 else 2
+        runs[s["id"]] = o
+        instances[s["execution"]] = "busy" if kind == 0 else "finished"
+    return {"runs": runs, "instances": instances, "why_not": None}
+
+
+def _runtime(argv, at):
+    """The runtime a command was given (`--runtime <file>`), else no live feed."""
+    if "--runtime" in argv:
+        with open(argv[argv.index("--runtime") + 1], encoding="utf-8") as f:
+            return json.load(f)
+    return cw.RUNTIME
+
+
 if __name__ == "__main__":
     what = sys.argv[1]
+    rt = _runtime(sys.argv, None) if "--runtime" in sys.argv else None
+    args = [a for i, a in enumerate(sys.argv) if a != "--runtime"
+            and (i == 0 or sys.argv[i - 1] != "--runtime")]
     if what == "step":
-        step(*sys.argv[2:6])
+        step(*args[2:6])
     elif what == "owed":
-        owed(sys.argv[2])
+        owed(args[2])
     elif what == "op":
-        op(sys.argv[2])
+        op(args[2], rt)
     elif what == "items":
-        items(sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 1)
+        items(args[2], int(args[3]) if len(args) > 3 else 1, rt)
     elif what == "status":
-        status(sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 1)
+        status(args[2], int(args[3]) if len(args) > 3 else 1, rt)
+    elif what == "runtime":
+        with open(args[3], "w", encoding="utf-8") as f:
+            json.dump(runtime_of(args[2]), f)
     else:
         raise SystemExit(f"unknown {what}")

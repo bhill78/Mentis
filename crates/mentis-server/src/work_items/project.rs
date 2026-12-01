@@ -94,7 +94,7 @@ fn get_str<'a>(v: &'a Py, key: &str) -> Option<&'a str> {
 
 /// `_seen_open(execs, trunk_id, runtime)`.
 fn seen_open(execs: &[Exec], trunk: &str, observed: &Observed) -> (&'static str, Option<String>) {
-    if observed.instances.is_none() {
+    if observed.runs.is_none() {
         let why = match &observed.why_not {
             Py::Str(s) => s.clone(),
             Py::None => "None".into(),
@@ -646,12 +646,12 @@ impl Ctx {
         let owed_ids: HashSet<String> = owed_ids.into_iter().collect();
 
         // -- executions, the trunk's and every delegated descendant's -----------------
-        let mut execs = self.executions_of(rec, act, &title, now)?;
+        let mut execs = self.executions_of(rec, act, &title, observed, now)?;
         for ch in &children {
             let task = self.title(rec, ch)?;
-            execs.extend(self.executions_of(rec, ch, &task, now)?);
+            execs.extend(self.executions_of(rec, ch, &task, observed, now)?);
         }
-        if observed.instances.is_none() && execs.iter().any(|e| e.state == "unknown") {
+        if observed.runs.is_none() && execs.iter().any(|e| e.state == "unknown") {
             why.push(format!(
                 "what this server holds of open runs could not be asked: {}",
                 match &observed.why_not {
