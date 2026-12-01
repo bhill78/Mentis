@@ -1,0 +1,121 @@
+{
+ "source": "load harness run 20261128-155249 on TEST, release 20261128-189ad26 (before the Rust-first increments): M0",
+ "settings": {
+  "levels": "1,4,8,16",
+  "duration": 300.0,
+  "workload": "mix",
+  "ui": 2,
+  "api_readers": 1,
+  "api_writers": 1,
+  "pace": 1.0,
+  "gap_cap": 60.0,
+  "resend": 0.05,
+  "seed": 1
+ },
+ "levels": [
+  {
+   "agents": 1,
+   "lanes": {
+    "agent": {
+     "requests": 18,
+     "p50_ms": 73.6,
+     "p95_ms": 7523.9,
+     "p99_ms": 7523.9,
+     "error_rate": 0.0
+    },
+    "ui": {
+     "requests": 570,
+     "p50_ms": 1.5,
+     "p95_ms": 1962.0,
+     "p99_ms": 5705.8,
+     "error_rate": 0.0
+    },
+    "api": {
+     "requests": 118,
+     "p50_ms": 317.9,
+     "p95_ms": 3045.4,
+     "p99_ms": 4127.0,
+     "error_rate": 0.0
+    }
+   }
+  },
+  {
+   "agents": 4,
+   "lanes": {
+    "agent": {
+     "requests": 64,
+     "p50_ms": 80.6,
+     "p95_ms": 6921.1,
+     "p99_ms": 8922.8,
+     "error_rate": 0.0156
+    },
+    "ui": {
+     "requests": 557,
+     "p50_ms": 1.5,
+     "p95_ms": 2061.1,
+     "p99_ms": 4555.4,
+     "error_rate": 0.0
+    },
+    "api": {
+     "requests": 115,
+     "p50_ms": 406.7,
+     "p95_ms": 3323.1,
+     "p99_ms": 5633.6,
+     "error_rate": 0.0
+    }
+   }
+  },
+  {
+   "agents": 8,
+   "lanes": {
+    "agent": {
+     "requests": 123,
+     "p50_ms": 68.6,
+     "p95_ms": 11133.2,
+     "p99_ms": 16404.7,
+     "error_rate": 0.0
+    },
+    "ui": {
+     "requests": 516,
+     "p50_ms": 1.4,
+     "p95_ms": 2518.6,
+     "p99_ms": 11520.6,
+     "error_rate": 0.0
+    },
+    "api": {
+     "requests": 93,
+     "p50_ms": 556.8,
+     "p95_ms": 5445.5,
+     "p99_ms": 8189.8,
+     "error_rate": 0.0108
+    }
+   }
+  },
+  {
+   "agents": 16,
+   "lanes": {
+    "agent": {
+     "requests": 247,
+     "p50_ms": 886.1,
+     "p95_ms": 21193.2,
+     "p99_ms": 25148.5,
+     "error_rate": 0.085
+    },
+    "ui": {
+     "requests": 491,
+     "p50_ms": 1.6,
+     "p95_ms": 3673.9,
+     "p99_ms": 10495.5,
+     "error_rate": 0.0041
+    },
+    "api": {
+     "requests": 81,
+     "p50_ms": 2125.8,
+     "p95_ms": 10525.6,
+     "p99_ms": 38014.8,
+     "error_rate": 0.0
+    }
+   }
+  }
+ ]
+}

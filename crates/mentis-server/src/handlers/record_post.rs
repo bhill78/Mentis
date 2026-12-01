@@ -32,6 +32,21 @@ pub const CONVERSATION_TURNS_COMPAT: Route = Route {
     answer,
 };
 
+/// Bringing a Participant into a Conversation, `POST /api/conversations/{}/participants`
+/// (`front::participants`).
+pub const CONVERSATION_PARTICIPANTS: Route = Route {
+    name: "conversation-participants",
+    door: Door::Api,
+    answer,
+};
+
+/// The same where a request Rust does not own forwards to the compatibility backend.
+pub const CONVERSATION_PARTICIPANTS_COMPAT: Route = Route {
+    name: "conversation-participants-compat",
+    door: Door::Api,
+    answer,
+};
+
 fn answer(_context: &Context, _ask: &Ask) -> Reply {
     Reply::NotOwned
 }

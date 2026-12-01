@@ -85,9 +85,22 @@ Python here is a dependency of the optional local runtime only. To use the packa
 read by MARS and Ollama. Agent runs start in `<data>/workspace` unless `mentis.json` names another
 absolute `workspace`. Without these variables agent-shaped work answers unavailable.
 
-The Python-free core cannot yet record a new owner request for an agent: the owner's post actions
-other than `record-only` still belong to the compatibility host. Native dispatch runs requests a
-Brain already holds. `tests/m7_offline_agent_accept.sh` verifies exactly that, air-gapped.
+On a new Brain the owner brings an agent into a Conversation (`POST
+/api/conversations/<id>/participants`) and asks it (`POST /fluid/api/posts`); the Python-free core
+records both and dispatches natively. Post shapes it does not own yet answer unavailable.
+
+## Acceptance of an installation
+
+| Run | Command | What it shows |
+|---|---|---|
+| Offline packages and image | `tests/m7_offline_build.sh` (build host) | core, update, runtime and optional local-model packages from one commit; the air-gapped image |
+| Air-gapped installation and agent | `tests/m7_offline_run.sh` (build host) | `m7_offline_accept.sh`, then `m7_offline_agent_accept.sh`: new Brain, add an agent, ask it, owner stop, nothing beyond loopback |
+| Windows without Python | `tests/m7_windows_no_python.ps1` | install, new Brain, add an agent, ask it, activity, result and completion, the reads Quiet Chat makes |
+| A second Windows machine as a node | `docs/laptop-node.md` | pairing, a request run on it, and the Windows run there |
+| Upgrade rehearsal | `tools/acceptance/upgrade_rehearsal.py` | one copy of a Brain upgraded with an interruption, then verified and deleted |
+| Load | `tools/acceptance/load_check.py` | 1/4/8/16 agents and UI probes against the M0 baseline |
+
+The scripts under `tests/` need only the build host's Docker (the offline runs) or Windows itself.
 
 ## Container
 

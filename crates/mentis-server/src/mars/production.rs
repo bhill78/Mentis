@@ -411,6 +411,23 @@ fn before_start_outcome(
     outcome: NativeOutcome,
     error: String,
 ) -> super::coordinator::CoordinatedOutcome {
+    let raw = outcome
+        .error
+        .as_ref()
+        .and_then(|failure| failure.raw.as_ref())
+        .map_or_else(String::new, Value::to_string);
+    // The record keeps Python's words ("Protocol: Internal error"); what MARS said went wrong is
+    // in the traceback it keeps, and said here so an operator's log names it too.
+    eprintln!(
+        "native dispatch {} failed before its run started: asked {}: {error}{}",
+        start.caused_by.as_deref().unwrap_or_default(),
+        requested(start).dumps(),
+        if raw.is_empty() {
+            String::new()
+        } else {
+            format!("; MARS: {}", raw.chars().take(600).collect::<String>())
+        }
+    );
     let audit = failure::record(
         FailureIdentity {
             id: fresh_operation_id(),
@@ -424,11 +441,7 @@ fn before_start_outcome(
         &error,
         requested(start),
         None,
-        outcome
-            .error
-            .as_ref()
-            .and_then(|failure| failure.raw.as_ref())
-            .map_or_else(String::new, Value::to_string),
+        raw,
     )
     .and_then(|record| {
         BeforeStartFailure::new(writer, start.caused_by.clone().unwrap_or_default(), record)
@@ -1058,9 +1071,11 @@ fn active_from(start: &ActRecord) -> Result<ActiveExecution, String> {
     })
 }
 
+/// What a start that never ran had asked for (`requested`): Python's four, and the execution node
+/// the request named, as a refusal before selection records it.
 fn requested(start: &ActRecord) -> Py {
     let detail = start.detail.as_ref();
-    pyjson::dict([
+    let mut out = pyjson::dict([
         (
             "runtime",
             detail
@@ -1089,7 +1104,14 @@ fn requested(start: &ActRecord) -> Py {
                 .cloned()
                 .unwrap_or_else(|| Py::List(Vec::new())),
         ),
-    ])
+    ]);
+    if let Some(node) = detail
+        .and_then(|detail| detail.get("requested_node"))
+        .filter(|node| node.truthy())
+    {
+        out.set("node", node.clone());
+    }
+    out
 }
 
 fn fresh_operation_id() -> String {

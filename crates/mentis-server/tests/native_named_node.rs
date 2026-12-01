@@ -192,4 +192,23 @@ async fn a_request_naming_its_node_runs_there_or_is_refused_in_the_record() {
     assert_eq!(failure.2["stage"], "selection-or-summon");
     assert_eq!(failure.2["requested"]["node"], "laptop");
     assert_eq!(failure.2["requested"]["runtime"], "native-stand-in");
+
+    // A runtime that cannot be started on the named node: the failure keeps the node that was
+    // asked for and what MARS said went wrong.
+    unsafe { std::env::set_var("MENTIS_STAND_IN_REFUSE_SESSION", "1") };
+    let broken = dispatched("named-node-refused").await;
+    unsafe { std::env::remove_var("MENTIS_STAND_IN_REFUSE_SESSION") };
+    let failure = broken
+        .iter()
+        .find(|(act, _, _)| act == "delivery-failed")
+        .unwrap_or_else(|| panic!("a failed summon is recorded: {broken:?}"));
+    assert_eq!(failure.2["before_execution_started"], true);
+    assert_eq!(failure.2["requested"]["node"], "local", "{failure:?}");
+    assert_eq!(failure.2["requested"]["runtime"], "native-stand-in");
+    assert!(
+        failure.2["traceback"]
+            .as_str()
+            .is_some_and(|said| said.contains("spawn EFTYPE")),
+        "{failure:?}"
+    );
 }

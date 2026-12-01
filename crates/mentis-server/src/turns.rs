@@ -259,7 +259,7 @@ pub(crate) fn link(
 
 /// [`link`] for a writer that has a clock and fresh ids but no worker call's world.
 #[allow(clippy::too_many_arguments, reason = "the link's own columns")]
-fn link_at(
+pub(crate) fn link_at(
     rec: &mut Rec<'_, '_>,
     now: f64,
     new_id: &mut dyn FnMut(&str) -> String,

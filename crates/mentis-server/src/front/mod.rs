@@ -24,6 +24,7 @@ pub mod latency;
 mod oidc;
 pub mod owner;
 mod owner_http;
+mod participants;
 pub mod perspective;
 mod perspective_grounded;
 mod perspective_evidence;

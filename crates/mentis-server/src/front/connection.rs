@@ -741,11 +741,14 @@ async fn request(
                 | "record-only-post-compat"
                 | "conversation-turns"
                 | "conversation-turns-compat"
+                | "conversation-participants"
+                | "conversation-participants-compat"
         )
         && method == "POST"
-        && (path == "/fluid/api/posts" || handler.starts_with("conversation-turns"))
+        && (path == "/fluid/api/posts" || handler.starts_with("conversation-"))
     {
-        let door = if handler.starts_with("conversation-turns") {
+        let participants = handler.starts_with("conversation-participants");
+        let door = if handler.starts_with("conversation-") {
             handlers::Door::Api
         } else {
             handlers::Door::FluidPost
@@ -764,15 +767,29 @@ async fn request(
             return (give(client, answers::owner_required(false)).await,
                     format!("{filed}:refused"));
         }
-        let core = matches!(handler, "record-only-post" | "conversation-turns");
-        match super::post::post(client, &head, &target, buffer, still_unread, shared,
-                                client_closes, core).await {
+        let core = matches!(
+            handler,
+            "record-only-post" | "conversation-turns" | "conversation-participants"
+        );
+        let ended = if participants {
+            super::participants::post(client, &head, &target, buffer, still_unread, shared,
+                                      client_closes, core).await
+        } else {
+            super::post::post(client, &head, &target, buffer, still_unread, shared,
+                              client_closes, core).await
+        };
+        match ended {
             super::post::Ended::Answered(answer) => return (give(client, answer).await, filed),
             super::post::Ended::ClientGone =>
                 return (Next::End, format!("{filed}:client gone")),
             super::post::Ended::NotOwned if core => {
                 discard(client, buffer, &head, still_unread).await;
-                let answer = answers::capability_unavailable("record-only-post-shape", body_unread);
+                let capability = if participants {
+                    "participant-shape"
+                } else {
+                    "record-only-post-shape"
+                };
+                let answer = answers::capability_unavailable(capability, body_unread);
                 return (give(client, answer).await, format!("{filed}:unavailable"));
             }
             super::post::Ended::NotOwned => {
