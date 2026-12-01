@@ -113,6 +113,17 @@ FILE_DOORS = {
         8, "held files under the Brain's `artifacts/sha256/` (`Rec::blob_path`): read and digest-checked, "
            "and a returned artifact's bytes written to a temporary there, hard-linked to its digest's name, "
            "the temporary removed"),
+    "mentis-server/src/git_read/mod.rs": (
+        1, "a recorded commit's repository's git files (`.git`/its `gitdir:` file, `commondir`, "
+           "refs, `packed-refs`, `config`), read-only, never the Brain: `stage.py`'s git reads natively"),
+    "mentis-server/src/git_read/objects.rs": (
+        3, "that repository's `objects/`: loose objects, pack indexes and packs, read-only"),
+    "mentis-server/src/inspect.rs": (
+        1, "a held file's opening, `artifacts/sha256/<2>/<digest>` by `Rec::blob_path`, the name "
+           "checked by `artifacts::is_digest`, read-only"),
+    "mentis-server/src/work_api.rs": (
+        1, "a held file, `artifacts/sha256/<2>/<digest>` by `Rec::blob_path`, the name checked by "
+           "`artifacts::is_digest`, read-only, hashed once per version (`artifacts._state_cached`)"),
     "mentis-server/src/mars/managed.rs": (
         1, "a validated `presentation/magnets/<id>.json` definition under the Brain, read-only, "
            "rechecked transactionally by native managed-context admission"),

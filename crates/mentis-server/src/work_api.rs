@@ -616,7 +616,7 @@ fn describe_cached(rec: &mut Rec<'_, '_>, r: &str) -> R<Py> {
         _ => Py::Dict(Vec::new()),
     };
     let digest = match body.get("locator").and_then(Py::as_str).and_then(|l| l.strip_prefix("sha256:")) {
-        Some(d) if d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) => d.to_owned(),
+        Some(d) if crate::artifacts::is_digest(d) => d.to_owned(),
         _ => return fwd("a held admission whose digest this doesn't read"),
     };
     let get = |k: &str| env.get(k).cloned().unwrap_or(Py::None);

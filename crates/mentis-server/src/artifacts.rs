@@ -982,7 +982,8 @@ impl<'t, 's> Rec<'t, 's> {
     }
 }
 
-fn is_digest(s: &str) -> bool {
+/// A lowercase SHA-256 hex digest: the only name a held file's path is joined from.
+pub(crate) fn is_digest(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
             .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))

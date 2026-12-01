@@ -341,8 +341,8 @@ fn file(rec: &mut Rec<'_, '_>, r: &str) -> R<Py> {
         ("purged", None)
     } else {
         let digest = match body.get("locator").and_then(Py::as_str).and_then(|l| l.strip_prefix("sha256:")) {
-            Some(d) => d.to_owned(),
-            None => return fwd("a held file naming no digest"),
+            Some(d) if crate::artifacts::is_digest(d) => d.to_owned(),
+            _ => return fwd("a held file whose digest this doesn't read"),
         };
         let path = rec.blob_path(&digest);
         (if path.is_file() { "held" } else { "held-but-missing" }, Some((digest, path)))
