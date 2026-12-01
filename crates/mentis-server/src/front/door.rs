@@ -27,6 +27,7 @@ use crate::leases;
 use crate::object_worker_reads;
 use crate::turns;
 use crate::orient;
+use crate::workspace_objects;
 use crate::worker_reads::{self, MOVED, Read};
 
 /// The writer couldn't take a write just now: nothing was written, and it is answered busy.
@@ -133,7 +134,9 @@ fn asked(head: &Head, shared: &Shared, body: &[u8]) -> Result<Asked, &'static st
                 || object_worker_reads::MOVED.contains(&op.as_str())
                 || orient::MOVED.contains(&op.as_str())
                 || (leases::MOVED.contains(&op.as_str()) && shared.writes("leases"))
-                || (artifacts::MOVED.contains(&op.as_str()) && shared.writes("artifacts"))
+                || ((artifacts::MOVED.contains(&op.as_str())
+                    || workspace_objects::MOVED.contains(&op.as_str()))
+                    && shared.writes("artifacts"))
                 || turn_writes(shared, op) =>
         {
             op.clone()
@@ -291,6 +294,13 @@ pub(super) async fn answer(
         );
         if allowed.contains(&op.as_str()) && artifacts::MOVED.contains(&op.as_str()) {
             match artifact_answer(&op, &args, &granted, shared).await {
+                Ok(answered) => answered,
+                Err(why) => return forward_or_busy(why),
+            }
+        } else if allowed.contains(&op.as_str())
+            && workspace_objects::MOVED.contains(&op.as_str())
+        {
+            match workspace_answer(&args, &granted, shared).await {
                 Ok(answered) => answered,
                 Err(why) => return forward_or_busy(why),
             }
@@ -591,6 +601,43 @@ async fn artifact_answer(
     })
     .await;
     job_answered(ran, "artifact")
+}
+
+/// `workspace_objects`: the workspace's file read first, then one writer job that writes nothing and
+/// answers it only as the record lets this run be told (`crate::workspace_objects`).
+async fn workspace_answer(
+    args: &Map<String, Value>,
+    granted: &DoorGrant,
+    shared: &Shared,
+) -> Result<(u16, String), &'static str> {
+    let identity = granted.grant().identity.clone().ok_or("no identity mirrored")?;
+    let Some(parsed) = mentis_ops::pyjson::loads(&Value::Object(args.clone()).to_string()) else {
+        return Err("arguments pyjson can't hold");
+    };
+    let writer = shared.writer().ok_or("no writer")?;
+    let grant = artifacts::Grant {
+        scope: granted.grant().scope.clone(),
+        participant: identity.participant,
+        execution: identity.instance,
+        runtime: identity.runtime,
+        expectation: identity.expectation,
+        conversation: identity.conversation,
+        delivered: granted.grant().delivered.clone(),
+        operations: granted.grant().operations.clone(),
+        run: identity.run,
+        persona: identity.persona,
+        host: identity.host,
+    };
+    let root = shared.mirror.brain().to_path_buf();
+    let wid = args.get("workspace").and_then(Value::as_str).map(str::to_owned);
+    let ran = tokio::task::spawn_blocking(move || {
+        let manifest = wid.and_then(|wid| workspace_objects::load(&root, &wid));
+        writer.run(move |tx| {
+            workspace_objects::answer(tx, &root, &grant, &parsed, manifest.as_ref())
+        })
+    })
+    .await;
+    job_answered(ran, "workspace read")
 }
 
 /// A door write job's end, for the door: its answer, or a forward. A job that forwarded was rolled

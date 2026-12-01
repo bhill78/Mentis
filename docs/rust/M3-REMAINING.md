@@ -23,7 +23,7 @@ Status has three meanings:
 |---|---|---|
 | `orient` | Rust-owned | `orient.rs`, with a Conversation and for the whole Brain. |
 | `recall` | Rust read only | `object_worker_reads::MOVED`; scoped native recall. |
-| `work_overview` | Still Python | Compose from the M4 maintained work projection and live state. |
+| `work_overview` | Still Python | No native work projection exists: the answer is Python's kept `CurrentWork` model (`operational/current_work.py`, `work_overview.project`, `work.trunk_status`, `stage.stage_of`), which Rust must own before this op can move. See "`work_overview`: what it needs" below. |
 | `resolve` | Rust read only | `worker_reads::MOVED`. |
 | `history` | Rust read only | `worker_reads::MOVED`. |
 | `find` | Rust read only | `object_worker_reads::MOVED`; native FTS5 route. |
@@ -56,7 +56,7 @@ Status has three meanings:
 | `propose_suitability` | Rust-owned | `ladder_writes`. |
 | `record_verdict` | Rust-owned | `review_evidence`; M4 review/evidence family over native completion state. |
 | `return_artifact` | Rust-owned | `artifacts`; close the documented reach/encoding compatibility forwards. |
-| `workspace_objects` | Still Python | M4 evidence read over native managed-context/workspace evidence. |
+| `workspace_objects` | Rust-owned (2026-11-30) | `workspace_objects.rs`, behind `artifacts`: a writer job that writes nothing, under the artifact door's reach rules. Forwards an `op_key`, a scope other than `worker` / `organising`, withdrawn authority, a reference to an acquired admission, and a manifest `pyjson` can't hold or that is a link. The keys inside a curated reference are written in the manifest's declared order (Python's order differs between its own processes). Parity `--test workspace_objects`. |
 | `read_artifact` | Rust-owned | `artifacts`; close the documented reach/encoding compatibility forwards. |
 | `open_topic` | Rust-owned | `conversation_writes`. |
 | `open_conversation` | Rust-owned | `conversation_writes`. |
@@ -435,3 +435,23 @@ for a lost response without repeating any record mutation.  Its differential fix
 compares status, response bytes and all affected record rows with Python.  Every query
 is listed in the EXPLAIN-plan test, and a tenfold increase in unrelated history must
 not materially increase the scoped operation's work or latency.
+
+## `work_overview`: what it needs (m3ops, 2026-11-30)
+
+`worker.Surface.work_overview` words nothing itself: it filters Python's one maintained read model and adds
+`threads.owner_replied_later` per shown item. There is no Rust counterpart to compose from.
+
+| Part | Python | Holds |
+|---|---|---|
+| Kept model | `operational/current_work.py` (1,222 lines) | one projection of every trunk, updated from a cursor by what each item read; rebuild, git and time windows; `standing` |
+| One item | `operational/work_overview.py` (1,404) `project`, `_trunks`, `_title` | group, state words, origin link and number, agents, executions, follow-up, generation, claims |
+| State | `operational/work.py` `trunk_status`, `is_trunk` | carrier, children, owed, awaited work, run ends, live observation |
+| Stage | `operational/stage.py` (1,053) | commits, reviews, deployment; **runs `git`** |
+| Runs | `operational/runs.py` `run_state` | recorded end, then what MARS holds now |
+| Beside them | `completion` claim views, `result_destinations.structural`, `detached.operations`, `conversation.owner` | |
+
+Native pieces already there: `mentis_ops::brief::ordinary_outstanding` (m5find: the record-complete ordinary subset,
+no live, stage or rich state), `work_title`, `working_views` (scoped incremental views, `ConversationWork`),
+`resumption::awaited_now`. The same model answers `/api/work`, `/api/owed`, Home's Work and `brief`'s outstanding
+work (`routes.md`, R6), so it is one design and not a worker op. A native answer per call is excluded: unscoped it
+reads all history, which is what the model was built to stop (2026-10-31, M0).
