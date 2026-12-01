@@ -229,13 +229,22 @@ Which delivery records named an item has no index in the record. The front keeps
 reader, built once and brought forward by `delivery.seq` (`governance::delivered`);
 `behavioural_sources` are never rewritten, so what it holds stays true.
 
+- Record summaries (2026-12-01; `summary_writes.rs`, Quiet Chat's "edit summary"):
+  `POST /api/ladder/summaries/<id>` (kept or removed) and `POST /api/ladder/summaries` (a generated
+  batch), routes `ladder-summary[-compat]`, `ladder-summaries[-compat]`, family `governance`:
+  Python's checks and words, nothing written to the record, and
+  `presentation/record-summaries.json` as Python writes it, replaced whole. One improvement: a file
+  that can't be read is copied aside (`record-summaries.unreadable-<time>.json`) before it is
+  replaced; Python overwrites it. `tests/summary_writes.rs`.
+
 Still forwarding whole, all compatibility seams:
 
 - Ladder: `/api/ladder/resolve` of an `adm-` reference, an item path that isn't a plain id or names
   what the reference index doesn't hold (`def-`), and values Python raises on or reads its own way
   (a time or number in another spelling, a body that isn't an object).
-- `POST /api/ladder/summaries*` (the owner's presentation sidecar writes) and
-  `POST /api/ladder/vocabulary` (the owner's one-time vocabulary repair).
+- A summaries path that needs percent-decoding, a body that isn't an object, kept rows of a shape
+  Python reads its own way.
+- `POST /api/ladder/vocabulary` (the owner's one-time vocabulary repair).
 
 Not this section's: `/api/context` and `/api/context-cache` are the composer's public door (lane
 m4select owns the composer). `/api/owed`, `/api/work*` and `/api/gravity` read the kept
