@@ -873,9 +873,9 @@ fn judge(
             .and_then(|routed| routed.get("required_tier"))
             .and_then(Py::as_str)
             .map(str::to_owned),
-        standing: model::standing(rec.tx)?,
-        holds: quota::read(rec.tx, world.now)?,
-        auth_holds: auth::read(rec.tx, world.now)?,
+        standing: model::standing(&mut rec.tx)?,
+        holds: quota::read(&mut rec.tx, world.now)?,
+        auth_holds: auth::read(&mut rec.tx, world.now)?,
         ..selection::Request::default()
     };
     Ok(match selection::preference_binds(offers, &request) {

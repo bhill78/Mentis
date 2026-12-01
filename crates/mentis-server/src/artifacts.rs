@@ -336,9 +336,64 @@ pub(crate) struct Now {
     pub(crate) current: String,
 }
 
+/// Where a [`Rec`] reads: the writer's own transaction (a job, which may also append), or a read
+/// scope beside the writer (`mentis_ops::current_work`'s projection, which never writes). Every
+/// reader method reads through [`Source::query`]; only a job's writes reach the transaction, through
+/// `Deref`, and a reading `Rec` that tried to write would be a defect: it panics rather than write.
+pub(crate) enum Source<'t, 's> {
+    Write(&'t mut Txn<'s>),
+    Read(&'t mut dyn ReadScope),
+}
+
+impl<'s> Source<'_, 's> {
+    /// A read: inside the transaction, seeing its own appends, or at the scope's position.
+    pub(crate) fn query(
+        &mut self,
+        sql: &'static str,
+        params: &[Param<'_>],
+        each: &mut dyn FnMut(&dyn Row) -> Result<Flow, RecordError>,
+    ) -> Result<(), WriteError> {
+        match self {
+            Source::Write(tx) => tx.query(sql, params, each),
+            Source::Read(scope) => {
+                scope
+                    .query(sql, params, each)
+                    .map_err(|e| WriteError::Refused {
+                        detail: e.to_string(),
+                    })
+            }
+        }
+    }
+
+    /// Whether this reads beside the writer.
+    pub(crate) fn is_reading(&self) -> bool {
+        matches!(self, Source::Read(_))
+    }
+}
+
+impl<'s> std::ops::Deref for Source<'_, 's> {
+    type Target = Txn<'s>;
+
+    fn deref(&self) -> &Txn<'s> {
+        match self {
+            Source::Write(tx) => tx,
+            Source::Read(_) => panic!("a Rec reading beside the writer has no transaction"),
+        }
+    }
+}
+
+impl<'s> std::ops::DerefMut for Source<'_, 's> {
+    fn deref_mut(&mut self) -> &mut Txn<'s> {
+        match self {
+            Source::Write(tx) => tx,
+            Source::Read(_) => panic!("a Rec reading beside the writer has no transaction"),
+        }
+    }
+}
+
 /// The record, read through the transaction, each question asked once per job.
 pub(crate) struct Rec<'t, 's> {
-    pub(crate) tx: &'t mut Txn<'s>,
+    pub(crate) tx: Source<'t, 's>,
     root: PathBuf,
     acts: HashMap<String, Option<Act>>,
     children: HashMap<String, Vec<Act>>,
@@ -373,6 +428,15 @@ pub(crate) fn json_col(row: &dyn Row, i: usize) -> Result<Option<Py>, RecordErro
 
 impl<'t, 's> Rec<'t, 's> {
     pub(crate) fn new(tx: &'t mut Txn<'s>, root: &Path) -> Self {
+        Rec::over(Source::Write(tx), root)
+    }
+
+    /// A `Rec` reading beside the writer, at `scope`'s position. It never writes.
+    pub(crate) fn reading(scope: &'t mut dyn ReadScope, root: &Path) -> Self {
+        Rec::over(Source::Read(scope), root)
+    }
+
+    fn over(tx: Source<'t, 's>, root: &Path) -> Self {
         Rec {
             tx,
             root: root.to_path_buf(),
@@ -633,11 +697,14 @@ impl<'t, 's> Rec<'t, 's> {
             return Ok(got.clone());
         }
         let ids = [Id(id.to_owned())];
-        let mut scope = InTxn {
-            tx: &mut *self.tx,
-            n: 0,
-        };
-        let read = rules::now_reads(&mut scope, &ids).map_err(|e| {
+        let read = match &mut self.tx {
+            Source::Write(tx) => {
+                let mut scope = InTxn { tx: &mut **tx, n: 0 };
+                rules::now_reads(&mut scope, &ids)
+            }
+            Source::Read(scope) => rules::now_reads(&mut **scope, &ids),
+        }
+        .map_err(|e| {
             Stop::Write(WriteError::Refused {
                 detail: e.to_string(),
             })

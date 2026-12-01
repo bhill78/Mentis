@@ -1740,7 +1740,7 @@ fn previously(rec: &mut Rec<'_, '_>, exp: &Act, signal: &Py) -> R<bool> {
 /// `learning._already`: this event's key, or an evaluation already opened about it.
 fn already(rec: &mut Rec<'_, '_>, exp: &Act, signal: &Py) -> R<bool> {
     let name = key_name(signal)?;
-    if opkeys::find(rec.tx, &opkeys::key_ref(&exp.id, &name), &name)?.is_some() {
+    if opkeys::find(&mut rec.tx, &opkeys::key_ref(&exp.id, &name), &name)?.is_some() {
         return Ok(true);
     }
     previously(rec, exp, signal)

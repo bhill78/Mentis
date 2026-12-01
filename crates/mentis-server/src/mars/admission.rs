@@ -331,9 +331,9 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
     };
     let execution_mode = execution_mode(&mut rec, expectation, owner.as_deref())?;
     let governing = governing_components(&mut rec, &conversation, persona.as_deref(), &governed)?;
-    let standing = model::standing(rec.tx)?;
-    let quota_holds = quota::read(rec.tx, now())?;
-    let auth_holds = super::auth::read(rec.tx, now())?;
+    let standing = model::standing(&mut rec.tx)?;
+    let quota_holds = quota::read(&mut rec.tx, now())?;
+    let auth_holds = super::auth::read(&mut rec.tx, now())?;
     let mut projection = projection(
         expectation,
         &conversation,
