@@ -136,6 +136,23 @@ impl KeptItems {
         for e in &set.entries {
             under.insert(format!("name:{e}"));
         }
+        // A RUN NO END NAMES -- open, or closed only by a later run -- is what the run observation
+        // is asked about: only such an item can move with it.
+        let ended: HashSet<&str> = set
+            .details
+            .iter()
+            .filter(|a| {
+                matches!(
+                    a.act.as_str(),
+                    "result-returned" | "delivery-failed" | "result-recovered"
+                )
+            })
+            .filter_map(|a| a.caused_by.as_deref())
+            .collect();
+        let moves = set
+            .details
+            .iter()
+            .any(|a| a.is("execution-started") && !ended.contains(a.id.as_str()));
         match got {
             Ok((item, last_at)) => {
                 // `_window`: until when its stage may still move with no write
@@ -147,6 +164,7 @@ impl KeptItems {
                     item: Ok(item),
                     under,
                     due,
+                    moves,
                 }
             }
             Err(stop) => Projected {
@@ -154,6 +172,7 @@ impl KeptItems {
                 item: Err(op_error(stop)),
                 under,
                 due: None,
+                moves,
             },
         }
     }

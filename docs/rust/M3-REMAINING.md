@@ -23,7 +23,7 @@ Status has three meanings:
 |---|---|---|
 | `orient` | Rust-owned | `orient.rs`, with a Conversation and for the whole Brain. |
 | `recall` | Rust read only | `object_worker_reads::MOVED`; scoped native recall. |
-| `work_overview` | Still Python; the native kept model is being built (m3ops) | Its answer is Python's kept `CurrentWork` model (`operational/current_work.py`, `work_overview.project`, `work.trunk_status`, `stage.stage_of`). The Rust model is `mentis_ops::current_work`: S1 (obligations, trunks, `GET /api/owed`) is native; items, stage and the op follow. See "`work_overview`: what it needs" below. |
+| `work_overview` | Rust-owned where the kept model words it (m3ops S6); Python otherwise | Its answer is Python's kept `CurrentWork` model (`operational/current_work.py`, `work_overview.project`, `work.trunk_status`, `stage.stage_of`). The Rust model is `mentis_ops::current_work`: S1 (obligations, trunks, `GET /api/owed`) is native; items, stage and the op follow. See "`work_overview`: what it needs" below. |
 | `resolve` | Rust read only | `worker_reads::MOVED`. |
 | `history` | Rust read only | `worker_reads::MOVED`. |
 | `find` | Rust read only | `object_worker_reads::MOVED`; native FTS5 route. |
@@ -464,8 +464,8 @@ it to catch up with the record as it stood when asked). Steps, each READY on its
 | Step | What | State |
 |---|---|---|
 | S1 | every expectation's state (`obligations`, placed by the ids each read), the trunks (`trunks`), `GET /api/owed` (`work.owed_by`), title text (`text`) | native; parity tests `tests/current_work.rs`, `tests/current_work_text.rs` |
-| S2 | an item's base fields: title, origin link and number, replies, follow-up, generation, claim, later findings, proposed work, result index | next |
-| S3 | `trunk_status` with `waiting_on`, `_child_state`, continuations, holds (native only in `resumption.rs` over a writer `Txn`: ported over a read scope) | |
-| S4 | executions (`run_state` is native), agents, decisions, group, status words, `_seen_open`, `_motion`, `_continued`, detached | |
-| S5 | `stage_of`, git read natively (no git binary) | |
-| S6 | `overview()`; the `work_overview` op, `/api/work`, Home's Work, `brief`'s outstanding work | |
+| S2 | an item's base fields: title, origin link and number, replies, follow-up, generation, claim, later findings, proposed work | native (`work_items`); the result index (`_result_index`, `update_turns`) not yet: the worker op doesn't read it |
+| S3 | `trunk_status` as an item reads it, over `resumption::Reading` (`artifacts::Rec` reads through a `Source`: the writer's `Txn` or a read scope) | native; `tests/work_status.rs` (every trunk, 24 transitions, real-Brain spread 308/308) |
+| S4 | the whole item (`work_overview.project`): executions, agents, decisions, group, words, `_seen_open`, `_motion`, `_continued`, detached | native; every item byte for byte Python's per transition; real Brain 299 same, 9 forwarded (git) |
+| S5 | `stage_of` | native but git: work that recorded commits forwards until a native git object reader lands |
+| S6 | items kept in `CurrentWork` (`work_items::KeptItems`, per-item reads placed from the tail); the `work_overview` op at the door | op native (`work_overview_op`), forwarding a model not current, an item Python words, and an item with a run no end names (until the projector reads the front's run observation); `/api/work`, Home's Work, `brief` next |

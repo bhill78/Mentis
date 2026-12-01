@@ -4,7 +4,9 @@
 //!
 //! Answered here when the kept model is current (caught up with the record as it stood when
 //! asked, its last pass good) and words every item in scope; otherwise the op forwards, and
-//! Python answers from its own model. `owner_replied` is read for each item shown, as Python reads
+//! Python answers from its own model. An item with a run in its tree that no end names forwards
+//! the answer too: Python words it by what its server observes of runs, which the kept items do
+//! not read yet. `owner_replied` is read for each item shown, as Python reads
 //! it (`threads.owner_replied_later`).
 
 use std::collections::HashSet;
@@ -142,8 +144,13 @@ pub fn read(
             {
                 continue;
             }
-            match model.items.get(&act.id).map(|p| p.item.clone()) {
-                Some(Ok(item)) => items.push((pos, item)),
+            // AN ITEM WITH A RUN NO END NAMES is worded by what this process observes of runs,
+            // which the kept items do not read yet: Python's, until they do
+            match model.items.get(&act.id) {
+                Some(p) if !p.moves => match &p.item {
+                    Ok(item) => items.push((pos, item.clone())),
+                    Err(_) => return None,
+                },
                 _ => return None,
             }
         }

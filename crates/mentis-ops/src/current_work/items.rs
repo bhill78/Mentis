@@ -32,6 +32,9 @@ pub struct Projected {
     pub under: HashSet<String>,
     /// Until when its stage may move with no write, if that is still ahead.
     pub due: Option<f64>,
+    /// A run in its tree that no end names (`_project`'s `rt`): what this process observes of runs
+    /// can move it with no write.
+    pub moves: bool,
 }
 
 /// What projects the items: the server's, over its own readers.

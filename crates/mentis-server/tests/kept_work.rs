@@ -90,15 +90,48 @@ fn kept_model(dir: &std::path::Path) -> std::sync::Arc<CurrentWork> {
 }
 
 /// `work_overview` at the door from the kept model, beside Python's `Surface.work_overview`,
-/// Brain-wide and for every Conversation with work, at two limits.
-fn op_is_pythons(dir: &std::path::Path, kept: &CurrentWork, why: &str) -> bool {
+/// Brain-wide and for every Conversation with work, at two limits. A scope holding an item with a
+/// run no end names forwards (Python words it by what its server observes of runs); no other
+/// forwards. Returns (whether an owner-replied item was shown, how many answers were compared).
+fn op_is_pythons(dir: &std::path::Path, kept: &CurrentWork, why: &str) -> (bool, usize) {
     use mentis_server::worker_reads::Read;
     let said: serde_json::Map<String, Json> =
         serde_json::from_str(&side(&["op", &dir.to_string_lossy()])).unwrap();
     assert!(said.len() > 2, "{why}: Conversations to ask about");
     let brain = Brain::open(dir).unwrap();
     let mut replied = false;
+    let mut compared = 0;
     for (key, python) in said {
+        let (cid_of, _) = key.split_once('|').unwrap();
+        let moving = kept.with(|m| {
+            let m = m.unwrap();
+            m.trunks.in_order().any(|t| {
+                (cid_of.is_empty() || t.conversation.as_deref() == Some(cid_of))
+                    && m.items.get(&t.id).is_some_and(|p| p.moves)
+            })
+        });
+        if moving {
+            assert!(
+                matches!(
+                    mentis_server::work_overview_op::read(
+                        &{
+                            let mut a = serde_json::Map::new();
+                            if !cid_of.is_empty() {
+                                a.insert("conversation".into(), Json::from(cid_of));
+                            }
+                            a
+                        },
+                        &brain,
+                        kept,
+                        dir
+                    ),
+                    Read::NotOwned
+                ),
+                "{why}: {key}: a scope with a run no end names forwards"
+            );
+            continue;
+        }
+        compared += 1;
         replied |= python.as_str().unwrap().contains("\"owner_replied\"");
         let (cid, limit) = key.split_once('|').unwrap();
         let mut args = serde_json::Map::new();
@@ -117,7 +150,7 @@ fn op_is_pythons(dir: &std::path::Path, kept: &CurrentWork, why: &str) -> bool {
             _ => panic!("{why}: {key}: forwarded"),
         }
     }
-    replied
+    (replied, compared)
 }
 
 fn run(seed: u64) {
@@ -141,6 +174,8 @@ fn run(seed: u64) {
     }
     let builds = kept.stats().builds;
     let mut done = Vec::new();
+    let mut answered = 0;
+    let mut saw_replied = false;
     for (n, name) in order(seed, 20).into_iter().enumerate() {
         if side(&["step", &brain_dir, &state, &seed_text, name]).trim() != "true" {
             continue;
@@ -163,13 +198,16 @@ fn run(seed: u64) {
         });
         assert!(differ.is_empty(), "step {n} {name}: {differ:?}");
         if n % 5 == 0 {
-            op_is_pythons(&dir, &kept, &format!("step {n} {name}"));
+            let (replied, n) = op_is_pythons(&dir, &kept, &format!("step {n} {name}"));
+            answered += n;
+            saw_replied |= replied;
         }
     }
-    assert!(
-        op_is_pythons(&dir, &kept, "last"),
-        "an item the owner has since replied past is among them"
-    );
+    let (replied, last) = op_is_pythons(&dir, &kept, "last");
+    answered += last;
+    saw_replied |= replied;
+    assert!(answered > 10, "answers compared: {answered}");
+    assert!(saw_replied, "an item the owner has since replied past was compared");
     assert_eq!(
         kept.stats().builds,
         builds,

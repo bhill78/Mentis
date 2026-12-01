@@ -14,11 +14,10 @@ use crate::resumption::status::{
     Observed, alias_text, asked_on, claim_view, continuations_of, descendants, full_states,
     trunk_status,
 };
-use crate::work_stage::{StageInputs, StageRead, stage_of, unknown};
+use crate::work_stage::{StageInputs, StageRead, stage_of};
 
 /// `GROUPS`, in the order items are returned.
 pub(crate) const GROUPS: [&str; 5] = ["needs_you", "in_flight", "completed", "returned", "unknown"];
-const MOVING: [&str; 4] = ["running", "waiting-on-child", "waiting-on-decision", "continuing"];
 const AWAITED_MOVING: [&str; 5] = [
     "running",
     "waiting-on-child",
@@ -91,35 +90,6 @@ fn name(rec: &mut Rec<'_, '_>, pid: Option<&str>) -> R<Py> {
 
 fn get_str<'a>(v: &'a Py, key: &str) -> Option<&'a str> {
     v.get(key).and_then(Py::as_str)
-}
-
-/// `_options(raw)`.
-fn options(raw: &Py) -> R<Py> {
-    let mut out = Vec::new();
-    let items = match raw {
-        Py::None => return Ok(Py::List(out)),
-        Py::List(items) => items.clone(),
-        v if !v.truthy() => return Ok(Py::List(out)),
-        _ => return fwd("options that aren't a list"),
-    };
-    for o in items {
-        match &o {
-            Py::Dict(_) => {
-                let label = ["label", "text", "name"]
-                    .iter()
-                    .find_map(|k| o.get(k).filter(|v| v.truthy()).cloned());
-                match label {
-                    Some(Py::Str(s)) => out.push(Py::Str(s)),
-                    Some(_) => return fwd("an option label that isn't text"),
-                    None => {}
-                }
-            }
-            Py::None => {}
-            Py::Str(s) => out.push(Py::Str(s.clone())),
-            _ => return fwd("an option that isn't text"),
-        }
-    }
-    Ok(Py::List(out))
 }
 
 /// `_seen_open(execs, trunk_id, runtime)`.
@@ -1004,9 +974,4 @@ fn persona_name_of(rec: &mut Rec<'_, '_>, persona: &str) -> R<Option<String>> {
             Some(_) => return fwd("a Persona name that isn't text"),
         },
     })
-}
-
-#[allow(dead_code)]
-fn unknown_stage(why: &str) -> Py {
-    unknown(Some(why))
 }
