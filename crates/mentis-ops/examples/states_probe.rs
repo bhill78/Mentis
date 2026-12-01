@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use mentis_ops::expectation_states::{ExpectationStates, ExpectationStatesArgs};
 use mentis_ops::{ReadOp, ReadRequest};
-use mentis_record::{Brain, Flow, ReadClass, RecordReader};
+use mentis_record::{Brain, BrainOpener, Flow, ReadClass, RecordReader};
 
 const ALL: &str = "SELECT id FROM operational WHERE act = 'expectation-recorded' ORDER BY seq";
 
