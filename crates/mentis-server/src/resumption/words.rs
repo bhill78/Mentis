@@ -24,7 +24,7 @@ const OPENING: usize = 240;
 const REPLY_TARGET_HEAD: &str = include_str!("reply_target_head.txt");
 
 /// `repr(text)`, as an f-string's `!r` writes it.
-fn repr(text: &str) -> String {
+pub(crate) fn repr(text: &str) -> String {
     let quote = if text.contains('\'') && !text.contains('"') {
         '"'
     } else {

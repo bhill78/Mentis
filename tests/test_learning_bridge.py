@@ -1,8 +1,9 @@
-"""`POST /private/learning`: a run the Rust front dispatched has ended, and Python is asked the
-question every run's end asks (`web._learn_privately`, `operational.learning.after_run`). A
-bridge, retired when that reading is native.
+"""The learning reading at a native run's end is the front's (`learning::after_run`, compared
+with Python's in `crates/mentis-server/tests/native_learning.rs`): the bridge that asked Python
+for it, `POST /private/learning`, is retired. What it was held to still holds here, of Python's
+reading as the oracle and of a server started as a front starts it.
 
-A real server on a seeded Brain, started as a front starts it (a boot secret in its environment).
+A real server on a seeded Brain, started with a boot secret in its environment.
 """
 
 from __future__ import annotations
@@ -14,9 +15,10 @@ import time
 
 from mentis.api import brain, create_corpus, open_corpus
 from mentis.conversation import text
+from mentis.operational import learning
 from tests.test_session_grant_adoption import SECRET, _free_port, _http
 
-PATH = "/private/learning"
+RETIRED = "/private/learning"
 
 
 def _twice_failed(root):
@@ -38,14 +40,9 @@ def _twice_failed(root):
     return request
 
 
-def _opened(root, request):
-    corpus = open_corpus(str(root))
-    try:
-        cv = brain(corpus).conversations
-        return [a for a in cv.history(caused_by=request)
-                if a["act"] == "learning-evaluation-opened"]
-    finally:
-        corpus.close()
+def _opened(cv, request):
+    return [a for a in cv.history(caused_by=request)
+            if a["act"] == "learning-evaluation-opened"]
 
 
 def test_a_native_runs_end_opens_the_evaluation_python_opens(tmp_path):
@@ -68,24 +65,20 @@ def test_a_native_runs_end_opens_the_evaluation_python_opens(tmp_path):
                 time.sleep(0.1)
         else:
             raise AssertionError("the server did not answer")
+        # Python no longer takes a run's end from the front, even with the boot secret.
         secret = {"X-Mentis-Boot-Secret": SECRET}
-        ask = {"expectation": request, "execution": None}
-        # Only for the front that started it, and only a run's end.
-        assert _http(port, "POST", PATH, ask)[0] == 403
-        assert _http(port, "GET", PATH, None, secret)[0] == 404
-        assert _http(port, "POST", PATH, {"expectation": ""}, secret)[0] == 400
-        assert _opened(root, request) == []
-        assert _http(port, "POST", PATH, ask, secret) == (200, b'{"ok": true}')
-        for _ in range(300):
-            if _opened(root, request):
-                break
-            time.sleep(0.1)
-        opened = _opened(root, request)
-        assert [a["detail"]["signal"] for a in opened] == ["repeated-failure"]
-        # Asked again about unchanged evidence, nothing further is opened.
-        assert _http(port, "POST", PATH, ask, secret)[0] == 200
-        time.sleep(1.0)
-        assert len(_opened(root, request)) == 1
+        asked = {"expectation": request, "execution": None}
+        assert _http(port, "POST", RETIRED, asked, secret)[0] == 404
     finally:
         proc.kill()
         proc.wait(timeout=30)
+    corpus = open_corpus(str(root))
+    try:
+        cv = brain(corpus).conversations
+        assert _opened(cv, request) == []
+        # The oracle the native reading is compared with: one evaluation, opened once.
+        learning.consider(cv, request, trigger="run-ended")
+        learning.consider(cv, request, trigger="run-ended")
+        assert [a["detail"]["signal"] for a in _opened(cv, request)] == ["repeated-failure"]
+    finally:
+        corpus.close()

@@ -8,7 +8,7 @@ use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use mentis_record::write::{Writer, WriterConfig};
-use mentis_server::learning::{AfterRun, after_run};
+use mentis_server::learning::after_run;
 use serde_json::{Value, json};
 
 fn repo_root() -> PathBuf {
@@ -86,35 +86,23 @@ fn a_run_end_reads_and_opens_as_python_does() {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_secs_f64();
-        let got = after_run(&writer, &native, request, Some(execution), now, new_id).unwrap();
-        let AfterRun::Native(considered) = got else {
-            panic!("{request} forwarded: {got:?}");
-        };
+        let considered =
+            after_run(&writer, &native, request, Some(execution), now, new_id).unwrap();
+        // The question's name: why it couldn't be read is worded by each side.
+        let unread: Vec<&str> = considered
+            .unread
+            .iter()
+            .map(|said| said.split(':').next().unwrap())
+            .collect();
         answers.push(json!({
             "why": considered.why,
             "fired": considered.fired,
             "ruled_out": considered.ruled_out,
             "deduped": considered.deduped,
+            "unread": unread,
             "opened": considered.opened.is_some(),
             "work": considered.opened.map(|opened| opened.words),
         }));
-    }
-    // Adopted material the claim's words share: `knowledge.considered` is Python's. Nothing is
-    // written natively, and the caller asks Python.
-    for request in seeded["forwarded"].as_array().unwrap() {
-        let got = after_run(
-            &writer,
-            &native,
-            request.as_str().unwrap(),
-            None,
-            1.0,
-            new_id,
-        )
-        .unwrap();
-        assert!(
-            matches!(&got, AfterRun::Forward(why) if why.contains("considered")),
-            "{got:?}"
-        );
     }
     drop(writer);
     task.join();
@@ -141,10 +129,30 @@ fn a_run_end_reads_and_opens_as_python_does() {
         opened,
         [
             false, true, false, true, false, true, false, false, true, true, true, true, false,
-            true, true, true
+            true, true, true, true, true, true
         ],
         "which ends opened an evaluation"
     );
+    // The adopted material read against a short ending: the one lesson, then the items that
+    // speak to it and stood before it, the delivered and named one among them.
+    let adopted = |at: usize| -> Vec<&Value> {
+        answers[at]["fired"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|signal| signal["signal"] == "adoption-effectiveness")
+            .collect()
+    };
+    assert_eq!(adopted(16).len(), 1, "{:?}", answers[16]);
+    assert_eq!(adopted(16)[0]["reading"], "ineffective");
+    let several = adopted(17);
+    assert_eq!(several.len(), 2, "{:?}", answers[17]);
+    assert!(
+        several.iter().any(|signal| signal["facts"]["named"] == true
+            && signal["facts"]["delivered"] == json!(["dlv-learning-ineffective"])),
+        "{several:?}"
+    );
+    assert_eq!(answers[18]["unread"], json!(["repeated-failure"]));
     for copy in [seed, native, python] {
         std::fs::remove_dir_all(copy).unwrap();
     }

@@ -3,18 +3,17 @@
 //! open -- its brief as a post, its request, the act that says it was opened and one key per
 //! signal, in one transaction -- which the caller then dispatches natively.
 //!
-//! **What is read natively, and what still forwards.** All five questions are read and, where
-//! they fire, opened here: scope (both limbs), repeated corrections, repeated failures, contested
-//! basis (the governance delivered for the request, else the brief's governance from the native
-//! composer) and adoption effectiveness where the ending is met (`applied`). One reading is still
-//! Python's: a claim short of met whose words share a content word with adopted material
-//! (`knowledge.considered`'s ranking over all propositional material; where no adopted material
-//! shares a word, nothing can fire and the reading is native). That, a brief the native composer
-//! refuses, and record shapes Python reads its own way forward: nothing is written (the job rolls
-//! back) and the caller asks Python (`/private/learning`).
+//! All five questions are read natively: scope (both limbs), repeated corrections, repeated
+//! failures, contested basis (the governance delivered for the request, else the brief's
+//! governance from the native composer) and adoption effectiveness (`applied` where the ending is
+//! met; `ineffective` where it is short of met and adopted material speaks to its words:
+//! `knowledge.considered`, as `mentis_ops::recall::considered` ranks it).
 //!
-//! `record_outcome` (hook B, `outcomes.rs`) reads the same questions and forwards where any
-//! fires: its evaluation's dispatches go back in the door's answer, which is Python's.
+//! **A record shape this can't read as Python does.** At a run's end there is nobody to ask: the
+//! question it stopped is listed in `unread` with why, as `learning.signals` lists one that
+//! raised, and the others are still read; where writing the evaluation meets one, nothing is
+//! written and the end says so. Inside `record_outcome` (hook B, `outcomes.rs`) the whole write
+//! forwards, as every other part of it does.
 //!
 //! Reads that grow with history, each as Python's does: a Participant's delivery records
 //! (`idx_delivery_participant`, narrowed in SQL to those naming the request), and, only for a
@@ -28,11 +27,12 @@ use mentis_record::write::opkeys;
 use mentis_record::write::{WriteError, Writer};
 use mentis_record::{Flow, Param};
 
-use crate::artifacts::{Act, InTxn, R, Rec, Stop, fwd, is_finding, json_col, repr, text_col};
+use crate::artifacts::{Act, InTxn, R, Rec, Stop, fwd, is_finding, json_col, text_col};
 use crate::outcomes::{
     DISPUTES, KIND_VERSIONS, LINK_BODIES_TO, claims_of, clip, entry_ids, expects, own_acts, says,
     strip,
 };
+use crate::resumption::quoted_repr as repr;
 use crate::session_work::{assigned_carrier, discovery, owner_decided, owner_selected};
 use crate::turns::{EXPECTATION, FollowUp, follow_up_for};
 
@@ -351,7 +351,7 @@ fn scope(rec: &mut Rec<'_, '_>, exp: &Act, fired: &mut Vec<Py>, out: &mut Vec<Py
         // `{said!r}`, spelled only where it is said.
         let quoted = || repr(&words);
         if let Some(k) = kind.as_deref().filter(|k| NOT_WORK.contains(k)) {
-            let said = quoted()?;
+            let said = quoted();
             out.push(ruled(
                 S,
                 &child.id,
@@ -362,7 +362,7 @@ fn scope(rec: &mut Rec<'_, '_>, exp: &Act, fired: &mut Vec<Py>, out: &mut Vec<Py
         }
         let started = executed(rec, &child.id, under)?;
         if is_finding(rec, child)? {
-            let said = quoted()?;
+            let said = quoted();
             if started.is_empty() {
                 out.push(ruled(
                     S,
@@ -449,7 +449,7 @@ fn scope(rec: &mut Rec<'_, '_>, exp: &Act, fired: &mut Vec<Py>, out: &mut Vec<Py
         let Some(claim) = met_claims.iter().rev().find(|c| c.seq < child.seq) else {
             continue;
         };
-        let said = quoted()?;
+        let said = quoted();
         if child.actor.as_ref().is_some_and(|a| who.contains(a)) {
             out.push(ruled(
                 S,
@@ -501,7 +501,7 @@ fn scope(rec: &mut Rec<'_, '_>, exp: &Act, fired: &mut Vec<Py>, out: &mut Vec<Py
     }
     for a in rec.children(&exp.id)? {
         if a.is(ASSIGNED) && says(&a, CHANGE)? {
-            let because = repr(&clip(a.because.as_deref().unwrap_or(""), 200))?;
+            let because = repr(&clip(a.because.as_deref().unwrap_or(""), 200));
             out.push(ruled(
                 S,
                 &a.id,
@@ -539,7 +539,7 @@ fn scope(rec: &mut Rec<'_, '_>, exp: &Act, fired: &mut Vec<Py>, out: &mut Vec<Py
             }
         }
         if !procedural.is_empty() {
-            let because = repr(&clip(a.because.as_deref().unwrap_or(""), 200))?;
+            let because = repr(&clip(a.because.as_deref().unwrap_or(""), 200));
             out.push(ruled(
                 S,
                 &a.id,
@@ -887,28 +887,17 @@ fn contested(rec: &mut Rec<'_, '_>, exp: &Act, fired: &mut Vec<Py>) -> R<()> {
     Ok(())
 }
 
-/// `learning._adopted` fires nothing. A claim short of met is read against adopted material by
-/// its words (`knowledge.considered`, M5); a met claim naming standing material forwards where the
-/// carrier was ever delivered anything.
+/// `learning._adopted`: whether adopted guidance helped the work it reached (`applied`: the
+/// ending is met, and an adopted item delivered to it is named by it) or did not keep it from
+/// happening (`ineffective`: short of met, and adopted material speaks to its words).
 fn adopted(rec: &mut Rec<'_, '_>, exp: &Act, fired: &mut Vec<Py>) -> R<()> {
     let claims = claims_of(rec, &exp.id)?;
     let Some(latest) = claims.last() else {
         return Ok(());
     };
-    let result = latest.detail_get("result")?.cloned();
-    if !matches!(&result, Some(Py::Str(r)) if r == "met") {
-        let summary = match latest.detail_get("summary")? {
-            None => String::new(),
-            Some(v) if !v.truthy() => String::new(),
-            Some(Py::Str(s)) => s.clone(),
-            Some(_) => return fwd("a claim's summary `str()` would spell"),
-        };
-        let said = clip(&summary, 400);
-        if !said.is_empty() && adopted_overlap(rec, &said, latest.at)? {
-            return fwd("a claim short of met whose words adopted material shares (considered)");
-        }
-        return Ok(());
-    }
+    let met = matches!(latest.detail_get("result")?, Some(Py::Str(r)) if r == "met");
+    // `_named_by_work`: what the claims' summaries and evidence name. Python also reads each
+    // reply Turn through `_said`, which asks for an *act* of that id and so reads nothing.
     let mut ids: Vec<String> = Vec::new();
     for c in &claims {
         let mut said: Vec<String> = Vec::new();
@@ -938,40 +927,78 @@ fn adopted(rec: &mut Rec<'_, '_>, exp: &Act, fired: &mut Vec<Py>) -> R<()> {
             }
         }
     }
-    if ids.is_empty() {
-        return Ok(());
-    }
     let named = ids;
-    let mut sorted_named = named.clone();
-    sorted_named.sort();
     let context = latest
         .turn
         .clone()
         .filter(|t| !t.is_empty())
         .map(Py::str)
         .unwrap_or(Py::None);
-    for eid in sorted_named {
-        if !adopted_before(rec, &eid, latest.at)? {
+    let (candidates, said) = if met {
+        let mut sorted = named.clone();
+        sorted.sort();
+        (sorted, String::new())
+    } else {
+        let summary = match latest.detail_get("summary")? {
+            None => String::new(),
+            Some(v) if !v.truthy() => String::new(),
+            Some(Py::Str(s)) => s.clone(),
+            Some(_) => return fwd("a claim's summary `str()` would spell"),
+        };
+        let said = clip(&summary, 400);
+        if said.is_empty() {
+            return Ok(());
+        }
+        (considered(rec, &said)?, said)
+    };
+    let kept = adopted_before(rec, &candidates, latest.at)?;
+    if kept.is_empty() {
+        return Ok(());
+    }
+    // Read once for every item: the carrier's delivery records that name this request.
+    let delivery_records = match carrier(rec, exp)? {
+        Some(who) => deliveries_for(rec, &who, &exp.id)?,
+        None => Vec::new(),
+    };
+    for eid in kept {
+        let delivered = delivered_here(&delivery_records, exp, &eid)?;
+        if met && delivered.is_empty() {
             continue;
         }
-        let delivered = delivered_here(rec, exp, &eid)?;
-        if delivered.is_empty() {
-            continue;
-        }
+        let names_it = named.contains(&eid);
         let facts = pyjson::dict([
             ("lesson", Py::str(&eid)),
             ("delivered", texts(&delivered)),
-            ("named", Py::Bool(true)),
+            ("named", Py::Bool(names_it)),
         ]);
-        let words = format!(
-            "adopted material ({eid}) was delivered to this work, the work names it, and the work \
-             was claimed met; weigh whether applying it helped. {}",
-            facts_words(delivered.len(), true)
-        );
+        let facts_said = facts_words(delivered.len(), names_it);
+        let (reading, basis, words) = if met {
+            (
+                "applied",
+                OBSERVED,
+                format!(
+                    "adopted material ({eid}) was delivered to this work, the work names it, and \
+                     the work was claimed met; weigh whether applying it helped. {facts_said}"
+                ),
+            )
+        } else {
+            // WORDS IN COMMON, not an event: said as what it is.
+            (
+                "ineffective",
+                SUSPECTED,
+                format!(
+                    "adopted material ({eid}) speaks to exactly what this ending reports, and was \
+                     already adopted before this ending happened: {}; weigh whether the guidance \
+                     reached this work, was followed, or missed this case -- overlap is not proof \
+                     it was ignored. {facts_said}",
+                    repr(&said)
+                ),
+            )
+        };
         fired.push(pyjson::dict([
             ("signal", Py::str("adoption-effectiveness")),
-            ("reading", Py::str("applied")),
-            ("basis", Py::str(OBSERVED)),
+            ("reading", Py::str(reading)),
+            ("basis", Py::str(basis)),
             ("lesson", Py::str(&eid)),
             ("context", context.clone()),
             ("facts", facts),
@@ -981,6 +1008,23 @@ fn adopted(rec: &mut Rec<'_, '_>, exp: &Act, fired: &mut Vec<Py>) -> R<()> {
         ]));
     }
     Ok(())
+}
+
+/// `knowledge.considered`: the standing material whose words overlap `said`, in its order.
+fn considered(rec: &mut Rec<'_, '_>, said: &str) -> R<Vec<String>> {
+    let mut scope = InTxn {
+        tx: &mut *rec.tx,
+        n: 0,
+    };
+    match mentis_ops::recall::considered(&mut scope, said) {
+        Ok(found) => Ok(found),
+        Err(mentis_ops::OpError::NotOwned { .. }) => {
+            fwd("material `considered` can't rank as Python does")
+        }
+        Err(error) => Err(Stop::Write(WriteError::Refused {
+            detail: error.to_string(),
+        })),
+    }
 }
 
 /// `learning._facts_words(f)`.
@@ -1001,44 +1045,51 @@ fn facts_words(delivered: usize, named: bool) -> String {
     )
 }
 
-/// `learning._adopted_before(cv, eid, at)`: standing, by an establishing link recorded before
-/// `at`.
-fn adopted_before(rec: &mut Rec<'_, '_>, eid: &str, at: f64) -> R<bool> {
-    let ids = [mentis_record::Id(eid.to_owned())];
+/// Those of `ids`, in order, that `learning._adopted_before(cv, eid, at)` keeps: standing, by an
+/// establishing link recorded before `at`.
+fn adopted_before(rec: &mut Rec<'_, '_>, ids: &[String], at: f64) -> R<Vec<String>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let asked: Vec<mentis_record::Id> =
+        ids.iter().map(|id| mentis_record::Id(id.clone())).collect();
     let mut scope = InTxn {
         tx: &mut *rec.tx,
         n: 0,
     };
-    let got = mentis_ops::rules::standing_many(&mut scope, &ids, None).map_err(|e| {
+    let got = mentis_ops::rules::standing_many(&mut scope, &asked, None).map_err(|e| {
         Stop::Write(WriteError::Refused {
             detail: e.to_string(),
         })
     })?;
-    let Some(standing) = got.get(&ids[0]).filter(|s| s.stands) else {
-        return Ok(false);
-    };
-    let links: Vec<String> = standing
-        .established_by
-        .iter()
-        .map(|l| l.0.clone())
-        .collect();
-    let mut earliest: Option<f64> = None;
-    for link in links {
-        if let Some(e) = rec.entry(&link)? {
-            earliest = Some(earliest.map_or(e.recorded_at, |x: f64| x.min(e.recorded_at)));
+    let mut kept = Vec::new();
+    for id in &asked {
+        let Some(standing) = got.get(id).filter(|s| s.stands) else {
+            continue;
+        };
+        let links: Vec<String> = standing
+            .established_by
+            .iter()
+            .map(|l| l.0.clone())
+            .collect();
+        let mut earliest: Option<f64> = None;
+        for link in links {
+            if let Some(e) = rec.entry(&link)? {
+                earliest = Some(earliest.map_or(e.recorded_at, |x: f64| x.min(e.recorded_at)));
+            }
+        }
+        if earliest.is_some_and(|first| first < at) {
+            kept.push(id.0.clone());
         }
     }
-    Ok(earliest.is_some_and(|first| first < at))
+    Ok(kept)
 }
 
 /// `learning._delivered_here(cv, expectation, eid)`: the delivery records that say `eid` was
-/// given to a run of this request (its id, else its execution).
-fn delivered_here(rec: &mut Rec<'_, '_>, exp: &Act, eid: &str) -> R<Vec<String>> {
-    let Some(who) = carrier(rec, exp)? else {
-        return Ok(Vec::new());
-    };
+/// given to a run of this request (its id, else its execution), among the carrier's `records`.
+fn delivered_here(records: &[(Option<String>, Py)], exp: &Act, eid: &str) -> R<Vec<String>> {
     let mut out = Vec::new();
-    for (named, rows) in deliveries_for(rec, &who, &exp.id)? {
+    for (named, rows) in records {
         let Py::List(rows) = rows else {
             return fwd("delivery sources this can't read");
         };
@@ -1050,7 +1101,7 @@ fn delivered_here(rec: &mut Rec<'_, '_>, exp: &Act, eid: &str) -> R<Vec<String>>
                 && s.get("for_expectation").and_then(Py::as_str) == Some(exp.id.as_str())
             {
                 match named {
-                    Some(n) => out.push(n),
+                    Some(n) => out.push(n.clone()),
                     None => return fwd("a delivery record naming neither id nor execution"),
                 }
                 break;
@@ -1086,115 +1137,9 @@ fn deliveries_for(
         .collect()
 }
 
-// -- adopted material a claim's words touch ------------------------------------------------------
+// -- the learning reading's own statements ----------------------------------------------------
 
-/// The Relations whose definition (any version) gives them the establishing role.
-const ESTABLISHING: &str = "SELECT DISTINCT def_name FROM entry WHERE family = 'definition' AND json_extract(body, '$.substrate_role') = 'establishes'";
-/// The links of one Relation, by `idx_entry_definition` (a link's definition is its Relation).
-const LINKS_OF: &str = "SELECT link_to, recorded_at FROM entry WHERE def_name = ?1 AND link_relation = ?1 ORDER BY seq";
-
-pub const STATEMENTS: [&str; 4] = [ESTABLISHING, LINKS_OF, DELIVERED_FOR, DISPUTES_OF];
-
-/// `knowledge.tokens_of` without `_FUNCTION_WORDS`: the question's content words.
-fn content_words(question: &str) -> R<Vec<String>> {
-    // `str.lower()` first: a character whose lowercase is ASCII would be a letter there.
-    if question
-        .chars()
-        .any(|c| !c.is_ascii() && c.to_lowercase().any(|l| l.is_ascii_alphanumeric()))
-    {
-        return fwd("a question whose lowercase holds ASCII Python reads as letters");
-    }
-    const FUNCTION_WORDS: &str = "the and for are but not nor yet you your yours our ours all any can could had has have having was were been being does did done will would shall should may might must one its his her hers him she they them their theirs this that these those there here then than when where which while who whom whose what why how with without within into onto from upon about above below over under after before again also just only some such each both very more most other others own too out off now yes because until unless since though although whether either neither per via";
-    let function: Vec<&str> = FUNCTION_WORDS
-        .split(' ')
-        .filter(|w| !w.is_empty())
-        .collect();
-    let mut out: Vec<String> = Vec::new();
-    for t in question
-        .to_ascii_lowercase()
-        .split(|c: char| !c.is_ascii_alphanumeric())
-    {
-        if t.len() >= 3 && !out.iter().any(|x| x == t) && !function.contains(&t) {
-            out.push(t.to_owned());
-        }
-    }
-    Ok(out)
-}
-
-/// Whether `knowledge.considered(corpus, said)` could hold anything `_adopted_before(eid, at)`
-/// keeps: an entry of a Kind whose current definition knows `that`, with a non-empty `text`, an
-/// establishing link recorded before `at`, and one of the question's content words in its
-/// `text` or `limits`. A superset of what fires (standing, act words, the length floor and the
-/// order are not read): where it says no, nothing fires; where it says yes, the reading forwards.
-fn adopted_overlap(rec: &mut Rec<'_, '_>, said: &str, at: f64) -> R<bool> {
-    let wanted = content_words(said)?;
-    if wanted.is_empty() {
-        return Ok(false);
-    }
-    let mut relations: Vec<String> = Vec::new();
-    rec.tx.query(ESTABLISHING, &[], &mut |row| {
-        relations.extend(text_col(row, 0)?);
-        Ok(Flow::Continue)
-    })?;
-    let mut targets: Vec<String> = Vec::new();
-    for relation in &relations {
-        let mut odd = false;
-        rec.tx
-            .query(LINKS_OF, &[Param::Text(relation)], &mut |row| {
-                let to = text_col(row, 0)?;
-                let when = match row.value(1)? {
-                    mentis_record::Value::Real(r) => Some(r),
-                    mentis_record::Value::Integer(n) => Some(n as f64),
-                    _ => None,
-                };
-                match (to, when) {
-                    (Some(to), Some(when)) => {
-                        if when < at && !targets.contains(&to) {
-                            targets.push(to);
-                        }
-                    }
-                    (None, _) => {}
-                    (Some(_), None) => odd = true,
-                }
-                Ok(Flow::Continue)
-            })?;
-        if odd {
-            return fwd("an establishing link whose time this can't read");
-        }
-    }
-    for target in targets {
-        let Some(entry) = rec.entry(&target)? else {
-            continue;
-        };
-        if entry.family.as_deref() != Some("entry") {
-            continue;
-        }
-        let Some(kind) = entry.def_name.clone() else {
-            continue;
-        };
-        let knows = match crate::turns::definition(rec, &kind)? {
-            Some((_, body)) if body.is_dict() => body.get("knowing").cloned(),
-            Some(_) => return fwd("a Kind's definition this can't read"),
-            None => None,
-        };
-        if knows.as_ref().and_then(Py::as_str) != Some("that") {
-            continue;
-        }
-        let text = match entry.body.get("text") {
-            Some(Py::Str(t)) if !strip(t).is_empty() => t.clone(),
-            _ => continue,
-        };
-        let limits = match entry.body.get("limits") {
-            Some(Py::Str(l)) if !strip(l).is_empty() => l.clone(),
-            _ => String::new(),
-        };
-        let lowered = format!("{text} {limits}").to_lowercase();
-        if wanted.iter().any(|t| lowered.contains(t.as_str())) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
+pub const STATEMENTS: [&str; 3] = [DELIVERED_FOR, DISPUTES_OF, KEY_ACT];
 
 // -- repeated failures ----------------------------------------------------------------------------
 
@@ -1401,7 +1346,7 @@ fn failure(rec: &mut Rec<'_, '_>, exp: &Act, fired: &mut Vec<Py>, out: &mut Vec<
         ));
         return Ok(());
     }
-    let said = repr(&clip(latest.because.as_deref().unwrap_or(""), 400))?;
+    let said = repr(&clip(latest.because.as_deref().unwrap_or(""), 400));
     let since = if again {
         format!(" since the evaluation {}", prior.last().expect("again").id)
     } else {
@@ -1431,21 +1376,53 @@ fn failure(rec: &mut Rec<'_, '_>, exp: &Act, fired: &mut Vec<Py>, out: &mut Vec<
 
 // -- the five questions together ------------------------------------------------------------------
 
-/// What the five questions say about this request, right now (`learning.signals`): fired and
-/// ruled out. A question this can't answer as Python does forwards the whole reading.
+/// What the five questions say about this request, right now (`learning.signals`): fired, ruled
+/// out, and the questions that couldn't be read.
 pub(crate) struct Signals {
     pub(crate) fired: Vec<Py>,
     pub(crate) ruled_out: Vec<Py>,
+    pub(crate) unread: Vec<Py>,
 }
 
-pub(crate) fn signals(rec: &mut Rec<'_, '_>, exp: &Act) -> R<Signals> {
-    let (mut fired, mut ruled_out) = (Vec::new(), Vec::new());
-    scope(rec, exp, &mut fired, &mut ruled_out)?;
-    corrections(rec, exp, &mut fired, &mut ruled_out)?;
-    failure(rec, exp, &mut fired, &mut ruled_out)?;
-    contested(rec, exp, &mut fired)?;
-    adopted(rec, exp, &mut fired)?;
-    Ok(Signals { fired, ruled_out })
+type Question = fn(&mut Rec<'_, '_>, &Act, &mut Vec<Py>, &mut Vec<Py>) -> R<()>;
+
+/// `learning.signals`' questions, in its order.
+const QUESTIONS: [(&str, Question); 5] = [
+    ("scope-expansion", scope),
+    ("repeated-correction", corrections),
+    ("repeated-failure", failure),
+    ("contested-basis", |rec, exp, fired, _| {
+        contested(rec, exp, fired)
+    }),
+    ("adoption-effectiveness", |rec, exp, fired, _| {
+        adopted(rec, exp, fired)
+    }),
+];
+
+/// With `tolerant`, a question stopped by a shape this can't read contributes nothing and is
+/// listed in `unread`; the others are still read. Without it, the shape is the caller's to
+/// forward.
+pub(crate) fn signals(rec: &mut Rec<'_, '_>, exp: &Act, tolerant: bool) -> R<Signals> {
+    let mut out = Signals {
+        fired: Vec::new(),
+        ruled_out: Vec::new(),
+        unread: Vec::new(),
+    };
+    for (name, ask) in QUESTIONS {
+        let (mut fired, mut ruled_out) = (Vec::new(), Vec::new());
+        match ask(rec, exp, &mut fired, &mut ruled_out) {
+            Ok(()) => {
+                out.fired.append(&mut fired);
+                out.ruled_out.append(&mut ruled_out);
+            }
+            Err(Stop::Forward(why)) if tolerant => out.unread.push(pyjson::dict([
+                ("signal", Py::str(name)),
+                ("why", Py::str(why)),
+            ])),
+            Err(stop) => return Err(stop),
+        }
+    }
+    Ok(out)
 }
 
 // -- the brief ------------------------------------------------------------------------------------
@@ -1655,6 +1632,22 @@ fn carrier(rec: &mut Rec<'_, '_>, exp: &Act) -> R<Option<String>> {
     Ok(exp.actor.clone())
 }
 
+/// `json.dumps(value, sort_keys=True)`: [`pyjson::dump`] with `ensure_ascii`, which writes
+/// every character past `~` as its UTF-16 escapes. Outside its strings a dump is ASCII.
+fn ascii_dump(value: &Py) -> String {
+    let mut out = String::new();
+    for c in pyjson::dump(value).chars() {
+        if c <= '~' {
+            out.push(c);
+            continue;
+        }
+        for unit in c.encode_utf16(&mut [0u16; 2]) {
+            out.push_str(&format!("\\u{unit:04x}"));
+        }
+    }
+    out
+}
+
 /// `learning._key_name(signal)`: the stable identity of the event a signal is about.
 fn key_name(signal: &Py) -> R<String> {
     let identity = match signal.get("subject").filter(|s| s.truthy()) {
@@ -1669,12 +1662,7 @@ fn key_name(signal: &Py) -> R<String> {
             }
         },
     };
-    // `json.dumps(identity, sort_keys=True)`: ensure_ascii, which `dump` is not, so only an
-    // identity of ASCII text is spelled here.
-    let spelled = pyjson::dump(&identity);
-    if !spelled.is_ascii() {
-        return fwd("an event identity outside ASCII");
-    }
+    let spelled = ascii_dump(&identity);
     use sha2::{Digest, Sha256};
     let digest: String = Sha256::digest(spelled.as_bytes())
         .iter()
@@ -1698,9 +1686,9 @@ fn legacy(kind: &str) -> Option<&'static str> {
 }
 
 /// `learning._previously`: the evaluation already opened on this request about this same event.
-fn previously(rec: &mut Rec<'_, '_>, exp: &Act, signal: &Py) -> R<bool> {
+fn previously(rec: &mut Rec<'_, '_>, exp: &Act, signal: &Py) -> R<Option<String>> {
     let Some(subject) = signal.get("subject").filter(|s| s.truthy()) else {
-        return Ok(false);
+        return Ok(None);
     };
     let parts = refs(Some(subject))?;
     let name = field(signal, "signal").unwrap_or_default();
@@ -1713,7 +1701,7 @@ fn previously(rec: &mut Rec<'_, '_>, exp: &Act, signal: &Py) -> R<bool> {
                 continue;
             }
             if was.get("subject") == Some(subject) {
-                return Ok(true);
+                return Ok(Some(ev.id.clone()));
             }
             let words = parts.first().and_then(|k| legacy(k));
             if let (Some(words), Some(second)) = (words, parts.get(1))
@@ -1729,19 +1717,43 @@ fn previously(rec: &mut Rec<'_, '_>, exp: &Act, signal: &Py) -> R<bool> {
                     Some(_) => return fwd("an evaluation's because that isn't text"),
                 };
                 if first == Some(second.as_str()) && because.starts_with(words) {
-                    return Ok(true);
+                    return Ok(Some(ev.id.clone()));
                 }
             }
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
-/// `learning._already`: this event's key, or an evaluation already opened about it.
-fn already(rec: &mut Rec<'_, '_>, exp: &Act, signal: &Py) -> R<bool> {
+/// A key's act (`opkeys.find`, its id): by the indexed `caused_by`, as `opkeys::BY_KEY` reads.
+const KEY_ACT: &str =
+    "SELECT id, detail FROM operational WHERE caused_by = ?1 AND act = ?2 ORDER BY seq";
+
+/// `learning._already`: this event's key act, or the evaluation already opened about it.
+fn already(rec: &mut Rec<'_, '_>, exp: &Act, signal: &Py) -> R<Option<String>> {
     let name = key_name(signal)?;
-    if opkeys::find(&mut rec.tx, &opkeys::key_ref(&exp.id, &name), &name)?.is_some() {
-        return Ok(true);
+    let reference = opkeys::key_ref(&exp.id, &name);
+    let (mut found, mut unreadable) = (None, false);
+    rec.tx.query(
+        KEY_ACT,
+        &[Param::Text(&reference), Param::Text(opkeys::KEYED)],
+        &mut |row| {
+            match json_col(row, 1)? {
+                Some(d) if d.get("op").and_then(Py::as_str) == Some(name.as_str()) => {
+                    found = text_col(row, 0)?;
+                    return Ok(Flow::Stop);
+                }
+                Some(_) => {}
+                None => unreadable = true,
+            }
+            Ok(Flow::Continue)
+        },
+    )?;
+    if found.is_none() && unreadable {
+        return fwd("a keyed act this can't read as Python does");
+    }
+    if found.is_some() {
+        return Ok(found);
     }
     previously(rec, exp, signal)
 }
@@ -1754,8 +1766,12 @@ pub struct Considered {
     pub ruled_out: Vec<serde_json::Value>,
     /// The signals not asked again: an evaluation already opened on the same event.
     pub deduped: Vec<String>,
+    /// The questions that couldn't be read, each as `<signal>: <why>`.
+    pub unread: Vec<String>,
     /// The evaluation opened, its act and Turn, and who carries it.
     pub opened: Option<Opened>,
+    /// `consider`'s answer as Python gives it, `dispatches` included.
+    pub answer: Py,
 }
 
 #[derive(Debug, Clone)]
@@ -1764,6 +1780,10 @@ pub struct Opened {
     pub act: String,
     pub turn: String,
     pub carrier: String,
+    /// `_open`'s answer without its `work`, as `consider` lists it in `opened`.
+    made: Py,
+    /// The `dispatch_soon` keywords that start it.
+    dispatch: Py,
     /// The brief it asks, as the run is told it.
     pub words: String,
 }
@@ -1796,7 +1816,7 @@ fn open(
     };
     let mut fresh = Vec::new();
     for s in noticed {
-        if !already(rec, exp, &s)? {
+        if already(rec, exp, &s)?.is_none() {
             fresh.push(s);
         }
     }
@@ -1933,14 +1953,80 @@ fn open(
         )?;
     }
     rec.forget();
+    let persona = exp.detail_get("persona")?.cloned().unwrap_or(Py::None);
+    let made = pyjson::dict([
+        ("signals", Py::List(fresh.clone())),
+        ("signal", Py::str(&name)),
+        ("reading", Py::str(&reading)),
+        ("evaluation", Py::str(&asked)),
+        ("act", Py::str(&act)),
+        ("turn", Py::str(&turn)),
+        ("carrier", Py::str(&who)),
+        ("conversation", Py::str(&conversation)),
+        ("persona", persona.clone()),
+        ("evidence", texts(&evidence)),
+    ]);
+    let dispatch = pyjson::dict([
+        ("conversation", Py::str(&conversation)),
+        ("turn", Py::str(&turn)),
+        ("participant", Py::str(&who)),
+        ("work", Py::str(&words)),
+        ("persona", persona),
+        ("expectation", Py::str(&asked)),
+        (
+            "because",
+            Py::str(format!("learning evaluation opened by {act}")),
+        ),
+    ]);
     Ok(Some(Opened {
         evaluation: asked,
         act,
         turn,
         carrier: who,
+        made,
+        dispatch,
         words,
     }))
 }
+
+/// `learning.consider`'s answer, in its own key order: `why` last, where one is said.
+fn answer_of(
+    expectation: &str,
+    trigger: &str,
+    got: Option<&Signals>,
+    opened: Option<&Opened>,
+    deduped: &[Py],
+    why: Option<&str>,
+) -> Py {
+    let (fired, ruled_out, unread) = match got {
+        Some(g) => (g.fired.clone(), g.ruled_out.clone(), g.unread.clone()),
+        None => (Vec::new(), Vec::new(), Vec::new()),
+    };
+    let mut out = pyjson::dict([
+        ("request", Py::str(expectation)),
+        ("trigger", Py::str(trigger)),
+        ("evaluated", Py::Bool(opened.is_some())),
+        ("fired", Py::List(fired)),
+        ("ruled_out", Py::List(ruled_out)),
+        ("unread", Py::List(unread)),
+        (
+            "opened",
+            Py::List(opened.map(|o| o.made.clone()).into_iter().collect()),
+        ),
+        ("deduped", Py::List(deduped.to_vec())),
+        (
+            "dispatches",
+            Py::List(opened.map(|o| o.dispatch.clone()).into_iter().collect()),
+        ),
+    ]);
+    if let Some(why) = why {
+        out.set("why", Py::str(why));
+    }
+    out
+}
+
+/// `consider`'s trigger at a run's end (hook A).
+const RUN_ENDED: &str = "run-ended";
 
 /// `learning.consider(cv, expectation, trigger=..., execution=...)`, inside one writer job.
 fn consider(
@@ -1951,41 +2037,57 @@ fn consider(
     now: f64,
     new_id: &mut dyn FnMut(&str) -> String,
 ) -> R<Considered> {
-    let mut out = Considered {
-        why: None,
-        fired: Vec::new(),
-        ruled_out: Vec::new(),
-        deduped: Vec::new(),
-        opened: None,
-    };
+    let done =
+        |got: Option<&Signals>, opened: Option<Opened>, deduped: Vec<Py>, why: Option<&str>| {
+            let answer = answer_of(expectation, trigger, got, opened.as_ref(), &deduped, why);
+            Considered {
+                why: why.map(str::to_owned),
+                fired: got.map(|g| json(&g.fired)).unwrap_or_default(),
+                ruled_out: got.map(|g| json(&g.ruled_out)).unwrap_or_default(),
+                deduped: deduped
+                    .iter()
+                    .map(|d| field(d, "signal").unwrap_or_default().to_owned())
+                    .collect(),
+                unread: got
+                    .iter()
+                    .flat_map(|g| &g.unread)
+                    .map(|u| {
+                        let said = |key| field(u, key).unwrap_or_default();
+                        format!("{}: {}", said("signal"), said("why"))
+                    })
+                    .collect(),
+                opened,
+                answer,
+            }
+        };
     let Some(exp) = rec.act(Some(expectation))? else {
         return fwd("a request the learning hook can't read");
     };
     if says(&exp, MARK)? {
-        out.why = Some(IS_EVALUATION.into());
-        return Ok(out);
+        return Ok(done(None, None, Vec::new(), Some(IS_EVALUATION)));
     }
     if !exp.is(EXPECTATION) {
         return fwd("a run of something that isn't a request");
     }
-    let got = signals(rec, &exp)?;
-    out.fired = json(&got.fired);
-    out.ruled_out = json(&got.ruled_out);
+    let got = signals(rec, &exp, trigger == RUN_ENDED)?;
     if got.fired.is_empty() {
-        out.why = Some(NO_SIGNAL.into());
-        return Ok(out);
+        return Ok(done(Some(&got), None, Vec::new(), Some(NO_SIGNAL)));
     }
-    let mut fresh = Vec::new();
-    for s in got.fired {
-        if already(rec, &exp, &s)? {
-            out.deduped
-                .push(field(&s, "signal").unwrap_or_default().to_owned());
-        } else {
-            fresh.push(s);
+    let (mut fresh, mut deduped) = (Vec::new(), Vec::new());
+    for s in &got.fired {
+        match already(rec, &exp, s)? {
+            Some(key) => deduped.push(pyjson::dict([
+                ("signal", Py::str(field(s, "signal").unwrap_or_default())),
+                ("key", Py::str(key)),
+                ("why", Py::str("already evaluated this event")),
+            ])),
+            None => fresh.push(s.clone()),
         }
     }
-    if !fresh.is_empty() {
-        out.opened = open(
+    let opened = if fresh.is_empty() {
+        None
+    } else {
+        open(
             rec,
             &exp,
             fresh,
@@ -1994,18 +2096,9 @@ fn consider(
             execution,
             now,
             new_id,
-        )?;
-    }
-    Ok(out)
-}
-
-/// What a run's end did about learning.
-#[derive(Debug)]
-pub enum AfterRun {
-    /// Read natively: what it came to (an evaluation opened, or why none).
-    Native(Considered),
-    /// A shape still Python's: nothing was written, and the caller asks Python.
-    Forward(String),
+        )?
+    };
+    Ok(done(Some(&got), opened, deduped, None))
 }
 
 /// `learning.after_run(st, expectation, execution=...)` for a run that ended (not restarted or
@@ -2018,18 +2111,18 @@ pub fn after_run(
     execution: Option<&str>,
     now: f64,
     new_id: impl FnMut(&str) -> String + Send + 'static,
-) -> Result<AfterRun, String> {
+) -> Result<Considered, String> {
     let (root, expectation) = (root.to_path_buf(), expectation.to_owned());
     let execution = execution.map(str::to_owned);
-    let forwarded = std::sync::Arc::new(std::sync::Mutex::new(None::<&'static str>));
-    let seen = forwarded.clone();
+    let unmade = std::sync::Arc::new(std::sync::Mutex::new(None::<&'static str>));
+    let seen = unmade.clone();
     let mut new_id = new_id;
     let done = writer.run(move |tx| {
         let mut rec = Rec::new(tx, &root);
         match consider(
             &mut rec,
             &expectation,
-            "run-ended",
+            RUN_ENDED,
             execution.as_deref(),
             now,
             &mut new_id,
@@ -2042,39 +2135,45 @@ pub fn after_run(
             }
         }
     });
-    match done {
-        Ok(considered) => Ok(AfterRun::Native(considered)),
-        Err(error) => match *forwarded.lock().expect("the job ended") {
-            Some(why) => Ok(AfterRun::Forward(why.into())),
-            None => Err(format!(
-                "the learning evaluation could not be made: {error}"
-            )),
-        },
-    }
+    done.map_err(|error| match *unmade.lock().expect("the job ended") {
+        Some(why) => format!("the learning evaluation could not be made: {why}"),
+        None => format!("the learning evaluation could not be made: {error}"),
+    })
 }
 
-/// `learning.after_outcome(cv, expectation)`'s answer, where nothing fires: what it ruled out. A
-/// signal that fires opens an evaluation whose dispatches go back in the door's answer: Python's.
-pub(crate) fn after_outcome(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Py> {
-    let Some(exp) = rec.expectation(Some(expectation))? else {
+/// `learning.after_outcome(cv, expectation, execution=...)` inside `record_outcome`'s job, after
+/// its key: the reading, and the evaluation it opens. Its answer is Python's, `dispatches`
+/// included -- the caller takes them out for the door, which starts them after the commit.
+pub(crate) fn after_outcome(
+    rec: &mut Rec<'_, '_>,
+    expectation: &str,
+    execution: Option<&str>,
+    now: f64,
+    new_id: &mut dyn FnMut(&str) -> String,
+) -> R<Py> {
+    if rec.expectation(Some(expectation))?.is_none() {
         return fwd("a request the learning hook can't read");
-    };
-    if says(&exp, MARK)? {
-        return fwd("a learning evaluation's own outcome");
     }
-    let got = signals(rec, &exp)?;
-    if !got.fired.is_empty() {
-        return fwd("a learning signal fires (its evaluation's dispatches are the door's answer)");
+    Ok(consider(rec, expectation, "outcome-recorded", execution, now, new_id)?.answer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_identity_is_spelled_as_json_dumps_spells_it() {
+        // `json.dumps(identity, sort_keys=True)`
+        let identity = texts(&[
+            "\u{e9}".to_owned(),
+            "\u{1f600}".to_owned(),
+            "\u{7f}".to_owned(),
+            "a~\n".to_owned(),
+            "x".to_owned(),
+        ]);
+        assert_eq!(
+            ascii_dump(&identity),
+            r#"["\u00e9", "\ud83d\ude00", "\u007f", "a~\n", "x"]"#
+        );
     }
-    Ok(pyjson::dict([
-        ("request", Py::str(expectation)),
-        ("trigger", Py::str("outcome-recorded")),
-        ("evaluated", Py::Bool(false)),
-        ("fired", Py::List(Vec::new())),
-        ("ruled_out", Py::List(got.ruled_out)),
-        ("unread", Py::List(Vec::new())),
-        ("opened", Py::List(Vec::new())),
-        ("deduped", Py::List(Vec::new())),
-        ("why", Py::str(NO_SIGNAL)),
-    ]))
 }
