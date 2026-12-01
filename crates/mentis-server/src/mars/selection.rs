@@ -55,6 +55,23 @@ pub struct Request {
     pub auth_holds: Vec<super::auth::Hold>,
     /// Read where `requirements` is not given.
     pub exploratory: bool,
+    /// Review separation, where the work is review: what is said of it before selection.
+    pub review: Option<Review>,
+}
+
+/// What a dispatcher says of review work before it selects (`dispatch`: `review_said`, a default
+/// that yields, a fixed runtime that costs the review its independence).
+#[derive(Clone, Debug, Default)]
+pub struct Review {
+    pub said: String,
+    /// The runtime the reviewed work ran on, where the record says.
+    pub author: Option<String>,
+    /// Whether a Participant's default that is that runtime gives way (`yields_to`).
+    pub yields: bool,
+    /// A recorded default that already gave way, before selection was asked.
+    pub yielded: bool,
+    /// How a fixed runtime was bound (`binding.source`).
+    pub source: Option<String>,
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -475,9 +492,18 @@ fn select_with(
     let mut native = Vec::new();
     let mut preferred_used = false;
     let mut runtime = request.runtime.clone();
+    let review = request.review.as_ref();
+    let mut yielded = review.is_some_and(|review| review.yielded);
     if let (None, Some(preferred)) = (&request.runtime, &request.preferred_runtime) {
         // A PREFERENCE, judged by whether it could take the work now (`execution_usable`).
         match chooser::usable(&places, preferred, &asking(request, None, None, &[]), now)? {
+            // A default that is the reviewed work's runtime yields to independent review.
+            None if review.is_some_and(|review| {
+                review.yields && review.author.as_deref() == Some(preferred.as_str())
+            }) =>
+            {
+                yielded = true;
+            }
             None => {
                 runtime = Some(preferred.clone());
                 preferred_used = true;
@@ -502,6 +528,40 @@ fn select_with(
             }
         }
     }
+    let mut disclosed = None;
+    if let Some(review) = review {
+        weighed.push(review.said.clone());
+        let author = review.author.as_deref();
+        if yielded && let Some(author) = author {
+            weighed.push(format!(
+                "the participant's default {author} yields: the reviewed work ran on {author}"
+            ));
+        }
+        // A runtime that stays fixed: named, continued, reassigned, or a default that bound.
+        if let (Some(fixed), Some(author)) = (runtime.as_deref(), author) {
+            let source = if preferred_used {
+                Some("participant-default")
+            } else {
+                review.source.as_deref()
+            };
+            let said = if fixed == author {
+                let said = format!(
+                    "runtime {fixed} is fixed ({}) and is the runtime the reviewed work ran on, \
+                     so this review is not independent by runtime",
+                    source.unwrap_or("named")
+                );
+                disclosed = Some(said.clone());
+                said
+            } else {
+                format!(
+                    "runtime {fixed} is fixed ({}), so independence by runtime was not applied \
+                     over it",
+                    source.unwrap_or("None")
+                )
+            };
+            weighed.push(said);
+        }
+    }
     let chosen = chooser::choose(
         &places,
         unlisted,
@@ -510,6 +570,18 @@ fn select_with(
         now,
     )?;
     let mut account = chosen.inputs.clone();
+    // What a fixed runtime costs the review, beside what selection itself discloses.
+    if let Some(said) = disclosed {
+        let mut all = account
+            .get("disclosed")
+            .and_then(Py::as_list)
+            .map(<[Py]>::to_vec)
+            .unwrap_or_default();
+        if !all.iter().any(|held| held.as_str() == Some(said.as_str())) {
+            all.push(Py::Str(said));
+            account.set("disclosed", Py::List(all));
+        }
+    }
     account.set("backends", Py::List(catalogued));
     let held = account
         .get("capacity_age")

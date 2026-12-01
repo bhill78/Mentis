@@ -10,6 +10,7 @@ pub mod artifacts;
 pub mod capability_host;
 mod contribute;
 mod decisions;
+mod fills;
 pub mod fluid_commands;
 pub mod front;
 pub mod handlers;
@@ -57,11 +58,15 @@ pub mod source_bindings;
 pub mod source_capability;
 pub mod source_extraction;
 pub mod source_filesystem;
+pub mod source_reads;
 pub mod source_records;
 pub mod source_runs;
 pub mod source_service;
 pub mod source_sweep;
 pub mod turns;
+pub mod work_items;
+pub mod work_overview_op;
+pub mod work_stage;
 pub mod work_routing;
 pub mod worker_reads;
 pub mod workspace_objects;
@@ -130,6 +135,8 @@ pub const HANDLERS: &[&str] = &[
     "decisions",
     "working",
     "activity",
+    "capacity",
+    "owed",
     "source-plan",
     "source-sweep",
     "source-revise-sweep",
@@ -149,6 +156,7 @@ pub const HANDLERS: &[&str] = &[
     "ladder-browse",
     "ladder-adoption",
     "ladder-resolve",
+    "ladder-summaries-missing",
     "suitability",
     "suitability-new",
     "suitability-new-compat",

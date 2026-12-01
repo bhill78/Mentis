@@ -1390,9 +1390,10 @@ pub(crate) fn delegate(
     // stays as named; otherwise the target's declared default binds when it could take this work
     // now, judged against the catalogues (asked for by a second job: `turns::NEEDS_OFFERS`), and
     // gives way to independent review.
-    let (_, author, _) =
+    let author =
         crate::mars::admission::review_signal(rec, persona.as_deref(), repository.as_ref())
-            .map_err(crate::artifacts::Stop::Write)?;
+            .map_err(crate::artifacts::Stop::Write)?
+            .avoid_runtime;
     let child_conversation = child_conversation(rec, &w, args, &parent)?;
     let named_governed: Vec<String> = governed.clone().unwrap_or_default();
     let mut judged_requires = requires.clone();
@@ -1414,9 +1415,9 @@ pub(crate) fn delegate(
             requires: judged_requires.clone(),
             model: named.model.clone(),
             tier: tier.map(str::to_owned),
-            standing: crate::mars::model::standing(rec.tx)?,
-            holds: crate::mars::quota::read(rec.tx, now)?,
-            auth_holds: crate::mars::auth::read(rec.tx, now)?,
+            standing: crate::mars::model::standing(&mut rec.tx)?,
+            holds: crate::mars::quota::read(&mut rec.tx, now)?,
+            auth_holds: crate::mars::auth::read(&mut rec.tx, now)?,
             ..crate::mars::selection::Request::default()
         })
     };

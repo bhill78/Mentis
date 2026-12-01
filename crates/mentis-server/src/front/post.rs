@@ -300,8 +300,8 @@ async fn record(
                 };
                 // Started only once all of it is durable. The dispatcher records its own
                 // failures, so what is owed is never left without a run or a recorded reason.
-                for expectation in posted.dispatch {
-                    super::dispatch::hand_off(shared, writer.clone(), expectation);
+                for (expectation, said) in posted.dispatch {
+                    super::dispatch::hand_off(shared, writer.clone(), expectation, said);
                 }
                 for (work, act) in posted.resumed {
                     super::dispatch::hand_off_asked(
@@ -311,6 +311,7 @@ async fn record(
                             expectation: work,
                             resumed_from: Some(act),
                             child_of: None,
+                            said: Default::default(),
                         },
                     );
                 }

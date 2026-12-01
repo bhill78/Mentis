@@ -347,6 +347,7 @@ fn reported(
     *dispatch = resumed.as_ref().map(|act| Dispatch {
         expectation: parent.clone(),
         resumed_from: Some(act.clone()),
+        said: Default::default(),
         child_of: None,
     });
     Ok(Answer {

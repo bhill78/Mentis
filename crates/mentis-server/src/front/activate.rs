@@ -2505,6 +2505,7 @@ mod tests {
             runs: Arc::new(mentis_ops::working_views::Registry::new(1)),
             needs_you: Arc::new(mentis_ops::working_views::Registry::new(1)),
             conversation_work: Arc::new(mentis_ops::working_views::Registry::new(1)),
+        current_work: mentis_ops::current_work::CurrentWork::new(),
         };
         let ready = native_ready(
             &context,

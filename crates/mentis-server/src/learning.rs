@@ -1740,7 +1740,7 @@ fn previously(rec: &mut Rec<'_, '_>, exp: &Act, signal: &Py) -> R<bool> {
 /// `learning._already`: this event's key, or an evaluation already opened about it.
 fn already(rec: &mut Rec<'_, '_>, exp: &Act, signal: &Py) -> R<bool> {
     let name = key_name(signal)?;
-    if opkeys::find(rec.tx, &opkeys::key_ref(&exp.id, &name), &name)?.is_some() {
+    if opkeys::find(&mut rec.tx, &opkeys::key_ref(&exp.id, &name), &name)?.is_some() {
         return Ok(true);
     }
     previously(rec, exp, signal)
@@ -1764,6 +1764,8 @@ pub struct Opened {
     pub act: String,
     pub turn: String,
     pub carrier: String,
+    /// The brief it asks, as the run is told it.
+    pub words: String,
 }
 
 fn json(values: &[Py]) -> Vec<serde_json::Value> {
@@ -1936,6 +1938,7 @@ fn open(
         act,
         turn,
         carrier: who,
+        words,
     }))
 }
 

@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use mentis_ops::window::Window;
 use mentis_record::{Brain, BrainOpener, Flow, Param, ReadClass, RecordReader};
-use mentis_server::{object_worker_reads, worker_reads};
+use mentis_server::{object_worker_reads, source_reads, worker_reads};
 use serde_json::{Map, Value, json};
 
 const CHAINED: [&str; 3] = ["entry", "operational", "delivery"];
@@ -583,6 +583,50 @@ fn owed_on(reader: &dyn RecordReader, conversation: &str) {
     );
 }
 
+/// The kept current work (`mentis_ops::current_work`): its build at a start, an update from the
+/// record's tail, and `GET /api/owed`'s wording for one participant. What each cost is printed.
+fn current_work_on(reader: &dyn RecordReader, root: &Path, participant: &str) {
+    let kept = mentis_ops::current_work::CurrentWork::new();
+    kept.set_projector(mentis_server::work_items::KeptItems::new(root.to_path_buf()));
+    let started = std::time::Instant::now();
+    kept.refresh(reader).expect("the kept current work builds on the Brain copy");
+    let built = started.elapsed();
+    let (items, by_python) = kept.with(|m| {
+        let m = m.unwrap();
+        let python = m
+            .trunks
+            .ids()
+            .iter()
+            .filter(|t| m.items.get(t).is_some_and(|p| p.item.is_err()))
+            .count();
+        (m.items.len(), python)
+    });
+    println!("current work: {items} items ({by_python} Python's) built with the obligations");
+    let op = mentis_server::work_overview_op::read(&serde_json::Map::new(), reader, &kept, root);
+    println!(
+        "work_overview over the whole Brain: {}",
+        match op {
+            worker_reads::Read::Body(body) => format!("answered, {} bytes", body.len()),
+            _ => "forwarded".into(),
+        }
+    );
+    kept.refresh(reader).expect("and is brought up to date");
+    let rows = kept
+        .with(|model| model.unwrap().obligations.owed(Some(participant), None))
+        .unwrap_or_default();
+    let mut scope = reader.read_scope(ReadClass::Foreground).unwrap();
+    let before = scope.statements();
+    let got = mentis_ops::current_work::owed::owed_by(scope.as_mut(), participant, &rows, 10);
+    println!(
+        "current work: {} obligations built in {built:?}; owed by {participant}: {} rows, {} \
+         statements, {}",
+        kept.with(|model| model.map_or(0, |m| m.obligations.len())),
+        rows.len(),
+        scope.statements() - before,
+        if got.is_ok() { "answered" } else { "forwarded" }
+    );
+}
+
 fn scans_chained(line: &str) -> bool {
     let Some(rest) = line.strip_prefix("SCAN ") else {
         return false;
@@ -738,6 +782,22 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
         ),
         ("governed", args(json!({}))),
         ("governed", args(json!({"kind": "rule", "q": "test"}))),
+        ("sources", args(json!({}))),
+        ("sources", args(json!({"q": "release", "limit": 5}))),
+        (
+            "source_history",
+            args(json!({"collection": "col-none", "path": "a.md"})),
+        ),
+        (
+            "source_links",
+            args(json!({"collection": "col-none", "path": "a.md"})),
+        ),
+        ("read_source", args(json!({"ref": &act}))),
+        (
+            "read_source",
+            args(json!({"collection": "col-none", "path": "a.md"})),
+        ),
+        ("search_sources", args(json!({"q": "release"}))),
         ("find", args(json!({"q": "release"}))),
         ("find", args(json!({"q": conversation}))),
         (
@@ -764,6 +824,8 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
                 &window,
                 &object_worker_reads::ReadIdentity::default(),
             )
+        } else if source_reads::MOVED.contains(op) {
+            source_reads::read(op, a, &reader, &window)
         } else {
             worker_reads::read(op, a, &reader, 1_764_340_000.0)
         };
@@ -814,6 +876,7 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     linked_on(&reader, if linked.is_empty() { &largest } else { &linked });
     responses_on(&reader, &largest);
     owed_on(&reader, &largest);
+    current_work_on(&reader, &root, &participant);
     // The whole-Brain orientation: every Conversation and Kind is its answer, each read by index.
     let caller = mentis_server::orient::Caller {
         path: root.to_string_lossy().into_owned(),
@@ -899,6 +962,11 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
         statements.entry(sql.to_owned()).or_default();
     }
     for sql in mentis_server::turns::INPUT_STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
+    // And the fills' (`turns::FILL_STATEMENTS`): a block's sets and members, its post's line, and
+    // every timer set for time spent (`def_name`-indexed).
+    for sql in mentis_server::turns::FILL_STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
     // And `record_outcome`'s (`turns::OUTCOME_STATEMENTS`): the record's challenges, the links
@@ -999,6 +1067,11 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_server::source_records::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
+    // The Source worker reads: the same act families, and one source's Admissions through the
+    // partial source index.
+    for sql in mentis_server::source_reads::STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
     // A sweep replays only its source's Admissions through the partial source index.
     for sql in mentis_server::source_sweep::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
@@ -1018,6 +1091,10 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     // The governance composer: what a run is told governs it, keyed by its Conversation, its
     // Persona and the material placed or named; and the Conversation's orientation.
     for sql in mentis_ops::compose::STATEMENTS.iter().copied().flatten() {
+        statements.entry((*sql).to_owned()).or_default();
+    }
+    // What a run is told of its last reply's rendering: three reads of its own Conversation.
+    for sql in mentis_server::mars::owed::STATEMENTS {
         statements.entry((*sql).to_owned()).or_default();
     }
     // The delivery record of a native run: its end act by id, and its supplied audit by execution.

@@ -186,6 +186,22 @@ def _ladder(corpus, cv, owner):
         "name": "Structured", "about": "ladderword structure", "text": "t",
         "tools": ["it's \"quoted\"", "two\nlines\u00a0\u2028\u00e9", 7, 1.5, True, None],
         "limits": {"a'b": [1e21, -0.0, {}]}})
+    # Asks of the owner that name material, beside the adoption requests: one answered, one not,
+    # a second naming what another already names, and one asked of somebody else.
+    subject = corpus.write(kind="lesson", attributed_to=agent,
+                           body={"text": "Ladderword the owner is asked about"})
+    other = corpus.write(kind="finding", attributed_to=agent,
+                         body={"text": "Ladderword also asked about"})
+    for of, named in ((owner, [subject, other, "ent-000000000000"]), (owner, [other]),
+                      (owner, [rule]), (agent, [problem]), (owner, [])):
+        asking = cv.say(known, agent, _text("please look at this"))
+        cv.expect(asking, of=of, kind="decision", by=agent, because="look", conversation=known,
+                  detail={"material": named})
+    answered = cv.say(known, agent, _text("and this"))
+    asked_and_met = cv.expect(answered, of=owner, kind="decision", by=agent, because="look",
+                              conversation=known, detail={"material": [child]})
+    cv.record_act(actor=owner, act="expectation-met", conversation=known, turn=answered,
+                  caused_by=asked_and_met, because="seen")
     # Files as grounds: uncited, a short passage, a long one, a range outside the file, words that
     # aren't text, a file whose bytes are gone and one whose bytes are not its own.
     held = object_reads_side._hold(corpus, cv, owner, known,
@@ -388,7 +404,14 @@ def _ladder_cases(st, api):
     api("ladder-browse", "/api/ladder/browse", "browse", *browse)
     api("ladder-browse", "/api/ladder/browse", "refused", "view=everything", "limit=0",
         "limit=201", "offset=-1", "limit=x", "offset=x")
-    api("ladder-browse", "/api/ladder/browse", "needs you", "view=needs-you")
+    api("ladder-browse", "/api/ladder/browse", "needs you", "view=needs-you",
+        "view=needs-you&limit=1", "view=needs-you&limit=2&offset=1", "view=needs-you&past=1",
+        "view=needs-you&status=recorded", "view=needs-you&status=adopted",
+        "view=needs-you&kind=lesson", "view=needs-you&q=ladderword", "view=needs-you&challenged=1")
+    api("ladder-summaries-missing", "/api/ladder/summaries/missing", "missing", "", "limit=1",
+        "limit=500", "limit=3&offset=4", "offset=100000")
+    api("ladder-summaries-missing", "/api/ladder/summaries/missing", "refused", "limit=0",
+        "limit=501", "offset=-1", "limit=x", "offset=x")
     listing = ["q=ladderword+structure", "q=%27quoted%27", "q=1e%2B21", "", "limit=1000", "limit=3", "limit=3&offset=4", "kind=lesson", "kind=rule",
                "kind=nothing", "status=recorded", "status=adopted", "status=declined",
                "status=adoption_requested", "status=without_basis", "challenged=1",
@@ -512,12 +535,13 @@ def real(brain):
     api("governance-subjects", "/api/governance/subjects", "subjects", "")
     api("ladder-browse", "/api/ladder/browse", "browse", "", "limit=200", "limit=200&offset=200",
         "limit=200&past=1", "view=governing&limit=200", "view=knowledge&limit=200", "q=the",
-        "challenged=1&past=1", "status=adopted&limit=200", "kind=outcome&limit=200")
+        "view=needs-you&limit=200", "view=needs-you&limit=1", "challenged=1&past=1", "status=adopted&limit=200", "kind=outcome&limit=200")
     for route, path in (("ladder-items", "/api/ladder/items"),
                         ("ladder-adopted", "/api/ladder/adopted")):
         api(route, path, "list", "", "limit=1000", "limit=200&offset=200", "q=the&limit=100",
             "status=without_basis", "agent=codex", *[f"conversation={c}" for c in conversations])
     api("ladder-adoption", "/api/ladder/adoption", "cards", "")
+    api("ladder-summaries-missing", "/api/ladder/summaries/missing", "missing", "", "limit=500")
     for eid in material:
         api("ladder-item", f"/api/ladder/items/{eid}", "item", "")
     for eid in material[::3]:

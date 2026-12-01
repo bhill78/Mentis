@@ -162,17 +162,22 @@ progressive expansion (`docs/rust/M5-find.md`). Still forwarding:
   completeness): needs a bounded completeness proof for short needles (e.g. a candidate scan
   confined to the trigram index's vocabulary, or an accepted documented widening of the seam with
   owner sign-off — decision to record when the family is picked up).
-- **A matching Turn carrying a fillable block.** Python's render rules add block and field hits to
-  the answer. MANDATORY with the forms family (§5 `answer`).
+- ~~A matching Turn carrying a fillable block.~~ **Done (m5forms):** `find_in` reads the post's objects
+  and the UI's fill rules (`_fill_blocks`/`_form_hits`) and answers the `block` hits, at both doors (the
+  agent's `find` and `/api/references`). Asked without a Window (`record_hits`), such a Turn still forwards.
 - **A Brain with a declared Source.** OPTIONAL CAPABILITY, declared: acquired-source content is the
   Sources capability (M6 host), which stays on the Python boundary and degrades as unavailable.
   This forward may remain.
 
 ## 5. Worker ops still forwarded in M5's scope — MANDATORY CORE
 
-Two ops on the agent door belong to M5's posting/governance surface and still forward
-(`mentis/worker.py`; neither is in `worker_reads::MOVED`, `object_worker_reads::MOVED`, or any
-`turns::family`):
+**Done (m5forms):** both are native on the Turn-writing job, family `MENTIS_RUST_WRITES=fills`
+(`crates/mentis-server/src/fills.rs` over `mentis-ops` `fill.rs`/`timers.rs`); see M3-REMAINING for what
+still forwards. Discovered, not in this row: the owner-side forms routes (`/fluid/api/response-sets?post=`
+and `/<id>` state, `/accounting` with interpretations, and the R7 writes `ready`, `answers`, `own-words`,
+`show`, `start-new`, `move`, interpretations `confirm|change|decline`, `GET /api/timers/*`,
+`POST /api/timers/<post>/<name>/marks`) remain Python; `fill.rs`/`timers.rs` already compute what they read.
+They were:
 
 - **`answer`** — record one field's value of a fillable block (or refuse), including the
   on-an-owner-form path that records P2b's interpretation instead. Forms are core conversation
@@ -196,7 +201,8 @@ byte for byte against Python's route on a changed seed (`tests/governance_reads.
 - Reads: `GET /api/governed` and `/fluid/api/governed`; `/api/governance/authoring` (and Fluid's),
   `/subjects`, `/history`, `/standing`, `/disputes`, `/applies`, `/conditions`, `/execution`,
   `/deliveries`, `/questions`, `/since`; `GET /api/ladder/items`, `/items/{id}`, `/adopted`,
-  `/browse`, `/adoption`, `/resolve`; `GET /api/suitability`.
+  `/browse` (every view, `needs-you` by Home's rule), `/adoption`, `/resolve`,
+  `/summaries/missing`; `GET /api/suitability`.
 - Writes, behind `MENTIS_RUST_WRITES` family `governance` while Python is attached and owned
   outright by the no-Python table: `POST /api/suitability`,
   `/api/suitability/<id>/establish|decline|supersede`, `POST /api/governance/arrive`.
@@ -207,12 +213,10 @@ reader, built once and brought forward by `delivery.seq` (`governance::delivered
 
 Still forwarding whole, all compatibility seams:
 
-- Ladder: `view=needs-you` of `/api/ladder/browse` (Home's Needs-you rule over the records), an
-  item, list or card whose basis cites a held file (`adm-`: the file's description and excerpt are
-  read from its bytes), `/api/ladder/resolve` of an `adm-` reference, an item path that isn't a
-  plain id, and values Python raises on or reads its own way (a time or number in another
-  spelling, a body that isn't an object).
-- `/api/ladder/summaries*` (the owner's presentation sidecar writes and `summaries/missing`) and
+- Ladder: `/api/ladder/resolve` of an `adm-` reference, an item path that isn't a plain id or names
+  what the reference index doesn't hold (`def-`), and values Python raises on or reads its own way
+  (a time or number in another spelling, a body that isn't an object).
+- `POST /api/ladder/summaries*` (the owner's presentation sidecar writes) and
   `POST /api/ladder/vocabulary` (the owner's one-time vocabulary repair).
 
 Not this section's: `/api/context` and `/api/context-cache` are the composer's public door (lane
@@ -235,7 +239,7 @@ report", head `38ebeec1`).
    shape (§2). Left: the window's topic+thread/ids.
 3. **Brief live overlay + delegated trees + forms + detailed briefs** (§3), then **recall mixed
    ranks** with maintained ranking statistics (needs its own additive migration).
-4. **Forms family**: `answer`, `timer`, fillable-block `find` hits (§4, §5).
+4. **Forms family — done (m5forms)**: `answer`, `timer`, fillable-block `find` hits (§4, §5).
 5. **Done** — governance routes (§6), but for its listed seams.
 6. **Richer post bodies and Fluid post commands** (§1.3, §1.4), then retiring the Python routes
    whose pieces no longer forward.

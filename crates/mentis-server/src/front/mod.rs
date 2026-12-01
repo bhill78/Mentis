@@ -9,6 +9,7 @@ pub mod activate;
 pub mod answers;
 pub mod brain;
 pub mod checks;
+mod capacity;
 mod connection;
 mod detached_door;
 mod door;
@@ -244,6 +245,8 @@ pub struct Shared {
     activating: Semaphore,
     /// MARS: this front is its parent (M1).
     pub(crate) mars: Arc<crate::mars::Mars>,
+    /// What `/api/capacity` last read from it.
+    capacity: capacity::Reading,
     stop_requested: watch::Sender<bool>,
     listener_gone: watch::Sender<bool>,
     in_flight: AtomicUsize,
@@ -610,6 +613,7 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
             runs: Arc::new(mentis_ops::working_views::Registry::new(1)),
             needs_you: std::sync::Arc::new(mentis_ops::working_views::Registry::new(1)),
             conversation_work: Arc::new(mentis_ops::working_views::Registry::new(64)),
+        current_work: mentis_ops::current_work::CurrentWork::new(),
         }),
         mirror: Arc::new(Mirror::new(
             config.upstream,
@@ -621,6 +625,7 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         native_control: crate::mars::control::Control::default(),
         native_drain,
         native_selection: crate::mars::selection::History::default(),
+        capacity: capacity::Reading::default(),
         native_process: format!(
             "{}-{}",
             std::process::id(),
@@ -664,6 +669,23 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         )),
         source_runs: Arc::new(crate::source_runs::Runs::production()),
     });
+    // THE KEPT CURRENT WORK (`mentis_ops::current_work`): built from the record now, on a thread of
+    // its own, and brought up to date as readers ask or every `MAINTAIN` -- Python's approved
+    // keeper (`current_work.CurrentWork.start`), with its bounds. No request builds it.
+    let held_runs = shared.context.snapshots.runs().clone();
+    let observe: crate::work_items::Observer =
+        Arc::new(move || crate::work_items::kept_front_observed(&held_runs));
+    shared
+        .context
+        .current_work
+        .set_projector(crate::work_items::KeptItems::observing(
+            shared.context.brain.clone(),
+            observe,
+        ));
+    shared
+        .context
+        .current_work
+        .start(shared.context.record.clone());
     if let (Some(file), Some(digest)) = (&config.route_table, shared.table.started_on()) {
         say(&format!("route table {}: {digest}", file.display()));
     }

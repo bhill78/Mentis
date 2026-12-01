@@ -162,7 +162,7 @@ pub(crate) fn alias(rec: &mut Rec<'_, '_>, participant: &str) -> R<String> {
 /// The Brain's Contributions Conversation, when it is opened already.
 fn contributions(rec: &mut Rec<'_, '_>) -> R<Option<String>> {
     let reference = opkeys::key_ref(OWNER_KEY, ONCE);
-    let Some(prior) = opkeys::find(rec.tx, &reference, ONCE)? else {
+    let Some(prior) = opkeys::find(&mut rec.tx, &reference, ONCE)? else {
         return Ok(None);
     };
     let Some(Py::Str(cid)) = prior
