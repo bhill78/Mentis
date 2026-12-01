@@ -16,7 +16,7 @@ use mentis_record::write::{WriteError, Writer};
 use mentis_record::{Flow, Param};
 use sha2::{Digest, Sha256};
 
-use crate::artifacts::{R, Rec, Stop, fwd, text_col};
+use crate::artifacts::{R, Rec, Stop, text_col};
 use crate::leases::is_py_space;
 
 /// `record_summaries.MAX_LEN`, `MAX_BATCH`, `KEEP_EARLIER`.
@@ -51,9 +51,10 @@ pub fn asked(path: &str, body: &Py) -> Option<Asked> {
         None
     } else {
         let id = path.strip_prefix(PATH)?.strip_prefix('/')?;
-        if !id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+        if id.is_empty()
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
         {
             return None;
         }

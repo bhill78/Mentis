@@ -31,7 +31,7 @@ def seed(root):
     persona = cv.define_persona("Keeper", "Keeps the ladder tidy and says what it did.")
     unnamed = corpus.write(kind="persona", attributed_to=owner,
                            body={"name": "  ", "about": "", "behaviour": "x"})
-    said = cv.say(cv.open_conversation("Work", "the work", opened_by=owner), agent,
+    said = cv.say(cv.open_conversation("Work", about="the work", attributed_to=owner), agent,
                   [text("A post has parts and no statement of its own.")])
     print(json.dumps({"owner": owner, "agent": agent, "lesson": lesson, "persona": persona,
                       "unnamed": unnamed, "post": said}))
