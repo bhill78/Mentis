@@ -548,6 +548,18 @@
       "owner": "rust"
     },
     {
+      "id": "ladder-summaries-compat",
+      "method": "POST",
+      "path": "/api/ladder/summaries",
+      "owner": "rust"
+    },
+    {
+      "id": "ladder-summary-compat",
+      "method": "POST",
+      "path": "/api/ladder/summaries/{}",
+      "owner": "rust"
+    },
+    {
       "id": "brain-identity",
       "method": "GET",
       "path": "/api/brain",

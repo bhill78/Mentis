@@ -999,6 +999,10 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_server::governance_writes::STATEMENTS {
         statements.entry(sql.to_string()).or_default();
     }
+    // What a summary write reads of the record (`summary_writes::STATEMENTS`).
+    for sql in mentis_server::summary_writes::STATEMENTS {
+        statements.entry(sql.to_string()).or_default();
+    }
     // The owner's governance reads (`governance::statements`).
     for sql in mentis_ops::governance::statements() {
         statements.entry(sql.to_owned()).or_default();

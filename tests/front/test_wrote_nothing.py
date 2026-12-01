@@ -49,6 +49,7 @@ FILE_DOORS = {
     "mentis-record/src/deletions.rs": (3, "the deletion ledger beside the Brain, `<brain dir>.erasures.jsonl`, and its erase sets in `<brain dir>.erasures/` (listed, and each read), read-only"),
     "mentis-record/src/probe.rs": (3, "`ROW_H_PROBE_DIR`'s own files, with `row-h-probe`"),
     "mentis-record/src/trace.rs": (1, "`trace-<pid>.log` in `WORKLOAD_TRACE_DIR`, with `sql-trace`"),
+    "mentis-server/src/summary_writes.rs": (5, "`presentation/record-summaries.json` under the Brain, the owner's kept record summaries: read, copied aside when it can't be read, and replaced whole through a new `.incoming-*.json` temporary beside it and a rename; the path is `root.join(\"presentation\")` and a fixed name, never the database"),
     "mentis-server/src/front/held.rs": (1, "`.mentis.claim`, `.mentis.serve.lock` and `.mentis.owner.lock`, by name in `grants.rs` and `tail.rs`, read-only, never created"),
     "mentis-server/src/front/probe.rs": (7, "`trace.jsonl`, the stops and the limits, all in `MENTIS_TAIL_DIR`, with `tail-probe`"),
     "mentis-server/src/session_grant.rs": (1, "`/dev/urandom`, read-only, on unix, for a session grant's token bytes"),

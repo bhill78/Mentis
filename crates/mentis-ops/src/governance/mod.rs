@@ -20,6 +20,25 @@ pub fn adoption_status_of(
 pub mod suitability;
 mod summaries;
 
+/// `web.ladder._said` of a stored body: the words a record's summary is bound to.
+pub fn summary_words(body: &crate::pyjson::Py) -> String {
+    ladder::said_of_body(body)
+}
+
+/// `web.ladder._summary` of a stored entry as the Brain's files now keep it, but for `by_alias`.
+pub fn summary_shown(
+    root: &std::path::Path,
+    id: &str,
+    body: &crate::pyjson::Py,
+) -> Result<crate::pyjson::Py, crate::OpError> {
+    let name = body
+        .get("name")
+        .and_then(crate::pyjson::Py::as_str)
+        .filter(|name| !crate::python::strip(name).is_empty());
+    let kept = summaries::Summaries::read(root)?;
+    summaries::shown(&kept, id, &summary_words(body), name)
+}
+
 use mentis_record::Position;
 
 use crate::ReadAnswer;

@@ -30,6 +30,7 @@ use mentis_record::{Flow, Param};
 use serde_json::{Map, Value as Json};
 
 use crate::agent_post_chose::{self as choosing, Choice};
+use crate::agent_post_decided as decided;
 use crate::agent_post_intake::{self as intake, Designated};
 use crate::agent_post_reply::{self as reply, Plan, Said};
 use crate::artifacts::{R, Rec, Stop, fwd, py_repr, standings, text_col};
@@ -1003,7 +1004,7 @@ fn act(
 }
 
 #[allow(clippy::too_many_arguments, reason = "the link's own columns")]
-fn link(
+pub(crate) fn link(
     rec: &mut Rec<'_, '_>,
     world: &mut World<'_>,
     from: &str,
@@ -2291,6 +2292,16 @@ pub(crate) fn decide(
         }
         None => None,
     };
+    // A choice about findings is by the person asked, among those offered.
+    let findings = match &choice {
+        Some(choice) if choice.reconsiders => {
+            match decided::choices(rec, &choice.expectation, &asked.author, &choice.chose)? {
+                Ok(findings) => Some(findings),
+                Err(body) => return Ok(refusal(body)),
+            }
+        }
+        _ => None,
+    };
     // Nothing new is built on a deleted Turn (`posting.post`): replying to it, or naming it as a
     // reference, would use it as new provenance.
     let mut used = vec![asked.replies_to.as_deref()];
@@ -2415,6 +2426,36 @@ pub(crate) fn decide(
     };
     let mut owed = Vec::new();
     let mut handed = Vec::new();
+    // The owner's answer to an empty-run question retries or parks the work; their choice about
+    // findings is recorded once, and what they chose to pursue is carried and started.
+    if let Some(choice) = choice.as_ref().filter(|c| c.withdraws.is_none()) {
+        handed.extend(decided::retry(
+            rec,
+            world,
+            &choice.chose,
+            &asked.author,
+            &turn,
+        )?);
+    }
+    let mut reconsidered = None;
+    if let (Some(findings), Some(choice)) = (&findings, &choice) {
+        let mut resolved = match decided::resolve(rec, world, findings, &asked.author, &turn)? {
+            Ok(resolved) => resolved,
+            Err(body) => return Ok(refusal(body)),
+        };
+        if !resolved.repeat {
+            let pursued = decided::pursue(
+                rec,
+                world,
+                &resolved.pursued,
+                &asked.author,
+                &choice.expectation,
+            )?;
+            resolved.answer.set("started", Py::List(pursued.started));
+            handed.extend(pursued.dispatch);
+        }
+        reconsidered = Some(resolved.answer);
+    }
     let mut authority = Vec::new();
     let mut warnings: Vec<&str> = Vec::new();
     for (spec, planned) in asked.specs.iter().zip(&plans) {
@@ -2483,6 +2524,9 @@ pub(crate) fn decide(
         }
         handed.extend(carried.dispatch);
         resumed.extend(carried.resumed);
+    }
+    if let Some(reconsidered) = reconsidered {
+        operation.set("reconsidered", reconsidered);
     }
     if let (Some(choice), Some(recorded)) = (&choice, chosen) {
         let key = if choice.withdraws.is_some() {

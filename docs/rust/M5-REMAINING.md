@@ -49,9 +49,10 @@ Native target shapes, in order (each richer element stays a compat forward until
    straight to open work. Still forwarded (mandatory): such a hand-over carrying a Permission Mode
    (live-run recheck, M4), and `resume_intake` (M4).
 5. **Done:** `chose` — answers, withdrawals and the resumption a closed form starts
-   (`agent_post_chose.rs`, on the native claim). Still forwarded (mandatory): reconsideration and
-   recovery questions (they dispatch pursued findings or retries), and answers to a run's
-   permission question (a live run waits on them: M4's permission seam).
+   (`agent_post_chose.rs`, on the native claim), answers to a run's permission question, choices
+   about findings with what they start, and answers to recorded empty-run questions
+   (`agent_post_decided.rs`). Still forwarded: a retry of a managed request
+   that may no longer be carried (Python records the refusal).
 
 ### 1.2 The production posting door — done
 
@@ -228,13 +229,22 @@ Which delivery records named an item has no index in the record. The front keeps
 reader, built once and brought forward by `delivery.seq` (`governance::delivered`);
 `behavioural_sources` are never rewritten, so what it holds stays true.
 
+- Record summaries (2026-12-01; `summary_writes.rs`, Quiet Chat's "edit summary"):
+  `POST /api/ladder/summaries/<id>` (kept or removed) and `POST /api/ladder/summaries` (a generated
+  batch), routes `ladder-summary[-compat]`, `ladder-summaries[-compat]`, family `governance`:
+  Python's checks and words, nothing written to the record, and
+  `presentation/record-summaries.json` as Python writes it, replaced whole. One improvement: a file
+  that can't be read is copied aside (`record-summaries.unreadable-<time>.json`) before it is
+  replaced; Python overwrites it. `tests/summary_writes.rs`.
+
 Still forwarding whole, all compatibility seams:
 
 - Ladder: `/api/ladder/resolve` of an `adm-` reference, an item path that isn't a plain id or names
   what the reference index doesn't hold (`def-`), and values Python raises on or reads its own way
   (a time or number in another spelling, a body that isn't an object).
-- `POST /api/ladder/summaries*` (the owner's presentation sidecar writes) and
-  `POST /api/ladder/vocabulary` (the owner's one-time vocabulary repair).
+- A summaries path that needs percent-decoding, a body that isn't an object, kept rows of a shape
+  Python reads its own way.
+- `POST /api/ladder/vocabulary` (the owner's one-time vocabulary repair).
 
 Not this section's: `/api/context` and `/api/context-cache` are the composer's public door (lane
 m4select owns the composer). `/api/owed`, `/api/work*` and `/api/gravity` read the kept
@@ -250,8 +260,7 @@ report", head `38ebeec1`).
 1. **Mostly done** — posting through `/fluid/api/posts` (§1.1 items 1-5: record-only, requests,
    replies, permissions, unaddressed requests and their hand-over, choices). Behind
    `MENTIS_RUST_WRITES` family `posting` while Python is attached. Left: §1.1's residual forwards
-   (execution mode, stated requirements, repository/reach, reconsideration/recovery/permission
-   questions, live-run consent recheck) and the production door (§1.2).
+   (a continuation's consent with a run open).
 2. **Mostly done** — Turn, thread, linked, response and whole-Conversation reads of every ordinary
    shape (§2). Left: the window's topic+thread/ids.
 3. **Done** — `brief` and `recall` (§3).

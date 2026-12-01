@@ -89,7 +89,7 @@ fn field(of: &Py, name: &str) -> Py {
 }
 
 /// Python's `==` over parsed JSON: an object's members in any order.
-fn same(a: &Py, b: &Py) -> bool {
+pub(crate) fn same(a: &Py, b: &Py) -> bool {
     match (a, b) {
         (Py::Dict(a), Py::Dict(_)) => {
             matches!(b, Py::Dict(others) if others.len() == a.len())
@@ -328,10 +328,15 @@ pub(crate) fn words(rec: &mut Rec<'_, '_>, context: &Py) -> R<String> {
     let Some(entry) = rec.entry(version)? else {
         return fwd("an authored version the record does not hold");
     };
-    match flow_text(&field(&entry.body, "parts")) {
+    flow_words(entry.body.get("parts"))
+}
+
+/// `versions.flow_text(parts)`: text parts and the characters of inline references, in order.
+pub(crate) fn flow_words(parts: Option<&Py>) -> R<String> {
+    match flow_text(parts.unwrap_or(&Py::None)) {
         Ok(words) => Ok(words),
         Err(No::Stop(stop)) => Err(stop),
-        Err(No::Refused(..)) => fwd("authored parts Python reads"),
+        Err(No::Refused(..)) => fwd("parts Python reads"),
     }
 }
 
