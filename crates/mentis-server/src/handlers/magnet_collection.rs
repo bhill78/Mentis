@@ -661,7 +661,7 @@ fn history_answer(
             }
             let upper = fields[2].parse::<i64>().unwrap_or(-1);
             let before = fields[3].parse::<i64>().unwrap_or(-1);
-            if before <= 0 || before > upper.saturating_add(1) || upper >= i64::MAX {
+            if before <= 0 || before > upper.saturating_add(1) || upper == i64::MAX {
                 return bad_request("that collection history cursor is out of range");
             }
             (upper, before)
