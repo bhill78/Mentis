@@ -847,6 +847,31 @@ async fn request(
         }
     }
     if let Decision::Rust { handler } = decision
+        && matches!(handler, "artifact-stage" | "artifact-stage-compat")
+        && method == "POST"
+        && path == super::stage::PATH
+    {
+        let core = handler == "artifact-stage";
+        let ended = super::stage::post(client, &head, buffer, still_unread, shared,
+                                       client_closes, core).await;
+        match ended {
+            super::post::Ended::Answered(answer) => return (give(client, answer).await, filed),
+            super::post::Ended::ClientGone =>
+                return (Next::End, format!("{filed}:client gone")),
+            super::post::Ended::NotOwned if core => {
+                discard(client, buffer, &head, still_unread).await;
+                let answer = answers::capability_unavailable("artifact-stage-shape", body_unread);
+                return (give(client, answer).await, format!("{filed}:unavailable"));
+            }
+            super::post::Ended::NotOwned => {
+                shared.forwards.forwarded(Class::Compat);
+                let next = send_on(client, peer, &head, buffer, shared, client_closes,
+                                   still_unread).await;
+                return (next, format!("{filed}:compat:case"));
+            }
+        }
+    }
+    if let Decision::Rust { handler } = decision
         && matches!(handler, "magnet-perspective-create" | "magnet-perspective-selected" | "magnet-perspective-write")
         && method == "POST"
         && let Some(route) = handlers::find(handler)
@@ -1461,7 +1486,7 @@ async fn send_on_shared(
     }
 }
 
-async fn discard(
+pub(super) async fn discard(
     client: &mut TcpStream,
     buffer: &mut Vec<u8>,
     head: &Head,

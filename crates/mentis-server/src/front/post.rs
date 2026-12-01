@@ -171,10 +171,16 @@ pub async fn post(
     } else {
         core || plain(&body) || shared.writes(FAMILY)
     };
-    let asked = match agent_post::asked(&body) {
+    let mut asked = match agent_post::asked(&body) {
         Some(asked) if owned => asked,
         _ => return Ended::NotOwned,
     };
+    if let Some(sent) = std::str::from_utf8(&buffer[..length])
+        .ok()
+        .and_then(mentis_record::pyjson::loads)
+    {
+        asked.as_sent(&sent);
+    }
     let Some(writer) = shared.writer() else {
         return Ended::NotOwned;
     };

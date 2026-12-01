@@ -382,10 +382,32 @@ fn strings(value: Option<&Json>) -> Option<Vec<String>> {
 /// The inline references a part may be, beside text.
 const REFERENCES: [&str; 4] = ["topic", "turn", "conversation", "acquired"];
 
-/// One content part this module records as sent: text, an inline reference by id, or an anchor
-/// (`anchors::check_parts`). Staged bytes and objects are Python's to check.
+/// A part naming staged bytes, as a composer attaches them: its `type`, `ref`, `media_type`, `alt`
+/// and `text` and nothing else. Its fields are recorded in the order sent ([`Asked::as_sent`]).
+fn staged_part(object: &Map<String, Json>) -> Option<Py> {
+    let reference = object.get("ref")?.as_str()?;
+    if !reference.starts_with("sha256:") {
+        return None;
+    }
+    object.get("type")?.as_str()?;
+    let mut fields = Vec::new();
+    for name in ["type", "ref", "media_type", "alt", "text"] {
+        match object.get(name) {
+            None => {}
+            Some(value @ (Json::Null | Json::String(_))) => fields.push((name.to_owned(), json_py(value)?)),
+            Some(_) => return None,
+        }
+    }
+    (fields.len() == object.len()).then_some(Py::Dict(fields))
+}
+
+/// One content part this module records as sent: text, an inline reference by id, an anchor
+/// (`anchors::check_parts`), or staged bytes. Objects are Python's to check.
 fn part(value: &Json) -> Option<Py> {
     let object = value.as_object()?;
+    if let Some(staged) = staged_part(object) {
+        return Some(staged);
+    }
     let kind = object.get("type")?.as_str()?;
     if kind == "anchor" {
         let anchor = object.get("ref")?.as_str()?;
@@ -405,6 +427,26 @@ fn part(value: &Json) -> Option<Py> {
             ("text", Py::str(text)),
         ])
     })
+}
+
+impl Asked {
+    /// Each staged part as the body's own text holds it: the record keeps a part's fields in the
+    /// order they were sent, which a sorted JSON map forgets. `body` is the body as `loads` reads
+    /// it.
+    pub fn as_sent(&mut self, body: &Py) {
+        let Some(sent) = body.get("parts").and_then(Py::as_list) else {
+            return;
+        };
+        for (held, sent) in self.parts.iter_mut().zip(sent) {
+            let staged = held
+                .get("ref")
+                .and_then(Py::as_str)
+                .is_some_and(|r| r.starts_with("sha256:"));
+            if staged && sent.get("ref") == held.get("ref") {
+                *held = sent.clone();
+            }
+        }
+    }
 }
 
 /// The body of a post, when it is the shape this module owns.
@@ -2287,9 +2329,30 @@ pub(crate) fn decide(
     {
         return Ok(refusal(body));
     }
+    // A staged part whose bytes never arrived is refused before anything is written.
+    let staged = match crate::artifacts::staged_parts(rec, &asked.parts)? {
+        Ok(staged) => staged,
+        Err(why) => {
+            return Ok(Decision::Refused {
+                status: 400,
+                body: dict([("error", Py::Str(why)), ("kind", Py::str("ValueError"))]),
+            });
+        }
+    };
     let mut writable = vec![cid];
     writable.extend(asked.replies_to.as_deref());
     rec.tx.ensure_writable(&writable)?;
+    // STAGED BYTES BECOME SUBMISSIONS HERE: the Admissions, then the Turn naming them.
+    let mut parts = asked.parts.clone();
+    let submitted = crate::artifacts::submit_staged(
+        rec,
+        &mut parts,
+        &staged,
+        &asked.author,
+        Some(UNATTRIBUTED),
+        world.now,
+        &mut *world.new_id,
+    )?;
     let turn = (world.new_id)("ent");
     rec.tx.append_entry(&EntryRecord {
         id: turn.clone(),
@@ -2297,7 +2360,7 @@ pub(crate) fn decide(
         def_name: Some(CONTRIBUTION.into()),
         def_version: Some(version),
         body: dict([
-            ("parts", Py::List(asked.parts.clone())),
+            ("parts", Py::List(parts)),
             ("addressed_to", Py::List(asked.addressed_to.clone())),
         ]),
         attributed_to: asked.author.clone(),
@@ -2331,6 +2394,16 @@ pub(crate) fn decide(
             Some(UNATTRIBUTED),
         )?;
     }
+    crate::artifacts::record_submissions(
+        rec,
+        &submitted,
+        &asked.author,
+        cid,
+        &turn,
+        Some(UNATTRIBUTED),
+        world.now,
+        &mut *world.new_id,
+    )?;
     let mut filed: Vec<&str> = Vec::new();
     for topic in &asked.topics {
         // `assign_topic` files once: a Topic named twice is one filing.

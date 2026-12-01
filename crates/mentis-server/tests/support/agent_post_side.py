@@ -321,6 +321,28 @@ def quoted(root, owner, c1, c4):
     print(json.dumps(out))
 
 
+#: Bytes a browser attaches, and what it claims them to be.
+ATTACHED = [
+    (b"\x89PNG\r\n\x1a\nnot really a picture", "image/png"),
+    ("# Notes\n\ncaf\u00e9 \U0001f600\n".encode(), "text/markdown; charset=utf-8"),
+    (b"%PDF-1.4 a page", "application/pdf"),
+    (b"\x00\x01\x02 opaque", None),
+    (b"plain words", "image/png"),
+    (b"<p>markup</p>", "TEXT/HTML"),
+    (b"{}", "application/json"),
+    (b"GIF89a....", None),
+]
+
+
+def stage(root):
+    """`artifacts.stage` of each, as `POST /api/artifacts` answers it."""
+    from mentis import artifacts
+    out = [{"hex": data.hex(), "claim": claim,
+            "answer": json.dumps(artifacts.stage(str(root), data, claim), default=str)}
+           for data, claim in ATTACHED]
+    print(json.dumps(out))
+
+
 class Judge:
     """`execution_usable`, as the catalogue the step describes answers it."""
 
@@ -353,6 +375,11 @@ def run(root, steps_file):
         except _ExecutionModeRefused as exc:
             out.append({"status": 400, "body": exc.body()})
             continue
+        except ValueError as exc:
+            # As production answers a POST that raised (`fluid.commands.handle_post`).
+            out.append({"status": 400,
+                        "body": {"error": str(exc), "kind": type(exc).__name__}})
+            continue
         if status == 200:
             answer = {k: answer[k] for k in answer if k != "cursor"}
             out.append({"status": status, "answer": answer,
@@ -371,4 +398,5 @@ def run(root, steps_file):
 if __name__ == "__main__":
     {"seed": lambda: seed(*sys.argv[2:]),
      "quoted": lambda: quoted(*sys.argv[2:]),
+     "stage": lambda: stage(*sys.argv[2:]),
      "run": lambda: run(sys.argv[2], sys.argv[3])}[sys.argv[1]]()

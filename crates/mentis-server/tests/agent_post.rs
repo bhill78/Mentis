@@ -160,8 +160,9 @@ fn decide(
     step: &Value,
     given: Option<Vec<NodeOffer>>,
 ) -> Result<Decision, WriteError> {
-    let asked = agent_post::asked(&step["body"])
+    let mut asked = agent_post::asked(&step["body"])
         .unwrap_or_else(|| panic!("a shape the module owns: {}", step["body"]));
+    asked.as_sent(&mentis_record::pyjson::loads(&step["body"].to_string()).unwrap());
     let mut ids = ids_of(step).into_iter();
     agent_post::run(
         writer,
@@ -529,6 +530,63 @@ fn recorded(ids: &Value, out: &mut Vec<(Value, Value)>) {
         {"type": "turn", "ref": s("done_result"), "text": "#9"}
     ]);
     out.push((referring, json!({})));
+}
+
+/// Posts that attach staged bytes (`staged`, as Python's staging answered them): submitted in the
+/// post's own transaction, once per crossing; a ref whose bytes never arrived is refused.
+fn attaching(ids: &Value, staged: &[Value], out: &mut Vec<(Value, Value)>) {
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let (owner, c1) = (s("owner"), s("c1"));
+    let of = |at: usize| -> Value {
+        let answer: Value = serde_json::from_str(staged[at]["answer"].as_str().unwrap()).unwrap();
+        answer["staged"].clone()
+    };
+    // The composer's part (`draft.ts`, `attachedParts`).
+    let part = |at: usize, kind: &str, media: Value, name: &str| {
+        json!({"type": kind, "ref": of(at), "media_type": media, "alt": name})
+    };
+    let words = json!({"type": "text", "text": "attached"});
+    let never = format!("sha256:{}", "0".repeat(64));
+    let steps = [
+        (
+            "a1",
+            json!({"parts": [words, part(0, "image", json!("image/png"), "shot.png")]}),
+        ),
+        (
+            "a2",
+            json!({"parts": [part(1, "file", json!("text/markdown; charset=utf-8"), "notes é.md"),
+                             part(2, "file", json!("application/pdf"), "page.pdf"),
+                             part(3, "file", Value::Null, "opaque.bin")], "text": ""}),
+        ),
+        // The same bytes again, claimed to be what they are not: a crossing of their own.
+        (
+            "a3",
+            json!({"parts": [part(4, "image", json!("image/png"), "plain.png"),
+                             part(0, "file", json!("text/plain"), "again.txt"),
+                             {"type": "file", "ref": of(5)}], "topics": [s("t1")]}),
+        ),
+        (
+            "a4",
+            json!({"parts": [words, {"type": "file", "ref": never, "alt": "lost"}]}),
+        ),
+        (
+            "a5",
+            json!({"parts": [words, {"type": "file", "ref": "sha256:zz", "alt": "bad"}]}),
+        ),
+        (
+            "a1",
+            json!({"parts": [words, part(0, "image", json!("image/png"), "shot.png")]}),
+        ),
+    ];
+    for (op, extra) in steps {
+        out.push((note(&c1, &owner, op, extra), json!({})));
+    }
+    let mut asking = post(&c1, &owner, "read this", json!([who(&s("coach"), json!({}))]), "a6");
+    asking["parts"] = json!([
+        {"type": "text", "text": "read this"},
+        part(6, "file", json!("application/json"), "data.json")
+    ]);
+    out.push((asking, json!({})));
 }
 
 /// Replies and references to deleted material, and anchor parts: refused and recorded in Python's
@@ -934,11 +992,15 @@ fn an_agent_post_is_recorded_as_python_s_door_records_it() {
     for (key, value) in quoted.as_object().unwrap() {
         ids[key] = value.clone();
     }
+    // The bytes are staged before the copies, so both doors hold them.
+    let staged: Vec<Value> =
+        serde_json::from_str(&side(&["stage", base.to_str().unwrap()])).unwrap();
     let (a, b) = (base.with_file_name("python"), base.with_file_name("rust"));
     copy(&base, &a);
     copy(&base, &b);
     let mut bodies = steps(&ids);
     quoting(&ids, &mut bodies);
+    attaching(&ids, &staged, &mut bodies);
     let steps = numbered(bodies);
     let file = base.with_file_name("steps.json");
     std::fs::write(&file, Value::from(steps.clone()).to_string()).unwrap();
@@ -974,6 +1036,7 @@ fn an_agent_post_is_recorded_as_python_s_door_records_it() {
         "inherited_tier",
         "reconciled_from",
         "record-only",
+        "attached by its author to this Turn",
         "work-resumed",
         "decision-answered",
         "asked-back",

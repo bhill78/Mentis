@@ -91,6 +91,7 @@
     {"id": "record-only-post", "method": "POST", "path": "/fluid/api/posts", "owner": "rust", "python_handler": false},
     {"id": "fluid-post-command", "method": "POST", "path": "/fluid/api/posts/{}/{}", "owner": "rust", "python_handler": false},
     {"id": "fluid-reaction-withdraw", "method": "POST", "path": "/fluid/api/reactions/{}/withdraw", "owner": "rust", "python_handler": false},
+    {"id": "artifact-stage", "method": "POST", "path": "/api/artifacts", "owner": "rust", "python_handler": false},
     {"id": "python-capability-host-api", "method": "*", "path": "/api/*", "owner": "unavailable"},
     {"id": "python-capability-host-fluid", "method": "*", "path": "/fluid/api/*", "owner": "unavailable"},
     {"id": "static", "method": "GET", "path": "*", "owner": "rust"}
