@@ -839,6 +839,11 @@ pub fn record_hits_in(
             ("why_not", Py::str("nothing to search for")),
         ]));
     }
+    // A deleted Turn reads `[deleted]` (`_turn_line`), which Python searches like any words and no
+    // index holds: a needle inside it is Python's, at every length.
+    if "[deleted]".contains(needle) {
+        return Err(python_says("a needle inside what a deleted Turn reads"));
+    }
     // FTS5's trigram tokenizer has no posting for one- and two-character substrings: those are
     // asked of migration 0008's gram index (see [`GRAM_CANDIDATES`]); a Brain without it, or a
     // needle it can't spell, is Python's.
