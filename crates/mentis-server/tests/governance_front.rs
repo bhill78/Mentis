@@ -156,6 +156,12 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
     let bare = format!("Authorization: Bearer {TOKEN}\r\n");
     let (status, _) = send(address, "POST", "/api/suitability", Some(&statement), &bare).await;
     assert_ne!(status, 200);
+    // A write from another origin, refused before anything else is looked at.
+    let foreign = format!("{signed}Origin: https://elsewhere.example\r\n");
+    for path in ["/api/suitability", "/api/governance/arrive"] {
+        let (status, refused) = send(address, "POST", path, Some(&statement), &foreign).await;
+        assert_eq!(status, 403, "{path}: {refused}");
+    }
     let (_, before) = get("/api/suitability").await;
     assert_eq!(before["history"], json!([]), "{before}");
 
