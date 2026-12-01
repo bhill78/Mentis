@@ -12,6 +12,8 @@ fn root() -> PathBuf {
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
+    // A process id repeats after a restart (WSL, containers): never inherit a folder an earlier process left.
+    let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     root
 }
