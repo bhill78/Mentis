@@ -306,7 +306,7 @@ def change(brain):
             "INSERT INTO entry (id, body, hash, family, def_name, def_version, attributed_to, "
             "written_by, recorded_at, origin, link_from, link_to, link_relation, "
             "link_relation_version, prev_hash) "
-            "SELECT 'adm-acquiredacqu', json_set(body, '$.envelope', json('{\"bulk_source\": \"c\"}')),"
+            "SELECT 'adm-acquiredacqu', json_set(body, '$.envelope', json('{\"bulk_source\": {\"object\": \"o\", \"source\": \"c\"}}')),"
             " 'not-checked', family, def_name, def_version, attributed_to, written_by, recorded_at, "
             "origin, link_from, link_to, link_relation, link_relation_version, prev_hash "
             "FROM entry WHERE id = ?", (artifact,))
