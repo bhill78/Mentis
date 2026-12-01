@@ -15,6 +15,7 @@ forwarded. Cases in `forward` are ones the door has to hand on whatever Python m
 import hashlib
 import json
 import pathlib
+import sqlite3
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "mentis-ops" / "tests" / "support"))
@@ -118,6 +119,14 @@ def change(brain):
     _more_for_links_and_reads(corpus, cv, owner, present, sweep)
 
     _for_search(corpus, cv, owner, present, sweep)
+
+    # What `resolve` says of an observation besides: a collection nobody declared, and an
+    # Admission whose observation isn't of the source it was recorded under.
+    sweep("col-undeclared", "filesystem", [present("loose.md", b"loose\n")])
+    corpus.admit(source="filesystem:col-other", locator="elsewhere", observed_at=AT,
+                 payload="elsewhere\n",
+                 envelope={"bulk_source": {"object": "x", "connector": "filesystem",
+                                           "collection": "col-docs"}})
 
     # Two collections of one name; one named by another's id.
     _declare(cv, owner, "col-twin-a", "Twin", "filesystem", ["*"], [])
@@ -267,6 +276,8 @@ def _more_for_links_and_reads(corpus, cv, owner, present, sweep):
     keep(pdfs["two.pdf"], ext.id, "ok", ["Page one, café.\n", "", "Page three €.\n"])
     keep(pdfs["none.pdf"], ext.id, "empty: no text layer", ["", ""])
     keep(pdfs["old.pdf"], OLD_ID, "ok", ["An older reading.\n"])
+    # A stored key of a source no extractor is configured for.
+    keep(b"see [index](index.md)\n", OLD_ID, "failed: not a paper", [""])
 
 
 OLD_ID = "pdf-text@0+0123456789ab"
@@ -352,6 +363,13 @@ def _more_cases(corpus, answerable, forwarded):
                            (30, 1), (31, 1), (500, 1)):
         answerable("read_source", {"ref": two, "extraction": xid, "offset": offset,
                                    "length": length})
+    # `resolve` of every Admission this world holds: acquired observations of every shape, and
+    # the ones that are no Bulk Source acquisition.
+    db = sqlite3.connect(f"file:{corpus.root}/corpus.db?mode=ro", uri=True)
+    admitted = [r[0] for r in db.execute(
+        "SELECT id FROM entry WHERE family = 'admission' ORDER BY seq")]
+    db.close()
+    answerable("resolve", *[{"ref": one} for one in admitted])
     # Whether an unstored identity takes these bytes is the host's to say.
     forwarded("read_source", {"ref": index, "extraction": "pdf-text@9+0123456789ab"})
 

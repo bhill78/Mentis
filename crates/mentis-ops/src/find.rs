@@ -396,7 +396,12 @@ fn identity_row(needle: &str, got: &Resolved) -> Result<Py, OpError> {
             }
             conversation = Py::opt_str(home.as_deref());
         }
-        Shape::Reaction { .. } | Shape::Other { .. } | Shape::Artifact {} => {}
+        Shape::Reaction { .. } | Shape::Other { .. } => {}
+        // What these add to a row is what the door reads beside `resolve`: a held artifact's
+        // deleted marking, an observation's label, an anchor's Conversation.
+        Shape::Artifact {} | Shape::Observation {} | Shape::Anchor {} => {
+            return Err(python_says("an identity whose row the door's reads complete"));
+        }
     }
     let what = got
         .kind

@@ -4,12 +4,13 @@
 //! [`OpError::NotOwned`], so Python answers:
 //!
 //! - **Held files.** An artifact and an acquired observation ask whether a file exists and read its
-//!   first bytes, which no statement says. Those wait for the op's own `held` field, not built here
-//!   (`docs/rust/R3-seams.md`, section 4).
+//!   first bytes, which no statement says: this says which it is ([`Shape::Artifact`],
+//!   [`Shape::Observation`]), and the door reads what stands behind it.
 //! - **The render engine.** A Turn with a fillable block or a response set, and a response set. Those
 //!   wait for R2's `extract`, and there will be no second extraction.
-//! - **Anchors.** An Anchor, a Turn holding an anchor part, and a Conversation opened from one. They
-//!   are read by selector, grapheme and every reactor's own line, and this release keeps them.
+//! - **Anchored material.** A Turn holding an anchor part and a Conversation opened from one say
+//!   where that anchor leads, which this release keeps. An Anchor itself is named here
+//!   ([`Shape::Anchor`]) and the door adds its view and interactions.
 //! - **Lines of work.** A Turn that recorded or answered a request, or replies to one that did:
 //!   Python says the work it belongs to (`work`, `in_reply_to`; `threads.py`, Workstream R), which
 //!   no op here reads yet. A Turn's `replies_to` and `replies` references are said here.
@@ -180,6 +181,12 @@ pub enum Shape {
     /// A held artifact. What stands behind it is read beside the record, from its file: the
     /// door's to add (`window::objects::held_artifact`).
     Artifact {},
+    /// An acquired observation of a Bulk Source. Its provenance and what stands behind it are the
+    /// door's to add (`reading.provenance`).
+    Observation {},
+    /// An Anchor. Its view and everything attached to it are the door's to add
+    /// (`annotations::anchor_resolved`).
+    Anchor {},
 }
 
 /// What a Link joins.
@@ -247,32 +254,44 @@ struct Near {
     to: Option<String>,
 }
 
-/// Whether the entry is a held artifact's Admission. An acquired observation, which is one too,
-/// is Python's (its provenance is), and so is one whose locator names no digest (Python raises).
-fn held_admission(family: Option<&str>, body: &str) -> Result<bool, OpError> {
+/// Which kind of held material an Admission is, if it is one: an acquired observation, or a held
+/// artifact. One whose locator names no digest is Python's (it raises).
+fn held_admission(
+    family: Option<&str>,
+    body: &str,
+) -> Result<Option<(&'static str, Shape)>, OpError> {
     if family != Some("admission") {
-        return Ok(false);
+        return Ok(None);
     }
     let body = Object::exactly(body)?;
     let envelope = Object::or_empty(body.get_or_null("envelope").text())?;
-    if envelope.is_truthy("bulk_source")? {
-        return Err(forward("an acquired observation: held files"));
+    let acquired = envelope.is_truthy("bulk_source")?;
+    // `observation(e)` of a truthy value that is no object raises in Python.
+    if acquired && !envelope.get_or_null("bulk_source").text().starts_with('{') {
+        return Err(forward("an observation that isn't an object"));
     }
-    if !body.says("content", "held")? {
-        return Ok(false);
+    let held = body.says("content", "held")?;
+    if !acquired && !held {
+        return Ok(None);
     }
-    let locator = body.get_or_null("locator").text().to_owned();
-    let digest = serde_json::from_str::<String>(&locator).ok();
-    if !digest
-        .as_deref()
-        .and_then(|locator| locator.strip_prefix("sha256:"))
-        .is_some_and(|d| {
-            d.len() == 64 && d.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        })
-    {
-        return Err(forward("a held artifact whose locator names no digest"));
+    if held {
+        let locator = body.get_or_null("locator").text().to_owned();
+        let digest = serde_json::from_str::<String>(&locator).ok();
+        if !digest
+            .as_deref()
+            .and_then(|locator| locator.strip_prefix("sha256:"))
+            .is_some_and(|d| {
+                d.len() == 64 && d.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            })
+        {
+            return Err(forward("a held artifact whose locator names no digest"));
+        }
     }
-    Ok(true)
+    Ok(Some(if acquired {
+        ("an acquired observation", Shape::Observation {})
+    } else {
+        ("a held artifact", Shape::Artifact {})
+    }))
 }
 
 impl ReadOp for Resolve {
@@ -339,10 +358,13 @@ fn read_one(scope: &mut dyn ReadScope, reference: &str) -> Result<Resolved, OpEr
     };
     let kind = head.kind.as_deref();
 
-    // Kinds this release keeps with Python, before anything else is read for them.
+    // Kinds this release keeps with Python, before anything else is read for them. An entry of
+    // the Kind `anchor` that isn't a node of it (a definition, a link) is Python's too.
     match kind {
         Some("response-set") => return Err(forward("a response set: the render engine")),
-        Some("anchor") => return Err(forward("an Anchor")),
+        Some("anchor") if head.family.as_deref() != Some("entry") || head.relation.is_some() => {
+            return Err(forward("an Anchor"));
+        }
         _ => {}
     }
 
@@ -398,6 +420,7 @@ fn read_one(scope: &mut dyn ReadScope, reference: &str) -> Result<Resolved, OpEr
                 },
             )
         }
+        Some("anchor") => ("an Anchor".to_owned(), Shape::Anchor {}),
         Some("topic") => (
             "a Topic".to_owned(),
             a_topic(scope, reference, &reading, &near)?,
@@ -412,8 +435,10 @@ fn read_one(scope: &mut dyn ReadScope, reference: &str) -> Result<Resolved, OpEr
                 },
             )
         }
-        _ if held_admission(head.family.as_deref(), &reading.body_json)? => {
-            ("a held artifact".to_owned(), Shape::Artifact {})
+        _ if let Some((what, shape)) =
+            held_admission(head.family.as_deref(), &reading.body_json)? =>
+        {
+            (what.to_owned(), shape)
         }
         _ => {
             let shown = match kind {

@@ -24,7 +24,7 @@ Status has three meanings:
 | `orient` | Rust-owned | `orient.rs`, with a Conversation and for the whole Brain. |
 | `recall` | Rust read only | `object_worker_reads::MOVED`; scoped native recall. |
 | `work_overview` | Rust-owned where the kept model words it (m3ops S6); Python otherwise | Its answer is Python's kept `CurrentWork` model (`operational/current_work.py`, `work_overview.project`, `work.trunk_status`, `stage.stage_of`). The Rust model is `mentis_ops::current_work` with `mentis-server::work_items::KeptItems`: obligations, trunks, items (stage and git included), the op, `GET /api/owed` and `GET /api/work` are native (S1-S7). Forwarded: a model not yet built or not current, an item Python words. See "`work_overview`: what it needs" below. |
-| `resolve` | Rust read only | `worker_reads::MOVED`; held artifacts too (2026-12-01). Forwarded: an acquired observation, an Anchor, a response set, a fillable or anchored Turn. |
+| `resolve` | Rust read only | `worker_reads::MOVED`; held artifacts, acquired observations and Anchors too (2026-12-01). Forwarded: a response set, a fillable or anchored Turn, an observation of a PDF whose current extraction isn't stored. |
 | `history` | Rust read only | `worker_reads::MOVED`. A Conversation's posts view (the default for a Conversation alone) is native since 2026-12-01 (`mentis_ops::history_posts`). |
 | `find` | Rust read only | `object_worker_reads::MOVED`; native FTS5 route. |
 | `kinds` | Rust read only | `worker_reads::MOVED`. |
@@ -390,9 +390,25 @@ Progress after the inventory commit:
 - **`resolve` of a held artifact (2026-12-01).** `mentis_ops::resolve` answers its common facts
   (`Shape::Artifact`) and the door reads what stands behind it beside the record
   (`window::objects::held_artifact`, `artifacts::sniffed`, `artifacts::deleted_marking`), at the
-  agent door and `/api/references`. No new file read: the sniff is `artifacts::head_of`'s. An
-  acquired observation still forwards (`reading.provenance`). Parity `--test worker_reads`,
-  `--test object_reads`.
+  agent door and `/api/references`. No new file read: the sniff is `artifacts::head_of`'s. Parity
+  `--test worker_reads`, `--test object_reads`.
+
+- **`resolve` of an acquired observation and of an Anchor (2026-12-01).** An acquired observation
+  (`Shape::Observation`) is said by `source_reads::provenance` (`reading.provenance`): its collection
+  and declared name, connector label and `live` (a table of `registry.REGISTRY`), label, nature, the
+  sweep that produced it (`produced` link, `source-swept` act), which version of how many, the latest,
+  and each observation of the object; then `artifact` (what stands behind its bytes, as for a held
+  artifact) and `name`. One that is no Bulk Source acquisition is said as `an Admission` with `why_not`.
+  `extractions` are read where the extraction store says them: a current `pdf-text` key is listed
+  from the store, as is any other identity stored for the bytes. A PDF whose current key isn't stored
+  has a state only the Python process knows (pending, transient, unavailable, missing), so that forwards;
+  everything else is native. The head of the held file is read through `read_source`'s file door
+  (`held_head`; `FILE_DOORS` counts it). An Anchor (`Shape::Anchor`) is `anchors.view` and
+  `anchors.interactions`, read by the reader `anchored.of_post` already uses
+  (`annotations::anchor_resolved`). `find` of any of the three forwards, because Python's row adds what
+  only the door reads (a deleted marking, a label, an Anchor's Conversation). Parity
+  `--test source_reads` (every Admission of the Source world), `--test worker_reads`,
+  `mentis-ops --test agent_reads`.
 
 - **A managed request's acceptance (2026-12-01), `message_context.rs`** (`MC.accepted`,
   `request_words`). `resume_intake` asks it of a Fluid-routed or Magnet request (alone: the

@@ -228,6 +228,7 @@ fn every_moved_read_is_python_s_bytes_or_forwarded() {
         "a Reaction",
         "a Link",
         "a held artifact",
+        "an Anchor",
         "not known",
     ] {
         assert!(answered("resolve", what) > 0, "no {what} answered");
@@ -250,6 +251,28 @@ fn every_moved_read_is_python_s_bytes_or_forwarded() {
     ] {
         assert!(answered(op, sort) > 0, "no {op} {sort} answered");
     }
+    // `find` of an identity whose row needs what the door reads beside `resolve` is forwarded,
+    // never answered without it.
+    let mut asked = 0;
+    for case in cases {
+        let (Some("a held artifact" | "an Anchor"), Some(reference)) =
+            (case["sort"].as_str(), case["args"]["ref"].as_str())
+        else {
+            continue;
+        };
+        let ask = mentis_ops::find::FindAsk {
+            q: reference.to_owned(),
+            limit: 12,
+            here: None,
+        };
+        assert!(
+            mentis_ops::find::record_hits(&reader, ReadClass::Agent, &ask).is_err(),
+            "find of {reference} was answered"
+        );
+        asked += 1;
+    }
+    assert!(asked > 0, "no such identity was asked of find");
+
     // What is hardest to get right of a held artifact, shown to have been among what compared
     // equal: a picture and a PDF by their bytes, each state of possession, and deleted material.
     for needle in [
@@ -267,11 +290,9 @@ fn every_moved_read_is_python_s_bytes_or_forwarded() {
     }
     // Section 4's: these wait for `held` and R2's `extract`, and this build keeps them.
     for why in [
-        "an acquired observation: held files",
         "a response set: the render engine",
         "a Turn with a response set: the render engine",
         "a Turn with a fillable block: the render engine",
-        "an Anchor",
         "a Turn holding an anchor part",
     ] {
         assert!(

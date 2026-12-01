@@ -35,8 +35,11 @@ use crate::worker_reads::{Read, python_text};
 
 mod folded;
 mod links;
+mod provenance;
 mod read;
 mod search;
+
+pub(crate) use provenance::{Provenance, provenance};
 
 /// What this door may answer. Anything else forwards.
 pub const MOVED: [&str; 5] = [
@@ -65,7 +68,7 @@ const ADMISSIONS: &str = "SELECT id, body FROM entry INDEXED BY idx_entry_admiss
     AND json_extract(body, '$.source') = ?1 ORDER BY seq";
 
 /// Every statement this door runs, for `tests/door_query_plans.rs`.
-pub const STATEMENTS: [&str; 7] = [
+pub const STATEMENTS: [&str; 9] = [
     DECLARATIONS,
     REVISIONS,
     ADMISSIONS,
@@ -73,6 +76,8 @@ pub const STATEMENTS: [&str; 7] = [
     read::STATEMENTS[0],
     read::STATEMENTS[1],
     search::STATEMENTS[0],
+    provenance::STATEMENTS[0],
+    provenance::STATEMENTS[1],
 ];
 
 /// Why this door doesn't answer: Python answers one, and nothing has been said.

@@ -147,6 +147,22 @@ pub(super) fn held_bytes(path: &Path) -> Result<Vec<u8>, Forward> {
     std::fs::read(path).map_err(|_| Forward::Case)
 }
 
+/// `engine.head`: the first bytes of a held file, or none where there is no file.
+pub(super) fn held_head(root: &Path, digest: &str, most: u64) -> Result<Vec<u8>, Forward> {
+    use std::io::Read as _;
+    let mut head = Vec::new();
+    match std::fs::File::open(held_path(root, digest)) {
+        Ok(file) => {
+            file.take(most)
+                .read_to_end(&mut head)
+                .map_err(|_| Forward::Case)?;
+            Ok(head)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(head),
+        Err(_) => Err(Forward::Case),
+    }
+}
+
 pub(super) fn held_path(root: &Path, digest: &str) -> PathBuf {
     root.join("artifacts")
         .join("sha256")
@@ -465,7 +481,7 @@ pub(super) fn is_extractor_id(text: &str) -> bool {
 pub(super) const PDF_TYPE: &str = "application/pdf";
 pub(super) const PDF_SIGNATURE: &[u8] = b"%PDF-";
 /// The only registered locator scheme.
-const PDF_SCHEME: &str = "pdf-page/1";
+pub(super) const PDF_SCHEME: &str = "pdf-page/1";
 
 /// One verified stored representation.
 pub(super) struct Representation {
