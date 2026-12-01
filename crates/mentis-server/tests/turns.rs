@@ -3972,3 +3972,90 @@ fn what_the_fills_leave_to_python_forwards_with_nothing_written() {
     task.join();
     assert_eq!(rows(&base), before, "nothing written");
 }
+
+#[test]
+fn concurrent_answers_of_one_key_are_recorded_once() {
+    sixteen_at_once(
+        "fills-sixteen",
+        |ids| {
+            let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+            let set = ids["fills"]["plan_set"].as_str().unwrap().to_owned();
+            (
+                grant(&s("coach"), "E-plain", Some(&s("plain")), &s("c1")),
+                json!({"set": set, "field": "ok", "value": true, "op_key": "sixteen"}),
+            )
+        },
+        "answer",
+        "answer-recorded",
+    );
+}
+
+#[test]
+fn concurrent_marks_of_one_key_are_recorded_once() {
+    sixteen_at_once(
+        "fills-sixteen-marks",
+        |ids| {
+            let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+            let f = |k: &str| ids["fills"][k].as_str().unwrap().to_owned();
+            (
+                grant(&s("coach"), "E-tm", Some(&f("directed")), &s("c1")),
+                json!({"post": f("timer"), "block": "focus", "action": "box-end", "op_key": "sixteen"}),
+            )
+        },
+        "timer",
+        "timer-marked",
+    );
+}
+
+/// The fills read the block's post, its sets and their members, and the request's own acts: none
+/// of it grows with unrelated history, so neither does what each costs. (`time_spent` reads every
+/// timer set, as Python's `entries_of_kind` does; unrelated Turns add none.)
+#[test]
+fn fills_cost_is_independent_of_tenfold_unrelated_history() {
+    let (base, ids) = seeded("fills-tenfold");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let f = |k: &str| ids["fills"][k].as_str().unwrap().to_owned();
+    let c1 = s("c1");
+    let plain = grant(&s("coach"), "E-plain", Some(&s("plain")), &c1);
+    let tm = grant(&s("coach"), "E-tm", Some(&f("directed")), &c1);
+    let probes = [
+        (plain.clone(), "answer", json!({"post": f("plan"), "block": "plan", "field": "when", "value": "x", "op_key": "t1"})),
+        (plain.clone(), "answer", json!({"set": s("cutover"), "field": "when", "value": "22:00", "words": f("owner_words"),
+                                         "passage": {"start": 6, "end": 11, "expected_excerpt": "22:00"}, "op_key": "t2"})),
+        (plain.clone(), "timer", json!({"post": f("timer"), "block": "focus", "tz": "Europe/Paris"})),
+        (plain.clone(), "timer", json!({"about": c1})),
+        (tm, "timer", json!({"post": f("timer"), "block": "focus", "action": "box-end", "op_key": "t3"})),
+    ];
+    let small_root = base.with_file_name("fills-small");
+    let large_root = base.with_file_name("fills-large");
+    copy(&base, &small_root);
+    copy(&base, &large_root);
+    let run = |root: &Path| {
+        let w = window(root);
+        let (writer, task) = Writer::open(root, WriterConfig::default()).unwrap();
+        let mut out = Vec::new();
+        for (i, (g, op, args)) in probes.iter().enumerate() {
+            let step = json!({"grant": g, "op": op, "args": args, "at": T0,
+                              "ids": (0..12).map(|n| format!("tf{i}-{n}")).collect::<Vec<_>>()});
+            let started = Instant::now();
+            let answer = rust_answer(&writer, &w, &step);
+            out.push((answer, started.elapsed()));
+        }
+        drop(writer);
+        task.join();
+        out
+    };
+    let before = run(&small_root);
+    let grown = grow_unrelated(&large_root, 2_000);
+    assert_eq!(grown["turns"], 2_000);
+    let after = run(&large_root);
+    for (i, ((a, small), (b, large))) in before.iter().zip(&after).enumerate() {
+        assert_eq!(a["status"], 200, "probe {i}: {a}");
+        assert_eq!(a, b, "probe {i}: unrelated history cannot change what the fills answer");
+        eprintln!("fills probe {i} over +{} unrelated Turns: {small:?} -> {large:?}", grown["turns"]);
+        assert!(
+            *large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+            "tenfold unrelated-history guard, probe {i}: {small:?} -> {large:?}"
+        );
+    }
+}
