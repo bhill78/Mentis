@@ -269,6 +269,14 @@ fn fts_queries(needle: &str) -> [(bool, String); 3] {
     ]
 }
 
+/// A position in the record, or the end of it where there is none.
+fn place(row: &dyn mentis_record::Row, column: usize) -> Result<i64, mentis_record::RecordError> {
+    Ok(match row.value(column)? {
+        mentis_record::Value::Integer(at) => at,
+        _ => i64::MAX,
+    })
+}
+
 fn indexed_candidates(
     record: &dyn RecordReader,
     class: ReadClass,
@@ -309,8 +317,8 @@ fn indexed_candidates(
                     id: text(row, 0)?.unwrap_or_default(),
                     kind: text(row, 1)?.unwrap_or_default(),
                     conversation: text(row, 2)?,
-                    seq: number(row, 3)?.unwrap_or(i64::MAX),
-                    group: number(row, 4)?.unwrap_or(i64::MAX),
+                    seq: place(row, 3)?,
+                    group: place(row, 4)?,
                 });
                 Ok(Flow::Continue)
             };
