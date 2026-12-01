@@ -236,6 +236,9 @@ class World:
             return {"post": self.cv.say(self.known, self.owner, _text("the record moves"))}
         if command == "state":
             return self.cv.expectation_state(args["expectation"])
+        if command == "needs-you-items":
+            from mentis.fluid import home
+            return json.loads(json.dumps(home.needs_you_items(self.st, at=None)))
         if command == "active-count":
             return {"count": len(self.cv.active_executions())}
         if command == "conversation-counts":
