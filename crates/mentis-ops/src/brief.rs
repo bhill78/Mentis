@@ -611,9 +611,9 @@ pub fn composed(
     asked: &compose::Args<'_>,
 ) -> Result<Composition, OpError> {
     let composition = compose::compose_with_files(scope, asked, files)?;
-    if composition.knowledge_unread.is_some() {
+    if let Some(why) = &composition.knowledge_unread {
         return Err(OpError::NotOwned {
-            why: "brief knowledge Python has to rank".into(),
+            why: format!("brief knowledge Python has to rank: {why}"),
         });
     }
     Ok(composition)

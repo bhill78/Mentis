@@ -263,9 +263,9 @@ fn own(rec: &mut Rec<'_, '_>, expectation: Option<&str>, said: Option<Py>) -> R<
     })
 }
 
-/// The kept items of one Conversation, as the overview orders them; `None` where one is worded by
-/// what only Python observes.
-fn listed(model: &Model, conversation: &str, observes: bool) -> Option<Vec<Py>> {
+/// The kept items of one Conversation, as the overview orders them; `Err` says why one is
+/// Python's to word.
+fn listed(model: &Model, conversation: &str, observes: bool) -> Result<Vec<Py>, String> {
     let mut items = Vec::new();
     for (position, act) in model.trunks.in_order().enumerate() {
         if act.conversation.as_deref() != Some(conversation) {
@@ -274,19 +274,18 @@ fn listed(model: &Model, conversation: &str, observes: bool) -> Option<Vec<Py>> 
         match model.items.get(&act.id) {
             Some(held) if observes || !held.moves => match &held.item {
                 Ok(item) => items.push((position, item.clone())),
-                Err(_) => return None,
+                Err(why) => return Err(why.clone()),
             },
-            _ => return None,
+            Some(_) => return Err("a run no end names, and nothing observes runs".into()),
+            None => return Err("a work item the kept model does not hold".into()),
         }
     }
     crate::work_overview_op::ordered(&mut items);
-    Some(
-        items
-            .into_iter()
-            .map(|(_, item)| item)
-            .filter(|item| !matches!(item.get("objective_met"), Some(Py::Bool(true))))
-            .collect(),
-    )
+    Ok(items
+        .into_iter()
+        .map(|(_, item)| item)
+        .filter(|item| !matches!(item.get("objective_met"), Some(Py::Bool(true))))
+        .collect())
 }
 
 /// The requests recorded after the model's cursor that it does not hold yet, in this
@@ -357,11 +356,11 @@ fn outstanding(
     conversation: &str,
 ) -> Result<(), OpError> {
     let observes = kept.observes();
-    let python_words = || forward("brief work Python words");
+    let python_words = |why: String| forward(format!("brief work Python words: {why}"));
     // The model as it stands where it can't be brought up in time, with how it stands.
     let mut behind: Option<(Position, Option<Position>, Option<String>)> = None;
     let items = match kept.current(record, WAIT, |model| listed(model, conversation, observes)) {
-        Ok(items) => items.ok_or_else(python_words)?,
+        Ok(items) => items.map_err(python_words)?,
         Err(why) => {
             let held = kept.with(|model| {
                 model.map(|model| (model.cursor, listed(model, conversation, observes)))
@@ -387,7 +386,7 @@ fn outstanding(
                         NotCurrent::NotReady => (None, None),
                     };
                     behind = Some((cursor, record_at, failed));
-                    items.ok_or_else(python_words)?
+                    items.map_err(python_words)?
                 }
             }
         }
