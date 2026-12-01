@@ -526,6 +526,34 @@ def op(brain, runtime=None):
     print(json.dumps(out))
 
 
+def work(brain, runtime=None):
+    """`GET /api/work` as Python's route answers the owner (`wo.overview`, then the owner binding
+    `result_destinations.overview`), for a spread of queries: every Conversation, a limit, today's
+    ledger from a few points in the record's time, `completed_since`. `{query: body}`; the body is
+    `json.dumps(answer, default=str)`, as `_send` sends it."""
+    import urllib.parse
+    from mentis.operational import result_destinations as rd
+    cv = _cv(brain)
+    viewer = wo.owner_of(cv)
+    trunks = wo._trunks(cv)
+    cids = sorted({a.get("conversation") for a in trunks if a.get("conversation")})
+    ats = sorted(float(a["at"]) for a in cv.history(act="expectation-recorded"))
+    points = [wo.iso(ats[len(ats) * k // 4]) for k in (1, 2, 3)] if ats else []
+    queries = [{}, {"limit": "1"}] + [{"conversation": c} for c in cids]
+    for p in points:
+        queries += [{"active_since": p}, {"active_since": p, "completed_since": points[0]},
+                    {"completed_since": p, "limit": "2"}]
+    out = {}
+    for q in queries:
+        got = wo.overview(cv, viewer=viewer, runtime=runtime or cw.RUNTIME,
+                          conversation=q.get("conversation"),
+                          completed_since=q.get("completed_since"),
+                          active_since=q.get("active_since"),
+                          limit=int(q["limit"]) if "limit" in q else None)
+        out[urllib.parse.urlencode(q)] = json.dumps(rd.overview(cv, got), default=str)
+    print(json.dumps(out))
+
+
 def runtime_of(brain):
     """A run observation for every run the record leaves open, in turn going (its handle busy),
     ended by the runtime (one with a zero exit, one with an error), and not held here; the same
@@ -574,6 +602,8 @@ if __name__ == "__main__":
         owed(args[2])
     elif what == "op":
         op(args[2], rt)
+    elif what == "work":
+        work(args[2], rt)
     elif what == "items":
         items(args[2], int(args[3]) if len(args) > 3 else 1, rt)
     elif what == "status":

@@ -40,6 +40,25 @@ pub struct Projected {
     pub moves: bool,
     /// Its stage asked git (`ctx.git_used`).
     pub git: bool,
+    /// The trunk and every act under it (`[act, *ctx.descendants(act)]`, the model's `below`), as
+    /// much of each as a scoped read asks (`_in_scope`, `_left_out_unseen`).
+    pub scope: Vec<Below>,
+}
+
+/// One act of a trunk's tree, as the `active_since` ledger reads it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Below {
+    pub id: String,
+    pub act: String,
+    /// `a.get("at") or 0`.
+    pub at: f64,
+    pub caused_by: Option<String>,
+    /// `a["about"][0]` when `about` is a non-empty list of ids.
+    pub about0: Option<String>,
+    /// A request's `detail.returns_to` is set.
+    pub returns_to: bool,
+    /// A claim's `detail.no_continuation` is set.
+    pub no_continuation: bool,
 }
 
 /// How often items whose stage asked git are projected again (s).
@@ -69,6 +88,11 @@ pub trait Projector: Send + Sync {
     /// moves, the items with a run no end names are projected again, and the work a held
     /// execution that came or went names.
     fn observation(&self) -> Option<(String, HashSet<String>)> {
+        None
+    }
+
+    /// `(runtime or {}).get("why_not")` of the observation the items are projected with.
+    fn runtime_why_not(&self) -> Option<String> {
         None
     }
 }

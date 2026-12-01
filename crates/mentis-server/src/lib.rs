@@ -60,6 +60,7 @@ pub mod source_runs;
 pub mod source_service;
 pub mod source_sweep;
 pub mod turns;
+pub mod work_api;
 pub mod work_items;
 pub mod work_overview_op;
 pub mod work_stage;
@@ -129,6 +130,7 @@ pub const HANDLERS: &[&str] = &[
     "activity",
     "capacity",
     "owed",
+    "work",
     "source-plan",
     "source-sweep",
     "source-revise-sweep",

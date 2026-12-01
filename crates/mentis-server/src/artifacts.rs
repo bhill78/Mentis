@@ -973,7 +973,7 @@ impl<'t, 's> Rec<'t, 's> {
         Ok(out)
     }
 
-    fn blob_path(&self, digest: &str) -> PathBuf {
+    pub(crate) fn blob_path(&self, digest: &str) -> PathBuf {
         self.root
             .join("artifacts")
             .join("sha256")

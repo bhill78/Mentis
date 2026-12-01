@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use mentis_ops::OpError;
 use mentis_ops::acts::Act as OpsAct;
-use mentis_ops::current_work::items::{Projected, Projector};
+use mentis_ops::current_work::items::{Below, Projected, Projector};
 use mentis_ops::current_work::relations::Relations;
 use mentis_record::pyjson::Py;
 use mentis_record::{Flow, Param, ReadScope};
@@ -193,6 +193,25 @@ fn awaits(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Vec<String>> {
     Ok(out)
 }
 
+/// An act as the `active_since` ledger reads it.
+fn below(a: &Act) -> R<Below> {
+    let about0 = match a.about_first()? {
+        None => None,
+        Some(Py::Str(x)) => Some(x.clone()),
+        Some(_) => return crate::artifacts::fwd("an act about something that isn't an id"),
+    };
+    let flag = |key: &str| -> R<bool> { Ok(a.detail_get(key)?.is_some_and(Py::truthy)) };
+    Ok(Below {
+        id: a.id.clone(),
+        act: a.act.clone(),
+        at: if a.at.is_nan() { 0.0 } else { a.at },
+        caused_by: a.caused_by.clone(),
+        about0,
+        returns_to: a.is("expectation-recorded") && flag("returns_to")?,
+        no_continuation: a.is("outcome-claimed") && flag("no_continuation")?,
+    })
+}
+
 impl KeptItems {
     fn one(
         &self,
@@ -209,14 +228,18 @@ impl KeptItems {
             relations: Some(relations.clone()),
             ..Ctx::default()
         };
-        let got = (|| -> R<(Py, Option<f64>)> {
+        let got = (|| -> R<(Py, Option<f64>, Vec<Below>)> {
             let Some(act) = rec.act(Some(&trunk.id))? else {
                 return crate::artifacts::fwd("a trunk the record doesn't hold");
             };
             let mut motion = Motion::default();
             let item = ctx.project(&mut rec, &mut motion, &act, viewer, observed, 0, now)?;
             read_awaited(&mut rec, &act)?;
-            Ok((item.py, item.last_at))
+            let mut tree = vec![below(&act)?];
+            for a in descendants(&mut rec, &act.id)? {
+                tree.push(below(&a)?);
+            }
+            Ok((item.py, item.last_at, tree))
         })();
         let set = rec.read_set();
         let mut under: HashSet<String> = HashSet::new();
@@ -273,7 +296,7 @@ impl KeptItems {
             other => other,
         };
         match got {
-            Ok((item, last_at)) => {
+            Ok((item, last_at, tree)) => {
                 // `_window`: until when its stage may still move with no write
                 let due = last_at
                     .map(|at| at + RESUME_GRACE_S + 1.0)
@@ -285,6 +308,7 @@ impl KeptItems {
                     due,
                     moves,
                     git: ctx.stage_git.used,
+                    scope: tree,
                 }
             }
             Err(stop) => Projected {
@@ -294,6 +318,7 @@ impl KeptItems {
                 due: None,
                 moves,
                 git: ctx.stage_git.used,
+                scope: Vec::new(),
             },
         }
     }
@@ -313,6 +338,10 @@ impl Projector for KeptItems {
             .iter()
             .map(|t| self.one(scope, t, viewer.as_deref(), &observed, now, relations))
             .collect())
+    }
+
+    fn runtime_why_not(&self) -> Option<String> {
+        self.observed().why_not.as_str().map(str::to_owned)
     }
 
     fn observation(&self) -> Option<(String, HashSet<String>)> {

@@ -187,6 +187,73 @@ fn op_is_pythons(
     (replied, compared)
 }
 
+/// `availability_checked_at` says when the answer was made: the same field, either side.
+fn timeless(body: &str) -> String {
+    let key = "\"availability_checked_at\": \"";
+    let mut out = String::new();
+    let mut rest = body;
+    while let Some(at) = rest.find(key) {
+        out.push_str(&rest[..at + key.len()]);
+        rest = &rest[at + key.len()..];
+        rest = &rest[rest.find('"').unwrap_or(0)..];
+        out.push_str("WHEN");
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `GET /api/work` for the owner from the kept model, beside Python's route answer (`wo.overview`
+/// then `result_destinations.overview`), for every query the side asks. Python's where a page cites
+/// a record (Fluid's inspect resolver), or, with no run observation, where an item in scope has a
+/// run no end names. Returns (answers compared, ones with results compared).
+fn api_work_is_pythons(
+    dir: &std::path::Path,
+    kept: &CurrentWork,
+    runtime: Option<&std::path::Path>,
+    why: &str,
+) -> (usize, usize) {
+    let dir_text = dir.to_string_lossy().into_owned();
+    let path_text = runtime.map(|p| p.to_string_lossy().into_owned());
+    let mut asked = vec!["work", dir_text.as_str()];
+    if let Some(path) = path_text.as_deref() {
+        asked.extend(["--runtime", path]);
+    }
+    let said: serde_json::Map<String, Json> = serde_json::from_str(&side(&asked)).unwrap();
+    let brain = Brain::open(dir).unwrap();
+    let (mut compared, mut with_results) = (0, 0);
+    for (query, python) in said {
+        let python = python.as_str().unwrap();
+        match mentis_server::handlers::work::work_json(&brain, kept, dir, &query) {
+            Some(rust) => {
+                assert_eq!(timeless(&rust), timeless(python), "{why}: /api/work?{query}");
+                compared += 1;
+                if python.contains("\"returned-by-run\"") || python.contains("\"attached-to-turn\"") {
+                    with_results += 1;
+                }
+            }
+            None => {
+                let cid = query
+                    .split('&')
+                    .find_map(|kv| kv.strip_prefix("conversation="))
+                    .unwrap_or("");
+                let moving = runtime.is_none()
+                    && kept.with(|m| {
+                        let m = m.unwrap();
+                        m.trunks.in_order().any(|t| {
+                            (cid.is_empty() || t.conversation.as_deref() == Some(cid))
+                                && m.items.get(&t.id).is_some_and(|p| p.moves)
+                        })
+                    });
+                assert!(
+                    moving || python.contains("\"kind\": \"record\""),
+                    "{why}: /api/work?{query} forwarded: {python:.300}"
+                );
+            }
+        }
+    }
+    (compared, with_results)
+}
+
 fn run(seed: u64, observed: bool) {
     let dir = support::changed_seed(
         env!("CARGO_TARGET_TMPDIR").as_ref(),
@@ -218,6 +285,7 @@ fn run(seed: u64, observed: bool) {
     let mut done = Vec::new();
     let mut answered = 0;
     let mut saw_replied = false;
+    let (mut work_answers, mut work_results) = (0, 0);
     for (n, name) in order(seed, 20).into_iter().enumerate() {
         if side(&["step", &brain_dir, &state, &seed_text, name]).trim() != "true" {
             continue;
@@ -245,11 +313,20 @@ fn run(seed: u64, observed: bool) {
             let (replied, n) = op_is_pythons(&dir, &kept, runtime, &format!("step {n} {name}"));
             answered += n;
             saw_replied |= replied;
+            let (w, r) = api_work_is_pythons(&dir, &kept, runtime, &format!("step {n}"));
+            work_answers += w;
+            work_results += r;
         }
     }
     let (replied, last) = op_is_pythons(&dir, &kept, runtime, "last");
     answered += last;
     saw_replied |= replied;
+    let (w, r) = api_work_is_pythons(&dir, &kept, runtime, "last");
+    work_answers += w;
+    work_results += r;
+    println!("/api/work: {work_answers} answers compared, {work_results} with results");
+    assert!(work_answers > 10, "/api/work answers compared: {work_answers}");
+    assert!(work_results > 0, "/api/work answers with results compared: {work_results}");
     assert!(answered > 10, "answers compared: {answered}");
     assert!(saw_replied, "an item the owner has since replied past was compared");
     assert_eq!(

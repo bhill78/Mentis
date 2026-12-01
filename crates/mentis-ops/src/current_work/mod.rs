@@ -142,7 +142,7 @@ impl CurrentWork {
         self.broken.store(true, Ordering::Release);
     }
 
-    fn projector(&self) -> Option<Arc<dyn Projector>> {
+    pub fn projector(&self) -> Option<Arc<dyn Projector>> {
         self.projector
             .read()
             .unwrap_or_else(|e| e.into_inner())
@@ -321,7 +321,11 @@ impl CurrentWork {
             if tail
                 .acts
                 .iter()
-                .any(|(_, a)| a.is("expectation-assigned") || a.is("expectation-met"))
+                .any(|(_, a)| {
+                    a.is("expectation-assigned")
+                        || a.is("expectation-met")
+                        || a.is("work-discovered")
+                })
             {
                 Arc::make_mut(&mut relations).after(&tail)?;
             }

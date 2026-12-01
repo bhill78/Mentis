@@ -14,11 +14,12 @@ use crate::stored::python_says;
 
 use super::tail::Tail;
 
-/// Every assignment and completion, in write order, by `idx_operational_act`.
+/// Every assignment, completion and discovery, in write order, by `idx_operational_act`.
 const ASSIGNED_OR_MET: &str = concat!(
     "SELECT seq, ",
     crate::act_columns!(),
-    " FROM operational WHERE act IN ('expectation-assigned', 'expectation-met') ORDER BY seq"
+    " FROM operational WHERE act IN ",
+    "('expectation-assigned', 'expectation-met', 'work-discovered') ORDER BY seq"
 );
 
 /// One edge: the act that makes it, and the request on its far side (its `caused_by`).
@@ -40,6 +41,8 @@ pub struct Relations {
     by_parent: HashMap<String, Vec<Option<String>>>,
     /// `carried`: completions by the work they were carried under, in write order.
     carried: HashMap<String, Vec<Edge>>,
+    /// `found` (`_found_ids`): every expectation kept as discovered work.
+    found: std::collections::HashSet<String>,
 }
 
 /// A detail field that names work: `Some` when truthy text, `None` when absent or falsy.
@@ -93,6 +96,12 @@ impl Relations {
                 }
                 self.picked.insert(key, (under, edge));
             }
+        } else if a.is("work-discovered") {
+            for x in a.about_items()? {
+                if let Some(id) = x.string()? {
+                    self.found.insert(id);
+                }
+            }
         } else if a.is("expectation-met")
             && let Some(parent) = named(a, "carried_under")?
         {
@@ -109,7 +118,9 @@ impl Relations {
         let mut acts: Vec<&(i64, Act)> = tail
             .acts
             .iter()
-            .filter(|(_, a)| a.is("expectation-assigned") || a.is("expectation-met"))
+            .filter(|(_, a)| {
+                a.is("expectation-assigned") || a.is("expectation-met") || a.is("work-discovered")
+            })
             .collect();
         acts.sort_by_key(|(seq, _)| *seq);
         for (_, a) in acts {
@@ -136,6 +147,11 @@ impl Relations {
             .collect();
         got.sort_by_key(|(n, _)| **n);
         got.into_iter().map(|(_, e)| e).collect()
+    }
+
+    /// `x in found`: kept as discovered work.
+    pub fn found(&self, id: &str) -> bool {
+        self.found.contains(id)
     }
 
     /// `carried[parent]`, in write order.
