@@ -126,11 +126,6 @@ pub fn compose_said(
         .managed
         .clone()
         .map_or(GrantContext::Ordinary, GrantContext::Managed);
-    let requirements = authored
-        .routing
-        .as_ref()
-        .and_then(|routing| routing.get("requirements"))
-        .cloned();
     let recorded_default = (authored.runtime_source.as_deref() == Some("participant-default"))
         .then(|| {
             Some((
@@ -187,6 +182,9 @@ pub fn compose_said(
         authored.repository.as_ref(),
     )?;
     let (need, work_requirements) = need_of(&routed);
+    // THE START SAYS THEM as selection read them: the recorded ones, or what an older record's
+    // routing implies (`work_req`).
+    let requirements = work_requirements.clone();
     let mut request = production::Request {
         identity: StartIdentity {
             id: run,
@@ -384,7 +382,13 @@ pub fn compose_said(
             None
         }
     };
-    let prompt = match prompt::compose_with(&told(work), governance.as_ref()) {
+    // WHAT NOBODY HAS ESTABLISHED THIS RUNTIME CAN DO is told to the run asked to do it, after
+    // what it may read and before its permissions, as Python tells it (#1268).
+    let mut prompted = told(work);
+    if let Some(note) = unconfirmed_note(&selected) {
+        prompted.to_mut().offered.push_str(&note);
+    }
+    let prompt = match prompt::compose_with(&prompted, governance.as_ref()) {
         Ok(prompt) => prompt,
         Err(error) => {
             let _ = record_before_start_failure(writer, &authored, Some(&bound), "selection-or-summon", &error);
@@ -430,6 +434,30 @@ pub fn compose_said(
         governance,
         prompt,
         dispatch,
+    })
+}
+
+/// The capabilities the work requires that the chosen runtime is not established to have
+/// (`selection.inputs["unconfirmed"]`), as the run is told them.
+fn unconfirmed_note(selected: &selection::Decision) -> Option<String> {
+    let runtime = &selected.placement.runtime;
+    let key = super::chooser::key_of(&selected.placement.node, runtime);
+    let unsure: Vec<&str> = selected
+        .account
+        .get("unconfirmed")?
+        .get(&key)?
+        .as_list()?
+        .iter()
+        .filter_map(Py::as_str)
+        .collect();
+    (!unsure.is_empty()).then(|| {
+        format!(
+            "\n\n---\nThis work needs {}, and whether this runtime ({runtime}) can do that has \
+             not been established. Try it. If you cannot, say so plainly and do not report the \
+             work as done; a reviewer records the verdict as incomplete with `lacks` naming what \
+             was missing.",
+            unsure.join(", ")
+        )
     })
 }
 

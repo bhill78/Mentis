@@ -600,6 +600,14 @@ impl PreparedDispatch {
             Ok(leases) => notes.push_str(&leases),
             Err(error) => eprintln!("the run is told of no leases: {error}"),
         }
+        // WHAT THIS PARTICIPANT'S LAST REPLY HERE WILL NOT RENDER, where nobody has been told.
+        notes.push_str(&super::owed::note(
+            &writer,
+            &root,
+            &self.start.actor,
+            self.start.conversation.as_deref().unwrap_or_default(),
+            &self.start.id,
+        ));
         super::prompt::add_consent(&mut request.prompt, &notes);
         if let Some(continuation) = request.continuation.as_mut() {
             super::prompt::add_consent(continuation, &notes);
