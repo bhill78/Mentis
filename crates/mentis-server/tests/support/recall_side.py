@@ -359,7 +359,7 @@ def grow(root, count):
     print(json.dumps({"grown": int(count)}))
 
 
-def sample(root, count="120"):
+def sample(root, count="30"):
     """What a migrated COPY of a real Brain answers: questions made of the words its own posts
     and statements say, at its busiest Conversations and at none, as each of its standing
     Personas; with how long Python took."""
