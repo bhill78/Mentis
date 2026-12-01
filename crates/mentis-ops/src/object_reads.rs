@@ -395,6 +395,17 @@ pub enum Document {
     Unresolved(Unresolved),
 }
 
+/// A held file's bytes, `None` where they aren't the bytes its name says.
+pub(crate) fn verified_whole(window: &Window, digest: &str) -> Result<Option<Vec<u8>>, OpError> {
+    let bytes = std::fs::read(window.held_path(digest))
+        .map_err(|_| python_says("a held file this can't read"))?;
+    let got: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Ok((got == digest).then_some(bytes))
+}
+
 /// `GET /fluid/api/document?ref=`: `document_text`, from bytes verified against their name. The scope
 /// goes before the file is opened.
 pub fn document(
@@ -420,15 +431,8 @@ pub fn document(
             .get("digest")
             .and_then(Py::as_str)
             .ok_or_else(|| python_says("held with no digest"))?;
-        let bytes = std::fs::read(window.held_path(digest))
-            .map_err(|_| python_says("a held file this can't read"))?;
-        let got: String = Sha256::digest(&bytes)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        if got == digest {
-            data = Some(bytes);
-        } else {
+        data = verified_whole(window, digest)?;
+        if data.is_none() {
             state = "held-but-corrupt".to_owned();
         }
     }

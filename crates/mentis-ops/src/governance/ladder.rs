@@ -184,7 +184,7 @@ impl Ladder<'_, '_> {
         let challenged = facts::open_count(&mut self.rec, id)?;
         let status = facts::adoption_status(&mut self.rec, id)?;
         let recorded_by = facts::recorded_by(&mut self.rec, id)?;
-        let basis = facts::basis_of(&mut self.rec, id)?;
+        let basis = facts::basis_of(&mut self.rec, self.window, id)?;
         let delivered = self.delivered_count(id)?;
         let cited = facts::citations(&mut self.rec, id)?.len();
         let governs = self.governs(entry)?;
@@ -649,7 +649,7 @@ impl Ladder<'_, '_> {
             outcomes.push(row);
         }
         let mut basis = Vec::new();
-        for mut row in facts::basis_of(&mut self.rec, id)? {
+        for mut row in facts::basis_of(&mut self.rec, self.window, id)? {
             if row.get("kind").and_then(Py::as_str) == Some("contribution") {
                 let reference = row.get("ref").and_then(Py::as_str).map(str::to_owned);
                 let place = self.place_of(reference.as_deref())?;
@@ -1082,14 +1082,20 @@ impl Ladder<'_, '_> {
                 },
                 None => Py::str(""),
             };
-            evidence.push(dict([
+            let mut row = dict([
                 ("id", field("ref")),
                 ("kind", field("kind")),
                 ("relation", field("relation")),
                 ("label", field("label")),
                 ("text", text),
                 ("cite", field("cite")),
-            ]));
+            ]);
+            for key in ["artifact", "range", "excerpt"] {
+                if let Some(value) = basis.get(key) {
+                    row.set(key, value.clone());
+                }
+            }
+            evidence.push(row);
         }
         let kinds = self.rec.kinds()?;
         let expects_falsifier = match entry.kind.as_deref().and_then(|kind| kinds.get(kind)) {

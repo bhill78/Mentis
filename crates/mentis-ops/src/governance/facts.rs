@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use crate::pyjson::{Py, dict, loads};
 use crate::stored::python_says;
+use crate::window::Window;
 use crate::{OpError, python};
 
 use super::records::{Entry, Records, Written};
@@ -611,25 +612,121 @@ pub(crate) fn grounds(rec: &mut Records<'_>, id: &str) -> Result<Vec<Rc<Entry>>,
     Ok(links)
 }
 
-/// `basis_of`. A cited file is Python's to describe.
-pub(crate) fn basis_of(rec: &mut Records<'_>, id: &str) -> Result<Vec<Py>, OpError> {
+/// How much of a cited passage is quoted.
+const EXCERPT_BYTES: u64 = 400;
+
+/// The byte range a cite ends with: `\[(\d+):(\d+)\]$`.
+fn cited_range(cite: &Py) -> Result<Option<(u64, u64)>, OpError> {
+    let cite = match cite {
+        Py::Str(cite) => cite.as_str(),
+        cite if !cite.truthy() => return Ok(None),
+        _ => return Err(python_says("a cite that isn't text")),
+    };
+    // `$` also stands before a final line break.
+    let cite = cite.strip_suffix('\n').unwrap_or(cite);
+    let Some((start, end)) = cite
+        .strip_suffix(']')
+        .and_then(|cite| cite.rsplit_once('['))
+        .and_then(|(_, range)| range.split_once(':'))
+    else {
+        return Ok(None);
+    };
+    let number = |digits: &str| -> Result<Option<u64>, OpError> {
+        if digits.is_empty() {
+            return Ok(None);
+        }
+        if !digits.is_ascii() {
+            return Err(python_says("a range in another script's digits"));
+        }
+        if !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Ok(None);
+        }
+        digits
+            .parse()
+            .map(Some)
+            .map_err(|_| python_says("a range past what is counted here"))
+    };
+    Ok(number(start)?.zip(number(end)?))
+}
+
+/// `_artifact`: a cited file as a reader is shown it, as `(artifact, range, excerpt)`.
+fn artifact(
+    rec: &mut Records<'_>,
+    window: &Window,
+    reference: &str,
+    cite: &Py,
+) -> Result<(Py, Py, Py), OpError> {
+    let range = cited_range(cite)?;
+    let short = range.is_some_and(|(start, end)| end.saturating_sub(start) <= EXCERPT_BYTES);
+    let about =
+        crate::window::objects::described_cached(window, rec.scope, &[reference.to_owned()])?
+            .remove(reference)
+            .ok_or_else(|| python_says("a file nothing described"))?;
+    let state = about.get("state").and_then(Py::as_str);
+    let mut excerpt = Py::None;
+    if short
+        && state == Some("held")
+        && let Some((start, end)) = range
+        && let Some(digest) = about.get("digest").and_then(Py::as_str)
+        && let Some(data) = crate::object_reads::verified_whole(window, digest)?
+    {
+        // `data[start:end]`, which Python clips.
+        let clip = |at: u64| usize::try_from(at).unwrap_or(usize::MAX).min(data.len());
+        let (start, end) = (clip(start), clip(end));
+        if let Ok(words) = std::str::from_utf8(&data[start..end.max(start)]) {
+            let words = python::strip(words);
+            if !words.is_empty() {
+                excerpt = Py::str(words);
+            }
+        }
+    }
+    let span = range.map_or(Py::None, |(start, end)| {
+        Py::List(vec![Py::int(start), Py::int(end)])
+    });
+    if matches!(state, None | Some("unknown" | "not-an-artifact")) {
+        return Ok((Py::None, span, excerpt));
+    }
+    let field = |name: &str| about.get(name).cloned().unwrap_or(Py::None);
+    let shown = dict([
+        ("name", field("name")),
+        ("size", field("size")),
+        ("media_type", field("claimed_media_type")),
+        ("url", field("url")),
+    ]);
+    Ok((shown, span, excerpt))
+}
+
+/// `basis_of`.
+pub(crate) fn basis_of(
+    rec: &mut Records<'_>,
+    window: &Window,
+    id: &str,
+) -> Result<Vec<Py>, OpError> {
     let links = grounds(rec, id)?;
     let targets: Vec<&str> = links.iter().map(|link| link.target()).collect();
     rec.load(&targets)?;
     let mut out = Vec::with_capacity(links.len());
     for link in &links {
         let reference = link.target();
-        if reference.starts_with("adm-") {
-            return Err(python_says("a basis that cites a file"));
-        }
         let (kind, words) = label(rec, reference)?;
-        out.push(dict([
+        let cite = link.field("cite")?;
+        let mut row = dict([
             ("ref", Py::str(reference)),
             ("relation", Py::opt_str(link.relation.as_deref())),
             ("kind", kind),
             ("label", Py::Str(words)),
-            ("cite", link.field("cite")?),
-        ]));
+            ("cite", cite.clone()),
+        ]);
+        if reference.starts_with("adm-") {
+            let (shown, span, excerpt) = artifact(rec, window, reference, &cite)?;
+            if let Some(name) = shown.get("name").filter(|name| name.truthy()) {
+                row.set("label", name.clone());
+            }
+            row.set("artifact", shown);
+            row.set("range", span);
+            row.set("excerpt", excerpt);
+        }
+        out.push(row);
     }
     Ok(out)
 }

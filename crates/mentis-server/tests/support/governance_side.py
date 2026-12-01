@@ -185,6 +185,39 @@ def _ladder(corpus, cv, owner):
         "name": "Structured", "about": "ladderword structure", "text": "t",
         "tools": ["it's \"quoted\"", "two\nlines\u00a0\u2028\u00e9", 7, 1.5, True, None],
         "limits": {"a'b": [1e21, -0.0, {}]}})
+    # Files as grounds: uncited, a short passage, a long one, a range outside the file, words that
+    # aren't text, a file whose bytes are gone and one whose bytes are not its own.
+    held = object_reads_side._hold(corpus, cv, owner, known,
+                                   ("  First passage of the file. " + "more words " * 80
+                                    ).encode(), "measured.txt")
+    digest = corpus.read([held])[0]["body"]["locator"].split(":", 1)[1]
+    binary = object_reads_side._hold(corpus, cv, owner, known, bytes(range(200, 256)) * 3,
+                                     "bytes.bin", "application/octet-stream")
+    lost = object_reads_side._hold(corpus, cv, owner, known, b"soon gone", "gone.txt")
+    spoiled = object_reads_side._hold(corpus, cv, owner, known, b"soon spoiled", "spoiled.txt")
+
+    def cite(admission, start, end):
+        got = corpus.read([admission])[0]["body"]["locator"].split(":", 1)[1]
+        return f"{admission}@{got[:16]}[{start}:{end}]"
+
+    cited = [ladder_writes.record(
+        cv, kind="lesson", by=agent, context=at, basis=basis,
+        body={"text": f"Ladderword drawn from a file {number}"})["entry"]
+        for number, basis in enumerate((
+            [held], [cite(held, 0, 28)], [cite(held, 2, 700)], [binary, cite(binary, 0, 10)],
+            [lost, cite(spoiled, 0, 4)]))]
+    ladder_writes.request(cv, by=agent, because="from a file", entry=cited[1], context=at)
+    ladder_writes.edge(corpus, cited[0], held, "derived-from", by=owner,
+                       body={"cite": f"{held}@{digest[:12]}[100000:100005]"})
+
+    def held_file(admission):
+        got = corpus.read([admission])[0]["body"]["locator"].split(":", 1)[1]
+        return pathlib.Path(corpus.root) / "artifacts" / "sha256" / got[:2] / got
+
+    held_file(lost).chmod(0o600)
+    held_file(lost).unlink()
+    held_file(spoiled).chmod(0o600)
+    held_file(spoiled).write_bytes(b"not those bytes")
     # Summaries: kept for these words, kept for other words, and one written by the owner.
     from mentis import record_summaries
     words = lambda eid: corpus.read([eid])[0]["body"]["text"]
