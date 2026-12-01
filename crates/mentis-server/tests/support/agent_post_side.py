@@ -1,6 +1,7 @@
 """Python's side of `tests/agent_post.rs`: the owner's post that asks an agent for work.
 
     python agent_post_side.py seed <brain dir>               what the posts name; prints the ids
+    python agent_post_side.py quoted <brain dir> <owner> <c1> <c4>   what the quoting posts name
     python agent_post_side.py run <brain dir> <steps.json>   one answer per step
 
 `seed` builds, through Mentis's own writers, every fact `posting.owe` reads: the owner, Participants
@@ -119,7 +120,6 @@ def seed(root, carriers="one"):
     workspace = os.path.join(os.path.dirname(os.path.abspath(root)), "workspace")
     os.makedirs(workspace, exist_ok=True)
     earlier["workspace"] = workspace
-    earlier.update(_quoted(cv, owner, c1, c4))
     corpus.close()
     print(json.dumps({"owner": owner, **people, "coach_p": coach_p, "review_p": review_p,
                       "chosen_p": chosen_p, "c1": c1, "c2": c2, "c3": c3, "c4": c4, "c5": c5,
@@ -297,9 +297,13 @@ def _earlier_work(cv, corpus, owner, people, c1, c4, review_p):
     return out
 
 
-def _quoted(cv, owner, c1, c4):
-    """Anchors to quote and material taken back: a passage's anchor, an anchor on a Turn linked
-    into another Conversation, one on a Turn deleted since, and a dive's Conversation."""
+def quoted(root, owner, c1, c4):
+    """Anchors to quote and material taken back, added to a seeded Brain for the quoting steps: an
+    anchor on a Turn, one on a Turn linked into another Conversation, and one on a Turn deleted
+    since. Prints their ids."""
+    corpus = open_corpus(root)
+    cv = worker.Surface(root, corpus=corpus).cv
+
     def say(words, cid=c1):
         return cv.say(cid, owner, [{"type": "text", "text": words}])
 
@@ -313,7 +317,8 @@ def _quoted(cv, owner, c1, c4):
     out = {"quoted": quoted, "quoted_anchor": anchor(quoted), "linked": linked,
            "linked_anchor": anchor(linked), "gone": gone, "gone_anchor": anchor(gone)}
     versions.delete(cv, gone, by=owner)
-    return out
+    corpus.close()
+    print(json.dumps(out))
 
 
 class Judge:
@@ -365,4 +370,5 @@ def run(root, steps_file):
 
 if __name__ == "__main__":
     {"seed": lambda: seed(*sys.argv[2:]),
+     "quoted": lambda: quoted(*sys.argv[2:]),
      "run": lambda: run(sys.argv[2], sys.argv[3])}[sys.argv[1]]()

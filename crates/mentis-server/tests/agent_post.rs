@@ -243,7 +243,7 @@ fn who(participant: &str, extra: Value) -> Value {
     Value::Object(spec)
 }
 
-fn steps(ids: &Value) -> Vec<Value> {
+fn steps(ids: &Value) -> Vec<(Value, Value)> {
     let s = |k: &str| ids[k].as_str().unwrap().to_owned();
     let (owner, c1) = (s("owner"), s("c1"));
     let one = |name: &str, extra: Value| json!([who(&s(name), extra)]);
@@ -379,8 +379,7 @@ fn steps(ids: &Value) -> Vec<Value> {
     unaddressed(ids, &mut out);
     recorded(ids, &mut out);
     choices(ids, &mut out);
-    quoting(ids, &mut out);
-    numbered(out)
+    out
 }
 
 /// Answers, withdrawals and their refusals: forms that close and resume work, questions asked
@@ -883,11 +882,25 @@ fn requirements(ids: &Value, out: &mut Vec<(Value, Value)>) {
 
 #[test]
 fn an_agent_post_is_recorded_as_python_s_door_records_it() {
-    let (base, ids) = seeded("parity");
+    let (base, mut ids) = seeded("parity");
+    let of = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let quoted: Value = serde_json::from_str(&side(&[
+        "quoted",
+        base.to_str().unwrap(),
+        &of("owner"),
+        &of("c1"),
+        &of("c4"),
+    ]))
+    .unwrap();
+    for (key, value) in quoted.as_object().unwrap() {
+        ids[key] = value.clone();
+    }
     let (a, b) = (base.with_file_name("python"), base.with_file_name("rust"));
     copy(&base, &a);
     copy(&base, &b);
-    let steps = steps(&ids);
+    let mut bodies = steps(&ids);
+    quoting(&ids, &mut bodies);
+    let steps = numbered(bodies);
     let file = base.with_file_name("steps.json");
     std::fs::write(&file, Value::from(steps.clone()).to_string()).unwrap();
     let python_says: Vec<Value> =
