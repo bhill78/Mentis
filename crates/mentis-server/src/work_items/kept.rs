@@ -287,47 +287,13 @@ impl KeptItems {
         if let Some(turn) = trunk.turn.clone().filter(|t| !t.is_empty()) {
             under.insert(turn);
         }
-        let parents: HashSet<&str> = set.parents.iter().copied().collect();
-        for p in &set.parents {
-            under.insert((*p).to_owned());
+        // what the reads reached, and what readings done once for many items stand for here
+        let mut reads = crate::artifacts::Contribution::of(&set);
+        for shared in set.contributions {
+            reads.merge(shared);
         }
-        for (id, turn, execution) in &set.acts {
-            under.insert((*id).to_owned());
-            under.extend(turn.iter().filter(|t| !t.is_empty()).map(|t| (*t).to_owned()));
-            under.extend(execution.iter().filter(|e| !e.is_empty()).map(|e| (*e).to_owned()));
-        }
-        for a in set.details.iter().chain(set.by_id.iter()) {
-            if a.is("expectation-recorded") && parents.contains(a.id.as_str()) {
-                under.extend(a.turn.iter().filter(|t| !t.is_empty()).cloned());
-            }
-            for key in ["form", "response_set", "picked_up_under", "carried_under"] {
-                if let Ok(Some(Py::Str(id))) = a.detail_get(key)
-                    && !id.is_empty()
-                {
-                    under.insert(id.clone());
-                }
-            }
-        }
-        for e in &set.entries {
-            under.insert(format!("name:{e}"));
-        }
-        // A RUN NO END NAMES -- open, or closed only by a later run -- is what the run observation
-        // is asked about: only such an item can move with it.
-        let ended: HashSet<&str> = set
-            .details
-            .iter()
-            .filter(|a| {
-                matches!(
-                    a.act.as_str(),
-                    "result-returned" | "delivery-failed" | "result-recovered"
-                )
-            })
-            .filter_map(|a| a.caused_by.as_deref())
-            .collect();
-        let moves = set
-            .details
-            .iter()
-            .any(|a| a.is("execution-started") && !ended.contains(a.id.as_str()));
+        let moves = reads.settle();
+        under.extend(reads.under);
         phase(3, under_began);
         let mut git = ctx.stage_git.git.take_asked();
         // THE RECORD FAILED A PROJECTION THAT ASKED GIT: it is read again at the next git pass,

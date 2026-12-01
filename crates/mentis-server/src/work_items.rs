@@ -85,6 +85,8 @@ struct Held {
     asked: std::collections::HashSet<(u8, String)>,
     /// Acts held under `acts`.
     rows: usize,
+    /// The review verdicts, analysed once for every item (`outcomes::VerdictIndex`).
+    verdicts: Option<Arc<crate::outcomes::VerdictIndex>>,
     /// Entries as they now read (`presented`), by id.
     now: std::collections::HashMap<String, Option<crate::artifacts::Now>>,
     /// How many times children were taken from what was held, and read.
@@ -177,6 +179,14 @@ impl Places {
         if held.now.len() < NOW_MOST {
             held.now.insert(id.to_owned(), now.clone());
         }
+    }
+
+    pub(crate) fn verdicts_at(&self, position: Position) -> Option<Arc<crate::outcomes::VerdictIndex>> {
+        self.held(position).verdicts.clone()
+    }
+
+    pub(crate) fn keep_verdicts(&self, position: Position, index: Arc<crate::outcomes::VerdictIndex>) {
+        self.held(position).verdicts = Some(index);
     }
 
     /// What was read in common is let go: nothing is held between passes.

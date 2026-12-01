@@ -1033,6 +1033,37 @@ fn newest_verdict(
     }
     claimants.extend(actor.map(str::to_owned));
     runs.extend(execution.map(str::to_owned));
+    if let Some(index) = verdict_index(rec)? {
+        // the same reading, done once for every item at this position
+        let mut newest: Option<&Verdict> = None;
+        for held in &index.verdicts {
+            let verdict = &held.act;
+            if verdict
+                .actor
+                .as_ref()
+                .is_some_and(|actor| claimants.contains(actor))
+                || verdict
+                    .execution
+                    .as_ref()
+                    .is_some_and(|run| runs.contains(run))
+            {
+                continue;
+            }
+            let targets = match &held.targets {
+                Ok(targets) => targets,
+                Err(why) => return fwd(why),
+            };
+            if !targets.iter().any(|t| *t == work.id) {
+                continue;
+            }
+            if newest.is_none_or(|n| verdict.seq > n.act.seq) {
+                newest = Some(held);
+            }
+        }
+        // and this item depends on all of what that read, as if it had read it
+        rec.contribute(index.contribution.clone());
+        return Ok(newest.map(|held| held.act.clone()));
+    }
     let mut newest: Option<Act> = None;
     for verdict in rec.of_kind("review-verdict")? {
         if verdict
@@ -1069,6 +1100,72 @@ fn newest_verdict(
         }
     }
     Ok(newest)
+}
+
+/// The review verdicts of a Brain, each with the work it may verify: what `newest_verdict` reads of
+/// every one before it keeps the newest for one work, with what that read.
+pub(crate) struct VerdictIndex {
+    verdicts: Vec<Verdict>,
+    contribution: std::sync::Arc<crate::artifacts::Contribution>,
+}
+
+struct Verdict {
+    act: Act,
+    /// The work the verdict's review is declared of or sits in; why the record cannot say.
+    targets: Result<Vec<String>, &'static str>,
+}
+
+/// The verdicts' index at this reading's position, read once for every item projected there.
+/// `None` where the reading is a job's own.
+fn verdict_index(
+    rec: &mut Rec<'_, '_>,
+) -> R<Option<std::sync::Arc<VerdictIndex>>> {
+    let Some((shared, position)) = rec.shared_verdicts() else {
+        return Ok(None);
+    };
+    if let Some(held) = shared.verdicts_at(position) {
+        return Ok(Some(held));
+    }
+    let read = rec.scratch_read(|own| {
+        let mut verdicts = Vec::new();
+        for verdict in own.of_kind("review-verdict")? {
+            let targets = (|| -> R<Vec<String>> {
+                let request = verdict
+                    .about_first()?
+                    .and_then(Py::as_str)
+                    .or(verdict.caused_by.as_deref());
+                let Some(review) = own.expectation(request)? else {
+                    return Ok(Vec::new());
+                };
+                if !native_review_request(own, &review)? {
+                    return Ok(Vec::new());
+                }
+                let declared = review
+                    .detail_get("repository")?
+                    .and_then(|repo| repo.get("review_of"))
+                    .and_then(Py::as_str)
+                    .map(str::to_owned);
+                let enclosing = enclosing_work(own, &review)?;
+                Ok(declared.into_iter().chain(enclosing).collect())
+            })();
+            let targets = match targets {
+                Ok(targets) => Ok(targets),
+                Err(crate::artifacts::Stop::Forward(why)) => Err(why),
+                Err(other) => return Err(other),
+            };
+            verdicts.push(Verdict { act: verdict, targets });
+        }
+        Ok(verdicts)
+    })?;
+    let Some((verdicts, said)) = read else {
+        return Ok(None);
+    };
+    let index = std::sync::Arc::new(VerdictIndex {
+        verdicts,
+        contribution: std::sync::Arc::new(said),
+    });
+    shared.keep_verdicts(position, index.clone());
+    Ok(Some(index))
 }
 
 pub(crate) fn native_review_request(rec: &mut Rec<'_, '_>, exp: &Act) -> R<bool> {
