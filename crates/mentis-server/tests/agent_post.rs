@@ -1087,6 +1087,20 @@ fn an_agent_post_is_recorded_as_python_s_door_records_it() {
     task.join();
     assert!(judged >= 6, "the declared defaults were judged: {judged}");
     same_rows(&a, &b);
+    // What the choices started is dispatched from the record: a pursued finding by the carrier
+    // designated for requests addressed to nobody, on a runtime that can call Mentis; a retried
+    // request as it was asked.
+    let (writer, task) = Writer::open(&b, WriterConfig::default()).unwrap();
+    let pursued = mentis_server::mars::admission::read(&writer, &b, of("f1")).unwrap();
+    assert_eq!(pursued.participant, of("intake"));
+    assert_eq!(pursued.requires, ["call_mentis_tools"]);
+    assert!(pursued.persona.is_some());
+    let retried = mentis_server::mars::admission::read(&writer, &b, of("empty_work")).unwrap();
+    assert_eq!(retried.participant, of("coach"));
+    assert_eq!(retried.model.as_deref(), Some("m-1"));
+    assert_eq!(retried.effort.as_deref(), Some("high"));
+    drop(writer);
+    task.join();
     // The replies took every path they are here for, in the record both doors wrote alike.
     let written = rows(&b);
     let acts = &written["operational"];
