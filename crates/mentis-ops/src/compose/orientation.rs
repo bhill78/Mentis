@@ -14,8 +14,8 @@ use std::collections::{HashMap, HashSet};
 use mentis_record::{Flow, Id, Param};
 
 use crate::acts::Act;
-use crate::owner_decisions::{DecisionRow, OwnerDecisions, OwnerDecisionsArgs};
-use crate::pyjson::{Py, loads};
+use crate::owner_decisions::{DecisionRow, DecisionsPage, OwnerDecisions, OwnerDecisionsArgs};
+use crate::pyjson::{Py, dict, loads};
 use crate::window::reads::{self, text};
 use crate::{OpError, ReadOp, ReadRequest, act_columns, python};
 
@@ -132,21 +132,31 @@ fn acts(r: &mut Reader<'_>, sql: &'static str, ids: &[&str]) -> Result<Vec<Act>,
     Ok(out)
 }
 
+/// What `owner_replied_later` finds: the reply, the request it carries, when, and the post it
+/// answers.
+#[derive(Clone)]
+pub(super) struct Later {
+    pub at: f64,
+    pub turn: String,
+    pub request: String,
+    pub via: String,
+}
+
 /// `threads.owner_replied_later`: the owner's latest reply in the line of work `expectation`
-/// started, carried as a request: `(turn, request)`.
+/// started, carried as a request.
 pub(super) fn owner_replied_later(
     r: &mut Reader<'_>,
     expectation: &str,
     owner: &str,
-) -> Result<Option<(String, String)>, OpError> {
-    let mut latest: Option<(f64, String, String)> = None;
+) -> Result<Option<Later>, OpError> {
+    let mut latest: Option<Later> = None;
     let mut frontier = vec![expectation.to_owned()];
     let mut seen: HashSet<String> = HashSet::from([expectation.to_owned()]);
     for _ in 0..MOST_DEPTH {
         if frontier.is_empty() {
             break;
         }
-        let mut found: Vec<(f64, String, String)> = Vec::new();
+        let mut found: Vec<Later> = Vec::new();
         for root in &frontier {
             // `_subtree`: the request and what was delegated under it, breadth first.
             let mut tree = vec![root.clone()];
@@ -230,7 +240,12 @@ pub(super) fn owner_replied_later(
                             };
                             if work {
                                 seen.insert(act.id.clone());
-                                found.push((act.at, reply.from.clone(), act.id.clone()));
+                                found.push(Later {
+                                    at: act.at,
+                                    turn: reply.from.clone(),
+                                    request: act.id.clone(),
+                                    via: post.clone(),
+                                });
                             }
                         }
                     }
@@ -243,16 +258,16 @@ pub(super) fn owner_replied_later(
         // `max(found, key=at)`: the first of the newest.
         let mut newest = &found[0];
         for candidate in &found[1..] {
-            if candidate.0 > newest.0 {
+            if candidate.at > newest.at {
                 newest = candidate;
             }
         }
-        if latest.as_ref().is_none_or(|held| newest.0 >= held.0) {
+        if latest.as_ref().is_none_or(|held| newest.at >= held.at) {
             latest = Some(newest.clone());
         }
-        frontier = found.into_iter().map(|(_, _, request)| request).collect();
+        frontier = found.into_iter().map(|later| later.request).collect();
     }
-    Ok(latest.map(|(_, turn, request)| (turn, request)))
+    Ok(latest)
 }
 
 /// `_replied_since`, for the decision rows asked under work the owner has since replied past.
@@ -272,7 +287,7 @@ fn replied_since(
         let Some(cause) = asked.caused_by.clone().filter(|cause| !cause.is_empty()) else {
             continue;
         };
-        if let Some((turn, request)) = owner_replied_later(r, &cause, &owner)? {
+        if let Some(Later { turn, request, .. }) = owner_replied_later(r, &cause, &owner)? {
             if request != cause {
                 out.insert(
                     asked.id.clone(),
@@ -592,130 +607,28 @@ pub(crate) fn orientation(
     }
 
     // THE POSTS INCLUDED HERE FROM OTHER CONVERSATIONS, as references and nothing more.
-    let included = r.links_to("linked-into", &[conversation])?;
-    let included = r.in_force(included)?;
+    let included = included(r, conversation)?;
     if !included.is_empty() {
-        let mut posts: Vec<String> = Vec::new();
-        for link in included {
-            if !posts.contains(&link.from) {
-                posts.push(link.from);
-            }
-        }
-        r.load(&posts)?;
-        let mut held = Vec::new();
-        for post in posts {
-            if r.entry(&post)?.is_some() {
-                held.push(post);
-            }
-        }
-        let refs: Vec<&str> = held.iter().map(String::as_str).collect();
-        let homes = reads::homes_of(r.scope, &refs)?;
-        let numbers = reads::numbers_of(r.scope, &homes)?;
-        let home_ids: Vec<Id> = homes
-            .values()
-            .cloned()
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .map(Id)
-            .collect();
-        let names = mentis_rules::name_reads(r.scope, &home_ids)?;
-        let ids: Vec<Id> = held.iter().cloned().map(Id).collect();
-        let now = mentis_rules::now_reads(r.scope, &ids)?;
-        if !held.is_empty() {
-            lines.push(
-                "Included here from other conversations (references, not their content):"
-                    .to_owned(),
-            );
-        }
-        for post in &held {
-            let home = homes
-                .get(post)
-                .ok_or_else(|| not_owned("an included post with no home Conversation"))?;
-            let home_name = match names.get(&Id(home.clone())) {
-                Some(mentis_rules::NameRead::Named(name)) => name.clone(),
-                _ => return Err(not_owned("an included post whose home has no plain name")),
-            };
-            let number = numbers
-                .get(post)
-                .ok_or_else(|| not_owned("an included post with no number"))?;
-            let reading = now
-                .get(&Id(post.clone()))
-                .filter(|reading| !reading.python_says)
-                .ok_or_else(|| not_owned("an included post Python has to read"))?;
-            let said = if reading.deleted.is_some() {
-                "(deleted)".to_owned()
-            } else {
-                let body = loads(&reading.body_json).ok_or_else(|| not_owned("a post's body"))?;
-                let mut flow = String::new();
-                for part in body.get("parts").and_then(Py::as_list).unwrap_or(&[]) {
-                    if matches!(
-                        part.get("type").and_then(Py::as_str),
-                        Some("text" | "topic" | "turn" | "conversation" | "acquired" | "object")
-                    ) {
-                        match part.get("text") {
-                            Some(Py::Str(words)) => flow.push_str(words),
-                            Some(other) if other.truthy() => {
-                                return Err(not_owned("a part whose words are not text"));
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                let first = python::first_line(&flow, 160);
-                if first.is_empty() {
-                    "(no text)".to_owned()
-                } else {
-                    first
-                }
-            };
-            lines.push(format!(
-                "  {post}: #{number} in “{home_name}” ({home}): {said}"
-            ));
-        }
+        lines.push(
+            "Included here from other conversations (references, not their content):".to_owned(),
+        );
+    }
+    for row in &included {
+        let said = match row.first_line.as_deref() {
+            None => "(deleted)",
+            Some("") => "(no text)",
+            Some(first) => first,
+        };
+        lines.push(format!(
+            "  {}: #{} in “{}” ({}): {said}",
+            row.post, row.number, row.home_name, row.home
+        ));
     }
 
     // Obligations are a Conversation fact: what somebody is still waiting on this Participant for.
-    let mut mine = Vec::new();
-    for (id, addressed) in &turns {
-        let addressed = if touched.contains(id) {
-            let reading = readings
-                .get(&Id(id.clone()))
-                .filter(|reading| !reading.python_says)
-                .ok_or_else(|| not_owned("a post Python has to read"))?;
-            loads(&reading.body_json)
-                .and_then(|body| body.get("addressed_to").cloned())
-                .ok_or_else(|| not_owned("a post with nobody addressed"))?
-        } else {
-            addressed
-                .as_deref()
-                .and_then(loads)
-                .ok_or_else(|| not_owned("a post with nobody addressed"))?
-        };
-        let Py::List(addressed) = addressed else {
-            return Err(not_owned("a post whose addressees are not a list"));
-        };
-        if addressed
-            .iter()
-            .any(|who| who.as_str() == Some(participant))
-        {
-            mine.push(id.clone());
-        }
-    }
-    let mut replied = HashSet::new();
-    if !mine.is_empty() {
-        let list = mentis_rules::id_list(mine.iter().map(String::as_str));
-        r.scope.query(REPLIED, &[Param::Text(&list)], &mut |row| {
-            replied.extend(text(row, 0)?);
-            Ok(Flow::Continue)
-        })?;
-    }
-    let waiting: Vec<&str> = mine
-        .iter()
-        .filter(|id| !replied.contains(*id))
-        .map(String::as_str)
-        .collect();
+    let waiting = unresolved(r, participant, &turns, &touched, &readings)?;
     if !waiting.is_empty() {
-        let newest: Vec<&str> = waiting.iter().rev().take(3).copied().collect();
+        let newest: Vec<&str> = waiting.iter().rev().take(3).map(String::as_str).collect();
         lines.push(format!(
             "  awaiting you: {} (newest: {})",
             waiting.len(),
@@ -724,20 +637,7 @@ pub(crate) fn orientation(
     }
 
     // WHAT THE OWNER ALREADY SETTLED HERE, and what is still open.
-    let request = ReadRequest {
-        args: OwnerDecisionsArgs {
-            conversation: conversation.to_owned(),
-        },
-        cursor: None,
-        limit: Some(5),
-        deadline: std::time::Instant::now() + std::time::Duration::from_secs(30),
-    };
-    let page = OwnerDecisions
-        .read(r.scope, &request)?
-        .rows
-        .into_iter()
-        .next()
-        .ok_or_else(|| not_owned("owner decisions that moved while they were read"))?;
+    let page = decided(r, conversation)?;
     let rows: Vec<&DecisionRow> = page.open.iter().chain(page.answered.iter()).collect();
     let since = replied_since(r, &rows)?;
     let none = String::new();
@@ -779,4 +679,361 @@ pub(crate) fn orientation(
         rendered: lines.join("\n"),
         withheld,
     })
+}
+
+/// One post included here from another Conversation (`included_references`).
+struct Included {
+    post: String,
+    home: String,
+    home_name: String,
+    number: String,
+    /// `None` where the post was deleted.
+    first_line: Option<String>,
+}
+
+fn included(r: &mut Reader<'_>, conversation: &str) -> Result<Vec<Included>, OpError> {
+    let links = r.links_to("linked-into", &[conversation])?;
+    let links = r.in_force(links)?;
+    if links.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut posts: Vec<String> = Vec::new();
+    for link in links {
+        if !posts.contains(&link.from) {
+            posts.push(link.from);
+        }
+    }
+    r.load(&posts)?;
+    let mut held = Vec::new();
+    for post in posts {
+        if r.entry(&post)?.is_some() {
+            held.push(post);
+        }
+    }
+    let refs: Vec<&str> = held.iter().map(String::as_str).collect();
+    let homes = reads::homes_of(r.scope, &refs)?;
+    let numbers = reads::numbers_of(r.scope, &homes)?;
+    let home_ids: Vec<Id> = homes
+        .values()
+        .cloned()
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .map(Id)
+        .collect();
+    let names = mentis_rules::name_reads(r.scope, &home_ids)?;
+    let ids: Vec<Id> = held.iter().cloned().map(Id).collect();
+    let now = mentis_rules::now_reads(r.scope, &ids)?;
+    let mut out = Vec::new();
+    for post in held {
+        let home = homes
+            .get(&post)
+            .ok_or_else(|| not_owned("an included post with no home Conversation"))?;
+        let home_name = match names.get(&Id(home.clone())) {
+            Some(mentis_rules::NameRead::Named(name)) => name.clone(),
+            _ => return Err(not_owned("an included post whose home has no plain name")),
+        };
+        let number = numbers
+            .get(&post)
+            .ok_or_else(|| not_owned("an included post with no number"))?
+            .to_string();
+        let reading = now
+            .get(&Id(post.clone()))
+            .filter(|reading| !reading.python_says)
+            .ok_or_else(|| not_owned("an included post Python has to read"))?;
+        let first_line = if reading.deleted.is_some() {
+            None
+        } else {
+            let body = loads(&reading.body_json).ok_or_else(|| not_owned("a post's body"))?;
+            let mut flow = String::new();
+            for part in body.get("parts").and_then(Py::as_list).unwrap_or(&[]) {
+                if matches!(
+                    part.get("type").and_then(Py::as_str),
+                    Some("text" | "topic" | "turn" | "conversation" | "acquired" | "object")
+                ) {
+                    match part.get("text") {
+                        Some(Py::Str(words)) => flow.push_str(words),
+                        Some(other) if other.truthy() => {
+                            return Err(not_owned("a part whose words are not text"));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Some(python::first_line(&flow, 160))
+        };
+        out.push(Included {
+            home: home.clone(),
+            post,
+            home_name,
+            number,
+            first_line,
+        });
+    }
+    Ok(out)
+}
+
+/// The posts addressed to this Participant that nothing replies to, oldest first.
+fn unresolved(
+    r: &mut Reader<'_>,
+    participant: &str,
+    turns: &[(String, Option<String>)],
+    touched: &HashSet<String>,
+    readings: &HashMap<Id, mentis_rules::Reading>,
+) -> Result<Vec<String>, OpError> {
+    let mut mine = Vec::new();
+    for (id, addressed) in turns {
+        let addressed = if touched.contains(id) {
+            let reading = readings
+                .get(&Id(id.clone()))
+                .filter(|reading| !reading.python_says)
+                .ok_or_else(|| not_owned("a post Python has to read"))?;
+            loads(&reading.body_json)
+                .and_then(|body| body.get("addressed_to").cloned())
+                .ok_or_else(|| not_owned("a post with nobody addressed"))?
+        } else {
+            addressed
+                .as_deref()
+                .and_then(loads)
+                .ok_or_else(|| not_owned("a post with nobody addressed"))?
+        };
+        let Py::List(addressed) = addressed else {
+            return Err(not_owned("a post whose addressees are not a list"));
+        };
+        if addressed
+            .iter()
+            .any(|who| who.as_str() == Some(participant))
+        {
+            mine.push(id.clone());
+        }
+    }
+    let mut replied = HashSet::new();
+    if !mine.is_empty() {
+        let list = mentis_rules::id_list(mine.iter().map(String::as_str));
+        r.scope.query(REPLIED, &[Param::Text(&list)], &mut |row| {
+            replied.extend(text(row, 0)?);
+            Ok(Flow::Continue)
+        })?;
+    }
+    mine.retain(|id| !replied.contains(id));
+    Ok(mine)
+}
+
+/// `owner_decisions` as an orientation names them.
+fn decided(r: &mut Reader<'_>, conversation: &str) -> Result<DecisionsPage, OpError> {
+    let request = ReadRequest {
+        args: OwnerDecisionsArgs {
+            conversation: conversation.to_owned(),
+        },
+        cursor: None,
+        limit: Some(5),
+        deadline: std::time::Instant::now() + std::time::Duration::from_secs(30),
+    };
+    OwnerDecisions
+        .read(r.scope, &request)?
+        .rows
+        .into_iter()
+        .next()
+        .ok_or_else(|| not_owned("owner decisions that moved while they were read"))
+}
+
+/// `Conversations.orientation` itself, as the detailed brief returns it: no Topic in focus and
+/// no carried post. Its keys, in order.
+pub(crate) fn structured(
+    r: &mut Reader<'_>,
+    conversation: &str,
+    participant: &str,
+) -> Result<Vec<(&'static str, Py)>, OpError> {
+    let read = mentis_rules::now_reads(r.scope, &[Id(conversation.to_owned())])?;
+    let reading = read
+        .get(&Id(conversation.to_owned()))
+        .filter(|reading| !reading.python_says)
+        .ok_or_else(|| not_owned("a Conversation Python has to read"))?;
+    let body = loads(&reading.body_json).ok_or_else(|| not_owned("a Conversation's body"))?;
+    let named = |field: &str| {
+        body.get(field)
+            .cloned()
+            .ok_or_else(|| not_owned("a Conversation with no name or about"))
+    };
+    let mut out = vec![
+        ("conversation", Py::str(conversation)),
+        ("name", named("name")?),
+        ("about", named("about")?),
+    ];
+    if let Some(origin) = crate::annotations::origin_of(r.scope, conversation)? {
+        out.push(("origin", origin));
+    }
+
+    let mut turns: Vec<(String, Option<String>)> = Vec::new();
+    r.scope
+        .query(TURNS, &[Param::Text(conversation)], &mut |row| {
+            turns.push((text(row, 0)?.unwrap_or_default(), text(row, 1)?));
+            Ok(Flow::Continue)
+        })?;
+    let list = mentis_rules::id_list(turns.iter().map(|(id, _)| id.as_str()));
+    let mut touched = HashSet::new();
+    if !turns.is_empty() {
+        r.scope.query(TOUCHED, &[Param::Text(&list)], &mut |row| {
+            touched.extend(text(row, 0)?);
+            Ok(Flow::Continue)
+        })?;
+    }
+    let recent: Vec<String> = turns
+        .iter()
+        .skip(turns.len().saturating_sub(RECENT))
+        .map(|(id, _)| id.clone())
+        .collect();
+    let mut wanted: Vec<Id> = touched.iter().cloned().map(Id).collect();
+    wanted.extend(
+        recent
+            .iter()
+            .filter(|id| !touched.contains(*id))
+            .cloned()
+            .map(Id),
+    );
+    let readings = mentis_rules::now_reads(r.scope, &wanted)?;
+
+    let rows: Vec<Py> = included(r, conversation)?
+        .into_iter()
+        .map(|row| {
+            let mut shown = dict([
+                ("id", Py::str(&row.post)),
+                ("home", Py::str(&row.home)),
+                ("home_name", Py::str(&row.home_name)),
+                ("number", Py::Int(row.number)),
+            ]);
+            match row.first_line {
+                Some(first) => shown.set("first_line", Py::Str(first)),
+                None => {
+                    shown.set("first_line", Py::None);
+                    shown.set("deleted", Py::Bool(true));
+                }
+            }
+            shown
+        })
+        .collect();
+    if !rows.is_empty() {
+        out.push(("included", Py::List(rows)));
+    }
+    out.push(("topic", Py::None));
+
+    let mut shown = Vec::new();
+    for id in &recent {
+        let reading = readings
+            .get(&Id(id.clone()))
+            .filter(|reading| !reading.python_says)
+            .ok_or_else(|| not_owned("a post Python has to read"))?;
+        let body = loads(&reading.body_json).ok_or_else(|| not_owned("a post's body"))?;
+        let (kinds, said) = parts_of(&body)?;
+        let entry = r
+            .entry(id)?
+            .ok_or_else(|| not_owned("a post that moved while it was read"))?;
+        let by = match entry.attributed_to.as_deref() {
+            Some(by) => r.alias(by)?,
+            None => return Err(not_owned("a post nobody is named for")),
+        };
+        let mut row = dict([("id", Py::str(id)), ("by", Py::Str(by))]);
+        if reading.deleted.is_some() {
+            row.set("deleted", Py::Bool(true));
+        }
+        if reading.revision.is_some() {
+            row.set("edited", Py::Bool(true));
+        }
+        row.set(
+            "parts",
+            Py::List(
+                kinds
+                    .iter()
+                    .map(|kind| Py::opt_str(kind.as_deref()))
+                    .collect(),
+            ),
+        );
+        // `topics_of(turn, conversation)`: its standing filings under this Conversation's Topics
+        let filed = r.links_from("about-topic", &[id.as_str()])?;
+        let filed = r.in_force(filed)?;
+        let mut topics = Vec::new();
+        for link in filed {
+            let home = r.links_from("topic-of", &[link.to.as_str()])?;
+            if home.first().is_some_and(|home| home.to == conversation) {
+                topics.push(Py::str(&link.to));
+            }
+        }
+        row.set("topics", Py::List(topics));
+        row.set("said", Py::Str(said));
+        shown.push(row);
+    }
+    out.push(("recent", Py::List(shown)));
+    out.push(("reply_context", Py::List(Vec::new())));
+    let waiting = unresolved(r, participant, &turns, &touched, &readings)?;
+    out.push((
+        "unresolved_for_you",
+        Py::List(waiting.iter().map(Py::str).collect()),
+    ));
+    out.push((
+        "withheld",
+        Py::int(turns.len().saturating_sub(RECENT) as i64),
+    ));
+    out.push(("elsewhere_in_conversation", Py::int(0)));
+
+    let page = decided(r, conversation)?;
+    if !page.open.is_empty()
+        || !page.answered.is_empty()
+        || page.open_count > 0
+        || page.answered_count > 0
+    {
+        let owner = crate::window::classify::owner_of(r.scope)?;
+        let mut listed = |r: &mut Reader<'_>, rows: &[DecisionRow]| -> Result<Py, OpError> {
+            let mut out = Vec::new();
+            for row in rows {
+                let mut shown = dict([
+                    ("expectation", Py::str(&row.expectation)),
+                    ("post", Py::opt_str(row.post.as_deref())),
+                    ("question", Py::str(&row.question)),
+                ]);
+                if let Some(answer) = &row.answer {
+                    shown.set("answer", Py::str(answer));
+                }
+                let asked = acts(r, ACTS, &[row.expectation.as_str()])?;
+                let cause = asked
+                    .first()
+                    .and_then(|asked| asked.caused_by.clone())
+                    .filter(|cause| !cause.is_empty());
+                if let (Some(cause), Some(owner)) = (cause, owner.as_deref()) {
+                    if let Some(later) = owner_replied_later(r, &cause, owner)? {
+                        if later.request != cause {
+                            shown.set(
+                                "owner_replied",
+                                dict([
+                                    ("turn", Py::str(&later.turn)),
+                                    ("request", Py::str(&later.request)),
+                                    (
+                                        "at",
+                                        if later.at == 0.0 || later.at.is_nan() {
+                                            Py::int(0)
+                                        } else {
+                                            Py::Float(later.at)
+                                        },
+                                    ),
+                                    ("via", Py::str(&later.via)),
+                                ]),
+                            );
+                        }
+                    }
+                }
+                out.push(shown);
+            }
+            Ok(Py::List(out))
+        };
+        let open = listed(r, &page.open)?;
+        let answered = listed(r, &page.answered)?;
+        out.push((
+            "decisions",
+            dict([
+                ("open", open),
+                ("answered", answered),
+                ("open_count", Py::int(page.open_count as i64)),
+                ("answered_count", Py::int(page.answered_count as i64)),
+            ]),
+        ));
+    }
+    Ok(out)
 }

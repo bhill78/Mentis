@@ -190,10 +190,16 @@ fn decisions(scope: &mut dyn ReadScope, conversation: &str) -> Result<Vec<Py>, O
         .collect())
 }
 
-fn governance(
-    scope: &mut dyn ReadScope,
-    conversation: &str,
-) -> Result<(Vec<Py>, Vec<Py>, Vec<Py>), OpError> {
+/// The standing governance of one Conversation: the foundation's rows, its Workflows and
+/// Disciplines by reference, and `_applicable_governance`'s names.
+struct Governance {
+    governing: Vec<Py>,
+    workflows: Vec<Py>,
+    disciplines: Vec<Py>,
+    applicable: Vec<Py>,
+}
+
+fn governance(scope: &mut dyn ReadScope, conversation: &str) -> Result<Governance, OpError> {
     let mut whole = Vec::new();
     scope.query(WHOLE_BRAIN, &[], &mut |row| {
         whole.push(text(row, 0)?.unwrap_or_default());
@@ -250,7 +256,12 @@ fn governance(
     }
     let ids: Vec<String> = scopes.keys().cloned().collect();
     if ids.is_empty() {
-        return Ok((Vec::new(), Vec::new(), Vec::new()));
+        return Ok(Governance {
+            governing: Vec::new(),
+            workflows: Vec::new(),
+            disciplines: Vec::new(),
+            applicable: Vec::new(),
+        });
     }
     let list = mentis_rules::id_list(ids.iter().map(String::as_str));
     let mut material = BTreeMap::new();
@@ -281,6 +292,7 @@ fn governance(
     let mut governing = Vec::new();
     let mut workflows = Vec::new();
     let mut disciplines = Vec::new();
+    let mut applicable = Vec::new();
     for item in material.into_values() {
         let Some(definition) = vocabulary.get(&item.kind) else {
             continue;
@@ -328,6 +340,15 @@ fn governance(
         if everywhere {
             placed.push(Py::str("whole-brain"));
         }
+        let named_by = [content.as_str(), about.as_str(), item.id.as_str()]
+            .into_iter()
+            .find(|value| !value.is_empty())
+            .unwrap_or(&item.id);
+        applicable.push(dict([
+            ("id", Py::str(&item.id)),
+            ("title", Py::str(python::first_line(named_by, 160))),
+            ("scope", Py::List(placed.clone())),
+        ]));
         governing.push(dict([
             ("id", Py::str(&item.id)),
             ("title", Py::str(&title)),
@@ -346,7 +367,12 @@ fn governance(
             disciplines.push(reference);
         }
     }
-    Ok((governing, workflows, disciplines))
+    Ok(Governance {
+        governing,
+        workflows,
+        disciplines,
+        applicable,
+    })
 }
 
 /// `foundation`'s recent context: the last five Turns, each summarised from how it NOW reads
@@ -524,7 +550,12 @@ pub fn foundation_in(
     let about = body_string(&body, "about")?.unwrap_or_default();
     let people = participants(scope, conversation)?;
     let open = decisions(scope, conversation)?;
-    let (governing, workflows, disciplines) = governance(scope, conversation)?;
+    let Governance {
+        governing,
+        workflows,
+        disciplines,
+        ..
+    } = governance(scope, conversation)?;
     let recent = recent(scope, conversation)?;
     Ok(dict([
         ("conversation", Py::str(conversation)),
@@ -572,24 +603,33 @@ pub struct Delivered {
     pub withheld: Vec<Py>,
 }
 
-/// `orientation.for_agent`'s composed half: `Conversations.compose` with the Persona worn, the
-/// Workflow named and the work asked, then `condense` (against the request's declared repository
-/// where there is a request) and `render`, over the tiers a brief delivers -- what governs, what
-/// the Brain knows about the work, and the Persona. The Conversation's orientation and the
-/// request are left out: the foundation says the one and the caller holds the other.
-pub fn delivered(
+/// The one composition a caller's brief is made of (`orientation.composed`):
+/// `Conversations.compose` with the Persona worn, the Workflow named and the work asked.
+pub fn composed(
     scope: &mut dyn ReadScope,
     files: &Path,
     asked: &compose::Args<'_>,
-    repository: Repository<'_>,
-) -> Result<Delivered, OpError> {
+) -> Result<Composition, OpError> {
     let composition = compose::compose_with_files(scope, asked, files)?;
     if composition.knowledge_unread.is_some() {
         return Err(OpError::NotOwned {
             why: "brief knowledge Python has to rank".into(),
         });
     }
-    let deliveries = compose::condense(scope, &composition, &[], asked.question, repository)?;
+    Ok(composition)
+}
+
+/// `orientation.for_agent`'s composed half: `condense` (against the request's declared
+/// repository where there is a request) and `render`, over the tiers a brief delivers -- what
+/// governs, what the Brain knows about the work, and the Persona. The Conversation's orientation
+/// and the request are left out: the foundation says the one and the caller holds the other.
+pub fn delivered(
+    scope: &mut dyn ReadScope,
+    composition: &Composition,
+    question: Option<&str>,
+    repository: Repository<'_>,
+) -> Result<Delivered, OpError> {
+    let deliveries = compose::condense(scope, composition, &[], question, repository)?;
     let mut chosen = Composition {
         components: Vec::new(),
         conflicts: Vec::new(),
@@ -624,8 +664,180 @@ pub fn delivered(
     Ok(Delivered {
         delivered: rendered,
         levels,
-        withheld: composition.withheld,
+        withheld: composition.withheld.clone(),
     })
+}
+
+/// A detailed brief's record parts (`compose_brief`): the orientation, the standing governance,
+/// the guidance and knowledge a described work reaches, and what the named Persona and Workflow
+/// deliver -- the answer's keys before `prepared`, after `for` and `for_alias`.
+pub fn detailed(
+    scope: &mut dyn ReadScope,
+    conversation: &str,
+    participant: &str,
+    composition: &Composition,
+    work: Option<&str>,
+    carried: Carried<'_>,
+) -> Result<Vec<(&'static str, Py)>, OpError> {
+    let mut out = compose::oriented_whole(scope, conversation, participant)?;
+    let applicable = governance(scope, conversation)?.applicable;
+    out.push(("standing_governance", Py::List(applicable)));
+    if let Some(work) = work {
+        out.push(("work", Py::str(work)));
+        out.push(("guidance", Py::List(crate::recall::guidance(scope, work)?)));
+        let tier = |wanted: &str| -> Py {
+            Py::List(
+                composition
+                    .components
+                    .iter()
+                    .filter(|c| c.tier == Some(wanted))
+                    .map(|c| {
+                        dict([
+                            ("id", Py::opt_str(c.source_id.as_deref())),
+                            ("kind", Py::str(&c.source_kind)),
+                            ("scope", Py::str(&c.scope)),
+                            ("title", Py::str(&c.title)),
+                            ("why", Py::str(&c.why)),
+                            ("text", Py::str(&c.text)),
+                            (
+                                "trailer",
+                                c.trailer
+                                    .clone()
+                                    .filter(Py::truthy)
+                                    .unwrap_or_else(|| dict([])),
+                            ),
+                        ])
+                    })
+                    .collect(),
+            )
+        };
+        let withheld = composition
+            .withheld
+            .iter()
+            .filter(|row| {
+                matches!(
+                    row.get("tier").and_then(Py::as_str),
+                    Some("adopted" | "experience")
+                )
+            })
+            .cloned()
+            .collect();
+        out.push((
+            "knowledge",
+            dict([
+                ("adopted", tier("adopted")),
+                ("experience", tier("experience")),
+                (
+                    "bounds",
+                    dict([
+                        ("adopted", Py::int(crate::recall::ADOPTED_BOUND as i64)),
+                        ("experience", Py::int(crate::recall::EXPERIENCE_BOUND as i64)),
+                    ]),
+                ),
+                ("withheld", Py::List(withheld)),
+                ("means", Py::str(crate::recall::EXPERIENCE_SAYS)),
+            ]),
+        ));
+    }
+    if carried.persona.is_none() && carried.workflow.is_none() {
+        return Ok(out);
+    }
+    let named = |scope: &str| {
+        matches!(scope, "invocation:persona" | "invocation:named") || scope.starts_with("persona:")
+    };
+    let delivered = Composition {
+        components: composition
+            .components
+            .iter()
+            .filter(|c| named(&c.scope))
+            .cloned()
+            .collect(),
+        conflicts: Vec::new(),
+        withheld: Vec::new(),
+        knowledge_unread: None,
+    };
+    out.push((
+        "governing",
+        Py::List(
+            delivered
+                .components
+                .iter()
+                .map(|c| {
+                    dict([
+                        ("id", Py::opt_str(c.source_id.as_deref())),
+                        ("kind", Py::str(&c.source_kind)),
+                        ("scope", Py::str(&c.scope)),
+                        ("title", Py::str(&c.title)),
+                        ("why", Py::str(&c.why)),
+                        ("text", Py::str(&c.text)),
+                    ])
+                })
+                .collect(),
+        ),
+    ));
+    out.push(("delivered", Py::Str(delivered.payload()?)));
+    // `source_id in (the entry, what was named, …)`, where an id not said is Python's `None`
+    let asked: Vec<Option<&str>> = [carried.persona, carried.workflow]
+        .into_iter()
+        .flat_map(|held| {
+            ["entry", "named"]
+                .map(|field| held.and_then(|held| held.get(field)).and_then(Py::as_str))
+        })
+        .collect();
+    out.push((
+        "withheld",
+        Py::List(
+            composition
+                .withheld
+                .iter()
+                .filter(|row| {
+                    asked.contains(&row.get("source_id").and_then(Py::as_str))
+                        || row
+                            .get("scope")
+                            .and_then(Py::as_str)
+                            .is_some_and(|scope| scope.starts_with("persona:"))
+                })
+                .cloned()
+                .collect(),
+        ),
+    ));
+    if let Some(persona) = carried.persona {
+        out.push(("persona", persona.clone()));
+        out.push(("persona_note", Py::str(PERSONA_NOTE)));
+    }
+    if let Some(workflow) = carried.workflow {
+        out.push(("workflow", workflow.clone()));
+    }
+    Ok(out)
+}
+
+/// The public detailed form: [`detailed`]'s parts with the prepared orientation beside them.
+pub fn whole(
+    parts: Vec<(&'static str, Py)>,
+    shared: &Py,
+    mine: &Py,
+    participant: &str,
+    alias: &str,
+) -> Result<Py, OpError> {
+    let blocks = blocks(shared, mine)?;
+    let text = rendered(&blocks)?;
+    let mut out = dict([("for", Py::str(participant)), ("for_alias", Py::str(alias))]);
+    for (key, value) in parts {
+        out.set(key, value);
+    }
+    let ids = identifiers(shared, mine)?;
+    out.set(
+        "prepared",
+        dict([
+            ("foundation", shared.clone()),
+            ("agent", mine.clone()),
+            ("blocks", Py::List(blocks)),
+            ("rendered", Py::Str(text)),
+            ("ids", ids),
+        ]),
+    );
+    out.set("cache", uncached());
+    Ok(out)
 }
 
 fn rows<'a>(value: &'a Py, field: &str) -> Result<&'a [Py], OpError> {

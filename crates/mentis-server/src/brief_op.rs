@@ -7,8 +7,7 @@
 //! post the request replies to come from the request the caller names, or the one its grant
 //! carries. Composed from the record on every call: nothing is cached.
 //!
-//! **Equal bytes or forward,** as the door's other reads are. The detailed form (`detail: true`)
-//! still forwards.
+//! **Equal bytes or forward,** as the door's other reads are.
 
 use std::path::Path;
 
@@ -60,6 +59,7 @@ struct Asked<'a> {
     work: Option<String>,
     expectation: Option<String>,
     follow_up: Option<Py>,
+    detail: bool,
 }
 
 /// Python reads these by truth and `str()`s them; text and nothing are read here.
@@ -74,12 +74,6 @@ fn said(args: &Map<String, Value>, field: &str) -> Result<Option<String>, OpErro
 
 impl<'a> Asked<'a> {
     fn read(args: &'a Map<String, Value>, asker: &Asker) -> Result<Asked<'a>, OpError> {
-        if args
-            .get("detail")
-            .is_some_and(|value| !matches!(value, Value::Null | Value::Bool(false)))
-        {
-            return Err(forward("detailed brief composition has not moved yet"));
-        }
         let follow_up = match args.get("follow_up") {
             None | Some(Value::Null) => None,
             Some(value) => Some(
@@ -98,6 +92,15 @@ impl<'a> Asked<'a> {
             expectation: said(args, "expectation")?
                 .or_else(|| asker.expectation.clone().filter(|held| !held.is_empty())),
             follow_up,
+            // `bool(args.get("detail"))`
+            detail: args.get("detail").is_some_and(|value| match value {
+                Value::Null => false,
+                Value::Bool(value) => *value,
+                Value::Number(number) => number.as_f64() != Some(0.0),
+                Value::String(said) => !said.is_empty(),
+                Value::Array(items) => !items.is_empty(),
+                Value::Object(fields) => !fields.is_empty(),
+            }),
         })
     }
 }
@@ -201,6 +204,8 @@ fn declared(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Option<Py>> {
 struct Own {
     task_gravity: Py,
     in_reply_to: String,
+    /// Whether there is a request, whose repository declaration then says where the work is.
+    of_request: bool,
     repository: Option<Py>,
 }
 
@@ -218,7 +223,8 @@ fn own(rec: &mut Rec<'_, '_>, expectation: Option<&str>, said: Option<Py>) -> R<
     let mut generation = 0;
     let mut in_reply_to = String::new();
     let mut repository = None;
-    if let Some(expectation) = expectation.filter(|id| !id.is_empty()) {
+    let expectation = expectation.filter(|id| !id.is_empty());
+    if let Some(expectation) = expectation {
         generation = crate::session_work::discovery(rec, expectation)?.1;
         if given.is_none() {
             given = Some(follow_up_py(&crate::turns::follow_up_for(rec, expectation)?));
@@ -252,6 +258,7 @@ fn own(rec: &mut Rec<'_, '_>, expectation: Option<&str>, said: Option<Py>) -> R<
             ("may_pursue_next", Py::Bool(may_pursue_next)),
         ]),
         in_reply_to,
+        of_request: expectation.is_some(),
         repository,
     })
 }
@@ -525,7 +532,7 @@ fn answered(
     })?;
     let behavioural: Vec<String> = named.iter().map(|(id, _)| id.clone()).collect();
     let mut scope = record.read_scope(ReadClass::Agent)?;
-    let composed = brief::delivered(
+    let composition = brief::composed(
         scope.as_mut(),
         root,
         &compose::Args {
@@ -538,9 +545,17 @@ fn answered(
             carrying: None,
             request: "",
         },
-        match asked.expectation {
-            Some(_) => compose::Repository::Declared(own.repository.as_ref()),
-            None => compose::Repository::Unstated,
+    )?;
+    drop(scope);
+    let mut scope = record.read_scope(ReadClass::Agent)?;
+    let composed = brief::delivered(
+        scope.as_mut(),
+        &composition,
+        asked.work.as_deref(),
+        if own.of_request {
+            compose::Repository::Declared(own.repository.as_ref())
+        } else {
+            compose::Repository::Unstated
         },
     )?;
     let alias = {
@@ -560,16 +575,23 @@ fn answered(
     if !own.in_reply_to.is_empty() {
         mine.set("in_reply_to", Py::Str(own.in_reply_to));
     }
-    brief::compact(
-        &shared,
-        &mine,
+    let carried = brief::Carried {
+        persona: worn.as_ref().map(|(_, wearing)| wearing),
+        workflow: named.as_ref().map(|(_, named)| named),
+    };
+    if !asked.detail {
+        return brief::compact(&shared, &mine, &participant, &alias, carried);
+    }
+    let mut scope = record.read_scope(ReadClass::Agent)?;
+    let parts = brief::detailed(
+        scope.as_mut(),
+        conversation,
         &participant,
-        &alias,
-        brief::Carried {
-            persona: worn.as_ref().map(|(_, wearing)| wearing),
-            workflow: named.as_ref().map(|(_, named)| named),
-        },
-    )
+        &composition,
+        asked.work.as_deref(),
+        carried,
+    )?;
+    brief::whole(parts, &shared, &mine, &participant, &alias)
 }
 
 /// `brief` as the agent door asks it. Blocking.

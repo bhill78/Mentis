@@ -623,7 +623,7 @@ fn brief_durable_agent_matches_python() {
         .unwrap();
         let record = Brain::open(brain).unwrap();
         let mut scope = record.read_scope(ReadClass::Agent).unwrap();
-        let got = mentis_ops::brief::delivered(
+        let composition = mentis_ops::brief::composed(
             scope.as_mut(),
             brain,
             &mentis_ops::compose::Args {
@@ -631,6 +631,12 @@ fn brief_durable_agent_matches_python() {
                 participant,
                 ..Default::default()
             },
+        )
+        .unwrap();
+        let got = mentis_ops::brief::delivered(
+            scope.as_mut(),
+            &composition,
+            None,
             mentis_ops::compose::Repository::Unstated,
         )
         .unwrap();

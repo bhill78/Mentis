@@ -520,8 +520,7 @@ not materially increase the scoped operation's work or latency.
 | Runs | `operational/runs.py` `run_state` | recorded end, then what MARS holds now |
 | Beside them | `completion` claim views, `result_destinations.structural`, `detached.operations`, `conversation.owner` | |
 
-Native pieces already there: `mentis_ops::brief::ordinary_outstanding` (m5find: the record-complete ordinary subset,
-no live, stage or rich state), `work_title`, `working_views` (scoped incremental views, `ConversationWork`),
+Native pieces already there: `work_title`, `working_views` (scoped incremental views),
 `resumption::awaited_now`. The same model answers `/api/work`, `/api/owed`, Home's Work and `brief`'s outstanding
 work (`routes.md`, R6), so it is one design and not a worker op. A native answer per call is excluded: unscoped it
 reads all history, which is what the model was built to stop (2026-10-31, M0).

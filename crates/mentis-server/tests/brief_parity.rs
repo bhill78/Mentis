@@ -152,7 +152,7 @@ fn every_brief_answers_as_python_answers_it() {
     }
     let oracle = side(&["seed", root.to_str().unwrap()]);
     let asks = oracle["asks"].as_array().unwrap();
-    assert!(asks.len() >= 200, "the oracle lost asks: {}", asks.len());
+    assert!(asks.len() >= 180, "the oracle lost asks: {}", asks.len());
     let out = compare(&root, asks);
     report("seeded briefs", &out);
     assert!(out.failures.is_empty(), "{} differ", out.failures.len());

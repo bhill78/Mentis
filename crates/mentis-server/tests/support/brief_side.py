@@ -163,6 +163,19 @@ def seeded_asks(root, made):
         ask({"conversation": home, "follow_up": follow_up})
         ask({"conversation": home, "expectation": made["requests"][3],
              "follow_up": follow_up})
+    # the detailed form, over every Conversation and the ways a Persona, Workflow and work arrive
+    for c in conversations:
+        ask({"conversation": c, "detail": True})
+        ask({"conversation": c, "detail": True, "work": "prepare the release notes; zebrafish"},
+            participant=owner, grant={"conversation": c})
+    for request in made["requests"]:
+        ask({"conversation": home, "expectation": request, "detail": True})
+    for persona in [builder, "Old", "Nobody at all", *entries("persona")]:
+        ask({"conversation": home, "persona": persona, "detail": True})
+    for workflow in [flow, *entries("workflow")]:
+        ask({"conversation": home, "persona": builder, "workflow": workflow, "detail": True,
+             "work": "ship the release"})
+    ask({"conversation": home, "detail": "yes", "follow_up": "unrestricted"})
     ask({})
     ask({"conversation": ""})
     ask({"conversation": "   "})
@@ -207,6 +220,9 @@ def real_asks(root, most):
         asks.append({"args": {"conversation": c,
                               "work": "port the remaining Python routes to Rust with parity"},
                      "grant": {"participant": who}})
+        asks.append({"args": {"conversation": c, "detail": True,
+                              "work": "release the build to TEST and verify it"},
+                     "grant": {"participant": who, "conversation": c}})
     db.close()
     return asks
 
