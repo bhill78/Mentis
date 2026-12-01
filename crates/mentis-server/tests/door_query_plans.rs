@@ -657,6 +657,24 @@ fn current_work_on(reader: &dyn RecordReader, root: &Path, participant: &str) {
             }
         );
     }
+    // the owner's drawer (`GET /api/work/<id>`), for the newest trunks and a spread of older ones
+    let ids: Vec<String> = kept.with(|m| m.unwrap().trunks.ids());
+    let picked: Vec<&String> = ids.iter().rev().take(6).chain(ids.iter().step_by(ids.len().max(8) / 8)).collect();
+    let (mut answered, mut forwarded, mut bytes) = (0, 0, 0);
+    let started = std::time::Instant::now();
+    for id in &picked {
+        match mentis_server::handlers::work::detail_json(reader, &kept, root, id, "") {
+            Some(body) => {
+                answered += 1;
+                bytes += body.len();
+            }
+            None => forwarded += 1,
+        }
+    }
+    println!(
+        "/api/work/<id>: {answered} drawers answered ({bytes} bytes), {forwarded} forwarded, {:?} in all",
+        started.elapsed()
+    );
     kept.refresh(reader).expect("and is brought up to date");
     let rows = kept
         .with(|model| model.unwrap().obligations.owed(Some(participant), None))
