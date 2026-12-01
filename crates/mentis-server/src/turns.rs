@@ -201,7 +201,13 @@ pub struct World<'a> {
     pub report_at: Option<&'a str>,
     /// `secrets.token_urlsafe(32)`, or `None` where the OS gives no randomness.
     pub token: &'a dyn Fn() -> Option<String>,
+    /// The nodes' catalogues, given to a second job only when the first forwarded
+    /// [`NEEDS_OFFERS`] (a runtime to judge against what MARS reports: `delegate`).
+    pub offers: Option<&'a [crate::mars::NodeOffer]>,
 }
+
+/// The forward that asks the door for the catalogues and a second job (nothing was written).
+pub const NEEDS_OFFERS: &str = "a runtime to judge against the MARS catalogue";
 
 pub(crate) fn definition(rec: &mut Rec<'_, '_>, name: &str) -> R<Option<(i64, Py)>> {
     let mut got = None;
@@ -2257,7 +2263,7 @@ fn decide(
         .map(|an| Py::Dict(an.extra.clone()));
     let now = world.now;
     let (window, bundle) = (world.window, world.bundle);
-    let (report_at, token) = (world.report_at, world.token);
+    let (report_at, token, offers) = (world.report_at, world.token, world.offers);
     let ids = std::cell::RefCell::new(&mut *world.new_id);
     let mut forwarded: Option<Forward> = None;
     let mut status = 200;
@@ -2288,6 +2294,7 @@ fn decide(
             bundle,
             report_at,
             token,
+            offers,
         };
         // A MAGNET-SCOPED CALL IS CONFINED FIRST, inside the key's transaction and after its look
         // (`_operation`'s `_magnet_confined`, run by `keyed`): a resend of a recorded write replays

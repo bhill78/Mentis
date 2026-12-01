@@ -1695,6 +1695,7 @@ fn rust_answer(w: &Writer, window: &Arc<Window>, s: &Value) -> Value {
             bundle: &bundle,
             report_at: s["answers_at"].as_str(),
             token: &token,
+            offers: None,
         };
         let args = pyjson::loads(&s["args"].to_string()).unwrap();
         let g = grant_of(&s["grant"]);
@@ -3414,10 +3415,10 @@ fn what_delegate_forwards_it_leaves_unwritten() {
         (g.clone(), to(json!({"expectation": s("t_free")}))),
         (g.clone(), to(json!({"execution_mode": "sandboxed"}))),
         (g.clone(), to(json!({"artifacts": "adm-000000000001"}))),
+        // A named runtime asks the door for the catalogues first (`NEEDS_OFFERS`), with nothing
+        // written; with them it is answered natively. A named model or effort, and their bases,
+        // are answered natively: `tests/delegate_runtime.rs`.
         (g.clone(), to(json!({"runtime": "claude"}))),
-        (g.clone(), to(json!({"model": "opus"}))),
-        (g.clone(), to(json!({"effort": "high"}))),
-        (g.clone(), to(json!({"constraint_basis": s("c1")}))),
         (g.clone(), to(json!({"topics": "ent-000000000000"}))),
         (g.clone(), to(json!({"topics": [7]}))),
         (g.clone(), to(json!({"participant": ["a"]}))),

@@ -836,7 +836,7 @@ async fn turn_answer(
         return Err("arguments pyjson can't hold");
     };
     let window = shared.context.window.clone();
-    let bundle = window.bundle().map_err(|_| "a render bundle Python words")?;
+    let bundle = std::sync::Arc::new(window.bundle().map_err(|_| "a render bundle Python words")?);
     let writer = shared.writer().ok_or("no writer")?;
     let grant = artifacts::Grant {
         scope: granted.grant().scope.clone(),
@@ -853,25 +853,42 @@ async fn turn_answer(
     };
     let op = op.to_owned();
     let report_at = shared.native_via.clone();
-    let ran = tokio::task::spawn_blocking(move || {
-        writer.run(move |tx| {
-            let now = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0.0, |since| since.as_secs_f64());
-            let mut next = new_id;
-            let token = || crate::session_grant::token().ok();
-            let mut world = turns::World {
-                now,
-                new_id: &mut next,
-                window: &window,
-                bundle: &bundle,
-                report_at: Some(&report_at),
-                token: &token,
-            };
-            turns::job(tx, &op, &grant, &parsed, &mut world)
+    // ONE JOB, AND A SECOND GIVEN THE CATALOGUES only when the first says it must judge a runtime
+    // against them (`turns::NEEDS_OFFERS`): the first wrote nothing (a forward rolls it back).
+    let mut offers: Option<Vec<crate::mars::NodeOffer>> = None;
+    let ran = loop {
+        let judged = offers.is_some();
+        let (writer, window, bundle, report_at) =
+            (writer.clone(), window.clone(), bundle.clone(), report_at.clone());
+        let (grant, op, parsed, offered) = (grant.clone(), op.clone(), parsed.clone(), offers.take());
+        let ran = tokio::task::spawn_blocking(move || {
+            writer.run(move |tx| {
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0.0, |since| since.as_secs_f64());
+                let mut next = new_id;
+                let token = || crate::session_grant::token().ok();
+                let mut world = turns::World {
+                    now,
+                    new_id: &mut next,
+                    window: &window,
+                    bundle: &bundle,
+                    report_at: Some(&report_at),
+                    token: &token,
+                    offers: offered.as_deref(),
+                };
+                turns::job(tx, &op, &grant, &parsed, &mut world)
+            })
         })
-    })
-    .await;
+        .await;
+        let wants_offers = matches!(&ran, Ok(Err(e))
+            if leases::forwarded(e).is_some_and(|why| why == turns::NEEDS_OFFERS));
+        if wants_offers && !judged {
+            offers = Some(shared.mars.offers().await);
+            continue;
+        }
+        break ran;
+    };
     // What the op asked the door to start, now that its write is durable: taken out of the answer
     // (the caller is not told it) and handed to the native dispatcher, as Python's route hands
     // `dispatches` to `dispatch_soon`. A replayed answer carries none.

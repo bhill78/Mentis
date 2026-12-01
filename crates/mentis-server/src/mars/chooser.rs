@@ -3360,3 +3360,125 @@ fn usable_on(judge: &Judge<'_>, place: &Place, now: f64) -> Result<Option<String
         "{runtime} has no available model and effort adequate for tier {tier}"
     )))
 }
+
+// ---------------------------------------------------------------------------------------------
+// What a delegation is told of the runtime it names or its target declares (`worker.delegate`).
+
+/// `worker._named_runtime_lacks(svc, runtime, requires)`: why a NAMED runtime cannot be given this
+/// work at all, or `None`. `backends` are every runtime the catalogue lists (available or not),
+/// as `svc._backends()`; the named one is the first listed under its id. Unlisted or unavailable
+/// is not this, and neither is capacity.
+pub fn named_lacks(backends: &[&Value], runtime: &str, requires: &[String]) -> Option<String> {
+    if requires.is_empty() {
+        return None;
+    }
+    let id = |b: &Value| b.get("id").and_then(Value::as_str).map(str::to_owned);
+    let available = |b: &Value| b.get("available").is_some_and(|a| match a {
+        Value::Bool(b) => *b,
+        Value::Null => false,
+        Value::String(s) => !s.is_empty(),
+        Value::Number(n) => n.as_f64() != Some(0.0),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
+    });
+    let chosen = backends.iter().find(|b| id(b).as_deref() == Some(runtime))?;
+    if !available(chosen) {
+        return None;
+    }
+    let verdicts = eligibility(chosen, runtime, requires);
+    let blocked: Vec<&(String, &'static str, String)> = verdicts
+        .iter()
+        .filter(|(name, verdict, _)| blocks(name, verdict))
+        .collect();
+    if blocked.is_empty() {
+        return None;
+    }
+    let mut eligible: Vec<String> = Vec::new();
+    for b in backends {
+        let Some(other) = id(b) else { continue };
+        if !available(b) || other == runtime || eligible.contains(&other) {
+            continue;
+        }
+        if eligibility(b, &other, requires).iter().all(|(n, v, _)| !blocks(n, v)) {
+            eligible.push(other);
+        }
+    }
+    eligible.sort();
+    let mut lacks: Vec<&str> = blocked
+        .iter()
+        .filter(|(_, verdict, _)| *verdict == "unsupported")
+        .map(|(name, _, _)| name.as_str())
+        .collect();
+    lacks.sort_unstable();
+    let mut unsure: Vec<&str> = blocked
+        .iter()
+        .map(|(name, _, _)| name.as_str())
+        .filter(|name| !lacks.contains(name))
+        .collect();
+    unsure.sort_unstable();
+    let evidence = |name: &str| {
+        blocked
+            .iter()
+            .find(|(n, _, _)| n == name)
+            .map_or(String::new(), |(_, _, e)| e.clone())
+    };
+    let said: Vec<String> = [("it lacks", &lacks), ("it is not confirmed to have", &unsure)]
+        .into_iter()
+        .filter(|(_, names)| !names.is_empty())
+        .map(|(words, names)| {
+            let shown: Vec<String> = names.iter().map(|n| evidence(n)).collect();
+            format!("{words} {} ({})", list_repr(names), shown.join("; "))
+        })
+        .collect();
+    let mut sorted: Vec<&str> = requires.iter().map(String::as_str).collect();
+    sorted.sort_unstable();
+    Some(format!(
+        "the named runtime {runtime} cannot be given this work: {}. Runtimes eligible for {}: {}. \
+         Name one of them, or name no runtime and let selection choose; nothing was recorded",
+        said.join("; "),
+        list_repr(&sorted),
+        if eligible.is_empty() { "none".to_owned() } else { eligible.join(", ") }
+    ))
+}
+
+/// `routing.adequate(backend, tier, model)[0]`: the least sufficient `(model, effort)` this
+/// backend advertises for `tier`, the default model first among equals.
+pub fn adequate_first(backend: &Value, tier: &str, model: Option<&str>) -> Option<(String, String)> {
+    let floor = TIERS.iter().position(|t| *t == tier)?;
+    let target_effort = match tier {
+        "economy" => "low",
+        "coding" => "medium",
+        _ => "high",
+    };
+    let target = EFFORTS.iter().position(|e| *e == target_effort)?;
+    let default = backend
+        .get("effectiveDefaultModel")
+        .and_then(Value::as_str)
+        .filter(|m| !m.is_empty());
+    let mut rows: Vec<(usize, usize, bool, String, String)> = Vec::new();
+    for row in array(backend.get("routingModels")) {
+        let Some(row_tier) = row.get("tier").and_then(Value::as_str) else { continue };
+        let Some(rank) = TIERS.iter().position(|t| *t == row_tier) else { continue };
+        let Some(id) = row.get("id").and_then(Value::as_str).filter(|id| !id.is_empty()) else {
+            continue;
+        };
+        let mut efforts: Vec<usize> = array(row.get("efforts"))
+            .filter_map(Value::as_str)
+            .filter_map(|e| EFFORTS.iter().position(|k| *k == e))
+            .collect();
+        efforts.sort_unstable();
+        efforts.dedup();
+        if efforts.is_empty() || rank < floor || model.is_some_and(|m| m != id) {
+            continue;
+        }
+        let Some(chosen) = efforts.into_iter().find(|e| {
+            *e >= target && !model::effort_conflicts(backend, Some(id), Some(EFFORTS[*e]))
+        }) else {
+            continue;
+        };
+        rows.push((rank, chosen, default != Some(id), id.to_owned(), EFFORTS[chosen].to_owned()));
+    }
+    // Python's sort is stable: equal keys keep the catalogue's order.
+    rows.sort_by_key(|r| (r.0, r.1, r.2));
+    rows.into_iter().next().map(|r| (r.3, r.4))
+}
