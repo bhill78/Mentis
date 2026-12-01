@@ -387,6 +387,11 @@ impl<'t, 's> Rec<'t, 's> {
         }
     }
 
+    /// The Brain's root directory.
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// Forget what was read, after the job has written: a level's children (and an id looked up
     /// before it was written) read again from the transaction.
     pub(crate) fn forget(&mut self) {
@@ -767,6 +772,22 @@ impl<'t, 's> Rec<'t, 's> {
             door: body.door,
             bytes,
         }))
+    }
+
+    /// `artifacts.describe(corpus, r, verify=False)`'s `door` and `source` for a held artifact, and
+    /// `None` for one `describe` says neither of (unknown, not an artifact, not held). A purged one
+    /// forwards.
+    pub(crate) fn held_origin(&mut self, r: &str) -> R<Option<(Py, Py)>> {
+        match self.held(r)? {
+            Possession::Held(body) => Ok(Some((body.door.clone(), body.source.clone()))),
+            Possession::Purged => fwd("a purged artifact's origin"),
+            Possession::Unknown | Possession::NotAnArtifact | Possession::NotHeld => Ok(None),
+        }
+    }
+
+    /// Whether this admission is a Bulk Source acquisition (`sources.reading._bulk_admission`).
+    pub(crate) fn acquired(&mut self, r: &str) -> R<bool> {
+        self.is_bulk(r)
     }
 
     /// Whether this admission is a Bulk Source acquisition, which forwards wherever it is asked.
