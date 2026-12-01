@@ -21,6 +21,7 @@
 pub mod items;
 pub mod obligations;
 pub mod owed;
+pub mod relations;
 pub mod tail;
 pub mod text;
 pub mod trunks;
@@ -34,6 +35,7 @@ use mentis_record::{Position, ReadClass, RecordReader};
 use crate::OpError;
 use items::{Items, Projector};
 use obligations::{Asked, Obligations};
+use relations::Relations;
 use tail::{CAP, at_or_past, since};
 use trunks::Trunks;
 
@@ -59,6 +61,8 @@ pub struct Model {
     pub observed: Option<(String, std::collections::HashSet<String>)>,
     /// When the items that asked git were last projected again (`git_at`).
     pub git_at: f64,
+    /// The pick-ups and carried completions the items' results read.
+    pub relations: Arc<Relations>,
 }
 
 /// What the keeper has done since it started.
@@ -151,6 +155,7 @@ impl CurrentWork {
         reader: &dyn RecordReader,
         trunks: &[Arc<crate::acts::Act>],
         now: f64,
+        relations: &Arc<Relations>,
     ) -> Result<Vec<items::Projected>, OpError> {
         let Some(projector) = self.projector() else {
             return Ok(Vec::new());
@@ -158,7 +163,7 @@ impl CurrentWork {
         let mut out = Vec::with_capacity(trunks.len());
         for chunk in trunks.chunks(PROJECT_BATCH) {
             let mut scope = scope_of(reader)?;
-            out.extend(projector.project(scope.as_mut(), chunk, now)?);
+            out.extend(projector.project(scope.as_mut(), chunk, now, relations)?);
         }
         self.stats
             .lock()
@@ -190,6 +195,7 @@ impl CurrentWork {
     fn build(&self, reader: &dyn RecordReader, why: &str) -> Result<(), OpError> {
         let mut first = scope_of(reader)?;
         let trunks = Trunks::build(first.as_mut())?;
+        let relations = Arc::new(Relations::build(first.as_mut())?);
         let (cursor, obligations) =
             obligations::build(first.as_mut(), &mut || scope_of(reader))?;
         drop(first);
@@ -198,7 +204,7 @@ impl CurrentWork {
         let mut items = Items::default();
         let every: Vec<Arc<crate::acts::Act>> = trunks.in_order().cloned().collect();
         let started = wall();
-        items.apply(self.project(reader, &every, started)?);
+        items.apply(self.project(reader, &every, started, &relations)?);
         *self.model.write().unwrap_or_else(|e| e.into_inner()) = Some(Model {
             cursor,
             obligations,
@@ -206,6 +212,7 @@ impl CurrentWork {
             items,
             observed,
             git_at: started,
+            relations,
         });
         let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         stats.rebuilt(why);
@@ -296,8 +303,9 @@ impl CurrentWork {
             fresh.extend(obligations::evaluate(more.as_mut(), chunk)?);
         }
         let evaluated = fresh.len() as u64;
-        let (trunks, touched) = self.with(|model| {
+        let (trunks, touched, relations) = self.with(|model| {
             let model = model.expect("an update is asked only of a model");
+            let mut relations = model.relations.clone();
             let mut trunks = model.trunks.clone();
             let changed = fetched.touched.clone();
             trunks.after(&tail, fetched);
@@ -310,8 +318,15 @@ impl CurrentWork {
                 touched.extend(model.items.moving());
                 touched.extend(model.items.reached(handles.iter().map(String::as_str)));
             }
-            (trunks, touched)
-        });
+            if tail
+                .acts
+                .iter()
+                .any(|(_, a)| a.is("expectation-assigned") || a.is("expectation-met"))
+            {
+                Arc::make_mut(&mut relations).after(&tail)?;
+            }
+            Ok::<_, OpError>((trunks, touched, relations))
+        })?;
         let mut forget: Vec<String> = Vec::new();
         let mut again: Vec<Arc<crate::acts::Act>> = Vec::new();
         for id in &touched {
@@ -320,12 +335,13 @@ impl CurrentWork {
                 None => forget.push(id.clone()),
             }
         }
-        let projected = self.project(reader, &again, clock)?;
+        let projected = self.project(reader, &again, clock, &relations)?;
         {
             let mut held = self.model.write().unwrap_or_else(|e| e.into_inner());
             let model = held.as_mut().expect("an update is asked only of a model");
             model.obligations.apply(fresh);
             model.trunks = trunks;
+            model.relations = relations;
             for id in &forget {
                 model.items.forget(id);
             }

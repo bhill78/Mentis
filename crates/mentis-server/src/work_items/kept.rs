@@ -9,6 +9,7 @@ use std::sync::Arc;
 use mentis_ops::OpError;
 use mentis_ops::acts::Act as OpsAct;
 use mentis_ops::current_work::items::{Projected, Projector};
+use mentis_ops::current_work::relations::Relations;
 use mentis_record::pyjson::Py;
 use mentis_record::{Flow, Param, ReadScope};
 
@@ -200,10 +201,12 @@ impl KeptItems {
         viewer: Option<&str>,
         observed: &Observed,
         now: f64,
+        relations: &Arc<Relations>,
     ) -> Projected {
         let mut rec = Rec::reading(scope, &self.root);
         let mut ctx = Ctx {
             stage_git: StageGit::new(self.deployed()),
+            relations: Some(relations.clone()),
             ..Ctx::default()
         };
         let got = (|| -> R<(Py, Option<f64>)> {
@@ -218,6 +221,7 @@ impl KeptItems {
         let set = rec.read_set();
         let mut under: HashSet<String> = HashSet::new();
         under.insert(trunk.id.clone());
+        under.extend(ctx.result_deps.iter().cloned());
         if let Some(turn) = trunk.turn.clone().filter(|t| !t.is_empty()) {
             under.insert(turn);
         }
@@ -301,12 +305,13 @@ impl Projector for KeptItems {
         scope: &mut dyn ReadScope,
         trunks: &[Arc<OpsAct>],
         now: f64,
+        relations: &Arc<Relations>,
     ) -> Result<Vec<Projected>, OpError> {
         let viewer = mentis_ops::window::classify::owner_of(scope)?;
         let observed = self.observed();
         Ok(trunks
             .iter()
-            .map(|t| self.one(scope, t, viewer.as_deref(), &observed, now))
+            .map(|t| self.one(scope, t, viewer.as_deref(), &observed, now, relations))
             .collect())
     }
 

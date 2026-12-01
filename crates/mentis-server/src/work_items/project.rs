@@ -546,9 +546,18 @@ impl Ctx {
         let generation = crate::session_work::discovery(rec, &act.id)?.1;
         let follow_up = crate::turns::follow_up_for(rec, &act.id)?.to_py();
         let title = self.title(rec, act)?;
+        let Some(relations) = self.relations.clone() else {
+            return fwd("the pick-ups and carried completions aren't read here");
+        };
+        let (result_index, result_deps) =
+            super::results::structural(self, rec, &relations, act)?;
+        self.result_deps.extend(result_deps);
+        let update_turns = result_index.get("update_turns").cloned().unwrap_or(Py::None);
         let mut base = pyjson::dict([
             ("expectation", Py::str(&act.id)),
             ("title", title.clone()),
+            ("_result_index", result_index),
+            ("update_turns", update_turns),
             (
                 "state",
                 match state.get("value") {

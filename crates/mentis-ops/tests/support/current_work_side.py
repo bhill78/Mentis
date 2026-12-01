@@ -328,6 +328,87 @@ class Work:
                            because=self.rng.choice(["PASS - all good", "Verdict: block",
                                                     "could not run the suite", "done"]))
 
+    # -- results (`result_destinations.structural`): what work returned, attached, claimed, and
+    # the edges that make other requests part of it
+    def _admit(self, words):
+        from mentis import artifacts
+        return artifacts.hold(self.cv.corpus, self.cv, words.encode(), act="artifact-returned",
+                              actor=self.doer, source="test", door="runtime")
+
+    def returned_artifact(self):
+        """A run hands bytes back and returns them, with a foreign Admission beside them."""
+        from mentis import artifacts
+        if not self.runs:
+            self.run_started()
+        exp, start, inst = self.runs.pop(self.rng.randrange(len(self.runs)))
+        cid = self._cid(exp)
+        held = artifacts.hold(self.cv.corpus, self.cv, self._words("bytes").encode(),
+                              act="artifact-returned", actor=self.doer, source="test",
+                              door="runtime", execution=inst, conversation=cid,
+                              caused_by=start)
+        foreign = self._admit(self._words("foreign"))
+        self.admissions = getattr(self, "admissions", []) + [held["admission"]]
+        answer = self.cv.say(cid, self.doer, [text(self._words("here it is"))])
+        self.cv.record_act(actor=self.doer, act="result-returned", conversation=cid,
+                           caused_by=start, execution=inst, turn=answer,
+                           detail={"returned_artifacts": self.rng.choice([
+                               [held["admission"], foreign["admission"]],
+                               [held["admission"], "not-an-admission", 7],
+                               [foreign["admission"]]])})
+
+    def attached(self):
+        """A result Turn with a file attached, submitted on that Turn."""
+        from mentis import artifacts
+        from mentis.conversation import PRODUCED
+        exp = self._pick(self.requests)
+        cid = self._cid(exp)
+        corpus = self.cv.corpus
+        held = self._admit(self._words("attached"))
+        adm = held["admission"]
+        turn = self.cv.say(cid, self.doer, [text(self._words("attached")),
+                                            {"type": "file", "ref": adm}])
+        made = self.cv.record_act(actor=self.doer, act="artifact-submitted", conversation=cid,
+                                  turn=turn, about=[adm], caused_by=exp)
+        corpus.write(body={"reason": "submitted"}, attributed_to=self.doer,
+                     link={"from": made, "to": adm, "relation": PRODUCED})
+        self.cv.record_act(actor=self.doer, act=self.rng.choice(["outcome-claimed",
+                                                                 "result-recovered"]),
+                           conversation=cid, caused_by=exp, about=[exp],
+                           detail={"reply_turn": turn, "claim": "met",
+                                   "summary": self._words("attached")})
+        self.admissions = getattr(self, "admissions", []) + [adm]
+
+    def claimed_results(self):
+        exp = self._pick(self.requests)
+        refs = list(getattr(self, "admissions", []))[-2:] + [self._pick(self.turns), exp,
+                                                              "ent-nothinghere"]
+        self.cv.record_act(actor=self.doer, act="outcome-claimed", conversation=self._cid(exp),
+                           caused_by=exp, about=[exp],
+                           detail={"claim": "met", "summary": self._words("claimed"),
+                                   "results": refs})
+
+    def picked_up(self):
+        a, b = self._pick(self.requests), self._pick(self.requests)
+        if a == b:
+            raise ValueError("the same request")
+        self.cv.record_act(actor=self.owner, act="expectation-assigned",
+                           conversation=self._cid(a), caused_by=a, about=[self.doer],
+                           detail={"picked_up_under": b})
+
+    def carried(self):
+        a, b = self._pick(self.requests), self._pick(self.requests)
+        if a == b:
+            raise ValueError("the same request")
+        self.cv.record_act(actor=self.doer, act="expectation-met", conversation=self._cid(a),
+                           caused_by=a, about=[a], detail={"carried_under": b})
+
+    def follow_up(self):
+        a, b = self._pick(self.requests), self._pick(self.requests)
+        if a == b:
+            raise ValueError("the same request")
+        self.cv.record_act(actor=self.owner, act="follow-up-attached",
+                           conversation=self._cid(a), caused_by=a, detail={"request": b})
+
     TRANSITIONS = ("request", "reply", "run_started", "run_ended", "run_failed", "claim", "met",
                    "withdrawn", "delegated", "reassigned", "awaited", "decision", "answered",
                    "form", "form_answered", "turn_edited", "turn_deleted",
@@ -409,8 +490,8 @@ def status(brain, every=1, runtime=None):
 
 def items(brain, every=1, runtime=None):
     """`work_overview.project` of every trunk (every `every`th) for the record's owner, as the
-    kept model projects each (`current_work._project`: its own motion), without the result
-    index, which the Rust side does not project yet."""
+    kept model projects each (`current_work._project`: its own motion), the result index and
+    update Turns included."""
     cv = _cv(brain)
     deployed = _deployed()
     trunks = wo._trunks(cv)[::every]
@@ -424,8 +505,6 @@ def items(brain, every=1, runtime=None):
         except Exception as exc:                          # noqa: BLE001
             out[a["id"]] = f"error: {type(exc).__name__}: {exc}"
             continue
-        item.pop("_result_index", None)
-        item.pop("update_turns", None)
         out[a["id"]] = json.dumps(item, default=str)
     print(json.dumps({"viewer": viewer, "items": out, "deployed": deployed}))
 

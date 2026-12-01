@@ -7,6 +7,7 @@
 use std::path::Path;
 
 mod kept;
+mod results;
 pub(crate) mod project;
 
 pub use kept::{KeptItems, Observer};
@@ -56,6 +57,10 @@ pub(crate) struct Ctx {
     names: std::collections::HashMap<String, Py>,
     /// `ctx.stage_git`: this read's questions of git, and whether an item asked any.
     pub(crate) stage_git: crate::work_stage::StageGit,
+    /// The pick-ups and carried completions a result index walks (kept, or read for this pass).
+    pub(crate) relations: Option<std::sync::Arc<mentis_ops::current_work::relations::Relations>>,
+    /// What the result indexes read (`structural`'s `deps`).
+    pub(crate) result_deps: std::collections::BTreeSet<String>,
 }
 
 /// `TITLE_MAX`.
@@ -210,6 +215,8 @@ pub fn project_json_deployed(
     deployed: Option<crate::work_stage::Deployed>,
 ) -> Result<String, String> {
     let observed = runtime.map_or_else(Observed::none, observed_from_json);
+    let relations = mentis_ops::current_work::relations::Relations::build(&mut *scope)
+        .map_err(|e| e.to_string())?;
     let mut rec = Rec::reading(scope, root);
     let got = (|| -> R<Py> {
         let Some(act) = rec.act(Some(expectation))? else {
@@ -217,6 +224,7 @@ pub fn project_json_deployed(
         };
         let mut ctx = Ctx {
             stage_git: crate::work_stage::StageGit::new(deployed),
+            relations: Some(std::sync::Arc::new(relations)),
             ..Ctx::default()
         };
         let mut motion = project::Motion::default();

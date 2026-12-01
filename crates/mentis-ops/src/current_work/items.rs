@@ -47,12 +47,14 @@ pub const GIT_S: f64 = 60.0;
 
 /// What projects the items: the server's, over its own readers.
 pub trait Projector: Send + Sync {
-    /// Each of `trunks` projected at `scope`'s position, at `now`.
+    /// Each of `trunks` projected at `scope`'s position, at `now`, with the pick-ups and carried
+    /// completions as kept to that position.
     fn project(
         &self,
         scope: &mut dyn ReadScope,
         trunks: &[Arc<Act>],
         now: f64,
+        relations: &Arc<super::relations::Relations>,
     ) -> Result<Vec<Projected>, OpError>;
 
     /// The Turns a reply link to `turn` changes the reply counts of: `turn` and every Turn above

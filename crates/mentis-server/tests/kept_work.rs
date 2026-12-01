@@ -12,7 +12,7 @@ use mentis_record::{Brain, BrainOpener, ReadClass, RecordReader};
 use mentis_server::work_items::KeptItems;
 use serde_json::Value as Json;
 
-const TRANSITIONS: [&str; 24] = [
+const TRANSITIONS: [&str; 30] = [
     "request",
     "reply",
     "run_started",
@@ -37,6 +37,12 @@ const TRANSITIONS: [&str; 24] = [
     "turn_deleted",
     "conversation_renamed",
     "owner_followed",
+    "returned_artifact",
+    "attached",
+    "claimed_results",
+    "picked_up",
+    "carried",
+    "follow_up",
 ];
 
 fn side(args: &[&str]) -> String {
