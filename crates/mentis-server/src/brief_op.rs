@@ -461,7 +461,8 @@ fn outstanding(
     Ok(())
 }
 
-fn answered(
+/// The answer, or why there is none here: one attempt, as [`read_brief`] makes them.
+pub fn answered(
     args: &Map<String, Value>,
     record: &dyn RecordReader,
     kept: &CurrentWork,

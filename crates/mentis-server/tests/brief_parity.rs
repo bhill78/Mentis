@@ -118,7 +118,12 @@ fn compare(root: &Path, asks: &[Value]) -> Outcome {
                     .take(300)
                     .collect::<String>()
             )),
-            (other, _) => out.forwarded.push(format!("{asked}: {other:?}")),
+            (other, _) => {
+                let why = brief_op::answered(args, &record, &kept, root, &asker(&ask["grant"]))
+                    .err()
+                    .map_or_else(String::new, |why| why.to_string());
+                out.forwarded.push(format!("{asked}: {other:?} {why}"));
+            }
         }
     }
     out
@@ -127,7 +132,8 @@ fn compare(root: &Path, asks: &[Value]) -> Outcome {
 fn report(what: &str, out: &Outcome) {
     let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
     for line in &out.forwarded {
-        *kinds.entry(line.split(": ").last().unwrap_or("")).or_default() += 1;
+        let why = line.rsplit(": ").next().unwrap_or("");
+        *kinds.entry(why).or_default() += 1;
     }
     eprintln!(
         "{what}: {} answered, {} forwarded {kinds:?}, {} differ, slowest {:?}",
