@@ -362,6 +362,15 @@ async fn request(
         return (give(client, answer).await, "refused".into());
     }
 
+    // A WRITE FROM ANOTHER ORIGIN, refused before anything else is looked at, as Python's
+    // `do_POST` refuses it (`_refused_origin`), at every door the front answers itself.
+    if method == "POST"
+        && owner_http::owns(&method, &path)
+        && let Some(answer) = refused_origin(&head, shared, body_unread)
+    {
+        return (give(client, answer).await, "refused".into());
+    }
+
     // Owner login and first-run setup belong to the Rust process, not to the Brain route table.
     // They stay available in both compatibility and Python-free releases.
     if owner_http::owns(&method, &path) {
@@ -455,6 +464,15 @@ async fn request(
         }
         let answer = answers::capability_unavailable(capability, body_unread);
         return (give(client, answer).await, format!("{filed}:unavailable"));
+    }
+    // The same first check for a POST this front answers natively (Python makes it for the rest).
+    if method == "POST"
+        && (matches!(decision, Decision::Rust { .. })
+            || path == super::session_door::PATH
+            || path == super::session_door::END_PATH)
+        && let Some(answer) = refused_origin(&head, shared, body_unread)
+    {
+        return (give(client, answer).await, format!("{filed}:refused"));
     }
     if method == "POST"
         && (path == super::session_door::PATH || path == super::session_door::END_PATH)
@@ -1198,6 +1216,23 @@ async fn node_private(
 }
 
 /// The refusals of the door a route replaced, in its order.
+/// Python's `_refused_origin` (`owner_auth.origin_refusal`): a 403 for a state-changing request
+/// whose `Origin` is not this server's. A request whose Host is refused is left to that refusal,
+/// which Python makes first and every door here makes too.
+fn refused_origin(head: &Head, shared: &Shared, body_unread: bool) -> Option<Written> {
+    if !checks::host_allowed(head.get("Host"), &shared.allowed_hosts) {
+        return None;
+    }
+    let why = owner::origin_refusal(
+        head,
+        shared.owner.is_some(),
+        shared.owner_public_origin.as_deref(),
+        |host| checks::host_allowed(Some(host), &shared.allowed_hosts),
+    )?;
+    let body = serde_json::json!({"error": why, "kind": "PermissionError"});
+    Some(answers::send_json(403, &body.to_string(), body_unread, true))
+}
+
 fn door_refuses(
     door: handlers::Door,
     head: &Head,
