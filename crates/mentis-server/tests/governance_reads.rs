@@ -172,8 +172,14 @@ const MUST_ANSWER: &[(&str, &str)] = &[
 #[test]
 fn every_governance_read_is_python_s_bytes_or_forwarded() {
     let (brain, world) = world();
-    let context = context(brain);
-    let cases = world["cases"].as_array().unwrap();
+    compare(
+        &context(brain),
+        world["cases"].as_array().unwrap(),
+        MUST_ANSWER,
+    );
+}
+
+fn compare(context: &Context, cases: &[Value], must_answer: &[(&str, &str)]) {
 
     let mut counts: BTreeMap<(String, String), Count> = BTreeMap::new();
     let mut failures: Vec<String> = Vec::new();
@@ -187,7 +193,7 @@ fn every_governance_read_is_python_s_bytes_or_forwarded() {
         let count = counts
             .entry((route.to_owned(), sort.to_owned()))
             .or_default();
-        match answered(route, &context, path, query) {
+        match answered(route, context, path, query) {
             Reply::Answer { status, body, .. } => {
                 count.answered += 1;
                 let body = String::from_utf8(body).expect("an answer is UTF-8");
@@ -230,7 +236,7 @@ fn every_governance_read_is_python_s_bytes_or_forwarded() {
         failures.len(),
         failures[..shown].join("\n")
     );
-    for (name, sort) in MUST_ANSWER {
+    for (name, sort) in must_answer {
         let count = counts
             .get(&((*name).to_owned(), (*sort).to_owned()))
             .copied()
@@ -309,6 +315,19 @@ fn copy_dir(from: &Path, to: &Path) {
             std::fs::copy(entry.path(), to.join(name)).unwrap();
         }
     }
+}
+
+/// Opt-in (`MENTIS_GOVERNANCE_BRAIN`): the same byte comparison over a large Brain's own contents.
+/// Neither side writes it.
+#[test]
+fn on_a_large_brain_every_read_is_python_s_bytes_or_forwarded() {
+    let Some(root) = std::env::var_os("MENTIS_GOVERNANCE_BRAIN") else {
+        return;
+    };
+    let root = PathBuf::from(root);
+    let world: Value =
+        serde_json::from_str(&side(&["real", root.to_str().unwrap()])).unwrap();
+    compare(&context(&root), world["cases"].as_array().unwrap(), &[]);
 }
 
 /// The reads whose cost must not follow history that has nothing to do with them.

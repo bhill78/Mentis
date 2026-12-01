@@ -4,6 +4,7 @@ changed BRAIN-SEED.
     governance_side.py change <brain>              what `agent_reads_side.py change` writes, and what
                                                    these routes read on top of it
     governance_side.py wire <brain>                print every case as JSON, each with Python's answer
+    governance_side.py real <brain>                the same, of a large Brain's own contents
     governance_side.py grow-unrelated <brain> <n>  n unrelated Conversations and Turns
 
 The Rust side answers each case through the route's handler and compares bytes, or shows it
@@ -470,6 +471,70 @@ def _history_cases(st, api):
     api("governance-since", "/api/governance/since", "refused", "")
 
 
+def real(brain):
+    """Every read, asked of a large Brain whose own contents name the questions. Only read."""
+    st = _state(brain)
+    corpus = st.corpus
+    cases = []
+
+    def api(route, path, sort, *queries):
+        for query in queries:
+            cases.append({"route": route, "path": path, "query": query, "sort": sort,
+                          **_api(st, path, query)})
+
+    kinds = [k for k, d in register.kind_definitions(corpus).items()
+             if d.get("knowing") in ("that", "how")]
+    db = sqlite3.connect(f"file:{corpus.root}/corpus.db?mode=ro", uri=True)
+    material = [r[0] for r in db.execute(
+        "SELECT id FROM entry WHERE family = 'entry' AND link_relation IS NULL AND def_name IN "
+        "(SELECT value FROM json_each(?)) ORDER BY seq", (json.dumps(kinds),))]
+    conversations = [r[0] for r in db.execute(
+        "SELECT link_to FROM entry WHERE link_relation = 'in-conversation' GROUP BY link_to "
+        "ORDER BY count(*) DESC LIMIT 3")]
+    delivered = [r[0] for r in db.execute(
+        "SELECT json_extract(s.value, '$.source_id') AS named FROM delivery d, "
+        "json_each(d.behavioural_sources) s WHERE named LIKE 'ent-%' GROUP BY named "
+        "ORDER BY count(*) DESC LIMIT 12")]
+    executions = [r[0] for r in db.execute(
+        "SELECT execution FROM delivery ORDER BY seq DESC LIMIT 10")]
+    who = [r[0] for r in db.execute(
+        "SELECT participant FROM delivery WHERE participant IS NOT NULL GROUP BY participant "
+        "ORDER BY count(*) DESC LIMIT 3")]
+    db.close()
+    api("governed", "/api/governed", "register", "", "limit=1000", "q=the", "state=standing")
+    api("governance-authoring", "/api/governance/authoring", "listing", "")
+    api("governance-subjects", "/api/governance/subjects", "subjects", "")
+    api("ladder-browse", "/api/ladder/browse", "browse", "", "limit=200", "limit=200&offset=200",
+        "limit=200&past=1", "view=governing&limit=200", "view=knowledge&limit=200", "q=the",
+        "challenged=1&past=1", "status=adopted&limit=200", "kind=outcome&limit=200")
+    for route, path in (("ladder-items", "/api/ladder/items"),
+                        ("ladder-adopted", "/api/ladder/adopted")):
+        api(route, path, "list", "", "limit=1000", "limit=200&offset=200", "q=the&limit=100",
+            "status=without_basis", "agent=codex", *[f"conversation={c}" for c in conversations])
+    api("ladder-adoption", "/api/ladder/adoption", "cards", "")
+    for eid in material:
+        api("ladder-item", f"/api/ladder/items/{eid}", "item", "")
+    for eid in material[::3]:
+        api("governance-history", "/api/governance/history", "history", f"entry={eid}")
+        api("ladder-resolve", "/api/ladder/resolve", "id", f"ref={eid}")
+    api("governance-applies", "/api/governance/applies", "applies", "",
+        "&".join(f"entry={e}" for e in delivered))
+    api("governance-conditions", "/api/governance/conditions", "conditions",
+        "&".join(f"entry={e}" for e in delivered))
+    api("governance-deliveries", "/api/governance/deliveries", "deliveries",
+        *[f"entry={e}" for e in delivered], "&".join(f"entry={e}" for e in delivered[:2]))
+    api("governance-execution", "/api/governance/execution", "execution",
+        *[f"execution={e}" for e in executions])
+    api("governance-questions", "/api/governance/questions", "questions", "question=changed",
+        "question=received", "question=used", "question=ended",
+        *[f"question=used&conversation={c}" for c in conversations],
+        *[f"question=changed&conversation={c}" for c in conversations])
+    api("governance-since", "/api/governance/since", "since",
+        *[f"participant={p}" for p in who])
+    api("suitability", "/api/suitability", "suitability", "")
+    print(json.dumps({"cases": cases}))
+
+
 def grow_unrelated(brain, count):
     object_reads_side.grow_unrelated(brain, count)
 
@@ -480,6 +545,8 @@ if __name__ == "__main__":
         change(brain)
     elif command == "wire":
         wire(brain)
+    elif command == "real":
+        real(brain)
     elif command == "grow-unrelated":
         grow_unrelated(brain, int(sys.argv[3]))
     else:
