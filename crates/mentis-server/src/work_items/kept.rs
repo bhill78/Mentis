@@ -62,7 +62,8 @@ impl KeptItems {
         })
     }
 
-    /// What the server runs, as its `/api/server` says (`code.commit`, `code.commit_why_not`).
+    /// What the server runs (`stage.deployed_commit()`: `code.commit`, `code.commit_why_not`), as
+    /// `front::deployed` reads it from the code root at start.
     /// Items that asked git are projected again within `GIT_S` of it.
     pub fn set_deployed(&self, deployed: Deployed) {
         *self.deployed.write().unwrap_or_else(|e| e.into_inner()) = Some(deployed);
