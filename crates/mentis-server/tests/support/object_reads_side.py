@@ -742,14 +742,16 @@ def wire(brain):
     # -- find, at both doors -------------------------------------------------------------------------
     questions = ["", " ", "#", "@", "##@", "needle", "NEEDLE", "#needle", "@r1", "@r1-owner", "r1", "known",
                  "second", "R1 KNOWN", "topic", "needle topic", "plain", "café", "café", "σ",
-                 "Σ", "a b", "two  spaces", "kelvin", "K", "İ", "stanbul", "1", "2", "3", "#2",
+                 "Σ", "a b", "two  spaces", "kelvin", "KK", "İ", "stanbul", "1", "2", "3", "#2",
                  "9", "0", "007", "99999", "٣", "²", "fencedword", "budget", "BUDGET DEADLINE",
                  "owner name", "budget plan", "notes", "budget sheet", "budget view", "anon", "budget b",
                  "budget bad", "formal", "budget x", "no-such-relation",
                  "zzz-no-such", "said", "words", " words ", "turn", "x" * 501, "x" * 500, "#" + "x" * 500,
                  *relations[:8], *[p for p in posts[:6]], *conversations[:3], *topics[:2], *others[:10],
                  "ent-000000000000", "opr-000000000000", "adm-000000000000", posts[0].upper(),
-                 "ent-", "ent-zz"]
+                 "ent-", "ent-zz",
+                 # one and two characters: the gram index (migration 0008), cases and letters
+                 "e", "E", "wo", "WO", "n ", " w", "ca", "é", "É", "fé", "ς", "σα", "ß", "ſ", "ı", "i", "I", "-", "_", "ab", "zz", "q", "x"]
     for question in questions:
         quoted = _quote(question)
         route("references", "", "find", f"q={quoted}", f"q={quoted}&limit=2", f"q={quoted}&limit=1",

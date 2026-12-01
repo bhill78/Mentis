@@ -45,7 +45,7 @@ def test_backfill_and_later_appends_are_in_the_same_index(tmp_path):
 
     assert M.apply(str(root))["applied"] == [
         "0004-entry-fts", "0005-entry-fts-plan", "0006-entry-fts-upkeep",
-        "0007-recall-index"
+        "0007-recall-index", "0008-find-grams"
     ]
     assert _matches(root, '"before migration"') == [("ent-000000000001", None)]
 
@@ -121,7 +121,8 @@ def test_corrective_migration_keeps_fts_and_removes_the_bad_reader_plan(tmp_path
         dst.close()
         src.close()
     assert M.apply(str(copied))["applied"] == [
-        "0005-entry-fts-plan", "0006-entry-fts-upkeep", "0007-recall-index"]
+        "0005-entry-fts-plan", "0006-entry-fts-upkeep", "0007-recall-index",
+        "0008-find-grams"]
     db = sqlite3.connect(f"file:{copied / 'corpus.db'}?mode=ro", uri=True)
     try:
         indexes = {row[0] for row in db.execute(
@@ -173,7 +174,8 @@ def test_upkeep_addresses_index_rows_by_rowid_and_keeps_what_they_say(tmp_path):
     store.close()
 
     assert M.apply(str(root))["applied"] == ["0006-entry-fts-upkeep",
-                                             "0007-recall-index"]
+                                             "0007-recall-index",
+                                             "0008-find-grams"]
     store = Store(str(root), access="write")
     with store.write():
         store.append_entry(link("ent-000000000002", "ent-000000000001",

@@ -11,7 +11,7 @@ use support::scratch_dir;
 fn rust_creates_a_current_open_writable_brain() {
     let root = scratch_dir("new-brain");
     let created = Brain::create(&root).unwrap();
-    assert_eq!(created.version, 7);
+    assert_eq!(created.version, 8);
 
     let reader = Brain::open(&root).unwrap();
     assert_eq!(reader.corpus_id(), created.corpus_id);
@@ -31,7 +31,7 @@ fn rust_creates_a_current_open_writable_brain() {
             },
         )
         .unwrap();
-    assert_eq!(ledger, Some((Some(7), Some(1), Some(7))));
+    assert_eq!(ledger, Some((Some(8), Some(1), Some(8))));
     drop(scope);
     assert!(Chains.verify_report(&reader).unwrap().intact());
     drop(reader);
@@ -68,7 +68,7 @@ fn python_accepts_the_rust_schema_ledger_evidence_and_chain() {
         .current_dir(repo)
         .args([
             "-c",
-            "import sys; from mentis.spine.migrations import verify; r=verify(sys.argv[1]); print(r['explain']); raise SystemExit(0 if r['ok'] and r['status']['version']==7 and r['chain']['intact'] else 1)",
+            "import sys; from mentis.spine.migrations import verify; r=verify(sys.argv[1]); print(r['explain']); raise SystemExit(0 if r['ok'] and r['status']['version']==8 and r['chain']['intact'] else 1)",
         ])
         .arg(&root)
         .output()

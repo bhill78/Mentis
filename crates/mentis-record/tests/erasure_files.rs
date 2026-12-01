@@ -138,9 +138,21 @@ fn vocabulary_holds(root: &Path, gone: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// Migration 0008's gram index holds a row for no erased entry, and none for an entry the search
+/// index holds no words of.
+fn grams_hold(root: &Path) -> (i64, i64) {
+    let db = Connection::open(root.join("corpus.db")).unwrap();
+    let one = |sql: &str| db.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap();
+    (
+        one("SELECT COUNT(*) FROM entry_gram WHERE seq IN              (SELECT seq FROM entry WHERE json_extract(body, '$.erased') IS NOT NULL)"),
+        one("SELECT COUNT(*) FROM entry_gram g JOIN entry_fts_trigram f ON f.rowid = g.seq              WHERE f.title = '' AND f.text = ''"),
+    )
+}
+
 fn gone_everywhere(s: &Seeded) {
     assert_eq!(held(&s.root, &s.gone), Vec::new());
     assert_eq!(vocabulary_holds(&s.root, &s.gone), Vec::<String>::new());
+    assert_eq!(grams_hold(&s.root), (0, 0), "the gram index holds an erased entry");
     let checked = run_python(
         "import sys; from mentis.spine.migrations import verify; r = verify(sys.argv[1]); \
          print(r['integrity_check'] == ['ok'] and r['chain']['intact'])",

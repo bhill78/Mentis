@@ -999,10 +999,126 @@ RECALL_INDEX = Migration(
                "changes"),
     apply=_recall_index)
 
+# 0008-find-grams. `find` on one or two characters. FTS5's trigram tokenizer
+# has no posting for a substring shorter than three characters, so a one- or
+# two-character question could only be answered by reading every entry. This
+# index keeps, for each Turn/Conversation/Topic/Participant entry, the DISTINCT
+# one- and two-character substrings of its title and text (`title` = 1 where a
+# gram occurs in the title), lowered per character: SQLite's `lower` folds
+# ASCII, and U+0130 and U+212A (the only characters Python lowers to ASCII) are
+# replaced first. It is a superset filter -- the reader still confirms every
+# candidate with Python's own `lower`. A needle holding a character SQLite
+# leaves unlowered is asked for every character that lowers to it. The text is
+# the text of `entry_fts_trigram`, kept the way that index is: a successor of
+# a superseded entry has its predecessor's, and an erased entry has none.
+#
+# ERASURE: the grams of an erased entry are deleted by a trigger in the
+# erasure's own transaction (`secure_delete` zeroes the freed rows), whichever
+# writer erases; a writer that predates this migration runs the trigger too.
+_GRAM_KINDS = "('participant', 'conversation', 'topic', 'contribution')"
+_GRAM_LOWER = ("lower(replace(replace({x}, char(304), 'i' || char(775)), "
+               "char(8490), 'k'))")
+
+
+#: characters a chunk holds. `substr` walks a text from its start, so reading
+#: position i of a long text costs i: the text is cut into chunks, each read
+#: from its own start, and no read walks further than a chunk
+_GRAM_CHUNK = 128
+
+
+def _gram_select(seed: str, flag: int) -> str:
+    """Insert the grams of every `(seq, v)` row `seed` selects."""
+    return (
+        "INSERT OR IGNORE INTO entry_gram(gram, seq, title) "
+        "SELECT gram, seq, " + str(flag) + " FROM (WITH RECURSIVE "
+        "c(seq, rest, len) AS (SELECT seq, v, length(v) FROM (" + seed
+        + ") UNION ALL SELECT seq, substr(rest, " + str(_GRAM_CHUNK + 1)
+        + "), len - " + str(_GRAM_CHUNK) + " FROM c WHERE len > "
+        + str(_GRAM_CHUNK) + "), n(i) AS (SELECT 1 UNION ALL SELECT i + 1 "
+        "FROM n WHERE i < " + str(_GRAM_CHUNK) + ") SELECT substr("
+        + _GRAM_LOWER.format(x="substr(c.rest, n.i, k.k)")
+        + ", 1, k.k) AS gram, c.seq AS seq FROM c, n, (SELECT 1 AS k UNION "
+        "ALL SELECT 2) k WHERE n.i + k.k - 1 <= c.len)")
+
+
+def _gram_part(seq: str, source: str, flag: int) -> str:
+    """Insert the grams of `source`, an expression naming no table."""
+    return _gram_select("SELECT " + seq + " AS seq, " + source + " AS v", flag)
+
+
+_GRAM_TABLES = (
+    """CREATE TABLE entry_gram (
+    gram TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    title INTEGER NOT NULL,
+    PRIMARY KEY (gram, seq)
+) WITHOUT ROWID""",
+    "CREATE INDEX idx_entry_gram_seq ON entry_gram(seq)",
+)
+
+_GRAM_BACKFILL = tuple(
+    _gram_select("SELECT f.rowid AS seq, f." + col + " AS v FROM "
+                 "entry_fts_trigram f WHERE f.family = 'entry' AND f.kind IN "
+                 + _GRAM_KINDS, flag)
+    for col, flag in (("title", 1), ("text", 0)))
+
+_GRAM_TITLE = _FTS_TITLE.format(body="NEW.body")
+_GRAM_TEXT = _FTS_VALUES.format(body="NEW.body")
+_GRAM_SUPERSEDES = (
+    "SELECT json_extract(body, '$.relation') FROM entry WHERE family = "
+    "'definition' AND json_extract(body, '$.substrate_role') = 'supersedes' "
+    "ORDER BY seq LIMIT 1")
+_GRAM_TEXT_ONE_LINE = " ".join(_GRAM_TEXT.split())
+_GRAM_TITLE_ONE_LINE = " ".join(_GRAM_TITLE.split())
+_GRAM_ERASED = ("CASE WHEN json_extract(NEW.body, '$.erased') IS NOT NULL "
+                "THEN '' ELSE {} END")
+_GRAM_TRIGGERS = (
+    "CREATE TRIGGER entry_gram_insert AFTER INSERT ON entry WHEN NEW.family = "
+    "'entry' AND NEW.def_name IN " + _GRAM_KINDS + " BEGIN\n    "
+    + _gram_part("NEW.seq", _GRAM_TITLE_ONE_LINE, 1) + ";\n    "
+    + _gram_part("NEW.seq", _GRAM_TEXT_ONE_LINE, 0) + ";\nEND",
+    "CREATE TRIGGER entry_gram_supersede AFTER INSERT ON entry WHEN "
+    "NEW.link_relation IS NOT NULL AND NEW.link_relation = (" + _GRAM_SUPERSEDES
+    + ") BEGIN\n    DELETE FROM entry_gram WHERE seq = (SELECT seq FROM entry "
+    "WHERE id = NEW.link_to AND family = 'entry' AND def_name IN "
+    + _GRAM_KINDS + ");\n    INSERT OR IGNORE INTO entry_gram(gram, seq, title) "
+    "SELECT g.gram, t.seq, g.title FROM entry t JOIN entry_gram g ON g.seq = "
+    "(SELECT seq FROM entry WHERE id = NEW.link_from) WHERE t.id = "
+    "NEW.link_to AND t.family = 'entry' AND t.def_name IN " + _GRAM_KINDS
+    + ";\nEND",
+    "CREATE TRIGGER entry_gram_erasure AFTER UPDATE OF body ON entry WHEN "
+    "NEW.family = 'entry' AND NEW.def_name IN " + _GRAM_KINDS
+    + " BEGIN\n    DELETE FROM entry_gram WHERE seq = NEW.seq;\n    "
+    + _gram_part("NEW.seq", _GRAM_ERASED.format(_GRAM_TITLE_ONE_LINE), 1)
+    + ";\n    "
+    + _gram_part("NEW.seq", _GRAM_ERASED.format(_GRAM_TEXT_ONE_LINE), 0)
+    + ";\nEND",
+)
+_FIND_GRAMS = _GRAM_TABLES + _GRAM_BACKFILL + _GRAM_TRIGGERS
+
+
+def _find_grams(ctx: "MigrationContext") -> None:
+    for stmt in _FIND_GRAMS:
+        ctx.execute(stmt)
+
+
+FIND_GRAMS = Migration(
+    id="0008-find-grams", from_version=7, to_version=8,
+    kind="additive", min_reader=2, statements=_FIND_GRAMS,
+    procedure=("create the find gram index: the distinct one- and "
+               "two-character substrings of the title and text of every "
+               "participant, conversation, topic and contribution entry, "
+               "filled from the search index of live content; create "
+               "triggers that index every append, copy a superseded entry's "
+               "grams to its successor and delete an erased entry's, in the "
+               "record writer's transaction. No record row, rule or search "
+               "result changes"),
+    apply=_find_grams)
+
 #: THE ordered list. One per version, contiguous from 0. There is no other.
 MIGRATIONS: tuple[Migration, ...] = (
     ADOPT, ERASURE, ACT_INDEX, ENTRY_FTS, ENTRY_FTS_PLAN, ENTRY_FTS_UPKEEP,
-    RECALL_INDEX)
+    RECALL_INDEX, FIND_GRAMS)
 
 
 def migrations() -> tuple[Migration, ...]:
@@ -1034,6 +1150,8 @@ ERASURE_TRIGGERS = ("erasure_attested", "erasure_no_delete",
                     "erasure_no_replace", "erasure_no_update")
 FTS_TRIGGERS = ("entry_fts_insert", "entry_fts_erasure")
 RECALL_TRIGGERS = ("recall_erasure", "recall_insert")
+GRAM_TRIGGERS = ("entry_gram_erasure", "entry_gram_insert",
+                  "entry_gram_supersede")
 
 
 def required_triggers(ledger) -> tuple:
@@ -1042,7 +1160,8 @@ def required_triggers(ledger) -> tuple:
     return (PROTECTED_TRIGGERS
             + (ERASURE_TRIGGERS if ERASURE.id in ids else ())
             + (FTS_TRIGGERS if ENTRY_FTS.id in ids else ())
-            + (RECALL_TRIGGERS if RECALL_INDEX.id in ids else ()))
+            + (RECALL_TRIGGERS if RECALL_INDEX.id in ids else ())
+            + (GRAM_TRIGGERS if FIND_GRAMS.id in ids else ()))
 
 
 # -- derived indexes ------------------------------------------------------------

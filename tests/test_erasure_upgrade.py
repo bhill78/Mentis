@@ -26,13 +26,14 @@ pytestmark = pytest.mark.skipif(
     reason="makes older schemas and kills Python's migration and remediation")
 
 STEPS_FROM_3 = ["before-begin", "began", "after:0004-entry-fts", "after:0005-entry-fts-plan",
-                "after:0006-entry-fts-upkeep", "after:0007-recall-index", "checked",
-                "before-commit", "after-commit"]
+                "after:0006-entry-fts-upkeep", "after:0007-recall-index",
+                "after:0008-find-grams", "checked", "before-commit", "after-commit"]
 PRODUCTION = [(2, step) for step in STEPS_FROM_3[:2] + ["after:0003-operational-act-index"]
               + STEPS_FROM_3[2:]] + [(3, step) for step in STEPS_FROM_3]
 IDS = [m.id for m in M.MIGRATIONS]
 STEPS_FROM_5 = ["before-begin", "began", "after:0006-entry-fts-upkeep",
-                "after:0007-recall-index", "checked", "before-commit", "after-commit"]
+                "after:0007-recall-index", "after:0008-find-grams", "checked", "before-commit",
+                "after-commit"]
 
 
 def _present(root, needles):

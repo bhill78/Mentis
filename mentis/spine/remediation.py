@@ -62,7 +62,7 @@ DB = migrations.DB
 INDEXES = ("entry_fts", "entry_fts_trigram")
 #: tables 0007 derives from live content (its index `recall_words` with them):
 #: no record, so not compared as one; checked against live content instead
-DERIVED = ("recall_entry", "recall_length")
+DERIVED = ("recall_entry", "recall_length", "entry_gram")
 DB_FILES = (DB, DB + "-wal", DB + "-shm", DB + "-journal")
 #: shortest word looked for in raw bytes: shorter ones occur by chance
 WORD_LEAST = 6
@@ -169,6 +169,31 @@ def recall_findings(conn) -> dict:
 
     return {"words": differs(held, words), "entries": differs(counted, entries),
             "lengths": differs(histogram, lengths)}
+
+
+def gram_findings(conn) -> dict:
+    """What 0008's gram index says that live content does not, and what live
+    content says that it lacks (grams are rebuilt from the search index of live
+    content into a scratch table and compared); nothing where the Brain has no
+    such index."""
+    if "entry_gram" not in _tables(conn):
+        return {}
+    conn.execute("DROP TABLE IF EXISTS temp.entry_gram_reference")
+    conn.execute("CREATE TEMP TABLE entry_gram_reference (gram TEXT NOT NULL, "
+                 "seq INTEGER NOT NULL, title INTEGER NOT NULL, "
+                 "PRIMARY KEY (gram, seq)) WITHOUT ROWID")
+    try:
+        for stmt in migrations._GRAM_BACKFILL:
+            conn.execute(stmt.replace("INTO entry_gram(",
+                                      "INTO temp.entry_gram_reference(", 1))
+        one = "SELECT gram, seq, title FROM main.entry_gram"
+        other = "SELECT gram, seq, title FROM temp.entry_gram_reference"
+        return {"grams": conn.execute(
+            f"SELECT (SELECT COUNT(*) FROM (SELECT * FROM ({one}) EXCEPT "
+            f"SELECT * FROM ({other}))) + (SELECT COUNT(*) FROM (SELECT * "
+            f"FROM ({other}) EXCEPT SELECT * FROM ({one})))").fetchone()[0]}
+    finally:
+        conn.execute("DROP TABLE IF EXISTS temp.entry_gram_reference")
 
 
 def _create_sql(conn, table: str) -> str:
@@ -670,6 +695,8 @@ def _checks(store, root: str, where: str, recovered: set,
           all(not any(v.values()) for v in rows.values()), rows)
     recall = recall_findings(conn)
     check("the recall index is live content", not any(recall.values()), recall)
+    grams = gram_findings(conn)
+    check("the gram index is live content", not any(grams.values()), grams)
     with _Scratch(conn, where):
         vocab, physical = {}, {}
         for table in INDEXES:

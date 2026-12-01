@@ -325,25 +325,31 @@ fn every_read_is_python_s_bytes_or_forwarded() {
 fn find_cost_is_independent_of_tenfold_unrelated_history() {
     let brain = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "find-tenfold");
     on_brain("change", &brain);
-    let ask = mentis_ops::find::FindAsk {
-        q: "needle".to_owned(),
-        limit: 40,
-        here: None,
-    };
+    // `qz` is two characters: asked of migration 0008's gram index, not the trigram index.
+    let asks: Vec<mentis_ops::find::FindAsk> = ["needle", "qz"]
+        .into_iter()
+        .map(|q| mentis_ops::find::FindAsk {
+            q: q.to_owned(),
+            limit: 40,
+            here: None,
+        })
+        .collect();
 
     let run = |brain: &Path| {
         let record = Brain::open(brain).unwrap();
-        let mut best = Duration::MAX;
-        let mut answer = None;
-        for _ in 0..5 {
-            let started = Instant::now();
-            let got = mentis_ops::find::record_hits(&record, ReadClass::Agent, &ask)
-                .unwrap()
-                .dumps();
-            best = best.min(started.elapsed());
-            answer = Some(got);
+        let mut best = vec![Duration::MAX; asks.len()];
+        let mut answers = vec![String::new(); asks.len()];
+        for (at, ask) in asks.iter().enumerate() {
+            for _ in 0..5 {
+                let started = Instant::now();
+                let got = mentis_ops::find::record_hits(&record, ReadClass::Agent, ask)
+                    .unwrap()
+                    .dumps();
+                best[at] = best[at].min(started.elapsed());
+                answers[at] = got;
+            }
         }
-        (answer.unwrap(), best)
+        (answers, best)
     };
 
     let (before, small) = run(&brain);
@@ -359,10 +365,15 @@ fn find_cost_is_independent_of_tenfold_unrelated_history() {
         "find over +{} unrelated Turns: {:?} -> {:?}",
         grown["turns"], small, large
     );
-    assert!(
-        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
-        "tenfold unrelated-history guard: {small:?} -> {large:?}"
-    );
+    for at in 0..asks.len() {
+        assert!(
+            large[at] <= small[at].saturating_mul(10).max(Duration::from_millis(50)),
+            "tenfold unrelated-history guard for {:?}: {:?} -> {:?}",
+            asks[at].q,
+            small[at],
+            large[at]
+        );
+    }
 }
 
 #[test]
@@ -1016,7 +1027,8 @@ fn model_evidence_cost_is_independent_of_unrelated_history() {
 }
 
 fn cut(text: &str) -> String {
-    let mut out: String = text.chars().take(600).collect();
+    let most = std::env::var("MENTIS_SHOW_CHARS").ok().and_then(|v| v.parse().ok()).unwrap_or(600);
+    let mut out: String = text.chars().take(most).collect();
     if out.len() < text.len() {
         out.push_str("...");
     }
