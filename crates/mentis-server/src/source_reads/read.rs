@@ -29,7 +29,7 @@ fn shown(value: Option<&Stored>, quoted: bool) -> Result<String, Forward> {
         None => Ok("None".to_owned()),
         Some(value) if value.is_null() => Ok("None".to_owned()),
         Some(value) => match value.string() {
-            Ok(Some(text)) if quoted => pyjson::repr(&text).ok_or(Forward::Case),
+            Ok(Some(text)) if quoted => Ok(repr(&text)),
             Ok(Some(text)) => Ok(text),
             _ => Err(Forward::Case),
         },
@@ -46,7 +46,7 @@ pub(super) fn bulk_admission(
         found = Some((text_column(row, 0)?, text_column(row, 1)?));
         Ok(Flow::Stop)
     })?;
-    let named = pyjson::repr(reference).ok_or(Forward::Case)?;
+    let named = repr(reference);
     let body = match found {
         Some((Some(family), body)) if family == "admission" => body.ok_or(Forward::Case)?,
         _ => return Ok(Err(format!("{named} is not an Admission in this corpus"))),
@@ -109,6 +109,44 @@ fn is_digest(text: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// An Admission's body, where the reference names one.
+pub(super) fn admission_body(
+    scope: &mut dyn ReadScope,
+    reference: &str,
+) -> Result<Option<Object>, Forward> {
+    let mut found = None;
+    scope.query(ENTRY, &[Param::Text(reference)], &mut |row| {
+        found = Some((text_column(row, 0)?, text_column(row, 1)?));
+        Ok(Flow::Stop)
+    })?;
+    match found {
+        Some((Some(family), Some(body))) if family == "admission" => {
+            Object::or_empty(&body).map(Some).map_err(|_| Forward::Case)
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Whether the record ends possession of an Admission's bytes.
+pub(super) fn is_purged(scope: &mut dyn ReadScope, reference: &str) -> Result<bool, Forward> {
+    let mut purged = false;
+    scope.query(
+        HELD_LINK,
+        &[Param::Text(reference), Param::Text(PURGED)],
+        &mut |_| {
+            purged = true;
+            Ok(Flow::Stop)
+        },
+    )?;
+    Ok(purged)
+}
+
+/// A held file's bytes, by [`held_path`]. One that is there and can't be read is Python's to raise
+/// on.
+pub(super) fn held_bytes(path: &Path) -> Result<Vec<u8>, Forward> {
+    std::fs::read(path).map_err(|_| Forward::Case)
+}
+
 pub(super) fn held_path(root: &Path, digest: &str) -> PathBuf {
     root.join("artifacts")
         .join("sha256")
@@ -140,7 +178,7 @@ pub(super) fn held_state(root: &Path, digest: &str) -> Result<Held, Forward> {
     if !path.is_file() {
         return Ok(Held::Missing);
     }
-    let data = std::fs::read(&path).map_err(|_| Forward::Case)?;
+    let data = held_bytes(&path)?;
     let found: String = Sha256::digest(&data)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -202,16 +240,7 @@ fn found(
             shown(entry.obs.get("state"), false)?
         )));
     }
-    let mut purged = false;
-    scope.query(
-        HELD_LINK,
-        &[Param::Text(entry.id.as_str()), Param::Text(PURGED)],
-        &mut |_| {
-            purged = true;
-            Ok(Flow::Stop)
-        },
-    )?;
-    if purged {
+    if is_purged(scope, &entry.id)? {
         return Ok(Err(format!(
             "{} was purged; its bytes are no longer held",
             entry.id
@@ -391,7 +420,7 @@ fn page(root: &Path, found: &Found, offset: i128, length: i128) -> Answered {
                     "payload type {} is from {came}; it is kept as recorded, not re-admitted. The \
                      bytes' own type is {}. Whether they are text is the recorded encoding",
                     shown(recorded, true)?,
-                    pyjson::repr(own).ok_or(Forward::Case)?
+                    repr(own)
                 ),
             );
         }
@@ -631,7 +660,7 @@ fn extraction(root: &Path, found: &Found, id: &str, offset: i128, length: i128) 
     if !is_extractor_id(id) {
         return say(format!(
             "`extraction` is an extractor id, name@version+hash12, not {}",
-            pyjson::repr(id).ok_or(Forward::Case)?
+            repr(id)
         ));
     }
     // `engine.verified` of no digest reads as missing.
@@ -784,7 +813,7 @@ fn the_admission(
             let Some(entry) = lat.remove(&path) else {
                 return Ok(Err(format!(
                     "{} has never been acquired in {}",
-                    pyjson::repr(&path).ok_or(Forward::Case)?,
+                    repr(&path),
                     declaration.text("collection")?
                 )));
             };

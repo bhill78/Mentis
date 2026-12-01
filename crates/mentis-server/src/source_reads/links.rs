@@ -10,13 +10,13 @@ use crate::source_filesystem::{Scope, selected};
 pub(super) const SWEEPS: &str = "SELECT id, detail FROM operational INDEXED BY idx_operational_act \
     WHERE act = 'source-swept' AND json_extract(detail, '$.collection') = ?1 ORDER BY seq";
 
-const ACQUIRED: &str = "acquired";
+pub(super) const ACQUIRED: &str = "acquired";
 const OUTSIDE_SCOPE: &str = "not acquired \u{b7} outside scope";
 const WITHHELD: &str = "not acquired \u{b7} withheld";
 const ABSENT: &str = "recorded absent";
 const OUTSIDE_COLLECTION: &str = "outside collection";
 const NOT_OBSERVED: &str = "not acquired \u{b7} not observed";
-const NOT_RESOLVED: &str = "not resolved";
+pub(super) const NOT_RESOLVED: &str = "not resolved";
 const SAME_DOCUMENT: &str = "same document";
 
 /// `git.BLOBS`.
@@ -55,7 +55,7 @@ fn list_items(value: Option<&Stored>) -> Result<Vec<Stored>, Forward> {
 }
 
 /// An observation's recorded relations, each a dict.
-fn relations(observed: &Object) -> Result<Vec<Object>, Forward> {
+pub(super) fn relations(observed: &Object) -> Result<Vec<Object>, Forward> {
     list_items(observed.get("relations"))?
         .iter()
         .map(object_of)
@@ -266,7 +266,7 @@ fn recorded_same_content(
 // -- what a target is -----------------------------------------------------------------------------
 
 /// `mod.selected(eff, key)` of the declaration's connector.
-enum InScope {
+pub(super) enum InScope {
     /// A connector the registry refuses (unknown, or not available): everything.
     All,
     /// A folder's patterns over the key.
@@ -314,7 +314,10 @@ fn patterns(list: &Stored) -> Result<Vec<String>, Forward> {
         .collect()
 }
 
-fn in_scope(scope: &mut dyn ReadScope, declaration: &Declaration) -> Result<InScope, Forward> {
+pub(super) fn in_scope(
+    scope: &mut dyn ReadScope,
+    declaration: &Declaration,
+) -> Result<InScope, Forward> {
     // `effective_scope` is read whatever the connector: what it raises, it raises.
     let (include, exclude, options, _) = scope_shown(scope, declaration)?;
     let connector = declaration.text("connector")?;
@@ -339,13 +342,13 @@ fn in_scope(scope: &mut dyn ReadScope, declaration: &Declaration) -> Result<InSc
 }
 
 /// What one sweep recorded of the keys it examined and did not acquire.
-struct Sweep {
+pub(super) struct Sweep {
     within: Option<String>,
     why: BTreeMap<String, Stored>,
 }
 
 /// `_withheld_reasons`: the collection's sweeps, newest first.
-fn sweeps(scope: &mut dyn ReadScope, collection: &str) -> Result<Vec<Sweep>, Forward> {
+pub(super) fn sweeps(scope: &mut dyn ReadScope, collection: &str) -> Result<Vec<Sweep>, Forward> {
     let mut details = Vec::new();
     let mut case = false;
     scope.query(SWEEPS, &[Param::Text(collection)], &mut |row| {
@@ -423,7 +426,7 @@ fn withheld<'a>(sweeps: &'a [Sweep], key: &str) -> Option<&'a Stored> {
 }
 
 /// `_target_status`'s `status(r)`: what a recorded relation's target is.
-fn status(
+pub(super) fn status(
     relation: &Object,
     lat: &BTreeMap<String, Observed>,
     area: &InScope,

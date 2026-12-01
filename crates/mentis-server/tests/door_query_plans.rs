@@ -678,6 +678,7 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
             "read_source",
             args(json!({"collection": "col-none", "path": "a.md"})),
         ),
+        ("search_sources", args(json!({"q": "release"}))),
         ("find", args(json!({"q": "release"}))),
         ("find", args(json!({"q": conversation}))),
         (

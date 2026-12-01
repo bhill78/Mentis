@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use mentis_ops::python;
 use mentis_ops::stored::{Object, Stored};
 use mentis_ops::window::Window;
-use mentis_record::pyjson;
+use mentis_record::pyunicode;
 use mentis_record::{Flow, Param, ReadClass, ReadScope, RecordError, RecordReader};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -33,11 +33,19 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::worker_reads::{Read, python_text};
 
+mod folded;
 mod links;
 mod read;
+mod search;
 
 /// What this door may answer. Anything else forwards.
-pub const MOVED: [&str; 4] = ["sources", "source_history", "source_links", "read_source"];
+pub const MOVED: [&str; 5] = [
+    "sources",
+    "source_history",
+    "source_links",
+    "read_source",
+    "search_sources",
+];
 
 /// `reading.LIST`: a bounded listing, like every other worker read.
 const LIST: i128 = 200;
@@ -57,13 +65,14 @@ const ADMISSIONS: &str = "SELECT id, body FROM entry INDEXED BY idx_entry_admiss
     AND json_extract(body, '$.source') = ?1 ORDER BY seq";
 
 /// Every statement this door runs, for `tests/door_query_plans.rs`.
-pub const STATEMENTS: [&str; 6] = [
+pub const STATEMENTS: [&str; 7] = [
     DECLARATIONS,
     REVISIONS,
     ADMISSIONS,
     links::SWEEPS,
     read::STATEMENTS[0],
     read::STATEMENTS[1],
+    search::STATEMENTS[0],
 ];
 
 /// Why this door doesn't answer: Python answers one, and nothing has been said.
@@ -109,10 +118,43 @@ pub fn read(
             "source_history" => source_history(args, record),
             "source_links" => links::source_links(args, record),
             "read_source" => read::read_source(args, record, window.root()),
+            "search_sources" => search::search_sources(args, record, window.root(), search::BUDGET),
             _ => Err(Forward::Case),
         },
         |answered| matches!(answered, Err(Forward::Pressure)),
     );
+    spoken(answered)
+}
+
+/// `search_sources` over slices of at most `budget` bytes, for the parity test: the agent door
+/// always asks for [`read`]'s own bound.
+pub fn search_within(
+    args: &Map<String, Value>,
+    record: &dyn RecordReader,
+    window: &Window,
+    budget: u64,
+) -> Read {
+    spoken(search::search_sources(args, record, window.root(), budget))
+}
+
+/// Signs continuations with a given key, before this process has signed one: for the parity test.
+pub fn sign_searches_with(key: [u8; 32]) -> bool {
+    search::set_key(key)
+}
+
+/// This build's folding over the given ranges of characters: one digest of each folded form,
+/// alone and after a letter, and the characters that join the one before them. For the parity
+/// test.
+pub fn folds_as(ranges: &[(u32, u32)]) -> (String, Vec<u32>) {
+    folded::table(ranges)
+}
+
+/// The `pdf-text` identity a search looks for before any host has answered.
+pub fn pinned_pdf_identity() -> String {
+    search::current_pdf()
+}
+
+fn spoken(answered: Answered) -> Read {
     match answered {
         Ok(body) => Read::Body(body),
         Err(Forward::Case) => Read::NotOwned,
@@ -164,9 +206,37 @@ fn type_name(value: &Value) -> Result<&'static str, Stop> {
     }
 }
 
-/// `repr(text)`, or a forward where its words aren't sure (`mentis_record::pyjson::repr`).
-fn repr(text: &str) -> Result<String, Stop> {
-    pyjson::repr(text).ok_or(Stop::Forward)
+/// `repr(text)`, on Python's Unicode (15.0): printable characters as they are, the rest escaped.
+fn repr(text: &str) -> String {
+    let quote = if text.contains('\'') && !text.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push(quote);
+    for c in text.chars() {
+        match c {
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            c if c == '\\' || c == quote => {
+                out.push('\\');
+                out.push(c);
+            }
+            c if pyunicode::isprintable(c) => out.push(c),
+            c => {
+                let point = u32::from(c);
+                out.push_str(&match point {
+                    0..=0xff => format!("\\x{point:02x}"),
+                    0x100..=0xffff => format!("\\u{point:04x}"),
+                    _ => format!("\\U{point:08x}"),
+                });
+            }
+        }
+    }
+    out.push(quote);
+    out
 }
 
 /// `worker.py`'s `_text`: stripped text, or nothing for absent, null and blank. `allow` is given
@@ -185,7 +255,7 @@ fn text_arg(
         Some(other) => {
             return Err(Stop::Say(format!(
                 "{op}'s {} is text, not {}",
-                repr(key)?,
+                repr(key),
                 type_name(other)?
             )));
         }
@@ -195,7 +265,7 @@ fn text_arg(
             Err(Stop::Say(format!(
                 "{op} needs {}: name the collection and the path inside it, as `sources` \
                  reports them",
-                repr(key)?
+                repr(key)
             )))
         } else {
             Ok(None)
@@ -211,12 +281,12 @@ fn text_arg(
         let shown = allow
             .iter()
             .map(|one| repr(one))
-            .collect::<Result<Vec<_>, _>>()?
+            .collect::<Vec<_>>()
             .join(", ");
         return Err(Stop::Say(format!(
             "{op}'s {} is one of [{shown}], not {}",
-            repr(key)?,
-            repr(&text)?
+            repr(key),
+            repr(&text)
         )));
     }
     Ok(Some(text))
@@ -236,7 +306,7 @@ fn count_arg(op: &str, args: &Map<String, Value>, key: &str) -> Result<i128, Sto
         Value::Bool(_) => {
             return Err(Stop::Say(format!(
                 "{op}'s {} is a whole number, not bool",
-                named()?
+                named()
             )));
         }
         Value::Number(number) => match number.as_i64().map(i128::from) {
@@ -247,7 +317,7 @@ fn count_arg(op: &str, args: &Map<String, Value>, key: &str) -> Result<i128, Sto
                 None if type_name(got)? == "float" => {
                     return Err(Stop::Say(format!(
                         "{op}'s {} is a whole number, not float",
-                        named()?
+                        named()
                     )));
                 }
                 None => return Err(Stop::Forward),
@@ -263,8 +333,8 @@ fn count_arg(op: &str, args: &Map<String, Value>, key: &str) -> Result<i128, Sto
             python::PythonInt::NotInt => {
                 return Err(Stop::Say(format!(
                     "{op}'s {} is a whole number, not {}",
-                    named()?,
-                    repr(text)?
+                    named(),
+                    repr(text)
                 )));
             }
             python::PythonInt::Unsure => return Err(Stop::Forward),
@@ -272,7 +342,7 @@ fn count_arg(op: &str, args: &Map<String, Value>, key: &str) -> Result<i128, Sto
         other => {
             return Err(Stop::Say(format!(
                 "{op}'s {} is a whole number, not {}",
-                named()?,
+                named(),
                 type_name(other)?
             )));
         }
@@ -280,7 +350,7 @@ fn count_arg(op: &str, args: &Map<String, Value>, key: &str) -> Result<i128, Sto
     if value < 0 {
         return Err(Stop::Say(format!(
             "{op}'s {} cannot be negative ({value})",
-            named()?
+            named()
         )));
     }
     Ok(value)
@@ -742,7 +812,7 @@ fn the_collection(
     }
     if hits.len() != 1 {
         let named = hits.len();
-        let shown = repr(given).map_err(|_| Forward::Case)?;
+        let shown = repr(given);
         return Ok(Err(format!(
             "{shown} names {named} collections; give its id (col-...)"
         )));

@@ -15,7 +15,9 @@ use std::time::{Duration, Instant};
 
 use mentis_ops::window::Window;
 use mentis_record::{Brain, BrainOpener, RecordReader};
-use mentis_server::source_reads::{MOVED, read};
+use mentis_server::source_reads::{
+    MOVED, folds_as, pinned_pdf_identity, read, search_within, sign_searches_with,
+};
 use mentis_server::worker_reads::Read;
 use serde_json::Value;
 
@@ -44,6 +46,8 @@ struct World {
     brain: PathBuf,
     window: Window,
     cases: Vec<Value>,
+    /// Python's whole answer, for what is not a case.
+    said: Value,
 }
 
 fn world(bad: bool) -> &'static World {
@@ -62,14 +66,13 @@ fn world(bad: bool) -> &'static World {
         let dist = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-dist"));
         std::fs::create_dir_all(&dist).unwrap();
         let window = Window::new(&brain, &dist);
-        let cases = serde_json::from_str::<Value>(&answers).unwrap()["cases"]
-            .as_array()
-            .unwrap()
-            .clone();
+        let said = serde_json::from_str::<Value>(&answers).unwrap();
+        let cases = said["cases"].as_array().unwrap().clone();
         World {
             brain,
             window,
             cases,
+            said,
         }
     })
 }
@@ -119,6 +122,26 @@ const NEEDLES: &[&str] = &[
     "there is no text to read",
     "`extraction` is an extractor id",
     "is not registered here",
+    "\"exhaustive\": true",
+    "PARTIAL, not exhaustive",
+    "complete: every one of the ",
+    "\"over_excerpt\": 1",
+    "\"unit\": \"codepoint\", \"offset\": ",
+    "\"unreadable_files\": [{",
+    "\"over_slice_files\": [{",
+    "\"embeds_in_excerpt\": [{",
+    "\"view\": \"image\"",
+    "\"view\": \"other\"",
+    "the record changed since this search began",
+    "a scope revision in ",
+    "new observations in ",
+    "declared since: ",
+    "belongs to a search for another phrase",
+    "belongs to a search of every collection",
+    "pass the `continuation` of the last answer",
+    "a phrase is at most 500 characters",
+    "search_sources needs `q`",
+    "\\u00df",
 ];
 
 /// Every case of one world: Python's bytes, or a forward. Returns (answered, by_the_door, raised).
@@ -133,7 +156,11 @@ fn compare(world: &World, reader: &dyn RecordReader, label: &str) -> (u32, u32, 
         let args = case["args"].as_object().unwrap();
         let must_forward = case["forward"].as_bool().unwrap();
         let body = case.get("body").and_then(Value::as_str);
-        match read(op, args, reader, &world.window) {
+        let got = match case.get("budget").and_then(Value::as_u64) {
+            Some(budget) => search_within(args, reader, &world.window, budget),
+            None => read(op, args, reader, &world.window),
+        };
+        match got {
             Read::Body(got) => {
                 let got = String::from_utf8(got).expect("an answer is UTF-8");
                 if must_forward {
@@ -186,7 +213,18 @@ fn compare(world: &World, reader: &dyn RecordReader, label: &str) -> (u32, u32, 
 
 #[test]
 fn sources_is_python_s_bytes_or_forwarded() {
+    // Continuations are signed as the oracle signs them.
+    let mut key = [0u8; 32];
+    for (at, byte) in key.iter_mut().enumerate() {
+        *byte = at as u8;
+    }
+    assert!(sign_searches_with(key), "nothing was signed before");
     let good = world(false);
+    assert_eq!(
+        good.said["pdf"].as_str(),
+        Some(pinned_pdf_identity().as_str()),
+        "the pinned pdf-text identity is the oracle's"
+    );
     let reader = Brain::open(&good.brain).unwrap();
     let (answered, _, _) = compare(good, &reader, "clean seed");
     assert!(answered > 20, "too little answered: {answered}");
@@ -263,11 +301,80 @@ fn a_collection_s_reads_are_independent_of_tenfold_unrelated_history() {
     }
 }
 
+/// Every character the oracle's Unicode assigns folds to the same text, alone and after a
+/// letter, and joins the one before it where the oracle says so.
+#[test]
+fn folding_is_the_oracle_s_over_every_assigned_character() {
+    let table = &world(false).said["unicode"];
+    let assigned: Vec<(u32, u32)> = serde_json::from_value(table["assigned"].clone()).unwrap();
+    let (folded, joins) = folds_as(&assigned);
+    let theirs: Vec<u32> = table["joins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n.as_u64().unwrap() as u32)
+        .collect();
+    assert_eq!(joins, theirs);
+    assert_eq!(Some(folded.as_str()), table["folded"].as_str());
+}
+
+/// With no capability host and no stored key, an extraction is "unavailable": said so by both
+/// reads, never a failure, and nothing is written for it.
+#[test]
+fn without_the_optional_host_an_extraction_is_unavailable_not_a_failure() {
+    assert!(
+        std::env::var_os("MENTIS_CAPABILITY_HOST").is_none(),
+        "this test is of a machine with no capability host"
+    );
+    let brain = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "source-no-host");
+    side("change", &brain);
+    std::fs::remove_dir_all(brain.join("derived").join("extractions")).unwrap();
+    let dist = Path::new(env!("CARGO_TARGET_TMPDIR")).join("source-no-host-dist");
+    std::fs::create_dir_all(&dist).unwrap();
+    let window = Window::new(&brain, &dist);
+    let record = Brain::open(&brain).unwrap();
+    let ask = |op: &str, args: Value| {
+        let Read::Body(body) = read(op, args.as_object().unwrap(), &record, &window) else {
+            panic!("{op} {args} was not answered");
+        };
+        serde_json::from_slice::<Value>(&body).unwrap()
+    };
+    let id = pinned_pdf_identity();
+    let page = ask(
+        "read_source",
+        serde_json::json!({"collection": "col-pdf", "path": "two.pdf", "extraction": id}),
+    );
+    assert_eq!(page["refused"], true);
+    let why = page["why_not"].as_str().unwrap();
+    assert!(
+        why.contains("is not reproducible here: the optional capability host is not configured"),
+        "{why}"
+    );
+    let found = ask(
+        "search_sources",
+        serde_json::json!({"q": "page", "collection": "col-pdf"}),
+    );
+    assert_eq!(found["hits"], serde_json::json!([]));
+    assert_eq!(
+        found["not_searched"]["extraction"],
+        serde_json::json!({"unavailable": {"application/pdf": 3}})
+    );
+    assert_eq!(found["coverage"]["complete"], true);
+    assert_eq!(found["coverage"]["exhaustive"], false);
+    assert!(!brain.join("derived").join("extractions").exists());
+}
+
 /// The door claims only what it answers.
 #[test]
 fn moved_is_what_this_door_answers() {
     assert_eq!(
         MOVED,
-        ["sources", "source_history", "source_links", "read_source"]
+        [
+            "sources",
+            "source_history",
+            "source_links",
+            "read_source",
+            "search_sources"
+        ]
     );
 }

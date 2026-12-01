@@ -12,6 +12,7 @@ The Rust side answers each case with `source_reads::read` and compares bytes, or
 forwarded. Cases in `forward` are ones the door has to hand on whatever Python makes of them.
 """
 
+import hashlib
 import json
 import pathlib
 import sys
@@ -115,6 +116,8 @@ def change(brain):
     ], scope={"include": ["*"], "exclude": [], "options": {"ref": "main", "commits": 10}})
 
     _more_for_links_and_reads(corpus, cv, owner, present, sweep)
+
+    _for_search(corpus, cv, owner, present, sweep)
 
     # Two collections of one name; one named by another's id.
     _declare(cv, owner, "col-twin-a", "Twin", "filesystem", ["*"], [])
@@ -353,6 +356,178 @@ def _more_cases(corpus, answerable, forwarded):
     forwarded("read_source", {"ref": index, "extraction": "pdf-text@9+0123456789ab"})
 
 
+def _for_search(corpus, cv, owner, present, sweep):
+    """Text whose folding changes lengths, matches too long to quote, long lines, and embeds."""
+    _declare(cv, owner, "col-words", "Ä words", "filesystem", ["*"], [])
+    picture = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8
+    note = (
+        "# Needle notes\n"
+        "![a needle](img/pin.png) and ![[Needle Sheet|alias#part]] here\n"
+        "![gone](img/gone.png \"a title\") ![far](../out.png) ![<spaced>](<img/a b.png>)\n"
+        "[a needle link](other.md) [[plain link]]\n"
+        "```\n![fenced needle](img/pin.png)\n```\n"
+        "~~~\n![also fenced](img/pin.png)\n~~~\n"
+        "![unrecorded](img/other.png) ![\\] odd](img/pdf.pdf 'q') needle\n"
+    ).encode("utf-8")
+
+    def embed(authored, resolved, syntax="inline", resolution="in-collection"):
+        return {"rel": "embeds", "syntax": syntax, "authored": authored,
+                "resolution": resolution, "resolved": resolved}
+
+    sweep("col-words", "filesystem", [
+        present("note.md", note, relations=[
+            embed("img/pin.png", "img/pin.png"),
+            embed("Needle Sheet", None, "wiki", "not-resolved"),
+            embed("img/gone.png", "img/gone.png"),
+            embed("../out.png", None, resolution="outside-collection"),
+            embed("<img/a b.png>", "img/a b.png"),
+            embed("img/pdf.pdf", "img/pdf.pdf"),
+        ]),
+        present("img/pin.png", picture, payload_type="image/png", text=False),
+        present("img/pdf.pdf", b"%PDF-1.4 embedded", payload_type="application/x-other",
+                text=False),
+        present("img/a b.png", b"not a picture", payload_type="image/png", text=False),
+        present("folds.txt", (
+            "Straße STRASSE strasse ﬁn FIN fin\n"
+            "café CAFÉ café éé ẞ ssss\n"
+            "İstanbul Σίσυφος "
+            "각 각 Å Å Å\n"
+            "́leading mark, then taiĺ\n"
+        ).encode("utf-8")),
+        present("many.txt", ("needle line %d\n" * 9 % tuple(range(9))).encode("utf-8")),
+        present("long-line.txt", ("x" * 5000 + " needle " + "y" * 5000 + "\n"
+                                  + "é" * 3000 + "needle" + "ü" * 3000).encode("utf-8")),
+        present("stacked.txt", ("a" + "́" * 2500 + " needle a\n").encode("utf-8")),
+        present("spaced.txt", b"before\t\t  \x0c needle \r\n   after\n\n\n\n\nfar away\n"),
+    ], scope={"include": ["*"], "exclude": []})
+
+
+def _search_cases(corpus, cv, surface, owner, cases):
+    """`search_sources`: whole answers, pages, bounded slices and their continuations."""
+    from mentis.sources import search
+
+    defaults = search.search.__kwdefaults__
+    whole = defaults["budget"]
+
+    def ask(args, budget=None):
+        defaults["budget"] = budget or whole
+        case = {"op": "search_sources", "args": args, "forward": False}
+        if budget:
+            case["budget"] = budget
+        got = _ask(surface, "search_sources", args)
+        case.update(got)
+        cases.append(case)
+        defaults["budget"] = whole
+        return json.loads(got["body"]) if "body" in got else {}
+
+    def walk(args, budget, most=40):
+        token, seen = None, []
+        for _ in range(most):
+            got = ask(dict(args, **({"continuation": token} if token else {})), budget)
+            if got.get("next_offset") is not None:
+                ask(dict(args, offset=got["next_offset"],
+                         **({"continuation": token} if token else {})), budget)
+            token = got.get("continuation")
+            if not token:
+                return seen
+            seen.append(token)
+        return seen
+
+    # A token taken before the record moved, for each way it can move.
+    stale = []
+    for scope in (None, "col-twin-a"):
+        defaults["budget"] = 40
+        args = {"q": "needle", **({"collection": scope} if scope else {})}
+        first = worker._result(surface, "search_sources", args) if not scope else None
+        if first:
+            stale.append((args, first["continuation"]))
+        defaults["budget"] = whole
+    record_revision(corpus, cv, "col-words", include=["*", "**"], exclude=[], by=owner)
+    _declare(cv, owner, "col-late", "Late", "filesystem", ["*"], [])
+    digest, _ = held.put(corpus.root, b"late needle\n")
+    apply(corpus, cv, source=source_id("filesystem", "col-twin-a"), collection="col-twin-a",
+          connector="filesystem",
+          observations=[{"object": "late.md", "state": "present", "retention": "held",
+                         "digest": digest, "size": 12, "payload_type": "text/plain",
+                         "encoding": {"text": True}, "relations": []}],
+          examined=lambda o: True, withheld=set(), scope={"include": ["*"], "exclude": []},
+          act_detail={}, actor=owner, observed_at=AT)
+    items = latest(corpus, source_id("filesystem", "col-pages"))
+    artifacts.purge(corpus, cv, items["empty.txt"]["id"], by=owner, because="gone too")
+    for args, token in stale:
+        ask(dict(args, continuation=token), 40)
+
+    for q in ("needle", "NEEDLE", " needle ", "alpha", "body", "café", "CAFÉ", "e",
+              "ss", "s", "ß", "straße", "fi", "ﬁ", "f", "istanbul", "i̇",
+              "σ", "각", "ᄀ", "å", "a", "́", "mark", "tail", "Page",
+              "page", "€", "one,", "older", "commit", "shared", "z", "zzzz-nowhere",
+              "# index", "needle line 3", "y y", "x", "üneedle", "\n", "far away"):
+        if q.strip():
+            ask({"q": q})
+    for collection in ("col-words", "Ä words", "col-docs", "col-pdf", "col-pages",
+                       "col-git", "col-empty", "col-db", "Twin", "nope"):
+        ask({"q": "needle", "collection": collection})
+        ask({"q": "e", "collection": collection})
+    for offset, limit in ((0, 1), (1, 1), (2, 2), (0, 3), (5, 5), (0, 100), (0, 1000), (0, 0),
+                          (500, 5), ("3", "2")):
+        ask({"q": "needle", "offset": offset, "limit": limit})
+        ask({"q": "e", "offset": offset, "limit": limit})
+    tokens = []
+    for budget in (1, 40, 200, 11000, 17000, 40000):
+        tokens += walk({"q": "needle"}, budget)
+    tokens += walk({"q": "page", "collection": "col-pdf"}, 40)
+    walk({"q": "e", "collection": "col-words", "limit": 4}, 300)
+    walk({"q": "alpha", "collection": "Pages"}, 100000)
+    token = tokens[0]
+    ask({"q": "other", "continuation": token}, 40)
+    ask({"q": "NEEDLE", "continuation": token}, 40)
+    ask({"q": "needle", "collection": "col-words", "continuation": token}, 40)
+    ask({"q": "needle", "continuation": " " + token + " "}, 40)
+    ask({"q": "needle", "continuation": "nonsense"})
+    ask({"q": "needle", "continuation": "srch2.abc"})
+    ask({"q": "needle", "continuation": " "})
+
+    for args in ({}, {"q": None}, {"q": ""}, {"q": "   "}, {"q": 5}, {"q": ["x"]},
+                 {"q": "x" * 501}, {"q": " " + "x" * 500 + " "}, {"q": "x", "collection": 5},
+                 {"q": "x", "offset": -1}, {"q": "x", "limit": 1.5}, {"q": "x", "limit": "y"},
+                 {"q": "x", "continuation": 7}, {"q": 5, "offset": -1},
+                 {"q": "x", "continuation": "bad", "collection": "nope"}):
+        ask(args)
+
+    # Not this process's token: it may be Python's, so it is handed on.
+    other = token[:-4] + ("AAAA" if not token.endswith("AAAA") else "BBBB")
+    for continuation in (other, "srch1.", "srch1.!!!", "srch1.e30"):
+        cases.append({"op": "search_sources", "args": {"q": "needle", "continuation":
+                      continuation}, "forward": True, "body": ""})
+    cases.append({"op": "search_sources", "args": {"q": "\U00010d50"}, "forward": False,
+                  "body": _ask(surface, "search_sources", {"q": "\U00010d50"}).get("body")})
+
+
+def _fold_table():
+    """Every character Python's Unicode assigns: its folded form and whether it may join the one
+    before it, as one digest each, for the Rust side to compute again."""
+    import unicodedata
+    from mentis.sources import search
+
+    folded, joins, ranges = hashlib.sha256(), [], []
+    joined = search._joins()
+    for cp in range(0x110000):
+        if 0xD800 <= cp <= 0xDFFF:
+            continue
+        c = chr(cp)
+        if unicodedata.category(c) == "Cn":
+            continue
+        if ranges and ranges[-1][1] == cp - 1:
+            ranges[-1][1] = cp
+        else:
+            ranges.append([cp, cp])
+        folded.update(search.fold(c).encode("utf-8") + b"\0")
+        folded.update(search.fold("a" + c).encode("utf-8") + b"\0")
+        if c in joined:
+            joins.append(cp)
+    return {"folded": folded.hexdigest(), "joins": joins, "assigned": ranges}
+
+
 def change_bad(brain):
     """What the record can hold that Python's reads raise on: this door must forward, never answer."""
     change(brain)
@@ -428,6 +603,12 @@ def wire(brain, bad=False):
     corpus, cv = python_side._open(brain)
     surface = worker.Surface(brain, corpus=corpus)
     worker.time.time = lambda: AT
+    searched = []
+    if not bad:
+        from mentis.sources import search
+        search._AUTH_KEY = bytes(range(32))
+        owner = cv.resolve_participant("@r1-owner")
+        _search_cases(corpus, cv, surface, owner, searched)
 
     cases = []  # (op, args, must the door forward whatever Python says?)
 
@@ -484,8 +665,9 @@ def wire(brain, bad=False):
         # Python's answer to these is its own: this door forwards.
         # A `q` newer than Python's tables is a case only where it is lowered: in a collection.
         forwarded("sources", {"limit": "9" * 39}, {"offset": "9" * 39}, {"offset": 9e18},
-                  {"collection": "col-docs", "q": "\U00010d50"}, {"collection": "café"})
-        answerable("sources", {"collection": "it's"}, {"q": "\U00010d50"})
+                  {"collection": "col-docs", "q": "\U00010d50"})
+        answerable("sources", {"collection": "it's"}, {"q": "\U00010d50"},
+                   {"collection": "café"}, {"collection": "a\tb\u200b\u00a0\U000e0001'\""})
 
     if not bad:
         _more_cases(corpus, answerable, forwarded)
@@ -495,7 +677,14 @@ def wire(brain, bad=False):
         case = {"op": op, "args": args, "forward": forward}
         case.update(_ask(surface, op, args))
         out.append(case)
-    print(json.dumps({"at": AT, "cases": out}))
+    out += searched
+    extra = {}
+    if not bad:
+        from mentis.sources import extract as X
+        from mentis.sources.extract import config
+        config.load()
+        extra = {"pdf": X.current("pdf-text").id, "unicode": _fold_table()}
+    print(json.dumps({"at": AT, "cases": out, **extra}))
     corpus.close()
 
 
