@@ -77,7 +77,7 @@ pub const MAGNET_SERVED: [&str; 6] = [
 /// The ops this module answers for a hand-started session (`manual-session`) too, with the
 /// session's annotations on every act (`_session_annotations`).
 /// (`request_input` is not among them: `permitted` gives a session no wait of its own.)
-pub const SESSION_SERVED: [&str; 19] = [
+pub const SESSION_SERVED: [&str; 20] = [
     "record_discovered_work",
     "contribute",
     "record_material",
@@ -97,6 +97,7 @@ pub const SESSION_SERVED: [&str; 19] = [
     "anchor",
     "react",
     "deep_dive",
+    "delegate",
 ];
 
 /// The ops whose admission the owner's later word can change (`ORGANISES`): the door doesn't

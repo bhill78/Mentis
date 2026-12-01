@@ -8,8 +8,9 @@
 //! reports judges them (`resolve_runtime`, `_named_runtime_lacks`, `runtime_judge`), read from
 //! the catalogues the door hands a second job when the first asks (`turns::NEEDS_OFFERS`).
 //! Everything this port does not read is decided before anything is written and forwards, so
-//! Python answers it whole: a hand-started session, picked-up discovered work, and an unseen
-//! follow-up of the owner's whose request Fluid routed.
+//! Python answers it whole: an unseen follow-up of the owner's whose request Fluid routed. A
+//! hand-started session delegates under a request it recorded (`under`), its acts annotated as
+//! the session's (`turns::SESSION_SERVED`).
 //!
 //! One keyed transaction: the Participant's place in the Conversation, the Turn, the child
 //! request and the `work-delegated` act. The door is handed the child's dispatch and starts it.
@@ -65,20 +66,38 @@ const DIFFICULTIES: [&str; 6] = [
 ];
 const TIERS: [&str; 3] = ["economy", "coding", "frontier"];
 
-/// The arguments this port does not read at all: each forwards, before anything is read.
-const FORWARDED: [(&str, &str); 0] = [];
-
 /// `_where(asked)`: the Conversation this run was dispatched into, or one it opened itself under
 /// this request; `Err` with the place refusal Python words otherwise. A grant naming no
 /// Conversation forwards.
 fn where_(
     rec: &mut Rec<'_, '_>,
     w: &crate::turns::Who,
+    grant: &Grant,
     asked: Option<&str>,
     parent: &str,
 ) -> R<Result<String, Answer>> {
+    let session = grant.scope == crate::session_grant::SESSION_SCOPE;
     let Some(here) = w.here.clone().filter(|h| !h.is_empty()) else {
-        return fwd("a grant naming no Conversation");
+        if !session {
+            return fwd("a grant naming no Conversation");
+        }
+        if asked.is_some_and(|a| !a.is_empty()) {
+            return fwd("a session naming a Conversation with none of its own");
+        }
+        // `_somewhere`: a session has no Conversation of its own.
+        return Ok(Err(crate::leases::structured_with_message(
+            "delegate",
+            "place",
+            "this session carries no request and so has no Conversation of its own".into(),
+            vec![
+                "open_conversation(name), then name it in `conversation`".into(),
+                "pass `under=<a request you recorded>` to act in its Conversation".into(),
+            ],
+            None,
+            "this session carries no request and so has no Conversation of its own: open one \
+             with `open_conversation` and name it"
+                .into(),
+        )));
     };
     let Some(asked) = asked.filter(|a| !a.is_empty() && *a != here) else {
         return Ok(Ok(here));
@@ -89,7 +108,17 @@ fn where_(
             "{quoted} is not a Conversation in this record"
         ))));
     }
-    let opened = rec.children(parent)?.into_iter().any(|a| {
+    // What this execution opened: under its request, or for a session (which carries no request
+    // of its own) by its own execution.
+    let opened_by = if session {
+        match grant.execution.as_deref().filter(|e| !e.is_empty()) {
+            Some(execution) => rec.of_execution(execution)?,
+            None => Vec::new(),
+        }
+    } else {
+        rec.children(parent)?
+    };
+    let opened = opened_by.into_iter().any(|a| {
         a.is("conversation-opened") && a.conversation.as_deref() == Some(asked)
     });
     if !opened {
@@ -124,43 +153,14 @@ fn where_(
 fn where_quietly(
     rec: &mut Rec<'_, '_>,
     w: &crate::turns::Who,
+    grant: &Grant,
     asked: Option<&str>,
     parent: &str,
 ) -> R<Option<String>> {
     if w.here.as_deref().is_none_or(str::is_empty) {
         return Ok(None);
     }
-    Ok(where_(rec, w, asked, parent)?.ok())
-}
-
-/// `_child_conversation(None)`: the Conversation the child will run in, asked as the write asks
-/// it (`_where(args["conversation"])`), or `None` where that write would refuse (its words are the
-/// write's to give, later).
-fn child_conversation(
-    rec: &mut Rec<'_, '_>,
-    w: &crate::turns::Who,
-    args: &Py,
-    parent: &str,
-) -> R<Option<String>> {
-    let Some(here) = w.here.clone().filter(|h| !h.is_empty()) else {
-        return Ok(None);
-    };
-    let asked = match args.get("conversation") {
-        None => return Ok(Some(here)),
-        Some(v) if !v.truthy() => return Ok(Some(here)),
-        Some(Py::Str(asked)) => asked.clone(),
-        Some(_) => return Ok(None),
-    };
-    if asked == here {
-        return Ok(Some(here));
-    }
-    if !crate::session_work::is_kind(rec, &asked, "conversation")? {
-        return Ok(None);
-    }
-    let opened = rec.children(parent)?.into_iter().any(|a| {
-        a.is("conversation-opened") && a.conversation.as_deref() == Some(&asked)
-    });
-    Ok(opened.then_some(asked))
+    Ok(where_(rec, w, grant, asked, parent)?.ok())
 }
 
 /// The runtime, model and effort a delegation names (`constraints`).
@@ -566,15 +566,44 @@ pub(crate) fn delegate(
     if !admitted(rec, grant, "delegate")? {
         return fwd("delegate not admitted by the authority in force");
     }
-    if grant.scope == crate::session_grant::SESSION_SCOPE {
-        return fwd("a hand-started session's delegation");
-    }
-    for (name, what) in FORWARDED {
-        if args.get(name).is_some_and(|v| *v != Py::None) {
-            return fwd(what);
+    let mut w = who(grant)?;
+    // A HAND-STARTED SESSION DELEGATES ONLY UNDER A REQUEST IT RECORDED, which supplies both
+    // parent and place (`under`); a dispatched run's carried work is the one it was dispatched
+    // with, and `under` is refused (`_operation`'s preamble, before anything is read).
+    let session = grant.scope == crate::session_grant::SESSION_SCOPE;
+    if session {
+        match crate::session_work::carried(rec, args, "delegate", &w.actor)? {
+            Err(refused) => return Ok(refused),
+            Ok(None) => {
+                return Ok(structured(
+                    "delegate",
+                    "coordination",
+                    "delegate coordinates work, and a hand-started session coordinates only under \
+                     a request it recorded; this call names none in `under`"
+                        .into(),
+                    vec![
+                        "record_request(conversation, text, authorized_by) for the work you were \
+                         asked to do, then call delegate(..., under=<its expectation>)"
+                            .into(),
+                        "contribute(kind=\"proposed-work\", text) to propose the work to the owner \
+                         instead"
+                            .into(),
+                    ],
+                    Some(
+                        "the owner, by asking for the work (a recorded request carries \
+                         `coordinate` for this session)"
+                            .into(),
+                    ),
+                ));
+            }
+            Ok(Some((parent, conversation))) => {
+                w.parent = Some(parent);
+                w.here = conversation;
+            }
         }
+    } else if let Some(refused) = crate::artifacts::under_refused(args, "delegate")? {
+        return Ok(refused);
     }
-    let w = who(grant)?;
     let (target, work) = (stripped(args, "participant")?, stripped(args, "work")?);
     if target.is_empty() || work.is_empty() {
         return Ok(plain_refusal(
@@ -603,7 +632,11 @@ pub(crate) fn delegate(
     // delegated, and asking again proceeds (`_show_follow_ups`). Marked seen with the op key, in
     // one transaction.
     let execution = grant.execution.clone().unwrap_or_default();
-    let unseen = crate::mars::recovery::unseen_follow_ups(rec, &asked, &execution)?;
+    let unseen = if session {
+        Vec::new()
+    } else {
+        crate::mars::recovery::unseen_follow_ups(rec, &asked, &execution)?
+    };
     if !unseen.is_empty() {
         let mut body = crate::turns::show_follow_ups(
             rec,
@@ -1536,10 +1569,17 @@ pub(crate) fn delegate(
             .map_err(crate::artifacts::Stop::Write)?;
     let child_conversation = match &picked {
         Some(picked) => match rec.expectation(Some(picked))? {
-            Some(exp) => where_quietly(rec, &w, exp.conversation.as_deref(), &parent)?,
+            Some(exp) => where_quietly(rec, &w, grant, exp.conversation.as_deref(), &parent)?,
             None => None,
         },
-        None => child_conversation(rec, &w, args, &parent)?,
+        None => {
+            let asked = match args.get("conversation") {
+                Some(Py::Str(asked)) => Some(asked.clone()),
+                Some(v) if v.truthy() => return fwd("a Conversation named by something that isn't an id"),
+                _ => None,
+            };
+            where_quietly(rec, &w, grant, asked.as_deref(), &parent)?
+        }
     };
     let named_governed: Vec<String> = governed.clone().unwrap_or_default();
     let mut judged_requires = requires.clone();
@@ -1740,7 +1780,7 @@ pub(crate) fn delegate(
                  once the work it was found under is finished"
             )));
         }
-        let conversation = match where_(rec, &w, exp.conversation.as_deref(), &parent)? {
+        let conversation = match where_(rec, &w, grant, exp.conversation.as_deref(), &parent)? {
             Ok(conversation) => conversation,
             Err(refused) => return Ok(refused),
         };
@@ -1909,7 +1949,7 @@ pub(crate) fn delegate(
         Some(Py::Str(asked)) => Some(asked.clone()),
         Some(_) => return fwd("a Conversation named by something that isn't an id"),
     };
-    let conversation = match where_(rec, &w, asked_conversation.as_deref(), &parent)? {
+    let conversation = match where_(rec, &w, grant, asked_conversation.as_deref(), &parent)? {
         Ok(conversation) => conversation,
         Err(refused) => return Ok(refused),
     };

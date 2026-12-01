@@ -369,8 +369,38 @@ fn a_delegation_s_runtime_model_and_effort_are_python_s() {
         steps.push(json!({"grant": g, "op": "delegate", "args": args,
                           "at": T0 + n as f64, "ids": ids, "catalogue": ok}));
     }
-    let picked_once = steps.len() - 2;
-    // (The full pick-up is the one before the last: the last finds it carried.)
+    // A hand-started session delegates only under a request it recorded, which is its parent and
+    // place; a dispatched run's `under` is refused.
+    let session = json!({"participant": ids["session"], "instance": "E-sess-dl", "runtime": "claude",
+        "scope": "manual-session", "operations": null, "expectation": null, "conversation": null,
+        "host": null, "delivered": []});
+    let under = |what: &Value, extra: Value| {
+        let mut args = json!({"participant": builder, "work": "a piece of the session's work",
+                              "under": what});
+        for (k, v) in extra.as_object().unwrap() {
+            args[k] = v.clone();
+        }
+        args
+    };
+    let sessions: Vec<(Value, Value)> = vec![
+        (session.clone(), json!({"participant": builder, "work": "no request named"})),
+        (session.clone(), under(&ids["s_other"], json!({}))),
+        (session.clone(), under(&ids["s_parked"], json!({}))),
+        (session.clone(), under(&ids["s_req"], json!({"conversation": ids["c2"]}))),
+        (session.clone(), under(&ids["s_req"], json!({}))),
+        (session.clone(), under(&ids["s_req"], json!({"runtime": "codex", "authorized_by": "owner"}))),
+        (handing.clone(), under(&ids["s_req"], json!({}))),
+    ];
+    for (g, args) in sessions {
+        let n = steps.len();
+        let mut args = args;
+        args["op_key"] = json!(format!("sd-{n}"));
+        let ids: Vec<String> = (0..24).map(|j| format!("opr-{n:04}{j:02}e5e5e5")).collect();
+        steps.push(json!({"grant": g, "op": "delegate", "args": args,
+                          "at": T0 + n as f64, "ids": ids, "catalogue": ok}));
+    }
+    let picked_once = steps.len() - 2 - 7;
+    // (The full pick-up is the one before the last pick-up: the last finds it carried.)
     let mut resent = steps[picked_once].clone();
     resent["at"] = json!(T0 + 6000.0);
     steps.push(resent);
