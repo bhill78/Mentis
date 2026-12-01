@@ -69,7 +69,7 @@ Status has three meanings:
 | `deep_dive` | Rust-owned | `conversation_interactions`; child conversation opener linked to anchor with opening turn and causal acts. |
 | `attach_follow_up` | Rust-owned | `follow_ups`; hands follow-up requests to open work and claims its resumption natively (`resumption::claim`); the door starts the resumed work. A follow-up carrying a Permission Mode still forwards (`consent._after_set`). |
 | `resume_intake` | Rust-owned | `resume_intake`; a coordinating run carries requests intake could not assign (one, or `"all"`), as themselves: the resumption, the requester's assignment naming it, the request's authority, and its dispatch for the door. A hand-started session resumes under a request it recorded (`under`), with `coordinate` on its grant (2026-12-01). Managed (routed or Magnet) requests forward. |
-| `respond` | Rust-owned | `respond`; claims and written choices are native (2026-11-30). `results` are kept with a claim. Several plain text parts are native (2026-12-01). Close approval-with-claim and parts other than text (artifact, Turn, object, anchor). |
+| `respond` | Rust-owned | `respond`; claims and written choices are native (2026-11-30). `results` are kept with a claim. Several plain text parts and an anchored answer are native (2026-12-01). Close approval-with-claim and artifact, Turn and object reference parts. |
 | `record_material` | Rust-owned | `ladder_writes`; close `regarding`/outcome placement compatibility forwards. |
 | `request_adoption` | Rust-owned | `ladder_writes`; close uncommon revision/evidence compatibility forwards. |
 | `challenge` | Rust-owned | `ladder_writes`; close `regarding` compatibility forwards. |
@@ -268,7 +268,16 @@ Progress after the inventory commit:
   `said_span`/`appended` naming that part (a single part's other keys were dropped before: fixed);
   a written choice in any part asked as one form, and the leave asked by the last
   (`with_choices_of_parts`, `texts_of_turn`'s index only where there are several). A part that is
-  not plain text (an artifact or Turn reference, an object reference, an anchor) still forwards.
+  not plain text (an artifact or Turn reference, an object reference) still forwards.
+
+  **An anchored answer** (one `anchor` part naming a passage of the request's own Turn, as the tool
+  description offers) is native too: `anchors.check_parts` in Python's order and words (at most one
+  anchor part; the record holds no such anchor; it replies to the Turn its anchor is in), the part
+  written as given, the rendering of a reply with no text checked and empty, and a claim read only
+  where the last part is text. Forwarded with nothing written: an anchor part naming what is not
+  an anchor (a link reads as no anchor there), a Turn included in the Conversation rather than
+  written in it, and anything `inert_refusal` might refuse (the Turn, the anchor or the version
+  it selects deleted).
 
 - **Replies with lists stay native (2026-11-30).** `respond` (and `check_rendering` of a draft)
   forwarded every text with two lines that could start list items, because a list can be a

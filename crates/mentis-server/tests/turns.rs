@@ -1136,6 +1136,23 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&pc("mp5"), "respond", mp("mp5", json!([tp("Done."), tp("Should I merge it now?")])));
     step(&pc("mp6"), "respond", mp("mp6", json!([tp("```mermaid\nnot a diagram\n```"),
         tp(written)])));
+    // AN ANCHORED ANSWER (`anchors.check_parts`): one anchor part naming a passage of the
+    // request's own Turn, with words or alone, claimed in its last text part or by `fulfils`;
+    // refused for an anchor in another Turn, two anchor parts, and an anchor the record lacks.
+    let anchor = |key: &str| json!({"type": "anchor", "ref": ids["anchors"][key]});
+    step(&pc("an1"), "respond", mp("an1", json!([anchor("an1"), tp("That passage: done.")])));
+    step(&pc("an1"), "respond", mp("an1", json!([anchor("an1"), tp("That passage: done.")])));
+    step(&pc("an2"), "respond", mp("an2", json!([anchor("an2")])));
+    step(&pc("an3"), "respond", mp("an3", json!([anchor("an1"), tp("the wrong Turn")])));
+    step(&pc("an4"), "respond", mp("an4", json!([anchor("an4"), anchor("an4"), tp("twice")])));
+    step(&pc("an5"), "respond", mp("an5", json!([{"type": "anchor", "ref": "ent-000000000000"},
+        tp("nothing there")])));
+    step(&pc("an6"), "respond", mp("an6", json!([anchor("an6"),
+        tp("Done.\n\n```outcome\nresult: met\n```")])));
+    let mut by_fulfils = mp("an7", json!([tp("All of it."), anchor("an7")]));
+    by_fulfils["fulfils"] = json!(true);
+    step(&pc("an7"), "respond", by_fulfils);
+    step(&pc("an8"), "respond", mp("an8", json!([{"type": "anchor"}, tp("no ref")])));
     // One part with keys beside its text, claimed: the part is kept, its text replaced in place.
     step(&pc("mp7"), "respond", mp("mp7", json!([{"text": "Done.\n\n```outcome\nresult: met\n```",
         "type": "text", "lang": "en"}])));
@@ -3091,6 +3108,18 @@ fn what_rust_forwards_it_leaves_unwritten() {
             r("f4"),
             json!({"parts": [{"type": "text", "text": "a"}, {"type": "turn", "ref": "ent-x"}],
                    "op_key": "g4"}),
+        ),
+        // An anchored answer whose request's Turn was deleted (`inert_refusal`'s words), and an
+        // anchor part naming what isn't an anchor.
+        (
+            answering(&ids, "an9"),
+            json!({"parts": [{"type": "anchor", "ref": ids["anchors"]["an9"]},
+                             {"type": "text", "text": "late"}], "op_key": "g4b"}),
+        ),
+        (
+            answering(&ids, "an9"),
+            json!({"parts": [{"type": "anchor", "ref": ids["runs"]["an9"]["turn"]},
+                             {"type": "text", "text": "a Turn"}], "op_key": "g4c"}),
         ),
         // (`replies_to` another post is refused natively now: `pl*` in the parity script.)
         (r("f6"), json!({"text": "cited", "results": ["ent-x"], "op_key": "g6"})),

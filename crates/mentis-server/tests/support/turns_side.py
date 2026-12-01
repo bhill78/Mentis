@@ -658,6 +658,15 @@ def seed(root, disputed=False):
     # Replies of several text parts.
     for key in ("mp1", "mp2", "mp3", "mp4", "mp5", "mp6", "mp7"):
         answerable(key, f"@Coach answer in parts {key}", ops=["respond"])
+    # Anchored answers: an anchor on each request's own Turn; one request's Turn then deleted.
+    from mentis.conversation import anchors as A, versions as V
+    anchors = {}
+    for key in ("an1", "an2", "an3", "an4", "an5", "an6", "an7", "an8", "an9"):
+        answerable(key, f"@Coach answer a passage {key}", ops=["respond"])
+        vid = V.lineage(corpus, runs[key]["turn"])["current"]["id"]
+        anchors[key] = A.create_anchor(cv, {"version": vid, "type": "version",
+                                            "op": f"anchor-{key}"}, by=owner)["anchor"]
+    V.delete(cv, runs["an9"]["turn"], by=owner, because="withdrawn")
     asker = cv.create_participant("@Asker")
     at = cv.say(c1, asker, [text("@Coach another agent asks")])
     agent_asked = cv.expect(at, of=coach, kind="result", by=asker)
@@ -676,7 +685,7 @@ def seed(root, disputed=False):
         "owner": owner, "coach": coach, "builder": builder, "c1": c1, "c2": c2, "c3": c3,
         "plain": plain, "deep": deep, "finding": finding, "free": free, "widened": widened,
         "narrowed": narrowed, "selfish": selfish, "binned": binned,
-        "renamed_req": renamed_req, "renamed": renamed, "runs": runs,
+        "renamed_req": renamed_req, "renamed": renamed, "runs": runs, "anchors": anchors,
         "contributions": contributions, "session": session, "other_session": other_session,
         "s_req": s_req, "s_other": s_other, "s_parked": s_parked, "s_retried": s_retried,
         "s_under_parked": s_under_parked, "persona": persona, "draft": draft,

@@ -525,6 +525,37 @@ pub(crate) fn say_at(
     addressed_to: Vec<Py>,
     handing: bool,
 ) -> R<String> {
+    say_written(
+        rec,
+        now,
+        new_id,
+        conversation,
+        author,
+        parts,
+        replies_to,
+        written_by,
+        addressed_to,
+        handing,
+        false,
+    )
+}
+
+/// [`say_at`]; `anchored`: the parts may hold the anchor part its caller already checked by
+/// `anchors.check_parts` (an anchored reply), which `say` asks again and finds the same.
+#[allow(clippy::too_many_arguments, reason = "`say`'s own arguments")]
+fn say_written(
+    rec: &mut Rec<'_, '_>,
+    now: f64,
+    new_id: &mut dyn FnMut(&str) -> String,
+    conversation: &str,
+    author: &str,
+    parts: Vec<Py>,
+    replies_to: Option<&str>,
+    written_by: &Option<String>,
+    addressed_to: Vec<Py>,
+    handing: bool,
+    anchored: bool,
+) -> R<String> {
     for p in &parts {
         match p.get("type") {
             Some(Py::Str(t)) if t == "text" && matches!(p.get("text"), Some(Py::Str(_))) => {}
@@ -532,6 +563,8 @@ pub(crate) fn say_at(
                 if handing
                     && matches!(t.as_str(), "file" | "image")
                     && matches!(p.get("ref"), Some(Py::Str(_))) => {}
+            Some(Py::Str(t))
+                if anchored && t == "anchor" && matches!(p.get("ref"), Some(Py::Str(_))) => {}
             // An anchor part is `anchors.check_parts`', and every other part type is read by its
             // own rules: Python's.
             _ => return fwd("a part that isn't plain text"),
@@ -1917,28 +1950,42 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
             vec![pyjson::dict([("type", Py::str("text")), ("text", Py::str(said))])]
         }
     };
-    // Plain text parts, one or several, carrying nothing else a reply's checks read (an artifact
-    // or Turn reference, an object reference, an anchor: each is read by its own rule, Python's).
-    let mut texts: Vec<String> = Vec::new();
-    for p in &parts {
-        if !(p.is_dict()
-            && p.get("type").and_then(Py::as_str) == Some("text")
-            && p.get("ref").is_none())
-        {
-            return fwd("a part other than plain text");
+    // Plain text parts, one or several, and anchor parts (an anchored answer, checked below by
+    // `anchors.check_parts`). Anything else a reply's checks read (an artifact or Turn reference,
+    // an object reference) is read by its own rule, Python's.
+    let mut texts: Vec<(usize, String)> = Vec::new();
+    let mut anchor_refs: Vec<Py> = Vec::new();
+    for (i, p) in parts.iter().enumerate() {
+        if !p.is_dict() {
+            return fwd("a part that isn't an object");
         }
-        match p.get("text") {
-            Some(Py::Str(t)) => texts.push(t.clone()),
-            _ => return fwd("a text part whose text isn't text"),
+        match p.get("type").and_then(Py::as_str) {
+            Some("text") if p.get("ref").is_none() => match p.get("text") {
+                Some(Py::Str(t)) => texts.push((i, t.clone())),
+                _ => return fwd("a text part whose text isn't text"),
+            },
+            Some("anchor") => {
+                let named = p.get("ref").cloned().unwrap_or(Py::None);
+                // `ref.startswith("adm-")`: an artifact named is reached by its own rule.
+                if named.truthy() && py_str_of(&named).is_none_or(|r| r.starts_with("adm-")) {
+                    return fwd("an anchor part naming an artifact, or something `str()` spells");
+                }
+                anchor_refs.push(named);
+            }
+            _ => return fwd("a part other than plain text or an anchor"),
         }
     }
-    let Some(last) = texts.len().checked_sub(1) else {
+    let Some(last) = parts.len().checked_sub(1) else {
         return fwd("parts that are an empty list");
     };
     // AN OUTCOME CLAIM, if this response makes one (`completion`): only ever about this run's own
     // request. Refused or read before anything is written. A block is read from the LAST part
-    // only, and where Mentis's own words begin is measured against it.
-    let said = match reply_claim(rec, args, &texts[last], last, &w.actor)? {
+    // only, where it is text, and where Mentis's own words begin is measured against it.
+    let last_text = match texts.last() {
+        Some((i, t)) if *i == last => t.clone(),
+        _ => String::new(),
+    };
+    let said = match reply_claim(rec, args, &last_text, last, &w.actor)? {
         Ok(said) => said,
         Err(refused) => return Ok(refused),
     };
@@ -2007,11 +2054,13 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
     }
     // `{**parts[-1], "text": rendered}`: the part as given, its text replaced where it stands.
     let mut parts = parts;
-    if said.spans.is_some() {
+    if said.spans.is_some()
+        && let Some((_, text)) = texts.last_mut()
+    {
         parts[last].set("text", Py::str(&said.text));
-        texts[last] = said.text.clone();
+        *text = said.text.clone();
     }
-    let indexed: Vec<(usize, &str)> = texts.iter().map(String::as_str).enumerate().collect();
+    let indexed: Vec<(usize, &str)> = texts.iter().map(|(i, t)| (*i, t.as_str())).collect();
     if let Some(refused) = crate::thread_placement::refuse_answer_placement(
         rec,
         args,
@@ -2021,14 +2070,35 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
     )? {
         return Ok(refused);
     }
+    // AN ANCHORED ANSWER answers a passage of the request's own Turn (`anchors.check_parts`).
+    if !anchor_refs.is_empty()
+        && let Some(why) = anchored_refusal(rec, &anchor_refs, &here, &own_turn)?
+    {
+        return Ok(plain_refusal(format!("this reply cannot carry that anchor: {why}")));
+    }
     // WHAT THE REPLY WRITES AS A CHOICE, OR ENDS ASKING LEAVE FOR (`prose_decisions`): read of
     // the Turn as posted (a claim's block is replaced by its line first), and before anything is
     // written, so a text the native reader can't read forwards whole.
-    let written: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let written: Vec<&str> = texts.iter().map(|(_, t)| t.as_str()).collect();
     let Ok(questions) = mentis_ops::choices::questions_in(&written) else {
         return fwd("a reply whose written choices only Python reads (prose_decisions)");
     };
-    let turn = say(rec, world, &here, &w.actor, parts, Some(&own_turn), &w.wrote, Vec::new())?;
+    let turn = {
+        let (now, new_id) = (world.now, &mut *world.new_id);
+        say_written(
+            rec,
+            now,
+            new_id,
+            &here,
+            &w.actor,
+            parts,
+            Some(&own_turn),
+            &w.wrote,
+            Vec::new(),
+            false,
+            !anchor_refs.is_empty(),
+        )?
+    };
     let mut said_detail = pyjson::dict([
         ("run", Py::str(&run)),
         ("answers_request", Py::str(&parent)),
@@ -2124,6 +2194,67 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
         body.set("asked_as_decision_form", Py::str(form));
     }
     Ok(Answer { status: 200, body })
+}
+
+/// `str(value)` where it is text.
+fn py_str_of(value: &Py) -> Option<&str> {
+    value.as_str()
+}
+
+/// `anchors.check_parts(cv, here, parts, replies_to)` for a reply to `own_turn`, whose parts name
+/// `anchors` (the anchor parts' `ref`s): `Some(error)` in Python's words, `None` where the reply may
+/// carry it. Python's to word, with nothing written: an anchor that isn't one (a link reads as
+/// none there), a Turn included here rather than written here, and anything deleted that
+/// `inert_refusal` would refuse.
+fn anchored_refusal(
+    rec: &mut Rec<'_, '_>,
+    anchors: &[Py],
+    here: &str,
+    own_turn: &str,
+) -> R<Option<String>> {
+    if anchors.len() != 1 {
+        return Ok(Some("a Turn carries at most one anchor part".into()));
+    }
+    // `_one(corpus, aid, ANCHOR, "anchor")`.
+    let Some(aid) = anchors[0].as_str().filter(|a| !a.is_empty()) else {
+        return Ok(Some("the record holds no such anchor".into()));
+    };
+    let Some(entry) = rec.entry(aid)? else {
+        return Ok(Some("the record holds no such anchor".into()));
+    };
+    if entry.family.as_deref() != Some("entry") {
+        return Ok(Some("the record holds no such anchor".into()));
+    }
+    if entry.def_name.as_deref() != Some("anchor") {
+        return fwd("an anchor part naming something else (a link reads as no anchor)");
+    }
+    let root = rec.first_link_from(aid, "anchors-in")?;
+    if root.as_deref() != Some(own_turn) {
+        // Python's refusal names where the anchor is: words it gives as a structured refusal,
+        // which `NotPermitted` words as its error alone.
+        return Ok(Some("an anchored reply replies to the Turn its anchor is in".into()));
+    }
+    if rec.first_link_from(own_turn, "in-conversation")?.as_deref() != Some(here) {
+        return fwd("an anchored reply in a Conversation its Turn is included in");
+    }
+    // `_inert(corpus, root, aid)`: forwarded wherever anything it names may be deleted.
+    let selected = match entry.body.get("selector") {
+        Some(sel @ Py::Dict(_)) => match sel.get("version") {
+            Some(Py::Str(v)) if !v.is_empty() => Some(v.clone()),
+            None | Some(Py::None) => None,
+            Some(_) => return fwd("an anchor whose selector names its version oddly"),
+        },
+        _ => None,
+    };
+    for id in [Some(own_turn.to_owned()), Some(aid.to_owned()), selected]
+        .into_iter()
+        .flatten()
+    {
+        if !rec.presented(&id)?.is_some_and(|now| !now.deleted) {
+            return fwd("an anchor into what may be deleted, refused in Python's words");
+        }
+    }
+    Ok(None)
 }
 
 /// `attach_pending_forms`: every decision form this execution asked with no `on`, and that is on

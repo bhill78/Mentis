@@ -775,15 +775,26 @@ fn noted(mut got: Py) -> Result<Py, OpError> {
 /// the Turn's parts, its text)` in order (`check_parts`). One text is [`of_posted_text`]. Several
 /// are each checked on their own, and their counts summed; each problem and `about` row says its
 /// part, first; the first text not checked is the answer, as it is. Then `about_unresolved` read
-/// through `scope`, and the posted `note`.
+/// through `scope`, and the posted `note`. A Turn with no text is checked, and nothing is found.
 pub fn of_posted_texts(
     texts: &[(usize, &str)],
     window: &Window,
     bundle: &mentis_extract::Bundle,
     scope: &mut dyn ReadScope,
 ) -> Result<Py, OpError> {
-    if let [(_, text)] = texts {
-        return of_posted_text(text, window, bundle, scope);
+    match texts {
+        // `check_parts` is None, and `of_turn` says it was checked and found nothing.
+        [] => {
+            return Ok(dict([
+                ("checked", Py::Bool(true)),
+                ("blocks", Py::int(0)),
+                ("errors", Py::int(0)),
+                ("warnings", Py::int(0)),
+                ("problems", Py::List(Vec::new())),
+            ]));
+        }
+        [(_, text)] => return of_posted_text(text, window, bundle, scope),
+        _ => {}
     }
     let count = |report: &Py, name: &str| -> Result<i128, OpError> {
         digits(report.get(name))
