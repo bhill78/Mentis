@@ -11,7 +11,7 @@ use mentis_record::pyjson::{self, Py};
 use super::{Ctx, Exec, counts, iso};
 use crate::artifacts::{Act, R, Rec, fwd};
 use crate::resumption::status::{
-    Observed, alias_text, asked_on, claim_view, continuations_of, descendants, full_states,
+    Observed, alias_text, claim_view, continuations_of, descendants, full_states,
     trunk_status,
 };
 use crate::work_stage::{StageInputs, StageRead, stage_of};
@@ -796,7 +796,7 @@ impl Ctx {
                 StageRead::Text(turn) => self_text(rec, turn),
                 StageRead::Persona(persona) => persona_name_of(rec, persona),
             };
-            stage_of(act, &inputs, &mut reads)?
+            stage_of(act, &inputs, &mut reads, &mut self.stage_git)?
         };
         let own_met_at = {
             let own = crate::outcomes::own_acts(rec, &act.id)?;

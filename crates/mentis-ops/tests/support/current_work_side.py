@@ -253,11 +253,97 @@ class Work:
         self.requests.append(self.cv.expect(reply, of=self.doer, kind="result",
                                             by=self.owner, conversation=cid))
 
+    # -- produced work (`stage.py`'s git path): a repository the test made, named by
+    # MENTIS_STAGE_REPO; worktrees, commits on them, review children and their verdicts
+    MISSING = "0123456789abcdef0123456789abcdef01234567"
+
+    def _git(self):
+        import subprocess
+        repo = os.environ.get("MENTIS_STAGE_REPO")
+        if not repo:
+            raise ValueError("no repository for produced work")
+        shas = subprocess.run(["git", "-C", repo, "rev-list", "--all"], capture_output=True,
+                              text=True, check=True).stdout.split()
+        return repo, sorted(shas)
+
+    def provisioned(self):
+        repo, shas = self._git()
+        exp = self._pick(self.requests)
+        self.cv.record_act(actor=self.doer, act="worktree-provisioned",
+                           conversation=self._cid(exp), caused_by=exp,
+                           detail={"repo": repo, "branch": f"work-{self.n}",
+                                   "integration_target": self.rng.choice(
+                                       ["main", "side", None, "mentis/x", "nosuch"]),
+                                   "base_commit": self.rng.choice(shas + [None])})
+
+    def committed(self):
+        repo, shas = self._git()
+        exp = self._pick(self.requests)
+        self.cv.record_act(actor=self.doer, act="worktree-committed",
+                           conversation=self._cid(exp), caused_by=exp,
+                           detail={"commit": self.rng.choice(shas + [self.MISSING])})
+
+    def verdict(self):
+        repo, shas = self._git()
+        exp = self._pick(getattr(self, "reviews", []) or self.requests)
+        self.cv.record_act(actor=self.doer, act="review-verdict", conversation=self._cid(exp),
+                           caused_by=exp, about=[exp],
+                           detail={"verdict": self.rng.choice(["pass", "PASS", "block",
+                                                               "incomplete"]),
+                                   "commit": self.rng.choice(shas + [None]),
+                                   "lacks": self.rng.choice([[], ["tests"]])})
+
+    def review_delegated(self):
+        parent = self._pick(self.requests)
+        cid = self._cid(parent)
+        turn = self.cv.say(cid, self.doer, [text(self._words("Review the change"))])
+        child = self.cv.expect(turn, of=self.other, kind="result", by=self.doer,
+                               caused_by=parent, conversation=cid)
+        self.cv.record_act(actor=self.doer, act="work-delegated", conversation=cid,
+                           caused_by=parent, about=[child])
+        self.requests.append(child)
+        self.reviews = getattr(self, "reviews", []) + [child]
+
+    def review_ended(self):
+        """A review child's run ends, its answer a verdict in words (or none)."""
+        reviews = set(getattr(self, "reviews", []))
+        mine = [r for r in self.runs if r[0] in reviews]
+        if not mine:
+            child = self._pick(sorted(reviews))
+            if child is None:
+                raise ValueError("no review")
+            inst = f"inst-{self._words('run').split()[1]}"
+            start = self.cv.record_act(actor=self.doer, act="execution-started",
+                                       conversation=self._cid(child), caused_by=child,
+                                       execution=inst, runtime="codex")
+            mine = [(child, start, inst)]
+        exp, start, inst = self.rng.choice(mine)
+        if (exp, start, inst) in self.runs:
+            self.runs.remove((exp, start, inst))
+        self.cv.record_act(actor=self.doer, act="result-returned", conversation=self._cid(exp),
+                           caused_by=start, execution=inst,
+                           because=self.rng.choice(["PASS - all good", "Verdict: block",
+                                                    "could not run the suite", "done"]))
+
     TRANSITIONS = ("request", "reply", "run_started", "run_ended", "run_failed", "claim", "met",
                    "withdrawn", "delegated", "reassigned", "awaited", "decision", "answered",
                    "form", "form_answered", "turn_edited", "turn_deleted",
                    "conversation_renamed", "run_recovered", "claim_partly",
                    "claim_not_met", "delegated_back", "continued", "owner_followed")
+
+
+GIT_TRANSITIONS = ("provisioned", "committed", "verdict", "review_delegated", "review_ended")
+
+
+def _deployed():
+    """What the server runs, as the test says (MENTIS_STAGE_DEPLOYED: a commit, or empty for
+    none), the same both sides; else this process's own."""
+    from mentis.operational import stage
+    dep = os.environ.get("MENTIS_STAGE_DEPLOYED")
+    if dep is not None:
+        stage.deployed_commit = lambda: ((dep or None),
+                                         (None if dep else "nothing is deployed here"))
+    return list(stage.deployed_commit())
 
 
 def step(brain, state, seed, name):
@@ -323,6 +409,7 @@ def items(brain, every=1, runtime=None):
     kept model projects each (`current_work._project`: its own motion), without the result
     index, which the Rust side does not project yet."""
     cv = _cv(brain)
+    deployed = _deployed()
     trunks = wo._trunks(cv)[::every]
     viewer = wo.owner_of(cv)
     ctx = wo._Ctx(cv)
@@ -337,7 +424,7 @@ def items(brain, every=1, runtime=None):
         item.pop("_result_index", None)
         item.pop("update_turns", None)
         out[a["id"]] = json.dumps(item, default=str)
-    print(json.dumps({"viewer": viewer, "items": out}))
+    print(json.dumps({"viewer": viewer, "items": out, "deployed": deployed}))
 
 
 def op(brain, runtime=None):

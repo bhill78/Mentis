@@ -12,6 +12,9 @@
 //! **Time.** An item whose stage may move with no write (a resumption still inside its grace,
 //! `stage.RESUME_GRACE_S`) carries when that ends ([`Projected::due`]); the next pass after it
 //! projects the item again, once.
+//!
+//! **Git.** A merge or a deploy writes nothing to the record: an item whose stage asked git
+//! ([`Projected::git`]) is projected again every [`GIT_S`] (`current_work.GIT_S`).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -35,7 +38,12 @@ pub struct Projected {
     /// A run in its tree that no end names (`_project`'s `rt`): what this process observes of runs
     /// can move it with no write.
     pub moves: bool,
+    /// Its stage asked git (`ctx.git_used`).
+    pub git: bool,
 }
+
+/// How often items whose stage asked git are projected again (s).
+pub const GIT_S: f64 = 60.0;
 
 /// What projects the items: the server's, over its own readers.
 pub trait Projector: Send + Sync {
@@ -99,6 +107,15 @@ impl Items {
         self.held
             .values()
             .filter(|p| p.moves)
+            .map(|p| p.id.clone())
+            .collect()
+    }
+
+    /// The items whose stage asked git.
+    pub fn git(&self) -> Vec<String> {
+        self.held
+            .values()
+            .filter(|p| p.git)
             .map(|p| p.id.clone())
             .collect()
     }

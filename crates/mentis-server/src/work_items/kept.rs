@@ -16,7 +16,7 @@ use super::Ctx;
 use super::project::Motion;
 use crate::artifacts::{Act, R, Rec, Stop};
 use crate::resumption::status::{Observed, descendants};
-use crate::work_stage::RESUME_GRACE_S;
+use crate::work_stage::{Deployed, RESUME_GRACE_S, StageGit};
 
 /// The Turn a Turn's newest `replies-to` link names (`_thread_above`'s one read per level).
 const REPLIES_UP: &str = "SELECT link_to FROM entry WHERE link_from = ?1 \
@@ -37,6 +37,9 @@ pub type Observer = Arc<dyn Fn() -> Observed + Send + Sync>;
 pub struct KeptItems {
     root: PathBuf,
     observe: Option<Observer>,
+    /// The commit the server runs (`stage.deployed_commit()`), once known: work that recorded
+    /// commits is Python's until then.
+    deployed: std::sync::RwLock<Option<Deployed>>,
 }
 
 impl KeptItems {
@@ -45,6 +48,7 @@ impl KeptItems {
         Arc::new(KeptItems {
             root,
             observe: None,
+            deployed: std::sync::RwLock::new(None),
         })
     }
 
@@ -53,7 +57,18 @@ impl KeptItems {
         Arc::new(KeptItems {
             root,
             observe: Some(observe),
+            deployed: std::sync::RwLock::new(None),
         })
+    }
+
+    /// What the server runs, as its `/api/server` says (`code.commit`, `code.commit_why_not`).
+    /// Items that asked git are projected again within `GIT_S` of it.
+    pub fn set_deployed(&self, deployed: Deployed) {
+        *self.deployed.write().unwrap_or_else(|e| e.into_inner()) = Some(deployed);
+    }
+
+    fn deployed(&self) -> Option<Deployed> {
+        self.deployed.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     fn observed(&self) -> Observed {
@@ -187,11 +202,14 @@ impl KeptItems {
         now: f64,
     ) -> Projected {
         let mut rec = Rec::reading(scope, &self.root);
+        let mut ctx = Ctx {
+            stage_git: StageGit::new(self.deployed()),
+            ..Ctx::default()
+        };
         let got = (|| -> R<(Py, Option<f64>)> {
             let Some(act) = rec.act(Some(&trunk.id))? else {
                 return crate::artifacts::fwd("a trunk the record doesn't hold");
             };
-            let mut ctx = Ctx::default();
             let mut motion = Motion::default();
             let item = ctx.project(&mut rec, &mut motion, &act, viewer, observed, 0, now)?;
             read_awaited(&mut rec, &act)?;
@@ -262,6 +280,7 @@ impl KeptItems {
                     under,
                     due,
                     moves,
+                    git: ctx.stage_git.used,
                 }
             }
             Err(stop) => Projected {
@@ -270,6 +289,7 @@ impl KeptItems {
                 under,
                 due: None,
                 moves,
+                git: ctx.stage_git.used,
             },
         }
     }

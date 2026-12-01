@@ -2156,16 +2156,6 @@ fn pending_start(own: &[Act]) -> R<Py> {
     ))
 }
 
-/// `cv.asked_on(exp)`: the post a decision was asked on -- its own Turn, or for a question of a
-/// decision form, the form's post (or none yet).
-pub(crate) fn asked_on(rec: &mut Rec<'_, '_>, exp: &Act) -> R<Option<String>> {
-    match exp.detail_get("form")? {
-        Some(Py::Str(form)) if !form.is_empty() => Reading::new(rec).form_post(form),
-        Some(v) if v.truthy() => fwd("a form that isn't an id"),
-        _ => Ok(exp.turn.clone()),
-    }
-}
-
 /// `cv.continuations_of(parent)`.
 pub(crate) fn continuations_of(rec: &mut Rec<'_, '_>, parent: &str) -> R<Vec<String>> {
     Reading::new(rec).continuations_of(parent)

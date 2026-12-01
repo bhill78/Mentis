@@ -54,6 +54,8 @@ pub fn observed_from_json(runtime: &serde_json::Value) -> Observed {
 pub(crate) struct Ctx {
     places: std::collections::HashMap<String, mentis_ops::conversation_window::TurnPlaces>,
     names: std::collections::HashMap<String, Py>,
+    /// `ctx.stage_git`: this read's questions of git, and whether an item asked any.
+    pub(crate) stage_git: crate::work_stage::StageGit,
 }
 
 /// `TITLE_MAX`.
@@ -193,13 +195,30 @@ pub fn project_json(
     now: f64,
     runtime: Option<&serde_json::Value>,
 ) -> Result<String, String> {
+    project_json_deployed(scope, root, expectation, viewer, now, runtime, None)
+}
+
+/// [`project_json`], knowing the commit the server runs (`stage.deployed_commit()`): work that
+/// recorded commits is then staged from git here; without it, such work forwards.
+pub fn project_json_deployed(
+    scope: &mut dyn ReadScope,
+    root: &Path,
+    expectation: &str,
+    viewer: Option<&str>,
+    now: f64,
+    runtime: Option<&serde_json::Value>,
+    deployed: Option<crate::work_stage::Deployed>,
+) -> Result<String, String> {
     let observed = runtime.map_or_else(Observed::none, observed_from_json);
     let mut rec = Rec::reading(scope, root);
     let got = (|| -> R<Py> {
         let Some(act) = rec.act(Some(expectation))? else {
             return fwd("not a request");
         };
-        let mut ctx = Ctx::default();
+        let mut ctx = Ctx {
+            stage_git: crate::work_stage::StageGit::new(deployed),
+            ..Ctx::default()
+        };
         let mut motion = project::Motion::default();
         Ok(ctx
             .project(&mut rec, &mut motion, &act, viewer, &observed, 0, now)?
@@ -311,6 +330,8 @@ const RUN_LIVE: [&str; 5] = [
 
 /// One execution as an item counts and words it (`_executions_of`'s row).
 pub(crate) struct Exec {
+    /// The row as `_executions_of` words it: the full projection's (`/api/work`) `executions`, next.
+    #[allow(dead_code)]
     pub(crate) py: Py,
     pub(crate) expectation: String,
     pub(crate) state: &'static str,
@@ -320,6 +341,7 @@ pub(crate) struct Exec {
     pub(crate) run: Option<String>,
     /// `_open`: open by the record's rule, or observed going.
     pub(crate) open: bool,
+    #[allow(dead_code)]
     pub(crate) started_at: Option<String>,
 }
 

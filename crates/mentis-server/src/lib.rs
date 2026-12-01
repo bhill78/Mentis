@@ -10,6 +10,7 @@ pub mod capability_host;
 mod contribute;
 mod decisions;
 pub mod front;
+pub mod git_read;
 pub mod handlers;
 mod inputs;
 mod ladder_writes;

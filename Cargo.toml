@@ -46,6 +46,9 @@ url = "=2.5.0"
 unicode-normalization = "=0.1.26"
 # QuickJS-NG, for the UI's own object reader (R2's JS gate). MIT. Only mentis-extract may depend on it.
 rquickjs = "=0.14.0"
+# zlib inflate, for git's objects read from the repository's files (stage derivation, no git
+# process). Pure Rust; MIT OR Zlib OR Apache-2.0, its adler2 0BSD OR MIT OR Apache-2.0.
+miniz_oxide = "=0.8.9"
 
 mentis-record = { path = "crates/mentis-record" }
 mentis-rules = { path = "crates/mentis-rules" }

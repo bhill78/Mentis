@@ -57,6 +57,8 @@ pub struct Model {
     /// The run observation the items were projected with (`rtsig`), and the requests its held
     /// executions name.
     pub observed: Option<(String, std::collections::HashSet<String>)>,
+    /// When the items that asked git were last projected again (`git_at`).
+    pub git_at: f64,
 }
 
 /// What the keeper has done since it started.
@@ -195,13 +197,15 @@ impl CurrentWork {
         let observed = self.projector().and_then(|p| p.observation());
         let mut items = Items::default();
         let every: Vec<Arc<crate::acts::Act>> = trunks.in_order().cloned().collect();
-        items.apply(self.project(reader, &every, wall())?);
+        let started = wall();
+        items.apply(self.project(reader, &every, started)?);
         *self.model.write().unwrap_or_else(|e| e.into_inner()) = Some(Model {
             cursor,
             obligations,
             trunks,
             items,
             observed,
+            git_at: started,
         });
         let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         stats.rebuilt(why);
@@ -221,6 +225,16 @@ impl CurrentWork {
                 .items
                 .due(clock)
         });
+        // A MERGE OR A DEPLOY WRITES NOTHING: items that asked git, every `GIT_S`
+        let git: Vec<String> = self.with(|model| {
+            let model = model.expect("an update is asked only of a model");
+            if clock - model.git_at >= items::GIT_S {
+                model.items.git()
+            } else {
+                Vec::new()
+            }
+        });
+        let git_due = !git.is_empty();
         // WHAT THIS PROCESS OBSERVES OF RUNS MOVES WITH NO WRITE (`rtsig`)
         let observed = self.projector().and_then(|p| p.observation());
         let (moved, handles) = self.with(|model| {
@@ -233,7 +247,7 @@ impl CurrentWork {
             }
             (moved, handles)
         });
-        if now == cursor && due.is_empty() && !moved {
+        if now == cursor && due.is_empty() && !moved && !git_due {
             return Ok(());
         }
         let Some(tail) = since(scope.as_mut(), cursor, CAP)? else {
@@ -290,6 +304,7 @@ impl CurrentWork {
             let mut touched: std::collections::HashSet<String> =
                 model.items.reached(refs.iter().map(String::as_str));
             touched.extend(due.iter().cloned());
+            touched.extend(git.iter().cloned());
             touched.extend(changed);
             if moved {
                 touched.extend(model.items.moving());
@@ -317,6 +332,9 @@ impl CurrentWork {
             model.items.apply(projected);
             model.observed = observed;
             model.cursor = now;
+            if git_due {
+                model.git_at = clock;
+            }
         }
         let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         stats.updates += 1;
