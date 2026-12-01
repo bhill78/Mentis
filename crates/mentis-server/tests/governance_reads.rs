@@ -145,6 +145,9 @@ const MUST_ANSWER: &[(&str, &str)] = &[
     ("ladder-item", "missing"),
     ("ladder-browse", "browse"),
     ("ladder-browse", "refused"),
+    ("ladder-browse", "needs you"),
+    ("ladder-summaries-missing", "missing"),
+    ("ladder-summaries-missing", "refused"),
     ("ladder-items", "list"),
     ("ladder-items", "refused"),
     ("ladder-adopted", "list"),
@@ -256,6 +259,11 @@ fn on_a_large_brain_each_list_answers_in_time() {
     let context = context(Path::new(&root));
     let mut reads: Vec<(&str, String, &str)> = vec![
         ("ladder-browse", "/api/ladder/browse".into(), ""),
+        (
+            "ladder-browse",
+            "/api/ladder/browse".into(),
+            "view=needs-you&limit=1",
+        ),
         ("ladder-browse", "/api/ladder/browse".into(), "limit=200&past=1&q=the"),
         ("ladder-items", "/api/ladder/items".into(), ""),
         ("ladder-items", "/api/ladder/items".into(), "limit=1000"),
@@ -337,6 +345,7 @@ const UNRELATED: &[(&str, &str, &str)] = &[
     ("governance-authoring", "/api/governance/authoring", ""),
     ("governance-subjects", "/api/governance/subjects", ""),
     ("ladder-browse", "/api/ladder/browse", "limit=50&past=1"),
+    ("ladder-browse", "/api/ladder/browse", "view=needs-you"),
     ("ladder-items", "/api/ladder/items", "limit=50"),
     ("ladder-adopted", "/api/ladder/adopted", "limit=50"),
     ("ladder-adoption", "/api/ladder/adoption", ""),

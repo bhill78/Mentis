@@ -111,6 +111,7 @@ pub const ROUTES: &[Route] = &[
     governance::LADDER_BROWSE,
     governance::LADDER_ADOPTION,
     governance::LADDER_RESOLVE,
+    governance::LADDER_MISSING,
     governance::SUITABILITY,
     governance::SUITABILITY_NEW,
     governance::SUITABILITY_NEW_COMPAT,

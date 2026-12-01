@@ -142,6 +142,7 @@ pub const HANDLERS: &[&str] = &[
     "ladder-browse",
     "ladder-adoption",
     "ladder-resolve",
+    "ladder-summaries-missing",
     "suitability",
     "suitability-new",
     "suitability-new-compat",

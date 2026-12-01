@@ -9,10 +9,12 @@ use std::sync::Arc;
 use mentis_record::ReadScope;
 
 use crate::compose::reader::Reader;
-use crate::pyjson::{Py, dict};
+use crate::needs_you::OwnerAsks;
+use crate::pyjson::{Py, dict, loads};
 use crate::stored::python_says;
 use crate::window::Window;
 use crate::window::collections::PyRow;
+use crate::working_views::Registry;
 use crate::{Budget, OpError, ReadAnswer, ReadOp, ReadRequest, python};
 
 use super::answer;
@@ -24,6 +26,8 @@ use super::summaries::{self, Summaries};
 /// How many delivery records and citing records one item's detail carries unless asked for more.
 const DELIVERED_SHOWN: i128 = 25;
 const CITED_SHOWN: usize = 100;
+/// `record_summaries.MAX_BATCH`.
+const MAX_BATCH: i128 = 500;
 /// `BROWSE_VIEWS`.
 const VIEWS: [&str; 4] = ["knowledge", "governing", "needs-you", "all"];
 
@@ -38,8 +42,8 @@ pub enum Ask {
         adopted: bool,
     },
     Resolve,
-    /// Any other `GET /api/ladder/...`.
-    Unknown,
+    /// `/api/ladder/summaries/missing`.
+    Missing,
 }
 
 /// As sent.
@@ -50,6 +54,8 @@ pub struct LadderArgs {
     pub query: Vec<(String, String)>,
     /// Where the delivery index and the Brain's directory are kept.
     pub window: Arc<Window>,
+    /// Who carries each request, for what asks the owner.
+    pub needs_you: Arc<Registry<OwnerAsks>>,
 }
 
 impl LadderArgs {
@@ -768,9 +774,30 @@ impl Ladder<'_, '_> {
         let words = words_of(args.one("q"))?;
         let past_wanted = |status: &str| matches!(status, "superseded" | "deleted");
         let with_past = args.one("past") == Some("1") || want_status.is_some_and(past_wanted);
-        if view == "needs-you" {
-            return Err(python_says("what asks the owner of the Brain's records"));
-        }
+        // What asks the owner, in the order the bell lists it.
+        let asked = if view == "needs-you" {
+            match self.asked_of_owner(args)? {
+                Some(asked) => Some(asked),
+                None => {
+                    return Ok(dict([
+                        ("items", Py::List(Vec::new())),
+                        ("total", Py::int(0)),
+                        ("kinds", Py::List(Vec::new())),
+                        ("past", Py::int(0)),
+                        ("unknown", Py::Bool(true)),
+                        ("why", Py::str("the record names no owner")),
+                    ]));
+                }
+            }
+        } else {
+            None
+        };
+        let place: HashMap<&str, usize> = asked
+            .iter()
+            .flatten()
+            .enumerate()
+            .map(|(at, (entry, _))| (entry.as_str(), at))
+            .collect();
         let requested = self.targets(PROPOSES)?;
         let declined = self.targets(DECLINES)?;
         let kept = self.summaries()?;
@@ -797,6 +824,9 @@ impl Ladder<'_, '_> {
             }
             let mut entries = Vec::new();
             for entry in self.rec.of_kind(name)? {
+                if asked.is_some() && !place.contains_key(entry.id.as_str()) {
+                    continue;
+                }
                 if !words.is_empty() {
                     let said = facts::said(Some(&entry))?;
                     let shown = kept.kept_for(&entry.id, &said);
@@ -838,7 +868,7 @@ impl Ladder<'_, '_> {
                 if !apt && status == "adopted" {
                     continue;
                 }
-                if past_wanted(status) && !with_past {
+                if past_wanted(status) && !with_past && asked.is_none() {
                     past += 1;
                     continue;
                 }
@@ -859,10 +889,14 @@ impl Ladder<'_, '_> {
                 });
             }
         }
-        rows.sort_by(|a, b| {
-            b.at.total_cmp(&a.at)
-                .then_with(|| b.entry.id.cmp(&a.entry.id))
-        });
+        if asked.is_some() {
+            rows.sort_by_key(|row| place.get(row.entry.id.as_str()).copied());
+        } else {
+            rows.sort_by(|a, b| {
+                b.at.total_cmp(&a.at)
+                    .then_with(|| b.entry.id.cmp(&a.entry.id))
+            });
+        }
         if args.one("challenged") == Some("1") {
             let mut challenged = Vec::with_capacity(rows.len());
             for row in rows {
@@ -907,7 +941,7 @@ impl Ladder<'_, '_> {
                 .map(|key| (key.to_owned(), by.get(key).cloned().unwrap_or(Py::None)))
                 .collect(),
             );
-            items.push(dict([
+            let mut item = dict([
                 ("id", Py::str(&id)),
                 ("kind", Py::opt_str(row.entry.kind.as_deref())),
                 ("status", Py::str(row.status)),
@@ -922,7 +956,12 @@ impl Ladder<'_, '_> {
                 ("challenged", Py::int(challenged)),
                 ("recorded_at", recorded_at),
                 ("recorded_by", recorded_by),
-            ]));
+            ]);
+            if let Some(asked) = &asked {
+                let ask = place.get(id.as_str()).map(|at| asked[*at].1.as_str());
+                item.set("ask", Py::opt_str(ask));
+            }
+            items.push(item);
         }
         let kinds = counts
             .into_iter()
@@ -939,6 +978,156 @@ impl Ladder<'_, '_> {
             ("total", Py::int(total)),
             ("past", Py::int(past)),
             ("kinds", Py::List(kinds)),
+        ]))
+    }
+
+    /// `_asked_of_owner`: the records the open asks of the owner name, each with the first ask that
+    /// names it, in the asks' order. `None` where the record names no owner.
+    fn asked_of_owner(
+        &mut self,
+        args: &LadderArgs,
+    ) -> Result<Option<Vec<(String, String)>>, OpError> {
+        let Some(owner) = crate::window::classify::owner_of(self.rec.scope)? else {
+            return Ok(None);
+        };
+        let asks = crate::needs_you::asking_the_owner(self.rec.scope, &args.needs_you, &owner)?;
+        let mut named: Vec<(String, String)> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for ask in asks {
+            let detail = loads(ask.detail()?.text())
+                .ok_or_else(|| python_says("an ask's detail this can't hold"))?;
+            if detail.truthy() && !detail.is_dict() {
+                return Err(python_says("an ask's detail that isn't an object"));
+            }
+            let mut references: Vec<String> = Vec::new();
+            match detail.get("material") {
+                None => {}
+                Some(Py::List(items)) => {
+                    for item in items {
+                        match item {
+                            Py::Str(id) => references.push(id.clone()),
+                            _ => return Err(python_says("material that isn't an id")),
+                        }
+                    }
+                }
+                Some(material) if !material.truthy() => {}
+                Some(_) => return Err(python_says("material that isn't a list")),
+            }
+            if let Some(request) = detail.get("adoption_request").filter(|r| r.truthy()) {
+                let Some(request) = request.as_str() else {
+                    return Err(python_says("a request named by what isn't an id"));
+                };
+                if let Some(link) = self.rec.entry(request)?
+                    && let Some(to) = link.to.as_deref().filter(|to| !to.is_empty())
+                {
+                    references.push(to.to_owned());
+                }
+            }
+            for reference in references {
+                if seen.insert(reference.clone()) {
+                    named.push((reference, ask.id.clone()));
+                }
+            }
+        }
+        Ok(Some(named))
+    }
+
+    // -- /api/ladder/summaries/missing ------------------------------------------------------------
+
+    /// `_summaries_missing`: the listed records with no kept summary, with their own words.
+    fn missing(&mut self, args: &LadderArgs) -> Result<Py, OpError> {
+        let limit = args.int("limit", 100)?;
+        let offset = limit.is_some().then(|| args.int("offset", 0));
+        let (limit, offset) = match (limit, offset.transpose()?.flatten()) {
+            (Some(limit), Some(offset)) if (1..=MAX_BATCH).contains(&limit) && offset >= 0 => (
+                limit as usize,
+                usize::try_from(offset).unwrap_or(usize::MAX),
+            ),
+            _ => {
+                return Ok(error(
+                    "limit must be 1..500, offset nonnegative",
+                    Vec::new(),
+                ));
+            }
+        };
+        let kept = self.summaries()?;
+        let requested = self.targets(PROPOSES)?;
+        let declined = self.targets(DECLINES)?;
+        let kinds = self.rec.kinds()?;
+        // `_listable`: what the browser lists now, without a kept summary of its words.
+        let mut listed: Vec<(Rc<Entry>, bool, bool)> = Vec::new();
+        for (name, definition) in kinds.iter() {
+            let knowing = definition.knowing.string()?;
+            let Some(knowing) = knowing.filter(|k| k == "that" || k == "how") else {
+                continue;
+            };
+            let apt = definition.standing_apt.is_true();
+            for entry in self.rec.of_kind(name)? {
+                if !apt
+                    && knowing != "that"
+                    && !requested.contains(&entry.id)
+                    && !declined.contains(&entry.id)
+                {
+                    continue;
+                }
+                listed.push((entry, apt, knowing == "how"));
+            }
+        }
+        let every: Vec<String> = listed
+            .iter()
+            .map(|(entry, _, _)| entry.id.clone())
+            .collect();
+        facts::preload(&mut self.rec, &every)?;
+        let mut rows: Vec<(Rc<Entry>, &'static str, bool)> = Vec::new();
+        for (entry, apt, governs) in listed {
+            let status = facts::adoption_status(&mut self.rec, &entry.id)?;
+            if (!apt && status == "adopted") || matches!(status, "superseded" | "deleted") {
+                continue;
+            }
+            if kept
+                .kept_for(&entry.id, &facts::said(Some(&entry))?)
+                .is_some()
+            {
+                continue;
+            }
+            rows.push((entry, status, governs));
+        }
+        rows.sort_by(|a, b| {
+            b.0.recorded_at
+                .total_cmp(&a.0.recorded_at)
+                .then_with(|| b.0.id.cmp(&a.0.id))
+        });
+        let total = rows.len();
+        let mut items = Vec::new();
+        for (entry, status, governs) in rows.into_iter().skip(offset).take(limit) {
+            let name = match entry.get("name")? {
+                Some(Py::Str(name)) if !python::strip(name).is_empty() => Py::str(name),
+                _ => Py::None,
+            };
+            let fields: Vec<(String, Py)> = entry
+                .fields()?
+                .iter()
+                .filter(|(key, value)| {
+                    key != "text"
+                        && value
+                            .as_str()
+                            .is_some_and(|words| !python::strip(words).is_empty())
+                })
+                .cloned()
+                .collect();
+            items.push(dict([
+                ("id", Py::str(&entry.id)),
+                ("kind", Py::opt_str(entry.kind.as_deref())),
+                ("status", Py::str(status)),
+                ("governs", Py::Bool(governs)),
+                ("name", name),
+                ("words", Py::Str(facts::said(Some(&entry))?)),
+                ("fields", Py::Dict(fields)),
+            ]));
+        }
+        Ok(dict([
+            ("total", Py::int(total)),
+            ("items", Py::List(items)),
         ]))
     }
 
@@ -1668,7 +1857,7 @@ impl ReadOp for LadderRead {
             Ask::Adoption => ladder.adoption_cards()?,
             Ask::Items { adopted } => ladder.listing(args, *adopted)?,
             Ask::Resolve => ladder.resolve(args)?,
-            Ask::Unknown => error("no such ladder read", Vec::new()),
+            Ask::Missing => ladder.missing(args)?,
         };
         Ok(answer(as_of, value))
     }

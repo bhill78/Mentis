@@ -70,6 +70,7 @@
     {"id": "ladder-browse", "method": "GET", "path": "/api/ladder/browse", "owner": "rust"},
     {"id": "ladder-adoption", "method": "GET", "path": "/api/ladder/adoption", "owner": "rust"},
     {"id": "ladder-resolve", "method": "GET", "path": "/api/ladder/resolve", "owner": "rust"},
+    {"id": "ladder-summaries-missing", "method": "GET", "path": "/api/ladder/summaries/missing", "owner": "rust"},
     {"id": "suitability", "method": "GET", "path": "/api/suitability", "owner": "rust"},
     {"id": "suitability-new", "method": "POST", "path": "/api/suitability", "owner": "rust", "python_handler": false},
     {"id": "suitability-decide", "method": "POST", "path": "/api/suitability/{}/{}", "owner": "rust", "python_handler": false},
