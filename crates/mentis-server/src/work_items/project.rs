@@ -64,10 +64,10 @@ const DEADLINE_MOST_S: f64 = 6.0 * 3600.0;
 /// Where projecting spends its time, in microseconds, by section of an item (a measurement):
 /// trunk status, origin and counts, result index, work tree, decisions, executions, awaited
 /// work, agents, stage, own acts, detached, continuation.
-static SECTIONS_US: [std::sync::atomic::AtomicU64; 12] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 12];
+static SECTIONS_US: [std::sync::atomic::AtomicU64; 20] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 20];
 
-fn section(at: usize, since: std::time::Instant) -> std::time::Instant {
+pub(crate) fn section(at: usize, since: std::time::Instant) -> std::time::Instant {
     SECTIONS_US[at].fetch_add(
         since.elapsed().as_micros() as u64,
         std::sync::atomic::Ordering::Relaxed,
