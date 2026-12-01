@@ -928,8 +928,12 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_server::change_workflow::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
-    // And conversation interactions (`conversation_interactions::STATEMENTS`).
-    for sql in mentis_server::conversation_interactions::STATEMENTS {
+    // And conversation interactions: a reactor's changes on one Turn (`anchors::STATEMENTS`) and
+    // a line's point reads (`versions::STATEMENTS`).
+    for sql in mentis_server::anchors::STATEMENTS
+        .into_iter()
+        .chain(mentis_server::versions::STATEMENTS)
+    {
         statements.entry(sql.to_owned()).or_default();
     }
     // And native resumption (`resumption::STATEMENTS`): who awaits a request, by the reference

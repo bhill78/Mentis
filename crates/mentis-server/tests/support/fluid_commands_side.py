@@ -72,8 +72,8 @@ def seed(root):
 
     # A renamed Conversation's later version.
     renamed_ver = cv.rename_conversation(c3, "Elsewhere Renamed", by=owner)["version"]
+    p_trash = cv.say(c_trash, owner, [{"type": "text", "text": "Said before the bin"}])
     cv.change_conversation_state(c_trash, "trash", by=owner)
-    p_trash = None
 
     corpus.close()
     print(

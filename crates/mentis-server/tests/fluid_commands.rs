@@ -201,6 +201,7 @@ fn steps(ids: &Value) -> Vec<Value> {
     let (c1, c2, c3, renamed_ver) = (s("c1"), s("c2"), s("c3"), s("renamed_ver"));
     let (t1, t2, t_c2, t_other) = (s("t1"), s("t2"), s("t_c2"), s("t_other"));
     let (p1, p_linked, p_del, p_reply) = (s("p1"), s("p_linked"), s("p_del"), s("p_reply"));
+    let p_trash = s("p_trash");
 
     // Pinned IDs that will be minted by steps and referenced by subsequent steps:
     let r1_id = "ent-cmd000010002"; // reaction 1 on p1 (anchor is ent-cmd000010000)
@@ -595,6 +596,83 @@ fn steps(ids: &Value) -> Vec<Value> {
             "react-on-current-v2",
             format!("/fluid/api/posts/{p1}/reactions"),
             json!({"author": coach, "token": "✨", "version": p1_v2_id}),
+            json!({}),
+        ),
+        // Writes into a Conversation in Trash are refused, whichever command.
+        (
+            "react-in-trash",
+            format!("/fluid/api/posts/{p_trash}/reactions"),
+            json!({"author": owner, "token": "👍"}),
+            json!({}),
+        ),
+        (
+            "edit-in-trash",
+            format!("/fluid/api/posts/{p_trash}/edit"),
+            json!({"attributed_to": owner, "text": "Edited in the bin"}),
+            json!({}),
+        ),
+        (
+            "delete-in-trash",
+            format!("/fluid/api/posts/{p_trash}/delete"),
+            json!({"attributed_to": owner}),
+            json!({}),
+        ),
+        (
+            "topics-new-name-in-trash",
+            format!("/fluid/api/posts/{p_trash}/topics"),
+            json!({"by": owner, "name": "InTheBin"}),
+            json!({}),
+        ),
+        (
+            "address-in-trash",
+            format!("/fluid/api/posts/{p_trash}/address"),
+            json!({"by": owner, "participant": checker}),
+            json!({}),
+        ),
+        // Refusals the anchored acts share.
+        (
+            "passage-without-excerpt",
+            format!("/fluid/api/posts/{p_reply}/reactions"),
+            json!({"author": owner, "token": "x",
+                "passage": {"part": 0, "start": 0, "end": 6, "unit": "codepoint"}}),
+            json!({}),
+        ),
+        (
+            "react-deleted-post",
+            format!("/fluid/api/posts/{p_del}/reactions"),
+            json!({"author": owner, "token": "x"}),
+            json!({}),
+        ),
+        (
+            "dive-without-why",
+            format!("/fluid/api/posts/{p_reply}/deep-dives"),
+            json!({"author": owner}),
+            json!({}),
+        ),
+        (
+            "react-key-reused",
+            format!("/fluid/api/posts/{p1}/reactions"),
+            json!({"author": owner, "token": "different", "op": "react-op-1"}),
+            json!({}),
+        ),
+        (
+            "react-not-a-participant",
+            format!("/fluid/api/posts/{p_reply}/reactions"),
+            json!({"author": c1, "token": "x"}),
+            json!({}),
+        ),
+        (
+            "change-a-withdrawn-reaction",
+            format!("/fluid/api/posts/{p1}/reactions"),
+            json!({"author": coach, "token": "again", "changes": r3_id,
+                "passage": {"part": 2, "start": 1, "end": 6, "unit": "codepoint",
+                    "expected_excerpt": "world"}, "version": p1}),
+            json!({}),
+        ),
+        (
+            "withdraw-again",
+            format!("/fluid/api/reactions/{r3_id}/withdraw"),
+            json!({"attributed_to": coach}),
             json!({}),
         ),
     ];
