@@ -540,9 +540,9 @@ pub(crate) fn repr(text: &str) -> String {
                 out.push_str(&format!("\\x{:02x}", c as u32));
             }
             c if c.is_ascii() || mentis_record::pyunicode::isprintable(c) => out.push(c),
-            c if (c as u32) < 0x100 => out.push_str(&format!("\x{:02x}", c as u32)),
-            c if (c as u32) < 0x1_0000 => out.push_str(&format!("\u{:04x}", c as u32)),
-            c => out.push_str(&format!("\U{:08x}", c as u32)),
+            c if (c as u32) < 0x100 => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c if (c as u32) < 0x1_0000 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push_str(&format!("\\U{:08x}", c as u32)),
         }
     }
     out.push(quote);
