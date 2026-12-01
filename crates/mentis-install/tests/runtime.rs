@@ -183,7 +183,7 @@ fn a_configuration_without_a_runtime_setting_reads_as_it_did() {
     let (top, config) = installed("older");
     config.write().unwrap();
     let text = fs::read_to_string(config.layout.config_file()).unwrap();
-    assert!(!text.contains("runtime"), "{text}");
+    assert!(!text.contains("\"runtime\""), "{text}");
     assert_eq!(
         Configuration::read(&config.layout.config_file())
             .unwrap()

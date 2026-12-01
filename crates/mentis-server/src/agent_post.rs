@@ -1117,7 +1117,9 @@ fn repository(raw: &Py) -> Result<Py, &'static str> {
         Py::Str(path) => (Some(path.as_str()), None),
         _ => return Err(NAMES_ITS_DIRECTORY),
     };
-    let said = |text: Option<&str>| text.map(strip).filter(|text| !text.is_empty());
+    fn said(text: Option<&str>) -> Option<&str> {
+        text.map(strip).filter(|text| !text.is_empty())
+    }
     if let Some(path) = said(path) {
         if !pypath::isabs(path) {
             return Err(

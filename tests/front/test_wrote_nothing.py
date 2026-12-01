@@ -39,8 +39,9 @@ FILE_DOORS = {
     "mentis-record/src/lock.rs": (3, "`.mentis.lock`, `root.join(OPEN_LOCK)`, through its shared and exclusive lock constructors, and the writer's `.mentis.writer.lock`, `root.join(WRITER_LOCK)`, for locking only"),
     "mentis-install/src/lib.rs": (18, "installer configuration and package manifests, staged application payloads, release activation/rollback paths, node configuration, payload digests and atomic state files; application and configuration roots are separate from every Brain"),
     "mentis-install/src/owner_auth.rs": (7, "the owner credential and one-time setup-code files beside the Brain, written through private temporaries and removed only after successful setup or failed replacement"),
+    "mentis-install/src/runtime.rs": (1, "the optional agent runtime's declarations, `etc/runtime.env` and `etc/local-model.env` in the runtime directory the installation's configuration names, read only"),
     "mentis-install/src/service.rs": (
-        11, "the generated platform service unit and its atomic temporary, plus the Windows "
+        11,"the generated platform service unit and its atomic temporary, plus the Windows "
             "service-runtime state reserved, read, rewritten and removed only under the "
             "installer-selected service configuration path"),
     "mentis-install/src/updater.rs": (6, "the updater's recovery-backup directory, update journal/history and exclusive update lock, all under installer configuration rather than inside a Brain"),
