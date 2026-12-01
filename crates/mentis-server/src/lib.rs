@@ -57,6 +57,7 @@ pub mod source_sweep;
 pub mod turns;
 pub mod work_routing;
 pub mod worker_reads;
+pub mod workspace_objects;
 pub mod zone;
 
 /// The handlers this build has. A route table can name no others. One line each.

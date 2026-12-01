@@ -589,6 +589,20 @@ impl<'t, 's> Rec<'t, 's> {
         Ok(out)
     }
 
+    /// `cv._linked(relation, frm=from)[0]`: where the first such link, in append order, goes.
+    pub(crate) fn first_link_from(&mut self, from: &str, relation: &str) -> R<Option<String>> {
+        let mut got = None;
+        self.tx.query(
+            LINKS_FROM,
+            &[Param::Text(from), Param::Text(relation)],
+            &mut |row| {
+                got = text_col(row, 1)?;
+                Ok(Flow::Stop)
+            },
+        )?;
+        Ok(got)
+    }
+
     fn exists(&mut self, sql: &'static str, params: &[Param<'_>]) -> R<bool> {
         let mut any = false;
         self.tx.query(sql, params, &mut |_| {
@@ -756,7 +770,7 @@ impl<'t, 's> Rec<'t, 's> {
     }
 
     /// Whether this admission is a Bulk Source acquisition, which forwards wherever it is asked.
-    fn is_bulk(&mut self, r: &str) -> R<bool> {
+    pub(crate) fn is_bulk(&mut self, r: &str) -> R<bool> {
         match self.entry(r)? {
             Some(e) if e.family.as_deref() == Some("admission") => match e.body.get("envelope") {
                 None => Ok(false),
@@ -821,7 +835,7 @@ pub(crate) fn repr(text: &str) -> R<String> {
 // -- the reach rules ------------------------------------------------------------------------------
 
 /// `_asking_turns(cv, expectation)`.
-fn asking_turns(rec: &mut Rec<'_, '_>, exp: &str) -> R<Vec<String>> {
+pub(crate) fn asking_turns(rec: &mut Rec<'_, '_>, exp: &str) -> R<Vec<String>> {
     let Some(e) = rec.expectation(Some(exp))? else {
         return Ok(Vec::new());
     };
@@ -1068,6 +1082,21 @@ pub(crate) fn is_finding(rec: &mut Rec<'_, '_>, exp: &Act) -> R<bool> {
         }
     }
     Ok(false)
+}
+
+/// `handed_out_under`: the request whose execution handed this work out, by the acts
+/// [`delegation`] reads, or `None` if it was not handed out. A child's is its `caused_by`;
+/// picked-up work's is what its latest pick-up was under.
+pub(crate) fn handed_out_under(rec: &mut Rec<'_, '_>, exp: &Act) -> R<Option<Act>> {
+    if delegated_on_its_turn(rec, exp)? {
+        return rec.expectation(exp.caused_by.as_deref());
+    }
+    let picked = pick_ups(rec, exp)?;
+    let Some(last) = picked.last() else {
+        return Ok(None);
+    };
+    let under = last.detail_text("picked_up_under")?;
+    rec.expectation(under.as_deref())
 }
 
 /// `_handed_down_from`.
@@ -1472,7 +1501,7 @@ pub(crate) fn restriction_of(rec: &mut Rec<'_, '_>, exp: Option<&str>) -> R<Opti
     Ok(None)
 }
 
-fn lineage(rec: &mut Rec<'_, '_>, exp: Option<&str>) -> R<HashSet<String>> {
+pub(crate) fn lineage(rec: &mut Rec<'_, '_>, exp: Option<&str>) -> R<HashSet<String>> {
     let mut out = HashSet::new();
     let mut cur = rec.expectation(exp)?;
     while let Some(c) = cur {
@@ -1493,7 +1522,7 @@ fn producing_act(rec: &mut Rec<'_, '_>, r: &str) -> R<Option<Act>> {
     Ok(None)
 }
 
-fn live(rec: &mut Rec<'_, '_>, turn: &str) -> R<bool> {
+pub(crate) fn live(rec: &mut Rec<'_, '_>, turn: &str) -> R<bool> {
     Ok(rec.presented(turn)?.is_some_and(|n| !n.deleted))
 }
 
@@ -1613,7 +1642,7 @@ pub(crate) fn in_conversation(
 }
 
 /// `reach_of(cv, expectation)`: (reach, Conversation, because).
-fn reach_of(
+pub(crate) fn reach_of(
     rec: &mut Rec<'_, '_>,
     exp: Option<&str>,
 ) -> R<(Option<&'static str>, Option<String>, String)> {
@@ -1725,7 +1754,7 @@ pub(crate) fn asked_with_refs(
 }
 
 /// `artifacts.reachable` for a worker or organising grant: `Ok(why)` or `Err(why_not)`.
-fn reachable(rec: &mut Rec<'_, '_>, grant: &Grant, r: &str) -> R<Result<Py, String>> {
+pub(crate) fn reachable(rec: &mut Rec<'_, '_>, grant: &Grant, r: &str) -> R<Result<Py, String>> {
     if rec.is_bulk(r)? {
         return fwd("an acquired admission");
     }
