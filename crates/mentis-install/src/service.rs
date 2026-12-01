@@ -43,6 +43,10 @@ pub struct Service {
     pub name: String,
 }
 
+/// How long a stop waits for what it stops to end.
+#[cfg(windows)]
+const STOP_BOUND: Duration = Duration::from_secs(100);
+
 /// How long an ended process's last words are waited for.
 #[cfg(windows)]
 pub(crate) const LAST_WORDS: Duration = Duration::from_secs(5);
@@ -273,18 +277,20 @@ fn stop_windows(config: &Configuration) -> Result<(), Refused> {
             .as_deref()
             .ok_or_else(|| Refused(format!("{} has no stop credential", state_path.display())))?;
         ask_front_to_stop(config.port, secret)?;
+        let until = Instant::now() + STOP_BOUND;
+        while process_matches(state.pid, &state.executable) && Instant::now() < until {
+            thread::sleep(Duration::from_millis(100));
+        }
+        if process_matches(state.pid, &state.executable) {
+            return Err(Refused(format!(
+                "packaged process {} did not stop within {} seconds",
+                state.pid,
+                STOP_BOUND.as_secs()
+            )));
+        }
     } else {
-        stop_tree(state.pid)?;
-    }
-    let until = Instant::now() + Duration::from_secs(100);
-    while process_matches(state.pid, &state.executable) && Instant::now() < until {
-        thread::sleep(Duration::from_millis(100));
-    }
-    if process_matches(state.pid, &state.executable) {
-        return Err(Refused(format!(
-            "packaged process {} did not stop within 100 seconds",
-            state.pid
-        )));
+        // A node has nothing to ask: it and what it started are ended, and seen to have.
+        crate::process_tree::stop(state.pid, &state.executable, STOP_BOUND)?;
     }
     if state_path.exists() {
         let _ = fs::remove_file(state_path);
@@ -378,7 +384,7 @@ fn ask_front_to_stop(port: u16, secret: &str) -> Result<(), Refused> {
 }
 
 #[cfg(windows)]
-fn process_matches(pid: u32, expected: &Path) -> bool {
+pub(crate) fn process_matches(pid: u32, expected: &Path) -> bool {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{
         OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -413,25 +419,6 @@ fn process_matches(pid: u32, expected: &Path) -> bool {
             .as_os_str()
             .to_string_lossy()
             .eq_ignore_ascii_case(&expected.as_os_str().to_string_lossy()),
-    }
-}
-
-#[cfg(windows)]
-fn stop_tree(pid: u32) -> Result<(), Refused> {
-    let system = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-    let status = Command::new(Path::new(&system).join("System32/taskkill.exe"))
-        .args(["/T", "/F", "/PID", &pid.to_string()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map_err(|e| Refused(format!("cannot stop packaged node process {pid}: {e}")))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(Refused(format!(
-            "Windows refused to stop packaged node process {pid}"
-        )))
     }
 }
 
