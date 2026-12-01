@@ -104,7 +104,16 @@ fn drawers_are_pythons(dir: &std::path::Path, kept: &CurrentWork, why: &str) -> 
         let (id, query) = asked.split_once('?').unwrap();
         match mentis_server::handlers::work::detail_json(&brain, kept, dir, id, query) {
             Some(rust) => {
-                assert_eq!(timeless(&rust), timeless(python), "{why}: /api/work/{asked}");
+                let (a, b) = (timeless(&rust), timeless(python));
+                if a != b {
+                    let at = a.bytes().zip(b.bytes()).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()));
+                    let from = at.saturating_sub(200);
+                    panic!(
+                        "{why}: /api/work/{asked} differs at {at}\n rust:   {}\n python: {}",
+                        &a[from..(at + 300).min(a.len())],
+                        &b[from..(at + 300).min(b.len())]
+                    );
+                }
                 compared += 1;
                 if python.contains("\"activities\": [{") {
                     progress += 1;
