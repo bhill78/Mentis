@@ -73,6 +73,8 @@ pub struct Stats {
     pub obligations: u64,
     pub projected: u64,
     pub failures: u64,
+    /// The last build: from its start to its trunks, relations, obligations and items read.
+    pub built_in: [Duration; 4],
     pub rebuilt_because: Vec<(String, u64)>,
 }
 
@@ -211,11 +213,15 @@ impl CurrentWork {
     /// A whole build from the record.
     fn build(&self, reader: &dyn RecordReader, why: &str) -> Result<(), OpError> {
         let mut first = scope_of(reader)?;
+        let began = Instant::now();
         let trunks = Trunks::build(first.as_mut())?;
+        let read_trunks = began.elapsed();
         let relations = Arc::new(Relations::build(first.as_mut())?);
+        let read_relations = began.elapsed();
         let (cursor, obligations) =
             obligations::build(first.as_mut(), &mut || scope_of(reader))?;
         drop(first);
+        let read_obligations = began.elapsed();
         let held = obligations.len() as u64;
         let observed = self.projector().and_then(|p| p.observation());
         let mut items = Items::default();
@@ -234,13 +240,12 @@ impl CurrentWork {
         let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         stats.rebuilt(why);
         stats.obligations += held;
+        stats.built_in = [read_trunks, read_relations, read_obligations, began.elapsed()];
         Ok(())
     }
 
     /// `_update`: what was written after the cursor, placed; only what it reaches evaluated again.
     fn update(&self, reader: &dyn RecordReader, cursor: Position) -> Result<(), OpError> {
-        let mut scope = scope_of(reader)?;
-        let now = scope.position();
         let clock = wall();
         // ITEMS WHOSE TIME WINDOW HAS PASSED move with no write (`_window`)
         let due: Vec<String> = self.with(|model| {
@@ -260,10 +265,13 @@ impl CurrentWork {
             }
         });
         let git_due = !asking.is_empty();
+        // asked before any scope is open: git's answers take what the repositories take
         let git: Vec<String> = match self.projector() {
             Some(projector) if git_due => projector.git_moved(&asking),
             _ => Vec::new(),
         };
+        let mut scope = scope_of(reader)?;
+        let now = scope.position();
         // WHAT THIS PROCESS OBSERVES OF RUNS MOVES WITH NO WRITE (`rtsig`)
         let observed = self.projector().and_then(|p| p.observation());
         let (moved, handles) = self.with(|model| {
@@ -319,15 +327,10 @@ impl CurrentWork {
             Some(projector) => item_refs(projector.as_ref(), scope.as_mut(), &tail)?,
             None => Vec::new(),
         };
-        let mut fresh = Vec::with_capacity(asked.len());
-        let mut chunks = asked.chunks(obligations::BATCH);
-        if let Some(chunk) = chunks.next() {
-            fresh.extend(obligations::evaluate(scope.as_mut(), chunk)?);
-        }
         drop(scope);
-        for chunk in chunks {
-            let mut more = scope_of(reader)?;
-            fresh.extend(obligations::evaluate(more.as_mut(), chunk)?);
+        let mut fresh = Vec::with_capacity(asked.len());
+        for chunk in asked.chunks(obligations::BATCH) {
+            fresh.extend(obligations::evaluate_apart(&mut || scope_of(reader), chunk)?);
         }
         let evaluated = fresh.len() as u64;
         let (trunks, touched, relations) = self.with(|model| {

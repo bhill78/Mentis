@@ -175,8 +175,10 @@ fn main() {
     let kept = CurrentWork::new();
     kept.set_projector(timed.clone());
     let started = Instant::now();
-    kept.refresh(reader.as_ref()).unwrap();
+    let got = kept.refresh(reader.as_ref());
     say("build", started, &timed);
+    println!("    {got:?} {:?}", kept.stats());
+    got.unwrap();
     for pass in 1..=3 {
         kept.git_overdue();
         let started = Instant::now();
