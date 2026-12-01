@@ -6,6 +6,7 @@
 //!
 //! `commit`: what the server runs (`stage.deployed_commit()`); none said without it.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -14,13 +15,55 @@ use mentis_ops::acts::Act;
 use mentis_ops::current_work::CurrentWork;
 use mentis_ops::current_work::items::{Projected, Projector};
 use mentis_ops::current_work::relations::Relations;
-use mentis_record::{Brain, BrainOpener, ReadScope, RecordError, RecordReader};
+use mentis_record::{
+    Brain, BrainOpener, Flow, Param, Position, ReadScope, RecordError, RecordReader, Row,
+};
 use mentis_server::work_items::KeptItems;
+
+/// Each statement's runs and the time in them, rows handled included.
+type Statements = Mutex<HashMap<&'static str, (u64, Duration, u64)>>;
+
+/// A scope whose statements are timed.
+struct Counted<'a> {
+    inner: &'a mut dyn ReadScope,
+    said: &'a Statements,
+}
+
+impl ReadScope for Counted<'_> {
+    fn position(&self) -> Position {
+        self.inner.position()
+    }
+
+    fn query(
+        &mut self,
+        sql: &'static str,
+        params: &[Param<'_>],
+        each: &mut dyn FnMut(&dyn Row) -> Result<Flow, RecordError>,
+    ) -> Result<(), RecordError> {
+        let started = Instant::now();
+        let mut rows = 0;
+        let got = self.inner.query(sql, params, &mut |row| {
+            rows += 1;
+            each(row)
+        });
+        let mut said = self.said.lock().unwrap();
+        let held = said.entry(sql).or_default();
+        held.0 += 1;
+        held.1 += started.elapsed();
+        held.2 += rows;
+        got
+    }
+
+    fn statements(&self) -> u32 {
+        self.inner.statements()
+    }
+}
 
 /// The kept projector, each trunk timed.
 struct Timed {
     inner: Arc<KeptItems>,
     took: Mutex<Vec<(Duration, String, usize, bool)>>,
+    statements: Statements,
 }
 
 impl Projector for Timed {
@@ -36,7 +79,11 @@ impl Projector for Timed {
             let started = Instant::now();
             // each call asks the owner first, so a batch's scope can run out between two: that
             // item is then read alone by the keeper, as one that ran out within is
-            let got = match self.inner.project(scope, &trunks[at..=at], now, relations) {
+            let mut scope = Counted {
+                inner: &mut *scope,
+                said: &self.statements,
+            };
+            let got = match self.inner.project(&mut scope, &trunks[at..=at], now, relations) {
                 Ok(got) => got,
                 Err(_) => vec![Projected {
                     id: trunks[at].id.clone(),
@@ -97,6 +144,18 @@ fn say(what: &str, started: Instant, timed: &Timed) {
         println!("    {t:?} {id} git={git} native={ok}");
     }
     println!("    git so far: {:?}", mentis_server::git_read::counts());
+    let said = std::mem::take(&mut *timed.statements.lock().unwrap());
+    let mut said: Vec<_> = said.into_iter().collect();
+    said.sort_by(|a, b| b.1.1.cmp(&a.1.1));
+    let all: Duration = said.iter().map(|s| s.1.1).sum();
+    let ran: u64 = said.iter().map(|s| s.1.0).sum();
+    if ran > 0 {
+        println!("    {ran} statements, {all:?} in them");
+    }
+    for (sql, (ran, took, rows)) in said.iter().take(12) {
+        let sql: String = sql.split_whitespace().collect::<Vec<_>>().join(" ");
+        println!("    {took:?} x{ran} rows {rows}: {:.170}", sql);
+    }
 }
 
 fn main() {
@@ -111,6 +170,7 @@ fn main() {
     let timed = Arc::new(Timed {
         inner,
         took: Mutex::default(),
+        statements: Mutex::default(),
     });
     let kept = CurrentWork::new();
     kept.set_projector(timed.clone());
