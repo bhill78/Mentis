@@ -21,6 +21,7 @@ pub mod continuation;
 pub mod current_work;
 pub mod conversation_live;
 pub mod conversation_secondary;
+pub mod conversation_whole;
 pub mod conversation_window;
 pub mod decision_presentation;
 pub mod delegated;
@@ -55,6 +56,7 @@ pub mod views;
 pub mod vocabulary;
 pub mod window;
 pub mod working;
+pub mod work_title;
 pub mod working_views;
 
 // R5.1: references and object reads.

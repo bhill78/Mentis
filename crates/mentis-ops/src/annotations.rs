@@ -19,7 +19,7 @@ const REACTS_TO: &str = "reacts-to";
 const OPENED_FROM: &str = "opened-from";
 
 const CONVERSATION_OPENED: &str = "SELECT because, turn FROM operational \
- WHERE conversation = ?1 AND act = 'conversation-opened' ORDER BY seq";
+ WHERE conversation = ?1 AND +act = 'conversation-opened' ORDER BY seq";
 
 const ENTRIES: &str = "SELECT id,family,def_name,attributed_to,recorded_at,link_relation,body \
  FROM entry WHERE id IN (SELECT value FROM json_each(?1))";

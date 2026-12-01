@@ -33,6 +33,9 @@ pub struct Act {
     pub caused_by: Option<String>,
     about_stored: Option<Stored>,
     detail_stored: Option<Stored>,
+    /// Read by [`Act::read_held`] without its `detail`, which SQLite found to be one JSON value:
+    /// [`Act::detail`] refuses it (the read forwards) until [`Act::give_detail`] supplies it.
+    detail_held: bool,
 }
 
 /// A text column, as a `str` or `None`.
@@ -83,6 +86,7 @@ impl Act {
                 .detail
                 .as_ref()
                 .and_then(|value| Stored::parse(&value.dumps())),
+            detail_held: false,
         }
     }
 
@@ -102,7 +106,38 @@ impl Act {
             caused_by: column(9)?,
             about_stored: column(10)?.and_then(|about| Stored::parse(&about)),
             detail_stored: column(11)?.and_then(|detail| Stored::parse(&detail)),
+            detail_held: false,
         })
+    }
+
+    /// [`Act::read`], and a 13th column: true where the statement held this act's `detail` back
+    /// (reading NULL in its place) because it is valid JSON no reader of the statement looks into.
+    pub fn read_held(row: &dyn Row, from: usize) -> Result<Act, RecordError> {
+        let mut act = Act::read(row, from)?;
+        if matches!(row.value(from + COLUMNS)?, Value::Integer(1)) {
+            act.detail_held = true;
+        }
+        Ok(act)
+    }
+
+    /// Whether this act's `detail` was held back by the statement that read it.
+    pub fn detail_held(&self) -> bool {
+        self.detail_held
+    }
+
+    /// The `detail` held back, read since.
+    pub fn give_detail(&mut self, text: &str) {
+        self.detail_stored = Stored::parse(text);
+        self.detail_held = false;
+    }
+
+    /// `json.loads` of the stored `detail` succeeded: Python raises at the first act it can't
+    /// decode. A held-back `detail` is one SQLite already found to be JSON.
+    pub fn detail_decodes(&self) -> Result<(), OpError> {
+        if self.detail_held {
+            return Ok(());
+        }
+        self.detail().map(|_| ())
     }
 
     pub fn is(&self, act: &str) -> bool {
@@ -116,6 +151,9 @@ impl Act {
     }
 
     pub fn detail(&self) -> Result<&Stored, OpError> {
+        if self.detail_held {
+            return Err(python_says("an act's detail this read held back"));
+        }
         self.detail_stored
             .as_ref()
             .ok_or_else(|| python_says("an act whose `detail` isn't JSON"))
