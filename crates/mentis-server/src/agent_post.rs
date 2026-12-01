@@ -383,7 +383,7 @@ fn strings(value: Option<&Json>) -> Option<Vec<String>> {
 const REFERENCES: [&str; 4] = ["topic", "turn", "conversation", "acquired"];
 
 /// A part naming staged bytes, as a composer attaches them: its `type`, `ref`, `media_type`, `alt`
-/// and `text` and nothing else. Its fields are recorded in the order sent ([`Asked::as_sent`]).
+/// and `text` and nothing else.
 fn staged_part(object: &Map<String, Json>) -> Option<Py> {
     let reference = object.get("ref")?.as_str()?;
     if !reference.starts_with("sha256:") {
@@ -427,26 +427,6 @@ fn part(value: &Json) -> Option<Py> {
             ("text", Py::str(text)),
         ])
     })
-}
-
-impl Asked {
-    /// Each staged part as the body's own text holds it: the record keeps a part's fields in the
-    /// order they were sent, which a sorted JSON map forgets. `body` is the body as `loads` reads
-    /// it.
-    pub fn as_sent(&mut self, body: &Py) {
-        let Some(sent) = body.get("parts").and_then(Py::as_list) else {
-            return;
-        };
-        for (held, sent) in self.parts.iter_mut().zip(sent) {
-            let staged = held
-                .get("ref")
-                .and_then(Py::as_str)
-                .is_some_and(|r| r.starts_with("sha256:"));
-            if staged && sent.get("ref") == held.get("ref") {
-                *held = sent.clone();
-            }
-        }
-    }
 }
 
 /// The body of a post, when it is the shape this module owns.

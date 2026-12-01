@@ -50,7 +50,7 @@ fn error(words: impl Into<String>) -> Py {
 }
 
 /// What refuses an upload before its bytes are read, and how many bytes it says it has.
-fn refusal(head: &Head, shared: &Shared) -> Result<usize, (u16, Py)> {
+fn refusal(head: &Head) -> Result<usize, (u16, Py)> {
     if head.has_value(checks::GRANT_HEADER) {
         return Err((
             403,
@@ -98,7 +98,7 @@ pub(super) async fn post(
     };
     let (early, length) = match early {
         Some(answer) => (Some(answer), 0),
-        None => match refusal(head, shared) {
+        None => match refusal(head) {
             Ok(length) => (None, length),
             Err((status, body)) => (Some(send(status, &body, unread, client_closes)), 0),
         },

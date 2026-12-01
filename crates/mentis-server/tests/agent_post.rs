@@ -160,9 +160,8 @@ fn decide(
     step: &Value,
     given: Option<Vec<NodeOffer>>,
 ) -> Result<Decision, WriteError> {
-    let mut asked = agent_post::asked(&step["body"])
+    let asked = agent_post::asked(&step["body"])
         .unwrap_or_else(|| panic!("a shape the module owns: {}", step["body"]));
-    asked.as_sent(&mentis_record::pyjson::loads(&step["body"].to_string()).unwrap());
     let mut ids = ids_of(step).into_iter();
     agent_post::run(
         writer,
@@ -549,39 +548,39 @@ fn attaching(ids: &Value, staged: &[Value], out: &mut Vec<(Value, Value)>) {
     let never = format!("sha256:{}", "0".repeat(64));
     let steps = [
         (
-            "a1",
+            "at1",
             json!({"parts": [words, part(0, "image", json!("image/png"), "shot.png")]}),
         ),
         (
-            "a2",
+            "at2",
             json!({"parts": [part(1, "file", json!("text/markdown; charset=utf-8"), "notes é.md"),
                              part(2, "file", json!("application/pdf"), "page.pdf"),
                              part(3, "file", Value::Null, "opaque.bin")], "text": ""}),
         ),
         // The same bytes again, claimed to be what they are not: a crossing of their own.
         (
-            "a3",
+            "at3",
             json!({"parts": [part(4, "image", json!("image/png"), "plain.png"),
                              part(0, "file", json!("text/plain"), "again.txt"),
                              {"type": "file", "ref": of(5)}], "topics": [s("t1")]}),
         ),
         (
-            "a4",
+            "at4",
             json!({"parts": [words, {"type": "file", "ref": never, "alt": "lost"}]}),
         ),
         (
-            "a5",
+            "at5",
             json!({"parts": [words, {"type": "file", "ref": "sha256:zz", "alt": "bad"}]}),
         ),
         (
-            "a1",
+            "at1",
             json!({"parts": [words, part(0, "image", json!("image/png"), "shot.png")]}),
         ),
     ];
     for (op, extra) in steps {
         out.push((note(&c1, &owner, op, extra), json!({})));
     }
-    let mut asking = post(&c1, &owner, "read this", json!([who(&s("coach"), json!({}))]), "a6");
+    let mut asking = post(&c1, &owner, "read this", json!([who(&s("coach"), json!({}))]), "at6");
     asking["parts"] = json!([
         {"type": "text", "text": "read this"},
         part(6, "file", json!("application/json"), "data.json")

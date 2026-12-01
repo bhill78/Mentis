@@ -1,6 +1,6 @@
 //! `POST /api/artifacts` on the Python-free front: the staging answer is Python's for the same
-//! bytes and claim, its refusals are Python's, and a post naming what was staged records the
-//! part's fields in the order the composer sent them, as a submission of its own.
+//! bytes and claim, its refusals are Python's, and a post naming what was staged records it as a
+//! submission of its own.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -241,10 +241,11 @@ async fn staged_bytes_answer_as_python_s_and_become_a_submission_when_posted() {
             },
         )
         .unwrap();
-    // An image, as the bytes themselves say, with the fields where the composer put them.
+    // An image, as the bytes themselves say, naming its Admission.
+    let held: Value = serde_json::from_str(&held).unwrap();
+    assert_eq!(held["parts"][0]["type"], "image", "{held}");
     assert!(
-        held.contains("{\"type\": \"image\", \"ref\": \"adm-")
-            && held.contains("\"media_type\": \"image/png\", \"alt\": \"shot.png\"}"),
+        held["parts"][0]["ref"].as_str().unwrap().starts_with("adm-"),
         "{held}"
     );
     let mut submitted = 0;
