@@ -33,6 +33,7 @@ mutant-no-serve-check = ["tail-probe"]
 write-door-probe = []
 
 [dependencies]
+unicode-segmentation = { workspace = true }
 blake2 = { workspace = true }
 mentis-extract = { workspace = true }
 mentis-install = { workspace = true }

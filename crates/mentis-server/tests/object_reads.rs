@@ -583,24 +583,13 @@ fn orient_of_a_conversation_is_python_s_answer() {
             &named,
             grant.as_deref().unwrap_or(""),
         ]);
-        let got = match ask(json!(named), grant.as_deref()) {
-            Read::Body(got) => got,
-            // A recent Turn of this one was edited or deleted: Python presents it.
-            Read::NotOwned if named == id("known") => continue,
-            other => panic!("orient({named:?}) is native ({other:?}): Python says {expected}"),
+        let Read::Body(got) = ask(json!(named), grant.as_deref()) else {
+            panic!("orient({named:?}) is native: Python says {expected}")
         };
-        let got = String::from_utf8(got).unwrap();
-        if got != expected.trim() {
-            let at = got.bytes().zip(expected.bytes()).take_while(|(a, b)| a == b).count();
-            let from = got.floor_char_boundary(at.saturating_sub(200));
-            eprintln!("RUST  {}", &got[from..got.floor_char_boundary((at + 400).min(got.len()))]);
-            let e = expected.trim();
-            eprintln!("PY    {}", &e[e.floor_char_boundary(at.saturating_sub(200))..e.floor_char_boundary((at + 400).min(e.len()))]);
-        }
-        assert_eq!(got, expected.trim(), "{named:?} {grant:?}");
+        assert_eq!(String::from_utf8(got).unwrap(), expected.trim(), "{named:?} {grant:?}");
         equal += 1;
     }
-    assert_eq!(equal, 7);
+    assert_eq!(equal, 8);
     // The whole-Brain orientation, and an argument only Python's truth decides, forward.
     for forwarded in [Value::Null, json!(""), json!(false), json!(7), json!([])] {
         assert_eq!(ask(forwarded.clone(), None), Read::NotOwned, "{forwarded}");
@@ -609,6 +598,57 @@ fn orient_of_a_conversation_is_python_s_answer() {
         mentis_server::orient::read(&Map::new(), &record, None),
         Read::NotOwned
     );
+}
+
+#[test]
+fn recent_context_reads_edited_and_deleted_turns_as_python_does() {
+    let brain = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "brief-recent");
+    let made: Value =
+        serde_json::from_str(&side(&["brief-recent", brain.to_str().unwrap()])).unwrap();
+    let conversation = made["conversation"].as_str().unwrap();
+    let record = Brain::open(&brain).unwrap();
+    let args = Map::from_iter([("conversation".to_owned(), json!(conversation))]);
+    let Read::Body(got) = mentis_server::orient::read(&args, &record, None) else {
+        panic!("orient of edited and deleted recent Turns is native")
+    };
+    let expected = side(&["orient", brain.to_str().unwrap(), conversation, ""]);
+    assert_eq!(String::from_utf8(got).unwrap(), expected.trim());
+    let got: Value = serde_json::from_str(expected.trim()).unwrap();
+    let said = got.to_string();
+    for now in ["the second wording of the edited post", "an untouched post"] {
+        assert!(said.contains(now), "{said}");
+    }
+    for gone in ["first wording", "words that were deleted"] {
+        assert!(!said.contains(gone), "{said}");
+    }
+}
+
+#[test]
+fn compact_brief_heads_work_as_python_does() {
+    let brain = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "brief-titles");
+    on_brain("change", &brain);
+    let made: Value =
+        serde_json::from_str(&side(&["brief-titles", brain.to_str().unwrap()])).unwrap();
+    let conversation = made["conversation"].as_str().unwrap();
+    let participant = made["owner"].as_str().unwrap();
+    let expected = side(&[
+        "compact-brief",
+        brain.to_str().unwrap(),
+        conversation,
+        participant,
+    ]);
+    let record = Brain::open(&brain).unwrap();
+    let window = Window::new(&brain, &dist());
+    let args = Map::from_iter([("conversation".to_owned(), json!(conversation))]);
+    let identity = object_worker_reads::ReadIdentity {
+        participant: Some(participant.to_owned()),
+        execution: None,
+    };
+    let got = object_worker_reads::read("brief", &args, &record, &window, &identity);
+    let Read::Body(got) = got else {
+        panic!("{got:?}: Python says {expected}")
+    };
+    assert_eq!(String::from_utf8(got).unwrap(), expected.trim());
 }
 
 #[test]
@@ -1139,19 +1179,37 @@ fn a_brain_with_a_source_declared_forwards_every_find() {
     ));
 }
 
-/// A matching Turn with a fillable block asks the render engine what it takes, so it's Python's.
+/// A matching Turn with a fillable block is answered with its `block` hits, which the render engine
+/// reads (`_fill_blocks`); they are Python's bytes in `every_read_is_python_s_bytes_or_forwarded`.
+/// Without a Window there is no engine, and the same question is Python's.
 #[test]
-fn a_matching_turn_with_a_fillable_block_forwards_and_nothing_else_does() {
+fn a_matching_turn_with_a_fillable_block_is_answered_with_its_block_hits() {
     let (brain, _) = world();
     let context = self::context(brain);
-    assert_eq!(
-        answered("references", &context, "/api/references", "q=fencedword"),
-        Reply::NotOwned
+    for q in ["fencedword", "budget", "kelvin"] {
+        assert!(
+            matches!(
+                answered("references", &context, "/api/references", &format!("q={q}")),
+                Reply::Answer { status: 200, .. }
+            ),
+            "{q}"
+        );
+    }
+    let Reply::Answer { body, .. } = answered("references", &context, "/api/references", "q=budget")
+    else {
+        unreachable!()
+    };
+    let got: Value = serde_json::from_slice(&body).unwrap();
+    let blocks = got["found"].as_array().unwrap().iter().filter(|h| h["what"] == "block").count();
+    assert!(blocks > 0, "block hits: {got}");
+    let ask = mentis_ops::find::FindAsk { q: "budget".into(), limit: 12, here: None };
+    assert!(
+        matches!(
+            mentis_ops::find::record_hits(&*context.record, ReadClass::Agent, &ask),
+            Err(OpError::NotOwned { .. })
+        ),
+        "without a Window a fillable block is Python's"
     );
-    assert!(matches!(
-        answered("references", &context, "/api/references", "q=kelvin"),
-        Reply::Answer { status: 200, .. }
-    ));
 }
 
 /// An engine failure's words hold Python's own exception, and a bundle that isn't there holds its path.

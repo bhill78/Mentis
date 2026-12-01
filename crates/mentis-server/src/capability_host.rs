@@ -37,7 +37,7 @@ fn command() -> Result<Vec<String>, String> {
 }
 
 /// Standard base64 with padding, as the host's strict decoder reads it.
-fn base64(bytes: &[u8]) -> String {
+pub(crate) fn base64(bytes: &[u8]) -> String {
     crate::front::activate::base64(bytes)
 }
 
@@ -93,6 +93,25 @@ fn parse(bytes: &[u8], capability: &str) -> Answer {
             };
             if !matches!(connector, Some("web" | "rss-atom" | "web-search")) || !valid {
                 unavailable("the optional web Source capability answer is malformed")
+            } else {
+                Answer::Available(value)
+            }
+        }
+        Some("available") if capability == "source-web-check" => {
+            let connector = object.get("connector").and_then(Json::as_str);
+            let valid = match object.get("outcome").and_then(Json::as_str) {
+                Some("refused") => {
+                    object.get("why").and_then(Json::as_str).is_some()
+                        && matches!(
+                            object.get("stage").and_then(Json::as_str),
+                            Some("fields" | "connector")
+                        )
+                }
+                Some("checked") => object.get("options").is_some_and(Json::is_object),
+                _ => false,
+            };
+            if !matches!(connector, Some("web" | "rss-atom" | "web-search")) || !valid {
+                unavailable("the optional web Source check answer is malformed")
             } else {
                 Answer::Available(value)
             }
@@ -260,6 +279,31 @@ pub fn source_git_check(root: &str) -> Answer {
         Err(why) => return unavailable(why),
     };
     call_with(&words, request, "source-git-check")
+}
+
+/// Ask the optional host to check one public-web scope's options without fetching anything:
+/// the registry's field check of `options`, then the connector's own check of them over `base`,
+/// the options in force.
+pub fn source_web_check(connector: &str, options: &Json, base: Option<&Json>) -> Answer {
+    if !matches!(connector, "web" | "rss-atom" | "web-search") {
+        return unavailable(format!(
+            "the optional capability host does not provide {connector:?}"
+        ));
+    }
+    let request = serde_json::json!({
+        "version": 1, "capability": "source-web-check", "connector": connector,
+        "options": options, "base": base,
+    });
+    if serde_json::to_vec(&request).map_or(true, |bytes| bytes.len() > SOURCE_REQUEST_BYTES_MOST) {
+        return unavailable(format!(
+            "the optional web Source request is over {SOURCE_REQUEST_BYTES_MOST} bytes"
+        ));
+    }
+    let words = match command() {
+        Ok(words) => words,
+        Err(why) => return unavailable(why),
+    };
+    call_with(&words, request, "source-web-check")
 }
 
 pub(crate) fn source_web_survey_with(words: &[String], connector: &str, scope: &Json) -> Answer {

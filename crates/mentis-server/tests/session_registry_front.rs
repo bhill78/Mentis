@@ -267,8 +267,10 @@ async fn a_session_grant_lives_in_the_front_alone_from_issue_to_end() {
     assert_eq!(worker(), 0, "the leases of the front's sessions are judged by the front");
 
     // A CALL PYTHON STILL ANSWERS is answered under the grant the front hands it for that call.
-    // (`sources` is Python's today; if it moves, pick another op the front forwards.)
-    let (status, listed) = op(a_grant, "sources", json!({})).await;
+    // `sources` is native but for argument values it leaves to Python: a count spelled in more
+    // than 38 digits is one. (If that seam closes, pick another call the front forwards.)
+    let forwarded = || json!({"limit": format!("{:0>40}", 5)});
+    let (status, listed) = op(a_grant, "sources", forwarded()).await;
     assert_eq!(status, 200, "{listed}");
     assert_eq!(worker(), 1, "forwarded");
     // A caller's own hand-over of a session grant is taken out: Python sees no grant.
@@ -281,7 +283,7 @@ async fn a_session_grant_lives_in_the_front_alone_from_issue_to_end() {
         "/api/worker",
         Some("a-token-nobody-issued"),
         &forged,
-        json!({"op": "sources", "args": {}}),
+        json!({"op": "sources", "args": forwarded()}),
     )
     .await;
     assert_eq!(status, 403, "{refused}");

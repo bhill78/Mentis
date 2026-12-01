@@ -180,7 +180,7 @@ const RUN_END: &str = "SELECT execution, runtime, detail FROM operational WHERE 
 /// A managed exchange's context was supplied to this execution: its delivery audit says so, at
 /// whatever moment, whatever became of the turn afterwards (`dispatch`'s `managed_supplied`).
 const SUPPLIED: &str = "SELECT 1 FROM operational WHERE execution = ?1 \
-     AND act = 'magnet-context-execution' AND json_extract(detail, '$.state') = 'supplied' LIMIT 1";
+     AND +act = 'magnet-context-execution' AND json_extract(detail, '$.state') = 'supplied' LIMIT 1";
 
 pub const STATEMENTS: &[&str] = &[RUN_END, SUPPLIED];
 

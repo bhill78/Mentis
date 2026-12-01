@@ -422,6 +422,22 @@ impl Plans {
         Ok(plan.clone())
     }
 
+    /// The connector of a held new-collection preview named `draft`, where its basis says one
+    /// (a public-web draft; a folder's says none).
+    pub fn draft_connector(&mut self, now: f64, corpus: &str, draft: &str) -> Option<String> {
+        self.expire(now);
+        self.held
+            .values()
+            .find(|plan| {
+                plan.basis.corpus == corpus
+                    && plan.basis.collection == draft
+                    && plan.basis.scope.get("draft").and_then(Json::as_bool) == Some(true)
+            })
+            .and_then(|plan| plan.basis.scope.get("connector"))
+            .and_then(Json::as_str)
+            .map(str::to_owned)
+    }
+
     pub fn candidate(&mut self, now: f64, corpus: &str, id: &str) -> Result<Arc<Plan>, String> {
         let key = (corpus.to_owned(), id.to_owned());
         if self

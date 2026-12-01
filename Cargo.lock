@@ -891,6 +891,7 @@ checksum = "175dc66334db3b9ab9985bf8b61cfed50dc16d20964bb47f9e479adcae984a7f"
 dependencies = [
  "jiff-core",
  "jiff-static",
+ "jiff-tzdb",
  "jiff-tzdb-platform",
  "log",
  "portable-atomic",
@@ -1031,6 +1032,7 @@ dependencies = [
 name = "mentis-ops"
 version = "0.1.0"
 dependencies = [
+ "jiff",
  "mentis-extract",
  "mentis-record",
  "mentis-rules",
@@ -1085,6 +1087,7 @@ dependencies = [
  "sha2 0.11.1",
  "tokio",
  "unicode-normalization",
+ "unicode-segmentation",
  "url",
  "windows-sys",
 ]
@@ -2329,6 +2332,12 @@ checksum = "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d"
 dependencies = [
  "tinyvec",
 ]
+
+[[package]]
+name = "unicode-segmentation"
+version = "1.13.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c6f5d3c3b1bf09027a88a6bc961fc00497d651009560b5463668dc81b0fa87a8"
 
 [[package]]
 name = "url"

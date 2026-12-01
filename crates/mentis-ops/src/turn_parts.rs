@@ -118,8 +118,8 @@ struct Row {
 fn entry_row(scope: &mut dyn ReadScope, id: &str) -> Result<Option<Row>, OpError> {
     let mut found = None;
     scope.query(ROW, &[Param::Text(id)], &mut |row| {
-        let node = reads::text(row, 0)?.as_deref() == Some("entry")
-            && reads::text(row, 2)?.is_none();
+        let node =
+            reads::text(row, 0)?.as_deref() == Some("entry") && reads::text(row, 2)?.is_none();
         found = Some(Row {
             is_deletion: node && reads::text(row, 1)?.as_deref() == Some("deletion"),
             at: reads::as_f64(&reads::number(row, 4)?),
@@ -148,11 +148,7 @@ fn reason_of(body_json: &str) -> Result<Py, OpError> {
 }
 
 /// `history_view` of the line `turn` is the root of, its versions' parts still as stored.
-pub(crate) fn history(
-    scope: &mut dyn ReadScope,
-    turn: &str,
-    line: &Line,
-) -> Result<Py, OpError> {
+pub(crate) fn history(scope: &mut dyn ReadScope, turn: &str, line: &Line) -> Result<Py, OpError> {
     let mut deletion = line.deletion.as_ref().map(|d| {
         (
             d.id.clone(),
@@ -373,9 +369,12 @@ pub(crate) fn filed(
 }
 
 /// `_discovered_under`: which request's Turn a finding was discovered under.
+/// `known` is a whole Conversation's numbers that the caller has ranked (its home, then each Turn's
+/// number): a Turn at home there is not ranked again.
 pub(crate) fn discovered_under(
     scope: &mut dyn ReadScope,
     acts: &[Act],
+    known: Option<(&str, &HashMap<String, i64>)>,
 ) -> Result<Py, OpError> {
     let Some(act) = acts.iter().find(|a| a.is("work-discovered")) else {
         return Ok(Py::None);
@@ -420,7 +419,15 @@ pub(crate) fn discovered_under(
         ]));
     };
     let homes = reads::homes_of(scope, &[turn.as_str()])?;
-    let number = reads::numbers_of(scope, &homes)?.get(&turn).copied();
+    let ranked = known.and_then(|(home, numbers)| {
+        (homes.get(&turn).map(String::as_str) == Some(home))
+            .then(|| numbers.get(&turn).copied())
+            .flatten()
+    });
+    let number = match ranked {
+        Some(number) => Some(number),
+        None => reads::numbers_of(scope, &homes)?.get(&turn).copied(),
+    };
     Ok(dict([
         ("turn", Py::str(&turn)),
         ("number", number.map_or(Py::None, Py::int)),

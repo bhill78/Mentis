@@ -1,6 +1,8 @@
-//! Body-aware ownership for existing, bound filesystem Source collections.
+//! Body-aware ownership for the Source routes Rust answers: existing, bound filesystem, Git and
+//! SQLite collections, new folder drafts, and public-web collections whole (drafts, proposed
+//! scopes and revisions, over the optional capability host; its absence is said, never forwarded).
 //!
-//! Drafts, scope revisions, bounded subtrees and synchronous waits remain compatibility cases. Their
+//! Bounded subtrees, synchronous waits and the other shapes remain compatibility cases. Their
 //! bodies stay buffered and go to Python unchanged. An unsupported request hands off an ended Rust
 //! view, but cannot start Python work beside a running native operation for the same collection.
 
@@ -43,11 +45,20 @@ enum Asked {
         sensitive: BTreeMap<String, String>,
         categories: BTreeMap<String, String>,
     },
+    NewWebPlan {
+        connector: String,
+        name: String,
+        include: Option<Vec<String>>,
+        exclude: Option<Vec<String>>,
+        options: Json,
+    },
     Plan {
         collection: String,
         sensitive: BTreeMap<String, String>,
         categories: BTreeMap<String, String>,
         proposed: Option<crate::source_filesystem::Scope>,
+        /// The proposed scope as said, which a public-web connector reads itself.
+        said: Option<Map<String, Json>>,
     },
     Sweep {
         collection: String,
@@ -57,6 +68,20 @@ enum Asked {
         categories: BTreeMap<String, String>,
         acknowledge_binding_change: bool,
         revision: Option<crate::source_service::Revision>,
+        /// Whether a folder, Git or SQLite collection reads this shape.
+        folder_shape: bool,
+        /// A revise-and-sweep's scope and reason as said, which a public-web connector reads
+        /// itself.
+        said: Option<(Map<String, Json>, Option<String>)>,
+    },
+    /// A public-web scope revision recorded without a sweep.
+    Revise {
+        collection: String,
+        actor: String,
+        include: Vec<String>,
+        exclude: Vec<String>,
+        options: Option<Json>,
+        because: Option<String>,
     },
     NewSweep {
         draft: String,
@@ -118,13 +143,15 @@ pub(super) fn scheduled_refresh(
         let progress = DueProgress(gone.clone());
         let planned = match crate::source_service::plan_existing_web(
             record,
+            brain,
             &shared.source_plans,
             now(),
             collection,
+            None,
             Some(&progress),
         ) {
             Ok(planned) => planned,
-            Err(why) => return not_refreshed(collection, why),
+            Err(why) => return not_refreshed(collection, why.words(&connector)),
         };
         let Some(confirm) = planned.get("confirm").and_then(Json::as_object) else {
             return not_refreshed(collection, "that plan cannot be confirmed");
@@ -368,6 +395,54 @@ fn scope(value: Option<&Json>) -> Option<Option<crate::source_filesystem::Scope>
     }))
 }
 
+/// A list of text, absent or `null` as `None`; `None` outside for anything else.
+fn texts(value: Option<&Json>) -> Option<Option<Vec<String>>> {
+    match value {
+        None | Some(Json::Null) => Some(None),
+        Some(Json::Array(values)) => values
+            .iter()
+            .map(|value| value.as_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>()
+            .map(Some),
+        _ => None,
+    }
+}
+
+/// A scope a public-web connector can be asked about: lists of text or `null`, and options that
+/// are an object or `null`.
+fn web_scope(include: Option<&Json>, exclude: Option<&Json>, options: Option<&Json>) -> bool {
+    texts(include).is_some()
+        && texts(exclude).is_some()
+        && options.is_none_or(|value| value.is_null() || value.is_object())
+}
+
+/// A `scope` as said, for a public-web connector: `Some(None)` for none, `None` for a shape it
+/// can't be asked about.
+fn said_scope(value: Option<&Json>) -> Option<Option<Map<String, Json>>> {
+    match value {
+        None | Some(Json::Null) => Some(None),
+        Some(Json::Object(fields))
+            if only(fields, &["include", "exclude", "options"])
+                && web_scope(
+                    fields.get("include"),
+                    fields.get("exclude"),
+                    fields.get("options"),
+                ) =>
+        {
+            Some(Some(fields.clone()))
+        }
+        _ => None,
+    }
+}
+
+fn actor_of(fields: &Map<String, Json>) -> Option<&str> {
+    fields
+        .get("by")
+        .and_then(Json::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
 fn asked(path: &str, body: &[u8]) -> Asked {
     let Some(fields) = serde_json::from_slice::<Json>(body)
         .ok()
@@ -445,6 +520,38 @@ fn asked(path: &str, body: &[u8]) -> Asked {
         };
     }
     if path == "/api/sources/plan"
+        && only(&fields, &["draft", "wait"])
+        && fields
+            .get("wait")
+            .is_none_or(|value| value.is_null() || value == false)
+        && let Some(draft) = fields.get("draft").and_then(Json::as_object)
+        && only(
+            draft,
+            &["connector", "name", "root", "remote", "include", "exclude", "options"],
+        )
+        && let Some(connector) = draft
+            .get("connector")
+            .and_then(Json::as_str)
+            .filter(|value| matches!(*value, "web" | "rss-atom" | "web-search"))
+        && draft.get("root").is_none_or(Json::is_null)
+        && draft.get("remote").is_none_or(Json::is_null)
+        && web_scope(draft.get("include"), draft.get("exclude"), draft.get("options"))
+        && let Some(name) = draft.get("name").and_then(Json::as_str)
+        && let Some(include) = texts(draft.get("include"))
+        && let Some(exclude) = texts(draft.get("exclude"))
+    {
+        return Asked::NewWebPlan {
+            connector: connector.into(),
+            name: name.into(),
+            include,
+            exclude,
+            options: draft.get("options").cloned().unwrap_or(Json::Null),
+        };
+    }
+    let proposed = scope(fields.get("scope"));
+    let said_plan = said_scope(fields.get("scope"));
+    if path == "/api/sources/plan"
+        && (proposed.is_some() || said_plan.is_some())
         && only(
             &fields,
             &[
@@ -465,13 +572,13 @@ fn asked(path: &str, body: &[u8]) -> Asked {
         && let Some(collection) = collection.clone()
         && let Some(sensitive) = decisions(fields.get("sensitive_decisions"))
         && let Some(categories) = decisions(fields.get("category_decisions"))
-        && let Some(proposed) = scope(fields.get("scope"))
     {
         return Asked::Plan {
             collection,
             sensitive,
             categories,
-            proposed,
+            proposed: proposed.flatten(),
+            said: said_plan.flatten(),
         };
     }
     let sweep_fields = [
@@ -496,6 +603,65 @@ fn asked(path: &str, body: &[u8]) -> Asked {
         "options",
         "because",
     ];
+    if path == "/api/sources/revise-scope"
+        && only(
+            &fields,
+            &[
+                "collection", "by", "include", "exclude", "options", "because", "wait",
+            ],
+        )
+        && web_scope(
+            fields.get("include"),
+            fields.get("exclude"),
+            fields.get("options"),
+        )
+        && fields
+            .get("because")
+            .is_none_or(|value| value.is_null() || value.is_string())
+        && let Some(collection) = collection.clone()
+        && let Some(actor) = actor_of(&fields)
+        && let Some(include) = texts(fields.get("include"))
+        && let Some(exclude) = texts(fields.get("exclude"))
+    {
+        return Asked::Revise {
+            collection,
+            actor: actor.into(),
+            include: include.unwrap_or_else(|| vec!["*".into()]),
+            exclude: exclude.unwrap_or_default(),
+            options: fields.get("options").filter(|value| !value.is_null()).cloned(),
+            because: fields
+                .get("because")
+                .and_then(Json::as_str)
+                .map(str::to_owned),
+        };
+    }
+    // A revise-and-sweep as a public-web connector reads it: `null` keeps what is in force. A
+    // preview's own `confirm` echoes its `scope` back, which Python's route doesn't read.
+    let said = (path == "/api/sources/revise-scope"
+        && fields
+            .keys()
+            .all(|name| name == "scope" || revise_fields.contains(&name.as_str()))
+        && web_scope(
+            fields.get("include"),
+            fields.get("exclude"),
+            fields.get("options"),
+        )
+        && fields
+            .get("because")
+            .is_none_or(|value| value.is_null() || value.is_string()))
+    .then(|| {
+        let scope = ["include", "exclude", "options"]
+            .into_iter()
+            .filter_map(|key| Some((key.to_owned(), fields.get(key)?.clone())))
+            .collect::<Map<String, Json>>();
+        (
+            scope,
+            fields
+                .get("because")
+                .and_then(Json::as_str)
+                .map(str::to_owned),
+        )
+    });
     let revision = if path == "/api/sources/sweep" && only(&fields, &sweep_fields) {
         Some(None)
     } else if path == "/api/sources/revise-scope"
@@ -521,7 +687,7 @@ fn asked(path: &str, body: &[u8]) -> Asked {
     } else {
         None
     };
-    if revision.is_some()
+    if (revision.is_some() || said.is_some())
         && fields
             .get("wait")
             .is_none_or(|value| value.is_null() || value == false)
@@ -533,11 +699,7 @@ fn asked(path: &str, body: &[u8]) -> Asked {
             .get("plan")
             .and_then(Json::as_str)
             .filter(|value| !value.is_empty())
-        && let Some(actor) = fields
-            .get("by")
-            .and_then(Json::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
+        && let Some(actor) = actor_of(&fields)
         && let Some(sensitive) = decisions(fields.get("sensitive_decisions"))
         && let Some(categories) = decisions(fields.get("category_decisions"))
     {
@@ -551,7 +713,10 @@ fn asked(path: &str, body: &[u8]) -> Asked {
                 .get("acknowledge_binding_change")
                 .and_then(Json::as_bool)
                 .unwrap_or(false),
+            // A shape only a public-web connector reads has no folder revision.
+            folder_shape: revision.is_some(),
             revision: revision.flatten(),
+            said,
         };
     }
     if path == "/api/sources/sweep"
@@ -782,15 +947,18 @@ pub async fn post(
             sensitive,
             categories,
             proposed,
+            said,
         } => {
-            let connector = collection_connector(shared, collection);
-            let owned = connector.as_deref() == Some("filesystem")
-                || connector.as_deref().is_some_and(|value| {
-                    matches!(value, "web" | "rss-atom" | "web-search" | "git" | "sqlite")
-                        && (matches!(value, "git" | "sqlite")
-                            || sensitive.is_empty() && categories.is_empty())
-                        && proposed.is_none()
-                });
+            // Whether the said scope is one a folder reads: none, or one with no options.
+            let folder_shape = said.is_none() || proposed.is_some();
+            let owned = match collection_connector(shared, collection).as_deref() {
+                Some("filesystem") => folder_shape,
+                Some("git" | "sqlite") => said.is_none(),
+                Some("web" | "rss-atom" | "web-search") => {
+                    sensitive.is_empty() && categories.is_empty()
+                }
+                _ => false,
+            };
             if !owned {
                 return handoff(shared, Some(collection), client_closes);
             }
@@ -801,17 +969,34 @@ pub async fn post(
             sensitive,
             categories,
             revision,
+            folder_shape,
+            said,
             ..
         } => {
-            let connector = collection_connector(shared, collection);
-            let owned = connector.as_deref() == Some("filesystem")
-                || connector.as_deref().is_some_and(|value| {
-                    matches!(value, "web" | "rss-atom" | "web-search" | "git" | "sqlite")
-                        && (matches!(value, "git" | "sqlite")
-                            || sensitive.is_empty() && categories.is_empty())
-                        && revision.is_none()
-                });
+            let owned = match collection_connector(shared, collection).as_deref() {
+                Some("filesystem") => *folder_shape,
+                Some("git" | "sqlite") => *folder_shape && revision.is_none(),
+                Some("web" | "rss-atom" | "web-search") => {
+                    sensitive.is_empty()
+                        && categories.is_empty()
+                        && (said.is_some() || revision.is_none())
+                }
+                _ => false,
+            };
             if !owned {
+                return handoff(shared, Some(collection), client_closes);
+            }
+            if actor_exists(shared, actor) != Some(true) {
+                return Ended::NotOwned;
+            }
+        }
+        Asked::Revise {
+            collection, actor, ..
+        } => {
+            if !collection_connector(shared, collection)
+                .as_deref()
+                .is_some_and(|value| matches!(value, "web" | "rss-atom" | "web-search"))
+            {
                 return handoff(shared, Some(collection), client_closes);
             }
             if actor_exists(shared, actor) != Some(true) {
@@ -846,7 +1031,7 @@ pub async fn post(
         return handoff(shared, Some(draft), client_closes);
     }
     let writer = match &asked {
-        Asked::Sweep { .. } | Asked::NewSweep { .. } => match shared.writer() {
+        Asked::Sweep { .. } | Asked::NewSweep { .. } | Asked::Revise { .. } => match shared.writer() {
             Some(writer) => Some(writer),
             None => return Ended::NotOwned,
         },
@@ -960,11 +1145,103 @@ pub async fn post(
                 Err(detail) => Ended::Answered(refusal(&detail, client_closes)),
             }
         }
+        Asked::NewWebPlan {
+            connector,
+            name,
+            include,
+            exclude,
+            options,
+        } => {
+            let record = shared.context.record.clone();
+            let brain = shared.mirror.brain().to_path_buf();
+            let plans = shared.source_plans.clone();
+            let key = format!(
+                "new-{}",
+                match crate::mars::links::random_hex(6) {
+                    Ok(value) => value,
+                    Err(detail) => return Ended::Answered(refusal(&detail, client_closes)),
+                }
+            );
+            match shared.source_runs.start(
+                &corpus,
+                &key,
+                "preview",
+                Some("unattributed-local-request"),
+                move |progress| {
+                    crate::source_service::preview_new_web(
+                        record.as_ref(),
+                        &brain,
+                        &plans,
+                        now(),
+                        &connector,
+                        &name,
+                        include.as_deref(),
+                        exclude.as_deref(),
+                        &options,
+                        Some(&progress),
+                    )
+                    .map_err(|why| failure(&progress, why.words(&connector)))
+                },
+            ) {
+                Ok(view) => answer(view, client_closes),
+                Err(detail) => Ended::Answered(refusal(&detail, client_closes)),
+            }
+        }
+        Asked::Revise {
+            collection,
+            actor,
+            include,
+            exclude,
+            options,
+            because,
+        } => {
+            let connector = collection_connector(shared, &collection)
+                .expect("an owned Source revision has a declared connector");
+            let writer = writer.expect("a revision acquired its writer before taking the body");
+            let record = shared.context.record.clone();
+            let brain = shared.mirror.brain().to_path_buf();
+            let revised = tokio::task::spawn_blocking(move || {
+                let revision = crate::source_service::confirm_web_revision(
+                    record.as_ref(),
+                    &collection,
+                    &include,
+                    &exclude,
+                    options.as_ref(),
+                    because.as_deref(),
+                )
+                .map_err(|why| why.words(&connector))?;
+                writer
+                    .run(move |tx| {
+                        crate::source_service::commit_web_revision(
+                            tx,
+                            &revision,
+                            crate::source_service::Writing {
+                                brain: &brain,
+                                now: now(),
+                                actor: &actor,
+                                written_by: Some("unattributed-local-request"),
+                                stamp: &crate::source_records::unstamped,
+                            },
+                        )
+                    })
+                    .map_err(|error| error.to_string())
+            })
+            .await;
+            match revised {
+                Ok(Ok(value)) => answer(value, client_closes),
+                Ok(Err(detail)) => Ended::Answered(refusal(&detail, client_closes)),
+                Err(_) => Ended::Answered(refusal(
+                    "the Source revision stopped before it answered",
+                    client_closes,
+                )),
+            }
+        }
         Asked::Plan {
             collection,
             sensitive,
             categories,
             proposed,
+            said,
         } => {
             let connector = collection_connector(shared, &collection)
                 .expect("an owned Source plan has a declared connector");
@@ -1004,11 +1281,14 @@ pub async fn post(
                     } else {
                         crate::source_service::plan_existing_web(
                             record.as_ref(),
+                            &brain,
                             &plans,
                             now(),
                             &collection,
+                            said.as_ref(),
                             Some(&progress),
                         )
+                        .map_err(|why| why.words(&connector))
                     }
                     .map_err(|detail| failure(&progress, detail))
                 },
@@ -1025,6 +1305,8 @@ pub async fn post(
             categories,
             acknowledge_binding_change,
             revision,
+            folder_shape: _,
+            said,
         } => {
             let connector = collection_connector(shared, &collection)
                 .expect("an owned Source sweep has a declared connector");
@@ -1074,7 +1356,7 @@ pub async fn post(
                             "a confirmed Bulk Source sweep",
                         )
                     } else {
-                        crate::source_service::sweep_existing_web_because(
+                        crate::source_service::sweep_web(
                             record.as_ref(),
                             &writer,
                             &brain,
@@ -1086,8 +1368,11 @@ pub async fn post(
                             Some("unattributed-local-request"),
                             acknowledge_binding_change,
                             Some(&progress),
-                            "a confirmed Bulk Source sweep",
+                            crate::source_service::SWEEP_BECAUSE,
+                            said.as_ref().map(|(scope, _)| scope),
+                            said.as_ref().and_then(|(_, because)| because.as_deref()),
                         )
+                        .map_err(|why| why.words(&connector))
                     }
                     .map_err(|detail| failure(&progress, detail))
                 },
@@ -1108,6 +1393,26 @@ pub async fn post(
                 "sweep",
                 Some("unattributed-local-request"),
                 move |progress| {
+                    let web = plans
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .draft_connector(now(), record.corpus_id(), &draft)
+                        .is_some();
+                    if web {
+                        return crate::source_service::acquire_new_web(
+                            record.as_ref(),
+                            &writer,
+                            &brain,
+                            &plans,
+                            now(),
+                            &draft,
+                            &plan,
+                            &actor,
+                            Some("unattributed-local-request"),
+                            Some(&progress),
+                        )
+                        .map_err(|why| failure(&progress, why.words("public-web")));
+                    }
                     crate::source_service::acquire_new(
                         record.as_ref(),
                         &writer,

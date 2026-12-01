@@ -52,6 +52,22 @@ def selector_for(w, post):
                             "digest": digest}]}
 
 
+def anchors_for(w, mine, other):
+    """Anchors a reaction may name: on a post of the Magnet's own Conversation (also spaced), on
+    a post of another Conversation, and an anchor-Kind entry in no Turn."""
+    from mentis.conversation import anchors as A
+    from mentis.conversation.versions import lineage
+    out = []
+    for i, post in enumerate((mine, other)):
+        vid = lineage(w.corpus, post)["current"]["id"]
+        made = A.create_anchor(w.cv, {"version": vid, "type": "version", "op": f"anc-{i}"},
+                               by=w.owner)
+        out.append(made["anchor"])
+    out.append(f" {out[0]}	")
+    out.append(w.corpus.write(kind=A.ANCHOR, body={"selector": {}}, attributed_to=w.owner))
+    return out
+
+
 def main(root):
     w = build(root)
     away = elsewhere(w)
@@ -61,6 +77,7 @@ def main(root):
     picked = w.cv.say(w.cid, w.owner, [text_part("the row I mean")])
     selected = exchange(w, selector=selector_for(w, picked))
     in_scope_participants = w.cv.participants(w.cid)
+    anchors = anchors_for(w, mine, away["post"])
     batch = w.batch["ref"]
     grants = {
         "conversation": {"scope": D._magnet_scope(ex["managed"]), "expectation": ex["expectation"]},
@@ -102,6 +119,7 @@ def main(root):
              ("resolve", {}), ("resolve", {"ref": 5}), ("read_artifact", {}),
              ("find", {"text": "anything"}), ("delegate", {}), ("brief", {}),
              ("sources", {}), ("react", {"anchor": "anc-x", "reaction": "+1"}),
+             *[("react", {"anchor": a, "reaction": "+1"}) for a in anchors],
              ("respond", {"text": "words"}), ("answer", {"post": ex["turn"]})]
     for r in refs.values():
         calls += [("resolve", {"ref": r}), ("history", {"turn": r}),
@@ -123,7 +141,8 @@ def main(root):
     w.state.agents.close()
     w.corpus.close()
     print(json.dumps({"cases": cases, "agent": ex["agent"], "brain": key,
-                      "grants": grants, "refs": refs}))
+                      "grants": grants, "refs": refs,
+                      "anchors": anchors}))
 
 
 if __name__ == "__main__":

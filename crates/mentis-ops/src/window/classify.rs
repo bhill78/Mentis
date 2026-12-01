@@ -47,12 +47,21 @@ const WALK: &str = "WITH RECURSIVE w(id, depth) AS ( \
 const ENTRIES: &str = "SELECT id, attributed_to, written_by, body FROM entry \
      WHERE id IN (SELECT value FROM json_each(?1))";
 
+/// The acts on these Turns that [`Facts::base`] and [`classify`] look at, and every act whose
+/// `about` or `detail` isn't one JSON value (Python decodes every act it reads and raises at such a
+/// one; so does [`acts`]). The rest (a run's operations, starts and results: most of a busy
+/// Conversation's acts and nearly all of their bytes) can't change a kind, so they aren't read.
 const ACTS_ON: &str = "SELECT id, act, turn, actor, at, about, detail, caused_by FROM operational \
-     WHERE turn IN (SELECT value FROM json_each(?1)) ORDER BY seq";
+     WHERE turn IN (SELECT value FROM json_each(?1)) \
+       AND (+act IN ('turn-addressed', 'magnet-extracted', 'magnet-perspective-event', \
+                     'decision-form', 'decision-form-attached', 'expectation-recorded', \
+                     'turn-said', 'work-delegated', 'work-discovered') \
+            OR coalesce(json_valid(about), 0) = 0 OR coalesce(json_valid(detail), 0) = 0) \
+     ORDER BY seq";
 const ACTS_BY_ID: &str = "SELECT id, act, turn, actor, at, about, detail, caused_by FROM operational \
      WHERE id IN (SELECT value FROM json_each(?1)) ORDER BY seq";
 const ASSIGNED: &str = "SELECT id, act, turn, actor, at, about, detail, caused_by FROM operational \
-     WHERE caused_by IN (SELECT value FROM json_each(?1)) AND act = 'expectation-assigned' \
+     WHERE caused_by IN (SELECT value FROM json_each(?1)) AND +act = 'expectation-assigned' \
      ORDER BY seq";
 
 /// The most statements [`classify`] runs: the owner; the walk; the entries; the acts; who carries the

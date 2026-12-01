@@ -20,7 +20,7 @@ use crate::{Budget, OpError, ReadAnswer, ReadOp, ReadRequest};
 /// `expectations`' and `forms`' acts, in one read.
 const ACTS: &str = "SELECT id, act, turn, actor, at, about, detail, caused_by FROM operational \
      WHERE turn IN (SELECT value FROM json_each(?1)) \
-       AND act IN ('expectation-recorded', 'decision-form', 'decision-form-attached') \
+       AND +act IN ('expectation-recorded', 'decision-form', 'decision-form-attached') \
      ORDER BY seq";
 
 const ROWS: &str = "SELECT id, family, def_name, link_relation, attributed_to, recorded_at \

@@ -151,6 +151,24 @@ def change(brain):
                   "x" * 300 + " needle " + "y" * 300, "café \U0001f600 needle",
                   "Sigma Σ at the end Σ", "aaa " + "longphrase " * 30 + "bbb", "fencedword\n```form version=1 name=q\nx\n```"):
         cv.say(known, owner, _text(words))
+    # Fillable blocks `find` offers as `block` hits (forms build, P6): a titled form whose field
+    # labels match, a checklist, a pad, an editable table and one nobody edits, a block with no
+    # name and two with one name, a block with errors; and a fence word that runs on.
+    for words in (
+            'budget plan\n\n```form version=1 name=plan title="Budget plan"\n'
+            'when: text "Budget deadline" required\nwho: text "Owner name"\n```\n\n'
+            '```checklist version=1 name=steps title="Budget steps"\n- [ ] budget review\n- [x] other\n```',
+            'budget pad\n\n```pad version=1 name=notes title="Budget notes"\n```\n\n'
+            '```table version=1 name=sheet title="Budget sheet" key=item editable=value\n'
+            'item,value\nbudget,1\n```\n\n```table version=1 name=view title="Budget view"\nitem,value\nb,2\n```',
+            'budget unnamed\n\n```form version=1 title="Budget anon"\nhow: text "Budget how"\n```\n\n'
+            '```form version=1 name=dup title="Budget dup"\na: text "Budget a"\n```\n\n'
+            '```form version=1 name=dup\nb: text "Budget b"\n```',
+            'budget broken\n\n```form version=1 name=bad title="Budget bad"\nkind: choice "Budget?" options=a,b\n```',
+            'budget formal\n\n```formal words\n```'):
+        cv.say(known, owner, _text(words))
+    cv.say(second, owner, _text('budget elsewhere\n\n```form version=1 name=far title="Budget far"\n'
+                                'x: text "Budget x"\n```'))
     cv.say(second, owner, [{"type": "text", "text": "a turn "},
                            {"type": "topic", "ref": known, "text": "needle in a reference"},
                            {"type": "media", "ref": known, "text": "needle not in flow"}])
@@ -380,6 +398,55 @@ def brief_open_run(brain):
                   conversation=home, execution="exe-brief-live")
     corpus.close()
     print(json.dumps({"conversation": home, "owner": owner, "request": request}))
+
+
+def brief_titles(brain):
+    """Open work whose posts head it in every way `_title` reads them."""
+    corpus, cv = python_side._open(brain)
+    owner = cv.resolve_participant("@r1-owner")
+    agent = cv.create_participant("@Title-worker")
+    home = cv.open_conversation("Brief titles")
+    cv.join(owner, home, attributed_to=owner)
+    cv.join(agent, home, attributed_to=owner)
+
+    def ask(parts, **more):
+        post = cv.say(home, owner, parts)
+        cv.expect(post, of=agent, kind="result", by=owner, conversation=home, **more)
+        return post
+
+    ask(_text("# Heading **bold** [link](http://x) `code`\nsecond line"))
+    ask(_text("@Title-worker please look at *this* and ~~not that~~"))
+    ask(_text("@Title-worker\n- [ ] the thing to do, which is described at a length that "
+              "certainly runs past the ninety characters a title keeps"))
+    ask(_text("@Title-worker"), because="only a mention, so why it was asked stands")
+    ask(_text("---"), because="a rule, so the reason heads it")
+    ask(_text("***"))
+    edited = ask(_text("what was first asked"))
+    versions.edit(cv, edited, by=owner, text="what it was changed to")
+    deleted = ask(_text("asked and then deleted"))
+    versions.delete(cv, deleted, by=owner, because="taken back")
+    ask([{"type": "text", "text": "read "},
+         {"type": "conversation", "ref": home, "text": "this place"},
+         {"type": "text", "text": " again"}])
+    corpus.close()
+    print(json.dumps({"conversation": home, "owner": owner}))
+
+
+def brief_recent(brain):
+    """A Conversation whose recent Turns were edited and deleted."""
+    corpus, cv = python_side._open(brain)
+    owner = cv.resolve_participant("@r1-owner")
+    home = cv.open_conversation("Brief recent changes", about="how a recent Turn now reads")
+    cv.join(owner, home, attributed_to=owner)
+    cv.say(home, owner, _text("an untouched post"))
+    edited = cv.say(home, owner, _text("first wording of the edited post"))
+    versions.edit(cv, edited, by=owner, text="first wording, revised")
+    versions.edit(cv, edited, by=owner,
+                  text="the second wording of the edited post\nand a second line")
+    deleted = cv.say(home, owner, _text("words that were deleted"))
+    versions.delete(cv, deleted, by=owner, because="no longer wanted")
+    corpus.close()
+    print(json.dumps({"conversation": home, "edited": edited, "deleted": deleted}))
 
 
 def foundation(brain, conversation):
@@ -675,7 +742,9 @@ def wire(brain):
     questions = ["", " ", "#", "@", "##@", "needle", "NEEDLE", "#needle", "@r1", "@r1-owner", "r1", "known",
                  "second", "R1 KNOWN", "topic", "needle topic", "plain", "café", "café", "σ",
                  "Σ", "a b", "two  spaces", "kelvin", "K", "İ", "stanbul", "1", "2", "3", "#2",
-                 "9", "0", "007", "99999", "٣", "²", "fencedword", "no-such-relation",
+                 "9", "0", "007", "99999", "٣", "²", "fencedword", "budget", "BUDGET DEADLINE",
+                 "owner name", "budget plan", "notes", "budget sheet", "budget view", "anon", "budget b",
+                 "budget bad", "formal", "budget x", "no-such-relation",
                  "zzz-no-such", "said", "words", " words ", "turn", "x" * 501, "x" * 500, "#" + "x" * 500,
                  *relations[:8], *[p for p in posts[:6]], *conversations[:3], *topics[:2], *others[:10],
                  "ent-000000000000", "opr-000000000000", "adm-000000000000", posts[0].upper(),
@@ -883,4 +952,6 @@ if __name__ == "__main__":
          "orient": orient,
          "brief-work": brief_work,
          "brief-open-run": brief_open_run,
+         "brief-recent": brief_recent,
+         "brief-titles": brief_titles,
          "sample": sample, "search-cost": search_cost}[what](*rest)

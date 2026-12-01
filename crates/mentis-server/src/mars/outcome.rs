@@ -4,7 +4,7 @@
 //! malformed block, and returns the original reply plus a bounded diagnostic when something that
 //! looks like a claim is not one.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use mentis_record::pyjson::{self, Py};
 
@@ -15,7 +15,8 @@ pub struct Claim {
     pub evidence: Vec<String>,
     pub approval: Option<Py>,
     pub owner_wait: Option<String>,
-    pub extra: BTreeMap<String, String>,
+    /// The keys Mentis does not read, in `_parse_body`'s insertion order (`completion.normalize`).
+    pub extra: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -330,10 +331,54 @@ fn key_value(line: &str) -> Option<(String, String)> {
     ))
 }
 
+/// One `_parse_body` value: a `key: value` line's text, or the list its items made of it.
+#[derive(Clone, Debug)]
+enum Field {
+    Text(String),
+    List(Vec<String>),
+}
+
+impl Field {
+    /// `one_line(value, most)`: a list is its items joined with "; " first.
+    fn line(&self, most: usize) -> String {
+        match self {
+            Field::Text(text) => one_line(text, most),
+            Field::List(items) => one_line(&items.join("; "), most),
+        }
+    }
+
+    /// Python's truth of the value.
+    fn truthy(&self) -> bool {
+        match self {
+            Field::Text(text) => !text.is_empty(),
+            Field::List(items) => !items.is_empty(),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Parsed {
-    fields: BTreeMap<String, Vec<String>>,
+    /// `_parse_body`'s dict: each key once, where it was first written, with its latest value.
+    fields: Vec<(String, Field)>,
     approval: Option<Py>,
+}
+
+impl Parsed {
+    fn get(&self, key: &str) -> Option<&Field> {
+        self.fields.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+
+    fn get_mut(&mut self, key: &str) -> Option<&mut Field> {
+        self.fields.iter_mut().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+
+    /// `out[key] = value`: a key already there keeps its place.
+    fn set(&mut self, key: String, value: Field) {
+        match self.get_mut(&key) {
+            Some(held) => *held = value,
+            None => self.fields.push((key, value)),
+        }
+    }
 }
 
 fn parse_body(body: &str) -> Result<Parsed, String> {
@@ -346,11 +391,20 @@ fn parse_body(body: &str) -> Result<Parsed, String> {
         if let Some(item) = list_item(raw)
             && let Some(key) = current.as_ref()
         {
-            parsed
-                .fields
-                .entry(key.clone())
-                .or_default()
-                .push(item.to_owned());
+            // `out[current] = [first] if first else []`, then the item appended.
+            let item = item.to_owned();
+            match parsed.get_mut(key) {
+                Some(held) => {
+                    let mut items = match std::mem::replace(held, Field::List(Vec::new())) {
+                        Field::Text(first) if !first.is_empty() => vec![first],
+                        Field::Text(_) => Vec::new(),
+                        Field::List(items) => items,
+                    };
+                    items.push(item);
+                    *held = Field::List(items);
+                }
+                None => parsed.fields.push((key.clone(), Field::List(vec![item]))),
+            }
             continue;
         }
         if let Some((key, mut value)) = key_value(raw) {
@@ -373,21 +427,13 @@ fn parse_body(body: &str) -> Result<Parsed, String> {
                     .ok_or_else(|| "approval: invalid inline JSON".to_owned())?;
                 parsed.approval = Some(crate::decisions::normalize_approval(&raw)?);
             }
-            parsed.fields.insert(
-                key.clone(),
-                if value.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![value]
-                },
-            );
+            parsed.set(key.clone(), Field::Text(value));
             current = Some(key);
-        } else if current.as_deref() == Some("summary") {
-            parsed
-                .fields
-                .entry("summary".into())
-                .or_default()
-                .push(raw.trim().to_owned());
+        } else if current.as_deref() == Some("summary")
+            && let Some(Field::Text(summary)) = parsed.get_mut("summary")
+        {
+            // `(out["summary"] + " " + raw.strip()).strip()`: only while it is text.
+            *summary = format!("{summary} {}", raw.trim()).trim().to_owned();
         }
     }
     Ok(parsed)
@@ -409,46 +455,49 @@ fn result_values(body: &str) -> Vec<String> {
         .collect()
 }
 
+/// `completion.normalize(_parse_body(body))`.
 fn normalize(parsed: Parsed) -> Option<Claim> {
-    let result = parsed
-        .fields
-        .get("result")
-        .and_then(|values| values.last())
-        .and_then(|value| normalize_result(value))?;
+    // `str(value or "")`: a list is spelled as a list, which names no result.
+    let result = match parsed.get("result") {
+        Some(Field::Text(value)) => normalize_result(value)?,
+        _ => return None,
+    };
     let summary = parsed
-        .fields
         .get("summary")
-        .map(|values| one_line(&values.join(" "), 1000))
+        .map(|value| value.line(1000))
         .unwrap_or_default();
-    let evidence = parsed
-        .fields
-        .get("evidence")
-        .into_iter()
-        .flatten()
-        .filter(|value| !value.trim().is_empty())
-        .take(50)
-        .map(|value| one_line(value, 300))
-        .collect();
+    // `outcome.get("evidence") or []`, one item where it is text; the empty ones left out.
+    let evidence = match parsed.get("evidence") {
+        Some(Field::Text(text)) if !text.is_empty() => vec![text.clone()],
+        Some(Field::List(items)) => items.clone(),
+        _ => Vec::new(),
+    }
+    .iter()
+    .filter(|value| !value.trim().is_empty())
+    .map(|value| one_line(value, 300))
+    .take(50)
+    .collect();
     let owner_wait = parsed
-        .fields
         .get("owner_wait")
-        .and_then(|values| values.last())
-        .filter(|value| !value.trim().is_empty())
-        .map(|value| one_line(value, 1000));
-    let mut extra = BTreeMap::new();
-    for (key, values) in parsed.fields {
+        .filter(|value| value.truthy())
+        .map(|value| value.line(1000));
+    // `{str(k)[:40]: one_line(v, 300) ...}` in insertion order, then the first ten.
+    let mut extra: Vec<(String, String)> = Vec::new();
+    for (key, value) in &parsed.fields {
         if matches!(
             key.as_str(),
             "result" | "summary" | "evidence" | "approval" | "owner_wait" | "extra"
         ) {
             continue;
         }
-        if let Some(value) = values.last()
-            && extra.len() < 10
-        {
-            extra.insert(key.chars().take(40).collect(), one_line(value, 300));
+        let key: String = key.chars().take(40).collect();
+        let said = value.line(300);
+        match extra.iter_mut().find(|(k, _)| *k == key) {
+            Some(held) => held.1 = said,
+            None => extra.push((key, said)),
         }
     }
+    extra.truncate(10);
     Some(Claim {
         result: result.into(),
         summary,
@@ -617,6 +666,22 @@ mod tests {
             "```outcome\nresult: met\nresult: partly\n```".to_owned(),
             "```outcome\nresult: met\napproval:\n  question: ship it?\n```".to_owned(),
             "```outcome\nresult: met\napproval: {\"mode\":\"existing\",\"form\":\"opr-form\",\"questions\":[\"opr-question\"]}\n```".to_owned(),
+            // Keys Mentis does not read, as `_parse_body` keeps them: in the order written, a
+            // key's list items joined, an empty value kept, a list summary and owner_wait.
+            "```outcome\nresult: met\nzeta: last\nalpha: first\nnote: a\n- b\n- c\nempty:\nsummary: one\n- two\nowner_wait:\n- the owner\n- decides\n```".to_owned(),
+            // A key written again keeps its place with its later words; a continued summary.
+            "```outcome\nresult: met\nsummary: first line\nand the second\nb: 1\na: 2\nb: 3\n```".to_owned(),
+            // Twelve keys (the first ten kept), two cut to the same forty characters.
+            format!(
+                "```outcome\nresult: partly\n{}{}\n{}1: one\n{}2: two\n```",
+                (0..10).map(|n| format!("key{n}: v{n}\n")).collect::<String>(),
+                "evidence: inline\n- listed",
+                "k".repeat(45),
+                "k".repeat(45),
+            ),
+            // Evidence with nothing inline, then items; a result given as a list names none.
+            "```outcome\nresult: met\nevidence:\n- one\n-  \n- two\n```".to_owned(),
+            "```outcome\nresult:\n- met\n```".to_owned(),
         ];
         let oracle: Vec<serde_json::Value> = crate::oracle::exchange(
             &exe,
@@ -625,7 +690,13 @@ mod tests {
                     .join("../..")
                     .as_path(),
             ),
-            "from mentis.operational.completion import inspect\ngive([inspect(x) for x in take()])",
+            "from mentis.operational.completion import inspect\n\
+             def seen(x):\n\
+             \x20   got = inspect(x)\n\
+             \x20   claim = got.get(\"claim\")\n\
+             \x20   got[\"extra_items\"] = [list(kv) for kv in (claim or {}).get(\"extra\", {}).items()]\n\
+             \x20   return got\n\
+             give([seen(x) for x in take()])",
             &cases,
         );
         for (text, expected) in cases.iter().zip(oracle) {
@@ -660,7 +731,22 @@ mod tests {
                         .collect::<Vec<_>>()
                 );
                 assert_eq!(got.approval.is_some(), expected.get("approval").is_some());
+                assert_eq!(
+                    got.owner_wait.as_deref(),
+                    expected.get("owner_wait").and_then(serde_json::Value::as_str),
+                    "{text}"
+                );
             }
+            let items: Vec<(String, String)> = expected["extra_items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|kv| {
+                    (kv[0].as_str().unwrap().to_owned(), kv[1].as_str().unwrap().to_owned())
+                })
+                .collect();
+            let got_items = inspect(text).claim.map(|c| c.extra).unwrap_or_default();
+            assert_eq!(got_items, items, "{text}");
         }
     }
 }

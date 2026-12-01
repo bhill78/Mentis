@@ -21,7 +21,7 @@ const IS_CONVERSATION: &str = "SELECT family, def_name FROM entry WHERE id = ?1"
 const ASKED: &str = concat!(
     "SELECT ",
     act_columns!(),
-    " FROM operational WHERE conversation = ?1 AND act = 'expectation-recorded' \
+    " FROM operational WHERE conversation = ?1 AND +act = 'expectation-recorded' \
      AND json_extract(detail, '$.expects') = 'decision' ORDER BY seq DESC"
 );
 

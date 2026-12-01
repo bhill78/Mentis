@@ -26,12 +26,13 @@ use mentis_record::write::{ActRecord, EntryRecord, Txn, WriteError};
 use mentis_record::{Flow, Param};
 
 use crate::artifacts::{
-    Act, Grant, InTxn, R, Rec, Stop, fwd, is_finding, standings, text_arg, text_col, under_refused,
+    Act, Grant, InTxn, R, Rec, Stop, fwd, is_finding, repr, standings, text_arg, text_col,
+    under_refused,
 };
 use crate::leases::{Answer, Forward, is_py_space, plain_refusal, structured};
 
 /// The ops this module answers.
-pub const MOVED: [&str; 28] = [
+pub const MOVED: [&str; 30] = [
     "record_discovered_work",
     "respond",
     "request_decision",
@@ -60,11 +61,13 @@ pub const MOVED: [&str; 28] = [
     "await_work",
     "delegate",
     "resume_intake",
+    "answer",
+    "timer",
 ];
 
 /// The writes of a Magnet's one exchange (`scope.EXCHANGE_WRITES`) this module answers for a
 /// Magnet-scoped grant too, each confined first in its own job (`magnet_scope::decide`). `answer`
-/// and `return_artifact` are other modules'.
+/// and `return_artifact` are other modules' (`return_artifact`: `artifacts::MAGNET_SERVED`).
 pub const MAGNET_SERVED: [&str; 6] = [
     "respond",
     "request_decision",
@@ -77,7 +80,7 @@ pub const MAGNET_SERVED: [&str; 6] = [
 /// The ops this module answers for a hand-started session (`manual-session`) too, with the
 /// session's annotations on every act (`_session_annotations`).
 /// (`request_input` is not among them: `permitted` gives a session no wait of its own.)
-pub const SESSION_SERVED: [&str; 19] = [
+pub const SESSION_SERVED: [&str; 21] = [
     "record_discovered_work",
     "contribute",
     "record_material",
@@ -97,6 +100,8 @@ pub const SESSION_SERVED: [&str; 19] = [
     "anchor",
     "react",
     "deep_dive",
+    "delegate",
+    "resume_intake",
 ];
 
 /// The ops whose admission the owner's later word can change (`ORGANISES`): the door doesn't
@@ -134,6 +139,7 @@ pub fn family(op: &str) -> Option<&'static str> {
         "take_up" => Some("take_up"),
         "request_input" => Some("request_input"),
         "record_outcome" => Some("record_outcome"),
+        "answer" | "timer" => Some("fills"),
         _ => None,
     }
 }
@@ -184,6 +190,8 @@ pub const OUTCOME_STATEMENTS: [&str; 5] = crate::outcomes::STATEMENTS;
 pub const REVIEW_STATEMENTS: [&str; 5] = crate::outcomes::STATEMENTS;
 /// Material-ladder reads that run in the writer transaction.
 pub const LADDER_STATEMENTS: [&str; 3] = crate::ladder_writes::STATEMENTS;
+/// The fills' own (`fills.rs`: `fill` and `timers` inside the job).
+pub const FILL_STATEMENTS: [&str; 5] = crate::fills::STATEMENTS;
 /// Thread placement's own (`thread_placement.rs`).
 pub const PLACEMENT_STATEMENTS: [&str; 1] = crate::thread_placement::STATEMENTS;
 
@@ -321,9 +329,29 @@ pub(crate) struct Annotation {
 
 impl Annotation {
     /// `annotate(actor, execution, detail)`: whether it applies to an act so written.
-    fn applies(&self, actor: &str, execution: Option<&str>) -> bool {
+    pub(crate) fn applies(&self, actor: &str, execution: Option<&str>) -> bool {
         actor == self.actor
             && !matches!((self.execution.as_deref(), execution), (Some(w), Some(e)) if w != e)
+    }
+
+    /// `annotate` and `session_of` on an act a writer outside [`act_at`] is about to append.
+    pub(crate) fn stamp(&self, record: &mut ActRecord) -> Result<(), WriteError> {
+        if !self.applies(&record.actor, record.execution.as_deref()) {
+            return Ok(());
+        }
+        let detail = record.detail.take().unwrap_or(Py::None);
+        record.detail = Some(self.merged(detail).map_err(|_| WriteError::Unsure {
+            detail: "an act's detail that isn't an object".into(),
+        })?);
+        if record.execution.is_none() && self.execution.is_some() {
+            record.execution = self.execution.clone();
+            record.runtime = record
+                .runtime
+                .take()
+                .filter(|r| !r.is_empty())
+                .or_else(|| self.runtime.clone());
+        }
+        Ok(())
     }
 
     /// `merged = dict(extra); merged.update(detail)`.
@@ -523,12 +551,48 @@ pub(crate) fn say_at(
     addressed_to: Vec<Py>,
     handing: bool,
 ) -> R<String> {
+    say_written(
+        rec,
+        now,
+        new_id,
+        conversation,
+        author,
+        parts,
+        replies_to,
+        written_by,
+        addressed_to,
+        handing,
+        false,
+    )
+}
+
+/// [`say_at`]; `checked`: the parts may hold an anchor part its caller already checked by
+/// `anchors.check_parts` (an anchored reply), which `say` asks again and finds the same, and a
+/// Turn reference its caller found usable (`inert_refusal`).
+#[allow(clippy::too_many_arguments, reason = "`say`'s own arguments")]
+fn say_written(
+    rec: &mut Rec<'_, '_>,
+    now: f64,
+    new_id: &mut dyn FnMut(&str) -> String,
+    conversation: &str,
+    author: &str,
+    parts: Vec<Py>,
+    replies_to: Option<&str>,
+    written_by: &Option<String>,
+    addressed_to: Vec<Py>,
+    handing: bool,
+    checked: bool,
+) -> R<String> {
     for p in &parts {
         match p.get("type") {
             Some(Py::Str(t)) if t == "text" && matches!(p.get("text"), Some(Py::Str(_))) => {}
             Some(Py::Str(t))
                 if handing
                     && matches!(t.as_str(), "file" | "image")
+                    && matches!(p.get("ref"), Some(Py::Str(_))) => {}
+            Some(Py::Str(t))
+                if checked
+                    && matches!(t.as_str(), "anchor" | "turn")
                     && matches!(p.get("ref"), Some(Py::Str(_))) => {}
             // An anchor part is `anchors.check_parts`', and every other part type is read by its
             // own rules: Python's.
@@ -660,28 +724,10 @@ pub(crate) fn show_follow_ups(
             Some(act) => act.detail_get("request")?.cloned().unwrap_or(Py::None),
             None => return fwd("a follow-up the record does not hold"),
         };
-        // `dispatch.request_words`: the words of the post it was asked on, as Mentis shows it
-        // now; nothing for a deleted one. A request Fluid routed is worded by Python.
+        // `dispatch.request_words`: nothing for no request.
         let words = match request.as_str().filter(|r| !r.is_empty()) {
             None => String::new(),
-            Some(request) => match rec.act(Some(request))? {
-                None => String::new(),
-                Some(asked_for) => match asked_for.turn.clone().filter(|t| !t.is_empty()) {
-                    None => String::new(),
-                    Some(turn) => {
-                        if rec.on_turn(&turn)?.iter().any(|a| a.is("agent-request-routed")) {
-                            return fwd("a routed follow-up, whose words Python reads");
-                        }
-                        if let Some(conversation) =
-                            asked_for.conversation.as_deref().filter(|c| !c.is_empty())
-                            && crate::agent_post::claimed_by_a_magnet(rec, conversation)?
-                        {
-                            return fwd("a follow-up in a Magnet's Conversation");
-                        }
-                        rec.presented_flow_text(&turn)?.unwrap_or_default()
-                    }
-                },
-            },
+            Some(request) => crate::message_context::request_words(rec, request)?,
         };
         shown.push(pyjson::dict([
             ("attached", Py::str(attached)),
@@ -764,8 +810,8 @@ fn claimed_result(value: Option<&Py>) -> R<Option<&'static str>> {
 }
 
 /// `completion.normalize(given, default_result=..)` of `respond`'s own `outcome`: the claim, or
-/// `None` where it names no result. An approval, a key this does not read, and a value Python
-/// would spell with `str()` forward.
+/// `None` where it names no result. Unknown keys are kept apart under `extra`, as Python keeps
+/// them. An approval, and a value Python would spell with `str()`, forward.
 fn claimed_by_argument(given: Option<&Py>, fulfils: bool) -> R<Option<Claimed>> {
     let empty = Py::Dict(Vec::new());
     let outcome = match given {
@@ -775,11 +821,48 @@ fn claimed_by_argument(given: Option<&Py>, fulfils: bool) -> R<Option<Claimed>> 
     let Py::Dict(fields) = outcome else {
         return fwd("an outcome that isn't an object");
     };
-    for (key, _) in fields {
-        if !["result", "summary", "evidence", "owner_wait"].contains(&key.as_str()) {
-            return fwd("an outcome with an approval, or a key kept under `extra`");
+    if outcome.get("approval").is_some() {
+        return fwd("an outcome with an approval (decision_approval)");
+    }
+    // `{str(k)[:40]: one_line(v, 300) ...}`, then `outcome["extra"]`'s own, in insertion order (a
+    // key met again keeps its place and takes the later value), then the first ten.
+    let mut extra: Vec<(String, String)> = Vec::new();
+    let mut keep = |key: &str, value: &Py| -> R<()> {
+        let key: String = key.chars().take(40).collect();
+        let said = match value {
+            Py::None => String::new(),
+            Py::Str(text) => crate::outcomes::claim_line(text, 300),
+            Py::List(items) => {
+                let mut words = Vec::new();
+                for item in items {
+                    match item {
+                        Py::Str(text) => words.push(text.as_str()),
+                        _ => return fwd("an outcome's extra words `str()` would spell"),
+                    }
+                }
+                crate::outcomes::claim_line(&words.join("; "), 300)
+            }
+            _ => return fwd("an outcome's extra words `str()` would spell"),
+        };
+        match extra.iter_mut().find(|(k, _)| *k == key) {
+            Some(held) => held.1 = said,
+            None => extra.push((key, said)),
+        }
+        Ok(())
+    };
+    for (key, value) in fields {
+        if !["result", "summary", "evidence", "extra", "approval", "owner_wait"]
+            .contains(&key.as_str())
+        {
+            keep(key, value)?;
         }
     }
+    if let Some(Py::Dict(more)) = outcome.get("extra") {
+        for (key, value) in more {
+            keep(key, value)?;
+        }
+    }
+    extra.truncate(10);
     let result = match claimed_result(outcome.get("result"))? {
         Some(result) => result,
         None if fulfils => "met",
@@ -822,7 +905,7 @@ fn claimed_by_argument(given: Option<&Py>, fulfils: bool) -> R<Option<Claimed>> 
         summary: line(outcome.get("summary"), 1000)?,
         evidence,
         owner_wait,
-        extra: Vec::new(),
+        extra,
     }))
 }
 
@@ -848,6 +931,7 @@ fn reply_claim(
     rec: &mut Rec<'_, '_>,
     args: &Py,
     text: &str,
+    part: usize,
     actor: &str,
 ) -> R<Result<ReplyClaim, Answer>> {
     let fulfils = args.get("fulfils").is_some_and(Py::truthy);
@@ -910,9 +994,6 @@ fn reply_claim(
     if got.approval.is_some() {
         return fwd("an outcome block presenting work for approval (decision_approval.bind)");
     }
-    if got.extra.len() > 1 {
-        return fwd("an outcome block with several keys kept under `extra`, in Python's order");
-    }
     let result = match got.result.as_str() {
         "met" => "met",
         "partly" => "partly",
@@ -936,12 +1017,12 @@ fn reply_claim(
     let end = rendered.chars().count() as i64;
     let spans = (
         pyjson::dict([
-            ("part", Py::int(0)),
+            ("part", Py::int(part)),
             ("start", Py::int(0)),
             ("end", Py::int(start)),
         ]),
         pyjson::dict([
-            ("part", Py::int(0)),
+            ("part", Py::int(part)),
             ("start", Py::int(start)),
             ("end", Py::int(end)),
             ("what", Py::str("outcome-claim")),
@@ -1369,6 +1450,20 @@ pub(crate) fn who(grant: &Grant) -> R<Who> {
 }
 
 /// `render_check.of_turn` of the Turn just written, on the job's own transaction.
+/// `render_check.of_turn` of a written Turn whose text parts are `texts` (`(part index, text)`).
+pub(crate) fn rendering_of_parts(
+    rec: &mut Rec<'_, '_>,
+    world: &World<'_>,
+    texts: &[(usize, &str)],
+) -> R<Py> {
+    let mut scope = InTxn {
+        tx: &mut *rec.tx,
+        n: 0,
+    };
+    render_report::of_posted_texts(texts, world.window, world.bundle, &mut scope)
+        .map_err(|_| Stop::Forward("a render check only Python's engine words"))
+}
+
 pub(crate) fn rendering(rec: &mut Rec<'_, '_>, world: &World<'_>, text: &str) -> R<Py> {
     let mut scope = InTxn {
         tx: &mut *rec.tx,
@@ -1900,22 +1995,53 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
             vec![pyjson::dict([("type", Py::str("text")), ("text", Py::str(said))])]
         }
     };
-    // One plain text part, carrying nothing else a reply's checks read.
-    let text = match parts.as_slice() {
-        [p] if p.is_dict()
-            && p.get("type").and_then(Py::as_str) == Some("text")
-            && p.get("ref").is_none() =>
-        {
-            match p.get("text") {
-                Some(Py::Str(t)) => t.clone(),
-                _ => return fwd("a text part whose text isn't text"),
-            }
+    // Plain text parts, one or several; anchor parts (an anchored answer, checked below by
+    // `anchors.check_parts`); a held artifact as a `file` or `image` part (`artifacts.reachable`);
+    // and a Turn reference (`inert_refusal`). Anything else a reply's checks read (an object
+    // reference, another reference part) is read by its own rule, Python's.
+    let mut texts: Vec<(usize, String)> = Vec::new();
+    let mut anchor_refs: Vec<Py> = Vec::new();
+    let mut artifact_refs: Vec<String> = Vec::new();
+    let mut cited: Vec<String> = Vec::new();
+    for (i, p) in parts.iter().enumerate() {
+        if !p.is_dict() {
+            return fwd("a part that isn't an object");
         }
-        _ => return fwd("parts other than one plain text part"),
+        let named = p.get("ref").cloned().unwrap_or(Py::None);
+        // `if ref and str(ref).startswith("adm-")`: an artifact named is reached by its own rule.
+        let artifact = match &named {
+            Py::Str(r) if r.starts_with("adm-") => Some(r.clone()),
+            v if !v.truthy() => None,
+            Py::Str(_) => None,
+            _ => return fwd("a part naming something `str()` spells"),
+        };
+        match p.get("type").and_then(Py::as_str) {
+            Some("text") if p.get("ref").is_none() => match p.get("text") {
+                Some(Py::Str(t)) => texts.push((i, t.clone())),
+                _ => return fwd("a text part whose text isn't text"),
+            },
+            Some("anchor") if artifact.is_none() => anchor_refs.push(named),
+            Some("file" | "image") if artifact.is_some() => {
+                artifact_refs.extend(artifact);
+            }
+            Some("turn") if artifact.is_none() => match named {
+                Py::Str(r) if !r.is_empty() => cited.push(r),
+                _ => return fwd("a Turn reference naming nothing"),
+            },
+            _ => return fwd("a part other than text, an anchor, a held artifact or a Turn"),
+        }
+    }
+    let Some(last) = parts.len().checked_sub(1) else {
+        return fwd("parts that are an empty list");
     };
     // AN OUTCOME CLAIM, if this response makes one (`completion`): only ever about this run's own
-    // request. Refused or read before anything is written.
-    let said = match reply_claim(rec, args, &text, &w.actor)? {
+    // request. Refused or read before anything is written. A block is read from the LAST part
+    // only, where it is text, and where Mentis's own words begin is measured against it.
+    let last_text = match texts.last() {
+        Some((i, t)) if *i == last => t.clone(),
+        _ => String::new(),
+    };
+    let said = match reply_claim(rec, args, &last_text, last, &w.actor)? {
         Ok(said) => said,
         Err(refused) => return Ok(refused),
     };
@@ -1959,6 +2085,22 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
             )));
         }
     }
+    // A REPLY IS NOT A WAY TO REACH BYTES: an artifact part names only what this execution may
+    // read itself (`artifacts.reachable`), in Python's words.
+    for r in &artifact_refs {
+        if let Err(why_not) = crate::artifacts::reachable(rec, grant, r)? {
+            return Ok(plain_refusal(format!(
+                "{} is not reachable by this execution ({why_not}), so a reply cannot carry it",
+                repr(r)?
+            )));
+        }
+    }
+    // A Turn a part cites is new use of it: forwarded wherever `inert_refusal` might refuse it.
+    for r in &cited {
+        if !crate::delegate::usable(rec, r)? {
+            return fwd("a cited Turn that is deleted or not material (inert_refusal)");
+        }
+    }
     // `results` name what answers the request, chosen by this caller, now, as support: nothing
     // new is built on deleted material (`inert_refusal`, whose words are Python's). Kept with a
     // claim, which reconciliation reads; a reply that claims nothing says nothing with them.
@@ -1982,11 +2124,15 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
             return fwd("a result that is deleted, or is not held material (inert_refusal)");
         }
     }
-    let parts = if said.spans.is_some() {
-        vec![pyjson::dict([("type", Py::str("text")), ("text", Py::str(&said.text))])]
-    } else {
-        parts
-    };
+    // `{**parts[-1], "text": rendered}`: the part as given, its text replaced where it stands.
+    let mut parts = parts;
+    if said.spans.is_some()
+        && let Some((_, text)) = texts.last_mut()
+    {
+        parts[last].set("text", Py::str(&said.text));
+        *text = said.text.clone();
+    }
+    let indexed: Vec<(usize, &str)> = texts.iter().map(|(i, t)| (*i, t.as_str())).collect();
     if let Some(refused) = crate::thread_placement::refuse_answer_placement(
         rec,
         args,
@@ -1996,13 +2142,35 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
     )? {
         return Ok(refused);
     }
+    // AN ANCHORED ANSWER answers a passage of the request's own Turn (`anchors.check_parts`).
+    if !anchor_refs.is_empty()
+        && let Some(why) = anchored_refusal(rec, &anchor_refs, &here, &own_turn)?
+    {
+        return Ok(plain_refusal(format!("this reply cannot carry that anchor: {why}")));
+    }
     // WHAT THE REPLY WRITES AS A CHOICE, OR ENDS ASKING LEAVE FOR (`prose_decisions`): read of
     // the Turn as posted (a claim's block is replaced by its line first), and before anything is
     // written, so a text the native reader can't read forwards whole.
-    let Ok(questions) = mentis_ops::choices::questions_in(&[&said.text]) else {
+    let written: Vec<&str> = texts.iter().map(|(_, t)| t.as_str()).collect();
+    let Ok(questions) = mentis_ops::choices::questions_in(&written) else {
         return fwd("a reply whose written choices only Python reads (prose_decisions)");
     };
-    let turn = say(rec, world, &here, &w.actor, parts, Some(&own_turn), &w.wrote, Vec::new())?;
+    let turn = {
+        let (now, new_id) = (world.now, &mut *world.new_id);
+        say_written(
+            rec,
+            now,
+            new_id,
+            &here,
+            &w.actor,
+            parts,
+            Some(&own_turn),
+            &w.wrote,
+            Vec::new(),
+            !artifact_refs.is_empty(),
+            !anchor_refs.is_empty() || !cited.is_empty(),
+        )?
+    };
     let mut said_detail = pyjson::dict([
         ("run", Py::str(&run)),
         ("answers_request", Py::str(&parent)),
@@ -2032,7 +2200,7 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
     // THIS IS THE RUN'S ANSWER POST, so a decision form it asked with no `on` goes on it now.
     let attached =
         attach_pending_forms(rec, world.now, &mut *world.new_id, &execution, &turn, &w.actor)?;
-    let rendering = rendering(rec, world, &said.text)?;
+    let rendering = rendering_of_parts(rec, world, &indexed)?;
     let mut body = pyjson::dict([
         ("ok", Py::Bool(true)),
         ("turn", Py::str(&turn)),
@@ -2091,12 +2259,69 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
             &mut *world.new_id,
         )?
     };
-    let rendering = render_report::with_choices(rendering, &said.text, raised, asked.as_deref());
+    let rendering =
+        render_report::with_choices_of_parts(rendering, &indexed, raised, asked.as_deref());
     body.set("rendering", rendering);
     if let Some(form) = asked {
         body.set("asked_as_decision_form", Py::str(form));
     }
     Ok(Answer { status: 200, body })
+}
+
+/// `anchors.check_parts(cv, here, parts, replies_to)` for a reply to `own_turn`, whose parts name
+/// `anchors` (the anchor parts' `ref`s): `Some(error)` in Python's words, `None` where the reply may
+/// carry it. Python's to word, with nothing written: an anchor that isn't one (a link reads as
+/// none there), a Turn included here rather than written here, and anything deleted that
+/// `inert_refusal` would refuse.
+fn anchored_refusal(
+    rec: &mut Rec<'_, '_>,
+    anchors: &[Py],
+    here: &str,
+    own_turn: &str,
+) -> R<Option<String>> {
+    if anchors.len() != 1 {
+        return Ok(Some("a Turn carries at most one anchor part".into()));
+    }
+    // `_one(corpus, aid, ANCHOR, "anchor")`.
+    let Some(aid) = anchors[0].as_str().filter(|a| !a.is_empty()) else {
+        return Ok(Some("the record holds no such anchor".into()));
+    };
+    let Some(entry) = rec.entry(aid)? else {
+        return Ok(Some("the record holds no such anchor".into()));
+    };
+    if entry.family.as_deref() != Some("entry") {
+        return Ok(Some("the record holds no such anchor".into()));
+    }
+    if entry.def_name.as_deref() != Some("anchor") {
+        return fwd("an anchor part naming something else (a link reads as no anchor)");
+    }
+    let root = rec.first_link_from(aid, "anchors-in")?;
+    if root.as_deref() != Some(own_turn) {
+        // Python's refusal names where the anchor is: words it gives as a structured refusal,
+        // which `NotPermitted` words as its error alone.
+        return Ok(Some("an anchored reply replies to the Turn its anchor is in".into()));
+    }
+    if rec.first_link_from(own_turn, "in-conversation")?.as_deref() != Some(here) {
+        return fwd("an anchored reply in a Conversation its Turn is included in");
+    }
+    // `_inert(corpus, root, aid)`: forwarded wherever anything it names may be deleted.
+    let selected = match entry.body.get("selector") {
+        Some(sel @ Py::Dict(_)) => match sel.get("version") {
+            Some(Py::Str(v)) if !v.is_empty() => Some(v.clone()),
+            None | Some(Py::None) => None,
+            Some(_) => return fwd("an anchor whose selector names its version oddly"),
+        },
+        _ => None,
+    };
+    for id in [Some(own_turn.to_owned()), Some(aid.to_owned()), selected]
+        .into_iter()
+        .flatten()
+    {
+        if !rec.presented(&id)?.is_some_and(|now| !now.deleted) {
+            return fwd("an anchor into what may be deleted, refused in Python's words");
+        }
+    }
+    Ok(None)
 }
 
 /// `attach_pending_forms`: every decision form this execution asked with no `on`, and that is on
@@ -2216,6 +2441,8 @@ fn run(rec: &mut Rec<'_, '_>, op: &str, grant: &Grant, args: &Py, world: &mut Wo
         "await_work" => crate::waits::await_work(rec, grant, args, world),
         "delegate" => crate::delegate::delegate(rec, grant, args, world),
         "resume_intake" => crate::resume_intake::resume_intake(rec, grant, args, world),
+        "answer" => crate::fills::answer(rec, grant, args, world),
+        "timer" => crate::fills::timer(rec, grant, args, world),
         _ => fwd("not a Turn op this answers"),
     }
 }
@@ -2468,7 +2695,11 @@ const SESSION_SCOPE: &str = "manual-session";
 
 /// `_session_annotations(grant, args)`: the annotation a session's call writes with, or its
 /// refusal (`authorization`'s words).
-fn session_annotation(grant: &Grant, args: &Py, op: &str) -> R<Result<Option<Annotation>, Answer>> {
+pub(crate) fn session_annotation(
+    grant: &Grant,
+    args: &Py,
+    op: &str,
+) -> R<Result<Option<Annotation>, Answer>> {
     let under = text_arg(args, "under")?;
     let said = match crate::contribute::authorization(
         args.get("authorized_by"),

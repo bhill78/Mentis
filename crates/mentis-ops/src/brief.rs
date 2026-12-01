@@ -27,7 +27,7 @@ const PARTICIPANTS: &str = "SELECT id,link_from FROM entry WHERE link_relation =
 const PARTICIPANT_BODIES: &str = "SELECT id,body FROM entry WHERE +family = 'entry' \
      AND link_relation IS NULL AND id IN (SELECT value FROM json_each(?1)) ORDER BY seq";
 const PARTICIPANT_EXECUTIONS: &str = "SELECT actor,detail FROM operational WHERE conversation = ?1 \
-     AND act = 'execution-started' AND actor IN (SELECT value FROM json_each(?2)) ORDER BY seq";
+     AND +act = 'execution-started' AND actor IN (SELECT value FROM json_each(?2)) ORDER BY seq";
 const PLACEMENTS: &str = "SELECT id,link_from,link_to,body,recorded_at FROM entry \
      WHERE link_relation = 'scoped-to' AND link_to IN (SELECT value FROM json_each(?1)) \
      ORDER BY seq LIMIT 65";
@@ -43,11 +43,9 @@ const PLACED_ENTRIES: &str = "SELECT id,def_name,body FROM entry WHERE +family =
      AND link_relation IS NULL AND id IN (SELECT value FROM json_each(?1)) ORDER BY seq";
 const MATERIAL: &str = "SELECT id,def_name,body,recorded_at FROM entry WHERE +family = 'entry' \
      AND link_relation IS NULL AND id IN (SELECT value FROM json_each(?1)) ORDER BY recorded_at,seq";
-const RECENT: &str = "SELECT e.id,e.body FROM entry l JOIN entry e ON e.id = l.link_from \
+const RECENT: &str = "SELECT e.id FROM entry l JOIN entry e ON e.id = l.link_from \
      WHERE l.link_relation = 'in-conversation' AND l.link_to = ?1 AND e.family = 'entry' \
        AND e.def_name = 'contribution' AND e.link_relation IS NULL \
-       AND NOT EXISTS (SELECT 1 FROM entry s WHERE s.link_to = l.id AND s.link_relation = \
-         (SELECT body FROM entry WHERE def_name = 'superseding-relation' LIMIT 1)) \
      ORDER BY e.recorded_at DESC,e.seq DESC LIMIT 5";
 const CONTRIBUTIONS: &str = "SELECT COUNT(*) FROM entry l JOIN entry e ON e.id = l.link_from \
      WHERE l.link_relation = 'in-conversation' AND l.link_to = ?1 \
@@ -62,14 +60,11 @@ const GOVERNING_EVIDENCE: &str = "SELECT 1 FROM entry WHERE \
 const WORK_TURNS: &str = "SELECT id,body FROM entry WHERE +family='entry' \
      AND +def_name='contribution' AND link_relation IS NULL \
      AND id IN (SELECT value FROM json_each(?1)) ORDER BY seq";
-const WORK_TURN_CHANGES: &str = "SELECT link_to,link_relation FROM entry \
-     WHERE link_to IN (SELECT value FROM json_each(?1)) \
-       AND link_relation IN ('supersedes','deletes') ORDER BY seq LIMIT 1";
 const OWNER_REPLY_TURNS: &str = "SELECT id,attributed_to FROM entry \
      WHERE id IN (SELECT value FROM json_each(?1)) ORDER BY seq";
 const OWNER_REPLY_REQUESTS: &str = "SELECT id,turn,at,detail FROM operational \
      WHERE turn IN (SELECT value FROM json_each(?1)) AND actor=?2 \
-       AND act='expectation-recorded' ORDER BY seq";
+       AND +act='expectation-recorded' ORDER BY seq";
 
 /// The statements specific to this projection. The shared standing, alias, vocabulary and decision
 /// readers register their own statements with the door-wide plan guard.
@@ -85,7 +80,6 @@ pub const STATEMENTS: &[&str] = &[
     CONTRIBUTIONS,
     GOVERNING_EVIDENCE,
     WORK_TURNS,
-    WORK_TURN_CHANGES,
     OWNER_REPLY_TURNS,
     OWNER_REPLY_REQUESTS,
 ];
@@ -326,16 +320,6 @@ pub fn ordinary_outstanding(
     for link in &reply_links {
         reply_times.insert(link.from.as_str(), reads::as_f64(&link.recorded_at));
     }
-    let mut changed = false;
-    scope.query(WORK_TURN_CHANGES, &[Param::Text(&asked)], &mut |_row| {
-        changed = true;
-        Ok(Flow::Stop)
-    })?;
-    if changed {
-        return Err(OpError::NotOwned {
-            why: "brief CurrentWork has an edited or deleted Turn".into(),
-        });
-    }
     let mut bodies = HashMap::new();
     scope.query(WORK_TURNS, &[Param::Text(&asked)], &mut |row| {
         let id = text(row, 0)?.unwrap_or_default();
@@ -368,36 +352,20 @@ pub fn ordinary_outstanding(
         .ok_or_else(|| OpError::NotOwned {
             why: "brief CurrentWork Turn body is not JSON".into(),
         })?;
-        let parts = match body.get("parts") {
-            Some(Py::List(parts)) => parts,
-            _ => {
-                return Err(OpError::NotOwned {
-                    why: "brief CurrentWork Turn has no plain parts".into(),
-                });
-            }
+        // `_title` reads the request's post as it was first written, whatever has happened since.
+        let detail = work.detail.as_deref().and_then(loads);
+        let question = match detail.as_ref().and_then(|detail| detail.get("question")) {
+            None | Some(Py::None) => None,
+            Some(question) => Some(question.as_str().ok_or_else(|| OpError::NotOwned {
+                why: "brief CurrentWork question isn't text".into(),
+            })?),
         };
-        let mut words = String::new();
-        for part in parts {
-            if part.get("type").and_then(Py::as_str) != Some("text") {
-                return Err(OpError::NotOwned {
-                    why: "brief CurrentWork Turn has rich parts".into(),
-                });
-            }
-            words.push_str(part.get("text").and_then(Py::as_str).unwrap_or(""));
-        }
-        let title = python::first_line(&words, 120);
-        // Markdown cleanup and leading-mention removal stay with Python until their exact renderer
-        // is shared. Plain titles are already byte-identical.
-        if title.is_empty()
-            || title.starts_with('@')
-            || title
-                .chars()
-                .any(|c| matches!(c, '#' | '*' | '_' | '`' | '[' | ']' | '~'))
-        {
-            return Err(OpError::NotOwned {
-                why: "brief CurrentWork title needs Python rendering".into(),
-            });
-        }
+        let words = crate::lists::flow_text(&body)?;
+        let title = crate::work_title::title(question, &words, state.because.as_deref())
+            .ok_or_else(|| OpError::NotOwned {
+                why: "brief CurrentWork title needs Python's character tables".into(),
+            })?
+            .unwrap_or_else(|| work.id.clone());
         let child_needs_owner = delegated_children.iter().any(|(child, parent)| {
             parent == &work.id
                 && by_id.get(child.as_str()).is_some_and(|child| {
@@ -727,32 +695,24 @@ fn governance(
     Ok((governing, workflows, disciplines))
 }
 
+/// `foundation`'s recent context: the last five Turns, each summarised from how it NOW reads
+/// (`versions.presented`: an edit's current words under the root's id, a deletion's blanked body).
 fn recent(scope: &mut dyn ReadScope, conversation: &str) -> Result<Vec<Py>, OpError> {
     let mut held = Vec::new();
     scope.query(RECENT, &[Param::Text(conversation)], &mut |row| {
-        held.push((
-            text(row, 0)?.unwrap_or_default(),
-            text(row, 1)?.unwrap_or_default(),
-        ));
+        held.push(Id(text(row, 0)?.unwrap_or_default()));
         Ok(Flow::Continue)
     })?;
-    // `contributions` presents each Turn as it now reads: an edited one under its root's id with
-    // its current words, a deleted one blanked. The row read here is the root's own, so either
-    // is Python's.
-    let ids = Py::List(held.iter().map(|(id, _)| Py::str(id)).collect()).dumps();
-    let mut changed = false;
-    scope.query(WORK_TURN_CHANGES, &[Param::Text(&ids)], &mut |_| {
-        changed = true;
-        Ok(Flow::Stop)
-    })?;
-    if changed {
-        return Err(OpError::NotOwned {
-            why: "a recent Turn was edited or deleted".into(),
-        });
-    }
+    let readings = mentis_rules::now_reads(scope, &held)?;
     let mut rows = Vec::new();
-    for (id, body) in held {
-        let body = loads(&body).ok_or_else(|| OpError::NotOwned {
+    for id in held {
+        let reading = readings
+            .get(&id)
+            .filter(|reading| !reading.python_says)
+            .ok_or_else(|| OpError::NotOwned {
+                why: "how a recent Turn now reads is Python's to say".into(),
+            })?;
+        let body = loads(&reading.body_json).ok_or_else(|| OpError::NotOwned {
             why: "Turn body is not JSON".into(),
         })?;
         let parts = body
@@ -774,7 +734,7 @@ fn recent(scope: &mut dyn ReadScope, conversation: &str) -> Result<Vec<Py>, OpEr
             }
         }
         rows.push(dict([
-            ("id", Py::str(&id)),
+            ("id", Py::str(&id.0)),
             ("summary", Py::str(python::first_line(words.trim(), 120))),
         ]));
     }

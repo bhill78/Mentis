@@ -84,8 +84,8 @@ const STANDING: &str = "SELECT json_extract(detail, '$.perspective') FROM operat
 pub(crate) const SUMMARY_RECORD: &str = "WITH RECURSIVE roots AS (\
       SELECT DISTINCT p.id, p.seq FROM entry h JOIN entry p ON p.id=h.link_from \
       WHERE h.link_to=?1 AND h.link_relation='in-conversation' AND p.def_name='contribution' \
-        AND NOT EXISTS (SELECT 1 FROM operational e WHERE e.turn=p.id AND e.act='magnet-perspective-event') \
-        AND NOT EXISTS (SELECT 1 FROM operational e WHERE e.turn=p.id AND e.act='magnet-extracted') \
+        AND NOT EXISTS (SELECT 1 FROM operational e WHERE e.turn=p.id AND +e.act='magnet-perspective-event') \
+        AND NOT EXISTS (SELECT 1 FROM operational e WHERE e.turn=p.id AND +e.act='magnet-extracted') \
         AND NOT EXISTS (SELECT 1 FROM operational b INDEXED BY idx_operational_conversation \
           WHERE b.conversation=?1 AND b.act='magnet-perspective-event' \
             AND json_extract(b.detail,'$.magnet')=?2 AND json_extract(b.detail,'$.perspective')=?3 \
@@ -93,7 +93,7 @@ pub(crate) const SUMMARY_RECORD: &str = "WITH RECURSIVE roots AS (\
               OR EXISTS (SELECT 1 FROM operational a WHERE a.turn=p.id \
                 AND a.caused_by=json_extract(b.detail,'$.data.request')) \
               OR EXISTS (SELECT 1 FROM operational a JOIN operational run ON a.caused_by=run.id \
-                WHERE run.act='execution-started' AND run.caused_by=json_extract(b.detail,'$.data.request') \
+                WHERE +run.act='execution-started' AND run.caused_by=json_extract(b.detail,'$.data.request') \
                   AND (a.turn=p.id OR json_extract(a.detail,'$.reply_turn')=p.id))))\
     ), lineage(root,id,seq) AS (\
       SELECT id,id,seq FROM roots UNION SELECT l.root,n.id,n.seq FROM lineage l \
