@@ -161,9 +161,23 @@ impl CurrentWork {
             return Ok(Vec::new());
         };
         let mut out = Vec::with_capacity(trunks.len());
+        let expired = mentis_record::RecordError::ScopeExpired.to_string();
         for chunk in trunks.chunks(PROJECT_BATCH) {
             let mut scope = scope_of(reader)?;
-            out.extend(projector.project(scope.as_mut(), chunk, now, relations)?);
+            let mut got = projector.project(scope.as_mut(), chunk, now, relations)?;
+            drop(scope);
+            // A BATCH'S SCOPE THAT RAN OUT ends every item still being read in it: each of those
+            // is read again in a scope of its own, once
+            for (at, p) in got.iter_mut().enumerate() {
+                if matches!(&p.item, Err(why) if *why == expired) {
+                    let mut alone = scope_of(reader)?;
+                    let again = projector.project(alone.as_mut(), &chunk[at..=at], now, relations)?;
+                    if let Some(again) = again.into_iter().next() {
+                        *p = again;
+                    }
+                }
+            }
+            out.extend(got);
         }
         self.stats
             .lock()
