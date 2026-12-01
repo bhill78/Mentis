@@ -520,6 +520,7 @@ mod tests {
             ("/fluid/api/home/needs-you", "home-needs-you"),
             ("/fluid/api/needs-you/items", "needs-you-items"),
             ("/api/working", "working"),
+            ("/api/work/opr-1", "work-detail"),
             ("/api/activity", "activity"),
             (
                 "/fluid/api/response-sets/ent-1/history",

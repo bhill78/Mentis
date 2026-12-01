@@ -485,8 +485,8 @@ fn cursor(binding: &Py, kind: &str, after: &Py) -> Py {
     Py::Str(b64url(raw.as_bytes()))
 }
 
-/// `page(index, work=, brain=, compact=True)` with no cursor given.
-fn page(index: &Py, work: &str, brain: Option<&str>) -> R<Py> {
+/// `page(index, work=, brain=, compact=)` with no cursor given.
+fn page(index: &Py, work: &str, brain: Option<&str>, compact: bool) -> R<Py> {
     let Some(Py::List(groups)) = index.get("groups") else {
         return fwd("a result index with no groups");
     };
@@ -495,7 +495,7 @@ fn page(index: &Py, work: &str, brain: Option<&str>) -> R<Py> {
         .map(|b| format!("{b:02x}"))
         .collect();
     let binding = Py::List(vec![Py::str(work), Py::opt_str(brain), Py::Str(fingerprint)]);
-    let (group_cap, item_cap) = (8, 4);
+    let (group_cap, item_cap) = if compact { (8, 4) } else { (20, 20) };
     let chosen = &groups[..groups.len().min(group_cap)];
     let mut shown = Vec::new();
     for g in chosen {
@@ -742,13 +742,37 @@ pub(crate) fn owner_binding(
             .map(|i| fields.remove(i).1);
         if let Some(index) = index {
             let work = item.get("expectation").and_then(Py::as_str).unwrap_or("").to_owned();
-            let selected = page(&index, &work, brain)?;
+            let selected = page(&index, &work, brain, true)?;
             let summary = enrich(rec, &selected, &mut memo, &mut resolver)?;
             item.set("result_summary", summary);
         }
         items_out.push(item);
     }
     out.set("items", Py::List(items_out));
+    Ok(out)
+}
+
+/// `result_destinations.detail(cv, answer)` with no cursor: the work's result index replaced by its
+/// first page (20 groups of 20), described now, as `result_groups` after everything else.
+pub(crate) fn detail_binding(
+    rec: &mut Rec<'_, '_>,
+    answer: &Py,
+    brain: Option<&str>,
+    found: &dyn Fn(&str) -> bool,
+) -> R<Py> {
+    let mut out = answer.clone();
+    let Py::Dict(fields) = &mut out else {
+        return fwd("a detail that isn't an object");
+    };
+    let Some(at) = fields.iter().position(|(k, _)| k == "_result_index") else {
+        return fwd("a detail with no result index");
+    };
+    let index = fields.remove(at).1;
+    let work = out.get("expectation").and_then(Py::as_str).unwrap_or("").to_owned();
+    let selected = page(&index, &work, brain, false)?;
+    let mut resolver = crate::inspect::Resolver::new(found);
+    let groups = enrich(rec, &selected, &mut HashMap::new(), &mut resolver)?;
+    out.set("result_groups", groups);
     Ok(out)
 }
 

@@ -23,7 +23,7 @@ const WORKFLOW_SUPERSEDES: &str =
 pub const STATEMENTS: [&str; 2] = [WORKFLOWS_BY_NAME, WORKFLOW_SUPERSEDES];
 
 /// `_is_workflow(cv, entry)`: whether an entry's kind form declares an `activities` input.
-fn is_workflow(rec: &mut Rec<'_, '_>, entry_id: &str) -> R<bool> {
+pub(crate) fn is_workflow(rec: &mut Rec<'_, '_>, entry_id: &str) -> R<bool> {
     let Some(e) = rec.entry(entry_id)? else {
         return Ok(false);
     };

@@ -8,7 +8,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 mod kept;
+mod drawer;
 mod results;
+mod workflow;
 pub(crate) mod project;
 
 pub use kept::{KeptItems, Observer, phases_us};
@@ -64,6 +66,10 @@ pub(crate) struct Ctx {
     pub(crate) relations: Option<std::sync::Arc<mentis_ops::current_work::relations::Relations>>,
     /// What the result indexes read (`structural`'s `deps`).
     pub(crate) result_deps: std::collections::BTreeSet<String>,
+    /// Project the drawer too (`full=True`): the owner reading one work.
+    pub(crate) full: bool,
+    /// The record's owner, for the drawer's `changeable`.
+    pub(crate) owner: Option<String>,
 }
 
 /// What items projected at one position of the record read in common, read once however many
@@ -490,7 +496,6 @@ const RUN_LIVE: [&str; 5] = [
 /// One execution as an item counts and words it (`_executions_of`'s row).
 pub(crate) struct Exec {
     /// The row as `_executions_of` words it: the full projection's (`/api/work`) `executions`, next.
-    #[allow(dead_code)]
     pub(crate) py: Py,
     pub(crate) expectation: String,
     pub(crate) state: &'static str,

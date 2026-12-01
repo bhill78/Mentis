@@ -106,6 +106,10 @@ pub(crate) struct Status {
     pub(crate) shown: Vec<(String, Option<String>)>,
     /// The work it waits on whose wait has not ended (`children.awaits`, not ended).
     pub(crate) awaits_open: Vec<String>,
+    /// Every delegated child as itemised (`kids`), for a drawer's Workflow progress.
+    pub(crate) kids: Vec<Py>,
+    /// `waiting["decisions"]`: each decision under the work, whether answered, and who owes it.
+    pub(crate) decisions: Vec<(String, bool, Option<String>)>,
 }
 
 /// `_f(value, source, why, **extra)`.
@@ -137,7 +141,7 @@ fn is_end(a: &Act) -> bool {
     RUN_ENDS.contains(&a.act.as_str())
 }
 
-fn alias(rec: &mut Rec<'_, '_>, who: Option<&str>) -> R<Py> {
+pub(crate) fn alias(rec: &mut Rec<'_, '_>, who: Option<&str>) -> R<Py> {
     match who.filter(|w| !w.is_empty()) {
         Some(who) => Ok(Py::Str(crate::contribute::alias(rec, who)?)),
         None => Ok(Py::None),
@@ -151,7 +155,7 @@ pub(crate) fn alias_text(rec: &mut Rec<'_, '_>, who: Option<&str>) -> R<Option<S
     })
 }
 
-fn number(rec: &mut Rec<'_, '_>, turn: Option<&str>) -> R<Py> {
+pub(crate) fn number(rec: &mut Rec<'_, '_>, turn: Option<&str>) -> R<Py> {
     match turn.filter(|t| !t.is_empty()) {
         Some(turn) => Ok(super::words::turn_number(rec, turn)?.map_or(Py::None, Py::int)),
         None => Ok(Py::None),
@@ -328,7 +332,7 @@ fn child_view(
 }
 
 /// `_persona(cv, expectation, order)`: the Persona the latest act that put a carrier on it named.
-fn persona(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Py> {
+pub(crate) fn persona(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Py> {
     let mut acts: Vec<Act> = rec
         .children(expectation)?
         .into_iter()
@@ -1273,6 +1277,12 @@ pub(crate) fn trunk_status(
         last_act,
         shown: shown_carriers,
         awaits_open: open_awaits,
+        decisions: waiting
+            .decisions
+            .iter()
+            .map(|d| (d.expectation.clone(), d.answered, d.owed_by.clone()))
+            .collect(),
+        kids: kids.into_iter().map(|k| k.py).collect(),
     })
 }
 

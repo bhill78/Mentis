@@ -105,6 +105,90 @@ pub fn work_json(
         .map(|out| out.dumps())
 }
 
+/// `GET /api/work/<id>`: the owner's drawer.
+pub const DETAIL: Route = Route {
+    name: "work-detail",
+    door: Door::Api,
+    answer: answer_detail,
+};
+
+fn answer_detail(context: &Context, ask: &Ask) -> Reply {
+    let Some(raw) = ask.path.strip_prefix("/api/work/") else {
+        return Reply::NotOwned;
+    };
+    // an id is one plain segment; Python unquotes anything else
+    if raw.is_empty() || raw.contains(['/', '%']) {
+        return Reply::NotOwned;
+    }
+    match detail_json(&*context.record, &context.current_work, &context.brain, raw, &ask.query) {
+        Some(body) => Reply::Answer {
+            status: 200,
+            content_type: "application/json",
+            body: body.into_bytes(),
+        },
+        None => Reply::NotOwned,
+    }
+}
+
+/// `GET /api/work/<id>?<query>`'s body, or `None` where Python answers it (another viewer, a
+/// result cursor, work that is not a trunk, a model that is not current, a shape not worded here).
+pub fn detail_json(
+    record: &dyn mentis_record::RecordReader,
+    current_work: &mentis_ops::current_work::CurrentWork,
+    brain_root: &std::path::Path,
+    id: &str,
+    query: &str,
+) -> Option<String> {
+    let query = Query::parse(query)?;
+    if ["results_before", "result_group", "items_after"]
+        .iter()
+        .any(|k| query.first(k).is_some())
+    {
+        return None;
+    }
+    let owner = {
+        let mut scope = record.read_scope(ReadClass::Foreground).ok()?;
+        mentis_ops::window::classify::owner_of(scope.as_mut()).ok()?
+    };
+    let viewer = query
+        .first("viewer")
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+        .or(owner.clone());
+    if viewer != owner {
+        return None;
+    }
+    let (trunk, relations, moves) = current_work
+        .current(record, WAIT, |model| {
+            (
+                model.trunks.get(id).cloned(),
+                model.relations.clone(),
+                model.items.get(id).is_some_and(|p| p.moves),
+            )
+        })
+        .ok()?;
+    let trunk = trunk?;
+    // a run no end names, in a model that observes no runs, is worded by what Python observes
+    if moves && !current_work.observes() {
+        return None;
+    }
+    let projector = current_work.projector()?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64());
+    let item = {
+        let mut scope = record.read_scope(ReadClass::Foreground).ok()?;
+        projector.detail(scope.as_mut(), &trunk, now, &relations).ok()?
+    };
+    let brain = crate::front::brain::key(brain_root, record).ok()?;
+    let mut scope = record.read_scope(ReadClass::Foreground).ok()?;
+    let mut rec = Rec::reading(scope.as_mut(), brain_root);
+    let found = |id: &str| relations.found(id);
+    crate::work_api::detail_binding(&mut rec, &item, brain.as_deref(), &found)
+        .ok()
+        .map(|out| out.dumps())
+}
+
 #[cfg(test)]
 mod tests {
     use super::limit_of;
