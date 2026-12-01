@@ -1283,14 +1283,9 @@ fn planned(
         },
         None => None,
     };
-    // A continuation that says what the work may do reaches the runs still carrying it, which
-    // are rechecked after the commit; that recheck is not native yet.
-    if consent.is_some()
-        && let Some(continues) = &plan.continues
-        && reply::has_open_run(rec, continues)?
-    {
-        return fwd("a consent for work with a run open");
-    }
+    // (A continuation that says what the work may do reaches the runs still carrying it: a run
+    // that watches its compiled rules reads the consent after any commit, and a question waiting
+    // for the owner decides again when `consent_changed` moves, below.)
     let planned_mode = if spec.execution_mode.is_some() || spec.execution_mode_ack.is_some() {
         if let Some(mode_raw) = &spec.execution_mode {
             const MODES: [&str; 3] = ["sandboxed", "unrestricted-host", "container"];
@@ -2018,9 +2013,9 @@ fn ask_mentis(
         _ => None,
     };
     // The owner's Permission Mode on a follow-up governs the work from then on, and live runs of
-    // it are rechecked against it (`consent._after_set`): not native yet.
+    // it are rechecked against it (`consent._after_set`): the commit moves the consent stamp.
     if target.is_some() && plan.permissions.iter().any(|(key, _)| *key == "consent") {
-        return fwd("a follow-up carrying a Permission Mode");
+        crate::mars::permissions::consent_changed();
     }
     let expectation = act(
         rec,
@@ -2515,6 +2510,11 @@ pub(crate) fn decide(
             "requirement_warnings",
             Py::List(warnings.into_iter().map(Py::str).collect()),
         );
+    }
+    // A continuation that says what the work may do reaches the runs still carrying it
+    // (`consent._after_set`): the commit moves the stamp the waiting questions watch.
+    if asked.specs.iter().any(|spec| spec.consent.is_some()) {
+        crate::mars::permissions::consent_changed();
     }
     let mut resumed = Vec::new();
     if let Some(plan) = &unaddressed {

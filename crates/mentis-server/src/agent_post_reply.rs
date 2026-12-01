@@ -18,7 +18,6 @@ use crate::turns::{EXPECTATION, authority_in_force, authority_of, links_from};
 
 const REPLIES_TO: &str = "replies-to";
 const MET: &str = "expectation-met";
-const STARTED: &str = "execution-started";
 const RETURNED: &str = "result-returned";
 const AWAITED: &str = "work-awaited";
 /// The most steps `_enclosing_work` walks.
@@ -343,32 +342,6 @@ pub(crate) fn plan(
             because: "no authorised work is being continued".into(),
         },
     }))
-}
-
-/// Whether the request, or one handed on under it, has a run the record holds open: a start
-/// nothing under it has ended.
-pub(crate) fn has_open_run(rec: &mut Rec<'_, '_>, request: &str) -> R<bool> {
-    let mut seen = vec![request.to_owned()];
-    let mut frontier = vec![request.to_owned()];
-    while let Some(id) = frontier.pop() {
-        for a in rec.children(&id)? {
-            if a.is(STARTED) {
-                let ended = rec.children(&a.id)?.iter().any(|end| {
-                    matches!(
-                        end.act.as_str(),
-                        "result-returned" | "delivery-failed" | "result-recovered"
-                    )
-                });
-                if !ended {
-                    return Ok(true);
-                }
-            } else if a.is(EXPECTATION) && !seen.contains(&a.id) {
-                seen.push(a.id.clone());
-                frontier.push(a.id);
-            }
-        }
-    }
-    Ok(false)
 }
 
 /// `posting.continued_request`: the request whose result, the same carrier's, this reply answers.

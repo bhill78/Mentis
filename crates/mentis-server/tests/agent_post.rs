@@ -757,6 +757,13 @@ fn unaddressed(ids: &Value, out: &mut Vec<(Value, Value)>) {
         // A reply the record hands straight to open work: resumed with it, or left for a run
         // that has yet to start.
         ("a23", &c1, &owner, json!({"replies_to": s("done_result")})),
+        // The same, saying what the work may do: live runs of it are rechecked after the commit.
+        (
+            "a26",
+            &c1,
+            &owner,
+            json!({"replies_to": s("ordinary_turn"), "ask_mentis": {"consent": {"mode": "all"}}}),
+        ),
         ("a24", &c1, &owner, json!({"replies_to": s("ordinary_turn")})),
         (
             "a25",
@@ -897,6 +904,9 @@ fn permissions(ids: &Value, out: &mut Vec<(Value, Value)>) {
         ("p22", Some("both"), "checker", json!({"authority": ["coordinate"]})),
         ("p23", Some("both"), "checker", json!({"follow_up": "unrestricted"})),
         ("p24", Some("parent_turn"), "coach", json!({"authority": ["respond"], "coordinate": true})),
+        // A consent on work with a run open: the runs are rechecked once it is durable.
+        ("p25", Some("running_turn"), "coach", json!({"consent": {"mode": "all"}})),
+        ("p26", Some("running_turn"), "coach", json!({"consent": "ask"})),
     ];
     for (op, to, carrier, extra) in said {
         let dispatch = json!([who(&s(carrier), extra)]);
@@ -1302,25 +1312,6 @@ fn what_an_agent_post_forwards_writes_nothing() {
         let said = decide(&writer, &base, &step, None).unwrap();
         assert!(matches!(said, Decision::Forward(_)), "{key}: {said:?}");
     }
-    let open = reply(
-        &c1,
-        &owner,
-        &s("running_turn"),
-        json!([who(&s("coach"), json!({"consent": {"mode": "all"}}))]),
-        "f3",
-    );
-    let step = json!({"body": open, "at": T0, "ids": (0..12).map(|i| format!("o-{i}")).collect::<Vec<_>>()});
-    let said = decide(&writer, &base, &step, None).unwrap();
-    assert!(matches!(said, Decision::Forward(_)), "an open run: {said:?}");
-    let handed = ask_mentis(
-        &c1,
-        &owner,
-        "f4",
-        json!({"replies_to": s("ordinary_turn"), "ask_mentis": {"consent": {"mode": "all"}}}),
-    );
-    let step = json!({"body": handed, "at": T0, "ids": (0..12).map(|i| format!("h-{i}")).collect::<Vec<_>>()});
-    let said = decide(&writer, &base, &step, None).unwrap();
-    assert!(matches!(said, Decision::Forward(_)), "a handed reply: {said:?}");
     // A declared default that must be judged writes nothing until it is.
     let body = post(
         &c1,
