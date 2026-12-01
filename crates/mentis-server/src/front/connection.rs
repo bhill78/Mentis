@@ -842,6 +842,29 @@ async fn request(
             }
         }
     }
+    // `/api/capacity` asks MARS, so it is answered here, behind the route's own door.
+    if let Decision::Rust { handler } = decision
+        && handler == super::capacity::HANDLER
+        && method == "GET"
+        && shared.mars.configured()
+        && let Some(route) = handlers::find(handler)
+    {
+        let refused = door_refuses(route.door, &head, &method, &path, body_unread, shared);
+        if head.expects_continue() {
+            let _ = client.write_all(CONTINUE).await;
+        }
+        let answer = match refused {
+            Some(refused) => refused,
+            None => {
+                let body = shared.capacity.answer(&shared.mars).await;
+                answers::send(200, "application/json", &body, body_unread, client_closes)
+            }
+        };
+        if answer.closes && !head.has_value("Transfer-Encoding") {
+            discard(client, buffer, &head, still_unread).await;
+        }
+        return (give(client, answer).await, filed);
+    }
     if let Decision::Rust { handler } = decision
         && method == "GET"
         && let Some(route) = handlers::find(handler)

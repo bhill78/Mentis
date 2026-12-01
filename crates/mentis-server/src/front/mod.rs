@@ -9,6 +9,7 @@ pub mod activate;
 pub mod answers;
 pub mod brain;
 pub mod checks;
+mod capacity;
 mod connection;
 mod detached_door;
 mod door;
@@ -243,6 +244,8 @@ pub struct Shared {
     activating: Semaphore,
     /// MARS: this front is its parent (M1).
     pub(crate) mars: Arc<crate::mars::Mars>,
+    /// What `/api/capacity` last read from it.
+    capacity: capacity::Reading,
     stop_requested: watch::Sender<bool>,
     listener_gone: watch::Sender<bool>,
     in_flight: AtomicUsize,
@@ -619,6 +622,7 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         native_control: crate::mars::control::Control::default(),
         native_drain,
         native_selection: crate::mars::selection::History::default(),
+        capacity: capacity::Reading::default(),
         native_process: format!(
             "{}-{}",
             std::process::id(),

@@ -32,6 +32,7 @@ pub mod admission;
 pub mod auth;
 pub mod authority;
 pub mod capacity;
+pub mod capacity_view;
 pub mod chooser;
 pub mod completion;
 pub mod continuity;
@@ -1195,6 +1196,16 @@ impl Mars {
             backends_error,
             capacity_error,
         }
+    }
+
+    /// What the server's own MARS offers: the local node alone.
+    pub async fn local_offer(&self) -> NodeOffer {
+        self.offer(LOCAL).await
+    }
+
+    /// Whether this front holds a MARS to ask.
+    pub fn configured(&self) -> bool {
+        !self.command.is_empty()
     }
 
     /// Ask the local node and every linked remote node what they offer. Answers remain separate by
