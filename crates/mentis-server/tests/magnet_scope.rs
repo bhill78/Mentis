@@ -27,13 +27,8 @@ const SOURCE_READS: [&str; 5] = [
     "search_sources",
 ];
 
-#[test]
-fn the_native_decision_is_python_s_case_for_case() {
-    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("magnet-scope-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&scratch);
-    std::fs::create_dir_all(&scratch).unwrap();
-    let root = scratch.join("brain");
+/// The Magnet world Python builds at `root`, and what Python said of it.
+fn side(root: &Path, scratch: &Path) -> Value {
     let exe =
         std::env::var_os("MENTIS_PARITY_PYTHON").expect("MENTIS_PARITY_PYTHON names the oracle");
     let made = Command::new(exe)
@@ -41,10 +36,10 @@ fn the_native_decision_is_python_s_case_for_case() {
         .env("PYTHONPATH", repo_root())
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .env("PYTHONIOENCODING", "utf-8")
-        .env("TMP", &scratch)
-        .env("TEMP", &scratch)
+        .env("TMP", scratch)
+        .env("TEMP", scratch)
         .arg(repo_root().join("crates/mentis-server/tests/support/magnet_scope_side.py"))
-        .arg(&root)
+        .arg(root)
         .output()
         .unwrap();
     assert!(
@@ -52,7 +47,17 @@ fn the_native_decision_is_python_s_case_for_case() {
         "Python: {}",
         String::from_utf8_lossy(&made.stderr)
     );
-    let said: Value = serde_json::from_slice(&made.stdout).unwrap();
+    serde_json::from_slice(&made.stdout).unwrap()
+}
+
+#[test]
+fn the_native_decision_is_python_s_case_for_case() {
+    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("magnet-scope-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let root = scratch.join("brain");
+    let said = side(&root, &scratch);
     let cases = said["cases"].as_array().unwrap().clone();
     assert!(cases.len() > 1000, "{}", cases.len());
 
@@ -103,4 +108,249 @@ fn the_native_decision_is_python_s_case_for_case() {
     );
     assert!(allowed > 100 && refused > 500, "the matrix exercises both answers");
     let _ = std::fs::remove_dir_all(&scratch);
+}
+
+// -- the door: a real front and a real Python over the same Magnet world -------------------------
+
+mod door {
+    use std::io::{BufRead, BufReader};
+    use std::net::SocketAddr;
+    use std::path::Path;
+    use std::process::{Child, Stdio};
+    use std::time::Duration;
+
+    use mentis_server::front::grants::{Grant, Identity};
+    use mentis_server::front::{self, Config};
+    use serde_json::{Value, json};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    use super::repo_root;
+
+    const SECRET: &str = "magnet-scope-door-secret";
+
+    struct Python {
+        process: Child,
+        address: SocketAddr,
+    }
+
+    impl Python {
+        fn start(root: &Path) -> Python {
+            let exe = std::env::var_os("MENTIS_PARITY_PYTHON").unwrap();
+            let mut process = std::process::Command::new(exe)
+                .current_dir(repo_root())
+                .env("PYTHONPATH", repo_root())
+                .env("PYTHONDONTWRITEBYTECODE", "1")
+                .env("PYTHONIOENCODING", "utf-8")
+                .arg(repo_root().join("crates/mentis-server/tests/support/handover_upstream.py"))
+                .arg(root)
+                .arg(SECRET)
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut said = String::new();
+            BufReader::new(process.stdout.take().unwrap())
+                .read_line(&mut said)
+                .unwrap();
+            let port: u16 = said.trim().parse().expect("the port Python serves");
+            Python {
+                process,
+                address: ([127, 0, 0, 1], port).into(),
+            }
+        }
+    }
+
+    impl Drop for Python {
+        fn drop(&mut self) {
+            let _ = self.process.kill();
+            let _ = self.process.wait();
+        }
+    }
+
+    /// One worker call: its status and body. `extra` header lines go as given.
+    async fn ask(
+        at: SocketAddr,
+        brain: &Path,
+        token: &str,
+        extra: &str,
+        op: &str,
+        args: &Value,
+    ) -> (u16, String) {
+        let body = json!({"corpus": brain.to_str().unwrap(), "op": op, "args": args}).to_string();
+        let request = format!(
+            "POST /api/worker HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json\r\n\
+             X-Mentis-Worker: {token}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n\
+             {body}",
+            at.port(),
+            body.len()
+        );
+        let mut stream = TcpStream::connect(at).await.unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut answer = Vec::new();
+        let _ =
+            tokio::time::timeout(Duration::from_secs(60), stream.read_to_end(&mut answer)).await;
+        let answer = String::from_utf8_lossy(&answer).into_owned();
+        let status = answer
+            .split(' ')
+            .nth(1)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or_else(|| panic!("{op}: no answer: {answer}"));
+        let body = answer.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+        (status, unstamped(body))
+    }
+
+    /// The answer less the moment it was read at (`as_read_at`), which two asks never share.
+    fn unstamped(body: &str) -> String {
+        const STAMP: &str = "\"as_read_at\": \"";
+        match body.find(STAMP) {
+            Some(at) => {
+                let from = at + STAMP.len();
+                let to = body[from..].find('"').map_or(body.len(), |end| from + end);
+                format!("{}<at>{}", &body[..from], &body[to..])
+            }
+            None => body.to_owned(),
+        }
+    }
+
+    /// A natively dispatched Magnet run's confined reads are answered by the front as Python
+    /// answers them (Python asked directly, the grant handed to it), and with Python gone too.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_magnet_run_s_confined_reads_are_the_front_s_and_python_s_alike() {
+        let scratch = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("magnet-scope-door-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(&scratch).unwrap();
+        let root = scratch.join("brain");
+        let said = super::side(&root, &scratch);
+        let dist = scratch.join("dist");
+        std::fs::create_dir_all(&dist).unwrap();
+        std::fs::write(dist.join("index.html"), "<index>").unwrap();
+        let credential = scratch.join("brain.owner-auth.json");
+        std::fs::write(&credential, r#"{"format":1,"mode":"trusted-local"}"#).unwrap();
+        let upstream = Python::start(&root);
+        let reader = front::brain::open::<front::brain::Opener>(&root).unwrap();
+        // The only test in this process that reads the environment.
+        unsafe { std::env::set_var("MENTIS_RUST_WRITES", "leases") };
+        let running = front::start_with(
+            Config {
+                brain: root.clone(),
+                workspace: root.clone(),
+                host: "127.0.0.1".into(),
+                port: 0,
+                upstream: upstream.address,
+                dist,
+                route_table: None,
+                secret: SECRET.into(),
+                drain_limit: Duration::from_secs(2),
+                mars: vec!["no-mars-here".into()],
+                lanes: None,
+                public_origin: None,
+            },
+            reader.clone(),
+        )
+        .await
+        .unwrap();
+        let at = running.address;
+        let table = running.native_grants();
+        let serving = tokio::spawn(running.serve());
+
+        let mut prepared = Vec::new();
+        // Each with a request, as a dispatched Magnet run's grant always is (Python is handed no
+        // other kind: `web._handed_grant`).
+        for name in ["conversation", "synthesis", "unknown-magnet"] {
+            let g = &said["grants"][name];
+            let grant = table
+                .prepare(Grant {
+                    corpus: said["brain"].as_str().unwrap().to_owned(),
+                    scope: g["scope"].as_str().unwrap().to_owned(),
+                    operations: Some(vec!["respond".into()]),
+                    identity: Some(Identity {
+                        instance: Some(format!("exe-{name}")),
+                        participant: Some(said["agent"].as_str().unwrap().to_owned()),
+                        runtime: Some("native-stand-in".into()),
+                        expectation: g["expectation"].as_str().map(str::to_owned),
+                        conversation: None,
+                        run: g["run"].as_str().map(str::to_owned),
+                        persona: None,
+                        host: None,
+                    }),
+                    delivered: Some(Vec::new()),
+                })
+                .unwrap();
+            grant.activate().unwrap();
+            prepared.push((name, grant));
+        }
+        let refs = said["refs"].as_object().unwrap();
+        let mut calls: Vec<(String, Value)> = vec![
+            ("kinds".into(), json!({})),
+            ("capabilities".into(), json!({})),
+            ("history".into(), json!({})),
+            ("history".into(), json!({"participant": said["agent"]})),
+            ("find".into(), json!({"text": "anything"})),
+        ];
+        for r in refs.values() {
+            calls.push(("resolve".into(), json!({"ref": r})));
+            calls.push(("history".into(), json!({"turn": r})));
+            calls.push(("history".into(), json!({"conversation": r})));
+        }
+        // Python's answer to each, asked of Python itself with the grant handed over.
+        let mut python_said = Vec::new();
+        for (name, grant) in &prepared {
+            let handed = table.handover(grant.token()).unwrap();
+            let extra =
+                format!("X-Mentis-Boot-Secret: {SECRET}\r\nX-Mentis-Native-Grant: {handed}\r\n");
+            for (op, args) in &calls {
+                let python = ask(upstream.address, &root, grant.token(), &extra, op, args).await;
+                let front = ask(at, &root, grant.token(), "", op, args).await;
+                assert_eq!(front, python, "{name} {op} {args}");
+                python_said.push(((*name, op.clone(), args.clone()), python));
+            }
+        }
+        let refused = python_said.iter().filter(|(_, (s, _))| *s == 403).count();
+        let answered = python_said.iter().filter(|(_, (s, _))| *s == 200).count();
+        assert!(
+            refused > 40 && answered > 20,
+            "{refused} refused, {answered} answered"
+        );
+
+        // With Python gone, every confinement refusal is still the front's, the same words, and
+        // every read the front answers is the same answer. A read the ordinary native path hands
+        // to Python whatever the grant (`worker_reads`' `NotOwned`) is unavailable, never other.
+        drop(upstream);
+        let (mut native, mut unavailable) = (0, 0);
+        for ((name, op, args), python) in &python_said {
+            if op == "find" {
+                continue; // outside the narrowed set: Python's refusal, with its fields
+            }
+            let grant = &prepared.iter().find(|(n, _)| n == name).unwrap().1;
+            let front = ask(at, &root, grant.token(), "", op, args).await;
+            if front == *python {
+                native += 1;
+            } else {
+                assert!(
+                    python.0 == 200 && front.0 == 503 && front.1.contains("Python is not answering"),
+                    "{name} {op} {args}, Python gone: front {front:?}, Python {python:?}"
+                );
+                unavailable += 1;
+            }
+        }
+        println!("Python gone: {native} answered alike, {unavailable} reads unavailable");
+        assert!(native >= refused + 10, "{native} native, {refused} refusals");
+        // What the front doesn't confine itself is still Python's: unanswerable without it.
+        let conversation = &prepared[0].1;
+        let (status, body) = ask(
+            at,
+            &root,
+            conversation.token(),
+            "",
+            "respond",
+            &json!({"text": "words", "op_key": "k"}),
+        )
+        .await;
+        assert_ne!(status, 200, "{body}");
+
+        serving.abort();
+        drop(reader);
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
 }

@@ -247,13 +247,22 @@ pub(super) async fn answer(
             Serve::Forward(why) => return Door::Forward(why),
         },
     };
-    // A MAGNET-SCOPED GRANT IS PYTHON'S, WHOEVER MINTED IT. What it may name is judged per target
-    // against one Magnet's collection scope, at Python's door (`worker._magnet_confined`); nothing
-    // here judges that, so nothing here answers or writes. Python's mirror never carries such a grant
-    // (`mirror.mirrored`); a natively dispatched Magnet run's own does, and is handed over with the
-    // forwarded call (`connection::handed_over`).
-    if rules::magnet_kind(&granted.grant().scope).is_some() {
-        return Door::Forward("a Magnet scope Python confines");
+    // A MAGNET-SCOPED GRANT is confined per target against one Magnet's collection scope
+    // (`worker._magnet_confined`). Python's mirror never carries one (`mirror.mirrored`); a natively
+    // dispatched Magnet run's own does. The reads in [`MAGNET_NATIVE`] its narrowed set holds are
+    // confined here (`magnet_scope::decide`, held to Python's case for case) and then answered as
+    // any grant's; everything else, a refusal of what the set doesn't hold included (Python's
+    // carries `refusal` fields this door's doesn't say), is handed to Python with the grant
+    // (`connection::handed_over`).
+    let magnet = rules::magnet_kind(&granted.grant().scope).is_some();
+    if magnet {
+        let allowed = rules::permitted(
+            Some(&granted.grant().scope),
+            granted.grant().operations.as_deref(),
+        );
+        if !(allowed.contains(&op.as_str()) && MAGNET_NATIVE.contains(&op.as_str())) {
+            return Door::Forward("a Magnet scope Python confines");
+        }
     }
     // Python resolves the path and words the refusal. Exactly the pull's says the same as it would.
     let brain = shared.mirror.brain().to_string_lossy();
@@ -289,7 +298,17 @@ pub(super) async fn answer(
             Some(&granted.grant().scope),
             granted.grant().operations.as_deref(),
         );
-        if allowed.contains(&op.as_str()) && artifacts::MOVED.contains(&op.as_str()) {
+        let confined = if magnet && allowed.contains(&op.as_str()) {
+            match magnet_confined(&op, &args, &granted, shared).await {
+                Ok(refused) => refused,
+                Err(why) => return forward_or_busy(why),
+            }
+        } else {
+            None
+        };
+        if let Some(refused) = confined {
+            refused
+        } else if allowed.contains(&op.as_str()) && artifacts::MOVED.contains(&op.as_str()) {
             match artifact_answer(&op, &args, &granted, shared).await {
                 Ok(answered) => answered,
                 Err(why) => return forward_or_busy(why),
@@ -408,6 +427,68 @@ pub(super) async fn answer(
         writes,
     )
     .await
+}
+
+/// The reads a Magnet-scoped grant is confined for here (`magnet_scope::decide`) and then answered
+/// as any grant's (`worker_reads`, which reads nothing of the grant). Every other operation it may
+/// call is Python's, with its grant handed over.
+const MAGNET_NATIVE: [&str; 4] = ["kinds", "capabilities", "history", "resolve"];
+
+/// `worker._magnet_confined` for one of [`MAGNET_NATIVE`]: `Ok(None)` to answer it as any grant's,
+/// `Ok(Some(refusal))` in Python's words, and `Err` to forward (Python decides) or answer busy. Read
+/// in one writer job that writes nothing.
+async fn magnet_confined(
+    op: &str,
+    args: &Map<String, Value>,
+    granted: &DoorGrant,
+    shared: &Shared,
+) -> Result<Option<(u16, String)>, &'static str> {
+    let grant = granted.grant();
+    let identity = grant.identity.clone().unwrap_or_default();
+    let Some(parsed) = mentis_ops::pyjson::loads(&Value::Object(args.clone()).to_string()) else {
+        return Err("arguments pyjson can't hold");
+    };
+    let writer = shared.writer().ok_or("no writer to read a Magnet's scope through")?;
+    let root = shared.mirror.brain().to_path_buf();
+    let (scope, name) = (grant.scope.clone(), op.to_owned());
+    let ran = tokio::task::spawn_blocking(move || {
+        writer.run(move |tx| {
+            let granted = crate::magnet_scope::Granted {
+                scope: &scope,
+                expectation: identity.expectation.as_deref(),
+                run: identity.run.as_deref(),
+            };
+            crate::magnet_scope::decide(tx, &root, &granted, &name, &parsed)
+        })
+    })
+    .await;
+    match ran {
+        Ok(Ok(crate::magnet_scope::Decision::Allowed)) => Ok(None),
+        Ok(Ok(crate::magnet_scope::Decision::Refused(why))) => {
+            let refused = leases::structured_with_message(
+                op,
+                "place",
+                why.clone(),
+                crate::magnet_scope::RECOVERY.iter().map(|r| (*r).to_owned()).collect(),
+                Some(crate::magnet_scope::WHO.to_owned()),
+                why,
+            );
+            Ok(Some((refused.status, refused.body.dumps())))
+        }
+        Ok(Ok(crate::magnet_scope::Decision::Python(why))) => {
+            say(&format!("a Magnet scope is Python's to confine: {why}"));
+            Err("a Magnet scope Python confines")
+        }
+        Ok(Err(e)) if writer_busy(&e) => Err(WRITER_BUSY),
+        Ok(Err(e)) => {
+            say(&format!("a Magnet scope could not be read, so Python confines it: {e}"));
+            Err("a Magnet scope Python confines")
+        }
+        Err(_) => {
+            say("the Magnet scope job panicked");
+            Err("a Magnet scope Python confines")
+        }
+    }
 }
 
 /// `orient` of the whole Brain. What the caller may do is answered under the authority in force:

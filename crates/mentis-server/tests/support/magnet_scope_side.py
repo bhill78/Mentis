@@ -15,6 +15,7 @@ import tests.conftest  # noqa: F401  -- the suite's owner credential, as the doo
 from mentis.conversation import text as text_part
 from mentis.conversation.owner import _owner
 from mentis.fluid import commands, message_context as MC
+from mentis.fluid.inspect import brain_key
 from mentis.magnet import scope as S
 from mentis.web import _surface, dispatch as D, fixture
 from tests.test_magnet_activation import MAGNET, World, artifact_of, ask_commit, define_from
@@ -108,10 +109,12 @@ def main(root):
             why = S.why_not(surface, confined, grant, op, args)
             cases.append({"grant": gname, "scope": g["scope"], "expectation": g["expectation"],
                           "run": g["run"], "op": op, "args": args, "python": why})
+    key = brain_key(w.corpus)
     w.stop()
     w.state.agents.close()
     w.corpus.close()
-    print(json.dumps({"cases": cases}))
+    print(json.dumps({"cases": cases, "agent": ex["agent"], "brain": key,
+                      "grants": grants, "refs": refs}))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,8 @@
-//! A natively dispatched Magnet run at the agent door. What it may name is confined per target by
-//! Python (`worker._magnet_confined`), so the front answers and writes nothing for it: each call
-//! goes to Python carrying the grant the front admitted it by. A real front and a real Python server.
+//! A natively dispatched Magnet run at the agent door, for a Magnet this Brain does not hold: its
+//! confinement cannot be confirmed, so every call is refused, by the front where it confines the
+//! read itself (`magnet_scope`, `kinds`/`capabilities`/`history`/`resolve`) and by Python, handed
+//! the grant, for the rest. A real front and a real Python server. (The name is kept from when the
+//! front confined nothing; `tests/magnet_scope.rs` holds the front's confinement to Python's.)
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -205,7 +207,7 @@ async fn a_native_magnet_run_is_answered_by_python_s_confinement_never_here() {
         let (status, body) = ask(front, &root, ordinary.token(), op, args).await;
         assert_eq!(status, 200, "{op}: {body}");
     }
-    // And a Magnet's cannot be: nothing answers it without Python.
+    // And a Magnet's is never answered as an ordinary run's: refused, here or by Python.
     let (status, body) = ask(front, &root, magnet.token(), "kinds", json!({})).await;
     assert_ne!(status, 200, "{body}");
 
