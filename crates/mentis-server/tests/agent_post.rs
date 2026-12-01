@@ -186,8 +186,17 @@ fn rust_answer(writer: &Writer, root: &Path, step: &Value) -> (Value, bool) {
         Ok(Decision::Posted(posted)) => {
             let answer = agent_post::answer(conversation, &posted, None);
             // Python hands the resumed work to dispatch after what the post asks for.
-            let mut dispatch = posted.dispatch.clone();
-            dispatch.extend(posted.resumed.iter().map(|(work, _)| work.clone()));
+            let mut dispatch: Vec<Value> = posted
+                .dispatch
+                .iter()
+                .map(|(expectation, said)| json!([expectation, said.because, said.work]))
+                .collect();
+            dispatch.extend(
+                posted
+                    .resumed
+                    .iter()
+                    .map(|(work, _)| json!([work, null, null])),
+            );
             json!({"status": 200, "dispatch": dispatch,
                    "answer": serde_json::from_str::<Value>(&answer.dumps()).unwrap()})
         }

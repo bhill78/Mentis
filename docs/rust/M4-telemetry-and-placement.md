@@ -1,7 +1,8 @@
 # M4: execution telemetry parity and explicit placement
 
 What the native dispatcher records at a run's start and end, measured against the retained Python
-dispatcher, and how a request names where it runs. State on branch `rust-m4-select`, 2026-11-30.
+dispatcher, how a request names where it runs, what a dispatch's caller says of it, and what is
+left of each runtime. State on branch `rust-m4-telem`, 2026-12-01.
 
 ## The oracle
 
@@ -15,9 +16,18 @@ the same seeded Brain at the same path:
 Both talk ACP to `tests/fakes/mars_telemetry_stand_in.py`, which reports everything an end act keeps:
 session `_meta` (`mars/timing`, `mars/resume`, `mars/tooling`), thought and message chunks, tool calls
 with `mars/tool` parent and worker facts and a credential to redact, a context reading, and the turn's
-`mars/usage` (tokens, tokens_cover, per-model rows, cost, context). Seven endings: `returned`,
+`mars/usage` (tokens, tokens_cover, per-model rows, cost, context). Nine endings: `returned`,
 `rate_limited`, `backend_exited`, `auth_required`, `option_rejected`, `permission_denied`,
-`turn_timeout`.
+`turn_timeout`, `cancelled` (the turn stopped with a call still running) and `interrupted` (the node
+holding the run went away).
+
+Beyond the endings, over the same transcript: a request that records what it needs (`@need`), one
+recorded with tier inputs and no requirements, selected by tier (`@tiers`), a run told of an
+unconfirmed capability and one told of its last reply's rendering (`@unconfirmed`, `@owed`), two
+refusals before anything starts (`@quota`, `@capability`), and a CONTINUATION end to end
+(`returned@resumed`, `cancelled@resumed`): a first run that leaves its work open, the owner's reply
+handed to that work as production hands it, and the run that resumption starts, asked to continue the
+runtime session and told so (`continuity`, the continuation prompt).
 
 The run's `execution-started` act and its `result-returned` / `delivery-failed` act are then read out
 of each Brain and compared field by field: act, actor, Conversation, Turn, execution, runtime, cause,
@@ -37,7 +47,7 @@ production path differed, and was removed.)
 
 ## What matches
 
-For all seven endings, natively and in Python alike: `terminal`, `error`, `exit_code`, `timed_out`,
+For every ending, natively and in Python alike: `terminal`, `error`, `exit_code`, `timed_out`,
 `because`, `notes`, `selected`, `requested_*`, `collected_text*`, `reply_turn`, `response_owner`,
 `returned_artifacts`, `tool_calls` (id, title redacted, kind, status, locations, name, `parent`,
 `worker`, `worker_done`, `open_at_end`), `tool_calls_observable`, `native_workers` (with `calls_seen`),
@@ -73,20 +83,27 @@ the end act; field provenance (`mars/provenance.rs`); tier routing (`routing_now
 context's managed digest; the reply's `said_span`/`appended`, claim line by alias and `written_by`;
 `expectation-met`'s shape; the managed audit's `prepared` stage.
 
-Open, in short: the PROMPT (see "What a run is told" below for what still differs) and Python's
-selection candidate account.
+Open: nothing. `OPEN` is empty; the prompt and its digests are compared in every case.
 
 Closed since: Mentis's tooling record (`runtime_evidence.tooling`, 20 fields), the session's
-Workflow-line signature (see "A changed Workflow") and the managed delivery audit (the grant as
+Workflow-line signature (see "A changed Workflow"), the managed delivery audit (the grant as
 recorded, the reservation without a phase, what acknowledged a send and when, a send acknowledged
-before its turn failed read as `supplied`, a refused one as `failed` with why); of the audit only the
-prepared payload's digests differ, with the prompt.
+before its turn failed read as `supplied`, a refused one as `failed` with why), the prompt (the
+governance composer, `mentis_ops::compose`), Python's selection candidate account (`selection.need`,
+`selection.candidates`, `selection_inputs.*`, tier routing and the `unconfirmed` account;
+`tests/native_selection_parity.rs`), the delivery record, and the scenarios above that the review of
+2026-11-30 asked for.
+
+Defects those scenarios found, fixed (2026-12-01): a turn that ended with a stop reason other than
+`end_turn` and no error (cancelled by the runtime, out of tokens, refused) was recorded natively as
+`result-returned`/`reported_done` with its partial words posted as the reply -- it is `delivery-failed`
+with that terminal, as in Python (`evidence::reported_done`); and a start of tier-routed work without
+recorded requirements did not record the `requirements` selection read.
 
 Not covered by the transcript yet: `audit` (compiled permission rules), `terminated_by` with a matching
-process name, `continuity` on a resumed run, a respond-owned end (`final_text`,
-`exit_outcome_unapplied`), `incomplete` (`mars/background`, `mars/workspace`), `consent_applied`, a
-reported `mars/mcp`. The native code for each exists (`mars/evidence.rs`) and is unit-tested against
-hand-written expectations only.
+process name, a respond-owned end (`final_text`, `exit_outcome_unapplied`), `incomplete`
+(`mars/background`, `mars/workspace`), `consent_applied`, a reported `mars/mcp`. The native code for
+each exists (`mars/evidence.rs`) and is unit-tested against hand-written expectations only.
 
 ## What a run is told
 
@@ -103,12 +120,41 @@ said). Under the task, the post the request replies to; for delegated work, the 
 after its consent, other live work's leases inside its workspace on its node (a hand-started
 session's lease is told as held).
 
-Still not Python's: the governing material is rendered without Python's composer (no orientation, no
-knowledge channel, no delivery levels, no activity step and so no "Done when", no reasons why material
-holds), and these notes are not composed: referenced objects, an unconfirmed capability, an owed
-render check. (The artifacts a run may read are listed from the door's own reach; where the door
-would forward -- a request that waits on other work -- they are not listed, and that is logged.) The oracle's `prompt` entry stays open until
-they are.
+Governing material is composed natively (`mentis_ops::compose`: Persona, Workflow step, placements,
+orientation, delivery levels, "Done when", why material holds). Also told as Python tells them: a
+capability the work requires that nothing says the chosen runtime has or lacks (`handoff.rs`), and
+what this participant's last reply in the Conversation will not render, once (`mars/owed.rs`).
+
+Still not Python's: the objects a request references (`objectref.context_lines`) are not told
+natively (reading one needs the UI's extraction engine at the hand-off); the knowledge channel is
+absent where the ranking does not read a shape (`Composition.knowledge_unread`, said on stderr).
+
+## What the caller of a dispatch says
+
+`handoff::CallerSaid`: `because` (why the start says it was dispatched), `work` (the words the run is
+told as its task) and `question` (what material is matched against). It travels with every hand-off:
+`/private/dispatch` (Python's callers send all three, `_native_dispatch_soon`), posting and intake
+resumption, delegation recovery ("recovered by ..."), and a start held for a deployment (kept on
+`dispatch-held`, released with "; released by ... held for a deployment in ..."). None of it changes
+placement, authority, workspace or mode. The words stand for the request's post on a first run only:
+a resumed or restarted run is told the record's words, a managed exchange its own question.
+
+A new request is told what the same person already has being carried in the Conversation
+(`posting.already_carried` = `mentis_ops::compose::already_carried`), so a follow-up about that work
+is handed to it. A post that sends no `text` is asked in its parts' words (Python would ask in none).
+
+Selection is told of review work as Python's dispatcher says it: whose run is reviewed and on which
+runtime, a Participant's default that yields to independent review (a fresh default only if it could
+have bound), and a fixed runtime that is the author's, disclosed.
+
+## What is left of each runtime
+
+`GET /api/capacity` is answered by the front from its own MARS (`mars/capacity_view.rs`,
+`front/capacity.rs`): the local node's available runtimes, each with its plan, why nothing is
+established, the windows still in their reset period (whatever MARS reports, a five-hour window
+included), model groups and a local server's resources; one reading shared for a minute, behind the
+route's door. `tests/native_capacity.rs` compares it with the Python route over the same reports; the
+members of `model_groups` and `local` come out in sorted order (the link holds MARS's objects so).
 
 `mars/managed.rs` writes canonical JSON as `message_context.canonical` does, every character as itself.
 It escaped non-ASCII before, so a managed request containing any was refused natively.

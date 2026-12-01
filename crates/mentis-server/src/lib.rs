@@ -126,6 +126,7 @@ pub const HANDLERS: &[&str] = &[
     "decisions",
     "working",
     "activity",
+    "capacity",
     "owed",
     "source-plan",
     "source-sweep",
