@@ -14,6 +14,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, ExitStatus};
 
 mod initialize;
+pub mod logs;
 pub mod owner_auth;
 pub mod runtime;
 pub mod service;
@@ -136,6 +137,13 @@ pub struct Configuration {
     /// Absent is `<root>/runtime`. See [`runtime`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime: Option<PathBuf>,
+    /// The server owns dispatch natively (`MENTIS_DISPATCH=rust`) even with no MARS of its own,
+    /// as one that dispatches only to linked nodes. An installation with its own MARS does anyway.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub native_dispatch: bool,
+    /// Execution nodes may link on the server's port (`MENTIS_NODE_LINKS=1`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub node_links: bool,
 }
 
 impl Configuration {
@@ -185,7 +193,27 @@ impl Configuration {
             service: None,
             workspace: None,
             runtime: None,
+            native_dispatch: false,
+            node_links: false,
         })
+    }
+
+    /// Change the server settings that are named; `None` leaves one as it is. Only a topology
+    /// with a server takes them.
+    pub fn set_server(
+        &mut self,
+        native_dispatch: Option<bool>,
+        node_links: Option<bool>,
+    ) -> Result<(), Refused> {
+        if !self.mode.has_brain() && (native_dispatch == Some(true) || node_links == Some(true)) {
+            return Err(Refused(format!(
+                "{} runs no server: native dispatch and node links are a Brain server's settings",
+                mode_name(self.mode)
+            )));
+        }
+        self.native_dispatch = native_dispatch.unwrap_or(self.native_dispatch);
+        self.node_links = node_links.unwrap_or(self.node_links);
+        Ok(())
     }
 
     pub fn workspace(&self) -> PathBuf {
@@ -499,14 +527,44 @@ fn free_release_path(releases: &Path, version: &str) -> PathBuf {
 }
 
 pub fn start(config: &Configuration) -> Result<ExitStatus, Refused> {
-    let Launch {
-        mut command,
-        secret,
-    } = prepare_start(config)?;
+    let notes = std::cell::RefCell::new(Vec::new());
+    let launch = prepare_start_saying(config, |words| notes.borrow_mut().push(words));
+    let notes = notes.into_inner();
     #[cfg(windows)]
-    return service::run_windows(&mut command, config, secret.as_deref());
+    {
+        // An installed Windows service keeps what is said, why a start was refused included.
+        let mut keeper = service::keeper(config, || secrets_of(config, launch.as_ref().ok()));
+        for words in &notes {
+            match &mut keeper {
+                Some(keeper) => keeper.say(words),
+                None => eprintln!("mentis: {words}"),
+            }
+        }
+        let ran = launch.and_then(|mut launch| {
+            service::run_windows(
+                &mut launch.command,
+                config,
+                launch.secret.as_deref(),
+                keeper.as_mut(),
+            )
+        });
+        if let Some(mut keeper) = keeper {
+            if let Err(why) = &ran {
+                keeper.say(&why.0);
+            }
+            keeper.finish(service::LAST_WORDS);
+        }
+        ran
+    }
     #[cfg(not(windows))]
     {
+        for words in &notes {
+            eprintln!("mentis: {words}");
+        }
+        let Launch {
+            mut command,
+            secret,
+        } = launch?;
         // The secret reaches the server in its environment alone.
         drop(secret);
         if config.mode.has_node() {
@@ -519,6 +577,30 @@ pub fn start(config: &Configuration) -> Result<ExitStatus, Refused> {
     }
 }
 
+/// What this start knows to be secret, for its log to leave out.
+#[cfg(windows)]
+fn secrets_of(config: &Configuration, launch: Option<&Launch>) -> Vec<String> {
+    let operator = std::env::vars_os()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
+    let composed = launch
+        .into_iter()
+        .flat_map(|launch| launch.command.get_envs())
+        .filter_map(|(name, value)| Some((name.to_str()?.to_owned(), value?.to_str()?.to_owned())));
+    let mut secrets = logs::secret_values(operator.chain(composed));
+    secrets.extend(launch.and_then(|launch| launch.secret.clone()));
+    let node = config
+        .node_file()
+        .and_then(|file| fs::read(file).ok())
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+    secrets.extend(
+        node.as_ref()
+            .and_then(|node| node.get("token"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
+    );
+    secrets
+}
+
 /// The server process [`start`] runs, ready to be spawned.
 pub struct Launch {
     pub command: Command,
@@ -529,6 +611,11 @@ pub struct Launch {
 
 /// Check the installation and compose its server process, making the workspace it names.
 pub fn prepare_start(config: &Configuration) -> Result<Launch, Refused> {
+    prepare_start_saying(config, |words| eprintln!("mentis: {words}"))
+}
+
+/// [`prepare_start`], with what is worth telling the operator given to `say`.
+fn prepare_start_saying(config: &Configuration, say: impl Fn(String)) -> Result<Launch, Refused> {
     let server = config
         .layout
         .application
@@ -553,11 +640,8 @@ pub fn prepare_start(config: &Configuration) -> Result<Launch, Refused> {
             config.runtime_directory().display()
         )));
     }
-    let agents = runtime::resolve(
-        config,
-        |name| std::env::var(name).ok(),
-        |words| eprintln!("mentis: {words}"),
-    );
+    let operator = |name: &str| std::env::var(name).ok();
+    let agents = runtime::resolve(config, operator, say);
     if config.mode.has_node() {
         let node = config.node_file().expect("node mode has a node file");
         if !node.is_file() {
@@ -630,6 +714,7 @@ pub fn prepare_start(config: &Configuration) -> Result<Launch, Refused> {
         .arg(route_table)
         .args(["--mars", &agents.command])
         .envs(&agents.environment)
+        .envs(runtime::server_settings(config, operator))
         .env("MENTIS_BOOT_SECRET", &secret)
         .env("MENTIS_OWNER_AUTH_FILE", config.owner_credential());
     if let Some(origin) = &config.public_origin {

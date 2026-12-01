@@ -326,6 +326,7 @@ impl UpdateLock {
             .read(true)
             .write(true)
             .create(true)
+            .truncate(false)
             .open(&path)
             .map_err(|e| Refused(format!("cannot open update lock {}: {e}", path.display())))?;
         lock(&file).map_err(|e| {

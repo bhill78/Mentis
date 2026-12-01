@@ -178,7 +178,7 @@ fn apply_pending(
     upgrade_id: &str,
 ) -> Result<Vec<String>, MigrationRefused> {
     let mut applied = Vec::new();
-    for index in held..MIGRATIONS.len() {
+    for (index, (name, ..)) in MIGRATIONS.iter().enumerate().skip(held) {
         match index + 1 {
             2 => {
                 conn.execute_batch(ERASURE_SCHEMA).map_err(failed)?;
@@ -210,7 +210,7 @@ fn apply_pending(
             }
         }
         append_evidence(conn, index, upgrade_id)?;
-        applied.push(MIGRATIONS[index].0.to_string());
+        applied.push(name.to_string());
     }
     conn.pragma_update(None, "user_version", MIRROR_BASE + MIGRATIONS.len() as i64)
         .map_err(failed)?;

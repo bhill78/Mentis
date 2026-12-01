@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use mentis_install::runtime::{AgentRuntime, resolve};
+use mentis_install::runtime::{AgentRuntime, resolve, server_settings};
 use mentis_install::{Configuration, Layout, Mode};
 
 fn installed(name: &str) -> (PathBuf, Configuration) {
@@ -190,5 +190,93 @@ fn a_configuration_without_a_runtime_setting_reads_as_it_did() {
             .runtime_directory(),
         config.layout.root.join("runtime")
     );
+    let _ = fs::remove_dir_all(top);
+}
+
+/// The server settings under the operator's environment `set`.
+fn settings(config: &Configuration, set: &[(&str, &str)]) -> Vec<(String, String)> {
+    server_settings(config, |name| {
+        set.iter()
+            .find(|(held, _)| *held == name)
+            .map(|(_, value)| (*value).to_owned())
+    })
+    .into_iter()
+    .collect()
+}
+
+fn pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {
+    expected
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect()
+}
+
+#[test]
+fn a_configuration_that_names_no_server_setting_gives_none_and_writes_none() {
+    let (top, config) = installed("no settings");
+    assert_eq!(settings(&config, &[]), pairs(&[]));
+    config.write().unwrap();
+    let written = fs::read_to_string(config.layout.config_file()).unwrap();
+    assert!(!written.contains("native_dispatch"), "{written}");
+    assert!(!written.contains("node_links"), "{written}");
+    assert_eq!(
+        Configuration::read(&config.layout.config_file()).unwrap(),
+        config
+    );
+    let _ = fs::remove_dir_all(top);
+}
+
+#[test]
+fn named_server_settings_are_kept_and_the_operator_s_environment_wins() {
+    let (top, mut config) = installed("settings");
+    config.set_server(Some(true), None).unwrap();
+    assert_eq!(
+        settings(&config, &[]),
+        pairs(&[("MENTIS_DISPATCH", "rust")])
+    );
+    config.set_server(None, Some(true)).unwrap();
+    config.write().unwrap();
+    let mut read = Configuration::read(&config.layout.config_file()).unwrap();
+    let both = pairs(&[("MENTIS_DISPATCH", "rust"), ("MENTIS_NODE_LINKS", "1")]);
+    assert_eq!(settings(&read, &[]), both);
+    // A blank variable is not a setting.
+    assert_eq!(settings(&read, &[("MENTIS_NODE_LINKS", " ")]), both);
+    assert_eq!(
+        settings(&read, &[("MENTIS_NODE_LINKS", "0")]),
+        pairs(&[("MENTIS_DISPATCH", "rust")])
+    );
+    assert_eq!(
+        settings(
+            &read,
+            &[("MENTIS_DISPATCH", "rust"), ("MENTIS_NODE_LINKS", "on")]
+        ),
+        pairs(&[])
+    );
+    // Unnamed leaves a setting as it is; off removes it.
+    read.set_server(None, None).unwrap();
+    assert_eq!(settings(&read, &[]), both);
+    read.set_server(Some(false), Some(false)).unwrap();
+    assert_eq!(settings(&read, &[]), pairs(&[]));
+    let _ = fs::remove_dir_all(top);
+}
+
+#[test]
+fn a_topology_with_no_server_takes_no_server_setting() {
+    let (top, standalone) = installed("node settings");
+    let mut node = Configuration::new(
+        Mode::ExecutionNode,
+        standalone.layout.clone(),
+        None,
+        8760,
+        None,
+        Some("http://127.0.0.1:8760".into()),
+    )
+    .unwrap();
+    for (dispatch, links) in [(Some(true), None), (None, Some(true))] {
+        let refused = node.set_server(dispatch, links).unwrap_err();
+        assert!(refused.0.contains("runs no server"), "{refused}");
+    }
+    node.set_server(Some(false), None).unwrap();
+    assert!(!node.native_dispatch && !node.node_links);
     let _ = fs::remove_dir_all(top);
 }
