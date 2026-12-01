@@ -3143,10 +3143,6 @@ fn what_rust_forwards_it_leaves_unwritten() {
             "outcome": {"result": "met", "confidence": 0.9}})),
         (r("f1"), json!({"text": "done", "op_key": "g1c", "outcome": {"result": 1}})),
         (r("f1"), json!({"text": "done", "op_key": "g1d", "fulfils": true, "because": 7})),
-        (
-            r("f2"),
-            json!({"text": "done \u{200b}\n\n```outcome\nresult: met\n```", "op_key": "g2b"}),
-        ),
         // (A written choice, and a reply ending asking leave, are asked natively now: `pc*` in
         // the parity script; so are several text parts, `mp*`.) A part that isn't text:
         (
@@ -3865,6 +3861,13 @@ fn the_rust_door_binds_approvals_as_python_s_door_does() {
     let vague = create(vec![json!({"question": "See ent-0123abcd", "because": "b"})]).to_string();
     step(&r("cm10"), "respond", json!({"op_key": "ap10", "text": format!(
         "Here.\n\n```outcome\nresult: met\nsummary: ready\napproval: {vague}\n```")}));
+    // Outcome blocks beside characters a claim's words drop, Python's line breaks and a word
+    // that is no outcome fence (`mars::outcome` reads them as Python does).
+    step(&r("cm11"), "respond", json!({"op_key": "ob1", "text":
+        "done \u{200b}\n\n```outcome\nresult: not  met\nsummary: half\u{200d}\u{a0}built\n\
+         evidence:\n-\tone\u{2028}-\u{3000}two\n\u{e9}t\u{e9}: x\n```"}));
+    step(&r("cm12"), "respond", json!({"op_key": "ob2",
+        "text": "See:\n\n```outcomes\nresult: met\n```"}));
     let file = base.with_file_name("steps.json");
     std::fs::write(&file, Value::from(steps.clone()).to_string()).unwrap();
     let python_says: Vec<Value> =
