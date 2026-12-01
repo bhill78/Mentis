@@ -540,7 +540,12 @@ impl<'t, 's> Rec<'t, 's> {
         let read = match mentis_ops::conversation_window::TurnPlaces::read(&mut scope, conversation)
         {
             Ok(read) => std::sync::Arc::new(read),
-            Err(mentis_ops::OpError::Record(error)) => return Err(error.into()),
+            // as a statement's own failure is worded (`Source::query`)
+            Err(mentis_ops::OpError::Record(error)) => {
+                return Err(Stop::Write(WriteError::Refused {
+                    detail: error.to_string(),
+                }));
+            }
             Err(_) => return fwd("a Conversation's Turns this can't read"),
         };
         shared.keep(position, conversation, read.clone());
