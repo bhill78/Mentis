@@ -286,6 +286,12 @@ fn a_delegation_s_runtime_model_and_effort_are_python_s() {
     call(&ok, json!({"runtime": "codex", "constraint_bases": {"model": owner_turn}}));
     call(&ok, json!({"runtime": "codex", "constraint_basis": ids["c1"]}));
     call(&ok, json!({"constraint_basis": owner_turn}));
+    // A stated execution mode: only `sandboxed` from an agent.
+    call(&ok, json!({"execution_mode": "sandboxed"}));
+    call(&ok, json!({"execution_mode": "unrestricted-host"}));
+    call(&ok, json!({"execution_mode": "container"}));
+    call(&ok, json!({"execution_mode": "elsewhere"}));
+    call(&ok, json!({"execution_mode": null}));
     // Declared defaults.
     call(&ok, json!({"participant": reviewer}));
     call(&down, json!({"participant": reviewer}));
@@ -352,6 +358,7 @@ fn a_delegation_s_runtime_model_and_effort_are_python_s() {
     // (with its declaration), and a model and effort cited on a basis.
     let operational = rr["operational"].join("\n");
     for said in [
+        r#"\"execution_mode\": {\"ack\": null, \"mode\": \"sandboxed\""#,
         r#"\"source\": \"named\""#,
         r#"\"source\": \"participant-default\""#,
         r#"\"declaration\": "#,

@@ -3421,7 +3421,7 @@ fn what_delegate_forwards_it_leaves_unwritten() {
     };
     let cases = [
         (g.clone(), to(json!({"expectation": s("t_free")}))),
-        (g.clone(), to(json!({"execution_mode": "sandboxed"}))),
+        // (A stated execution mode is answered natively: `tests/delegate_runtime.rs`.)
         (g.clone(), to(json!({"artifacts": "adm-000000000001"}))),
         // A named runtime asks the door for the catalogues first (`NEEDS_OFFERS`), with nothing
         // written; with them it is answered natively. A named model or effort, and their bases,

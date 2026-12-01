@@ -8,8 +8,8 @@
 //! reports judges them (`resolve_runtime`, `_named_runtime_lacks`, `runtime_judge`), read from
 //! the catalogues the door hands a second job when the first asks (`turns::NEEDS_OFFERS`).
 //! Everything this port does not read is decided before anything is written and forwards, so
-//! Python answers it whole: a hand-started session, picked-up discovered work, `execution_mode`,
-//! a parent that is a finding, and an unseen follow-up of the owner's whose request Fluid routed.
+//! Python answers it whole: a hand-started session, picked-up discovered work, a parent that is a
+//! finding, and an unseen follow-up of the owner's whose request Fluid routed.
 //!
 //! One keyed transaction: the Participant's place in the Conversation, the Turn, the child
 //! request and the `work-delegated` act. The door is handed the child's dispatch and starts it.
@@ -63,10 +63,7 @@ const DIFFICULTIES: [&str; 6] = [
 const TIERS: [&str; 3] = ["economy", "coding", "frontier"];
 
 /// The arguments this port does not read at all: each forwards, before anything is read.
-const FORWARDED: [(&str, &str); 2] = [
-    ("expectation", "picked-up discovered work"),
-    ("execution_mode", "a stated execution mode"),
-];
+const FORWARDED: [(&str, &str); 1] = [("expectation", "picked-up discovered work")];
 
 /// `_child_conversation(None)`: the Conversation the child will run in, asked as the write asks
 /// it (`_where(args["conversation"])`), or `None` where that write would refuse (its words are the
@@ -656,6 +653,31 @@ pub(crate) fn delegate(
             listed(&known)?
         )));
     }
+    // EXECUTION MODE (`execution.mode.requested(by_owner=False)`): a request an agent records may
+    // state only `sandboxed`; anything wider is refused before anything is written.
+    let child_mode = match args.get("execution_mode") {
+        None | Some(Py::None) => None,
+        Some(Py::Str(mode)) => match mode.as_str() {
+            "sandboxed" => Some(pyjson::dict([
+                ("mode", Py::str("sandboxed")),
+                ("ack", Py::None),
+                ("selected_by", Py::str(&w.actor)),
+            ])),
+            "unrestricted-host" | "container" => {
+                return Ok(plain_refusal(format!(
+                    "only the owner may choose execution mode {mode}; a request an agent records \
+                     may state only sandboxed"
+                )));
+            }
+            other => {
+                return Ok(plain_refusal(format!(
+                    "execution_mode is one of sandboxed, unrestricted-host, container, not {}",
+                    repr(other)?
+                )));
+            }
+        },
+        Some(_) => return fwd("an execution mode that isn't text"),
+    };
     // What the brief itself says it needs, only when the delegation said nothing about it.
     let mut inferred: Vec<String> = Vec::new();
     if !stated {
@@ -1704,6 +1726,9 @@ pub(crate) fn delegate(
     }
     if !references.is_empty() {
         detail.set("references", strs(&references));
+    }
+    if let Some(mode) = &child_mode {
+        detail.set("execution_mode", mode.clone());
     }
     detail.set("expects", Py::str(&expects));
     if !requires.is_empty() {
