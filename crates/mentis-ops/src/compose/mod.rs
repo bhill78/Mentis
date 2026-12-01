@@ -319,9 +319,10 @@ const CONVERSATIONS: &str = "SELECT id, seq FROM entry WHERE def_name = 'convers
      AND seq > ?1 AND +family = 'entry' AND link_relation IS NULL ORDER BY seq LIMIT 64";
 const SUPERSEDING: &str = "SELECT link_from FROM entry \
      WHERE link_from IN (SELECT value FROM json_each(?1)) AND +link_relation = ?2";
+/// By the act, which few rows are: by the Conversation it would walk every act of each.
 const DELETED: &str = "SELECT conversation FROM operational \
-     WHERE conversation IN (SELECT value FROM json_each(?1)) \
-       AND +act = 'conversation-deleted'";
+     WHERE act = 'conversation-deleted' \
+       AND +conversation IN (SELECT value FROM json_each(?1))";
 const FRAME_STATEMENTS: &[&str] = &[POSTS, CONVERSATIONS, SUPERSEDING, DELETED];
 
 /// How many Conversations a Brain orientation would name: every one once, under its first entry,

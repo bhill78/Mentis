@@ -90,6 +90,9 @@ def seed(root):
     quiet = conversation("Quiet one")
     renamed = conversation("Before the rename")
     cv.rename_conversation(renamed, "After the rename", by=owner)
+    # as many Conversations as a whole-Brain answer names, so history added later changes none
+    for n in range(10):
+        conversation(f"Another {n}")
     posts = [say(home, owner, f"Post number {n} of the home Conversation.") for n in range(7)]
     say(quiet, owner, "Only post here.")
 

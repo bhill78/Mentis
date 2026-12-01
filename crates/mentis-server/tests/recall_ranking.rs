@@ -240,11 +240,16 @@ fn recall_cost_does_not_follow_unrelated_history() {
         "checkpoint wal logger release lease",
         "narwhal tusk",
     ];
-    let best = |brain: &Path, question: &str| {
-        let args = Map::from_iter([
-            ("work".to_owned(), Value::from(question)),
-            ("conversation".to_owned(), Value::from(home)),
-        ]);
+    // Each at the home Conversation and at the whole Brain.
+    let questions: Vec<(&str, Option<&str>)> = questions
+        .iter()
+        .flat_map(|question| [(*question, Some(home)), (*question, None)])
+        .collect();
+    let best = |brain: &Path, (question, at): (&str, Option<&str>)| {
+        let mut args = Map::from_iter([("work".to_owned(), Value::from(question))]);
+        if let Some(at) = at {
+            args.insert("conversation".to_owned(), Value::from(at));
+        }
         let mut fastest = Duration::MAX;
         let mut answer = Vec::new();
         for _ in 0..5 {
@@ -258,12 +263,13 @@ fn recall_cost_does_not_follow_unrelated_history() {
         }
         (answer, fastest)
     };
-    let before: Vec<_> = questions.iter().map(|q| best(&small, q)).collect();
+    let before: Vec<_> = questions.iter().map(|q| best(&small, *q)).collect();
     assert_eq!(side(&["grow", large.to_str().unwrap(), "2000"])["grown"], 2000);
-    for (question, (answer, fast)) in questions.iter().zip(before) {
+    for (question, (answer, fast)) in questions.into_iter().zip(before) {
         let (after, slow) = best(&large, question);
-        // Only the whole-Brain count of named Conversations could change, and this asks at one.
         assert_eq!(after, answer, "unrelated history cannot change recall");
+        let (question, at) = question;
+        let question = format!("{question}, {}", at.map_or("whole Brain", |_| "home"));
         eprintln!("recall ({question}) over +2000 unrelated Conversations: {fast:?} -> {slow:?}");
         assert!(
             slow <= fast.saturating_mul(3).max(Duration::from_millis(60)),
