@@ -60,6 +60,7 @@
     {"id": "source-unbind", "method": "POST", "path": "/api/sources/unbind", "owner": "rust"},
     {"id": "worker", "method": "POST", "path": "/api/worker", "owner": "rust"},
     {"id": "model-evidence", "method": "GET", "path": "/api/evidence/models", "owner": "rust"},
+    {"id": "brain-identity", "method": "GET", "path": "/api/brain", "owner": "rust"},
     {"id": "api", "method": "GET", "path": "/api/*", "owner": "python"},
     {"id": "fluid-api", "method": "GET", "path": "/fluid/api/*", "owner": "python"},
     {"id": "static", "method": "GET", "path": "*", "owner": "rust"}

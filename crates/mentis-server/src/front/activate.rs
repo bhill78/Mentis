@@ -2494,6 +2494,7 @@ mod tests {
         let record: Arc<dyn RecordReader> = Arc::new(NativeRecord);
         let context = crate::handlers::Context {
             dist: root.join("dist"),
+            brain: root.join("brain"),
             record,
             snapshots: Arc::new(
                 super::super::snapshot::Snapshots::held_without_record_for_server_test(Arc::new(

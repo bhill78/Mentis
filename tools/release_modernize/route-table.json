@@ -356,6 +356,12 @@
       "owner": "rust"
     },
     {
+      "id": "brain-identity",
+      "method": "GET",
+      "path": "/api/brain",
+      "owner": "rust"
+    },
+    {
       "id": "api",
       "method": "GET",
       "path": "/api/*",

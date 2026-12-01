@@ -169,6 +169,7 @@ mod tests {
         let snapshots = Snapshots::held(runs, record.clone());
         let context = Context {
             dist: root.join("no-dist"),
+            brain: root.join("brain"),
             record,
             snapshots: Arc::new(snapshots),
             window: Arc::new(Window::new(&root, &root.join("no-dist"))),
