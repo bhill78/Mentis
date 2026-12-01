@@ -26,12 +26,13 @@ pytestmark = pytest.mark.skipif(
     reason="makes older schemas and kills Python's migration and remediation")
 
 STEPS_FROM_3 = ["before-begin", "began", "after:0004-entry-fts", "after:0005-entry-fts-plan",
-                "after:0006-entry-fts-upkeep", "checked", "before-commit", "after-commit"]
+                "after:0006-entry-fts-upkeep", "after:0007-recall-index", "checked",
+                "before-commit", "after-commit"]
 PRODUCTION = [(2, step) for step in STEPS_FROM_3[:2] + ["after:0003-operational-act-index"]
               + STEPS_FROM_3[2:]] + [(3, step) for step in STEPS_FROM_3]
 IDS = [m.id for m in M.MIGRATIONS]
-STEPS_FROM_5 = ["before-begin", "began", "after:0006-entry-fts-upkeep", "checked",
-                "before-commit", "after-commit"]
+STEPS_FROM_5 = ["before-begin", "began", "after:0006-entry-fts-upkeep",
+                "after:0007-recall-index", "checked", "before-commit", "after-commit"]
 
 
 def _present(root, needles):
@@ -87,7 +88,7 @@ def test_upgrade_from_production_schema_killed_at_every_step(production_shaped, 
     world.kill_at("migrate", root, step, temp=str(tmp_path / "sqlite-temp"))
     st = M.status_of(root)
     if step == "after-commit":
-        assert (st.state, st.version) == (M.OPEN, 6), st.problems
+        assert (st.state, st.version) == (M.OPEN, len(IDS)), st.problems
     else:
         # one transaction: exactly where it was
         assert (st.state, st.version) == (M.NEEDS_MIGRATE, count), (st.state, st.problems)
@@ -116,11 +117,11 @@ def test_upgrade_from_test_schema_killed_at_every_step_then_remediated(test_shap
     world.kill_at("migrate", root, step, temp=str(tmp_path / "sqlite-temp"))
     st = M.status_of(root)
     if step == "after-commit":
-        assert (st.state, st.version) == (M.OPEN, 6), st.problems
+        assert (st.state, st.version) == (M.OPEN, len(IDS)), st.problems
     else:
         assert (st.state, st.version) == (M.NEEDS_MIGRATE, 5), (st.state, st.problems)
         assert world.records(root) == before
-        assert M.apply(root)["applied"] == ["0006-entry-fts-upkeep"]
+        assert M.apply(root)["applied"] == IDS[5:]
     _kept_rows(before, world.records(root))
     world.sound(root)
     report = R.remediate(root)
@@ -166,7 +167,8 @@ def test_remediation_applies_0006_removes_the_words_and_verifies(test_shaped, tm
         fh.write('{"credential": "kept", "sessions": ["one"]}')
     report = R.remediate(root, evidence_backups=[ids["evidence"]])
     assert report["ok"], json.dumps(report["checks"], indent=1)
-    assert report["migrations_applied"] == ["0006-entry-fts-upkeep"]
+    assert report["migrations_applied"] == IDS[5:]
+    assert report["checks"]["the recall index is live content"]["ok"]
     assert report["erased_words_from_evidence_backups"] > 0
     assert report["before"]["words_live_content_does_not_account_for"] > 0
     assert report["before"]["erased_words_of_an_evidence_backup_in_database_files"] > 0
@@ -286,4 +288,4 @@ def test_the_command_writes_its_report_and_says_how_it_went(test_shaped, tmp_pat
                           capture_output=True, text=True, timeout=600)
     assert done.returncode == 0, done.stdout[-4000:] + done.stderr[-2000:]
     doc = json.loads(report.read_text("utf-8"))
-    assert doc["ok"] and doc["ledger_after"][-1] == "0006-entry-fts-upkeep"
+    assert doc["ok"] and doc["ledger_after"] == IDS

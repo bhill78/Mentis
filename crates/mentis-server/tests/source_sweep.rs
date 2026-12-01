@@ -306,9 +306,16 @@ fn optional_web_survey_is_verified_retained_and_recorded_only_by_rust() {
         .unwrap();
     let reader = Brain::open(&root).unwrap();
     let plans = Mutex::new(source_acquisition::Plans::production());
-    let planned =
-        source_service::plan_existing_web(&reader, &plans, 1_795_000_251.25, &collection, None)
-            .unwrap();
+    let planned = source_service::plan_existing_web(
+        &reader,
+        &root,
+        &plans,
+        1_795_000_251.25,
+        &collection,
+        None,
+        None,
+    )
+    .unwrap();
     assert_eq!(planned["counts"]["new"], 1, "{planned}");
     assert_eq!(planned["at"]["pages"], 1);
     let plan = planned["plan"].as_str().unwrap();
@@ -348,9 +355,16 @@ fn optional_web_survey_is_verified_retained_and_recorded_only_by_rust() {
     );
     drop(scope);
 
-    let planned =
-        source_service::plan_existing_web(&reader, &plans, 1_795_000_253.25, &collection, None)
-            .unwrap();
+    let planned = source_service::plan_existing_web(
+        &reader,
+        &root,
+        &plans,
+        1_795_000_253.25,
+        &collection,
+        None,
+        None,
+    )
+    .unwrap();
     assert_eq!(planned["unchanged"], 1, "{planned}");
     let scheduled = source_service::sweep_existing_web_because(
         &reader,

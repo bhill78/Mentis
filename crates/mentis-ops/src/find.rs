@@ -8,7 +8,8 @@
 //!
 //! [`OpError::NotOwned`], beside that, so Python answers:
 //!
-//! - **A matching Turn with a fillable block,** whose `block` hits ask the render engine what it takes.
+//! - **A matching Turn with a fillable block, asked without a Window:** its `block` hits ask the render
+//!   engine what it takes ([`find_in`] reads them, `Surface._fill_blocks`/`_form_hits`).
 //! - **Whatever `resolve` keeps** (a held artifact, an Anchor, a form), asked by its identity.
 //! - **What Python raises on:** a Participant, Conversation or Topic with no name that reads as text.
 //! - **A bare number in other digits,** which `int` reads and `isdigit` doesn't always.
@@ -29,7 +30,7 @@ use crate::pyjson::{self, Py, dict};
 use crate::resolve::{Resolve, ResolveArgs, Resolved, Shape};
 use crate::stored::Stored;
 use crate::turn_line::turn_line;
-use crate::window::python_says;
+use crate::window::{Window, python_says};
 use crate::window::reads::{CONVERSATION, as_f64, links_from, links_to, number, text};
 use crate::{Budget, OpError, ReadAnswer, ReadOp, ReadRequest, python};
 
@@ -352,25 +353,6 @@ fn numbered(turns: &[(String, f64)]) -> Vec<&str> {
     ordered.into_iter().map(|(id, _)| id.as_str()).collect()
 }
 
-/// `_FILL_FENCE.search(said)`: does this line of the Turn's text open a fillable block.
-fn has_fill_fence(said: &str) -> bool {
-    said.split('\n').any(|line| {
-        let line = line.trim_start_matches([' ', '\t']);
-        let Some(mark) = line.chars().next().filter(|c| matches!(c, '`' | '~')) else {
-            return false;
-        };
-        let run = line.chars().take_while(|c| *c == mark).count();
-        if run < 3 {
-            return false;
-        }
-        let info = line[run..].trim_start_matches([' ', '\t']);
-        // `\b` would refuse `formal`: the cheap test forwards it, which is always correct.
-        ["form", "checklist", "table", "pad", "panel"]
-            .iter()
-            .any(|word| info.starts_with(word))
-    })
-}
-
 fn first_chars(text: &str, most: usize) -> String {
     text.chars().take(most).collect()
 }
@@ -631,12 +613,23 @@ fn link_rows(scope: &mut dyn ReadScope, relation: &str) -> Result<Vec<Py>, OpErr
 /// `Surface.find`: what's answered here for a Brain with no source declared, and `NotOwned` otherwise.
 /// Blocking.
 pub fn find(record: &dyn RecordReader, class: ReadClass, ask: &FindAsk) -> Result<Py, OpError> {
+    find_in(record, class, ask, None)
+}
+
+/// [`find`], with the Window whose render engine reads a matching Turn's fillable blocks (`block`
+/// hits). Without one, such a Turn is Python's.
+pub fn find_in(
+    record: &dyn RecordReader,
+    class: ReadClass,
+    ask: &FindAsk,
+    window: Option<&Window>,
+) -> Result<Py, OpError> {
     let raw = python::strip(&ask.q);
     let lowered = python::lower(raw).ok_or_else(|| python_says("a question in newer letters"))?;
     if !lowered.trim_start_matches(['@', '#']).is_empty() {
         step(record, class, acquired)?;
     }
-    record_hits(record, class, ask)
+    record_hits_in(record, class, ask, window)
 }
 
 /// `find`'s identity and text work: exact, block and record hits, and what a scan of nothing says. What
@@ -645,6 +638,16 @@ pub fn record_hits(
     record: &dyn RecordReader,
     class: ReadClass,
     ask: &FindAsk,
+) -> Result<Py, OpError> {
+    record_hits_in(record, class, ask, None)
+}
+
+/// [`record_hits`], with the Window that reads fillable blocks (see [`find_in`]).
+pub fn record_hits_in(
+    record: &dyn RecordReader,
+    class: ReadClass,
+    ask: &FindAsk,
+    window: Option<&Window>,
 ) -> Result<Py, OpError> {
     let raw = python::strip(&ask.q);
     let lowered = python::lower(raw).ok_or_else(|| python_says("a question in newer letters"))?;
@@ -752,12 +755,8 @@ pub fn record_hits(
                 let lowered =
                     python::lower(&said).ok_or_else(|| python_says("words in newer letters"))?;
                 if progressive_match(&lowered, needle) {
-                    if has_fill_fence(&said) {
-                        return Err(python_says(
-                            "a matching Turn with a fillable block: the render engine",
-                        ));
-                    }
-                    turn_candidates.push((candidate, said));
+                    let parts = body.get("parts").cloned().unwrap_or(Py::None);
+                    turn_candidates.push((candidate, said, parts));
                 }
             }
             _ => {}
@@ -778,7 +777,7 @@ pub fn record_hits(
     let homes: Vec<Id> = {
         let mut homes: Vec<Id> = turn_candidates
             .iter()
-            .filter_map(|(candidate, _)| candidate.conversation.clone().map(Id))
+            .filter_map(|(candidate, _, _)| candidate.conversation.clone().map(Id))
             .collect();
         homes.sort();
         homes.dedup();
@@ -807,7 +806,8 @@ pub fn record_hits(
     let mut turn_home: Option<String> = None;
     let mut home_at_cap = false;
     let mut home_only_first = false;
-    for (candidate, said) in turn_candidates {
+    let mut forms: Vec<Py> = Vec::new();
+    for (candidate, said, parts) in turn_candidates {
         if seen.contains(&candidate.id) {
             continue;
         }
@@ -835,6 +835,24 @@ pub fn record_hits(
                 continue;
             }
         }
+        // A matching Turn holding a fillable block is also a `block` hit for each title and
+        // field label that matches, offered before every other text hit.
+        if fill_fence(&said)? {
+            let Some(window) = window else {
+                return Err(python_says("a matching Turn with a fillable block: the render engine"));
+            };
+            forms.extend(form_hits(
+                record,
+                class,
+                window,
+                &candidate.id,
+                &parts,
+                needle,
+                &home,
+                &conversation_name,
+                &number,
+            )?);
+        }
         found.push(dict([
             ("what", Py::str("turn")),
             ("ref", Py::Str(candidate.id)),
@@ -853,8 +871,14 @@ pub fn record_hits(
         });
     }
 
+    if let Some(here) = ask.here.as_deref().filter(|here| !here.is_empty()) {
+        forms.sort_by_key(|row| {
+            i32::from(row.get("conversation").and_then(Py::as_str) != Some(here))
+        });
+    }
     let exact_count = exact.len();
     let mut rows = exact;
+    rows.extend(forms);
     rows.extend(found);
     let matched = rows.len();
     rows.truncate(ask.limit);
@@ -880,15 +904,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_fence_is_as_the_cheap_test_reads_it_or_wider() {
-        assert!(has_fill_fence("```form name=x"));
-        assert!(has_fill_fence("words\n \t~~~~ checklist\n"));
-        assert!(has_fill_fence("```table"));
-        assert!(has_fill_fence("```formal"));
-        assert!(!has_fill_fence("``form"));
-        assert!(!has_fill_fence("a ```form"));
-        assert!(!has_fill_fence("```chart"));
-        assert!(!has_fill_fence("\r```form"));
+    fn a_fence_is_as_python_s_fill_fence_reads_it() {
+        let yes = |t: &str| assert!(fill_fence(t).unwrap(), "{t:?}");
+        let no = |t: &str| assert!(!fill_fence(t).unwrap(), "{t:?}");
+        yes("```form name=x");
+        yes("words\n \t~~~~ checklist\n");
+        yes("```table");
+        yes("```  pad");
+        yes("````panel\n");
+        yes("```form-x");
+        no("```formal");
+        no("```form_x");
+        no("``form");
+        no("a ```form");
+        no("```chart");
+        no("\r```form");
+        no("``~form");
+        assert!(fill_fence("```formé").is_err(), "a letter past ASCII is Python's \\w to decide");
     }
 
     #[test]
@@ -916,4 +948,275 @@ mod tests {
         ];
         assert_eq!(numbered(&turns), ["b", "a", "c"]);
     }
+}
+
+// -- fillable blocks (forms build, P6) -------------------------------------------------------------
+
+/// `_FILL_TYPES`: the block types that take answers.
+const FILL_TYPES: [&str; 4] = ["form", "checklist", "table", "pad"];
+/// `FIELDS_MAX`: the most fields a block lists; only these are searched.
+const FIELDS_MAX: usize = 100;
+
+/// `_FILL_FENCE.search(said)`, exactly: `^[ \t]*(?:`{3,}|~{3,})[ \t]*(?:form|checklist|table|pad|panel)\b`
+/// with `re.M`. A word followed by a letter past ASCII is Python's `\w` to decide.
+fn fill_fence(said: &str) -> Result<bool, OpError> {
+    for line in said.split('\n') {
+        let line = line.trim_start_matches([' ', '\t']);
+        let Some(mark) = line.chars().next().filter(|c| matches!(c, '`' | '~')) else {
+            continue;
+        };
+        let run = line.chars().take_while(|c| *c == mark).count();
+        if run < 3 {
+            continue;
+        }
+        let info = line[run..].trim_start_matches([' ', '\t']);
+        for word in ["form", "checklist", "table", "pad", "panel"] {
+            let Some(after) = info.strip_prefix(word) else {
+                continue;
+            };
+            match after.chars().next() {
+                None => return Ok(true),
+                Some(c) if !c.is_ascii() => {
+                    return Err(python_says("a fence word followed by a letter `\\w` decides"));
+                }
+                Some(c) if c.is_ascii_alphanumeric() || c == '_' => {}
+                Some(_) => return Ok(true),
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// `(x or "").lower()` of a title or a label.
+fn lowered_or_empty(v: Option<&Py>) -> Result<String, OpError> {
+    match v {
+        None | Some(Py::None) => Ok(String::new()),
+        Some(Py::Str(t)) => python::lower(t).ok_or_else(|| python_says("words in newer letters")),
+        Some(v) if !v.truthy() => Ok(String::new()),
+        Some(_) => Err(python_says("a title or label that isn't text")),
+    }
+}
+
+/// `{k: f.get(k) for k in ("id", "label", "kind", "required")}` of each field, the first
+/// `FIELDS_MAX`.
+fn listed_fields(check: &Py) -> Result<Vec<Py>, OpError> {
+    let Some(fields) = check.get("fields").and_then(Py::as_list) else {
+        return Err(python_says("a fill check without its fields"));
+    };
+    Ok(fields
+        .iter()
+        .take(FIELDS_MAX)
+        .map(|f| {
+            dict(["id", "label", "kind", "required"].map(|k| (k, f.get(k).cloned().unwrap_or(Py::None))))
+        })
+        .collect())
+}
+
+fn engine<T>(got: crate::fill::Got<T>) -> Result<T, OpError> {
+    got.map_err(|stop| match stop {
+        crate::fill::Stop::Op(e) => e,
+        _ => python_says("a fill check only Python's engine words"),
+    })
+}
+
+/// One fillable block as `Surface._fill_blocks` reads it: (type, name, part, title, saveable,
+/// why, fields).
+struct FillBlock {
+    kind: Py,
+    name: Py,
+    part: Py,
+    title: Py,
+    unsaveable_why: Option<Py>,
+    fields: Vec<Py>,
+}
+
+/// `Surface._fill_blocks(root, parts)`'s blocks: none where the post's objects can't be read (Python
+/// catches what `post_objects` raises, and an extraction that didn't run lists nothing).
+fn fill_blocks(
+    record: &dyn RecordReader,
+    class: ReadClass,
+    window: &Window,
+    root: &str,
+    parts: &Py,
+) -> Result<Vec<FillBlock>, OpError> {
+    use crate::window::Finished;
+    use crate::window::objects::{Objects, ObjectsArgs, ObjectsAsk};
+    let bundle = window.bundle()?;
+    let request = ReadRequest {
+        args: ObjectsArgs {
+            bundle: bundle.clone(),
+            ask: ObjectsAsk::Post {
+                root: root.to_owned(),
+                version: None,
+            },
+        },
+        cursor: None,
+        limit: None,
+        deadline: Instant::now() + READ_SCOPE_LIMIT,
+    };
+    let planned = match crate::run(&Objects { window }, record, class, &request) {
+        Ok(mut got) => got.rows.pop().map(|crate::window::Prepared(plan)| plan),
+        Err(OpError::BadRequest { .. } | OpError::NotFound { .. }) => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let Some(plan) = planned else {
+        return Err(python_says("objects with no answer"));
+    };
+    let listing = match plan.finish(window) {
+        Ok(Finished::Answer(body)) => body,
+        Ok(Finished::Unresolved(_)) | Err(OpError::BadRequest { .. } | OpError::NotFound { .. }) => {
+            return Ok(Vec::new());
+        }
+        Err(e) => return Err(e),
+    };
+    if !listing.get("extracted").is_some_and(Py::truthy) {
+        return Ok(Vec::new());
+    }
+    let Some(objects) = listing.get("objects").and_then(Py::as_list) else {
+        return Err(python_says("an object listing without its objects"));
+    };
+    let parts = match parts {
+        Py::List(items) => items.as_slice(),
+        _ => &[],
+    };
+    let checker = crate::fill::Checker {
+        engines: window.engines(),
+        bundle: &bundle,
+        path: &window.bundle_text(),
+    };
+    let mut out = Vec::new();
+    for o in objects {
+        let kind = o.get("type").and_then(Py::as_str);
+        if o.get("kind").and_then(Py::as_str) != Some("block")
+            || !kind.is_some_and(|k| FILL_TYPES.contains(&k))
+        {
+            continue;
+        }
+        let kind = kind.unwrap_or_default();
+        let part = o.get("part").cloned().unwrap_or(Py::None);
+        let text = match &part {
+            Py::Int(d) => d
+                .parse::<usize>()
+                .ok()
+                .and_then(|i| parts.get(i))
+                .filter(|p| p.is_dict())
+                .and_then(|p| p.get("text").cloned()),
+            _ => None,
+        };
+        let text = match text {
+            None | Some(Py::None) => None,
+            Some(Py::Str(t)) => Some(t),
+            Some(_) => return Err(python_says("a part whose text `str()` would spell")),
+        };
+        let name = o.get("name").cloned().unwrap_or(Py::None);
+        let unnamed = !name.truthy() || text.is_none();
+        let read = if kind == "table" || unnamed {
+            let block = o.get("block").cloned().unwrap_or(Py::Dict(Vec::new()));
+            let said = |k: &str| match block.get(k) {
+                None | Some(Py::None) => Ok(String::new()),
+                Some(v) if !v.truthy() => Ok(String::new()),
+                Some(Py::Str(t)) => Ok(t.clone()),
+                Some(_) => Err(python_says("a block field `str()` would spell")),
+            };
+            let closed = !matches!(block.get("closed"), Some(Py::Bool(false)));
+            Some(engine(checker.fill_of(&said("type")?, &said("info")?, &said("body")?, closed))?)
+        } else {
+            None
+        };
+        if kind == "table" && read.as_ref().is_some_and(|r| r.get("fillable") == Some(&Py::Bool(false))) {
+            continue;
+        }
+        let title = o.get("title").cloned().unwrap_or(Py::None);
+        if unnamed {
+            let fields = match &read {
+                Some(r) => listed_fields(r)?,
+                None => Vec::new(),
+            };
+            let why = match o.get("duplicate") {
+                Some(d) if d.truthy() => {
+                    let Py::Str(d) = d else {
+                        return Err(python_says("a duplicate name Python formats its own way"));
+                    };
+                    format!("another block in this post also says name={d}")
+                }
+                _ => "it has no usable name=".to_owned(),
+            };
+            out.push(FillBlock {
+                kind: Py::str(kind),
+                name,
+                part,
+                title,
+                unsaveable_why: Some(Py::List(vec![Py::Str(why)])),
+                fields,
+            });
+            continue;
+        }
+        let Py::Str(block_name) = &name else {
+            return Err(python_says("a block name `str()` would spell"));
+        };
+        let check = engine(checker.answers(text.as_deref().unwrap_or_default(), block_name, Py::Dict(Vec::new())))?;
+        let unsaveable_why = match check.get("saveable") {
+            Some(Py::Bool(false)) => Some(check.get("why").cloned().unwrap_or(Py::None)),
+            Some(Py::Bool(true)) => None,
+            _ => return Err(python_says("a fill check saying nothing of what is saveable")),
+        };
+        out.push(FillBlock {
+            kind: Py::str(kind),
+            name,
+            part,
+            title,
+            unsaveable_why,
+            fields: listed_fields(&check)?,
+        });
+    }
+    Ok(out)
+}
+
+/// `Surface._form_hits(tid, e, needle, conv, number)`: a block whose title matches, and each field
+/// whose label does.
+#[allow(clippy::too_many_arguments, reason = "the hit's own coordinates")]
+fn form_hits(
+    record: &dyn RecordReader,
+    class: ReadClass,
+    window: &Window,
+    tid: &str,
+    parts: &Py,
+    needle: &str,
+    home: &str,
+    conversation_name: &Py,
+    number: &Py,
+) -> Result<Vec<Py>, OpError> {
+    let mut out = Vec::new();
+    for b in fill_blocks(record, class, window, tid, parts)? {
+        let mut base = dict([
+            ("what", Py::str("block")),
+            ("ref", Py::str(tid)),
+            ("conversation", Py::str(home)),
+            ("conversation_name", conversation_name.clone()),
+            ("number", number.clone()),
+            ("type", b.kind.clone()),
+            ("block", b.name.clone()),
+            ("part", b.part.clone()),
+            ("title", b.title.clone()),
+        ]);
+        if let Some(why) = &b.unsaveable_why {
+            base.set("saveable", Py::Bool(false));
+            base.set("why", why.clone());
+        }
+        if lowered_or_empty(Some(&b.title))?.contains(needle) {
+            let mut hit = base.clone();
+            hit.set("matched", Py::str("title"));
+            out.push(hit);
+        }
+        for f in &b.fields {
+            if lowered_or_empty(f.get("label"))?.contains(needle) {
+                let mut hit = base.clone();
+                hit.set("matched", Py::str("field"));
+                hit.set("field", f.get("id").cloned().unwrap_or(Py::None));
+                hit.set("label", f.get("label").cloned().unwrap_or(Py::None));
+                out.push(hit);
+            }
+        }
+    }
+    Ok(out)
 }

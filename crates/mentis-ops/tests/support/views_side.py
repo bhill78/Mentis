@@ -259,7 +259,27 @@ for conversation in cv.all_conversations():
         "awaiting": {"conversation": cid_, "awaiting": full["awaiting"]},
         "failures": {"conversation": cid_, "failures": full["failures"]},
     })
+answers["every_whole"] = []
+focus_of = {shapes: topic, elsewhere: far}
+for conversation in cv.all_conversations():
+    cid_ = conversation["id"]
+    ids = [r["turn"] for r in cv.turns(cid_)]
+    asks = [{}, {"batch": ["0"]}, {"batch": ["all"]}, {"batch": ["3"]}, {"batch": ["nine"]},
+            {"batch": ["3"], "before": ["4"]}, {"batch": ["3"], "after": ["2"]},
+            {"batch": ["4"], "around": ["5"]}, {"before": ["1"], "after": ["2"]},
+            {"around": ["9999"]}]
+    if ids:
+        asks.append({"batch": ["2"], "around": [ids[len(ids) // 2]]})
+    if cid_ in focus_of:
+        asks += [{"topic": [focus_of[cid_]]}, {"topic": [focus_of[cid_]], "batch": ["1"]},
+                 {"topic": [focus_of[cid_]], "around": ["1"]}]
+    for query in asks:
+        got = _routes(st, f"/api/conversations/{cid_}", query, {}, "GET")
+        answers["every_whole"].append({"conversation": cid_,
+                                       "query": {k: v[0] for k, v in query.items()},
+                                       "answer": got, "raw": json.dumps(got)})
 answers["shapes"] = named
+answers["shapes_conversation"] = shapes
 answers["batch_ids"] = list(named.values())
 answers["batch"] = _routes(st, "/api/turns", {"ids": [",".join(named.values())]}, {}, "GET")
 print(json.dumps(answers))

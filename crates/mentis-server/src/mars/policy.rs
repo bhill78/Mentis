@@ -137,7 +137,7 @@ impl NativeStartPolicy {
             ));
         }
         if let Some(expected) = &self.admission {
-            super::admission::verify(rec.tx, &self.root, &self.expectation, expected)?;
+            super::admission::verify(&mut rec.tx, &self.root, &self.expectation, expected)?;
             // The verifier uses its own record view at this same transaction position.
             rec = Rec::new(tx, &self.root);
         }
@@ -206,7 +206,7 @@ impl NativeStartPolicy {
         }
         if let Some(expected) = self.consent {
             let proposed = mentis_ops::acts::Act::proposed(&self.start);
-            let mut scope = crate::artifacts::InTxn { tx: rec.tx, n: 0 };
+            let mut scope = crate::artifacts::InTxn { tx: &mut rec.tx, n: 0 };
             let asked = mentis_ops::asked::asked_with(&mut scope, &proposed).map_err(|error| {
                 refused(format!(
                     "native start consent could not be projected: {error}"

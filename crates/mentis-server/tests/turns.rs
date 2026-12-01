@@ -1118,6 +1118,84 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&pc("pca"), "respond", json!({"text": written, "op_key": "pca"}));
     step(&pc("pc6"), "respond", json!({"op_key": "pc6",
         "text": "Done:\n\n- warmed\n- measured\n\n```checklist\n- [ ] a\n- [ ] b\n```"}));
+    // A reply of several text parts (`respond(parts=)`): written as given; each part checked for
+    // rendering on its own, its problems saying their part; a claim read from the last part only,
+    // its block replaced there with the part's other keys kept where they stand; a choice written
+    // in any part asked as one form, a reply whose last part asks leave asked too.
+    let tp = |text: &str| json!({"type": "text", "text": text});
+    let mp = |key: &str, parts: Value| json!({"parts": parts, "op_key": key});
+    step(&pc("mp1"), "respond", mp("mp1", json!([tp("First part."), tp("Second part.")])));
+    step(&pc("mp1"), "respond", mp("mp1", json!([tp("First part."), tp("Second part.")])));
+    step(&pc("mp2"), "respond", mp("mp2", json!([tp("Before."),
+        tp("```mermaid\nnot a diagram\n```"), tp("After.")])));
+    step(&pc("mp3"), "respond", mp("mp3", json!([tp("Built it."),
+        {"text": "All parts in.\n\n```outcome\nresult: met\nsummary: built\n```",
+         "type": "text", "lang": "en"}])));
+    step(&pc("mp4"), "respond", mp("mp4", json!([tp(written),
+        tp("Either way I will report back.")])));
+    step(&pc("mp5"), "respond", mp("mp5", json!([tp("Done."), tp("Should I merge it now?")])));
+    step(&pc("mp6"), "respond", mp("mp6", json!([tp("```mermaid\nnot a diagram\n```"),
+        tp(written)])));
+    // AN ANCHORED ANSWER (`anchors.check_parts`): one anchor part naming a passage of the
+    // request's own Turn, with words or alone, claimed in its last text part or by `fulfils`;
+    // refused for an anchor in another Turn, two anchor parts, and an anchor the record lacks.
+    let anchor = |key: &str| json!({"type": "anchor", "ref": ids["anchors"][key]});
+    step(&pc("an1"), "respond", mp("an1", json!([anchor("an1"), tp("That passage: done.")])));
+    step(&pc("an1"), "respond", mp("an1", json!([anchor("an1"), tp("That passage: done.")])));
+    step(&pc("an2"), "respond", mp("an2", json!([anchor("an2")])));
+    step(&pc("an3"), "respond", mp("an3", json!([anchor("an1"), tp("the wrong Turn")])));
+    step(&pc("an4"), "respond", mp("an4", json!([anchor("an4"), anchor("an4"), tp("twice")])));
+    step(&pc("an5"), "respond", mp("an5", json!([{"type": "anchor", "ref": "ent-000000000000"},
+        tp("nothing there")])));
+    step(&pc("an6"), "respond", mp("an6", json!([anchor("an6"),
+        tp("Done.\n\n```outcome\nresult: met\n```")])));
+    let mut by_fulfils = mp("an7", json!([tp("All of it."), anchor("an7")]));
+    by_fulfils["fulfils"] = json!(true);
+    step(&pc("an7"), "respond", by_fulfils);
+    step(&pc("an8"), "respond", mp("an8", json!([{"type": "anchor"}, tp("no ref")])));
+    // A HELD ARTIFACT A REPLY CARRIES is one this run may read itself (`artifacts.reachable`):
+    // the request's own Conversation's attachments, as a file and as an image; refused for one the
+    // record lacks; the attachment whose bytes have gone. A Turn a reply cites, standing.
+    let files = ids["files"].as_array().unwrap().clone();
+    step(&pc("ar1"), "respond", mp("ar1", json!([tp("See the notes."),
+        {"type": "file", "ref": files[1], "alt": "notes.md"}])));
+    step(&pc("ar2"), "respond", mp("ar2", json!([{"type": "image", "ref": files[0],
+        "alt": "shot.png"}, tp("The shot.")])));
+    step(&pc("ar3"), "respond", mp("ar3", json!([tp("Made this."),
+        {"type": "file", "ref": "adm-000000000000"}])));
+    step(&pc("ar4"), "respond", mp("ar4", json!([tp("As said in "),
+        {"type": "turn", "ref": ids["runs"]["ar4"]["turn"], "text": "the request"}])));
+    step(&pc("ar5"), "respond", mp("ar5", json!([tp("The lost one."),
+        {"type": "file", "ref": files[2]}])));
+    // A CLAIM'S UNKNOWN KEYS are kept apart under `extra`: in the order given, a key met again in
+    // `outcome.extra` keeping its place with the later words, lists joined, words made one line,
+    // keys cut to 40 characters, the first ten.
+    step(&pc("ex1"), "respond", json!({"text": "done", "op_key": "ex1",
+        "outcome": {"confidence": "high", "result": "met", "why": ["fast", "safe"],
+                    "extra": {"confidence": "low", "note": "  two\n lines  "}}}));
+    let many: serde_json::Map<String, Value> = (0..12)
+        .map(|n| (format!("{}{n}", if n == 3 { "k".repeat(50) } else { "key".into() }),
+                  json!(format!("value {n}"))))
+        .chain([("result".to_owned(), json!("partly")), ("owner_wait".to_owned(), Value::Null)])
+        .collect();
+    step(&pc("ex2"), "respond", json!({"text": "most of it", "op_key": "ex2", "outcome": many}));
+    step(&pc("ex3"), "respond", json!({"text": "done", "op_key": "ex3", "fulfils": true,
+        "outcome": {"extra": {"by": null, "seen": "yes"}}}));
+    // And a block's: in the order written, a key's list items joined, an empty value kept.
+    step(&pc("ex4"), "respond", json!({"op_key": "ex4", "text":
+        "Shipped.
+
+```outcome
+result: met
+zeta: last
+alpha: first
+note: a
+- b
+empty:
+```"}));
+    // One part with keys beside its text, claimed: the part is kept, its text replaced in place.
+    step(&pc("mp7"), "respond", mp("mp7", json!([{"text": "Done.\n\n```outcome\nresult: met\n```",
+        "type": "text", "lang": "en"}])));
 
     // A session's discovered work: only under a request it carries, written with the session's
     // own annotations; every other shape refused in Python's words.
@@ -1533,6 +1611,25 @@ fn steps(ids: &Value) -> Vec<Value> {
     {
         step(&coordinating, op, resume(which, &format!("ri_no{n}")));
     }
+    // A hand-started session resumes only under a request it recorded, and only with `coordinate`
+    // on its grant: refused without `under`, under somebody else's request, and (as minted, with
+    // no operations) for want of `coordinate`; then resumed, its acts the session's, `under` named
+    // on the resumption. Its resend replays; asked again, it is carried.
+    let mut cli_coord = cli.clone();
+    cli_coord["operations"] = json!(["coordinate"]);
+    let session_resume = |under: Option<String>, key: &str| {
+        let mut a = json!({"expectation": s("in_session"), "op_key": key});
+        if let Some(under) = under {
+            a["under"] = json!(under);
+        }
+        a
+    };
+    step(&cli_coord, op, session_resume(None, "rs1"));
+    step(&cli_coord, op, session_resume(Some(s("s_other")), "rs2"));
+    step(&cli, op, session_resume(Some(s("s_req")), "rs3"));
+    step(&cli_coord, op, session_resume(Some(format!(" {} ", s("s_req"))), "rs4"));
+    step(&cli_coord, op, session_resume(Some(format!(" {} ", s("s_req"))), "rs4"));
+    step(&cli_coord, op, session_resume(Some(s("s_req")), "rs5"));
     // `"all"`: every request still unassigned that nobody carried or answered, oldest first,
     // each as one alone; what was refused above is left out. Its resend is the first answer, and
     // asked again there is nothing left.
@@ -1929,11 +2026,15 @@ fn the_rust_door_writes_turns_as_python_s_door_does() {
     assert!(outcomes.iter().any(|p| p["body"]["remaining"].as_array().is_some_and(|r| r.len() == 2)));
     // `request_input`: a wait already held answered again, and a set opened for a block.
     assert!(python_says.iter().any(|p| p["body"]["already"] == json!(true)), "a wait already held");
-    let opened = rows(&b)["operational"]
-        .iter()
-        .filter(|r| r.contains("\"response-set-opened\""))
-        .count();
-    assert_eq!(opened, 3, "the seed's two sets and the one a wait opened");
+    let opened_in = |root: &Path| {
+        rows(root)["operational"]
+            .iter()
+            .filter(|r| r.contains("\"response-set-opened\""))
+            .count()
+    };
+    // The seed's sets (two for the waits, four for the fills) and the one a wait opened.
+    assert_eq!(opened_in(&base), 6, "the seed's sets");
+    assert_eq!(opened_in(&b), 7, "the seed's sets and the one a wait opened");
     same_rows(&a, &b);
 
     // What Rust wrote, Python answers again from its key, and the other way round.
@@ -3072,7 +3173,7 @@ fn what_rust_forwards_it_leaves_unwritten() {
         (r("f1"), json!({"text": "done", "fulfils": true, "op_key": "g1",
             "outcome": {"result": "met", "approval": {"mode": "existing", "form": "opr-x"}}})),
         (r("f1"), json!({"text": "done", "op_key": "g1b",
-            "outcome": {"result": "met", "confidence": "high"}})),
+            "outcome": {"result": "met", "confidence": 0.9}})),
         (r("f1"), json!({"text": "done", "op_key": "g1c", "outcome": {"result": 1}})),
         (r("f1"), json!({"text": "done", "op_key": "g1d", "fulfils": true, "because": 7})),
         (
@@ -3080,11 +3181,30 @@ fn what_rust_forwards_it_leaves_unwritten() {
             json!({"text": "done \u{200b}\n\n```outcome\nresult: met\n```", "op_key": "g2b"}),
         ),
         // (A written choice, and a reply ending asking leave, are asked natively now: `pc*` in
-        // the parity script.)
+        // the parity script; so are several text parts, `mp*`.) A part that isn't text:
         (
             r("f4"),
-            json!({"parts": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}],
+            json!({"parts": [{"type": "text", "text": "a"}, {"type": "turn", "ref": "ent-x"}],
                    "op_key": "g4"}),
+        ),
+        // A reply citing a deleted Turn (`inert_refusal`'s words).
+        (
+            r("f4"),
+            json!({"parts": [{"type": "text", "text": "see"},
+                             {"type": "turn", "ref": ids["runs"]["an9"]["turn"]}],
+                   "op_key": "g4d"}),
+        ),
+        // An anchored answer whose request's Turn was deleted (`inert_refusal`'s words), and an
+        // anchor part naming what isn't an anchor.
+        (
+            answering(&ids, "an9"),
+            json!({"parts": [{"type": "anchor", "ref": ids["anchors"]["an9"]},
+                             {"type": "text", "text": "late"}], "op_key": "g4b"}),
+        ),
+        (
+            answering(&ids, "an9"),
+            json!({"parts": [{"type": "anchor", "ref": ids["runs"]["an9"]["turn"]},
+                             {"type": "text", "text": "a Turn"}], "op_key": "g4c"}),
         ),
         // (`replies_to` another post is refused natively now: `pl*` in the parity script.)
         (r("f6"), json!({"text": "cited", "results": ["ent-x"], "op_key": "g6"})),
@@ -3447,9 +3567,6 @@ fn what_delegate_forwards_it_leaves_unwritten() {
     let (base, ids) = seeded("delegate-forward");
     let s = |k: &str| ids[k].as_str().unwrap().to_owned();
     let g = handing(&ids);
-    let mut session = g.clone();
-    session["scope"] = json!("manual-session");
-    let under_finding = grant(&s("builder"), "E-found", Some(&s("finding")), &s("c1"));
     let to = |extra: Value| {
         let mut args = json!({"participant": s("builder"), "work": "a piece", "op_key": "k"});
         for (k, v) in extra.as_object().unwrap() {
@@ -3458,8 +3575,8 @@ fn what_delegate_forwards_it_leaves_unwritten() {
         args
     };
     let cases = [
-        (g.clone(), to(json!({"expectation": s("t_free")}))),
-        (g.clone(), to(json!({"execution_mode": "sandboxed"}))),
+        // (Picked-up discovered work is answered natively: `tests/delegate_runtime.rs`.)
+        // (A stated execution mode is answered natively: `tests/delegate_runtime.rs`.)
         (g.clone(), to(json!({"artifacts": "adm-000000000001"}))),
         // A named runtime asks the door for the catalogues first (`NEEDS_OFFERS`), with nothing
         // written; with them it is answered natively. A named model or effort, and their bases,
@@ -3471,8 +3588,9 @@ fn what_delegate_forwards_it_leaves_unwritten() {
         (g.clone(), to(json!({"restricted": true, "restricted_because": "   "}))),
         (g.clone(), to(json!({"conversation": 7}))),
         (g.clone(), to(json!({"because": 7}))),
-        (session, to(json!({}))),
-        (under_finding, to(json!({"participant": s("coach")}))),
+        // (A hand-started session's delegation is answered natively: `tests/delegate_runtime.rs`.)
+        // (Work under a finding is answered natively, its requester read from the owner's
+        // selection or permission: `tests/delegate_runtime.rs`.)
     ];
     let before = rows(&base);
     let w = window(&base);
@@ -3691,8 +3809,215 @@ fn concurrent_claims_of_one_key_are_recorded_once() {
     );
 }
 
+/// Requests Fluid routed (`message_context.accepted`): each resumed or refused as Python's door
+/// does, a refusal audited row for row, and a follow-up shown in its accepted words. The Brain's
+/// identity is of the folder served, so each side answers on that one folder in turn.
+#[test]
+fn the_rust_door_accepts_managed_requests_as_python_s_door_does() {
+    let work = scratch("managed").join("work");
+    let made = python()
+        .arg("-c")
+        .arg("import sys\nfrom mentis.api import create_corpus\ncreate_corpus(sys.argv[1]).close()")
+        .arg(&work)
+        .output()
+        .unwrap();
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let ids: Value =
+        serde_json::from_str(&side(&["seed-managed", work.to_str().unwrap()])).unwrap();
+    let base = work.with_file_name("seeded");
+    copy(&work, &base);
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let run = |key: &str, ops: &[&str]| {
+        let r = &ids[key];
+        json!({"participant": ids["coach"], "instance": r["exe"], "runtime": "claude",
+               "scope": "organising", "operations": ops, "expectation": r["exp"],
+               "conversation": r["conversation"], "run": r["run"], "delivered": []})
+    };
+    let coordinating = run("coord", &["coordinate"]);
+    let numbered = |n: usize, g: &Value, op: &str, args: Value| {
+        json!({"grant": g, "op": op, "args": args, "at": T0 + n as f64,
+               "ids": (0..40).map(|i| format!("id-{n:04}-{i}")).collect::<Vec<_>>()})
+    };
+    let resume = |which: &str, key: String| json!({"expectation": which, "op_key": key});
+    let refused = [
+        ("missing", "missing-managed-context"),
+        ("stale_post", "stale-reference"),
+        ("away_post", "restricted-reference"),
+        ("away_artifact", "restricted-reference"),
+        ("wrong_digest", "unavailable-reference"),
+        ("elsewhere_brain", "wrong-brain"),
+        ("bad_digest", "invalid-managed-context"),
+        ("bad_alias", "invalid-managed-context"),
+        ("wrong_words", "authored-revision-changed"),
+        ("wrong_writer", "invalid-managed-context"),
+        ("intent", "invalid-managed-intent"),
+        ("lost_file", "unavailable-attachment"),
+    ];
+    // Each alone: refused in Python's words, the refusal audited; asked again, audited again; its
+    // resend is the first answer. Then two accepted ones, each alone.
+    let mut asked: Vec<(&str, String)> = refused
+        .iter()
+        .map(|(key, _)| (*key, format!("m-{key}")))
+        .collect();
+    asked.push(("stale_post", "m-again".into()));
+    asked.push(("stale_post", "m-stale_post".into()));
+    for key in ["plain", "referring"] {
+        asked.push((key, format!("m-{key}")));
+    }
+    let mut steps: Vec<Value> = asked
+        .into_iter()
+        .enumerate()
+        .map(|(n, (which, key))| {
+            numbered(n + 1, &coordinating, "resume_intake", resume(&s(which), key))
+        })
+        .collect();
+    // A run shown a managed follow-up, in the words it was accepted with.
+    steps.push(numbered(
+        steps.len() + 1,
+        &run("late", &["respond"]),
+        "delegate",
+        json!({"participant": s("builder"), "work": "the next piece", "op_key": "m-late"}),
+    ));
+    let file = base.with_file_name("steps.json");
+    std::fs::write(&file, Value::from(steps.clone()).to_string()).unwrap();
+    let python_says: Vec<Value> = serde_json::from_str(&side(&[
+        "run",
+        work.to_str().unwrap(),
+        file.to_str().unwrap(),
+    ]))
+    .unwrap();
+    let python_rows = rows(&work);
+    std::fs::remove_dir_all(&work).unwrap();
+    copy(&base, &work);
+    let w = window(&work);
+    let (writer, task) = Writer::open(&work, WriterConfig::default()).unwrap();
+    let rust_says: Vec<Value> = steps.iter().map(|s| rust_answer(&writer, &w, s)).collect();
+    drop(writer);
+    task.join();
+    for (i, (p, r)) in python_says.iter().zip(&rust_says).enumerate() {
+        println!("step {i} {}: {}", steps[i]["args"]["op_key"], p["body"]);
+        assert_eq!(p, r, "step {i}: {}", steps[i]);
+    }
+    for (i, (key, code)) in refused.iter().enumerate() {
+        assert_eq!(rust_says[i]["body"]["code"], json!(code), "{key}: {}", rust_says[i]);
+    }
+    for key in ["m-plain", "m-referring"] {
+        let at = steps
+            .iter()
+            .position(|s| s["args"]["op_key"] == json!(key))
+            .unwrap();
+        assert_eq!(rust_says[at]["body"]["resumed"], json!(true), "{key}");
+    }
+    let shown = &rust_says.last().unwrap()["body"]["follow_ups"][0]["words"];
+    assert_eq!(shown, &json!("and stop after the first step"));
+    let rust_rows = rows(&work);
+    for (table, p) in &python_rows {
+        let r = &rust_rows[table];
+        assert_eq!(p.len(), r.len(), "the same number of {table} rows");
+        for (p, r) in p.iter().zip(r) {
+            assert_eq!(p, r, "one {table} row, column for column");
+        }
+    }
+    // What is left: a saved question and an edited asking post forward, alone and among `"all"`,
+    // nothing written.
+    let before = rows(&work);
+    let (writer, task) = Writer::open(&work, WriterConfig::default()).unwrap();
+    let left = [s("edited"), s("asking"), s("retired"), "all".to_owned()];
+    for (n, which) in left.iter().enumerate() {
+        let step = numbered(900 + n, &coordinating, "resume_intake", resume(which, format!("f{n}")));
+        let got = rust_answer(&writer, &w, &step);
+        assert!(got.get("forwarded").is_some(), "{which} forwards: {got}");
+        println!("forwarded {which}: {}", got["forwarded"]);
+    }
+    drop(writer);
+    task.join();
+    assert_eq!(rows(&work), before, "nothing written");
+}
+
+/// `"all"` among managed requests: those that may be carried are, historic and accented ones
+/// included; those that may not are left out, nothing audited.
+#[test]
+fn the_rust_door_sweeps_managed_requests_as_python_s_door_does() {
+    let work = scratch("managed-all").join("work");
+    let made = python()
+        .arg("-c")
+        .arg("import sys\nfrom mentis.api import create_corpus\ncreate_corpus(sys.argv[1]).close()")
+        .arg(&work)
+        .output()
+        .unwrap();
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let ids: Value = serde_json::from_str(&side(&[
+        "seed-managed",
+        work.to_str().unwrap(),
+        "unedited",
+    ]))
+    .unwrap();
+    let base = work.with_file_name("seeded");
+    copy(&work, &base);
+    let r = &ids["coord"];
+    let coordinating = json!({"participant": ids["coach"], "instance": r["exe"],
+        "runtime": "claude", "scope": "organising", "operations": ["coordinate"],
+        "expectation": r["exp"], "conversation": r["conversation"], "run": r["run"],
+        "delivered": []});
+    let steps: Vec<Value> = ["a1", "a1", "a2"]
+        .iter()
+        .enumerate()
+        .map(|(n, key)| {
+            json!({"grant": coordinating, "op": "resume_intake",
+                   "args": {"expectation": "all", "op_key": key}, "at": T0 + n as f64,
+                   "ids": (0..80).map(|i| format!("id-{n:04}-{i:02}")).collect::<Vec<_>>()})
+        })
+        .collect();
+    let file = base.with_file_name("steps.json");
+    std::fs::write(&file, Value::from(steps.clone()).to_string()).unwrap();
+    let python_says: Vec<Value> = serde_json::from_str(&side(&[
+        "run",
+        work.to_str().unwrap(),
+        file.to_str().unwrap(),
+    ]))
+    .unwrap();
+    let python_rows = rows(&work);
+    std::fs::remove_dir_all(&work).unwrap();
+    copy(&base, &work);
+    let w = window(&work);
+    let (writer, task) = Writer::open(&work, WriterConfig::default()).unwrap();
+    let rust_says: Vec<Value> = steps.iter().map(|s| rust_answer(&writer, &w, s)).collect();
+    drop(writer);
+    task.join();
+    for (i, (p, r)) in python_says.iter().zip(&rust_says).enumerate() {
+        assert_eq!(p, r, "step {i}");
+    }
+    let resumed: Vec<&str> = rust_says[0]["body"]["resumed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["expectation"].as_str().unwrap())
+        .collect();
+    let want: Vec<&str> = ["legacy", "plain", "accented", "referring"]
+        .iter()
+        .map(|k| ids[*k].as_str().unwrap())
+        .collect();
+    assert_eq!(resumed, want);
+    let rust_rows = rows(&work);
+    for (table, p) in &python_rows {
+        let r = &rust_rows[table];
+        assert_eq!(p.len(), r.len(), "the same number of {table} rows");
+        for (p, r) in p.iter().zip(r) {
+            assert_eq!(p, r, "one {table} row, column for column");
+        }
+    }
+}
+
 /// `resume_intake` leaves to Python what it does not read, with nothing written: a name that
-/// isn't text, a hand-started session, and a run the authority in force does not admit.
+/// isn't text, and a run the authority in force does not admit.
 #[test]
 fn what_resume_intake_forwards_it_leaves_unwritten() {
     let (base, ids) = seeded("resume-intake-forward");
@@ -3700,14 +4025,11 @@ fn what_resume_intake_forwards_it_leaves_unwritten() {
     let mut coordinating = grant(&s("coach"), "E-coord", Some(&s("coord_req")), &s("c1"));
     coordinating["scope"] = json!("organising");
     coordinating["operations"] = json!(["coordinate"]);
-    let mut session = coordinating.clone();
-    session["scope"] = json!("manual-session");
     // A run whose request the record grants no `coordinate`: what its grant was minted with is
     // not what decides (the authority in force is), so this is a request with none.
     let uncoordinated = grant(&s("coach"), "E-plain", Some(&s("plain")), &s("c1"));
     let cases = [
         (coordinating.clone(), json!({"expectation": ["a"], "op_key": "rf2"})),
-        (session, json!({"expectation": s("in_open"), "op_key": "rf3"})),
         // Not admitted by the authority in force: Python's door words that refusal.
         (uncoordinated, json!({"expectation": s("in_open"), "op_key": "rf4"})),
     ];
@@ -3771,6 +4093,340 @@ fn concurrent_resumptions_of_one_intake_request_assign_it_once() {
         .filter(|r| r.contains("\"expectation-assigned\"") && r.contains(&s("in_open")))
         .count();
     assert_eq!(assigned, 1, "assigned once");
+}
+
+/// The fills (`answer`, `timer`): each step answered by Python's door and by the Rust job on a
+/// copy of one seeded Brain, answer for answer and row for row.
+fn fill_steps(ids: &Value) -> Vec<Value> {
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let f = |k: &str| ids["fills"][k].as_str().unwrap().to_owned();
+    let c1 = s("c1");
+    let plain = grant(&s("coach"), "E-plain", Some(&s("plain")), &c1);
+    let found = grant(&s("builder"), "E-found", Some(&s("finding")), &c1);
+    let none = grant(&s("coach"), "E-none", None, &c1);
+    let mut out = Vec::new();
+    let mut n = 0;
+    let mut step = |g: &Value, op: &str, args: Value| {
+        n += 1;
+        out.push(json!({"grant": g, "op": op, "args": args, "at": T0 + n as f64,
+                        "ids": (0..20).map(|i| format!("id-{n:04}-{i}")).collect::<Vec<_>>()}));
+    };
+    let (plan, set, first) = (f("plan"), f("plan_set"), f("first"));
+    let op = "answer";
+    // Over @Builder's head on the same field: both kept, a conflict; a resend; then an answer
+    // naming both settles it, with a note.
+    step(&plain, op, json!({"post": plan, "block": "plan", "field": "when", "value": "tuesday", "op_key": "f1"}));
+    step(&plain, op, json!({"post": plan, "block": "plan", "field": "when", "value": "tuesday", "op_key": "f1"}));
+    step(&plain, op, json!({"set": set, "field": "when", "value": "wed", "replaces": [first, "id-0001-0"],
+                            "note": "  agreed  ", "op_key": "f2"}));
+    // The block's rules: a value out of bounds is kept with its problem; one of the wrong shape
+    // and an unknown field are refused.
+    step(&plain, op, json!({"set": set, "field": "count", "value": "9", "op_key": "f3"}));
+    step(&plain, op, json!({"set": set, "field": "count", "value": 9, "op_key": "f4"}));
+    step(&plain, op, json!({"set": set, "field": "nosuch", "value": 1, "op_key": "f5"}));
+    step(&plain, op, json!({"set": set, "field": "ok", "value": true, "note": " ", "op_key": "f6"}));
+    // What the call must say.
+    step(&plain, op, json!({"set": set, "value": 1, "op_key": "f7"}));
+    step(&plain, op, json!({"set": set, "field": "when", "op_key": "f8"}));
+    step(&none, op, json!({"set": set, "field": "when", "value": "x", "op_key": "f9"}));
+    step(&plain, op, json!({"set": set, "row": {"a": 1}, "new_field": "x", "op_key": "f10"}));
+    step(&plain, op, json!({"field": "when", "value": "x", "op_key": "f11"}));
+    // Somebody's own set; a deleted post, by its post and by its set; a post since edited (its
+    // set opened against the current version); a block with errors; one not there; a part not
+    // there; a Conversation the run was not dispatched into; nothing at all.
+    step(&plain, op, json!({"set": f("builder_own"), "field": "when", "value": "x", "op_key": "f12"}));
+    step(&plain, op, json!({"post": f("gone"), "block": "plan", "field": "when", "value": "x", "op_key": "f13"}));
+    step(&plain, op, json!({"set": f("gone_set"), "field": "when", "value": "x", "op_key": "f14"}));
+    step(&plain, op, json!({"post": f("edited"), "block": " plan ", "field": "when", "value": "x", "op_key": "f15"}));
+    step(&plain, op, json!({"post": plan, "block": "broken", "field": "kind", "value": "a", "op_key": "f16"}));
+    step(&plain, op, json!({"post": plan, "block": "nosuch", "field": "when", "value": "x", "op_key": "f17"}));
+    step(&plain, op, json!({"post": plan, "block": "plan", "part": 1, "field": "when", "value": "x", "op_key": "f18"}));
+    step(&plain, op, json!({"post": f("away"), "block": "plan", "field": "when", "value": "x", "op_key": "f19"}));
+    step(&plain, op, json!({"post": "ent-ffffffffffff", "block": "x", "field": "when", "value": "x", "op_key": "f20"}));
+    step(&plain, op, json!({"set": "ent-ffffffffffff", "field": "when", "value": "x", "op_key": "f21"}));
+    step(&plain, op, json!({"set": plan, "field": "when", "value": "x", "op_key": "f22"}));
+    // What it replaces: another field's answer, one not in the set; a single id as a list of one.
+    step(&plain, op, json!({"set": set, "field": "count", "value": "2", "replaces": first, "op_key": "f23"}));
+    step(&plain, op, json!({"set": set, "field": "when", "value": "2", "replaces": ["ent-ffffffffffff"], "op_key": "f24"}));
+    // A holder answers in their own set; a part Python's `or 0` reads as 0.
+    step(&found, op, json!({"set": f("builder_own"), "field": "when", "value": "friday", "op_key": "f25"}));
+    step(&plain, op, json!({"post": plan, "block": "plan", "part": 0.0, "field": "when", "value": "y"}));
+
+    // Proposals (P2b): on the block addressed to the owner an agent only proposes, quoting the
+    // owner's own words; a new row or field anywhere quotes somebody else's.
+    let (cut, ow, bw) = (s("cutover"), f("owner_words"), f("builder_words"));
+    let words = "after 22:00 tonight \u{1F44D}\u{1F3FD} fine";
+    let cp = |a: usize, b: usize| words.chars().skip(a).take(b - a).collect::<String>();
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "22:00"}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "22:00", "words": ow, "passage": "x"}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "22:00", "words": bw,
+                            "passage": {"start": 0, "end": 5, "expected_excerpt": "after"}}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "22:00", "words": ow,
+                            "passage": {"start": 6, "end": 11, "expected_excerpt": cp(6, 11)}, "op_key": "p1"}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "22:00", "words": ow,
+                            "passage": {"start": 6, "end": 11, "expected_excerpt": cp(6, 11)}, "op_key": "p1"}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": 5, "words": ow,
+                            "passage": {"start": 6, "end": 11, "expected_excerpt": cp(6, 11)}}));
+    // Edges: inside the emoji's modifier, the whole emoji, in UTF-16 units, a mismatched excerpt,
+    // an empty passage, a unit that is none, offsets that aren't integers.
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "x", "words": ow,
+                            "passage": {"start": 20, "end": 21, "expected_excerpt": cp(20, 21)}}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "x", "words": ow,
+                            "passage": {"start": 20, "end": 22, "expected_excerpt": cp(20, 22)}}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "x", "words": ow,
+                            "passage": {"start": 20, "end": 24, "unit": "utf16", "expected_excerpt": cp(20, 22)}}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "x", "words": ow,
+                            "passage": {"start": 20, "end": 23, "unit": "utf16", "expected_excerpt": "x"}}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "x", "words": ow,
+                            "passage": {"start": 0, "end": 99, "unit": "utf16", "expected_excerpt": "x"}}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "x", "words": ow,
+                            "passage": {"start": 0, "end": 5, "expected_excerpt": "AFTER"}}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "x", "words": ow,
+                            "passage": {"start": 3, "end": 3, "expected_excerpt": ""}}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "x", "words": ow,
+                            "passage": {"start": 0, "end": 5, "unit": "bytes", "expected_excerpt": "after"}}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "x", "words": ow,
+                            "passage": {"start": "0", "end": 5, "expected_excerpt": "after"}}));
+    // A block of the post with no set yet: no own words to quote.
+    step(&plain, op, json!({"post": s("block_post"), "block": "later", "field": "why", "value": "x"}));
+    // A row and a field on the plan, quoting @Builder's words; a field it already has; a row of
+    // nothing; one's own words.
+    let quote = json!({"start": 0, "end": 5, "expected_excerpt": "three"});
+    step(&plain, op, json!({"set": set, "row": {"who": "three", "when": "Friday"}, "words": bw, "passage": quote, "op_key": "p2"}));
+    step(&plain, op, json!({"set": set, "row": {}, "words": bw, "passage": quote}));
+    step(&plain, op, json!({"set": set, "row": {"who": 3}, "words": bw, "passage": quote}));
+    step(&plain, op, json!({"set": set, "new_field": {"id": "when", "kind": "text"}, "words": bw, "passage": quote}));
+    step(&plain, op, json!({"set": set, "new_field": {"id": "who", "kind": "text", "label": "Who?"}, "words": bw, "passage": quote, "op_key": "p3"}));
+    step(&plain, op, json!({"set": set, "new_field": {"id": " ", "kind": "text"}, "words": bw, "passage": quote}));
+    step(&plain, op, json!({"post": plan, "block": "plan", "new_field": "why", "words": bw, "passage": quote}));
+    step(&found, op, json!({"set": set, "row": {"who": "me"}, "words": bw, "passage": quote}));
+
+    let op = "timer";
+    let timer = f("timer");
+    step(&plain, op, json!({"post": timer, "block": "focus", "op_key": "m1"}));
+    step(&plain, op, json!({"post": timer, "block": "focus", "tz": "America/New_York"}));
+    step(&plain, op, json!({"post": timer, "block": "focus", "utc_offset": -300}));
+    step(&plain, op, json!({"post": timer, "block": "focus", "utc_offset": 99999}));
+    step(&plain, op, json!({"post": timer, "block": "focus", "tz": "Not/AZone"}));
+    step(&plain, op, json!({"about": c1}));
+    step(&plain, op, json!({"about": c1, "holder": s("coach"), "tz": "Europe/London"}));
+    step(&plain, op, json!({"about": plan}));
+    step(&plain, op, json!({"about": "ent-ffffffffffff"}));
+    step(&plain, op, json!({"about": "  "}));
+    step(&plain, op, json!({"about": c1, "action": "start"}));
+    step(&plain, op, json!({}));
+    step(&plain, op, json!({"post": f("bare_timer"), "block": "idle", "holder": s("builder")}));
+    step(&plain, op, json!({"post": timer, "block": "nosuch"}));
+    step(&plain, op, json!({"post": plan, "block": "plan"}));
+    step(&plain, op, json!({"post": f("away"), "block": "plan"}));
+    step(&plain, op, json!({"post": "ent-ffffffffffff", "block": "focus"}));
+    step(&none, op, json!({"post": timer, "block": "focus"}));
+
+    // Marks, on the owner's direction: the request this run carries names the timer exactly.
+    let tm = grant(&s("coach"), "E-tm", Some(&f("directed")), &c1);
+    let tm2 = grant(&s("coach"), "E-tm2", Some(&f("directed")), &c1);
+    let bare = grant(&s("coach"), "E-bare", Some(&f("undirected")), &c1);
+    let iso = |at: f64| {
+        let t = at as i64;
+        let (d, r) = (t.div_euclid(86_400), t.rem_euclid(86_400));
+        // 2026-11-18 is day 20775 since the epoch; the seed's clock never leaves it.
+        assert_eq!(d, 20775, "the fills' clock stays on 2026-11-18");
+        format!("2026-11-18T{:02}:{:02}:{:02}Z", r / 3600, r % 3600 / 60, r % 60)
+    };
+    let mk = |action: &str| json!({"post": timer, "block": "focus", "action": action});
+    // Refused: no carried request (lineage), a request not of the owner, one naming the timer by
+    // a bare word, a block that is not a timer, a timer the request does not name, an action
+    // that is none, a time on a start, a replaced mark on a start.
+    step(&none, op, mk("start"));
+    step(&found, op, mk("start"));
+    step(&bare, op, mk("start"));
+    step(&tm, op, json!({"post": plan, "block": "plan", "action": "start"}));
+    step(&tm, op, json!({"post": f("bare_timer"), "block": "idle", "action": "start"}));
+    step(&tm, op, mk("pause"));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "start", "at": iso(T0)}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "box-end", "replaces": f("first_stop")}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "start", "run": f("first_start")}));
+    // A second start while the owner's run goes is kept with its problem; box-end and continue
+    // belong to the run going now; a continue naming another run is refused.
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "start", "op_key": "tm1"}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "start", "op_key": "tm1"}));
+    step(&tm, op, mk("box-end"));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "continue", "run": f("first_start")}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "continue", "reason": "  still at it "}));
+    // Stops: a correction of the first run's stop needs its time, between its start and the next
+    // start; then the run going now; then nothing is.
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "stop", "run": f("first_start")}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "stop", "replaces": [f("first_stop")]}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "stop", "replaces": [f("first_stop")], "at": iso(T0 - 1000.0)}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "stop", "replaces": [f("first_stop")], "at": iso(T0 - 8000.0)}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "stop", "replaces": [f("first_stop")], "at": "yesterday"}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "stop", "replaces": [f("first_stop")], "at": "2026-11-18T10:00:00"}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "stop", "replaces": [f("first_stop")],
+                         "at": iso(T0 - 4000.0), "reason": "I stopped earlier", "op_key": "tm2"}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "stop", "replaces": [f("first_stop")],
+                         "at": iso(T0 - 3900.0)}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "stop", "run": "ent-ffffffffffff"}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "stop", "op_key": "tm3"}));
+    step(&tm, op, mk("stop"));
+    step(&tm, op, mk("box-end"));
+    step(&tm, op, json!({"post": timer, "block": "focus"}));
+    // Another run under the same request: the owner's direction ended with the first.
+    step(&tm2, op, mk("start"));
+    out
+}
+
+#[test]
+fn the_rust_door_fills_as_python_s_door_does() {
+    let (base, ids) = seeded("fills");
+    let (a, b) = (base.with_file_name("python"), base.with_file_name("rust"));
+    copy(&base, &a);
+    copy(&base, &b);
+    let steps = fill_steps(&ids);
+    let file = base.with_file_name("steps.json");
+    std::fs::write(&file, Value::from(steps.clone()).to_string()).unwrap();
+    let python_says: Vec<Value> =
+        serde_json::from_str(&side(&["run", a.to_str().unwrap(), file.to_str().unwrap()])).unwrap();
+    let w = window(&b);
+    let (writer, task) = Writer::open(&b, WriterConfig::default()).unwrap();
+    let rust_says: Vec<Value> = steps.iter().map(|s| rust_answer(&writer, &w, s)).collect();
+    drop(writer);
+    task.join();
+    assert_eq!(python_says.len(), rust_says.len());
+    let mut wrong = Vec::new();
+    for (i, (p, r)) in python_says.iter().zip(&rust_says).enumerate() {
+        println!(
+            "step {i} {} {}: {}",
+            steps[i]["op"],
+            steps[i]["args"],
+            p["body"]["error"].as_str().map_or(format!("{}", p["status"]), |e| e.chars().take(100).collect())
+        );
+        if p != r {
+            println!("  PYTHON {p}\n  RUST   {r}");
+            wrong.push(i);
+        }
+    }
+    assert!(wrong.is_empty(), "steps that differ: {wrong:?}");
+    same_rows(&a, &b);
+}
+
+/// What the fills leave to Python forwards, with nothing written: an inner conversation key (`op`),
+/// and arguments Python's `str()`/`list()`/equality would read its own way.
+#[test]
+fn what_the_fills_leave_to_python_forwards_with_nothing_written() {
+    let (base, ids) = seeded("fills-forward");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let f = |k: &str| ids["fills"][k].as_str().unwrap().to_owned();
+    let plain = grant(&s("coach"), "E-plain", Some(&s("plain")), &s("c1"));
+    let set = f("plan_set");
+    let cases = [
+        ("answer", json!({"set": set, "field": "when", "value": "x", "op": "k", "op_key": "x5"})),
+        ("answer", json!({"set": set, "row": {"who": "x"}, "op": "k"})),
+        ("answer", json!({"set": set, "field": "when", "value": "x", "replaces": [1]})),
+        ("answer", json!({"set": set, "field": "when", "value": "x", "replaces": {"a": 1}})),
+        ("answer", json!({"post": f("plan"), "block": "plan", "part": "0", "field": "when", "value": "x"})),
+        ("timer", json!({"post": f("timer"), "block": "focus", "action": "stop", "op": "k"})),
+        ("timer", json!({"about": ["x"]})),
+    ];
+    let before = rows(&base);
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    for (i, (op, args)) in cases.iter().enumerate() {
+        let step = json!({"grant": plain, "op": op, "args": args, "at": T0,
+                          "ids": (0..20).map(|n| format!("x{i}-{n}")).collect::<Vec<_>>()});
+        let got = rust_answer(&writer, &w, &step);
+        assert!(got.get("forwarded").is_some(), "case {i} forwards: {got}");
+        println!("case {i}: {}", got["forwarded"]);
+    }
+    drop(writer);
+    task.join();
+    assert_eq!(rows(&base), before, "nothing written");
+}
+
+#[test]
+fn concurrent_answers_of_one_key_are_recorded_once() {
+    sixteen_at_once(
+        "fills-sixteen",
+        |ids| {
+            let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+            let set = ids["fills"]["plan_set"].as_str().unwrap().to_owned();
+            (
+                grant(&s("coach"), "E-plain", Some(&s("plain")), &s("c1")),
+                json!({"set": set, "field": "ok", "value": true, "op_key": "sixteen"}),
+            )
+        },
+        "answer",
+        "answer-recorded",
+    );
+}
+
+#[test]
+fn concurrent_marks_of_one_key_are_recorded_once() {
+    sixteen_at_once(
+        "fills-sixteen-marks",
+        |ids| {
+            let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+            let f = |k: &str| ids["fills"][k].as_str().unwrap().to_owned();
+            (
+                grant(&s("coach"), "E-tm", Some(&f("directed")), &s("c1")),
+                json!({"post": f("timer"), "block": "focus", "action": "box-end", "op_key": "sixteen"}),
+            )
+        },
+        "timer",
+        "timer-marked",
+    );
+}
+
+/// The fills read the block's post, its sets and their members, and the request's own acts: none
+/// of it grows with unrelated history, so neither does what each costs. (`time_spent` reads every
+/// timer set, as Python's `entries_of_kind` does; unrelated Turns add none.)
+#[test]
+fn fills_cost_is_independent_of_tenfold_unrelated_history() {
+    let (base, ids) = seeded("fills-tenfold");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let f = |k: &str| ids["fills"][k].as_str().unwrap().to_owned();
+    let c1 = s("c1");
+    let plain = grant(&s("coach"), "E-plain", Some(&s("plain")), &c1);
+    let tm = grant(&s("coach"), "E-tm", Some(&f("directed")), &c1);
+    let probes = [
+        (plain.clone(), "answer", json!({"post": f("plan"), "block": "plan", "field": "when", "value": "x", "op_key": "t1"})),
+        (plain.clone(), "answer", json!({"set": s("cutover"), "field": "when", "value": "22:00", "words": f("owner_words"),
+                                         "passage": {"start": 6, "end": 11, "expected_excerpt": "22:00"}, "op_key": "t2"})),
+        (plain.clone(), "timer", json!({"post": f("timer"), "block": "focus", "tz": "Europe/Paris"})),
+        (plain.clone(), "timer", json!({"about": c1})),
+        (tm, "timer", json!({"post": f("timer"), "block": "focus", "action": "box-end", "op_key": "t3"})),
+    ];
+    let small_root = base.with_file_name("fills-small");
+    let large_root = base.with_file_name("fills-large");
+    copy(&base, &small_root);
+    copy(&base, &large_root);
+    let run = |root: &Path| {
+        let w = window(root);
+        let (writer, task) = Writer::open(root, WriterConfig::default()).unwrap();
+        let mut out = Vec::new();
+        for (i, (g, op, args)) in probes.iter().enumerate() {
+            let step = json!({"grant": g, "op": op, "args": args, "at": T0,
+                              "ids": (0..12).map(|n| format!("tf{i}-{n}")).collect::<Vec<_>>()});
+            let started = Instant::now();
+            let answer = rust_answer(&writer, &w, &step);
+            out.push((answer, started.elapsed()));
+        }
+        drop(writer);
+        task.join();
+        out
+    };
+    let before = run(&small_root);
+    let grown = grow_unrelated(&large_root, 2_000);
+    assert_eq!(grown["turns"], 2_000);
+    let after = run(&large_root);
+    for (i, ((a, small), (b, large))) in before.iter().zip(&after).enumerate() {
+        assert_eq!(a["status"], 200, "probe {i}: {a}");
+        assert_eq!(a, b, "probe {i}: unrelated history cannot change what the fills answer");
+        eprintln!("fills probe {i} over +{} unrelated Turns: {small:?} -> {large:?}", grown["turns"]);
+        assert!(
+            *large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+            "tenfold unrelated-history guard, probe {i}: {small:?} -> {large:?}"
+        );
+    }
 }
 
 /// SECVERIFY (area 2, authority at the native door). `propose_material` is an organising

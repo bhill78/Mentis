@@ -714,6 +714,21 @@ pub fn of_posted_text(
     bundle: &mentis_extract::Bundle,
     scope: &mut dyn ReadScope,
 ) -> Result<Py, OpError> {
+    let got = match posted_check(text, window, bundle)? {
+        Ok(got) => got,
+        Err(unchecked) => return Ok(unchecked),
+    };
+    noted(with_about_in(got, scope)?)
+}
+
+/// `check(text)` of one posted text, before `about_unresolved`: `Ok` the checked report (the
+/// engine's fields less `types`, then `renderer`), `Err` the unchecked one with its posted `note`
+/// (what `of_turn` answers for it, `about_unresolved` leaving it as it is).
+fn posted_check(
+    text: &str,
+    window: &Window,
+    bundle: &mentis_extract::Bundle,
+) -> Result<Result<Py, Py>, OpError> {
     if text.contains('\0') {
         return Err(python_says(
             "a NUL, which only Python's engine can say what it does with",
@@ -723,11 +738,11 @@ pub fn of_posted_text(
     if length > MAX_CHARS {
         let why = format!("the text is {length} characters; the check reads at most {MAX_CHARS}");
         let words = format!("Posted as written. Its Markdown was NOT checked for rendering: {why}");
-        return Ok(dict([
+        return Ok(Err(dict([
             ("checked", Py::Bool(false)),
             ("why_not", Py::Str(why)),
             ("note", Py::Str(words)),
-        ]));
+        ])));
     }
     let answer = window
         .engines
@@ -745,11 +760,85 @@ pub fn of_posted_text(
         }
     }
     got.set("renderer", renderer(window, bundle)?);
-    let mut got = with_about_in(got, scope)?;
+    Ok(Ok(got))
+}
+
+/// `said(report)` as the posted Turn's `note`, where there is anything to say.
+fn noted(mut got: Py) -> Result<Py, OpError> {
     if let Some(words) = said_as(&got, true) {
         got.set("note", Py::Str(words));
     }
     Ok(got)
+}
+
+/// `render_check.of_turn` of a written Turn whose text parts are `texts`, each `(its index among
+/// the Turn's parts, its text)` in order (`check_parts`). One text is [`of_posted_text`]. Several
+/// are each checked on their own, and their counts summed; each problem and `about` row says its
+/// part, first; the first text not checked is the answer, as it is. Then `about_unresolved` read
+/// through `scope`, and the posted `note`. A Turn with no text is checked, and nothing is found.
+pub fn of_posted_texts(
+    texts: &[(usize, &str)],
+    window: &Window,
+    bundle: &mentis_extract::Bundle,
+    scope: &mut dyn ReadScope,
+) -> Result<Py, OpError> {
+    match texts {
+        // `check_parts` is None, and `of_turn` says it was checked and found nothing.
+        [] => {
+            return Ok(dict([
+                ("checked", Py::Bool(true)),
+                ("blocks", Py::int(0)),
+                ("errors", Py::int(0)),
+                ("warnings", Py::int(0)),
+                ("problems", Py::List(Vec::new())),
+            ]));
+        }
+        [(_, text)] => return of_posted_text(text, window, bundle, scope),
+        _ => {}
+    }
+    let count = |report: &Py, name: &str| -> Result<i128, OpError> {
+        digits(report.get(name))
+            .parse::<i128>()
+            .map_err(|_| python_says("a count past what this holds"))
+    };
+    let mut out = dict([
+        ("checked", Py::Bool(true)),
+        ("blocks", Py::int(0)),
+        ("errors", Py::int(0)),
+        ("warnings", Py::int(0)),
+        ("problems", Py::List(Vec::new())),
+    ]);
+    let mut problems: Vec<Py> = Vec::new();
+    let mut about: Option<Vec<Py>> = None;
+    for (i, text) in texts {
+        let got = match posted_check(text, window, bundle)? {
+            Ok(got) => got,
+            Err(unchecked) => return Ok(unchecked),
+        };
+        out.set(
+            "renderer",
+            got.get("renderer").cloned().unwrap_or(Py::None),
+        );
+        for name in ["blocks", "errors", "warnings"] {
+            let sum = count(&out, name)? + count(&got, name)?;
+            out.set(name, Py::int(sum));
+        }
+        let of_part = |row: &Py| -> Py {
+            let mut with = dict([("part", Py::int(*i))]);
+            if let Py::Dict(fields) = row {
+                for (name, value) in fields {
+                    with.set(name, value.clone());
+                }
+            }
+            with
+        };
+        problems.extend(got.get("problems").and_then(Py::as_list).unwrap_or(&[]).iter().map(of_part));
+        out.set("problems", Py::List(problems.clone()));
+        let rows = about.get_or_insert_with(Vec::new);
+        rows.extend(got.get("about").and_then(Py::as_list).unwrap_or(&[]).iter().map(of_part));
+        out.set("about", Py::List(rows.clone()));
+    }
+    noted(with_about_in(out, scope)?)
 }
 
 // -- the reply a run's end writes -------------------------------------------------------------
@@ -853,28 +942,53 @@ fn choice_message(kind: &str, options: usize, asked: Option<&str>) -> (String, &
 /// `render_check.with_choices` of a posted Turn of one text part: a warning for each choice
 /// written into it, when the run raised no decision (`raised`) or Mentis asked it (`asked`).
 pub fn with_choices(report: Py, text: &str, raised: bool, asked: Option<&str>) -> Py {
-    choices_said(report, text, raised, asked, true)
+    choices_said(report, &[(None, text)], raised, asked, true)
+}
+
+/// [`with_choices`] of a written Turn's text parts as `texts_of_turn` gives them: `(its index
+/// among the Turn's parts, its text)`; the index is said, first, on each problem only where the
+/// Turn has several texts.
+pub fn with_choices_of_parts(
+    report: Py,
+    texts: &[(usize, &str)],
+    raised: bool,
+    asked: Option<&str>,
+) -> Py {
+    let several = texts.len() > 1;
+    let texts: Vec<(Option<usize>, &str)> = texts
+        .iter()
+        .map(|(i, text)| (several.then_some(*i), *text))
+        .collect();
+    choices_said(report, &texts, raised, asked, true)
 }
 
 /// `with_choices(..., posted=)`: `posted` false is a dry run, where nothing was delivered.
 fn choices_said(
     mut report: Py,
-    text: &str,
+    texts: &[(Option<usize>, &str)],
     raised: bool,
     asked: Option<&str>,
     posted: bool,
 ) -> Py {
-    let Ok(found) = crate::choices::find(text) else {
-        return report;
-    };
+    let mut found = Vec::new();
+    for (i, text) in texts {
+        let Ok(choices) = crate::choices::find(text) else {
+            return report;
+        };
+        found.extend(choices.into_iter().map(|choice| (*i, choice)));
+    }
     if found.is_empty() || (asked.is_none() && raised) {
         return report;
     }
     let problems: Vec<Py> = found
         .iter()
-        .map(|choice| {
+        .map(|(i, choice)| {
             let (message, fix) = choice_message(choice.kind, choice.items.len(), asked);
-            let mut problem = dict([
+            let mut problem = match i {
+                Some(i) => dict([("part", Py::int(*i))]),
+                None => dict([]),
+            };
+            for (name, value) in [
                 ("block", Py::str("prose")),
                 ("type", Py::str("choice")),
                 ("line", Py::int(choice.line)),
@@ -883,7 +997,9 @@ fn choices_said(
                 ("message", Py::Str(message)),
                 ("fix", Py::str(fix)),
                 ("from", Py::str("decision-check")),
-            ]);
+            ] {
+                problem.set(name, value);
+            }
             if let Some(form) = asked {
                 problem.set("asked_as", Py::str(form));
             }
@@ -931,7 +1047,7 @@ fn choices_said(
 
 /// `render_check.raised_decision`: whether the run has asked the owner for a decision.
 const RAISED_DECISION: &str = "SELECT 1 FROM operational WHERE execution = ?1 \
-     AND act = 'decision-requested' LIMIT 1";
+     AND +act = 'decision-requested' LIMIT 1";
 
 /// This module's own reads of the record, for the plan guard.
 pub const STATEMENTS: [&str; 1] = [RAISED_DECISION];
@@ -990,7 +1106,7 @@ pub fn check_rendering(
             raised = true;
             Ok(Flow::Stop)
         })?;
-    Ok(choices_said(report, text, raised, None, false))
+    Ok(choices_said(report, &[(None, text)], raised, None, false))
 }
 
 #[cfg(test)]

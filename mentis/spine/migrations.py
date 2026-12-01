@@ -870,9 +870,139 @@ ENTRY_FTS_UPKEEP = Migration(
                "searchable word changes"),
     apply=_entry_fts_upkeep)
 
+# 0007-recall-index. `recall` orders what a question matches by how rare each of
+# its words is among ALL propositional material and by the median statement
+# length (`conversation/knowledge.py`). Python counts both by reading every such
+# entry for every question. These tables keep them: one index row per node entry
+# that states something (a non-blank `text`), holding the words the question is
+# matched against, and a histogram of their lengths by Kind. Which Kinds state
+# something is asked of the vocabulary when the question is, never here. Triggers
+# keep them in whichever writer's transaction appends or erases the entry, so an
+# older release writing this Brain keeps them too.
+#
+# `words` is `(text + " " + limits).lower()` as far as a question can tell: a
+# question's words are ASCII, SQLite's `lower` folds ASCII, and the only two
+# other characters Python lowers to ASCII (U+0130, U+212A) are replaced first.
+# U+0130 lowers to two characters, so the length is Python's too. A body SQL
+# cannot judge (not strict JSON, or holding a NUL) gets a row with no length and
+# is read whole by the reader.
+#
+# ERASURE: the index holds words, so the erasure trigger removes the row AND
+# merges the index in the same transaction. A release that predates this step
+# erases without knowing the index exists; the trigger is what keeps the erased
+# words out of it.
+_RECALL_SPACE = ("char(9,10,11,12,13,28,29,30,31,32,133,160,5760,8192,8193,"
+                 "8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,"
+                 "8287,12288)")
+_RECALL_NODE = ("{row}.family = 'entry' AND {row}.link_relation IS NULL "
+                "AND {row}.def_name IS NOT NULL")
+_RECALL_ODD = ("(NOT json_valid({row}.body) "
+               "OR instr({row}.body, '\\u0000') > 0)")
+_RECALL_STATES = (
+    "CASE WHEN NOT json_valid({row}.body) "
+    "OR instr({row}.body, '\\u0000') > 0 THEN 0 "
+    "WHEN json_type({row}.body, '$.text') IS NOT 'text' THEN 0 "
+    "ELSE trim(json_extract({row}.body, '$.text'), " + _RECALL_SPACE
+    + ") <> '' END")
+_RECALL_WORDS = (
+    "lower(replace(replace(json_extract({row}.body, '$.text') || ' ' || "
+    "CASE WHEN json_type({row}.body, '$.limits') IS NOT 'text' THEN '' "
+    "WHEN trim(json_extract({row}.body, '$.limits'), " + _RECALL_SPACE
+    + ") = '' THEN '' ELSE json_extract({row}.body, '$.limits') END, "
+    "char(304), 'i' || char(775)), char(8490), 'k'))")
+
+_RECALL_TABLES = (
+    """CREATE TABLE recall_entry (
+    seq INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL,
+    length INTEGER
+)""",
+    """CREATE TABLE recall_length (
+    kind TEXT NOT NULL,
+    length INTEGER NOT NULL,
+    entries INTEGER NOT NULL,
+    PRIMARY KEY (kind, length)
+) WITHOUT ROWID""",
+    """CREATE VIRTUAL TABLE recall_words USING fts5(
+    words, tokenize = 'trigram case_sensitive 1'
+)""",
+    "CREATE INDEX idx_recall_entry_unmeasured ON recall_entry(kind, seq) "
+    "WHERE length IS NULL",
+)
+
+_RECALL_BACKFILL = (
+    "INSERT INTO recall_words(rowid, words) SELECT e.seq, "
+    + _RECALL_WORDS.format(row="e") + " FROM entry e WHERE "
+    + _RECALL_NODE.format(row="e") + " AND "
+    + _RECALL_STATES.format(row="e") + " ORDER BY e.seq",
+    "INSERT INTO recall_entry(seq, kind, length) "
+    "SELECT e.seq, e.def_name, length(w.words) "
+    "FROM recall_words w CROSS JOIN entry e ON e.seq = w.rowid",
+    "INSERT INTO recall_entry(seq, kind, length) "
+    "SELECT e.seq, e.def_name, NULL FROM entry e WHERE "
+    + _RECALL_NODE.format(row="e") + " AND "
+    + _RECALL_ODD.format(row="e"),
+    "INSERT INTO recall_length(kind, length, entries) "
+    "SELECT kind, length, COUNT(*) FROM recall_entry "
+    "WHERE length IS NOT NULL GROUP BY kind, length",
+    "INSERT INTO recall_words(recall_words) VALUES('optimize')",
+)
+
+_RECALL_TRIGGERS = (
+    "CREATE TRIGGER recall_insert AFTER INSERT ON entry WHEN "
+    + _RECALL_NODE.format(row="NEW") + """ BEGIN
+    INSERT INTO recall_words(rowid, words) SELECT NEW.seq, """
+    + _RECALL_WORDS.format(row="NEW") + """
+     WHERE """ + _RECALL_STATES.format(row="NEW") + """;
+    INSERT INTO recall_entry(seq, kind, length)
+    SELECT NEW.seq, NEW.def_name, length(words) FROM recall_words
+     WHERE rowid = NEW.seq;
+    INSERT INTO recall_entry(seq, kind, length)
+    SELECT NEW.seq, NEW.def_name, NULL
+     WHERE """ + _RECALL_ODD.format(row="NEW") + """;
+    INSERT INTO recall_length(kind, length, entries)
+    SELECT kind, length, 1 FROM recall_entry
+     WHERE seq = NEW.seq AND length IS NOT NULL
+    ON CONFLICT(kind, length) DO UPDATE SET entries = entries + 1;
+END""",
+    """CREATE TRIGGER recall_erasure AFTER UPDATE OF body ON entry
+WHEN EXISTS (SELECT 1 FROM recall_entry WHERE seq = NEW.seq) BEGIN
+    UPDATE recall_length SET entries = entries - 1
+     WHERE (kind, length) = (
+            SELECT kind, length FROM recall_entry WHERE seq = NEW.seq);
+    DELETE FROM recall_length
+     WHERE (kind, length) = (
+            SELECT kind, length FROM recall_entry WHERE seq = NEW.seq)
+       AND entries <= 0;
+    DELETE FROM recall_words WHERE rowid = NEW.seq;
+    DELETE FROM recall_entry WHERE seq = NEW.seq;
+    INSERT INTO recall_words(recall_words) VALUES('optimize');
+END""",
+)
+_RECALL_INDEX = _RECALL_TABLES + _RECALL_BACKFILL + _RECALL_TRIGGERS
+
+
+def _recall_index(ctx: "MigrationContext") -> None:
+    for stmt in _RECALL_INDEX:
+        ctx.execute(stmt)
+
+
+RECALL_INDEX = Migration(
+    id="0007-recall-index", from_version=6, to_version=7,
+    kind="additive", min_reader=2, statements=_RECALL_INDEX,
+    procedure=("create the recall index: a trigram FTS5 table of the lowered "
+               "statement words of every node entry with a non-blank text, "
+               "their lengths by entry and as a histogram by Kind; fill them "
+               "from the record; create triggers that index every append and "
+               "remove and merge away an erased entry's words, in the record "
+               "writer's transaction. No record row, rule or search result "
+               "changes"),
+    apply=_recall_index)
+
 #: THE ordered list. One per version, contiguous from 0. There is no other.
 MIGRATIONS: tuple[Migration, ...] = (
-    ADOPT, ERASURE, ACT_INDEX, ENTRY_FTS, ENTRY_FTS_PLAN, ENTRY_FTS_UPKEEP)
+    ADOPT, ERASURE, ACT_INDEX, ENTRY_FTS, ENTRY_FTS_PLAN, ENTRY_FTS_UPKEEP,
+    RECALL_INDEX)
 
 
 def migrations() -> tuple[Migration, ...]:
@@ -903,6 +1033,7 @@ PROTECTED_TRIGGERS = tuple(sorted(
 ERASURE_TRIGGERS = ("erasure_attested", "erasure_no_delete",
                     "erasure_no_replace", "erasure_no_update")
 FTS_TRIGGERS = ("entry_fts_insert", "entry_fts_erasure")
+RECALL_TRIGGERS = ("recall_erasure", "recall_insert")
 
 
 def required_triggers(ledger) -> tuple:
@@ -910,7 +1041,8 @@ def required_triggers(ledger) -> tuple:
     ids = {r["id"] for r in (ledger or ())}
     return (PROTECTED_TRIGGERS
             + (ERASURE_TRIGGERS if ERASURE.id in ids else ())
-            + (FTS_TRIGGERS if ENTRY_FTS.id in ids else ()))
+            + (FTS_TRIGGERS if ENTRY_FTS.id in ids else ())
+            + (RECALL_TRIGGERS if RECALL_INDEX.id in ids else ()))
 
 
 # -- derived indexes ------------------------------------------------------------

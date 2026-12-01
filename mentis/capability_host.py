@@ -5,7 +5,8 @@ one JSON request from stdin, writes one JSON answer to stdout, and exits.  A
 package may omit this module (and Python itself); the Rust caller then reports
 only the requested capability unavailable.
 
-Protocol version 1 provides ``pdf-text`` and the public-network
+Protocol version 1 provides ``pdf-text``, ``source-web-check`` (a public-web
+scope's options checked without a fetch) and the public-network
 ``source-web-survey``. The latter reuses the existing bounded web/feed/search
 connectors, receives their complete scope explicitly, and returns custody
 bytes with each observation. It owns no Brain, binding, declaration, plan or
@@ -97,6 +98,53 @@ def _source_web_survey(request) -> dict:
                          "mentis": "same terms as the installed Mentis release"},
             "network": "bounded public HTTPS; no credentials",
         })
+
+
+def _source_web_check(request) -> dict:
+    """Check one public-web scope's options without fetching anything.
+
+    The same two checks the registry's `write_source` path makes, in its order:
+    the descriptor's field names and types, then the connector's own
+    `checked_options` over `base`, the options in force.  A refusal says which
+    of the two made it, so the caller keeps their order around its own pattern
+    checks.
+    """
+    capability = "source-web-check"
+    if set(request) != {"version", "capability", "connector", "options", "base"}:
+        return _answer(capability=capability, state="protocol-error",
+                       why="source-web-check takes connector, options and base")
+    connector = request.get("connector")
+    options = request.get("options")
+    base = request.get("base")
+    if connector not in WEB_SURVEY_CONNECTORS:
+        return _unavailable(capability,
+                            f"the optional host does not provide {connector!r}")
+    if not (base is None or isinstance(base, dict)):
+        return _answer(capability=capability, state="protocol-error",
+                       why="base is an object or null")
+    stage = "fields"
+    try:
+        from mentis.sources import registry
+        if options is not None:
+            registry._options(connector, options)
+        stage = "connector"
+        if connector == "web":
+            from mentis.sources import webpages as implementation
+        else:
+            from mentis.sources import feeds
+            implementation = feeds.RSS if connector == "rss-atom" else feeds.SEARCH
+        checked = implementation.checked_options(options, base=base)
+    except (ImportError, OSError) as exc:
+        return _unavailable(capability, f"{type(exc).__name__}: {exc}")
+    except Exception as exc:
+        from mentis.sources import Refused
+        if isinstance(exc, Refused):
+            return _answer(capability=capability, state="available",
+                           connector=connector, outcome="refused", stage=stage,
+                           why=str(exc)[:4000])
+        return _unavailable(capability, f"{type(exc).__name__}: {str(exc)[:1000]}")
+    return _answer(capability=capability, state="available",
+                   connector=connector, outcome="checked", options=checked)
 
 
 def _source_local_survey(request) -> dict:
@@ -257,6 +305,8 @@ def run(request) -> dict:
     capability = request.get("capability")
     if capability == "source-web-survey":
         return _source_web_survey(request)
+    if capability == "source-web-check":
+        return _source_web_check(request)
     if capability == "source-local-survey":
         return _source_local_survey(request)
     if capability == "source-git-check":

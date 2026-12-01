@@ -5,6 +5,7 @@
 //! mirror reason and never serves one. The two 403s here are the words Python would give for a grant
 //! the mirror holds.
 
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use mentis_ops::rules::permitted as rules;
@@ -25,6 +26,8 @@ use super::{Shared, say};
 use crate::artifacts;
 use crate::leases;
 use crate::object_worker_reads;
+use crate::source_reads;
+use crate::source_write;
 use crate::turns;
 use crate::orient;
 use crate::workspace_objects;
@@ -132,6 +135,8 @@ fn asked(head: &Head, shared: &Shared, body: &[u8]) -> Result<Asked, &'static st
         Some(Value::String(op))
             if MOVED.contains(&op.as_str())
                 || object_worker_reads::MOVED.contains(&op.as_str())
+                || source_reads::MOVED.contains(&op.as_str())
+                || (op == source_write::OP && shared.writes(source_write::FAMILY))
                 || orient::MOVED.contains(&op.as_str())
                 || (leases::MOVED.contains(&op.as_str()) && shared.writes("leases"))
                 || ((artifacts::MOVED.contains(&op.as_str())
@@ -271,6 +276,7 @@ pub(super) async fn answer(
         if allowed.contains(&op.as_str())
             && !MAGNET_NATIVE.contains(&op.as_str())
             && !turns::MAGNET_SERVED.contains(&op.as_str())
+            && !artifacts::MAGNET_SERVED.contains(&op.as_str())
         {
             return Door::Forward("a Magnet scope Python confines");
         }
@@ -283,8 +289,10 @@ pub(super) async fn answer(
     }
     // Quick Ask's grant is mirrored for its `read_artifact` only: its other reads note deleted
     // material for the banner, in Python's memory.
+    // `write_source` is refused natively, in Python's words: a Quick Ask never holds it.
     if granted.grant().scope == rules::TRANSIENT_SCOPE
         && !(op == "read_artifact" && shared.writes("artifacts"))
+        && op != source_write::OP
     {
         return Door::Forward("transient scope");
     }
@@ -297,6 +305,7 @@ pub(super) async fn answer(
             || (leases::MOVED.contains(&op.as_str())
                 && op != "resources"
                 && shared.writes("leases"))
+            || op == source_write::OP
             || turn_writes(shared, &op));
     if writes && granted.of_this_brain() {
         if let Err(why) = check_grant(&granted, shared) {
@@ -313,10 +322,12 @@ pub(super) async fn answer(
             Some(&granted.grant().scope),
             granted.grant().operations.as_deref(),
         );
-        // (A Magnet exchange's write is confined in its own job, inside its op key: `turns`.)
+        // (A Magnet exchange's write is confined in its own job, inside its op key: `turns`,
+        // `artifacts`.)
         let confined = if magnet
             && allowed.contains(&op.as_str())
             && !turns::MAGNET_SERVED.contains(&op.as_str())
+            && !artifacts::MAGNET_SERVED.contains(&op.as_str())
         {
             match magnet_confined(&op, &args, &granted, shared).await {
                 Ok(refused) => refused,
@@ -331,6 +342,12 @@ pub(super) async fn answer(
             (403, rules::not_permitted_body(&op, Some(&granted.grant().scope), &allowed))
         } else if allowed.contains(&op.as_str()) && artifacts::MOVED.contains(&op.as_str()) {
             match artifact_answer(&op, &args, &granted, shared).await {
+                Ok(answered) => answered,
+                Err(why) => return forward_or_busy(why),
+            }
+        } else if op == source_write::OP {
+            // The owner's later word may widen or narrow it, so the job asks the record.
+            match source_answer(&args, &granted, shared).await {
                 Ok(answered) => answered,
                 Err(why) => return forward_or_busy(why),
             }
@@ -383,6 +400,26 @@ pub(super) async fn answer(
                     return Door::Forward("not owned");
                 }
             }
+        } else if allowed.contains(&op.as_str()) && source_reads::MOVED.contains(&op.as_str()) {
+            let record = shared.context.record.clone();
+            let window = shared.context.window.clone();
+            let patience = shared.flights.lanes().read_patience(super::lanes::Lane::Agent);
+            let read = tokio::task::spawn_blocking(move || {
+                crate::pressure::within(patience, || {
+                    source_reads::read(&op, &args, &*record, &window)
+                })
+            })
+            .await;
+            match read {
+                Ok(Read::Body(body)) => (200, String::from_utf8_lossy(&body).into_owned()),
+                Ok(Read::NotOwned) => return Door::Forward("not owned"),
+                Ok(Read::Unavailable) => return Door::Forward("record unreadable"),
+                Ok(Read::Busy) => return Door::Busy(READ_BUSY),
+                Err(panicked) => {
+                    say(&format!("worker read panicked: {panicked}"));
+                    return Door::Forward("not owned");
+                }
+            }
         } else if allowed.contains(&op.as_str()) && object_worker_reads::MOVED.contains(&op.as_str()) {
             let record = shared.context.record.clone();
             let window = shared.context.window.clone();
@@ -405,6 +442,29 @@ pub(super) async fn answer(
                     object_worker_reads::read_kept(
                         &op, &args, &*record, &window, &identity, &conversation_work,
                     )
+                })
+            })
+            .await;
+            match read {
+                Ok(Read::Body(body)) => (200, String::from_utf8_lossy(&body).into_owned()),
+                Ok(Read::NotOwned) => return Door::Forward("not owned"),
+                Ok(Read::Unavailable) => return Door::Forward("record unreadable"),
+                Ok(Read::Busy) => return Door::Busy(READ_BUSY),
+                Err(panicked) => {
+                    say(&format!("worker read panicked: {panicked}"));
+                    return Door::Forward("not owned");
+                }
+            }
+        } else if allowed.contains(&op.as_str()) && op == "work_overview" {
+            // FROM THE KEPT MODEL (`mentis_ops::current_work`), as Python answers it from its own;
+            // a model that is not current, or an item Python words, forwards
+            let record = shared.context.record.clone();
+            let kept = shared.context.current_work.clone();
+            let root = shared.context.brain.clone();
+            let patience = shared.flights.lanes().read_patience(super::lanes::Lane::Agent);
+            let read = tokio::task::spawn_blocking(move || {
+                crate::pressure::within(patience, || {
+                    crate::work_overview_op::read(&args, &*record, &kept, &root)
                 })
             })
             .await;
@@ -678,8 +738,10 @@ async fn artifact_answer(
 ) -> Result<(u16, String), &'static str> {
     let identity = granted.grant().identity.clone().ok_or("no identity mirrored")?;
     let quick = granted.grant().scope == rules::TRANSIENT_SCOPE;
-    let magnet_read = op == "read_artifact" && rules::magnet_kind(&granted.grant().scope).is_some();
-    if !(quick || magnet_read || matches!(granted.grant().scope.as_str(), "worker" | "organising")) {
+    // A Magnet-scoped grant's `read_artifact` was confined at the door; its `return_artifact` is
+    // confined in the job, inside its key.
+    let magnet = rules::magnet_kind(&granted.grant().scope).is_some();
+    if !(quick || magnet || matches!(granted.grant().scope.as_str(), "worker" | "organising")) {
         return Err("a scope whose reach is Python's");
     }
     if !quick && identity.participant.as_deref().is_none_or(str::is_empty) {
@@ -907,6 +969,102 @@ async fn turn_answer(
         })
     });
     job_answered(ran, "Turn")
+}
+
+/// `write_source` ([`source_write`]): admitted in one writer job that writes nothing, prepared
+/// outside the writer (the optional host's check or survey), and recorded in a second job under
+/// the operation key. A call whose key is already being answered is told Mentis is busy, and so
+/// is one whose grant stopped standing while it fetched: nothing of either is written.
+async fn source_answer(
+    args: &Map<String, Value>,
+    granted: &DoorGrant,
+    shared: &Shared,
+) -> Result<(u16, String), &'static str> {
+    let identity = granted.grant().identity.clone().ok_or("no identity mirrored")?;
+    let Some(parsed) = mentis_ops::pyjson::loads(&Value::Object(args.clone()).to_string()) else {
+        return Err("arguments pyjson can't hold");
+    };
+    let writer = shared.writer().ok_or("no writer")?;
+    let grant = artifacts::Grant {
+        scope: granted.grant().scope.clone(),
+        participant: identity.participant,
+        execution: identity.instance,
+        runtime: identity.runtime,
+        expectation: identity.expectation,
+        conversation: identity.conversation,
+        delivered: granted.grant().delivered.clone(),
+        operations: granted.grant().operations.clone(),
+        run: identity.run.clone(),
+        persona: identity.persona.clone(),
+        host: identity.host.clone(),
+    };
+    let Some(_flight) = source_write::InFlight::enter(&shared.source_writes, &grant, &parsed)
+    else {
+        return Err(WRITER_BUSY);
+    };
+    let root = shared.mirror.brain().to_path_buf();
+    let record = shared.context.record.clone();
+    let plans = shared.source_plans.clone();
+    let now = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0.0, |since| since.as_secs_f64())
+    };
+
+    let (first, job_grant, job_args, job_root) =
+        (writer.clone(), grant.clone(), parsed.clone(), root.clone());
+    let admitted = tokio::task::spawn_blocking(move || {
+        first.run(move |tx| {
+            let mut next = new_id;
+            let mut world = source_write::World { now: now(), new_id: &mut next };
+            source_write::admit(tx, &job_root, &job_grant, &job_args, &mut world)
+        })
+    })
+    .await;
+    match admitted {
+        Ok(Ok(source_write::Admitted::Proceed)) => {}
+        Ok(Ok(source_write::Admitted::Answered(answer))) => {
+            return Ok((answer.status, answer.body.dumps()));
+        }
+        Ok(Err(error)) => return job_answered(Ok(Err(error)), "Source"),
+        Err(panicked) => return job_answered(Err(panicked), "Source"),
+    }
+
+    let (read_plans, read_args, read_root) = (plans.clone(), parsed.clone(), root.clone());
+    let prepared = tokio::task::spawn_blocking(move || {
+        source_write::prepare(&*record, &read_root, &read_plans, now(), &read_args)
+    })
+    .await;
+    let prepared = match prepared {
+        Ok(Ok(prepared)) => prepared,
+        Ok(Err(refused)) => return Ok((refused.status, refused.body.dumps())),
+        Err(panicked) => {
+            say(&format!("a Source step panicked: {panicked}"));
+            return Err("the Source step panicked");
+        }
+    };
+    // A survey can take minutes: the grant is asked again before anything is written.
+    check_grant(granted, shared)?;
+    let ran = tokio::task::spawn_blocking(move || {
+        let job = Arc::new(prepared);
+        let recording = job.clone();
+        let ran = writer.run(move |tx| {
+            let mut next = new_id;
+            let mut world = source_write::World { now: now(), new_id: &mut next };
+            source_write::commit(tx, &root, &grant, &parsed, &recording, &mut world)
+        });
+        match ran {
+            Ok(answer) => {
+                if answer.status == 200 {
+                    source_write::finish(&plans, &job);
+                }
+                Ok(answer)
+            }
+            Err(error) => source_write::refusal(error),
+        }
+    })
+    .await;
+    job_answered(ran, "Source")
 }
 
 /// `_new_id(prefix)`: the prefix, `-` and 12 hex digits, from the process's OS-seeded hasher keys.

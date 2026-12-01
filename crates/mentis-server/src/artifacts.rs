@@ -39,6 +39,10 @@ use crate::leases::{Answer, Forward, is_py_space, plain_refusal, structured};
 /// The ops this answers.
 pub const MOVED: [&str; 2] = ["read_artifact", "return_artifact"];
 
+/// The write of a Magnet's one exchange (`scope.EXCHANGE_WRITES`) this module answers for a
+/// Magnet-scoped grant too, confined first inside its op key (`magnet_scope::decide`).
+pub const MAGNET_SERVED: [&str; 1] = ["return_artifact"];
+
 const RETURNED: &str = "artifact-returned";
 const SUBMITTED: &str = "artifact-submitted";
 const SUPPLIED: &str = "artifact-supplied";
@@ -336,10 +340,112 @@ pub(crate) struct Now {
     pub(crate) current: String,
 }
 
+/// Where a [`Rec`] reads: the writer's own transaction (a job, which may also append), or a read
+/// scope beside the writer (`mentis_ops::current_work`'s projection, which never writes). Every
+/// reader method reads through [`Source::query`]; only a job's writes reach the transaction, through
+/// `Deref`, and a reading `Rec` that tried to write would be a defect: it panics rather than write.
+pub(crate) enum Source<'t, 's> {
+    Write(&'t mut Txn<'s>),
+    Read(&'t mut dyn ReadScope),
+}
+
+impl<'s> Source<'_, 's> {
+    /// A read: inside the transaction, seeing its own appends, or at the scope's position.
+    pub(crate) fn query(
+        &mut self,
+        sql: &'static str,
+        params: &[Param<'_>],
+        each: &mut dyn FnMut(&dyn Row) -> Result<Flow, RecordError>,
+    ) -> Result<(), WriteError> {
+        match self {
+            Source::Write(tx) => tx.query(sql, params, each),
+            Source::Read(scope) => {
+                scope
+                    .query(sql, params, each)
+                    .map_err(|e| WriteError::Refused {
+                        detail: e.to_string(),
+                    })
+            }
+        }
+    }
+
+}
+
+/// What a [`Rec`] has read ([`Rec::read_set`]).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ReadSet {
+    /// Every node whose children were read.
+    pub(crate) parents: Vec<String>,
+    /// Those children: (id, Turn, execution).
+    pub(crate) acts: Vec<(String, Option<String>, Option<String>)>,
+    /// Those children whole, for what their details name.
+    pub(crate) details: Vec<Act>,
+    /// Every act read by its id.
+    pub(crate) by_id: Vec<Act>,
+    /// Every entry read, as it is or as it now reads.
+    pub(crate) entries: Vec<String>,
+}
+
+/// A [`Rec`]'s source as a `ReadScope`, for the readers `mentis-ops` and `mentis-rules` share
+/// (`expectation_state` at its full width, presented versions): the transaction's own reads in a
+/// job, the scope's beside the writer.
+pub(crate) struct SourceScope<'a, 't, 's> {
+    source: &'a mut Source<'t, 's>,
+    n: u32,
+}
+
+impl ReadScope for SourceScope<'_, '_, '_> {
+    fn position(&self) -> Position {
+        match &*self.source {
+            Source::Write(_) => Position::default(),
+            Source::Read(scope) => scope.position(),
+        }
+    }
+
+    fn query(
+        &mut self,
+        sql: &'static str,
+        params: &[Param<'_>],
+        each: &mut dyn FnMut(&dyn Row) -> Result<Flow, RecordError>,
+    ) -> Result<(), RecordError> {
+        self.n += 1;
+        match &mut *self.source {
+            Source::Write(tx) => tx.query(sql, params, each).map_err(|e| RecordError::Sqlite {
+                detail: e.to_string(),
+            }),
+            Source::Read(scope) => scope.query(sql, params, each),
+        }
+    }
+
+    fn statements(&self) -> u32 {
+        self.n
+    }
+}
+
+impl<'s> std::ops::Deref for Source<'_, 's> {
+    type Target = Txn<'s>;
+
+    fn deref(&self) -> &Txn<'s> {
+        match self {
+            Source::Write(tx) => tx,
+            Source::Read(_) => panic!("a Rec reading beside the writer has no transaction"),
+        }
+    }
+}
+
+impl<'s> std::ops::DerefMut for Source<'_, 's> {
+    fn deref_mut(&mut self) -> &mut Txn<'s> {
+        match self {
+            Source::Write(tx) => tx,
+            Source::Read(_) => panic!("a Rec reading beside the writer has no transaction"),
+        }
+    }
+}
+
 /// The record, read through the transaction, each question asked once per job.
 pub(crate) struct Rec<'t, 's> {
-    pub(crate) tx: &'t mut Txn<'s>,
-    root: PathBuf,
+    pub(crate) tx: Source<'t, 's>,
+    pub(crate) root: PathBuf,
     acts: HashMap<String, Option<Act>>,
     children: HashMap<String, Vec<Act>>,
     entries: HashMap<String, Option<Entry>>,
@@ -373,6 +479,23 @@ pub(crate) fn json_col(row: &dyn Row, i: usize) -> Result<Option<Py>, RecordErro
 
 impl<'t, 's> Rec<'t, 's> {
     pub(crate) fn new(tx: &'t mut Txn<'s>, root: &Path) -> Self {
+        Rec::over(Source::Write(tx), root)
+    }
+
+    /// A `Rec` reading beside the writer, at `scope`'s position. It never writes.
+    pub(crate) fn reading(scope: &'t mut dyn ReadScope, root: &Path) -> Self {
+        Rec::over(Source::Read(scope), root)
+    }
+
+    /// This `Rec`'s source, as a read scope (see [`SourceScope`]).
+    pub(crate) fn scope(&mut self) -> SourceScope<'_, 't, 's> {
+        SourceScope {
+            source: &mut self.tx,
+            n: 0,
+        }
+    }
+
+    fn over(tx: Source<'t, 's>, root: &Path) -> Self {
         Rec {
             tx,
             root: root.to_path_buf(),
@@ -385,6 +508,26 @@ impl<'t, 's> Rec<'t, 's> {
             after: None,
             rendered_after: None,
         }
+    }
+
+    /// What this `Rec` has read, by reference: every node whose children it read, those children
+    /// (each with its Turn and execution), every act it read by id, and every entry. What a kept
+    /// projection depends on (`mentis_ops::current_work::items`).
+    pub(crate) fn read_set(&self) -> ReadSet {
+        let mut out = ReadSet::default();
+        for (parent, kids) in &self.children {
+            out.parents.push(parent.clone());
+            for a in kids {
+                out.acts.push((a.id.clone(), a.turn.clone(), a.execution.clone()));
+                out.details.push(a.clone());
+            }
+        }
+        for got in self.acts.values().flatten() {
+            out.by_id.push(got.clone());
+        }
+        out.entries.extend(self.entries.keys().cloned());
+        out.entries.extend(self.now.keys().cloned());
+        out
     }
 
     /// The Brain's root directory.
@@ -633,11 +776,14 @@ impl<'t, 's> Rec<'t, 's> {
             return Ok(got.clone());
         }
         let ids = [Id(id.to_owned())];
-        let mut scope = InTxn {
-            tx: &mut *self.tx,
-            n: 0,
-        };
-        let read = rules::now_reads(&mut scope, &ids).map_err(|e| {
+        let read = match &mut self.tx {
+            Source::Write(tx) => {
+                let mut scope = InTxn { tx: &mut **tx, n: 0 };
+                rules::now_reads(&mut scope, &ids)
+            }
+            Source::Read(scope) => rules::now_reads(&mut **scope, &ids),
+        }
+        .map_err(|e| {
             Stop::Write(WriteError::Refused {
                 detail: e.to_string(),
             })
@@ -1777,6 +1923,42 @@ pub(crate) fn asked_with_refs(
 /// `artifacts.MAGNET_OWN`.
 const MAGNET_OWN: &str = "magnet-own-material";
 
+/// `artifacts.deleted_from(corpus, cv, ref)`, as far as whether it names a deletion.
+pub(crate) fn deleted_from(rec: &mut Rec<'_, '_>, r: &str) -> R<bool> {
+    match producing_act(rec, r)? {
+        Some(made) => came_in_deleted(rec, &made),
+        None => Ok(false),
+    }
+}
+
+/// Whether the Turn or Conversation the bytes came in on, for a return or an attachment, now
+/// reads as deleted.
+fn came_in_deleted(rec: &mut Rec<'_, '_>, made: &Act) -> R<bool> {
+    if !(made.is(RETURNED) || made.is(SUBMITTED)) {
+        return Ok(false);
+    }
+    if let Some(c) = made.conversation.clone().filter(|c| !c.is_empty())
+        && rec.presented(&c)?.is_some_and(|n| n.deleted)
+    {
+        return Ok(true);
+    }
+    let mut carriers: Vec<String> = made.turn.clone().into_iter().collect();
+    if made.is(RETURNED) {
+        carriers.extend(result_turns(rec, made)?);
+    }
+    let mut seen: HashSet<String> = HashSet::new();
+    carriers.retain(|t| !t.is_empty() && seen.insert(t.clone()));
+    if carriers.is_empty() {
+        return Ok(false);
+    }
+    for t in &carriers {
+        if live(rec, t)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// `artifacts.magnet_own_reach`: `Some` when a Magnet-confined grant reaches this Magnet's own held
 /// material (or is refused it for being gone, deleted or restricted), `None` when this is not that
 /// case and the ordinary rules decide.
@@ -1794,35 +1976,12 @@ fn magnet_own_reach(rec: &mut Rec<'_, '_>, grant: &Grant, r: &str) -> R<Option<R
         return Ok(Some(Err(format!("it is {}", st.state()))));
     }
     let made = producing_act(rec, r)?;
-    // `deleted_from`: the Turn or Conversation the bytes came in on, for a return or an attachment.
-    if let Some(made) = made.as_ref().filter(|m| m.is(RETURNED) || m.is(SUBMITTED)) {
-        let mut gone = false;
-        if let Some(c) = made.conversation.clone().filter(|c| !c.is_empty()) {
-            gone = rec.presented(&c)?.is_some_and(|n| n.deleted);
-        }
-        if !gone {
-            let mut carriers: Vec<String> = made.turn.clone().into_iter().collect();
-            if made.is(RETURNED) {
-                carriers.extend(result_turns(rec, made)?);
-            }
-            let mut seen: HashSet<String> = HashSet::new();
-            carriers.retain(|t| !t.is_empty() && seen.insert(t.clone()));
-            if !carriers.is_empty() {
-                let mut any = false;
-                for t in &carriers {
-                    if live(rec, t)? {
-                        any = true;
-                        break;
-                    }
-                }
-                gone = !any;
-            }
-        }
-        if gone {
-            return Ok(Some(Err(
-                "the Magnet material it belongs to has been deleted".into(),
-            )));
-        }
+    if let Some(made) = made.as_ref()
+        && came_in_deleted(rec, made)?
+    {
+        return Ok(Some(Err(
+            "the Magnet material it belongs to has been deleted".into(),
+        )));
     }
     if let Some(c) = made.as_ref().and_then(|m| m.caused_by.clone()).filter(|c| !c.is_empty())
         && let Some(barred) = restriction_of(rec, Some(&c))?
@@ -2041,7 +2200,7 @@ const SIGNATURES: [(&[u8], &str); 5] = [
     (b"%PDF-", "application/pdf"),
 ];
 
-fn signature(data: &[u8]) -> Option<&'static str> {
+pub(crate) fn signature(data: &[u8]) -> Option<&'static str> {
     for (sig, ctype) in SIGNATURES {
         if data.starts_with(sig) {
             return Some(ctype);
@@ -2608,34 +2767,25 @@ fn decide(
     if !args.is_dict() || !MOVED.contains(&op) {
         return Ok(Err(Forward("not an artifact op this answers")));
     }
-    // A Magnet-scoped grant for `read_artifact` only (its `return_artifact` is Python's), and
-    // confined first in this same transaction (`worker._magnet_confined`, before the op is run):
+    // A Magnet-scoped grant is confined first (`worker._magnet_confined`, before the op is run):
     // refused in Python's words, or Python's to decide, before anything is read for the op.
+    // `read_artifact` is not keyed, so it is confined here; `return_artifact` is confined inside
+    // its key's transaction, after the key's look (`_operate` runs under `keyed`), so a resend of a
+    // recorded return replays whatever the confinement would now say.
     let magnet = crate::magnet_scope::parsed(&grant.scope).is_some();
-    if !(matches!(grant.scope.as_str(), "worker" | "organising" | TRANSIENT_SCOPE)
-        || (magnet && op == "read_artifact"))
-    {
+    if !(matches!(grant.scope.as_str(), "worker" | "organising" | TRANSIENT_SCOPE) || magnet) {
         return Ok(Err(Forward("a scope whose reach is Python's")));
     }
-    if magnet {
-        let granted = crate::magnet_scope::Granted {
-            scope: &grant.scope,
-            expectation: grant.expectation.as_deref(),
-            run: grant.run.as_deref(),
-        };
-        match crate::magnet_scope::decide(tx, world.root, &granted, op, args)? {
-            crate::magnet_scope::Decision::Allowed => {}
-            crate::magnet_scope::Decision::Refused(why) => {
-                return Ok(Ok(crate::leases::structured_with_message(
-                    op,
-                    "place",
-                    why.clone(),
-                    crate::magnet_scope::RECOVERY.iter().map(|r| (*r).to_owned()).collect(),
-                    Some(crate::magnet_scope::WHO.to_owned()),
-                    why,
-                )));
-            }
-            crate::magnet_scope::Decision::Python(why) => return Ok(Err(Forward(why))),
+    let granted = crate::magnet_scope::Granted {
+        scope: &grant.scope,
+        expectation: grant.expectation.as_deref(),
+        run: grant.run.as_deref(),
+    };
+    if magnet && op == "read_artifact" {
+        match confine(tx, world.root, &granted, op, args)? {
+            Ok(None) => {}
+            Ok(Some(refused)) => return Ok(Ok(refused)),
+            Err(f) => return Ok(Err(f)),
         }
     }
     let now = world.now;
@@ -2691,6 +2841,21 @@ fn decide(
         extra: None,
     };
     let got = opkeys::keyed(tx, &call, &mut || (ids.borrow_mut())("opr"), |tx, plain| {
+        if magnet {
+            match confine(tx, root, &granted, op, plain)? {
+                Ok(None) => {}
+                Ok(Some(refused)) => {
+                    status = refused.status;
+                    return Ok(Err(refused.body));
+                }
+                Err(f) => {
+                    forwarded = Some(f);
+                    return Err(WriteError::Refused {
+                        detail: "forwarded to Python".into(),
+                    });
+                }
+            }
+        }
         let mut next = |p: &str| (ids.borrow_mut())(p);
         let mut inner = World {
             now,
@@ -2728,6 +2893,31 @@ fn decide(
             None,
         ))),
     }
+}
+
+/// `_magnet_confined` for a Magnet-scoped grant, read in this transaction: `None` where the call
+/// goes on, its `place` refusal in Python's words, or Python's to decide.
+fn confine(
+    tx: &mut Txn<'_>,
+    root: &Path,
+    granted: &crate::magnet_scope::Granted<'_>,
+    op: &str,
+    args: &Py,
+) -> Result<Result<Option<Answer>, Forward>, WriteError> {
+    Ok(match crate::magnet_scope::decide(tx, root, granted, op, args)? {
+        crate::magnet_scope::Decision::Allowed => Ok(None),
+        crate::magnet_scope::Decision::Refused(why) => {
+            Ok(Some(crate::leases::structured_with_message(
+                op,
+                "place",
+                why.clone(),
+                crate::magnet_scope::RECOVERY.iter().map(|r| (*r).to_owned()).collect(),
+                Some(crate::magnet_scope::WHO.to_owned()),
+                why,
+            )))
+        }
+        crate::magnet_scope::Decision::Python(why) => Err(Forward(why)),
+    })
 }
 
 /// One artifact op as the door answers it: the writer job (see [`decide`]). A forward is the job's

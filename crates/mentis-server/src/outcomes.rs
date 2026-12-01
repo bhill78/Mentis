@@ -977,9 +977,41 @@ fn review_passed_beside(
     execution: Option<&str>,
 ) -> R<bool> {
     let own = own_acts(rec, &work.id)?;
+    Ok(newest_verdict(rec, work, &own, actor, execution)?.is_some_and(|verdict| {
+        verdict
+            .detail_get("verdict")
+            .ok()
+            .flatten()
+            .and_then(Py::as_str)
+            .is_some_and(|word| word.eq_ignore_ascii_case("pass"))
+    }))
+}
+
+/// `completion.review_passed(cv, expectation, own=own)`: the newest verdict that may verify this
+/// work, when it is a pass.
+pub(crate) fn review_passed_act(rec: &mut Rec<'_, '_>, work: &Act, own: &[Act]) -> R<Option<Act>> {
+    Ok(newest_verdict(rec, work, own, None, None)?.filter(|verdict| {
+        verdict
+            .detail_get("verdict")
+            .ok()
+            .flatten()
+            .and_then(Py::as_str)
+            .is_some_and(|word| word.eq_ignore_ascii_case("pass"))
+    }))
+}
+
+/// The newest `review-verdict` that may verify `work` (`verdict_index`), by a participant other
+/// than its claimants and from none of their runs.
+fn newest_verdict(
+    rec: &mut Rec<'_, '_>,
+    work: &Act,
+    own: &[Act],
+    actor: Option<&str>,
+    execution: Option<&str>,
+) -> R<Option<Act>> {
     let mut claimants = Vec::new();
     let mut runs = Vec::new();
-    for act in &own {
+    for act in own {
         if act.is(CLAIMED) && act.caused_by.as_deref() == Some(&work.id) {
             if let Some(actor) = &act.actor {
                 claimants.push(actor.clone());
@@ -1035,14 +1067,7 @@ fn review_passed_beside(
             newest = Some(verdict);
         }
     }
-    Ok(newest.is_some_and(|verdict| {
-        verdict
-            .detail_get("verdict")
-            .ok()
-            .flatten()
-            .and_then(Py::as_str)
-            .is_some_and(|word| word.eq_ignore_ascii_case("pass"))
-    }))
+    Ok(newest)
 }
 
 pub(crate) fn native_review_request(rec: &mut Rec<'_, '_>, exp: &Act) -> R<bool> {

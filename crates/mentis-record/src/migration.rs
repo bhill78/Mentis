@@ -20,13 +20,15 @@ const MIRROR_BASE: i64 = 1_000_000;
 const ERASURE_SCHEMA: &str = include_str!("migration_0002.sql");
 const FTS_SCHEMA: &str = include_str!("migration_0004.sql");
 const FTS_UPKEEP: &str = include_str!("migration_0006.sql");
-const MIGRATIONS: [(&str, i64, i64, &str, i64); 6] = [
+const RECALL_INDEX: &str = include_str!("migration_0007.sql");
+const MIGRATIONS: [(&str, i64, i64, &str, i64); 7] = [
     ("0001-adopt", 0, 1, "additive", 1),
     ("0002-erasure", 1, 2, "additive", 2),
     ("0003-operational-act-index", 2, 3, "additive", 2),
     ("0004-entry-fts", 3, 4, "additive", 2),
     ("0005-entry-fts-plan", 4, 5, "additive", 2),
     ("0006-entry-fts-upkeep", 5, 6, "additive", 2),
+    ("0007-recall-index", 6, 7, "additive", 2),
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -197,6 +199,9 @@ fn apply_pending(
             }
             6 => {
                 conn.execute_batch(FTS_UPKEEP).map_err(failed)?;
+            }
+            7 => {
+                conn.execute_batch(RECALL_INDEX).map_err(failed)?;
             }
             _ => {
                 return Err(MigrationRefused::Unsupported {
@@ -424,6 +429,16 @@ fn check_inside(conn: &Connection) -> Result<(), MigrationRefused> {
         .map_err(failed)?;
     if words != entries || trigrams != entries {
         return Err(failed("FTS backfill did not cover every entry"));
+    }
+    let unbalanced: i64 = conn
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM recall_words)                     - (SELECT COUNT(*) FROM recall_entry WHERE length IS NOT NULL)                     + abs((SELECT COUNT(*) FROM recall_entry WHERE length IS NOT NULL)                     - (SELECT COALESCE(SUM(entries), 0) FROM recall_length))",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(failed)?;
+    if unbalanced != 0 {
+        return Err(failed("the recall index and its length counts disagree"));
     }
     Ok(())
 }

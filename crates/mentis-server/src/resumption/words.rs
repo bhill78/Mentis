@@ -123,7 +123,7 @@ fn alias(rec: &mut Rec<'_, '_>, participant: &str) -> R<String> {
 }
 
 /// `cv.turn_number(turn)`.
-fn turn_number(rec: &mut Rec<'_, '_>, turn: &str) -> R<Option<i64>> {
+pub(super) fn turn_number(rec: &mut Rec<'_, '_>, turn: &str) -> R<Option<i64>> {
     let Some(home) = crate::thread_placement::conversation_of(rec, turn)? else {
         return Ok(None);
     };
@@ -132,24 +132,7 @@ fn turn_number(rec: &mut Rec<'_, '_>, turn: &str) -> R<Option<i64>> {
 
 /// `request_words(cv, expectation)`: the words of the post it was asked on, as shown now.
 fn request_words(rec: &mut Rec<'_, '_>, expectation: &str) -> R<String> {
-    let Some(turn) = rec
-        .act(Some(expectation))?
-        .and_then(|exp| exp.turn)
-        .filter(|turn| !turn.is_empty())
-    else {
-        return Ok(String::new());
-    };
-    // A managed request's words are its accepted context's, which this doesn't read.
-    let mut managed = false;
-    for routed in rec.on_turn(&turn)? {
-        if routed.is("magnet-context-routed") {
-            managed = true;
-        }
-    }
-    if managed {
-        return fwd("a managed request's words");
-    }
-    Ok(rec.presented_flow_text(&turn)?.unwrap_or_default())
+    crate::message_context::request_words(rec, expectation)
 }
 
 // -- the post a request replies to (`conversation/threads.py`) ------------------------------

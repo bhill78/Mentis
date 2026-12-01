@@ -35,7 +35,7 @@ const ACTS_OF: &str = concat!(
 const ACTS_IN: &str = concat!(
     "SELECT ",
     act_columns!(),
-    ", seq FROM operational WHERE conversation = ?1 AND act = ?2 ORDER BY seq"
+    ", seq FROM operational WHERE conversation = ?1 AND +act = ?2 ORDER BY seq"
 );
 
 const ARRIVALS: &str = concat!(

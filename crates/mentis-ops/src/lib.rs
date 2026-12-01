@@ -18,13 +18,16 @@ pub mod choices;
 pub mod compose;
 pub mod consent;
 pub mod continuation;
+pub mod current_work;
 pub mod conversation_live;
 pub mod conversation_secondary;
+pub mod conversation_whole;
 pub mod conversation_window;
 pub mod decision_presentation;
 pub mod delegated;
 pub mod evidence;
 pub mod expectation_states;
+pub mod fill;
 pub mod forms;
 pub mod governance;
 pub mod governed;
@@ -45,6 +48,7 @@ pub mod resolve;
 pub mod response_sets;
 pub mod set_changes;
 pub mod stored;
+pub mod timers;
 pub mod topics;
 pub mod turn_line;
 pub mod turn_parts;
@@ -52,6 +56,7 @@ pub mod views;
 pub mod vocabulary;
 pub mod window;
 pub mod working;
+pub mod work_title;
 pub mod working_views;
 
 // R5.1: references and object reads.
@@ -206,6 +211,34 @@ pub fn is_erased(value: mentis_record::Value<'_>) -> bool {
             (members.len() == 1 && members.get("erased")?.is_string()).then_some(())
         })
         .is_some()
+}
+
+/// `store._erased_body`: an erased body as every Python reader is handed it -- the shape its
+/// Kind's readers expect, empty, saying which deletion erased it. Any other body is itself.
+/// `raw` is the row's text, `body` what it parsed to.
+pub(crate) fn erased_shape(def_name: Option<&str>, raw: &str, body: pyjson::Py) -> pyjson::Py {
+    use pyjson::{Py, dict};
+    if !raw.starts_with("{\"erased\":\"") {
+        return body;
+    }
+    let Some(act) = body.get("erased").cloned() else {
+        return body;
+    };
+    let mut shaped = match def_name {
+        Some("conversation") => dict([
+            ("name", Py::str("Deleted conversation")),
+            ("about", Py::str("")),
+        ]),
+        Some("contribution") => dict([
+            ("parts", Py::List(Vec::new())),
+            ("addressed_to", Py::List(Vec::new())),
+        ]),
+        Some("topic") => dict([("name", Py::str("Deleted topic")), ("about", Py::str(""))]),
+        Some("admission") => dict([("content", Py::str("erased"))]),
+        _ => Py::Dict(Vec::new()),
+    };
+    shaped.set("erased", act);
+    shaped
 }
 
 /// A scope that goes no further once its request's deadline has passed: no statement starts, and a
