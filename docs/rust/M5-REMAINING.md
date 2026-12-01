@@ -95,6 +95,23 @@ window's; these are what still forwards:
 | `GET /api/conversations/<id>/instructions` | an exotic structured declared-field value Rust cannot spell as Python renders it | `conversation_live::ConversationInstructions` |
 | window topic focus | `topic=` combined with `window=thread` or `window=ids`; `around=` naming a Turn not of the Topic (Python's named refusal) | `conversation_window` topic path |
 
+### 2.1 UI reads with the largest forward counts on TEST (lane m5ui, 2026-11-30)
+
+Measured from TEST's `front.log` per release (counts reset at each release). Since
+`20261129-602e221` the only UI read that still forwarded on TEST's traffic was
+`needs-you-items:forward:compat:case` (7–15 per release through `20261130-6daeb20`): whenever
+anything asked the owner, because each grouped item carries every question's whole
+`expectation_state`, `live_execution` included. `conversation-fields`, `activity`, `working`,
+`latest`, `references`, `decisions?post=`, `turns` and `thread-view` showed no forwards on any
+release since then (the last `activity`/`working` forwards, `availability:record` and
+`compat:case`, were on `20261129-5dc47bf`).
+
+| Route | Now native | Still forwards |
+|---|---|---|
+| `GET /fluid/api/needs-you/items` | every item with its `questions` (`expectation_state` with `latest_activity`, live executions from the held overlay); a record that names no owner answers Python's `_no_owner` (also on `home/needs-you` and `needs-you?post=`) | a stored value Python must present (unparseable JSON, a form or response set that isn't a reference, a body without parts, a post `presented` can't read, a non-text block name), a question whose state the shared projection can't read; a read with no live state held |
+| `GET /fluid/api/needs-you?ids=` | as before | a record that names no owner (Python reads each request whoever carries it) |
+| `GET /api/brain?identity=1` (2026-12-01; Quiet Chat reads it on every load, and without Python it was 503 `python-capability-host-api`) | `corpus_path`, `corpus_id`, and the manifest's `corpus_name`/`corpus_role` (any JSON value, `or None`); no manifest and a newer `corpus_version` answer Python's `corpus_name_why_not` words. Route `brain-identity` in all three route tables | `/api/brain` without `identity` (the orientation: Python only); a manifest that can't be read, isn't UTF-8 JSON or isn't an object (Python's words are an exception's text); a Brain path `os.path.abspath` might rewrite (not absolute, `/` on Windows, UNC, doubled or trailing separators, `.`/`..`, trailing dot or space) |
+
 The remaining residuals are Python exception paths as answers, one anchor-reaction shape and the
 size bounds. Mandatory and still open: the window topic focus combinations and the legacy
 aggregate.
@@ -141,17 +158,22 @@ progressive expansion (`docs/rust/M5-find.md`). Still forwarding:
   completeness): needs a bounded completeness proof for short needles (e.g. a candidate scan
   confined to the trigram index's vocabulary, or an accepted documented widening of the seam with
   owner sign-off — decision to record when the family is picked up).
-- **A matching Turn carrying a fillable block.** Python's render rules add block and field hits to
-  the answer. MANDATORY with the forms family (§5 `answer`).
+- ~~A matching Turn carrying a fillable block.~~ **Done (m5forms):** `find_in` reads the post's objects
+  and the UI's fill rules (`_fill_blocks`/`_form_hits`) and answers the `block` hits, at both doors (the
+  agent's `find` and `/api/references`). Asked without a Window (`record_hits`), such a Turn still forwards.
 - **A Brain with a declared Source.** OPTIONAL CAPABILITY, declared: acquired-source content is the
   Sources capability (M6 host), which stays on the Python boundary and degrades as unavailable.
   This forward may remain.
 
 ## 5. Worker ops still forwarded in M5's scope — MANDATORY CORE
 
-Two ops on the agent door belong to M5's posting/governance surface and still forward
-(`mentis/worker.py`; neither is in `worker_reads::MOVED`, `object_worker_reads::MOVED`, or any
-`turns::family`):
+**Done (m5forms):** both are native on the Turn-writing job, family `MENTIS_RUST_WRITES=fills`
+(`crates/mentis-server/src/fills.rs` over `mentis-ops` `fill.rs`/`timers.rs`); see M3-REMAINING for what
+still forwards. Discovered, not in this row: the owner-side forms routes (`/fluid/api/response-sets?post=`
+and `/<id>` state, `/accounting` with interpretations, and the R7 writes `ready`, `answers`, `own-words`,
+`show`, `start-new`, `move`, interpretations `confirm|change|decline`, `GET /api/timers/*`,
+`POST /api/timers/<post>/<name>/marks`) remain Python; `fill.rs`/`timers.rs` already compute what they read.
+They were:
 
 - **`answer`** — record one field's value of a fillable block (or refuse), including the
   on-an-owner-form path that records P2b's interpretation instead. Forms are core conversation
@@ -168,20 +190,34 @@ Not M5 (tracked by their own rows, listed so nothing is double-counted): `orient
 
 ## 6. Governance routes — MANDATORY CORE (M5 row: "governance read and write")
 
-None of these has a Rust route today; each forwards (503 without Python). They are record reads and
-writes over `entry`/`operational`, in scope for M5's row:
+Native (lane m5gov; `mentis-ops::governance`, `front/governance.rs`, `governance_writes.rs`), each
+byte for byte against Python's route on a changed seed (`tests/governance_reads.rs`,
+`tests/governance_writes.rs`), its statements in the plan guard, and the owner's door in front:
 
-- Reads: `GET /api/governance/history`, `/standing`, `/execution`, `/applies`, `/conditions`,
-  `/deliveries`, `/questions`, `/since`, `/disputes`, `/subjects`, `/authoring`, `GET
-  /api/governed`, `GET /api/ladder/<id>`, `GET /api/suitability` (and its per-item form).
-- The composition preview `GET /api/context` (the condensation engine's public door — the
-  "condensation" half of the M5 row) and `GET /api/context-cache` (its statistics).
-- Writes: `POST /api/suitability/<id>/establish|decline|supersede` (owner governance decisions over
-  the ladder; the worker-side `propose_suitability` is already native).
+- Reads: `GET /api/governed` and `/fluid/api/governed`; `/api/governance/authoring` (and Fluid's),
+  `/subjects`, `/history`, `/standing`, `/disputes`, `/applies`, `/conditions`, `/execution`,
+  `/deliveries`, `/questions`, `/since`; `GET /api/ladder/items`, `/items/{id}`, `/adopted`,
+  `/browse` (every view, `needs-you` by Home's rule), `/adoption`, `/resolve`,
+  `/summaries/missing`; `GET /api/suitability`.
+- Writes, behind `MENTIS_RUST_WRITES` family `governance` while Python is attached and owned
+  outright by the no-Python table: `POST /api/suitability`,
+  `/api/suitability/<id>/establish|decline|supersede`, `POST /api/governance/arrive`.
 
-Adjacent, not M5: `/api/owed`, `/api/work*` and `/api/gravity` read the kept CurrentWork/live model
-and belong to M4's row; `/api/governance/arrive` (POST) should be classified when the governance
-family is picked up (read the code before promising it either way).
+Which delivery records named an item has no index in the record. The front keeps one beside the
+reader, built once and brought forward by `delivery.seq` (`governance::delivered`);
+`behavioural_sources` are never rewritten, so what it holds stays true.
+
+Still forwarding whole, all compatibility seams:
+
+- Ladder: `/api/ladder/resolve` of an `adm-` reference, an item path that isn't a plain id or names
+  what the reference index doesn't hold (`def-`), and values Python raises on or reads its own way
+  (a time or number in another spelling, a body that isn't an object).
+- `POST /api/ladder/summaries*` (the owner's presentation sidecar writes) and
+  `POST /api/ladder/vocabulary` (the owner's one-time vocabulary repair).
+
+Not this section's: `/api/context` and `/api/context-cache` are the composer's public door (lane
+m4select owns the composer). `/api/owed`, `/api/work*` and `/api/gravity` read the kept
+CurrentWork/live model and belong to M4's row.
 
 ## 7. Evidence — done
 
@@ -199,8 +235,8 @@ report", head `38ebeec1`).
    topic+thread/ids and the legacy aggregate.
 3. **Brief live overlay + delegated trees + forms + detailed briefs** (§3), then **recall mixed
    ranks** with maintained ranking statistics (needs its own additive migration).
-4. **Forms family**: `answer`, `timer`, fillable-block `find` hits (§4, §5).
-5. **Governance routes** (§6), reads then suitability writes.
+4. **Forms family — done (m5forms)**: `answer`, `timer`, fillable-block `find` hits (§4, §5).
+5. **Done** — governance routes (§6), but for its listed seams.
 6. **Richer post bodies and Fluid post commands** (§1.3, §1.4), then legacy aggregate retirement
    when its pieces no longer forward.
 

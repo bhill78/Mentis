@@ -13,13 +13,53 @@ carry.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import secrets
 import threading
 import time
 import uuid
-from typing import Any
+from typing import Any, Iterator
 
 from mentis import mirror as _mirror
+
+#: THE SESSIONS WHOSE GRANTS THE RUST FRONT HOLDS, as it said them beside the one
+#: call this thread is answering (M3, `web.SESSIONS_HELD_HEADER`): a frozenset of
+#: executions, or True for "every execution" (the front's list was too long to
+#: say, and failing toward held refuses a second grant rather than issuing one).
+#: A session grant the front issued is held there alone; this is how
+#: `session_held` still sees it. Set only from the front's word, behind the boot
+#: secret, and only for the call it came with.
+_FRONT_HELD: contextvars.ContextVar[frozenset | bool] = contextvars.ContextVar(
+    "mentis_front_held_sessions", default=frozenset())
+
+
+def front_said(told: str | None) -> frozenset | bool:
+    """What the front's `X-Mentis-Sessions-Held` says: its executions, True for
+    all of them, or nothing for a header that is not exactly one of those."""
+    import json
+    if not told:
+        return frozenset()
+    try:
+        said = json.loads(told)
+    except ValueError:
+        return frozenset()
+    if said is True:
+        return True
+    if isinstance(said, list) and all(isinstance(e, str) and e for e in said):
+        return frozenset(said)
+    return frozenset()
+
+
+@contextlib.contextmanager
+def front_holds(said: frozenset | bool) -> Iterator[None]:
+    """Within this block, `Authority.session_held` also answers for the
+    sessions the front said it holds."""
+    token = _FRONT_HELD.set(said)
+    try:
+        yield
+    finally:
+        _FRONT_HELD.reset(token)
 
 
 class Authority:
@@ -249,8 +289,13 @@ class Authority:
         return True
 
     def session_held(self, execution: str, corpus: str) -> bool:
-        """Whether a live session grant already names this execution."""
+        """Whether a live session grant already names this execution: one in
+        this table, or one the Rust front said it holds beside this call
+        (`front_holds`)."""
         from mentis.worker import SESSION_SCOPE
+        said = _FRONT_HELD.get()
+        if said is True or (execution and execution in said):
+            return True
         with self._lock:
             return any(g["instance"] == execution and g["corpus"] == corpus
                        and g.get("scope") == SESSION_SCOPE

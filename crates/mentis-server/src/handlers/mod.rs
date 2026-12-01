@@ -10,7 +10,10 @@ use mentis_record::RecordReader;
 
 use crate::front::snapshot::Snapshots;
 
+pub mod brain;
+mod capacity;
 pub mod evidence;
+mod governance;
 mod lists;
 pub(crate) mod magnet;
 pub mod magnet_collection;
@@ -42,6 +45,8 @@ pub const ROUTES: &[Route] = &[
     record_post::COMPAT,
     record_post::CONVERSATION_TURNS,
     record_post::CONVERSATION_TURNS_COMPAT,
+    record_post::CONVERSATION_PARTICIPANTS,
+    record_post::CONVERSATION_PARTICIPANTS_COMPAT,
     static_files::ROUTE,
     window::POSTS,
     window::CONVERSATION,
@@ -88,6 +93,7 @@ pub const ROUTES: &[Route] = &[
     views::DECISIONS,
     working::ROUTE,
     working::ACTIVITY,
+    capacity::ROUTE,
     source::PLAN,
     source::SWEEP,
     source::REVISE_SWEEP,
@@ -96,6 +102,35 @@ pub const ROUTES: &[Route] = &[
     source::BIND,
     source::UNBIND,
     evidence::ROUTE,
+    governance::GOVERNED,
+    governance::FLUID_GOVERNED,
+    governance::AUTHORING,
+    governance::FLUID_AUTHORING,
+    governance::SUBJECTS,
+    governance::LADDER_ITEM,
+    governance::LADDER_ITEMS,
+    governance::LADDER_ADOPTED,
+    governance::LADDER_BROWSE,
+    governance::LADDER_ADOPTION,
+    governance::LADDER_RESOLVE,
+    governance::LADDER_MISSING,
+    governance::SUITABILITY,
+    governance::SUITABILITY_NEW,
+    governance::SUITABILITY_NEW_COMPAT,
+    governance::SUITABILITY_DECIDE,
+    governance::SUITABILITY_DECIDE_COMPAT,
+    governance::READ_HISTORY,
+    governance::READ_STANDING,
+    governance::READ_DISPUTES,
+    governance::READ_APPLIES,
+    governance::READ_CONDITIONS,
+    governance::READ_EXECUTION,
+    governance::READ_DELIVERIES,
+    governance::READ_QUESTIONS,
+    governance::READ_SINCE,
+    governance::ARRIVE,
+    governance::ARRIVE_COMPAT,
+    brain::ROUTE,
 ];
 
 /// Routes whose work ends if the client leaves. A short read just finishes, and goes unread.
@@ -154,6 +189,8 @@ pub struct Route {
 pub struct Context {
     /// `--dist`.
     pub dist: PathBuf,
+    /// The Brain directory, as given to the front (and by the launcher to Python, as `corpus.root`).
+    pub brain: PathBuf,
     /// The Brain, read only, holding `.mentis.lock` shared.
     pub record: Arc<dyn RecordReader>,
     /// What the front knows of run state, for the pulse's live half.

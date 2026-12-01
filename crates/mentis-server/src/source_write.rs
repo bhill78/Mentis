@@ -295,8 +295,11 @@ fn admitted(rec: &mut Rec<'_, '_>, grant: &Grant) -> R<Result<(), Answer>> {
     if allowed.contains(&OP) {
         return Ok(Ok(()));
     }
-    let words = mentis_ops::rules::permitted::not_permitted_words(OP, Some(&scope), &allowed);
-    Ok(Err(leases::plain_refusal(words)))
+    let body = mentis_ops::rules::permitted::not_permitted_body(OP, Some(&scope), &allowed);
+    let Some(body) = pyjson::loads(&body) else {
+        return crate::artifacts::fwd("a refusal body that can't be read back");
+    };
+    Ok(Err(Answer { status: 403, body }))
 }
 
 /// `_operation` up to the op: who is asking, what they carry, and the arguments.

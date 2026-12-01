@@ -9,15 +9,18 @@ pub mod artifacts;
 pub mod capability_host;
 mod contribute;
 mod decisions;
+mod fills;
 pub mod front;
 pub mod handlers;
 mod inputs;
 mod ladder_writes;
 pub mod launch;
 pub mod leases;
+pub mod learning;
 pub mod live;
 pub mod logs;
 pub mod magnet_due;
+pub mod magnet_scope;
 pub mod mars;
 pub mod object_worker_reads;
 pub mod orient;
@@ -28,9 +31,11 @@ pub mod pressure;
 pub mod pypath;
 mod pyurl;
 mod review_writes;
+pub mod add_participant;
 pub mod route_table;
 pub mod session_grant;
 pub mod session_work;
+pub mod governance_writes;
 pub mod suitability_writes;
 mod summon_participant;
 mod follow_ups;
@@ -59,6 +64,7 @@ pub mod source_write;
 pub mod turns;
 pub mod work_routing;
 pub mod worker_reads;
+pub mod workspace_objects;
 pub mod zone;
 
 /// The handlers this build has. A route table can name no others. One line each.
@@ -72,6 +78,8 @@ pub const HANDLERS: &[&str] = &[
     "record-only-post-compat",
     "conversation-turns",
     "conversation-turns-compat",
+    "conversation-participants",
+    "conversation-participants-compat",
     "static",
     "posts",
     "conversation-collection",
@@ -118,6 +126,7 @@ pub const HANDLERS: &[&str] = &[
     "decisions",
     "working",
     "activity",
+    "capacity",
     "source-plan",
     "source-sweep",
     "source-revise-sweep",
@@ -126,4 +135,33 @@ pub const HANDLERS: &[&str] = &[
     "source-bind",
     "source-unbind",
     "model-evidence",
+    "governed",
+    "fluid-governed",
+    "governance-authoring",
+    "fluid-governance-authoring",
+    "governance-subjects",
+    "ladder-item",
+    "ladder-items",
+    "ladder-adopted",
+    "ladder-browse",
+    "ladder-adoption",
+    "ladder-resolve",
+    "ladder-summaries-missing",
+    "suitability",
+    "suitability-new",
+    "suitability-new-compat",
+    "suitability-decide",
+    "suitability-decide-compat",
+    "governance-history",
+    "governance-standing",
+    "governance-disputes",
+    "governance-applies",
+    "governance-conditions",
+    "governance-execution",
+    "governance-deliveries",
+    "governance-questions",
+    "governance-since",
+    "governance-arrive",
+    "governance-arrive-compat",
+    "brain-identity",
 ];

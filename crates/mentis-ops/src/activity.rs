@@ -66,7 +66,7 @@ fn text(row: &dyn mentis_record::Row, column: usize) -> Result<Py, mentis_record
 }
 
 /// `cv.turn_number(turn)`.
-fn turn_number(scope: &mut dyn ReadScope, turn: &str) -> Result<Py, OpError> {
+pub(crate) fn turn_number(scope: &mut dyn ReadScope, turn: &str) -> Result<Py, OpError> {
     let mut conversation = None;
     scope.query(CONVERSATION_OF, &[Param::Text(turn)], &mut |row| {
         conversation = crate::acts::text(row, 0)?;

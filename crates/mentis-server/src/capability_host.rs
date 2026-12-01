@@ -107,9 +107,7 @@ fn parse(bytes: &[u8], capability: &str) -> Answer {
                             Some("fields" | "connector")
                         )
                 }
-                Some("checked") => object
-                    .get("options")
-                    .is_some_and(|options| options.is_null() || options.is_object()),
+                Some("checked") => object.get("options").is_some_and(Json::is_object),
                 _ => false,
             };
             if !matches!(connector, Some("web" | "rss-atom" | "web-search")) || !valid {
@@ -284,14 +282,9 @@ pub fn source_git_check(root: &str) -> Answer {
 }
 
 /// Ask the optional host to check one public-web scope's options without fetching anything:
-/// the registry's field check of `options`, then (with `connector_check`) the connector's own
-/// check of them over `base`, the options in force.
-pub fn source_web_check(
-    connector: &str,
-    options: &Json,
-    base: Option<&Json>,
-    connector_check: bool,
-) -> Answer {
+/// the registry's field check of `options`, then the connector's own check of them over `base`,
+/// the options in force.
+pub fn source_web_check(connector: &str, options: &Json, base: Option<&Json>) -> Answer {
     if !matches!(connector, "web" | "rss-atom" | "web-search") {
         return unavailable(format!(
             "the optional capability host does not provide {connector:?}"
@@ -299,7 +292,7 @@ pub fn source_web_check(
     }
     let request = serde_json::json!({
         "version": 1, "capability": "source-web-check", "connector": connector,
-        "options": options, "base": base, "connector_check": connector_check,
+        "options": options, "base": base,
     });
     if serde_json::to_vec(&request).map_or(true, |bytes| bytes.len() > SOURCE_REQUEST_BYTES_MOST) {
         return unavailable(format!(

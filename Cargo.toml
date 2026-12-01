@@ -44,6 +44,11 @@ openssl = { version = "=0.10.82", features = ["vendored"] }
 # workspace's licence policy. 2.5.0 remains compatible with openidconnect/oauth2 and stays within it.
 url = "=2.5.0"
 unicode-normalization = "=0.1.26"
+# The IANA time zones a timer's "today" is read in; the copy built in serves hosts with none
+# (Windows). MIT (Unlicense OR MIT).
+jiff = { version = "=0.2.46", default-features = false, features = ["std", "tzdb-bundle-always"] }
+# Extended grapheme clusters (UAX #29), where a quoted passage may begin and end. MIT / Apache-2.0.
+unicode-segmentation = "=1.13.3"
 # QuickJS-NG, for the UI's own object reader (R2's JS gate). MIT. Only mentis-extract may depend on it.
 rquickjs = "=0.14.0"
 

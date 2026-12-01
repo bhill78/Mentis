@@ -24,7 +24,7 @@ def seed(root: str) -> None:
     cv.join(owner, conversation, attributed_to=owner)
     cv.join(agent, conversation, attributed_to=owner)
     words = "Use this exact managed request."
-    if mode and mode.startswith("non-ascii"):
+    if mode and mode.startswith(("non-ascii", "plain")):
         # A managed message outside ASCII: its digests are of the characters themselves.
         words = "R\u00e9pondez \u2014 use this exact \u201cmanaged\u201d request \U0001F600."
     parts = [text(words)]
@@ -139,7 +139,7 @@ def seed(root: str) -> None:
             "ack": "unrestricted-host/v1",
             "selected_by": owner,
         }
-    if mode in {"named-node-local", "named-node-unlinked"}:
+    if mode in {"named-node-local", "named-node-unlinked", "named-node-refused"}:
         # THE REQUEST NAMES ITS EXECUTION NODE AND RUNTIME, recorded exactly as a post records them.
         from mentis.web.dispatch import constraint_of
 
@@ -147,7 +147,7 @@ def seed(root: str) -> None:
             {"runtime": "native-stand-in", "source": "named"},
             supplied_by=owner,
             basis=turn,
-            node="local" if mode == "named-node-local" else "laptop",
+            node="laptop" if mode == "named-node-unlinked" else "local",
         )
     if mode == "non-ascii-need":
         # A REQUEST THAT SAYS WHAT IT NEEDS, recorded as a post records it.
@@ -169,6 +169,32 @@ def seed(root: str) -> None:
             detail={"runtime_evidence": {"error_kind": "rate_limited", "resets_at": reset}})
     if mode == "non-ascii-capability":
         request_detail["requires"] = ["telemetry-unheard-of"]
+    if mode == "non-ascii-unconfirmed":
+        # A capability nothing says the runtime has or lacks: it runs, and is told so.
+        request_detail["requires"] = ["drive_browser"]
+    if mode == "non-ascii-owed":
+        # An earlier reply of this agent's here, written at a run's end, that will not render.
+        reply = cv.say(conversation, agent, [text("A reply \u2014 with a broken block.")],
+                       written_by=agent)
+        cv.record_act(
+            actor=agent, act="result-returned", conversation=conversation, turn=reply,
+            execution="exe-owed-earlier", runtime="native-stand-in",
+            caused_by="opr-owed-earlier",
+            detail={"response_owner": "dispatch-completion", "terminal": "reported_done",
+                    "rendering": {"checked": True, "blocks": 1, "errors": 1, "warnings": 0,
+                                  "problems": [{"block": "1", "line": 3, "severity": "error",
+                                                "type": "chart", "where": "line 3",
+                                                "message": "no series \u2014 nothing to draw",
+                                                "fix": "Name one series.", "part": 0}]}})
+    if mode == "non-ascii-tiers":
+        # A REQUEST RECORDED WITH TIER INPUTS AND NO REQUIREMENTS (as before requirements existed):
+        # each run reads them back (`routing_now`) and selects by the tier they come to.
+        from mentis.web.dispatch import routing_inputs
+
+        request_detail["routing"] = routing_inputs(
+            cv, difficulty="mechanical", advisory_tier="coding", advisory_by=agent,
+            workflow_tier="economy", inherited_tier="frontier",
+            inherited_from=[turn])
     if mode == "remote":
         if len(sys.argv) < 4:
             raise ValueError("remote mode needs the execution node workspace")
@@ -246,6 +272,13 @@ def seed(root: str) -> None:
         by=owner,
         detail=request_detail or None,
     )
+    if mode and mode.startswith("plain"):
+        # An ordinary request, not a managed exchange: one a later post can resume.
+        print(json.dumps({"brain": brain_key(corpus), "words": words, "owner": owner,
+                          "agent": agent, "conversation": conversation, "turn": turn,
+                          "request": request}, ensure_ascii=False))
+        corpus.close()
+        return
     review_signal = None
     review_binding = None
     if mode == "review":

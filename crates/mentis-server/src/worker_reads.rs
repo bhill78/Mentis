@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use mentis_ops::capabilities::Capabilities;
-use mentis_ops::governed::{Governed, GovernedArgs};
+use mentis_ops::governed::{Governed, GovernedArgs, GovernedPage};
 use mentis_ops::history::{History, HistoryArgs};
 use mentis_ops::kinds::{Kinds, KindsArgs};
 use mentis_ops::owner_decisions::{OwnerDecisions, OwnerDecisionsArgs};
@@ -455,7 +455,32 @@ fn governed(args: &Map<String, Value>, record: &dyn RecordReader) -> Answered {
         state: text(args, "state")?.map(str::to_owned),
     };
     let request = asked(filters, Some(most.unwrap_or(PAGE)), None);
-    match run(&Governed, record, &request) {
+    match governed_shaped(run(&Governed, record, &request), None)? {
+        Some(body) => Ok(body),
+        None => Err(Forward::Case),
+    }
+}
+
+/// `register.governed`'s answer as an owner's route sends it. `sent` is the route's `limit` as it was
+/// sent. `Ok(None)` is a case Python says; an error is the read's own failure.
+pub(crate) fn governed_body(
+    done: Result<ReadAnswer<GovernedPage>, OpError>,
+    sent: Option<&str>,
+) -> Result<Option<Vec<u8>>, OpError> {
+    match done {
+        Err(error @ (OpError::Record(_) | OpError::Busy { .. })) => Err(error),
+        Err(error) if crate::pressure::under_pressure(&error) => Err(error),
+        done => Ok(governed_shaped(done, Some(sent)).unwrap_or(None)),
+    }
+}
+
+/// What the register answers, its refusals included. `route` is `None` at the agent door, which lets
+/// neither a bad limit nor a cursor through, and the owner route's own `limit` otherwise.
+fn governed_shaped(
+    done: Result<ReadAnswer<GovernedPage>, OpError>,
+    route: Option<Option<&str>>,
+) -> Result<Option<Vec<u8>>, Forward> {
+    match done {
         Ok(answer) => {
             let row = the_row(answer)?;
             let got = fields_of(&row)?;
@@ -479,8 +504,12 @@ fn governed(args: &Map<String, Value>, record: &dyn RecordReader) -> Answered {
                 .keep(&got, "groups")?
                 .keep(&got, "totals")?
                 .keep(&got, "omitted")?
-                .keep(&got, "matched")?
-                .keep(&got, "walked")?
+                .keep(&got, "matched")?;
+            // Only a paged read says where the next page starts.
+            if let Some(next) = got.get("next_cursor") {
+                out.put("next_cursor", next.clone());
+            }
+            out.keep(&got, "walked")?
                 .put("kinds", Stored::of(&kinds))
                 .put("listed_because", Stored::of(&because.0))
                 .say(
@@ -495,7 +524,7 @@ fn governed(args: &Map<String, Value>, record: &dyn RecordReader) -> Answered {
                     "recorded material asks nobody anything; proposed means an explicit adoption \
                      request. The ask itself is an expectation",
                 );
-            out.finish()
+            out.finish().map(Some)
         }
         Err(OpError::BadRequest { why }) => {
             let mut out = Dict::new();
@@ -504,11 +533,15 @@ fn governed(args: &Map<String, Value>, record: &dyn RecordReader) -> Answered {
                 out.put("groups", Stored::of(&GROUPS));
             } else if why.starts_with("no Kind is defined as ") {
                 out.say("hint", "ask /api/kinds what this record declares");
+            } else if let Some(sent) = route {
+                if why.starts_with("limit must be ") {
+                    out.put("limit", Stored::of(&sent));
+                }
             } else {
-                // A limit, or a cursor, neither of which this door lets through.
-                return Err(Forward::Case);
+                // A limit, or a cursor, neither of which the agent door lets through.
+                return Ok(None);
             }
-            out.finish()
+            out.finish().map(Some)
         }
         Err(other) => Err(other.into()),
     }

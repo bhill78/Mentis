@@ -238,6 +238,7 @@ mod tests {
     fn the_api_is_never_a_file_even_if_a_table_forgets() {
         let context = Context {
             dist: dist("api"),
+            brain: std::path::PathBuf::new(),
             record: std::sync::Arc::new(NoRecord),
             snapshots: std::sync::Arc::new(
                 crate::front::snapshot::Snapshots::held_without_record_for_server_test(

@@ -120,7 +120,7 @@ impl ReadOp for ConversationOwed {
             let root = thread_root(turn, &chain, &order, &here);
             let path = ancestry(turn, &chain, &here);
             let live = execution_refs(&request.args.overlay, state, scope)?;
-            let mut row = expectation_state_py(state, live)?;
+            let mut row = expectation_state_py(state, live, false)?;
             row.set("root", Py::str(root));
             row.set("path", Py::List(path.into_iter().map(Py::str).collect()));
             row.set(
@@ -164,8 +164,13 @@ fn stored_py(value: &crate::stored::Stored) -> Result<Py, OpError> {
     loads(value.text()).ok_or_else(|| python_says("an expectation value this cannot read"))
 }
 
-/// `expectation_state`, omitting only `latest_activity`, in Python's insertion order.
-fn expectation_state_py(state: &ExpectationState, live: Vec<String>) -> Result<Py, OpError> {
+/// `expectation_state` in Python's insertion order, with `live` as its `live_execution`.
+/// `latest` keeps `latest_activity`, which a Conversation's `owed` rows leave out.
+pub(crate) fn expectation_state_py(
+    state: &ExpectationState,
+    live: Vec<String>,
+    latest: bool,
+) -> Result<Py, OpError> {
     let mut row = dict([
         ("expectation", Py::str(&state.expectation)),
         ("turn", Py::opt_str(state.turn.as_deref())),
@@ -220,6 +225,9 @@ fn expectation_state_py(state: &ExpectationState, live: Vec<String>) -> Result<P
         ("delegations", serde_py(&state.delegations)?),
     ] {
         row.set(key, value);
+    }
+    if latest {
+        row.set("latest_activity", serde_py(&state.latest_activity)?);
     }
     if let Some(input) = &state.input {
         row.set("input", serde_py(input)?);
@@ -889,7 +897,7 @@ pub(crate) fn content_of(body: &Py, definition: &KindDefinition) -> Result<Strin
         if matches!(name.as_str(), "text" | "behaviour" | "name" | "about") {
             continue;
         }
-        let Some(value) = body.get(&name).filter(|value| value.truthy()) else {
+        let Some(value) = body.get(&name).filter(|value| said_by_content_of(value)) else {
             continue;
         };
         let label = form
@@ -920,6 +928,17 @@ pub(crate) fn content_of(body: &Py, definition: &KindDefinition) -> Result<Strin
         out.push(said);
     }
     Ok(out.join("\n\n"))
+}
+
+/// What `content_of` skips is None, "", [] and {} alone: a False or a 0 is said.
+fn said_by_content_of(value: &Py) -> bool {
+    match value {
+        Py::None => false,
+        Py::Str(text) => !text.is_empty(),
+        Py::List(items) => !items.is_empty(),
+        Py::Dict(fields) => !fields.is_empty(),
+        _ => true,
+    }
 }
 
 fn python_scalar(value: &Py) -> Result<String, OpError> {

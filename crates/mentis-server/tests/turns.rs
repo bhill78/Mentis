@@ -1695,6 +1695,7 @@ fn rust_answer(w: &Writer, window: &Arc<Window>, s: &Value) -> Value {
             bundle: &bundle,
             report_at: s["answers_at"].as_str(),
             token: &token,
+            offers: None,
         };
         let args = pyjson::loads(&s["args"].to_string()).unwrap();
         let g = grant_of(&s["grant"]);
@@ -1758,6 +1759,7 @@ fn dispatches_are_taken_out_of_the_answer_for_the_door() {
             expectation: expectation.to_owned(),
             resumed_from: resumed_from.map(str::to_owned),
             child_of: child_of.map(str::to_owned),
+            said: Default::default(),
         }
     };
     assert_eq!(
@@ -1927,11 +1929,15 @@ fn the_rust_door_writes_turns_as_python_s_door_does() {
     assert!(outcomes.iter().any(|p| p["body"]["remaining"].as_array().is_some_and(|r| r.len() == 2)));
     // `request_input`: a wait already held answered again, and a set opened for a block.
     assert!(python_says.iter().any(|p| p["body"]["already"] == json!(true)), "a wait already held");
-    let opened = rows(&b)["operational"]
-        .iter()
-        .filter(|r| r.contains("\"response-set-opened\""))
-        .count();
-    assert_eq!(opened, 3, "the seed's two sets and the one a wait opened");
+    let opened_in = |root: &Path| {
+        rows(root)["operational"]
+            .iter()
+            .filter(|r| r.contains("\"response-set-opened\""))
+            .count()
+    };
+    // The seed's sets (two for the waits, four for the fills) and the one a wait opened.
+    assert_eq!(opened_in(&base), 6, "the seed's sets");
+    assert_eq!(opened_in(&b), 7, "the seed's sets and the one a wait opened");
     same_rows(&a, &b);
 
     // What Rust wrote, Python answers again from its key, and the other way round.
@@ -2974,27 +2980,35 @@ fn concurrent_summons_of_one_key_are_recorded_once() {
 }
 
 /// An open challenge to material that could govern work (here the Persona): which of it a
-/// session's brief supplies is composition's (Python's), so the learning hook's `_contested` is
-/// Python's to answer. (A challenge to a post is native: `ch1` in the parity script.)
+/// session's brief supplies is the composition's, now native (`learning::brief_governance`), so
+/// the learning hook's `_contested` is answered as Python answers it -- the same answer and the
+/// same rows. (A challenge to a post is native too: `ch1` in the parity script.)
 #[test]
-fn an_open_challenge_leaves_the_outcome_to_python() {
+fn an_open_challenge_to_governing_material_is_read_as_python_reads_it() {
     let (base, ids) = seeded_with("disputed", &["disputed"]);
+    let python_copy = base.with_file_name("disputed-python");
+    copy(&base, &python_copy);
     let cli = session_grant(&ids, "S-99999999-iiii", Some("devbox"));
-    let before = rows(&base);
-    let w = window(&base);
-    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
     let step = json!({"grant": cli, "op": "record_outcome",
         "args": {"expectation": ids["s_close"], "result": "done", "outcome": "closed",
                  "op_key": "d1"},
         "at": T0, "ids": (0..20).map(|n| format!("d-{n}")).collect::<Vec<_>>()});
+    let file = base.with_file_name("disputed-steps.json");
+    std::fs::write(&file, Value::from(vec![step.clone()]).to_string()).unwrap();
+    let python_says: Vec<Value> = serde_json::from_str(&side(&[
+        "run",
+        python_copy.to_str().unwrap(),
+        file.to_str().unwrap(),
+    ]))
+    .unwrap();
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
     let got = rust_answer(&writer, &w, &step);
     drop(writer);
     task.join();
-    assert!(
-        got["forwarded"].as_str().is_some_and(|f| f.contains("challenge")),
-        "{got}"
-    );
-    assert_eq!(rows(&base), before, "nothing written");
+    assert!(got.get("forwarded").is_none(), "{got}");
+    assert_eq!(got, python_says[0]);
+    same_rows(&python_copy, &base);
 }
 
 #[test]
@@ -3017,7 +3031,6 @@ fn what_rust_forwards_it_leaves_unwritten() {
             json!({"work": "why", "because": 7, "op_key": "f5"}),
         ),
         (plain.clone(), json!({"work": "a NUL \u{0} here", "op_key": "f6"})),
-        (magnet, json!({"work": "magnet", "op_key": "f7"})),
     ];
     let mut cases: Vec<(Value, Value)> = cases.into_iter().collect();
     let r = |k: &str| answering(&ids, k);
@@ -3191,6 +3204,15 @@ fn what_rust_forwards_it_leaves_unwritten() {
         assert!(got.get("forwarded").is_some(), "case {i} forwards: {got}");
         println!("case {i}: {}", got["forwarded"]);
     }
+    // A Magnet-scoped grant's exchange write is confined in the job first (`magnet_scope`): an id
+    // that is no Magnet confirms no scope, so it is refused in Python's words at `place`, with
+    // nothing written (`tests/magnet_writes.rs` holds the confinement to Python's step by step).
+    let step = json!({"grant": magnet, "op": "record_discovered_work",
+                      "args": {"work": "magnet", "op_key": "f7"}, "at": T0,
+                      "ids": (0..20).map(|n| format!("fm-{n}")).collect::<Vec<_>>()});
+    let got = rust_answer(&writer, &w, &step);
+    assert_eq!(got["status"], json!(403), "{got}");
+    assert_eq!(got["body"]["refusal"]["boundary"], json!("place"), "{got}");
     drop(writer);
     task.join();
     assert_eq!(rows(&base), before, "nothing written");
@@ -3414,10 +3436,10 @@ fn what_delegate_forwards_it_leaves_unwritten() {
         (g.clone(), to(json!({"expectation": s("t_free")}))),
         (g.clone(), to(json!({"execution_mode": "sandboxed"}))),
         (g.clone(), to(json!({"artifacts": "adm-000000000001"}))),
+        // A named runtime asks the door for the catalogues first (`NEEDS_OFFERS`), with nothing
+        // written; with them it is answered natively. A named model or effort, and their bases,
+        // are answered natively: `tests/delegate_runtime.rs`.
         (g.clone(), to(json!({"runtime": "claude"}))),
-        (g.clone(), to(json!({"model": "opus"}))),
-        (g.clone(), to(json!({"effort": "high"}))),
-        (g.clone(), to(json!({"constraint_basis": s("c1")}))),
         (g.clone(), to(json!({"topics": "ent-000000000000"}))),
         (g.clone(), to(json!({"topics": [7]}))),
         (g.clone(), to(json!({"participant": ["a"]}))),
@@ -3724,4 +3746,449 @@ fn concurrent_resumptions_of_one_intake_request_assign_it_once() {
         .filter(|r| r.contains("\"expectation-assigned\"") && r.contains(&s("in_open")))
         .count();
     assert_eq!(assigned, 1, "assigned once");
+}
+
+/// The fills (`answer`, `timer`): each step answered by Python's door and by the Rust job on a
+/// copy of one seeded Brain, answer for answer and row for row.
+fn fill_steps(ids: &Value) -> Vec<Value> {
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let f = |k: &str| ids["fills"][k].as_str().unwrap().to_owned();
+    let c1 = s("c1");
+    let plain = grant(&s("coach"), "E-plain", Some(&s("plain")), &c1);
+    let found = grant(&s("builder"), "E-found", Some(&s("finding")), &c1);
+    let none = grant(&s("coach"), "E-none", None, &c1);
+    let mut out = Vec::new();
+    let mut n = 0;
+    let mut step = |g: &Value, op: &str, args: Value| {
+        n += 1;
+        out.push(json!({"grant": g, "op": op, "args": args, "at": T0 + n as f64,
+                        "ids": (0..20).map(|i| format!("id-{n:04}-{i}")).collect::<Vec<_>>()}));
+    };
+    let (plan, set, first) = (f("plan"), f("plan_set"), f("first"));
+    let op = "answer";
+    // Over @Builder's head on the same field: both kept, a conflict; a resend; then an answer
+    // naming both settles it, with a note.
+    step(&plain, op, json!({"post": plan, "block": "plan", "field": "when", "value": "tuesday", "op_key": "f1"}));
+    step(&plain, op, json!({"post": plan, "block": "plan", "field": "when", "value": "tuesday", "op_key": "f1"}));
+    step(&plain, op, json!({"set": set, "field": "when", "value": "wed", "replaces": [first, "id-0001-0"],
+                            "note": "  agreed  ", "op_key": "f2"}));
+    // The block's rules: a value out of bounds is kept with its problem; one of the wrong shape
+    // and an unknown field are refused.
+    step(&plain, op, json!({"set": set, "field": "count", "value": "9", "op_key": "f3"}));
+    step(&plain, op, json!({"set": set, "field": "count", "value": 9, "op_key": "f4"}));
+    step(&plain, op, json!({"set": set, "field": "nosuch", "value": 1, "op_key": "f5"}));
+    step(&plain, op, json!({"set": set, "field": "ok", "value": true, "note": " ", "op_key": "f6"}));
+    // What the call must say.
+    step(&plain, op, json!({"set": set, "value": 1, "op_key": "f7"}));
+    step(&plain, op, json!({"set": set, "field": "when", "op_key": "f8"}));
+    step(&none, op, json!({"set": set, "field": "when", "value": "x", "op_key": "f9"}));
+    step(&plain, op, json!({"set": set, "row": {"a": 1}, "new_field": "x", "op_key": "f10"}));
+    step(&plain, op, json!({"field": "when", "value": "x", "op_key": "f11"}));
+    // Somebody's own set; a deleted post, by its post and by its set; a post since edited (its
+    // set opened against the current version); a block with errors; one not there; a part not
+    // there; a Conversation the run was not dispatched into; nothing at all.
+    step(&plain, op, json!({"set": f("builder_own"), "field": "when", "value": "x", "op_key": "f12"}));
+    step(&plain, op, json!({"post": f("gone"), "block": "plan", "field": "when", "value": "x", "op_key": "f13"}));
+    step(&plain, op, json!({"set": f("gone_set"), "field": "when", "value": "x", "op_key": "f14"}));
+    step(&plain, op, json!({"post": f("edited"), "block": " plan ", "field": "when", "value": "x", "op_key": "f15"}));
+    step(&plain, op, json!({"post": plan, "block": "broken", "field": "kind", "value": "a", "op_key": "f16"}));
+    step(&plain, op, json!({"post": plan, "block": "nosuch", "field": "when", "value": "x", "op_key": "f17"}));
+    step(&plain, op, json!({"post": plan, "block": "plan", "part": 1, "field": "when", "value": "x", "op_key": "f18"}));
+    step(&plain, op, json!({"post": f("away"), "block": "plan", "field": "when", "value": "x", "op_key": "f19"}));
+    step(&plain, op, json!({"post": "ent-ffffffffffff", "block": "x", "field": "when", "value": "x", "op_key": "f20"}));
+    step(&plain, op, json!({"set": "ent-ffffffffffff", "field": "when", "value": "x", "op_key": "f21"}));
+    step(&plain, op, json!({"set": plan, "field": "when", "value": "x", "op_key": "f22"}));
+    // What it replaces: another field's answer, one not in the set; a single id as a list of one.
+    step(&plain, op, json!({"set": set, "field": "count", "value": "2", "replaces": first, "op_key": "f23"}));
+    step(&plain, op, json!({"set": set, "field": "when", "value": "2", "replaces": ["ent-ffffffffffff"], "op_key": "f24"}));
+    // A holder answers in their own set; a part Python's `or 0` reads as 0.
+    step(&found, op, json!({"set": f("builder_own"), "field": "when", "value": "friday", "op_key": "f25"}));
+    step(&plain, op, json!({"post": plan, "block": "plan", "part": 0.0, "field": "when", "value": "y"}));
+
+    // Proposals (P2b): on the block addressed to the owner an agent only proposes, quoting the
+    // owner's own words; a new row or field anywhere quotes somebody else's.
+    let (cut, ow, bw) = (s("cutover"), f("owner_words"), f("builder_words"));
+    let words = "after 22:00 tonight \u{1F44D}\u{1F3FD} fine";
+    let cp = |a: usize, b: usize| words.chars().skip(a).take(b - a).collect::<String>();
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "22:00"}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "22:00", "words": ow, "passage": "x"}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "22:00", "words": bw,
+                            "passage": {"start": 0, "end": 5, "expected_excerpt": "after"}}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "22:00", "words": ow,
+                            "passage": {"start": 6, "end": 11, "expected_excerpt": cp(6, 11)}, "op_key": "p1"}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "22:00", "words": ow,
+                            "passage": {"start": 6, "end": 11, "expected_excerpt": cp(6, 11)}, "op_key": "p1"}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": 5, "words": ow,
+                            "passage": {"start": 6, "end": 11, "expected_excerpt": cp(6, 11)}}));
+    // Edges: inside the emoji's modifier, the whole emoji, in UTF-16 units, a mismatched excerpt,
+    // an empty passage, a unit that is none, offsets that aren't integers.
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "x", "words": ow,
+                            "passage": {"start": 20, "end": 21, "expected_excerpt": cp(20, 21)}}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "x", "words": ow,
+                            "passage": {"start": 20, "end": 22, "expected_excerpt": cp(20, 22)}}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "x", "words": ow,
+                            "passage": {"start": 20, "end": 24, "unit": "utf16", "expected_excerpt": cp(20, 22)}}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "x", "words": ow,
+                            "passage": {"start": 20, "end": 23, "unit": "utf16", "expected_excerpt": "x"}}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "x", "words": ow,
+                            "passage": {"start": 0, "end": 99, "unit": "utf16", "expected_excerpt": "x"}}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "x", "words": ow,
+                            "passage": {"start": 0, "end": 5, "expected_excerpt": "AFTER"}}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "x", "words": ow,
+                            "passage": {"start": 3, "end": 3, "expected_excerpt": ""}}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "x", "words": ow,
+                            "passage": {"start": 0, "end": 5, "unit": "bytes", "expected_excerpt": "after"}}));
+    step(&plain, op, json!({"set": cut, "field": "when", "value": "x", "words": ow,
+                            "passage": {"start": "0", "end": 5, "expected_excerpt": "after"}}));
+    // A block of the post with no set yet: no own words to quote.
+    step(&plain, op, json!({"post": s("block_post"), "block": "later", "field": "why", "value": "x"}));
+    // A row and a field on the plan, quoting @Builder's words; a field it already has; a row of
+    // nothing; one's own words.
+    let quote = json!({"start": 0, "end": 5, "expected_excerpt": "three"});
+    step(&plain, op, json!({"set": set, "row": {"who": "three", "when": "Friday"}, "words": bw, "passage": quote, "op_key": "p2"}));
+    step(&plain, op, json!({"set": set, "row": {}, "words": bw, "passage": quote}));
+    step(&plain, op, json!({"set": set, "row": {"who": 3}, "words": bw, "passage": quote}));
+    step(&plain, op, json!({"set": set, "new_field": {"id": "when", "kind": "text"}, "words": bw, "passage": quote}));
+    step(&plain, op, json!({"set": set, "new_field": {"id": "who", "kind": "text", "label": "Who?"}, "words": bw, "passage": quote, "op_key": "p3"}));
+    step(&plain, op, json!({"set": set, "new_field": {"id": " ", "kind": "text"}, "words": bw, "passage": quote}));
+    step(&plain, op, json!({"post": plan, "block": "plan", "new_field": "why", "words": bw, "passage": quote}));
+    step(&found, op, json!({"set": set, "row": {"who": "me"}, "words": bw, "passage": quote}));
+
+    let op = "timer";
+    let timer = f("timer");
+    step(&plain, op, json!({"post": timer, "block": "focus", "op_key": "m1"}));
+    step(&plain, op, json!({"post": timer, "block": "focus", "tz": "America/New_York"}));
+    step(&plain, op, json!({"post": timer, "block": "focus", "utc_offset": -300}));
+    step(&plain, op, json!({"post": timer, "block": "focus", "utc_offset": 99999}));
+    step(&plain, op, json!({"post": timer, "block": "focus", "tz": "Not/AZone"}));
+    step(&plain, op, json!({"about": c1}));
+    step(&plain, op, json!({"about": c1, "holder": s("coach"), "tz": "Europe/London"}));
+    step(&plain, op, json!({"about": plan}));
+    step(&plain, op, json!({"about": "ent-ffffffffffff"}));
+    step(&plain, op, json!({"about": "  "}));
+    step(&plain, op, json!({"about": c1, "action": "start"}));
+    step(&plain, op, json!({}));
+    step(&plain, op, json!({"post": f("bare_timer"), "block": "idle", "holder": s("builder")}));
+    step(&plain, op, json!({"post": timer, "block": "nosuch"}));
+    step(&plain, op, json!({"post": plan, "block": "plan"}));
+    step(&plain, op, json!({"post": f("away"), "block": "plan"}));
+    step(&plain, op, json!({"post": "ent-ffffffffffff", "block": "focus"}));
+    step(&none, op, json!({"post": timer, "block": "focus"}));
+
+    // Marks, on the owner's direction: the request this run carries names the timer exactly.
+    let tm = grant(&s("coach"), "E-tm", Some(&f("directed")), &c1);
+    let tm2 = grant(&s("coach"), "E-tm2", Some(&f("directed")), &c1);
+    let bare = grant(&s("coach"), "E-bare", Some(&f("undirected")), &c1);
+    let iso = |at: f64| {
+        let t = at as i64;
+        let (d, r) = (t.div_euclid(86_400), t.rem_euclid(86_400));
+        // 2026-11-18 is day 20775 since the epoch; the seed's clock never leaves it.
+        assert_eq!(d, 20775, "the fills' clock stays on 2026-11-18");
+        format!("2026-11-18T{:02}:{:02}:{:02}Z", r / 3600, r % 3600 / 60, r % 60)
+    };
+    let mk = |action: &str| json!({"post": timer, "block": "focus", "action": action});
+    // Refused: no carried request (lineage), a request not of the owner, one naming the timer by
+    // a bare word, a block that is not a timer, a timer the request does not name, an action
+    // that is none, a time on a start, a replaced mark on a start.
+    step(&none, op, mk("start"));
+    step(&found, op, mk("start"));
+    step(&bare, op, mk("start"));
+    step(&tm, op, json!({"post": plan, "block": "plan", "action": "start"}));
+    step(&tm, op, json!({"post": f("bare_timer"), "block": "idle", "action": "start"}));
+    step(&tm, op, mk("pause"));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "start", "at": iso(T0)}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "box-end", "replaces": f("first_stop")}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "start", "run": f("first_start")}));
+    // A second start while the owner's run goes is kept with its problem; box-end and continue
+    // belong to the run going now; a continue naming another run is refused.
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "start", "op_key": "tm1"}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "start", "op_key": "tm1"}));
+    step(&tm, op, mk("box-end"));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "continue", "run": f("first_start")}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "continue", "reason": "  still at it "}));
+    // Stops: a correction of the first run's stop needs its time, between its start and the next
+    // start; then the run going now; then nothing is.
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "stop", "run": f("first_start")}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "stop", "replaces": [f("first_stop")]}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "stop", "replaces": [f("first_stop")], "at": iso(T0 - 1000.0)}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "stop", "replaces": [f("first_stop")], "at": iso(T0 - 8000.0)}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "stop", "replaces": [f("first_stop")], "at": "yesterday"}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "stop", "replaces": [f("first_stop")], "at": "2026-11-18T10:00:00"}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "stop", "replaces": [f("first_stop")],
+                         "at": iso(T0 - 4000.0), "reason": "I stopped earlier", "op_key": "tm2"}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "stop", "replaces": [f("first_stop")],
+                         "at": iso(T0 - 3900.0)}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "stop", "run": "ent-ffffffffffff"}));
+    step(&tm, op, json!({"post": timer, "block": "focus", "action": "stop", "op_key": "tm3"}));
+    step(&tm, op, mk("stop"));
+    step(&tm, op, mk("box-end"));
+    step(&tm, op, json!({"post": timer, "block": "focus"}));
+    // Another run under the same request: the owner's direction ended with the first.
+    step(&tm2, op, mk("start"));
+    out
+}
+
+#[test]
+fn the_rust_door_fills_as_python_s_door_does() {
+    let (base, ids) = seeded("fills");
+    let (a, b) = (base.with_file_name("python"), base.with_file_name("rust"));
+    copy(&base, &a);
+    copy(&base, &b);
+    let steps = fill_steps(&ids);
+    let file = base.with_file_name("steps.json");
+    std::fs::write(&file, Value::from(steps.clone()).to_string()).unwrap();
+    let python_says: Vec<Value> =
+        serde_json::from_str(&side(&["run", a.to_str().unwrap(), file.to_str().unwrap()])).unwrap();
+    let w = window(&b);
+    let (writer, task) = Writer::open(&b, WriterConfig::default()).unwrap();
+    let rust_says: Vec<Value> = steps.iter().map(|s| rust_answer(&writer, &w, s)).collect();
+    drop(writer);
+    task.join();
+    assert_eq!(python_says.len(), rust_says.len());
+    let mut wrong = Vec::new();
+    for (i, (p, r)) in python_says.iter().zip(&rust_says).enumerate() {
+        println!(
+            "step {i} {} {}: {}",
+            steps[i]["op"],
+            steps[i]["args"],
+            p["body"]["error"].as_str().map_or(format!("{}", p["status"]), |e| e.chars().take(100).collect())
+        );
+        if p != r {
+            println!("  PYTHON {p}\n  RUST   {r}");
+            wrong.push(i);
+        }
+    }
+    assert!(wrong.is_empty(), "steps that differ: {wrong:?}");
+    same_rows(&a, &b);
+}
+
+/// What the fills leave to Python forwards, with nothing written: an inner conversation key (`op`),
+/// and arguments Python's `str()`/`list()`/equality would read its own way.
+#[test]
+fn what_the_fills_leave_to_python_forwards_with_nothing_written() {
+    let (base, ids) = seeded("fills-forward");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let f = |k: &str| ids["fills"][k].as_str().unwrap().to_owned();
+    let plain = grant(&s("coach"), "E-plain", Some(&s("plain")), &s("c1"));
+    let set = f("plan_set");
+    let cases = [
+        ("answer", json!({"set": set, "field": "when", "value": "x", "op": "k", "op_key": "x5"})),
+        ("answer", json!({"set": set, "row": {"who": "x"}, "op": "k"})),
+        ("answer", json!({"set": set, "field": "when", "value": "x", "replaces": [1]})),
+        ("answer", json!({"set": set, "field": "when", "value": "x", "replaces": {"a": 1}})),
+        ("answer", json!({"post": f("plan"), "block": "plan", "part": "0", "field": "when", "value": "x"})),
+        ("timer", json!({"post": f("timer"), "block": "focus", "action": "stop", "op": "k"})),
+        ("timer", json!({"about": ["x"]})),
+    ];
+    let before = rows(&base);
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    for (i, (op, args)) in cases.iter().enumerate() {
+        let step = json!({"grant": plain, "op": op, "args": args, "at": T0,
+                          "ids": (0..20).map(|n| format!("x{i}-{n}")).collect::<Vec<_>>()});
+        let got = rust_answer(&writer, &w, &step);
+        assert!(got.get("forwarded").is_some(), "case {i} forwards: {got}");
+        println!("case {i}: {}", got["forwarded"]);
+    }
+    drop(writer);
+    task.join();
+    assert_eq!(rows(&base), before, "nothing written");
+}
+
+#[test]
+fn concurrent_answers_of_one_key_are_recorded_once() {
+    sixteen_at_once(
+        "fills-sixteen",
+        |ids| {
+            let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+            let set = ids["fills"]["plan_set"].as_str().unwrap().to_owned();
+            (
+                grant(&s("coach"), "E-plain", Some(&s("plain")), &s("c1")),
+                json!({"set": set, "field": "ok", "value": true, "op_key": "sixteen"}),
+            )
+        },
+        "answer",
+        "answer-recorded",
+    );
+}
+
+#[test]
+fn concurrent_marks_of_one_key_are_recorded_once() {
+    sixteen_at_once(
+        "fills-sixteen-marks",
+        |ids| {
+            let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+            let f = |k: &str| ids["fills"][k].as_str().unwrap().to_owned();
+            (
+                grant(&s("coach"), "E-tm", Some(&f("directed")), &s("c1")),
+                json!({"post": f("timer"), "block": "focus", "action": "box-end", "op_key": "sixteen"}),
+            )
+        },
+        "timer",
+        "timer-marked",
+    );
+}
+
+/// The fills read the block's post, its sets and their members, and the request's own acts: none
+/// of it grows with unrelated history, so neither does what each costs. (`time_spent` reads every
+/// timer set, as Python's `entries_of_kind` does; unrelated Turns add none.)
+#[test]
+fn fills_cost_is_independent_of_tenfold_unrelated_history() {
+    let (base, ids) = seeded("fills-tenfold");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let f = |k: &str| ids["fills"][k].as_str().unwrap().to_owned();
+    let c1 = s("c1");
+    let plain = grant(&s("coach"), "E-plain", Some(&s("plain")), &c1);
+    let tm = grant(&s("coach"), "E-tm", Some(&f("directed")), &c1);
+    let probes = [
+        (plain.clone(), "answer", json!({"post": f("plan"), "block": "plan", "field": "when", "value": "x", "op_key": "t1"})),
+        (plain.clone(), "answer", json!({"set": s("cutover"), "field": "when", "value": "22:00", "words": f("owner_words"),
+                                         "passage": {"start": 6, "end": 11, "expected_excerpt": "22:00"}, "op_key": "t2"})),
+        (plain.clone(), "timer", json!({"post": f("timer"), "block": "focus", "tz": "Europe/Paris"})),
+        (plain.clone(), "timer", json!({"about": c1})),
+        (tm, "timer", json!({"post": f("timer"), "block": "focus", "action": "box-end", "op_key": "t3"})),
+    ];
+    let small_root = base.with_file_name("fills-small");
+    let large_root = base.with_file_name("fills-large");
+    copy(&base, &small_root);
+    copy(&base, &large_root);
+    let run = |root: &Path| {
+        let w = window(root);
+        let (writer, task) = Writer::open(root, WriterConfig::default()).unwrap();
+        let mut out = Vec::new();
+        for (i, (g, op, args)) in probes.iter().enumerate() {
+            let step = json!({"grant": g, "op": op, "args": args, "at": T0,
+                              "ids": (0..12).map(|n| format!("tf{i}-{n}")).collect::<Vec<_>>()});
+            let started = Instant::now();
+            let answer = rust_answer(&writer, &w, &step);
+            out.push((answer, started.elapsed()));
+        }
+        drop(writer);
+        task.join();
+        out
+    };
+    let before = run(&small_root);
+    let grown = grow_unrelated(&large_root, 2_000);
+    assert_eq!(grown["turns"], 2_000);
+    let after = run(&large_root);
+    for (i, ((a, small), (b, large))) in before.iter().zip(&after).enumerate() {
+        assert_eq!(a["status"], 200, "probe {i}: {a}");
+        assert_eq!(a, b, "probe {i}: unrelated history cannot change what the fills answer");
+        eprintln!("fills probe {i} over +{} unrelated Turns: {small:?} -> {large:?}", grown["turns"]);
+        assert!(
+            *large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+            "tenfold unrelated-history guard, probe {i}: {small:?} -> {large:?}"
+        );
+    }
+}
+
+/// SECVERIFY (area 2, authority at the native door). `propose_material` is an organising
+/// operation (`ORGANISES`): Python's door holds a run to the authority IN FORCE
+/// (`_authority_now`) before `permitted`, so a run minted with it, whose request the owner has
+/// since narrowed (here: a request the record grants no organising authority at all), is
+/// refused. The Rust door took the minted operations and its job read nothing more, so it
+/// wrote the material. It must forward with nothing written, as every other organising op does.
+#[test]
+fn propose_material_is_held_to_the_authority_in_force_not_the_minted_grant() {
+    let (base, ids) = seeded("propose-material-narrowed");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let mut minted = grant(&s("coach"), "E-plain", Some(&s("plain")), &s("c1"));
+    minted["scope"] = json!("organising");
+    minted["operations"] = json!(["propose_material"]);
+    let step = json!({"grant": minted, "op": "propose_material",
+        "args": {"kind": "note", "body": {"text": "kept anyway"}, "op_key": "pm-narrowed"},
+        "at": T0, "ids": (0..20).map(|n| format!("pmn-{n}")).collect::<Vec<_>>()});
+    // Python's door: not admitted.
+    let a = base.with_file_name("python");
+    copy(&base, &a);
+    let file = base.with_file_name("narrowed.json");
+    std::fs::write(&file, Value::from(vec![step.clone()]).to_string()).unwrap();
+    let python_says: Vec<Value> =
+        serde_json::from_str(&side(&["run", a.to_str().unwrap(), file.to_str().unwrap()])).unwrap();
+    assert_eq!(python_says, vec![json!({"status": "not admitted"})]);
+    // The Rust job: forwards, nothing written.
+    let before = rows(&base);
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let got = rust_answer(&writer, &w, &step);
+    drop(writer);
+    task.join();
+    assert!(got.get("forwarded").is_some(), "forwards: {got}");
+    assert_eq!(rows(&base), before, "nothing written");
+    // And the door hands it to the job rather than deciding from the minted operations.
+    assert!(turns::admits_in_job("propose_material"));
+}
+
+/// SECVERIFY (area 2, narrowing by what a run was delivered): a dispatched run proposes successors
+/// only to material it was delivered -- by `of` (a revision) or by `replaces` -- so a run can
+/// improve the Discipline it worked under and reach no other (`worker.py`, "ONE GATE FOR BOTH
+/// DOORS"). Python refuses each; the Rust job forwards each and writes nothing; delivered, the
+/// same revision is the job's own.
+#[test]
+fn a_dispatched_run_proposes_no_successor_to_material_it_was_not_delivered() {
+    let (base, ids) = seeded("undelivered-successor");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let c1 = s("c1");
+    let mut material = grant(&s("coach"), "E-plain", Some(&s("plain")), &c1);
+    material["persona"] = json!(s("persona"));
+    let mut n = 0;
+    let mut step = |g: &Value, op: &str, args: Value| {
+        n += 1;
+        json!({"grant": g, "op": op, "args": args, "at": T0 + n as f64,
+               "ids": (0..20).map(|i| format!("ud-{n:02}-{i}")).collect::<Vec<_>>()})
+    };
+    let lesson = step(&material, "record_material", json!({"kind": "lesson",
+        "body": {"text": "warm before measuring"}, "basis": [c1.clone()], "op_key": "ud1"}));
+    let other = step(&material, "record_material", json!({"kind": "lesson",
+        "body": {"text": "warm twice"}, "basis": [c1.clone()], "op_key": "ud2"}));
+    let (first, second) = ("ud-01-0", "ud-02-0");
+    let refused = vec![
+        step(&material, "propose_revision", json!({"of": first,
+            "body": {"text": "warm three times"}, "because": "x", "op_key": "ud3"})),
+        step(&material, "request_adoption", json!({"of": first,
+            "body": {"text": "warm four times"}, "because": "x", "op_key": "ud4"})),
+        step(&material, "request_adoption", json!({"entry": second, "replaces": [first],
+            "because": "x", "op_key": "ud5"})),
+    ];
+    // Python's door refuses each, naming what was not delivered.
+    let a = base.with_file_name("python");
+    copy(&base, &a);
+    let file = base.with_file_name("undelivered.json");
+    let mut all = vec![lesson.clone(), other.clone()];
+    all.extend(refused.iter().cloned());
+    std::fs::write(&file, Value::from(all).to_string()).unwrap();
+    let python_says: Vec<Value> =
+        serde_json::from_str(&side(&["run", a.to_str().unwrap(), file.to_str().unwrap()])).unwrap();
+    for said in &python_says[2..] {
+        assert!(said.to_string().contains("was not delivered to this run"), "{said}");
+    }
+    // The Rust job: the two lessons are its own; each successor to undelivered material forwards
+    // and writes nothing.
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    for made in [&lesson, &other] {
+        let got = rust_answer(&writer, &w, made);
+        assert!(got.get("forwarded").is_none(), "{got}");
+    }
+    drop(writer);
+    task.join();
+    let before = rows(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    for asked in &refused {
+        let got = rust_answer(&writer, &w, asked);
+        assert!(got.get("forwarded").is_some(), "forwards: {got}");
+    }
+    drop(writer);
+    task.join();
+    assert_eq!(rows(&base), before, "nothing written");
+    // Delivered, the same revision is answered natively.
+    let mut delivered = material.clone();
+    delivered["delivered"] = json!([first]);
+    let revision = step(&delivered, "propose_revision", json!({"of": first,
+        "body": {"text": "warm three times"}, "because": "x", "op_key": "ud6"}));
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let got = rust_answer(&writer, &w, &revision);
+    drop(writer);
+    task.join();
+    assert!(got.get("forwarded").is_none(), "delivered, it is the job's: {got}");
 }

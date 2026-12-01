@@ -156,26 +156,19 @@ fn checked_scope(
     base: Option<&Map<String, Json>>,
 ) -> Result<WebScope, Web> {
     let base = base.map(|base| Json::Object(base.clone()));
-    let checked = source_capability::check(connector, options, base.as_ref(), true);
-    if let source_capability::Checked::RefusedFields(why) = checked {
-        return Err(Web::Refused(why));
-    }
-    if let source_capability::Checked::Unavailable(why) = checked {
-        return Err(Web::Unavailable(why));
-    }
+    let checked = match source_capability::check(connector, options, base.as_ref()) {
+        source_capability::Checked::RefusedFields(why) => return Err(Web::Refused(why)),
+        source_capability::Checked::Unavailable(why) => return Err(Web::Unavailable(why)),
+        source_capability::Checked::Refused(why) => Err(Web::Refused(why)),
+        source_capability::Checked::Options(options) => Ok(options),
+    };
     let include = source_records::patterns(include, defaults.0)?;
     let exclude = source_records::patterns(exclude, defaults.1)?;
-    match checked {
-        source_capability::Checked::Options(Some(options)) => Ok(WebScope {
-            include,
-            exclude,
-            options,
-        }),
-        source_capability::Checked::Refused(why) => Err(Web::Refused(why)),
-        _ => Err(Web::Unavailable(
-            "the optional Source host returned no checked options".into(),
-        )),
-    }
+    Ok(WebScope {
+        include,
+        exclude,
+        options: checked?,
+    })
 }
 
 /// A proposed scope's list: absent or `null` keeps what is in force.

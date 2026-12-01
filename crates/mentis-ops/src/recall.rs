@@ -124,7 +124,7 @@ pub struct RecallArgs {
 #[derive(Clone, Copy, Debug)]
 struct Recall;
 
-fn said_tokens(work: &str) -> Vec<String> {
+pub(crate) fn said_tokens(work: &str) -> Vec<String> {
     let mut out = Vec::new();
     for token in work
         .to_ascii_lowercase()
@@ -138,7 +138,7 @@ fn said_tokens(work: &str) -> Vec<String> {
     out
 }
 
-fn tokens(work: &str) -> Vec<String> {
+pub(crate) fn tokens(work: &str) -> Vec<String> {
     said_tokens(work)
         .into_iter()
         .filter(|token| !FUNCTION_WORDS.contains(&token.as_str()))
@@ -361,12 +361,9 @@ fn basis_of(
             .ok_or_else(|| OpError::NotOwned {
                 why: "a basis link body Python has to read".into(),
             })?;
+        // A cite on a basis that is an entry is kept as given (`basis_of`); only an artifact's is
+        // resolved to its bytes, and those are refused above.
         let cite = body.get("cite").cloned().unwrap_or(Py::None);
-        if !matches!(cite, Py::None) {
-            return Err(OpError::NotOwned {
-                why: "byte-range basis citations remain Python's".into(),
-            });
-        }
         let (kind, label) = match entries.get(&target) {
             Some(entry) => (
                 Py::str(&entry.kind),
@@ -839,6 +836,22 @@ struct Relevant {
     omitted_experience: usize,
     guidance: Vec<Py>,
     withheld: Vec<Py>,
+    /// The question's words each delivered item answered, joined by `+`: its composed scope.
+    scopes: HashMap<String, String>,
+}
+
+/// The question's words this entry's statement holds, joined as a composed scope spells them.
+fn answered_by(said: &[String], entry: &Material) -> String {
+    let text = entry.body.get("text").and_then(Py::as_str).unwrap_or("");
+    let limits = entry.body.get("limits").and_then(Py::as_str).unwrap_or("");
+    said.iter()
+        .filter(|token| {
+            text.to_ascii_lowercase().contains(token.as_str())
+                || limits.to_ascii_lowercase().contains(token.as_str())
+        })
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("+")
 }
 
 /// Classify the bounded FTS candidates. Plain propositions with identical matched content words
@@ -864,6 +877,7 @@ fn relevant(
             omitted_experience: 0,
             guidance: Vec::new(),
             withheld: Vec::new(),
+            scopes: HashMap::new(),
         });
     }
     if ids.len() >= 65 {
@@ -1229,6 +1243,7 @@ fn relevant(
         }
     }
     const ADOPTED_BOUND: usize = 5;
+    let mut scopes: HashMap<String, String> = HashMap::new();
     let mut adopted_parents = Vec::new();
     for (at, (entry, row)) in ranked_adopted.into_iter().enumerate() {
         let rank = at + 1;
@@ -1258,6 +1273,7 @@ fn relevant(
             ]));
         } else {
             adopted_parents.push(entry.id.clone());
+            scopes.insert(entry.id.clone(), answered_by(said, entry));
             adopted.push(row);
         }
     }
@@ -1323,6 +1339,7 @@ fn relevant(
                 ),
             ]));
         } else {
+            scopes.insert(id.clone(), answered);
             experience.push(row);
         }
     }
@@ -1365,7 +1382,157 @@ fn relevant(
         omitted_experience,
         guidance,
         withheld,
+        scopes,
     })
+}
+
+/// One item the question brought, as `compose`'s knowledge channel delivers it.
+pub(crate) struct Brought {
+    pub kind: String,
+    pub id: String,
+    /// `question:<the words it answered>`.
+    pub scope: String,
+    pub text: String,
+    pub why: String,
+    pub adopted: bool,
+    pub trailer: Py,
+}
+
+/// `Conversations._knowledge_channel`: what the question brings, adopted first and then
+/// experience, and what it brought and cut. The ranking is [`relevant`]'s, so whatever that does
+/// not rank yet is not composed here either.
+pub(crate) fn channel(
+    scope: &mut dyn ReadScope,
+    question: &str,
+) -> Result<(Vec<Brought>, Vec<Py>), OpError> {
+    let said = said_tokens(question);
+    let content = tokens(question);
+    let mut candidates = Vec::new();
+    if !content.is_empty() {
+        let query = content
+            .iter()
+            .map(|t| quoted(t))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        scope.query(OVERLAP, &[Param::Text(&query)], &mut |row| {
+            candidates.push(text(row, 0)?.unwrap_or_default());
+            Ok(Flow::Continue)
+        })?;
+    }
+    let found = relevant(scope, &said, &content, &candidates, usize::MAX, true)?;
+    let mut out = Vec::new();
+    for (adopted, rows) in [(true, &found.adopted), (false, &found.experience)] {
+        for row in rows {
+            let field = |name: &str| -> Result<String, OpError> {
+                row.get(name)
+                    .and_then(Py::as_str)
+                    .map(str::to_owned)
+                    .ok_or_else(|| OpError::NotOwned {
+                        why: format!("a recalled row without its {name}"),
+                    })
+            };
+            let id = field("id")?;
+            let answered = found.scopes.get(&id).ok_or_else(|| OpError::NotOwned {
+                why: "a recalled row without the words it answered".into(),
+            })?;
+            out.push(Brought {
+                kind: field("kind")?,
+                scope: format!("question:{answered}"),
+                text: field("text")?,
+                why: field("why")?,
+                adopted,
+                trailer: row.get("trailer").cloned().unwrap_or(Py::None),
+                id,
+            });
+        }
+    }
+    Ok((out, found.withheld))
+}
+
+/// `ladder.why_this_holds` for each of these: the evidence on the item and its open challenges, as
+/// the note a governing component carries. One read of each relation for the whole set.
+pub(crate) fn governing_notes(
+    scope: &mut dyn ReadScope,
+    ids: &[String],
+    vocabulary: &BTreeMap<String, KindDefinition>,
+) -> Result<HashMap<String, Py>, OpError> {
+    let mut out = HashMap::new();
+    if ids.is_empty() {
+        return Ok(out);
+    }
+    let supports = supports_of(scope, ids)?;
+    let support_ids: Vec<String> = supports.values().flatten().cloned().collect();
+    let support_entries = material(scope, &support_ids)?;
+    let basis = basis_of(scope, ids, vocabulary)?;
+    let outcomes = outcomes_of(scope, ids)?;
+    let challenges = open_challenges(scope, ids)?;
+    for id in ids {
+        let support = supports.get(id).cloned().unwrap_or_default();
+        let entry_basis = basis.get(id).cloned().unwrap_or_default();
+        let (entry_outcomes, outcomes_total) =
+            outcomes.get(id).cloned().unwrap_or_else(|| (Vec::new(), 0));
+        let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
+        for source in &support {
+            let kind = support_entries
+                .get(source)
+                .map(|entry| entry.kind.as_str())
+                .unwrap_or("evidence");
+            *kinds.entry(kind.to_owned()).or_default() += 1;
+        }
+        for item in &entry_basis {
+            let kind = item.get("kind").and_then(Py::as_str).unwrap_or("source");
+            *kinds.entry(kind.to_owned()).or_default() += 1;
+        }
+        let mut evidence: Vec<String> = kinds
+            .into_iter()
+            .map(|(kind, count)| format!("{count} {kind}"))
+            .collect();
+        if outcomes_total > 0 {
+            let mut results = Vec::new();
+            for outcome in &entry_outcomes {
+                let result = match outcome.get("result") {
+                    None | Some(Py::None) => "None".to_owned(),
+                    Some(Py::Bool(value)) => (if *value { "True" } else { "False" }).to_owned(),
+                    Some(Py::Int(value)) => value.clone(),
+                    Some(Py::Float(value)) => value.to_string(),
+                    Some(Py::Str(value)) => value.clone(),
+                    Some(Py::List(_) | Py::Dict(_)) => {
+                        return Err(OpError::NotOwned {
+                            why: "an outcome result whose words remain Python's".into(),
+                        });
+                    }
+                };
+                results.push(result);
+            }
+            evidence.push(format!(
+                "{outcomes_total} outcome{} ({})",
+                if outcomes_total == 1 { "" } else { "s" },
+                results.join(", ")
+            ));
+        }
+        let evidence = if evidence.is_empty() {
+            Py::None
+        } else {
+            Py::str(format!("why this holds: {}", evidence.join(", ")))
+        };
+        out.insert(
+            id.clone(),
+            dict([
+                ("why", evidence),
+                (
+                    "supports",
+                    Py::List(support.into_iter().map(Py::str).collect()),
+                ),
+                ("basis", Py::List(entry_basis)),
+                ("outcomes", Py::List(entry_outcomes)),
+                (
+                    "challenges",
+                    Py::List(challenges.get(id).cloned().unwrap_or_default()),
+                ),
+            ]),
+        );
+    }
+    Ok(out)
 }
 
 fn governing(
@@ -1402,12 +1569,7 @@ fn governing(
     let vocabulary = Vocabulary::read(scope)?.kinds()?;
     let named: Vec<Id> = ids.iter().cloned().map(Id).collect();
     let standing = standing_many(scope, &named, None)?;
-    let supports = supports_of(scope, &ids)?;
-    let support_ids: Vec<String> = supports.values().flatten().cloned().collect();
-    let support_entries = material(scope, &support_ids)?;
-    let basis = basis_of(scope, &ids, &vocabulary)?;
-    let outcomes = outcomes_of(scope, &ids)?;
-    let challenges = open_challenges(scope, &ids)?;
+    let mut notes = governing_notes(scope, &ids, &vocabulary)?;
 
     let mut ordered: Vec<String> = here.iter().cloned().collect();
     ordered.sort();
@@ -1489,56 +1651,7 @@ fn governing(
         } else {
             "durable material placed on the whole Brain"
         };
-        let support = supports.get(&id).cloned().unwrap_or_default();
-        let entry_basis = basis.get(&id).cloned().unwrap_or_default();
-        let (entry_outcomes, outcomes_total) = outcomes
-            .get(&id)
-            .cloned()
-            .unwrap_or_else(|| (Vec::new(), 0));
-        let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
-        for source in &support {
-            let kind = support_entries
-                .get(source)
-                .map(|entry| entry.kind.as_str())
-                .unwrap_or("evidence");
-            *kinds.entry(kind.to_owned()).or_default() += 1;
-        }
-        for item in &entry_basis {
-            let kind = item.get("kind").and_then(Py::as_str).unwrap_or("source");
-            *kinds.entry(kind.to_owned()).or_default() += 1;
-        }
-        let mut evidence: Vec<String> = kinds
-            .into_iter()
-            .map(|(kind, count)| format!("{count} {kind}"))
-            .collect();
-        if outcomes_total > 0 {
-            let mut results = Vec::new();
-            for outcome in &entry_outcomes {
-                let result = match outcome.get("result") {
-                    None | Some(Py::None) => "None".to_owned(),
-                    Some(Py::Bool(value)) => (if *value { "True" } else { "False" }).to_owned(),
-                    Some(Py::Int(value)) => value.clone(),
-                    Some(Py::Float(value)) => value.to_string(),
-                    Some(Py::Str(value)) => value.clone(),
-                    Some(Py::List(_) | Py::Dict(_)) => {
-                        return Err(OpError::NotOwned {
-                            why: "an outcome result whose words remain Python's".into(),
-                        });
-                    }
-                };
-                results.push(result);
-            }
-            evidence.push(format!(
-                "{outcomes_total} outcome{} ({})",
-                if outcomes_total == 1 { "" } else { "s" },
-                results.join(", ")
-            ));
-        }
-        let evidence = if evidence.is_empty() {
-            Py::None
-        } else {
-            Py::str(format!("why this holds: {}", evidence.join(", ")))
-        };
+        let trailer = notes.remove(&id).unwrap_or(Py::None);
         let mut row = dict([
             ("id", Py::str(&entry.id)),
             ("kind", Py::str(&entry.kind)),
@@ -1548,22 +1661,7 @@ fn governing(
             ),
             ("summary", Py::str(&summary)),
             ("why", Py::str(why)),
-            (
-                "trailer",
-                dict([
-                    ("why", evidence),
-                    (
-                        "supports",
-                        Py::List(support.into_iter().map(Py::str).collect()),
-                    ),
-                    ("basis", Py::List(entry_basis)),
-                    ("outcomes", Py::List(entry_outcomes)),
-                    (
-                        "challenges",
-                        Py::List(challenges.get(&id).cloned().unwrap_or_default()),
-                    ),
-                ]),
-            ),
+            ("trailer", trailer),
         ]);
         if full {
             row.set("text", Py::str(words));

@@ -250,8 +250,8 @@ fn verified(connector: &str, scope: &Json, root: Option<&str>, answer: Answer) -
 /// What the optional host said of a public-web scope's options.
 #[derive(Debug, PartialEq)]
 pub enum Checked {
-    /// The connector's checked options; `None` where only the field check was asked.
-    Options(Option<Map<String, Json>>),
+    /// The connector's checked options.
+    Options(Map<String, Json>),
     /// The registry's field check refused them: said before any pattern error.
     RefusedFields(String),
     /// The connector refused them: said after any pattern error.
@@ -259,7 +259,7 @@ pub enum Checked {
     Unavailable(String),
 }
 
-fn checked(connector: &str, connector_check: bool, answer: Answer) -> Checked {
+fn checked(connector: &str, answer: Answer) -> Checked {
     let value = match answer {
         Answer::Unavailable(why) => return Checked::Unavailable(why),
         Answer::Available(value) => value,
@@ -277,10 +277,7 @@ fn checked(connector: &str, connector_check: bool, answer: Answer) -> Checked {
         (Some("refused"), Some("fields")) => Checked::RefusedFields(why.to_owned()),
         (Some("refused"), _) => Checked::Refused(why.to_owned()),
         (Some("checked"), _) => match value.get("options") {
-            Some(Json::Object(options)) if connector_check => {
-                Checked::Options(Some(options.clone()))
-            }
-            Some(Json::Null) if !connector_check => Checked::Options(None),
+            Some(Json::Object(options)) => Checked::Options(options.clone()),
             _ => Checked::Unavailable("the optional Source host returned no checked options".into()),
         },
         _ => Checked::Unavailable("the optional Source check answer is malformed".into()),
@@ -288,16 +285,10 @@ fn checked(connector: &str, connector_check: bool, answer: Answer) -> Checked {
 }
 
 /// [`capability_host::source_web_check`], read.
-pub fn check(
-    connector: &str,
-    options: &Json,
-    base: Option<&Json>,
-    connector_check: bool,
-) -> Checked {
+pub fn check(connector: &str, options: &Json, base: Option<&Json>) -> Checked {
     checked(
         connector,
-        connector_check,
-        capability_host::source_web_check(connector, options, base, connector_check),
+        capability_host::source_web_check(connector, options, base),
     )
 }
 

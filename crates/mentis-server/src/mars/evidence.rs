@@ -165,8 +165,11 @@ impl EndIdentity {
         if reply_turn.is_empty() || response_owner.is_empty() {
             return Err("result-returned needs its reply Turn and response owner".into());
         }
-        if outcome.delivery.state != DeliveryState::Supplied || outcome.error.is_some() {
-            return Err("a native outcome that was not supplied ends as delivery-failed".into());
+        if !reported_done(outcome) {
+            return Err(
+                "a native outcome that was not supplied and reported done ends as delivery-failed"
+                    .into(),
+            );
         }
         self.matches(outcome)?;
         let measured = Measured::from(outcome);
@@ -716,7 +719,8 @@ fn extract_field_sources(detail: &[(String, Py)]) -> Py {
     Py::Dict(Vec::new())
 }
 
-fn is_started(outcome: &NativeOutcome) -> bool {
+/// Python's `RunResult.started`: an agent session opened for this run.
+pub(crate) fn is_started(outcome: &NativeOutcome) -> bool {
     outcome.opened.is_some()
         || outcome.session.as_deref().is_some_and(|s| !s.is_empty())
         || outcome.delivery.state == DeliveryState::Supplied
@@ -749,6 +753,13 @@ fn stop_reason_of(outcome: &NativeOutcome) -> Option<&str> {
         })
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
+}
+
+/// WHETHER THE RUN REPORTED (`terminal == "reported_done"`): supplied, no error, and the turn
+/// ended its own way (`end_turn`). A turn that stopped otherwise -- cancelled, out of tokens,
+/// refused -- did not report, whatever it had said by then.
+pub(crate) fn reported_done(outcome: &NativeOutcome) -> bool {
+    outcome.delivery.state == DeliveryState::Supplied && failed_terminal(outcome) == "reported_done"
 }
 
 fn is_timed_out(outcome: &NativeOutcome) -> bool {

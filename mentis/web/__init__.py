@@ -215,18 +215,44 @@ def _handed_grant(told, presented, corpus: str) -> dict | None:
         if not all(grant[k] is None or (isinstance(grant[k], list)
                    and all(isinstance(v, str) for v in grant[k])) for k in lists):
             return None
-        # A DISPATCHED RUN'S GRANT AND NO OTHER KIND: it names its execution, who runs
-        # and the request it carries (so the owner's word as it stands now binds it,
-        # `_authority_now`), in a scope a dispatch gives.
+        scope = grant["scope"] or ""
+        # OR A HAND-STARTED SESSION'S, which the front issued and holds alone (M3,
+        # `MENTIS_RUST_WRITES=session_grant`): exactly `authority._session_shape` --
+        # its own execution, its Participant and runtime, `worker.AUTHORITY`, and no
+        # request, Conversation, run, Persona or delivered source. Anything else in
+        # that scope is nothing.
+        if scope == _session_scope():
+            from mentis.worker import AUTHORITY
+            if not (grant["instance"] and grant["participant"] and grant["runtime"]):
+                return None
+            if any(grant[k] is not None for k in ("expectation", "run", "conversation",
+                                                   "persona")):
+                return None
+            if grant["operations"] != list(AUTHORITY) or grant["delivered"]:
+                return None
+            return {**grant, "delivered": [], "corpus": corpus}
+        # A DISPATCHED RUN'S GRANT: it names its execution, who runs and the request it
+        # carries (so the owner's word as it stands now binds it, `_authority_now`), in
+        # a scope a dispatch gives.
         if not (grant["instance"] and grant["participant"] and grant["expectation"]):
             return None
-        scope = grant["scope"] or ""
         if scope not in ("worker", "organising") and not scope.startswith(
                 ("magnet:", "magnet-synthesis:")):
             return None
     except (ValueError, UnicodeError):
         return None
     return {**grant, "delivered": list(grant["delivered"] or ()), "corpus": corpus}
+
+
+def _session_scope() -> str:
+    from mentis.worker import SESSION_SCOPE
+    return SESSION_SCOPE
+
+
+#: WHICH HAND-STARTED SESSIONS' GRANTS THE FRONT HOLDS, said beside a forwarded
+#: call to the agent door or the session route (M3; `authority.front_holds`).
+#: Believed only from the front (`_from_front`), for that one call.
+SESSIONS_HELD_HEADER = "X-Mentis-Sessions-Held"
 
 
 def _authority_now(st, grant: dict) -> dict:
@@ -8495,6 +8521,17 @@ class _Handler(BaseHTTPRequestHandler):
         handed = (self.headers.get(NATIVE_GRANT_HEADER)
                   if parsed.path == "/api/worker" and method == "POST"
                   and self._from_front() else None)
+        # The sessions whose grants the front holds, for `session_held` in this call alone.
+        from mentis.authority import front_holds, front_said
+        held_said = front_said(
+            self.headers.get(SESSIONS_HELD_HEADER)
+            if parsed.path in ("/api/worker", "/api/worker/session")
+            and method == "POST" and self._from_front() else None)
+        with front_holds(held_said):
+            return self._api_answer(parsed, body, method, query, presented, handed)
+
+    def _api_answer(self, parsed, body, method, query, presented, handed):
+        """`_api`'s answer, once what the front said beside the call is known."""
         memo_key, mine = None, False
         try:
             # ONE ANSWER PER QUESTION, FOR THIS READ ONLY. `status_of` is asked

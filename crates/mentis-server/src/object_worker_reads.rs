@@ -6,7 +6,7 @@
 //! agent lane's patience (`crate::pressure`) and then answered `503`. A record Rust can't read forwards
 //! (availability), and so does whatever Python coerces (compatibility).
 
-use mentis_ops::find::{FindAsk, find};
+use mentis_ops::find::{FindAsk, find_in};
 use mentis_ops::pyjson::Py;
 use mentis_ops::recall::{RecallArgs, recall};
 use mentis_ops::render_report::check_rendering;
@@ -32,6 +32,8 @@ pub const MOVED: [&str; 4] = ["find", "check_rendering", "recall", "brief"];
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReadIdentity {
     pub participant: Option<String>,
+    /// The grant's execution: the run `check_rendering` warns of a choice it has not asked.
+    pub execution: Option<String>,
 }
 
 /// `worker.PAGE`: `int(args.get("limit") or PAGE)`.
@@ -230,8 +232,14 @@ fn answered(
     work: &Registry<ConversationWork>,
 ) -> Result<Py, OpError> {
     match op {
-        "find" => find(record, ReadClass::Agent, &find_args(args)?),
-        "check_rendering" => check_rendering(args, window, record, ReadClass::Agent),
+        "find" => find_in(record, ReadClass::Agent, &find_args(args)?, Some(window)),
+        "check_rendering" => check_rendering(
+            args,
+            window,
+            record,
+            ReadClass::Agent,
+            identity.execution.as_deref(),
+        ),
         "recall" => match recall_args(args)? {
             Err(refusal) => Ok(refusal),
             Ok(args) => recall(record, ReadClass::Agent, args),

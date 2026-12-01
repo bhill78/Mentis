@@ -756,6 +756,19 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     linked_on(&reader, if linked.is_empty() { &largest } else { &linked });
     responses_on(&reader, &largest);
     owed_on(&reader, &largest);
+    // The whole-Brain orientation: every Conversation and Kind is its answer, each read by index.
+    let caller = mentis_server::orient::Caller {
+        path: root.to_string_lossy().into_owned(),
+        may: Vec::new(),
+        session: false,
+    };
+    assert!(
+        matches!(
+            mentis_server::orient::read_whole(&reader, &caller, 1_764_340_000.0),
+            worker_reads::Read::Body(_)
+        ),
+        "the whole-Brain orientation answers on the Brain copy"
+    );
 
     let mut statements = BTreeMap::<String, u32>::new();
     for file in std::fs::read_dir(&trace).unwrap() {
@@ -798,6 +811,18 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_server::leases::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
+    // The owner's governance writes (`governance_writes::STATEMENTS`).
+    for sql in mentis_server::governance_writes::STATEMENTS {
+        statements.entry(sql.to_string()).or_default();
+    }
+    // The owner's governance reads (`governance::statements`).
+    for sql in mentis_ops::governance::statements() {
+        statements.entry(sql.to_owned()).or_default();
+    }
+    // Whether the run a draft is checked for has asked a decision (`render_report::STATEMENTS`).
+    for sql in mentis_ops::render_report::STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
     // And the choice `respond` asks from a reply (`mars::run_reply::STATEMENTS`).
     for sql in mentis_server::mars::run_reply::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
@@ -818,9 +843,19 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_server::turns::INPUT_STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
+    // And the fills' (`turns::FILL_STATEMENTS`): a block's sets and members, its post's line, and
+    // every timer set for time spent (`def_name`-indexed).
+    for sql in mentis_server::turns::FILL_STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
     // And `record_outcome`'s (`turns::OUTCOME_STATEMENTS`): the record's challenges, the links
     // that close one, and whether a carrier was ever delivered anything.
     for sql in mentis_server::turns::OUTCOME_STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
+    // And the learning reading's (`learning::STATEMENTS`): the establishing Relations, and the
+    // links of one, for the adopted material a claim's words could touch.
+    for sql in mentis_server::learning::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
     // And review evidence's completion reconciliation. Point and caused-by reads are already in
@@ -923,6 +958,19 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     }
     // A recalled material entry reaches its recording act by candidate id and the act's unique id.
     for sql in mentis_ops::recall::STATEMENTS {
+        statements.entry((*sql).to_owned()).or_default();
+    }
+    // The governance composer: what a run is told governs it, keyed by its Conversation, its
+    // Persona and the material placed or named; and the Conversation's orientation.
+    for sql in mentis_ops::compose::STATEMENTS.iter().copied().flatten() {
+        statements.entry((*sql).to_owned()).or_default();
+    }
+    // What a run is told of its last reply's rendering: three reads of its own Conversation.
+    for sql in mentis_server::mars::owed::STATEMENTS {
+        statements.entry((*sql).to_owned()).or_default();
+    }
+    // The delivery record of a native run: its end act by id, and its supplied audit by execution.
+    for sql in mentis_server::mars::governance::STATEMENTS {
         statements.entry((*sql).to_owned()).or_default();
     }
     // Brief's durable composition and bounded ordinary CurrentWork projection.

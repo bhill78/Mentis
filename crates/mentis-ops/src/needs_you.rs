@@ -17,8 +17,10 @@ use std::collections::{HashMap, HashSet};
 use mentis_record::{Flow, Id, Param, ReadScope};
 
 use crate::acts::{Act, text};
+use crate::conversation_live::expectation_state_py;
 use crate::expectation_states::{ExpectationState, ExpectationStates, ExpectationStatesArgs};
 use crate::lists::{flow_text, loaded, not_owned, refused};
+use crate::overlay::{Overlay, execution_refs};
 use crate::pyjson::{Py, dict};
 use crate::window::collections::PyRow;
 use crate::window::reads::{self, ABOUT_TOPIC};
@@ -65,14 +67,18 @@ pub struct NeedsYouArgs {
     pub mode: NeedsYouMode,
     /// Who carries each request, kept by position and shared by every reader of one owner.
     pub views: std::sync::Arc<Registry<OwnerAsks>>,
+    /// The live half of each question's `live_execution`, which [`NeedsYouMode::Items`] shows.
+    pub overlay: Overlay,
 }
 
 impl NeedsYouArgs {
     /// With a view of its own, built for this one read: what a caller holding no registry gets.
+    /// It holds no live state either, so an answer that has to show it is not this caller's.
     pub fn new(mode: NeedsYouMode) -> Self {
         Self {
             mode,
             views: std::sync::Arc::new(Registry::new(1)),
+            overlay: Overlay::from_decoded_poll_for_server(None, None, None),
         }
     }
 }
@@ -192,6 +198,41 @@ pub(crate) struct Asked {
 fn owner_or_python(scope: &mut dyn ReadScope) -> Result<String, OpError> {
     crate::window::classify::owner_of(scope)?
         .ok_or_else(|| not_owned("a record that names no owner"))
+}
+
+/// `work_overview.NO_VIEWER`.
+const NO_VIEWER: &str = "nobody said who is looking and the record names no owner, so what \
+     anybody owes cannot be said";
+
+/// What a record that names no owner is answered: unknown, never a false nothing (`_no_owner`,
+/// and what each of Needs You's routes adds to it). `cursor` is the route's to fill in its place.
+fn no_owner(mode: &NeedsYouMode) -> Py {
+    let key = match mode {
+        NeedsYouMode::Page { .. } => "home:needs-you".to_owned(),
+        NeedsYouMode::On { post } => format!("needs-you:{post}"),
+        _ => "needs-you:items".to_owned(),
+    };
+    let mut out = dict([
+        ("key", Py::Str(key)),
+        ("items", Py::List(vec![])),
+        ("before", Py::None),
+        ("owner", Py::None),
+        ("unknown", Py::Bool(true)),
+        ("why", Py::str(NO_VIEWER)),
+        ("cursor", Py::None),
+    ]);
+    match mode {
+        NeedsYouMode::On { post } => {
+            out.set("post", Py::str(post));
+            out.set("asks", Py::List(vec![]));
+        }
+        NeedsYouMode::Items => {
+            out.set("counts", Py::None);
+            out.set("words", Py::None);
+        }
+        _ => {}
+    }
+    out
 }
 
 fn py_stored(value: &crate::stored::Stored) -> Result<Py, OpError> {
@@ -314,6 +355,17 @@ fn asking<'a>(
             .then_with(|| a.act.id.cmp(&b.act.id))
     });
     Ok((out, state))
+}
+
+/// `home.asking_owner`: the requests that ask the owner now, newest first, as the bell lists them.
+pub(crate) fn asking_the_owner(
+    scope: &mut dyn ReadScope,
+    views: &Registry<OwnerAsks>,
+    owner: &str,
+) -> Result<Vec<Act>, OpError> {
+    let asks = carried_by_owner(scope, views, owner)?;
+    let (open, _) = asking(scope, owner, &asks)?;
+    Ok(open.into_iter().map(|ask| ask.act.clone()).collect())
 }
 
 /// `read.needs_you_in`: of these Conversations' expectations, how many ask the owner. The owner's
@@ -532,14 +584,22 @@ fn names_or_id(names: &HashMap<String, String>, id: Option<&str>) -> Py {
     })
 }
 
-fn items(scope: &mut dyn ReadScope, owner: &str, asking: Vec<&Asked>) -> Result<Py, OpError> {
-    // The additive `questions` list contains full Python expectation states, including live
-    // execution references from its process-local registry. NeedsYou has no such overlay.
-    // Forward rather than silently presenting only the durable half or losing question roles.
-    if !asking.is_empty() {
-        return Err(not_owned(
-            "grouped Needs You questions require Python's live expectation states",
-        ));
+/// `needs_you_items`: what asks the owner, one item per form, each question as
+/// `expectation_state` reads it, live executions and all.
+fn items(
+    scope: &mut dyn ReadScope,
+    owner: &str,
+    asking: Vec<&Asked>,
+    states: &HashMap<String, ExpectationState>,
+    overlay: &Overlay,
+) -> Result<Py, OpError> {
+    let mut questions = HashMap::with_capacity(asking.len());
+    for ask in &asking {
+        let state = states
+            .get(&ask.act.id)
+            .ok_or_else(|| not_owned("a request Python has to read"))?;
+        let live = execution_refs(overlay, state, scope)?;
+        questions.insert(ask.act.id.clone(), expectation_state_py(state, live, true)?);
     }
     let forms = form_posts(scope, &asking)?;
     let mut on = HashMap::new();
@@ -566,7 +626,7 @@ fn items(scope: &mut dyn ReadScope, owner: &str, asking: Vec<&Asked>) -> Result<
     let posts: Vec<Id> = turns.iter().map(|post| Id((*post).to_owned())).collect();
     let post_reads = mentis_rules::now_reads(scope, &posts)?;
     let mut rows: Vec<Py> = Vec::new();
-    let mut keys = HashSet::new();
+    let mut keys: HashMap<String, usize> = HashMap::new();
     let mut counts = [0usize; 3];
     for ask in asking {
         let form = detail(&ask.act, "form")?;
@@ -575,16 +635,20 @@ fn items(scope: &mut dyn ReadScope, owner: &str, asking: Vec<&Asked>) -> Result<
             .filter(|_| form.truthy())
             .unwrap_or(&ask.act.id)
             .to_owned();
-        if !keys.insert(key.clone()) {
-            if let Some(Py::Dict(fields)) = rows
-                .iter_mut()
-                .find(|r| r.get("key").and_then(Py::as_str) == Some(key.as_str()))
-                && let Some((_, Py::List(ids))) = fields.iter_mut().find(|(k, _)| k == "asks")
-            {
-                ids.push(Py::str(&ask.act.id));
+        let question = questions.remove(&ask.act.id).unwrap_or(Py::None);
+        if let Some(&row) = keys.get(&key) {
+            if let Some(Py::Dict(fields)) = rows.get_mut(row) {
+                for (name, value) in fields {
+                    match (name.as_str(), value) {
+                        ("asks", Py::List(ids)) => ids.push(Py::str(&ask.act.id)),
+                        ("questions", Py::List(held)) => held.push(question.clone()),
+                        _ => {}
+                    }
+                }
             }
             continue;
         }
+        keys.insert(key.clone(), rows.len());
         let expects = detail(&ask.act, "expects")?;
         let kind = if form.truthy() || expects.as_str() == Some("decision") {
             counts[0] += 1;
@@ -630,6 +694,7 @@ fn items(scope: &mut dyn ReadScope, owner: &str, asking: Vec<&Asked>) -> Result<
             ("form", form),
             ("asks", Py::List(vec![Py::str(&ask.act.id)])),
             ("question", detail(&ask.act, "question")?),
+            ("questions", Py::List(vec![question])),
             ("block", block),
             ("anchor", anchor),
             ("post", post.as_deref().map_or(Py::None, Py::str)),
@@ -908,7 +973,18 @@ impl ReadOp for NeedsYou {
                 return Err(refused("not a post: ", post));
             }
         }
-        let owner = owner_or_python(scope)?;
+        let Some(owner) = crate::window::classify::owner_of(scope)? else {
+            // `?ids=` reads each request whoever carries it: Python's rule, not this one's.
+            if matches!(request.args.mode, NeedsYouMode::Asks { .. }) {
+                return Err(not_owned("a record that names no owner"));
+            }
+            return Ok(ReadAnswer {
+                rows: vec![PyRow(no_owner(&request.args.mode))],
+                as_of,
+                more: None,
+                not_searched: vec![],
+            });
+        };
         let asks = carried_by_owner(scope, &request.args.views, &owner)?;
         let (open, mut state) = asking(scope, &owner, &asks)?;
         let answer = match &request.args.mode {
@@ -918,7 +994,7 @@ impl ReadOp for NeedsYou {
                 open,
                 before.as_deref(),
             )?,
-            NeedsYouMode::Items => items(scope, &owner, open)?,
+            NeedsYouMode::Items => items(scope, &owner, open, &state, &request.args.overlay)?,
             NeedsYouMode::Asks { ids } => {
                 let asked = mentis_rules::id_list(ids.iter().map(String::as_str));
                 let found: HashMap<String, Act> =

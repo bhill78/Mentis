@@ -4,6 +4,7 @@
 //! while every fact that can change placement, authority, workspace, or execution mode comes from
 //! [`super::admission`] and is fenced again by the durable start.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -37,8 +38,32 @@ pub struct Environment<'a> {
     pub resumed_from: Option<&'a str>,
 }
 
+/// What the caller of a dispatch says beside the request it names (`dispatch_soon`'s
+/// keywords). None of it can change placement, authority, workspace or mode: those are the
+/// record's.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CallerSaid {
+    /// Why the start says it was dispatched.
+    pub because: Option<String>,
+    /// The words the run is told as its task, where they are more than the request's post (what
+    /// the same person already has being carried, a choice's own words).
+    pub work: Option<String>,
+    /// What governing and recorded material is matched against, where it is not those words.
+    pub question: Option<String>,
+}
+
+impl CallerSaid {
+    fn said(value: Option<&String>) -> Option<&str> {
+        value
+            .map(String::as_str)
+            .filter(|words| !words.trim().is_empty())
+    }
+}
+
 pub struct Prepared {
     pub authored: Authored,
+    /// What was composed as governing this run, for its delivery record.
+    pub governance: Option<super::governance::Composed>,
     pub prompt: prompt::Composition,
     pub dispatch: PreparedDispatch,
 }
@@ -69,6 +94,18 @@ pub fn compose_timed(
     environment: Environment<'_>,
     asked: Asked,
 ) -> Result<Prepared, String> {
+    let said = CallerSaid::default();
+    compose_said(writer, expectation, environment, asked, &said)
+}
+
+/// [`compose_timed`], with what the caller says of this dispatch.
+pub fn compose_said(
+    writer: &Writer,
+    expectation: impl Into<String>,
+    environment: Environment<'_>,
+    asked: Asked,
+    said: &CallerSaid,
+) -> Result<Prepared, String> {
     let composing = now();
     let authored = admission::read(writer, environment.root, expectation)?;
     let admission_read = now();
@@ -89,11 +126,6 @@ pub fn compose_timed(
         .managed
         .clone()
         .map_or(GrantContext::Ordinary, GrantContext::Managed);
-    let requirements = authored
-        .routing
-        .as_ref()
-        .and_then(|routing| routing.get("requirements"))
-        .cloned();
     let recorded_default = (authored.runtime_source.as_deref() == Some("participant-default"))
         .then(|| {
             Some((
@@ -110,12 +142,19 @@ pub fn compose_timed(
             None,
         ))
     });
-    let mut preference = recorded_default.or(fresh_default);
-    if preference.as_ref().is_some_and(|(runtime, _, _)| {
+    // A RECORDED default that is the reviewed work's runtime has yielded already; a fresh one is
+    // judged first, and yields only if it could have bound (`resolve_runtime`, `yield_to_review`).
+    let yields = |runtime: &String| {
         authored.review_default_yields && authored.avoid_runtime.as_ref() == Some(runtime)
-    }) {
-        preference = None;
-    }
+    };
+    let recorded_yields = recorded_default
+        .as_ref()
+        .is_some_and(|(runtime, _, _)| yields(runtime));
+    let preference = if recorded_yields {
+        None
+    } else {
+        recorded_default.or(fresh_default)
+    };
     let fixed_runtime = if authored.runtime_source.as_deref() == Some("participant-default") {
         None
     } else {
@@ -133,6 +172,19 @@ pub fn compose_timed(
     } else {
         authored.runtime_binding.clone()
     };
+    // THE WORK'S TIER ROUTING NOW (`dispatch.routing_now`, the default tier filled): selection
+    // reads the need and the tier from it, and composition adds what selection decided of it.
+    let routed = super::provenance::routing_now(
+        writer,
+        &authored.expectation,
+        authored.routing.as_ref(),
+        authored.persona.as_deref(),
+        authored.repository.as_ref(),
+    )?;
+    let (need, work_requirements) = need_of(&routed);
+    // THE START SAYS THEM as selection read them: the recorded ones, or what an older record's
+    // routing implies (`work_req`).
+    let requirements = work_requirements.clone();
     let mut request = production::Request {
         identity: StartIdentity {
             id: run,
@@ -143,11 +195,18 @@ pub fn compose_timed(
             request: authored.expectation.clone(),
             execution,
             runtime: String::new(),
-            // Python's own words for a start nobody gave another reason for (`dispatch._started`).
-            because: match (authored.restarted.as_ref(), authored.resume_words.as_ref()) {
-                (Some(restarted), _) => restarted.because.clone(),
-                (None, Some(resumed)) => resumed.because.clone(),
-                (None, None) => "this work was dispatched here".into(),
+            // Why the caller says it dispatches this; else what the record says of a restart or
+            // a resumption; else Python's own words for a start nobody gave a reason for
+            // (`dispatch._started`).
+            because: match (
+                CallerSaid::said(said.because.as_ref()),
+                authored.restarted.as_ref(),
+                authored.resume_words.as_ref(),
+            ) {
+                (Some(because), _, _) => because.to_owned(),
+                (None, Some(restarted), _) => restarted.because.clone(),
+                (None, None, Some(resumed)) => resumed.because.clone(),
+                (None, None, None) => "this work was dispatched here".into(),
             },
         },
         decision: StartDecision {
@@ -164,7 +223,7 @@ pub fn compose_timed(
             effective_model: None,
             provider: None,
             runtime_chosen_by_caller: fixed_runtime.is_some(),
-            runtime_source: initial_runtime_source,
+            runtime_source: initial_runtime_source.clone(),
             runtime_binding: initial_runtime_binding,
             model_chosen_by_caller: authored.model.is_some(),
             selection_inputs: Py::Dict(Vec::new()),
@@ -174,15 +233,7 @@ pub fn compose_timed(
             admission: Some(authored.projection.clone()),
             persona: authored.persona.clone(),
             requires: authored.requires.clone(),
-            // THE WORK'S TIER ROUTING NOW (`dispatch.routing_now`, the default tier filled);
-            // composition adds what selection decided of it.
-            routing: Some(super::provenance::routing_now(
-                writer,
-                &authored.expectation,
-                authored.routing.as_ref(),
-                authored.persona.as_deref(),
-                authored.repository.as_ref(),
-            )?),
+            routing: Some(routed.clone()),
             requirements,
             requested_node: authored.node.clone(),
             ..StartContext::default()
@@ -199,12 +250,33 @@ pub fn compose_timed(
             requires: authored.requires.clone(),
             model: authored.model.clone(),
             effort: authored.effort.clone(),
-            need: Some(authored.need.clone()),
+            need: Some(need),
+            tier: routed
+                .get("required_tier")
+                .and_then(Py::as_str)
+                .map(str::to_owned),
+            tier_sources: routed
+                .get("tier_sources")
+                .and_then(Py::as_list)
+                .into_iter()
+                .flatten()
+                .filter_map(Py::as_str)
+                .map(str::to_owned)
+                .collect(),
+            requirements: work_requirements
+                .and_then(|requirements| serde_json::from_str(&requirements.dumps()).ok()),
             standing: authored.standing.clone(),
             holds: authored.quota_holds.clone(),
             auth_holds: authored.auth_holds.clone(),
             exploratory: authored.exploratory,
             prefer: previous.placement.clone(),
+            review: authored.review.then(|| selection::Review {
+                said: authored.review_said.clone(),
+                author: authored.avoid_runtime.clone(),
+                yields: authored.review_default_yields,
+                yielded: yielded_recorded_default,
+                source: initial_runtime_source.clone(),
+            }),
             ..selection::Request::default()
         },
         declared_workspace,
@@ -271,7 +343,52 @@ pub fn compose_timed(
         let _ = record_before_start_failure(writer, &authored, None, "workflow-authority", &because);
         return Err(because);
     }
-    let prompt = match prompt::compose(&authored) {
+    // THE CALLER'S WORDS stand for the request's post on a first run only: a resumed or a
+    // restarted run is told the record's words for that, and a managed exchange its own
+    // question. Admission's facts, and the fence the start re-reads, are untouched.
+    let first = authored.resumed_from.is_none()
+        && authored.restarted.is_none()
+        && authored.managed.is_none();
+    let work = CallerSaid::said(said.work.as_ref()).filter(|_| first);
+    let question = CallerSaid::said(said.question.as_ref())
+        .filter(|_| authored.managed.is_none())
+        .or(work);
+    let told = |words: Option<&str>| match words {
+        Some(words) => {
+            let mut told = authored.clone();
+            told.work = words.to_owned();
+            Cow::Owned(told)
+        }
+        None => Cow::Borrowed(&authored),
+    };
+    // WHAT GOVERNS THE RUN, composed once: the prompt says it, the grant names it and the delivery
+    // record keeps it. A shape the composer does not read yet is said, and the governing material
+    // is then rendered from the admission's own read.
+    let governance = match super::governance::compose(writer, environment.root, &told(question)) {
+        Ok(composed) => {
+            if let Some(why) = composed.knowledge_unread.as_deref() {
+                eprintln!(
+                    "native dispatch of {}: what the Brain knows about this work is not in its prompt ({why})",
+                    authored.expectation
+                );
+            }
+            Some(composed)
+        }
+        Err(why) => {
+            eprintln!(
+                "native dispatch of {}: governance was not composed natively ({why}); the governing material is rendered without its orientation",
+                authored.expectation
+            );
+            None
+        }
+    };
+    // WHAT NOBODY HAS ESTABLISHED THIS RUNTIME CAN DO is told to the run asked to do it, after
+    // what it may read and before its permissions, as Python tells it (#1268).
+    let mut prompted = told(work);
+    if let Some(note) = unconfirmed_note(&selected) {
+        prompted.to_mut().offered.push_str(&note);
+    }
+    let prompt = match prompt::compose_with(&prompted, governance.as_ref()) {
         Ok(prompt) => prompt,
         Err(error) => {
             let _ = record_before_start_failure(writer, &authored, Some(&bound), "selection-or-summon", &error);
@@ -300,7 +417,9 @@ pub fn compose_timed(
         request,
         selected,
     ) {
-        Ok(dispatch) => dispatch.with_disciplines(disciplines),
+        Ok(dispatch) => dispatch
+            .with_disciplines(disciplines)
+            .with_said_work(said.work.clone()),
         Err(error) => {
             let _ = record_before_start_failure(writer, &authored, Some(&bound), "selection-or-summon", &error);
             return Err(error);
@@ -312,9 +431,86 @@ pub fn compose_timed(
     }
     Ok(Prepared {
         authored,
+        governance,
         prompt,
         dispatch,
     })
+}
+
+/// The capabilities the work requires that the chosen runtime is not established to have
+/// (`selection.inputs["unconfirmed"]`), as the run is told them.
+fn unconfirmed_note(selected: &selection::Decision) -> Option<String> {
+    let runtime = &selected.placement.runtime;
+    let key = super::chooser::key_of(&selected.placement.node, runtime);
+    let unsure: Vec<&str> = selected
+        .account
+        .get("unconfirmed")?
+        .get(&key)?
+        .as_list()?
+        .iter()
+        .filter_map(Py::as_str)
+        .collect();
+    (!unsure.is_empty()).then(|| {
+        format!(
+            "\n\n---\nThis work needs {}, and whether this runtime ({runtime}) can do that has \
+             not been established. Try it. If you cannot, say so plainly and do not report the \
+             work as done; a reviewer records the verdict as incomplete with `lacks` naming what \
+             was missing.",
+            unsure.join(", ")
+        )
+    })
+}
+
+/// What a run of this work needs of a model (`dispatch.need_of`), and the requirements that say
+/// so: the recorded ones, with review and authority-sensitive work forced and the Workflow's
+/// default and an advisory tier as floors; for work recorded before requirements existed, exactly
+/// the tier it resolves to.
+fn need_of(routed: &Py) -> (super::model::Need, Option<Py>) {
+    let recorded = routed.get("requirements").filter(|r| r.is_dict());
+    let work = recorded
+        .cloned()
+        .or_else(|| crate::requirements::from_routing(Some(routed)));
+    let forced: Vec<&str> = ["review", "authority_sensitive"]
+        .into_iter()
+        .filter(|name| routed.get(name).is_some_and(Py::truthy))
+        .collect();
+    let text = |name: &str| routed.get(name).and_then(Py::as_str);
+    let need = if recorded.is_some() {
+        let need = crate::requirements::need(
+            recorded,
+            &forced,
+            &[
+                ("workflow_default", text("workflow_default_tier")),
+                ("advisory", text("advisory_tier")),
+            ],
+        );
+        super::model::Need {
+            level: need.level,
+            open: need.open,
+            soft: need.soft,
+            sources: need.sources,
+        }
+    } else {
+        let mut sources: Vec<String> = routed
+            .get("tier_sources")
+            .and_then(Py::as_list)
+            .into_iter()
+            .flatten()
+            .filter_map(Py::as_str)
+            .map(str::to_owned)
+            .collect();
+        if sources.is_empty() {
+            sources.push("default".into());
+        }
+        let mut need = text("required_tier")
+            .and_then(super::chooser::need_of_tier)
+            .or_else(|| super::chooser::need_of_tier("coding"))
+            .expect("the default tier is a tier");
+        need.soft = sources.iter().any(|source| source == "default");
+        need.sources = sources;
+        need
+    };
+    (need, work)
 }
 
 /// The Disciplines the run is delivered, with the tools each names (`tooling.for_run`).

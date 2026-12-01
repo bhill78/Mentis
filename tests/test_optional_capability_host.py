@@ -80,10 +80,10 @@ def test_web_source_check_checks_options_without_a_fetch(monkeypatch):
 
     monkeypatch.setattr(fetch, "get", unreachable)
 
-    def check(options, base=None, connector_check=True, connector="rss-atom"):
+    def check(options, base=None, connector="rss-atom"):
         return host.run({"version": 1, "capability": "source-web-check",
                          "connector": connector, "options": options,
-                         "base": base, "connector_check": connector_check})
+                         "base": base})
 
     got = check({"feeds": ["https://example.test/feed"]})
     assert got["outcome"] == "checked"
@@ -94,7 +94,7 @@ def test_web_source_check_checks_options_without_a_fetch(monkeypatch):
     assert merged["options"]["feeds"] == got["options"]["feeds"]
     assert check({"bogus": 1})["stage"] == "fields"
     assert check({"feeds": []})["stage"] == "connector"
-    assert check({"feeds": []}, connector_check=False)["options"] is None
+    assert check([])["stage"] == "fields"
     assert check({}, connector="filesystem")["state"] == "unavailable"
     assert host.run({"version": 1, "capability": "source-web-check"})[
         "state"] == "protocol-error"

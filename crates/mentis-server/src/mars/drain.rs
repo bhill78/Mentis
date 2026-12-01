@@ -421,6 +421,57 @@ fn wall_now() -> f64 {
         .map_or(0.0, |since| since.as_secs_f64())
 }
 
+/// `dispatch._necessary_while_draining`'s `child_of`, for a start handed over by somebody who
+/// names no parent (`/private/dispatch`): its own request (a restart of work an admitted
+/// dispatch carries), and, where somebody other than the owner recorded it (an agent's
+/// delegation, discovery or request under the work it carries), every request above it. The
+/// owner's own request is never a child: held, however close to running work it was posted. A
+/// line that can't be read leaves only its own request.
+pub fn handed_over_children(
+    writer: &mentis_record::write::Writer,
+    expectation: &str,
+) -> Vec<String> {
+    let asked = expectation.to_owned();
+    let read = writer.run(move |tx| {
+        let mut rec = crate::artifacts::Rec::new(tx, std::path::Path::new(""));
+        let line = (|| -> crate::artifacts::R<Vec<String>> {
+            let (mut line, mut at) = (Vec::new(), Some(asked.clone()));
+            let mut first_by = None;
+            while let Some(id) = at.take() {
+                if id.is_empty() || line.contains(&id) {
+                    break;
+                }
+                let Some(request) = rec.expectation(Some(&id))? else {
+                    break;
+                };
+                if line.is_empty() {
+                    first_by = request.actor.clone();
+                }
+                line.push(id);
+                at = request.caused_by.clone();
+            }
+            let owner = crate::turns::owner(&mut rec)?;
+            let mut children = vec![asked.clone()];
+            if !line.is_empty() && !(owner.is_some() && first_by == owner) {
+                children.extend(line.into_iter().skip(1));
+            }
+            Ok(children)
+        })();
+        line.map_err(|stop| match stop {
+            crate::artifacts::Stop::Write(error) => error,
+            crate::artifacts::Stop::Forward(detail) => {
+                mentis_record::write::WriteError::Refused {
+                    detail: detail.to_owned(),
+                }
+            }
+        })
+    });
+    read.unwrap_or_else(|error| {
+        eprintln!("a handed-over start's request line could not be read: {error}");
+        vec![expectation.to_owned()]
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

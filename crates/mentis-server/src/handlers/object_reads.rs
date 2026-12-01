@@ -6,7 +6,7 @@
 //! pressure is busy after the lane's patience (never forwarded), a record Rust can't read and a case
 //! it doesn't own forward. The Fluid routes say what R2's say (`query::from_error`).
 
-use mentis_ops::find::{FindAsk, find};
+use mentis_ops::find::{FindAsk, find_in};
 use mentis_ops::object_reads::{Document, RefsAsk, document, object_refs};
 use mentis_ops::post_search::{self, SearchAsk};
 use mentis_ops::pyjson::Py;
@@ -88,7 +88,7 @@ fn references(context: &Context, ask: &Ask) -> Reply {
         here: query.first("conversation").map(str::to_owned),
     };
     match pressure::patiently(pressure::patience(), || {
-        find(&*context.record, ReadClass::Foreground, &asked)
+        find_in(&*context.record, ReadClass::Foreground, &asked, Some(&*context.window))
     }) {
         Ok(value) => sent(200, &value),
         Err(error) if pressure::under_pressure(&error) => Reply::Busy,

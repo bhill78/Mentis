@@ -40,6 +40,8 @@ import python_side  # noqa: E402
 
 #: The run the door's `with_choices` is told of. It raised no decision.
 INSTANCE = "opr-norunbythisname"
+#: A run that has asked one.
+ASKER = "exe-askedadecision"
 #: The most of a document that is drawn.
 DOC_MAX = fluid_objects.DOC_MAX
 
@@ -149,6 +151,24 @@ def change(brain):
                   "x" * 300 + " needle " + "y" * 300, "café \U0001f600 needle",
                   "Sigma Σ at the end Σ", "aaa " + "longphrase " * 30 + "bbb", "fencedword\n```form version=1 name=q\nx\n```"):
         cv.say(known, owner, _text(words))
+    # Fillable blocks `find` offers as `block` hits (forms build, P6): a titled form whose field
+    # labels match, a checklist, a pad, an editable table and one nobody edits, a block with no
+    # name and two with one name, a block with errors; and a fence word that runs on.
+    for words in (
+            'budget plan\n\n```form version=1 name=plan title="Budget plan"\n'
+            'when: text "Budget deadline" required\nwho: text "Owner name"\n```\n\n'
+            '```checklist version=1 name=steps title="Budget steps"\n- [ ] budget review\n- [x] other\n```',
+            'budget pad\n\n```pad version=1 name=notes title="Budget notes"\n```\n\n'
+            '```table version=1 name=sheet title="Budget sheet" key=item editable=value\n'
+            'item,value\nbudget,1\n```\n\n```table version=1 name=view title="Budget view"\nitem,value\nb,2\n```',
+            'budget unnamed\n\n```form version=1 title="Budget anon"\nhow: text "Budget how"\n```\n\n'
+            '```form version=1 name=dup title="Budget dup"\na: text "Budget a"\n```\n\n'
+            '```form version=1 name=dup\nb: text "Budget b"\n```',
+            'budget broken\n\n```form version=1 name=bad title="Budget bad"\nkind: choice "Budget?" options=a,b\n```',
+            'budget formal\n\n```formal words\n```'):
+        cv.say(known, owner, _text(words))
+    cv.say(second, owner, _text('budget elsewhere\n\n```form version=1 name=far title="Budget far"\n'
+                                'x: text "Budget x"\n```'))
     cv.say(second, owner, [{"type": "text", "text": "a turn "},
                            {"type": "topic", "ref": known, "text": "needle in a reference"},
                            {"type": "media", "ref": known, "text": "needle not in flow"}])
@@ -483,14 +503,14 @@ def _evidence(cv, query):
     return {"status": 200, "body": json.dumps(value, default=str)}
 
 
-def _worker(surface, corpus, op, args):
-    """`_routes`' `/api/worker`, for a grant whose run raised no decision."""
+def _worker(surface, corpus, op, args, execution=INSTANCE):
+    """`_routes`' `/api/worker`, for a grant of the run `execution`."""
     try:
         value = worker._result(surface, op, dict(args), participant=None, grant={}, scope="brain")
         if op == "check_rendering" and isinstance(value, dict):
             text = args.get("text")
             value = render_check.with_choices(value, [(None, text if isinstance(text, str) else "")],
-                                              corpus, INSTANCE, posted=False)
+                                              corpus, execution, posted=False)
     except Exception as exc:                              # noqa: BLE001
         return {"raises": f"{type(exc).__name__}: {exc}"}
     return {"status": 200, "body": json.dumps(value, default=str)}
@@ -502,6 +522,9 @@ def _quote(text):
 
 def wire(brain):
     corpus, cv = python_side._open(brain)
+    # Written before any case is answered, so every answer is of the record the other side reads.
+    cv.record_act(actor=cv.resolve_participant("@r1-owner"), act="decision-requested",
+                  execution=ASKER)
     surface = worker.Surface(brain, corpus=corpus)
     st = types.SimpleNamespace(corpus=corpus, cv=cv, brain=surface.brain, agents=None)
     w = json.loads((pathlib.Path(brain) / "r5-1-world.json").read_text(encoding="utf-8"))
@@ -670,7 +693,9 @@ def wire(brain):
     questions = ["", " ", "#", "@", "##@", "needle", "NEEDLE", "#needle", "@r1", "@r1-owner", "r1", "known",
                  "second", "R1 KNOWN", "topic", "needle topic", "plain", "café", "café", "σ",
                  "Σ", "a b", "two  spaces", "kelvin", "K", "İ", "stanbul", "1", "2", "3", "#2",
-                 "9", "0", "007", "99999", "٣", "²", "fencedword", "no-such-relation",
+                 "9", "0", "007", "99999", "٣", "²", "fencedword", "budget", "BUDGET DEADLINE",
+                 "owner name", "budget plan", "notes", "budget sheet", "budget view", "anon", "budget b",
+                 "budget bad", "formal", "budget x", "no-such-relation",
                  "zzz-no-such", "said", "words", " words ", "turn", "x" * 501, "x" * 500, "#" + "x" * 500,
                  *relations[:8], *[p for p in posts[:6]], *conversations[:3], *topics[:2], *others[:10],
                  "ent-000000000000", "opr-000000000000", "adm-000000000000", posts[0].upper(),
@@ -685,9 +710,10 @@ def wire(brain):
     route("references", "", "odd limit", "q=word&limit=0", "q=word&limit=-1", "q=word&limit=x",
           "q=word&limit=1.5", "q=word&limit=%D9%A3")
 
-    def asked(op, sort, *many):
+    def asked(op, sort, *many, execution=INSTANCE):
         for args in many:
-            cases.append({"op": op, "args": args, "sort": sort, **_worker(surface, corpus, op, args)})
+            cases.append({"op": op, "args": args, "sort": sort, "execution": execution,
+                          **_worker(surface, corpus, op, args, execution)})
 
     asked("find", "find", *[{"q": q} for q in questions], *[{"q": q, "limit": n} for q in questions
                                                             for n in (1, 2, 3)],
@@ -749,9 +775,11 @@ def wire(brain):
     asked("check_rendering", "forward: a NUL", {"text": "a\0b"})
     asked("check_rendering", "nothing given", {}, {"text": ""}, {"text": None}, {"syntax": ""},
           {"text": "", "syntax": ""}, {"text": None, "syntax": None})
-    # A list that could be a written choice is Python's to read (`choices.find`): one its lead-in
-    # asks for, one followed by the question, one whose items are lettered, a checklist block.
-    asked("check_rendering", "forward: a list", {"text": "pick one:\n1. a\n2. b"},
+    # A written choice the run has not asked is warned of (`choices.find`): one its lead-in asks
+    # for, one followed by the question, one whose items are lettered, a checklist block, and one
+    # in a draft too long to be checked.
+    asked("check_rendering", "a list that asks", {"text": "pick one:\n1. a\n2. b"},
+          {"text": BLOCK.replace("y=value", "y=nothing") + "\n\nPick one:\n- a\n- b"},
           {"text": "Which should I do?\n- this\n- that"},
           {"text": "- this\n- that\n\nWhich should I do?"},
           {"text": "Here they are.\n- A) this\n- B) that"},
@@ -763,6 +791,10 @@ def wire(brain):
           {"text": "- a\n- b\n\nx" * 3}, {"text": "x" * 400_001 + "\n- a\n- b"},
           {"text": "Done:\n\n1. built it\n2. tested it\n\nI picked the fast path and decided to keep it."},
           {"text": "Which one?\nIt was this:\n* a\n* b"})
+    # A run that has asked a decision is not warned.
+    asked("check_rendering", "a run that asked", {"text": "pick one:\n1. a\n2. b"},
+          execution=ASKER)
+    asked("check_rendering", "a list that asks", {"text": "pick one:\n1. a\n2. b"}, execution="")
     asked("check_rendering", "forward: syntax", {"syntax": "chart"}, {"syntax": "all"}, {"syntax": "nothing"})
     asked("check_rendering", "forward: odd", {"text": 5}, {"text": 0}, {"text": ["x"]}, {"text": True},
           {"syntax": 5}, {"syntax": 0}, {"text": "", "syntax": 1})
@@ -828,6 +860,7 @@ def sample(brain, seed="5"):
         said = worker.Surface._turn_line(surface, surface._entry(post))
         args = {"text": said}
         cases.append({"op": "check_rendering", "args": args, "sort": "a post's words",
+                      "execution": INSTANCE,
                       **timed(lambda: _worker(surface, corpus, "check_rendering", args))})
 
     # The record half of `find`: the same `Surface.find`, with what R5.2 answers taken off.

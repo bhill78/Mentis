@@ -82,6 +82,9 @@ def run(root):
         instance = grant.pop("execution")
         state.agents.authority.authorise_for(instance, grant)
         token = state.agents.authority._grant(instance, state.path)
+        if "host" in step["grant"]:
+            # A session's grant says where it says it runs (`grant_session`).
+            state.agents.authority._grants[token]["host"] = step["grant"]["host"]
         status, body = _post(server, "/api/worker",
                              {"op": "write_source", "args": step["args"]}, token)
         print(json.dumps({"status": status, "body": body}), flush=True)

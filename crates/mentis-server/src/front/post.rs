@@ -101,7 +101,7 @@ fn position(tx: &mut Txn<'_>) -> Result<Position, WriteError> {
     })
 }
 
-fn response(status: u16, value: &Py, client_closes: bool) -> Ended {
+pub(super) fn response(status: u16, value: &Py, client_closes: bool) -> Ended {
     Ended::Answered(answers::send_json(
         status,
         &value.dumps(),
@@ -149,16 +149,15 @@ pub async fn post(
         };
         obj.insert("conversation".into(), Json::String(cid.to_string()));
     }
-    // A worker grant on a post names the run that wrote it, which Python observes; without a
-    // native dispatcher nothing here could start what a post asks of an agent.
-    // A choice may resume work, which only a native dispatcher could start.
+    // Without a native dispatcher nothing here could start what a post asks of an agent, or
+    // resume the work a choice answers. A run's grant is `X-Mentis-Worker`, which this door has
+    // already refused; `Authorization` is the owner's own session, which the gate has admitted.
     let asks = agent_post::addresses_an_agent(&body) || body.get("chose").is_some_and(|c| !c.is_null());
-    let owned = head.get("Authorization").is_none()
-        && if asks {
-            shared.native_dispatch() && (core || shared.writes(FAMILY))
-        } else {
-            core || plain(&body) || shared.writes(FAMILY)
-        };
+    let owned = if asks {
+        shared.native_dispatch() && (core || shared.writes(FAMILY))
+    } else {
+        core || plain(&body) || shared.writes(FAMILY)
+    };
     let asked = match agent_post::asked(&body) {
         Some(asked) if owned => asked,
         _ => return Ended::NotOwned,
@@ -166,29 +165,10 @@ pub async fn post(
     let Some(writer) = shared.writer() else {
         return Ended::NotOwned;
     };
-    if let Some(named) = head.get("X-Mentis-Brain") {
-        let here = shared
-            .brain_key
-            .as_ref()
-            .ok()
-            .and_then(|value| value.as_deref());
-        if here != Some(named.trim()) {
-            buffer.drain(..length);
-            *still_unread = false;
-            return response(
-                409,
-                &dict([
-                    (
-                        "error",
-                        Py::str(
-                            "Nothing was recorded: this page was opened on another Brain than the one this server serves now. Reload the page to see this Brain's own requests; what you typed is still on the page.",
-                        ),
-                    ),
-                    ("kind", Py::str("BrainChanged")),
-                ]),
-                client_closes,
-            );
-        }
+    if another_brain(head, shared) {
+        buffer.drain(..length);
+        *still_unread = false;
+        return response(409, &brain_changed(), client_closes);
     }
     let is_production_door = turns_cid.is_some();
     let ended = record(asked, writer, shared, client_closes, is_production_door).await;
@@ -199,8 +179,33 @@ pub async fn post(
     ended
 }
 
+/// Whether the write names (`X-Mentis-Brain`) another Brain than the one served now.
+pub(super) fn another_brain(head: &Head, shared: &Shared) -> bool {
+    head.get("X-Mentis-Brain").is_some_and(|named| {
+        let here = shared
+            .brain_key
+            .as_ref()
+            .ok()
+            .and_then(|value| value.as_deref());
+        here != Some(named.trim())
+    })
+}
+
+/// `web.BRAIN_CHANGED`'s answer.
+pub(super) fn brain_changed() -> Py {
+    dict([
+        (
+            "error",
+            Py::str(
+                "Nothing was recorded: this page was opened on another Brain than the one this server serves now. Reload the page to see this Brain's own requests; what you typed is still on the page.",
+            ),
+        ),
+        ("kind", Py::str("BrainChanged")),
+    ])
+}
+
 /// What a write that did not commit answers.
-fn write_refused(error: WriteError, client_closes: bool) -> Ended {
+pub(super) fn write_refused(error: WriteError, client_closes: bool) -> Ended {
     match error {
         WriteError::WriterLockBusy | WriteError::QueueFull => response(
             503,
@@ -282,8 +287,8 @@ async fn record(
                 };
                 // Started only once all of it is durable. The dispatcher records its own
                 // failures, so what is owed is never left without a run or a recorded reason.
-                for expectation in posted.dispatch {
-                    super::dispatch::hand_off(shared, writer.clone(), expectation);
+                for (expectation, said) in posted.dispatch {
+                    super::dispatch::hand_off(shared, writer.clone(), expectation, said);
                 }
                 for (work, act) in posted.resumed {
                     super::dispatch::hand_off_asked(
@@ -293,6 +298,7 @@ async fn record(
                             expectation: work,
                             resumed_from: Some(act),
                             child_of: None,
+                            said: Default::default(),
                         },
                     );
                 }

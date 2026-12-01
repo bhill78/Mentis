@@ -28,6 +28,7 @@ use serde_json::{Map, Value, json};
 
 const NO_IDENTITY: object_worker_reads::ReadIdentity = object_worker_reads::ReadIdentity {
     participant: None,
+    execution: None,
 };
 
 fn dist() -> PathBuf {
@@ -77,6 +78,7 @@ fn context(brain: &Path) -> Context {
     let record: Arc<dyn RecordReader> = Arc::new(Brain::open(brain).unwrap());
     Context {
         dist: dist(),
+        brain: brain.to_path_buf(),
         record,
         snapshots: Arc::new(Snapshots::held_without_record_for_server_test(Arc::new(
             Runs::new(),
@@ -136,12 +138,20 @@ fn every_read_is_python_s_bytes_or_forwarded() {
         } else {
             let op = case["op"].as_str().unwrap();
             let args: Map<String, Value> = case["args"].as_object().unwrap().clone();
+            // A case's run, where it names one: Python's `with_choices` is told the same.
+            let identity = object_worker_reads::ReadIdentity {
+                participant: None,
+                execution: case
+                    .get("execution")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            };
             let got = match object_worker_reads::read(
                 op,
                 &args,
                 &*context.record,
                 &context.window,
-                &NO_IDENTITY,
+                &identity,
             )
             {
                 Read::Body(body) => {
@@ -239,6 +249,8 @@ fn every_read_is_python_s_bytes_or_forwarded() {
         ("check_rendering", "too long"),
         ("check_rendering", "nothing given"),
         ("check_rendering", "a list that asks nothing"),
+        ("check_rendering", "a list that asks"),
+        ("check_rendering", "a run that asked"),
     ] {
         assert!(answered(name, sort) > 0, "no {name} {sort} answered");
     }
@@ -249,7 +261,6 @@ fn every_read_is_python_s_bytes_or_forwarded() {
         ("references", "odd limit"),
         ("find", "odd arguments"),
         ("recall", "composition forwarded"),
-        ("check_rendering", "forward: a list"),
         ("check_rendering", "forward: syntax"),
         ("check_rendering", "forward: odd"),
         ("check_rendering", "forward: a NUL"),
@@ -464,6 +475,7 @@ fn brief_uses_only_the_checked_grant_identity() {
 
     let checked = object_worker_reads::ReadIdentity {
         participant: Some(owner.to_owned()),
+        execution: None,
     };
     assert_eq!(
         object_worker_reads::read(
@@ -615,6 +627,7 @@ fn compact_brief_without_recorded_work_matches_python() {
     let args = Map::from_iter([("conversation".to_owned(), json!(conversation))]);
     let identity = object_worker_reads::ReadIdentity {
         participant: Some(participant.to_owned()),
+        execution: None,
     };
     let got = object_worker_reads::read_kept(
         "brief",
@@ -651,6 +664,7 @@ fn compact_brief_projects_ordinary_pending_and_met_work() {
     let args = Map::from_iter([("conversation".to_owned(), json!(conversation))]);
     let identity = object_worker_reads::ReadIdentity {
         participant: Some(participant.to_owned()),
+        execution: None,
     };
     let got =
         object_worker_reads::read_kept("brief", &args, &record, &window, &identity, &registry);
@@ -674,6 +688,7 @@ fn compact_brief_with_a_durable_open_run_keeps_the_live_overlay_seam() {
     let args = Map::from_iter([("conversation".to_owned(), json!(conversation))]);
     let identity = object_worker_reads::ReadIdentity {
         participant: Some(participant.to_owned()),
+        execution: None,
     };
     assert_eq!(
         object_worker_reads::read_kept("brief", &args, &record, &window, &identity, &registry,),
@@ -707,6 +722,7 @@ fn compact_brief_ordinary_work_is_independent_of_tenfold_unrelated_history() {
         let args = Map::from_iter([("conversation".to_owned(), json!(&conversation))]);
         let identity = object_worker_reads::ReadIdentity {
             participant: Some(participant.clone()),
+            execution: None,
         };
         let started = Instant::now();
         let got = object_worker_reads::read_kept(
@@ -762,6 +778,7 @@ fn compact_brief_empty_work_is_independent_of_tenfold_unrelated_history() {
         let args = Map::from_iter([("conversation".to_owned(), json!(&conversation))]);
         let identity = object_worker_reads::ReadIdentity {
             participant: Some(participant.clone()),
+            execution: None,
         };
         let started = Instant::now();
         let got = object_worker_reads::read_kept(
@@ -1121,19 +1138,37 @@ fn a_brain_with_a_source_declared_forwards_every_find() {
     ));
 }
 
-/// A matching Turn with a fillable block asks the render engine what it takes, so it's Python's.
+/// A matching Turn with a fillable block is answered with its `block` hits, which the render engine
+/// reads (`_fill_blocks`); they are Python's bytes in `every_read_is_python_s_bytes_or_forwarded`.
+/// Without a Window there is no engine, and the same question is Python's.
 #[test]
-fn a_matching_turn_with_a_fillable_block_forwards_and_nothing_else_does() {
+fn a_matching_turn_with_a_fillable_block_is_answered_with_its_block_hits() {
     let (brain, _) = world();
     let context = self::context(brain);
-    assert_eq!(
-        answered("references", &context, "/api/references", "q=fencedword"),
-        Reply::NotOwned
+    for q in ["fencedword", "budget", "kelvin"] {
+        assert!(
+            matches!(
+                answered("references", &context, "/api/references", &format!("q={q}")),
+                Reply::Answer { status: 200, .. }
+            ),
+            "{q}"
+        );
+    }
+    let Reply::Answer { body, .. } = answered("references", &context, "/api/references", "q=budget")
+    else {
+        unreachable!()
+    };
+    let got: Value = serde_json::from_slice(&body).unwrap();
+    let blocks = got["found"].as_array().unwrap().iter().filter(|h| h["what"] == "block").count();
+    assert!(blocks > 0, "block hits: {got}");
+    let ask = mentis_ops::find::FindAsk { q: "budget".into(), limit: 12, here: None };
+    assert!(
+        matches!(
+            mentis_ops::find::record_hits(&*context.record, ReadClass::Agent, &ask),
+            Err(OpError::NotOwned { .. })
+        ),
+        "without a Window a fillable block is Python's"
     );
-    assert!(matches!(
-        answered("references", &context, "/api/references", "q=kelvin"),
-        Reply::Answer { status: 200, .. }
-    ));
 }
 
 /// An engine failure's words hold Python's own exception, and a bundle that isn't there holds its path.
@@ -1143,6 +1178,7 @@ fn a_missing_bundle_forwards_what_needs_it_and_answers_what_does_not() {
     let record: Arc<dyn RecordReader> = Arc::new(Brain::open(brain).unwrap());
     let context = Context {
         dist: dist(),
+        brain: brain.to_path_buf(),
         record,
         snapshots: Arc::new(Snapshots::held_without_record_for_server_test(Arc::new(
             Runs::new(),
@@ -1274,12 +1310,19 @@ fn a_real_brain_copy_says_the_same() {
         } else {
             let op = case["op"].as_str().unwrap();
             let args = case["args"].as_object().unwrap();
+            let identity = object_worker_reads::ReadIdentity {
+                participant: None,
+                execution: case
+                    .get("execution")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            };
             let got = match object_worker_reads::read(
                 op,
                 args,
                 &*context.record,
                 &context.window,
-                &NO_IDENTITY,
+                &identity,
             ) {
                 Read::Body(body) => Some(String::from_utf8(body).unwrap()),
                 Read::NotOwned | Read::Unavailable | Read::Busy => None,

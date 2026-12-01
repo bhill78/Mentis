@@ -32,6 +32,17 @@ const CASES: &[&str] = &[
     "turn_timeout",
     "returned@need",
     "rate_limited@need",
+    // Stopped, and cut off.
+    "cancelled",
+    "interrupted",
+    // Work recorded with tier inputs, selected by tier.
+    "returned@tiers",
+    // What a run is told of a capability nothing establishes, and of its last reply's rendering.
+    "returned@unconfirmed",
+    "returned@owed",
+    // A continuation, end to end: the run a post resumed, continuing its runtime session.
+    "returned@resumed",
+    "cancelled@resumed",
     // Refused before anything starts.
     "returned@quota",
     "returned@capability",
@@ -96,6 +107,10 @@ fn seed_mode(case: &str) -> &'static str {
         Some((_, "need")) => "non-ascii-need",
         Some((_, "quota")) => "non-ascii-quota",
         Some((_, "capability")) => "non-ascii-capability",
+        Some((_, "tiers")) => "non-ascii-tiers",
+        Some((_, "unconfirmed")) => "non-ascii-unconfirmed",
+        Some((_, "owed")) => "non-ascii-owed",
+        Some((_, "resumed")) => "plain-resumed",
         Some((_, other)) => panic!("no seed for {other}"),
         None => "non-ascii",
     }
@@ -107,11 +122,19 @@ fn seed(name: &str) -> (PathBuf, Value) {
     let tmp = std::fs::canonicalize(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let root = tmp.join(format!("native-telemetry-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
-    let seeded = oracle(
+    let mut seeded = oracle(
         "native_managed_side.py",
         &[root.to_str().unwrap(), seed_mode(name)],
         "",
     );
+    if name.ends_with("@resumed") {
+        // The first run and the post that resumes it, recorded once for both sides.
+        seeded = oracle(
+            "native_telemetry_e2e_side.py",
+            &["prior", root.to_str().unwrap()],
+            &seeded.to_string(),
+        );
+    }
     (root, seeded)
 }
 
@@ -128,7 +151,8 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-fn ended(reader: &dyn RecordReader, request: &str) -> bool {
+/// Whether the run (of the resumption `after`, when there is one) has recorded its end.
+fn ended(reader: &dyn RecordReader, request: &str, after: &str) -> bool {
     let mut scope = reader.read_scope(ReadClass::Foreground).unwrap();
     let mut found = false;
     scope
@@ -136,9 +160,10 @@ fn ended(reader: &dyn RecordReader, request: &str) -> bool {
             "SELECT 1 FROM operational s JOIN operational r ON r.caused_by = s.id \
              WHERE s.act = 'execution-started' AND s.caused_by = ?1 \
                AND r.act IN ('result-returned', 'delivery-failed') \
+               AND s.seq > COALESCE((SELECT seq FROM operational WHERE id = ?2), 0) \
              UNION ALL SELECT 1 FROM operational WHERE caused_by = ?1 \
                AND act = 'delivery-failed' LIMIT 1",
-            &[Param::Text(request)],
+            &[Param::Text(request), Param::Text(after)],
             &mut |_| {
                 found = true;
                 Ok(Flow::Stop)
@@ -204,7 +229,12 @@ async fn native_run(case: &str) -> (PathBuf, PathBuf, Value) {
     let address = running.address;
     let serving = tokio::spawn(running.serve());
 
-    let body = json!({"expectation": request}).to_string();
+    let resumed_from = seeded["resumed_from"].as_str().unwrap_or("").to_owned();
+    let body = match resumed_from.as_str() {
+        "" => json!({"expectation": request}),
+        act => json!({"expectation": request, "resumed_from": act}),
+    }
+    .to_string();
     let mut stream = TcpStream::connect(address).await.unwrap();
     stream
         .write_all(
@@ -226,7 +256,7 @@ async fn native_run(case: &str) -> (PathBuf, PathBuf, Value) {
         String::from_utf8_lossy(&response)
     );
     let deadline = Instant::now() + Duration::from_secs(30);
-    while !ended(reader.as_ref(), &request) {
+    while !ended(reader.as_ref(), &request, &resumed_from) {
         assert!(
             Instant::now() < deadline,
             "case {case}: the native run recorded no end act"

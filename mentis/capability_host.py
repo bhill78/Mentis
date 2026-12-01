@@ -104,41 +104,36 @@ def _source_web_check(request) -> dict:
     """Check one public-web scope's options without fetching anything.
 
     The same two checks the registry's `write_source` path makes, in its order:
-    the descriptor's field names and types, then (with `connector_check`) the
-    connector's own `checked_options` over `base`, the options in force.  A
-    refusal says which of the two made it, so the caller keeps their order
-    around its own pattern checks.
+    the descriptor's field names and types, then the connector's own
+    `checked_options` over `base`, the options in force.  A refusal says which
+    of the two made it, so the caller keeps their order around its own pattern
+    checks.
     """
     capability = "source-web-check"
-    allowed = {"version", "capability", "connector", "options", "base",
-               "connector_check"}
-    if set(request) != allowed:
+    if set(request) != {"version", "capability", "connector", "options", "base"}:
         return _answer(capability=capability, state="protocol-error",
-                       why="source-web-check takes connector, options, base and connector_check")
+                       why="source-web-check takes connector, options and base")
     connector = request.get("connector")
     options = request.get("options")
     base = request.get("base")
-    connector_check = request.get("connector_check")
     if connector not in WEB_SURVEY_CONNECTORS:
         return _unavailable(capability,
                             f"the optional host does not provide {connector!r}")
-    if not isinstance(connector_check, bool)             or not (base is None or isinstance(base, dict)):
+    if not (base is None or isinstance(base, dict)):
         return _answer(capability=capability, state="protocol-error",
-                       why="base is an object or null and connector_check a boolean")
+                       why="base is an object or null")
     stage = "fields"
     try:
         from mentis.sources import registry
         if options is not None:
             registry._options(connector, options)
         stage = "connector"
-        checked = None
-        if connector_check:
-            if connector == "web":
-                from mentis.sources import webpages as implementation
-            else:
-                from mentis.sources import feeds
-                implementation = feeds.RSS if connector == "rss-atom" else feeds.SEARCH
-            checked = implementation.checked_options(options, base=base)
+        if connector == "web":
+            from mentis.sources import webpages as implementation
+        else:
+            from mentis.sources import feeds
+            implementation = feeds.RSS if connector == "rss-atom" else feeds.SEARCH
+        checked = implementation.checked_options(options, base=base)
     except (ImportError, OSError) as exc:
         return _unavailable(capability, f"{type(exc).__name__}: {exc}")
     except Exception as exc:

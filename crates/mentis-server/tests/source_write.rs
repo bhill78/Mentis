@@ -596,7 +596,8 @@ fn write_source_answers_and_records_as_python_does() {
         with(preview.clone(), json!({"under": "opr-000000000000"}))
     });
     both.step("session authorization", &session, Same::Body, 403, |_| {
-        with(preview.clone(), json!({"under": id("request"), "authorized_by": "yes"}))
+        with(preview.clone(), json!({"under": id("request"),
+            "authorized_by": {"source": "nobody said so"}}))
     });
     let carried = json!({"under": id("request"), "authorized_by": authorized});
     let seen = both.step("session preview", &session, Same::Body, 200, |_| {

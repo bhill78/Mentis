@@ -1,7 +1,11 @@
 //! The smallest usable local baseline for a freshly created Brain.
 //!
-//! Vocabulary remains record data.  A new installed Brain needs enough of that data to admit its
-//! owner and an initial Conversation before the optional full welcome/baseline content exists.
+//! Vocabulary remains record data.  A new installed Brain declares exactly what the Python library
+//! declares in a Brain it creates -- the spine's seed Kinds and Relations, the establishing and
+//! superseding roles among them, then the Conversation layer's -- so that every write either side
+//! makes finds its definition (a Participant added, a request posted, a version superseded).  It
+//! then admits its owner and an initial Conversation, before the optional welcome and governance
+//! content exists.
 
 use crate::Refused;
 use mentis_record::pyjson::{Py, loads};
@@ -9,37 +13,30 @@ use mentis_record::write::{ActRecord, EntryRecord, Writer, WriterConfig};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-struct Definition<'a> {
-    name: &'a str,
-    body: &'a str,
-}
+/// Each definition body as the library stores it, in the order it writes them. Generated from that
+/// library by `tools/rust/gen_new_brain_vocabulary.py`; `tests/test_new_brain_vocabulary.py`
+/// fails when the two differ.
+const VOCABULARY: &str = include_str!("new_brain_vocabulary.json");
 
-const DEFINITIONS: &[Definition<'_>] = &[
-    Definition {
-        name: "establishes",
-        body: r#"{"relation":"establishes","directed":true,"inverse":"established-by","substrate_role":"establishes","meaning":"An adjudication act conferring standing on its target. Says somebody established it; says nothing about whether it is true."}"#,
-    },
-    Definition {
-        name: "conversation",
-        body: r#"{"kind":"conversation","fields":["name","about"],"meaning":"A durable collaborative context. Not a topic, a project, a Work, a task, a workflow, a Participant, a runtime or a memory.","capturable":true,"truth_apt":false}"#,
-    },
-    Definition {
-        name: "participant",
-        body: r#"{"kind":"participant","fields":["alias","about"],"meaning":"Durable continuity for a human or an agent. Not a runtime, not a Persona, not a Conversation and not a live session.","capturable":true,"truth_apt":false}"#,
-    },
-    Definition {
-        name: "contribution",
-        body: r#"{"kind":"contribution","fields":["parts","addressed_to"],"meaning":"One thing somebody contributed. parts is a list of content parts, so a contribution is not structurally text.","capturable":true,"truth_apt":false,"standing_apt":false}"#,
-    },
-    Definition {
-        name: "in-conversation",
-        body: r#"{"relation":"in-conversation","inverse":"holds","directed":true,"substrate_role":null,"meaning":"This contribution belongs to that Conversation."}"#,
-    },
-    Definition {
-        name: "replies-to",
-        body: r#"{"relation":"replies-to","inverse":"answered-by","directed":true,"substrate_role":null,"meaning":"This contribution answers that one."}"#,
-    },
-];
+/// `(name, body)` of each definition of [`VOCABULARY`].
+fn vocabulary() -> Result<Vec<(String, Py)>, Refused> {
+    let invalid = || Refused("the built-in new-Brain vocabulary is invalid".into());
+    let Some(Py::List(bodies)) = loads(VOCABULARY.trim_end()) else {
+        return Err(invalid());
+    };
+    bodies
+        .into_iter()
+        .map(|body| {
+            let name = body
+                .get("kind")
+                .or_else(|| body.get("relation"))
+                .and_then(Py::as_str)
+                .ok_or_else(invalid)?
+                .to_owned();
+            Ok((name, body))
+        })
+        .collect()
+}
 
 fn now() -> Result<f64, Refused> {
     SystemTime::now()
@@ -72,27 +69,26 @@ pub fn initialize_new_brain(root: &Path) -> Result<(String, String), Refused> {
     let at = now()?;
     let owner = id("ent")?;
     let conversation = id("ent")?;
+    let definitions = vocabulary()?;
     let owner_for_job = owner.clone();
     let conversation_for_job = conversation.clone();
     let (writer, task) =
         Writer::open(root, WriterConfig::default()).map_err(|error| Refused(error.to_string()))?;
     let pending = writer
         .submit(move |tx| {
-            for definition in DEFINITIONS {
+            for (name, definition) in definitions.iter() {
                 tx.append_entry(&EntryRecord {
                     id: id("def").map_err(|error| mentis_record::write::WriteError::Refused {
                         detail: error.0,
                     })?,
                     family: "definition".into(),
-                    def_name: Some(definition.name.into()),
+                    def_name: Some(name.clone()),
                     def_version: Some(1),
-                    body: body(definition.body).map_err(|error| {
-                        mentis_record::write::WriteError::Refused { detail: error.0 }
-                    })?,
+                    body: definition.clone(),
                     attributed_to: "human".into(),
                     written_by: None,
                     recorded_at: at,
-                    origin: Some("mentis:new-brain".into()),
+                    origin: None,
                     link_from: None,
                     link_to: None,
                     link_relation: None,

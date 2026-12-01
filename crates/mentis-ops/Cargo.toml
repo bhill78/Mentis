@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 mentis-extract = { workspace = true }
+jiff = { workspace = true }
 mentis-record = { workspace = true }
 mentis-rules = { workspace = true }
 serde = { workspace = true, features = ["rc"] }

@@ -11,13 +11,15 @@ use super::door::read_body;
 use super::head::Head;
 use super::{Shared, say};
 use crate::mars::Cancellation;
-use crate::mars::handoff;
+use crate::mars::handoff::{self, CallerSaid};
 use crate::mars::production::{self, PromptAdmission, PromptRequest};
 use crate::mars::stale::Restart;
 
 pub const PATH: &str = "/private/dispatch";
 pub const DRAIN_PATH: &str = "/api/server/drain";
 const BODY_MOST: u64 = 16 * 1024;
+/// A hand-off carries the caller's words for the task: as much as a post may be, and no more.
+const HANDOFF_MOST: u64 = 1024 * 1024;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
 const PERMISSION_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
@@ -428,12 +430,14 @@ async fn release_held_with(
             .and_then(mentis_record::pyjson::Py::as_str)
             .filter(|id| !id.is_empty())
             .map(str::to_owned);
+        let said = claimed.said();
         spawn(
             writer.clone(),
             claimed.expectation,
             launch.clone(),
             Vec::new(),
             resumed_from,
+            said,
             format!("release {}", claimed.appended.id),
         );
     }
@@ -448,8 +452,8 @@ pub(super) async fn answer(
     shared: &Shared,
 ) -> Written {
     let length = head.content_length_if_framed();
-    if length == 0 || length > BODY_MOST || head.has_value("Transfer-Encoding") {
-        return refuse(400, "a native dispatch hand-off is one small JSON body");
+    if length == 0 || length > HANDOFF_MOST || head.has_value("Transfer-Encoding") {
+        return refuse(400, "a native dispatch hand-off is one bounded JSON body");
     }
     let length = length as usize;
     if !read_body(client, buffer, length).await {
@@ -475,17 +479,44 @@ pub(super) async fn answer(
         Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
         _ => return refuse(400, "resumed_from is absent or a durable act id"),
     };
+    let text = |name: &str| match request.as_ref().and_then(|value| value.get(name)) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value.clone())),
+        Some(_) => Err(()),
+    };
+    let (Ok(because), Ok(work), Ok(question)) = (text("because"), text("work"), text("question"))
+    else {
+        return refuse(400, "because, work and question are each absent or text");
+    };
+    let said = CallerSaid {
+        because,
+        work,
+        question,
+    };
     let Some(writer) = shared.writer() else {
         return refuse(503, "the native dispatcher could not open the Brain writer");
     };
 
+    // While draining, necessary child work still starts: the hand-over names no parent, so the
+    // record says which requests would make it one.
+    let child_of = if shared.native_drain.read().0.draining.is_some() {
+        let (reading, asked) = (writer.clone(), expectation.clone());
+        tokio::task::spawn_blocking(move || {
+            crate::mars::drain::handed_over_children(&reading, &asked)
+        })
+        .await
+        .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let logged = expectation.clone();
     spawn(
         writer,
         expectation,
         ReleaseLaunch::from_shared(shared),
-        Vec::new(),
+        child_of,
         resumed_from,
+        said,
         logged,
     );
     answers::send_json(202, &json!({"accepted": true}).to_string(), false, true)
@@ -522,12 +553,14 @@ pub(super) fn recover_startup(shared: &std::sync::Arc<Shared>) {
             .and_then(mentis_record::pyjson::Py::as_str)
             .filter(|id| !id.is_empty())
             .map(str::to_owned);
+        let said = claimed.said();
         spawn_from_shared(
             &shared_for_release,
             release_writer.clone(),
             claimed.expectation,
             Vec::new(),
             resumed_from,
+            said,
             format!("release {}", claimed.appended.id),
         );
         Ok(())
@@ -574,12 +607,19 @@ pub(super) fn recover_startup(shared: &std::sync::Arc<Shared>) {
     let mut start = move |prepared: crate::mars::recovery::PreparedRecovery| {
         let expectation = prepared.start.expectation.clone();
         let child_of = prepared.claim.dispatch.parent.clone().into_iter().collect();
+        // The words the door would have started the delegation with (`_start_of`).
+        let said = CallerSaid {
+            because: Some(prepared.start.because.clone()),
+            work: Some(prepared.start.work.clone()),
+            question: None,
+        };
         spawn_from_shared(
             &shared_for_start,
             recovery_writer.clone(),
             expectation,
             child_of,
             None,
+            said,
             format!("recovery {}", prepared.claim.appended.id),
         );
         Ok(())
@@ -642,6 +682,7 @@ fn spawn_from_shared(
     expectation: String,
     child_of: Vec<String>,
     resumed_from: Option<String>,
+    said: CallerSaid,
     logged: String,
 ) {
     spawn(
@@ -650,13 +691,19 @@ fn spawn_from_shared(
         ReleaseLaunch::from_shared(shared),
         child_of,
         resumed_from,
+        said,
         logged,
     );
 }
 
 /// Start the native run of one request the front has just made durable (a post asking an agent),
 /// as `/private/dispatch` starts one handed to it.
-pub(super) fn hand_off(shared: &Shared, writer: mentis_record::write::Writer, expectation: String) {
+pub(super) fn hand_off(
+    shared: &Shared,
+    writer: mentis_record::write::Writer,
+    expectation: String,
+    said: CallerSaid,
+) {
     let logged = expectation.clone();
     spawn(
         writer,
@@ -664,6 +711,7 @@ pub(super) fn hand_off(shared: &Shared, writer: mentis_record::write::Writer, ex
         ReleaseLaunch::from_shared(shared),
         Vec::new(),
         None,
+        said,
         logged,
     );
 }
@@ -687,6 +735,7 @@ pub(super) fn hand_off_asked(
         ReleaseLaunch::from_shared(shared),
         asked.child_of.into_iter().collect(),
         asked.resumed_from,
+        asked.said,
         logged,
     );
 }
@@ -698,6 +747,7 @@ fn spawn(
     launch: ReleaseLaunch,
     child_of: Vec<String>,
     resumed_from: Option<String>,
+    said: CallerSaid,
     logged: String,
 ) {
     let triggered_at = epoch();
@@ -708,6 +758,7 @@ fn spawn(
             launch,
             child_of,
             resumed_from,
+            said,
             triggered_at,
         )
         .await;
@@ -728,6 +779,7 @@ async fn perform(
     launch: ReleaseLaunch,
     child_of: Vec<String>,
     resumed_from: Option<String>,
+    said: CallerSaid,
     triggered_at: f64,
 ) -> Result<(), String> {
     let ended = run_once(
@@ -736,6 +788,7 @@ async fn perform(
         launch.clone(),
         child_of,
         resumed_from.clone(),
+        said,
         triggered_at,
     )
     .await;
@@ -752,17 +805,16 @@ async fn perform(
             launch,
             Vec::new(),
             None,
+            CallerSaid::default(),
             format!("restart {request} under the consent now in force"),
         ),
         Ok(Ran::Ended(Restart::Ordinary, started)) => {
-            let python = launch.python.clone();
-            resume_waiting(writer, launch, expectation.clone()).await;
-            ask_learning(python, expectation, started.clone()).await;
+            resume_waiting(writer.clone(), launch.clone(), expectation.clone()).await;
+            learn(writer, launch, expectation.clone(), started.clone()).await;
         }
         Err(_) => {
-            let python = launch.python.clone();
-            resume_waiting(writer, launch, expectation.clone()).await;
-            ask_learning(python, expectation, None).await;
+            resume_waiting(writer.clone(), launch.clone(), expectation.clone()).await;
+            learn(writer, launch, expectation.clone(), None).await;
         }
     }
     ended.map(|_| ())
@@ -807,9 +859,57 @@ enum Ran {
     Ended(Restart, Option<String>),
 }
 
-/// DID THIS WORK GO IN A WAY WORTH UNDERSTANDING (`learning.after_run`)? Asked of Python, which
-/// still owns that reading, after what resumes is claimed and however the run ended. A BRIDGE,
-/// retired when the reading is native. A server with no Python behind it says so and goes on.
+/// DID THIS WORK GO IN A WAY WORTH UNDERSTANDING (`learning.after_run`)? Read natively, after
+/// what resumes is claimed and however the run ended; an evaluation it opens is dispatched here
+/// (`dispatch_soon`'s native seam). A shape still Python's (`learning::AfterRun::Forward`: nothing
+/// was written) is asked of Python, as before; a server with no Python says so and goes on.
+async fn learn(
+    writer: mentis_record::write::Writer,
+    launch: ReleaseLaunch,
+    expectation: String,
+    started: Option<String>,
+) {
+    let (asked_writer, root) = (writer.clone(), launch.root.clone());
+    let (ended, run) = (expectation.clone(), started.clone());
+    let read = tokio::task::spawn_blocking(move || {
+        crate::learning::after_run(&asked_writer, &root, &ended, run.as_deref(), epoch(), fresh)
+    })
+    .await;
+    match read {
+        Ok(Ok(crate::learning::AfterRun::Native(considered))) => {
+            if let Some(opened) = considered.opened {
+                let logged = format!("learning evaluation opened by {}", opened.act);
+                // `consider`'s dispatch keywords: why it starts and the brief as its work.
+                let said = CallerSaid {
+                    because: Some(logged.clone()),
+                    work: Some(opened.words),
+                    question: None,
+                };
+                spawn(
+                    writer,
+                    opened.evaluation,
+                    launch,
+                    Vec::new(),
+                    None,
+                    said,
+                    logged,
+                );
+            }
+        }
+        Ok(Ok(crate::learning::AfterRun::Forward(why))) => {
+            say(&format!(
+                "the learning reading after {expectation} is Python's ({why}); asking it"
+            ));
+            ask_learning(launch.python.clone(), expectation, started).await;
+        }
+        Ok(Err(error)) => say(&format!("after {expectation} ended: {error}")),
+        Err(error) => say(&format!(
+            "the learning reading after {expectation} ended panicked: {error}"
+        )),
+    }
+}
+
+/// The bridge for what [`learn`] can't yet read natively: `learning.after_run` asked of Python.
 async fn ask_learning(
     python: (std::net::SocketAddr, String),
     expectation: String,
@@ -873,7 +973,15 @@ async fn resume_waiting(
             }
             for (work, act) in after.resumed {
                 let logged = format!("resume {work} ({act})");
-                spawn(writer.clone(), work, launch.clone(), Vec::new(), Some(act), logged);
+                spawn(
+                    writer.clone(),
+                    work,
+                    launch.clone(),
+                    Vec::new(),
+                    Some(act),
+                    CallerSaid::default(),
+                    logged,
+                );
             }
         }
         Ok(Err(error)) => say(&format!(
@@ -892,6 +1000,7 @@ async fn run_once(
     launch: ReleaseLaunch,
     child_of: Vec<String>,
     resumed_from: Option<String>,
+    said: CallerSaid,
     triggered_at: f64,
 ) -> Result<Ran, String> {
     let dispatch_began = epoch();
@@ -919,7 +1028,7 @@ async fn run_once(
         dispatch_began: Some(dispatch_began),
         offers_read: Some(epoch()),
     };
-    let prepared = handoff::compose_timed(
+    let prepared = handoff::compose_said(
         &writer,
         expectation,
         handoff::Environment {
@@ -937,9 +1046,11 @@ async fn run_once(
             resumed_from: resumed_from.as_deref(),
         },
         asked,
+        &said,
     )?;
     let handoff::Prepared {
         authored,
+        governance,
         prompt,
         dispatch,
     } = prepared;
@@ -988,6 +1099,34 @@ async fn run_once(
                 return Err(format!(
                     "the run ended but its evidence did not commit: {error}"
                 ));
+            }
+            // WHAT CROSSED TO THE RUN, recorded once it has ended (`record_delivery`): only for a
+            // run whose agent session opened (Python's `outcome.started`; a managed exchange, one
+            // whose context was supplied), and only what the governance composer composed for it.
+            let crossed = outcome.start.is_some()
+                && (authored.managed.is_some()
+                    || crate::mars::evidence::is_started(&outcome.outcome));
+            if let (Some(composed), Some(end), true) =
+                (governance.as_ref(), outcome.end.as_ref(), crossed)
+            {
+                let (writer, composed, authored, end) = (
+                    writer.clone(),
+                    composed.clone(),
+                    authored.clone(),
+                    end.appended.id.clone(),
+                );
+                let id = super::door::new_id("dlv");
+                let recorded = tokio::task::spawn_blocking(move || {
+                    crate::mars::governance::record_delivery(
+                        &writer, id, &composed, &authored, &end, epoch(),
+                    )
+                })
+                .await;
+                match recorded {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(error)) => say(&error),
+                    Err(error) => say(&format!("recording the delivery panicked: {error}")),
+                }
             }
             let started = outcome.start.is_some().then(|| run.clone());
             let restart = if outcome.start.is_some() {
