@@ -830,6 +830,11 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_server::turns::OUTCOME_STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
+    // And the learning reading's (`learning::STATEMENTS`): the establishing Relations, and the
+    // links of one, for the adopted material a claim's words could touch.
+    for sql in mentis_server::learning::STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
     // And review evidence's completion reconciliation. Point and caused-by reads are already in
     // `artifacts::STATEMENTS`; these completion-specific reads are all act/relation indexed.
     for sql in mentis_server::turns::REVIEW_STATEMENTS {

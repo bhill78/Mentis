@@ -734,7 +734,7 @@ pub(crate) fn fields_with_input(rec: &mut Rec<'_, '_>, kind: &str, input: &str) 
 
 /// `requirements_of(delivered_in_full(governing_ids(...)))`: what the governing material this work
 /// is given in full requires of a runtime, with what its activities' Disciplines require.
-fn material_requirements(
+pub(crate) fn material_requirements(
     rec: &mut Rec<'_, '_>,
     conversation: &str,
     persona: Option<&str>,

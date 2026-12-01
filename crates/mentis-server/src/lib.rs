@@ -15,6 +15,7 @@ mod inputs;
 mod ladder_writes;
 pub mod launch;
 pub mod leases;
+pub mod learning;
 pub mod live;
 pub mod logs;
 pub mod magnet_due;

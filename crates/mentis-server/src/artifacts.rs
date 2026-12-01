@@ -1774,8 +1774,84 @@ pub(crate) fn asked_with_refs(
     }).collect()
 }
 
-/// `artifacts.reachable` for a worker or organising grant: `Ok(why)` or `Err(why_not)`.
+/// `artifacts.MAGNET_OWN`.
+const MAGNET_OWN: &str = "magnet-own-material";
+
+/// `artifacts.magnet_own_reach`: `Some` when a Magnet-confined grant reaches this Magnet's own held
+/// material (or is refused it for being gone, deleted or restricted), `None` when this is not that
+/// case and the ordinary rules decide.
+fn magnet_own_reach(rec: &mut Rec<'_, '_>, grant: &Grant, r: &str) -> R<Option<Result<Py, String>>> {
+    let Some((_, Some(mid))) = crate::magnet_scope::parsed(&grant.scope) else {
+        return Ok(None);
+    };
+    if r.is_empty() || !crate::magnet_scope::own_material(rec, mid, r)? {
+        return Ok(None);
+    }
+    // `describe(verify=False)["state"]`: own material is held (`own_material` read it so), and a
+    // held blob missing or corrupt is in the held family too; `artifact_bytes` refuses those after.
+    let st = rec.held(r)?;
+    if !st.is_held() {
+        return Ok(Some(Err(format!("it is {}", st.state()))));
+    }
+    let made = producing_act(rec, r)?;
+    // `deleted_from`: the Turn or Conversation the bytes came in on, for a return or an attachment.
+    if let Some(made) = made.as_ref().filter(|m| m.is(RETURNED) || m.is(SUBMITTED)) {
+        let mut gone = false;
+        if let Some(c) = made.conversation.clone().filter(|c| !c.is_empty()) {
+            gone = rec.presented(&c)?.is_some_and(|n| n.deleted);
+        }
+        if !gone {
+            let mut carriers: Vec<String> = made.turn.clone().into_iter().collect();
+            if made.is(RETURNED) {
+                carriers.extend(result_turns(rec, made)?);
+            }
+            let mut seen: HashSet<String> = HashSet::new();
+            carriers.retain(|t| !t.is_empty() && seen.insert(t.clone()));
+            if !carriers.is_empty() {
+                let mut any = false;
+                for t in &carriers {
+                    if live(rec, t)? {
+                        any = true;
+                        break;
+                    }
+                }
+                gone = !any;
+            }
+        }
+        if gone {
+            return Ok(Some(Err(
+                "the Magnet material it belongs to has been deleted".into(),
+            )));
+        }
+    }
+    if let Some(c) = made.as_ref().and_then(|m| m.caused_by.clone()).filter(|c| !c.is_empty())
+        && let Some(barred) = restriction_of(rec, Some(&c))?
+        && !lineage(rec, grant.expectation.as_deref())?.contains(&barred)
+    {
+        return Ok(Some(Err(format!(
+            "it was produced under restricted work ({barred})"
+        ))));
+    }
+    Ok(Some(Ok(pyjson::dict([
+        ("ref", Py::str(r)),
+        ("because", Py::str(MAGNET_OWN)),
+        ("magnet", Py::str(mid)),
+        ("scope", Py::str(&grant.scope)),
+        (
+            "reach",
+            Py::str(format!(
+                "this execution is confined to Magnet {mid}'s collection scope, and this is                  that Magnet's own held material"
+            )),
+        ),
+    ]))))
+}
+
+/// `artifacts.reachable` for a worker, organising or Magnet-scoped grant: `Ok(why)` or
+/// `Err(why_not)`.
 pub(crate) fn reachable(rec: &mut Rec<'_, '_>, grant: &Grant, r: &str) -> R<Result<Py, String>> {
+    if let Some(own) = magnet_own_reach(rec, grant, r)? {
+        return Ok(own);
+    }
     if rec.is_bulk(r)? {
         return fwd("an acquired admission");
     }
@@ -2532,11 +2608,35 @@ fn decide(
     if !args.is_dict() || !MOVED.contains(&op) {
         return Ok(Err(Forward("not an artifact op this answers")));
     }
-    if !matches!(
-        grant.scope.as_str(),
-        "worker" | "organising" | TRANSIENT_SCOPE
-    ) {
+    // A Magnet-scoped grant for `read_artifact` only (its `return_artifact` is Python's), and
+    // confined first in this same transaction (`worker._magnet_confined`, before the op is run):
+    // refused in Python's words, or Python's to decide, before anything is read for the op.
+    let magnet = crate::magnet_scope::parsed(&grant.scope).is_some();
+    if !(matches!(grant.scope.as_str(), "worker" | "organising" | TRANSIENT_SCOPE)
+        || (magnet && op == "read_artifact"))
+    {
         return Ok(Err(Forward("a scope whose reach is Python's")));
+    }
+    if magnet {
+        let granted = crate::magnet_scope::Granted {
+            scope: &grant.scope,
+            expectation: grant.expectation.as_deref(),
+            run: grant.run.as_deref(),
+        };
+        match crate::magnet_scope::decide(tx, world.root, &granted, op, args)? {
+            crate::magnet_scope::Decision::Allowed => {}
+            crate::magnet_scope::Decision::Refused(why) => {
+                return Ok(Ok(crate::leases::structured_with_message(
+                    op,
+                    "place",
+                    why.clone(),
+                    crate::magnet_scope::RECOVERY.iter().map(|r| (*r).to_owned()).collect(),
+                    Some(crate::magnet_scope::WHO.to_owned()),
+                    why,
+                )));
+            }
+            crate::magnet_scope::Decision::Python(why) => return Ok(Err(Forward(why))),
+        }
     }
     let now = world.now;
     let root = world.root;

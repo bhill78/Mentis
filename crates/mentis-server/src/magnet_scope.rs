@@ -291,7 +291,7 @@ fn entry_in_scope(rec: &mut Rec<'_, '_>, reach: &Reach, r: &str) -> R<bool> {
 
 /// `_own_material`: a recorded collection batch of this Magnet, or a Perspective's wording or
 /// answer package.
-fn own_material(rec: &mut Rec<'_, '_>, magnet: &str, r: &str) -> R<bool> {
+pub(crate) fn own_material(rec: &mut Rec<'_, '_>, magnet: &str, r: &str) -> R<bool> {
     let Some((door, source)) = rec.held_origin(r)? else {
         return Ok(false);
     };
