@@ -37,7 +37,8 @@ FILE_DOORS = {
     "mentis-record/src/write/checkpoint.rs": (1, "no file: the `extern \"C\"` WAL hook SQLite calls after each commit; the log's size is a `metadata` of the path `write/mod.rs` joins"),
     "mentis-record/examples/write_sequence.rs": (1, "the ops file its command line names, read-only, for the parity proof"),
     "mentis-record/src/lock.rs": (3, "`.mentis.lock`, `root.join(OPEN_LOCK)`, through its shared and exclusive lock constructors, and the writer's `.mentis.writer.lock`, `root.join(WRITER_LOCK)`, for locking only"),
-    "mentis-install/src/lib.rs": (18, "installer configuration and package manifests, staged application payloads, release activation/rollback paths, node configuration, payload digests and atomic state files; application and configuration roots are separate from every Brain"),
+    "mentis-install/src/lib.rs": (19, "installer configuration and package manifests, staged application payloads, release activation/rollback paths, node configuration (and, read only, its token, to keep it out of the service log), payload digests and atomic state files; application and configuration roots are separate from every Brain"),
+    "mentis-install/src/logs.rs": (3, "the installed Windows service's log, `service.log` and its numbered earlier files in `<data>/logs`, beside the Brain and never in it: written, moved back and removed"),
     "mentis-install/src/owner_auth.rs": (7, "the owner credential and one-time setup-code files beside the Brain, written through private temporaries and removed only after successful setup or failed replacement"),
     "mentis-install/src/runtime.rs": (1, "the optional agent runtime's declarations, `etc/runtime.env` and `etc/local-model.env` in the runtime directory the installation's configuration names, read only"),
     "mentis-install/src/service.rs": (
