@@ -16,10 +16,8 @@
 //! reserved inside the job (no call is admitted under it until it commits) and retired if the job
 //! doesn't commit.
 
-use std::io::{Read, Write};
-use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 use tokio::net::TcpStream;
@@ -30,15 +28,12 @@ use super::door::{Door, read_body};
 use super::head::Head;
 use super::native_grants::{self, NativeGrants, Prepared};
 use super::{Shared, say};
-use crate::launch::SECRET_HEADER;
 use crate::session_grant::{self, Adoption, Asked, Ending};
 
 /// The route.
 pub const PATH: &str = "/api/worker/session";
 /// Giving a session's grant back (`web._routes`: `SESSION_ROUTE + "/end"`).
 pub const END_PATH: &str = "/api/worker/session/end";
-/// How long Python may take to answer a private post, connect included.
-const PRIVATE_WITHIN: Duration = Duration::from_millis(1500);
 /// Past it, the body isn't read here.
 const BODY_MOST: u64 = 64 * 1024;
 
@@ -147,7 +142,9 @@ pub(super) async fn answer(
 /// A job's failure as the door says it: busy, or a forward with nothing written.
 fn failed(e: &mentis_record::write::WriteError, what: &str) -> Door {
     if super::door::writer_busy(e) {
-        say(&format!("{what}'s writer is busy, so it is answered busy: {e}"));
+        say(&format!(
+            "{what}'s writer is busy, so it is answered busy: {e}"
+        ));
         return Door::Busy(super::door::WRITER_BUSY);
     }
     match session_grant::forwarded(e) {
@@ -190,7 +187,9 @@ async fn issue(body: &[u8], shared: &Shared) -> Result<(u16, String), Door> {
                     Ok((answer.status, answer.body.dumps()))
                 }
                 Some(Err(why)) => {
-                    say(&format!("a committed session grant could not be made live: {why}"));
+                    say(&format!(
+                        "a committed session grant could not be made live: {why}"
+                    ));
                     Err(Door::Busy(super::door::WRITER_BUSY))
                 }
                 None => {
@@ -238,13 +237,8 @@ fn job(
         if python_holds(&a.execution) {
             return Err("a live grant holds that execution");
         }
-        let grant = native_grants::session_grant(
-            brain,
-            &a.execution,
-            &a.participant,
-            &a.runtime,
-            &a.host,
-        );
+        let grant =
+            native_grants::session_grant(brain, &a.execution, &a.participant, &a.runtime, &a.host);
         let prepared = native
             .prepare_session(grant, a.token.clone())
             .map_err(|_| "a live grant holds that execution")?;
@@ -329,7 +323,9 @@ async fn end(body: &[u8], shared: &Shared) -> Result<(u16, String), Door> {
         }
         Ok(Err(e)) => {
             native.not_ended(&key);
-            say(&format!("a session's end was not recorded, so it is answered busy: {e}"));
+            say(&format!(
+                "a session's end was not recorded, so it is answered busy: {e}"
+            ));
             Err(Door::Busy(super::door::WRITER_BUSY))
         }
         Err(_) => {
@@ -338,50 +334,4 @@ async fn end(body: &[u8], shared: &Shared) -> Result<(u16, String), Door> {
             Err(Door::Busy(super::door::WRITER_BUSY))
         }
     }
-}
-
-/// `POST` to Python's private port, with the boot secret: whether it answered `200 {"ok": true}`.
-pub(super) fn private_post(upstream: SocketAddr, secret: &str, path: &str, body: &str) -> bool {
-    let started = Instant::now();
-    let left = || {
-        PRIVATE_WITHIN
-            .saturating_sub(started.elapsed())
-            .max(Duration::from_millis(1))
-    };
-    let Ok(mut python) = std::net::TcpStream::connect_timeout(&upstream, left()) else {
-        return false;
-    };
-    let head = format!(
-        "POST {path} HTTP/1.1\r\nHost: {upstream}\r\n{SECRET_HEADER}: {secret}\r\nContent-Type: \
-         application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    if python.set_write_timeout(Some(left())).is_err()
-        || python.write_all(head.as_bytes()).is_err()
-        || python.write_all(body.as_bytes()).is_err()
-    {
-        return false;
-    }
-    let mut got = Vec::new();
-    let mut chunk = [0u8; 4096];
-    loop {
-        if python.set_read_timeout(Some(left())).is_err() || started.elapsed() >= PRIVATE_WITHIN {
-            return false;
-        }
-        match python.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(n) => got.extend_from_slice(&chunk[..n]),
-            Err(_) => return false,
-        }
-        if got.len() > 64 * 1024 {
-            return false;
-        }
-    }
-    let Some(end) = got.windows(4).position(|w| w == b"\r\n\r\n") else {
-        return false;
-    };
-    let status_ok = got.starts_with(b"HTTP/1.0 200 ") || got.starts_with(b"HTTP/1.1 200 ");
-    status_ok
-        && serde_json::from_slice::<serde_json::Value>(&got[end + 4..]).ok()
-            == Some(serde_json::json!({"ok": true}))
 }

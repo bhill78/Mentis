@@ -215,17 +215,45 @@ def seed(root):
     ruled = request("Tag the release.", detail={"governed": [rule]})
     claim(ruled, "met", "Tagged.")
     out.append(ruled)
-    # Words adopted material shares: `considered` is Python's, so the native reading forwards.
+    # Words adopted material shares (`considered`): `ineffective`, delivered or not, named or not.
     shared = request("Mount the share.")
     claim(shared, "not-met", "The network mounts were flaky again.")
+    out.append(shared)
+    # Several adopted items speak to one short ending, in `considered`'s order; one was delivered
+    # here and is named by the claim, and the words need `repr`'s quoting. One adopted only after
+    # the claim is not read against it.
+    budget = cv.corpus.write(kind="lesson", attributed_to=owner,
+                             body={"text": "A retry budget bounds every flaky mount.",
+                                   "limits": "network shares"})
+    cv.corpus.establish(budget, attributed_to=owner, reason="adopted")
+    late = cv.corpus.write(kind="lesson", attributed_to=owner,
+                           body={"text": "Flaky mount retries need a budget on network shares."})
+    several = request("Mount the second share.")
+    began = started(several)
+    cv.corpus._store.append_delivery({
+        "id": "dlv-learning-ineffective", "execution": EXECUTION, "conversation": c,
+        "participant": agent, "runtime": None, "mechanism": "native", "at": time.time(),
+        "material": [], "operation_ok": True,
+        "behavioural_sources": [
+            {"for_expectation": several, "supplied_as": "governance", "source_kind": "lesson",
+             "scope": "whole-brain", "source_id": budget}]})
+    claim(several, "partly", f"The mount's \"retry budget\" for flaky network shares ran out "
+                             f"\u2014 \u00e9puis\u00e9, despite {budget}.")
+    cv.corpus.establish(late, attributed_to=owner, reason="adopted after")
+    out.append(several)
+    # A question that can't be read is `unread`, and the others are still read.
+    odd = request("Rebuild the index.")
+    claim(odd, "not-met", "Half built.")
+    claim(odd, "not-met", "Still half built.")
+    act(odd, "delivery-failed", because="odd evidence", detail={"runtime_evidence": "odd"})
+    out.append(odd)
     del left
     db = sqlite3.connect(pathlib.Path(root) / "corpus.db")
     seq = {"entry": db.execute("SELECT COALESCE(MAX(seq), 0) FROM entry").fetchone()[0],
            "operational": db.execute("SELECT COALESCE(MAX(seq), 0) FROM operational").fetchone()[0]}
     db.close()
     corpus.close()
-    print(json.dumps({"requests": out, "forwarded": [shared], "seq": seq,
-                      "execution": EXECUTION}))
+    print(json.dumps({"requests": out, "seq": seq, "execution": EXECUTION}))
 
 
 def consider(root, requests):
@@ -238,6 +266,7 @@ def consider(root, requests):
         answers.append({"why": got.get("why"), "fired": got["fired"],
                         "ruled_out": got["ruled_out"],
                         "deduped": [d["signal"] for d in got["deduped"]],
+                        "unread": [u["signal"] for u in got["unread"]],
                         "opened": bool(got["opened"]),
                         # The words the evaluation's run is dispatched with.
                         "work": next((k["work"] for k in got["dispatches"]), None)})

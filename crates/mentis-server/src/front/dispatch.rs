@@ -37,8 +37,6 @@ struct ReleaseLaunch {
     process: String,
     /// The server's Window, for the render check of a reply a run's end writes.
     window: std::sync::Arc<mentis_ops::window::Window>,
-    /// Python's private port and the boot secret, for what a run's end still asks of it.
-    python: (std::net::SocketAddr, String),
 }
 
 impl ReleaseLaunch {
@@ -55,7 +53,6 @@ impl ReleaseLaunch {
             via: shared.native_via.clone(),
             process: shared.native_process.clone(),
             window: shared.context.window.clone(),
-            python: (shared.upstream, shared.secret.clone()),
         }
     }
 }
@@ -846,7 +843,9 @@ async fn record_unstarted(
     match recorded {
         Ok(Ok(_)) => {}
         Ok(Err(error)) => say(&error),
-        Err(error) => say(&format!("recording an unstarted resumption panicked: {error}")),
+        Err(error) => say(&format!(
+            "recording an unstarted resumption panicked: {error}"
+        )),
     }
 }
 
@@ -858,10 +857,10 @@ enum Ran {
     Ended(Restart, Option<String>),
 }
 
-/// DID THIS WORK GO IN A WAY WORTH UNDERSTANDING (`learning.after_run`)? Read natively, after
-/// what resumes is claimed and however the run ended; an evaluation it opens is dispatched here
-/// (`dispatch_soon`'s native seam). A shape still Python's (`learning::AfterRun::Forward`: nothing
-/// was written) is asked of Python, as before; a server with no Python says so and goes on.
+/// DID THIS WORK GO IN A WAY WORTH UNDERSTANDING (`learning.after_run`)? Read after what resumes
+/// is claimed and however the run ended; an evaluation it opens is dispatched here
+/// (`dispatch_soon`'s native seam). What couldn't be read, or made, is said and holds up nothing
+/// of the run's own end.
 async fn learn(
     writer: mentis_record::write::Writer,
     launch: ReleaseLaunch,
@@ -869,13 +868,18 @@ async fn learn(
     started: Option<String>,
 ) {
     let (asked_writer, root) = (writer.clone(), launch.root.clone());
-    let (ended, run) = (expectation.clone(), started.clone());
+    let (ended, run) = (expectation.clone(), started);
     let read = tokio::task::spawn_blocking(move || {
         crate::learning::after_run(&asked_writer, &root, &ended, run.as_deref(), epoch(), fresh)
     })
     .await;
     match read {
-        Ok(Ok(crate::learning::AfterRun::Native(considered))) => {
+        Ok(Ok(considered)) => {
+            for unread in &considered.unread {
+                say(&format!(
+                    "the learning reading after {expectation} did not read {unread}"
+                ));
+            }
             if let Some(opened) = considered.opened {
                 let logged = format!("learning evaluation opened by {}", opened.act);
                 // `consider`'s dispatch keywords: why it starts and the brief as its work.
@@ -895,38 +899,12 @@ async fn learn(
                 );
             }
         }
-        Ok(Ok(crate::learning::AfterRun::Forward(why))) => {
-            say(&format!(
-                "the learning reading after {expectation} is Python's ({why}); asking it"
-            ));
-            ask_learning(launch.python.clone(), expectation, started).await;
-        }
         Ok(Err(error)) => say(&format!("after {expectation} ended: {error}")),
         Err(error) => say(&format!(
             "the learning reading after {expectation} ended panicked: {error}"
         )),
     }
 }
-
-/// The bridge for what [`learn`] can't yet read natively: `learning.after_run` asked of Python.
-async fn ask_learning(
-    python: (std::net::SocketAddr, String),
-    expectation: String,
-    started: Option<String>,
-) {
-    let body = json!({"expectation": expectation, "execution": started}).to_string();
-    let asked = tokio::task::spawn_blocking(move || {
-        super::session_door::private_post(python.0, &python.1, LEARNING_PATH, &body)
-    })
-    .await;
-    if !matches!(asked, Ok(true)) {
-        say(&format!(
-            "the learning evaluation after {expectation} was not asked: Python did not take it"
-        ));
-    }
-}
-
-const LEARNING_PATH: &str = "/private/learning";
 
 /// `dispatch.resume_if_ready`: a claim of met this run's ending was holding is reconciled first,
 /// so work recorded met now is not run again; then each piece of work the record says resumes is
@@ -944,7 +922,9 @@ async fn resume_waiting(
         match crate::mars::completion::reconcile_held_by(&asked_writer, &ended) {
             Ok(unread) => {
                 for one in unread {
-                    say(&format!("a claim held by {ended} was not reconciled: {one}"));
+                    say(&format!(
+                        "a claim held by {ended} was not reconciled: {one}"
+                    ));
                 }
             }
             Err(error) => say(&error),
@@ -1018,7 +998,6 @@ async fn run_once(
         via,
         process,
         window,
-        python,
     } = launch;
     let resumed = resumed_from.is_some();
     let offers = mars.offers().await;
@@ -1062,7 +1041,8 @@ async fn run_once(
     };
     // On a blocking thread: binding the lifecycle reads the record, and for a runtime that
     // refuses secret files by exact path it walks the run's workspaces.
-    let (bound_writer, bound_runs, bound_root) = (writer.clone(), mars.runs().clone(), root.clone());
+    let (bound_writer, bound_runs, bound_root) =
+        (writer.clone(), mars.runs().clone(), root.clone());
     let lifecycle = tokio::task::spawn_blocking(move || {
         dispatch.lifecycle(
             bound_writer,
@@ -1117,7 +1097,12 @@ async fn run_once(
                 let id = super::door::new_id("dlv");
                 let recorded = tokio::task::spawn_blocking(move || {
                     crate::mars::governance::record_delivery(
-                        &writer, id, &composed, &authored, &end, epoch(),
+                        &writer,
+                        id,
+                        &composed,
+                        &authored,
+                        &end,
+                        epoch(),
                     )
                 })
                 .await;
@@ -1162,7 +1147,6 @@ async fn run_once(
                 via,
                 process,
                 window,
-                python,
             },
             "passed its bound",
         )
