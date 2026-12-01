@@ -424,7 +424,7 @@ fn keyed_job(
         // The key's act id is asked after the operation, which itself asks for ids.
         let ids = std::cell::RefCell::new(world);
         let got = opkeys::keyed(
-            rec.tx,
+            &mut rec.tx,
             &call,
             &mut || (ids.borrow_mut().new_id)("opr"),
             |tx, plain| {
@@ -655,11 +655,11 @@ pub fn commit(
         let value = match prepared {
             Prepared::Preview(answer) => answer.clone(),
             Prepared::Draft(draft) => {
-                source_service::commit_web_draft(rec.tx, draft, writing)?.result(draft)
+                source_service::commit_web_draft(&mut rec.tx, draft, writing)?.result(draft)
             }
             Prepared::Sweep(sweep, because) => {
                 source_service::web_sweep_result(&source_service::commit_web_sweep(
-                    rec.tx,
+                    &mut rec.tx,
                     sweep,
                     writing,
                     source_service::SWEEP_BECAUSE,
@@ -667,7 +667,7 @@ pub fn commit(
                 )?)
             }
             Prepared::Revision(revision) => {
-                source_service::commit_web_revision(rec.tx, revision, writing)?
+                source_service::commit_web_revision(&mut rec.tx, revision, writing)?
             }
         };
         Ok(Ok(answer_of(&value)?))
