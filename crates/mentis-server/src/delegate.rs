@@ -568,8 +568,8 @@ pub(crate) fn delegate(
     }
     let mut w = who(grant)?;
     // A HAND-STARTED SESSION DELEGATES ONLY UNDER A REQUEST IT RECORDED, which supplies both
-    // parent and place (`under`); a dispatched run's carried work is the one it was dispatched
-    // with, and `under` is refused (`_operation`'s preamble, before anything is read).
+    // parent and place (`under`). (A dispatched run's `under` is refused before this, with every
+    // Turn op's: `turns::under_misused`.)
     let session = grant.scope == crate::session_grant::SESSION_SCOPE;
     if session {
         match crate::session_work::carried(rec, args, "delegate", &w.actor)? {
@@ -601,8 +601,6 @@ pub(crate) fn delegate(
                 w.here = conversation;
             }
         }
-    } else if let Some(refused) = crate::artifacts::under_refused(args, "delegate")? {
-        return Ok(refused);
     }
     let (target, work) = (stripped(args, "participant")?, stripped(args, "work")?);
     if target.is_empty() || work.is_empty() {
