@@ -45,6 +45,16 @@ SQLite writes a large one to a temporary file.
   runners apply all pending migrations in one transaction, so neither leaves a Brain between 0003
   and 0006.
 
+## The recall index (`0007-recall-index`)
+
+`recall_words` is a third search index: the lowered words of every entry that states something. Its
+erasure trigger (`recall_erasure`) removes the erased row, takes it out of the length counts and
+merges the index, in the erasure's own transaction, whichever writer erases. That is what lets a
+release that predates 0007 serve such a Brain (it is additive, `min_reader` 2) without leaving
+erased words in the index. The writers' `secure_delete` zeroes what the merge frees.
+`remediate-erasure` compares the index and its counts with live content (`the recall index is live
+content`); the two derived tables are not compared as records.
+
 ## Remediating a Brain that ran 0004 (TEST, the preview)
 
 ```

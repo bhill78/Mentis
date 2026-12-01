@@ -7,8 +7,7 @@
 //! conflicts, the governing ids, the delivery record's sources, the payload, each component's
 //! condensed level, and the text the run reads.
 //!
-//! A case whose question brings knowledge that `recall` does not rank yet must SAY so
-//! (`knowledge_unread`) and still equal Python in everything that is not the knowledge channel.
+//! The knowledge channel is [`mentis_ops::recall`]'s ranking, and must be read in every case.
 
 #[path = "../../mentis-rules/tests/support/mod.rs"]
 mod support;
@@ -68,17 +67,12 @@ fn strings(value: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn knowledge(component: &Value) -> bool {
-    matches!(component["tier"].as_str(), Some("adopted" | "experience"))
-}
-
 #[test]
 fn every_case_composes_as_python_composes_it() {
     let (root, oracle) = world();
     let reader = Brain::open(root).unwrap();
     let cases = oracle["cases"].as_object().unwrap();
     assert!(cases.len() >= 40, "the oracle lost cases: {}", cases.len());
-    let mut unread = Vec::new();
     let mut failures = Vec::new();
     for (name, expected) in cases {
         let args = &expected["args"];
@@ -160,7 +154,7 @@ fn every_case_composes_as_python_composes_it() {
                 })
             })
             .collect();
-        let mut got = json!({
+        let got = json!({
             "components": components,
             "withheld": composition.withheld.iter().map(json_of).collect::<Vec<_>>(),
             "conflicts": composition.conflicts.iter().map(|k| json!({
@@ -184,45 +178,9 @@ fn every_case_composes_as_python_composes_it() {
                 c["about"] = json!("");
             }
         }
+        // The knowledge channel is composed whole: every shape here is ranked.
         if let Some(why) = composition.knowledge_unread.as_deref() {
-            // SAID, NOT DROPPED: Python's knowledge components are left out of both sides, and
-            // everything else must still be equal.
-            assert!(
-                want["components"].as_array().unwrap().iter().any(knowledge)
-                    || want["withheld"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .any(|row| row.get("tier").is_some()),
-                "{name}: the knowledge channel is said to be unread ({why}) where Python's is empty"
-            );
-            unread.push(format!("{name}: {why}"));
-            let keep: Vec<bool> = want["components"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|c| !knowledge(c))
-                .collect();
-            for field in ["components", "sources", "deliveries"] {
-                let rows = want[field].as_array().unwrap().clone();
-                want[field] = Value::Array(
-                    rows.into_iter()
-                        .zip(&keep)
-                        .filter(|(_, keep)| **keep)
-                        .map(|(row, _)| row)
-                        .collect(),
-                );
-            }
-            let rows = want["withheld"].as_array().unwrap().clone();
-            want["withheld"] = Value::Array(
-                rows.into_iter()
-                    .filter(|row| row.get("tier").is_none())
-                    .collect(),
-            );
-            for field in ["payload", "rendered"] {
-                want.as_object_mut().unwrap().remove(field);
-                got.as_object_mut().unwrap().remove(field);
-            }
+            failures.push(format!("{name}: the knowledge channel was not read: {why}"));
         }
         for (field, want) in want.as_object().unwrap() {
             if got[field] != *want {
@@ -234,20 +192,10 @@ fn every_case_composes_as_python_composes_it() {
             }
         }
     }
-    for line in &unread {
-        eprintln!("knowledge channel not ranked here: {line}");
-    }
     assert!(
         failures.is_empty(),
         "{} differences\n{}",
         failures.len(),
         failures.join("\n")
-    );
-    // The channel is composed, not always declined.
-    assert!(
-        unread.len() < cases.len() / 4,
-        "the knowledge channel was unread in {} of {} cases",
-        unread.len(),
-        cases.len()
     );
 }

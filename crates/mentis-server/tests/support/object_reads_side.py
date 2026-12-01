@@ -796,9 +796,10 @@ def wire(brain):
           {"work": "quasarneighbour", "conversation": w["owed_home"]},
           {"work": "quasarrequested", "conversation": w["owed_home"]},
           {"work": "quasardeclined", "conversation": w["owed_home"]})
-    asked("recall", "composition forwarded", {"work": "a durable record"},
-          {"work": "a durable record", "limit": 2}, {"work": 3},
-          {"work": "a durable record", "limit": "2"})
+    asked("recall", "whole brain", {"work": "a durable record"},
+          {"work": "a durable record", "limit": 2}, {"work": "a durable record", "limit": "4"},
+          {"work": "quasarcluster quasarexperience", "limit": "3"})
+    asked("recall", "composition forwarded", {"work": 3})
 
     # -- brief: who is asking comes from the grant, never from the arguments -----------------------
     asked("brief", "refused before composition", {}, {"conversation": None},
