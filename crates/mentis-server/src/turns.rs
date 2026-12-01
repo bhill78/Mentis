@@ -987,9 +987,6 @@ fn reply_claim(
     if got.approval.is_some() {
         return fwd("an outcome block presenting work for approval (decision_approval.bind)");
     }
-    if got.extra.len() > 1 {
-        return fwd("an outcome block with several keys kept under `extra`, in Python's order");
-    }
     let result = match got.result.as_str() {
         "met" => "met",
         "partly" => "partly",

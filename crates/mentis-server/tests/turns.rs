@@ -1181,6 +1181,18 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&pc("ex2"), "respond", json!({"text": "most of it", "op_key": "ex2", "outcome": many}));
     step(&pc("ex3"), "respond", json!({"text": "done", "op_key": "ex3", "fulfils": true,
         "outcome": {"extra": {"by": null, "seen": "yes"}}}));
+    // And a block's: in the order written, a key's list items joined, an empty value kept.
+    step(&pc("ex4"), "respond", json!({"op_key": "ex4", "text":
+        "Shipped.
+
+```outcome
+result: met
+zeta: last
+alpha: first
+note: a
+- b
+empty:
+```"}));
     // One part with keys beside its text, claimed: the part is kept, its text replaced in place.
     step(&pc("mp7"), "respond", mp("mp7", json!([{"text": "Done.\n\n```outcome\nresult: met\n```",
         "type": "text", "lang": "en"}])));

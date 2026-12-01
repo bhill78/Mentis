@@ -671,7 +671,7 @@ def seed(root, disputed=False):
     for key in ("ar1", "ar2", "ar3", "ar4", "ar5"):
         answerable(key, f"@Coach answer with what you made {key}", ops=["respond"])
     # Claims carrying keys Mentis does not read (kept apart under `extra`).
-    for key in ("ex1", "ex2", "ex3"):
+    for key in ("ex1", "ex2", "ex3", "ex4"):
         answerable(key, f"@Coach claim with more {key}", ops=["respond"])
     asker = cv.create_participant("@Asker")
     at = cv.say(c1, asker, [text("@Coach another agent asks")])

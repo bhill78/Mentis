@@ -255,12 +255,17 @@ Progress after the inventory commit:
   naming a result this does not understand said `got "x"` (Rust's quoting) where Python says
   `got 'x'`.
 
-  Forwarded: an approval presented with the claim (`decision_approval.bind`), several keys kept
-  under `extra` for a block (an `outcome` argument's unknown keys are native since 2026-12-01:
-  in Python's insertion order, a key met again in `outcome.extra` keeping its place, lists
-  joined, keys cut to 40, the first ten; a value `str()` would spell forwards), a `because`/`result_kind` that is not text, a result that
+  Forwarded: an approval presented with the claim (`decision_approval.bind`), a `because`/`result_kind` that is not text, a result that
   is deleted or not held material, a
   block beside characters Python's tables clip, and a claim made after its run's end.
+
+- **Unknown claim keys under `extra` (2026-12-01).** An `outcome` argument's are native in
+  Python's insertion order (a key met again in `outcome.extra` keeps its place, lists joined, keys
+  cut to 40, the first ten; a value `str()` would spell forwards). A block's were forwarded when
+  several, and the native run end wrote them sorted, a key's list items reduced to the last, an
+  empty one dropped: `mars::outcome` now keeps `_parse_body`'s dict as Python does (insertion
+  order, text or list values, a summary continued only while it is text, a list `result` naming
+  none), held to `completion.inspect` by `inspection_matches_the_python_dispatcher_oracle`.
 
 - **`respond` with several text parts (2026-12-01).** A reply of several plain text parts is
   native: written as given; each text checked for rendering on its own
