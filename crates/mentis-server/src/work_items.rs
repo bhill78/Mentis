@@ -94,8 +94,8 @@ struct Held {
 /// The most acts held for sharing at one position, and the most for one read: what repeats is the
 /// few nodes many lineages pass through (and the few kinds every one asks of), not the Brain. A
 /// read is held when it is asked a second time.
-const ACTS_ROWS_MOST: usize = 30_000;
-const ACTS_PER_READ_MOST: usize = 1_000;
+const ACTS_ROWS_MOST: usize = 16_000;
+const ACTS_PER_READ_MOST: usize = 600;
 /// The most entries held as they now read: the Conversations and people many items name.
 const NOW_MOST: usize = 4_000;
 
