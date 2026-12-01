@@ -6,7 +6,7 @@
 //! agent lane's patience (`crate::pressure`) and then answered `503`. A record Rust can't read forwards
 //! (availability), and so does whatever Python coerces (compatibility).
 
-use mentis_ops::find::{FindAsk, find};
+use mentis_ops::find::{FindAsk, find_in};
 use mentis_ops::pyjson::Py;
 use mentis_ops::recall::{RecallArgs, recall};
 use mentis_ops::render_report::check_rendering;
@@ -230,7 +230,7 @@ fn answered(
     work: &Registry<ConversationWork>,
 ) -> Result<Py, OpError> {
     match op {
-        "find" => find(record, ReadClass::Agent, &find_args(args)?),
+        "find" => find_in(record, ReadClass::Agent, &find_args(args)?, Some(window)),
         "check_rendering" => check_rendering(args, window, record, ReadClass::Agent),
         "recall" => match recall_args(args)? {
             Err(refusal) => Ok(refusal),

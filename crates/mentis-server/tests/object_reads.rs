@@ -1121,19 +1121,37 @@ fn a_brain_with_a_source_declared_forwards_every_find() {
     ));
 }
 
-/// A matching Turn with a fillable block asks the render engine what it takes, so it's Python's.
+/// A matching Turn with a fillable block is answered with its `block` hits, which the render engine
+/// reads (`_fill_blocks`); they are Python's bytes in `every_read_is_python_s_bytes_or_forwarded`.
+/// Without a Window there is no engine, and the same question is Python's.
 #[test]
-fn a_matching_turn_with_a_fillable_block_forwards_and_nothing_else_does() {
+fn a_matching_turn_with_a_fillable_block_is_answered_with_its_block_hits() {
     let (brain, _) = world();
     let context = self::context(brain);
-    assert_eq!(
-        answered("references", &context, "/api/references", "q=fencedword"),
-        Reply::NotOwned
+    for q in ["fencedword", "budget", "kelvin"] {
+        assert!(
+            matches!(
+                answered("references", &context, "/api/references", &format!("q={q}")),
+                Reply::Answer { status: 200, .. }
+            ),
+            "{q}"
+        );
+    }
+    let Reply::Answer { body, .. } = answered("references", &context, "/api/references", "q=budget")
+    else {
+        unreachable!()
+    };
+    let got: Value = serde_json::from_slice(&body).unwrap();
+    let blocks = got["found"].as_array().unwrap().iter().filter(|h| h["what"] == "block").count();
+    assert!(blocks > 0, "block hits: {got}");
+    let ask = mentis_ops::find::FindAsk { q: "budget".into(), limit: 12, here: None };
+    assert!(
+        matches!(
+            mentis_ops::find::record_hits(&*context.record, ReadClass::Agent, &ask),
+            Err(OpError::NotOwned { .. })
+        ),
+        "without a Window a fillable block is Python's"
     );
-    assert!(matches!(
-        answered("references", &context, "/api/references", "q=kelvin"),
-        Reply::Answer { status: 200, .. }
-    ));
 }
 
 /// An engine failure's words hold Python's own exception, and a bundle that isn't there holds its path.
