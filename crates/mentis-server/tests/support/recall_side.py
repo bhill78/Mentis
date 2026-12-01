@@ -23,6 +23,7 @@ from mentis import artifacts, worker
 from mentis.api import brain as api_brain, create_corpus, open_corpus
 from mentis.bootstrap import baseline
 from mentis.conversation import erasure, knowledge, ladder_writes, text, versions
+from mentis.core.context_cache import cache_for
 from mentis.spine import held
 
 #: Words that are substrings of one another, so a posting list is not a word list.
@@ -36,6 +37,10 @@ ASKS = 140
 
 
 def _ask(surface, cases, name, args):
+    # EVERY QUESTION COMPOSED AFRESH. Python's cache keys a Persona by the entry it resolves to,
+    # so a question by a superseded id would be answered to the next one by its successor, still
+    # saying it was named by the old one: a defect of that cache, which Rust does not copy.
+    cache_for(surface.corpus).clear()
     got = worker._result(surface, "recall", dict(args), participant=None, grant={},
                          scope="brain")
     # The cache is Python's own: an answer asked twice says it was held.
