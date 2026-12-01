@@ -2,10 +2,11 @@
 //! output reaches it. The log itself is the same on every platform.
 
 use std::fs;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::time::{Duration, Instant};
 
-use mentis_install::logs::{self, FILES, HIDDEN, Log, MOST_BYTES, Shared};
+use mentis_install::logs::{self, FILES, HIDDEN, Keeper, Log, MOST_BYTES};
 
 fn directory(name: &str) -> PathBuf {
     let top = std::env::temp_dir().join(format!("mentis-logs-{}-{name}", std::process::id()));
@@ -169,17 +170,17 @@ fn output_reaches_the_log_by_whole_lines_and_the_console_as_it_came() {
             Ok(take)
         }
     }
-    let log: Shared = Arc::new(Mutex::new(Log::start(directory("copy")).unwrap()));
-    logs::locked(&log).keep_out("boot-secret-0123456789");
+    let mut log = Log::start(directory("copy")).unwrap();
+    log.keep_out("boot-secret-0123456789");
     // A secret that arrives in pieces, an endless line, and last words with no line end.
     let mut output = b"first boot-secret-0123456789 line\n".to_vec();
     output.extend("word ".repeat(30_000).bytes());
     output.extend(b"\nlast words");
     let mut console = Vec::new();
-    logs::copy(Pieces(&output), &mut console, &log);
+    logs::copy(Pieces(&output), &mut console, Some(&mut log));
     assert_eq!(console, output);
 
-    let held = text(&logs::locked(&log), 0);
+    let held = text(&log, 0);
     let lines: Vec<&str> = held.lines().map(said).collect();
     assert_eq!(lines[0], format!("first {HIDDEN} line"));
     assert_eq!(*lines.last().unwrap(), "last words");
@@ -189,30 +190,102 @@ fn output_reaches_the_log_by_whole_lines_and_the_console_as_it_came() {
     assert_eq!(long.concat(), "word ".repeat(30_000));
 }
 
-#[cfg(unix)]
 #[test]
-fn a_process_s_output_is_kept_and_what_it_leaves_behind_does_not_hold_the_launcher() {
-    use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
-
-    let log: Shared = Arc::new(Mutex::new(Log::start(directory("process")).unwrap()));
-    let mut child = Command::new("/bin/sh")
-        .args(["-c", "echo said; echo complained >&2; sleep 20 &"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let carrying = logs::carry(&mut child, &log);
-    assert!(child.wait().unwrap().success());
-    let began = Instant::now();
-    carrying.finish(Duration::from_secs(1));
+fn a_log_that_cannot_be_kept_still_takes_everything() {
+    let blocked = directory("blocked");
+    fs::create_dir_all(blocked.parent().unwrap()).unwrap();
+    // A file where the directory would be.
+    fs::write(&blocked, b"in the way").unwrap();
+    let mut console = Vec::new();
+    logs::keep(&blocked, "", &b"still said\n"[..], &mut console);
+    let console = String::from_utf8(console).unwrap();
     assert!(
-        began.elapsed() < Duration::from_secs(10),
+        console.starts_with("mentis: cannot keep a log in "),
+        "{console}"
+    );
+    assert!(console.ends_with("still said\n"), "{console}");
+}
+
+/// A shell that waits `seconds` and then says `words`, writing where `keeper` keeps.
+fn says_after(keeper: &Keeper, seconds: u32, words: &str) -> Child {
+    let mut command = if cfg!(windows) {
+        let mut command = Command::new("cmd.exe");
+        let wait = format!("ping -n {} 127.0.0.1 >nul & echo {words}", seconds + 1);
+        command.args(["/d", "/c", &wait]);
+        command
+    } else {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", &format!("sleep {seconds}; echo {words} >&2")]);
+        command
+    };
+    let (output, errors) = keeper.output().unwrap();
+    command.stdout(output).stderr(errors).spawn().unwrap()
+}
+
+fn keeper(directory: &Path, secrets: &[String]) -> Keeper {
+    Keeper::start(Path::new(env!("CARGO_BIN_EXE_mentis")), directory, secrets).unwrap()
+}
+
+/// The words the log holds, once it holds `words`.
+fn wait_for(directory: &Path, words: &str) -> Vec<String> {
+    let until = Instant::now() + Duration::from_secs(30);
+    loop {
+        let held = fs::read_to_string(directory.join(logs::NAME)).unwrap_or_default();
+        if held.contains(words) {
+            return held
+                .lines()
+                .map(|line| said(line).trim().to_owned())
+                .collect();
+        }
+        assert!(Instant::now() < until, "no {words:?} in {held:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn the_log_s_own_process_keeps_the_launcher_s_words_and_a_process_s() {
+    let directory = directory("keeper");
+    let mut keeper = keeper(&directory, &["a-secret-of-this-start".to_owned()]);
+    keeper.say("a note\nwith a-secret-of-this-start");
+    let mut child = says_after(&keeper, 0, "from-the-process");
+    assert!(child.wait().unwrap().success());
+    keeper.say("the end");
+    keeper.finish(Duration::from_secs(30));
+    // Ended, so all of it is written.
+    assert_eq!(
+        wait_for(&directory, "the end"),
+        [
+            "mentis: a note".to_owned(),
+            format!("mentis: with {HIDDEN}"),
+            "from-the-process".to_owned(),
+            "mentis: the end".to_owned(),
+        ]
+    );
+}
+
+/// Task Scheduler's End takes the launcher alone: the server it leaves must keep a reader.
+#[test]
+fn a_process_left_by_its_launcher_goes_on_being_logged() {
+    let directory = directory("left");
+    let keeper = keeper(&directory, &[]);
+    let mut left = says_after(&keeper, 2, "after-the-launcher");
+    // As a launcher that is gone: its end of the pipe closed, and nothing waited for.
+    drop(keeper);
+    assert!(left.wait().unwrap().success(), "its words had a reader");
+    wait_for(&directory, "after-the-launcher");
+}
+
+#[test]
+fn what_a_stopped_process_leaves_behind_does_not_hold_the_launcher() {
+    let directory = directory("behind");
+    let keeper = keeper(&directory, &[]);
+    let mut behind = says_after(&keeper, 6, "too-late");
+    let began = Instant::now();
+    keeper.finish(Duration::from_secs(1));
+    assert!(
+        began.elapsed() < Duration::from_secs(5),
         "{:?}",
         began.elapsed()
     );
-    let held = text(&logs::locked(&log), 0);
-    let mut lines: Vec<&str> = held.lines().map(said).collect();
-    lines.sort_unstable();
-    assert_eq!(lines, ["complained", "said"]);
+    let _ = behind.wait();
 }

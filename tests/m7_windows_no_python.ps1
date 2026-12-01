@@ -243,6 +243,17 @@ try {
     }
     Check 'the service''s own MARS runs it to completion' ([bool]$serviceMet -and "$($serviceMet.answered_by.said)".Contains('offline local runtime answer')) (Ask 'GET' "/api/turns/$($byService.json.post)").text
     Check 'MARS keeps its data with this installation' (Test-Path -LiteralPath (Join-Path $testRoot 'installed\data\mars'))
+    # Task Scheduler's End takes the launcher alone. The server it leaves keeps its log.
+    $served = (Get-Content -Raw -LiteralPath (Join-Path $testRoot 'installed\config\service-runtime.json') | ConvertFrom-Json).pid
+    $launcher = (Get-CimInstance Win32_Process -Filter "ProcessId=$served").ParentProcessId
+    & "$env:SystemRoot\System32\taskkill.exe" /PID $launcher /F | Out-Null
+    $alone = Ask-Agent 'Say the offline answer with the launcher gone.' "alone-ask-$PID"
+    $aloneRequest = $alone.json.expectations | Select-Object -First 1
+    $aloneMet = Wait-Until 90 {
+        $one = (Ask 'GET' "/api/turns/$($alone.json.post)").json.expectations | Where-Object { $_.id -eq $aloneRequest }
+        if ($one -and @($one.satisfied_by).Count -gt 0) { $one }
+    }
+    Check 'ending the launcher alone leaves the server working' ($alone.status -eq 200 -and [bool]$aloneMet) "$($alone.status) $($alone.text)"
     Invoke-Mentis -Arguments @('service','stop','--config',$config) | Out-Null
     $gone = Wait-Until 20 {
         $left = Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($testRoot + '\', [StringComparison]::OrdinalIgnoreCase) }
@@ -252,6 +263,7 @@ try {
     $secondLog = Service-Log
     Check 'the next start keeps the earlier log and begins its own' (
         (Service-Log 'service.1.log') -eq $firstLog -and $secondLog.Contains('dispatch: native production owner')) $secondLog
+    Check 'what the server said after its launcher ended is kept' ($secondLog.Contains('stopping: not accepting')) $secondLog
     $token = $script:headers.Authorization.Substring('Bearer '.Length)
     Check 'the service log holds no passphrase or session token' (
         -not ($firstLog + $secondLog).Contains($passphrase) -and -not ($firstLog + $secondLog).Contains($token))

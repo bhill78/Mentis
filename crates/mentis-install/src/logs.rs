@@ -1,7 +1,12 @@
-//! The log of an installed Windows service. Task Scheduler keeps nothing a task writes, so the
-//! launcher takes what the server says on stdout and stderr, and its own start-up notes, and keeps
-//! them in `<data>/logs`: beside neither the binaries nor inside the Brain. Linux keeps the same
-//! words in the journal of its systemd unit.
+//! The log of an installed Windows service. Task Scheduler keeps nothing a task writes, so what
+//! the server says on stdout and stderr, and the launcher's start-up notes, are piped to a process
+//! that keeps them in `<data>/logs`: beside neither the binaries nor inside the Brain. Linux keeps
+//! the same words in the journal of its systemd unit.
+//!
+//! **The log is kept by a process of its own** ([`Keeper`], `mentis keep-log`), not by the
+//! launcher: Task Scheduler's End takes the launcher alone, and a server left running must go on
+//! having somewhere to write (a print to a pipe nobody reads fails in the writer). That process
+//! ends when the last writer of its pipe does; it watches nothing and starts nothing.
 //!
 //! **Bounded:** at most [`FILES`] files of at most [`MOST_BYTES`] each. The oldest goes when a
 //! start begins a new file, and when a write would pass the bound. Nothing rotates on its own:
@@ -12,11 +17,9 @@
 //! code, a bearer token, a node join code) is written as [`HIDDEN`].
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, PipeWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Child;
-use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -28,6 +31,10 @@ pub const NAME: &str = "service.log";
 pub const MOST_BYTES: u64 = 4 * 1024 * 1024;
 /// The most files kept, the one being written among them.
 pub const FILES: usize = 5;
+/// The `mentis` command that is the log's own process: `mentis keep-log <directory>`.
+pub const KEEP_COMMAND: &str = "keep-log";
+/// How that process is handed the values it must never write: its environment alone, one a line.
+pub const KEEP_OUT_ENV: &str = "MENTIS_LOG_KEEP_OUT";
 /// A longer line is written in pieces: nothing a process says is held without limit.
 const LONGEST_LINE: usize = 64 * 1024;
 /// What stands where a secret was.
@@ -46,7 +53,7 @@ const SECRET_NAMES: [&str; 6] = [
 /// A shorter value is a setting (a count, a flag), and replacing it would blank ordinary words.
 const SHORTEST_SECRET: usize = 8;
 
-/// One bounded log, shared by whatever writes to it.
+/// One bounded log, written by one process.
 pub struct Log {
     directory: PathBuf,
     most: u64,
@@ -54,14 +61,6 @@ pub struct Log {
     file: Option<File>,
     held: u64,
     secrets: Vec<Vec<u8>>,
-}
-
-/// A log as its writers share it.
-pub type Shared = Arc<Mutex<Log>>;
-
-/// The log, whatever a writer that panicked left behind.
-pub fn locked(log: &Shared) -> MutexGuard<'_, Log> {
-    log.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Log {
@@ -208,52 +207,9 @@ pub fn secret_values(variables: impl IntoIterator<Item = (String, String)>) -> V
         .collect()
 }
 
-/// The threads carrying a process's output to the log.
-pub struct Carrying {
-    ended: Receiver<()>,
-    open: usize,
-}
-
-/// Carry the piped stdout and stderr of `child` into `log`, and on to this process's own, so a
-/// start made by hand still shows what the server says. Each thread ends with its pipe.
-pub fn carry(child: &mut Child, log: &Shared) -> Carrying {
-    let (ended, all) = channel();
-    let mut open = 0;
-    if let Some(from) = child.stdout.take() {
-        let (log, ended) = (log.clone(), ended.clone());
-        thread::spawn(move || {
-            copy(from, io::stdout(), &log);
-            let _ = ended.send(());
-        });
-        open += 1;
-    }
-    if let Some(from) = child.stderr.take() {
-        let log = log.clone();
-        thread::spawn(move || {
-            copy(from, io::stderr(), &log);
-            let _ = ended.send(());
-        });
-        open += 1;
-    }
-    Carrying { ended: all, open }
-}
-
-impl Carrying {
-    /// Wait for what the process had still to say, no longer than `most`: a process it left behind
-    /// may hold its pipes open, and that must not hold the launcher.
-    pub fn finish(self, most: Duration) {
-        let until = Instant::now() + most;
-        for _ in 0..self.open {
-            let left = until.saturating_duration_since(Instant::now());
-            if self.ended.recv_timeout(left).is_err() {
-                break;
-            }
-        }
-    }
-}
-
-/// Every byte of `from` to `console` as it comes, and to the log by whole lines.
-pub fn copy(mut from: impl Read, mut console: impl Write, log: &Shared) {
+/// Every byte of `from` to `console` as it comes, and to the log by whole lines, until `from`
+/// ends. With no log, the console has it all the same: `from` is always read.
+pub fn copy(mut from: impl Read, mut console: impl Write, mut log: Option<&mut Log>) {
     let mut held = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
@@ -263,26 +219,114 @@ pub fn copy(mut from: impl Read, mut console: impl Write, log: &Shared) {
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => break,
         };
-        held.extend_from_slice(&chunk[..read]);
-        while let Some(end) = held.iter().position(|b| *b == b'\n') {
-            locked(log).line(&held[..=end]);
-            held.drain(..=end);
-        }
-        while held.len() > LONGEST_LINE {
-            // Cut between words where there are any, so a secret is not split between pieces.
-            let end = held[..LONGEST_LINE]
-                .iter()
-                .rposition(u8::is_ascii_whitespace)
-                .map_or(LONGEST_LINE, |at| at + 1);
-            locked(log).line(&held[..end]);
-            held.drain(..end);
+        if let Some(log) = &mut log {
+            held.extend_from_slice(&chunk[..read]);
+            while let Some(end) = held.iter().position(|b| *b == b'\n') {
+                log.line(&held[..=end]);
+                held.drain(..=end);
+            }
+            while held.len() > LONGEST_LINE {
+                // Cut between words where there are any, so a secret is not split in two.
+                let end = held[..LONGEST_LINE]
+                    .iter()
+                    .rposition(u8::is_ascii_whitespace)
+                    .map_or(LONGEST_LINE, |at| at + 1);
+                log.line(&held[..end]);
+                held.drain(..end);
+            }
         }
         // After the log: a console that will not take words must not keep them from it.
         let _ = console.write_all(&chunk[..read]);
         let _ = console.flush();
     }
-    if !held.is_empty() {
-        locked(log).line(&held);
+    if let Some(log) = log
+        && !held.is_empty()
+    {
+        log.line(&held);
+    }
+}
+
+/// What the log's own process does: begin this start's file in `directory` and keep there all
+/// that comes on `from`, passing it to `console`, until the last writer ends. `secrets` are the
+/// values [`KEEP_OUT_ENV`] carried, one a line.
+pub fn keep(directory: &Path, secrets: &str, from: impl Read, mut console: impl Write) {
+    let mut log = match Log::start(directory.to_owned()) {
+        Ok(log) => Some(log),
+        Err(error) => {
+            let _ = writeln!(
+                console,
+                "mentis: cannot keep a log in {} ({error}): this start has none",
+                directory.display()
+            );
+            None
+        }
+    };
+    if let Some(log) = &mut log {
+        for secret in secrets.lines() {
+            log.keep_out(secret);
+        }
+    }
+    copy(from, console, log.as_mut());
+}
+
+/// The log's own process as the launcher holds it: the process, and the pipe into it.
+pub struct Keeper {
+    process: Child,
+    pipe: PipeWriter,
+}
+
+impl Keeper {
+    /// Start `program` (the `mentis` application) keeping the log in `directory`.
+    pub fn start(program: &Path, directory: &Path, secrets: &[String]) -> io::Result<Self> {
+        // Made before the pipe's writer is anyone else's to inherit, so the pipe can end.
+        let (from, pipe) = io::pipe()?;
+        let mut command = Command::new(program);
+        command
+            .arg(KEEP_COMMAND)
+            .arg(directory)
+            .env(KEEP_OUT_ENV, secrets.join("\n"))
+            .stdin(from);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt as _;
+            // Ctrl+C in a console ends the server in its own time; its last words need a reader.
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+            command.creation_flags(CREATE_NEW_PROCESS_GROUP);
+        }
+        Ok(Self {
+            process: command.spawn()?,
+            pipe,
+        })
+    }
+
+    /// The launcher's own words.
+    pub fn say(&mut self, words: &str) {
+        for line in words.lines() {
+            // One write a line, so another writer's line cannot come between.
+            let _ = self.pipe.write_all(format!("mentis: {line}\n").as_bytes());
+        }
+    }
+
+    /// A stdout and a stderr that write to the log.
+    pub fn output(&self) -> io::Result<(Stdio, Stdio)> {
+        Ok((self.pipe.try_clone()?.into(), self.pipe.try_clone()?.into()))
+    }
+
+    /// Let go of the pipe and wait for what was still to be written, no longer than `most`: a
+    /// process left behind may hold the pipe open, and that must not leave the keeper running
+    /// once the installation has stopped.
+    pub fn finish(self, most: Duration) {
+        let Self { mut process, pipe } = self;
+        drop(pipe);
+        let until = Instant::now() + most;
+        while matches!(process.try_wait(), Ok(None)) {
+            if Instant::now() >= until {
+                let _ = process.kill();
+                let _ = process.wait();
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 }
 

@@ -98,8 +98,10 @@ An installation with its own MARS (below) dispatches natively without `--native-
 On Linux the unit's output is in the journal (`journalctl --user -u NAME`). A Windows task keeps no
 output, so where a Windows service is installed, `mentis start` writes the launcher's start-up notes,
 the reason a start was refused, and everything the server (or the execution node and its MARS) says
-on stdout and stderr to `<data>\logs\service.log`, each line with its UTC time. It still passes
-the output to its own console.
+on stdout and stderr to `<data>\logs\service.log`, each line with its UTC time, and still shows it
+on the console (on stderr). The log is kept by a small process of its own (`mentis keep-log`, which
+`mentis start` runs): it ends when the server does, and a server whose launcher alone was ended (as
+Task Scheduler's End does) goes on being logged.
 
 The log is bounded: at most 5 files of at most 4 MiB each. A start moves the last file to
 `service.1.log` (the newest earlier one, through `service.4.log`), and so does a write that would

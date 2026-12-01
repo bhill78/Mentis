@@ -2,7 +2,8 @@ use mentis_install::owner_auth::Credential;
 use mentis_install::service::{self, Action};
 use mentis_install::updater::managed_update;
 use mentis_install::{
-    Configuration, Layout, Mode, Refused, initialize_new_brain, install, rollback, start, update,
+    Configuration, Layout, Mode, Refused, initialize_new_brain, install, logs, rollback, start,
+    update,
 };
 use mentis_record::{
     BackupKind, Brain, create_backup, discard_quarantine, list_backups, migrate, plan_restore,
@@ -46,6 +47,20 @@ fn run(args: Vec<String>) -> Result<u8, Refused> {
             println!(
                 "{}",
                 serde_json::to_string_pretty(&config).map_err(|e| Refused(e.to_string()))?
+            );
+            Ok(0)
+        }
+        // The installed Windows service's log, as a process of its own (`logs::Keeper`): started
+        // by `mentis start`, never by a person.
+        logs::KEEP_COMMAND => {
+            let [directory] = &args[1..] else {
+                return Err(Refused("keep-log needs the log directory".into()));
+            };
+            logs::keep(
+                Path::new(directory),
+                &std::env::var(logs::KEEP_OUT_ENV).unwrap_or_default(),
+                std::io::stdin().lock(),
+                std::io::stderr(),
             );
             Ok(0)
         }

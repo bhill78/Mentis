@@ -43,7 +43,7 @@ pub struct Service {
 
 /// How long an ended process's last words are waited for.
 #[cfg(windows)]
-const LAST_WORDS: Duration = Duration::from_secs(5);
+pub(crate) const LAST_WORDS: Duration = Duration::from_secs(5);
 
 #[cfg(windows)]
 #[derive(Debug, Deserialize, Serialize)]
@@ -122,54 +122,52 @@ pub fn action(config: &Configuration, asked: Action) -> Result<(), Refused> {
     }
 }
 
-/// The log this start writes: an installed Windows service's, whose task keeps no output. Linux
-/// keeps its unit's output in the journal. A start that would be refused because the installation
-/// is already running leaves the running start's log alone, and a log that cannot be opened is
-/// said and never stops the start.
-pub fn log(config: &Configuration) -> Option<logs::Shared> {
-    #[cfg(windows)]
-    {
-        let windows = config
-            .service
-            .as_ref()
-            .is_some_and(|service| service.kind == Kind::WindowsTask);
-        if !windows || already_running(&runtime_state_path(config)) {
-            return None;
-        }
-        let directory = logs::directory(&config.layout.data);
-        match logs::Log::start(directory.clone()) {
-            Ok(mut log) => {
-                log.say(&format!(
-                    "starting the installation at {}",
-                    config.layout.root.display()
-                ));
-                Some(std::sync::Arc::new(std::sync::Mutex::new(log)))
-            }
-            Err(error) => {
-                eprintln!(
-                    "mentis: cannot keep a log in {} ({error}): starting without one",
-                    directory.display()
-                );
-                None
-            }
-        }
+/// The log process of this start: an installed Windows service's, whose task keeps no output.
+/// Linux keeps its unit's output in the journal. A start that would be refused because the
+/// installation is already running leaves the running start's log alone, and a log that cannot be
+/// kept is said and never stops the start.
+#[cfg(windows)]
+pub(crate) fn keeper(
+    config: &Configuration,
+    secrets: impl FnOnce() -> Vec<String>,
+) -> Option<logs::Keeper> {
+    let windows = config
+        .service
+        .as_ref()
+        .is_some_and(|service| service.kind == Kind::WindowsTask);
+    if !windows || already_running(&runtime_state_path(config)) {
+        return None;
     }
-    #[cfg(not(windows))]
-    {
-        let _ = config;
-        None
+    let directory = logs::directory(&config.layout.data);
+    let started = std::env::current_exe()
+        .and_then(|program| logs::Keeper::start(&program, &directory, &secrets()));
+    match started {
+        Ok(mut keeper) => {
+            keeper.say(&format!(
+                "starting the installation at {}",
+                config.layout.root.display()
+            ));
+            Some(keeper)
+        }
+        Err(error) => {
+            eprintln!(
+                "mentis: cannot keep a log in {} ({error}): starting without one",
+                directory.display()
+            );
+            None
+        }
     }
 }
 
 /// Runs the packaged process while publishing exactly enough state for a later per-user Windows
 /// `service stop` to address that process and, for a Brain server, its authenticated drain route.
-/// With a log, what the process says is kept in it as well as passed on.
+/// With a log keeper, what the process says is piped to it.
 #[cfg(windows)]
 pub fn run_windows(
     command: &mut Command,
     config: &Configuration,
     boot_secret: Option<&str>,
-    log: Option<&logs::Shared>,
+    keeper: Option<&mut logs::Keeper>,
 ) -> Result<ExitStatus, Refused> {
     let state_path = runtime_state_path(config);
     clear_stale_state(&state_path)?;
@@ -191,10 +189,16 @@ pub fn run_windows(
         .flush()
         .map_err(|e| Refused(format!("cannot flush {}: {e}", state_path.display())))?;
 
-    if log.is_some() {
-        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    if let Some(keeper) = &keeper {
+        // A pipe that cannot be shared leaves the process its console.
+        if let Ok((output, errors)) = keeper.output() {
+            command.stdout(output).stderr(errors);
+        }
     }
-    let mut child = match command.spawn() {
+    let spawned = command.spawn();
+    // The command held its own writers of the pipe, which would keep it open.
+    command.stdout(Stdio::inherit()).stderr(Stdio::inherit());
+    let mut child = match spawned {
         Ok(child) => child,
         Err(error) => {
             let _ = fs::remove_file(&state_path);
@@ -204,7 +208,6 @@ pub fn run_windows(
             )));
         }
     };
-    let carrying = log.map(|log| logs::carry(&mut child, log));
     let running = RuntimeState {
         format: 1,
         pid: child.id(),
@@ -226,11 +229,8 @@ pub fn run_windows(
             running.executable.display()
         ))
     });
-    if let Some(carrying) = carrying {
-        carrying.finish(LAST_WORDS);
-    }
-    if let (Some(log), Ok(status)) = (log, &result) {
-        logs::locked(log).say(&format!("the server ended: {status}"));
+    if let (Some(keeper), Ok(status)) = (keeper, &result) {
+        keeper.say(&format!("the server ended: {status}"));
     }
     if read_runtime_state(&state_path).is_ok_and(|state| state.pid == running.pid) {
         let _ = fs::remove_file(&state_path);

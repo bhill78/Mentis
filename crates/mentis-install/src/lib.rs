@@ -527,34 +527,44 @@ fn free_release_path(releases: &Path, version: &str) -> PathBuf {
 }
 
 pub fn start(config: &Configuration) -> Result<ExitStatus, Refused> {
-    // An installed Windows service keeps what is said, the reason a start was refused included.
-    let log = service::log(config);
-    let ran = run(config, log.as_ref());
-    if let (Some(log), Err(why)) = (&log, &ran) {
-        logs::locked(log).say(&why.0);
-    }
-    ran
-}
-
-fn run(config: &Configuration, log: Option<&logs::Shared>) -> Result<ExitStatus, Refused> {
-    let Launch {
-        mut command,
-        secret,
-    } = prepare_start_saying(config, |words| {
-        eprintln!("mentis: {words}");
-        if let Some(log) = log {
-            logs::locked(log).say(&words);
-        }
-    })?;
+    let notes = std::cell::RefCell::new(Vec::new());
+    let launch = prepare_start_saying(config, |words| notes.borrow_mut().push(words));
+    let notes = notes.into_inner();
     #[cfg(windows)]
     {
-        if let Some(log) = log {
-            keep_secrets_out(log, config, &command, secret.as_deref());
+        // An installed Windows service keeps what is said, why a start was refused included.
+        let mut keeper = service::keeper(config, || secrets_of(config, launch.as_ref().ok()));
+        for words in &notes {
+            match &mut keeper {
+                Some(keeper) => keeper.say(words),
+                None => eprintln!("mentis: {words}"),
+            }
         }
-        service::run_windows(&mut command, config, secret.as_deref(), log)
+        let ran = launch.and_then(|mut launch| {
+            service::run_windows(
+                &mut launch.command,
+                config,
+                launch.secret.as_deref(),
+                keeper.as_mut(),
+            )
+        });
+        if let Some(mut keeper) = keeper {
+            if let Err(why) = &ran {
+                keeper.say(&why.0);
+            }
+            keeper.finish(service::LAST_WORDS);
+        }
+        ran
     }
     #[cfg(not(windows))]
     {
+        for words in &notes {
+            eprintln!("mentis: {words}");
+        }
+        let Launch {
+            mut command,
+            secret,
+        } = launch?;
         // The secret reaches the server in its environment alone.
         drop(secret);
         if config.mode.has_node() {
@@ -567,37 +577,28 @@ fn run(config: &Configuration, log: Option<&logs::Shared>) -> Result<ExitStatus,
     }
 }
 
-/// Tell the log what this start knows to be secret.
+/// What this start knows to be secret, for its log to leave out.
 #[cfg(windows)]
-fn keep_secrets_out(
-    log: &logs::Shared,
-    config: &Configuration,
-    command: &Command,
-    secret: Option<&str>,
-) {
+fn secrets_of(config: &Configuration, launch: Option<&Launch>) -> Vec<String> {
     let operator = std::env::vars_os()
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
-    let composed = command
-        .get_envs()
+    let composed = launch
+        .into_iter()
+        .flat_map(|launch| launch.command.get_envs())
         .filter_map(|(name, value)| Some((name.to_str()?.to_owned(), value?.to_str()?.to_owned())));
-    let mut log = logs::locked(log);
-    for value in logs::secret_values(operator.chain(composed)) {
-        log.keep_out(&value);
-    }
-    if let Some(secret) = secret {
-        log.keep_out(secret);
-    }
+    let mut secrets = logs::secret_values(operator.chain(composed));
+    secrets.extend(launch.and_then(|launch| launch.secret.clone()));
     let node = config
         .node_file()
         .and_then(|file| fs::read(file).ok())
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
-    if let Some(token) = node
-        .as_ref()
-        .and_then(|node| node.get("token"))
-        .and_then(serde_json::Value::as_str)
-    {
-        log.keep_out(token);
-    }
+    secrets.extend(
+        node.as_ref()
+            .and_then(|node| node.get("token"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
+    );
+    secrets
 }
 
 /// The server process [`start`] runs, ready to be spawned.
