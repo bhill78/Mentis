@@ -13,8 +13,8 @@
 //! this writes them in the order the manifest's types declare.
 //!
 //! Forwards: a call carrying an `op_key`, a scope other than a dispatched run's, authority the owner
-//! has since withdrawn (Python words it), a reference to an acquired (Bulk Source) admission, a
-//! manifest `pyjson` can't hold, a manifest that is a link, and every shape the reach rules forward.
+//! has since withdrawn (Python words it), a manifest `pyjson` can't hold, a manifest that is a
+//! link, and every shape the reach rules forward.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read as _;
