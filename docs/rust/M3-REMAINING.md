@@ -69,7 +69,7 @@ Status has three meanings:
 | `deep_dive` | Rust-owned | `conversation_interactions`; child conversation opener linked to anchor with opening turn and causal acts. |
 | `attach_follow_up` | Rust-owned | `follow_ups`; hands follow-up requests to open work and claims its resumption natively (`resumption::claim`); the door starts the resumed work. A follow-up carrying a Permission Mode still forwards (`consent._after_set`). |
 | `resume_intake` | Rust-owned | `resume_intake`; a coordinating run carries requests intake could not assign (one, or `"all"`), as themselves: the resumption, the requester's assignment naming it, the request's authority, and its dispatch for the door. A hand-started session resumes under a request it recorded (`under`), with `coordinate` on its grant (2026-12-01). Managed (routed or Magnet) requests forward. |
-| `respond` | Rust-owned | `respond`; claims and written choices are native (2026-11-30). `results` are kept with a claim. Close approval-with-claim and multi-part variants. |
+| `respond` | Rust-owned | `respond`; claims and written choices are native (2026-11-30). `results` are kept with a claim. Several plain text parts are native (2026-12-01). Close approval-with-claim and parts other than text (artifact, Turn, object, anchor). |
 | `record_material` | Rust-owned | `ladder_writes`; close `regarding`/outcome placement compatibility forwards. |
 | `request_adoption` | Rust-owned | `ladder_writes`; close uncommon revision/evidence compatibility forwards. |
 | `challenge` | Rust-owned | `ladder_writes`; close `regarding` compatibility forwards. |
@@ -259,6 +259,16 @@ Progress after the inventory commit:
   `extra` (several, for a block), a `because`/`result_kind` that is not text, a result that
   is deleted or not held material, a
   block beside characters Python's tables clip, and a claim made after its run's end.
+
+- **`respond` with several text parts (2026-12-01).** A reply of several plain text parts is
+  native: written as given; each text checked for rendering on its own
+  (`render_report::of_posted_texts`, `render_check.check_parts`: counts summed, each problem and
+  `about` row saying its part, the first text not checked answered as it is); a claim's block read
+  from the last part only, replaced there with the part's other keys kept where they stand, and
+  `said_span`/`appended` naming that part (a single part's other keys were dropped before: fixed);
+  a written choice in any part asked as one form, and the leave asked by the last
+  (`with_choices_of_parts`, `texts_of_turn`'s index only where there are several). A part that is
+  not plain text (an artifact or Turn reference, an object reference, an anchor) still forwards.
 
 - **Replies with lists stay native (2026-11-30).** `respond` (and `check_rendering` of a draft)
   forwarded every text with two lines that could start list items, because a list can be a

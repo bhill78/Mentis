@@ -850,6 +850,7 @@ fn reply_claim(
     rec: &mut Rec<'_, '_>,
     args: &Py,
     text: &str,
+    part: usize,
     actor: &str,
 ) -> R<Result<ReplyClaim, Answer>> {
     let fulfils = args.get("fulfils").is_some_and(Py::truthy);
@@ -938,12 +939,12 @@ fn reply_claim(
     let end = rendered.chars().count() as i64;
     let spans = (
         pyjson::dict([
-            ("part", Py::int(0)),
+            ("part", Py::int(part)),
             ("start", Py::int(0)),
             ("end", Py::int(start)),
         ]),
         pyjson::dict([
-            ("part", Py::int(0)),
+            ("part", Py::int(part)),
             ("start", Py::int(start)),
             ("end", Py::int(end)),
             ("what", Py::str("outcome-claim")),
@@ -1371,6 +1372,20 @@ pub(crate) fn who(grant: &Grant) -> R<Who> {
 }
 
 /// `render_check.of_turn` of the Turn just written, on the job's own transaction.
+/// `render_check.of_turn` of a written Turn whose text parts are `texts` (`(part index, text)`).
+pub(crate) fn rendering_of_parts(
+    rec: &mut Rec<'_, '_>,
+    world: &World<'_>,
+    texts: &[(usize, &str)],
+) -> R<Py> {
+    let mut scope = InTxn {
+        tx: &mut *rec.tx,
+        n: 0,
+    };
+    render_report::of_posted_texts(texts, world.window, world.bundle, &mut scope)
+        .map_err(|_| Stop::Forward("a render check only Python's engine words"))
+}
+
 pub(crate) fn rendering(rec: &mut Rec<'_, '_>, world: &World<'_>, text: &str) -> R<Py> {
     let mut scope = InTxn {
         tx: &mut *rec.tx,
@@ -1902,22 +1917,28 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
             vec![pyjson::dict([("type", Py::str("text")), ("text", Py::str(said))])]
         }
     };
-    // One plain text part, carrying nothing else a reply's checks read.
-    let text = match parts.as_slice() {
-        [p] if p.is_dict()
+    // Plain text parts, one or several, carrying nothing else a reply's checks read (an artifact
+    // or Turn reference, an object reference, an anchor: each is read by its own rule, Python's).
+    let mut texts: Vec<String> = Vec::new();
+    for p in &parts {
+        if !(p.is_dict()
             && p.get("type").and_then(Py::as_str) == Some("text")
-            && p.get("ref").is_none() =>
+            && p.get("ref").is_none())
         {
-            match p.get("text") {
-                Some(Py::Str(t)) => t.clone(),
-                _ => return fwd("a text part whose text isn't text"),
-            }
+            return fwd("a part other than plain text");
         }
-        _ => return fwd("parts other than one plain text part"),
+        match p.get("text") {
+            Some(Py::Str(t)) => texts.push(t.clone()),
+            _ => return fwd("a text part whose text isn't text"),
+        }
+    }
+    let Some(last) = texts.len().checked_sub(1) else {
+        return fwd("parts that are an empty list");
     };
     // AN OUTCOME CLAIM, if this response makes one (`completion`): only ever about this run's own
-    // request. Refused or read before anything is written.
-    let said = match reply_claim(rec, args, &text, &w.actor)? {
+    // request. Refused or read before anything is written. A block is read from the LAST part
+    // only, and where Mentis's own words begin is measured against it.
+    let said = match reply_claim(rec, args, &texts[last], last, &w.actor)? {
         Ok(said) => said,
         Err(refused) => return Ok(refused),
     };
@@ -1984,11 +2005,13 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
             return fwd("a result that is deleted, or is not held material (inert_refusal)");
         }
     }
-    let parts = if said.spans.is_some() {
-        vec![pyjson::dict([("type", Py::str("text")), ("text", Py::str(&said.text))])]
-    } else {
-        parts
-    };
+    // `{**parts[-1], "text": rendered}`: the part as given, its text replaced where it stands.
+    let mut parts = parts;
+    if said.spans.is_some() {
+        parts[last].set("text", Py::str(&said.text));
+        texts[last] = said.text.clone();
+    }
+    let indexed: Vec<(usize, &str)> = texts.iter().map(String::as_str).enumerate().collect();
     if let Some(refused) = crate::thread_placement::refuse_answer_placement(
         rec,
         args,
@@ -2001,7 +2024,8 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
     // WHAT THE REPLY WRITES AS A CHOICE, OR ENDS ASKING LEAVE FOR (`prose_decisions`): read of
     // the Turn as posted (a claim's block is replaced by its line first), and before anything is
     // written, so a text the native reader can't read forwards whole.
-    let Ok(questions) = mentis_ops::choices::questions_in(&[&said.text]) else {
+    let written: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let Ok(questions) = mentis_ops::choices::questions_in(&written) else {
         return fwd("a reply whose written choices only Python reads (prose_decisions)");
     };
     let turn = say(rec, world, &here, &w.actor, parts, Some(&own_turn), &w.wrote, Vec::new())?;
@@ -2034,7 +2058,7 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
     // THIS IS THE RUN'S ANSWER POST, so a decision form it asked with no `on` goes on it now.
     let attached =
         attach_pending_forms(rec, world.now, &mut *world.new_id, &execution, &turn, &w.actor)?;
-    let rendering = rendering(rec, world, &said.text)?;
+    let rendering = rendering_of_parts(rec, world, &indexed)?;
     let mut body = pyjson::dict([
         ("ok", Py::Bool(true)),
         ("turn", Py::str(&turn)),
@@ -2093,7 +2117,8 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
             &mut *world.new_id,
         )?
     };
-    let rendering = render_report::with_choices(rendering, &said.text, raised, asked.as_deref());
+    let rendering =
+        render_report::with_choices_of_parts(rendering, &indexed, raised, asked.as_deref());
     body.set("rendering", rendering);
     if let Some(form) = asked {
         body.set("asked_as_decision_form", Py::str(form));

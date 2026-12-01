@@ -1118,6 +1118,27 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&pc("pca"), "respond", json!({"text": written, "op_key": "pca"}));
     step(&pc("pc6"), "respond", json!({"op_key": "pc6",
         "text": "Done:\n\n- warmed\n- measured\n\n```checklist\n- [ ] a\n- [ ] b\n```"}));
+    // A reply of several text parts (`respond(parts=)`): written as given; each part checked for
+    // rendering on its own, its problems saying their part; a claim read from the last part only,
+    // its block replaced there with the part's other keys kept where they stand; a choice written
+    // in any part asked as one form, a reply whose last part asks leave asked too.
+    let tp = |text: &str| json!({"type": "text", "text": text});
+    let mp = |key: &str, parts: Value| json!({"parts": parts, "op_key": key});
+    step(&pc("mp1"), "respond", mp("mp1", json!([tp("First part."), tp("Second part.")])));
+    step(&pc("mp1"), "respond", mp("mp1", json!([tp("First part."), tp("Second part.")])));
+    step(&pc("mp2"), "respond", mp("mp2", json!([tp("Before."),
+        tp("```mermaid\nnot a diagram\n```"), tp("After.")])));
+    step(&pc("mp3"), "respond", mp("mp3", json!([tp("Built it."),
+        {"text": "All parts in.\n\n```outcome\nresult: met\nsummary: built\n```",
+         "type": "text", "lang": "en"}])));
+    step(&pc("mp4"), "respond", mp("mp4", json!([tp(written),
+        tp("Either way I will report back.")])));
+    step(&pc("mp5"), "respond", mp("mp5", json!([tp("Done."), tp("Should I merge it now?")])));
+    step(&pc("mp6"), "respond", mp("mp6", json!([tp("```mermaid\nnot a diagram\n```"),
+        tp(written)])));
+    // One part with keys beside its text, claimed: the part is kept, its text replaced in place.
+    step(&pc("mp7"), "respond", mp("mp7", json!([{"text": "Done.\n\n```outcome\nresult: met\n```",
+        "type": "text", "lang": "en"}])));
 
     // A session's discovered work: only under a request it carries, written with the session's
     // own annotations; every other shape refused in Python's words.
@@ -3065,10 +3086,10 @@ fn what_rust_forwards_it_leaves_unwritten() {
             json!({"text": "done \u{200b}\n\n```outcome\nresult: met\n```", "op_key": "g2b"}),
         ),
         // (A written choice, and a reply ending asking leave, are asked natively now: `pc*` in
-        // the parity script.)
+        // the parity script; so are several text parts, `mp*`.) A part that isn't text:
         (
             r("f4"),
-            json!({"parts": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}],
+            json!({"parts": [{"type": "text", "text": "a"}, {"type": "turn", "ref": "ent-x"}],
                    "op_key": "g4"}),
         ),
         // (`replies_to` another post is refused natively now: `pl*` in the parity script.)

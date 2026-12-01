@@ -655,6 +655,9 @@ def seed(root, disputed=False):
     # another agent asked for, whose choice is not the owner's to make.
     for key in ("pc1", "pc2", "pc3", "pc4", "pc5", "pc6"):
         answerable(key, f"@Coach choose {key}", ops=["respond"])
+    # Replies of several text parts.
+    for key in ("mp1", "mp2", "mp3", "mp4", "mp5", "mp6", "mp7"):
+        answerable(key, f"@Coach answer in parts {key}", ops=["respond"])
     asker = cv.create_participant("@Asker")
     at = cv.say(c1, asker, [text("@Coach another agent asks")])
     agent_asked = cv.expect(at, of=coach, kind="result", by=asker)
