@@ -9,12 +9,14 @@ already has installed and logged in are offered too.
 
 ```powershell
 cargo build --release --locked -p mentis-install          # at that commit: target\release\mentis.exe
-rustc --edition 2021 -O tests\offline\mentis_test_runtime.rs -o mentis-test.exe
+rustc --edition 2021 -O -C target-feature=+crt-static tests\offline\mentis_test_runtime.rs -o mentis-test.exe
 powershell -File tools\acceptance\build_node_kit.ps1 -Release C:\Work\Mentis-env\releases\<release> `
     -Mentis <mentis.exe> -StandIn <mentis-test.exe> -Out C:\Work\mentis-node-kit `
     -Preview C:\Work\homelab\tools\preview.ps1
 ```
-`<release>` is a Windows release of the commit the preview serves (`preview.ps1 status`). Copy
+`<release>` is a Windows release of the commit the preview serves (`preview.ps1 status`). Its
+binaries, `mentis.exe` and the stand-in carry their own C runtime, so the laptop needs no Visual
+C++ redistributable; the kit builder refuses one that would load it. Copy
 `C:\Work\mentis-node-kit.zip` to the laptop and unpack it into a folder of its own.
 
 ## On the laptop (PowerShell, in the kit folder)
