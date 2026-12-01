@@ -609,6 +609,9 @@ pub fn read_brief(
         Ok(value) => Read::Body(value.dumps().into_bytes()),
         Err(error) if crate::pressure::under_pressure(&error) => Read::Busy,
         Err(OpError::Record(_)) => Read::Unavailable,
-        Err(_) => Read::NotOwned,
+        Err(why) => {
+            eprintln!("TEMPWHY {why:?}");
+            Read::NotOwned
+        }
     }
 }
