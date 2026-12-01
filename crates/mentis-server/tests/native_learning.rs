@@ -139,7 +139,8 @@ fn a_run_end_reads_and_opens_as_python_does() {
     assert_eq!(
         opened,
         [
-            false, true, false, true, false, true, false, false, true, true, true, true, false
+            false, true, false, true, false, true, false, false, true, true, true, true, false,
+            true, true, true
         ],
         "which ends opened an evaluation"
     );

@@ -142,8 +142,10 @@ def seed(root):
     left = finding(found, "Left for later.")
     out.append(found)
     # A hand-started session's request with a Persona: the evaluation inherits both.
+    reviewer = cv.define_persona("Reviewer", "Read closely; say what the evidence shows.",
+                                 attributed_to=owner)
     manual = request("Review the parser.", by=agent, of=agent,
-                     detail={"manual_session": True, "persona": "ent-0123456789ab"})
+                     detail={"manual_session": True, "persona": reviewer})
     claim(manual, "not-met", "Parser drops comments.")
     claim(manual, "not-met", "Parser drops trailing comments.")
     out.append(manual)
@@ -153,6 +155,66 @@ def seed(root):
     claim(evaluation, "not-met", "a")
     claim(evaluation, "not-met", "b")
     out.append(evaluation)
+    # Governance delivered to this work, one item of it challenged twice: `contested-basis` fires
+    # on it alone (orientation, reference and other requests' rows are not this work's
+    # governance). The challenged item is a lesson, so no request delivered nothing reads it as
+    # governance it could be given.
+    import time
+    from mentis.conversation import ladder_writes
+    disputed = cv.corpus.write(kind="lesson", attributed_to=agent,
+                               body={"text": "Retry the upload three times."})
+    calm = cv.corpus.write(kind="lesson", attributed_to=agent,
+                           body={"text": "Uploads are idempotent."})
+    ladder_writes.challenge(cv, target=disputed, because="Retries hid a real outage.", by=owner)
+    ladder_writes.challenge(cv, target=disputed, because="And a second objection.", by=helper)
+    governed = request("Upload the bundle.")
+    began = started(governed)
+    row = {"for_expectation": governed, "supplied_as": "governance", "source_kind": "lesson",
+           "scope": "invocation:named"}
+    cv.corpus._store.append_delivery({
+        "id": "dlv-learning-oracle", "execution": EXECUTION, "conversation": c,
+        "participant": agent, "runtime": None, "mechanism": "native", "at": time.time(),
+        "material": [], "operation_ok": True,
+        "behavioural_sources": [
+            {**row, "source_id": disputed}, {**row, "source_id": calm},
+            {**row, "source_id": disputed, "source_kind": "orientation"},
+            {**row, "source_id": calm, "supplied_as": "reference"},
+            {**row, "source_id": disputed, "for_expectation": "opr-0000000000ff"}]})
+    failed(governed, "upload refused", under=began)
+    out.append(governed)
+    # Adopted material delivered to this work and named by its met claim: `applied`. A second
+    # adopted item it names was never delivered here, and a third it names is not adopted.
+    pinned = cv.corpus.write(kind="lesson", attributed_to=owner,
+                             body={"text": "Pin the toolchain version."})
+    cv.corpus.establish(pinned, attributed_to=owner, reason="adopted")
+    elsewhere = cv.corpus.write(kind="lesson", attributed_to=owner,
+                                body={"text": "Cache the registry index."})
+    cv.corpus.establish(elsewhere, attributed_to=owner, reason="adopted")
+    loose_note = cv.corpus.write(kind="lesson", attributed_to=owner,
+                                 body={"text": "Prefer small commits."})
+    applied = request("Build the release toolchain.")
+    began = started(applied)
+    cv.corpus._store.append_delivery({
+        "id": "dlv-learning-applied", "execution": EXECUTION, "conversation": c,
+        "participant": agent, "runtime": None, "mechanism": "native", "at": time.time(),
+        "material": [], "operation_ok": True,
+        "behavioural_sources": [
+            {"for_expectation": applied, "supplied_as": "governance", "source_kind": "lesson",
+             "scope": "whole-brain", "source_id": pinned}]})
+    act(applied, "outcome-claimed", detail={
+        "result": "met", "summary": f"Built; followed {pinned} and {loose_note}.",
+        "evidence": [elsewhere]})
+    out.append(applied)
+    # Nothing delivered for this request (a hand-started session's): its brief's governance is
+    # read, and the adopted rule named for it stands challenged.
+    rule = cv.corpus.write(kind="rule", attributed_to=owner,
+                           body={"text": "Never force-push the release branch."})
+    cv.corpus.establish(rule, attributed_to=owner, reason="adopted")
+    ladder_writes.challenge(cv, target=rule, because="Force-push is needed to fix tags.",
+                            by=agent)
+    ruled = request("Tag the release.", detail={"governed": [rule]})
+    claim(ruled, "met", "Tagged.")
+    out.append(ruled)
     # Words adopted material shares: `considered` is Python's, so the native reading forwards.
     shared = request("Mount the share.")
     claim(shared, "not-met", "The network mounts were flaky again.")

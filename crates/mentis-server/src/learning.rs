@@ -3,16 +3,22 @@
 //! open -- its brief as a post, its request, the act that says it was opened and one key per
 //! signal, in one transaction -- which the caller then dispatches natively.
 //!
-//! **What is read natively, and what still forwards.** Scope (both limbs), repeated corrections
-//! and repeated failures are read and, where they fire, opened here. Two questions are still
-//! Python's where they could fire: `_contested` (which material a brief supplies is the
-//! composition's; an open challenge to material that could govern work forwards) and `_adopted`
-//! (a claim short of met is read against adopted material by `knowledge.considered`; a met claim
-//! naming standing material forwards where the carrier was ever delivered anything). A forward
-//! writes nothing: the whole job rolls back and the caller asks Python (`/private/learning`).
+//! **What is read natively, and what still forwards.** All five questions are read and, where
+//! they fire, opened here: scope (both limbs), repeated corrections, repeated failures, contested
+//! basis (the governance delivered for the request, else the brief's governance from the native
+//! composer) and adoption effectiveness where the ending is met (`applied`). One reading is still
+//! Python's: a claim short of met whose words share a content word with adopted material
+//! (`knowledge.considered`'s ranking over all propositional material; where no adopted material
+//! shares a word, nothing can fire and the reading is native). That, a brief the native composer
+//! refuses, and record shapes Python reads its own way forward: nothing is written (the job rolls
+//! back) and the caller asks Python (`/private/learning`).
 //!
 //! `record_outcome` (hook B, `outcomes.rs`) reads the same questions and forwards where any
 //! fires: its evaluation's dispatches go back in the door's answer, which is Python's.
+//!
+//! Reads that grow with history, each as Python's does: a Participant's delivery records
+//! (`idx_delivery_participant`, narrowed in SQL to those naming the request), and, only for a
+//! claim short of met, the links of the establishing Relations (adoptions, not history at large).
 
 use mentis_ops::evidence::failure_class;
 use mentis_ops::expectation_states::{ExpectationStates, ExpectationStatesArgs};
@@ -22,12 +28,10 @@ use mentis_record::write::opkeys;
 use mentis_record::write::{WriteError, Writer};
 use mentis_record::{Flow, Param};
 
-use crate::artifacts::{
-    Act, InTxn, R, Rec, Stop, fwd, is_finding, json_col, repr, standings, text_col,
-};
+use crate::artifacts::{Act, InTxn, R, Rec, Stop, fwd, is_finding, json_col, repr, text_col};
 use crate::outcomes::{
-    DELIVERED_TO, DISPUTES, KIND_VERSIONS, LINK_BODIES_TO, claims_of, clip, entry_ids, expects,
-    own_acts, says, strip,
+    DISPUTES, KIND_VERSIONS, LINK_BODIES_TO, claims_of, clip, entry_ids, expects, own_acts, says,
+    strip,
 };
 use crate::session_work::{assigned_carrier, discovery, owner_decided, owner_selected};
 use crate::turns::{EXPECTATION, FollowUp, follow_up_for};
@@ -79,6 +83,9 @@ the Kind the evidence supports -- an `observation` or `finding` for what was see
 would BIND future work is a `rule`, and the owner's to establish: record it and ask with \
 `request_adoption`. Never establish or adopt anything yourself. If the evidence does not support \
 a claim, say that instead of making one.";
+
+/// `learning.compose`'s effectiveness-verdict instructions.
+const VERDICT: &str = "For EACH adopted item, record one `outcome` OF it with `record_material`: kind \"outcome\", outcome_of the item, in_context the Turn named, basis the evidence you relied on, and body {text, result, attempted}. `result` is `worked` (it helped), `failed` (it did not help, or did not prevent this) or `inconclusive`. `attempted` is true ONLY if the evidence shows the work actually applied it -- a delivery record shows it was given, not that it was used. Say in `text` what the evidence does and does not show. This records what happened once and changes no standing; a challenge to the item itself is a separate act, and yours to make only if the evidence argues it.";
 
 /// `learning.ABOUT`: why each event might matter, and the one question asked about it.
 fn about(signal: &str) -> (&'static str, &'static str) {
@@ -625,10 +632,9 @@ fn could_govern(rec: &mut Rec<'_, '_>, target: &str) -> R<bool> {
     Ok(how || versions == 0)
 }
 
-/// `learning._contested` fires nothing: no open challenge is to material that could govern work.
-/// Which of such material a session's brief supplies is composition's (M5), so one open challenge
-/// to it forwards.
-fn contested(rec: &mut Rec<'_, '_>) -> R<()> {
+/// Whether any open challenge in the record is to material that could govern work. Where none is,
+/// no brief's governance can be challenged, and the composition need not be read.
+fn contested_anywhere(rec: &mut Rec<'_, '_>) -> R<bool> {
     let mut disputes: Vec<(String, String)> = Vec::new();
     rec.tx.query(DISPUTES, &[], &mut |row| {
         disputes.push((
@@ -655,10 +661,228 @@ fn contested(rec: &mut Rec<'_, '_>) -> R<()> {
             )?;
         }
         if !closed && could_govern(rec, &target)? {
-            return fwd(
-                "an open challenge in the record (_contested reads the brief's governance)",
-            );
+            return Ok(true);
         }
+    }
+    Ok(false)
+}
+
+/// `cv.compose(...)`'s `governing_ids()` for a request nothing was delivered for, as `_contested`
+/// asks it: the carrier's brief, the Persona its latest assignment (else the request) names, the
+/// governed material named for it, carrying the request. A shape the native composer refuses
+/// forwards.
+fn brief_governance(rec: &mut Rec<'_, '_>, exp: &Act) -> R<Vec<String>> {
+    let Some(conversation) = exp.conversation.clone() else {
+        return fwd("a request in no Conversation (its brief)");
+    };
+    let Some(participant) = carrier(rec, exp)? else {
+        return fwd("a request nobody carries (its brief)");
+    };
+    let mut assigned: Vec<Act> = rec
+        .children(&exp.id)?
+        .into_iter()
+        .filter(|a| a.is(ASSIGNED))
+        .collect();
+    if assigned.iter().any(|a| a.at.is_nan()) {
+        return fwd("an act whose `at` isn't a number");
+    }
+    assigned.sort_by(|x, y| y.at.total_cmp(&x.at));
+    let says_persona =
+        |a: &Act| matches!(&a.detail, Py::Dict(items) if items.iter().any(|(k, _)| k == "persona"));
+    let persona = match assigned.iter().find(|a| says_persona(a)) {
+        Some(a) => a.detail.get("persona").cloned(),
+        None => exp.detail_get("persona")?.cloned(),
+    };
+    let persona = match persona {
+        None | Some(Py::None) => None,
+        Some(Py::Str(p)) => Some(p),
+        Some(_) => return fwd("a Persona that isn't a reference (its brief)"),
+    };
+    let mut governed = Vec::new();
+    for g in crate::session_work::governed_named(rec, exp)? {
+        match g {
+            Py::Str(g) => governed.push(g),
+            _ => return fwd("governed material that isn't a reference (its brief)"),
+        }
+    }
+    let question = said_of(rec, &exp.id)?;
+    let mut scope = InTxn {
+        tx: &mut *rec.tx,
+        n: 0,
+    };
+    let composed = mentis_ops::compose::compose(
+        &mut scope,
+        &mentis_ops::compose::Args {
+            conversation: &conversation,
+            participant: &participant,
+            persona: persona.as_deref(),
+            behavioural: &governed,
+            question: Some(&question),
+            activity: None,
+            carrying: Some(&exp.id),
+            request: "",
+        },
+    );
+    match composed {
+        Ok(composition) => Ok(composition.governing_ids()),
+        Err(_) => fwd("a brief the native composer does not compose (_contested)"),
+    }
+}
+
+/// A Participant's delivery records that could name this request (`deliveries_by_participant`,
+/// by `idx_delivery_participant`; the text filter only narrows what is decoded).
+const DELIVERED_FOR: &str = "SELECT id, execution, behavioural_sources FROM delivery \
+     WHERE participant = ?1 AND instr(behavioural_sources, ?2) > 0 ORDER BY seq";
+/// The challenges to one entry, in write order (`links(relation=DISPUTES, to=eid)`).
+const DISPUTES_OF: &str = "SELECT id, link_from FROM entry WHERE link_to = ?1 AND link_relation = 'disputes' ORDER BY seq";
+
+/// `GOVERNING_SCOPES`, `WHOLE_BRAIN_SCOPE`, `GOVERNING_PREFIXES`.
+fn governing_scope(scope: &str) -> bool {
+    matches!(
+        scope,
+        "invocation:persona" | "invocation:named" | "whole-brain"
+    ) || scope.starts_with("persona:")
+        || scope.starts_with("conversation:")
+}
+
+/// `ladder.open_challenges(corpus, eid)`'s objections, in write order: every `disputes` link to it
+/// that no `supports` naming it (`sets_aside`) or `withdraws` naming it (`dispute`) closed.
+fn open_objections(rec: &mut Rec<'_, '_>, eid: &str) -> R<Vec<String>> {
+    let mut disputes: Vec<(String, String)> = Vec::new();
+    rec.tx.query(DISPUTES_OF, &[Param::Text(eid)], &mut |row| {
+        disputes.push((
+            text_col(row, 0)?.unwrap_or_default(),
+            text_col(row, 1)?.unwrap_or_default(),
+        ));
+        Ok(Flow::Continue)
+    })?;
+    let mut open = Vec::new();
+    for (id, objection) in disputes {
+        let mut closed = false;
+        for (relation, key) in [("supports", "sets_aside"), ("withdraws", "dispute")] {
+            rec.tx.query(
+                LINK_BODIES_TO,
+                &[Param::Text(eid), Param::Text(relation)],
+                &mut |row| {
+                    if let Some(body) = json_col(row, 0)?
+                        && body.get(key).and_then(Py::as_str) == Some(id.as_str())
+                    {
+                        closed = true;
+                        return Ok(Flow::Stop);
+                    }
+                    Ok(Flow::Continue)
+                },
+            )?;
+        }
+        if !closed {
+            open.push(objection);
+        }
+    }
+    Ok(open)
+}
+
+/// `learning._contested`: open challenges on the governance delivered to this work. Where nothing
+/// was delivered for it, the brief's governance is Python's ([`contested_anywhere`]).
+fn contested(rec: &mut Rec<'_, '_>, exp: &Act, fired: &mut Vec<Py>) -> R<()> {
+    let mut participants: Vec<String> = Vec::new();
+    if let Some(who) = carrier(rec, exp)? {
+        participants.push(who);
+    }
+    for a in rec.children(&exp.id)? {
+        if a.is(STARTED)
+            && let Some(actor) = a.actor.clone()
+            && !participants.contains(&actor)
+        {
+            participants.push(actor);
+        }
+    }
+    let mut governing: Vec<String> = Vec::new();
+    let mut delivered = false;
+    for participant in &participants {
+        for (_, rows) in deliveries_for(rec, participant, &exp.id)? {
+            let Py::List(rows) = rows else {
+                return fwd("delivery sources this can't read");
+            };
+            for row in rows {
+                if !row.is_dict() {
+                    return fwd("a delivery source that isn't an object");
+                }
+                if row.get("for_expectation").and_then(Py::as_str) != Some(exp.id.as_str()) {
+                    continue;
+                }
+                delivered = true;
+                let text = |key: &str| -> R<Option<String>> {
+                    match row.get(key) {
+                        None => Ok(None),
+                        Some(Py::Str(s)) => Ok(Some(s.clone())),
+                        Some(Py::None) => fwd("a delivery source field that is null"),
+                        Some(_) => fwd("a delivery source field that isn't text"),
+                    }
+                };
+                if row.get("supplied_as").and_then(Py::as_str) != Some("governance") {
+                    continue;
+                }
+                let source = match row.get("source_id") {
+                    Some(Py::Str(s)) if !s.is_empty() => s.clone(),
+                    Some(v) if v.truthy() => return fwd("a delivery source id that isn't text"),
+                    _ => continue,
+                };
+                if text("source_kind")?
+                    .unwrap_or_default()
+                    .ends_with("orientation")
+                {
+                    continue;
+                }
+                if !governing_scope(&text("scope")?.unwrap_or_default()) {
+                    continue;
+                }
+                if !governing.contains(&source) {
+                    governing.push(source);
+                }
+            }
+        }
+    }
+    let mut supplied = "was delivered to this work";
+    if !delivered {
+        // Hand-started and older sessions have no request-tagged delivery: the brief's
+        // governance, labelled availability rather than reliance.
+        if !contested_anywhere(rec)? {
+            return Ok(());
+        }
+        for eid in brief_governance(rec, exp)? {
+            if !governing.contains(&eid) {
+                governing.push(eid);
+            }
+        }
+        supplied = "is supplied by this work's current brief (actual use unverified)";
+    }
+    governing.sort();
+    for eid in governing {
+        let open = open_objections(rec, &eid)?;
+        if open.is_empty() {
+            continue;
+        }
+        let mut identity = vec![eid.clone()];
+        let mut sorted = open.clone();
+        sorted.sort();
+        identity.extend(sorted);
+        let mut evidence = vec![eid.clone()];
+        evidence.extend(open.iter().take(3).cloned());
+        fired.push(pyjson::dict([
+            ("signal", Py::str("contested-basis")),
+            ("reading", Py::str("deviation")),
+            ("basis", Py::str(OBSERVED)),
+            ("identity", texts(&identity)),
+            ("evidence", texts(&evidence)),
+            (
+                "because",
+                Py::str(format!(
+                    "material governing this work ({eid}) has {} open challenge(s) and {supplied}; \
+                     investigate its effect rather than assuming reliance",
+                    open.len()
+                )),
+            ),
+        ]));
     }
     Ok(())
 }
@@ -666,7 +890,7 @@ fn contested(rec: &mut Rec<'_, '_>) -> R<()> {
 /// `learning._adopted` fires nothing. A claim short of met is read against adopted material by
 /// its words (`knowledge.considered`, M5); a met claim naming standing material forwards where the
 /// carrier was ever delivered anything.
-fn adopted(rec: &mut Rec<'_, '_>, exp: &Act) -> R<()> {
+fn adopted(rec: &mut Rec<'_, '_>, exp: &Act, fired: &mut Vec<Py>) -> R<()> {
     let claims = claims_of(rec, &exp.id)?;
     let Some(latest) = claims.last() else {
         return Ok(());
@@ -717,27 +941,149 @@ fn adopted(rec: &mut Rec<'_, '_>, exp: &Act) -> R<()> {
     if ids.is_empty() {
         return Ok(());
     }
-    let standing = standings(rec, &ids)?;
-    if !ids.iter().any(|i| standing.get(i).is_some_and(|s| s.0)) {
-        return Ok(());
-    }
-    let carrier = match assigned_carrier(rec, exp)?.0 {
-        Some(c) if !c.is_empty() => Some(c),
-        _ => exp.actor.clone(),
-    };
-    let Some(carrier) = carrier else {
-        return Ok(());
-    };
-    let mut any = false;
-    rec.tx
-        .query(DELIVERED_TO, &[Param::Text(&carrier)], &mut |_| {
-            any = true;
-            Ok(Flow::Stop)
-        })?;
-    if any {
-        return fwd("standing material the claim names, delivered or not (a learning signal)");
+    let named = ids;
+    let mut sorted_named = named.clone();
+    sorted_named.sort();
+    let context = latest
+        .turn
+        .clone()
+        .filter(|t| !t.is_empty())
+        .map(Py::str)
+        .unwrap_or(Py::None);
+    for eid in sorted_named {
+        if !adopted_before(rec, &eid, latest.at)? {
+            continue;
+        }
+        let delivered = delivered_here(rec, exp, &eid)?;
+        if delivered.is_empty() {
+            continue;
+        }
+        let facts = pyjson::dict([
+            ("lesson", Py::str(&eid)),
+            ("delivered", texts(&delivered)),
+            ("named", Py::Bool(true)),
+        ]);
+        let words = format!(
+            "adopted material ({eid}) was delivered to this work, the work names it, and the work \
+             was claimed met; weigh whether applying it helped. {}",
+            facts_words(delivered.len(), true)
+        );
+        fired.push(pyjson::dict([
+            ("signal", Py::str("adoption-effectiveness")),
+            ("reading", Py::str("applied")),
+            ("basis", Py::str(OBSERVED)),
+            ("lesson", Py::str(&eid)),
+            ("context", context.clone()),
+            ("facts", facts),
+            ("identity", texts(&[eid.clone(), latest.id.clone()])),
+            ("evidence", texts(&[eid.clone(), latest.id.clone()])),
+            ("because", Py::str(words)),
+        ]));
     }
     Ok(())
+}
+
+/// `learning._facts_words(f)`.
+fn facts_words(delivered: usize, named: bool) -> String {
+    let delivery = if delivered > 0 {
+        format!("{delivered} delivery record(s) say it was given to this work's run")
+    } else {
+        "no delivery record says it was given to this work".to_owned()
+    };
+    let application = if named {
+        "the work's own claim or reply names it"
+    } else {
+        "nothing in the work's claims or replies names it"
+    };
+    format!(
+        "delivery: {delivery}; application: {application} -- delivery is not application, and \
+         silence is not proof it was ignored"
+    )
+}
+
+/// `learning._adopted_before(cv, eid, at)`: standing, by an establishing link recorded before
+/// `at`.
+fn adopted_before(rec: &mut Rec<'_, '_>, eid: &str, at: f64) -> R<bool> {
+    let ids = [mentis_record::Id(eid.to_owned())];
+    let mut scope = InTxn {
+        tx: &mut *rec.tx,
+        n: 0,
+    };
+    let got = mentis_ops::rules::standing_many(&mut scope, &ids, None).map_err(|e| {
+        Stop::Write(WriteError::Refused {
+            detail: e.to_string(),
+        })
+    })?;
+    let Some(standing) = got.get(&ids[0]).filter(|s| s.stands) else {
+        return Ok(false);
+    };
+    let links: Vec<String> = standing
+        .established_by
+        .iter()
+        .map(|l| l.0.clone())
+        .collect();
+    let mut earliest: Option<f64> = None;
+    for link in links {
+        if let Some(e) = rec.entry(&link)? {
+            earliest = Some(earliest.map_or(e.recorded_at, |x: f64| x.min(e.recorded_at)));
+        }
+    }
+    Ok(earliest.is_some_and(|first| first < at))
+}
+
+/// `learning._delivered_here(cv, expectation, eid)`: the delivery records that say `eid` was
+/// given to a run of this request (its id, else its execution).
+fn delivered_here(rec: &mut Rec<'_, '_>, exp: &Act, eid: &str) -> R<Vec<String>> {
+    let Some(who) = carrier(rec, exp)? else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for (named, rows) in deliveries_for(rec, &who, &exp.id)? {
+        let Py::List(rows) = rows else {
+            return fwd("delivery sources this can't read");
+        };
+        for s in rows {
+            if !s.is_dict() {
+                return fwd("a delivery source that isn't an object");
+            }
+            if s.get("source_id").and_then(Py::as_str) == Some(eid)
+                && s.get("for_expectation").and_then(Py::as_str) == Some(exp.id.as_str())
+            {
+                match named {
+                    Some(n) => out.push(n),
+                    None => return fwd("a delivery record naming neither id nor execution"),
+                }
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A Participant's delivery records that could name this request: each one's id (else its
+/// execution) and its behavioural sources.
+fn deliveries_for(
+    rec: &mut Rec<'_, '_>,
+    participant: &str,
+    expectation: &str,
+) -> R<Vec<(Option<String>, Py)>> {
+    let mut out: Vec<(Option<String>, Option<Py>)> = Vec::new();
+    rec.tx.query(
+        DELIVERED_FOR,
+        &[Param::Text(participant), Param::Text(expectation)],
+        &mut |row| {
+            let id = text_col(row, 0)?.filter(|i| !i.is_empty());
+            let execution = text_col(row, 1)?.filter(|i| !i.is_empty());
+            out.push((id.or(execution), json_col(row, 2)?));
+            Ok(Flow::Continue)
+        },
+    )?;
+    out.into_iter()
+        .map(|(named, rows)| match rows {
+            Some(rows @ Py::List(_)) => Ok((named, rows)),
+            _ => fwd("delivery sources this can't read"),
+        })
+        .collect()
 }
 
 // -- adopted material a claim's words touch ------------------------------------------------------
@@ -747,7 +1093,7 @@ const ESTABLISHING: &str = "SELECT DISTINCT def_name FROM entry WHERE family = '
 /// The links of one Relation, by `idx_entry_definition` (a link's definition is its Relation).
 const LINKS_OF: &str = "SELECT link_to, recorded_at FROM entry WHERE def_name = ?1 AND link_relation = ?1 ORDER BY seq";
 
-pub const STATEMENTS: [&str; 2] = [ESTABLISHING, LINKS_OF];
+pub const STATEMENTS: [&str; 4] = [ESTABLISHING, LINKS_OF, DELIVERED_FOR, DISPUTES_OF];
 
 /// `knowledge.tokens_of` without `_FUNCTION_WORDS`: the question's content words.
 fn content_words(question: &str) -> R<Vec<String>> {
@@ -1097,8 +1443,8 @@ pub(crate) fn signals(rec: &mut Rec<'_, '_>, exp: &Act) -> R<Signals> {
     scope(rec, exp, &mut fired, &mut ruled_out)?;
     corrections(rec, exp, &mut fired, &mut ruled_out)?;
     failure(rec, exp, &mut fired, &mut ruled_out)?;
-    contested(rec)?;
-    adopted(rec, exp)?;
+    contested(rec, exp, &mut fired)?;
+    adopted(rec, exp, &mut fired)?;
     Ok(Signals { fired, ruled_out })
 }
 
@@ -1274,9 +1620,24 @@ fn compose(rec: &mut Rec<'_, '_>, exp: &Act, noticed: &[Py], ruled_out: usize) -
     }) {
         lines.extend(chronology(rec, exp)?);
     }
-    if noticed.iter().any(|s| named(s, "adoption-effectiveness")) {
-        // Never fired natively (`adopted` forwards); its verdict section is Python's.
-        return fwd("an adoption-effectiveness evaluation");
+    let items: Vec<&Py> = noticed
+        .iter()
+        .filter(|s| named(s, "adoption-effectiveness") && field(s, "lesson").is_some())
+        .collect();
+    if !items.is_empty() {
+        lines.push(String::new());
+        lines.push(
+            "## The effectiveness verdict (required for each item below; this evaluation stays pending until it is recorded)"
+                .into(),
+        );
+        lines.push(VERDICT.into());
+        for x in items {
+            lines.push(format!(
+                "  - {}: in_context {}",
+                field(x, "lesson").unwrap_or_default(),
+                field(x, "context").unwrap_or("(the ending Turn)")
+            ));
+        }
     }
     lines.push(String::new());
     lines.push("## What is asked".into());
