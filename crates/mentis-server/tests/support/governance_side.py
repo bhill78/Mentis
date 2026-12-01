@@ -80,6 +80,7 @@ def change(brain):
                  link={"from": later, "to": earlier, "relation": corpus.superseding_relation()})
     corpus.write(kind="gov-no-about", attributed_to=owner, body={"text": "no subject field"})
     _ladder(corpus, cv, owner)
+    _history(corpus, cv, owner)
 
 
 def _ladder(corpus, cv, owner):
@@ -179,6 +180,11 @@ def _ladder(corpus, cv, owner):
     ladder_writes.record(cv, kind="outcome", by=agent, outcome_of=rule, in_context=known,
                          context=at, body={"text": "after delivery", "result": "worked",
                                            "attempted": True})
+    # Fields that are not words, which a search joins as `str` spells them.
+    corpus.write(kind="discipline", attributed_to=owner, body={
+        "name": "Structured", "about": "ladderword structure", "text": "t",
+        "tools": ["it's \"quoted\"", "two\nlines\u00a0\u2028\u00e9", 7, 1.5, True, None],
+        "limits": {"a'b": [1e21, -0.0, {}]}})
     # Summaries: kept for these words, kept for other words, and one written by the owner.
     from mentis import record_summaries
     words = lambda eid: corpus.read([eid])[0]["body"]["text"]
@@ -188,6 +194,69 @@ def _ladder(corpus, cv, owner):
                          words=words(lesson), source="written", by=owner, at=1793500001.0)
     record_summaries.put(corpus.root, rule, "A summary of other words.", words="other",
                          source="written", by=owner, at=1793500002.0)
+
+
+def _history(corpus, cv, owner):
+    """What the governance reads and the suitability read have to read beyond the Ladder's:
+    arrivals with governance acts between them, an execution selected as a Persona, one that lists
+    nothing, and suitability statements at every stage."""
+    agent = cv.resolve_participant("@r1-agent-renamed")
+    known = python_side._named(corpus, "conversation", "R1 known conversation")
+    cv.record_act(actor=owner, act="governance-arrived", because="opened governance")
+    cv.record_act(actor=owner, act="governance-arrived", conversation=known,
+                  because="opened governance")
+    made = corpus.write(kind="rule", attributed_to=owner, body={"text": "made between looks"})
+    cv.record_act(actor=agent, act="material-proposed", conversation=known, about=[made],
+                  because="between", detail={"entry": made})
+    cv.record_act(actor=owner, act="material-established", about=[made], because="yes")
+    cv.record_act(actor=agent, act="something-else", conversation=known, because="not governance")
+    cv.record_act(actor=owner, act="governance-arrived", conversation=known,
+                  because="opened governance")
+    cv.record_act(actor=owner, act="governance-arrived", because="opened governance")
+    cv.record_act(actor=agent, act="governance-arrived", because="opened governance")
+    persona = corpus.create_and_establish(kind="persona", attributed_to=owner,
+                                          body={"name": "Selected", "behaviour": "selected"})
+    for number, sources in enumerate((
+            [{"source_id": persona, "scope": "invocation:persona", "source_kind": "persona"},
+             {"source_id": made, "scope": "invocation:named", "source_kind": "rule",
+              "also": ["whole-brain"]},
+             {"source_id": made, "scope": "conversation:here", "source_kind": "rule"},
+             {"source_id": None, "scope": "invocation", "source_kind": "text"},
+             {"source_kind": "conversation-orientation", "scope": "brain"},
+             {"source_kind": "request", "scope": "asked"},
+             {"source_id": persona, "scope": "persona:elsewhere"},
+             {"source_id": made, "scope": "somewhere new"}, {}],
+            [],
+            [{"source_id": persona, "scope": "invocation:persona"},
+             {"source_id": made, "scope": "whole-brain"}])):
+        corpus._store.append_delivery({
+            "id": f"dlv-feed{number:08d}", "execution": f"exe-sheet{number}",
+            "conversation": known if number != 2 else None,
+            "participant": agent if number != 1 else None, "runtime": "claude",
+            "mechanism": "test", "at": 1893500000.0 + number, "material": [],
+            "behavioural_sources": sources, "operation_ok": True})
+    from mentis import suitability
+
+    def said(**body):
+        return suitability.validate({"pattern": "claude-*", "reasoning_max": "deep",
+                                     "basis": "measured", "evidence": [made], **body}, cv)
+
+    def record(act, detail, about=(), because="b"):
+        return cv.record_act(actor=owner, act=act, about=list(about), because=because,
+                             detail=detail)
+
+    first = record(suitability.PROPOSED, said(proposed_by=agent), [made])
+    record(suitability.PROPOSED, said(proposed_by=agent, pattern="gpt-*", runtimes=["codex"]))
+    declined = record(suitability.PROPOSED, said(proposed_by=agent, pattern="declined"))
+    record(suitability.DECLINED, {"statement": declined, "why": "no"}, [declined])
+    stands = record(suitability.ESTABLISHED, {**said(proposed_by=agent), "proposal": first},
+                    [first])
+    record(suitability.ESTABLISHED,
+           {**said(proposed_by=owner, supersedes="legacy-tier:claude-opus-5", open=True)},
+           ["legacy-tier:claude-opus-5"])
+    record(suitability.SUPERSEDED, {"statement": stands, "why": "old"}, [stands])
+    record(suitability.SUPERSEDED, {"statement": "legacy-tier:gpt-6-luna", "why": "old"},
+           ["legacy-tier:gpt-6-luna"])
 
 
 def _state(brain):
@@ -240,6 +309,8 @@ def wire(brain):
     fluid("fluid-governance-authoring", "governance/authoring", "listing", "")
     api("governance-subjects", "/api/governance/subjects", "subjects", "", "x=1")
     _ladder_cases(st, api)
+    _history_cases(st, api)
+    api("suitability", "/api/suitability", "suitability", "", "x=1")
     print(json.dumps({"cases": cases}))
 
 
@@ -272,12 +343,13 @@ def _ladder_cases(st, api):
               "status=recorded", "status=declined", "status=adoption_requested",
               "status=superseded", "status=deleted", "q=ladderword", "q=LADDER+rule",
               "q=measure+first", "q=nothing-says-this", "challenged=1", "challenged=1&past=1",
-              "limit=200&past=1", "view=governing&q=gate&status=adopted"]
+              "limit=200&past=1", "view=governing&q=gate&status=adopted",
+              "q=true+none", "q=structured+1e%2B21", "q=two%5Cnlines"]
     api("ladder-browse", "/api/ladder/browse", "browse", *browse)
     api("ladder-browse", "/api/ladder/browse", "refused", "view=everything", "limit=0",
         "limit=201", "offset=-1", "limit=x", "offset=x")
     api("ladder-browse", "/api/ladder/browse", "needs you", "view=needs-you")
-    listing = ["", "limit=1000", "limit=3", "limit=3&offset=4", "kind=lesson", "kind=rule",
+    listing = ["q=ladderword+structure", "q=%27quoted%27", "q=1e%2B21", "", "limit=1000", "limit=3", "limit=3&offset=4", "kind=lesson", "kind=rule",
                "kind=nothing", "status=recorded", "status=adopted", "status=declined",
                "status=adoption_requested", "status=without_basis", "challenged=1",
                "q=ladderword", "since=0", "since=4000000000", "since=1.5",
@@ -299,6 +371,70 @@ def _ladder_cases(st, api):
         "conversation=ent-000000000000&number=1")
     api("ladder-resolve", "/api/ladder/resolve", "refused", "", "ref=nothing", "ref=ent-12",
         "ref=ent-000000000000", "ref=+ent-000000000000+", "ref=ENT-000000000000")
+
+
+def _history_cases(st, api):
+    corpus, cv = st.corpus, st.cv
+    db = sqlite3.connect(f"file:{corpus.root}/corpus.db?mode=ro", uri=True)
+    kinds = [k for k, d in register.kind_definitions(corpus).items()
+             if d.get("knowing") in ("that", "how")]
+    material = [r[0] for r in db.execute(
+        "SELECT id FROM entry WHERE family = 'entry' AND link_relation IS NULL AND def_name IN "
+        "(SELECT value FROM json_each(?)) ORDER BY seq", (json.dumps(kinds),))]
+    delivered = list(dict.fromkeys(
+        s.get("source_id") for d in corpus.deliveries()
+        for s in d.get("behavioural_sources") or () if s.get("source_id")))
+    delivered = [e for e in delivered if corpus.read([e])]
+    executions = list(dict.fromkeys(d["execution"] for d in corpus.deliveries()))
+    db.close()
+    owner = cv.resolve_participant("@r1-owner")
+    agent = cv.resolve_participant("@r1-agent-renamed")
+    known = python_side._named(corpus, "conversation", "R1 known conversation")
+    for eid in material:
+        api("governance-history", "/api/governance/history", "history", f"entry={eid}")
+        api("governance-disputes", "/api/governance/disputes", "disputes", f"entry={eid}")
+    for eid in material[-25:]:
+        api("governance-standing", "/api/governance/standing", "standing",
+            f"entry={eid}&as_at=0", f"entry={eid}&as_at=1793500000",
+            f"entry={eid}&as_at=4000000000.5")
+    for route, path in (("governance-history", "/api/governance/history"),
+                        ("governance-standing", "/api/governance/standing"),
+                        ("governance-disputes", "/api/governance/disputes")):
+        api(route, path, "refused", "", "entry=ent-000000000000", "entry=nothing")
+    api("governance-standing", "/api/governance/standing", "refused",
+        f"entry={material[0]}")
+    two = "&".join(f"entry={e}" for e in delivered[:2])
+    many = "&".join(f"entry={e}" for e in material[-12:])
+    api("governance-applies", "/api/governance/applies", "applies", "", two, many,
+        "entry=ent-000000000000", f"entry={material[-1]}&entry={material[-1]}")
+    api("governance-conditions", "/api/governance/conditions", "conditions", two, many,
+        "entry=ent-000000000000", *[f"entry={e}" for e in delivered],
+        f"entry={delivered[0]}&entry={delivered[0]}")
+    api("governance-conditions", "/api/governance/conditions", "refused", "", "x=1")
+    api("governance-execution", "/api/governance/execution", "execution",
+        *[f"execution={e}" for e in executions[:4] + executions[-6:]], "execution=exe-none")
+    api("governance-execution", "/api/governance/execution", "refused", "")
+    naming = [f"entry={e}" for e in delivered] + [
+        two, many, f"{two}&limit=1", f"{two}&limit=0", f"{two}&conversation={known}",
+        f"entry={delivered[0]}&entry={delivered[0]}", f"entry={material[0]}",
+        "&".join(f"entry={e}" for e in delivered[-3:]) + "&limit=3"]
+    api("governance-deliveries", "/api/governance/deliveries", "deliveries", *naming)
+    api("governance-deliveries", "/api/governance/deliveries", "refused", "",
+        "entry=ent-000000000000", f"{two}&limit=x", f"entry={delivered[0]}&entry=ent-1")
+    api("governance-questions", "/api/governance/questions", "questions",
+        "question=changed", f"question=changed&conversation={known}",
+        "question=changed&since=1893000000&until=1993000000", "question=changed&since=0",
+        "question=received", f"question=received&conversation={known}",
+        f"question=received&participant={agent}", "question=received&participant=nobody",
+        "question=used", f"question=used&conversation={known}",
+        "question=used&conversation=ent-000000000000", "question=ended",
+        f"question=ended&conversation={known}",
+        "question=ended&conversation=ent-000000000000")
+    api("governance-questions", "/api/governance/questions", "refused", "", "question=other")
+    api("governance-since", "/api/governance/since", "since", f"participant={owner}",
+        f"participant={owner}&conversation={known}", f"participant={agent}",
+        f"participant={agent}&conversation={known}", "participant=nobody")
+    api("governance-since", "/api/governance/since", "refused", "")
 
 
 def grow_unrelated(brain, count):

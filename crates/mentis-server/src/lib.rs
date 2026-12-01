@@ -33,6 +33,7 @@ pub mod add_participant;
 pub mod route_table;
 pub mod session_grant;
 pub mod session_work;
+pub mod governance_writes;
 pub mod suitability_writes;
 mod summon_participant;
 mod follow_ups;
@@ -140,4 +141,20 @@ pub const HANDLERS: &[&str] = &[
     "ladder-browse",
     "ladder-adoption",
     "ladder-resolve",
+    "suitability",
+    "suitability-new",
+    "suitability-new-compat",
+    "suitability-decide",
+    "suitability-decide-compat",
+    "governance-history",
+    "governance-standing",
+    "governance-disputes",
+    "governance-applies",
+    "governance-conditions",
+    "governance-execution",
+    "governance-deliveries",
+    "governance-questions",
+    "governance-since",
+    "governance-arrive",
+    "governance-arrive-compat",
 ];

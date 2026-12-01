@@ -746,12 +746,23 @@ async fn request(
                 | "conversation-turns-compat"
                 | "conversation-participants"
                 | "conversation-participants-compat"
+                | "suitability-new"
+                | "suitability-new-compat"
+                | "suitability-decide"
+                | "suitability-decide-compat"
+                | "governance-arrive"
+                | "governance-arrive-compat"
         )
         && method == "POST"
-        && (path == "/fluid/api/posts" || handler.starts_with("conversation-"))
+        && (path == "/fluid/api/posts"
+            || handler.starts_with("conversation-")
+            || handler.starts_with("suitability-")
+            || handler.starts_with("governance-arrive"))
     {
         let participants = handler.starts_with("conversation-participants");
-        let door = if handler.starts_with("conversation-") {
+        let governance =
+            handler.starts_with("suitability-") || handler.starts_with("governance-arrive");
+        let door = if handler.starts_with("conversation-") || governance {
             handlers::Door::Api
         } else {
             handlers::Door::FluidPost
@@ -773,8 +784,11 @@ async fn request(
         let core = matches!(
             handler,
             "record-only-post" | "conversation-turns" | "conversation-participants"
-        );
-        let ended = if participants {
+        ) || (governance && !handler.ends_with("-compat"));
+        let ended = if governance {
+            super::governance::post(client, &head, &target, buffer, still_unread, shared,
+                                     client_closes, core).await
+        } else if participants {
             super::participants::post(client, &head, &target, buffer, still_unread, shared,
                                       client_closes, core).await
         } else {
@@ -787,7 +801,9 @@ async fn request(
                 return (Next::End, format!("{filed}:client gone")),
             super::post::Ended::NotOwned if core => {
                 discard(client, buffer, &head, still_unread).await;
-                let capability = if participants {
+                let capability = if governance {
+                    "governance-write-shape"
+                } else if participants {
                     "participant-shape"
                 } else {
                     "record-only-post-shape"
@@ -855,7 +871,9 @@ async fn request(
             }
             return (give(client, answer).await, filed);
         }
-        if handler == "model-evidence" && !shared.owner_write.admits_write(&head) {
+        if matches!(handler, "model-evidence" | "suitability")
+            && !shared.owner_write.admits_write(&head)
+        {
             if head.expects_continue() {
                 let _ = client.write_all(CONTINUE).await;
             }

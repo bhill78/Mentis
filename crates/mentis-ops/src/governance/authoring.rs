@@ -118,7 +118,10 @@ fn declared(said: &Py) -> Option<Vec<(String, Py)>> {
         ),
         (
             "persona_placeable",
-            Py::Bool(matches!(said.get("persona_placeable"), Some(Py::Bool(true)))),
+            Py::Bool(matches!(
+                said.get("persona_placeable"),
+                Some(Py::Bool(true))
+            )),
         ),
         (
             "basis",

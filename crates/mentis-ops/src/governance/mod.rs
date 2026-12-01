@@ -5,8 +5,10 @@
 pub mod authoring;
 pub mod delivered;
 mod facts;
+pub mod history;
 pub mod ladder;
 mod records;
+pub mod suitability;
 mod summaries;
 
 use mentis_record::Position;
@@ -21,6 +23,8 @@ pub fn statements() -> Vec<&'static str> {
     all.extend_from_slice(authoring::STATEMENTS);
     all.extend_from_slice(records::STATEMENTS);
     all.extend_from_slice(delivered::STATEMENTS);
+    all.extend_from_slice(suitability::STATEMENTS);
+    all.extend_from_slice(history::STATEMENTS);
     all
 }
 

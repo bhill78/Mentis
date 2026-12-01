@@ -182,10 +182,19 @@ mod tests {
             derived("It ends here.\"  (Then) this", None),
             "It ends here. \" (Then) this"
         );
-        assert_eq!(derived("Do the work well.", Some("Reviewer")), "Reviewer: Do the work well.");
-        assert_eq!(derived("Reviewer reviews.", Some("reviewer")), "Reviewer reviews.");
+        assert_eq!(
+            derived("Do the work well.", Some("Reviewer")),
+            "Reviewer: Do the work well."
+        );
+        assert_eq!(
+            derived("Reviewer reviews.", Some("reviewer")),
+            "Reviewer reviews."
+        );
         let long = "word ".repeat(60);
         let cut = derived(&long, None);
-        assert!(cut.ends_with('\u{2026}') && cut.chars().count() <= 141, "{cut}");
+        assert!(
+            cut.ends_with('\u{2026}') && cut.chars().count() <= 141,
+            "{cut}"
+        );
     }
 }

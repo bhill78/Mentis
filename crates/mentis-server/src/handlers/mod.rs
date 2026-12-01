@@ -110,6 +110,22 @@ pub const ROUTES: &[Route] = &[
     governance::LADDER_BROWSE,
     governance::LADDER_ADOPTION,
     governance::LADDER_RESOLVE,
+    governance::SUITABILITY,
+    governance::SUITABILITY_NEW,
+    governance::SUITABILITY_NEW_COMPAT,
+    governance::SUITABILITY_DECIDE,
+    governance::SUITABILITY_DECIDE_COMPAT,
+    governance::READ_HISTORY,
+    governance::READ_STANDING,
+    governance::READ_DISPUTES,
+    governance::READ_APPLIES,
+    governance::READ_CONDITIONS,
+    governance::READ_EXECUTION,
+    governance::READ_DELIVERIES,
+    governance::READ_QUESTIONS,
+    governance::READ_SINCE,
+    governance::ARRIVE,
+    governance::ARRIVE_COMPAT,
 ];
 
 /// Routes whose work ends if the client leaves. A short read just finishes, and goes unread.

@@ -116,7 +116,11 @@ fn differ(want: &str, got: &str) -> String {
         }
         cut(&text[start..])
     };
-    format!("at byte {at}\n  python {}\n  rust   {}", from(want), from(got))
+    format!(
+        "at byte {at}\n  python {}\n  rust   {}",
+        from(want),
+        from(got)
+    )
 }
 
 #[derive(Default, Clone, Copy)]
@@ -148,6 +152,21 @@ const MUST_ANSWER: &[(&str, &str)] = &[
     ("ladder-resolve", "id"),
     ("ladder-resolve", "post"),
     ("ladder-resolve", "refused"),
+    ("suitability", "suitability"),
+    ("governance-history", "history"),
+    ("governance-history", "refused"),
+    ("governance-disputes", "disputes"),
+    ("governance-standing", "standing"),
+    ("governance-standing", "refused"),
+    ("governance-applies", "applies"),
+    ("governance-conditions", "conditions"),
+    ("governance-conditions", "refused"),
+    ("governance-execution", "execution"),
+    ("governance-deliveries", "deliveries"),
+    ("governance-deliveries", "refused"),
+    ("governance-questions", "questions"),
+    ("governance-questions", "refused"),
+    ("governance-since", "since"),
 ];
 
 #[test]
@@ -220,6 +239,62 @@ fn every_governance_read_is_python_s_bytes_or_forwarded() {
     }
 }
 
+/// Opt-in (`MENTIS_GOVERNANCE_BRAIN` names a large Brain, only read): what each list costs there,
+/// the first time and again, and what it forwards.
+#[test]
+fn on_a_large_brain_each_list_answers_in_time() {
+    let Some(root) = std::env::var_os("MENTIS_GOVERNANCE_BRAIN") else {
+        return;
+    };
+    let context = context(Path::new(&root));
+    let mut reads: Vec<(&str, String, &str)> = vec![
+        ("ladder-browse", "/api/ladder/browse".into(), ""),
+        ("ladder-browse", "/api/ladder/browse".into(), "limit=200&past=1&q=the"),
+        ("ladder-items", "/api/ladder/items".into(), ""),
+        ("ladder-items", "/api/ladder/items".into(), "limit=1000"),
+        ("ladder-adopted", "/api/ladder/adopted".into(), ""),
+        ("ladder-adopted", "/api/ladder/adopted".into(), "limit=1000"),
+        ("ladder-adoption", "/api/ladder/adoption".into(), ""),
+        ("governed", "/api/governed".into(), ""),
+        ("governance-subjects", "/api/governance/subjects".into(), ""),
+        ("governance-applies", "/api/governance/applies".into(), ""),
+        ("governance-questions", "/api/governance/questions".into(), "question=used"),
+        ("governance-questions", "/api/governance/questions".into(), "question=ended"),
+        ("suitability", "/api/suitability".into(), ""),
+    ];
+    // The items the first browse page names: the details somebody opens.
+    if let Reply::Answer { body, .. } = answered("ladder-browse", &context, "/api/ladder/browse", "")
+    {
+        let page: Value = serde_json::from_slice(&body).unwrap();
+        for item in page["items"].as_array().into_iter().flatten().take(8) {
+            let id = item["id"].as_str().unwrap();
+            reads.push(("ladder-item", format!("/api/ladder/items/{id}"), ""));
+            reads.push((
+                "governance-history",
+                "/api/governance/history".into(),
+                Box::leak(format!("entry={id}").into_boxed_str()),
+            ));
+        }
+    }
+    for (name, path, query) in reads {
+        let mut took = Vec::new();
+        let mut said = String::new();
+        for _ in 0..3 {
+            let started = Instant::now();
+            said = match answered(name, &context, &path, query) {
+                Reply::Answer { status, body, .. } => format!("{status}, {} bytes", body.len()),
+                other => format!("{other:?}"),
+            };
+            took.push(started.elapsed());
+        }
+        println!("{path}?{query}: {took:?} {said}");
+        assert!(
+            took[1..].iter().min().unwrap() < &Duration::from_secs(5),
+            "{path}?{query} took {took:?}"
+        );
+    }
+}
+
 fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap() {
@@ -245,6 +320,12 @@ const UNRELATED: &[(&str, &str, &str)] = &[
     ("ladder-items", "/api/ladder/items", "limit=50"),
     ("ladder-adopted", "/api/ladder/adopted", "limit=50"),
     ("ladder-adoption", "/api/ladder/adoption", ""),
+    ("suitability", "/api/suitability", ""),
+    (
+        "governance-questions",
+        "/api/governance/questions",
+        "question=changed",
+    ),
 ];
 
 /// The answer without what counts the whole record: the register says how many entries each Kind it

@@ -1,0 +1,192 @@
+//! The governance doors with no Python: a Brain `mentis brain create` makes, served by the
+//! Python-free route table. The owner's reads are answered, the suitability decisions and an
+//! arrival are recorded by the front's writer, and both families keep the owner's door in front.
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use mentis_server::front::{self, Config};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+const TOKEN: &str = "governance-front-owner-token";
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
+}
+
+async fn send(
+    address: SocketAddr,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+    headers: &str,
+) -> (u16, Value) {
+    let body = body.map(Value::to_string).unwrap_or_default();
+    let framing = if method == "GET" {
+        String::new()
+    } else if body.is_empty() {
+        "Content-Length: 0\r\n".to_owned()
+    } else {
+        format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            body.len()
+        )
+    };
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    stream
+        .write_all(
+            format!(
+                "{method} {path} HTTP/1.1\r\nHost: {address}\r\n{headers}{framing}\
+                 Connection: close\r\n\r\n{body}"
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.unwrap();
+    let split = response
+        .windows(4)
+        .position(|bytes| bytes == b"\r\n\r\n")
+        .unwrap();
+    let status = std::str::from_utf8(&response[..split])
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&response[split + 4..]).unwrap_or(Value::Null),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_brain_served_without_python_answers_and_records_governance() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("governance-front-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let root = dir.join("brain");
+    mentis_record::Brain::create(&root).unwrap();
+    let (owner, _) = mentis_install::initialize_new_brain(&root).unwrap();
+    let dist = dir.join("dist");
+    std::fs::create_dir_all(&dist).unwrap();
+    std::fs::write(dist.join("index.html"), "<index>").unwrap();
+    let digest: String = Sha256::digest(TOKEN.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    std::fs::write(
+        dir.join("brain.owner-auth.json"),
+        json!({"format": 1, "install": "governance", "passphrase": {},
+               "sessions": [{"sha256": digest, "expires": 4_000_000_000_u64, "kind": "bearer"}]})
+        .to_string(),
+    )
+    .unwrap();
+    let reader = front::brain::open::<front::brain::Opener>(&root).unwrap();
+    let running = front::start_with(
+        Config {
+            brain: root.clone(),
+            workspace: dir.clone(),
+            host: "127.0.0.1".into(),
+            port: 0,
+            upstream: "127.0.0.1:9".parse().unwrap(),
+            dist,
+            route_table: Some(repo_root().join("crates/mentis-server/route-table.no-python.json")),
+            secret: "governance-front".into(),
+            drain_limit: Duration::from_secs(2),
+            // Never started: nothing here asks an agent.
+            mars: vec!["mars-not-started".into()],
+            lanes: None,
+            public_origin: None,
+        },
+        reader,
+    )
+    .await
+    .unwrap();
+    let address = running.address;
+    let serving = tokio::spawn(running.serve());
+    let signed = format!("X-Mentis-Client: 1\r\nAuthorization: Bearer {TOKEN}\r\n");
+    let unsigned = "X-Mentis-Client: 1\r\n";
+    let get = async |path: &str| send(address, "GET", path, None, &signed).await;
+    let post =
+        async |path: &str, body: Option<&Value>| send(address, "POST", path, body, &signed).await;
+
+    for path in [
+        "/api/governed",
+        "/fluid/api/governed",
+        "/api/governance/authoring",
+        "/fluid/api/governance/authoring",
+        "/api/governance/subjects",
+        "/api/governance/applies",
+        "/api/governance/questions?question=changed",
+        "/api/ladder/items",
+        "/api/ladder/adopted",
+        "/api/ladder/browse",
+        "/api/ladder/adoption",
+        "/api/ladder/resolve?ref=ent-000000000000",
+        "/api/suitability",
+    ] {
+        let (status, body) = get(path).await;
+        assert_eq!(status, 200, "{path}: {body}");
+        assert!(body.is_object(), "{path}: {body}");
+    }
+
+    let statement = json!({"pattern": "claude-*", "reasoning_max": "deep",
+                           "basis": "the owner says"});
+    // The owner's door, before anything is read or written.
+    let (status, _) = send(address, "GET", "/api/suitability", None, unsigned).await;
+    assert_eq!(status, 401);
+    let (status, _) = send(
+        address,
+        "POST",
+        "/api/suitability",
+        Some(&statement),
+        unsigned,
+    )
+    .await;
+    assert_eq!(status, 401);
+    // The client header, as on every API route.
+    let bare = format!("Authorization: Bearer {TOKEN}\r\n");
+    let (status, _) = send(address, "POST", "/api/suitability", Some(&statement), &bare).await;
+    assert_ne!(status, 200);
+    let (_, before) = get("/api/suitability").await;
+    assert_eq!(before["history"], json!([]), "{before}");
+
+    let (status, made) = post("/api/suitability", Some(&statement)).await;
+    assert_eq!(status, 200, "{made}");
+    assert_eq!(made["stands"], true, "{made}");
+    let act = made["act"].as_str().unwrap().to_owned();
+    let (_, after) = get("/api/suitability").await;
+    assert_eq!(after["history"][0]["id"], act.as_str(), "{after}");
+    assert_eq!(after["history"][0]["actor"], owner.as_str(), "{after}");
+    let (status, refused) = post("/api/suitability/opr-000000000000/establish", None).await;
+    assert_eq!(status, 400, "{refused}");
+    assert_eq!(refused["error"], "name a pending suitability proposal");
+    let end = format!("/api/suitability/{act}/supersede");
+    let (status, ended) = post(&end, Some(&json!({"why": "measured again"}))).await;
+    assert_eq!(status, 200, "{ended}");
+    let (status, twice) = post(&end, Some(&json!({"why": "twice"}))).await;
+    assert_eq!(status, 400, "{twice}");
+
+    let arrive = json!({"participant": owner});
+    for _ in 0..2 {
+        let (status, arrived) = post("/api/governance/arrive", Some(&arrive)).await;
+        assert_eq!(status, 200, "{arrived}");
+        assert!(arrived["arrival"].as_str().unwrap().starts_with("opr-"));
+    }
+    let (status, since) = get(&format!("/api/governance/since?participant={owner}")).await;
+    assert_eq!(status, 200, "{since}");
+    assert_eq!(since["arrivals"], 2, "{since}");
+    // A shape this build doesn't own is said to be unavailable, never forwarded to nothing.
+    let (status, unavailable) = post("/api/governance/arrive", Some(&json!([1]))).await;
+    assert_eq!(status, 503, "{unavailable}");
+
+    serving.abort();
+}

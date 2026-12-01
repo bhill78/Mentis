@@ -37,10 +37,11 @@ const OF_KIND: &str = "SELECT id, family, def_name, def_version, body, attribute
      recorded_at, link_from, link_to, link_relation, seq FROM entry \
      WHERE def_name = ?1 AND +family = 'entry' AND link_relation IS NULL ORDER BY seq";
 
-/// Every link of one relation: `corpus.links(relation=)`.
-const OF_RELATION: &str = "SELECT id, family, def_name, def_version, body, attributed_to, \
-     written_by, recorded_at, link_from, link_to, link_relation, seq FROM entry \
-     WHERE link_relation = ?1 ORDER BY seq";
+/// Every link of one relation: `corpus.links(relation=)`. A link is written against the
+/// Relation's own definition, so the definition index finds them.
+const OF_RELATION: &str = "SELECT id, family, def_name, def_version, body, attributed_to, written_by, \
+     recorded_at, link_from, link_to, link_relation, seq FROM entry \
+     WHERE def_name = ?1 AND +link_relation = ?1 ORDER BY seq";
 
 const ACTS_BY_ID: &str = concat!(
     "SELECT ",
@@ -52,8 +53,7 @@ const ACTS_BY_ID: &str = concat!(
 const ACTS_NAMING: &str = "SELECT r.target, r.kind, r.src FROM ref_index r \
      WHERE r.target IN (SELECT value FROM json_each(?1))";
 
-const ACTS_OF_EXECUTION: &str =
-    "SELECT at FROM operational WHERE execution = ?1";
+const ACTS_OF_EXECUTION: &str = "SELECT at FROM operational WHERE execution = ?1";
 
 const STARTS_IN: &str = "SELECT at, actor FROM operational \
      WHERE conversation = ?1 AND +act = 'execution-started'";
@@ -521,7 +521,11 @@ impl<'a> Records<'a> {
     /// `Conversations.alias`: a Participant's current alias; anything else as itself.
     pub fn alias(&mut self, id: &str) -> Result<String, OpError> {
         self.load_aliases(&[id.to_owned()])?;
-        Ok(self.aliases.get(id).cloned().unwrap_or_else(|| id.to_owned()))
+        Ok(self
+            .aliases
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| id.to_owned()))
     }
 
     /// `cv.alias(who) if who else None`.
@@ -660,6 +664,70 @@ fn of(links: &[Rc<Entry>], relation: &str) -> Vec<Rc<Entry>> {
         .filter(|link| link.relation.as_deref() == Some(relation))
         .cloned()
         .collect()
+}
+
+/// `str(value)` of a value `json.loads` gives, which the Ladder's searches join and its outcome
+/// counts read.
+pub(crate) fn str_of(value: &Py) -> String {
+    match value {
+        Py::Str(text) => text.clone(),
+        other => repr_of(other),
+    }
+}
+
+/// `repr(value)` of a value `json.loads` gives.
+fn repr_of(value: &Py) -> String {
+    match value {
+        Py::None => "None".to_owned(),
+        Py::Bool(true) => "True".to_owned(),
+        Py::Bool(false) => "False".to_owned(),
+        Py::Int(digits) => digits.clone(),
+        Py::Float(f) if f.is_nan() => "nan".to_owned(),
+        Py::Float(f) if f.is_infinite() => if *f > 0.0 { "inf" } else { "-inf" }.to_owned(),
+        Py::Float(f) => crate::pyjson::float_repr(*f),
+        Py::Str(text) => repr_text(text),
+        Py::List(items) => {
+            let said: Vec<String> = items.iter().map(repr_of).collect();
+            format!("[{}]", said.join(", "))
+        }
+        Py::Dict(items) => {
+            let said: Vec<String> = items
+                .iter()
+                .map(|(key, item)| format!("{}: {}", repr_text(key), repr_of(item)))
+                .collect();
+            format!("{{{}}}", said.join(", "))
+        }
+    }
+}
+
+/// `repr` of a `str`: its quotes, its escapes, and what prints as itself (`str.isprintable`).
+fn repr_text(text: &str) -> String {
+    let quote = if text.contains('\'') && !text.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push(quote);
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c == quote => {
+                out.push('\\');
+                out.push(c);
+            }
+            ' '..='~' => out.push(c),
+            c if !c.is_ascii() && mentis_record::pyunicode::isprintable(c) => out.push(c),
+            c if u32::from(c) <= 0xff => out.push_str(&format!("\\x{:02x}", u32::from(c))),
+            c if u32::from(c) <= 0xffff => out.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c => out.push_str(&format!("\\U{:08x}", u32::from(c))),
+        }
+    }
+    out.push(quote);
+    out
 }
 
 /// `text.lower()`, or Python's to say.

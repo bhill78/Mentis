@@ -268,6 +268,36 @@ pub(crate) fn preload(rec: &mut Records<'_>, ids: &[String]) -> Result<(), OpErr
     Ok(())
 }
 
+/// What [`recorded_by`] asks of each of these, read together: the acts that produced them, and
+/// the numbers of the Turns those acts name, a Conversation ranked once for all of its Turns.
+pub(crate) fn preload_recorded(rec: &mut Records<'_>, ids: &[String]) -> Result<(), OpError> {
+    rec.load_to(ids)?;
+    let mut sources = Vec::new();
+    for id in ids {
+        sources.extend(
+            rec.to_by(PRODUCED, id)?
+                .iter()
+                .map(|link| link.source().to_owned()),
+        );
+    }
+    rec.load_acts(&sources)?;
+    let mut turns = Vec::new();
+    for source in &sources {
+        turns.extend(
+            rec.act(source)?
+                .and_then(|written| written.act.turn.clone()),
+        );
+    }
+    rec.load_from(&turns)?;
+    let mut numbered = Vec::new();
+    for turn in turns {
+        if let Some(conversation) = rec.conversation_of(&turn)? {
+            numbered.push((turn, conversation));
+        }
+    }
+    rec.load_numbers(&numbered)
+}
+
 // -- challenges -----------------------------------------------------------------------------------
 
 /// `governance._link_view`: one link, as the act it is.
@@ -720,11 +750,7 @@ pub(crate) fn lineage(
         }
         Ok((reference.to_owned(), row))
     }
-    fn walk(
-        rec: &mut Records<'_>,
-        id: &str,
-        up: bool,
-    ) -> Result<Vec<(String, Py)>, OpError> {
+    fn walk(rec: &mut Records<'_>, id: &str, up: bool) -> Result<Vec<(String, Py)>, OpError> {
         let mut out = Vec::new();
         let mut seen: HashSet<String> = HashSet::from([id.to_owned()]);
         let mut frontier = vec![id.to_owned()];

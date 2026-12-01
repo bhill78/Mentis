@@ -18,7 +18,7 @@ use crate::{Budget, OpError, ReadAnswer, ReadOp, ReadRequest, python};
 use super::answer;
 use super::delivered::Named;
 use super::facts::{self, DECLINES, PROPOSES};
-use super::records::{Entry, Records, lowered};
+use super::records::{Entry, Records, lowered, str_of};
 use super::summaries::{self, Summaries};
 
 /// How many delivery records and citing records one item's detail carries unless asked for more.
@@ -34,7 +34,9 @@ pub enum Ask {
     Item(String),
     Browse,
     Adoption,
-    Items { adopted: bool },
+    Items {
+        adopted: bool,
+    },
     Resolve,
     /// Any other `GET /api/ladder/...`.
     Unknown,
@@ -82,7 +84,8 @@ fn error(words: &str, more: Vec<(&str, Py)>) -> Py {
 struct Ladder<'a, 'w> {
     rec: Records<'a>,
     window: &'w Window,
-    delivered: HashMap<String, Vec<Named>>,
+    /// How many delivery records name each item asked about.
+    delivered: HashMap<String, usize>,
     summaries: Option<Rc<Summaries>>,
 }
 
@@ -94,23 +97,33 @@ impl Ladder<'_, '_> {
         Ok(self.summaries.clone().expect("just read"))
     }
 
-    fn load_delivered(&mut self, ids: &[String]) -> Result<(), OpError> {
+    fn count_delivered(&mut self, ids: &[String]) -> Result<(), OpError> {
         let missing: Vec<String> = ids
             .iter()
             .filter(|id| !self.delivered.contains_key(*id))
             .cloned()
             .collect();
         if !missing.is_empty() {
-            let found = self.window.delivered.naming(self.rec.scope, &missing)?;
+            let found = self.window.delivered.counts(self.rec.scope, &missing)?;
             self.delivered.extend(found);
         }
         Ok(())
     }
 
+    /// How many delivery records name this entry.
+    fn delivered_count(&mut self, id: &str) -> Result<usize, OpError> {
+        self.count_delivered(&[id.to_owned()])?;
+        Ok(self.delivered.get(id).copied().unwrap_or(0))
+    }
+
     /// The delivery records naming this entry, oldest first (`ladder.delivered_to`'s order).
     fn delivered(&mut self, id: &str) -> Result<Vec<Named>, OpError> {
-        self.load_delivered(&[id.to_owned()])?;
-        let mut named = self.delivered.get(id).cloned().unwrap_or_default();
+        let mut named = self
+            .window
+            .delivered
+            .naming(self.rec.scope, &[id.to_owned()])?
+            .remove(id)
+            .unwrap_or_default();
         named.sort_by(|a, b| {
             let at = |one: &Named| crate::window::reads::as_f64(&one.delivery.at);
             at(a).total_cmp(&at(b))
@@ -130,7 +143,10 @@ impl Ladder<'_, '_> {
             ("participant", Py::opt_str(delivery.participant.as_deref())),
             ("participant_alias", alias),
             ("runtime", Py::opt_str(delivery.runtime.as_deref())),
-            ("conversation", Py::opt_str(delivery.conversation.as_deref())),
+            (
+                "conversation",
+                Py::opt_str(delivery.conversation.as_deref()),
+            ),
             ("at", delivery.at.clone()),
             ("tier", Py::opt_str(named.tier.as_deref())),
         ]))
@@ -169,7 +185,7 @@ impl Ladder<'_, '_> {
         let status = facts::adoption_status(&mut self.rec, id)?;
         let recorded_by = facts::recorded_by(&mut self.rec, id)?;
         let basis = facts::basis_of(&mut self.rec, id)?;
-        let delivered = self.delivered(id)?.len();
+        let delivered = self.delivered_count(id)?;
         let cited = facts::citations(&mut self.rec, id)?.len();
         let governs = self.governs(entry)?;
         let adoptable = self.adoptable(entry)?;
@@ -298,10 +314,7 @@ impl Ladder<'_, '_> {
             });
         }
         Ok(dict([
-            (
-                "label",
-                Py::Str(format!("Placed in {}", names.join(", "))),
-            ),
+            ("label", Py::Str(format!("Placed in {}", names.join(", ")))),
             ("places", list),
         ]))
     }
@@ -388,10 +401,7 @@ impl Ladder<'_, '_> {
     /// `cv.asks_about(entry, open_only=False)`, as `{adoption_request: expectation}`.
     fn asks_about(&mut self, id: &str) -> Result<Vec<(Py, String)>, OpError> {
         let mut out: Vec<(Py, String)> = Vec::new();
-        for written in self
-            .rec
-            .acts_naming(id, false, &["expectation-recorded"])?
-        {
+        for written in self.rec.acts_naming(id, false, &["expectation-recorded"])? {
             let detail = facts::detail_of(&written)?;
             let material = detail.get("material").cloned();
             let names = match &material {
@@ -465,9 +475,7 @@ impl Ladder<'_, '_> {
         }
         let mut declined = Vec::with_capacity(declines.len());
         for decline in &declines {
-            let by_alias = self
-                .rec
-                .alias_or_none(decline.attributed_to.as_deref())?;
+            let by_alias = self.rec.alias_or_none(decline.attributed_to.as_deref())?;
             let because = self.note_text(decline)?;
             declined.push(dict([
                 ("by", Py::opt_str(decline.attributed_to.as_deref())),
@@ -528,7 +536,7 @@ impl Ladder<'_, '_> {
                     continue;
                 }
                 let words = if outcome.result.truthy() {
-                    crate::compose::reader::python_str(&outcome.result)?
+                    str_of(&outcome.result)
                 } else {
                     String::new()
                 };
@@ -682,10 +690,19 @@ impl Ladder<'_, '_> {
         let summary = self.summary(&entry, true)?;
         let mut adoption = self.adoption_of(id)?;
         adoption.push(("adopted".to_owned(), adopted));
-        out.set("lineage", dict([
-            ("up", Py::List(up.into_iter().map(|(_, node)| node).collect())),
-            ("down", Py::List(down.into_iter().map(|(_, node)| node).collect())),
-        ]));
+        out.set(
+            "lineage",
+            dict([
+                (
+                    "up",
+                    Py::List(up.into_iter().map(|(_, node)| node).collect()),
+                ),
+                (
+                    "down",
+                    Py::List(down.into_iter().map(|(_, node)| node).collect()),
+                ),
+            ]),
+        );
         out.set("outcomes", Py::List(outcomes));
         out.set("basis", Py::List(basis));
         out.set("challenges", Py::List(challenges));
@@ -741,7 +758,10 @@ impl Ladder<'_, '_> {
                 usize::try_from(offset).unwrap_or(usize::MAX),
             ),
             _ => {
-                return Ok(error("limit must be 1..200, offset nonnegative", Vec::new()));
+                return Ok(error(
+                    "limit must be 1..200, offset nonnegative",
+                    Vec::new(),
+                ));
             }
         };
         let (want_kind, want_status) = (args.one("kind"), args.one("status"));
@@ -784,11 +804,7 @@ impl Ladder<'_, '_> {
                         Some(Py::Str(summary)) => summary.as_str(),
                         _ => "",
                     };
-                    let hay = format!(
-                        "{} {} {name} {summary}",
-                        values(&entry)?,
-                        entry.id
-                    );
+                    let hay = format!("{} {} {name} {summary}", values(&entry)?, entry.id);
                     let hay = lowered(&hay)?;
                     if !words.iter().all(|word| hay.contains(word.as_str())) {
                         continue;
@@ -805,7 +821,12 @@ impl Ladder<'_, '_> {
                 every.push(entry.id.clone());
                 entries.push(entry);
             }
-            listed.push((governs, definition.standing_apt.is_true(), knowing == "that", entries));
+            listed.push((
+                governs,
+                definition.standing_apt.is_true(),
+                knowing == "that",
+                entries,
+            ));
         }
         facts::preload(&mut self.rec, &every)?;
         let mut rows: Vec<Row> = Vec::new();
@@ -853,6 +874,8 @@ impl Ladder<'_, '_> {
         }
         let total = rows.len();
         let page: Vec<Row> = rows.into_iter().skip(offset).take(limit).collect();
+        let shown: Vec<String> = page.iter().map(|row| row.entry.id.clone()).collect();
+        facts::preload_recorded(&mut self.rec, &shown)?;
         let mut items = Vec::with_capacity(page.len());
         for row in page {
             let id = row.entry.id.clone();
@@ -888,10 +911,7 @@ impl Ladder<'_, '_> {
                 ("id", Py::str(&id)),
                 ("kind", Py::opt_str(row.entry.kind.as_deref())),
                 ("status", Py::str(row.status)),
-                (
-                    "summary",
-                    summary.get("text").cloned().unwrap_or(Py::None),
-                ),
+                ("summary", summary.get("text").cloned().unwrap_or(Py::None)),
                 (
                     "summary_source",
                     summary.get("source").cloned().unwrap_or(Py::None),
@@ -941,6 +961,7 @@ impl Ladder<'_, '_> {
             .map(|link| link.target().to_owned())
             .collect();
         facts::preload(&mut self.rec, &targets)?;
+        facts::preload_recorded(&mut self.rec, &targets)?;
         let mut cards = Vec::new();
         for link in proposing {
             let id = link.target().to_owned();
@@ -976,9 +997,9 @@ impl Ladder<'_, '_> {
         let request_id = link.id.clone();
         // The acts that name this request in their detail, oldest first.
         let mut requested = Py::Dict(Vec::new());
-        let mut requested_acts = self
-            .rec
-            .acts_naming(&request_id, false, &["adoption-requested"])?;
+        let mut requested_acts =
+            self.rec
+                .acts_naming(&request_id, false, &["adoption-requested"])?;
         requested_acts.sort_by(|a, b| a.act.at.total_cmp(&b.act.at));
         for written in &requested_acts {
             if facts::detail_of(written)?
@@ -1092,7 +1113,9 @@ impl Ladder<'_, '_> {
             Some(first) => Py::Str(facts::said(Some(first))?),
             None => Py::None,
         };
-        let current_body = replaced.first().map_or(Py::None, |first| first.body.clone());
+        let current_body = replaced
+            .first()
+            .map_or(Py::None, |first| first.body.clone());
         let because = match self.rec.entry(link.source())? {
             Some(note) => note.field("text")?,
             None => Py::None,
@@ -1151,8 +1174,9 @@ impl Ladder<'_, '_> {
         };
         let since = match args.one("since") {
             None => 0.0,
-            Some(raw) => plain_number(raw)
-                .ok_or_else(|| python_says("a time Python has to read"))?,
+            Some(raw) => {
+                plain_number(raw).ok_or_else(|| python_says("a time Python has to read"))?
+            }
         };
         if !(1..=1000).contains(&limit) || offset < 0 {
             return Ok(refused());
@@ -1188,36 +1212,38 @@ impl Ladder<'_, '_> {
             let states = knowing.as_deref() == Some("that");
             let adoptable = matches!(knowing.as_deref(), Some("that" | "how"))
                 && definition.standing_apt.is_true();
-            let entries: Vec<Rc<Entry>> = if (adopted_view && adoptable) || (!adopted_view && states)
-            {
-                self.rec.of_kind(name)?
-            } else if adopted_view {
-                Vec::new()
-            } else {
-                let mut found = Vec::new();
-                for id in &ids {
-                    if let Some(entry) = self.rec.entry(id)?
-                        && entry.is_node()
-                        && entry.kind.as_deref() == Some(name)
-                    {
-                        found.push(entry);
+            let entries: Vec<Rc<Entry>> =
+                if (adopted_view && adoptable) || (!adopted_view && states) {
+                    self.rec.of_kind(name)?
+                } else if adopted_view {
+                    Vec::new()
+                } else {
+                    let mut found = Vec::new();
+                    for id in &ids {
+                        if let Some(entry) = self.rec.entry(id)?
+                            && entry.is_node()
+                            && entry.kind.as_deref() == Some(name)
+                        {
+                            found.push(entry);
+                        }
                     }
-                }
-                found.sort_by_key(|entry| entry.seq);
-                found
-            };
-            candidates.extend(
-                entries
-                    .into_iter()
-                    .map(|entry| (entry, states, adoptable)),
-            );
+                    found.sort_by_key(|entry| entry.seq);
+                    found
+                };
+            candidates.extend(entries.into_iter().map(|entry| (entry, states, adoptable)));
         }
         let every: Vec<String> = candidates
             .iter()
             .map(|(entry, _, _)| entry.id.clone())
             .collect();
         facts::preload(&mut self.rec, &every)?;
-        self.load_delivered(&every)?;
+        self.count_delivered(&every)?;
+        if ["conversation", "agent", "runtime"]
+            .iter()
+            .any(|name| wanted(name).is_some())
+        {
+            facts::preload_recorded(&mut self.rec, &every)?;
+        }
 
         struct Listed {
             entry: Rc<Entry>,
@@ -1269,17 +1295,11 @@ impl Ladder<'_, '_> {
                     // Persona it was wearing.
                     let want = lowered(want.trim_start_matches('@'))?;
                     let mut matched = false;
-                    for key in [
-                        "participant",
-                        "alias",
-                        "runtime",
-                        "persona",
-                        "persona_name",
-                    ] {
+                    for key in ["participant", "alias", "runtime", "persona", "persona_name"] {
                         let Some(value) = by.get(key).filter(|value| value.truthy()) else {
                             continue;
                         };
-                        let value = crate::compose::reader::python_str(value)?;
+                        let value = str_of(value);
                         matched |= lowered(value.trim_start_matches('@'))? == want;
                     }
                     if !matched {
@@ -1289,7 +1309,7 @@ impl Ladder<'_, '_> {
             }
             let status = facts::adoption_status(&mut self.rec, &id)?;
             let challenged = facts::open_count(&mut self.rec, &id)? > 0;
-            let delivered = !self.delivered(&id)?.is_empty();
+            let delivered = self.delivered_count(&id)? > 0;
             let basis = !facts::grounds(&mut self.rec, &id)?.is_empty();
             all.push(Listed {
                 entry,
@@ -1325,14 +1345,15 @@ impl Ladder<'_, '_> {
             all.retain(|item| item.challenged);
         }
         let total = all.len();
+        let page: Vec<Listed> = all.into_iter().skip(offset).take(limit).collect();
+        let shown: Vec<String> = page.iter().map(|listed| listed.entry.id.clone()).collect();
+        facts::preload_recorded(&mut self.rec, &shown)?;
         let mut items = Vec::new();
-        for listed in all.into_iter().skip(offset).take(limit) {
+        for listed in page {
             let mut item = self.item(&listed.entry)?;
             if adopted_view {
                 let id = listed.entry.id.as_str();
-                let (by, at, because) = self
-                    .adopted(id)?
-                    .unwrap_or((Py::None, Py::None, Py::None));
+                let (by, at, because) = self.adopted(id)?.unwrap_or((Py::None, Py::None, Py::None));
                 let by_alias = if by.truthy() {
                     self.alias_of_value(&by)?
                 } else {
@@ -1538,10 +1559,11 @@ fn words_of(q: Option<&str>) -> Result<Vec<String>, OpError> {
 
 /// `" ".join(str(v) for v in body.values())`.
 fn values(entry: &Entry) -> Result<String, OpError> {
-    let mut out = Vec::new();
-    for (_, value) in entry.fields()? {
-        out.push(crate::compose::reader::python_str(value)?);
-    }
+    let out: Vec<String> = entry
+        .fields()?
+        .iter()
+        .map(|(_, value)| str_of(value))
+        .collect();
     Ok(out.join(" "))
 }
 
@@ -1606,7 +1628,9 @@ impl ReadOp for LadderRead {
     type Row = PyRow;
     const NAME: &'static str = "ladder";
     /// A list reads every record it can list, a set at a time, and then what each shown row names.
-    const BUDGET: Budget = Budget { statements: 100_000 };
+    const BUDGET: Budget = Budget {
+        statements: 100_000,
+    };
 
     fn read(
         &self,

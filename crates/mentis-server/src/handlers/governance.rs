@@ -4,7 +4,9 @@
 use std::time::Instant;
 
 use mentis_ops::governance::authoring::{AuthoringListing, Subjects};
+use mentis_ops::governance::history::{Ask as GovernanceAsk, GovernanceArgs, GovernanceRead};
 use mentis_ops::governance::ladder::{Ask as LadderAsk, LadderArgs, LadderRead};
+use mentis_ops::governance::suitability::Suitability;
 use mentis_ops::governed::{Governed, GovernedArgs};
 use mentis_ops::python::{self, PythonInt};
 use mentis_ops::{Cursor, ReadClass, ReadRequest};
@@ -72,6 +74,90 @@ pub const LADDER_RESOLVE: Route = Route {
     answer: ladder,
 };
 
+pub const SUITABILITY: Route = Route {
+    name: "suitability",
+    door: Door::Api,
+    answer: suitability,
+};
+/// The writes are the front's own (`front/governance.rs`), as an activation's is: a table names
+/// them here, and the handler never answers one.
+pub const SUITABILITY_NEW: Route = Route {
+    name: "suitability-new",
+    door: Door::Api,
+    answer: front_owned,
+};
+pub const SUITABILITY_NEW_COMPAT: Route = Route {
+    name: "suitability-new-compat",
+    door: Door::Api,
+    answer: front_owned,
+};
+pub const SUITABILITY_DECIDE: Route = Route {
+    name: "suitability-decide",
+    door: Door::Api,
+    answer: front_owned,
+};
+pub const SUITABILITY_DECIDE_COMPAT: Route = Route {
+    name: "suitability-decide-compat",
+    door: Door::Api,
+    answer: front_owned,
+};
+
+pub const READ_HISTORY: Route = Route {
+    name: "governance-history",
+    door: Door::Api,
+    answer: governance_read,
+};
+pub const READ_STANDING: Route = Route {
+    name: "governance-standing",
+    door: Door::Api,
+    answer: governance_read,
+};
+pub const READ_DISPUTES: Route = Route {
+    name: "governance-disputes",
+    door: Door::Api,
+    answer: governance_read,
+};
+pub const READ_APPLIES: Route = Route {
+    name: "governance-applies",
+    door: Door::Api,
+    answer: governance_read,
+};
+pub const READ_CONDITIONS: Route = Route {
+    name: "governance-conditions",
+    door: Door::Api,
+    answer: governance_read,
+};
+pub const READ_EXECUTION: Route = Route {
+    name: "governance-execution",
+    door: Door::Api,
+    answer: governance_read,
+};
+pub const READ_DELIVERIES: Route = Route {
+    name: "governance-deliveries",
+    door: Door::Api,
+    answer: governance_read,
+};
+pub const READ_QUESTIONS: Route = Route {
+    name: "governance-questions",
+    door: Door::Api,
+    answer: governance_read,
+};
+pub const READ_SINCE: Route = Route {
+    name: "governance-since",
+    door: Door::Api,
+    answer: governance_read,
+};
+pub const ARRIVE: Route = Route {
+    name: "governance-arrive",
+    door: Door::Api,
+    answer: front_owned,
+};
+pub const ARRIVE_COMPAT: Route = Route {
+    name: "governance-arrive-compat",
+    door: Door::Api,
+    answer: front_owned,
+};
+
 /// `register.MAX_LIMIT`.
 const GOVERNED_MOST: i128 = 1000;
 
@@ -96,7 +182,9 @@ fn governed(context: &Context, ask: &Ask) -> Reply {
         q: query.first("q").map(str::to_owned),
         state: query.first("state").map(str::to_owned),
     };
-    let cursor = query.first("cursor").map(|cursor| Cursor(cursor.to_owned()));
+    let cursor = query
+        .first("cursor")
+        .map(|cursor| Cursor(cursor.to_owned()));
     let done = pressure::patiently(pressure::patience(), || {
         mentis_ops::run(
             &Governed,
@@ -129,6 +217,42 @@ fn authoring(context: &Context, ask: &Ask) -> Reply {
         return Reply::NotOwned;
     }
     run(context, &AuthoringListing, (), None, false)
+}
+
+/// `web._routes`' `/api/governance/*` reads.
+fn governance_read(context: &Context, ask: &Ask) -> Reply {
+    let which = match ask.path.strip_prefix("/api/governance/") {
+        Some("history") => GovernanceAsk::History,
+        Some("standing") => GovernanceAsk::Standing,
+        Some("disputes") => GovernanceAsk::Disputes,
+        Some("applies") => GovernanceAsk::Applies,
+        Some("conditions") => GovernanceAsk::Conditions,
+        Some("execution") => GovernanceAsk::Execution,
+        Some("deliveries") => GovernanceAsk::Deliveries,
+        Some("questions") => GovernanceAsk::Questions,
+        Some("since") => GovernanceAsk::Since,
+        _ => return Reply::NotOwned,
+    };
+    let Some(query) = Query::parse(&ask.query) else {
+        return Reply::NotOwned;
+    };
+    let args = GovernanceArgs {
+        ask: which,
+        query: query.pairs(),
+        window: context.window.clone(),
+    };
+    run(context, &GovernanceRead, args, None, false)
+}
+
+fn suitability(context: &Context, ask: &Ask) -> Reply {
+    if ask.path != "/api/suitability" {
+        return Reply::NotOwned;
+    }
+    run(context, &Suitability, (), None, false)
+}
+
+fn front_owned(_context: &Context, _ask: &Ask) -> Reply {
+    Reply::NotOwned
 }
 
 fn subjects(context: &Context, ask: &Ask) -> Reply {
