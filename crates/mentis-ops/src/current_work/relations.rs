@@ -105,10 +105,14 @@ impl Relations {
         } else if a.is("expectation-met")
             && let Some(parent) = named(a, "carried_under")?
         {
-            self.carried.entry(parent).or_default().push(Edge {
-                act: a.id.clone(),
-                request: a.caused_by.clone(),
-            });
+            let held = self.carried.entry(parent).or_default();
+            // an act read again (a build reads beyond its cursor) is held once
+            if !held.iter().any(|edge| edge.act == a.id) {
+                held.push(Edge {
+                    act: a.id.clone(),
+                    request: a.caused_by.clone(),
+                });
+            }
         }
         Ok(())
     }

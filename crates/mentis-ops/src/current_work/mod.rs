@@ -212,15 +212,21 @@ impl CurrentWork {
 
     /// A whole build from the record.
     fn build(&self, reader: &dyn RecordReader, why: &str) -> Result<(), OpError> {
-        let mut first = scope_of(reader)?;
+        // EACH PART IN A SCOPE OF ITS OWN: together they can outlast one on a loaded machine, and
+        // a build that fails starts again. The cursor is the first's position; what a later one
+        // read beyond it the next update reads again, to the same end
         let began = Instant::now();
-        let trunks = Trunks::build(first.as_mut())?;
+        let (cursor, trunks) = {
+            let mut scope = scope_of(reader)?;
+            (scope.position(), Trunks::build(scope.as_mut())?)
+        };
         let read_trunks = began.elapsed();
-        let relations = Arc::new(Relations::build(first.as_mut())?);
+        let relations = Arc::new(Relations::build(scope_of(reader)?.as_mut())?);
         let read_relations = began.elapsed();
-        let (cursor, obligations) =
-            obligations::build(first.as_mut(), &mut || scope_of(reader))?;
-        drop(first);
+        let obligations = {
+            let mut listing = scope_of(reader)?;
+            obligations::build(listing.as_mut(), &mut || scope_of(reader))?.1
+        };
         let read_obligations = began.elapsed();
         let held = obligations.len() as u64;
         let observed = self.projector().and_then(|p| p.observation());
