@@ -889,7 +889,7 @@ pub(crate) fn content_of(body: &Py, definition: &KindDefinition) -> Result<Strin
         if matches!(name.as_str(), "text" | "behaviour" | "name" | "about") {
             continue;
         }
-        let Some(value) = body.get(&name).filter(|value| value.truthy()) else {
+        let Some(value) = body.get(&name).filter(|value| said_by_content_of(value)) else {
             continue;
         };
         let label = form
@@ -920,6 +920,17 @@ pub(crate) fn content_of(body: &Py, definition: &KindDefinition) -> Result<Strin
         out.push(said);
     }
     Ok(out.join("\n\n"))
+}
+
+/// What `content_of` skips is None, "", [] and {} alone: a False or a 0 is said.
+fn said_by_content_of(value: &Py) -> bool {
+    match value {
+        Py::None => false,
+        Py::Str(text) => !text.is_empty(),
+        Py::List(items) => !items.is_empty(),
+        Py::Dict(fields) => !fields.is_empty(),
+        _ => true,
+    }
 }
 
 fn python_scalar(value: &Py) -> Result<String, OpError> {

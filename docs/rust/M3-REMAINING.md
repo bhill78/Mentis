@@ -305,9 +305,10 @@ Progress after the inventory commit:
   exactly a grant, and holds it for that call: it is never stored or mirrored, so a run's end
   revokes it with no second step (`web._handed_grant`). Retire it with the last forwarded
   operation. Tests: `tests/test_native_grant_handover.py`,
-  `crates/mentis-server/tests/native_grant_handover.rs`. A child delegated by a forwarded call
-  is started by Python's hand-off, which does not say it is child work of this run: while the
-  server drains it is held rather than started.
+  `crates/mentis-server/tests/native_grant_handover.rs`. A child delegated by a forwarded call is started by Python's hand-off (`/private/dispatch`),
+  which names no parent: while the server drains, the front reads from the record what makes it
+  child work, as `_necessary_while_draining` does (`mars::drain::handed_over_children`), so an
+  agent's child of a carried run starts and the owner's own request is still held.
 
 - **`record_outcome` offers a finished trunk's findings (2026-11-30).** The outcome that
   finishes work with findings left writes the offer to the owner in its own job
@@ -359,6 +360,30 @@ Progress after the inventory commit:
   answer names it (`asked_as_decision_form`) and the rendering says so, or warns of a choice not
   asked. Only a text the native reader cannot read forwards. `check_rendering` of a draft that
   asks is still forwarded.
+
+- **A Magnet-scoped grant is Python's at the door (2026-11-30, authority defect).** Python's
+  mirror never carries a `magnet:` / `magnet-synthesis:` grant, because what such a run may name
+  is judged per target (`worker._magnet_confined`). Native dispatch mints these grants itself,
+  and the Rust door answered `orient`, `resolve`, `history`, `kinds`, `capabilities`,
+  `check_rendering` and the lease ops for them under the operation set alone: a natively
+  dispatched Magnet run could read any record. The door now forwards every call of such a grant,
+  handed over with it. Test: `tests/magnet_native_door.rs`. **Open:** the confinement is not
+  ported, so with no Python a Magnet run's tool calls are unavailable.
+
+- **`orient` of the whole Brain (2026-11-30).** Native for any admitted worker grant: every
+  Conversation as it now reads with its Turn count, the Participant count, the Kinds in brief
+  (over the native `kinds`), the standing Brain-wide governance and `you_may` under the authority
+  in force, a hand-started session's split by `under`. The authority in force of a dispatched
+  run is read through the writer in a job that writes nothing. Costs what Python's does (it lists
+  every Conversation and counts every Kind); nothing is kept between calls, so `cache` says
+  computed, and no tenfold guard applies to an answer whose size is the Brain's. Parity:
+  `tests/orient_whole.rs`. Fixed with it: native `content_of` left out a field holding `False`
+  or `0`, which Python says.
+
+- **`check_rendering` of a draft that writes a choice (2026-11-30).** It forwarded; the draft
+  is now checked and the run warned of each choice it has written and not asked
+  (`render_check.with_choices`, the dry run's wording), read by the native reader. Forwarded:
+  `syntax`, odd arguments, a NUL, and a draft whose choices only Python reads.
 
 The remaining baseline count is therefore **12 still-Python names** (`delegate` keeps the
 forwarded shapes above).

@@ -250,6 +250,14 @@ pub(super) async fn answer(
             Serve::Forward(why) => return Door::Forward(why),
         },
     };
+    // A MAGNET-SCOPED GRANT IS PYTHON'S, WHOEVER MINTED IT. What it may name is judged per target
+    // against one Magnet's collection scope, at Python's door (`worker._magnet_confined`); nothing
+    // here judges that, so nothing here answers or writes. Python's mirror never carries such a grant
+    // (`mirror.mirrored`); a natively dispatched Magnet run's own does, and is handed over with the
+    // forwarded call (`connection::handed_over`).
+    if rules::magnet_kind(&granted.grant().scope).is_some() {
+        return Door::Forward("a Magnet scope Python confines");
+    }
     // Python resolves the path and words the refusal. Exactly the pull's says the same as it would.
     let brain = shared.mirror.brain().to_string_lossy();
     if corpus.is_some_and(|corpus| corpus != granted.named(&brain)) {
@@ -308,6 +316,14 @@ pub(super) async fn answer(
                 Ok(answered) => answered,
                 Err(why) => return forward_or_busy(why),
             }
+        } else if allowed.contains(&op.as_str())
+            && orient::MOVED.contains(&op.as_str())
+            && orient::asks_whole(&args)
+        {
+            match whole_orientation(&granted, shared).await {
+                Ok(answered) => answered,
+                Err(why) => return forward_or_busy(why),
+            }
         } else if allowed.contains(&op.as_str()) && orient::MOVED.contains(&op.as_str()) {
             let record = shared.context.record.clone();
             let here = granted
@@ -340,6 +356,11 @@ pub(super) async fn answer(
                     .identity
                     .as_ref()
                     .and_then(|identity| identity.participant.clone()),
+                execution: granted
+                    .grant()
+                    .identity
+                    .as_ref()
+                    .and_then(|identity| identity.instance.clone()),
             };
             let patience = shared.flights.lanes().read_patience(super::lanes::Lane::Agent);
             let read = tokio::task::spawn_blocking(move || {
@@ -397,6 +418,81 @@ pub(super) async fn answer(
         writes,
     )
     .await
+}
+
+/// `orient` of the whole Brain. What the caller may do is answered under the authority in force:
+/// a dispatched run's is read from the record (`web._authority_now`), any other grant's is the
+/// grant's own.
+async fn whole_orientation(
+    granted: &DoorGrant,
+    shared: &Shared,
+) -> Result<(u16, String), &'static str> {
+    let grant = granted.grant();
+    let expectation = grant
+        .identity
+        .as_ref()
+        .and_then(|identity| identity.expectation.clone())
+        .filter(|expectation| !expectation.is_empty())
+        .filter(|_| matches!(grant.scope.as_str(), "organising" | "worker"));
+    // The authority reading is the writers' own, so it is asked of the writer: that job reads and
+    // writes nothing.
+    let writer = match &expectation {
+        Some(_) => Some(shared.writer().ok_or("no writer")?),
+        None => None,
+    };
+    let brain = shared.mirror.brain().to_path_buf();
+    let path = match granted {
+        DoorGrant::Mirrored(held) => held.corpus.clone(),
+        DoorGrant::Native(_) => brain.to_string_lossy().into_owned(),
+    };
+    let scope = grant.scope.clone();
+    let operations = grant.operations.clone();
+    let record = shared.context.record.clone();
+    let patience = shared.flights.lanes().read_patience(super::lanes::Lane::Agent);
+    let read = tokio::task::spawn_blocking(move || {
+        let may = match (writer, expectation) {
+            (Some(writer), Some(expectation)) => {
+                match crate::mars::authority::permitted_now(
+                    &writer,
+                    brain,
+                    scope.clone(),
+                    operations,
+                    expectation,
+                ) {
+                    Ok(may) => may,
+                    Err(error) if writer_busy(&error) => return Err(WRITER_BUSY),
+                    Err(error) => {
+                        say(&format!("orient forwards: {error}"));
+                        return Err("the authority in force could not be read");
+                    }
+                }
+            }
+            _ => rules::permitted(Some(&scope), operations.as_deref()),
+        };
+        let caller = orient::Caller {
+            path,
+            may,
+            session: scope == crate::session_grant::SESSION_SCOPE,
+        };
+        let at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0.0, |since| since.as_secs_f64());
+        Ok(crate::pressure::within(patience, || {
+            orient::read_whole(&*record, &caller, at)
+        }))
+    })
+    .await;
+    match read {
+        Ok(Ok(Read::Body(body))) => Ok((200, String::from_utf8_lossy(&body).into_owned())),
+        Ok(Ok(Read::NotOwned)) => Err("not owned"),
+        Ok(Ok(Read::Unavailable)) => Err("record unreadable"),
+        Ok(Ok(Read::Busy)) => Err(READ_BUSY),
+        Ok(Err(why)) => Err(why),
+        Err(panicked) => {
+            say(&format!("worker read panicked: {panicked}"));
+            Err("not owned")
+        }
+    }
 }
 
 /// A lease op through the M2 writer: one job holds the op key's look, the op and the key's act.
@@ -577,7 +673,7 @@ pub(super) fn writer_busy(error: &mentis_record::write::WriteError) -> bool {
 
 /// A job's reason not to answer: busy if the writer was, else a forward.
 fn forward_or_busy(why: &'static str) -> Door {
-    if why == WRITER_BUSY {
+    if why == WRITER_BUSY || why == READ_BUSY {
         Door::Busy(why)
     } else {
         Door::Forward(why)

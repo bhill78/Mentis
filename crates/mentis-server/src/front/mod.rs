@@ -364,6 +364,13 @@ pub struct Running {
 }
 
 impl Running {
+    /// The table of grants this front admits natively dispatched runs by, for a test that stands
+    /// in for the dispatcher.
+    #[doc(hidden)]
+    pub fn native_grants(&self) -> native_grants::NativeGrants {
+        self.shared.native_grants.clone()
+    }
+
     /// Serve until a planned stop has finished, up to the drain limit. Anything still running past
     /// it is cut when the process ends.
     pub async fn serve(self) {
