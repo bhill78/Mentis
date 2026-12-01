@@ -6,7 +6,10 @@
 
 use std::path::Path;
 
+mod kept;
 pub(crate) mod project;
+
+pub use kept::KeptItems;
 
 use mentis_record::ReadScope;
 use mentis_record::pyjson::{self, Py};

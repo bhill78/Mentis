@@ -70,6 +70,8 @@ pub(crate) struct Item {
     pub(crate) seen: Option<&'static str>,
     /// `_awaits`: what the work it waits on is doing.
     pub(crate) awaits: Option<&'static str>,
+    /// Its last recorded act's time (`last_activity_at`), for the kept model's time window.
+    pub(crate) last_at: Option<f64>,
 }
 
 /// The read's own memory of awaited work's motion, and the chain being followed now.
@@ -864,8 +866,8 @@ impl Ctx {
         item.set("agents", Py::List(agent_names));
         item.set(
             "last_activity_at",
-            match last_at {
-                Some(Py::Float(at)) => Py::str(iso(at)),
+            match &last_at {
+                Some(Py::Float(at)) => Py::str(iso(*at)),
                 _ => Py::None,
             },
         );
@@ -888,7 +890,16 @@ impl Ctx {
         let detached = self.detached(rec, &act.id, now)?;
         item.set("detached", detached);
         self.continued(rec, m, act, &mut item, viewer, observed, depth, now)?;
-        Ok(Item { py: item, seen, awaits })
+        let last_at = match last_at {
+            Some(Py::Float(at)) => Some(at),
+            _ => None,
+        };
+        Ok(Item {
+            py: item,
+            seen,
+            awaits,
+            last_at,
+        })
     }
 
     /// `_continued(ctx, act, item, ...)`: a request the owner continued names its newest

@@ -367,6 +367,21 @@ impl<'s> Source<'_, 's> {
 
 }
 
+/// What a [`Rec`] has read ([`Rec::read_set`]).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ReadSet {
+    /// Every node whose children were read.
+    pub(crate) parents: Vec<String>,
+    /// Those children: (id, Turn, execution).
+    pub(crate) acts: Vec<(String, Option<String>, Option<String>)>,
+    /// Those children whole, for what their details name.
+    pub(crate) details: Vec<Act>,
+    /// Every act read by its id.
+    pub(crate) by_id: Vec<Act>,
+    /// Every entry read, as it is or as it now reads.
+    pub(crate) entries: Vec<String>,
+}
+
 /// A [`Rec`]'s source as a `ReadScope`, for the readers `mentis-ops` and `mentis-rules` share
 /// (`expectation_state` at its full width, presented versions): the transaction's own reads in a
 /// job, the scope's beside the writer.
@@ -489,6 +504,26 @@ impl<'t, 's> Rec<'t, 's> {
             after: None,
             rendered_after: None,
         }
+    }
+
+    /// What this `Rec` has read, by reference: every node whose children it read, those children
+    /// (each with its Turn and execution), every act it read by id, and every entry. What a kept
+    /// projection depends on (`mentis_ops::current_work::items`).
+    pub(crate) fn read_set(&self) -> ReadSet {
+        let mut out = ReadSet::default();
+        for (parent, kids) in &self.children {
+            out.parents.push(parent.clone());
+            for a in kids {
+                out.acts.push((a.id.clone(), a.turn.clone(), a.execution.clone()));
+                out.details.push(a.clone());
+            }
+        }
+        for got in self.acts.values().flatten() {
+            out.by_id.push(got.clone());
+        }
+        out.entries.extend(self.entries.keys().cloned());
+        out.entries.extend(self.now.keys().cloned());
+        out
     }
 
     /// The Brain's root directory.

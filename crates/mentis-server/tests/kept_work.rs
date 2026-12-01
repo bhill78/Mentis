@@ -1,0 +1,170 @@
+//! The kept current work's items (`mentis_ops::current_work` with `work_items::KeptItems`):
+//! brought up from the record's tail after every transition work goes through, in a randomized
+//! order, they are item for item, obligation for obligation and trunk for trunk what a fresh build
+//! of the record then holds, with no rebuild; and at the end every item is byte for byte Python's
+//! `work_overview.project`.
+
+#[path = "../../mentis-rules/tests/support/mod.rs"]
+mod support;
+
+use mentis_ops::current_work::CurrentWork;
+use mentis_record::{Brain, BrainOpener, ReadClass, RecordReader};
+use mentis_server::work_items::KeptItems;
+use serde_json::Value as Json;
+
+const TRANSITIONS: [&str; 23] = [
+    "request",
+    "reply",
+    "run_started",
+    "run_ended",
+    "run_failed",
+    "run_recovered",
+    "claim",
+    "claim_partly",
+    "claim_not_met",
+    "met",
+    "withdrawn",
+    "delegated",
+    "delegated_back",
+    "reassigned",
+    "awaited",
+    "decision",
+    "answered",
+    "form",
+    "form_answered",
+    "continued",
+    "turn_edited",
+    "turn_deleted",
+    "conversation_renamed",
+];
+
+fn side(args: &[&str]) -> String {
+    let script = support::repo_root()
+        .join("crates")
+        .join("mentis-ops")
+        .join("tests")
+        .join("support")
+        .join("current_work_side.py");
+    let done = support::python()
+        .arg(script)
+        .args(args)
+        .output()
+        .expect("Python starts");
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    String::from_utf8(done.stdout).unwrap()
+}
+
+fn order(seed: u64, more: usize) -> Vec<&'static str> {
+    let mut state = seed
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+    let mut next = move || {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 33) as usize
+    };
+    let mut out: Vec<&str> = TRANSITIONS
+        .iter()
+        .chain(TRANSITIONS.iter())
+        .copied()
+        .collect();
+    for i in (1..out.len()).rev() {
+        out.swap(i, next() % (i + 1));
+    }
+    for _ in 0..more {
+        out.push(TRANSITIONS[next() % TRANSITIONS.len()]);
+    }
+    out
+}
+
+fn kept_model(dir: &std::path::Path) -> std::sync::Arc<CurrentWork> {
+    let kept = CurrentWork::new();
+    kept.set_projector(KeptItems::new(dir.to_path_buf()));
+    kept
+}
+
+fn run(seed: u64) {
+    let dir = support::changed_seed(
+        env!("CARGO_TARGET_TMPDIR").as_ref(),
+        &format!("kept-work-{seed}"),
+    );
+    let brain_dir = dir.to_string_lossy().into_owned();
+    let state = dir.with_file_name("work.pickle");
+    let state = state.to_string_lossy().into_owned();
+    let seed_text = seed.to_string();
+    assert_eq!(
+        side(&["step", &brain_dir, &state, &seed_text, "init"]).trim(),
+        "true"
+    );
+    let kept = kept_model(&dir);
+    {
+        let brain = Brain::open(&dir).unwrap();
+        kept.refresh(&brain).unwrap();
+        assert!(kept.with(|m| m.unwrap().items.len()) > 3, "items kept");
+    }
+    let builds = kept.stats().builds;
+    let mut done = Vec::new();
+    for (n, name) in order(seed, 20).into_iter().enumerate() {
+        if side(&["step", &brain_dir, &state, &seed_text, name]).trim() != "true" {
+            continue;
+        }
+        done.push(name);
+        let brain = Brain::open(&dir).unwrap();
+        kept.refresh(&brain).unwrap();
+        let fresh = kept_model(&dir);
+        fresh.refresh(&brain).unwrap();
+        let differ = kept.with(|a| {
+            fresh.with(|b| {
+                let (a, b) = (a.unwrap(), b.unwrap());
+                let mut d = a.obligations.differences(&b.obligations);
+                if !a.trunks.same_as(&b.trunks) {
+                    d.push("trunks".into());
+                }
+                d.extend(a.items.differences(&b.items));
+                d
+            })
+        });
+        assert!(differ.is_empty(), "step {n} {name}: {differ:?}");
+    }
+    assert_eq!(
+        kept.stats().builds,
+        builds,
+        "{:?}",
+        kept.stats().rebuilt_because
+    );
+    done.sort();
+    done.dedup();
+    assert!(done.len() >= TRANSITIONS.len() - 3, "{done:?}");
+
+    // and every kept item is Python's own
+    let said: Json = serde_json::from_str(&side(&["items", &brain_dir])).unwrap();
+    let brain = Brain::open(&dir).unwrap();
+    let _ = brain.read_scope(ReadClass::Background).unwrap();
+    let mut compared = 0;
+    for (trunk, python) in said["items"].as_object().unwrap() {
+        let rust = kept.with(|m| {
+            m.unwrap()
+                .items
+                .get(trunk)
+                .map(|p| p.item.clone().map(|py| py.dumps()))
+        });
+        match rust {
+            Some(Ok(rust)) => {
+                assert_eq!(rust, python.as_str().unwrap(), "{trunk}");
+                compared += 1;
+            }
+            other => panic!("{trunk}: kept as {other:?}"),
+        }
+    }
+    assert!(compared > 3);
+}
+
+#[test]
+fn kept_items_are_a_fresh_build_after_every_transition_and_pythons() {
+    run(5);
+}

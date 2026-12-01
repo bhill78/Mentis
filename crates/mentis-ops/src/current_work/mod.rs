@@ -18,6 +18,7 @@
 //! Built in steps (`m3ops-STATUS.md`): [`obligations`] (every expectation's state, `owed`) first;
 //! the work items (`work_overview.project`) follow on the same cursor.
 
+pub mod items;
 pub mod obligations;
 pub mod owed;
 pub mod tail;
@@ -31,6 +32,7 @@ use std::time::{Duration, Instant};
 use mentis_record::{Position, ReadClass, RecordReader};
 
 use crate::OpError;
+use items::{Items, Projector};
 use obligations::{Asked, Obligations};
 use tail::{CAP, at_or_past, since};
 use trunks::Trunks;
@@ -50,6 +52,8 @@ pub struct Model {
     pub obligations: Obligations,
     /// The work items' trunks (`work_overview._trunks`), in write order.
     pub trunks: Trunks,
+    /// Each trunk's item, where a projector is set ([`CurrentWork::set_projector`]).
+    pub items: Items,
 }
 
 /// What the keeper has done since it started.
@@ -58,6 +62,7 @@ pub struct Stats {
     pub builds: u64,
     pub updates: u64,
     pub obligations: u64,
+    pub projected: u64,
     pub failures: u64,
     pub rebuilt_because: Vec<(String, u64)>,
 }
@@ -94,6 +99,17 @@ pub struct CurrentWork {
     moved: (Mutex<u64>, Condvar),
     kept: AtomicBool,
     stats: Mutex<Stats>,
+    projector: RwLock<Option<Arc<dyn Projector>>>,
+}
+
+/// Trunks projected in one read scope.
+const PROJECT_BATCH: usize = 16;
+
+/// The wall clock, as an act's `at` reads it.
+fn wall() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
 }
 
 fn scope_of(
@@ -105,6 +121,42 @@ fn scope_of(
 impl CurrentWork {
     pub fn new() -> Arc<CurrentWork> {
         Arc::new(CurrentWork::default())
+    }
+
+    /// Keep the work items too, projected by `projector` (the server's). Set before the first
+    /// build; setting it later rebuilds at the next pass.
+    pub fn set_projector(&self, projector: Arc<dyn Projector>) {
+        *self.projector.write().unwrap_or_else(|e| e.into_inner()) = Some(projector);
+        self.broken.store(true, Ordering::Release);
+    }
+
+    fn projector(&self) -> Option<Arc<dyn Projector>> {
+        self.projector
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// These trunks projected, a batch a scope.
+    fn project(
+        &self,
+        reader: &dyn RecordReader,
+        trunks: &[Arc<crate::acts::Act>],
+        now: f64,
+    ) -> Result<Vec<items::Projected>, OpError> {
+        let Some(projector) = self.projector() else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::with_capacity(trunks.len());
+        for chunk in trunks.chunks(PROJECT_BATCH) {
+            let mut scope = scope_of(reader)?;
+            out.extend(projector.project(scope.as_mut(), chunk, now)?);
+        }
+        self.stats
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .projected += out.len() as u64;
+        Ok(out)
     }
 
     pub fn stats(&self) -> Stats {
@@ -134,10 +186,14 @@ impl CurrentWork {
             obligations::build(first.as_mut(), &mut || scope_of(reader))?;
         drop(first);
         let held = obligations.len() as u64;
+        let mut items = Items::default();
+        let every: Vec<Arc<crate::acts::Act>> = trunks.in_order().cloned().collect();
+        items.apply(self.project(reader, &every, wall())?);
         *self.model.write().unwrap_or_else(|e| e.into_inner()) = Some(Model {
             cursor,
             obligations,
             trunks,
+            items,
         });
         let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         stats.rebuilt(why);
@@ -149,7 +205,15 @@ impl CurrentWork {
     fn update(&self, reader: &dyn RecordReader, cursor: Position) -> Result<(), OpError> {
         let mut scope = scope_of(reader)?;
         let now = scope.position();
-        if now == cursor {
+        let clock = wall();
+        // ITEMS WHOSE TIME WINDOW HAS PASSED move with no write (`_window`)
+        let due: Vec<String> = self.with(|model| {
+            model
+                .expect("an update is asked only of a model")
+                .items
+                .due(clock)
+        });
+        if now == cursor && due.is_empty() {
             return Ok(());
         }
         let Some(tail) = since(scope.as_mut(), cursor, CAP)? else {
@@ -182,6 +246,11 @@ impl CurrentWork {
         }
         asked.sort_by_key(|a| a.seq);
         let fetched = Trunks::fetch(scope.as_mut(), &tail)?;
+        // -- the items: what the tail names, placed against what each read --------
+        let refs = match self.projector() {
+            Some(projector) => item_refs(projector.as_ref(), scope.as_mut(), &tail)?,
+            None => Vec::new(),
+        };
         let mut fresh = Vec::with_capacity(asked.len());
         let mut chunks = asked.chunks(obligations::BATCH);
         if let Some(chunk) = chunks.next() {
@@ -193,11 +262,35 @@ impl CurrentWork {
             fresh.extend(obligations::evaluate(more.as_mut(), chunk)?);
         }
         let evaluated = fresh.len() as u64;
+        let (trunks, touched) = self.with(|model| {
+            let model = model.expect("an update is asked only of a model");
+            let mut trunks = model.trunks.clone();
+            let changed = fetched.touched.clone();
+            trunks.after(&tail, fetched);
+            let mut touched: std::collections::HashSet<String> =
+                model.items.reached(refs.iter().map(String::as_str));
+            touched.extend(due.iter().cloned());
+            touched.extend(changed);
+            (trunks, touched)
+        });
+        let mut forget: Vec<String> = Vec::new();
+        let mut again: Vec<Arc<crate::acts::Act>> = Vec::new();
+        for id in &touched {
+            match trunks.get(id) {
+                Some(act) => again.push(act.clone()),
+                None => forget.push(id.clone()),
+            }
+        }
+        let projected = self.project(reader, &again, clock)?;
         {
             let mut held = self.model.write().unwrap_or_else(|e| e.into_inner());
             let model = held.as_mut().expect("an update is asked only of a model");
             model.obligations.apply(fresh);
-            model.trunks.after(&tail, fetched);
+            model.trunks = trunks;
+            for id in &forget {
+                model.items.forget(id);
+            }
+            model.items.apply(projected);
             model.cursor = now;
         }
         let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
@@ -252,6 +345,12 @@ impl CurrentWork {
             if !kept.trunks.same_as(&now.trunks) {
                 differ.push("trunks".into());
             }
+            differ.extend(
+                kept.items
+                    .differences(&now.items)
+                    .into_iter()
+                    .map(|id| format!("item:{id}")),
+            );
             differ
         }))
     }
@@ -347,4 +446,59 @@ impl CurrentWork {
             Some(model) => Ok(read(model)),
         })
     }
+}
+
+/// What a tail names that an item may have read (`_update`'s placing): each entry by its id and
+/// link ends -- a reply also by every Turn above the one it answers, whose reply counts it
+/// changes; a new version or deletion also by the name it changes -- and each act by its parent,
+/// its id, its Turn, its execution, what it is about and the work its detail names; each delivery
+/// by its execution.
+fn item_refs(
+    projector: &dyn Projector,
+    scope: &mut dyn mentis_record::ReadScope,
+    tail: &tail::Tail,
+) -> Result<Vec<String>, OpError> {
+    fn push(r: Option<&str>, out: &mut Vec<String>) {
+        if let Some(r) = r.filter(|r| !r.is_empty()) {
+            out.push(r.to_owned());
+        }
+    }
+    let mut out: Vec<String> = Vec::new();
+    for e in &tail.entries {
+        push(Some(&e.id), &mut out);
+        push(e.from.as_deref(), &mut out);
+        push(e.to.as_deref(), &mut out);
+        let Some(to) = e.to.as_deref().filter(|t| !t.is_empty()) else {
+            continue;
+        };
+        match e.relation.as_deref() {
+            Some("replies-to") => out.extend(projector.thread_above(scope, to)?),
+            Some("supersedes" | "deletes") => {
+                out.extend(projector.thread_above(scope, to)?);
+                out.push(format!("name:{to}"));
+                out.push(format!("name:{}", projector.root_of(scope, to)?));
+            }
+            _ => {}
+        }
+    }
+    for (_, a) in &tail.acts {
+        push(a.caused_by.as_deref(), &mut out);
+        push(Some(&a.id), &mut out);
+        push(a.turn.as_deref(), &mut out);
+        push(a.execution.as_deref(), &mut out);
+        if let Some(about) = a.about().ok().and_then(|about| about.items()) {
+            for item in about {
+                push(item.string().ok().flatten().as_deref(), &mut out);
+            }
+        }
+        if let Ok(detail) = a.detail_object() {
+            for key in ["picked_up_under", "carried_under", "request"] {
+                push(detail.text(key).ok().flatten().as_deref(), &mut out);
+            }
+        }
+    }
+    for (_, execution) in &tail.delivered {
+        push(execution.as_deref(), &mut out);
+    }
+    Ok(out)
 }
