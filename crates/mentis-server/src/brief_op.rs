@@ -274,10 +274,7 @@ fn listed(model: &Model, conversation: &str, observes: bool) -> Option<Vec<Py>> 
         match model.items.get(&act.id) {
             Some(held) if observes || !held.moves => match &held.item {
                 Ok(item) => items.push((position, item.clone())),
-                Err(why) => {
-                    eprintln!("TEMPITEM {why}");
-                    return None;
-                }
+                Err(_) => return None,
             },
             _ => return None,
         }
@@ -612,9 +609,6 @@ pub fn read_brief(
         Ok(value) => Read::Body(value.dumps().into_bytes()),
         Err(error) if crate::pressure::under_pressure(&error) => Read::Busy,
         Err(OpError::Record(_)) => Read::Unavailable,
-        Err(why) => {
-            eprintln!("TEMPWHY {why:?}");
-            Read::NotOwned
-        }
+        Err(_) => Read::NotOwned,
     }
 }

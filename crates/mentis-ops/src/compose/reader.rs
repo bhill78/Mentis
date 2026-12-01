@@ -477,9 +477,40 @@ pub(crate) fn python_str(value: &Py) -> Result<String, OpError> {
         Py::Bool(true) => Ok("True".to_owned()),
         Py::Bool(false) => Ok("False".to_owned()),
         Py::Int(value) | Py::Str(value) => Ok(value.clone()),
-        Py::Float(value) => Ok(crate::pyjson::float_repr(*value)),
-        Py::List(_) | Py::Dict(_) => Err(not_owned("structured words Python has to render")),
+        Py::Float(_) | Py::List(_) | Py::Dict(_) => python_repr(value),
     }
+}
+
+/// `repr(value)`: what `str` says of a list or an object, and of what is inside one.
+fn python_repr(value: &Py) -> Result<String, OpError> {
+    let words = || not_owned("structured words Python has to render");
+    Ok(match value {
+        Py::Str(text) => repr(text).ok_or_else(words)?,
+        Py::Float(value) if value.is_nan() => "nan".to_owned(),
+        Py::Float(value) if value.is_infinite() => {
+            if *value > 0.0 { "inf" } else { "-inf" }.to_owned()
+        }
+        Py::Float(value) => crate::pyjson::float_repr(*value),
+        Py::List(items) => {
+            let said = items
+                .iter()
+                .map(python_repr)
+                .collect::<Result<Vec<_>, _>>()?;
+            format!("[{}]", said.join(", "))
+        }
+        Py::Dict(items) => {
+            let mut said = Vec::with_capacity(items.len());
+            for (key, item) in items {
+                said.push(format!(
+                    "{}: {}",
+                    repr(key).ok_or_else(words)?,
+                    python_repr(item)?
+                ));
+            }
+            format!("{{{}}}", said.join(", "))
+        }
+        Py::None | Py::Bool(_) | Py::Int(_) => python_str(value)?,
+    })
 }
 
 /// `str(value or "").strip()`.

@@ -746,10 +746,7 @@ pub(crate) fn full_states(
             .into_iter()
             .map(|s| (s.expectation.clone(), s))
             .collect()),
-        Err(why) => {
-            eprintln!("TEMPSTATE {why:?}");
-            fwd("an expectation state this does not word")
-        }
+        Err(_) => fwd("an expectation state this does not word"),
     }
 }
 
