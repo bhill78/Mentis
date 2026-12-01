@@ -105,7 +105,7 @@ fn same_as_python(brain: &dyn RecordReader, path: &str, kept: &CurrentWork, why:
 
 /// A reader that says which class each read was asked in.
 struct Classes {
-    inner: Brain,
+    inner: mentis_record::Reader,
     asked: std::sync::Mutex<Vec<ReadClass>>,
 }
 
@@ -124,7 +124,11 @@ impl RecordReader for Classes {
 
 /// THE KEEPER READS IN ITS OWN POOL: a build or an update takes no slot a Magnet, an activation, a
 /// person or an agent reads in (a start-up build is long on a large Brain).
-fn refreshed_in_its_own_class(kept: &CurrentWork, brain: Brain, why: &str) -> Brain {
+fn refreshed_in_its_own_class(
+    kept: &CurrentWork,
+    brain: mentis_record::Reader,
+    why: &str,
+) -> mentis_record::Reader {
     let classes = Classes { inner: brain, asked: Default::default() };
     kept.refresh(&classes).unwrap();
     let asked = classes.asked.into_inner().unwrap();
