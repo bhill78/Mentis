@@ -103,6 +103,36 @@ fn same_as_python(brain: &dyn RecordReader, path: &str, kept: &CurrentWork, why:
     }
 }
 
+/// A reader that says which class each read was asked in.
+struct Classes {
+    inner: Brain,
+    asked: std::sync::Mutex<Vec<ReadClass>>,
+}
+
+impl RecordReader for Classes {
+    fn read_scope(
+        &self,
+        class: ReadClass,
+    ) -> Result<Box<dyn mentis_record::ReadScope>, mentis_record::RecordError> {
+        self.asked.lock().unwrap().push(class);
+        self.inner.read_scope(class)
+    }
+    fn corpus_id(&self) -> &str {
+        self.inner.corpus_id()
+    }
+}
+
+/// THE KEEPER READS IN ITS OWN POOL: a build or an update takes no slot a Magnet, an activation, a
+/// person or an agent reads in (a start-up build is long on a large Brain).
+fn refreshed_in_its_own_class(kept: &CurrentWork, brain: Brain, why: &str) -> Brain {
+    let classes = Classes { inner: brain, asked: Default::default() };
+    kept.refresh(&classes).unwrap();
+    let asked = classes.asked.into_inner().unwrap();
+    assert!(!asked.is_empty(), "{why}: the refresh read nothing");
+    assert!(asked.iter().all(|c| *c == ReadClass::Maintenance), "{why}: {asked:?}");
+    classes.inner
+}
+
 fn run(seed: u64) {
     let dir = support::changed_seed(
         env!("CARGO_TARGET_TMPDIR").as_ref(),
@@ -116,8 +146,7 @@ fn run(seed: u64) {
 
     let kept = CurrentWork::new();
     {
-        let brain = Brain::open(&dir).unwrap();
-        kept.refresh(&brain).unwrap();
+        let brain = refreshed_in_its_own_class(&kept, Brain::open(&dir).unwrap(), "first");
         same_as_python(&brain, &brain_dir, &kept, "first");
     }
     let builds = kept.stats().builds;
@@ -128,8 +157,8 @@ fn run(seed: u64) {
             continue;
         }
         done.push(name);
-        let brain = Brain::open(&dir).unwrap();
-        kept.refresh(&brain).unwrap();
+        let brain =
+            refreshed_in_its_own_class(&kept, Brain::open(&dir).unwrap(), &format!("step {n} {name}"));
         let fresh = CurrentWork::new();
         fresh.refresh(&brain).unwrap();
         let differ = kept.with(|a| {

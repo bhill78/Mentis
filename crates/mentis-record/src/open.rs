@@ -64,11 +64,12 @@ pub const LEDGER_LEAST: usize = 2;
 
 /// Each class's cap on open scopes: the one table of them. Foreground and Agent each take what
 /// `spine/store.py`'s readers keep idle (`_IDLE_READERS`). Only Foreground is exercised in R1.
-pub const READER_CAPS: [(ReadClass, usize); 4] = [
+pub const READER_CAPS: [(ReadClass, usize); 5] = [
     (ReadClass::Foreground, 8),
     (ReadClass::Agent, 8),
     (ReadClass::Background, 2),
     (ReadClass::Connector, 2),
+    (ReadClass::Maintenance, 2),
 ];
 
 /// VM steps between looks at the clock (`contracts/record.md`).
@@ -242,6 +243,7 @@ fn name_of(class: ReadClass) -> &'static str {
         ReadClass::Agent => "agent",
         ReadClass::Background => "background",
         ReadClass::Connector => "connector",
+        ReadClass::Maintenance => "maintenance",
     }
 }
 

@@ -127,7 +127,7 @@ fn wall() -> f64 {
 fn scope_of(
     reader: &dyn RecordReader,
 ) -> Result<Box<dyn mentis_record::ReadScope>, OpError> {
-    Ok(reader.read_scope(ReadClass::Background)?)
+    Ok(reader.read_scope(ReadClass::Maintenance)?)
 }
 
 impl CurrentWork {
