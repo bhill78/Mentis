@@ -43,11 +43,11 @@ Native target shapes, in order (each richer element stays a compat forward until
 3. **Done:** `governed`, `consent`, `follow_up`, `authority` on a spec. Still forwarded
    (mandatory): `execution_mode`, `requires`/`difficulty` and the other stated requirements,
    `repository`, `reach`, `yield_to_review`'s `review_of` inputs; Python's refusal words for an
-   invalid consent; and a consent on a continuation whose work has a run open, which needs the
-   native recheck of live runs (`consent._after_set`, an M4 seam).
+   invalid consent. **Done (2026-12-01):** a consent on a continuation whose work has a run open
+   (`consent._after_set`): see "Live-run recheck" in `M5-agent-post.md`.
 4. **Done:** `ask-mentis` intake, its permission object, and the reply `follow_up_target` hands
-   straight to open work. Still forwarded (mandatory): such a hand-over carrying a Permission Mode
-   (live-run recheck, M4), and `resume_intake` (M4).
+   straight to open work, a hand-over carrying a Permission Mode included (live-run recheck,
+   2026-12-01). `resume_intake` is M4's.
 5. **Done:** `chose` — answers, withdrawals and the resumption a closed form starts
    (`agent_post_chose.rs`, on the native claim), answers to a run's permission question, choices
    about findings with what they start, and answers to recorded empty-run questions
@@ -260,7 +260,7 @@ report", head `38ebeec1`).
 1. **Mostly done** — posting through `/fluid/api/posts` (§1.1 items 1-5: record-only, requests,
    replies, permissions, unaddressed requests and their hand-over, choices). Behind
    `MENTIS_RUST_WRITES` family `posting` while Python is attached. Left: §1.1's residual forwards
-   (a continuation's consent with a run open).
+   (none of the posting door's own).
 2. **Mostly done** — Turn, thread, linked, response and whole-Conversation reads of every ordinary
    shape (§2). Left: the window's topic+thread/ids.
 3. **Done** — `brief` and `recall` (§3).

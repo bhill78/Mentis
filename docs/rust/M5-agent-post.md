@@ -33,9 +33,7 @@ Workflow selections).
 
 Still forwarded: top-level `governed` and `requires`, a spec's `requires`,
 `execution_mode`, `continues`, `repository`, `reach`, a consent Python refuses in words (unknown
-mode or category, a workspace that is missing or protected), a consent stated on a continuation
-whose work has a run open (Python rechecks live runs after the commit; that recheck is not native
-yet), `governed` material that isn't standing directive material, the stated requirement fields (`solution`,
+mode or category, a workspace that is missing or protected), `governed` material that isn't standing directive material, the stated requirement fields (`solution`,
 `reasoning`, `relation`, `difficulty`, …), artifact/reference/anchor parts, a reply to deleted
 material or to something that isn't a Turn, a later version of a Conversation, an author or
 addressee who is not a current Participant, a Topic of another Conversation, conflicting Magnet
@@ -93,8 +91,7 @@ A reply the record hands straight to one piece of open work (`follow_up_target`)
 it instead (`attach_at_posting`: `follow-up-attached`, the request met as carried under it) and
 that work resumed through the native claim, or left to be shown to its run.
 
-Forwarded: such a hand-over carrying a Permission Mode (live runs are rechecked against it), specs
-beside an unaddressed request, top-level `requires`.
+Forwarded: specs beside an unaddressed request, top-level `requires`.
 
 ## What a reply adds
 
@@ -120,9 +117,31 @@ continuation); `consent` is judged by `mentis_ops::consent::stated` with the pro
 and "ask" is recorded as said; `governed` is recorded as named, `[]` included, and only silence
 carries the continued Workflow.
 
-Python's post-commit recheck of live runs (`consent._after_set`) has work only when a
-continuation states a consent (forwarded while a run is open) or an authority, which the door
-reads from the record on every operation.
+## Live-run recheck (`consent._after_set`)
+
+Python rechecks the live runs of work after a continuation, or a follow-up handed to open work,
+states a Permission Mode. Natively two things answer for it, and nothing widens a run beyond what
+the consent says:
+
+- A run holding compiled permission rules (`mars/stale.rs`) reads its consent after every commit,
+  whoever wrote it, and is stopped and restarted fresh when what its rules allowed is no longer
+  allowed.
+- A question waiting for the owner (`mars/permissions.rs`, `LivePolicy::wait_deciding`) decides
+  its request again when `consent_changed()` moves (called inside the writer job of a post that
+  states a consent, and of a follow-up whose request carries one, so the commit wakes the wait):
+  under the consent then in force, as a new request would be (`decide_under`). Allowed or refused,
+  the question is closed as `consent-changed` in the same writer job that read the consent (an
+  owner's answer or a further change that landed first stands), and the run is answered with that
+  authority (`operation-answered`, `by: all|task|tool|deny|...`). Still to be asked, it keeps
+  waiting. `tests/native_permissions.rs`: Approve all allows, Never wait refuses, a mode that
+  still asks leaves the owner's own answer the one the run gets; `tests/agent_post.rs` holds the
+  posts themselves against Python (`p25`, `p26`, `a26`).
+
+Not native: the owner's own route, `POST /api/runs/<id>/consent` (Python's; it would call the
+same `consent_changed()` after its `consent-set`), and a wait whose run is stopped or ended
+retires only at its timeout (Python also retires on `run-stopped`/`run-ended`).
+
+The authority a post grants is read from the record on every operation.
 
 **Corrected on the way:** native completion read a question as open until a `decision-answered`,
 `expectation-met` or withdrawal act named it. Python also counts a plain reply from whoever was
