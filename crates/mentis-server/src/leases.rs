@@ -177,8 +177,21 @@ fn text_of(v: Option<&Py>) -> Option<String> {
     v.and_then(Py::as_str).map(str::to_owned)
 }
 
-/// The leases not yet released, renewed or expired: the projection over the window.
+/// The leases not yet released, renewed or expired: the projection over the window, sorted as
+/// `live` sorts them.
 fn leases(r: &mut dyn Reads, now: f64) -> Result<Result<Vec<Lease>, Forward>, WriteError> {
+    let mut held = match projection(r, now)? {
+        Ok(held) => held,
+        Err(f) => return Ok(Err(f)),
+    };
+    // Python's dict keeps the first claim's place; `sorted(..., key=since)` is stable on it.
+    held.sort_by(|a, b| a.since.total_cmp(&b.since));
+    Ok(Ok(held))
+}
+
+/// `_Projection.refresh().values()`: the leases not yet released, renewed or expired, in the
+/// dict's order (each claim's place in the record).
+fn projection(r: &mut dyn Reads, now: f64) -> Result<Result<Vec<Lease>, Forward>, WriteError> {
     const LEASE_ACTS: &str = "SELECT id, at, actor, act, execution, about, detail FROM operational \
          WHERE act IN ('resource-claimed', 'resource-released') AND seq >= ?1 ORDER BY seq";
     let start = window_start(r, now - TTL_MAX as f64 - CLOCK_SLACK)?;
@@ -245,9 +258,63 @@ fn leases(r: &mut dyn Reads, now: f64) -> Result<Result<Vec<Lease>, Forward>, Wr
         return Ok(Err(Forward("a lease act this can't read")));
     }
     held.retain(|l| l.expires > now);
-    // Python's dict keeps the first claim's place; `sorted(..., key=since)` is stable on it.
-    held.sort_by(|a, b| a.since.total_cmp(&b.since));
     Ok(Ok(held))
+}
+
+/// `leases.end_session(cv, execution)`, inside the job that records the session's end: one
+/// `resource-released` of every lease the session `execution` holds outside a run, or nothing.
+/// The leases it ended. A lease act this can't read releases nothing, as Python's hook, which never
+/// raises, releases nothing then; such a lease still stops holding, because the session's end is
+/// recorded (`holds`).
+pub fn end_session(
+    tx: &mut Txn<'_>,
+    execution: &str,
+    now: f64,
+    new_id: &mut dyn FnMut() -> String,
+) -> Result<Vec<String>, WriteError> {
+    if execution.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Ok(view) = projection(tx, now)? else {
+        return Ok(Vec::new());
+    };
+    let mine: Vec<Lease> = view
+        .into_iter()
+        .filter(|l| {
+            l.execution.as_deref() == Some(execution) && l.run.as_deref().is_none_or(str::is_empty)
+        })
+        .collect();
+    let Some(first) = mine.first() else {
+        return Ok(Vec::new());
+    };
+    let ids: Vec<String> = mine.iter().map(|l| l.lease.clone()).collect();
+    let resources = mine
+        .iter()
+        .map(|l| {
+            pyjson::dict([
+                ("kind", Py::opt_str(l.kind.as_deref())),
+                ("name", Py::opt_str(l.key.as_deref())),
+            ])
+        })
+        .collect();
+    tx.append_act(&ActRecord {
+        id: new_id(),
+        at: now,
+        actor: first.participant.clone(),
+        act: RELEASED.into(),
+        conversation: None,
+        turn: None,
+        execution: Some(execution.to_owned()),
+        runtime: None,
+        because: Some("the holder's session ended".into()),
+        caused_by: None,
+        about: Some(Py::List(ids.iter().map(Py::str).collect())),
+        detail: Some(pyjson::dict([
+            ("reason", Py::str("session-ended")),
+            ("resources", Py::List(resources)),
+        ])),
+    })?;
+    Ok(ids)
 }
 
 /// A run's end, by the run it was caused by.

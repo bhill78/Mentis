@@ -912,7 +912,7 @@ fn native_handoff_binds_an_usable_participant_default_in_the_start_transaction()
         ],
         capacity: json!({
             "codex": {"state": "available"},
-            "claude": {"state": "exhausted"}
+            "claude": {"windows": [{"label": "five_hour", "usedFraction": 1.0}]}
         }),
         backends_error: None,
         capacity_error: None,
@@ -1007,6 +1007,34 @@ fn native_handoff_matches_python_quota_holds_and_avoids_a_held_runtime() {
     );
     assert!(!plan.iter().any(|line| line == "SCAN a"), "{plan:?}");
 
+    // A model's hold on a runtime that names no default matches whatever would run there
+    // (`_hold_on`), so with both runtimes held nothing is chosen, in the words the record
+    // classifies as quota.
+    let unnamed = NodeOffer {
+        node: LOCAL.into(),
+        generation: 22,
+        facts: None,
+        backends: vec![
+            json!({"id": "claude", "available": true}),
+            json!({"id": "codex", "available": true}),
+        ],
+        capacity: json!({}),
+        backends_error: None,
+        capacity_error: None,
+    };
+    let refused = mentis_server::mars::selection::select(
+        &[unnamed],
+        &mentis_server::mars::selection::Request {
+            holds: authored.quota_holds.clone(),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        refused.starts_with("every eligible runtime is exhausted: "),
+        "{refused}"
+    );
+
     let grants = NativeGrants::default();
     let offer = NodeOffer {
         node: LOCAL.into(),
@@ -1014,7 +1042,8 @@ fn native_handoff_matches_python_quota_holds_and_avoids_a_held_runtime() {
         facts: None,
         backends: vec![
             json!({"id": "claude", "available": true}),
-            json!({"id": "codex", "available": true}),
+            // Its default is not the held model, so its hold leaves it open.
+            json!({"id": "codex", "available": true, "effectiveDefaultModel": "open-model"}),
         ],
         capacity: json!({
             "claude": {"state": "available"},
@@ -1112,6 +1141,7 @@ fn production_handoff_composes_selection_and_start_only_from_the_request() {
         authored,
         prompt,
         dispatch,
+        ..
     } = prepared;
     assert_eq!(authored.work, "Use this exact managed request.");
     assert!(prompt.full.contains("# Magnet request context"));

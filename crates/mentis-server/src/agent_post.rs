@@ -47,7 +47,7 @@ const DESIGNATED_AS: &str = "designated-as";
 const REPLIES_TO: &str = "replies-to";
 const NO_PERSONA: &str = "none";
 
-const PRIOR_KEY: &str = "SELECT id, detail FROM operational INDEXED BY idx_operational_actor \
+pub(crate) const PRIOR_KEY: &str = "SELECT id, detail FROM operational INDEXED BY idx_operational_actor \
     WHERE actor = ?1 AND act = 'operation-keyed' AND json_extract(detail, '$.op') = ?2 ORDER BY seq";
 const CONVERSATION_ENTRY: &str = "SELECT 1 FROM entry WHERE id = ?1 AND family = 'entry' \
     AND def_name = 'conversation' AND link_relation IS NULL LIMIT 1";
@@ -734,7 +734,7 @@ pub(crate) fn fields_with_input(rec: &mut Rec<'_, '_>, kind: &str, input: &str) 
 
 /// `requirements_of(delivered_in_full(governing_ids(...)))`: what the governing material this work
 /// is given in full requires of a runtime, with what its activities' Disciplines require.
-fn material_requirements(
+pub(crate) fn material_requirements(
     rec: &mut Rec<'_, '_>,
     conversation: &str,
     persona: Option<&str>,
@@ -869,13 +869,17 @@ fn judge(
         requires: reqs,
         model: asked_model.map(str::to_owned),
         need,
+        tier: routed
+            .and_then(|routed| routed.get("required_tier"))
+            .and_then(Py::as_str)
+            .map(str::to_owned),
         standing: model::standing(rec.tx)?,
         holds: quota::read(rec.tx, world.now)?,
         auth_holds: auth::read(rec.tx, world.now)?,
         ..selection::Request::default()
     };
-    Ok(match selection::select(offers, &request) {
-        Ok(decision) if decision.preferred_used => Judged::Binds,
+    Ok(match selection::preference_binds(offers, &request) {
+        Ok(true) => Judged::Binds,
         _ => Judged::Declines,
     })
 }

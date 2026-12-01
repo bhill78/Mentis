@@ -7,6 +7,7 @@ same ACP process boundary as production MARS.
 from __future__ import annotations
 
 import asyncio
+import os
 import pathlib
 import sys
 from typing import Any
@@ -21,6 +22,12 @@ from mars_acp_agent import ScriptedAgent  # noqa: E402
 
 
 class NativeDispatchAgent(ScriptedAgent):
+    async def new_session(self, cwd: str, mcp_servers: list[Any] | None = None, **kwargs: Any):
+        # a runtime that cannot be started, as MARS says it (an adapter that fails to spawn)
+        if os.environ.get("MENTIS_STAND_IN_REFUSE_SESSION"):
+            raise acp.RequestError.internal_error({"details": "spawn EFTYPE"})
+        return await super().new_session(cwd, mcp_servers, **kwargs)
+
     async def ext_method(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         if method == "mars/backends":
             return {

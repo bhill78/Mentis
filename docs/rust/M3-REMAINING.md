@@ -21,9 +21,9 @@ Status has three meanings:
 
 | Operation | Baseline status | Rust family or route / remaining ownership work |
 |---|---|---|
-| `orient` | Rust-owned with a Conversation | `orient.rs`; without one it is still Python. |
+| `orient` | Rust-owned | `orient.rs`, with a Conversation and for the whole Brain. |
 | `recall` | Rust read only | `object_worker_reads::MOVED`; scoped native recall. |
-| `work_overview` | Still Python | Compose from the M4 maintained work projection and live state. |
+| `work_overview` | Still Python | No native work projection exists: the answer is Python's kept `CurrentWork` model (`operational/current_work.py`, `work_overview.project`, `work.trunk_status`, `stage.stage_of`), which Rust must own before this op can move. See "`work_overview`: what it needs" below. |
 | `resolve` | Rust read only | `worker_reads::MOVED`. |
 | `history` | Rust read only | `worker_reads::MOVED`. |
 | `find` | Rust read only | `object_worker_reads::MOVED`; native FTS5 route. |
@@ -56,7 +56,7 @@ Status has three meanings:
 | `propose_suitability` | Rust-owned | `ladder_writes`. |
 | `record_verdict` | Rust-owned | `review_evidence`; M4 review/evidence family over native completion state. |
 | `return_artifact` | Rust-owned | `artifacts`; close the documented reach/encoding compatibility forwards. |
-| `workspace_objects` | Still Python | M4 evidence read over native managed-context/workspace evidence. |
+| `workspace_objects` | Rust-owned (2026-11-30) | `workspace_objects.rs`, behind `artifacts`: a writer job that writes nothing, under the artifact door's reach rules. Forwards an `op_key`, a scope other than `worker` / `organising`, withdrawn authority, a reference to an acquired admission, and a manifest `pyjson` can't hold or that is a link. The keys inside a curated reference are written in the manifest's declared order (Python's order differs between its own processes). Parity `--test workspace_objects`. |
 | `read_artifact` | Rust-owned | `artifacts`; close the documented reach/encoding compatibility forwards. |
 | `open_topic` | Rust-owned | `conversation_writes`. |
 | `open_conversation` | Rust-owned | `conversation_writes`. |
@@ -305,9 +305,10 @@ Progress after the inventory commit:
   exactly a grant, and holds it for that call: it is never stored or mirrored, so a run's end
   revokes it with no second step (`web._handed_grant`). Retire it with the last forwarded
   operation. Tests: `tests/test_native_grant_handover.py`,
-  `crates/mentis-server/tests/native_grant_handover.rs`. A child delegated by a forwarded call
-  is started by Python's hand-off, which does not say it is child work of this run: while the
-  server drains it is held rather than started.
+  `crates/mentis-server/tests/native_grant_handover.rs`. A child delegated by a forwarded call is started by Python's hand-off (`/private/dispatch`),
+  which names no parent: while the server drains, the front reads from the record what makes it
+  child work, as `_necessary_while_draining` does (`mars::drain::handed_over_children`), so an
+  agent's child of a carried run starts and the owner's own request is still held.
 
 - **`record_outcome` offers a finished trunk's findings (2026-11-30).** The outcome that
   finishes work with findings left writes the offer to the owner in its own job
@@ -360,8 +361,37 @@ Progress after the inventory commit:
   asked. Only a text the native reader cannot read forwards. `check_rendering` of a draft that
   asks is still forwarded.
 
-The remaining baseline count is therefore **12 still-Python names** (`delegate` keeps the
-forwarded shapes above).
+- **A Magnet-scoped grant is Python's at the door (2026-11-30, authority defect).** Python's
+  mirror never carries a `magnet:` / `magnet-synthesis:` grant, because what such a run may name
+  is judged per target (`worker._magnet_confined`). Native dispatch mints these grants itself,
+  and the Rust door answered `orient`, `resolve`, `history`, `kinds`, `capabilities`,
+  `check_rendering` and the lease ops for them under the operation set alone: a natively
+  dispatched Magnet run could read any record. The door now forwards every call of such a grant,
+  handed over with it. Test: `tests/magnet_native_door.rs`. **Open:** the confinement is not
+  ported, so with no Python a Magnet run's tool calls are unavailable.
+
+- **`orient` of the whole Brain (2026-11-30).** Native for any admitted worker grant: every
+  Conversation as it now reads with its Turn count, the Participant count, the Kinds in brief
+  (over the native `kinds`), the standing Brain-wide governance and `you_may` under the authority
+  in force, a hand-started session's split by `under`. The authority in force of a dispatched
+  run is read through the writer in a job that writes nothing. Costs what Python's does (it lists
+  every Conversation and counts every Kind); nothing is kept between calls, so `cache` says
+  computed, and no tenfold guard applies to an answer whose size is the Brain's. Parity:
+  `tests/orient_whole.rs`. Fixed with it: native `content_of` left out a field holding `False`
+  or `0`, which Python says.
+
+- **`check_rendering` of a draft that writes a choice (2026-11-30).** It forwarded; the draft
+  is now checked and the run warned of each choice it has written and not asked
+  (`render_check.with_choices`, the dry run's wording), read by the native reader. Forwarded:
+  `syntax`, odd arguments, a NUL, and a draft whose choices only Python reads.
+
+- **A `kinds` read under pressure is no longer forwarded (2026-11-30).** The op turned every
+  record failure into "Python answers", a read out of time or a busy pool included, so a slow
+  `kinds` (and whole-Brain `orient`, which composes it) was handed to Python. Pressure now stays
+  pressure: waited out, then answered busy (owner, 2026-11-29). Other failures forward as before.
+
+The remaining baseline count is therefore **11 still-Python names** (`orient` is now Rust-owned
+in both forms; `delegate` keeps the forwarded shapes above).
 
 ## M4 blockers that are now removed
 
@@ -405,3 +435,23 @@ for a lost response without repeating any record mutation.  Its differential fix
 compares status, response bytes and all affected record rows with Python.  Every query
 is listed in the EXPLAIN-plan test, and a tenfold increase in unrelated history must
 not materially increase the scoped operation's work or latency.
+
+## `work_overview`: what it needs (m3ops, 2026-11-30)
+
+`worker.Surface.work_overview` words nothing itself: it filters Python's one maintained read model and adds
+`threads.owner_replied_later` per shown item. There is no Rust counterpart to compose from.
+
+| Part | Python | Holds |
+|---|---|---|
+| Kept model | `operational/current_work.py` (1,222 lines) | one projection of every trunk, updated from a cursor by what each item read; rebuild, git and time windows; `standing` |
+| One item | `operational/work_overview.py` (1,404) `project`, `_trunks`, `_title` | group, state words, origin link and number, agents, executions, follow-up, generation, claims |
+| State | `operational/work.py` `trunk_status`, `is_trunk` | carrier, children, owed, awaited work, run ends, live observation |
+| Stage | `operational/stage.py` (1,053) | commits, reviews, deployment; **runs `git`** |
+| Runs | `operational/runs.py` `run_state` | recorded end, then what MARS holds now |
+| Beside them | `completion` claim views, `result_destinations.structural`, `detached.operations`, `conversation.owner` | |
+
+Native pieces already there: `mentis_ops::brief::ordinary_outstanding` (m5find: the record-complete ordinary subset,
+no live, stage or rich state), `work_title`, `working_views` (scoped incremental views, `ConversationWork`),
+`resumption::awaited_now`. The same model answers `/api/work`, `/api/owed`, Home's Work and `brief`'s outstanding
+work (`routes.md`, R6), so it is one design and not a worker op. A native answer per call is excluded: unscoped it
+reads all history, which is what the model was built to stop (2026-10-31, M0).

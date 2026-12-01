@@ -200,9 +200,28 @@ pub(crate) fn not_writable(rec: &mut Rec<'_, '_>, conversation: &str) -> R<Optio
 }
 
 /// `cv.version_refusal(conversation)` raised from `say`, as the route answers it: 400, its words,
-/// `kind: Refused`. The root is `corpus.history(eid)[0]`: back along the newest superseding link
-/// of each version.
+/// `kind: Refused`.
 fn a_version(rec: &mut Rec<'_, '_>, conversation: &str) -> R<Option<Answer>> {
+    Ok(version_of(rec, conversation)?.map(|root| Answer {
+        status: 400,
+        body: pyjson::dict([
+            ("error", Py::str(version_words(conversation, &root))),
+            ("kind", Py::str("Refused")),
+        ]),
+    }))
+}
+
+/// `version_refusal`'s words.
+pub(crate) fn version_words(conversation: &str, root: &str) -> String {
+    format!(
+        "{conversation} is a later version of conversation {root} (its name), not a \
+         conversation of its own; name {root} instead"
+    )
+}
+
+/// The Conversation this is a later version of, when it is one: `corpus.history(eid)[0]`, back
+/// along the newest superseding link of each version.
+pub(crate) fn version_of(rec: &mut Rec<'_, '_>, conversation: &str) -> R<Option<String>> {
     let Some(e) = rec.entry(conversation)? else {
         return Ok(None);
     };
@@ -230,19 +249,7 @@ fn a_version(rec: &mut Rec<'_, '_>, conversation: &str) -> R<Option<Answer>> {
             _ => break,
         }
     }
-    Ok(Some(Answer {
-        status: 400,
-        body: pyjson::dict([
-            (
-                "error",
-                Py::str(format!(
-                    "{conversation} is a later version of conversation {root} (its name), not a \
-                     conversation of its own; name {root} instead"
-                )),
-            ),
-            ("kind", Py::str("Refused")),
-        ]),
-    }))
+    Ok(Some(root))
 }
 
 /// The `record_request` branch, and `_operate`'s `rendering` of its Turn.

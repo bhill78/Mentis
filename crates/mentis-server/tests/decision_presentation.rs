@@ -90,7 +90,7 @@ async fn grouped_list_and_inspection_keep_the_python_fallback() {
     let address = upstream.local_addr().unwrap();
     let upstream_task = tokio::spawn(async move {
         let mut requests = Vec::new();
-        while requests.len() < 2 {
+        while requests.is_empty() {
             let (mut stream, _) = upstream.accept().await.unwrap();
             let mut got = vec![];
             loop {
@@ -133,9 +133,11 @@ async fn grouped_list_and_inspection_keep_the_python_fallback() {
     .unwrap();
     let address = running.address;
     let server = tokio::spawn(running.serve());
-    for path in [
-        "/fluid/api/needs-you/items",
-        "/fluid/api/needs-you/about?ids=opr-unknown",
+    // The grouped list is answered here, each question's whole state with it (M5, lane m5ui);
+    // inspecting a request the record can't name still goes to Python.
+    for (path, python) in [
+        ("/fluid/api/needs-you/items", false),
+        ("/fluid/api/needs-you/about?ids=opr-unknown", true),
     ] {
         let mut stream = TcpStream::connect(address).await.unwrap();
         stream
@@ -150,18 +152,30 @@ async fn grouped_list_and_inspection_keep_the_python_fallback() {
             .await
             .unwrap()
             .unwrap();
-        assert!(
+        assert_eq!(
             answer.ends_with(b"{\"from\":\"python\"}"),
-            "{}",
+            python,
+            "{path}: {}",
             String::from_utf8_lossy(&answer)
         );
+        if !python {
+            let text = String::from_utf8_lossy(&answer);
+            let body = &text[text.find("\r\n\r\n").unwrap() + 4..];
+            let items: Value = serde_json::from_str(body).unwrap();
+            assert_eq!(items["key"], "needs-you:items", "{body}");
+            assert_eq!(
+                items["items"][0]["questions"].as_array().map(Vec::len),
+                Some(2),
+                "{body}"
+            );
+        }
     }
     let requests = tokio::time::timeout(Duration::from_secs(10), upstream_task)
         .await
         .unwrap()
         .unwrap();
-    assert!(requests[0].starts_with("GET /fluid/api/needs-you/items "));
-    assert!(requests[1].starts_with("GET /fluid/api/needs-you/about?ids=opr-unknown "));
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert!(requests[0].starts_with("GET /fluid/api/needs-you/about?ids=opr-unknown "));
     server.abort();
     assert!(server.await.unwrap_err().is_cancelled());
 }

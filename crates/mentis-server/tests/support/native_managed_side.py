@@ -139,7 +139,7 @@ def seed(root: str) -> None:
             "ack": "unrestricted-host/v1",
             "selected_by": owner,
         }
-    if mode in {"named-node-local", "named-node-unlinked"}:
+    if mode in {"named-node-local", "named-node-unlinked", "named-node-refused"}:
         # THE REQUEST NAMES ITS EXECUTION NODE AND RUNTIME, recorded exactly as a post records them.
         from mentis.web.dispatch import constraint_of
 
@@ -147,7 +147,7 @@ def seed(root: str) -> None:
             {"runtime": "native-stand-in", "source": "named"},
             supplied_by=owner,
             basis=turn,
-            node="local" if mode == "named-node-local" else "laptop",
+            node="laptop" if mode == "named-node-unlinked" else "local",
         )
     if mode == "non-ascii-need":
         # A REQUEST THAT SAYS WHAT IT NEEDS, recorded as a post records it.

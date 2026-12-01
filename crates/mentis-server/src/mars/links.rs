@@ -159,12 +159,15 @@ pub struct Admitted {
     pub digest: String,
 }
 
+/// What Links last read of the credential: its (time, size), when it was read, and the document.
+type Held = Option<((SystemTime, u64), SystemTime, Value)>;
+
 /// The node link's checks, on one owner credential file.
 #[derive(Debug)]
 pub struct Links {
     credential: PathBuf,
     /// Serializes this process's read-modify-writes, and holds the last read (stamp, data).
-    held: Mutex<Option<((SystemTime, u64), Value)>>,
+    held: Mutex<Held>,
 }
 
 impl Links {
@@ -191,16 +194,18 @@ impl Links {
     }
 
     /// The credential as `owner_auth.Credential.data` accepts it, or why not.
-    fn data(&self, held: &mut Option<((SystemTime, u64), Value)>) -> Result<Value, String> {
+    fn data(&self, held: &mut Held) -> Result<Value, String> {
         let unset = || {
             format!(
                 "no owner credential is set at {}: set it first (python -m mentis.owner_auth set)",
                 self.credential.display()
             )
         };
+        let read_at = SystemTime::now();
         let stamp = self.stamp().ok_or_else(unset)?;
-        if let Some((seen, data)) = held.as_ref()
+        if let Some((seen, at, data)) = held.as_ref()
             && *seen == stamp
+            && crate::front::owner::settled(seen.0, *at)
         {
             return Ok(data.clone());
         }
@@ -212,13 +217,13 @@ impl Links {
         if !accepted {
             return Err(unset());
         }
-        *held = Some((stamp, data.clone()));
+        *held = Some((stamp, read_at, data.clone()));
         Ok(data)
     }
 
     fn write(
         &self,
-        held: &mut Option<((SystemTime, u64), Value)>,
+        held: &mut Held,
         data: &Value,
     ) -> Result<(), String> {
         let text = serde_json::to_string_pretty(data).map_err(|e| e.to_string())?;
@@ -230,7 +235,33 @@ impl Links {
                 .unwrap_or_default(),
             std::process::id()
         ));
-        std::fs::write(&tmp, text).map_err(|e| format!("cannot write the credential: {e}"))?;
+        // OWNER-ONLY, as `owner_auth._write` and `mentis_install::owner_auth` write it: the file
+        // holds the passphrase verifier and every session's digest, and a rename over it would
+        // otherwise give it the temporary file's default mode (0644 under the usual umask:
+        // readable by every local user). A temporary file left from an earlier run keeps its
+        // mode, so the mode is also set (secverify area 3).
+        let written = (|| {
+            use std::io::Write as _;
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = options.open(&tmp)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            }
+            file.write_all(text.as_bytes())?;
+            file.sync_all()
+        })();
+        written.map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("cannot write the credential: {e}")
+        })?;
         std::fs::rename(&tmp, &self.credential).map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
             format!("cannot write the credential: {e}")
@@ -239,7 +270,7 @@ impl Links {
         Ok(())
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<((SystemTime, u64), Value)>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Held> {
         self.held.lock().expect("no panic is held across this")
     }
 
@@ -247,6 +278,8 @@ impl Links {
     /// name, the code's secret). Only the secret's digest is kept.
     pub fn pair(&self, label: &str) -> Result<(String, String), String> {
         let mut held = self.lock();
+        // a rewrite reads the file afresh: what it writes back is the file as it is now
+        *held = None;
         let mut data = self.data(&mut held)?;
         let at = now();
         let node = format!("node-{}", random_hex(6)?);
@@ -284,6 +317,8 @@ impl Links {
             return Err(refused());
         }
         let mut held = self.lock();
+        // a rewrite reads the file afresh: what it writes back is the file as it is now
+        *held = None;
         let mut data = self.data(&mut held)?;
         let at = now();
         let want = digest(CODE_DOMAIN, secret);
@@ -387,6 +422,8 @@ impl Links {
     /// End node `node`'s tokens. How many were ended.
     pub fn revoke(&self, node: &str) -> Result<usize, String> {
         let mut held = self.lock();
+        // a rewrite reads the file afresh: what it writes back is the file as it is now
+        *held = None;
         let mut data = self.data(&mut held)?;
         let Some(Value::Array(sessions)) = data.get_mut("sessions") else {
             return Ok(0);
@@ -458,6 +495,65 @@ mod tests {
             !text.contains(&python_digest),
             "never an owner session's digest"
         );
+    }
+
+    /// SECVERIFY (area 3): pairing, redeeming and revoking rewrite the owner credential, which
+    /// holds the passphrase verifier and every session digest. It stays readable by its owner
+    /// alone, as Python's `owner_auth._write` keeps it, even over a stale world-readable
+    /// temporary file of the same name.
+    #[cfg(unix)]
+    #[test]
+    fn the_rewritten_credential_stays_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let links = credential("owner-only");
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        std::fs::set_permissions(links.credential(), std::fs::Permissions::from_mode(0o600)).unwrap();
+        let stale = links.credential().with_file_name(format!(
+            "{}.{}.tmp",
+            links.credential().file_name().unwrap().to_string_lossy(),
+            std::process::id()
+        ));
+        std::fs::write(&stale, "{}").unwrap();
+        std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let (node, secret) = links.pair("devbox").unwrap();
+        assert_eq!(mode(links.credential()), 0o600, "after pair");
+        links.redeem(&secret).unwrap();
+        assert_eq!(mode(links.credential()), 0o600, "after redeem");
+        links.revoke(&node).unwrap();
+        assert_eq!(mode(links.credential()), 0o600, "after revoke");
+    }
+
+    /// SECVERIFY (area 4): Links followed the file by (mtime, size) alone and wrote back what it
+    /// held. An owner session ended by another writer (Python's console, the front's logout) in
+    /// the same timestamp tick as Links' last read, at the same size, was restored by the next
+    /// pairing: the revoked session lived again.
+    #[test]
+    fn a_pairing_never_restores_a_session_another_writer_ended() {
+        let links = credential("racy");
+        let with = |digest: &str| {
+            format!(
+                r#"{{"format": 1, "install": "abc", "mode": "trusted-local", "sessions": [{{"sha256": "{digest}", "kind": "cookie", "expires": 4000000000.0}}]}}"#
+            )
+        };
+        let (ended, begun) = ("e".repeat(64), "b".repeat(64));
+        std::fs::write(links.credential(), with(&ended)).unwrap();
+        assert!(links.paired().is_empty(), "Links has read the file");
+        let was = std::fs::metadata(links.credential()).unwrap();
+        std::fs::write(links.credential(), with(&begun)).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(links.credential())
+            .unwrap()
+            .set_modified(was.modified().unwrap())
+            .unwrap();
+        assert_eq!(
+            std::fs::metadata(links.credential()).unwrap().len(),
+            was.len()
+        );
+        links.pair("x").unwrap();
+        let text = std::fs::read_to_string(links.credential()).unwrap();
+        assert!(!text.contains(&ended), "the ended session stays ended");
+        assert!(text.contains(&begun), "the other writer's session is kept");
     }
 
     #[test]

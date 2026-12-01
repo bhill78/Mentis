@@ -17,7 +17,7 @@
 use std::collections::HashMap;
 
 use mentis_extract::MAX_CHARS;
-use mentis_record::{READ_SCOPE_LIMIT, ReadClass, ReadScope, RecordReader};
+use mentis_record::{Flow, Param, READ_SCOPE_LIMIT, ReadClass, ReadScope, RecordReader};
 use serde_json::{Map, Value};
 
 use crate::pyjson::{self, Py, dict};
@@ -852,7 +852,18 @@ fn choice_message(kind: &str, options: usize, asked: Option<&str>) -> (String, &
 
 /// `render_check.with_choices` of a posted Turn of one text part: a warning for each choice
 /// written into it, when the run raised no decision (`raised`) or Mentis asked it (`asked`).
-pub fn with_choices(mut report: Py, text: &str, raised: bool, asked: Option<&str>) -> Py {
+pub fn with_choices(report: Py, text: &str, raised: bool, asked: Option<&str>) -> Py {
+    choices_said(report, text, raised, asked, true)
+}
+
+/// `with_choices(..., posted=)`: `posted` false is a dry run, where nothing was delivered.
+fn choices_said(
+    mut report: Py,
+    text: &str,
+    raised: bool,
+    asked: Option<&str>,
+    posted: bool,
+) -> Py {
     let Ok(found) = crate::choices::find(text) else {
         return report;
     };
@@ -892,7 +903,7 @@ pub fn with_choices(mut report: Py, text: &str, raised: bool, asked: Option<&str
         all.extend(problems);
         report.set("problems", Py::List(all));
         report.set("warnings", Py::int(warnings));
-        if let Some(words) = said_as(&report, true) {
+        if let Some(words) = said_as(&report, posted) {
             report.set("note", Py::Str(words));
         }
         return report;
@@ -918,13 +929,22 @@ pub fn with_choices(mut report: Py, text: &str, raised: bool, asked: Option<&str
     report
 }
 
+/// `render_check.raised_decision`: whether the run has asked the owner for a decision.
+const RAISED_DECISION: &str = "SELECT 1 FROM operational WHERE execution = ?1 \
+     AND act = 'decision-requested' LIMIT 1";
+
+/// This module's own reads of the record, for the plan guard.
+pub const STATEMENTS: [&str; 1] = [RAISED_DECISION];
+
 /// `_result`'s `check_rendering` branch, and the door's `with_choices` of it, where neither can say
-/// anything here that this doesn't. `args` is `payload["args"]`.
+/// anything here that this doesn't. `args` is `payload["args"]`; `execution` is the asking grant's,
+/// whose run is warned of a choice written and not asked.
 pub fn check_rendering(
     args: &Map<String, Value>,
     window: &Window,
     record: &dyn RecordReader,
     class: ReadClass,
+    execution: Option<&str>,
 ) -> Result<Py, OpError> {
     let given = |name: &str| match args.get(name) {
         None | Some(Value::Null) => Ok(None),
@@ -950,10 +970,27 @@ pub fn check_rendering(
             "a NUL, which only Python's engine can say what it does with",
         ));
     }
-    if could_hold_a_choice(text) {
-        return Err(python_says("a draft that could hold a written choice"));
+    let report = check_text(text, window, record, class)?;
+    let Some(execution) = execution.filter(|execution| !execution.is_empty()) else {
+        return Ok(report);
+    };
+    // `could_hold_a_choice` is never false where `choices::find` finds one.
+    if !could_hold_a_choice(text) {
+        return Ok(report);
     }
-    check_text(text, window, record, class)
+    let found = crate::choices::find(text)
+        .map_err(|_| python_says("a draft whose written choices only Python reads"))?;
+    if found.is_empty() {
+        return Ok(report);
+    }
+    let mut raised = false;
+    record
+        .read_scope(class)?
+        .query(RAISED_DECISION, &[Param::Text(execution)], &mut |_| {
+            raised = true;
+            Ok(Flow::Stop)
+        })?;
+    Ok(choices_said(report, text, raised, None, false))
 }
 
 #[cfg(test)]

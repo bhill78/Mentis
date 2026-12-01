@@ -40,6 +40,8 @@ import python_side  # noqa: E402
 
 #: The run the door's `with_choices` is told of. It raised no decision.
 INSTANCE = "opr-norunbythisname"
+#: A run that has asked one.
+ASKER = "exe-askedadecision"
 #: The most of a document that is drawn.
 DOC_MAX = fluid_objects.DOC_MAX
 
@@ -532,14 +534,14 @@ def _evidence(cv, query):
     return {"status": 200, "body": json.dumps(value, default=str)}
 
 
-def _worker(surface, corpus, op, args):
-    """`_routes`' `/api/worker`, for a grant whose run raised no decision."""
+def _worker(surface, corpus, op, args, execution=INSTANCE):
+    """`_routes`' `/api/worker`, for a grant of the run `execution`."""
     try:
         value = worker._result(surface, op, dict(args), participant=None, grant={}, scope="brain")
         if op == "check_rendering" and isinstance(value, dict):
             text = args.get("text")
             value = render_check.with_choices(value, [(None, text if isinstance(text, str) else "")],
-                                              corpus, INSTANCE, posted=False)
+                                              corpus, execution, posted=False)
     except Exception as exc:                              # noqa: BLE001
         return {"raises": f"{type(exc).__name__}: {exc}"}
     return {"status": 200, "body": json.dumps(value, default=str)}
@@ -551,6 +553,9 @@ def _quote(text):
 
 def wire(brain):
     corpus, cv = python_side._open(brain)
+    # Written before any case is answered, so every answer is of the record the other side reads.
+    cv.record_act(actor=cv.resolve_participant("@r1-owner"), act="decision-requested",
+                  execution=ASKER)
     surface = worker.Surface(brain, corpus=corpus)
     st = types.SimpleNamespace(corpus=corpus, cv=cv, brain=surface.brain, agents=None)
     w = json.loads((pathlib.Path(brain) / "r5-1-world.json").read_text(encoding="utf-8"))
@@ -734,9 +739,10 @@ def wire(brain):
     route("references", "", "odd limit", "q=word&limit=0", "q=word&limit=-1", "q=word&limit=x",
           "q=word&limit=1.5", "q=word&limit=%D9%A3")
 
-    def asked(op, sort, *many):
+    def asked(op, sort, *many, execution=INSTANCE):
         for args in many:
-            cases.append({"op": op, "args": args, "sort": sort, **_worker(surface, corpus, op, args)})
+            cases.append({"op": op, "args": args, "sort": sort, "execution": execution,
+                          **_worker(surface, corpus, op, args, execution)})
 
     asked("find", "find", *[{"q": q} for q in questions], *[{"q": q, "limit": n} for q in questions
                                                             for n in (1, 2, 3)],
@@ -798,9 +804,11 @@ def wire(brain):
     asked("check_rendering", "forward: a NUL", {"text": "a\0b"})
     asked("check_rendering", "nothing given", {}, {"text": ""}, {"text": None}, {"syntax": ""},
           {"text": "", "syntax": ""}, {"text": None, "syntax": None})
-    # A list that could be a written choice is Python's to read (`choices.find`): one its lead-in
-    # asks for, one followed by the question, one whose items are lettered, a checklist block.
-    asked("check_rendering", "forward: a list", {"text": "pick one:\n1. a\n2. b"},
+    # A written choice the run has not asked is warned of (`choices.find`): one its lead-in asks
+    # for, one followed by the question, one whose items are lettered, a checklist block, and one
+    # in a draft too long to be checked.
+    asked("check_rendering", "a list that asks", {"text": "pick one:\n1. a\n2. b"},
+          {"text": BLOCK.replace("y=value", "y=nothing") + "\n\nPick one:\n- a\n- b"},
           {"text": "Which should I do?\n- this\n- that"},
           {"text": "- this\n- that\n\nWhich should I do?"},
           {"text": "Here they are.\n- A) this\n- B) that"},
@@ -812,6 +820,10 @@ def wire(brain):
           {"text": "- a\n- b\n\nx" * 3}, {"text": "x" * 400_001 + "\n- a\n- b"},
           {"text": "Done:\n\n1. built it\n2. tested it\n\nI picked the fast path and decided to keep it."},
           {"text": "Which one?\nIt was this:\n* a\n* b"})
+    # A run that has asked a decision is not warned.
+    asked("check_rendering", "a run that asked", {"text": "pick one:\n1. a\n2. b"},
+          execution=ASKER)
+    asked("check_rendering", "a list that asks", {"text": "pick one:\n1. a\n2. b"}, execution="")
     asked("check_rendering", "forward: syntax", {"syntax": "chart"}, {"syntax": "all"}, {"syntax": "nothing"})
     asked("check_rendering", "forward: odd", {"text": 5}, {"text": 0}, {"text": ["x"]}, {"text": True},
           {"syntax": 5}, {"syntax": 0}, {"text": "", "syntax": 1})
@@ -877,6 +889,7 @@ def sample(brain, seed="5"):
         said = worker.Surface._turn_line(surface, surface._entry(post))
         args = {"text": said}
         cases.append({"op": "check_rendering", "args": args, "sort": "a post's words",
+                      "execution": INSTANCE,
                       **timed(lambda: _worker(surface, corpus, "check_rendering", args))})
 
     # The record half of `find`: the same `Surface.find`, with what R5.2 answers taken off.

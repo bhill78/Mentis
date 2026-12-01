@@ -24,6 +24,7 @@ pub mod latency;
 mod oidc;
 pub mod owner;
 mod owner_http;
+mod participants;
 pub mod perspective;
 mod perspective_grounded;
 mod perspective_evidence;
@@ -32,6 +33,7 @@ mod probe;
 mod session_door;
 pub mod snapshot;
 pub mod source;
+mod governance;
 pub mod tail;
 pub mod write_door;
 mod dispatch;
@@ -364,6 +366,13 @@ pub struct Running {
 }
 
 impl Running {
+    /// The table of grants this front admits natively dispatched runs by, for a test that stands
+    /// in for the dispatcher.
+    #[doc(hidden)]
+    pub fn native_grants(&self) -> native_grants::NativeGrants {
+        self.shared.native_grants.clone()
+    }
+
     /// Serve until a planned stop has finished, up to the drain limit. Anything still running past
     /// it is cut when the process ends.
     pub async fn serve(self) {
@@ -594,6 +603,7 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         table,
         context: Arc::new(Context {
             dist: config.dist,
+            brain: config.brain.clone(),
             snapshots: Arc::new(snapshots),
             record,
             window,

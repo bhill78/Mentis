@@ -1695,6 +1695,7 @@ fn rust_answer(w: &Writer, window: &Arc<Window>, s: &Value) -> Value {
             bundle: &bundle,
             report_at: s["answers_at"].as_str(),
             token: &token,
+            offers: None,
         };
         let args = pyjson::loads(&s["args"].to_string()).unwrap();
         let g = grant_of(&s["grant"]);
@@ -2974,27 +2975,35 @@ fn concurrent_summons_of_one_key_are_recorded_once() {
 }
 
 /// An open challenge to material that could govern work (here the Persona): which of it a
-/// session's brief supplies is composition's (Python's), so the learning hook's `_contested` is
-/// Python's to answer. (A challenge to a post is native: `ch1` in the parity script.)
+/// session's brief supplies is the composition's, now native (`learning::brief_governance`), so
+/// the learning hook's `_contested` is answered as Python answers it -- the same answer and the
+/// same rows. (A challenge to a post is native too: `ch1` in the parity script.)
 #[test]
-fn an_open_challenge_leaves_the_outcome_to_python() {
+fn an_open_challenge_to_governing_material_is_read_as_python_reads_it() {
     let (base, ids) = seeded_with("disputed", &["disputed"]);
+    let python_copy = base.with_file_name("disputed-python");
+    copy(&base, &python_copy);
     let cli = session_grant(&ids, "S-99999999-iiii", Some("devbox"));
-    let before = rows(&base);
-    let w = window(&base);
-    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
     let step = json!({"grant": cli, "op": "record_outcome",
         "args": {"expectation": ids["s_close"], "result": "done", "outcome": "closed",
                  "op_key": "d1"},
         "at": T0, "ids": (0..20).map(|n| format!("d-{n}")).collect::<Vec<_>>()});
+    let file = base.with_file_name("disputed-steps.json");
+    std::fs::write(&file, Value::from(vec![step.clone()]).to_string()).unwrap();
+    let python_says: Vec<Value> = serde_json::from_str(&side(&[
+        "run",
+        python_copy.to_str().unwrap(),
+        file.to_str().unwrap(),
+    ]))
+    .unwrap();
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
     let got = rust_answer(&writer, &w, &step);
     drop(writer);
     task.join();
-    assert!(
-        got["forwarded"].as_str().is_some_and(|f| f.contains("challenge")),
-        "{got}"
-    );
-    assert_eq!(rows(&base), before, "nothing written");
+    assert!(got.get("forwarded").is_none(), "{got}");
+    assert_eq!(got, python_says[0]);
+    same_rows(&python_copy, &base);
 }
 
 #[test]
@@ -3017,7 +3026,6 @@ fn what_rust_forwards_it_leaves_unwritten() {
             json!({"work": "why", "because": 7, "op_key": "f5"}),
         ),
         (plain.clone(), json!({"work": "a NUL \u{0} here", "op_key": "f6"})),
-        (magnet, json!({"work": "magnet", "op_key": "f7"})),
     ];
     let mut cases: Vec<(Value, Value)> = cases.into_iter().collect();
     let r = |k: &str| answering(&ids, k);
@@ -3191,6 +3199,15 @@ fn what_rust_forwards_it_leaves_unwritten() {
         assert!(got.get("forwarded").is_some(), "case {i} forwards: {got}");
         println!("case {i}: {}", got["forwarded"]);
     }
+    // A Magnet-scoped grant's exchange write is confined in the job first (`magnet_scope`): an id
+    // that is no Magnet confirms no scope, so it is refused in Python's words at `place`, with
+    // nothing written (`tests/magnet_writes.rs` holds the confinement to Python's step by step).
+    let step = json!({"grant": magnet, "op": "record_discovered_work",
+                      "args": {"work": "magnet", "op_key": "f7"}, "at": T0,
+                      "ids": (0..20).map(|n| format!("fm-{n}")).collect::<Vec<_>>()});
+    let got = rust_answer(&writer, &w, &step);
+    assert_eq!(got["status"], json!(403), "{got}");
+    assert_eq!(got["body"]["refusal"]["boundary"], json!("place"), "{got}");
     drop(writer);
     task.join();
     assert_eq!(rows(&base), before, "nothing written");
@@ -3414,10 +3431,10 @@ fn what_delegate_forwards_it_leaves_unwritten() {
         (g.clone(), to(json!({"expectation": s("t_free")}))),
         (g.clone(), to(json!({"execution_mode": "sandboxed"}))),
         (g.clone(), to(json!({"artifacts": "adm-000000000001"}))),
+        // A named runtime asks the door for the catalogues first (`NEEDS_OFFERS`), with nothing
+        // written; with them it is answered natively. A named model or effort, and their bases,
+        // are answered natively: `tests/delegate_runtime.rs`.
         (g.clone(), to(json!({"runtime": "claude"}))),
-        (g.clone(), to(json!({"model": "opus"}))),
-        (g.clone(), to(json!({"effort": "high"}))),
-        (g.clone(), to(json!({"constraint_basis": s("c1")}))),
         (g.clone(), to(json!({"topics": "ent-000000000000"}))),
         (g.clone(), to(json!({"topics": [7]}))),
         (g.clone(), to(json!({"participant": ["a"]}))),
@@ -3724,4 +3741,115 @@ fn concurrent_resumptions_of_one_intake_request_assign_it_once() {
         .filter(|r| r.contains("\"expectation-assigned\"") && r.contains(&s("in_open")))
         .count();
     assert_eq!(assigned, 1, "assigned once");
+}
+
+/// SECVERIFY (area 2, authority at the native door). `propose_material` is an organising
+/// operation (`ORGANISES`): Python's door holds a run to the authority IN FORCE
+/// (`_authority_now`) before `permitted`, so a run minted with it, whose request the owner has
+/// since narrowed (here: a request the record grants no organising authority at all), is
+/// refused. The Rust door took the minted operations and its job read nothing more, so it
+/// wrote the material. It must forward with nothing written, as every other organising op does.
+#[test]
+fn propose_material_is_held_to_the_authority_in_force_not_the_minted_grant() {
+    let (base, ids) = seeded("propose-material-narrowed");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let mut minted = grant(&s("coach"), "E-plain", Some(&s("plain")), &s("c1"));
+    minted["scope"] = json!("organising");
+    minted["operations"] = json!(["propose_material"]);
+    let step = json!({"grant": minted, "op": "propose_material",
+        "args": {"kind": "note", "body": {"text": "kept anyway"}, "op_key": "pm-narrowed"},
+        "at": T0, "ids": (0..20).map(|n| format!("pmn-{n}")).collect::<Vec<_>>()});
+    // Python's door: not admitted.
+    let a = base.with_file_name("python");
+    copy(&base, &a);
+    let file = base.with_file_name("narrowed.json");
+    std::fs::write(&file, Value::from(vec![step.clone()]).to_string()).unwrap();
+    let python_says: Vec<Value> =
+        serde_json::from_str(&side(&["run", a.to_str().unwrap(), file.to_str().unwrap()])).unwrap();
+    assert_eq!(python_says, vec![json!({"status": "not admitted"})]);
+    // The Rust job: forwards, nothing written.
+    let before = rows(&base);
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let got = rust_answer(&writer, &w, &step);
+    drop(writer);
+    task.join();
+    assert!(got.get("forwarded").is_some(), "forwards: {got}");
+    assert_eq!(rows(&base), before, "nothing written");
+    // And the door hands it to the job rather than deciding from the minted operations.
+    assert!(turns::admits_in_job("propose_material"));
+}
+
+/// SECVERIFY (area 2, narrowing by what a run was delivered): a dispatched run proposes successors
+/// only to material it was delivered -- by `of` (a revision) or by `replaces` -- so a run can
+/// improve the Discipline it worked under and reach no other (`worker.py`, "ONE GATE FOR BOTH
+/// DOORS"). Python refuses each; the Rust job forwards each and writes nothing; delivered, the
+/// same revision is the job's own.
+#[test]
+fn a_dispatched_run_proposes_no_successor_to_material_it_was_not_delivered() {
+    let (base, ids) = seeded("undelivered-successor");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let c1 = s("c1");
+    let mut material = grant(&s("coach"), "E-plain", Some(&s("plain")), &c1);
+    material["persona"] = json!(s("persona"));
+    let mut n = 0;
+    let mut step = |g: &Value, op: &str, args: Value| {
+        n += 1;
+        json!({"grant": g, "op": op, "args": args, "at": T0 + n as f64,
+               "ids": (0..20).map(|i| format!("ud-{n:02}-{i}")).collect::<Vec<_>>()})
+    };
+    let lesson = step(&material, "record_material", json!({"kind": "lesson",
+        "body": {"text": "warm before measuring"}, "basis": [c1.clone()], "op_key": "ud1"}));
+    let other = step(&material, "record_material", json!({"kind": "lesson",
+        "body": {"text": "warm twice"}, "basis": [c1.clone()], "op_key": "ud2"}));
+    let (first, second) = ("ud-01-0", "ud-02-0");
+    let refused = vec![
+        step(&material, "propose_revision", json!({"of": first,
+            "body": {"text": "warm three times"}, "because": "x", "op_key": "ud3"})),
+        step(&material, "request_adoption", json!({"of": first,
+            "body": {"text": "warm four times"}, "because": "x", "op_key": "ud4"})),
+        step(&material, "request_adoption", json!({"entry": second, "replaces": [first],
+            "because": "x", "op_key": "ud5"})),
+    ];
+    // Python's door refuses each, naming what was not delivered.
+    let a = base.with_file_name("python");
+    copy(&base, &a);
+    let file = base.with_file_name("undelivered.json");
+    let mut all = vec![lesson.clone(), other.clone()];
+    all.extend(refused.iter().cloned());
+    std::fs::write(&file, Value::from(all).to_string()).unwrap();
+    let python_says: Vec<Value> =
+        serde_json::from_str(&side(&["run", a.to_str().unwrap(), file.to_str().unwrap()])).unwrap();
+    for said in &python_says[2..] {
+        assert!(said.to_string().contains("was not delivered to this run"), "{said}");
+    }
+    // The Rust job: the two lessons are its own; each successor to undelivered material forwards
+    // and writes nothing.
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    for made in [&lesson, &other] {
+        let got = rust_answer(&writer, &w, made);
+        assert!(got.get("forwarded").is_none(), "{got}");
+    }
+    drop(writer);
+    task.join();
+    let before = rows(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    for asked in &refused {
+        let got = rust_answer(&writer, &w, asked);
+        assert!(got.get("forwarded").is_some(), "forwards: {got}");
+    }
+    drop(writer);
+    task.join();
+    assert_eq!(rows(&base), before, "nothing written");
+    // Delivered, the same revision is answered natively.
+    let mut delivered = material.clone();
+    delivered["delivered"] = json!([first]);
+    let revision = step(&delivered, "propose_revision", json!({"of": first,
+        "body": {"text": "warm three times"}, "because": "x", "op_key": "ud6"}));
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let got = rust_answer(&writer, &w, &revision);
+    drop(writer);
+    task.join();
+    assert!(got.get("forwarded").is_none(), "delivered, it is the job's: {got}");
 }

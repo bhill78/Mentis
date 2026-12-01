@@ -614,6 +614,7 @@ fn r4_2_routes_answer_a_markerless_overlay_and_mark_only_what_it_changed() {
     let no_dist = brain.with_file_name("no-dist");
     let context = Context {
         dist: no_dist.clone(),
+        brain: brain.to_path_buf(),
         record: Arc::new(reader),
         snapshots: snapshots.clone(),
         window: Arc::new(Window::new(&brain, &no_dist)),
@@ -685,6 +686,7 @@ fn held_live_state_is_answered_from_and_marked_never_forwarded() {
         let no_dist = brain.with_file_name("no-dist");
         Context {
             dist: no_dist.clone(),
+            brain: brain.to_path_buf(),
             record: reader.clone(),
             snapshots,
             window: Arc::new(Window::new(&brain, &no_dist)),
@@ -721,7 +723,12 @@ fn held_live_state_is_answered_from_and_marked_never_forwarded() {
         serde_json::from_slice(&body).unwrap()
     };
     let unrecorded = format!("ids={}", id_of(&built, "unrecorded"));
-    let fresh = ask(&sampled, "decisions", "/fluid/api/decisions", unrecorded.clone());
+    let fresh = ask(
+        &sampled,
+        "decisions",
+        "/fluid/api/decisions",
+        unrecorded.clone(),
+    );
     assert!(fresh.get("live").is_none(), "{fresh}");
     assert_eq!(fresh["expectations"][0]["live_execution"], json!(true));
     let stale = ask(&markerless, "decisions", "/fluid/api/decisions", unrecorded);
@@ -739,6 +746,26 @@ fn held_live_state_is_answered_from_and_marked_never_forwarded() {
         ask(&sampled, route, path, String::new());
         ask(&markerless, route, path, String::new());
     }
+    // Needs You's grouped items carry each question's whole state, live executions and all: what
+    // Python answers with the same runs held, and answered (marked) on held state alone.
+    let items = "/fluid/api/needs-you/items";
+    let mut fresh = ask(&sampled, "needs-you-items", items, String::new());
+    let mut expected = python.ask("needs-you-items", json!({}));
+    assert!(
+        fresh["items"]
+            .as_array()
+            .is_some_and(|items| !items.is_empty()),
+        "something asks the owner: {fresh}"
+    );
+    for value in [&mut fresh, &mut expected] {
+        value.as_object_mut().unwrap().remove("cursor");
+    }
+    assert_eq!(fresh, expected, "Needs You items as Python reads them");
+    let stale = ask(&markerless, "needs-you-items", items, String::new());
+    assert_eq!(
+        stale["items"].as_array().map(Vec::len),
+        fresh["items"].as_array().map(Vec::len)
+    );
 }
 
 /// M0: a full foreground pool is waited out on Rust's own record, not forwarded. Every place in the
@@ -756,6 +783,7 @@ async fn a_busy_record_is_waited_on_and_answered_within_the_budget_not_forwarded
     let no_dist = brain.with_file_name("no-dist");
     let context = Context {
         dist: no_dist.clone(),
+        brain: brain.to_path_buf(),
         record: reader.clone(),
         snapshots: snapshots.clone(),
         window: Arc::new(Window::new(&brain, &no_dist)),

@@ -716,7 +716,8 @@ fn extract_field_sources(detail: &[(String, Py)]) -> Py {
     Py::Dict(Vec::new())
 }
 
-fn is_started(outcome: &NativeOutcome) -> bool {
+/// Python's `RunResult.started`: an agent session opened for this run.
+pub(crate) fn is_started(outcome: &NativeOutcome) -> bool {
     outcome.opened.is_some()
         || outcome.session.as_deref().is_some_and(|s| !s.is_empty())
         || outcome.delivery.state == DeliveryState::Supplied
