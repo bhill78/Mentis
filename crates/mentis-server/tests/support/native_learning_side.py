@@ -92,7 +92,7 @@ def seed(root):
     failing = request("Run the migration.")
     failed(failing, "the runtime crashed: exit 3")
     began = started(failing)
-    failed(failing, "x" * 30 + " the adapter disconnected " + "word " * 120, under=began)
+    failed(failing, "x" * 30 + " the adapter's \"socket\" disconnected \u2014 \u00e9 " + "word " * 120, under=began)
     failed(failing, "stopped by the owner", terminal="cancelled")
     out.append(failing)
     # One failure and an interruption: first of its kind.
@@ -126,7 +126,7 @@ def seed(root):
     # question (ruled out), and a governing-material proposal (context).
     after = request("Ship the release notes.")
     claim(after, "met", "Notes shipped.")
-    extra = request("Also translate the notes.", by=agent, of=helper, caused_by=after)
+    extra = request("Also translate the owner's notes \u2014 na\u00efvely.", by=agent, of=helper, caused_by=after)
     started(extra, by=helper)
     mine = request("And add a changelog link.", by=owner, of=agent, caused_by=after)
     started(mine)

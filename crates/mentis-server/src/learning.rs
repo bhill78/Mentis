@@ -27,11 +27,12 @@ use mentis_record::write::opkeys;
 use mentis_record::write::{WriteError, Writer};
 use mentis_record::{Flow, Param};
 
-use crate::artifacts::{Act, InTxn, R, Rec, Stop, fwd, is_finding, json_col, repr, text_col};
+use crate::artifacts::{Act, InTxn, R, Rec, Stop, fwd, is_finding, json_col, text_col};
 use crate::outcomes::{
     DISPUTES, KIND_VERSIONS, LINK_BODIES_TO, claims_of, clip, entry_ids, expects, own_acts, says,
     strip,
 };
+use crate::resumption::quoted_repr as repr;
 use crate::session_work::{assigned_carrier, discovery, owner_decided, owner_selected};
 use crate::turns::{EXPECTATION, FollowUp, follow_up_for};
 
@@ -350,7 +351,7 @@ fn scope(rec: &mut Rec<'_, '_>, exp: &Act, fired: &mut Vec<Py>, out: &mut Vec<Py
         // `{said!r}`, spelled only where it is said.
         let quoted = || repr(&words);
         if let Some(k) = kind.as_deref().filter(|k| NOT_WORK.contains(k)) {
-            let said = quoted()?;
+            let said = quoted();
             out.push(ruled(
                 S,
                 &child.id,
@@ -361,7 +362,7 @@ fn scope(rec: &mut Rec<'_, '_>, exp: &Act, fired: &mut Vec<Py>, out: &mut Vec<Py
         }
         let started = executed(rec, &child.id, under)?;
         if is_finding(rec, child)? {
-            let said = quoted()?;
+            let said = quoted();
             if started.is_empty() {
                 out.push(ruled(
                     S,
@@ -448,7 +449,7 @@ fn scope(rec: &mut Rec<'_, '_>, exp: &Act, fired: &mut Vec<Py>, out: &mut Vec<Py
         let Some(claim) = met_claims.iter().rev().find(|c| c.seq < child.seq) else {
             continue;
         };
-        let said = quoted()?;
+        let said = quoted();
         if child.actor.as_ref().is_some_and(|a| who.contains(a)) {
             out.push(ruled(
                 S,
@@ -500,7 +501,7 @@ fn scope(rec: &mut Rec<'_, '_>, exp: &Act, fired: &mut Vec<Py>, out: &mut Vec<Py
     }
     for a in rec.children(&exp.id)? {
         if a.is(ASSIGNED) && says(&a, CHANGE)? {
-            let because = repr(&clip(a.because.as_deref().unwrap_or(""), 200))?;
+            let because = repr(&clip(a.because.as_deref().unwrap_or(""), 200));
             out.push(ruled(
                 S,
                 &a.id,
@@ -538,7 +539,7 @@ fn scope(rec: &mut Rec<'_, '_>, exp: &Act, fired: &mut Vec<Py>, out: &mut Vec<Py
             }
         }
         if !procedural.is_empty() {
-            let because = repr(&clip(a.because.as_deref().unwrap_or(""), 200))?;
+            let because = repr(&clip(a.because.as_deref().unwrap_or(""), 200));
             out.push(ruled(
                 S,
                 &a.id,
@@ -990,7 +991,7 @@ fn adopted(rec: &mut Rec<'_, '_>, exp: &Act, fired: &mut Vec<Py>) -> R<()> {
                      already adopted before this ending happened: {}; weigh whether the guidance \
                      reached this work, was followed, or missed this case -- overlap is not proof \
                      it was ignored. {facts_said}",
-                    repr(&said)?
+                    repr(&said)
                 ),
             )
         };
@@ -1345,7 +1346,7 @@ fn failure(rec: &mut Rec<'_, '_>, exp: &Act, fired: &mut Vec<Py>, out: &mut Vec<
         ));
         return Ok(());
     }
-    let said = repr(&clip(latest.because.as_deref().unwrap_or(""), 400))?;
+    let said = repr(&clip(latest.because.as_deref().unwrap_or(""), 400));
     let since = if again {
         format!(" since the evaluation {}", prior.last().expect("again").id)
     } else {
@@ -2154,4 +2155,25 @@ pub(crate) fn after_outcome(
         return fwd("a request the learning hook can't read");
     }
     Ok(consider(rec, expectation, "outcome-recorded", execution, now, new_id)?.answer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_identity_is_spelled_as_json_dumps_spells_it() {
+        // `json.dumps(identity, sort_keys=True)`
+        let identity = texts(&[
+            "\u{e9}".to_owned(),
+            "\u{1f600}".to_owned(),
+            "\u{7f}".to_owned(),
+            "a~\n".to_owned(),
+            "x".to_owned(),
+        ]);
+        assert_eq!(
+            ascii_dump(&identity),
+            r#"["\u00e9", "\ud83d\ude00", "\u007f", "a~\n", "x"]"#
+        );
+    }
 }
