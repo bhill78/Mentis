@@ -25,7 +25,7 @@ Status has three meanings:
 | `recall` | Rust read only | `object_worker_reads::MOVED`; scoped native recall. |
 | `work_overview` | Rust-owned where the kept model words it (m3ops S6); Python otherwise | Its answer is Python's kept `CurrentWork` model (`operational/current_work.py`, `work_overview.project`, `work.trunk_status`, `stage.stage_of`). The Rust model is `mentis_ops::current_work` with `mentis-server::work_items::KeptItems`: obligations, trunks, items (stage and git included), the op, `GET /api/owed` and `GET /api/work` are native (S1-S7). Forwarded: a model not yet built or not current, an item Python words. See "`work_overview`: what it needs" below. |
 | `resolve` | Rust read only | `worker_reads::MOVED`. |
-| `history` | Rust read only | `worker_reads::MOVED`. |
+| `history` | Rust read only | `worker_reads::MOVED`. A Conversation's posts view (the default for a Conversation alone) is native since 2026-12-01 (`mentis_ops::history_posts`). |
 | `find` | Rust read only | `object_worker_reads::MOVED`; native FTS5 route. |
 | `kinds` | Rust read only | `worker_reads::MOVED`. |
 | `check_rendering` | Rust read only | `object_worker_reads::MOVED`. |
@@ -56,7 +56,7 @@ Status has three meanings:
 | `propose_suitability` | Rust-owned | `ladder_writes`. |
 | `record_verdict` | Rust-owned | `review_evidence`; M4 review/evidence family over native completion state. |
 | `return_artifact` | Rust-owned | `artifacts`; close the documented reach/encoding compatibility forwards. |
-| `workspace_objects` | Rust-owned (2026-11-30) | `workspace_objects.rs`, behind `artifacts`: a writer job that writes nothing, under the artifact door's reach rules. Forwards an `op_key`, a scope other than `worker` / `organising`, withdrawn authority, a reference to an acquired admission, and a manifest `pyjson` can't hold or that is a link. The keys inside a curated reference are written in the manifest's declared order (Python's order differs between its own processes). Parity `--test workspace_objects`. |
+| `workspace_objects` | Rust-owned (2026-11-30) | `workspace_objects.rs`, behind `artifacts`: a writer job that writes nothing, under the artifact door's reach rules. Forwards an `op_key`, a scope other than `worker` / `organising`, withdrawn authority, and a manifest `pyjson` can't hold or that is a link. The keys inside a curated reference are written in the manifest's declared order (Python's order differs between its own processes). Parity `--test workspace_objects`. |
 | `read_artifact` | Rust-owned | `artifacts`; close the documented reach/encoding compatibility forwards. |
 | `open_topic` | Rust-owned | `conversation_writes`. |
 | `open_conversation` | Rust-owned | `conversation_writes`. |
@@ -443,7 +443,20 @@ Progress after the inventory commit:
   Turn must be in the Magnet's Conversation, `_anchor_in_scope`), `record_discovered_work`
   (`turns::MAGNET_SERVED`) and `return_artifact` (`artifacts::MAGNET_SERVED`) are confined inside
   their op key, so a resend replays and a refusal records nothing (`tests/magnet_writes.rs`).
-  Still Python's: the source reads and acquired objects (m3src) and `answer` (m5forms).
+  **Complete (2026-12-01):** the Source reads (`why_not`'s outside reads, the owner's per-exchange
+  authorization and its `magnet-outside-source-read` note), acquired objects, an exchange asked on
+  a decision form, a purged artifact's origin and `answer` are native too, so every operation a
+  Magnet run may call is confined and answered here. What still forwards is a shape the ordinary
+  door forwards for any grant. Parity `--test magnet_scope` (every case decided natively, the notes
+  row for row) and `--test magnet_writes`. Fixed with it: the reason recorded on the supply act of
+  a Magnet's own material carried a run of stray spaces.
+
+- **Acquired objects through the artifact rules (2026-12-01).** `artifacts.acquired_reach` is
+  native (`artifacts::acquired_reach`): an acquired image is any grant's to read (the supply act
+  says `acquired-source`, the answer names its collection and key), anything else acquired is
+  refused with a pointer to `read_source`, an offered list leaves those out, a Quick Ask the same,
+  and `workspace_objects` tells a run an acquired reference as Python does. Nothing forwards for
+  being acquired (`respond`, `delegate`'s handed artifacts and `read_artifact` included).
 
 - **`orient` of the whole Brain (2026-11-30).** Native for any admitted worker grant: every
   Conversation as it now reads with its Turn count, the Participant count, the Kinds in brief

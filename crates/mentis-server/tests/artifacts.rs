@@ -244,6 +244,19 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&side_told, "read_artifact", read(&s("styled")));
     step(&side_told, "read_artifact", read(&ret1));
     step(&coach, "read_artifact", read(&s("styled")));
+    // acquired material: an image is any grant's, `read_source`'s own reach; the rest is refused
+    // with why; a Quick Ask's the same
+    let sourced = grant(&s("stranger"), "E-src", Some(&s("sourced")), &c1);
+    for name in [
+        "acq map_png", "acq words_md", "acq paper_pdf", "acq photo_jpg", "acq purged_png",
+        "acq lost_png", "acq huge_png", "acq gone_png", "acq undeclared",
+    ] {
+        step(&bounded, "read_artifact", read(&s(name)));
+        step(&quick, "read_artifact", read(&s(name)));
+        step(&sourced, "read_artifact", read(&s(name)));
+    }
+    // what a refusal says is offered: the image the request was asked with, not the text
+    step(&sourced, "read_artifact", read(&s("asked")));
     out
 }
 
@@ -406,6 +419,7 @@ fn the_rust_door_serves_and_holds_artifacts_as_python_s_door_does() {
         "returned-in-conversation",
         "posted-in-conversation",
         "drawn-on-by-governed",
+        "acquired-source",
     ] {
         assert!(
             reasons.contains_key(r),

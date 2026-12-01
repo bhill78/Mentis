@@ -238,6 +238,7 @@ fn every_moved_read_is_python_s_bytes_or_forwarded() {
         ("history", "page"),
         ("history", "refused"),
         ("history", "set changes"),
+        ("history", "posts"),
         ("owner_decisions", "page"),
         ("owner_decisions", "refused"),
         ("governed", "page"),
@@ -268,5 +269,39 @@ fn the_renderer_says_what_python_s_json_says_of_a_stored_body() {
     assert_eq!(
         python_text(world["odd_body"].as_str().unwrap()).as_deref(),
         world["odd_body_dumped"].as_str()
+    );
+}
+
+/// `history`'s posts view reads one Conversation's Turns and nothing else of the record.
+#[test]
+fn the_posts_view_s_cost_is_independent_of_tenfold_unrelated_history() {
+    let brain = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "history-posts-tenfold");
+    side("change", &brain);
+    let conversation = side("posts-id", &brain).trim().to_owned();
+    let args = serde_json::json!({"conversation": conversation});
+    let run = || {
+        let record = Brain::open(&brain).unwrap();
+        let mut best = Duration::MAX;
+        let mut answer = None;
+        for _ in 0..5 {
+            let started = Instant::now();
+            let got = read("history", args.as_object().unwrap(), &record, 0.0);
+            best = best.min(started.elapsed());
+            let Read::Body(body) = got else {
+                panic!("history: {got:?}");
+            };
+            answer = Some(body);
+        }
+        (String::from_utf8(answer.unwrap()).unwrap(), best)
+    };
+    let (first, small) = run();
+    assert!(first.contains("\"view\": \"posts\"") && first.contains("of one moment"), "{first}");
+    side("grow", &brain);
+    let (again, large) = run();
+    assert_eq!(again, first, "unrelated history cannot change a Conversation's posts");
+    eprintln!("history posts over +2000 unrelated Turns: {small:?} -> {large:?}");
+    assert!(
+        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
     );
 }

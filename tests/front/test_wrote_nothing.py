@@ -112,7 +112,8 @@ FILE_DOORS = {
     "mentis-ops/src/object_reads.rs": (1, "a held file, `artifacts/sha256/<2>/<digest>` by `Window::held_path`, read-only"),
     "mentis-ops/src/render_report.rs": (1, "the bundle's build identity beside `render-check.js` (`Window::beside_bundle`), read-only"),
     "mentis-server/src/artifacts.rs": (
-        8, "held files under the Brain's `artifacts/sha256/` (`Rec::blob_path`): read and digest-checked, "
+        9, "held files under the Brain's `artifacts/sha256/` (`Rec::blob_path`): read and digest-checked; "
+           "an acquired file's first 16 bytes read for its signature (`head_of`, `artifacts._head`); "
            "and a returned artifact's bytes written to a temporary there, hard-linked to its digest's name, "
            "the temporary removed"),
     "mentis-server/src/front/deployed.rs": (

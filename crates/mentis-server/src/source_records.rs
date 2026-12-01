@@ -99,6 +99,20 @@ pub fn declaration(
     Ok(out)
 }
 
+/// The stored detail of a collection's first declaration: `None` for no declaration,
+/// `Some(None)` for one whose detail isn't text.
+pub(crate) fn first_declaration_detail(
+    scope: &mut dyn ReadScope,
+    collection: &str,
+) -> Result<Option<Option<String>>, RecordError> {
+    let mut out = None;
+    scope.query(DECLARATION, &[Param::Text(collection)], &mut |row| {
+        out = Some(text(row, 2)?);
+        Ok(Flow::Stop)
+    })?;
+    Ok(out)
+}
+
 fn strings(value: Option<&Json>) -> Vec<String> {
     value
         .and_then(Json::as_array)

@@ -1,7 +1,7 @@
 //! A Magnet exchange's writes (`scope.EXCHANGE_WRITES` the Turn job answers: `respond`,
-//! `request_decision`, `request_input`, `anchor`, `react`, `record_discovered_work`; and the
-//! artifact job's `return_artifact`) through the Rust door's
-//! job against Python's door, on two copies of one Magnet world built as the Python suite builds it
+//! `request_decision`, `request_input`, `answer`, `anchor`, `react`, `record_discovered_work`;
+//! and the artifact job's `return_artifact` and `read_artifact`, acquired images included, with
+//! the notes of reads the owner authorized) through the Rust door's job against Python's door, on two copies of one Magnet world built as the Python suite builds it
 //! (`support/magnet_scope_side.py`), under conversation, synthesis, unconfirmed and request-less
 //! Magnet grants, naming in-scope and out-of-scope records. Every step the job answers is answered
 //! as Python answers it; a step it forwards is answered by Python on the Rust copy as well, as the
@@ -206,7 +206,8 @@ fn a_magnet_exchange_s_writes_are_python_s_step_for_step() {
                "operations": operations})
     };
     let named = ["own post", "picked post", "asking turn", "other post", "made-up entry",
-                 "other conversation", "batch"];
+                 "other conversation", "batch", "own form", "other form", "configured image",
+                 "opened image", "opened text", "unrelated image"];
     let mut calls: Vec<(String, Value)> = Vec::new();
     for (i, r) in named.iter().enumerate() {
         let r = &refs[*r];
@@ -229,6 +230,11 @@ fn a_magnet_exchange_s_writes_are_python_s_step_for_step() {
         ));
         calls.push(("anchor".into(), json!({"version": r, "type": "version"})));
         calls.push(("respond".into(), json!({"text": format!("see {i}"), "results": [r]})));
+        calls.push((
+            "answer".into(),
+            json!({"post": r, "block": "cutover", "field": "when", "value": format!("at {i}")}),
+        ));
+        calls.push(("read_artifact".into(), json!({"ref": r})));
     }
     // Reactions on an anchor of the Magnet's own Conversation (also spaced), of another, and on
     // an anchor in no Turn: confined by the anchor's Turn, then answered as any grant's.
@@ -249,6 +255,9 @@ fn a_magnet_exchange_s_writes_are_python_s_step_for_step() {
         ("unknown-magnet", json!(["respond"])),
         ("no-request", json!(["respond"])),
         ("conversation", Value::Null),
+        ("authorized", json!(["respond"])),
+        ("authorized-synthesis", json!(["respond"])),
+        ("forged", json!(["respond"])),
     ] {
         let suffix = if operations.is_null() { "-none" } else { "" };
         for (op, args) in &calls {
@@ -328,9 +337,14 @@ fn a_magnet_exchange_s_writes_are_python_s_step_for_step() {
     let refused = tally.get("refused: Magnet scope").copied().unwrap_or(0);
     assert!(written >= 30 && refused >= 40, "{tally:?}");
     for op in ["respond", "record_discovered_work", "anchor", "request_decision", "react",
-               "return_artifact"] {
+               "return_artifact", "answer", "read_artifact"] {
         assert!(tally.contains_key(&format!("{op} written")), "{op}: {tally:?}");
     }
     assert!(tally.get("replayed").copied().unwrap_or(0) >= 1, "{tally:?}");
+    let noted = rr["operational"]
+        .iter()
+        .filter(|row| row.contains("magnet-outside-source-read"))
+        .count();
+    assert!(noted >= 1, "an authorized outside read was noted, by both");
     let _ = std::fs::remove_dir_all(&scratch);
 }

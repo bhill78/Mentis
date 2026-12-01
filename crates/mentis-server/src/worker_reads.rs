@@ -285,19 +285,37 @@ fn history(args: &Map<String, Value>, record: &dyn RecordReader) -> Answered {
             );
         return out.finish();
     }
-    // `view` (Workstream R): a Conversation alone, or `view: "posts"`, is that Conversation's posts,
-    // which no op here reads yet, so Python answers. `view: "acts"` is what this always answered.
+    // `view` (Workstream R): a Conversation alone, or `view: "posts"`, is that Conversation's
+    // posts, newest first. `view: "acts"` is what this always answered.
     let view = text(args, "view")?.map(python::strip).unwrap_or("");
     let filled = |filter: &Option<String>| filter.as_deref().is_some_and(|f| !f.is_empty());
-    if !view.is_empty() && view != "acts" {
-        return Err(Forward::Case);
+    let refused = |why: &str| {
+        let mut out = Dict::new();
+        out.put("refused", Stored::of(&true))
+            .say("asked", "history")
+            .say("why_not", why);
+        out.finish()
+    };
+    if !matches!(view, "" | "acts" | "posts") {
+        let shown = python::repr(view).ok_or(Forward::Case)?;
+        return refused(&format!("`view` is 'posts' or 'acts', not {shown}"));
     }
-    if view.is_empty()
-        && filled(&filters.conversation)
-        && !filled(&filters.turn)
-        && !filled(&filters.participant)
+    if view == "posts"
+        || (view.is_empty()
+            && filled(&filters.conversation)
+            && !filled(&filters.turn)
+            && !filled(&filters.participant))
     {
-        return Err(Forward::Case);
+        let Some(conversation) = filters.conversation.as_deref().filter(|c| !c.is_empty()) else {
+            return refused("posts are read per Conversation: name `conversation`");
+        };
+        let mut scope = record.read_scope(ReadClass::Agent).map_err(OpError::from)?;
+        let posts = mentis_ops::history_posts::history_posts(
+            &mut *scope,
+            conversation,
+            most.unwrap_or(PAGE) as usize,
+        )?;
+        return Ok(posts.dumps().into_bytes());
     }
     let request = asked(filters, Some(most.unwrap_or(PAGE)), None);
     let row = the_row(run(&History, record, &request)?)?;

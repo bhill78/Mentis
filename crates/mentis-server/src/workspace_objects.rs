@@ -13,8 +13,8 @@
 //! this writes them in the order the manifest's types declare.
 //!
 //! Forwards: a call carrying an `op_key`, a scope other than a dispatched run's, authority the owner
-//! has since withdrawn (Python words it), a reference to an acquired (Bulk Source) admission, a
-//! manifest `pyjson` can't hold, a manifest that is a link, and every shape the reach rules forward.
+//! has since withdrawn (Python words it), a manifest `pyjson` can't hold, a manifest that is a
+//! link, and every shape the reach rules forward.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read as _;
@@ -716,8 +716,10 @@ impl<'g> Reach<'g> {
     }
 
     fn artifact(&mut self, rec: &mut Rec<'_, '_>, r: &str) -> R<Option<&'static str>> {
-        if rec.is_bulk(r)? {
-            return fwd("an acquired admission, which the Sources rules reach");
+        // An acquired object is read with `read_source` by whoever holds a grant, though
+        // `reachable` serves only its images.
+        if artifacts::acquired_reach(rec, r)?.is_some() {
+            return Ok(None);
         }
         Ok(artifacts::reachable(rec, self.grant, r)?
             .err()
