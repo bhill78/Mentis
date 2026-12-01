@@ -3,6 +3,7 @@
 
 pub mod agent_post;
 pub mod agent_post_chose;
+pub mod agent_post_decided;
 pub mod agent_post_intake;
 pub mod agent_post_reply;
 pub mod anchors;

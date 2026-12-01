@@ -454,6 +454,7 @@ fn choices(ids: &Value, out: &mut Vec<(Value, Value)>) {
     for (op, author, extra) in steps {
         out.push((note(&c1, &author, op, extra), json!({})));
     }
+    decided(ids, out);
     // An answer that also asks the carrier on.
     let mut asking = reply(
         &c1,
@@ -464,6 +465,69 @@ fn choices(ids: &Value, out: &mut Vec<(Value, Value)>) {
     );
     asking["chose"] = pick("single2", 0);
     out.push((asking, json!({})));
+}
+
+/// Choices about findings, answers about empty runs and a run's permission question.
+fn decided(ids: &Value, out: &mut Vec<(Value, Value)>) {
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let (owner, c1, coach) = (s("owner"), s("c1"), s("coach"));
+    let on = |post: &str, chose: Value| json!({"replies_to": s(post), "chose": chose});
+    let pick = |q: &str, option: i64| json!({"expectation": s(q), "option": option});
+    let each = |q: &str, pairs: &[(&str, &str)]| {
+        let selections: serde_json::Map<String, Value> = pairs
+            .iter()
+            .map(|(finding, choice)| {
+                let finding = if finding.starts_with('f') { s(finding) } else { (*finding).into() };
+                (finding, json!(choice))
+            })
+            .collect();
+        json!({"expectation": s(q), "option": 3, "selections": selections})
+    };
+    let with = |q: &str, option: i64, selections: Value| {
+        json!({"expectation": s(q), "option": option, "selections": selections})
+    };
+    let steps: Vec<(&str, String, Value)> = vec![
+        ("d1", coach.clone(), on("multi_post", pick("multi", 0))),
+        ("d2", owner.clone(), on("multi_post", pick("multi", 9))),
+        ("d3", owner.clone(), on("multi_post", with("multi", 0, json!({"x": "pursue"})))),
+        ("d4", owner.clone(), on("multi_post", pick("multi", 3))),
+        ("d5", owner.clone(), on("multi_post", each("multi", &[("ent-1", "pursue")]))),
+        ("d6", owner.clone(), on("multi_post", each("multi", &[("f1", "later")]))),
+        ("d7", owner.clone(), on("multi_post", with("multi", 3, json!("pursue")))),
+        (
+            "d8",
+            owner.clone(),
+            on("multi_post", each("multi", &[("f2", "dismiss"), ("f1", "pursue")])),
+        ),
+        // The same choice again is answered with the first; another is refused.
+        (
+            "d9",
+            owner.clone(),
+            on("multi_post", each("multi", &[("f1", "pursue"), ("f2", "dismiss")])),
+        ),
+        ("d10", owner.clone(), on("multi_post", pick("multi", 1))),
+        ("d11", owner.clone(), on("overlap_post", pick("overlap", 0))),
+        ("d12", owner.clone(), on("alone_post", pick("alone", 1))),
+        ("d13", owner.clone(), on("taken_back_post",
+            json!({"expectation": s("taken_back"), "withdraw": true}))),
+        ("d14", owner.clone(), on("taken_back_post", pick("taken_back", 0))),
+        // Words alone choose nothing, and a decision with no findings takes no selections.
+        ("d15", owner.clone(), on("overlap_post", json!({"expectation": s("overlap")}))),
+        ("d16", owner.clone(), on("single_post", with("single", 0, json!({})))),
+        // Empty runs: only the person asked starts anything, once.
+        ("d17", coach.clone(), on("empty_post", pick("empty", 0))),
+        ("d18", owner.clone(), on("empty_post", pick("empty", 0))),
+        ("d19", owner.clone(), on("empty_post", pick("empty", 0))),
+        ("d20", owner.clone(), on("parked_post", pick("parked", 1))),
+        ("d21", owner.clone(), on("parked_post", pick("parked", 0))),
+        // A running run's permission question, answered once.
+        ("d22", coach.clone(), on("asking_post", pick("asking_q0", 0))),
+        ("d23", owner.clone(), on("asking_post", pick("asking_q0", 0))),
+        ("d24", owner.clone(), on("asking_post", pick("asking_q0", 1))),
+    ];
+    for (op, author, extra) in steps {
+        out.push((note(&c1, &author, op, extra), json!({})));
+    }
 }
 
 /// The composer's body for a post that only records, `extra` over it.
@@ -1040,6 +1104,11 @@ fn an_agent_post_is_recorded_as_python_s_door_records_it() {
         "decision-answered",
         "asked-back",
         "follow-up-attached",
+        "work-pursued",
+        "work-dismissed",
+        "work-retried",
+        "work-parked",
+        "chosen_in",
         "repository",
         "execution_mode",
         "reach",
@@ -1107,6 +1176,26 @@ fn a_request_nobody_is_designated_to_carry_stays_owed_as_python_records_it() {
         assert_eq!(python_says[0], rust, "{carriers}");
         assert_eq!(rust["answer"]["operation"]["unresolved"], true, "{carriers}: {rust}");
         assert_eq!(rust["dispatch"], json!([]), "{carriers}");
+        // A finding the owner chooses to pursue is carried by the designated carrier, or stays
+        // chosen and unassigned.
+        let mut chosen = note(&s("c1"), &s("owner"), "u2", json!({}));
+        chosen["replies_to"] = json!(s("alone_post"));
+        chosen["chose"] = json!({"expectation": s("alone"), "option": 0});
+        let steps = numbered(vec![(chosen, json!({}))]);
+        std::fs::write(&file, Value::from(steps.clone()).to_string()).unwrap();
+        let python_says: Vec<Value> = serde_json::from_str(&side(&[
+            "run",
+            a.to_str().unwrap(),
+            file.to_str().unwrap(),
+        ]))
+        .unwrap();
+        let (rust, _) = rust_answer(&writer, &b, &steps[0]);
+        assert_eq!(python_says[0], rust, "{carriers}");
+        assert_eq!(
+            rust["answer"]["operation"]["reconsidered"]["started"][0]["assigned"],
+            false,
+            "{carriers}: {rust}"
+        );
         drop(writer);
         task.join();
         same_rows(&a, &b);

@@ -292,6 +292,46 @@ def _earlier_work(cv, corpus, owner, people, c1, c4, review_p):
 
     # Work in another Conversation, answered from here.
     work("away", coach, c4, authority=["coordinate"])
+    # Findings put to the owner (`ask_about_findings`), one already pursued elsewhere, a decision
+    # to withdraw; questions about runs that ended with nothing reported; and a running run's
+    # permission question.
+    _, found_under = work("found", coach)
+
+    def finding(words, why="seen on the way"):
+        turn = say(coach, words)
+        exp = cv.expect(turn, of=None, kind="result", by=coach, because=why,
+                        caused_by=found_under)
+        cv.record_act(actor=coach, act="work-discovered", conversation=c1, turn=turn,
+                      about=[exp], because=why)
+        return exp
+
+    from mentis.operational import ask_about_findings
+    brain = SimpleNamespace(conversations=cv)
+
+    def offer(name, findings):
+        asked = ask_about_findings(
+            brain, findings, conversation=c1, by=coach, owner=owner, caused_by=found_under,
+            originating_turn=out["found_turn"], question="Finished. What about these?")
+        out[name], out[name + "_post"] = asked["expectation"], asked["turn"]
+
+    for name in ("f1", "f2", "f3", "f4", "f5"):
+        out[name] = finding(f"Rename the old flags, part {name}. " * (8 if name == "f2" else 1))
+    offer("multi", [out["f1"], out["f2"]])
+    offer("alone", [out["f3"]])
+    offer("taken_back", [out["f4"]])
+    offer("overlap", [out["f1"], out["f5"]])
+    for name in ("empty", "parked"):
+        _, child = work(name + "_work", coach, detail={
+            "requires": ["call_mentis_tools"], "constraints": {"model": "m-1", "effort": "high"}})
+        run(name + "_work", child, coach, "exe-0000000000000" + ("0d" if name == "empty" else "0e")
+            + "0")
+        asked_on = say(coach, f"{name}: retry or park?", to=[owner])
+        out[name + "_post"] = asked_on
+        out[name] = cv.expect(
+            asked_on, of=owner, kind="decision", by=coach, caused_by=child,
+            detail={"options": [{"label": "retry"}, {"label": "park"}], "recovery": "empty-run",
+                    "retry_of": child, "carrier": coach})
+    form("asking", coach, out["running"], permission=True)
     work("review", checker, detail={"persona": review_p,
                                     "routing": {"review": True, "required_tier": "frontier"}})
     return out

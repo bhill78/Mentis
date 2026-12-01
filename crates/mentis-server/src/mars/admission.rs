@@ -292,6 +292,15 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
             )?);
         }
     }
+    // A finding the owner chose to pursue is first run as any request addressed to nobody is
+    // (`posting.pursue_chosen`): by a runtime that can call Mentis.
+    if children
+        .iter()
+        .any(|act| act.is(ASSIGNED) && act.detail_get("chosen_in").ok().flatten().is_some())
+        && !children.iter().any(|act| act.is("execution-started"))
+    {
+        requires.insert(0, "call_mentis_tools".into());
+    }
     requires.retain(|item| !item.is_empty());
     let mut unique = Vec::new();
     for item in requires {
