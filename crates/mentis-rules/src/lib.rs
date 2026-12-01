@@ -212,6 +212,13 @@ pub struct Line {
     pub deletion: Option<Entry>,
 }
 
+/// `Corpus.history`: the supersession chain through this entry, oldest first. At most
+/// [`STATEMENTS`].
+pub fn history_of(scope: &mut dyn ReadScope, id: &Id) -> Result<Vec<String>, RecordError> {
+    let (_, lines) = load(scope, std::slice::from_ref(id), |_| true)?;
+    Ok(lines.history(&id.0))
+}
+
 /// `objects._lines`: each id the record holds, its line. An entry nothing superseded is its own only
 /// version. At most [`STATEMENTS`].
 pub fn lines_of(scope: &mut dyn ReadScope, ids: &[Id]) -> Result<HashMap<Id, Line>, RecordError> {
