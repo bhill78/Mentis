@@ -590,10 +590,10 @@ fn install_command(args: &[String]) -> Result<u8, Refused> {
 }
 
 fn one_path(args: &[String], flag: &str) -> Result<PathBuf, Refused> {
-    if let [given, path] = args {
-        if given == flag {
-            return Ok(PathBuf::from(path));
-        }
+    if let [given, path] = args
+        && given == flag
+    {
+        return Ok(PathBuf::from(path));
     }
     Err(Refused(format!("this command needs exactly {flag} FILE")))
 }
