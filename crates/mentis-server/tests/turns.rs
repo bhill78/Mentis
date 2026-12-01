@@ -3799,8 +3799,10 @@ fn the_rust_door_binds_approvals_as_python_s_door_does() {
     let mut steps: Vec<Value> = Vec::new();
     let mut step = |g: &Value, op: &str, args: Value| {
         let n = steps.len() + 1;
+        // (A form an approval names is an `opr-` id, as the record mints them.)
+        let kind = if op == "request_decision" { "opr" } else { "id" };
         steps.push(json!({"grant": g, "op": op, "args": args, "at": T0 + n as f64,
-                          "ids": (0..30).map(|i| format!("id-{n:04}-{i}")).collect::<Vec<_>>()}));
+                          "ids": (0..30).map(|i| format!("{kind}-{n:04}-{i}")).collect::<Vec<_>>()}));
         n
     };
     let said = |key: &str, text: &str, result: &str, approval: Value| {
@@ -3823,8 +3825,8 @@ fn the_rust_door_binds_approvals_as_python_s_door_does() {
     step(&r("cm3"), "respond", said("ap3", "Built.", "met", create(vec![one()])));
     // An existing form of this request, its exact question.
     let asked = step(&r("cm4"), "request_decision", one_choice("ap4a"));
-    let form = format!("id-{asked:04}-0");
-    let first = format!("id-{asked:04}-1");
+    let form = format!("opr-{asked:04}-0");
+    let first = format!("opr-{asked:04}-1");
     let existing = |form: &str, questions: Value| {
         json!({"mode": "existing", "form": form, "questions": questions})
     };
@@ -3834,7 +3836,7 @@ fn the_rust_door_binds_approvals_as_python_s_door_does() {
     step(&r("cm5"), "respond", said("ap5", "Built.", "met", existing(&form, json!([first]))));
     let mine = step(&r("cm6"), "request_decision", one_choice("ap6a"));
     step(&r("cm6"), "respond", said("ap6", "Built.", "partly",
-        existing(&format!("id-{mine:04}-0"), json!([format!("id-{mine:04}-1"), first]))));
+        existing(&format!("opr-{mine:04}-0"), json!([format!("opr-{mine:04}-1"), first]))));
     step(&r("cm7"), "respond", said("ap7", "Built.", "met",
         existing("opr-ffffffffffff", json!(["opr-ffffffffffff"]))));
     // Descriptors the route refuses before anything is written.
@@ -3906,8 +3908,13 @@ fn the_rust_door_binds_approvals_as_python_s_door_does() {
         assert!(body(key).get("claim").is_some(), "{key}: {}", body(key));
         assert!(body(key).get("outcome_unclaimed").is_none(), "{key}: {}", body(key));
     }
-    for key in ["ap5", "ap6", "ap7"] {
-        assert_eq!(body(key)["outcome_unclaimed"]["kind"], json!("bad-approval"), "{key}");
+    for (key, code) in [
+        ("ap5", "not_ordinary_form_of_carried_request"),
+        ("ap6", "not_in_named_form"),
+        ("ap7", "not_ordinary_form_of_carried_request"),
+    ] {
+        let refused = &body(key)["outcome_unclaimed"];
+        assert_eq!(refused["problems"][0]["code"], json!(code), "{key}: {refused}");
     }
     assert_eq!(body("ap10")["outcome_unclaimed"]["kind"], json!("bad-approval"));
 }
