@@ -120,7 +120,7 @@ pub fn post(
     .iter()
     .any(|key| has(key));
     let truthy = |key: &str| body.get(key).is_some_and(Py::truthy);
-    let now = consent_of(writer, root, run)?;
+    let now = consent_of(root, writer, run)?;
     let why = match body.get("why") {
         Some(Py::Str(text)) if !text.trim().is_empty() => text.trim().to_owned(),
         Some(Py::Str(_)) | None | Some(Py::None) => "changed from Fluid".to_owned(),
@@ -320,8 +320,8 @@ fn owner_of(writer: &Writer, root: &Path) -> Result<Option<String>, Refused> {
 }
 
 /// `consent.of_run(cv, run)`, as the Rust reader presents it.
-fn consent_of(writer: &Writer, root: &Path, run: &str) -> Result<Py, Refused> {
-    let (run_id, root) = (run.to_owned(), root.to_owned());
+fn consent_of(_root: &Path, writer: &Writer, run: &str) -> Result<Py, Refused> {
+    let run_id = run.to_owned();
     writer
         .run(move |tx| {
             const START: &str = concat!(
@@ -426,7 +426,7 @@ struct Read {
 
 fn read(writer: &Writer, root: &Path, run: &str) -> Result<Read, Refused> {
     let (run_id, root_path) = (run.to_owned(), root.to_owned());
-    let consent = consent_of(writer, root, run)?;
+    let consent = consent_of(root, writer, run)?;
     writer
         .run(move |tx| {
             let mut rec = Rec::new(tx, &root_path);

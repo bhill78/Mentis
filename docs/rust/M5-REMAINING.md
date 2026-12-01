@@ -273,3 +273,18 @@ Completion rule: when this document's mandatory sections are all native (each wi
 EXPLAIN-indexed statements and tenfold guards) and the remaining forwards are exactly the declared
 optional capabilities, M5's Python routes can be retired family by family and the lane claims
 READY FOR INTEGRATION with this document's final state.
+
+## `GET`/`POST /api/runs/<run>/consent` — native (2026-12-01)
+
+`crates/mentis-server/src/run_consent.rs`, wired in `front/dispatch.rs` (POST beside the run stop, GET in
+`front/connection.rs`) while the front dispatches natively (a Python-free core changes a live run's mode).
+Python's answer, byte for the parsed JSON: the run's consent (`consent.of_run`), what enforces it
+(`permissions.enforcement`), how a change reaches the run (`change_effect`), the answered permission questions and the
+run's execution mode report. A POST records `consent-set` acts exactly as `set_task` / `set_research` / `set_run_tools`
+(separately, so a later refusal leaves an earlier act, as Python does) and calls `consent_changed()` inside each writer
+job; `mars/stale.rs` stops and restarts a run whose compiled rules are now too wide. Refusals carry Python's words and
+`kind: "_BadRequest"`. Workspace validation (`consent_value`, protected roots) is `mentis_ops::consent::owner_value`.
+Differences by construction: the run's held workspace (Python's `agents_observe`) is the start act's `workspace`; "halting"
+is read from the record (`execution-restart-asked` with no run end); the questions "waited on" are the run's permission
+forms with no answer recorded when the change came, awaited up to 3 s. Test: `tests/run_consent.rs` (33 requests, answers
+and the `consent-set` rows equal Python's).
