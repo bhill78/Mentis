@@ -16,12 +16,12 @@ use crate::vocabulary::{KindDefinition, Vocabulary};
 use crate::window::reads::{self, text};
 use crate::{OpError, python};
 
-const ENTRIES: &str = "SELECT id,family,def_name,body,link_relation,link_from,link_to,recorded_at,\
-     attributed_to,seq FROM entry WHERE id IN (SELECT value FROM json_each(?1)) ORDER BY seq";
-const LINKS_TO: &str = "SELECT id,link_from,link_to,body,recorded_at,attributed_to FROM entry \
+const ENTRIES: &str = "SELECT id,family,def_name,body,link_relation,link_from,\
+     attributed_to FROM entry WHERE id IN (SELECT value FROM json_each(?1)) ORDER BY seq";
+const LINKS_TO: &str = "SELECT id,link_from,link_to,body,recorded_at FROM entry \
      WHERE link_relation IS NOT NULL AND link_relation = ?1 \
        AND link_to IN (SELECT value FROM json_each(?2)) ORDER BY seq";
-const LINKS_FROM: &str = "SELECT id,link_from,link_to,body,recorded_at,attributed_to FROM entry \
+const LINKS_FROM: &str = "SELECT id,link_from,link_to,body,recorded_at FROM entry \
      WHERE link_relation IS NOT NULL AND link_relation = ?1 \
        AND link_from IN (SELECT value FROM json_each(?2)) ORDER BY seq";
 const WHOLE_BRAIN: &str = "SELECT id FROM entry WHERE +family = 'entry' \
@@ -44,9 +44,7 @@ pub(crate) struct Entry {
     pub body: Py,
     pub link_from: Option<String>,
     pub is_link: bool,
-    pub recorded_at: Py,
     pub attributed_to: Option<String>,
-    pub seq: i64,
 }
 
 impl Entry {
@@ -81,7 +79,6 @@ pub(crate) struct Link {
     pub to: String,
     pub body: Py,
     pub recorded_at: f64,
-    pub attributed_to: Option<String>,
 }
 
 /// `current_of`.
@@ -137,19 +134,14 @@ impl<'a> Reader<'a> {
                     text(row, 3)?,
                     text(row, 4)?,
                     text(row, 5)?,
-                    reads::number(row, 7)?,
-                    text(row, 8)?,
-                    match row.value(9)? {
-                        mentis_record::Value::Integer(seq) => seq,
-                        _ => 0,
-                    },
+                    text(row, 6)?,
                 ));
                 Ok(Flow::Continue)
             })?;
         for id in &missing {
             self.entries.insert((*id).to_owned(), None);
         }
-        for (id, family, kind, body, relation, from, recorded_at, attributed_to, seq) in raw {
+        for (id, family, kind, body, relation, from, attributed_to) in raw {
             let body = match body.as_deref() {
                 None => Py::None,
                 Some(body) => loads(body).ok_or_else(|| not_owned("a body that is not JSON"))?,
@@ -163,9 +155,7 @@ impl<'a> Reader<'a> {
                     body,
                     link_from: from,
                     is_link: relation.is_some(),
-                    recorded_at,
                     attributed_to,
-                    seq,
                 }),
             );
         }
@@ -250,13 +240,12 @@ impl<'a> Reader<'a> {
                     text(row, 2)?.unwrap_or_default(),
                     text(row, 3)?,
                     reads::as_f64(&reads::number(row, 4)?),
-                    text(row, 5)?,
                 ));
                 Ok(Flow::Continue)
             },
         )?;
         raw.into_iter()
-            .map(|(id, from, to, body, recorded_at, attributed_to)| {
+            .map(|(id, from, to, body, recorded_at)| {
                 let body = match body.as_deref() {
                     None => Py::None,
                     Some(body) => {
@@ -269,7 +258,6 @@ impl<'a> Reader<'a> {
                     to,
                     body,
                     recorded_at,
-                    attributed_to,
                 })
             })
             .collect()
@@ -466,25 +454,6 @@ impl<'a> Reader<'a> {
         let alias = found.get(id).cloned().unwrap_or_else(|| id.to_owned());
         self.aliases.insert(id.to_owned(), alias.clone());
         Ok(alias)
-    }
-
-    pub fn aliases(&mut self, ids: &[String]) -> Result<(), OpError> {
-        let missing: Vec<String> = ids
-            .iter()
-            .filter(|id| !self.aliases.contains_key(*id))
-            .cloned()
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect();
-        if missing.is_empty() {
-            return Ok(());
-        }
-        let found = crate::views::aliases(self.scope, &missing)?;
-        for id in missing {
-            let alias = found.get(&id).cloned().unwrap_or_else(|| id.clone());
-            self.aliases.insert(id, alias);
-        }
-        Ok(())
     }
 }
 
