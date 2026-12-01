@@ -256,8 +256,15 @@ Progress after the inventory commit:
   `got 'x'`.
 
   Forwarded: a `because`/`result_kind` that is not text, a result that
-  is deleted or not held material, a
-  block beside characters Python's tables clip, and a claim made after its run's end.
+  is deleted or not held material, and a claim made after its run's end.
+
+- **Outcome blocks read by Python's rules (2026-12-01), a parity fix in native dispatch.**
+  `mars::outcome::inspect` split lines, spaces and letters its own way: it read `outcomes` as an
+  outcome fence, `not  met` as no result, a key beginning with a non-ASCII letter as a key,
+  missed items after a tab, missed Python's other line breaks, and kept zero-width characters in
+  a claim's words. It now follows `completion.inspect` (generated replies,
+  `mars::outcome::tests::generated_replies_are_inspected_as_python_inspects_them`), so `respond`
+  no longer forwards a block beside characters Python's tables clip.
 
 - **Unknown claim keys under `extra` (2026-12-01).** An `outcome` argument's are native in
   Python's insertion order (a key met again in `outcome.extra` keeps its place, lists joined, keys

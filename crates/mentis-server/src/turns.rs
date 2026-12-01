@@ -967,14 +967,6 @@ fn reply_claim(
             spans: None,
         }));
     }
-    // A block's words are clipped to one printable line by Python's own tables: a reply holding
-    // anything those would drop is read there.
-    if text
-        .chars()
-        .any(|c| !(c == '\n' || c == '\r' || c == '\t' || mentis_record::pyunicode::isprintable(c)))
-    {
-        return fwd("an outcome block beside text Python's tables clip");
-    }
     let seen = crate::mars::outcome::inspect(text);
     if let Some(unclaimed) = seen.unclaimed {
         return Ok(Ok(ReplyClaim {
