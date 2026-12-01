@@ -842,6 +842,17 @@ impl<'t, 's> Rec<'t, 's> {
         if let Some(got) = self.now.get(id) {
             return Ok(got.clone());
         }
+        // found by another item at this position: held, and counted read by this one all the same
+        let shared = match (&self.shared_places, &self.tx) {
+            (Some(shared), Source::Read(scope)) => Some((shared.clone(), scope.position())),
+            _ => None,
+        };
+        if let Some((shared, position)) = &shared
+            && let Some(held) = shared.now_at(*position, id)
+        {
+            self.now.insert(id.to_owned(), held.clone());
+            return Ok(held);
+        }
         let ids = [Id(id.to_owned())];
         let read = match &mut self.tx {
             Source::Write(tx) => {
@@ -876,6 +887,9 @@ impl<'t, 's> Rec<'t, 's> {
                 })
             }
         };
+        if let Some((shared, position)) = &shared {
+            shared.keep_now(*position, id, &got);
+        }
         self.now.insert(id.to_owned(), got.clone());
         Ok(got)
     }

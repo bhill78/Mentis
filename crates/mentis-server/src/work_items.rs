@@ -81,6 +81,8 @@ struct Held {
     children: std::collections::HashMap<String, Arc<Vec<crate::artifacts::Act>>>,
     /// Acts held under `children`.
     rows: usize,
+    /// Entries as they now read (`presented`), by id.
+    now: std::collections::HashMap<String, Option<crate::artifacts::Now>>,
     /// How many times children were taken from what was held, and read.
     kept: u64,
     read: u64,
@@ -90,6 +92,8 @@ struct Held {
 /// the few nodes many lineages pass through, not the Brain.
 const CHILDREN_ROWS_MOST: usize = 10_000;
 const CHILDREN_PER_NODE_MOST: usize = 400;
+/// The most entries held as they now read: the Conversations and people many items name.
+const NOW_MOST: usize = 4_000;
 
 impl Places {
     fn held(&self, position: Position) -> std::sync::MutexGuard<'_, Held> {
@@ -141,6 +145,27 @@ impl Places {
         held.rows += acts.len();
         held.children
             .insert(node.to_owned(), Arc::new(acts.to_vec()));
+    }
+
+    /// `id` as another item found it now reads at this position.
+    pub(crate) fn now_at(
+        &self,
+        position: Position,
+        id: &str,
+    ) -> Option<Option<crate::artifacts::Now>> {
+        self.held(position).now.get(id).cloned()
+    }
+
+    pub(crate) fn keep_now(
+        &self,
+        position: Position,
+        id: &str,
+        now: &Option<crate::artifacts::Now>,
+    ) {
+        let mut held = self.held(position);
+        if held.now.len() < NOW_MOST {
+            held.now.insert(id.to_owned(), now.clone());
+        }
     }
 
     /// What was read in common is let go: nothing is held between passes.
