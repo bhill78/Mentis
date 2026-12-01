@@ -1,7 +1,7 @@
 //! The record-only pieces of the legacy full Conversation form. Each has its own read so a client
 //! pays only for the piece it asks for; none folds the Conversation's Turns or unrelated history.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use mentis_record::{Flow, Id, Param, ReadScope};
 
@@ -28,7 +28,7 @@ const CONVERSATION_TURNS: &str = "SELECT DISTINCT e.id FROM entry l JOIN entry e
     WHERE l.link_relation='in-conversation' AND l.link_to=?1 AND e.family='entry' \
       AND e.def_name='contribution' AND e.link_relation IS NULL ORDER BY e.recorded_at,e.seq";
 const CONVERSATION_EXPECTATIONS: &str = "SELECT id FROM operational \
-    WHERE conversation=?1 AND act='expectation-recorded' ORDER BY seq";
+    WHERE conversation=?1 AND +act='expectation-recorded' ORDER BY seq";
 
 #[derive(Clone, Debug)]
 pub struct ConversationOwedArgs {
@@ -419,7 +419,7 @@ impl ReadOp for ConversationLinked<'_> {
         request: &ReadRequest<Self::Args>,
     ) -> Result<ReadAnswer<Self::Row>, OpError> {
         match self.plain(scope, request) {
-            Err(OpError::NotOwned { .. }) => self.each(scope, request),
+            Err(OpError::NotOwned { .. }) => self.each(scope, &request.args, None),
             answered => answered,
         }
     }
@@ -453,16 +453,36 @@ fn linked_from(
 }
 
 impl ConversationLinked<'_> {
+    /// The piece as a Topic in force draws it: only the linked Turns in `wanted`, with
+    /// `linked_total` still counting every link.
+    pub(crate) fn within(
+        &self,
+        scope: &mut dyn ReadScope,
+        args: &ConversationLinkedArgs,
+        wanted: &HashSet<String>,
+    ) -> Result<ViewRow, OpError> {
+        self.each(scope, args, Some(wanted))?
+            .rows
+            .pop()
+            .ok_or_else(|| python_says("a linked piece with no answer"))
+    }
+
     /// `[_linked_view(st, x, cid) for x in links_here]`: each Turn's whole view, placed here.
     fn each(
         &self,
         scope: &mut dyn ReadScope,
-        request: &ReadRequest<ConversationLinkedArgs>,
+        args: &ConversationLinkedArgs,
+        wanted: Option<&HashSet<String>>,
     ) -> Result<ReadAnswer<ViewRow>, OpError> {
-        let conversation = request.args.conversation.as_str();
+        let conversation = args.conversation.as_str();
         require_conversation(scope, conversation)?;
         let links = reads::links_to(scope, reads::LINKED_INTO, &[conversation])?;
         let links = reads::in_force(scope, links)?;
+        let linked_total = links.len();
+        let links: Vec<reads::Link> = links
+            .into_iter()
+            .filter(|link| wanted.is_none_or(|wanted| wanted.contains(&link.from)))
+            .collect();
         if links.len() > MOST_LINKED {
             return Err(python_says("a Conversation with more than 512 linked Turns"));
         }
@@ -483,7 +503,7 @@ impl ConversationLinked<'_> {
             let mut view = crate::views::turn_shown_in(
                 scope,
                 &link.from,
-                &request.args.overlay,
+                &args.overlay,
                 conversation,
                 self.window,
             )?;
@@ -494,7 +514,7 @@ impl ConversationLinked<'_> {
             rows: vec![ViewRow(dict([
                 ("conversation", Py::str(conversation)),
                 ("linked", Py::List(shown)),
-                ("linked_total", Py::int(links.len())),
+                ("linked_total", Py::int(linked_total)),
             ]))],
             as_of: scope.position(),
             more: None,

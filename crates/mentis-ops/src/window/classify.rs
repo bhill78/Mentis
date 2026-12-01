@@ -52,7 +52,7 @@ const ACTS_ON: &str = "SELECT id, act, turn, actor, at, about, detail, caused_by
 const ACTS_BY_ID: &str = "SELECT id, act, turn, actor, at, about, detail, caused_by FROM operational \
      WHERE id IN (SELECT value FROM json_each(?1)) ORDER BY seq";
 const ASSIGNED: &str = "SELECT id, act, turn, actor, at, about, detail, caused_by FROM operational \
-     WHERE caused_by IN (SELECT value FROM json_each(?1)) AND act = 'expectation-assigned' \
+     WHERE caused_by IN (SELECT value FROM json_each(?1)) AND +act = 'expectation-assigned' \
      ORDER BY seq";
 
 /// The most statements [`classify`] runs: the owner; the walk; the entries; the acts; who carries the

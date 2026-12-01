@@ -134,7 +134,7 @@ pub(crate) fn lineage(scope: &mut dyn ReadScope, expectation: &str) -> Result<Ve
 pub const DISCOVERED_ON_TURN: &str = concat!(
     "SELECT ",
     act_columns!(),
-    " FROM operational WHERE turn = ?1 AND act = 'work-discovered' AND instr(about, ?2) > 0 \
+    " FROM operational WHERE turn = ?1 AND +act = 'work-discovered' AND instr(about, ?2) > 0 \
      ORDER BY seq"
 );
 

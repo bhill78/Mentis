@@ -21,7 +21,7 @@ use crate::{OpError, act_columns};
 const ON_TURN: &str = concat!(
     "SELECT ",
     act_columns!(),
-    " FROM operational WHERE turn = ?1 AND act = 'expectation-recorded' ORDER BY seq"
+    " FROM operational WHERE turn = ?1 AND +act = 'expectation-recorded' ORDER BY seq"
 );
 
 const BY_ID: &str = concat!(
@@ -34,7 +34,7 @@ const BY_ID: &str = concat!(
 const GRANTED: &str = concat!(
     "SELECT ",
     act_columns!(),
-    " FROM operational WHERE caused_by = ?1 AND act = 'authority-granted' ORDER BY seq"
+    " FROM operational WHERE caused_by = ?1 AND +act = 'authority-granted' ORDER BY seq"
 );
 
 /// The statements, for the door-wide plan guard.

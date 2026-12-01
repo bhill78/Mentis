@@ -422,6 +422,48 @@ fn turn_views_on(reader: &dyn RecordReader, window: &Window) {
     println!("turn views: {answered} answered, forwarded {forwarded:?}");
 }
 
+/// The whole read of the largest Conversation, as Fluid asks it: its facts, and a page.
+fn whole_on(reader: &dyn RecordReader, window: &Window, conversation: &str) {
+    use mentis_ops::ReadOp;
+    use mentis_ops::conversation_whole::{ConversationWhole, ConversationWholeArgs};
+    for batch in ["0", "30"] {
+        let mut scope = reader.read_scope(ReadClass::Foreground).unwrap();
+        let before = scope.statements();
+        let started = std::time::Instant::now();
+        let got = ConversationWhole {
+            window: Some(window),
+        }
+        .read(
+            scope.as_mut(),
+            &mentis_ops::ReadRequest {
+                args: ConversationWholeArgs {
+                    conversation: conversation.to_owned(),
+                    topic: None,
+                    batch: Some(batch.to_owned()),
+                    before: None,
+                    after: None,
+                    around: None,
+                    overlay: mentis_ops::overlay::Overlay::default().tolerant(
+                        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    ),
+                },
+                cursor: None,
+                limit: None,
+                deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            },
+        );
+        let said = match &got {
+            Ok(read) => format!("{} bytes", read.rows[0].0.dumps().len()),
+            Err(error) => format!("forwarded ({error})"),
+        };
+        println!(
+            "whole batch={batch} on {conversation}: {} statements, {said}, {:?}",
+            scope.statements() - before,
+            started.elapsed()
+        );
+    }
+}
+
 /// M5's dedicated instructions piece: active placements and current Kind declarations only.
 fn instructions_on(reader: &dyn RecordReader, conversation: &str) {
     use mentis_ops::ReadOp;
@@ -568,6 +610,21 @@ fn walks_history(sql: &str, line: &str) -> bool {
             })
         })
     };
+    // Every act of a kind, walked for rows the statement already names by an indexed column.
+    let named = |column: &str| {
+        [" = ", "=", " IN "].iter().any(|eq| {
+            let term = format!("{column}{eq}");
+            sql.match_indices(&term).any(|(at, _)| {
+                let before = sql[..at].chars().next_back().unwrap_or(' ');
+                !(before == '+' || before == '_' || before.is_alphanumeric())
+            })
+        })
+    };
+    if line.contains("idx_operational_act (act=?)")
+        && ["turn", "caused_by", "execution", "conversation"].into_iter().any(named)
+    {
+        return true;
+    }
     // A delivery's words searched among everything one participant was ever sent.
     (line.contains("idx_delivery_participant")
         && (sql.contains("material LIKE") || sql.contains("instr(material")))
@@ -579,6 +636,15 @@ fn walks_history(sql: &str, line: &str) -> bool {
 
 #[test]
 fn the_plan_guard_names_the_history_walks_it_was_taught() {
+    let by_act = "SEARCH operational USING INDEX idx_operational_act (act=?)";
+    assert!(walks_history(
+        "SELECT turn FROM operational WHERE turn IN (SELECT 1) AND act = 'result-returned'",
+        by_act
+    ));
+    assert!(!walks_history(
+        "SELECT id FROM operational WHERE act = 'result-returned' ORDER BY seq",
+        by_act
+    ));
     let walk = "SEARCH entry USING INDEX idx_entry_family (family=?)";
     assert!(walks_history(
         "SELECT id FROM entry WHERE family = 'entry' AND def_name = ?1",
@@ -718,6 +784,7 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     window_on(&reader, &root, &largest);
     secondary_on(&reader, &window, &largest);
     turn_views_on(&reader, &window);
+    whole_on(&reader, &window, &largest);
     let placed = pick(
         "SELECT l.link_to FROM entry l JOIN entry c ON c.id=l.link_to \
          WHERE l.link_relation='scoped-to' AND c.family='entry' \
@@ -927,10 +994,12 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_ops::views::DELIVERY_STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
-    // What a Turn view reads beyond its row and acts, and whether a reply would continue work.
+    // What a Turn view reads beyond its row and acts, whether a reply would continue work, and
+    // the whole read's Turns.
     for sql in mentis_ops::turn_parts::STATEMENTS
         .iter()
         .chain(&mentis_ops::continuation::STATEMENTS)
+        .chain(&mentis_ops::conversation_whole::STATEMENTS)
     {
         statements.entry((*sql).to_owned()).or_default();
     }

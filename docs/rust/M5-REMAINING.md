@@ -86,7 +86,7 @@ window's; these are what still forwards:
 
 | Route | Shapes that forward whole | Where the seam lives |
 |---|---|---|
-| `GET /api/conversations/<id>` legacy form (`batch=`, no `window=`) | the entire legacy aggregate read; its pieces are native separately, so what is left is putting them together | Python `handle_get` legacy branch; Quiet uses `window=` |
+| `GET /api/conversations/<id>` whole form (`batch=`, no `window=`) | more than 512 Turns in one batch (or `batch=all` of a larger flow), a page past the 2 s read limit, a Conversation without a name or an `about`, a query this cannot read as Python does, and whatever one of its pieces below forwards | `mentis-ops::conversation_whole` (`M5-turn-views.md`, "The whole read") |
 | window (`window=N`, `recent/before/around/after`) | `pending` Turns: a line `presented` can't read, a body without a list of parts or a non-object part, an anchor whose view isn't ported, an artifact whose Admission isn't readable (none on TEST's five largest, 2026-11-29) | `mentis-ops::conversation_window`; pending ids are served through `/api/turns` |
 | secondary (`window=secondary`, and `/api/turns?ids=&fields=`) | a later version asked by its own id, a non-Turn id or a body without parts/addressees lists, a later addressing/failure observation ambiguity, an unreadable batch member (ask state, decision form, continuation, answering reply, returned artifact) | `mentis-ops::conversation_secondary` |
 | `GET /api/turns/<id>`, `?ids=`, thread, `decisions?post=`, `linked` | `M5-turn-views.md`, "Still forwarded": a later version asked by its own id, values Python raises on, an anchor reaction another act superseded, and the 512 bounds (versions, reply depth, thread, links) | `mentis-ops::views`, `turn_parts` |
@@ -96,8 +96,7 @@ window's; these are what still forwards:
 | window topic focus | `topic=` combined with `window=thread` or `window=ids`; `around=` naming a Turn not of the Topic (Python's named refusal) | `conversation_window` topic path |
 
 The remaining residuals are Python exception paths as answers, one anchor-reaction shape and the
-size bounds. Mandatory and still open: the window topic focus combinations and the legacy
-aggregate.
+size bounds. Mandatory and still open: the window topic focus combinations.
 
 ## 3. Composition: `recall` and `brief` — MANDATORY CORE seams
 
@@ -126,7 +125,10 @@ modern challenges, derived neighbourhoods and `why_this_holds` evidence. Still f
 - **Deeper or answered delegated trees** (nested delegation, a delegated child already answered or
   failed). MANDATORY.
 - **Forms in outstanding work** (a fillable block on a carried post). MANDATORY.
-- **Rich Turn titles** (non-plain text in the work Turn's title rendering). MANDATORY.
+- Work titles are done (2026-11-30): `work_title.rs` is Python's `_title` (question, the post's
+  words without their opening mentions, the reason; plain text, cut at 90), read from the post as
+  first written, so edited, deleted and rich posts no longer forward. Native `brief` had cut plain
+  titles at 120. Left to Python only: a non-Latin letter deciding a mention or an emphasis mark.
 - **`detail: true` briefs** (the detailed form). MANDATORY.
 - Rich Persona/Workflow/expectation/current-work shapes in the durable caller composition.
   MANDATORY where ordinary (a carried Workflow), forwarded only while unported.
@@ -195,14 +197,14 @@ report", head `38ebeec1`).
    `MENTIS_RUST_WRITES` family `posting` while Python is attached. Left: §1.1's residual forwards
    (execution mode, stated requirements, repository/reach, reconsideration/recovery/permission
    questions, live-run consent recheck) and the production door (§1.2).
-2. **Mostly done** — Turn, thread, linked and response reads of every ordinary shape (§2). Left:
-   topic+thread/ids and the legacy aggregate.
+2. **Mostly done** — Turn, thread, linked, response and whole-Conversation reads of every ordinary
+   shape (§2). Left: the window's topic+thread/ids.
 3. **Brief live overlay + delegated trees + forms + detailed briefs** (§3), then **recall mixed
    ranks** with maintained ranking statistics (needs its own additive migration).
 4. **Forms family**: `answer`, `timer`, fillable-block `find` hits (§4, §5).
 5. **Governance routes** (§6), reads then suitability writes.
-6. **Richer post bodies and Fluid post commands** (§1.3, §1.4), then legacy aggregate retirement
-   when its pieces no longer forward.
+6. **Richer post bodies and Fluid post commands** (§1.3, §1.4), then retiring the Python routes
+   whose pieces no longer forward.
 
 Completion rule: when this document's mandatory sections are all native (each with oracle parity,
 EXPLAIN-indexed statements and tenfold guards) and the remaining forwards are exactly the declared

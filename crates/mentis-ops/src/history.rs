@@ -49,7 +49,7 @@ const PRODUCING: &str = concat!(
 /// `_result_turns`, for every execution at once: each result with what its run was started by.
 const RESULTS: &str = "SELECT r.execution, r.turn, s.caused_by, s.id FROM operational r \
      LEFT JOIN operational s ON s.id = r.caused_by \
-     WHERE r.act = 'result-returned' AND r.execution IN (SELECT value FROM json_each(?1)) \
+     WHERE +r.act = 'result-returned' AND r.execution IN (SELECT value FROM json_each(?1)) \
      ORDER BY r.seq";
 
 /// `artifacts.RETURNED`, `artifacts.SUBMITTED`.
