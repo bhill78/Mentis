@@ -450,6 +450,13 @@ fn choices(ids: &Value, out: &mut Vec<(Value, Value)>) {
         ("c21", owner.clone(), on("bare_post", json!({"expectation": "opr-000000000000"}))),
         ("c22", owner.clone(), on("bare_post", json!("yes"))),
         ("c23", owner.clone(), on("single2_post", pick("bare", 0))),
+        // A run's permission question: answered by the person it was asked of, never twice,
+        // never by anybody else, and not once its run stopped waiting.
+        ("c25", owner.clone(), on("permitted_post", pick("permitted_q0", 0))),
+        ("c26", owner.clone(), on("permitted_post", pick("permitted_q0", 1))),
+        ("c27", s("coach"), on("permitted_post", pick("permitted_q0", 0))),
+        ("c28", owner.clone(), on("lapsing_post", pick("lapsing_q0", 0))),
+        ("c29", owner.clone(), on("lapsing_post", withdraw("lapsing_q0"))),
     ];
     for (op, author, extra) in steps {
         out.push((note(&c1, &author, op, extra), json!({})));
@@ -1218,16 +1225,6 @@ fn what_an_agent_post_forwards_writes_nothing() {
     let step = json!({"body": handed, "at": T0, "ids": (0..12).map(|i| format!("h-{i}")).collect::<Vec<_>>()});
     let said = decide(&writer, &base, &step, None).unwrap();
     assert!(matches!(said, Decision::Forward(_)), "a handed reply: {said:?}");
-    let permission = note(
-        &c1,
-        &owner,
-        "f7",
-        json!({"replies_to": s("permitted_post"),
-               "chose": {"expectation": s("permitted_q0"), "option": 0}}),
-    );
-    let step = json!({"body": permission, "at": T0, "ids": (0..12).map(|i| format!("p-{i}")).collect::<Vec<_>>()});
-    let said = decide(&writer, &base, &step, None).unwrap();
-    assert!(matches!(said, Decision::Forward(_)), "a permission answer: {said:?}");
     // A declared default that must be judged writes nothing until it is.
     let body = post(
         &c1,

@@ -1,8 +1,9 @@
 //! A post that chooses (`chose`): the answer to a decision asked of its author, or its
 //! withdrawal (`posting.chosen`, `withdrawal_refusal`, `form_answer_refusal`), checked before
 //! anything is written. The acts it records and the work a closed form resumes are written by
-//! `crate::agent_post`. A reconsideration of findings, a recovery question and a run's permission
-//! question are Python's.
+//! `crate::agent_post`. A run's permission question is answered like any form's question: the
+//! live run waits on the record (`mars::permissions::wait_for_owner_answer`) and takes the
+//! answer from it. A reconsideration of findings and a recovery question are Python's.
 
 use mentis_record::pyjson::{Py, dict};
 
@@ -97,13 +98,6 @@ pub(crate) fn choice(rec: &mut Rec<'_, '_>, said: &Said<'_>) -> R<Result<Choice,
         return fwd("a reconsideration or recovery question");
     }
     let form = exp.detail_text("form")?;
-    if let Some(form) = &form
-        && rec
-            .act(Some(form))?
-            .is_some_and(|a| a.detail_get("permission").ok().flatten().is_some_and(Py::truthy))
-    {
-        return fwd("a run's permission question");
-    }
     let asked_in = asked_on(rec, &exp, form.as_deref())?;
     let answered_here = said.replies_to == asked_in.as_deref();
     let there = || vec![("asked_in", Py::opt_str(asked_in.as_deref()))];
@@ -244,8 +238,18 @@ pub(crate) fn choice(rec: &mut Rec<'_, '_>, said: &Said<'_>) -> R<Result<Choice,
                 vec![("asked_of", Py::opt_str(state.of.as_deref()))],
             );
         }
-        if state.lapsed {
-            return fwd("a lapsed question");
+        if let Some((act, because)) = &state.lapse {
+            // A late answer to a run's permission question reaches no run: the wait that
+            // would have taken it is over (`posting.form_answer_refusal`).
+            let why = match because {
+                Py::Str(words) if !words.is_empty() => words.as_str(),
+                _ => "its run no longer waits for an answer",
+            };
+            let why = why.strip_prefix("no longer asked: ").unwrap_or(why);
+            return refused(
+                &format!("this question is no longer asked: {why}"),
+                vec![("lapsed", act.clone())],
+            );
         }
         if state.closed {
             let mut more: Vec<(&'static str, Py)> = Vec::new();

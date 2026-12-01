@@ -244,6 +244,16 @@ def _earlier_work(cv, corpus, owner, people, c1, c4, review_p):
         run(name + "_work", parent, coach, execution)
         form(name, coach, parent, count=2 if name == "formed" else 1)
     form("permitted", coach, out["open_work"], permission=True)
+    # A permission question whose run stopped waiting: closed by the asker, and answered by nobody.
+    _, parent = work("lapsing_work", coach)
+    run("lapsing_work", parent, coach, "exe-000000000000000d", ended=False)
+    form("lapsing", coach, parent, permission=True)
+    cv.record_act(actor=coach, act="expectation-met", conversation=c1, turn=out["lapsing_post"],
+                  caused_by=out["lapsing_q0"],
+                  because="no longer asked: its run was stopped while it waited; nothing was "
+                          "allowed by this question",
+                  detail={"lapsed": {"reason": "run-stopped", "run": "exe-000000000000000d",
+                                     "form": "x"}})
     # A child that asked and returned: the answer resumes the work it returns to.
     _, over = work("over_work", coach)
     run("over_work", over, coach, "exe-000000000000000b")
