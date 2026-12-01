@@ -425,7 +425,11 @@ fn parse_body(body: &str) -> Result<Parsed, String> {
                 let raw = mentis_record::pyjson::loads(&value)
                     .filter(Py::is_dict)
                     .ok_or_else(|| "approval: invalid inline JSON".to_owned())?;
-                parsed.approval = Some(crate::decisions::normalize_approval(&raw)?);
+                parsed.approval = Some(match crate::decisions::normalize_approval(&raw) {
+                    Ok(Ok(approval)) => approval,
+                    Ok(Err(invalid)) => return Err(invalid.why),
+                    Err(_) => return Err("approval.questions: invalid_descriptor".into()),
+                });
             }
             parsed.set(key.clone(), Field::Text(value));
             current = Some(key);
