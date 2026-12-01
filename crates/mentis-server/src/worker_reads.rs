@@ -800,6 +800,29 @@ fn resolve(
             }
             // The fact the sentence below is chosen by. Python has no such key.
             "knowing" => {}
+            "anchor_wanted" => {
+                let Shape::Turn {
+                    anchor_wanted: Some(aid),
+                    ..
+                } = &row.shape
+                else {
+                    return Err(Forward::Case);
+                };
+                let mut scope = record
+                    .read_scope(ReadClass::Agent)
+                    .map_err(OpError::from)?;
+                let Some(Py::Dict(fields)) =
+                    mentis_ops::annotations::anchor_view(scope.as_mut(), aid)?
+                else {
+                    return Err(Forward::Case);
+                };
+                let mut anchored = Dict::new();
+                anchored.say("from", reference);
+                for (key, value) in &fields {
+                    anchored.put(key, stored_py(value)?);
+                }
+                out.put("anchored", Stored::of(&anchored.0));
+            }
             "fill" => {
                 let Shape::Turn {
                     fill_wanted: Some(deleted),

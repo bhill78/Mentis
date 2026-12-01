@@ -297,19 +297,12 @@ fn every_moved_read_is_python_s_bytes_or_forwarded() {
         "\"fillable\": {\"checked\": true, \"blocks\": [",
         "\"sets\": [{\"set\": ",
         "\"source_deleted\": true",
+        // A Turn's first anchor part, routed back to its anchor.
+        "\"anchored\": {\"from\": ",
     ] {
         assert!(
             compared.iter().any(|answer| answer.contains(needle)),
             "no held artifact answered with {needle}"
-        );
-    }
-    // Section 4's: these wait for `held` and R2's `extract`, and this build keeps them.
-    for why in [
-        "a Turn holding an anchor part",
-    ] {
-        assert!(
-            reasons.keys().any(|held| held.ends_with(why)),
-            "nothing forwarded as {why}: {reasons:#?}"
         );
     }
 }

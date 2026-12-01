@@ -379,6 +379,10 @@ fn every_entry_resolves_as_python_s_or_goes_to_python() {
                 if row.as_object_mut().unwrap().remove("fill").is_some() {
                     python.as_object_mut().unwrap().remove("fillable");
                 }
+                // A Turn's first anchor part is marked too; the door says `anchored`.
+                if row.as_object_mut().unwrap().remove("anchor_wanted").is_some() {
+                    python.as_object_mut().unwrap().remove("anchored");
+                }
                 if row["what"] == json!("an acquired observation")
                     || row["what"] == json!("an Anchor")
                     || row["what"] == json!("a response set")
@@ -429,12 +433,6 @@ fn every_entry_resolves_as_python_s_or_goes_to_python() {
         same.contains_key("an acquired observation") || same.contains_key("an Admission"),
         "{same:?}"
     );
-    for why in ["a Turn holding an anchor part"] {
-        assert!(
-            forwarded.contains_key(why),
-            "nothing forwarded as {why}: {forwarded:#?}"
-        );
-    }
 }
 
 /// `decision_forms` in `resolve` is the hardest of what moves, so it is asked for by name.
