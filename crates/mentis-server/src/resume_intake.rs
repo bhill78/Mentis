@@ -17,8 +17,11 @@
 //! A hand-started session resumes under a request it recorded (`under`), with `coordinate` on its
 //! grant, its acts annotated as the session's.
 //!
-//! Forwarded, with nothing written: a request Fluid routed or in a
-//! Magnet's Conversation (its acceptance is read by Python), alone and among `"all"`, and a Turn
+//! A request Fluid routed, or one in a Magnet's Conversation, is first accepted
+//! (`message_context`): refused alone, the refusal is answered and audited; among `"all"` it is
+//! left out.
+//!
+//! Forwarded, with nothing written: what `message_context` can't word as Python does, and a Turn
 //! named alone that was deleted.
 
 use mentis_record::Flow;
@@ -27,11 +30,11 @@ use mentis_record::pyjson::{self, Py};
 use crate::agent_post_intake::{self as intake, Designated};
 use crate::artifacts::{Grant, R, Rec, fwd, text_arg};
 use crate::leases::{Answer, structured};
+use crate::message_context::{self, Accepted};
 use crate::turns::{Who, World, act, admitted, link, who};
 
 const OP: &str = "resume_intake";
 const UNRESOLVED: &str = "assignment-unresolved";
-const ROUTED: &str = "agent-request-routed";
 const REPLIES_TO: &str = "replies-to";
 /// Every assignment intake could not make, oldest first, by the act's own index.
 const EVERY_UNRESOLVED: &str =
@@ -225,31 +228,36 @@ fn one(
         persona,
     } = by;
     let no = |why: &str, more: Vec<(&str, Py)>| Ok(not_resumed(why, Some(which), more));
+    // ALONE, IT IS ACCEPTED FIRST (`MC.accepted(cv, exp)`): a managed request that may not be
+    // carried is refused in those words, and the refusal audited.
+    if !listed
+        && let Accepted::Refused(refused) = message_context::accepted(rec, Some(which), None)?
+    {
+        act(
+            rec,
+            world,
+            &refused.actor,
+            message_context::AUDIT,
+            refused.conversation.as_deref(),
+            Some(&refused.turn),
+            None,
+            Py::str(&refused.error),
+            Some(which),
+            Vec::new(),
+            refused.detail.clone(),
+        )?;
+        let mut body = refused.refusal.clone();
+        body.set("expectation", Py::str(which));
+        body.set("resumed", Py::Bool(false));
+        body.set("dispatches", Py::List(Vec::new()));
+        return Ok(Answer { status: 200, body });
+    }
     // EVERY REFUSAL IS ABOUT DUPLICATION (`_resume_refusal`): a request resumed twice, or resumed
     // after somebody already carried or answered it, would be answered twice.
     let Some(asked) = rec.expectation(Some(which))? else {
         return no("that is not a request in this record", Vec::new());
     };
-    // A request Fluid routed, or one in a Magnet's Conversation, is accepted by Python
-    // (`message_context.accepted`): its refusal and its frozen context are read there.
     let turn = asked.turn.clone().filter(|t| !t.is_empty());
-    let mut accepted_elsewhere = None;
-    if let Some(turn) = &turn
-        && rec.on_turn(turn)?.iter().any(|a| a.is(ROUTED))
-    {
-        accepted_elsewhere = Some("a routed request, whose acceptance Python reads");
-    }
-    if let Some(conversation) = asked.conversation.as_deref().filter(|c| !c.is_empty())
-        && crate::agent_post::claimed_by_a_magnet(rec, conversation)?
-    {
-        accepted_elsewhere =
-            Some("a request in a Magnet's Conversation, whose acceptance Python reads");
-    }
-    if let Some(why) = accepted_elsewhere
-        && !listed
-    {
-        return fwd(why);
-    }
     // `max(.., key=at)`: the first of the latest.
     let unresolved = rec
         .children(which)?
@@ -265,6 +273,12 @@ fn one(
             Vec::new(),
         );
     };
+    // Among `"all"`, one that may not be carried is only left out.
+    if listed
+        && let Accepted::Refused(refused) = message_context::accepted(rec, Some(which), None)?
+    {
+        return no(&refused.error, Vec::new());
+    }
     let (assigned, _) = crate::session_work::assigned_carrier(rec, &asked)?;
     if let Some(assigned) = assigned.filter(|c| !c.is_empty()) {
         return no(
@@ -319,9 +333,6 @@ fn one(
             return no("its Turn cannot be carried", Vec::new());
         }
         return fwd("a request whose Turn was deleted, refused in Python's words");
-    }
-    if let Some(why) = accepted_elsewhere {
-        return fwd(why);
     }
     let Some(author) = asked.actor.clone().filter(|a| !a.is_empty()) else {
         return fwd("a request with no author");

@@ -445,7 +445,7 @@ impl<'s> std::ops::DerefMut for Source<'_, 's> {
 /// The record, read through the transaction, each question asked once per job.
 pub(crate) struct Rec<'t, 's> {
     pub(crate) tx: Source<'t, 's>,
-    root: PathBuf,
+    pub(crate) root: PathBuf,
     acts: HashMap<String, Option<Act>>,
     children: HashMap<String, Vec<Act>>,
     entries: HashMap<String, Option<Entry>>,
@@ -1923,6 +1923,42 @@ pub(crate) fn asked_with_refs(
 /// `artifacts.MAGNET_OWN`.
 const MAGNET_OWN: &str = "magnet-own-material";
 
+/// `artifacts.deleted_from(corpus, cv, ref)`, as far as whether it names a deletion.
+pub(crate) fn deleted_from(rec: &mut Rec<'_, '_>, r: &str) -> R<bool> {
+    match producing_act(rec, r)? {
+        Some(made) => came_in_deleted(rec, &made),
+        None => Ok(false),
+    }
+}
+
+/// Whether the Turn or Conversation the bytes came in on, for a return or an attachment, now
+/// reads as deleted.
+fn came_in_deleted(rec: &mut Rec<'_, '_>, made: &Act) -> R<bool> {
+    if !(made.is(RETURNED) || made.is(SUBMITTED)) {
+        return Ok(false);
+    }
+    if let Some(c) = made.conversation.clone().filter(|c| !c.is_empty())
+        && rec.presented(&c)?.is_some_and(|n| n.deleted)
+    {
+        return Ok(true);
+    }
+    let mut carriers: Vec<String> = made.turn.clone().into_iter().collect();
+    if made.is(RETURNED) {
+        carriers.extend(result_turns(rec, made)?);
+    }
+    let mut seen: HashSet<String> = HashSet::new();
+    carriers.retain(|t| !t.is_empty() && seen.insert(t.clone()));
+    if carriers.is_empty() {
+        return Ok(false);
+    }
+    for t in &carriers {
+        if live(rec, t)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// `artifacts.magnet_own_reach`: `Some` when a Magnet-confined grant reaches this Magnet's own held
 /// material (or is refused it for being gone, deleted or restricted), `None` when this is not that
 /// case and the ordinary rules decide.
@@ -1940,35 +1976,12 @@ fn magnet_own_reach(rec: &mut Rec<'_, '_>, grant: &Grant, r: &str) -> R<Option<R
         return Ok(Some(Err(format!("it is {}", st.state()))));
     }
     let made = producing_act(rec, r)?;
-    // `deleted_from`: the Turn or Conversation the bytes came in on, for a return or an attachment.
-    if let Some(made) = made.as_ref().filter(|m| m.is(RETURNED) || m.is(SUBMITTED)) {
-        let mut gone = false;
-        if let Some(c) = made.conversation.clone().filter(|c| !c.is_empty()) {
-            gone = rec.presented(&c)?.is_some_and(|n| n.deleted);
-        }
-        if !gone {
-            let mut carriers: Vec<String> = made.turn.clone().into_iter().collect();
-            if made.is(RETURNED) {
-                carriers.extend(result_turns(rec, made)?);
-            }
-            let mut seen: HashSet<String> = HashSet::new();
-            carriers.retain(|t| !t.is_empty() && seen.insert(t.clone()));
-            if !carriers.is_empty() {
-                let mut any = false;
-                for t in &carriers {
-                    if live(rec, t)? {
-                        any = true;
-                        break;
-                    }
-                }
-                gone = !any;
-            }
-        }
-        if gone {
-            return Ok(Some(Err(
-                "the Magnet material it belongs to has been deleted".into(),
-            )));
-        }
+    if let Some(made) = made.as_ref()
+        && came_in_deleted(rec, made)?
+    {
+        return Ok(Some(Err(
+            "the Magnet material it belongs to has been deleted".into(),
+        )));
     }
     if let Some(c) = made.as_ref().and_then(|m| m.caused_by.clone()).filter(|c| !c.is_empty())
         && let Some(barred) = restriction_of(rec, Some(&c))?

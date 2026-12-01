@@ -704,28 +704,10 @@ pub(crate) fn show_follow_ups(
             Some(act) => act.detail_get("request")?.cloned().unwrap_or(Py::None),
             None => return fwd("a follow-up the record does not hold"),
         };
-        // `dispatch.request_words`: the words of the post it was asked on, as Mentis shows it
-        // now; nothing for a deleted one. A request Fluid routed is worded by Python.
+        // `dispatch.request_words`: nothing for no request.
         let words = match request.as_str().filter(|r| !r.is_empty()) {
             None => String::new(),
-            Some(request) => match rec.act(Some(request))? {
-                None => String::new(),
-                Some(asked_for) => match asked_for.turn.clone().filter(|t| !t.is_empty()) {
-                    None => String::new(),
-                    Some(turn) => {
-                        if rec.on_turn(&turn)?.iter().any(|a| a.is("agent-request-routed")) {
-                            return fwd("a routed follow-up, whose words Python reads");
-                        }
-                        if let Some(conversation) =
-                            asked_for.conversation.as_deref().filter(|c| !c.is_empty())
-                            && crate::agent_post::claimed_by_a_magnet(rec, conversation)?
-                        {
-                            return fwd("a follow-up in a Magnet's Conversation");
-                        }
-                        rec.presented_flow_text(&turn)?.unwrap_or_default()
-                    }
-                },
-            },
+            Some(request) => crate::message_context::request_words(rec, request)?,
         };
         shown.push(pyjson::dict([
             ("attached", Py::str(attached)),

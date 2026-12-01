@@ -952,6 +952,10 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_server::resume_intake::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
+    // And a managed request's acceptance (`message_context::STATEMENTS`).
+    for sql in mentis_server::message_context::STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
     // And the session intake's (`session_work::STATEMENTS`).
     for sql in mentis_server::session_work::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();

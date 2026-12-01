@@ -3,7 +3,6 @@
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 use tokio::net::TcpStream;
 
 use super::answers::{self, Written};
@@ -1229,22 +1228,7 @@ fn brain_key(
             Ok(last)
         })
         .map_err(|error| error.to_string())?;
-    let canonical = std::fs::canonicalize(root).map_err(|error| error.to_string())?;
-    let mut where_ = canonical.to_string_lossy().into_owned();
-    if cfg!(windows) {
-        if let Some(unc) = where_.strip_prefix(r"\\?\UNC\") {
-            where_ = format!(r"\\{unc}");
-        } else if let Some(plain) = where_.strip_prefix(r"\\?\") {
-            where_ = plain.to_owned();
-        }
-        where_ = where_.replace('/', "\\").to_lowercase();
-    }
-    let raw = format!("{}\0{where_}\0{last}", writer.corpus_id());
-    let digest: String = Sha256::digest(raw.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    Ok(format!("{}@{}", writer.corpus_id(), &digest[..16]))
+    crate::message_context::brain_instance(writer.corpus_id(), root, &last)
 }
 
 fn refuse(status: u16, error: &str) -> Written {

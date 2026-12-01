@@ -3780,6 +3780,212 @@ fn concurrent_claims_of_one_key_are_recorded_once() {
     );
 }
 
+/// Requests Fluid routed (`message_context.accepted`): each resumed or refused as Python's door
+/// does, a refusal audited row for row, and a follow-up shown in its accepted words. The Brain's
+/// identity is of the folder served, so each side answers on that one folder in turn.
+#[test]
+fn the_rust_door_accepts_managed_requests_as_python_s_door_does() {
+    let work = scratch("managed").join("work");
+    let made = python()
+        .arg("-c")
+        .arg("import sys\nfrom mentis.api import create_corpus\ncreate_corpus(sys.argv[1]).close()")
+        .arg(&work)
+        .output()
+        .unwrap();
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let ids: Value =
+        serde_json::from_str(&side(&["seed-managed", work.to_str().unwrap()])).unwrap();
+    let base = work.with_file_name("seeded");
+    copy(&work, &base);
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let run = |key: &str, ops: &[&str]| {
+        let r = &ids[key];
+        json!({"participant": ids["coach"], "instance": r["exe"], "runtime": "claude",
+               "scope": "organising", "operations": ops, "expectation": r["exp"],
+               "conversation": r["conversation"], "run": r["run"], "delivered": []})
+    };
+    let coordinating = run("coord", &["coordinate"]);
+    let numbered = |n: usize, g: &Value, op: &str, args: Value| {
+        json!({"grant": g, "op": op, "args": args, "at": T0 + n as f64,
+               "ids": (0..40).map(|i| format!("id-{n:04}-{i}")).collect::<Vec<_>>()})
+    };
+    let resume = |which: &str, key: String| json!({"expectation": which, "op_key": key});
+    let refused = [
+        ("missing", "missing-managed-context"),
+        ("stale_post", "stale-reference"),
+        ("away_post", "restricted-reference"),
+        ("away_artifact", "restricted-reference"),
+        ("wrong_digest", "unavailable-reference"),
+        ("retired", "stale-perspective"),
+        ("elsewhere_brain", "wrong-brain"),
+        ("bad_digest", "invalid-managed-context"),
+        ("bad_alias", "invalid-managed-context"),
+        ("wrong_words", "authored-revision-changed"),
+        ("wrong_writer", "invalid-managed-context"),
+        ("intent", "invalid-managed-intent"),
+        ("lost_file", "unavailable-attachment"),
+    ];
+    // Each alone: refused in Python's words, the refusal audited; asked again, audited again; its
+    // resend is the first answer. Then two accepted ones, each alone.
+    let mut asked: Vec<(&str, String)> = refused
+        .iter()
+        .map(|(key, _)| (*key, format!("m-{key}")))
+        .collect();
+    asked.push(("stale_post", "m-again".into()));
+    asked.push(("stale_post", "m-stale_post".into()));
+    for key in ["plain", "referring"] {
+        asked.push((key, format!("m-{key}")));
+    }
+    let mut steps: Vec<Value> = asked
+        .into_iter()
+        .enumerate()
+        .map(|(n, (which, key))| {
+            numbered(n + 1, &coordinating, "resume_intake", resume(&s(which), key))
+        })
+        .collect();
+    // A run shown a managed follow-up, in the words it was accepted with.
+    steps.push(numbered(
+        steps.len() + 1,
+        &run("late", &["respond"]),
+        "delegate",
+        json!({"participant": s("builder"), "work": "the next piece", "op_key": "m-late"}),
+    ));
+    let file = base.with_file_name("steps.json");
+    std::fs::write(&file, Value::from(steps.clone()).to_string()).unwrap();
+    let python_says: Vec<Value> = serde_json::from_str(&side(&[
+        "run",
+        work.to_str().unwrap(),
+        file.to_str().unwrap(),
+    ]))
+    .unwrap();
+    let python_rows = rows(&work);
+    std::fs::remove_dir_all(&work).unwrap();
+    copy(&base, &work);
+    let w = window(&work);
+    let (writer, task) = Writer::open(&work, WriterConfig::default()).unwrap();
+    let rust_says: Vec<Value> = steps.iter().map(|s| rust_answer(&writer, &w, s)).collect();
+    drop(writer);
+    task.join();
+    for (i, (p, r)) in python_says.iter().zip(&rust_says).enumerate() {
+        println!("step {i} {}: {}", steps[i]["args"]["op_key"], p["body"]);
+        assert_eq!(p, r, "step {i}: {}", steps[i]);
+    }
+    for (i, (key, code)) in refused.iter().enumerate() {
+        assert_eq!(rust_says[i]["body"]["code"], json!(code), "{key}: {}", rust_says[i]);
+    }
+    for key in ["m-plain", "m-referring"] {
+        let at = steps
+            .iter()
+            .position(|s| s["args"]["op_key"] == json!(key))
+            .unwrap();
+        assert_eq!(rust_says[at]["body"]["resumed"], json!(true), "{key}");
+    }
+    let shown = &rust_says.last().unwrap()["body"]["follow_ups"][0]["words"];
+    assert_eq!(shown, &json!("and stop after the first step"));
+    let rust_rows = rows(&work);
+    for (table, p) in &python_rows {
+        let r = &rust_rows[table];
+        assert_eq!(p.len(), r.len(), "the same number of {table} rows");
+        for (p, r) in p.iter().zip(r) {
+            assert_eq!(p, r, "one {table} row, column for column");
+        }
+    }
+    // What is left: an edited asking post forwards, alone and among `"all"`, nothing written.
+    let before = rows(&work);
+    let (writer, task) = Writer::open(&work, WriterConfig::default()).unwrap();
+    for (n, which) in [s("edited"), "all".to_owned()].iter().enumerate() {
+        let step = numbered(900 + n, &coordinating, "resume_intake", resume(which, format!("f{n}")));
+        let got = rust_answer(&writer, &w, &step);
+        assert!(got.get("forwarded").is_some(), "{which} forwards: {got}");
+        println!("forwarded {which}: {}", got["forwarded"]);
+    }
+    drop(writer);
+    task.join();
+    assert_eq!(rows(&work), before, "nothing written");
+}
+
+/// `"all"` among managed requests: those that may be carried are, historic and accented ones
+/// included; those that may not are left out, nothing audited.
+#[test]
+fn the_rust_door_sweeps_managed_requests_as_python_s_door_does() {
+    let work = scratch("managed-all").join("work");
+    let made = python()
+        .arg("-c")
+        .arg("import sys\nfrom mentis.api import create_corpus\ncreate_corpus(sys.argv[1]).close()")
+        .arg(&work)
+        .output()
+        .unwrap();
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let ids: Value = serde_json::from_str(&side(&[
+        "seed-managed",
+        work.to_str().unwrap(),
+        "unedited",
+    ]))
+    .unwrap();
+    let base = work.with_file_name("seeded");
+    copy(&work, &base);
+    let r = &ids["coord"];
+    let coordinating = json!({"participant": ids["coach"], "instance": r["exe"],
+        "runtime": "claude", "scope": "organising", "operations": ["coordinate"],
+        "expectation": r["exp"], "conversation": r["conversation"], "run": r["run"],
+        "delivered": []});
+    let steps: Vec<Value> = ["a1", "a1", "a2"]
+        .iter()
+        .enumerate()
+        .map(|(n, key)| {
+            json!({"grant": coordinating, "op": "resume_intake",
+                   "args": {"expectation": "all", "op_key": key}, "at": T0 + n as f64,
+                   "ids": (0..80).map(|i| format!("id-{n:04}-{i:02}")).collect::<Vec<_>>()})
+        })
+        .collect();
+    let file = base.with_file_name("steps.json");
+    std::fs::write(&file, Value::from(steps.clone()).to_string()).unwrap();
+    let python_says: Vec<Value> = serde_json::from_str(&side(&[
+        "run",
+        work.to_str().unwrap(),
+        file.to_str().unwrap(),
+    ]))
+    .unwrap();
+    let python_rows = rows(&work);
+    std::fs::remove_dir_all(&work).unwrap();
+    copy(&base, &work);
+    let w = window(&work);
+    let (writer, task) = Writer::open(&work, WriterConfig::default()).unwrap();
+    let rust_says: Vec<Value> = steps.iter().map(|s| rust_answer(&writer, &w, s)).collect();
+    drop(writer);
+    task.join();
+    for (i, (p, r)) in python_says.iter().zip(&rust_says).enumerate() {
+        assert_eq!(p, r, "step {i}");
+    }
+    let resumed: Vec<&str> = rust_says[0]["body"]["resumed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["expectation"].as_str().unwrap())
+        .collect();
+    let want: Vec<&str> = ["legacy", "plain", "accented", "referring", "asking"]
+        .iter()
+        .map(|k| ids[*k].as_str().unwrap())
+        .collect();
+    assert_eq!(resumed, want);
+    let rust_rows = rows(&work);
+    for (table, p) in &python_rows {
+        let r = &rust_rows[table];
+        assert_eq!(p.len(), r.len(), "the same number of {table} rows");
+        for (p, r) in p.iter().zip(r) {
+            assert_eq!(p, r, "one {table} row, column for column");
+        }
+    }
+}
+
 /// `resume_intake` leaves to Python what it does not read, with nothing written: a name that
 /// isn't text, and a run the authority in force does not admit.
 #[test]
