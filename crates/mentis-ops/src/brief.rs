@@ -230,7 +230,11 @@ fn governance(scope: &mut dyn ReadScope, conversation: &str) -> Result<Governanc
         .map(|(link, body)| (link.id.clone(), body.clone()))
         .collect();
     let live = reads::in_force(scope, raw.into_iter().map(|(link, _)| link).collect())?;
+    let mut destinations = whole.clone();
+    destinations.sort();
     let whole: HashSet<String> = whole.into_iter().collect();
+    // Which whole-Brain destination first holds each piece, in id order.
+    let mut held_at: HashMap<String, usize> = HashMap::new();
     let mut scopes: HashMap<String, (bool, bool)> = HashMap::new();
     let mut delivery: HashMap<(String, &'static str), Option<String>> = HashMap::new();
     for link in live {
@@ -246,6 +250,11 @@ fn governance(scope: &mut dyn ReadScope, conversation: &str) -> Result<Governanc
             state.0 = true;
         } else {
             state.1 = true;
+            let at = destinations.iter().position(|id| *id == link.to).unwrap_or(0);
+            held_at
+                .entry(link.from.clone())
+                .and_modify(|held| *held = (*held).min(at))
+                .or_insert(at);
         }
         let declared = bodies
             .get(&link.id)
@@ -275,7 +284,9 @@ fn governance(scope: &mut dyn ReadScope, conversation: &str) -> Result<Governanc
         ));
         Ok(Flow::Continue)
     })?;
-    for (id, kind, body, recorded_at) in held {
+    // `governs`' order: by `recorded_at`; pieces recorded at one moment as Python's merged
+    // placements hold them -- the whole Brain's first, by destination, then the record's order.
+    for (written, (id, kind, body, recorded_at)) in held.into_iter().enumerate() {
         let item = Material {
             id,
             kind,
@@ -284,7 +295,9 @@ fn governance(scope: &mut dyn ReadScope, conversation: &str) -> Result<Governanc
             })?,
             recorded_at,
         };
-        material.insert((item.recorded_at.to_bits(), item.id.clone()), item);
+        let destination = held_at.get(&item.id).copied();
+        let placed = (destination.is_none(), destination.unwrap_or(0), written);
+        material.insert((item.recorded_at.to_bits(), placed), item);
     }
     let vocabulary = Vocabulary::read(scope)?.kinds()?;
     let named: Vec<Id> = ids.iter().cloned().map(Id).collect();
