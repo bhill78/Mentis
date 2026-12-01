@@ -159,10 +159,33 @@ impl CurrentWork {
         now: f64,
         relations: &Arc<Relations>,
     ) -> Result<Vec<items::Projected>, OpError> {
-        let Some(projector) = self.projector() else {
-            return Ok(Vec::new());
-        };
         let mut out = Vec::with_capacity(trunks.len());
+        self.project_each(reader, trunks, now, relations, &mut |batch| out.extend(batch))?;
+        Ok(out)
+    }
+
+    /// These trunks projected a batch a scope, each batch handed on as it is done: one pass, so
+    /// what the items read in common is read once for all of them.
+    fn project_each(
+        &self,
+        reader: &dyn RecordReader,
+        trunks: &[Arc<crate::acts::Act>],
+        now: f64,
+        relations: &Arc<Relations>,
+        keep: &mut dyn FnMut(Vec<items::Projected>),
+    ) -> Result<(), OpError> {
+        let Some(projector) = self.projector() else {
+            return Ok(());
+        };
+        // what the items shared is let go however the pass ends
+        struct Ended<'a>(&'a dyn Projector);
+        impl Drop for Ended<'_> {
+            fn drop(&mut self) {
+                self.0.pass_ended();
+            }
+        }
+        let _ended = Ended(projector.as_ref());
+        let mut projected = 0;
         let expired = mentis_record::RecordError::ScopeExpired.to_string();
         for chunk in trunks.chunks(PROJECT_BATCH) {
             let began = Instant::now();
@@ -182,14 +205,14 @@ impl CurrentWork {
                     }
                 }
             }
-            out.extend(got);
+            projected += got.len() as u64;
+            keep(got);
         }
-        projector.pass_ended();
         self.stats
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .projected += out.len() as u64;
-        Ok(out)
+            .projected += projected;
+        Ok(())
     }
 
     pub fn stats(&self) -> Stats {
@@ -235,9 +258,9 @@ impl CurrentWork {
         let every: Vec<Arc<crate::acts::Act>> = trunks.in_order().cloned().collect();
         let started = wall();
         // kept a batch at a time: what a batch's items read is compacted before the next is read
-        for chunk in every.chunks(PROJECT_BATCH) {
-            items.apply(self.project(reader, chunk, started, &relations)?);
-        }
+        self.project_each(reader, &every, started, &relations, &mut |batch| {
+            items.apply(batch)
+        })?;
         *self.model.write().unwrap_or_else(|e| e.into_inner()) = Some(Model {
             cursor,
             obligations,
