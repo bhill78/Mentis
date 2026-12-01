@@ -88,6 +88,34 @@ fn kept_model(dir: &std::path::Path) -> std::sync::Arc<CurrentWork> {
     kept
 }
 
+/// `work_overview` at the door from the kept model, beside Python's `Surface.work_overview`,
+/// Brain-wide and for every Conversation with work, at two limits.
+fn op_is_pythons(dir: &std::path::Path, kept: &CurrentWork, why: &str) {
+    use mentis_server::worker_reads::Read;
+    let said: serde_json::Map<String, Json> =
+        serde_json::from_str(&side(&["op", &dir.to_string_lossy()])).unwrap();
+    assert!(said.len() > 2, "{why}: Conversations to ask about");
+    let brain = Brain::open(dir).unwrap();
+    for (key, python) in said {
+        let (cid, limit) = key.split_once('|').unwrap();
+        let mut args = serde_json::Map::new();
+        if !cid.is_empty() {
+            args.insert("conversation".into(), Json::from(cid));
+        }
+        if !limit.is_empty() {
+            args.insert("limit".into(), Json::from(limit.parse::<i64>().unwrap()));
+        }
+        match mentis_server::work_overview_op::read(&args, &brain, kept, dir) {
+            Read::Body(body) => assert_eq!(
+                String::from_utf8(body).unwrap(),
+                python.as_str().unwrap(),
+                "{why}: {key}"
+            ),
+            _ => panic!("{why}: {key}: forwarded"),
+        }
+    }
+}
+
 fn run(seed: u64) {
     let dir = support::changed_seed(
         env!("CARGO_TARGET_TMPDIR").as_ref(),
@@ -130,7 +158,11 @@ fn run(seed: u64) {
             })
         });
         assert!(differ.is_empty(), "step {n} {name}: {differ:?}");
+        if n % 5 == 0 {
+            op_is_pythons(&dir, &kept, &format!("step {n} {name}"));
+        }
     }
+    op_is_pythons(&dir, &kept, "last");
     assert_eq!(
         kept.stats().builds,
         builds,

@@ -321,12 +321,29 @@ def items(brain, every=1):
     print(json.dumps({"viewer": viewer, "items": out}))
 
 
+def op(brain):
+    """`Surface.work_overview` Brain-wide and for every Conversation with work, at two limits,
+    as the agent door answers it (`json.dumps(result, default=str)`)."""
+    from mentis.worker import Surface
+    cv = _cv(brain)
+    cids = sorted({a.get("conversation") for a in wo._trunks(cv) if a.get("conversation")})
+    surface = Surface(brain)
+    out = {}
+    for cid in [None] + cids:
+        for limit in (None, 2):
+            got = surface.work_overview(cid, limit)
+            out[f"{cid or ''}|{limit or ''}"] = json.dumps(got, default=str)
+    print(json.dumps(out))
+
+
 if __name__ == "__main__":
     what = sys.argv[1]
     if what == "step":
         step(*sys.argv[2:6])
     elif what == "owed":
         owed(sys.argv[2])
+    elif what == "op":
+        op(sys.argv[2])
     elif what == "items":
         items(sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 1)
     elif what == "status":

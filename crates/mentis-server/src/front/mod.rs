@@ -671,6 +671,10 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
     shared
         .context
         .current_work
+        .set_projector(crate::work_items::KeptItems::new(shared.context.brain.clone()));
+    shared
+        .context
+        .current_work
         .start(shared.context.record.clone());
     if let (Some(file), Some(digest)) = (&config.route_table, shared.table.started_on()) {
         say(&format!("route table {}: {digest}", file.display()));
