@@ -24,9 +24,11 @@ from http.server import ThreadingHTTPServer
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[4]))
 
+import tests.conftest                                  # noqa: E402,F401  the owner's session
 from mentis import artifacts                                       # noqa: E402
 from mentis.conversation import versions                           # noqa: E402
 from mentis.fluid import workspace_manifest as wm                  # noqa: E402
+from mentis.fluid.inspect import brain_key                          # noqa: E402
 from mentis.web import _Handler, _State, _surface, fixture         # noqa: E402
 import mentis.web as web                                           # noqa: E402
 from tests._loop import _answer, _continue, a_conversation, say    # noqa: E402
@@ -94,8 +96,8 @@ def world(root):
         calls.append((label, token_grant, args))
 
     def delegate(token, **kw):
-        status, handed = T.door(w, token, op="delegate",
-                                participant=w["agent"], **kw)
+        kw.setdefault("participant", w["agent"])
+        status, handed = T.door(w, token, op="delegate", **kw)
         assert status == 200, handed
         return handed["expectation"]
 
@@ -152,7 +154,8 @@ def world(root):
     parent_expectation = first["expectations"][0]
     parent = run_of(parent_expectation)
     child = run_of(delegate(parent[0], work="Do the part"))
-    grandchild = run_of(delegate(child[0], work="Do a smaller part"))
+    helper = cv.create_participant("@Helper")      # nobody delegates to whoever asked them
+    grandchild = run_of(delegate(child[0], work="Do a smaller part", participant=helper))
     widened = run_of(delegate(parent[0], work="Another part", reach="conversation"))
     ask("the routed run", parent, workspace=wide)
     ask("a bounded child", child, workspace=wide)
@@ -237,6 +240,7 @@ def world(root):
         if status == 200:
             body["objects"] = [declared(o) for o in body["objects"]]
         out.append({"label": label, "args": args, "status": status,
+                    "brain": brain_key(w["state"].corpus),
                     "grant": {k: grant.get(k) for k in
                               ("scope", "instance", "participant", "runtime", "expectation",
                                "conversation")},

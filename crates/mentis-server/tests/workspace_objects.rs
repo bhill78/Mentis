@@ -146,6 +146,75 @@ fn the_rust_door_answers_workspace_objects_as_python_s_door_does() {
     assert_eq!(records(&root), before, "a read writes nothing");
 }
 
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let target = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy(&e.path(), &target);
+        } else {
+            std::fs::copy(e.path(), target).unwrap();
+        }
+    }
+}
+
+/// `object_reads_side.py grow-unrelated`: Turns in Conversations this work never touches.
+fn grow_unrelated(root: &Path, count: usize) {
+    let script = repo_root().join("crates/mentis-server/tests/support/object_reads_side.py");
+    let done = python()
+        .arg(script)
+        .arg("grow-unrelated")
+        .arg(root)
+        .arg(count.to_string())
+        .output()
+        .unwrap();
+    assert!(
+        done.status.success(),
+        "Python: {}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+}
+
+#[test]
+fn workspace_objects_cost_is_independent_of_tenfold_unrelated_history() {
+    let base = scratch("tenfold").join("brain");
+    let calls: Vec<Value> =
+        serde_json::from_str(&side(&["world", base.to_str().unwrap()])).unwrap();
+    // The routed run over every kind of reference: the call that asks the record the most.
+    let probe = &calls[0];
+    let small_root = base.with_file_name("small");
+    let large_root = base.with_file_name("large");
+    copy(&base, &small_root);
+    copy(&base, &large_root);
+    grow_unrelated(&large_root, 2_000);
+    let run = |root: &Path| {
+        let (writer, task) = Writer::open(root, WriterConfig::default()).unwrap();
+        // The fastest of several: what the statements cost, not what the machine was doing.
+        let mut best = None::<(std::time::Duration, (u16, String))>;
+        for _ in 0..7 {
+            let started = std::time::Instant::now();
+            let got = rust_answer(&writer, root, probe).expect("answered natively");
+            let took = started.elapsed();
+            if best.as_ref().is_none_or(|(b, _)| took < *b) {
+                best = Some((took, got));
+            }
+        }
+        drop(writer);
+        task.join();
+        best.unwrap()
+    };
+    let (small, before) = run(&small_root);
+    let (large, after) = run(&large_root);
+    assert_eq!(before.0, 200, "{before:?}");
+    assert_eq!(after, before, "unrelated history changes nothing it answers");
+    eprintln!("workspace_objects over +2000 unrelated Turns: {small:?} -> {large:?}");
+    assert!(
+        large <= small.saturating_mul(3).max(std::time::Duration::from_millis(25)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
+}
+
 #[test]
 fn a_saved_workspace_is_read_as_python_reads_it() {
     let root = scratch("variants").join("brain");
