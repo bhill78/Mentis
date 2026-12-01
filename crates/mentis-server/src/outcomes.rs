@@ -34,14 +34,13 @@ use mentis_record::{Flow, Param};
 
 use crate::artifacts::{
     InTxn,
-    Act, Grant, R, Rec, fwd, is_finding, json_col, repr, standings, text_arg, text_col,
+    Act, Grant, R, Rec, fwd, repr, standings, text_arg, text_col,
 };
 use crate::leases::{Answer, is_py_space, plain_refusal, structured};
 use crate::session_work::{
-    assigned_carrier, discovery, governed_named, granted, owner_decided,
-    owner_selected, parked_over, session_side, stop_words, taken_up_by, under_not_taken,
+    assigned_carrier, governed_named, granted, parked_over, session_side, stop_words, taken_up_by, under_not_taken,
 };
-use crate::turns::{EXPECTATION, FollowUp, World, act, follow_up_for, say, who};
+use crate::turns::{EXPECTATION, World, act, say, who};
 
 const OUTCOME_RECORDED: &str = "manual-session-outcome-recorded";
 const CLAIMED: &str = "outcome-claimed";
@@ -56,39 +55,23 @@ const DELEGATED: &str = "work-delegated";
 const FAILED: &str = "delivery-failed";
 /// `learning.MARK`.
 const MARK: &str = "learning_evaluation";
-/// `workflow_change.CHANGE`.
-const CHANGE: &str = "workflow_change";
-/// `learning._MOVED`.
-const MOVED: [&str; 3] = [
-    "supersession-proposed",
-    "material-revised",
-    "material-superseded",
-];
-/// `learning._NOT_WORK`.
-const NOT_WORK: [&str; 3] = ["clarification", "decision", "input"];
-/// `learning.TREE_DEPTH`, `TREE_NODES`: the bound on the read, Python's own.
-const TREE_DEPTH: usize = 3;
-const TREE_NODES: usize = 40;
-/// `learning.CORRECTIONS`.
-const CORRECTIONS: usize = 2;
 
 const NOTE: &str =
     "record findings and lessons with record_material, using this outcome Turn as basis";
 const CLAIM_WHY_NOT: &str = "a claim is made only by the session participant that recorded this \
      request or took it up; another session may take_up(expectation) and then claim";
-const NO_SIGNAL: &str = "no signal: nothing in this ending differs from what was authorized";
 
 // -- the statements ------------------------------------------------------------------------------
 
 /// Every challenge in the record (`disputes` links: a link's definition is its Relation), by
 /// `idx_entry_definition`.
-const DISPUTES: &str = "SELECT id, link_to FROM entry WHERE def_name = 'disputes' \
+pub(crate) const DISPUTES: &str = "SELECT id, link_to FROM entry WHERE def_name = 'disputes' \
      AND link_relation = 'disputes' ORDER BY seq";
 /// The links to an entry by one Relation, with their bodies (`idx_entry_link_to`).
-const LINK_BODIES_TO: &str =
+pub(crate) const LINK_BODIES_TO: &str =
     "SELECT body FROM entry WHERE link_to = ?1 AND link_relation = ?2 ORDER BY seq";
 /// Whether a Participant was ever delivered anything (`idx_delivery_participant`).
-const DELIVERED_TO: &str = "SELECT 1 FROM delivery WHERE participant = ?1 LIMIT 1";
+pub(crate) const DELIVERED_TO: &str = "SELECT 1 FROM delivery WHERE participant = ?1 LIMIT 1";
 /// Standing outcomes linked to an effectiveness item are filtered below; this
 /// bounded lookup first finds only outcomes recorded after the evaluation was
 /// opened, exactly as `learning.verdicts_missing` does.
@@ -98,7 +81,7 @@ const OUTCOMES_SINCE: &str = "SELECT DISTINCT source.id FROM entry AS link \
      AND source.recorded_at >= ?2 ORDER BY source.seq";
 
 /// Every version of a Kind's definition (`idx_entry_def`).
-const KIND_VERSIONS: &str = "SELECT body FROM entry WHERE family = 'definition'      AND def_name = ?1 ORDER BY def_version DESC, seq";
+pub(crate) const KIND_VERSIONS: &str = "SELECT body FROM entry WHERE family = 'definition'      AND def_name = ?1 ORDER BY def_version DESC, seq";
 
 pub const STATEMENTS: [&str; 5] =
     [DISPUTES, LINK_BODIES_TO, DELIVERED_TO, OUTCOMES_SINCE, KIND_VERSIONS];
@@ -106,12 +89,12 @@ pub const STATEMENTS: [&str; 5] =
 // -- Python's words ------------------------------------------------------------------------------
 
 /// `str.strip()`.
-fn strip(s: &str) -> &str {
+pub(crate) fn strip(s: &str) -> &str {
     s.trim_matches(is_py_space)
 }
 
 /// `" ".join(text.split())`.
-fn squeeze(text: &str) -> String {
+pub(crate) fn squeeze(text: &str) -> String {
     text.split(is_py_space)
         .filter(|w| !w.is_empty())
         .collect::<Vec<_>>()
@@ -133,7 +116,7 @@ fn one_line(text: &str, limit: usize) -> String {
 }
 
 /// `learning._clip(words, limit)`.
-fn clip(words: &str, limit: usize) -> String {
+pub(crate) fn clip(words: &str, limit: usize) -> String {
     let said = squeeze(words);
     if said.chars().count() <= limit {
         return said;
@@ -205,7 +188,7 @@ fn entry_ref(text: &str) -> bool {
 }
 
 /// `learning._ENTRY_ID.findall(text)`: `\bent-[0-9a-f]{12}\b`, `\b` by Python's `\w`.
-fn entry_ids(text: &str) -> Vec<String> {
+pub(crate) fn entry_ids(text: &str) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
     let mut out = Vec::new();
     let mut i = 0;
@@ -270,7 +253,7 @@ pub(crate) fn claims_of(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Vec<Act>>
 }
 
 /// `(a["detail"] or {}).get(key)` is truthy.
-fn says(a: &Act, key: &str) -> R<bool> {
+pub(crate) fn says(a: &Act, key: &str) -> R<bool> {
     Ok(a.detail_get(key)?.is_some_and(Py::truthy))
 }
 
@@ -319,7 +302,7 @@ fn effectiveness_verdicts_missing(rec: &mut Rec<'_, '_>, evaluation: &Act) -> R<
 }
 
 /// The detail's `expects`, as text (`None` for anything else).
-fn expects(a: &Act) -> R<Option<String>> {
+pub(crate) fn expects(a: &Act) -> R<Option<String>> {
     Ok(a.detail_get("expects")?
         .and_then(Py::as_str)
         .map(str::to_owned))
@@ -1273,596 +1256,6 @@ fn reconsideration(rec: &mut Rec<'_, '_>, world: &mut World<'_>, expectation: &s
         Some(act) => Ok(crate::resumption::act_dict(&act)),
         None => fwd("an offer the record does not hold"),
     }
-}
-
-// -- the learning hook, read in the job ------------------------------------------------------------
-
-/// `learning._said(cv, expectation)`: its Turn's words, else its reason.
-fn said_of(rec: &mut Rec<'_, '_>, expectation: &str) -> R<String> {
-    let Some(exp) = rec.act(Some(expectation))? else {
-        return Ok(String::new());
-    };
-    let mut words = String::new();
-    if let Some(t) = exp.turn.clone().filter(|t| !t.is_empty())
-        && let Some(e) = rec.entry(&t)?
-    {
-        let parts = match &e.body {
-            Py::Dict(_) => e.body.get("parts").cloned().unwrap_or(Py::None),
-            _ => return fwd("a Turn whose body isn't an object"),
-        };
-        let mut texts: Vec<String> = Vec::new();
-        match parts {
-            v if !v.truthy() => {}
-            Py::List(items) => {
-                for p in items {
-                    if !p.is_dict() {
-                        return fwd("a part that isn't an object");
-                    }
-                    if p.get("type").and_then(Py::as_str) != Some("text") {
-                        if matches!(p.get("type"), Some(Py::Str(_)) | None | Some(Py::None)) {
-                            continue;
-                        }
-                        return fwd("a part type `==` reads its own way");
-                    }
-                    match p.get("text") {
-                        None => texts.push(String::new()),
-                        Some(Py::Str(s)) => texts.push(s.clone()),
-                        Some(_) => return fwd("a part whose text isn't text"),
-                    }
-                }
-            }
-            _ => return fwd("parts that aren't a list"),
-        }
-        words = strip(&texts.join(" ")).to_owned();
-    }
-    if words.is_empty() {
-        words = exp.because.clone().unwrap_or_default();
-    }
-    Ok(strip(&words).to_owned())
-}
-
-fn ruled(signal: &str, reference: &str, reason: &str, because: String) -> Py {
-    pyjson::dict([
-        ("signal", Py::str(signal)),
-        ("ref", Py::str(reference)),
-        ("reason", Py::str(reason)),
-        ("because", Py::str(because)),
-    ])
-}
-
-/// `learning._requests_under`: (request, the one it is under), breadth first, Python's bound.
-fn requests_under(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Vec<(Act, String)>> {
-    let mut out: Vec<(Act, String)> = Vec::new();
-    let mut seen = vec![expectation.to_owned()];
-    let mut frontier = vec![expectation.to_owned()];
-    for _ in 0..TREE_DEPTH {
-        let mut next = Vec::new();
-        for node in &frontier {
-            for a in rec.children(node)? {
-                if !a.is(EXPECTATION) || seen.contains(&a.id) || out.len() >= TREE_NODES {
-                    continue;
-                }
-                if says(&a, MARK)? {
-                    continue;
-                }
-                seen.push(a.id.clone());
-                next.push(a.id.clone());
-                out.push((a, node.clone()));
-            }
-        }
-        frontier = next;
-        if frontier.is_empty() || out.len() >= TREE_NODES {
-            break;
-        }
-    }
-    Ok(out)
-}
-
-/// `learning._executed(cv, child, under)`.
-fn executed(rec: &mut Rec<'_, '_>, child: &str, under: &str) -> R<Vec<String>> {
-    let mut out: Vec<String> = rec
-        .children(child)?
-        .into_iter()
-        .filter(|a| a.is(ASSIGNED) || a.is(STARTED) || a.is(CLAIMED))
-        .map(|a| a.id)
-        .collect();
-    for a in rec.children(under)? {
-        if a.is(DELEGATED) && a.about_has(child)? {
-            out.push(a.id);
-        }
-    }
-    Ok(out)
-}
-
-/// An actor or carrier that is a reference, else `None` (`- {None}`).
-fn named(v: Option<&Py>) -> R<Option<String>> {
-    match v {
-        None | Some(Py::None) => Ok(None),
-        Some(Py::Str(s)) => Ok(Some(s.clone())),
-        Some(_) => fwd("a participant named by something odd"),
-    }
-}
-
-/// `learning._doing(cv, expectation)`.
-fn doing(rec: &mut Rec<'_, '_>, exp: &Act) -> R<Vec<String>> {
-    let mut out: Vec<String> = Vec::new();
-    for a in rec.children(&exp.id)? {
-        if a.is(STARTED) || a.is(CLAIMED) {
-            out.extend(a.actor.clone());
-        } else if a.is(ASSIGNED) {
-            out.extend(named(a.about_first()?)?);
-        }
-    }
-    out.extend(assigned_carrier(rec, exp)?.0);
-    Ok(out)
-}
-
-/// `learning._authorisers(cv, expectation)`.
-fn authorisers(rec: &mut Rec<'_, '_>, exp: &Act) -> R<Vec<String>> {
-    let mut who: Vec<String> = Vec::new();
-    let mut seen: Vec<String> = Vec::new();
-    let mut node = Some(exp.id.clone());
-    while let Some(id) =
-        node.filter(|n| !n.is_empty() && !seen.contains(n) && seen.len() <= TREE_NODES)
-    {
-        seen.push(id.clone());
-        let a = rec.act(Some(&id))?;
-        if let Some(a) = &a
-            && a.is(EXPECTATION)
-            && let Some(actor) = a.actor.clone().filter(|x| !x.is_empty())
-        {
-            who.push(actor);
-        }
-        node = a.and_then(|a| a.caused_by);
-    }
-    let doing = doing(rec, exp)?;
-    who.retain(|w| !doing.contains(w));
-    Ok(who)
-}
-
-/// `learning._owner_acts(cv, expectation)`, in Python's order.
-fn owner_acts(rec: &mut Rec<'_, '_>, exp: &Act, who: &[String]) -> R<Vec<Act>> {
-    let by = |a: &Act| a.actor.as_ref().is_some_and(|x| who.contains(x));
-    let mut out = Vec::new();
-    for a in rec.children(&exp.id)? {
-        if a.is("follow-up-attached") {
-            let asked = named(a.detail_get("request")?)?;
-            if rec.act(asked.as_deref())?.is_some_and(|r| by(&r)) {
-                out.push(a);
-            }
-        } else if a.is(ASSIGNED) {
-            if by(&a) {
-                out.push(a);
-            }
-        } else if a.is(EXPECTATION) && !says(&a, MARK)? {
-            let decision = expects(&a)?.as_deref() == Some("decision");
-            if by(&a) {
-                out.push(a.clone());
-            }
-            if decision {
-                for r in rec.children(&a.id)? {
-                    if r.is("decision-answered") && by(&r) {
-                        out.push(r);
-                    }
-                }
-            }
-        }
-    }
-    Ok(out)
-}
-
-/// `follow_up_label(value)`.
-fn follow_up_label(v: FollowUp) -> String {
-    match v {
-        FollowUp::Ask => "Asks before pursuing side work".into(),
-        FollowUp::Unrestricted => "May pursue side work freely".into(),
-        FollowUp::Depth(n) => {
-            format!(
-                "May pursue side work {n} generation{} deep",
-                if n != 1 { "s" } else { "" }
-            )
-        }
-    }
-}
-
-/// `pursuit_permitted(cv, finding)`: its generation and the permission, when it covers it.
-fn permitted(rec: &mut Rec<'_, '_>, finding: &Act) -> R<Option<(i64, FollowUp)>> {
-    if !is_finding(rec, finding)? || owner_decided(rec, &finding.id)?.is_some() {
-        return Ok(None);
-    }
-    let (_, generation) = discovery(rec, &finding.id)?;
-    let allowed = follow_up_for(rec, &finding.id)?;
-    let ok = match allowed {
-        FollowUp::Unrestricted => true,
-        FollowUp::Depth(d) => i128::from(generation) <= d,
-        FollowUp::Ask => false,
-    };
-    Ok(ok.then_some((generation, allowed)))
-}
-
-/// `learning._scope`: what it rules out; a scope event that fires forwards.
-fn scope(rec: &mut Rec<'_, '_>, exp: &Act, out: &mut Vec<Py>) -> R<()> {
-    const S: &str = "scope-expansion";
-    let met_claims: Vec<Act> = claims_of(rec, &exp.id)?
-        .into_iter()
-        .filter(|a| matches!(a.detail_get("result"), Ok(Some(Py::Str(r))) if r == "met"))
-        .collect();
-    let (who, owner, doing) = if met_claims.is_empty() {
-        (Vec::new(), Vec::new(), Vec::new())
-    } else {
-        let who = authorisers(rec, exp)?;
-        let owner = owner_acts(rec, exp, &who)?;
-        (who, owner, doing(rec, exp)?)
-    };
-    let children = requests_under(rec, &exp.id)?;
-    for (child, under) in &children {
-        let kind = expects(child)?;
-        let words = clip(&said_of(rec, &child.id)?, 200);
-        // `{said!r}`, spelled only where it is said.
-        let quoted = || repr(&words);
-        if let Some(k) = kind.as_deref().filter(|k| NOT_WORK.contains(k)) {
-            let said = quoted()?;
-            out.push(ruled(
-                S,
-                &child.id,
-                "clarification",
-                format!("a {k} asked of somebody, not work done under this request: {said}"),
-            ));
-            continue;
-        }
-        let started = executed(rec, &child.id, under)?;
-        if is_finding(rec, child)? {
-            let said = quoted()?;
-            if started.is_empty() {
-                out.push(ruled(
-                    S,
-                    &child.id,
-                    "deferred",
-                    format!("found and left for another bounded task, not pursued here: {said}"),
-                ));
-                continue;
-            }
-            if let Some(chosen) = owner_selected(rec, &child.id)? {
-                out.push(ruled(
-                    S,
-                    &child.id,
-                    "owner-authorized",
-                    format!("the owner chose to pursue this ({chosen}): {said}"),
-                ));
-                continue;
-            }
-            if let Some((generation, allowed)) = permitted(rec, child)? {
-                out.push(ruled(
-                    S,
-                    &child.id,
-                    "within-authorization",
-                    format!(
-                        "generation {generation} of discovered work, inside the permission on this \
-                         request ({}): {said}",
-                        follow_up_label(allowed)
-                    ),
-                ));
-                continue;
-            }
-            return fwd("discovered work pursued past permission (a learning signal)");
-        }
-        if started.is_empty() {
-            continue;
-        }
-        if *under != exp.id {
-            // `own_trunk_between(child)`: a finding between it and this request.
-            let parent = |id: &str| {
-                children
-                    .iter()
-                    .find(|(c, _)| c.id == id)
-                    .map(|(_, u)| u.clone())
-            };
-            let mut node = Some(under.clone());
-            let mut between = false;
-            while let Some(n) = node.filter(|n| *n != exp.id) {
-                let Some(a) = rec.act(Some(&n))? else {
-                    break;
-                };
-                if a.is(EXPECTATION) && is_finding(rec, &a)? {
-                    between = true;
-                    break;
-                }
-                node = parent(&n);
-            }
-            if between || !child.actor.as_ref().is_some_and(|a| doing.contains(a)) {
-                continue;
-            }
-        }
-        let Some(claim) = met_claims.iter().rev().find(|c| c.seq < child.seq) else {
-            continue;
-        };
-        let said = quoted()?;
-        if child.actor.as_ref().is_some_and(|a| who.contains(a)) {
-            out.push(ruled(
-                S,
-                &child.id,
-                "owner-authorized",
-                format!("recorded under this request by the person it answers to: {said}"),
-            ));
-            continue;
-        }
-        if let Some(last) = owner
-            .iter()
-            .rev()
-            .find(|a| claim.seq < a.seq && a.seq < child.seq)
-        {
-            out.push(ruled(
-                S,
-                &child.id,
-                "owner-authorized",
-                format!(
-                    "handed out after the met claim {}, and after the person this request answers \
-                     to acted on it ({} {}): {said}",
-                    claim.id, last.act, last.id
-                ),
-            ));
-            continue;
-        }
-        return fwd("work handed out after a met claim (a learning signal)");
-    }
-    for a in rec.children(&exp.id)? {
-        if a.is(ASSIGNED) && says(&a, CHANGE)? {
-            let because = repr(&clip(a.because.as_deref().unwrap_or(""), 200))?;
-            out.push(ruled(
-                S,
-                &a.id,
-                "adapted-and-recorded",
-                format!(
-                    "the carrier changed the Workflow governing this request, with its reason and \
-                     evidence, rather than working outside it: {because}"
-                ),
-            ));
-            continue;
-        }
-        if !MOVED.contains(&a.act.as_str()) {
-            continue;
-        }
-        let about: Vec<Py> = match &a.about {
-            Py::None => Vec::new(),
-            Py::List(items) => items.clone(),
-            _ => return fwd("an act whose `about` isn't a list"),
-        };
-        let mut procedural: Vec<String> = Vec::new();
-        for eid in about {
-            let Some(eid) = eid.as_str().map(str::to_owned) else {
-                return fwd("an act naming something odd");
-            };
-            let Some(e) = rec.entry(&eid)? else {
-                continue;
-            };
-            let kind = e.def_name.clone().unwrap_or_else(|| "entry".into());
-            let knows = match crate::turns::definition(rec, &kind)? {
-                Some((_, body)) if body.is_dict() => body.get("knowing").cloned(),
-                _ => None,
-            };
-            if knows.as_ref().and_then(Py::as_str) == Some("how") {
-                procedural.push(eid);
-            }
-        }
-        if !procedural.is_empty() {
-            let because = repr(&clip(a.because.as_deref().unwrap_or(""), 200))?;
-            out.push(ruled(
-                S,
-                &a.id,
-                "adapted-and-recorded",
-                format!(
-                    "governing material was {} under this work ({}) -- put forward, not acted on: \
-                     {because}",
-                    a.act,
-                    procedural.join(", ")
-                ),
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// `learning._corrections`.
-fn corrections(rec: &mut Rec<'_, '_>, exp: &Act, out: &mut Vec<Py>) -> R<()> {
-    let short: Vec<Act> = claims_of(rec, &exp.id)?
-        .into_iter()
-        .filter(|a| matches!(a.detail_get("result"), Ok(Some(Py::Str(r))) if r == "not-met"))
-        .collect();
-    if short.len() >= CORRECTIONS {
-        return fwd("a request claimed short of met again (a learning signal)");
-    }
-    if let Some(last) = short.last() {
-        out.push(ruled(
-            "repeated-correction",
-            &last.id,
-            "single-correction",
-            format!(
-                "claimed not-met {} time(s); {CORRECTIONS} is where it is read as repeated",
-                short.len()
-            ),
-        ));
-    }
-    Ok(())
-}
-
-/// `learning._failure`: a failed run of the request is Python's to read (its classes, M4).
-fn failure(rec: &mut Rec<'_, '_>, exp: &Act) -> R<()> {
-    for a in rec.children(&exp.id)? {
-        if a.is(FAILED) {
-            return fwd("a failed attempt at the request (a learning question)");
-        }
-        if a.is(STARTED) {
-            for e in rec.children(&a.id)? {
-                if e.is(FAILED) {
-                    return fwd("a failed run of the request (a learning question)");
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Whether `target` could be among what governs a piece of work: only material whose Kind
-/// declares it directs how work is done (`knowing == "how"`: `Composition.governing`, and a
-/// delivery row's `supplied_as`). Every version of the Kind is asked, since a delivery recorded
-/// what the Kind declared then. An entry that can't be read could be anything.
-fn could_govern(rec: &mut Rec<'_, '_>, target: &str) -> R<bool> {
-    let Some(entry) = rec.entry(target)? else {
-        return Ok(true);
-    };
-    let Some(kind) = entry.def_name else {
-        return Ok(true);
-    };
-    let (mut versions, mut how) = (0, false);
-    rec.tx.query(KIND_VERSIONS, &[Param::Text(&kind)], &mut |row| {
-        versions += 1;
-        // A definition this can't read could declare anything.
-        how = json_col(row, 0)?
-            .is_none_or(|body| body.get("knowing").and_then(Py::as_str) == Some("how"));
-        Ok(if how { Flow::Stop } else { Flow::Continue })
-    })?;
-    Ok(how || versions == 0)
-}
-
-/// `learning._contested` fires nothing: no open challenge is to material that could govern work.
-/// Which of such material a session's brief supplies is composition's (M5), so one open challenge
-/// to it forwards.
-fn contested(rec: &mut Rec<'_, '_>) -> R<()> {
-    let mut disputes: Vec<(String, String)> = Vec::new();
-    rec.tx.query(DISPUTES, &[], &mut |row| {
-        disputes.push((
-            text_col(row, 0)?.unwrap_or_default(),
-            text_col(row, 1)?.unwrap_or_default(),
-        ));
-        Ok(Flow::Continue)
-    })?;
-    for (id, target) in disputes {
-        let mut closed = false;
-        for (relation, key) in [("supports", "sets_aside"), ("withdraws", "dispute")] {
-            rec.tx.query(
-                LINK_BODIES_TO,
-                &[Param::Text(&target), Param::Text(relation)],
-                &mut |row| {
-                    if let Some(body) = json_col(row, 0)?
-                        && body.get(key).and_then(Py::as_str) == Some(id.as_str())
-                    {
-                        closed = true;
-                        return Ok(Flow::Stop);
-                    }
-                    Ok(Flow::Continue)
-                },
-            )?;
-        }
-        if !closed && could_govern(rec, &target)? {
-            return fwd(
-                "an open challenge in the record (_contested reads the brief's governance)",
-            );
-        }
-    }
-    Ok(())
-}
-
-/// `learning._adopted` fires nothing. A claim short of met is read against adopted material by
-/// its words (`knowledge.considered`, M5); a met claim naming standing material forwards where the
-/// carrier was ever delivered anything.
-fn adopted(rec: &mut Rec<'_, '_>, exp: &Act) -> R<()> {
-    let claims = claims_of(rec, &exp.id)?;
-    let Some(latest) = claims.last() else {
-        return Ok(());
-    };
-    let result = latest.detail_get("result")?.cloned();
-    if !matches!(&result, Some(Py::Str(r)) if r == "met") {
-        let summary = match latest.detail_get("summary")? {
-            None => String::new(),
-            Some(v) if !v.truthy() => String::new(),
-            Some(Py::Str(s)) => s.clone(),
-            Some(_) => return fwd("a claim's summary `str()` would spell"),
-        };
-        if !clip(&summary, 400).is_empty() {
-            return fwd("a claim short of met, read against adopted material (considered)");
-        }
-        return Ok(());
-    }
-    let mut ids: Vec<String> = Vec::new();
-    for c in &claims {
-        let mut said: Vec<String> = Vec::new();
-        match c.detail_get("summary")? {
-            None => said.push(String::new()),
-            Some(v) if !v.truthy() => said.push(String::new()),
-            Some(Py::Str(s)) => said.push(s.clone()),
-            Some(_) => return fwd("a claim's summary `str()` would spell"),
-        }
-        match c.detail_get("evidence")? {
-            None => {}
-            Some(v) if !v.truthy() => {}
-            Some(Py::List(items)) => {
-                for e in items {
-                    match e {
-                        Py::Str(s) => said.push(s.clone()),
-                        _ => return fwd("evidence `str()` would spell"),
-                    }
-                }
-            }
-            Some(_) => return fwd("evidence that isn't a list"),
-        }
-        said.push(String::new());
-        for id in entry_ids(&said.join(" ")) {
-            if !ids.contains(&id) {
-                ids.push(id);
-            }
-        }
-    }
-    if ids.is_empty() {
-        return Ok(());
-    }
-    let standing = standings(rec, &ids)?;
-    if !ids.iter().any(|i| standing.get(i).is_some_and(|s| s.0)) {
-        return Ok(());
-    }
-    let carrier = match assigned_carrier(rec, exp)?.0 {
-        Some(c) if !c.is_empty() => Some(c),
-        _ => exp.actor.clone(),
-    };
-    let Some(carrier) = carrier else {
-        return Ok(());
-    };
-    let mut any = false;
-    rec.tx
-        .query(DELIVERED_TO, &[Param::Text(&carrier)], &mut |_| {
-            any = true;
-            Ok(Flow::Stop)
-        })?;
-    if any {
-        return fwd("standing material the claim names, delivered or not (a learning signal)");
-    }
-    Ok(())
-}
-
-/// `learning.after_outcome(cv, expectation)`'s answer, where nothing fires: what it ruled out.
-pub(crate) fn learning(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Py> {
-    let Some(exp) = rec.expectation(Some(expectation))? else {
-        return fwd("a request the learning hook can't read");
-    };
-    if says(&exp, MARK)? {
-        return fwd("a learning evaluation's own outcome");
-    }
-    let mut out = Vec::new();
-    scope(rec, &exp, &mut out)?;
-    corrections(rec, &exp, &mut out)?;
-    failure(rec, &exp)?;
-    contested(rec)?;
-    adopted(rec, &exp)?;
-    Ok(pyjson::dict([
-        ("request", Py::str(expectation)),
-        ("trigger", Py::str("outcome-recorded")),
-        ("evaluated", Py::Bool(false)),
-        ("fired", Py::List(Vec::new())),
-        ("ruled_out", Py::List(out)),
-        ("unread", Py::List(Vec::new())),
-        ("opened", Py::List(Vec::new())),
-        ("deduped", Py::List(Vec::new())),
-        ("why", Py::str(NO_SIGNAL)),
-    ]))
 }
 
 // -- the op ----------------------------------------------------------------------------------------

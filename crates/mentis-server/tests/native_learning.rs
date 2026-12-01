@@ -1,0 +1,149 @@
+//! The learning reading a native run's end makes (`operational.learning.after_run`): what each of
+//! the five questions fires or rules out, and the one evaluation it opens -- its brief, request,
+//! opening act and keys -- written natively and by Python (`learning.consider`) over copies of one
+//! record, compared answer by answer and record by record.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use mentis_record::write::{Writer, WriterConfig};
+use mentis_server::learning::{AfterRun, after_run};
+use serde_json::{Value, json};
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
+}
+
+fn side(args: &[&str]) -> Value {
+    let python =
+        std::env::var_os("MENTIS_PARITY_PYTHON").expect("MENTIS_PARITY_PYTHON names the oracle");
+    let made = Command::new(python)
+        .current_dir(repo_root())
+        .env("PYTHONPATH", repo_root())
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env("PYTHONIOENCODING", "utf-8")
+        .arg(repo_root().join("crates/mentis-server/tests/support/native_learning_side.py"))
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    serde_json::from_slice(&made.stdout).unwrap()
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+fn new_id(prefix: &str) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    format!("{prefix}-{:012x}", NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
+#[test]
+fn a_run_end_reads_and_opens_as_python_does() {
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let seed = tmp.join(format!("native-learning-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&seed);
+    let seeded = side(&["seed", seed.to_str().unwrap()]);
+    let requests: Vec<&str> = seeded["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id.as_str().unwrap())
+        .collect();
+    let execution = seeded["execution"].as_str().unwrap();
+    let seq = seeded["seq"].to_string();
+    let native = seed.with_extension("native");
+    let python = seed.with_extension("python");
+    for copy in [&native, &python] {
+        let _ = std::fs::remove_dir_all(copy);
+        copy_tree(&seed, copy);
+    }
+
+    let mut args = vec!["consider", python.to_str().unwrap()];
+    args.extend(&requests);
+    let expected = side(&args);
+
+    let (writer, task) = Writer::open(&native, WriterConfig::default()).unwrap();
+    let mut answers = Vec::new();
+    for request in &requests {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs_f64();
+        let got = after_run(&writer, &native, request, Some(execution), now, new_id).unwrap();
+        let AfterRun::Native(considered) = got else {
+            panic!("{request} forwarded: {got:?}");
+        };
+        answers.push(json!({
+            "why": considered.why,
+            "fired": considered.fired,
+            "ruled_out": considered.ruled_out,
+            "deduped": considered.deduped,
+            "opened": considered.opened.is_some(),
+        }));
+    }
+    // Adopted material the claim's words share: `knowledge.considered` is Python's. Nothing is
+    // written natively, and the caller asks Python.
+    for request in seeded["forwarded"].as_array().unwrap() {
+        let got = after_run(
+            &writer,
+            &native,
+            request.as_str().unwrap(),
+            None,
+            1.0,
+            new_id,
+        )
+        .unwrap();
+        assert!(
+            matches!(&got, AfterRun::Forward(why) if why.contains("considered")),
+            "{got:?}"
+        );
+    }
+    drop(writer);
+    task.join();
+    let expected = expected.as_array().unwrap();
+    assert_eq!(answers.len(), expected.len());
+    for (at, (native, python)) in answers.iter().zip(expected).enumerate() {
+        assert_eq!(
+            native, python,
+            "the answer for request {at} ({})",
+            requests[at]
+        );
+    }
+    let wrote = side(&["rows", native.to_str().unwrap(), &seq]);
+    let written = side(&["rows", python.to_str().unwrap(), &seq]);
+    let (wrote, written) = (wrote.as_array().unwrap(), written.as_array().unwrap());
+    for (at, (native, python)) in wrote.iter().zip(written).enumerate() {
+        assert_eq!(native, python, "record {at}");
+    }
+    assert_eq!(wrote.len(), written.len());
+    // Which ends opened an evaluation: the second ask of the same corrections is deduped, an
+    // ordinary end, a single correction or failure, and an evaluation itself open nothing.
+    let opened: Vec<bool> = answers.iter().map(|a| a["opened"] == true).collect();
+    assert_eq!(
+        opened,
+        [
+            false, true, false, true, false, true, false, false, true, true, true, true, false
+        ],
+        "which ends opened an evaluation"
+    );
+    for copy in [seed, native, python] {
+        std::fs::remove_dir_all(copy).unwrap();
+    }
+}
