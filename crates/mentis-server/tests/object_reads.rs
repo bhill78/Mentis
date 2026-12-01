@@ -252,6 +252,7 @@ fn every_read_is_python_s_bytes_or_forwarded() {
         ("check_rendering", "a list that asks nothing"),
         ("check_rendering", "a list that asks"),
         ("check_rendering", "a run that asked"),
+        ("check_rendering", "syntax"),
     ] {
         assert!(answered(name, sort) > 0, "no {name} {sort} answered");
     }
@@ -262,7 +263,6 @@ fn every_read_is_python_s_bytes_or_forwarded() {
         ("references", "odd limit"),
         ("find", "odd arguments"),
         ("recall", "composition forwarded"),
-        ("check_rendering", "forward: syntax"),
         ("check_rendering", "forward: odd"),
         ("check_rendering", "forward: a NUL"),
     ] {

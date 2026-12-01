@@ -844,7 +844,11 @@ def wire(brain):
     asked("check_rendering", "a run that asked", {"text": "pick one:\n1. a\n2. b"},
           execution=ASKER)
     asked("check_rendering", "a list that asks", {"text": "pick one:\n1. a\n2. b"}, execution="")
-    asked("check_rendering", "forward: syntax", {"syntax": "chart"}, {"syntax": "all"}, {"syntax": "nothing"})
+    asked("check_rendering", "syntax",
+          *[{"syntax": b} for b in ("checklist", "chart", "table", "timeline", "diagram", "pad", "ref",
+                                    "panel", "timer", "all", " ALL ", "Chart ", "   ", "nothing",
+                                    "caf\u00e9", "check list")],
+          {"syntax": "chart", "text": ""}, {"syntax": "all", "text": None})
     asked("check_rendering", "forward: odd", {"text": 5}, {"text": 0}, {"text": ["x"]}, {"text": True},
           {"syntax": 5}, {"syntax": 0}, {"text": "", "syntax": 1})
 

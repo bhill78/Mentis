@@ -66,6 +66,7 @@ pub mod object_reads;
 pub mod post_search;
 pub mod recall;
 pub mod render_report;
+pub mod renderer_syntax;
 
 use std::fmt;
 use std::time::Instant;
