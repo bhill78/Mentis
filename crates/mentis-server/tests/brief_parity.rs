@@ -82,6 +82,8 @@ struct Outcome {
     forwarded: Vec<String>,
     failures: Vec<String>,
     slowest: Duration,
+    /// Each ask's time, with the model brought up first as the keeper would hold it.
+    took: Vec<(Duration, Duration, String)>,
 }
 
 fn compare(root: &Path, asks: &[Value]) -> Outcome {
@@ -94,13 +96,19 @@ fn compare(root: &Path, asks: &[Value]) -> Outcome {
         forwarded: Vec::new(),
         failures: Vec::new(),
         slowest: Duration::ZERO,
+        took: Vec::new(),
     };
     for ask in asks {
         let args = ask["args"].as_object().unwrap();
         let asked = format!("{} as {}", ask["args"], ask["grant"]);
         let started = Instant::now();
+        kept.refresh(&record).unwrap();
+        let refreshed = started.elapsed();
+        let started = Instant::now();
         let got = brief_op::read_brief(args, &record, &kept, root, &asker(&ask["grant"]));
-        out.slowest = out.slowest.max(started.elapsed());
+        let took = started.elapsed();
+        out.slowest = out.slowest.max(took);
+        out.took.push((took, refreshed, asked.clone()));
         match (got, ask["answer"].as_str()) {
             (Read::Body(body), Some(expected)) => {
                 out.answered += 1;
@@ -142,6 +150,11 @@ fn report(what: &str, out: &Outcome) {
         out.failures.len(),
         out.slowest
     );
+    let mut took = out.took.clone();
+    took.sort_by(|a, b| b.0.cmp(&a.0));
+    for (took, refreshed, asked) in took.iter().take(5) {
+        eprintln!("  slow {took:?} (model brought up in {refreshed:?}): {asked}");
+    }
     for line in out.forwarded.iter().take(40) {
         eprintln!("  forwarded {line}");
     }
