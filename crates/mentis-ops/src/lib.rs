@@ -18,6 +18,7 @@ pub mod choices;
 pub mod compose;
 pub mod consent;
 pub mod continuation;
+pub mod current_work;
 pub mod conversation_live;
 pub mod conversation_secondary;
 pub mod conversation_window;

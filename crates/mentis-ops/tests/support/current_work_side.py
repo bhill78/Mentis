@@ -1,0 +1,244 @@
+"""Python's side of `tests/current_work.rs`: transitions written to a Brain, one per call, and
+Python's kept model's answers on it.
+
+    step <brain> <state> <seed> <name>   one transition (`init` sets the world up); prints whether
+                                          the record took it
+    owed <brain>                          `GET /api/owed`'s answer for every Participant the
+                                          record holds and for two limits, as Python's route words
+                                          it from its kept model (`read_model.owed`, `owed_by`)
+
+The transitions are `tests/test_current_work_incremental.py`'s `Work`, with the decisions and
+forms obligations read beside them.
+"""
+from __future__ import annotations
+
+import json
+import os
+import pickle
+import random
+import sys
+
+from mentis import api
+from mentis.conversation import text, versions
+from mentis.operational import current_work as cw
+from mentis.operational import work_overview as wo
+from mentis.operational.work import owed_by
+
+
+def _cv(brain):
+    return api.brain(api.open_corpus(brain)).conversations
+
+
+class Work:
+    def __init__(self, cv, owner, rng):
+        self.cv, self.owner, self.rng = cv, owner, rng
+        self.doer = cv.create_participant("@Doer", about="does work")
+        self.other = cv.create_participant("@Other", about="takes work over")
+        self.cids = [cv.open_conversation(f"Place {n}", attributed_to=owner) for n in range(2)]
+        self.requests, self.turns, self.runs, self.decisions, self.forms = [], [], [], [], []
+        self.n = 0
+        for _ in range(4):
+            self.request()
+
+    def _pick(self, rows):
+        return self.rng.choice(rows) if rows else None
+
+    def _cid(self, exp=None):
+        if exp:
+            return (self.cv._act(exp) or {}).get("conversation") or self.cids[0]
+        return self.rng.choice(self.cids)
+
+    def _words(self, what):
+        self.n += 1
+        return f"{what} {self.n}"
+
+    def request(self):
+        cid = self._cid()
+        turn = self.cv.say(cid, self.owner, [text(self._words("please do"))])
+        self.turns.append(turn)
+        of = self.rng.choice([self.doer, self.owner, None])
+        self.requests.append(self.cv.expect(turn, of=of, kind="result", by=self.owner,
+                                            conversation=cid))
+
+    def reply(self):
+        turn = self._pick(self.turns)
+        cid = self.cv.conversation_of(turn) or self.cids[0]
+        who = self.rng.choice([self.doer, self.owner, self.other])
+        self.turns.append(self.cv.say(cid, who, [text(self._words("a reply"))],
+                                      replies_to=turn))
+
+    def run_started(self):
+        exp = self._pick(self.requests)
+        inst = f"inst-{self._words('run').split()[1]}"
+        start = self.cv.record_act(actor=self.doer, act="execution-started",
+                                   conversation=self._cid(exp), caused_by=exp,
+                                   execution=inst, runtime="codex")
+        self.runs.append((exp, start, inst))
+
+    def _run_end(self, act, **kw):
+        if not self.runs:
+            return self.run_started()
+        exp, start, inst = self.runs.pop(self.rng.randrange(len(self.runs)))
+        self.cv.record_act(actor=self.doer, act=act, conversation=self._cid(exp),
+                           caused_by=start, execution=inst, **kw)
+
+    def run_ended(self):
+        self._run_end("result-returned")
+
+    def run_failed(self):
+        self._run_end("delivery-failed", because="it fell over")
+
+    def claim(self):
+        exp = self._pick(self.requests)
+        self.cv.record_act(actor=self.doer, act="outcome-claimed", conversation=self._cid(exp),
+                           caused_by=exp, about=[exp],
+                           detail={"claim": "met", "summary": self._words("done")})
+
+    def met(self):
+        exp = self._pick(self.requests)
+        self.cv.record_act(actor=self.owner, act="expectation-met", conversation=self._cid(exp),
+                           caused_by=exp, about=[exp], detail={"met_by": "owner"})
+
+    def withdrawn(self):
+        exp = self._pick(self.requests)
+        self.cv.record_act(actor=self.owner, act="expectation-met", conversation=self._cid(exp),
+                           caused_by=exp, about=[exp], because="not wanted",
+                           detail={"withdrawn": True})
+
+    def delegated(self):
+        parent = self._pick(self.requests)
+        cid = self._cid(parent)
+        turn = self.cv.say(cid, self.doer, [text(self._words("a part"))])
+        child = self.cv.expect(turn, of=self.other, kind="result", by=self.doer,
+                               caused_by=parent, conversation=cid)
+        self.cv.record_act(actor=self.doer, act="work-delegated", conversation=cid,
+                           caused_by=parent, about=[child])
+        self.requests.append(child)
+
+    def reassigned(self):
+        exp = self._pick(self.requests + self.decisions)
+        self.cv.record_act(actor=self.owner, act="expectation-assigned",
+                           conversation=self._cid(exp), caused_by=exp,
+                           about=[self.rng.choice([self.doer, self.other, self.owner])])
+
+    def awaited(self):
+        a, b = self._pick(self.requests), self._pick(self.requests)
+        if a != b:
+            self.cv.await_work(a, b, by=self.owner, because="needs it first")
+
+    def decision(self):
+        """A decision asked as its own Turn, of the owner, under some work."""
+        work = self._pick(self.requests)
+        cid = self._cid(work)
+        turn = self.cv.say(cid, self.doer, [text(self._words("which way?"))])
+        self.turns.append(turn)
+        self.decisions.append(self.cv.expect(
+            turn, of=self.owner, kind="decision", by=self.doer, caused_by=work,
+            conversation=cid, detail={"options": ["left", "right"]}))
+
+    def answered(self):
+        """Any reply of the person asked answers a decision asked as its own Turn."""
+        d = self._pick(self.decisions)
+        if d is None:
+            return self.decision()
+        act = self.cv._act(d)
+        self.turns.append(self.cv.say(act["conversation"], self.owner,
+                                      [text(self._words("left"))], replies_to=act["turn"]))
+
+    def form(self):
+        """A form of two questions on a post, each its own decision expectation."""
+        work = self._pick(self.requests)
+        cid = self._cid(work)
+        post = self.cv.say(cid, self.doer, [text(self._words("two questions"))])
+        self.turns.append(post)
+        form = self.cv.record_act(actor=self.doer, act="decision-form", conversation=cid,
+                                  caused_by=work, turn=post, detail={"questions": 2})
+        for i in range(2):
+            q = self.cv.expect(post, of=self.owner, kind="decision", by=self.doer,
+                               caused_by=work, conversation=cid,
+                               detail={"form": form, "index": i,
+                                       "question": self._words("which?"),
+                                       "options": ["a", "b"]})
+            self.forms.append((q, post, cid))
+
+    def form_answered(self):
+        if not self.forms:
+            return self.form()
+        q, post, cid = self.forms.pop(self.rng.randrange(len(self.forms)))
+        reply = self.cv.say(cid, self.owner, [text(self._words("a"))], replies_to=post)
+        self.turns.append(reply)
+        self.cv.record_act(actor=self.owner, act="decision-answered", conversation=cid,
+                           caused_by=q, turn=reply,
+                           detail={"reply": reply, "option": "a"})
+
+    def turn_edited(self):
+        turn = self._pick(self.turns)
+        try:
+            versions.edit(self.cv, turn, by=self.owner, text=self._words("said better"),
+                          because="a slip")
+        except versions.Refused:
+            pass
+
+    def turn_deleted(self):
+        if len(self.turns) < 3:
+            return
+        turn = self.turns.pop(self.rng.randrange(len(self.turns)))
+        try:
+            versions.delete(self.cv, turn, by=self.owner, because="review")
+        except versions.Refused:
+            pass
+
+    def conversation_renamed(self):
+        self.cv.rename_conversation(self._cid(), self._words("Renamed"), by=self.owner)
+
+    TRANSITIONS = ("request", "reply", "run_started", "run_ended", "run_failed", "claim", "met",
+                   "withdrawn", "delegated", "reassigned", "awaited", "decision", "answered",
+                   "form", "form_answered", "turn_edited", "turn_deleted",
+                   "conversation_renamed")
+
+
+def step(brain, state, seed, name):
+    cv = _cv(brain)
+    if name == "init":
+        owner = wo.owner_of(cv) or cv.create_participant("@Owner", about="owns it")
+        work = Work(cv, owner, random.Random(int(seed)))
+    else:
+        with open(state, "rb") as f:
+            kept = pickle.load(f)
+        work = Work.__new__(Work)
+        work.__dict__.update(kept)
+        work.cv = cv
+        try:
+            getattr(work, name)()
+        except (ValueError, versions.Refused):
+            print(json.dumps(False))
+            return
+    kept = {k: v for k, v in work.__dict__.items() if k != "cv"}
+    with open(state, "wb") as f:
+        pickle.dump(kept, f)
+    print(json.dumps(True))
+
+
+def owed(brain):
+    cv = _cv(brain)
+    model = cw.CurrentWork(cv, None).current(wait=True)
+    who = sorted({s["expected_of"] for s in model.states.values() if s["expected_of"]}
+                 | {s["requested_by"] for s in model.states.values() if s["requested_by"]}
+                 | {"ent-nobody"})
+    out = {}
+    for p in who:
+        rows = model.owed(participant=p)
+        for limit in (10, 1000):
+            out[f"{p} {limit}"] = json.dumps(owed_by(cv, p, limit=limit, owed=rows),
+                                             default=str)
+    print(json.dumps(out))
+
+
+if __name__ == "__main__":
+    what = sys.argv[1]
+    if what == "step":
+        step(*sys.argv[2:6])
+    elif what == "owed":
+        owed(sys.argv[2])
+    else:
+        raise SystemExit(f"unknown {what}")

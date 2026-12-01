@@ -7,7 +7,7 @@ pub mod delivered;
 mod facts;
 pub mod history;
 pub mod ladder;
-mod records;
+pub(crate) mod records;
 pub mod suitability;
 mod summaries;
 
