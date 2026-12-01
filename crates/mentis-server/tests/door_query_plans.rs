@@ -534,11 +534,31 @@ fn owed_on(reader: &dyn RecordReader, conversation: &str) {
 
 /// The kept current work (`mentis_ops::current_work`): its build at a start, an update from the
 /// record's tail, and `GET /api/owed`'s wording for one participant. What each cost is printed.
-fn current_work_on(reader: &dyn RecordReader, participant: &str) {
+fn current_work_on(reader: &dyn RecordReader, root: &Path, participant: &str) {
     let kept = mentis_ops::current_work::CurrentWork::new();
+    kept.set_projector(mentis_server::work_items::KeptItems::new(root.to_path_buf()));
     let started = std::time::Instant::now();
     kept.refresh(reader).expect("the kept current work builds on the Brain copy");
     let built = started.elapsed();
+    let (items, by_python) = kept.with(|m| {
+        let m = m.unwrap();
+        let python = m
+            .trunks
+            .ids()
+            .iter()
+            .filter(|t| m.items.get(t).is_some_and(|p| p.item.is_err()))
+            .count();
+        (m.items.len(), python)
+    });
+    println!("current work: {items} items ({by_python} Python's) built with the obligations");
+    let op = mentis_server::work_overview_op::read(&serde_json::Map::new(), reader, &kept, root);
+    println!(
+        "work_overview over the whole Brain: {}",
+        match op {
+            worker_reads::Read::Body(body) => format!("answered, {} bytes", body.len()),
+            _ => "forwarded".into(),
+        }
+    );
     kept.refresh(reader).expect("and is brought up to date");
     let rows = kept
         .with(|model| model.unwrap().obligations.owed(Some(participant), None))
@@ -762,7 +782,7 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     linked_on(&reader, if linked.is_empty() { &largest } else { &linked });
     responses_on(&reader, &largest);
     owed_on(&reader, &largest);
-    current_work_on(&reader, &participant);
+    current_work_on(&reader, &root, &participant);
     // The whole-Brain orientation: every Conversation and Kind is its answer, each read by index.
     let caller = mentis_server::orient::Caller {
         path: root.to_string_lossy().into_owned(),

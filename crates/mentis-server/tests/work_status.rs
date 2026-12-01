@@ -15,7 +15,7 @@ use mentis_record::{Brain, BrainOpener, ReadClass, RecordReader};
 use mentis_server::work_items::{project_json, trunk_status_json};
 use serde_json::Value as Json;
 
-const TRANSITIONS: [&str; 23] = [
+const TRANSITIONS: [&str; 24] = [
     "request",
     "reply",
     "run_started",
@@ -39,6 +39,7 @@ const TRANSITIONS: [&str; 23] = [
     "turn_edited",
     "turn_deleted",
     "conversation_renamed",
+    "owner_followed",
 ];
 
 fn side(args: &[&str]) -> String {

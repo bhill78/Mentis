@@ -234,11 +234,30 @@ class Work:
                                                    "origin": work})
         self.requests.append(cont)
 
+    def owner_followed(self):
+        """The doer answers a request on a post; the owner replies to that answer and records a
+        request on the reply: a later round of the same work (`threads.owner_replied_later`)."""
+        exp = self._pick(self.requests)
+        act = self.cv._act(exp)
+        if act is None:
+            raise ValueError("no request")
+        cid = act.get("conversation") or self.cids[0]
+        answer = self.cv.say(cid, self.doer, [text(self._words("here it is"))],
+                             replies_to=act.get("turn"))
+        self.cv.record_act(actor=self.doer, act="turn-said", conversation=cid,
+                           caused_by=exp, turn=answer,
+                           detail={"answers_request": exp, "answers_turn": act.get("turn")})
+        reply = self.cv.say(cid, self.owner, [text(self._words("now this"))],
+                            replies_to=answer)
+        self.turns.extend([answer, reply])
+        self.requests.append(self.cv.expect(reply, of=self.doer, kind="result",
+                                            by=self.owner, conversation=cid))
+
     TRANSITIONS = ("request", "reply", "run_started", "run_ended", "run_failed", "claim", "met",
                    "withdrawn", "delegated", "reassigned", "awaited", "decision", "answered",
                    "form", "form_answered", "turn_edited", "turn_deleted",
                    "conversation_renamed", "run_recovered", "claim_partly",
-                   "claim_not_met", "delegated_back", "continued")
+                   "claim_not_met", "delegated_back", "continued", "owner_followed")
 
 
 def step(brain, state, seed, name):

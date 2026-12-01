@@ -12,7 +12,7 @@ use mentis_record::{Brain, BrainOpener, ReadClass, RecordReader};
 use mentis_server::work_items::KeptItems;
 use serde_json::Value as Json;
 
-const TRANSITIONS: [&str; 23] = [
+const TRANSITIONS: [&str; 24] = [
     "request",
     "reply",
     "run_started",
@@ -36,6 +36,7 @@ const TRANSITIONS: [&str; 23] = [
     "turn_edited",
     "turn_deleted",
     "conversation_renamed",
+    "owner_followed",
 ];
 
 fn side(args: &[&str]) -> String {
@@ -90,13 +91,15 @@ fn kept_model(dir: &std::path::Path) -> std::sync::Arc<CurrentWork> {
 
 /// `work_overview` at the door from the kept model, beside Python's `Surface.work_overview`,
 /// Brain-wide and for every Conversation with work, at two limits.
-fn op_is_pythons(dir: &std::path::Path, kept: &CurrentWork, why: &str) {
+fn op_is_pythons(dir: &std::path::Path, kept: &CurrentWork, why: &str) -> bool {
     use mentis_server::worker_reads::Read;
     let said: serde_json::Map<String, Json> =
         serde_json::from_str(&side(&["op", &dir.to_string_lossy()])).unwrap();
     assert!(said.len() > 2, "{why}: Conversations to ask about");
     let brain = Brain::open(dir).unwrap();
+    let mut replied = false;
     for (key, python) in said {
+        replied |= python.as_str().unwrap().contains("\"owner_replied\"");
         let (cid, limit) = key.split_once('|').unwrap();
         let mut args = serde_json::Map::new();
         if !cid.is_empty() {
@@ -114,6 +117,7 @@ fn op_is_pythons(dir: &std::path::Path, kept: &CurrentWork, why: &str) {
             _ => panic!("{why}: {key}: forwarded"),
         }
     }
+    replied
 }
 
 fn run(seed: u64) {
@@ -162,7 +166,10 @@ fn run(seed: u64) {
             op_is_pythons(&dir, &kept, &format!("step {n} {name}"));
         }
     }
-    op_is_pythons(&dir, &kept, "last");
+    assert!(
+        op_is_pythons(&dir, &kept, "last"),
+        "an item the owner has since replied past is among them"
+    );
     assert_eq!(
         kept.stats().builds,
         builds,
