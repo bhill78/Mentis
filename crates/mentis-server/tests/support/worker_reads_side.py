@@ -42,6 +42,7 @@ def change(brain):
                           "big": 123456789012345678901234567890, "nested": {"z": [1, {"y": None}]}})
     note = corpus.write(kind="note", attributed_to=owner, body={"text": "to copy"})
     _posts(corpus, cv, owner)
+    _response_sets(corpus, cv, owner)
     _held_files(brain, corpus, cv, owner)
     corpus.close()
     db = sqlite3.connect(f"{brain}/corpus.db")
@@ -82,6 +83,70 @@ def _posts(corpus, cv, owner):
                           {"type": "text", "text": " cited"}])
     cv.say(place, owner, [{"type": "turn", "ref": first}])
     cv.say(place, writer, _text(""))
+
+
+def _response_sets(corpus, cv, owner):
+    """Response sets as `resolve` shows them, written by the ordinary writers: answered, in
+    conflict, marked ready, with own words (a replaced version) and every sort of interpretation,
+    one whose post was edited out from under an answer, and one whose post was deleted."""
+    from mentis.conversation import responses, versions
+    place = cv.open_conversation("R1 forms", attributed_to=owner)
+    coach = cv.create_participant("@r1-coach")
+    cv.join(owner, place)
+    cv.join(coach, place)
+    post = cv.say(place, coach, [{"type": "text", "text": (
+        "Fill in the window.
+
+```form version=1 name=cutover
+"
+        "when: text \"When may it start?\" required
+"
+        "how: text \"How?\"
+```
+
+"
+        "```form version=1 name=rollback
+"
+        "how: text \"How is it rolled back?\" required
+```")}], addressed_to=[owner])
+    shared = responses.open_set(cv, post, block="cutover", by=coach)["set"]
+    responses.answer(cv, shared, field="when", value="tonight", by=owner)
+    responses.answer(cv, shared, field="how", value="by hand é", by=coach, note="a note")
+    responses.answer(cv, shared, field="when", value="tomorrow", by=coach)
+    responses.mark_ready(cv, shared, by=owner)
+    responses.answer(cv, shared, field="extra", value={"z": 1, "a": [1.5]}, by=owner)
+    words_set = responses.open_set(cv, post, block="rollback", mode="each", by=owner)["set"]
+    one = responses.write_words(cv, words_set, text="tonight, maybe", by=owner)["words"]
+    said = responses.write_words(cv, words_set, text="tonight at nine 😀", replaces=[one],
+                                 by=owner)["words"]
+
+    def read(proposes, start, end):
+        return responses.interpret(cv, words_set, words=said, by=coach, proposes=proposes,
+                                   passage={"start": start, "end": end,
+                                            "expected_excerpt": "tonight at nine"[start:end]}
+                                   )["interpretation"]
+
+    yes = read({"type": "set-field", "field": "how", "value": "21:00"}, 8, 15)
+    responses.reply(cv, yes, outcome="confirmed", by=owner)
+    no = read({"type": "set-field", "field": "how", "value": "20:00"}, 0, 7)
+    responses.reply(cv, no, outcome="declined", by=owner, reason="not eight")
+    read({"type": "set-field", "field": "how", "value": "later"}, 0, 15)
+    responses.answer(cv, words_set, field="how", value="by hand", by=owner)
+    versions.edit(cv, post, text="Changed.
+
+```form version=1 name=cutover
+"
+                  "when: text \"When may it start?\" required
+```", by=coach)
+    gone = cv.say(place, coach, [{"type": "text", "text": (
+        "Gone.
+
+```form version=1 name=cutover
+when: text \"When?\" required
+```")}])
+    deleted_set = responses.open_set(cv, gone, block="cutover", by=coach)["set"]
+    responses.answer(cv, deleted_set, field="when", value="never", by=owner)
+    versions.delete(cv, gone, by=coach, because="withdrawn")
 
 
 def _held_files(brain, corpus, cv, owner):

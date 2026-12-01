@@ -376,6 +376,7 @@ fn every_entry_resolves_as_python_s_or_goes_to_python() {
                 let row = resolve_row_as_python_s(only(&answer));
                 if row["what"] == json!("an acquired observation")
                     || row["what"] == json!("an Anchor")
+                    || row["what"] == json!("a response set")
                 {
                     // (An Anchor's view says `deleted` as a fact of its own.)
                     let fields = python.as_object_mut().unwrap();
@@ -418,12 +419,12 @@ fn every_entry_resolves_as_python_s_or_goes_to_python() {
     );
     assert!(same.contains_key("a held artifact"), "{same:?}");
     assert!(same.contains_key("an Anchor"), "{same:?}");
+    assert!(same.contains_key("a response set"), "{same:?}");
     assert!(
         same.contains_key("an acquired observation") || same.contains_key("an Admission"),
         "{same:?}"
     );
     for why in [
-        "a response set: the render engine",
         "a Turn with a response set: the render engine",
         "a Turn with a fillable block: the render engine",
         "a Turn holding an anchor part",
