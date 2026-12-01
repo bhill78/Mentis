@@ -55,6 +55,7 @@ pub mod source_records;
 pub mod source_runs;
 pub mod source_service;
 pub mod source_sweep;
+pub mod source_write;
 pub mod turns;
 pub mod work_routing;
 pub mod worker_reads;

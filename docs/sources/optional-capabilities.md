@@ -13,6 +13,10 @@ The matching Python 3.12 host package currently provides:
 - `pdf-text`, using the pinned `pypdf` extractor. `pypdf` is BSD-3-Clause;
   Python is PSF-2.0. The host receives retained PDF bytes and returns text plus
   a `pdf-page/1` origin map. It receives no path or Brain access.
+- `source-web-check`, using the same connectors to check one public-network collection's proposed
+  options without fetching anything: the registry's field check, then the connector's own over the
+  options in force. It receives the connector, the proposed and the current options, and nothing
+  else.
 - `source-web-survey`, using the matching Mentis release's mature `web`,
   `rss-atom` and `web-search` connectors and Python's standard library. Python
   is PSF-2.0; the connector code has the same terms as the installed Mentis

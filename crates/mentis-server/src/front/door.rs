@@ -5,6 +5,7 @@
 //! mirror reason and never serves one. The two 403s here are the words Python would give for a grant
 //! the mirror holds.
 
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use mentis_ops::rules::permitted as rules;
@@ -26,6 +27,7 @@ use crate::artifacts;
 use crate::leases;
 use crate::object_worker_reads;
 use crate::source_reads;
+use crate::source_write;
 use crate::turns;
 use crate::orient;
 use crate::worker_reads::{self, MOVED, Read};
@@ -133,6 +135,7 @@ fn asked(head: &Head, shared: &Shared, body: &[u8]) -> Result<Asked, &'static st
             if MOVED.contains(&op.as_str())
                 || object_worker_reads::MOVED.contains(&op.as_str())
                 || source_reads::MOVED.contains(&op.as_str())
+                || (op == source_write::OP && shared.writes(source_write::FAMILY))
                 || orient::MOVED.contains(&op.as_str())
                 || (leases::MOVED.contains(&op.as_str()) && shared.writes("leases"))
                 || (artifacts::MOVED.contains(&op.as_str()) && shared.writes("artifacts"))
@@ -256,8 +259,10 @@ pub(super) async fn answer(
     }
     // Quick Ask's grant is mirrored for its `read_artifact` only: its other reads note deleted
     // material for the banner, in Python's memory.
+    // `write_source` is refused natively, in Python's words: a Quick Ask never holds it.
     if granted.grant().scope == rules::TRANSIENT_SCOPE
         && !(op == "read_artifact" && shared.writes("artifacts"))
+        && op != source_write::OP
     {
         return Door::Forward("transient scope");
     }
@@ -267,6 +272,7 @@ pub(super) async fn answer(
     // checks then say (`tail::answer_committed`).
     let writes = (artifacts::MOVED.contains(&op.as_str()) && shared.writes("artifacts"))
         || (leases::MOVED.contains(&op.as_str()) && op != "resources" && shared.writes("leases"))
+        || op == source_write::OP
         || turn_writes(shared, &op);
     if writes && granted.of_this_brain() {
         if let Err(why) = check_grant(&granted, shared) {
@@ -285,6 +291,12 @@ pub(super) async fn answer(
         );
         if allowed.contains(&op.as_str()) && artifacts::MOVED.contains(&op.as_str()) {
             match artifact_answer(&op, &args, &granted, shared).await {
+                Ok(answered) => answered,
+                Err(why) => return forward_or_busy(why),
+            }
+        } else if op == source_write::OP {
+            // The owner's later word may widen or narrow it, so the job asks the record.
+            match source_answer(&args, &granted, shared).await {
                 Ok(answered) => answered,
                 Err(why) => return forward_or_busy(why),
             }
@@ -644,6 +656,102 @@ async fn turn_answer(
         })
     });
     job_answered(ran, "Turn")
+}
+
+/// `write_source` ([`source_write`]): admitted in one writer job that writes nothing, prepared
+/// outside the writer (the optional host's check or survey), and recorded in a second job under
+/// the operation key. A call whose key is already being answered is told Mentis is busy, and so
+/// is one whose grant stopped standing while it fetched: nothing of either is written.
+async fn source_answer(
+    args: &Map<String, Value>,
+    granted: &DoorGrant,
+    shared: &Shared,
+) -> Result<(u16, String), &'static str> {
+    let identity = granted.grant().identity.clone().ok_or("no identity mirrored")?;
+    let Some(parsed) = mentis_ops::pyjson::loads(&Value::Object(args.clone()).to_string()) else {
+        return Err("arguments pyjson can't hold");
+    };
+    let writer = shared.writer().ok_or("no writer")?;
+    let grant = artifacts::Grant {
+        scope: granted.grant().scope.clone(),
+        participant: identity.participant,
+        execution: identity.instance,
+        runtime: identity.runtime,
+        expectation: identity.expectation,
+        conversation: identity.conversation,
+        delivered: granted.grant().delivered.clone(),
+        operations: granted.grant().operations.clone(),
+        run: identity.run.clone(),
+        persona: identity.persona.clone(),
+        host: identity.host.clone(),
+    };
+    let Some(_flight) = source_write::InFlight::enter(&shared.source_writes, &grant, &parsed)
+    else {
+        return Err(WRITER_BUSY);
+    };
+    let root = shared.mirror.brain().to_path_buf();
+    let record = shared.context.record.clone();
+    let plans = shared.source_plans.clone();
+    let now = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0.0, |since| since.as_secs_f64())
+    };
+
+    let (first, job_grant, job_args, job_root) =
+        (writer.clone(), grant.clone(), parsed.clone(), root.clone());
+    let admitted = tokio::task::spawn_blocking(move || {
+        first.run(move |tx| {
+            let mut next = new_id;
+            let mut world = source_write::World { now: now(), new_id: &mut next };
+            source_write::admit(tx, &job_root, &job_grant, &job_args, &mut world)
+        })
+    })
+    .await;
+    match admitted {
+        Ok(Ok(source_write::Admitted::Proceed)) => {}
+        Ok(Ok(source_write::Admitted::Answered(answer))) => {
+            return Ok((answer.status, answer.body.dumps()));
+        }
+        Ok(Err(error)) => return job_answered(Ok(Err(error)), "Source"),
+        Err(panicked) => return job_answered(Err(panicked), "Source"),
+    }
+
+    let (read_plans, read_args, read_root) = (plans.clone(), parsed.clone(), root.clone());
+    let prepared = tokio::task::spawn_blocking(move || {
+        source_write::prepare(&*record, &read_root, &read_plans, now(), &read_args)
+    })
+    .await;
+    let prepared = match prepared {
+        Ok(Ok(prepared)) => prepared,
+        Ok(Err(refused)) => return Ok((refused.status, refused.body.dumps())),
+        Err(panicked) => {
+            say(&format!("a Source step panicked: {panicked}"));
+            return Err("the Source step panicked");
+        }
+    };
+    // A survey can take minutes: the grant is asked again before anything is written.
+    check_grant(granted, shared)?;
+    let ran = tokio::task::spawn_blocking(move || {
+        let job = Arc::new(prepared);
+        let recording = job.clone();
+        let ran = writer.run(move |tx| {
+            let mut next = new_id;
+            let mut world = source_write::World { now: now(), new_id: &mut next };
+            source_write::commit(tx, &root, &grant, &parsed, &recording, &mut world)
+        });
+        match ran {
+            Ok(answer) => {
+                if answer.status == 200 {
+                    source_write::finish(&plans, &job);
+                }
+                Ok(answer)
+            }
+            Err(error) => source_write::refusal(error),
+        }
+    })
+    .await;
+    job_answered(ran, "Source")
 }
 
 /// `_new_id(prefix)`: the prefix, `-` and 12 hex digits, from the process's OS-seeded hasher keys.

@@ -303,9 +303,29 @@ pub(crate) struct Annotation {
 
 impl Annotation {
     /// `annotate(actor, execution, detail)`: whether it applies to an act so written.
-    fn applies(&self, actor: &str, execution: Option<&str>) -> bool {
+    pub(crate) fn applies(&self, actor: &str, execution: Option<&str>) -> bool {
         actor == self.actor
             && !matches!((self.execution.as_deref(), execution), (Some(w), Some(e)) if w != e)
+    }
+
+    /// `annotate` and `session_of` on an act a writer outside [`act_at`] is about to append.
+    pub(crate) fn stamp(&self, record: &mut ActRecord) -> Result<(), WriteError> {
+        if !self.applies(&record.actor, record.execution.as_deref()) {
+            return Ok(());
+        }
+        let detail = record.detail.take().unwrap_or(Py::None);
+        record.detail = Some(self.merged(detail).map_err(|_| WriteError::Unsure {
+            detail: "an act's detail that isn't an object".into(),
+        })?);
+        if record.execution.is_none() && self.execution.is_some() {
+            record.execution = self.execution.clone();
+            record.runtime = record
+                .runtime
+                .take()
+                .filter(|r| !r.is_empty())
+                .or_else(|| self.runtime.clone());
+        }
+        Ok(())
     }
 
     /// `merged = dict(extra); merged.update(detail)`.
@@ -2396,7 +2416,11 @@ const SESSION_SCOPE: &str = "manual-session";
 
 /// `_session_annotations(grant, args)`: the annotation a session's call writes with, or its
 /// refusal (`authorization`'s words).
-fn session_annotation(grant: &Grant, args: &Py, op: &str) -> R<Result<Option<Annotation>, Answer>> {
+pub(crate) fn session_annotation(
+    grant: &Grant,
+    args: &Py,
+    op: &str,
+) -> R<Result<Option<Annotation>, Answer>> {
     let under = text_arg(args, "under")?;
     let said = match crate::contribute::authorization(
         args.get("authorized_by"),

@@ -46,11 +46,12 @@ crashed Python process. The broad
 unknown compatibility requests, not names for accepted operations. Any further accepted operation
 that reaches one must first receive its own named rule, so this report cannot silently become vague.
 
-The optional, isolated Python capability host currently provides exactly four operations. Omitting
+The optional, isolated Python capability host currently provides exactly five operations. Omitting
 it does not prevent the core from starting or operating; only the dependent request reports
 unavailable:
 
 - `pdf-text`: mature PDF text extraction;
+- `source-web-check`: checks of a public-web collection's options, without a fetch;
 - `source-web-survey`: web, RSS/Atom and web-search acquisition;
 - `source-local-survey`: mature Git and SQLite acquisition;
 - `source-git-check`: Git binding validation before Rust changes the per-instance sidecar.
