@@ -981,7 +981,7 @@ pub(crate) fn structured(
         || page.answered_count > 0
     {
         let owner = crate::window::classify::owner_of(r.scope)?;
-        let mut listed = |r: &mut Reader<'_>, rows: &[DecisionRow]| -> Result<Py, OpError> {
+        let listed = |r: &mut Reader<'_>, rows: &[DecisionRow]| -> Result<Py, OpError> {
             let mut out = Vec::new();
             for row in rows {
                 let mut shown = dict([
