@@ -222,6 +222,15 @@ pub fn patterns(values: Option<&[String]>, defaults: &[&str]) -> Result<Vec<Stri
         .collect()
 }
 
+/// What every act of one call also says (a hand-started session's annotations), applied to each
+/// act this module and the sweep writer append.
+pub type Stamp<'a> = &'a dyn Fn(&mut ActRecord) -> Result<(), WriteError>;
+
+/// The stamp of a call that says nothing more of its acts.
+pub fn unstamped(_: &mut ActRecord) -> Result<(), WriteError> {
+    Ok(())
+}
+
 fn json_py(value: &Json) -> Py {
     mentis_ops::pyjson::loads(&value.to_string()).expect("serde JSON is accepted JSON")
 }
@@ -272,6 +281,27 @@ pub fn append_declaration_as(
     exclude: &[String],
     options: Option<&Map<String, Json>>,
 ) -> Result<(String, String), WriteError> {
+    append_declaration_stamped(
+        tx, now, actor, written_by, collection, name, connector, include, exclude, options,
+        &unstamped,
+    )
+}
+
+/// [`append_declaration_as`] for a call whose acts say more of it.
+#[allow(clippy::too_many_arguments)]
+pub fn append_declaration_stamped(
+    tx: &mut Txn<'_>,
+    now: f64,
+    actor: &str,
+    written_by: Option<&str>,
+    collection: &str,
+    name: &str,
+    connector: &str,
+    include: &[String],
+    exclude: &[String],
+    options: Option<&Map<String, Json>>,
+    stamp: Stamp<'_>,
+) -> Result<(String, String), WriteError> {
     let id = format!(
         "opr-{}",
         crate::mars::links::random_hex(6)
@@ -298,7 +328,7 @@ pub fn append_declaration_as(
         ("declared_at".into(), Py::Float(now)),
         ("written_by".into(), Py::opt_str(written_by)),
     ]);
-    tx.append_act(&ActRecord {
+    let mut record = ActRecord {
         id: id.clone(),
         at: now,
         actor: actor.into(),
@@ -307,7 +337,9 @@ pub fn append_declaration_as(
         about: Some(Py::List(vec![Py::str(collection)])),
         detail: Some(Py::Dict(fields)),
         ..ActRecord::default()
-    })?;
+    };
+    stamp(&mut record)?;
+    tx.append_act(&record)?;
     Ok((collection.into(), id))
 }
 
@@ -323,6 +355,27 @@ pub fn append_revision(
     exclude: &[String],
     options: &Map<String, Json>,
     because: Option<&str>,
+) -> Result<String, WriteError> {
+    append_revision_stamped(
+        tx, now, declaration, previous, actor, written_by, include, exclude, options, because,
+        &unstamped,
+    )
+}
+
+/// [`append_revision`] for a call whose acts say more of it.
+#[allow(clippy::too_many_arguments)]
+pub fn append_revision_stamped(
+    tx: &mut Txn<'_>,
+    now: f64,
+    declaration: &Declaration,
+    previous: &EffectiveScope,
+    actor: &str,
+    written_by: Option<&str>,
+    include: &[String],
+    exclude: &[String],
+    options: &Map<String, Json>,
+    because: Option<&str>,
+    stamp: Stamp<'_>,
 ) -> Result<String, WriteError> {
     if !revision_changes(previous, include, exclude, options) {
         return Err(WriteError::Refused {
@@ -367,7 +420,7 @@ pub fn append_revision(
             json_py(&Json::Object(previous.options.clone())),
         ));
     }
-    tx.append_act(&ActRecord {
+    let mut record = ActRecord {
         id: id.clone(),
         at: now,
         actor: actor.into(),
@@ -384,7 +437,9 @@ pub fn append_revision(
             ("previous", Py::Dict(prior)),
         ])),
         ..ActRecord::default()
-    })?;
+    };
+    stamp(&mut record)?;
+    tx.append_act(&record)?;
     Ok(id)
 }
 

@@ -38,7 +38,7 @@ Status has three meanings:
 | `source_links` | Rust read only | `source_reads::MOVED`; latest and capture-time projections, same-content. Forwards a scope pattern holding `[`. |
 | `read_source` | Rust read only | `source_reads::MOVED`; bytes, text pages and extraction windows. An unstored `pdf-text` key is made by the optional capability host ("not reproducible here" when absent). Forwards a corrupt stored key, and an unstored `pdf-text` identity asked of bytes it doesn't take. |
 | `search_sources` | Rust read only | `source_reads::MOVED`; bounded slices, signed continuations, text and `pdf-text` representations (the optional host makes a missing key; absent = counted "unavailable"). Forwards a continuation this process didn't sign and text holding characters newer than Python's Unicode. |
-| `write_source` | Still Python | M2-keyed worker family. It takes only `web`, `rss-atom` and `web-search` collections; M6 owns natively just `plan` and `sweep` of an existing one under its scope in force (`plan_existing_web`, `sweep_existing_web_because`). A new collection's `preview`/`acquire`, a plan or sweep with a proposed `scope`, and `revise_scope` with connector `options` have no Rust path, for the owner's routes either (`front/source.rs` hands them on). |
+| `write_source` | Rust-owned | Family `write_source` (`source_write.rs` over `source_service/web.rs`): all five actions, sessions' included, keyed (resends fetch nothing; one key runs once at a time). The optional host checks options (`source-web-check`) and fetches (`source-web-survey`); without it the call answers that the capability is unavailable. `acquire` and `sweep` record what was previewed (the held bytes), as M6's native sweeps do, where Python fetches again and refuses a change. The owner's routes use the same steps for public-web drafts, proposed scopes and revisions. |
 | `record_request` | Rust-owned | `record_request`; `turns` / `session_work`. |
 | `claim_resource` | Rust-owned | `leases`; sessions native. Still forwarded: a Windows path `realpath` would change, a session's lease with no grant known here. |
 | `release_resource` | Rust-owned | `leases`; as `claim_resource`. |
@@ -477,6 +477,20 @@ Progress after the inventory commit:
   record failure into "Python answers", a read out of time or a busy pool included, so a slow
   `kinds` (and whole-Brain `orient`, which composes it) was handed to Python. Pressure now stays
   pressure: waited out, then answered busy (owner, 2026-11-29). Other failures forward as before.
+
+- **The six Source ops (2026-12-01).** The five reads (`source_reads.rs`) need no write family.
+  `write_source` is the `write_source` family (`source_write.rs`): three steps, so that no fetch sits
+  inside the writer -- an admission job that writes nothing (authority in force, a session's
+  annotation, the op key, so a resend fetches nothing), the optional host's check or survey outside
+  the writer, then one keyed job that asks again and records. It adds no SQL statement of its own
+  (`door_query_plans.rs` already plans the Source, session and op-key reads it runs). Parity
+  `--test source_write` (one script against Python's door, every answer and every row), and
+  `--test source_write_front` (a front with no Python behind it). Differences from Python, all in
+  how a preview is held, which is M6's design: `acquire` and `sweep` record the previewed bytes
+  and do not fetch again; plan and draft identities are Rust's own, so a refusal naming a stale
+  plan is worded differently; a newer plan of a collection supersedes the older one; a plan made
+  before a front restart must be made again. A Quick Ask's, a Magnet's and an unauthorized call
+  are refused natively.
 
 The remaining baseline count is therefore **11 still-Python names** (`orient` is now Rust-owned
 in both forms; `delegate` keeps the forwarded shapes above).

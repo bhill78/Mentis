@@ -548,11 +548,56 @@ pub fn apply_because<E, C>(
     examined: E,
     withheld: &BTreeSet<String>,
     scope: &Json,
+    act_detail: Map<String, Json>,
+    actor: &str,
+    written_by: Option<&str>,
+    because: &str,
+    compare: C,
+) -> Result<Applied, WriteError>
+where
+    E: Fn(&str) -> bool,
+    C: Fn(&Map<String, Json>, &Map<String, Json>) -> Option<&'static str>,
+{
+    apply_stamped(
+        tx,
+        root,
+        now,
+        source,
+        collection,
+        connector,
+        observations,
+        examined,
+        withheld,
+        scope,
+        act_detail,
+        actor,
+        written_by,
+        because,
+        compare,
+        &crate::source_records::unstamped,
+    )
+}
+
+/// [`apply_because`] for a call whose acts say more of it: `stamp` sees the sweep's act before it
+/// is appended.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_stamped<E, C>(
+    tx: &mut Txn<'_>,
+    root: &Path,
+    now: f64,
+    source: &str,
+    collection: &str,
+    connector: &str,
+    observations: &[Map<String, Json>],
+    examined: E,
+    withheld: &BTreeSet<String>,
+    scope: &Json,
     mut act_detail: Map<String, Json>,
     actor: &str,
     written_by: Option<&str>,
     because: &str,
     compare: C,
+    stamp: crate::source_records::Stamp<'_>,
 ) -> Result<Applied, WriteError>
 where
     E: Fn(&str) -> bool,
@@ -635,7 +680,7 @@ where
         }),
     );
     let act = next("opr")?;
-    tx.append_act(&ActRecord {
+    let mut record = ActRecord {
         id: act.clone(),
         at: now,
         actor: actor.into(),
@@ -649,7 +694,9 @@ where
         )),
         detail: Some(py(&Json::Object(act_detail))?),
         ..ActRecord::default()
-    })?;
+    };
+    stamp(&mut record)?;
+    tx.append_act(&record)?;
     let mut links = Vec::with_capacity(admitted.len());
     for admission in &admitted {
         links.push(EntryRecord {

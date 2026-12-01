@@ -247,6 +247,51 @@ fn verified(connector: &str, scope: &Json, root: Option<&str>, answer: Answer) -
     }
 }
 
+/// What the optional host said of a public-web scope's options.
+#[derive(Debug, PartialEq)]
+pub enum Checked {
+    /// The connector's checked options.
+    Options(Map<String, Json>),
+    /// The registry's field check refused them: said before any pattern error.
+    RefusedFields(String),
+    /// The connector refused them: said after any pattern error.
+    Refused(String),
+    Unavailable(String),
+}
+
+fn checked(connector: &str, answer: Answer) -> Checked {
+    let value = match answer {
+        Answer::Unavailable(why) => return Checked::Unavailable(why),
+        Answer::Available(value) => value,
+    };
+    if value.get("connector").and_then(Json::as_str) != Some(connector) {
+        return Checked::Unavailable(
+            "the optional Source host answered for another connector".into(),
+        );
+    }
+    let why = value.get("why").and_then(Json::as_str).unwrap_or_default();
+    match (
+        value.get("outcome").and_then(Json::as_str),
+        value.get("stage").and_then(Json::as_str),
+    ) {
+        (Some("refused"), Some("fields")) => Checked::RefusedFields(why.to_owned()),
+        (Some("refused"), _) => Checked::Refused(why.to_owned()),
+        (Some("checked"), _) => match value.get("options") {
+            Some(Json::Object(options)) => Checked::Options(options.clone()),
+            _ => Checked::Unavailable("the optional Source host returned no checked options".into()),
+        },
+        _ => Checked::Unavailable("the optional Source check answer is malformed".into()),
+    }
+}
+
+/// [`capability_host::source_web_check`], read.
+pub fn check(connector: &str, options: &Json, base: Option<&Json>) -> Checked {
+    checked(
+        connector,
+        capability_host::source_web_check(connector, options, base),
+    )
+}
+
 pub fn survey(connector: &str, scope: &Json) -> Outcome {
     verified(
         connector,
