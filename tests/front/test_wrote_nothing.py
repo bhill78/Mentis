@@ -114,6 +114,9 @@ FILE_DOORS = {
         8, "held files under the Brain's `artifacts/sha256/` (`Rec::blob_path`): read and digest-checked, "
            "and a returned artifact's bytes written to a temporary there, hard-linked to its digest's name, "
            "the temporary removed"),
+    "mentis-server/src/front/deployed.rs": (
+        1, "`BUILD.json` in the code root the launcher names (`MENTIS_CODE_ROOT`), read-only, once "
+           "at the front's start: an installed build's commit (`identity._installed`)"),
     "mentis-server/src/git_read/mod.rs": (
         1, "a recorded commit's repository's git files (`.git`/its `gitdir:` file, `commondir`, "
            "refs, `packed-refs`, `config`), read-only, never the Brain: `stage.py`'s git reads natively"),

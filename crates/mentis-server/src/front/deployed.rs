@@ -1,108 +1,50 @@
-//! WHAT THE SERVER RUNS, as the kept work items' stage reads it (`stage.deployed_commit()`): the
-//! commit Python's server started from, from its own `/api/server` (`code.commit`, else
-//! `code.commit_why_not`). Asked once Python answers, then every [`AGAIN`]; until it has said,
-//! work that recorded commits stays Python's to word.
+//! WHAT THE SERVER RUNS, as the kept work items' stage reads it (`stage.deployed_commit()`, which
+//! reads `identity._START["code"]`): the commit of the code root Python started from, read ONCE,
+//! at the front's start, from the same root (the launcher's `--code`, given to the front as
+//! [`crate::launch::CODE_ENV`]). Nothing asks Python and nothing reads it again: Python reads it
+//! once at its start, and the launcher starts both from that root.
+//!
+//! - An installed build (`identity._installed`: `BUILD.json` beside `mentis/` holds something):
+//!   its `commit`, else no commit, "an installed build, not a checkout".
+//! - A checkout: `git rev-parse HEAD` there, read from its git files (`git_read`, no git process).
+//!   Only a commit is said: where git would fail, its words aren't composed here, and the answer
+//!   stays unknown -- work that recorded commits is then Python's to word, as with no root named.
 
-use std::net::SocketAddr;
-use std::sync::Arc;
-use std::time::Duration;
+use std::path::Path;
 
-use serde_json::Value as Json;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use mentis_record::pyjson::{self, Py};
 
-use crate::launch::SECRET_HEADER;
-use crate::work_items::KeptItems;
+use crate::git_read::{self, Answer};
 use crate::work_stage::Deployed;
 
-/// How often it is asked again once known (a Python restarted under this front may run another
-/// commit).
-const AGAIN: Duration = Duration::from_secs(300);
-/// How soon it is asked again while Python doesn't answer.
-const RETRY: Duration = Duration::from_secs(5);
-const LIMIT: Duration = Duration::from_secs(10);
-const MOST: usize = 1 << 20;
+/// `identity._git`'s answer in an installed build.
+const INSTALLED: &str = "an installed build, not a checkout";
 
-/// Keep `kept` told what the server runs.
-pub(crate) fn follow(upstream: SocketAddr, secret: String, kept: Arc<KeptItems>) {
-    tokio::spawn(async move {
-        loop {
-            let wait = match ask(upstream, &secret).await {
-                Some(deployed) => {
-                    kept.set_deployed(deployed);
-                    AGAIN
-                }
-                None => RETRY,
-            };
-            tokio::time::sleep(wait).await;
-        }
-    });
-}
-
-async fn ask(upstream: SocketAddr, secret: &str) -> Option<Deployed> {
-    let request = format!(
-        "GET /api/server HTTP/1.1\r\nHost: {upstream}\r\n{SECRET_HEADER}: {secret}\r\nConnection: close\r\n\r\n"
-    );
-    let answer = tokio::time::timeout(LIMIT, async {
-        let mut stream = TcpStream::connect(upstream).await.ok()?;
-        stream.write_all(request.as_bytes()).await.ok()?;
-        let mut got = Vec::new();
-        let mut chunk = [0u8; 16 * 1024];
-        loop {
-            let n = stream.read(&mut chunk).await.ok()?;
-            if n == 0 {
-                break;
-            }
-            got.extend_from_slice(&chunk[..n]);
-            if got.len() > MOST {
-                return None;
-            }
-            if whole(&got) {
-                break;
-            }
-        }
-        Some(got)
-    })
-    .await
-    .ok()??;
-    deployed_of(&answer)
-}
-
-/// The head and a body as long as its `Content-Length`.
-fn whole(got: &[u8]) -> bool {
-    let Some(end) = got.windows(4).position(|w| w == b"\r\n\r\n") else {
-        return false;
-    };
-    let head = String::from_utf8_lossy(&got[..end]).to_ascii_lowercase();
-    head.lines()
-        .find_map(|l| l.strip_prefix("content-length:"))
-        .and_then(|v| v.trim().parse::<usize>().ok())
-        .is_some_and(|n| got.len() >= end + 4 + n)
-}
-
-/// `deployed_commit()` from an `/api/server` answer: `(code.commit, None)` when it names one,
-/// else `(None, code.commit_why_not or "this server did not record its commit")`. `None` when
-/// the answer can't say: not a 200, not JSON, or the owner-only short answer with no commit
-/// (which doesn't carry the reason).
-pub(crate) fn deployed_of(answer: &[u8]) -> Option<Deployed> {
-    let end = answer.windows(4).position(|w| w == b"\r\n\r\n")?;
-    let status = std::str::from_utf8(&answer[..end]).ok()?.lines().next()?;
-    if status.split(' ').nth(1) != Some("200") {
-        return None;
+/// `stage.deployed_commit()` for the code at `code`; None where it can't be said as Python says it.
+pub(crate) fn of_code(code: &Path) -> Option<Deployed> {
+    // `json.loads(read_text("utf-8"))`, None on OSError or ValueError (a decode error included)
+    let installed = std::fs::read_to_string(code.join("BUILD.json"))
+        .ok()
+        .and_then(|text| pyjson::loads(&text))
+        .filter(Py::truthy);
+    match installed {
+        Some(Py::Dict(_)) => installed_commit(installed.as_ref()?.get("commit")),
+        // a stamp that is no object fails Python's start (`.get` of it)
+        Some(_) => None,
+        None => match git_read::tip(&code.to_string_lossy(), "HEAD") {
+            Answer::Is(sha) => Some((Some(sha), None)),
+            Answer::Why(_) | Answer::Unsure(_) => None,
+        },
     }
-    let json: Json = serde_json::from_slice(&answer[end + 4..]).ok()?;
-    let code = json.get("code")?;
-    let why = || match code.get("commit_why_not") {
-        Some(Json::String(w)) if !w.is_empty() => Some(w.clone()),
-        _ if json.get("process").is_some() => {
-            Some("this server did not record its commit".to_owned())
-        }
-        _ => None,
-    };
-    match code.get("commit") {
-        Some(Json::String(c)) if !c.is_empty() => Some((Some(c.clone()), None)),
-        Some(Json::String(c)) => Some((Some(c.clone()), Some(why()?))),
-        None | Some(Json::Null) => Some((None, Some(why()?))),
+}
+
+/// `(commit, None if commit else why)` with an installed build's `commit`.
+fn installed_commit(commit: Option<&Py>) -> Option<Deployed> {
+    match commit {
+        Some(Py::Str(c)) if !c.is_empty() => Some((Some(c.clone()), None)),
+        Some(Py::Str(c)) => Some((Some(c.clone()), Some(INSTALLED.to_owned()))),
+        None | Some(Py::None) => Some((None, Some(INSTALLED.to_owned()))),
+        // a commit that isn't text is said as it is, which a `Deployed` can't hold
         Some(_) => None,
     }
 }
@@ -111,36 +53,56 @@ pub(crate) fn deployed_of(answer: &[u8]) -> Option<Deployed> {
 mod tests {
     use super::*;
 
-    fn answer(body: &str) -> Vec<u8> {
-        format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
-        )
-        .into_bytes()
+    fn root(name: &str, stamp: Option<&str>) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("deployed-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("mentis")).unwrap();
+        if let Some(stamp) = stamp {
+            std::fs::write(dir.join("BUILD.json"), stamp).unwrap();
+        }
+        dir
     }
 
     #[test]
     fn the_commit_python_started_from_or_why_not() {
-        let full = r#"{"process": {"pid": 1}, "code": {"commit": "abc", "commit_why_not": null}}"#;
-        assert_eq!(deployed_of(&answer(full)), Some((Some("abc".into()), None)));
-        assert!(whole(&answer(full)));
-        assert!(!whole(&answer(full)[..40]));
-        let none = r#"{"process": {}, "code": {"commit": null, "commit_why_not": "not a git checkout"}}"#;
+        let said = |name: &str, stamp: Option<&str>| {
+            let dir = root(name, stamp);
+            let got = of_code(&dir);
+            let _ = std::fs::remove_dir_all(&dir);
+            got
+        };
+        let why = Some(INSTALLED.to_owned());
         assert_eq!(
-            deployed_of(&answer(none)),
-            Some((None, Some("not a git checkout".into())))
+            said("full", Some(r#"{"commit": "abc", "built": 1}"#)),
+            Some((Some("abc".into()), None))
         );
-        let silent = r#"{"process": {}, "code": {"commit": null, "commit_why_not": null}}"#;
         assert_eq!(
-            deployed_of(&answer(silent)),
-            Some((None, Some("this server did not record its commit".into())))
+            said("none", Some(r#"{"built": 1}"#)),
+            Some((None, why.clone()))
         );
-        // the owner-only short answer says the commit, never why there is none
-        let short = r#"{"code": {"commit": "abc"}, "owner_session_required": true}"#;
-        assert_eq!(deployed_of(&answer(short)), Some((Some("abc".into()), None)));
-        let short_none = r#"{"code": {"commit": null}, "owner_session_required": true}"#;
-        assert_eq!(deployed_of(&answer(short_none)), None);
-        assert_eq!(deployed_of(b"HTTP/1.1 503 Busy\r\nContent-Length: 2\r\n\r\n{}"), None);
-        assert_eq!(deployed_of(&answer("not json")), None);
+        assert_eq!(
+            said("null", Some(r#"{"commit": null}"#)),
+            Some((None, why.clone()))
+        );
+        assert_eq!(
+            said("empty", Some(r#"{"commit": ""}"#)),
+            Some((Some(String::new()), why))
+        );
+        assert_eq!(said("number", Some(r#"{"commit": 7}"#)), None);
+        assert_eq!(said("list", Some("[1]")), None);
+        // no stamp, an empty one or one that isn't JSON: a checkout, and this folder is none
+        assert_eq!(said("bare", None), None);
+        assert_eq!(said("falsy", Some("{}")), None);
+        assert_eq!(said("broken", Some("{not json")), None);
+    }
+
+    #[test]
+    fn a_checkout_says_its_head() {
+        // this crate's own checkout, wherever its git files are
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let repo = repo.canonicalize().unwrap();
+        if let Answer::Is(head) = git_read::tip(&repo.to_string_lossy(), "HEAD") {
+            assert_eq!(of_code(&repo), Some((Some(head), None)));
+        }
     }
 }

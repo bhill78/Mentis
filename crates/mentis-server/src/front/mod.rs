@@ -681,8 +681,13 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         Arc::new(move || crate::work_items::kept_front_observed(&held_runs));
     let kept = crate::work_items::KeptItems::observing(shared.context.brain.clone(), observe);
     shared.context.current_work.set_projector(kept.clone());
-    // WHAT THE SERVER RUNS, for work that recorded commits: Python's `/api/server` says it
-    deployed::follow(shared.upstream, shared.secret.clone(), kept);
+    // WHAT THE SERVER RUNS, for work that recorded commits: read once, from the code root the
+    // launcher names; with none named, work that recorded commits stays Python's to word
+    if let Some(deployed) = std::env::var_os(crate::launch::CODE_ENV)
+        .and_then(|code| deployed::of_code(std::path::Path::new(&code)))
+    {
+        kept.set_deployed(deployed);
+    }
     shared
         .context
         .current_work
