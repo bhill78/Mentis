@@ -390,6 +390,20 @@ Progress after the inventory commit:
   `kinds` (and whole-Brain `orient`, which composes it) was handed to Python. Pressure now stays
   pressure: waited out, then answered busy (owner, 2026-11-29). Other failures forward as before.
 
+- **The six Source ops (2026-12-01).** The five reads (`source_reads.rs`) need no write family.
+  `write_source` is the `write_source` family (`source_write.rs`): three steps, so that no fetch sits
+  inside the writer -- an admission job that writes nothing (authority in force, a session's
+  annotation, the op key, so a resend fetches nothing), the optional host's check or survey outside
+  the writer, then one keyed job that asks again and records. It adds no SQL statement of its own
+  (`door_query_plans.rs` already plans the Source, session and op-key reads it runs). Parity
+  `--test source_write` (one script against Python's door, every answer and every row), and
+  `--test source_write_front` (a front with no Python behind it). Differences from Python, all in
+  how a preview is held, which is M6's design: `acquire` and `sweep` record the previewed bytes
+  and do not fetch again; plan and draft identities are Rust's own, so a refusal naming a stale
+  plan is worded differently; a newer plan of a collection supersedes the older one; a plan made
+  before a front restart must be made again. A Quick Ask's, a Magnet's and an unauthorized call
+  are refused natively.
+
 The remaining baseline count is therefore **11 still-Python names** (`orient` is now Rust-owned
 in both forms; `delegate` keeps the forwarded shapes above).
 
