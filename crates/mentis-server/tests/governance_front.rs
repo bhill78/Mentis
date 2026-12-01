@@ -160,7 +160,12 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
     assert_ne!(status, 200);
     // A write from another origin, refused before anything else is looked at.
     let foreign = format!("{signed}Origin: https://elsewhere.example\r\n");
-    for path in ["/api/suitability", "/api/governance/arrive"] {
+    for path in [
+        "/api/suitability",
+        "/api/governance/arrive",
+        "/api/ladder/summaries",
+        "/api/ladder/summaries/ent-000000000000",
+    ] {
         let (status, refused) = send(address, "POST", path, Some(&statement), &foreign).await;
         assert_eq!(status, 403, "{path}: {refused}");
     }
@@ -194,6 +199,25 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
     assert_eq!(since["arrivals"], 2, "{since}");
     // A shape this build doesn't own is said to be unavailable, never forwarded to nothing.
     let (status, unavailable) = post("/api/governance/arrive", Some(&json!([1]))).await;
+    assert_eq!(status, 503, "{unavailable}");
+
+    // The owner keeps a summary of a record, and forgets it: presentation only.
+    let keep = format!("/api/ladder/summaries/{owner}");
+    let (status, kept) = post(
+        &keep,
+        Some(&json!({"attributed_to": owner, "summary": "  The  owner. "})),
+    )
+    .await;
+    assert_eq!(status, 200, "{kept}");
+    assert_eq!(kept["summary"]["text"], "The owner.", "{kept}");
+    assert_eq!(kept["summary"]["source"], "written", "{kept}");
+    let (status, refused) = post(&keep, Some(&json!({"summary": "no one says who"}))).await;
+    assert_eq!(status, 200, "{refused}");
+    assert_eq!(refused["field"], "attributed_to", "{refused}");
+    let (status, gone) = post(&keep, Some(&json!({"attributed_to": owner, "remove": true}))).await;
+    assert_eq!(status, 200, "{gone}");
+    assert_eq!(gone["summary"]["source"], "derived", "{gone}");
+    let (status, unavailable) = post("/api/ladder/summaries", Some(&json!([1]))).await;
     assert_eq!(status, 503, "{unavailable}");
 
     serving.abort();
