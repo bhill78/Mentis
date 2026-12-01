@@ -332,6 +332,8 @@ def _earlier_work(cv, corpus, owner, people, c1, c4, review_p):
             detail={"options": [{"label": "retry"}, {"label": "park"}], "recovery": "empty-run",
                     "retry_of": child, "carrier": coach})
     form("asking", coach, out["running"], permission=True)
+    form("gave_up", coach, out["running"], permission=True)
+    assert cv.retire_permission_question(out["gave_up_q0"], reason="timed-out")
     work("review", checker, detail={"persona": review_p,
                                     "routing": {"review": True, "required_tier": "frontier"}})
     return out

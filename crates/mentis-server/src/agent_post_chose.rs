@@ -243,8 +243,25 @@ pub(crate) fn choice(rec: &mut Rec<'_, '_>, said: &Said<'_>) -> R<Result<Choice,
                 vec![("asked_of", Py::opt_str(state.of.as_deref()))],
             );
         }
-        if state.lapsed {
-            return fwd("a lapsed question");
+        // A late answer to a run's permission question reaches no run: nothing is recorded as
+        // allowed for work that can no longer use it.
+        if let Some((act, because)) = state.lapsed {
+            let because = match &because {
+                Py::Str(words) if !words.is_empty() => words.as_str(),
+                v if !v.truthy() => "its run no longer waits for an answer",
+                _ => return fwd("a lapse whose reason isn't text"),
+            };
+            let because = because
+                .strip_prefix("no longer asked: ")
+                .unwrap_or(because);
+            return Ok(Err(worded(vec![
+                (
+                    "error",
+                    Py::str(format!("this question is no longer asked: {because}")),
+                ),
+                ("expectation", named.clone()),
+                ("lapsed", act),
+            ])));
         }
         if state.closed {
             let mut more: Vec<(&'static str, Py)> = Vec::new();

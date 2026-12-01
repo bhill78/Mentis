@@ -524,6 +524,14 @@ fn decided(ids: &Value, out: &mut Vec<(Value, Value)>) {
         ("d22", coach.clone(), on("asking_post", pick("asking_q0", 0))),
         ("d23", owner.clone(), on("asking_post", pick("asking_q0", 0))),
         ("d24", owner.clone(), on("asking_post", pick("asking_q0", 1))),
+        // One whose run stopped waiting: closed, by nobody, and said so.
+        ("d25", coach.clone(), on("gave_up_post", pick("gave_up_q0", 0))),
+        ("d26", owner.clone(), on("gave_up_post", pick("gave_up_q0", 0))),
+        (
+            "d27",
+            owner.clone(),
+            on("gave_up_post", json!({"expectation": s("gave_up_q0"), "withdraw": true})),
+        ),
     ];
     for (op, author, extra) in steps {
         out.push((note(&c1, &author, op, extra), json!({})));

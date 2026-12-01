@@ -51,7 +51,7 @@ Native target shapes, in order (each richer element stays a compat forward until
 5. **Done:** `chose` — answers, withdrawals and the resumption a closed form starts
    (`agent_post_chose.rs`, on the native claim), answers to a run's permission question, choices
    about findings with what they start, and answers to recorded empty-run questions
-   (`agent_post_decided.rs`). Still forwarded: a lapsed question; a retry of a managed request
+   (`agent_post_decided.rs`). Still forwarded: a retry of a managed request
    that may no longer be carried (Python records the refusal).
 
 ### 1.2 The production posting door — done
@@ -251,7 +251,7 @@ report", head `38ebeec1`).
 1. **Mostly done** — posting through `/fluid/api/posts` (§1.1 items 1-5: record-only, requests,
    replies, permissions, unaddressed requests and their hand-over, choices). Behind
    `MENTIS_RUST_WRITES` family `posting` while Python is attached. Left: §1.1's residual forwards
-   (a continuation's consent with a run open, a lapsed question).
+   (a continuation's consent with a run open).
 2. **Mostly done** — Turn, thread, linked, response and whole-Conversation reads of every ordinary
    shape (§2). Left: the window's topic+thread/ids.
 3. **Done** — `brief` and `recall` (§3).

@@ -58,7 +58,7 @@ question (`crates/mentis-server/src/agent_post_chose.rs`): `chosen`, `withdrawal
 `expectation-met` act; a closed form resumes the work that asked, or the work a returned child
 returns to, once, through the native claim (`resume_closed_form`, with the questions the owner
 could not act on as asked), dispatched natively after the commit; and the held claims are
-reconciled. Needs native dispatch. Forwarded: a lapsed question.
+reconciled. Needs native dispatch. An answer to a lapsed question is refused in Python's words.
 
 **A run's permission question** is answered as any form question: `decision-answered` is written
 and the waiting run (native or Python) reads it from the record; the run is live, so nothing is
