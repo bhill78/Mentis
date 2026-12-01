@@ -793,11 +793,65 @@ fn brief_durable_agent_is_independent_of_tenfold_unrelated_history() {
     on_brain("change", &brain);
     let world: Value =
         serde_json::from_slice(&std::fs::read(brain.join("r5-1-world.json")).unwrap()).unwrap();
-    let args = Map::from_iter([
-        ("conversation".to_owned(), world["known"].clone()),
-        ("work".to_owned(), json!("the release notes")),
-    ]);
-    brief_cost_holds(&brain, "brief-agent", &args, world["owner"].as_str());
+    // The caller's composition alone: `known` holds a request with no Turn, whose state is the
+    // shared projection's to word, so its whole brief is not what this measures.
+    let conversation = world["known"].as_str().unwrap();
+    let participant = world["owner"].as_str().unwrap();
+    let small_root = brain.with_file_name("brief-agent-small");
+    let large_root = brain.with_file_name("brief-agent-large");
+    copy_dir(&brain, &small_root);
+    copy_dir(&brain, &large_root);
+    let grown: Value = serde_json::from_str(&side(&[
+        "grow-unrelated",
+        large_root.to_str().unwrap(),
+        "2000",
+    ]))
+    .unwrap();
+    assert_eq!(grown["turns"], 2000);
+    let run = |root: &Path| {
+        let record = Brain::open(root).unwrap();
+        let mut best = Duration::MAX;
+        let mut answer = None;
+        for _ in 0..5 {
+            let started = Instant::now();
+            let mut scope = record.read_scope(ReadClass::Agent).unwrap();
+            let composition = mentis_ops::brief::composed(
+                scope.as_mut(),
+                root,
+                &mentis_ops::compose::Args {
+                    conversation,
+                    participant,
+                    question: Some("the release notes"),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let got = mentis_ops::brief::delivered(
+                scope.as_mut(),
+                &composition,
+                Some("the release notes"),
+                mentis_ops::compose::Repository::Unstated,
+            )
+            .unwrap();
+            best = best.min(started.elapsed());
+            answer = Some(got);
+        }
+        (answer.unwrap(), best)
+    };
+    let (before, small) = run(&small_root);
+    let (after, large) = run(&large_root);
+    assert_eq!(
+        after, before,
+        "unrelated history cannot change the caller-specific brief"
+    );
+    eprintln!(
+        "brief caller composition over +{} unrelated Turns: {:?} -> {:?}",
+        grown["turns"], small, large
+    );
+    assert!(
+        large <= small.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
 }
 
 #[test]

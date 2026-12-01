@@ -154,8 +154,11 @@ refuses by raising:
 
 - Arguments Python would coerce from another type (`persona`, `workflow`, `work` or `expectation`
   that isn't text), and a Conversation id Python would `repr` differently.
-- An outstanding item the kept work words as Python's (a work item reading git; a run no end names
-  where nothing observes runs).
+- An outstanding item the kept work words as Python's: a run no end names where nothing observes
+  runs, and a state the shared projection does not word -- today a request with no Turn that
+  somebody answers (`expectation_states`: Python compares it with every reply in the record; the
+  real record's turnless requests are decision questions). MANDATORY for the projection's owner:
+  it forwards that Conversation's `brief` and `work_overview` alike.
 - A composition the composer forwards (its own limits, above), or a record value that isn't the
   text its writers give it.
 
