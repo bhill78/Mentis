@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory=$true)][string]$Mcp,
     [Parameter(Mandatory=$true)][string]$FluidDist,
     # Rust MARS (the release's bin\mars.exe) and the deterministic stand-in runtime
-    # (`rustc -O tests\offline\mentis_test_runtime.rs -o mentis-test.exe`, test instrumentation).
+    # (`rustc --edition 2021 -O -C target-feature=+crt-static tests\offline\mentis_test_runtime.rs
+    # -o mentis-test.exe`, test instrumentation).
     [Parameter(Mandatory=$true)][string]$Mars,
     [Parameter(Mandatory=$true)][string]$StandIn,
     # Optional: a populated Brain, copied, migrated and posted to (the source is never written).
@@ -19,8 +20,9 @@ if (-not $RouteTable) {
 }
 # Acceptance of a Windows installation with no Python and no development tools:
 #   install -> `brain create` -> owner passphrase -> service -> add an agent -> post
-#   then, with MARS and a runtime set, ask the agent and see its activity, its result and the
-#   request met, stop a run as the owner, and read what Quiet Chat reads.
+#   then, with MARS and a runtime beside the installation, ask the agent through the service,
+#   and in the foreground see its activity, its result and the request met, stop a run as the
+#   owner, and read what Quiet Chat reads.
 # Every check is run and reported; exit 1 when any failed.
 $ErrorActionPreference = 'Stop'
 
@@ -142,12 +144,6 @@ try {
     Copy-Item -LiteralPath $Mcp -Destination (Join-Path $testRoot 'package\bin\mentis-mcp.exe')
     Copy-Item -LiteralPath $FluidDist -Destination (Join-Path $testRoot 'package\share\fluid') -Recurse
     Copy-Item -LiteralPath $RouteTable -Destination (Join-Path $testRoot 'package\share\route-table.json')
-    # The Visual C++ runtime beside the server, where it travels with it (a clean machine).
-    $cRuntime = Join-Path (Split-Path -Parent (Resolve-Path -LiteralPath $Server).Path) 'vcruntime140.dll'
-    if (Test-Path -LiteralPath $cRuntime) {
-        Copy-Item -LiteralPath $cRuntime -Destination (Join-Path $testRoot 'package\bin\vcruntime140.dll')
-    }
-
     $packageRoot = Join-Path $testRoot 'package'
     $files = [ordered]@{}
     Get-ChildItem -LiteralPath $packageRoot -File -Recurse | ForEach-Object {
@@ -206,25 +202,44 @@ try {
     Check 'the service task stops' ($LASTEXITCODE -eq 0 -and ($query -join "`n") -notmatch 'Running')
     Check 'no service runtime state remains' (-not (Test-Path (Join-Path $testRoot 'installed\config\service-runtime.json')))
 
-    # -- with MARS and a local runtime: ask the agent --------------------------------------------
-    # The runtime files are transferred beside the installation, never part of it.
-    $runtime = Join-Path $testRoot 'runtime'
-    New-Item -ItemType Directory -Path (Join-Path $runtime 'mars-data') -Force | Out-Null
-    Copy-Item -LiteralPath $Mars -Destination (Join-Path $runtime 'mars.exe')
-    Copy-Item -LiteralPath $StandIn -Destination (Join-Path $runtime 'mentis-test.exe')
-    if (Test-Path -LiteralPath $cRuntime) {
-        Copy-Item -LiteralPath $cRuntime -Destination (Join-Path $runtime 'vcruntime140.dll')
-    }
+    # -- the installed service with its own MARS -------------------------------------------------
+    # The runtime files are transferred beside the installation, never part of it. A service has
+    # no shell to take variables from: `service install --runtime` names the directory.
+    $runtime = Join-Path $testRoot 'runtime-package'
+    New-Item -ItemType Directory -Path (Join-Path $runtime 'bin'), (Join-Path $runtime 'etc') -Force | Out-Null
+    Copy-Item -LiteralPath $Mars -Destination (Join-Path $runtime 'bin\mars.exe')
+    Copy-Item -LiteralPath $StandIn -Destination (Join-Path $runtime 'bin\mentis-test.exe')
     $backends = [ordered]@{ backends = @([ordered]@{
-        id = 'mentis-test'; command = @((Join-Path $runtime 'mentis-test.exe').Replace('\','/'))
+        id = 'mentis-test'; command = @((Join-Path $runtime 'bin\mentis-test.exe').Replace('\','/'))
         permissions = 'none'; mcp_assembly = 'trust'; version = '1.0'; capabilities = @()
         lacks = [ordered]@{ native_resume = 'the deterministic acceptance runtime keeps no sessions'
                             capacity_reporting = 'the deterministic acceptance runtime has no quota' } }) }
-    [IO.File]::WriteAllText((Join-Path $runtime 'backends.json'),
+    [IO.File]::WriteAllText((Join-Path $runtime 'etc\backends.json'),
         (ConvertTo-Json -InputObject $backends -Depth 8), [Text.UTF8Encoding]::new($false))
-    $env:MENTIS_DISPATCH = 'rust'
-    $env:MENTIS_MARS_COMMAND = '"{0}" --data-dir "{1}" stdio' -f (Join-Path $runtime 'mars.exe'), (Join-Path $runtime 'mars-data')
-    $env:MARS_BACKENDS_FILE = Join-Path $runtime 'backends.json'
+    [IO.File]::WriteAllText((Join-Path $runtime 'etc\runtime.env'),
+        "MARS_BACKENDS_FILE=$(Join-Path $runtime 'etc\backends.json')`n", [Text.UTF8Encoding]::new($false))
+    Invoke-Mentis -Arguments @('service','install','--config',$config,'--name',$serviceName,'--runtime',$runtime) | Out-Null
+    Invoke-Mentis -Arguments @('service','start','--config',$config) | Out-Null
+    Need 'service with its runtime answers' (Wait-Ready)
+    Sign-In
+    $byService = Ask-Agent 'Say the offline answer to the service.' "service-ask-$PID"
+    $serviceRequest = $byService.json.expectations | Select-Object -First 1
+    Need 'the service takes an ask' ($byService.status -eq 200 -and [bool]$serviceRequest) "$($byService.status) $($byService.text)"
+    $serviceMet = Wait-Until 90 {
+        $now = Ask 'GET' "/api/turns/$($byService.json.post)"
+        $one = $now.json.expectations | Where-Object { $_.id -eq $serviceRequest }
+        if ($one -and @($one.satisfied_by).Count -gt 0 -and $one.response_present) { $one }
+    }
+    Check 'the service''s own MARS runs it to completion' ([bool]$serviceMet -and "$($serviceMet.answered_by.said)".Contains('offline local runtime answer')) (Ask 'GET' "/api/turns/$($byService.json.post)").text
+    Check 'MARS keeps its data with this installation' (Test-Path -LiteralPath (Join-Path $testRoot 'installed\data\mars'))
+    Invoke-Mentis -Arguments @('service','stop','--config',$config) | Out-Null
+    $gone = Wait-Until 20 {
+        $left = Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($testRoot + '\', [StringComparison]::OrdinalIgnoreCase) }
+        if (-not $left) { $true }
+    }
+    Check 'stopping the service leaves no process of the installation' ([bool]$gone)
+
+    # -- the same installation in the foreground, with only Windows and itself on PATH -----------
     $front = Start-Process -FilePath (Join-Path $testRoot 'installed\app\bin\mentis.exe') `
         -ArgumentList @('start','--config',"`"$config`"") -PassThru -NoNewWindow `
         -RedirectStandardOutput (Join-Path $testRoot 'server.log') `
@@ -288,7 +303,6 @@ try {
         # migration and the Record-only write must never touch or loosen the source Brain.
         Get-ChildItem -LiteralPath $resolvedBrain -File -Recurse | ForEach-Object { $_.IsReadOnly = $false }
         Invoke-Mentis -Arguments @('brain','migrate','--config',$config) | Out-Null
-        Remove-Item Env:MENTIS_DISPATCH, Env:MENTIS_MARS_COMMAND, Env:MARS_BACKENDS_FILE
         Invoke-Mentis -Arguments @('service','start','--config',$config) | Out-Null
         Need 'populated Brain: service answers' (Wait-Ready)
         Sign-In

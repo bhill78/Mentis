@@ -11,7 +11,7 @@ use mentis_record::{
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "mentis install --package DIR --root DIR --mode MODE [--portable] [--config DIR] [--data DIR] [--host HOST] [--port PORT] [--public-origin URL] [--server URL]\nmentis update --package DIR --config FILE\nmentis rollback --config FILE\nmentis start --config FILE\nmentis service install|start|stop --config FILE [--name NAME]\nmentis show --config FILE\nmentis brain create --config FILE\nmentis brain migrate (--config FILE|--brain DIR)\nmentis backup create --config FILE --dest DIR [--portable]\nmentis backup verify --backup DIR [--config FILE]\nmentis backup restore-plan --backup DIR (--config FILE|--brain DIR)\nmentis backup restore --backup DIR (--config FILE|--brain DIR) --confirm DIGEST\nmentis backup resume (--config FILE|--brain DIR) --id ID [--reverse]\nmentis backup discard-quarantine (--config FILE|--brain DIR) --id ID --confirm ID\nmentis backup list (--config FILE|--brain DIR)\nmentis backup prune (--config FILE|--brain DIR) [--confirm] [--allow-no-backups]\nmentis backup release (--config FILE|--brain DIR) --id ID --confirm ID\nmentis owner set|token --config FILE --passphrase-env NAME [--code-env NAME]";
+const USAGE: &str = "mentis install --package DIR --root DIR --mode MODE [--portable] [--config DIR] [--data DIR] [--host HOST] [--port PORT] [--public-origin URL] [--server URL]\nmentis update --package DIR --config FILE\nmentis rollback --config FILE\nmentis start --config FILE\nmentis service install --config FILE [--name NAME] [--runtime DIR]\nmentis service start|stop --config FILE\nmentis show --config FILE\nmentis brain create --config FILE\nmentis brain migrate (--config FILE|--brain DIR)\nmentis backup create --config FILE --dest DIR [--portable]\nmentis backup verify --backup DIR [--config FILE]\nmentis backup restore-plan --backup DIR (--config FILE|--brain DIR)\nmentis backup restore --backup DIR (--config FILE|--brain DIR) --confirm DIGEST\nmentis backup resume (--config FILE|--brain DIR) --id ID [--reverse]\nmentis backup discard-quarantine (--config FILE|--brain DIR) --id ID --confirm ID\nmentis backup list (--config FILE|--brain DIR)\nmentis backup prune (--config FILE|--brain DIR) [--confirm] [--allow-no-backups]\nmentis backup release (--config FILE|--brain DIR) --id ID --confirm ID\nmentis owner set|token --config FILE --passphrase-env NAME [--code-env NAME]";
 
 fn main() -> ExitCode {
     match run(std::env::args().skip(1).collect()) {
@@ -64,6 +64,7 @@ fn service_command(args: &[String]) -> Result<u8, Refused> {
         .ok_or_else(|| Refused("service needs install, start, or stop".into()))?;
     let mut config_path = None;
     let mut name = None;
+    let mut runtime = None;
     let mut at = 1;
     while at < args.len() {
         let flag = &args[at];
@@ -73,6 +74,7 @@ fn service_command(args: &[String]) -> Result<u8, Refused> {
         match flag.as_str() {
             "--config" => config_path = Some(PathBuf::from(value)),
             "--name" if action == "install" => name = Some(value.clone()),
+            "--runtime" if action == "install" => runtime = Some(PathBuf::from(value)),
             _ => return Err(Refused(format!("unknown service option {flag:?}"))),
         }
         at += 2;
@@ -81,6 +83,14 @@ fn service_command(args: &[String]) -> Result<u8, Refused> {
     let mut config = Configuration::read(&path)?;
     match action.as_str() {
         "install" => {
+            // The service has no shell to take the runtime's variables from: the
+            // configuration names it.
+            if let Some(directory) = runtime {
+                if !directory.is_absolute() {
+                    return Err(Refused("--runtime must be an absolute path".into()));
+                }
+                config.runtime = Some(directory);
+            }
             let installed = service::install(&path, &mut config, name.as_deref())?;
             println!("{}", installed.name);
         }

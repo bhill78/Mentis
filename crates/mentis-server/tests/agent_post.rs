@@ -779,6 +779,45 @@ fn execution_and_workspace(ids: &Value, out: &mut Vec<(Value, Value)>) {
             "coach",
             json!({"execution_mode": "sandboxed"}),
         ),
+        // A directory is recorded as this platform's `os.path` writes it: each of these is
+        // judged and normalised differently by `ntpath` and `posixpath`.
+        (
+            "ew17",
+            None,
+            "coach",
+            json!({"repository": {"path": " \t/work//mentis/./src/../docs/ \u{1f}"}}),
+        ),
+        (
+            "ew18",
+            None,
+            "coach",
+            json!({"repository": "C:/Work/Mentis\\..\\MARS\\."}),
+        ),
+        (
+            "ew19",
+            None,
+            "coach",
+            json!({"repository": {"path": "\\\\server\\share\\a\\..\\b\\"}}),
+        ),
+        (
+            "ew20",
+            None,
+            "coach",
+            json!({"repository": {"path": "C:relative"}}),
+        ),
+        ("ew21", None, "coach", json!({"repository": "//host/share"})),
+        (
+            "ew22",
+            None,
+            "coach",
+            json!({"repository": {"path": "\\rooted\\..\\.."}}),
+        ),
+        (
+            "ew23",
+            None,
+            "coach",
+            json!({"repository": {"path": "  ", "base": " mentis-base "}}),
+        ),
     ];
     for (op, to, carrier, extra) in said {
         let dispatch = json!([who(&s(carrier), extra)]);

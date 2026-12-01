@@ -15,6 +15,7 @@ use std::process::{Command, ExitStatus};
 
 mod initialize;
 pub mod owner_auth;
+pub mod runtime;
 pub mod service;
 pub mod updater;
 
@@ -131,6 +132,10 @@ pub struct Configuration {
     /// declares. Absent is `<data>/workspace`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<PathBuf>,
+    /// The directory of the optional agent runtime (`bin/mars` and what its package declares).
+    /// Absent is `<root>/runtime`. See [`runtime`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<PathBuf>,
 }
 
 impl Configuration {
@@ -179,6 +184,7 @@ impl Configuration {
             server_origin,
             service: None,
             workspace: None,
+            runtime: None,
         })
     }
 
@@ -186,6 +192,12 @@ impl Configuration {
         self.workspace
             .clone()
             .unwrap_or_else(|| self.layout.data.join("workspace"))
+    }
+
+    pub fn runtime_directory(&self) -> PathBuf {
+        self.runtime
+            .clone()
+            .unwrap_or_else(|| self.layout.root.join("runtime"))
     }
 
     pub fn brain(&self) -> Option<PathBuf> {
@@ -535,6 +547,17 @@ pub fn prepare_start(config: &Configuration) -> Result<Launch, Refused> {
             workspace.display()
         )));
     }
+    if !config.runtime_directory().is_absolute() {
+        return Err(Refused(format!(
+            "runtime directory {} must be an absolute path",
+            config.runtime_directory().display()
+        )));
+    }
+    let agents = runtime::resolve(
+        config,
+        |name| std::env::var(name).ok(),
+        |words| eprintln!("mentis: {words}"),
+    );
     if config.mode.has_node() {
         let node = config.node_file().expect("node mode has a node file");
         if !node.is_file() {
@@ -567,9 +590,10 @@ pub fn prepare_start(config: &Configuration) -> Result<Launch, Refused> {
         command
             .args(["node", "--server", origin, "--token-file"])
             .arg(node)
-            .args(["--mars", &mars_command()])
+            .args(["--mars", &agents.command])
             .arg("--workspace")
-            .arg(&workspace);
+            .arg(&workspace)
+            .envs(&agents.environment);
         return Ok(Launch {
             command,
             secret: None,
@@ -604,7 +628,8 @@ pub fn prepare_start(config: &Configuration) -> Result<Launch, Refused> {
         .arg(dist)
         .arg("--route-table")
         .arg(route_table)
-        .args(["--mars", &mars_command()])
+        .args(["--mars", &agents.command])
+        .envs(&agents.environment)
         .env("MENTIS_BOOT_SECRET", &secret)
         .env("MENTIS_OWNER_AUTH_FILE", config.owner_credential());
     if let Some(origin) = &config.public_origin {
@@ -614,27 +639,6 @@ pub fn prepare_start(config: &Configuration) -> Result<Launch, Refused> {
         command,
         secret: Some(secret),
     })
-}
-
-fn unavailable_mars_command() -> &'static str {
-    #[cfg(windows)]
-    {
-        "cmd.exe /d /c exit 127"
-    }
-    #[cfg(not(windows))]
-    {
-        "/bin/false"
-    }
-}
-
-/// The core has no runtime prerequisite, but an operator may separately install MARS and set its
-/// command before starting Mentis.  Keeping this at the process boundary means the application
-/// package and the optional runtime package remain independently transferable.
-fn mars_command() -> String {
-    std::env::var("MENTIS_MARS_COMMAND")
-        .ok()
-        .filter(|command| !command.trim().is_empty())
-        .unwrap_or_else(|| unavailable_mars_command().to_owned())
 }
 
 /// This boot's secret for the private loopback routes, native dispatch among them: from the

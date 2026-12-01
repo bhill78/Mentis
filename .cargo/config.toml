@@ -1,0 +1,8 @@
+# A shipped Windows binary carries the C runtime: a clean Windows may lack VCRUNTIME140.dll, and
+# nothing Mentis installs puts it there.
+#
+# Cargo reads this file from the directory it is run in and that directory's parents, so build from
+# inside the checkout. RUSTFLAGS or CARGO_ENCODED_RUSTFLAGS in the environment *replace* these
+# flags, and a plain `rustc` never reads them.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
