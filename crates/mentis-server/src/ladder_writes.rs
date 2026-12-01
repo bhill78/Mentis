@@ -519,6 +519,11 @@ pub(crate) fn propose_material(
     args: &Py,
     world: &mut World<'_>,
 ) -> R<Answer> {
+    // AN ORGANISING OP, HELD TO THE AUTHORITY IN FORCE (`_authority_now`), not to the operations
+    // the grant was minted with: the owner may have narrowed the work since (secverify area 2).
+    if !crate::turns::admitted(rec, grant, "propose_material")? {
+        return fwd("propose_material not admitted by the authority in force");
+    }
     let Some(kind) = args.get("kind").and_then(Py::as_str) else {
         return fwd("a material Kind Python words");
     };

@@ -230,7 +230,33 @@ impl Links {
                 .unwrap_or_default(),
             std::process::id()
         ));
-        std::fs::write(&tmp, text).map_err(|e| format!("cannot write the credential: {e}"))?;
+        // OWNER-ONLY, as `owner_auth._write` and `mentis_install::owner_auth` write it: the file
+        // holds the passphrase verifier and every session's digest, and a rename over it would
+        // otherwise give it the temporary file's default mode (0644 under the usual umask:
+        // readable by every local user). A temporary file left from an earlier run keeps its
+        // mode, so the mode is also set (secverify area 3).
+        let written = (|| {
+            use std::io::Write as _;
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = options.open(&tmp)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            }
+            file.write_all(text.as_bytes())?;
+            file.sync_all()
+        })();
+        written.map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("cannot write the credential: {e}")
+        })?;
         std::fs::rename(&tmp, &self.credential).map_err(|e| {
             let _ = std::fs::remove_file(&tmp);
             format!("cannot write the credential: {e}")
@@ -458,6 +484,32 @@ mod tests {
             !text.contains(&python_digest),
             "never an owner session's digest"
         );
+    }
+
+    /// SECVERIFY (area 3): pairing, redeeming and revoking rewrite the owner credential, which
+    /// holds the passphrase verifier and every session digest. It stays readable by its owner
+    /// alone, as Python's `owner_auth._write` keeps it, even over a stale world-readable
+    /// temporary file of the same name.
+    #[cfg(unix)]
+    #[test]
+    fn the_rewritten_credential_stays_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let links = credential("owner-only");
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        std::fs::set_permissions(links.credential(), std::fs::Permissions::from_mode(0o600)).unwrap();
+        let stale = links.credential().with_file_name(format!(
+            "{}.{}.tmp",
+            links.credential().file_name().unwrap().to_string_lossy(),
+            std::process::id()
+        ));
+        std::fs::write(&stale, "{}").unwrap();
+        std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let (node, secret) = links.pair("devbox").unwrap();
+        assert_eq!(mode(links.credential()), 0o600, "after pair");
+        links.redeem(&secret).unwrap();
+        assert_eq!(mode(links.credential()), 0o600, "after redeem");
+        links.revoke(&node).unwrap();
+        assert_eq!(mode(links.credential()), 0o600, "after revoke");
     }
 
     #[test]

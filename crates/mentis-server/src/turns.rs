@@ -91,7 +91,7 @@ pub const SESSION_SERVED: [&str; 19] = [
 /// refuse them from the mirror's operations; the job reads the authority in force and forwards
 /// what it doesn't admit, so Python words the refusal.
 pub fn admits_in_job(op: &str) -> bool {
-    matches!(op, "respond" | "open_conversation" | "open_topic" | "summon_participant" | "attach_follow_up" | "change_workflow" | "deep_dive" | "resume_intake")
+    matches!(op, "respond" | "open_conversation" | "open_topic" | "summon_participant" | "propose_material" | "attach_follow_up" | "change_workflow" | "deep_dive" | "resume_intake")
 }
 
 /// The `MENTIS_RUST_WRITES` family each op is opted into by.
