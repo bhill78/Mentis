@@ -1016,7 +1016,8 @@ fn model_evidence_cost_is_independent_of_unrelated_history() {
 }
 
 fn cut(text: &str) -> String {
-    let mut out: String = text.chars().take(600).collect();
+    let most = std::env::var("MENTIS_SHOW_CHARS").ok().and_then(|v| v.parse().ok()).unwrap_or(600);
+    let mut out: String = text.chars().take(most).collect();
     if out.len() < text.len() {
         out.push_str("...");
     }
