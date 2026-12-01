@@ -764,6 +764,10 @@ impl ReadOp for Recall<'_> {
     /// The composer reads a few statements for each governing item; the knowledge channel and the
     /// guidance a fixed number.
     const BUDGET: Budget = Budget { statements: 200 };
+    /// Knowledge outlives the Conversation it came from (permanent deletion keeps it), so what it
+    /// cites may be erased. Python reads those rows as they are, and so does this
+    /// (`tests/recall_ranking.rs` holds it to that on a Brain with such a deletion).
+    const READS_ERASED: bool = true;
 
     fn read(
         &self,

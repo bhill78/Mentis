@@ -20,7 +20,7 @@ import sys
 from mentis import artifacts, worker
 from mentis.api import brain as api_brain, create_corpus, open_corpus
 from mentis.bootstrap import baseline
-from mentis.conversation import ladder_writes, text, versions
+from mentis.conversation import erasure, ladder_writes, text, versions
 from mentis.spine import held
 
 #: Words that are substrings of one another, so a posting list is not a word list.
@@ -218,6 +218,22 @@ def seed(root):
     path = held.path(corpus.root, held.digest_of(corpus.read([missing])[0]["body"]["locator"]))
     path.unlink()
 
+    # -- what was learned in a Conversation since permanently deleted --------------------------------
+    doomed = conversation("Dugong talk, later deleted")
+    said = [say(doomed, owner, f"The dugong meadow is thinning, note {n}.") for n in range(3)]
+    context = {"conversation": doomed, "turn": said[0], "execution": "opr-dugong",
+               "runtime": "claude"}
+    learned = record("finding", "The dugong meadow thins in warm water.", basis=[said[0], said[1]],
+                     context=context)
+    kept_rule = cv.instruct_conversation(home, "Survey the dugong meadow monthly.",
+                                         about="dugong", attributed_to=owner)
+    ladder_writes.edge(corpus, kept_rule, said[2], "extracted-from", by=owner,
+                       body={"cite": "the third note"})
+    ladder_writes.challenge(cv, target=learned, because="only one season was seen",
+                            evidence=[said[2]], by=agent)
+    cv.change_conversation_state(doomed, "trash", by=owner)
+    erasure.delete(cv, doomed, by=owner, token=erasure.impact(cv, doomed)["token"])
+
     # -- text SQL and Python read differently -------------------------------------------------------
     adopt("note", {"text": "AXOLOTL KELVIN reading, İSTANBUL axolotl"})
     adopt("note", {"text": "  "})
@@ -272,6 +288,7 @@ def seed(root):
         "okapi gate", "okapi enclosure floods", "okapi", "gharial bank", "gharial",
         "axolotl", "axolotl kelvin istanbul stanbul", "axolotl nul inside", "the and with",
         "", "   ", "xy ab", "xylophone quartet", "check", "checkpoint wal logger",
+        "dugong meadow", "dugong survey",
     )
     for n, question in enumerate(questions):
         for place in (home, None):
