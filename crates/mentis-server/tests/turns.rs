@@ -1695,6 +1695,7 @@ fn rust_answer(w: &Writer, window: &Arc<Window>, s: &Value) -> Value {
             bundle: &bundle,
             report_at: s["answers_at"].as_str(),
             token: &token,
+            offers: None,
         };
         let args = pyjson::loads(&s["args"].to_string()).unwrap();
         let g = grant_of(&s["grant"]);
@@ -3017,7 +3018,6 @@ fn what_rust_forwards_it_leaves_unwritten() {
             json!({"work": "why", "because": 7, "op_key": "f5"}),
         ),
         (plain.clone(), json!({"work": "a NUL \u{0} here", "op_key": "f6"})),
-        (magnet, json!({"work": "magnet", "op_key": "f7"})),
     ];
     let mut cases: Vec<(Value, Value)> = cases.into_iter().collect();
     let r = |k: &str| answering(&ids, k);
@@ -3191,6 +3191,15 @@ fn what_rust_forwards_it_leaves_unwritten() {
         assert!(got.get("forwarded").is_some(), "case {i} forwards: {got}");
         println!("case {i}: {}", got["forwarded"]);
     }
+    // A Magnet-scoped grant's exchange write is confined in the job first (`magnet_scope`): an id
+    // that is no Magnet confirms no scope, so it is refused in Python's words at `place`, with
+    // nothing written (`tests/magnet_writes.rs` holds the confinement to Python's step by step).
+    let step = json!({"grant": magnet, "op": "record_discovered_work",
+                      "args": {"work": "magnet", "op_key": "f7"}, "at": T0,
+                      "ids": (0..20).map(|n| format!("fm-{n}")).collect::<Vec<_>>()});
+    let got = rust_answer(&writer, &w, &step);
+    assert_eq!(got["status"], json!(403), "{got}");
+    assert_eq!(got["body"]["refusal"]["boundary"], json!("place"), "{got}");
     drop(writer);
     task.join();
     assert_eq!(rows(&base), before, "nothing written");
@@ -3414,10 +3423,10 @@ fn what_delegate_forwards_it_leaves_unwritten() {
         (g.clone(), to(json!({"expectation": s("t_free")}))),
         (g.clone(), to(json!({"execution_mode": "sandboxed"}))),
         (g.clone(), to(json!({"artifacts": "adm-000000000001"}))),
+        // A named runtime asks the door for the catalogues first (`NEEDS_OFFERS`), with nothing
+        // written; with them it is answered natively. A named model or effort, and their bases,
+        // are answered natively: `tests/delegate_runtime.rs`.
         (g.clone(), to(json!({"runtime": "claude"}))),
-        (g.clone(), to(json!({"model": "opus"}))),
-        (g.clone(), to(json!({"effort": "high"}))),
-        (g.clone(), to(json!({"constraint_basis": s("c1")}))),
         (g.clone(), to(json!({"topics": "ent-000000000000"}))),
         (g.clone(), to(json!({"topics": [7]}))),
         (g.clone(), to(json!({"participant": ["a"]}))),

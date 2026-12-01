@@ -73,6 +73,15 @@ def main(root):
     }
     for g in grants.values():
         g["run"] = "opr-" + uuid.uuid4().hex[:12]
+    # The exchange grants' runs, started as a dispatch records them (one execution per grant name,
+    # `exe-<name>`), so a write that checks its run's identity (`respond`) finds it.
+    asking = {ex["expectation"]: ex["turn"], selected["expectation"]: selected["turn"]}
+    for gname in ("conversation", "selected", "synthesis"):
+        g = grants[gname]
+        g["run"] = w.cv.record_act(actor=ex["agent"], act="execution-started",
+                                   conversation=w.cid, turn=asking[g["expectation"]],
+                                   execution=f"exe-{gname}", runtime="claude",
+                                   caused_by=g["expectation"])
     refs = {
         "own conversation": w.cid, "own post": mine, "asking turn": ex["turn"],
         "own topic": topic, "picked post": picked, "batch": batch, "magnet id": MAGNET,
