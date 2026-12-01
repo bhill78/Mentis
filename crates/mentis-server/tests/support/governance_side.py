@@ -13,7 +13,9 @@ forwarded. `mentis.web`'s own dispatch answers here: `_routes` for `/api/...` an
 
 import json
 import pathlib
+import sqlite3
 import sys
+import time
 import types
 import urllib.parse
 
@@ -25,7 +27,10 @@ import agent_reads_side  # noqa: E402
 import object_reads_side  # noqa: E402
 import python_side  # noqa: E402
 from mentis import web, worker  # noqa: E402
-from mentis.conversation import versions  # noqa: E402
+from mentis.conversation import ladder_writes, register, versions  # noqa: E402
+
+
+_text = agent_reads_side._text
 
 
 def change(brain):
@@ -74,6 +79,115 @@ def change(brain):
     corpus.write(body={"reason": "edit"}, attributed_to=owner,
                  link={"from": later, "to": earlier, "relation": corpus.superseding_relation()})
     corpus.write(kind="gov-no-about", attributed_to=owner, body={"text": "no subject field"})
+    _ladder(corpus, cv, owner)
+
+
+def _ladder(corpus, cv, owner):
+    """Material at every place on the Ladder, with everything an item's detail reads: basis,
+    outcomes, challenges closed both ways, requests declined and open, adoption by act and by link,
+    placements, deliveries, kept summaries, asks, successors and a deletion."""
+    agent = cv.resolve_participant("@r1-agent-renamed")
+    known = python_side._named(corpus, "conversation", "R1 known conversation")
+    persona = corpus.write(kind="persona", attributed_to=owner,
+                           body={"name": "Ladder keeper", "behaviour": "keeps the ladder"})
+    turn = cv.say(known, owner, _text("  The thing that was tried. It held.\nSecond line."))
+    at = {"conversation": known, "turn": turn, "execution": "exe-ladderrun01", "runtime": "codex"}
+    started = cv.record_act(actor=agent, act="execution-started", conversation=known, turn=turn,
+                            execution="exe-ladderrun01", runtime="codex")
+    problem = ladder_writes.record(cv, kind="problem", by=agent, basis=[turn], context=at,
+                                   body={"text": "A problem: the gate was slow. More words."},
+                                   persona=persona)["entry"]
+    lesson = ladder_writes.record(cv, kind="lesson", by=agent, basis=[problem], context=at,
+                                  body={"text": "Ladderword lesson: measure first.",
+                                        "limits": "this build only"})["entry"]
+    child = ladder_writes.record(cv, kind="finding", by=agent, basis=[lesson], context=at,
+                                 body={"text": "A finding drawn from the lesson."})["entry"]
+    for number, result in enumerate(("worked", "failed", "inconclusive", " Worked ", "other")):
+        ladder_writes.record(cv, kind="outcome", by=agent, outcome_of=lesson, in_context=turn,
+                             context=at, body={"text": f"trial {number}", "result": result,
+                                               "attempted": number % 2 == 0})
+    ladder_writes.record(cv, kind="outcome", by=agent, outcome_of=lesson, in_context=known,
+                         context=at, body={"text": "elsewhere", "result": "worked",
+                                           "attempted": True})
+    first = ladder_writes.challenge(cv, target=lesson, because="too strong", evidence=[turn],
+                                    by=agent)["disputed"]
+    ladder_writes.challenge(cv, target=lesson, because="still open", evidence=[problem], by=agent)
+    ladder_writes.withdraw(cv, target=lesson, dispute=first, because="answered", by=agent)
+    third = ladder_writes.challenge(cv, target=lesson, because="set aside", by=agent)["disputed"]
+    corpus.write(body={"reason": "it holds", "sets_aside": third}, attributed_to=owner,
+                 link={"from": owner, "to": lesson, "relation": "supports"})
+    ladder_writes.edge(corpus, child, lesson, "supports", by=owner, body={"reason": "agrees"})
+    # A request declined, then one open, with an ask of the owner naming the material.
+    ladder_writes.request(cv, by=agent, because="please adopt", entry=lesson, context=at,
+                          scope={"where": "here"})
+    request = corpus.links(relation="proposes", to=lesson)[-1]["id"]
+    ladder_writes.owner_act(cv, lesson, "decline", {"request": request, "because": "not yet"},
+                            by=owner)
+    asked = ladder_writes.request(cv, by=agent, because="please adopt it now", entry=lesson,
+                                  context=at)
+    waiting = ladder_writes.record(cv, kind="lesson", by=agent, basis=[turn], context=at,
+                                   body={"text": "Ladderword waiting for the owner"})["entry"]
+    ladder_writes.request(cv, by=agent, because="waiting", entry=waiting, context=at)
+    # Adopted by the owner's act, placed; adopted by a link alone; replaced; deleted.
+    rule = ladder_writes.record(cv, kind="rule", by=agent, basis=[turn], context=at,
+                                body={"text": "Ladderword rule: run the gate.", "about": "gates"})["entry"]
+    ladder_writes.request(cv, by=agent, because="adopt the rule", entry=rule, context=at)
+    ladder_writes.owner_act(cv, rule, "adopt",
+                            {"because": "it is right", "falsifier": "the gate passes unrun"},
+                            by=owner)
+    cv.place(rule, known, by=owner, because="here")
+    wide = corpus.create_and_establish(kind="rule", attributed_to=owner,
+                                       body={"text": "A whole-Brain ladder rule", "about": "wide"})
+    cv.place(wide, whole_brain=True, by=owner, because="everywhere")
+    carried = corpus.create_and_establish(kind="discipline", attributed_to=owner,
+                                          body={"name": "Carried", "about": "ladder", "text": "c " * 300})
+    cv.place(carried, persona, by=owner, because="carried")
+    cv.place(carried, known, by=owner, because="and here")
+    old = corpus.create_and_establish(kind="decision", attributed_to=owner,
+                                      body={"text": "An earlier ladder decision"})
+    new = corpus.write(kind="decision", attributed_to=agent,
+                       body={"text": "A later ladder decision"})
+    corpus.propose_supersession(new, [old], attributed_to=agent, reason="better")
+    newest = corpus.write(kind="decision", attributed_to=owner,
+                          body={"text": "The decision that replaced it"})
+    corpus.write(body={"reason": "replaced"}, attributed_to=owner,
+                 link={"from": newest, "to": old, "relation": corpus.superseding_relation()})
+    deleted = corpus.write(kind="lesson", attributed_to=owner, body={"text": "Ladderword deleted"})
+    removed = versions.delete(cv, deleted, by=owner)
+    assert not removed.get("error"), removed
+    # Deliveries, on the tiers a record says and the ones it leaves to be read.
+    delivered = []
+
+    def deliver(execution, sources, conversation=known):
+        delivered.append(execution)
+        corpus._store.append_delivery({
+            "id": f"dlv-{len(delivered):012x}", "execution": execution,
+            "conversation": conversation, "participant": agent, "runtime": "codex",
+            "mechanism": "test", "at": time.time(), "material": [],
+            "behavioural_sources": sources, "operation_ok": True})
+
+    deliver("exe-ladderrun01", [{"source_id": rule, "tier": "governing"},
+                                {"source_id": lesson, "scope": "question:ladder"},
+                                {"source_id": lesson, "tier": "experience"}])
+    deliver("exe-nobodystarted", [{"source_id": rule, "supplied_as": "governance"},
+                                  {"source_id": wide, "scope": "whole-brain"}])
+    deliver("exe-brainscope", [{"source_id": lesson, "tier": "adopted"}], conversation=None)
+    for number in range(30):
+        deliver(f"exe-many{number:07d}", [{"source_id": wide, "tier": "governing"}])
+    cv.record_act(actor=agent, act="result-returned", conversation=known, turn=turn,
+                  execution="exe-ladderrun01", caused_by=started)
+    ladder_writes.record(cv, kind="outcome", by=agent, outcome_of=rule, in_context=known,
+                         context=at, body={"text": "after delivery", "result": "worked",
+                                           "attempted": True})
+    # Summaries: kept for these words, kept for other words, and one written by the owner.
+    from mentis import record_summaries
+    words = lambda eid: corpus.read([eid])[0]["body"]["text"]
+    record_summaries.put(corpus.root, lesson, "Measure before you change.", words=words(lesson),
+                         source="generated", by=owner, model="test-model", at=1793500000.5)
+    record_summaries.put(corpus.root, lesson, "Measure first \u2014 then change.",
+                         words=words(lesson), source="written", by=owner, at=1793500001.0)
+    record_summaries.put(corpus.root, rule, "A summary of other words.", words="other",
+                         source="written", by=owner, at=1793500002.0)
 
 
 def _state(brain):
@@ -125,7 +239,66 @@ def wire(brain):
     api("governance-authoring", "/api/governance/authoring", "listing", "", "kind=rule")
     fluid("fluid-governance-authoring", "governance/authoring", "listing", "")
     api("governance-subjects", "/api/governance/subjects", "subjects", "", "x=1")
+    _ladder_cases(st, api)
     print(json.dumps({"cases": cases}))
+
+
+def _ladder_cases(st, api):
+    corpus = st.corpus
+    db = sqlite3.connect(f"file:{corpus.root}/corpus.db?mode=ro", uri=True)
+    kinds = [k for k, d in register.kind_definitions(corpus).items()
+             if d.get("knowing") in ("that", "how")]
+    material = [r[0] for r in db.execute(
+        "SELECT id FROM entry WHERE family = 'entry' AND link_relation IS NULL AND def_name IN "
+        "(SELECT value FROM json_each(?)) ORDER BY seq", (json.dumps(kinds),))]
+    others = [r[0] for r in db.execute(
+        "SELECT MIN(id) FROM entry WHERE def_name IS NOT NULL GROUP BY def_name, family, "
+        "link_relation IS NULL ORDER BY 1")]
+    turns = [r[0] for r in db.execute(
+        "SELECT link_from FROM entry WHERE link_relation = 'in-conversation' ORDER BY seq LIMIT 8")]
+    db.close()
+    for eid in material:
+        api("ladder-item", f"/api/ladder/items/{eid}", "item", "")
+    for eid in others + turns:
+        api("ladder-item", f"/api/ladder/items/{eid}", "other entry", "")
+    some = material[-20:]
+    for eid in some:
+        api("ladder-item", f"/api/ladder/items/{eid}", "limit", "delivered_limit=0",
+            "delivered_limit=2", "delivered_limit=500", "delivered_limit=501",
+            "delivered_limit=x")
+    api("ladder-item", "/api/ladder/items/ent-000000000000", "missing", "", "delivered_limit=x")
+    browse = ["", "view=all", "view=knowledge", "view=governing", "past=1", "limit=3",
+              "limit=3&offset=3", "offset=1000", "kind=lesson", "kind=nothing", "status=adopted",
+              "status=recorded", "status=declined", "status=adoption_requested",
+              "status=superseded", "status=deleted", "q=ladderword", "q=LADDER+rule",
+              "q=measure+first", "q=nothing-says-this", "challenged=1", "challenged=1&past=1",
+              "limit=200&past=1", "view=governing&q=gate&status=adopted"]
+    api("ladder-browse", "/api/ladder/browse", "browse", *browse)
+    api("ladder-browse", "/api/ladder/browse", "refused", "view=everything", "limit=0",
+        "limit=201", "offset=-1", "limit=x", "offset=x")
+    api("ladder-browse", "/api/ladder/browse", "needs you", "view=needs-you")
+    listing = ["", "limit=1000", "limit=3", "limit=3&offset=4", "kind=lesson", "kind=rule",
+               "kind=nothing", "status=recorded", "status=adopted", "status=declined",
+               "status=adoption_requested", "status=without_basis", "challenged=1",
+               "q=ladderword", "since=0", "since=4000000000", "since=1.5",
+               "conversation=R1+known+conversation", "runtime=codex", "agent=%40r1-agent-renamed",
+               "agent=codex", "agent=Ladder+keeper", "runtime=nothing"]
+    known = python_side._named(corpus, "conversation", "R1 known conversation")
+    listing.append(f"conversation={known}")
+    for route, path in (("ladder-items", "/api/ladder/items"),
+                        ("ladder-adopted", "/api/ladder/adopted")):
+        api(route, path, "list", *listing)
+        api(route, path, "refused", "limit=0", "limit=1001", "offset=-1", "limit=x", "offset=x")
+    api("ladder-adoption", "/api/ladder/adoption", "cards", "")
+    for eid in material[-30:] + others + turns:
+        api("ladder-resolve", "/api/ladder/resolve", "id", f"ref={eid}")
+    api("ladder-resolve", "/api/ladder/resolve", "post", f"conversation={known}&number=1",
+        f"conversation={known}&number=3", f"conversation={known}&number=9999",
+        f"conversation={known}&number=0", f"conversation={known}&number=x",
+        f"conversation={known}", f"conversation={turns[0]}&number=1",
+        "conversation=ent-000000000000&number=1")
+    api("ladder-resolve", "/api/ladder/resolve", "refused", "", "ref=nothing", "ref=ent-12",
+        "ref=ent-000000000000", "ref=+ent-000000000000+", "ref=ENT-000000000000")
 
 
 def grow_unrelated(brain, count):

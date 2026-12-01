@@ -500,7 +500,7 @@ fn might_hold_a_block(words: &str) -> bool {
 }
 
 /// The Turns of a Conversation, with each one's number. Raises where `contributions` would.
-fn numbered_turns(scope: &mut dyn ReadScope, conversation: &str) -> Result<Vec<String>, OpError> {
+pub(crate) fn numbered_turns(scope: &mut dyn ReadScope, conversation: &str) -> Result<Vec<String>, OpError> {
     let mut turns: Vec<(String, f64)> = Vec::new();
     let mut superseded: Vec<Id> = Vec::new();
     let mut unreadable = false;

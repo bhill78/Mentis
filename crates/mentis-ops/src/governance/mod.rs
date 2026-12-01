@@ -3,6 +3,11 @@
 //! and a shape it cannot say exactly is `NotOwned`.
 
 pub mod authoring;
+pub mod delivered;
+mod facts;
+pub mod ladder;
+mod records;
+mod summaries;
 
 use mentis_record::Position;
 
@@ -14,6 +19,8 @@ use crate::window::collections::PyRow;
 pub fn statements() -> Vec<&'static str> {
     let mut all = Vec::new();
     all.extend_from_slice(authoring::STATEMENTS);
+    all.extend_from_slice(records::STATEMENTS);
+    all.extend_from_slice(delivered::STATEMENTS);
     all
 }
 

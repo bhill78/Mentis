@@ -134,6 +134,20 @@ const MUST_ANSWER: &[(&str, &str)] = &[
     ("governance-authoring", "listing"),
     ("fluid-governance-authoring", "listing"),
     ("governance-subjects", "subjects"),
+    ("ladder-item", "item"),
+    ("ladder-item", "other entry"),
+    ("ladder-item", "limit"),
+    ("ladder-item", "missing"),
+    ("ladder-browse", "browse"),
+    ("ladder-browse", "refused"),
+    ("ladder-items", "list"),
+    ("ladder-items", "refused"),
+    ("ladder-adopted", "list"),
+    ("ladder-adopted", "refused"),
+    ("ladder-adoption", "cards"),
+    ("ladder-resolve", "id"),
+    ("ladder-resolve", "post"),
+    ("ladder-resolve", "refused"),
 ];
 
 #[test]
@@ -227,6 +241,10 @@ const UNRELATED: &[(&str, &str, &str)] = &[
     ("governed", "/api/governed", "limit=50"),
     ("governance-authoring", "/api/governance/authoring", ""),
     ("governance-subjects", "/api/governance/subjects", ""),
+    ("ladder-browse", "/api/ladder/browse", "limit=50&past=1"),
+    ("ladder-items", "/api/ladder/items", "limit=50"),
+    ("ladder-adopted", "/api/ladder/adopted", "limit=50"),
+    ("ladder-adoption", "/api/ladder/adoption", ""),
 ];
 
 /// The answer without what counts the whole record: the register says how many entries each Kind it

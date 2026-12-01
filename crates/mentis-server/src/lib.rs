@@ -134,4 +134,10 @@ pub const HANDLERS: &[&str] = &[
     "governance-authoring",
     "fluid-governance-authoring",
     "governance-subjects",
+    "ladder-item",
+    "ladder-items",
+    "ladder-adopted",
+    "ladder-browse",
+    "ladder-adoption",
+    "ladder-resolve",
 ];

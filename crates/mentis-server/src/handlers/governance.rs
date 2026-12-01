@@ -1,9 +1,10 @@
-//! The owner's governance reads: `/api/governed`, `/api/governance/*` and their Fluid doors. Each
-//! maps a request onto `mentis_ops`; the op says what Python says.
+//! The owner's governance reads: `/api/governed`, `/api/governance/*`, `/api/ladder/*` and their
+//! Fluid doors. Each maps a request onto `mentis_ops`; the op says what Python says.
 
 use std::time::Instant;
 
 use mentis_ops::governance::authoring::{AuthoringListing, Subjects};
+use mentis_ops::governance::ladder::{Ask as LadderAsk, LadderArgs, LadderRead};
 use mentis_ops::governed::{Governed, GovernedArgs};
 use mentis_ops::python::{self, PythonInt};
 use mentis_ops::{Cursor, ReadClass, ReadRequest};
@@ -38,6 +39,37 @@ pub const SUBJECTS: Route = Route {
     name: "governance-subjects",
     door: Door::Api,
     answer: subjects,
+};
+
+pub const LADDER_ITEM: Route = Route {
+    name: "ladder-item",
+    door: Door::Api,
+    answer: ladder,
+};
+pub const LADDER_ITEMS: Route = Route {
+    name: "ladder-items",
+    door: Door::Api,
+    answer: ladder,
+};
+pub const LADDER_ADOPTED: Route = Route {
+    name: "ladder-adopted",
+    door: Door::Api,
+    answer: ladder,
+};
+pub const LADDER_BROWSE: Route = Route {
+    name: "ladder-browse",
+    door: Door::Api,
+    answer: ladder,
+};
+pub const LADDER_ADOPTION: Route = Route {
+    name: "ladder-adoption",
+    door: Door::Api,
+    answer: ladder,
+};
+pub const LADDER_RESOLVE: Route = Route {
+    name: "ladder-resolve",
+    door: Door::Api,
+    answer: ladder,
 };
 
 /// `register.MAX_LIMIT`.
@@ -104,4 +136,40 @@ fn subjects(context: &Context, ask: &Ask) -> Reply {
         return Reply::NotOwned;
     }
     run(context, &Subjects, (), None, false)
+}
+
+/// `web.ladder.routes`' reads. The path is read as sent, as Python reads it.
+fn ladder(context: &Context, ask: &Ask) -> Reply {
+    let Some(rest) = ask.path.strip_prefix("/api/ladder/") else {
+        return Reply::NotOwned;
+    };
+    let which = match rest {
+        "browse" => LadderAsk::Browse,
+        "adoption" => LadderAsk::Adoption,
+        "items" => LadderAsk::Items { adopted: false },
+        "adopted" => LadderAsk::Items { adopted: true },
+        "resolve" => LadderAsk::Resolve,
+        _ => match rest.strip_prefix("items/") {
+            // An id is plain; anything else is Python's to look for.
+            Some(id) if is_plain_id(id) => LadderAsk::Item(id.to_owned()),
+            _ => return Reply::NotOwned,
+        },
+    };
+    let Some(query) = Query::parse(&ask.query) else {
+        return Reply::NotOwned;
+    };
+    let args = LadderArgs {
+        ask: which,
+        query: query.pairs(),
+        window: context.window.clone(),
+    };
+    run(context, &LadderRead, args, None, false)
+}
+
+fn is_plain_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 80
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
