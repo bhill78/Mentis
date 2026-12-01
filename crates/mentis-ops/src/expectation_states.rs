@@ -144,7 +144,7 @@ impl ReadOp for ExpectationStates {
     const NAME: &'static str = "expectation_states";
     /// The position, the expectations, what is under them, the replies, the forms and their
     /// attachments, an input's members and their entries.
-    const BUDGET: Budget = Budget { statements: 8 };
+    const BUDGET: Budget = Budget { statements: 9 };
 
     fn read(
         &self,
@@ -405,7 +405,7 @@ fn state(expectation: &Act, batch: &Batch<'_>) -> Result<ExpectationState, OpErr
     let mine = forms::own_acts(&expectation.id, &batch.children);
     for act in &mine {
         act.about()?;
-        act.detail()?;
+        act.detail_decodes()?;
     }
 
     let by_responder = |act: &Act| responder.is_some() && act.actor == responder;
@@ -500,13 +500,7 @@ fn state(expectation: &Act, batch: &Batch<'_>) -> Result<ExpectationState, OpErr
             });
         }
     }
-    // `max` keeps the first of equal times, and `mine` is already in time order.
-    let mut latest: Option<&Act> = None;
-    for act in &mine {
-        if latest.is_none_or(|held| act.at > held.at) {
-            latest = Some(act);
-        }
-    }
+    let latest = latest_of(&mine);
     Ok(ExpectationState {
         expectation: expectation.id.clone(),
         turn,
@@ -556,13 +550,157 @@ fn state(expectation: &Act, batch: &Batch<'_>) -> Result<ExpectationState, OpErr
     })
 }
 
+/// `latest_activity`'s act: `max` keeps the first of equal times, and `mine` is in time order.
+fn latest_of<'a>(mine: &[&'a Act]) -> Option<&'a Act> {
+    let mut latest: Option<&Act> = None;
+    for act in mine {
+        if latest.is_none_or(|held| act.at > held.at) {
+            latest = Some(act);
+        }
+    }
+    latest
+}
+
+/// The heavy acts' `detail`s [`state`] never looks into: a run's start, its operations and what it
+/// returned (most of a busy Conversation's bytes). Held back where SQLite finds them JSON, and
+/// read again for the one act per expectation that is shown whole, its `latest_activity`.
+const UNDER_HELD: &str = "WITH RECURSIVE under(id, act) AS ( \
+       SELECT o.id, o.act FROM operational o \
+       WHERE o.caused_by IN (SELECT value FROM json_each(?1)) \
+       UNION SELECT o.id, o.act FROM under u JOIN operational o ON o.caused_by = u.id \
+         WHERE u.act IS NOT 'expectation-recorded'), \
+     held AS ( \
+       SELECT seq, id, act, at, actor, conversation, turn, execution, runtime, because, caused_by, \
+              about, detail, \
+              (+act IN ('execution-started', 'result-returned', 'operation-answered', \
+                        'work-resumed', 'artifacts-made-available') \
+               AND coalesce(json_valid(detail), 0)) AS kept \
+       FROM operational WHERE id IN (SELECT id FROM under)) \
+     SELECT id, act, at, actor, conversation, turn, execution, runtime, because, caused_by, about, \
+            CASE WHEN kept THEN NULL ELSE detail END, kept FROM held ORDER BY seq";
+
+/// The held-back `detail` of an act that is some expectation's `latest_activity`.
+const DETAILS: &str =
+    "SELECT id, detail FROM operational WHERE id IN (SELECT value FROM json_each(?1))";
+
+/// Reads back the `detail` [`UNDER_HELD`] held of each expectation's latest act. One statement,
+/// where there is one.
+fn give_latest(
+    scope: &mut dyn ReadScope,
+    found: &HashMap<&str, &Act>,
+    under: &mut [Act],
+) -> Result<(), OpError> {
+    let wanted: HashSet<String> = {
+        let mut children: HashMap<&str, Vec<&Act>> = HashMap::new();
+        for act in under.iter() {
+            if let Some(cause) = act.caused_by.as_deref() {
+                children.entry(cause).or_default().push(act);
+            }
+        }
+        found
+            .keys()
+            .filter_map(|id| latest_of(&forms::own_acts(id, &children)))
+            .filter(|act| act.detail_held())
+            .map(|act| act.id.clone())
+            .collect()
+    };
+    if wanted.is_empty() {
+        return Ok(());
+    }
+    let mut details: HashMap<String, String> = HashMap::with_capacity(wanted.len());
+    scope.query(
+        DETAILS,
+        &[Param::Text(&mentis_rules::id_list(
+            wanted.iter().map(String::as_str),
+        ))],
+        &mut |row| {
+            if let (Some(id), Some(detail)) = (text(row, 0)?, text(row, 1)?) {
+                details.insert(id, detail);
+            }
+            Ok(Flow::Continue)
+        },
+    )?;
+    for act in under.iter_mut() {
+        if act.detail_held()
+            && let Some(detail) = details.get(&act.id)
+        {
+            act.give_detail(detail);
+        }
+    }
+    Ok(())
+}
+
 /// `_expectation_states(rows, open_only=False)` of these ids, in the order asked. An id that isn't
 /// an expectation is left out, where Python raises at it: what that means is the route's to say.
 pub(crate) fn states(
     scope: &mut dyn ReadScope,
     ids: &[String],
 ) -> Result<Vec<ExpectationState>, OpError> {
-    Ok(states_and_under(scope, ids)?.0)
+    let missing = SHARED.with(|shared| {
+        shared.borrow().as_ref().map(|held| {
+            let mut missing: Vec<String> = ids
+                .iter()
+                .filter(|id| !held.contains_key(*id))
+                .cloned()
+                .collect();
+            missing.sort_unstable();
+            missing.dedup();
+            missing
+        })
+    });
+    let Some(missing) = missing else {
+        return Ok(states_and_under(scope, ids)?.0);
+    };
+    let read = if missing.is_empty() {
+        Vec::new()
+    } else {
+        states_and_under(scope, &missing)?.0
+    };
+    SHARED.with(|shared| {
+        let mut shared = shared.borrow_mut();
+        let held = shared.as_mut().expect("held while this read runs");
+        for state in read {
+            held.insert(state.expectation.clone(), state);
+        }
+        Ok(ids.iter().filter_map(|id| held.get(id).cloned()).collect())
+    })
+}
+
+thread_local! {
+    /// The states read so far by the read that holds [`Shared`], by expectation id.
+    static SHARED: std::cell::RefCell<Option<HashMap<String, ExpectationState>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// While held, [`states`] reads each expectation's state once and answers it again from what it
+/// read. For one read (one scope, so one snapshot) that asks for the same expectations from more
+/// than one of its pieces: the whole Conversation read's flow and its `owed`. A state is the
+/// expectation's own acts and the records they name, whichever other ids were asked with it, so
+/// what is answered again is what reading it again would answer. Dropped, it forgets them.
+pub(crate) struct Shared {
+    outer: bool,
+}
+
+impl Shared {
+    /// Holds the states for the rest of the current read; inside another holder, shares its.
+    pub(crate) fn hold() -> Shared {
+        SHARED.with(|shared| {
+            let mut shared = shared.borrow_mut();
+            if shared.is_some() {
+                return Shared { outer: false };
+            }
+            *shared = Some(HashMap::new());
+            Shared { outer: true }
+        })
+    }
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        if self.outer {
+            SHARED.with(|shared| *shared.borrow_mut() = None);
+        }
+    }
 }
 
 /// [`states`], with every act it read under the expectations (in write order), for a reader that
@@ -586,7 +724,12 @@ pub(crate) fn states_and_under(
     }
 
     let roots = mentis_rules::id_list(found.keys().copied());
-    let under = forms::read_acts(scope, forms::UNDER, &roots)?;
+    let mut under = Vec::new();
+    scope.query(UNDER_HELD, &[Param::Text(&roots)], &mut |row| {
+        under.push(Act::read_held(row, 0)?);
+        Ok(Flow::Continue)
+    })?;
+    give_latest(scope, &found, &mut under)?;
     let mut order = HashMap::with_capacity(under.len());
     let mut children: HashMap<&str, Vec<&Act>> = HashMap::new();
     for (seq, act) in under.iter().enumerate() {

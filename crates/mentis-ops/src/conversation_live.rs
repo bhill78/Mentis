@@ -322,60 +322,11 @@ impl ReadOp for ConversationResponses {
         request: &ReadRequest<Self::Args>,
     ) -> Result<ReadAnswer<Self::Row>, OpError> {
         let conversation = request.args.conversation.as_str();
-        require_conversation(scope, conversation)?;
-        let mut ids = Vec::new();
-        scope.query(
-            CONVERSATION_TURNS,
-            &[Param::Text(conversation)],
-            &mut |row| {
-                ids.push(reads::text(row, 0)?.unwrap_or_default());
-                Ok(Flow::Continue)
-            },
-        )?;
-        let mut statuses = crate::conversation_secondary::original_addressee_status(scope, &ids)?;
-        let mut rows = Vec::new();
-        for id in ids {
-            let Some(Py::List(people)) = statuses.remove(&id) else {
-                continue;
-            };
-            for person in people {
-                let responded = person.get("responded").is_some_and(Py::truthy);
-                let failed = person.get("failed").is_some_and(Py::truthy);
-                let who = person
-                    .get("participant")
-                    .and_then(Py::as_str)
-                    .unwrap_or_default();
-                let alias = person.get("alias").and_then(Py::as_str).unwrap_or(who);
-                let delivered = person.get("delivered").is_some_and(Py::truthy);
-                match request.args.field {
-                    ResponseField::Awaiting if !responded && !failed => rows.push(dict([
-                        ("what", Py::str("awaiting response")),
-                        ("conversation", Py::str(conversation)),
-                        ("contribution", Py::str(&id)),
-                        ("participant", Py::str(who)),
-                        (
-                            "detail",
-                            Py::str(format!(
-                                "{alias} was addressed and has not replied; delivered={}",
-                                if delivered { "True" } else { "False" }
-                            )),
-                        ),
-                        ("delivered", Py::Bool(delivered)),
-                    ])),
-                    ResponseField::Failures if failed => rows.push(dict([
-                        ("what", Py::str("delivery failed")),
-                        ("conversation", Py::str(conversation)),
-                        ("contribution", Py::str(&id)),
-                        ("participant", Py::str(who)),
-                        (
-                            "detail",
-                            Py::str(format!("delivery to {alias} was observed to fail")),
-                        ),
-                    ])),
-                    _ => {}
-                }
-            }
-        }
+        let [awaiting, failures] = response_rows(scope, conversation)?;
+        let rows = match request.args.field {
+            ResponseField::Awaiting => awaiting,
+            ResponseField::Failures => failures,
+        };
         let field = match request.args.field {
             ResponseField::Awaiting => "awaiting",
             ResponseField::Failures => "failures",
@@ -390,6 +341,71 @@ impl ReadOp for ConversationResponses {
             not_searched: vec![],
         })
     }
+}
+
+/// Both of [`ConversationResponses`]' lists, `awaiting` and `failures`, from one read of the
+/// Turns' addressees.
+pub(crate) fn response_rows(
+    scope: &mut dyn ReadScope,
+    conversation: &str,
+) -> Result<[Vec<Py>; 2], OpError> {
+    require_conversation(scope, conversation)?;
+    let mut ids = Vec::new();
+    scope.query(
+        CONVERSATION_TURNS,
+        &[Param::Text(conversation)],
+        &mut |row| {
+            ids.push(reads::text(row, 0)?.unwrap_or_default());
+            Ok(Flow::Continue)
+        },
+    )?;
+    let mut statuses = crate::conversation_secondary::original_addressee_status(scope, &ids)?;
+    let mut awaiting = Vec::new();
+    let mut failures = Vec::new();
+    for id in ids {
+        let Some(Py::List(people)) = statuses.remove(&id) else {
+            continue;
+        };
+        for person in people {
+            let responded = person.get("responded").is_some_and(Py::truthy);
+            let failed = person.get("failed").is_some_and(Py::truthy);
+            let who = person
+                .get("participant")
+                .and_then(Py::as_str)
+                .unwrap_or_default();
+            let alias = person.get("alias").and_then(Py::as_str).unwrap_or(who);
+            let delivered = person.get("delivered").is_some_and(Py::truthy);
+            if !responded && !failed {
+                awaiting.push(dict([
+                    ("what", Py::str("awaiting response")),
+                    ("conversation", Py::str(conversation)),
+                    ("contribution", Py::str(&id)),
+                    ("participant", Py::str(who)),
+                    (
+                        "detail",
+                        Py::str(format!(
+                            "{alias} was addressed and has not replied; delivered={}",
+                            if delivered { "True" } else { "False" }
+                        )),
+                    ),
+                    ("delivered", Py::Bool(delivered)),
+                ]));
+            }
+            if failed {
+                failures.push(dict([
+                    ("what", Py::str("delivery failed")),
+                    ("conversation", Py::str(conversation)),
+                    ("contribution", Py::str(&id)),
+                    ("participant", Py::str(who)),
+                    (
+                        "detail",
+                        Py::str(format!("delivery to {alias} was observed to fail")),
+                    ),
+                ]));
+            }
+        }
+    }
+    Ok([awaiting, failures])
 }
 
 #[derive(Clone, Debug)]

@@ -461,6 +461,15 @@ fn whole_on(reader: &dyn RecordReader, window: &Window, conversation: &str) {
             scope.statements() - before,
             started.elapsed()
         );
+        // Quiet Chat's one read of a Conversation: on the largest one it ends inside the read
+        // scope's budget, and is never handed to Python for running out of time.
+        assert!(
+            !matches!(
+                got,
+                Err(mentis_ops::OpError::Record(mentis_record::RecordError::ScopeExpired))
+            ),
+            "the whole read of {conversation} (batch={batch}) ran out of time: {said}"
+        );
     }
 }
 

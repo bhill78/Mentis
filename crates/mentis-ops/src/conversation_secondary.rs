@@ -51,6 +51,36 @@ const ACTS: &str = concat!(
     " FROM operational WHERE turn IN (SELECT value FROM json_each(?1)) ORDER BY seq"
 );
 
+/// [`ACTS`], each run start, operation and result read without its `detail` where SQLite finds that
+/// JSON ([`Act::read_held`]): no reader of a Conversation's flow looks into them, and they are most
+/// of a busy Conversation's bytes. A reader that does is refused, and the read forwards.
+const ACTS_HELD: &str = "SELECT id, act, at, actor, conversation, turn, execution, runtime, because, \
+     caused_by, about, CASE WHEN kept THEN NULL ELSE detail END, kept FROM ( \
+       SELECT seq, id, act, at, actor, conversation, turn, execution, runtime, because, caused_by, \
+              about, detail, \
+              (+act IN ('execution-started', 'result-returned', 'operation-answered', \
+                        'work-resumed', 'artifacts-made-available') \
+               AND coalesce(json_valid(detail), 0)) AS kept \
+       FROM operational WHERE turn IN (SELECT value FROM json_each(?1))) \
+     ORDER BY seq";
+
+/// [`ACTS`], of the one act [`addressees`] reads: what the Turns' status needs, without a busy
+/// Conversation's runs (most of its acts and nearly all of their bytes).
+const ADDRESSING: &str = concat!(
+    "SELECT ",
+    act_columns!(),
+    " FROM operational WHERE turn IN (SELECT value FROM json_each(?1)) \
+     AND +act = 'turn-addressed' ORDER BY seq"
+);
+
+/// [`ACTS`], of the expectations recorded on these Turns: all [`continues_many`] reads of them.
+const EXPECTING: &str = concat!(
+    "SELECT ",
+    act_columns!(),
+    " FROM operational WHERE turn IN (SELECT value FROM json_each(?1)) \
+     AND +act = 'expectation-recorded' ORDER BY seq"
+);
+
 const UNRESOLVED: &str = "SELECT caused_by, because FROM operational \
      WHERE caused_by IN (SELECT value FROM json_each(?1)) AND +act = 'assignment-unresolved' \
      ORDER BY seq";
@@ -491,11 +521,47 @@ pub(crate) fn turn_acts(
     scope: &mut dyn ReadScope,
     ids: &[String],
 ) -> Result<HashMap<String, Vec<Act>>, OpError> {
+    acts_of(scope, ACTS, ids)
+}
+
+/// [`turn_acts`], with the heavy acts' `detail` held back ([`ACTS_HELD`]).
+pub(crate) fn turn_acts_held(
+    scope: &mut dyn ReadScope,
+    ids: &[String],
+) -> Result<HashMap<String, Vec<Act>>, OpError> {
     let mut out: HashMap<String, Vec<Act>> = HashMap::with_capacity(ids.len());
     if ids.is_empty() {
         return Ok(out);
     }
-    for act in read_acts(scope, ACTS, &id_list(ids.iter().map(String::as_str)))? {
+    let list = id_list(ids.iter().map(String::as_str));
+    scope.query(ACTS_HELD, &[Param::Text(&list)], &mut |row| {
+        let act = Act::read_held(row, 0)?;
+        if let Some(turn) = act.turn.clone() {
+            out.entry(turn).or_default().push(act);
+        }
+        Ok(Flow::Continue)
+    })?;
+    Ok(out)
+}
+
+/// [`turn_acts`], of `turn-addressed` alone: all [`addressees`] reads of them.
+fn addressing_acts(
+    scope: &mut dyn ReadScope,
+    ids: &[String],
+) -> Result<HashMap<String, Vec<Act>>, OpError> {
+    acts_of(scope, ADDRESSING, ids)
+}
+
+fn acts_of(
+    scope: &mut dyn ReadScope,
+    sql: &'static str,
+    ids: &[String],
+) -> Result<HashMap<String, Vec<Act>>, OpError> {
+    let mut out: HashMap<String, Vec<Act>> = HashMap::with_capacity(ids.len());
+    if ids.is_empty() {
+        return Ok(out);
+    }
+    for act in read_acts(scope, sql, &id_list(ids.iter().map(String::as_str)))? {
         if let Some(turn) = act.turn.clone() {
             out.entry(turn).or_default().push(act);
         }
@@ -781,7 +847,7 @@ pub(crate) fn original_addressee_status(
         .filter(|id| turns.contains_key(*id))
         .cloned()
         .collect();
-    let acts = turn_acts(scope, &live)?;
+    let acts = addressing_acts(scope, &live)?;
     let mut values = addressees(scope, &live, &turns, &acts, &mut pending)?;
     if !pending.0.is_empty() {
         return Err(python_says("an addressee status this cannot read exactly"));
@@ -1126,7 +1192,7 @@ fn continues_many(
         }
     }
     let every = once(places.values().flatten().cloned());
-    let acts = turn_acts(scope, &every)?;
+    let acts = acts_of(scope, EXPECTING, &every)?;
     let mut candidates_of: HashMap<&str, Vec<String>> = HashMap::new();
     for (post, at) in &places {
         let mut found = Vec::new();

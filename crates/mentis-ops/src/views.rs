@@ -749,22 +749,33 @@ struct Shown<'a> {
 /// batch's. A number ranks the whole Conversation and the secondary read's statements don't
 /// follow the number of Turns, so asking per Turn cost a page its whole time.
 pub(crate) struct Flowing {
+    /// The Conversation `numbers` ranks whole.
+    home: String,
     numbers: HashMap<String, i64>,
+    /// The Turns whose acts were read, and the acts of those that have any.
+    read: HashSet<String>,
+    acts: HashMap<String, Vec<Act>>,
+    /// Each shown Turn's line of versions.
+    lines: HashMap<Id, mentis_rules::Line>,
+    /// The authors whose aliases were asked, and those that have one.
+    named: HashSet<String>,
+    names: HashMap<String, String>,
     addressees: HashMap<String, Py>,
     expectations: HashMap<String, Py>,
     work: HashMap<String, Py>,
 }
 
-/// [`Flowing`] for `shown`, whose numbers (and any others the caller ranked) are in `numbers`.
+/// [`Flowing`] for `shown`, whose numbers are in `numbers`: every Turn of `home`, ranked.
 pub(crate) fn flowing(
     scope: &mut dyn ReadScope,
+    home: &str,
     shown: &[String],
     numbers: HashMap<String, i64>,
     overlay: &Overlay,
 ) -> Result<Flowing, OpError> {
     let mut pending = secondary::Pending::default();
     let turns = secondary::read_turns(scope, shown, &mut pending)?;
-    let acts = secondary::turn_acts(scope, shown)?;
+    let acts = secondary::turn_acts_held(scope, shown)?;
     if let Some((_, why)) = pending.0.first() {
         return Err(python_says(why));
     }
@@ -788,8 +799,24 @@ pub(crate) fn flowing(
     } else {
         classify::classify_each(scope, &named)?
     };
+    let lines = lines_of(scope, &shown.iter().cloned().map(Id).collect::<Vec<_>>())?;
+    let named: HashSet<String> = turns
+        .values()
+        .filter_map(|turn| turn.author.clone())
+        .collect();
+    let names = if named.is_empty() {
+        HashMap::new()
+    } else {
+        aliases(scope, &named.iter().cloned().collect::<Vec<_>>())?
+    };
     Ok(Flowing {
+        lines,
+        named,
+        names,
+        home: home.to_owned(),
         numbers,
+        read: shown.iter().cloned().collect(),
+        acts,
         addressees,
         expectations,
         work,
@@ -840,11 +867,15 @@ fn turn_view(
 ) -> Result<Py, OpError> {
     let entry = turn_entry(scope, turn)?;
     let id = Id(turn.to_owned());
-    let line = lines_of(scope, std::slice::from_ref(&id))?
-        .remove(&id)
-        .ok_or_else(|| OpError::NotFound {
-            what: turn.to_owned(),
-        })?;
+    let held = shown.flow.and_then(|flow| flow.lines.get(&id)).cloned();
+    let line = match held {
+        Some(line) => line,
+        None => lines_of(scope, std::slice::from_ref(&id))?
+            .remove(&id)
+            .ok_or_else(|| OpError::NotFound {
+                what: turn.to_owned(),
+            })?,
+    };
     if line.root != turn {
         return Err(python_says("a later version asked by its own id"));
     }
@@ -914,7 +945,13 @@ fn turn_view(
     })?;
     let showing = shown.conversation.unwrap_or(&home);
 
-    let ops = acts(scope, turn)?;
+    // The flow read every shown Turn's acts at once, in the same statement's order.
+    let ops: std::borrow::Cow<'_, [Act]> = match shown.flow {
+        Some(flow) if flow.read.contains(turn) => {
+            std::borrow::Cow::Borrowed(flow.acts.get(turn).map_or(&[][..], Vec::as_slice))
+        }
+        _ => std::borrow::Cow::Owned(acts(scope, turn)?),
+    };
     let ids = [turn.to_owned()];
     // `addressees` and `expectations` are the secondary read's, which answers these two fields of
     // `_turn_view` for many Turns; what it would leave pending forwards this whole read.
@@ -931,7 +968,7 @@ fn turn_view(
                     addressed_to: addressed,
                 },
             )]);
-            let by_turn = HashMap::from([(turn.to_owned(), ops.clone())]);
+            let by_turn = HashMap::from([(turn.to_owned(), ops.to_vec())]);
             let mut pending = secondary::Pending::default();
             let mut addressees =
                 secondary::addressees(scope, &ids, &turns, &by_turn, &mut pending)?;
@@ -974,7 +1011,11 @@ fn turn_view(
         }
     }
     let recovered = turn_parts::recovered(scope, &ops)?;
-    let discovered = turn_parts::discovered_under(scope, &ops)?;
+    let discovered = turn_parts::discovered_under(
+        scope,
+        &ops,
+        shown.flow.map(|flow| (flow.home.as_str(), &flow.numbers)),
+    )?;
     let filed = turn_parts::filed(scope, &filings, showing, shown.detail)?;
     let mut anchors = Vec::new();
     if anchored {
@@ -998,7 +1039,11 @@ fn turn_view(
             .as_ref()
             .and_then(|d| d.by.as_ref().map(|by| by.0.clone())),
     );
-    let names = aliases(scope, &who)?;
+    // The flow named every shown Turn's author at once.
+    let names = match shown.flow {
+        Some(flow) if who.iter().all(|id| flow.named.contains(id)) => flow.names.clone(),
+        _ => aliases(scope, &who)?,
+    };
     let alias = |id: &str| names.get(id).cloned().unwrap_or_else(|| id.to_owned());
     let author_alias = entry.by.as_deref().map(alias);
     let number = match shown.flow.and_then(|flow| flow.numbers.get(turn)) {
@@ -1548,7 +1593,13 @@ fn thread_of(
         .enumerate()
         .map(|(at, turn)| (turn.clone(), at as i64 + 1))
         .collect();
-    let flow = flowing(scope, &shown_here, numbers, &args.overlay)?;
+    let flow = flowing(
+        scope,
+        &args.conversation,
+        &shown_here,
+        numbers,
+        &args.overlay,
+    )?;
     for turn in &members {
         let shown = Shown {
             conversation: Some(&args.conversation),

@@ -15,7 +15,7 @@ use mentis_rules::now_reads;
 use crate::annotations::ConversationOrigin;
 use crate::conversation_live::{
     ConversationInstructions, ConversationLinked, ConversationLinkedArgs, ConversationOwed,
-    ConversationOwedArgs, ConversationResponses, ConversationResponsesArgs, ResponseField,
+    ConversationOwedArgs, response_rows,
 };
 use crate::overlay::Overlay;
 use crate::pyjson::{Py, dict};
@@ -280,6 +280,8 @@ impl ReadOp for ConversationWhole<'_> {
     ) -> Result<ReadAnswer<ViewRow>, OpError> {
         let args = &request.args;
         let deadline = request.deadline;
+        // The flow's expectations and `owed` ask for many of the same states.
+        let _shared = crate::expectation_states::Shared::hold();
         let conversation = args.conversation.as_str();
         let fields = piece(
             &ConversationFields,
@@ -410,7 +412,7 @@ impl ReadOp for ConversationWhole<'_> {
             .enumerate()
             .map(|(at, id)| ((*id).to_owned(), at as i64 + 1))
             .collect();
-        let flow = flowing(scope, &here, ranked, &args.overlay)?;
+        let flow = flowing(scope, conversation, &here, ranked, &args.overlay)?;
         let mut delivered = Vec::with_capacity(chosen.len());
         let mut first = Py::None;
         let mut last = Py::None;
@@ -481,18 +483,8 @@ impl ReadOp for ConversationWhole<'_> {
             conversation.to_owned(),
             deadline,
         )?;
-        let mut responses = Vec::with_capacity(2);
-        for field in [ResponseField::Awaiting, ResponseField::Failures] {
-            responses.push(piece(
-                &ConversationResponses,
-                scope,
-                ConversationResponsesArgs {
-                    conversation: conversation.to_owned(),
-                    field,
-                },
-                deadline,
-            )?);
-        }
+        // `awaiting` and `failures` are two filters of one read of the Turns' addressees.
+        let [awaiting, failures] = response_rows(scope, conversation)?;
         let owed = piece(
             &ConversationOwed,
             scope,
@@ -517,9 +509,9 @@ impl ReadOp for ConversationWhole<'_> {
             ("linked", taken(&linked, "linked")?),
             ("linked_total", taken(&linked, "linked_total")?),
             ("focus_topic", Py::opt_str(focus)),
-            ("awaiting", taken(&responses[0], "awaiting")?),
+            ("awaiting", Py::List(awaiting)),
             ("owed", taken(&owed, "owed")?),
-            ("failures", taken(&responses[1], "failures")?),
+            ("failures", Py::List(failures)),
             (
                 "batch",
                 dict([
