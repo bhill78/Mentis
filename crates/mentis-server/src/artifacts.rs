@@ -1604,10 +1604,7 @@ pub(crate) fn available_json(
 /// `Corpus.stands(id)["stands"]` and `["superseded_by"]`, for these ids, read in the job.
 pub(crate) fn standings(rec: &mut Rec<'_, '_>, ids: &[String]) -> R<HashMap<String, (bool, bool)>> {
     let ids: Vec<Id> = ids.iter().map(|i| Id(i.clone())).collect();
-    let mut scope = InTxn {
-        tx: &mut *rec.tx,
-        n: 0,
-    };
+    let mut scope = rec.scope();
     let got = rules::standing_many(&mut scope, &ids, None).map_err(|e| {
         Stop::Write(WriteError::Refused {
             detail: e.to_string(),

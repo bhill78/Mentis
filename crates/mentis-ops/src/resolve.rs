@@ -248,7 +248,7 @@ struct Near {
 }
 
 /// Whether the entry is a held artifact's Admission. An acquired observation, which is one too,
-/// is Python's: its provenance is.
+/// is Python's (its provenance is), and so is one whose locator names no digest (Python raises).
 fn held_admission(family: Option<&str>, body: &str) -> Result<bool, OpError> {
     if family != Some("admission") {
         return Ok(false);
@@ -258,7 +258,21 @@ fn held_admission(family: Option<&str>, body: &str) -> Result<bool, OpError> {
     if envelope.is_truthy("bulk_source")? {
         return Err(forward("an acquired observation: held files"));
     }
-    Ok(body.says("content", "held")?)
+    if !body.says("content", "held")? {
+        return Ok(false);
+    }
+    let locator = body.get_or_null("locator").text().to_owned();
+    let digest = serde_json::from_str::<String>(&locator).ok();
+    if !digest
+        .as_deref()
+        .and_then(|locator| locator.strip_prefix("sha256:"))
+        .is_some_and(|d| {
+            d.len() == 64 && d.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+    {
+        return Err(forward("a held artifact whose locator names no digest"));
+    }
+    Ok(true)
 }
 
 impl ReadOp for Resolve {
