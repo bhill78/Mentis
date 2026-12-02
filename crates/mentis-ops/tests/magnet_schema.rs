@@ -1255,6 +1255,9 @@ fn test_s_real_definitions_and_their_edits_are_read_as_python_reads_them() {
     let mut real = Vec::new();
     for entry in std::fs::read_dir(&fixtures).unwrap() {
         let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "json") {
+            continue;
+        }
         let raw = std::fs::read(&path).unwrap();
         std::fs::write(folder.join(path.file_name().unwrap()), &raw).unwrap();
         let mid = path.file_stem().unwrap().to_str().unwrap().to_owned();
