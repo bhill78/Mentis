@@ -92,6 +92,10 @@ pub const RECEIPT_EVENT: &str = "SELECT detail FROM operational \
     ORDER BY seq DESC LIMIT 100";
 
 pub const NOT_OWNED: &str = "__perspective_grounded_not_owned__";
+/// A job that needs the object references on this request's asking Turns read ahead (F2): the
+/// route reads them outside the job (`objectref::read_reach`) and runs the job again with them.
+/// The job wrote nothing (it ended in error, so it rolled back). Followed by the request id.
+pub const NEEDS_OBJECTS: &str = "__perspective_grounded_needs_objects__:";
 
 fn text(row: &dyn Row, at: usize) -> Option<String> {
     row.value(at).ok()?.text().map(str::to_owned)
@@ -453,7 +457,7 @@ fn prepared_answer(row: &Json, brain: &str, mid: &str, topic: &str) -> Json {
 #[allow(clippy::too_many_arguments)]
 pub fn prepare(
     tx: &mut Txn<'_>, root: &Path, at: f64, actor: &str, conversation: &str,
-    mid: &str, topic: &str, body: &Json,
+    mid: &str, topic: &str, body: &Json, objects: Option<&crate::objectref::Readings>,
 ) -> Result<Json, WriteError> {
     let brain = body.get("brain").and_then(Json::as_str).unwrap_or("");
     perspective::topic(tx, conversation, mid, topic)?;
@@ -513,7 +517,7 @@ pub fn prepare(
         }
         let check = reconcile(tx, root, at, actor, conversation, mid, prior_topic,
             &serde_json::json!({"brain": brain, "intent": prior_intent,
-                "execution": prior_execution, "purpose": "reuse"}), None)?;
+                "execution": prior_execution, "purpose": "reuse"}), None, objects)?;
         if check.get("status").and_then(Json::as_str) != Some("qualified") {
             return Err(refusal("prior-unqualified",
                 "this earlier interpretation is not currently qualified for reuse",
@@ -1240,6 +1244,7 @@ fn usable_receipt(
 pub fn reconcile(
     tx: &mut Txn<'_>, root: &Path, at: f64, actor: &str, conversation: &str,
     mid: &str, topic: &str, body: &Json, live: Option<&crate::artifacts::Grant>,
+    objects: Option<&crate::objectref::Readings>,
 ) -> Result<Json, WriteError> {
     let brain = body.get("brain").and_then(Json::as_str).unwrap_or("");
     let (intent, _prepared) = prepared(tx, root, brain, conversation, mid, topic,
@@ -1314,8 +1319,12 @@ pub fn reconcile(
     let mut errors = Vec::new();
     let mut status = "pending";
     if let (Some(grant), Some(start)) = (&grant, &start) {
-        available = match crate::artifacts::available_json(tx, root, grant) {
+        available = match crate::artifacts::available_json(tx, root, grant, objects) {
             Ok(value) => value,
+            Err(crate::artifacts::Stop::Forward(why)) if why == crate::objectref::NOT_READ_AHEAD => {
+                let reached = grant.expectation.as_deref().unwrap_or(request);
+                return Err(WriteError::Unsure { detail: format!("{NEEDS_OBJECTS}{reached}") });
+            }
             Err(crate::artifacts::Stop::Forward(_)) => {
                 return Err(WriteError::Unsure { detail: NOT_OWNED.into() });
             }
@@ -1465,6 +1474,7 @@ fn presentation(words: &str) -> Json {
 pub fn finalize(
     tx: &mut Txn<'_>, root: &Path, at: f64, actor: &str, conversation: &str,
     mid: &str, topic: &str, body: &Json, live: Option<&crate::artifacts::Grant>,
+    objects: Option<&crate::objectref::Readings>,
 ) -> Result<Json, WriteError> {
     let brain = body.get("brain").and_then(Json::as_str).unwrap_or("");
     let (intent, prepared_data) = prepared(tx, root, brain, conversation, mid, topic,
@@ -1535,7 +1545,7 @@ pub fn finalize(
     let boundary = boundary(said.and_then(|act| act.get("detail")), &parts);
     let check = reconcile(tx, root, at, actor, conversation, mid, topic,
         &serde_json::json!({"brain": brain, "intent": identity,
-            "execution": execution, "purpose": "attach"}), live)?;
+            "execution": execution, "purpose": "attach"}), live, objects)?;
     if check.get("status").and_then(Json::as_str) != Some("qualified") {
         return Ok(serde_json::json!({"answer": null, "receipt": check, "event": null,
             "refused": true, "code": "unqualified-answer",
