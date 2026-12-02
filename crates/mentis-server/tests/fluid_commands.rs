@@ -727,6 +727,54 @@ fn fluid_post_commands_match_python_and_write_the_same_records() {
     same_rows(&py_dir, &rs_dir);
 }
 
+/// A post edited more than 512 times (the old forward cap on a versions line):
+/// Rust walks the whole line and answers as Python does, writing the same records.
+#[test]
+fn a_post_edited_past_the_old_line_cap_matches_python() {
+    let (base, ids) = seeded("longline");
+    let py_dir = base.parent().unwrap().join("py");
+    let rs_dir = base.parent().unwrap().join("rs");
+    copy(&base, &py_dir);
+    copy(&base, &rs_dir);
+    let owner = ids["owner"].as_str().unwrap().to_owned();
+    let p1 = ids["p1"].as_str().unwrap().to_owned();
+    let mut raw: Vec<(String, String, Value)> = Vec::new();
+    for n in 0..530 {
+        raw.push((
+            format!("edit-{n}"),
+            format!("/fluid/api/posts/{p1}/edit"),
+            json!({"attributed_to": owner, "text": format!("version number {n} of the long line")}),
+        ));
+    }
+    raw.push(("delete-line".into(), format!("/fluid/api/posts/{p1}/delete"), json!({"attributed_to": owner})));
+    raw.push(("delete-again".into(), format!("/fluid/api/posts/{p1}/delete"), json!({"attributed_to": owner})));
+    raw.push(("edit-after-delete".into(), format!("/fluid/api/posts/{p1}/edit"), json!({"attributed_to": owner, "text": "too late"})));
+    let all_steps: Vec<Value> = raw
+        .into_iter()
+        .enumerate()
+        .map(|(i, (name, path, body))| {
+            let ids: Vec<String> = (0..16).map(|j| format!("ent-cmd{i:05}{j:04}")).collect();
+            json!({"name": name, "path": path, "body": body, "judge": {},
+                "at": T0 + (i as f64) * 1.25, "ids": ids})
+        })
+        .collect();
+    let steps_file = base.parent().unwrap().join("steps.json");
+    std::fs::write(&steps_file, serde_json::to_string(&all_steps).unwrap()).unwrap();
+    let py_out: Vec<Value> = serde_json::from_str(&side(&[
+        "run",
+        py_dir.to_str().unwrap(),
+        steps_file.to_str().unwrap(),
+    ]))
+    .unwrap();
+    let (writer, _task) = Writer::open(&rs_dir, WriterConfig::default()).unwrap();
+    for (i, (step, want)) in all_steps.iter().zip(&py_out).enumerate() {
+        let (got, _) = rust_answer(&writer, &rs_dir, step);
+        assert_eq!(&got, want, "step {i} ({})", step["name"]);
+    }
+    drop(writer);
+    same_rows(&py_dir, &rs_dir);
+}
+
 async fn front_on(root: &Path) -> (SocketAddr, String) {
     std::fs::create_dir_all(root.join("dist")).unwrap();
     let credential = root.parent().unwrap().join(format!(
