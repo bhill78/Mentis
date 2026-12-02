@@ -6,9 +6,10 @@
 //! resting on the Turn and every held evidence reference, and the `contribution-recorded` act. It
 //! stands for nothing and dispatches nobody.
 //!
-//! **Forwarded before anything is written:** artifact byte-range
-//! citations (their held-file checks remain Python's), and a Brain whose Contributions Conversation isn't opened yet (opening it
-//! is once per Brain). Every refusal is said in Python's words.
+//! **Forwarded before anything is written:** a Brain whose Contributions Conversation isn't
+//! opened yet (opening it is once per Brain). Held-artifact and byte-range evidence citations are
+//! checked natively through [`crate::ladder_writes::check_basis_reference`]. Every refusal is said
+//! in Python's words.
 
 use mentis_record::pyjson::{self, Py};
 use mentis_record::write::EntryRecord;
@@ -242,6 +243,24 @@ fn material(
     ) {
         return fwd("a material Kind whose ladder declaration differs");
     }
+    // `_held_basis(corpus, evidence)` then `list(dict.fromkeys([turn] + held))`: checked via the
+    // shared `basis_reference` helper before writing the entry; refused evidence items stay in the
+    // Turn text and act detail and are silently skipped as basis links, matching Python.
+    let mut seen_refs = vec![turn.to_owned()];
+    let mut basis = vec![crate::ladder_writes::CheckedBasis {
+        base: turn.to_owned(),
+        extracted: true,
+        cite: None,
+    }];
+    for reference in evidence {
+        if seen_refs.iter().any(|seen| seen == reference) {
+            continue;
+        }
+        if let Ok(checked) = crate::ladder_writes::check_basis_reference(rec, world.window, reference)? {
+            seen_refs.push(reference.clone());
+            basis.push(checked);
+        }
+    }
     let entry = (world.new_id)("ent");
     rec.tx.append_entry(&EntryRecord {
         id: entry.clone(),
@@ -258,34 +277,19 @@ fn material(
         link_relation: None,
         link_relation_version: None,
     })?;
-
-    let mut basis = vec![turn.to_owned()];
-    for reference in evidence {
-        // A valid byte-range citation needs the held-file digest and range checks. Forward before
-        // the job if one is present; plain Admissions and entries are enough for this family.
-        if reference.contains('@') && reference.starts_with("adm-") {
-            return fwd("an artifact byte-range basis citation");
-        }
-        if rec.entry(reference)?.is_some() && !basis.contains(reference) {
-            basis.push(reference.clone());
-        }
-    }
     let mut links = Vec::new();
-    for reference in basis {
-        let target = rec.entry(&reference)?;
-        let extracted = reference.starts_with("adm-")
-            || target.as_ref().and_then(|entry| entry.def_name.as_deref()) == Some("contribution");
+    for item in basis {
         links.push(ladder_link(
             rec,
             world,
             &entry,
-            &reference,
-            if extracted {
+            &item.base,
+            if item.extracted {
                 EXTRACTED_FROM
             } else {
                 DERIVED_FROM
             },
-            pyjson::dict([("cite", Py::None)]),
+            pyjson::dict([("cite", item.cite.map_or(Py::None, Py::Str))]),
             actor,
             written_by,
         )?);
