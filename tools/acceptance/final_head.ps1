@@ -100,6 +100,9 @@ function Front {
         New-Item -ItemType Directory -Force -Path (Split-Path $probe) | Out-Null
         Copy-Item (Join-Path $probeTarget 'release\mentis-server.exe') $probe -Force
         Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
+        # test_front_forms.py and test_launcher_standins.py start the checkout's own target\debug binaries.
+        cargo build --locked -p mentis-server --bin mentis-launch --bin mentis-server
+        if ($LASTEXITCODE) { throw 'cargo build (debug) mentis-launch/mentis-server failed' }
 
         # The UI build of PY_COMMIT's checkout (tools/r1/common.py), the one PY-ALONE serves, so both sides of a
         # differential serve the same files. It is gitignored: a re-cloned fixture has none until it is built.
@@ -130,7 +133,13 @@ function Front {
         if (Test-Path $tempBase) { Remove-Item -Recurse -Force $tempBase -ErrorAction SilentlyContinue }
         # test_fixture_brain_copy.py tests the copy tool, not the product (owner, 2026-12-02); each copy a
         # test takes is still checked against the manifest.
-        & $py -B -m pytest tests/front -n 2 --dist loadfile -rA --junitxml (Join-Path $Evidence 'front-broad.xml') --deselect tests/front/test_kill.py --deselect tests/front/test_wrote_nothing.py --deselect tests/front/test_fixture_brain_copy.py -m "not live" @base
+        # The two mirror load tests are not run on this PC, which serves DAY-TO-DAY: their readers open new
+        # connections fast enough to fill the machine's ephemeral TCP ports (14,223 of 16,384 in TIME_WAIT,
+        # measured 2026-12-02), and every other program's connects then fail (WinError 10048). They need a
+        # machine that serves nothing.
+        $load = 'tests/front/test_mirror_ownership.py::test_load_a_suspended_front_a_killed_python_and_a_replacement',
+                'tests/front/test_mirror_ownership.py::test_load_evidence_on_a_real_tail_caught_by_a_suspension'
+        & $py -B -m pytest tests/front -n 2 --dist loadfile -rA --junitxml (Join-Path $Evidence 'front-broad.xml') --deselect tests/front/test_kill.py --deselect tests/front/test_wrote_nothing.py --deselect tests/front/test_fixture_brain_copy.py --deselect $load[0] --deselect $load[1] -m "not live" @base
         if ($LASTEXITCODE) { throw "tests/front exit $LASTEXITCODE" }
     } finally {
         Pop-Location
