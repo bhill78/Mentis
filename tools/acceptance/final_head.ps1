@@ -134,11 +134,16 @@ function Load {
 
 function NoPython {
     $env:CARGO_TARGET_DIR = 'C:\Work\Mentis-env\cargo-target\accept2'
+    $prevPrio = [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass
     Push-Location $repo
     try {
+        try { [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'BelowNormal' } catch {}
         cargo build --release --locked -p mentis-install
         if ($LASTEXITCODE) { throw 'cargo build mentis-install failed' }
-    } finally { Pop-Location }
+    } finally {
+        try { [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = $prevPrio } catch {}
+        Pop-Location
+    }
     $standIn = Join-Path $Evidence 'mentis-test.exe'
     rustc --edition 2021 -O -C target-feature=+crt-static (Join-Path $repo 'tests\offline\mentis_test_runtime.rs') -o $standIn
     if ($LASTEXITCODE) { throw 'rustc stand-in failed' }
@@ -163,8 +168,10 @@ function Front {
     $work = Join-Path $Evidence 'front-build'
     $tempBase = Join-Path $tempRoot "mentis-front-accept-$head"
     New-Item -ItemType Directory -Force -Path $work | Out-Null
+    $prevPrio = [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass
     Push-Location $repo
     try {
+        try { [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'BelowNormal' } catch {}
         # The front under test, built from this head: the launcher and the server it starts (the launcher
         # finds mentis-server.exe beside itself) ...
         $env:CARGO_TARGET_DIR = $target
@@ -204,8 +211,9 @@ function Front {
         & $py -B -m pytest tests/front -n 0 -rA --junitxml (Join-Path $Evidence 'front-broad.xml') --deselect tests/front/test_kill.py --deselect tests/front/test_wrote_nothing.py -m "not live" @base
         if ($LASTEXITCODE) { throw "tests/front exit $LASTEXITCODE" }
     } finally {
+        try { [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = $prevPrio } catch {}
         Pop-Location
-        Remove-Item Env:MENTIS_UNDER_TEST, Env:MENTIS_R3_FRONT, Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
+        Remove-Item Env:MENTIS_UNDER_TEST, Env:MENTIS_R3_FRONT, Env:MENTIS_R1_FIXTURES, Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
         if (Test-Path $tempBase) { Remove-Item -Recurse -Force $tempBase -ErrorAction SilentlyContinue }
     }
 }
