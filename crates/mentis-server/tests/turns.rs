@@ -3281,6 +3281,51 @@ fn concurrent_summons_of_one_key_are_recorded_once() {
     );
 }
 
+/// The first `contribute` on a Brain that has no Contributions Conversation yet opens it (the
+/// Conversation, the owner joined, the Brain-wide key remembered, the opened act), then records
+/// the contribution; a second contribution reuses it. Every answer and row is Python's, and
+/// nothing is forwarded.
+#[test]
+fn the_first_contribution_on_a_fresh_brain_opens_the_conversation_as_python_does() {
+    let (base, ids) = seeded_with("fresh-contribute", &["fresh"]);
+    let (a, b) = (base.with_file_name("fresh-python"), base.with_file_name("fresh-rust"));
+    copy(&base, &a);
+    copy(&base, &b);
+    let cli = session_grant(&ids, "S-33333333-cccc", Some("devbox"));
+    let mut steps: Vec<Value> = Vec::new();
+    for (n, args) in [
+        json!({"kind": "observation", "text": "first seen", "op_key": "fc1"}),
+        json!({"kind": "proposed-work", "text": "then this", "op_key": "fc2",
+               "authorized_by": {"source": "owner-in-chat"}}),
+        json!({"kind": "finding", "text": "it recurs", "op_key": "fc3"}),
+        json!({"kind": "observation", "text": "first seen", "op_key": "fc1"}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        steps.push(json!({"grant": cli, "op": "contribute", "args": args, "at": T0 + n as f64,
+            "ids": (0..40).map(|i| format!("fc-{n}-{i:03}")).collect::<Vec<_>>()}));
+    }
+    let file = base.with_file_name("fresh-steps.json");
+    std::fs::write(&file, Value::from(steps.clone()).to_string()).unwrap();
+    let python_says: Vec<Value> = serde_json::from_str(&side(&[
+        "run",
+        a.to_str().unwrap(),
+        file.to_str().unwrap(),
+    ]))
+    .unwrap();
+    let w = window(&b);
+    let (writer, task) = Writer::open(&b, WriterConfig::default()).unwrap();
+    for (n, step) in steps.iter().enumerate() {
+        let got = rust_answer(&writer, &w, step);
+        assert!(got.get("forwarded").is_none(), "step {n}: {got}");
+        assert_eq!(got, python_says[n], "step {n}");
+    }
+    drop(writer);
+    task.join();
+    same_rows(&a, &b);
+}
+
 /// An open challenge to material that could govern work (here the Persona): which of it a
 /// session's brief supplies is the composition's, now native (`learning::brief_governance`), so
 /// the learning hook's `_contested` is answered as Python answers it -- the same answer and the

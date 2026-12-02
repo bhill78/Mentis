@@ -47,7 +47,7 @@ def _id(written):
     return written if isinstance(written, str) else written["entry"]
 
 
-def seed(root, disputed=False, closing=False):
+def seed(root, disputed=False, closing=False, fresh=False):
     corpus = open_corpus(root)
     surface = worker.Surface(root, corpus=corpus)
     cv = surface.cv
@@ -145,7 +145,8 @@ def seed(root, disputed=False, closing=False):
 
     # The Brain's Contributions Conversation, opened once; a hand-started session's Participant.
     from mentis.operational.contribution import contributions_conversation
-    contributions = contributions_conversation(cv, actor=owner, written_by=None)
+    contributions = (None if fresh else
+                     contributions_conversation(cv, actor=owner, written_by=None))
     session = cv.create_participant("@cli-claude")
 
     # A hand-started session's own requests (`record_request` under `parent`): one asked with
@@ -1068,7 +1069,8 @@ def rules(root, claims_file):
 
 if __name__ == "__main__":
     {"seed": lambda: seed(sys.argv[2], disputed=sys.argv[3:] == ["disputed"],
-                          closing=sys.argv[3:] == ["closing"]),
+                          closing=sys.argv[3:] == ["closing"],
+                          fresh=sys.argv[3:] == ["fresh"]),
      "seed-managed": lambda: seed_managed(sys.argv[2], sys.argv[3:] == ["unedited"]),
      "run": lambda: run(sys.argv[2], sys.argv[3]),
      "rules": lambda: rules(sys.argv[2], sys.argv[3])}[sys.argv[1]]()
