@@ -4294,8 +4294,7 @@ fn the_rust_door_accepts_managed_requests_as_python_s_door_does() {
                 "error": "the managed request snapshot is inconsistent", "kind": "Refused"}}),
         );
     }
-    let unreadable =
-        "the Magnet definition mag-unreadable0 names 'mag-a1c7e2f09b3d4e68'";
+    let unreadable = "the Magnet definition mag-unreadable0 is not one:         definition mag-unreadable0: 'sources' is missing";
     for (i, (_, kind)) in other_raising.iter().enumerate() {
         let said = &rust_says[first_other + i];
         assert_eq!(said["status"], json!(400), "{said}");
