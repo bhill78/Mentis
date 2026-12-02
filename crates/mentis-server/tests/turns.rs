@@ -1331,7 +1331,7 @@ fn steps(ids: &Value) -> Vec<Value> {
     let files = ids["files"].as_array().unwrap().clone();
     step(&pc("mp7"), "respond", mp("mp7", json!([
         tp("See "),
-        {"type": "topic", "ref": s("t1"), "text": "#Caching"},
+        {"type": "topic", "ref": s("t_a"), "text": "#Caching"},
         {"type": "conversation", "ref": c1, "text": "@Main"},
         {"type": "file", "name": "notes.txt"},
         {"type": "text", "text": " done.", "ref": null}
