@@ -12,6 +12,7 @@ use mentis_record::{Flow, Id, Param, ReadScope, RecordError, Row, Value};
 use mentis_rules::{Reading, id_list, lines_of, now_reads, standing_many};
 
 use crate::acts::Act;
+use crate::conversation_secondary as secondary;
 use crate::expectation_states::{ExpectationState, ExpectationStates, ExpectationStatesArgs};
 use crate::forms::{self, Form};
 use crate::overlay::{Overlay, execution_bool};
@@ -19,7 +20,6 @@ use crate::pyjson::{Py, dict, loads};
 use crate::python;
 use crate::stored::python_says;
 use crate::turn_parts;
-use crate::conversation_secondary as secondary;
 use crate::window::{Window, classify, objects, reads};
 use crate::{Budget, OpError, ReadAnswer, ReadOp, ReadRequest};
 
@@ -895,14 +895,21 @@ impl Each {
             }
         }
         for link in reads::links_to(scope, reads::REPLIES_TO, &named)? {
-            each.links.entry(link.to).or_default().replies.push(link.from);
+            each.links
+                .entry(link.to)
+                .or_default()
+                .replies
+                .push(link.from);
         }
         for link in reads::links_to(scope, "anchors-in", &named)? {
             each.links.entry(link.to).or_default().anchored = true;
         }
         // `filed`'s two reads, for every filing.
-        let filings: Vec<&turn_parts::Filing> =
-            each.links.values().flat_map(|links| &links.filings).collect();
+        let filings: Vec<&turn_parts::Filing> = each
+            .links
+            .values()
+            .flat_map(|links| &links.filings)
+            .collect();
         each.filed = ahead(turn_parts::FiledReads::read(scope, &filings))?;
 
         // Edited or deleted lines read as they now read.
@@ -980,7 +987,11 @@ impl Each {
         ))?;
         let named = once(held.iter().flat_map(|acts| forms::named_by(acts)));
         each.forms = match forms::forms(scope, &named) {
-            Ok(read) => Some(read.into_iter().map(|form| (form.form.clone(), form)).collect()),
+            Ok(read) => Some(
+                read.into_iter()
+                    .map(|form| (form.form.clone(), form))
+                    .collect(),
+            ),
             Err(OpError::NotOwned { .. }) => None,
             Err(other) => return Err(other),
         };
@@ -1268,7 +1279,12 @@ fn turn_view(
                 .map(|each| &each.described)
                 .filter(|described| refs.iter().all(|r| described.covers(r)));
             let described = match ahead {
-                Some(ahead) => objects::described_cached_from(window, ahead, &refs)?,
+                Some(ahead) => {
+                    objects::describe_artifacts_read(window, ahead, &refs, objects::Verify::Cached)?
+                        .into_iter()
+                        .map(|(reference, detail)| (reference, detail.about))
+                        .collect()
+                }
                 None => objects::described_cached(window, scope, &refs)?,
             };
             for named in &refs {

@@ -240,6 +240,109 @@ pub(crate) fn read_described(
     Ok(described)
 }
 
+/// What `artifacts.describe(corpus, ref, verify=...)` says stands behind one reference: the public
+/// describe dictionary (without `_bytes`), its `state`, the 64-hex SHA-256 digest where the
+/// Admission names one, and the verified file byte length on disk where `state == "held"`.
+///
+/// One shared read helper for every consumer (byte-range basis citations in `ladder_writes` /
+/// `contribute`, `resolve`, object references, message context) over [`DESCRIBE_STATEMENTS`].
+#[derive(Clone, Debug)]
+pub struct DescribedArtifact {
+    /// `public(describe(corpus, ref, verify=...))`, including `url` for held/purged Admissions.
+    pub about: Py,
+    /// `"unknown"`, `"not-an-artifact"`, `"not-held"`, `"purged"`, `"held"`, `"held-but-missing"`,
+    /// or `"held-but-corrupt"`.
+    pub state: &'static str,
+    /// The 64-hex SHA-256 digest named by a held/purged Admission's locator, when well-formed.
+    pub digest: Option<String>,
+    /// Actual byte length on disk when `state == "held"` (matches `len(artifact["_bytes"])`).
+    pub byte_len: Option<u64>,
+}
+
+impl DescribedArtifact {
+    /// Whether `state == "held"`: the Admission is held, not purged, and its bytes are present
+    /// (and hash-verified under [`Verify::Cached`] / [`Verify::Full`]).
+    pub fn is_held(&self) -> bool {
+        self.state == "held"
+    }
+
+    /// `(digest, byte_len)` when `state == "held"`, else `None`.
+    pub fn held_ref(&self) -> Option<(&str, u64)> {
+        if !self.is_held() {
+            return None;
+        }
+        Some((self.digest.as_deref()?, self.byte_len?))
+    }
+
+    /// Whether the artifact is `held` and its SHA-256 digest starts with `prefix`.
+    pub fn matches_digest_prefix(&self, prefix: &str) -> bool {
+        self.is_held()
+            && self
+                .digest
+                .as_deref()
+                .is_some_and(|digest| digest.starts_with(prefix))
+    }
+
+    /// `public(describe(...))` without its `url`, as `resolve` reports a held artifact.
+    pub fn without_url(&self) -> Py {
+        let mut about = self.about.clone();
+        if let Py::Dict(items) = &mut about {
+            items.retain(|(key, _)| key != "url");
+        }
+        about
+    }
+}
+
+/// `artifacts.describe(corpus, ref, verify=...)` for one reference, in [`DESCRIBE_STATEMENTS`]
+/// indexed queries. Shared read helper owned by this module for citations, `resolve`, object
+/// references and message context.
+pub fn describe_artifact(
+    window: &Window,
+    scope: &mut dyn ReadScope,
+    reference: &str,
+    verify: Verify,
+) -> Result<DescribedArtifact, OpError> {
+    let described = read_described(scope, &[reference.to_owned()])?;
+    window.describe_detail(&described, reference, verify)
+}
+
+/// `artifacts.describe(corpus, ref, verify=...)` for a batch of references, in
+/// [`DESCRIBE_STATEMENTS`] indexed queries total regardless of how many references are asked.
+pub fn describe_artifacts(
+    window: &Window,
+    scope: &mut dyn ReadScope,
+    refs: &[String],
+    verify: Verify,
+) -> Result<HashMap<String, DescribedArtifact>, OpError> {
+    let mut out = HashMap::with_capacity(refs.len());
+    if refs.is_empty() {
+        return Ok(out);
+    }
+    let described = read_described(scope, refs)?;
+    describe_artifacts_read(window, &described, refs, verify)
+}
+
+/// [`describe_artifacts`] of references already read by [`read_described`] (a flow reads every
+/// Turn's references in one go): no statement. Each reference must be [`Described::covers`]ed.
+pub(crate) fn describe_artifacts_read(
+    window: &Window,
+    described: &Described,
+    refs: &[String],
+    verify: Verify,
+) -> Result<HashMap<String, DescribedArtifact>, OpError> {
+    let mut out = HashMap::with_capacity(refs.len());
+    for reference in refs {
+        if out.contains_key(reference) {
+            continue;
+        }
+        out.insert(
+            reference.clone(),
+            window.describe_detail(described, reference, verify)?,
+        );
+    }
+    Ok(out)
+}
+
 /// `describe(verify=False)` of one reference: what stands behind it, and whether its file is there. What
 /// [`crate::object_reads`] asks before it reads a document's bytes, with no scope held.
 pub(crate) fn described_without_hashing(
@@ -247,8 +350,7 @@ pub(crate) fn described_without_hashing(
     scope: &mut dyn ReadScope,
     reference: &str,
 ) -> Result<Py, OpError> {
-    let described = read_described(scope, &[reference.to_owned()])?;
-    window.describe(&described, reference, Verify::Exists)
+    Ok(describe_artifact(window, scope, reference, Verify::Exists)?.about)
 }
 
 /// `public(describe(corpus, ref, verify=False))` without its `url`: what `resolve` says stands
@@ -258,11 +360,7 @@ pub fn held_artifact(
     scope: &mut dyn ReadScope,
     reference: &str,
 ) -> Result<Py, OpError> {
-    let mut about = described_without_hashing(window, scope, reference)?;
-    if let Py::Dict(items) = &mut about {
-        items.retain(|(key, _)| key != "url");
-    }
-    Ok(about)
+    Ok(describe_artifact(window, scope, reference, Verify::Exists)?.without_url())
 }
 
 /// `_artifacts.annotate_part(corpus, part)` of a part whose `ref` is this, read ahead: the
@@ -273,11 +371,25 @@ pub(crate) fn annotated_artifact(
     described: &Described,
     reference: &str,
 ) -> Result<Option<Py>, OpError> {
-    let about = window.describe(described, reference, Verify::Cached)?;
-    Ok(match about.get("state").and_then(Py::as_str) {
-        Some("unknown" | "not-an-artifact") => None,
-        _ => Some(about),
+    let detail = window.describe_detail(described, reference, Verify::Cached)?;
+    Ok(match detail.state {
+        "unknown" | "not-an-artifact" => None,
+        _ => Some(detail.about),
     })
+}
+
+/// What a byte-range citation of a held artifact is checked against (`basis_reference`): the held
+/// file's verified digest and its length in bytes (`verify=True`), or `None` where
+/// `describe(corpus, ref)` does not say `held`.
+pub fn citable_artifact(
+    window: &Window,
+    scope: &mut dyn ReadScope,
+    reference: &str,
+) -> Result<Option<(String, u64)>, OpError> {
+    let detail = describe_artifact(window, scope, reference, Verify::Full)?;
+    Ok(detail
+        .held_ref()
+        .map(|(digest, len)| (digest.to_owned(), len)))
 }
 
 /// Those of these whose `describe(verify="cached")` says `held`: a picture worth showing (`_avatar`).
@@ -287,12 +399,11 @@ pub fn held_refs(
     refs: &[&str],
 ) -> Result<HashSet<String>, OpError> {
     let asked: Vec<String> = refs.iter().map(|r| (*r).to_owned()).collect();
-    let described = read_described(scope, &asked)?;
+    let described = describe_artifacts(window, scope, &asked, Verify::Cached)?;
     let mut held = HashSet::with_capacity(refs.len());
-    for reference in refs {
-        let about = window.describe(&described, reference, Verify::Cached)?;
-        if about.get("state").and_then(Py::as_str) == Some("held") {
-            held.insert((*reference).to_owned());
+    for (reference, detail) in described {
+        if detail.is_held() {
+            held.insert(reference);
         }
     }
     Ok(held)
@@ -305,27 +416,10 @@ pub(crate) fn described_cached(
     scope: &mut dyn ReadScope,
     refs: &[String],
 ) -> Result<HashMap<String, Py>, OpError> {
-    if refs.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let described = read_described(scope, refs)?;
-    described_cached_from(window, &described, refs)
-}
-
-/// [`described_cached`] of references already read.
-pub(crate) fn described_cached_from(
-    window: &Window,
-    described: &Described,
-    refs: &[String],
-) -> Result<HashMap<String, Py>, OpError> {
-    let mut out = HashMap::with_capacity(refs.len());
-    for reference in refs {
-        out.insert(
-            reference.clone(),
-            window.describe(described, reference, Verify::Cached)?,
-        );
-    }
-    Ok(out)
+    Ok(describe_artifacts(window, scope, refs, Verify::Cached)?
+        .into_iter()
+        .map(|(reference, detail)| (reference, detail.about))
+        .collect())
 }
 
 /// For `posts?ids=&thread=1`: a version's kinds may be all that's kept of it.
@@ -391,12 +485,16 @@ pub fn returned_of(
     Ok(out)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Verify {
-    /// `verify="cached"`: hashed once per file version.
+/// Verification mode for [`describe_artifact`] / [`describe_artifacts`], matching Python's
+/// `artifacts.describe(corpus, ref, verify=...)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verify {
+    /// `verify="cached"`: hashed once per `(digest, size, mtime_ns)` file version.
     Cached,
-    /// `verify=False`: only whether the file is there.
+    /// `verify=False`: only whether the file is there (no hashing).
     Exists,
+    /// `verify=True`: reads and hashes the bytes now.
+    Full,
 }
 
 /// Where the Brain at `root` holds the bytes of this digest.
@@ -442,15 +540,17 @@ impl Window {
         held_under(&self.root, digest)
     }
 
-    /// `_state_cached`.
-    fn state_cached(&self, digest: &str) -> Result<&'static str, OpError> {
+    /// `_state_cached`, returning the state and the file's byte length when `"present"`.
+    fn state_cached(&self, digest: &str) -> Result<(&'static str, Option<u64>), OpError> {
         if !is_digest(digest) {
-            return Ok("missing");
+            return Ok(("missing", None));
         }
         let path = self.held_path(digest);
         let meta = match std::fs::metadata(&path) {
             Ok(meta) => meta,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok("missing"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(("missing", None));
+            }
             Err(_) => return Err(python_says("a held file this can't ask about")),
         };
         let modified_ns = meta
@@ -458,53 +558,75 @@ impl Window {
             .ok()
             .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
             .map_or(0, |at| at.as_nanos());
+        let size = meta.len();
         let version = FileVersion {
             digest: digest.to_owned(),
-            size: meta.len(),
+            size,
             modified_ns,
         };
         if let Some(known) = poison_is_nothing(&self.verified).get(&version) {
-            return Ok(*known);
+            return Ok((*known, (*known == "present").then_some(size)));
         }
-        let state = if !meta.is_file() {
-            "missing"
+        let (state, len) = if !meta.is_file() {
+            ("missing", None)
         } else {
-            if read_held(&path, digest)?.is_some() {
-                "present"
-            } else {
-                "corrupt"
+            match read_held(&path, digest)? {
+                Some(bytes) => ("present", Some(bytes.len() as u64)),
+                None => ("corrupt", None),
             }
         };
         poison_is_nothing(&self.verified).insert(version, state);
-        Ok(state)
+        Ok((state, len))
     }
 
     /// `describe`, with `public` already applied.
     fn describe(&self, described: &Described, ask: &str, verify: Verify) -> Result<Py, OpError> {
+        Ok(self.describe_detail(described, ask, verify)?.about)
+    }
+
+    /// `describe`, returning both `public(describe(...))` and the structured state/digest/length.
+    fn describe_detail(
+        &self,
+        described: &Described,
+        ask: &str,
+        verify: Verify,
+    ) -> Result<DescribedArtifact, OpError> {
         let reference = Py::str(ask);
         if !described.asked.contains(ask) {
             return Err(python_says("a reference nothing read ahead of it"));
         }
         let Some((family, body)) = described.rows.get(ask) else {
-            return Ok(dict([("ref", reference), ("state", Py::str("unknown"))]));
+            return Ok(DescribedArtifact {
+                about: dict([("ref", reference), ("state", Py::str("unknown"))]),
+                state: "unknown",
+                digest: None,
+                byte_len: None,
+            });
         };
         if family != "admission" {
-            return Ok(dict([
-                ("ref", reference),
-                ("state", Py::str("not-an-artifact")),
-            ]));
+            return Ok(DescribedArtifact {
+                about: dict([("ref", reference), ("state", Py::str("not-an-artifact"))]),
+                state: "not-an-artifact",
+                digest: None,
+                byte_len: None,
+            });
         }
         if !body.is_dict() {
             return Err(python_says("an admission's body that isn't an object"));
         }
         let field = |name: &str| body.get(name).cloned().unwrap_or(Py::None);
         if body.get("content").and_then(Py::as_str) != Some("held") {
-            return Ok(dict([
-                ("ref", reference),
-                ("state", Py::str("not-held")),
-                ("content", field("content")),
-                ("locator", field("locator")),
-            ]));
+            return Ok(DescribedArtifact {
+                about: dict([
+                    ("ref", reference),
+                    ("state", Py::str("not-held")),
+                    ("content", field("content")),
+                    ("locator", field("locator")),
+                ]),
+                state: "not-held",
+                digest: None,
+                byte_len: None,
+            });
         }
         let envelope = body.get("envelope").filter(|env| env.truthy());
         if envelope.is_some_and(|env| !env.is_dict()) {
@@ -522,6 +644,7 @@ impl Window {
             .and_then(|locator| locator.strip_prefix(LOCATOR))
             .filter(|digest| is_digest(digest))
             .unwrap_or("");
+        let valid_digest = is_digest(digest);
         let mut out = dict([
             ("ref", reference),
             ("digest", Py::str(digest)),
@@ -538,32 +661,55 @@ impl Window {
                 "purged_by",
                 Py::List(purges.iter().map(|from| Py::str(from.as_str())).collect()),
             );
-            let remain = is_digest(digest) && self.held_path(digest).is_file();
+            let remain = valid_digest && self.held_path(digest).is_file();
             out.set("bytes_remain", Py::Bool(remain));
-            return Ok(out);
+            return Ok(DescribedArtifact {
+                about: out,
+                state: "purged",
+                digest: valid_digest.then(|| digest.to_owned()),
+                byte_len: None,
+            });
         }
-        let state = match verify {
+        let (raw_state, byte_len) = match verify {
             Verify::Cached => self.state_cached(digest)?,
             Verify::Exists => {
-                if !is_digest(digest) {
+                if !valid_digest {
                     return Err(python_says("a held locator that names no digest"));
                 }
-                if self.held_path(digest).is_file() {
-                    "present"
+                match std::fs::metadata(self.held_path(digest)) {
+                    Ok(meta) if meta.is_file() => ("present", Some(meta.len())),
+                    Ok(_) => ("missing", None),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => ("missing", None),
+                    Err(_) => return Err(python_says("a held file this can't ask about")),
+                }
+            }
+            Verify::Full => {
+                if !valid_digest {
+                    return Err(python_says("a held locator that names no digest"));
+                }
+                let path = self.held_path(digest);
+                if !path.is_file() {
+                    ("missing", None)
                 } else {
-                    "missing"
+                    match read_held(&path, digest)? {
+                        Some(bytes) => ("present", Some(bytes.len() as u64)),
+                        None => ("corrupt", None),
+                    }
                 }
             }
         };
-        out.set(
-            "state",
-            Py::str(match state {
-                "present" => "held",
-                "missing" => "held-but-missing",
-                _ => "held-but-corrupt",
-            }),
-        );
-        Ok(out)
+        let state = match raw_state {
+            "present" => "held",
+            "missing" => "held-but-missing",
+            _ => "held-but-corrupt",
+        };
+        out.set("state", Py::str(state));
+        Ok(DescribedArtifact {
+            about: out,
+            state,
+            digest: valid_digest.then(|| digest.to_owned()),
+            byte_len: (state == "held").then_some(byte_len).flatten(),
+        })
     }
 
     /// `input_of`: what the bundle is given for one version.
