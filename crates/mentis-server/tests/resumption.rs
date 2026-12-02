@@ -596,6 +596,59 @@ fn rust_resumes_work_as_python_does() {
     same_words(&a, &b);
 }
 
+/// A run's end resuming managed work whose words may not be carried: Python's `_resume` raises
+/// out of `resume_if_ready` (`resume_dispatch` reads `request_words`), so the claim stands, that
+/// work is not dispatched and nothing after it is asked. Rust says the same, with the same rows.
+#[test]
+fn a_resumption_whose_words_may_not_be_carried_is_not_dispatched() {
+    let root = scratch("raising").join("base");
+    let made = python()
+        .arg("-c")
+        .arg("import sys\nfrom mentis.api import create_corpus\ncreate_corpus(sys.argv[1]).close()")
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    let ids: Value =
+        serde_json::from_str(&side(&["seed-raising", root.to_str().unwrap()])).unwrap();
+    let (a, b) = (root.with_file_name("python"), root.with_file_name("rust"));
+    copy(&root, &a);
+    copy(&root, &b);
+    let step = json!({"op": "after_run_raising", "expectation": ids["raising_c"],
+                      "at": T0 + 5000.0,
+                      "ids": (0..20).map(|i| format!("opr-raise{i:07}")).collect::<Vec<_>>()});
+    let file = root.with_file_name("steps.json");
+    std::fs::write(&file, json!([step]).to_string()).unwrap();
+    let python_says: Vec<Value> =
+        serde_json::from_str(&side(&["run", a.to_str().unwrap(), file.to_str().unwrap()])).unwrap();
+    assert_eq!(
+        python_says[0],
+        json!({"raised": "the managed request snapshot is inconsistent", "kind": "Refused"}),
+    );
+    let (writer, task) = Writer::open(&b, WriterConfig::default()).unwrap();
+    let mut ids_left: Vec<String> = step["ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i.as_str().unwrap().to_owned())
+        .collect();
+    let after = resumption::after_run(
+        &writer,
+        &b,
+        ids["raising_c"].as_str().unwrap(),
+        &mut || T0 + 5000.0,
+        &mut |_| ids_left.remove(0),
+    )
+    .expect("the run's end is read");
+    drop(writer);
+    task.join();
+    assert!(after.resumed.is_empty() && after.unread.is_empty(), "{after:?}");
+    let (work, _, why) = after.raised.expect("the resumption raised");
+    assert_eq!(work, ids["raising"].as_str().unwrap());
+    assert_eq!(why, "the managed request snapshot is inconsistent");
+    same_rows(&a, &b);
+}
+
 /// Every branch of the words, over acts built by hand on real records: the owner's follow-ups
 /// with what they reply to, each way a child, a decision, an input and awaited work can stand.
 #[test]

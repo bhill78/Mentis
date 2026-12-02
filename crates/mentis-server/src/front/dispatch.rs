@@ -1006,6 +1006,12 @@ async fn resume_waiting(
                     "native resumption of {work} after {expectation} ended was not read: {why}"
                 ));
             }
+            if let Some((work, act, why)) = &after.raised {
+                say(&format!(
+                    "the resumption {act} of {work} after {expectation} ended is not dispatched, \
+                     and nothing after it was asked: its words may not be carried ({why})"
+                ));
+            }
             for (work, act) in after.resumed {
                 let logged = format!("resume {work} ({act})");
                 spawn(

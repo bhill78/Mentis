@@ -57,7 +57,7 @@ FILE_DOORS = {
     "mentis-server/src/front/mod.rs": (1, "the digest of `--route-table`'s file"),
     "mentis-server/src/handlers/brain.rs": (1, "`mentis-corpus.json`, the manifest beside the record, `root.join(MARKER)`, read-only"),
     "mentis-server/src/handlers/magnet.rs": (1, "`presentation/magnets/<id>.json` under the Brain, `<id>` checked against `mag-[A-Za-z0-9_-]`, read-only"),
-    "mentis-server/src/magnet_scope.rs": (1, "`presentation/magnets/<id>.json` under the Brain, `<id>` checked against `mag-[A-Za-z0-9_-]{1,60}` (`parsed`), read-only: the Magnet a confined run's scope is read from"),
+    "mentis-server/src/magnet_scope.rs": (1, "`presentation/magnets/<id>.json` under the Brain, `<id>` checked against `mag-[A-Za-z0-9_-]{1,60}` (`read_definition`), read-only: the Magnet a confined run's scope is read from, and the definition `message_context` checks a managed request's saved question or collected record against"),
     "mentis-server/src/front/activate.rs": (
         5, "`presentation/magnets/<id>.json` under the Brain: a validated Magnet definition's "
            "reads, and its correction through a new temporary, replacement and failure cleanup"),
