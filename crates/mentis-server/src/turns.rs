@@ -1999,31 +1999,57 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
     if let Some(refused) = under_refused(args, "respond")? {
         return Ok(refused);
     }
-    let (Some(execution), Some(run), Some(parent), Some(here)) = (
-        grant.execution.clone().filter(|e| !e.is_empty()),
-        grant.run.clone().filter(|r| !r.is_empty()),
-        w.parent.clone(),
-        w.here.clone(),
-    ) else {
-        return fwd("a run identity respond refuses in its own words");
+    // THE RUN COMES FROM THE CHECKED GRANT: its start, this execution's, of the request it
+    // carries and that request's Turn, in this Conversation; otherwise Python's identity refusal,
+    // nothing written.
+    let execution = grant.execution.clone().filter(|e| !e.is_empty());
+    let run = grant.run.clone().filter(|r| !r.is_empty());
+    let parent = w.parent.clone().filter(|p| !p.is_empty());
+    let start = match &run {
+        Some(run) => rec.act(Some(run))?,
+        None => None,
     };
-    let start = rec.act(Some(&run))?;
-    let request = rec.act(Some(&parent))?;
-    let (Some(start), Some(request)) = (start, request) else {
-        return fwd("a run identity respond refuses in its own words");
+    let request = match &parent {
+        Some(parent) => rec.act(Some(parent))?,
+        None => None,
     };
-    let Some(own_turn) = request.turn.clone().filter(|t| !t.is_empty()) else {
-        return fwd("a run identity respond refuses in its own words");
+    let here = w.here.clone();
+    let identified = match (&start, &execution, &request, &parent) {
+        (Some(start), Some(execution), Some(request), Some(parent)) => {
+            start.is("execution-started")
+                && start.execution.as_deref() == Some(execution.as_str())
+                && start.caused_by.as_deref() == Some(parent.as_str())
+                && request.turn.as_deref().is_some_and(|t| !t.is_empty())
+                && start.turn == request.turn
+                && start.conversation == here
+                && request.conversation == here
+        }
+        _ => false,
     };
-    if !start.is("execution-started")
-        || start.execution.as_deref() != Some(&execution)
-        || start.caused_by.as_deref() != Some(&parent)
-        || start.turn.as_deref() != Some(&own_turn)
-        || start.conversation.as_deref() != Some(&here)
-        || request.conversation.as_deref() != Some(&here)
-    {
-        return fwd("a run identity respond refuses in its own words");
+    if !identified {
+        return Ok(structured(
+            "respond",
+            "validation",
+            "identity-validation: respond needs a server-bound committed execution-started act \
+             matching this execution, carried request and request Turn; the grant's run identity \
+             is missing or invalid"
+                .into(),
+            vec!["report this identity-validation failure to the carrier; no answer, claim or \
+                  form was written"
+                .into()],
+            None,
+        ));
     }
+    let (Some(execution), Some(run), Some(parent), Some(start), Some(request)) =
+        (execution, run, parent, start, request)
+    else {
+        unreachable!("identified above");
+    };
+    let own_turn = request.turn.clone().unwrap_or_default();
+    // (A run of no Conversation whose start and request name none either is Python's to answer.)
+    let Some(here) = here else {
+        return fwd("a run identity in no Conversation");
+    };
     // ONE ANSWER PER RUN: an answer of this run after its start, to this request and its Turn.
     let mut after_start = false;
     for a in rec.of_execution(&execution)? {

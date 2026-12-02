@@ -1126,6 +1126,16 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&pc("pca"), "respond", json!({"text": written, "op_key": "pca"}));
     step(&pc("pc6"), "respond", json!({"op_key": "pc6",
         "text": "Done:\n\n- warmed\n- measured\n\n```checklist\n- [ ] a\n- [ ] b\n```"}));
+    // A run whose identity doesn't hold (no run, another run's start, no act at all): Python's
+    // identity refusal, nothing written.
+    for (n, run) in [Value::Null, ids["runs"]["pc2"]["run"].clone(), json!("opr-ffffffffffff")]
+        .into_iter()
+        .enumerate()
+    {
+        let mut unrun = pc("pc6");
+        unrun["run"] = run;
+        step(&unrun, "respond", json!({"text": "who am I", "op_key": format!("ri{n}")}));
+    }
     // A reply of several text parts (`respond(parts=)`): written as given; each part checked for
     // rendering on its own, its problems saying their part; a claim read from the last part only,
     // its block replaced there with the part's other keys kept where they stand; a choice written
@@ -3347,8 +3357,7 @@ fn what_rust_forwards_it_leaves_unwritten() {
     ];
     let mut cases: Vec<(Value, Value)> = cases.into_iter().collect();
     let r = |k: &str| answering(&ids, k);
-    let mut unrun = r("f8");
-    unrun["run"] = Value::Null;
+    // (A run whose identity doesn't hold is refused natively now: `ri*` in the parity script.)
     // `respond`: a claim presenting work for approval or saying more than this reads, a choice,
     // a placement or a form, or what isn't admitted, forwards. (A claim is made natively now:
     // `cm*` in the parity script.)
@@ -3379,7 +3388,6 @@ fn what_rust_forwards_it_leaves_unwritten() {
         (r("f6"), json!({"text": "cited", "results": "ent-x", "op_key": "g6c"})),
         // (A form waiting for the answer post is attached natively now: `af*` in the parity
         // script.)
-        (unrun, json!({"text": "no run", "op_key": "g8"})),
         (r("narrow"), json!({"text": "narrowed away", "op_key": "g9"})),
     ] {
         cases.push((g, args));
