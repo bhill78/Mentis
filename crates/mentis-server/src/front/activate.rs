@@ -503,7 +503,10 @@ fn executable(checked: &Py) -> Option<(Py, Py)> {
         "destinations",
         "conversation",
     ];
-    if fields.iter().any(|(key, _)| !IN_SLICE.contains(&key.as_str())) {
+    if fields
+        .iter()
+        .any(|(key, _)| !IN_SLICE.contains(&key.as_str()))
+    {
         return None;
     }
     let ent = |id: &str| id.starts_with("ent-") && id.len() <= 64;
@@ -511,7 +514,10 @@ fn executable(checked: &Py) -> Option<(Py, Py)> {
     let sources = checked.get("sources")?.as_list()?;
     let conversation_source = |source: &Py| {
         kind(source).as_deref() == Some("conversation")
-            && source.get("conversation").and_then(Py::as_str).is_some_and(ent)
+            && source
+                .get("conversation")
+                .and_then(Py::as_str)
+                .is_some_and(ent)
     };
     // A web source is in the slice where it names its address (it is answered unavailable).
     let web_source =
@@ -551,10 +557,9 @@ fn executable(checked: &Py) -> Option<(Py, Py)> {
     {
         return None;
     }
-    if ["newItems", "changes", "failures"]
-        .iter()
-        .any(|name| checked.get("notifications").and_then(|n| n.get(name)) != Some(&Py::Bool(false)))
-    {
+    if ["newItems", "changes", "failures"].iter().any(|name| {
+        checked.get("notifications").and_then(|n| n.get(name)) != Some(&Py::Bool(false))
+    }) {
         return None;
     }
     let [operation] = only("processing", "operations")?.as_list()? else {
@@ -566,8 +571,11 @@ fn executable(checked: &Py) -> Option<(Py, Py)> {
     }
     let options = operation.get("options").cloned();
     if options.as_ref().is_some_and(|options| match options {
-        Py::Dict(items) => !(items.is_empty()
-            || (items.len() == 1 && options.get("mode").and_then(Py::as_str) == Some("m1-page"))),
+        Py::Dict(items) => {
+            !(items.is_empty()
+                || (items.len() == 1
+                    && options.get("mode").and_then(Py::as_str) == Some("m1-page")))
+        }
         _ => true,
     }) {
         return None;
@@ -575,9 +583,10 @@ fn executable(checked: &Py) -> Option<(Py, Py)> {
     if checked.get("ai").is_some() && !is("ai", "mode", "none") {
         return None;
     }
-    if checked.get("outputs").is_some_and(|outputs| {
-        outputs.as_list().is_none_or(|o| o != [Py::str("records")])
-    }) {
+    if checked
+        .get("outputs")
+        .is_some_and(|outputs| outputs.as_list().is_none_or(|o| o != [Py::str("records")]))
+    {
         return None;
     }
     if checked.get("destinations").is_some_and(|destinations| {

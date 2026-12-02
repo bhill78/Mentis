@@ -71,7 +71,15 @@ fn source_keys(kind: &str) -> &'static [&'static str] {
         _ => &["collection", "table"],
     }
 }
-const INFORMATION_TYPES: [&str; 7] = ["post", "file", "image", "attachment", "link", "form", "other"];
+const INFORMATION_TYPES: [&str; 7] = [
+    "post",
+    "file",
+    "image",
+    "attachment",
+    "link",
+    "form",
+    "other",
+];
 const COLLECTION_MODES: [&str; 4] = ["one-time", "scheduled", "continuous", "paused"];
 const SYNTHESIS_MODES: [&str; 3] = ["manual", "scheduled", "on-new-information"];
 const RENDERERS: [&str; 5] = ["disc", "ring", "cards", "list", "gallery"];
@@ -272,7 +280,9 @@ fn fullmatch(pattern: Pattern, text: &str) -> bool {
         Pattern::Option => {
             (1..=40).contains(&b.len())
                 && (b[0].is_ascii_alphabetic() || b[0] == b'_')
-                && b[1..].iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
+                && b[1..]
+                    .iter()
+                    .all(|c| c.is_ascii_alphanumeric() || *c == b'_')
         }
         Pattern::MagnetId => {
             (5..=64).contains(&b.len())
@@ -299,14 +309,15 @@ fn number(value: &Py, at: &str) -> Got<()> {
         Py::Float(f) if !f.is_finite() => {
             refused(format!("{at}: {} is not a number", repr(value)?))
         }
-        Py::Float(f) if f.abs() > 1e15 => {
-            refused(format!("{at}: {} is outside {BOUNDS}", pyjson::float_repr(*f)))
-        }
+        Py::Float(f) if f.abs() > 1e15 => refused(format!(
+            "{at}: {} is outside {BOUNDS}",
+            pyjson::float_repr(*f)
+        )),
         Py::Float(_) => Ok(()),
         Py::Int(digits) => {
             let magnitude = digits.trim_start_matches('-');
-            let inside = magnitude.len() < 16
-                || (magnitude.len() == 16 && magnitude == "1000000000000000");
+            let inside =
+                magnitude.len() < 16 || (magnitude.len() == 16 && magnitude == "1000000000000000");
             if inside {
                 Ok(())
             } else {
@@ -425,7 +436,10 @@ fn date(value: &Py, at: &str) -> Got<Py> {
     let said = text(value, at, 40, false)?;
     match iso_date(&said.replace('Z', "+00:00")) {
         Some(true) => Ok(Py::str(said)),
-        Some(false) => refused(format!("{at}: {} is not an ISO 8601 date", text_repr(said)?)),
+        Some(false) => refused(format!(
+            "{at}: {} is not an ISO 8601 date",
+            text_repr(said)?
+        )),
         None => unsure("a date only fromisoformat's whole grammar decides"),
     }
 }
@@ -492,11 +506,14 @@ pub fn iso_date(said: &str) -> Option<bool> {
     let ok = (1..=3).contains(&fields.len())
         && fields.iter().all(|f| f.len() == 2 && digits(f).is_some())
         && digits(fields[0]).is_some_and(|h| h <= 23)
-        && fields.get(1).is_none_or(|m| digits(m).is_some_and(|m| m <= 59))
-        && fields.get(2).is_none_or(|s| digits(s).is_some_and(|s| s <= 59))
-        && fraction.is_none_or(|f| {
-            fields.len() == 3 && (1..=6).contains(&f.len()) && digits(f).is_some()
-        });
+        && fields
+            .get(1)
+            .is_none_or(|m| digits(m).is_some_and(|m| m <= 59))
+        && fields
+            .get(2)
+            .is_none_or(|s| digits(s).is_some_and(|s| s <= 59))
+        && fraction
+            .is_none_or(|f| fields.len() == 3 && (1..=6).contains(&f.len()) && digits(f).is_some());
     ok.then_some(true)
 }
 
@@ -504,7 +521,14 @@ fn selection(value: &Py, at: &str) -> Got<Py> {
     let fields = exactly(
         value,
         &[],
-        &["criteria", "phrases", "topics", "informationTypes", "dates", "filters"],
+        &[
+            "criteria",
+            "phrases",
+            "topics",
+            "informationTypes",
+            "dates",
+            "filters",
+        ],
         at,
     )?;
     let mut out = Vec::new();
@@ -535,7 +559,10 @@ fn selection(value: &Py, at: &str) -> Got<Py> {
     }
     let types = get(fields, "informationTypes");
     if !matches!(types, Py::None) {
-        let Some(list) = types.as_list().filter(|l| l.len() <= INFORMATION_TYPES.len()) else {
+        let Some(list) = types
+            .as_list()
+            .filter(|l| l.len() <= INFORMATION_TYPES.len())
+        else {
             return refused(format!(
                 "{at}.informationTypes: a list of {}",
                 words_repr(INFORMATION_TYPES)?
@@ -543,7 +570,11 @@ fn selection(value: &Py, at: &str) -> Got<Py> {
         };
         let mut got = Vec::with_capacity(list.len());
         for t in list {
-            got.push(one_of(t, &INFORMATION_TYPES, &format!("{at}.informationTypes"))?);
+            got.push(one_of(
+                t,
+                &INFORMATION_TYPES,
+                &format!("{at}.informationTypes"),
+            )?);
         }
         let all = got.len();
         got.sort_unstable();
@@ -574,7 +605,11 @@ fn selection(value: &Py, at: &str) -> Got<Py> {
             ));
         };
         for (name, one) in map {
-            matched(Pattern::Option, &Py::str(name), &format!("{at}.filters key"))?;
+            matched(
+                Pattern::Option,
+                &Py::str(name),
+                &format!("{at}.filters key"),
+            )?;
             scalar(one, &format!("{at}.filters.{name}"), MAX_PHRASE)?;
         }
         out.push(("filters".to_owned(), filters.clone()));
@@ -801,7 +836,11 @@ fn identity(value: &Py, at: &str) -> Got<Py> {
 
 fn presentation(value: &Py, at: &str) -> Got<Py> {
     let fields = exactly(value, &["renderer"], &["theme"], at)?;
-    let renderer = one_of(get(fields, "renderer"), &RENDERERS, &format!("{at}.renderer"))?;
+    let renderer = one_of(
+        get(fields, "renderer"),
+        &RENDERERS,
+        &format!("{at}.renderer"),
+    )?;
     let mut out = vec![("renderer".to_owned(), Py::str(renderer))];
     let theme = get(fields, "theme");
     if !matches!(theme, Py::None) {
@@ -858,14 +897,25 @@ pub fn magnet_config(value: &Py, at: &str) -> Result<Py, Schema> {
     if holds_an_unreadable_int(value) {
         return unsure("an integer json.loads refuses");
     }
-    let keys = ["id", "sources", "selection", "collection", "synthesis", "notifications", "presentation"];
+    let keys = [
+        "id",
+        "sources",
+        "selection",
+        "collection",
+        "synthesis",
+        "notifications",
+        "presentation",
+    ];
     let mut optional: Vec<&str> = MORE_FACETS.to_vec();
     optional.extend(OWN_FIELDS);
     let fields = exactly(value, &keys, &optional, at)?;
     let id = matched(Pattern::MagnetId, get(fields, "id"), &format!("{at}.id"))?;
     let mut out = vec![("id".to_owned(), Py::str(id))];
     for name in FACETS {
-        out.push((name.to_owned(), facet(name, get(fields, name), &format!("{at}.{name}"))?));
+        out.push((
+            name.to_owned(),
+            facet(name, get(fields, name), &format!("{at}.{name}"))?,
+        ));
     }
     for name in MORE_FACETS {
         let said = get(fields, name);
@@ -884,7 +934,9 @@ pub fn magnet_config(value: &Py, at: &str) -> Result<Py, Schema> {
     if has(fields, "schema_version") {
         let said = get(fields, "schema_version");
         let readable = match said {
-            Py::Int(digits) => digits.parse::<i64>().is_ok_and(|v| (1..=SCHEMA_VERSION).contains(&v)),
+            Py::Int(digits) => digits
+                .parse::<i64>()
+                .is_ok_and(|v| (1..=SCHEMA_VERSION).contains(&v)),
             _ => false,
         };
         if !readable {
@@ -945,7 +997,9 @@ mod tests {
         for yes in ["PT1H", "P1D", "P2W", "P1DT2H3M4S", "PT10M", "P1W2D", "PT5S"] {
             assert!(is_duration(yes), "{yes}");
         }
-        for no in ["P", "PT", "P1", "PT1", "P1H", "PT1D", "P1DT", "1D", "P1D2W", "PT1H2H"] {
+        for no in [
+            "P", "PT", "P1", "PT1", "P1H", "PT1D", "P1DT", "1D", "P1D2W", "PT1H2H",
+        ] {
             assert!(!is_duration(no), "{no}");
         }
         assert!(is_cron("0 * * * 1-5"));
