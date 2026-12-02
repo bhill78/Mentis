@@ -375,6 +375,7 @@ fn operation(
     tx: &mut Txn<'_>, root: &Path, at: f64, actor: &str, conversation: &str,
     mid: &str, topic_id: Option<&str>, asked: &Asked, body: &Json,
     live_grant: Option<&crate::artifacts::Grant>,
+    objects: Option<&crate::objectref::Readings>,
 ) -> Result<Json, WriteError> {
     let reason = body.get("reason").cloned().unwrap_or(Json::Null);
     let brain = body.get("brain").and_then(Json::as_str).unwrap_or("");
@@ -444,7 +445,7 @@ fn operation(
                 Asked::Bind => super::perspective_grounded::bind(
                     tx, root, at, actor, conversation, mid, topic_id, body),
                 Asked::Reconcile => super::perspective_grounded::reconcile(
-                    tx, root, at, actor, conversation, mid, topic_id, body, live_grant),
+                    tx, root, at, actor, conversation, mid, topic_id, body, live_grant, objects),
                 Asked::Finalize => super::perspective_grounded::finalize(
                     tx, root, at, actor, conversation, mid, topic_id, body, live_grant),
                 Asked::Answer => super::perspective_grounded::direct_answer(
@@ -641,13 +642,18 @@ pub async fn post(
         buffer.drain(..length); *still_unread = false;
         return response(422, serde_json::json!({"refused": true, "code": "conversation-required", "error": "Open the Magnet's own Conversation before creating a Perspective"}), client_closes);
     };
+    // The request a reconcile reaches (`perspective_run`'s `actual`: the bound request, or the
+    // request the named execution's start was caused by), for reading its object references ahead.
+    let mut reached_request: Option<String> = None;
     let live_grant = if matches!(asked, Asked::Reconcile | Asked::Finalize) {
         let mut run = None;
         if let Ok(mut scope) = shared.context.record.read_scope(ReadClass::Foreground) {
             if let Some(execution) = body.get("execution").and_then(Json::as_str) {
                 let _ = scope.query(super::perspective_grounded::START_FOR_EXECUTION,
                     &[Param::Text(execution)], &mut |row| {
-                        run = text_col(row, 0); Ok(Flow::Stop)
+                        run = text_col(row, 0);
+                        reached_request = text_col(row, 1);
+                        Ok(Flow::Stop)
                     });
             } else {
                 let identity = body.get("intent").and_then(Json::as_str).unwrap_or("");
@@ -662,6 +668,7 @@ pub async fn post(
                 });
                 if binding.is_ok()
                     && let Some(request) = request {
+                        reached_request = Some(request.clone());
                         let _ = scope.query(super::perspective_grounded::START_FOR_REQUEST,
                             &[Param::Text(&request)], &mut |row| {
                                 run = text_col(row, 0); Ok(Flow::Stop)
@@ -680,6 +687,25 @@ pub async fn post(
             })
         })
     } else { None };
+    // F2: the object references on the reached request's asking Turns (and its lineage), read by
+    // the engine before the job, never inside it, so `available` can follow them (as the door's
+    // read_artifact does). An exact address names an immutable version, so a reading taken here
+    // holds in the job; a request the job reaches that these do not cover still forwards.
+    let objects = match (matches!(asked, Asked::Reconcile), reached_request.filter(|r| !r.is_empty())) {
+        (true, Some(request)) => {
+            let context = shared.context.clone();
+            let root = shared.mirror.brain().to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                let engine = crate::objectref::Engine {
+                    window: &context.window,
+                    record: &*context.record,
+                    class: ReadClass::Foreground,
+                };
+                crate::objectref::read_reach(&engine, &root, &request).ok()
+            }).await.ok().flatten()
+        }
+        _ => None,
+    };
     let Some(writer) = shared.writer() else { return Ended::NotOwned; };
     let request = serde_json::json!({"route": "magnet-perspective", "magnet": mid,
         "perspective": topic_id, "verb": match &asked {
@@ -720,7 +746,7 @@ pub async fn post(
         }
         if let Asked::Create { parent: Some(parent) } = &asked { topic(tx, &conversation, &mid, parent)?; }
         let mut out = operation(tx, &root, at, &actor, &conversation, &mid,
-            topic_id.as_deref(), &asked, &body, live_grant.as_ref())?;
+            topic_id.as_deref(), &asked, &body, live_grant.as_ref(), objects.as_ref())?;
         out.as_object_mut().unwrap().insert("brain".into(), body.get("brain").cloned().unwrap());
         let about = out.as_object().unwrap().values().filter_map(|value| value.as_str())
             .filter(|value| value.starts_with("ent-")).take(8).map(Py::str).collect();

@@ -47,7 +47,7 @@ pub const STANDING: &str = "SELECT json_extract(detail,'$.perspective') FROM ope
 pub const START_FOR_REQUEST: &str = "SELECT id,execution,actor,seq FROM operational \
     INDEXED BY idx_operational_caused_by WHERE caused_by=?1 AND act='execution-started' \
     ORDER BY seq DESC LIMIT 1";
-pub const START_FOR_EXECUTION: &str = "SELECT id FROM operational \
+pub const START_FOR_EXECUTION: &str = "SELECT id,caused_by FROM operational \
     INDEXED BY idx_operational_execution WHERE execution=?1 AND act='execution-started' \
     ORDER BY seq DESC LIMIT 1";
 pub const STARTS_FOR_ACTOR: &str = "SELECT id FROM operational INDEXED BY idx_operational_caused_by \
@@ -1240,6 +1240,7 @@ fn usable_receipt(
 pub fn reconcile(
     tx: &mut Txn<'_>, root: &Path, at: f64, actor: &str, conversation: &str,
     mid: &str, topic: &str, body: &Json, live: Option<&crate::artifacts::Grant>,
+    objects: Option<&crate::objectref::Readings>,
 ) -> Result<Json, WriteError> {
     let brain = body.get("brain").and_then(Json::as_str).unwrap_or("");
     let (intent, _prepared) = prepared(tx, root, brain, conversation, mid, topic,
@@ -1314,7 +1315,7 @@ pub fn reconcile(
     let mut errors = Vec::new();
     let mut status = "pending";
     if let (Some(grant), Some(start)) = (&grant, &start) {
-        available = match crate::artifacts::available_json(tx, root, grant) {
+        available = match crate::artifacts::available_json(tx, root, grant, objects) {
             Ok(value) => value,
             Err(crate::artifacts::Stop::Forward(_)) => {
                 return Err(WriteError::Unsure { detail: NOT_OWNED.into() });

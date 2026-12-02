@@ -1909,8 +1909,10 @@ pub(crate) fn available_json(
     tx: &mut Txn<'_>,
     root: &Path,
     grant: &Grant,
+    objects: Option<&crate::objectref::Readings>,
 ) -> Result<Vec<serde_json::Value>, Stop> {
     let mut rec = Rec::new(tx, root);
+    rec.objects = objects.cloned();
     available(&mut rec, grant, None)?
         .into_iter()
         .map(|value| {

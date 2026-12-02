@@ -22,6 +22,11 @@ from tests.test_magnet_activation import World, artifact_of, ask_commit, define_
 
 root = pathlib.Path(sys.argv[1])
 mode = sys.argv[2] if len(sys.argv) > 2 else None
+# "started-object": "started", with the bound request's asking Turn also carrying an `object` part
+# naming a held artifact (F2: a reconcile follows it natively, read ahead before the job).
+object_mode = mode == "started-object"
+if object_mode:
+    mode = "started"
 fixture.build(str(root))
 credential = root.parent / f"{root.name}.owner-auth.json"
 credential.write_text('{"format":1,"install":"native","mode":"trusted-local","sessions":[]}',
@@ -107,6 +112,23 @@ parts = [{"type": "text", "text": "What changed?"}] + [
     {"type": "file", "ref": item["ref"], "media_type": item["media_type"],
      "alt": "Perspective evidence"}
     for item in (ordinary["question"], manifest, records, *([declared] if declared else []))]
+object_artifact = None
+if object_mode:
+    from mentis.fluid import objects as fluid_objects
+    object_artifact = artifacts.hold(state.corpus, state.cv, "object evidence é\n".encode(),
+        act=artifacts.SUBMITTED, actor=by, source=f"submission:{by}", door="human-ingress",
+        conversation=definition["conversation"], claimed_name="object.txt",
+        claimed_media_type="text/plain")["admission"]
+    attached = state.cv.say(definition["conversation"], by,
+                            [artifacts.part(object_artifact, corpus=state.corpus)])
+    listed = fluid_objects.post_objects(state.corpus, attached)
+    assert listed.get("extracted"), listed
+    media = listed["objects"][0]
+    parts.append({"type": "object", "ref": attached, "key": media["key"],
+                  "exact": media["address"]["exact"], "text": "the attached evidence",
+                  "about": {"kind": media.get("kind"), "title": media.get("title"),
+                            "home": definition["conversation"], "home_name": listed["home_name"],
+                            "number": listed["number"], "by": "@owner"}})
 status, sent, _ = commands.write_post(state, {
     "conversation": definition["conversation"], "author": by, "text": "What changed?",
     "parts": parts, "op": "perspective-request:" + bind_intent,
@@ -232,5 +254,6 @@ print(json.dumps({"brain": brain, "magnet": mid,
                   "standing_question": standing["question"]["ref"], "batch": batch["ref"],
                   "bind_intent": bind_intent, "bind_request": bind_request,
                   "started": started, "declared": declared, "reply": reply,
+                  "object_artifact": object_artifact,
                   "summary_started": summary_started, "summary_reply": summary_reply,
                   "expected": expected}, sort_keys=True))
