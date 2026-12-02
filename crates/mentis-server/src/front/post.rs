@@ -474,7 +474,9 @@ async fn record_fluid_command(
         match decided {
             CmdDecision::NeedsOffers if !judged => offers = Some(shared.mars.offers().await),
             CmdDecision::NeedsOffers | CmdDecision::Forward(_) => return Ended::NotOwned,
-            CmdDecision::Refused { status, body } => return response(status, &body, client_closes),
+            CmdDecision::Refused { status, body } | CmdDecision::Audited { status, body } => {
+                return response(status, &body, client_closes);
+            }
             CmdDecision::Done(mut done) => {
                 done.body.set("cursor", change_cursor(at));
                 for (expectation, said) in done.dispatch {
