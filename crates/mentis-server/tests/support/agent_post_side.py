@@ -411,10 +411,10 @@ def _earlier_work(cv, corpus, owner, people, c1, c4, review_p):
     return out
 
 
-def quoted(root, owner, c1, c4):
+def quoted(root, owner, c1, c4, c5):
     """Anchors to quote and material taken back, added to a seeded Brain for the quoting steps: an
-    anchor on a Turn, one on a Turn linked into another Conversation, and one on a Turn deleted
-    since. Prints their ids."""
+    anchor on a Turn, one on a Turn linked into another Conversation, one on a Turn deleted since,
+    and one on a Turn in a Magnet's Conversation. Prints their ids."""
     corpus = open_corpus(root)
     cv = worker.Surface(root, corpus=corpus).cv
 
@@ -428,8 +428,10 @@ def quoted(root, owner, c1, c4):
     linked = say("shared with the browser work")
     cv.link_into(linked, c4, by=owner)
     gone = say("to be taken back")
+    magnet_post = say("in the magnet room", cid=c5)
     out = {"quoted": quoted, "quoted_anchor": anchor(quoted), "linked": linked,
-           "linked_anchor": anchor(linked), "gone": gone, "gone_anchor": anchor(gone)}
+           "linked_anchor": anchor(linked), "gone": gone, "gone_anchor": anchor(gone),
+           "magnet_post": magnet_post, "magnet_anchor": anchor(magnet_post)}
     versions.delete(cv, gone, by=owner)
     corpus.close()
     print(json.dumps(out))

@@ -661,8 +661,8 @@ def seed(root, disputed=False, closing=False, fresh=False):
     # another agent asked for, whose choice is not the owner's to make.
     for key in ("pc1", "pc2", "pc3", "pc4", "pc5", "pc6"):
         answerable(key, f"@Coach choose {key}", ops=["respond"])
-    # Replies of several text parts.
-    for key in ("mp1", "mp2", "mp3", "mp4", "mp5", "mp6", "mp7"):
+    # Replies of several text parts and non-text part kinds (topic, conversation, acquired, file).
+    for key in ("mp1", "mp2", "mp3", "mp4", "mp5", "mp6", "mp7", "mp8", "mp9", "mp10"):
         answerable(key, f"@Coach answer in parts {key}", ops=["respond"])
     # Anchored answers: an anchor on each request's own Turn; one request's Turn then deleted.
     from mentis.conversation import anchors as A, versions as V
