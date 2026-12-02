@@ -1,6 +1,7 @@
 #[path = "../../mentis-rules/tests/support/mod.rs"]
 mod support;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -952,4 +953,140 @@ fn on_a_brain_copy_what_the_whole_read_costs() {
             .map_err(|error| error.to_string())
         });
     }
+}
+
+/// The seeded Brain of `views_caps_side.py`: Conversations past every Turn-count cap these reads
+/// once forwarded at, with Python's answers to them.
+fn world_past_the_caps() -> (PathBuf, Value) {
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("views-{}-caps", std::process::id()));
+    if root.exists() {
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+    let script = support::repo_root().join("crates/mentis-ops/tests/support/views_caps_side.py");
+    let done = support::python().arg(script).arg(&root).output().unwrap();
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    (root, serde_json::from_slice(&done.stdout).unwrap())
+}
+
+/// Every read that once forwarded at a Turn count (a batch or thread of more than 512 Turns, more
+/// than 64 plain or 512 linked Turns) answers as Python does, byte for byte, inside one read
+/// scope's time; and the whole read's statements do not grow with the Turns it shows.
+#[test]
+fn past_the_old_caps_views_match_python() {
+    use mentis_ops::ReadOp;
+    let (brain, answer) = world_past_the_caps();
+    let reader = Brain::open(&brain).unwrap();
+    let looks = window(&brain);
+    let live = overlay(&serde_json::json!({"active": []}));
+    let mut wrong = Vec::new();
+    let mut costs: HashMap<String, (u32, usize)> = HashMap::new();
+    for case in answer["whole"].as_array().unwrap() {
+        let conversation = case["conversation"].as_str().unwrap().to_owned();
+        let sent = |name: &str| case["query"][name].as_str().map(str::to_owned);
+        let what = format!("whole {conversation} {}", case["query"]);
+        let mut scope = reader.read_scope(ReadClass::Foreground).unwrap();
+        let began = Instant::now();
+        let got = ConversationWhole {
+            window: Some(&looks),
+        }
+        .read(
+            scope.as_mut(),
+            &request(ConversationWholeArgs {
+                conversation: conversation.clone(),
+                topic: sent("topic"),
+                batch: sent("batch"),
+                before: sent("before"),
+                after: sent("after"),
+                around: sent("around"),
+                overlay: live.clone(),
+            }),
+        );
+        let statements = scope.statements();
+        eprintln!("{what}: {statements} statements, {:?}", began.elapsed());
+        match got {
+            Ok(got) => {
+                let row = got.rows.into_iter().next().unwrap();
+                let bytes = row.0.dumps();
+                let found = wrong.len();
+                let got = value(row);
+                let shown = got["turns"].as_array().map_or(0, Vec::len);
+                compare(&mut wrong, &what, &got, &case["answer"]);
+                if wrong.len() == found && bytes != case["raw"].as_str().unwrap() {
+                    wrong.push(format!("{what}: bytes differ"));
+                }
+                if conversation == answer["big"].as_str().unwrap() {
+                    costs.insert(case["query"].to_string(), (statements, shown));
+                }
+            }
+            Err(error) => wrong.push(format!("{what}: {error}")),
+        }
+    }
+    for case in answer["linked"].as_array().unwrap() {
+        let conversation = case["conversation"].as_str().unwrap().to_owned();
+        match mentis_ops::run(
+            &ConversationLinked {
+                window: Some(&looks),
+            },
+            &reader,
+            ReadClass::Foreground,
+            &request(ConversationLinkedArgs {
+                conversation: conversation.clone(),
+                overlay: live.clone(),
+            }),
+        ) {
+            Ok(got) => compare(
+                &mut wrong,
+                &format!("linked {conversation}"),
+                &value(got.rows.into_iter().next().unwrap()),
+                &case["linked"],
+            ),
+            Err(error) => wrong.push(format!("linked {conversation}: {error}")),
+        }
+    }
+    let big = answer["big"].as_str().unwrap().to_owned();
+    let root = answer["long_root"].as_str().unwrap().to_owned();
+    match mentis_ops::run(
+        &ThreadView {
+            window: Some(&looks),
+        },
+        &reader,
+        ReadClass::Foreground,
+        &request(ThreadViewArgs {
+            conversation: big,
+            root,
+            overlay: live.clone(),
+        }),
+    ) {
+        Ok(got) => {
+            let row = got.rows.into_iter().next().unwrap();
+            let bytes = row.0.dumps();
+            let found = wrong.len();
+            compare(&mut wrong, "thread", &value(row), &answer["thread"]);
+            if wrong.len() == found && bytes != answer["thread_raw"].as_str().unwrap() {
+                wrong.push("thread: bytes differ".to_owned());
+            }
+        }
+        Err(error) => wrong.push(format!("thread: {error}")),
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} answers differ:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    // A page of 30 and every unit: the Turns shown differ some thirtyfold, the statements by no
+    // more than the few a Turn's rarer shapes add.
+    let (page, page_shown) = costs[r#"{"batch":"30"}"#];
+    let (all, all_shown) = costs[r#"{"batch":"all"}"#];
+    assert!(all_shown > 512 && page_shown == 30, "{page_shown} / {all_shown} shown");
+    assert!(
+        all <= page + 40,
+        "the whole read's statements grow with the Turns it shows: {page} for {page_shown}, \
+         {all} for {all_shown}"
+    );
 }
