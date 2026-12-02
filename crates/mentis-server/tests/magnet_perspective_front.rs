@@ -784,6 +784,12 @@ async fn reconcile_of_a_request_with_an_object_part_reads_it_ahead_and_answers_a
         .find(|row| row["ref"] == artifact).expect("the object's artifact is offered");
     assert_eq!(offered["because"], "referenced-object", "{offered}");
     assert_eq!(rust["status"], "unqualified", "{rust}");
-    // The whole answer is Python's, the receipt held of it included.
+    // The whole answer is Python's, and the receipt held of it is the same bytes (its digest and
+    // size); only the id a new hold is given differs.
+    let (mut rust, mut python) = (rust, python);
+    for answer in [&mut rust, &mut python] {
+        let held = answer["receipt"].as_object_mut().unwrap().remove("ref").unwrap();
+        assert!(held.as_str().unwrap().starts_with("adm-"), "{held}");
+    }
     assert_eq!(rust, python);
 }
