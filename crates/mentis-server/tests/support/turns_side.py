@@ -922,14 +922,23 @@ def seed_managed(root, unedited=False):
         from mentis.magnet import _path as definition_path
         where = definition_path(root, MAGNET)
         where.parent.mkdir(parents=True, exist_ok=True)
+        # A definition outside activation's executable slice, its keys out of the order Python
+        # writes them in: only the one native definition check (`magnet::schema`) reads it.
         where.write_text(json.dumps({
-            "id": MAGNET, "sources": [{"kind": "conversation", "conversation": m1}],
-            "selection": {"informationTypes": ["post"]}, "collection": {"mode": "one-time"},
+            "conversation": m1, "identity": {"name": "A seeded Magnet"},
+            "id": MAGNET, "sources": [{"kind": "conversation", "conversation": m1},
+                                      {"kind": "other", "ref": "r1", "type": "rss-feed"}],
+            "selection": {"informationTypes": ["post"], "phrases": ["kept"],
+                          "dates": {"after": "2026-01-01T00:00:00Z"}},
+            "collection": {"mode": "scheduled", "schedule": "0 * * * 1-5"},
             "synthesis": {"mode": "manual"},
-            "notifications": {"newItems": False, "changes": False, "failures": False},
-            "presentation": {"renderer": "disc"}, "activation": {"mode": "manual"},
-            "processing": {"operations": [{"op": "extract"}]}, "schema_version": 1,
-            "conversation": m1}), encoding="utf-8")
+            "notifications": {"newItems": True, "changes": False, "failures": False},
+            "presentation": {"theme": "glass", "renderer": "cards"},
+            "ai": {"mode": "runtime", "runtime": "codex"}, "outputs": ["findings", "records"],
+            "activation": {"mode": "manual"},
+            "processing": {"operations": [{"op": "extract"}, {"op": "classify",
+                                                              "options": {"k": 2}}]},
+            "schema_version": 1}), encoding="utf-8")
 
         def saved(key, name, *, life=(), asked=True, home=m1, tweak=None, lose=False, **kw):
             t = cv.open_topic(home, name, attributed_to=owner)
