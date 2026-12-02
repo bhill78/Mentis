@@ -329,7 +329,7 @@ def _earlier_work(cv, corpus, owner, people, c1, c4, review_p):
             # A managed request whose context no longer checks: a retry is refused and audited.
             cv.record_act(actor=owner, act="agent-request-routed", conversation=c1,
                           turn=out["refused_work_turn"],
-                          detail={"managed_context_version": 0, "own": ["magnet", "ent-gone"],
+                          detail={"managed_context_version": 0, "own": ["agent", "ent-gone"],
                                   "managed_context": {"managed_context_version": 0}})
         asked_on = say(coach, f"{name}: retry or park?", to=[owner])
         out[name + "_post"] = asked_on
