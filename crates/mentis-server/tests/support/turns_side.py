@@ -890,7 +890,15 @@ def seed_managed(root, unedited=False):
         return turn
 
     # Routed before managed routing was switched on, with no context: historic.
-    unassigned("legacy", "an old request", context=False)
+    legacy = unassigned("legacy", "an old request", context=False)
+    # Historic means strictly before the fence (`accepted`: routed and recorded `at <` it). A
+    # coarse clock (Windows' time.time()) can give both the same instant, which reads, rightly,
+    # as not positively pre-cutover: let the clock pass the routing before switching on.
+    import time
+    last = max(cv._c.operational(act=MC.ROUTED, turn=legacy, limit=1)[0]["at"],
+               cv._c.read([legacy])[0]["recorded_at"])
+    while time.time() <= last:
+        time.sleep(0.001)
     cv.record_act(actor=owner, act=MC.ACTIVATED,
                   detail={"managed_context_version": 1, "policy": MC.POLICY})
     unassigned("missing", "routed with no context", context=False)

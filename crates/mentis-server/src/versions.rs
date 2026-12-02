@@ -226,9 +226,6 @@ fn line_deletion(rec: &mut Rec<'_, '_>, eid: &str) -> R<Option<Deletion>> {
                 });
             }
         }
-        if seen.len() > 512 {
-            return fwd("a line with more than 512 versions");
-        }
     }
     Ok(found)
 }
