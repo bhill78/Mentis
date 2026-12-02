@@ -132,11 +132,40 @@ pub(crate) fn turn_number(rec: &mut Rec<'_, '_>, turn: &str) -> R<Option<i64>> {
 
 /// What `resume_dispatch(cv, parent, resumed_act)` raises reading the words of a request
 /// (`request_words`), in its order: each follow-up it tells, then the resumed request's own
-/// (`question`). `Some(str(exc))` of the `versions.Refused` of a managed request that may not be
-/// carried; `None` when every one may be read. Only these reads: the rest of the words are the
-/// admitted run's to read.
-pub(crate) fn raised(rec: &mut Rec<'_, '_>, parent: &str, resumed_act: &str) -> R<Option<String>> {
-    Ok(raised_refusal(rec, parent, resumed_act)?.map(|refused| refused.error))
+/// (`question`). The `versions.Refused` of a managed request that may not be carried (kind
+/// `"Refused"`), or another exception `accepted` raises; `None` when every one may be read. Only
+/// these reads: the rest of the words are the admitted run's to read.
+pub(crate) fn raised(
+    rec: &mut Rec<'_, '_>,
+    parent: &str,
+    resumed_act: &str,
+) -> R<Option<crate::message_context::Raised>> {
+    for request in told(rec, resumed_act)? {
+        if let Err(raised) = crate::message_context::request_words_or_raised(rec, &request)? {
+            return Ok(Some(raised));
+        }
+    }
+    Ok(crate::message_context::request_words_or_raised(rec, parent)?.err())
+}
+
+/// The requests of the follow-ups `resume_dispatch` tells, in its order (none for no request).
+fn told(rec: &mut Rec<'_, '_>, resumed_act: &str) -> R<Vec<String>> {
+    let Some(act) = rec.act(Some(resumed_act))? else {
+        return fwd("no work-resumed act of that id");
+    };
+    let mut requests = Vec::new();
+    for follow_up in texts(act.detail.get("follow_ups"))? {
+        let Some(follow_up) = rec.act(Some(&follow_up))? else {
+            continue;
+        };
+        // `request_words(cv, None)` and of "" are "", nothing raised.
+        if let Some(request) = follow_up.detail_get("request")?.and_then(Py::as_str)
+            && !request.is_empty()
+        {
+            requests.push(request.to_owned());
+        }
+    }
+    Ok(requests)
 }
 
 /// [`raised`], with the whole refusal: `posting.post` catches `versions.Refused` and answers its
@@ -146,19 +175,8 @@ pub(crate) fn raised_refusal(
     parent: &str,
     resumed_act: &str,
 ) -> R<Option<Box<crate::message_context::Refusal>>> {
-    let Some(act) = rec.act(Some(resumed_act))? else {
-        return fwd("no work-resumed act of that id");
-    };
-    for follow_up in texts(act.detail.get("follow_ups"))? {
-        let Some(follow_up) = rec.act(Some(&follow_up))? else {
-            continue;
-        };
-        let request = follow_up.detail_get("request")?.cloned();
-        // `request_words(cv, None)` and of "" are "", nothing raised.
-        let Some(request) = request.as_ref().and_then(Py::as_str).filter(|r| !r.is_empty()) else {
-            continue;
-        };
-        if let Err(refused) = crate::message_context::request_words_or_refused(rec, request)? {
+    for request in told(rec, resumed_act)? {
+        if let Err(refused) = crate::message_context::request_words_or_refused(rec, &request)? {
             return Ok(Some(refused));
         }
     }

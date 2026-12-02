@@ -4,8 +4,11 @@
 //! `mars::managed` re-reads the same snapshot at the send boundary and answers in its own words;
 //! this answers in Python's. A selected saved question is read as `_selections` reads it, the
 //! Magnet's own Conversation from its definition where Python certainly accepts that definition.
-//! Whatever it cannot word exactly (a definition Python raises `Unreadable` on; numbers Python's canonical
-//! form refuses; a record missing what Python indexes) forwards, before anything is written.
+//! A definition Python raises on (`Unreadable`, and `collection._config`'s `BadRequest`,
+//! `NotFound`, `UnreadableCollection`) is raised past `accepted` as Python raises it
+//! ([`Raised`]); a caller that doesn't answer that raise natively forwards. Whatever it cannot
+//! word exactly (a definition the native check is unsure of; numbers Python's canonical form
+//! refuses; a record missing what Python indexes) forwards, before anything is written.
 //! An asking post edited or deleted since it was accepted is refused in Python's words, naming the
 //! version the line now reads as (`versions.lineage`).
 
@@ -55,10 +58,20 @@ pub(crate) struct Refusal {
     pub(crate) detail: Py,
 }
 
-/// `Refused` raised inside the check, or a read that forwards.
+/// `Refused` raised inside the check, another exception Python raises past `accepted` (its
+/// class name and `str(exc)`), or a read that forwards.
 enum No {
     Refused(Py, String),
+    Raised(&'static str, String),
     Stop(crate::artifacts::Stop),
+}
+
+/// An exception other than `Refused` that Python raises out of `accepted` (and so out of
+/// `request_words`): its class name and `str(exc)`. A POST route answers it 400
+/// `{"error": str(exc), "kind": <class name>}`.
+pub(crate) struct Raised {
+    pub(crate) kind: &'static str,
+    pub(crate) error: String,
 }
 
 impl From<crate::artifacts::Stop> for No {
@@ -246,6 +259,19 @@ pub(crate) fn accepted(
     expectation: Option<&str>,
     turn: Option<&str>,
 ) -> R<Accepted> {
+    match accepted_or_raised(rec, expectation, turn)? {
+        Ok(accepted) => Ok(accepted),
+        Err(_) => fwd("a managed context Python raises on past `accepted`"),
+    }
+}
+
+/// [`accepted`], with what Python raises past it other than `Refused` (a Magnet definition it
+/// calls unreadable, ...) as `Err`: for a caller that answers that raise natively.
+pub(crate) fn accepted_or_raised(
+    rec: &mut Rec<'_, '_>,
+    expectation: Option<&str>,
+    turn: Option<&str>,
+) -> R<Result<Accepted, Raised>> {
     let exp = rec.act(expectation.filter(|e| !e.is_empty()))?;
     let asked = match &exp {
         Some(exp) => crate::resumption::status::asked_on(rec, exp)?,
@@ -255,7 +281,7 @@ pub(crate) fn accepted(
         .filter(|t| !t.is_empty())
         .or_else(|| turn.filter(|t| !t.is_empty()).map(str::to_owned))
     else {
-        return Ok(Accepted::Unmanaged);
+        return Ok(Ok(Accepted::Unmanaged));
     };
     let routed = rec.on_turn(&turn)?.into_iter().find(|a| a.is(ROUTED));
     let detail = match routed.as_ref().map(|r| &r.detail) {
@@ -271,14 +297,14 @@ pub(crate) fn accepted(
         None => false,
     };
     if routed.is_none() && !association {
-        return Ok(Accepted::Unmanaged);
+        return Ok(Ok(Accepted::Unmanaged));
     }
     let own_magnet = detail
         .get("own")
         .and_then(Py::as_list)
         .is_some_and(|own| own.first().and_then(Py::as_str) == Some("magnet"));
     if matches!(context, Py::None) && !association && !own_magnet {
-        return Ok(Accepted::Unmanaged);
+        return Ok(Ok(Accepted::Unmanaged));
     }
     let checked = check(
         rec,
@@ -290,9 +316,10 @@ pub(crate) fn accepted(
         &context,
     );
     match checked {
-        Ok(()) if matches!(context, Py::None) => Ok(Accepted::Unmanaged),
-        Ok(()) => Ok(Accepted::Context(context)),
+        Ok(()) if matches!(context, Py::None) => Ok(Ok(Accepted::Unmanaged)),
+        Ok(()) => Ok(Ok(Accepted::Context(context))),
         Err(No::Stop(stop)) => Err(stop),
+        Err(No::Raised(kind, error)) => Ok(Err(Raised { kind, error })),
         Err(No::Refused(refusal, error)) => {
             let mut audit = pyjson::dict([("state", Py::str("refused"))]);
             for name in [
@@ -307,7 +334,7 @@ pub(crate) fn accepted(
             }
             audit.set("grant", Py::None);
             audit.set("refusal", refusal.clone());
-            Ok(Accepted::Refused(Box::new(Refusal {
+            Ok(Ok(Accepted::Refused(Box::new(Refusal {
                 refusal,
                 error,
                 actor: routed
@@ -317,7 +344,7 @@ pub(crate) fn accepted(
                 conversation,
                 turn,
                 detail: audit,
-            })))
+            }))))
         }
     }
 }
@@ -338,7 +365,7 @@ pub(crate) fn flow_words(parts: Option<&Py>) -> R<String> {
     match flow_text(parts.unwrap_or(&Py::None)) {
         Ok(words) => Ok(words),
         Err(No::Stop(stop)) => Err(stop),
-        Err(No::Refused(..)) => fwd("parts Python reads"),
+        Err(No::Refused(..) | No::Raised(..)) => fwd("parts Python reads"),
     }
 }
 
@@ -353,22 +380,43 @@ pub(crate) fn request_words(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Strin
     }
 }
 
-/// [`request_words`], with the `versions.Refused` Python raises for a managed request that may
-/// not be carried (`accepted(..., record_refusal=False)`: nothing is audited) as `Err(str(exc))`:
-/// the refusal's `error` words, `"refused"` when it has none.
+/// [`request_words`], with what Python raises reading them as `Err`: the `versions.Refused` of a
+/// managed request that may not be carried (`accepted(..., record_refusal=False)`: nothing is
+/// audited) as kind `"Refused"` and its `error` words, or another exception `accepted` raises
+/// (a Magnet definition Python calls unreadable, ...) as its class name and `str(exc)`.
 pub(crate) fn request_words_or_raised(
     rec: &mut Rec<'_, '_>,
     expectation: &str,
-) -> R<Result<String, String>> {
-    Ok(request_words_or_refused(rec, expectation)?.map_err(|refused| refused.error))
+) -> R<Result<String, Raised>> {
+    Ok(match words_or_raised(rec, expectation)? {
+        Ok(words) => Ok(words),
+        Err(Ok(refused)) => Err(Raised {
+            kind: "Refused",
+            error: refused.error,
+        }),
+        Err(Err(raised)) => Err(raised),
+    })
 }
 
-/// [`request_words_or_raised`], with the whole refusal Python raised: a caller that catches
-/// `versions.Refused` answers its dict.
+/// [`request_words`], with the whole refusal Python raised: a caller that catches
+/// `versions.Refused` answers its dict. Any other exception Python raises reading the words
+/// forwards: such a caller doesn't catch it.
 pub(crate) fn request_words_or_refused(
     rec: &mut Rec<'_, '_>,
     expectation: &str,
 ) -> R<Result<String, Box<Refusal>>> {
+    match words_or_raised(rec, expectation)? {
+        Ok(words) => Ok(Ok(words)),
+        Err(Ok(refused)) => Ok(Err(refused)),
+        Err(Err(_)) => fwd("the words of a managed request Python raises on reading"),
+    }
+}
+
+/// What `request_words(cv, expectation)` reads or raises: its words, else the `Refused` it
+/// raises, else the other exception.
+type Words = Result<String, Result<Box<Refusal>, Raised>>;
+
+fn words_or_raised(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Words> {
     let Some(turn) = rec
         .act(Some(expectation))?
         .and_then(|exp| exp.turn)
@@ -376,10 +424,11 @@ pub(crate) fn request_words_or_refused(
     else {
         return Ok(Ok(String::new()));
     };
-    match accepted(rec, Some(expectation), None)? {
-        Accepted::Refused(refused) => Ok(Err(refused)),
-        Accepted::Context(context) => words(rec, &context).map(Ok),
-        Accepted::Unmanaged => Ok(Ok(rec.presented_flow_text(&turn)?.unwrap_or_default())),
+    match accepted_or_raised(rec, Some(expectation), None)? {
+        Err(raised) => Ok(Err(Err(raised))),
+        Ok(Accepted::Refused(refused)) => Ok(Err(Ok(refused))),
+        Ok(Accepted::Context(context)) => words(rec, &context).map(Ok),
+        Ok(Accepted::Unmanaged) => Ok(Ok(rec.presented_flow_text(&turn)?.unwrap_or_default())),
     }
 }
 
@@ -651,8 +700,18 @@ fn collected(rec: &mut Rec<'_, '_>, magnet: &Py, r: &Py, row: &str, wanted: &str
     let Some(mid) = magnet.as_str() else {
         return forward("a collected record of a Magnet named by something other than text");
     };
-    let Definition::Read(Some(home)) = definition(rec, mid) else {
-        return forward("a collected record of a Magnet whose definition only Python reads");
+    // `_config` raises `fluid.BadRequest`, `fluid.NotFound(mid)`, or `UnreadableCollection` in
+    // `Unreadable`'s words.
+    let home = match definition(rec, mid) {
+        Definition::Read(Some(home)) => home,
+        Definition::NotAnId => {
+            return Err(No::Raised("BadRequest", "that is not a Magnet id".to_owned()));
+        }
+        Definition::Missing => return Err(No::Raised("NotFound", mid.to_owned())),
+        Definition::Unreadable(words) => return Err(No::Raised("UnreadableCollection", words)),
+        Definition::OnlyPython | Definition::Read(None) => {
+            return forward("a collected record of a Magnet whose definition only Python reads");
+        }
     };
     let stale = || {
         refuse(
@@ -716,8 +775,10 @@ enum Definition {
     NotAnId,
     /// No definition file: `None`.
     Missing,
-    /// `Unreadable`, which Python raises past `accepted` to the caller's own exception mapping
-    /// (a file its own writes never leave), or a file only Python can read.
+    /// `Unreadable`, in its words: Python raises it past `accepted` to the caller's own
+    /// exception mapping (a file its own writes never leave).
+    Unreadable(String),
+    /// A file only Python can read, or one the native check is unsure of: Python decides.
     OnlyPython,
     /// The definition as `mentis.magnet.read` returns it, and the Conversation it names.
     Read(Option<String>),
@@ -728,7 +789,8 @@ fn definition(rec: &Rec<'_, '_>, mid: &str) -> Definition {
     match crate::magnet_scope::read_definition(&rec.root, mid) {
         Read::NotAnId => Definition::NotAnId,
         Read::Missing => Definition::Missing,
-        Read::Unreadable(_) | Read::OnlyPython => Definition::OnlyPython,
+        Read::Unreadable(words) => Definition::Unreadable(words),
+        Read::OnlyPython => Definition::OnlyPython,
         Read::Config(config) => Definition::Read(
             config
                 .get("conversation")
@@ -763,7 +825,8 @@ fn magnet_home(rec: &mut Rec<'_, '_>, magnet: &Py) -> Result<String, No> {
                 "this Magnet has no definition",
             ));
         }
-        // `magnet.read` raises on what only it checks.
+        // `magnet.read` raises `Unreadable`, past `accepted`.
+        Some(Definition::Unreadable(words)) => return Err(No::Raised("Unreadable", words)),
         Some(Definition::OnlyPython) => return forward("a Magnet definition only Python checks"),
         Some(Definition::Read(conversation)) => conversation,
     };

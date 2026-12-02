@@ -4222,6 +4222,35 @@ fn the_rust_door_accepts_managed_requests_as_python_s_door_does() {
     ] {
         steps.push(numbered(steps.len() + 1, &run("bad_req", &["respond"]), "attach_follow_up", args));
     }
+    // Shown a managed follow-up whose Magnet definition Python raises on past `accepted`: the
+    // route answers 400 `{error: str(exc), kind: <class>}` and nothing is written, keyed or not.
+    let first_other = steps.len();
+    let other_raising = [
+        ("r_unreadable", "Unreadable"),
+        ("r_uncollectable", "UnreadableCollection"),
+        ("r_nodefinition", "NotFound"),
+        ("r_notamagnet", "BadRequest"),
+    ];
+    for (key, _) in other_raising {
+        let args = json!({"text": "All done.", "fulfils": true, "op_key": format!("m-{key}")});
+        steps.push(numbered(steps.len() + 1, &run(key, &["respond"]), "respond", args));
+    }
+    steps.push(numbered(
+        steps.len() + 1,
+        &run("r_unreadable", &["respond"]),
+        "delegate",
+        json!({"participant": s("builder"), "work": "more"}),
+    ));
+    // Attached to work whose run ended, a follow-up whose definition is unreadable resumes it and
+    // `resume_dispatch` raises: keyed, nothing stands; unkeyed, the attach and resumption do.
+    let ended_u = ids["ended_u"]["exp"].clone();
+    for args in [
+        json!({"work": ended_u, "op_key": "m-bad_u"}),
+        json!({"work": ended_u}),
+    ] {
+        steps.push(numbered(steps.len() + 1, &run("bad_u", &["respond"]), "attach_follow_up", args));
+    }
+    let after_other = steps.len();
     // Then everything left, `"all"`: those that may be carried are; the rest are left out.
     steps.push(numbered(steps.len() + 1, &coordinating, "resume_intake",
         resume("all", "m-all".into())));
@@ -4258,11 +4287,27 @@ fn the_rust_door_accepts_managed_requests_as_python_s_door_does() {
     }
     let shown = &rust_says[first_raising - 1]["body"]["follow_ups"][0]["words"];
     assert_eq!(shown, &json!("and stop after the first step"));
-    for said in &rust_says[first_raising..steps.len() - 1] {
+    for said in &rust_says[first_raising..first_other] {
         assert_eq!(
             said,
             &json!({"status": 400, "body": {
                 "error": "the managed request snapshot is inconsistent", "kind": "Refused"}}),
+        );
+    }
+    let unreadable =
+        "the Magnet definition mag-unreadable0 names 'mag-a1c7e2f09b3d4e68'";
+    for (i, (_, kind)) in other_raising.iter().enumerate() {
+        let said = &rust_says[first_other + i];
+        assert_eq!(said["status"], json!(400), "{said}");
+        assert_eq!(said["body"]["kind"], json!(kind), "{said}");
+    }
+    assert_eq!(rust_says[first_other]["body"]["error"], json!(unreadable));
+    assert_eq!(rust_says[first_other + 1]["body"]["error"], json!(unreadable));
+    assert_eq!(rust_says[first_other + 2]["body"]["error"], json!("mag-nodefinition0"));
+    for said in &rust_says[first_other + other_raising.len()..after_other] {
+        assert_eq!(
+            said,
+            &json!({"status": 400, "body": {"error": unreadable, "kind": "Unreadable"}}),
         );
     }
     let rust_rows = rows(&work);

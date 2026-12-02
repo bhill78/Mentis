@@ -1124,6 +1124,53 @@ def seed_managed(root, unedited=False):
                             execution="E-bad_req", runtime="claude", caused_by=bad)
     out["bad_req"] = {"exp": bad, "run": started, "exe": "E-bad_req", "conversation": m2}
     routed(turn, parts, m2, after=lambda v: v.update(context_digest="0" * 64))
+    if not unedited:
+        # Managed follow-ups whose Magnet definition Python raises on past `accepted` (not
+        # `Refused`): a saved question of a Magnet whose definition names another id
+        # (`magnet.read` -> `Unreadable`), and collected records of that Magnet
+        # (`collection._config` -> `UnreadableCollection`), of a Magnet with no definition
+        # (`NotFound`) and of no Magnet id (`fluid.BadRequest`). The op's route answers each
+        # 400 `{error: str(exc), kind: <class>}`.
+        from mentis.magnet import _path as definition_path
+        unreadable = "mag-unreadable0"
+        where = definition_path(root, unreadable)
+        where.parent.mkdir(parents=True, exist_ok=True)
+        where.write_text(json.dumps({"id": MAGNET, "conversation": m1, "schema_version": 1}),
+                         encoding="utf-8")
+        any_row = {"kind": "collected_item", "ref": "row-1", "version": "adm-000000000000",
+                   "digest": "0" * 64}
+        raising = {
+            "r_unreadable": dict(perspective={"id": "top-none", "question_ref": "adm-none",
+                                              "question_digest": "0" * 64},
+                                 change=lambda c: c.update(magnet=unreadable)),
+            "r_uncollectable": dict(references=[any_row],
+                                    change=lambda c: c.update(magnet=unreadable)),
+            "r_nodefinition": dict(references=[any_row],
+                                   change=lambda c: c.update(magnet="mag-nodefinition0")),
+            "r_notamagnet": dict(references=[any_row],
+                                 change=lambda c: c.update(magnet="not a magnet")),
+        }
+        for key, how in raising.items():
+            long = run(key, m2, f"@Coach a build ({key})", ["respond"])
+            parts = [text(f"and then ({key})")]
+            turn = cv.say(m2, owner, parts, written_by=owner)
+            follow = cv.expect(turn, of=coach, kind="result", by=owner)
+            routed(turn, parts, m2, **how)
+            out[f"{key}_follow"] = cv.attach_follow_up(follow, long, by=coach)["attached"]
+        # Work whose run ended, and a run of a follow-up to it whose definition is unreadable:
+        # attaching it resumes the work, and `resume_dispatch` raises `Unreadable`.
+        run("ended_u", m2, "@Coach another build that stopped", ["respond"])
+        cv.record_act(actor=coach, act="result-returned", conversation=m2, execution="E-ended_u",
+                      runtime="claude", caused_by=out["ended_u"]["run"],
+                      detail={"terminal": "reported_done"})
+        parts = [text("and redo it (unreadable)")]
+        turn = cv.say(m2, owner, parts, written_by=owner)
+        bad = cv.expect(turn, of=coach, kind="result", by=owner)
+        cv.grant_authority(bad, ["respond"], by=owner, source="explicit", because="asked")
+        started = cv.record_act(actor=coach, act="execution-started", conversation=m2,
+                                turn=turn, execution="E-bad_u", runtime="claude", caused_by=bad)
+        out["bad_u"] = {"exp": bad, "run": started, "exe": "E-bad_u", "conversation": m2}
+        routed(turn, parts, m2, **raising["r_unreadable"])
     print(json.dumps(out))
     corpus.close()
 

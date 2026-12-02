@@ -2667,7 +2667,7 @@ pub fn after_run(
                 match claim(&mut rec, &work, event, at, &mut take) {
                     Ok(Some(act)) => match words::raised(&mut rec, &work, &act) {
                         Ok(None) => Ok(Asked::Resumed(act)),
-                        Ok(Some(error)) => Ok(Asked::Raised(act, error)),
+                        Ok(Some(raised)) => Ok(Asked::Raised(act, raised.error)),
                         // Its words are not read here: dispatched, and told as its record.
                         Err(Stop::Forward(_)) => Ok(Asked::Resumed(act)),
                         Err(Stop::Write(error)) => Err(error),

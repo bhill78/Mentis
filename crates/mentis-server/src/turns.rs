@@ -739,13 +739,13 @@ pub(crate) fn show_follow_ups(
             None => String::new(),
             Some(request) => match crate::message_context::request_words_or_raised(rec, request)? {
                 Ok(words) => words,
-                Err(error) => {
+                Err(raised) => {
                     rec.refused = true;
                     return Ok(Err(Answer {
                         status: 400,
                         body: pyjson::dict([
-                            ("error", Py::str(error)),
-                            ("kind", Py::str("Refused")),
+                            ("error", Py::str(raised.error)),
+                            ("kind", Py::str(raised.kind)),
                         ]),
                     }));
                 }
