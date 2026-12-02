@@ -1387,3 +1387,57 @@ fn a_search_reports_its_cost_as_a_conversation_grows() {
         }
     }
 }
+
+/// WHAT A RUN IS GIVEN OF THE OBJECTS ITS REQUEST REFERENCES (`objectref.for_request`), what is
+/// offered through them (`available`'s `referenced-object`) and the note it is told
+/// (`context_lines`), against Python's on the same changed seed: requests whose asking Turns carry
+/// every kind of reference the seed holds (resolving, held, edited away, deleted, malformed), one
+/// carrying none, an edited one that no longer carries any and a deleted one. Python reads each
+/// object through its own engine; this reads it through the Window before any job.
+#[test]
+fn a_run_is_given_the_objects_its_request_references_as_python_gives_them() {
+    use mentis_record::write::{Writer, WriterConfig};
+    let brain = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "object-asks");
+    on_brain("change", &brain);
+    let python: Vec<Value> = serde_json::from_str(&on_brain("asks", &brain)).unwrap();
+    let record: Arc<dyn RecordReader> = Arc::new(Brain::open(&brain).unwrap());
+    let window = Window::new(&brain, &dist());
+    let engine = mentis_server::objectref::Engine {
+        window: &window,
+        record: &*record,
+        class: ReadClass::Foreground,
+    };
+    let (writer, task) = Writer::open(&brain, WriterConfig::default()).unwrap();
+    let (mut refs, mut offered_objects, mut told_lines) = (0, 0, 0);
+    for row in &python {
+        let request = row["request"].as_str().unwrap();
+        let told = mentis_server::objectref::told(&writer, &engine, &brain, request)
+            .unwrap_or_else(|why| panic!("{request}: {why}"));
+        assert_eq!(Value::Array(told.refs.clone()), row["refs"], "{request}: what each reference reads as");
+        assert_eq!(Value::Array(told.why.clone()), row["why"], "{request}: what is offered, and why");
+        assert_eq!(told.lines, row["lines"].as_str().unwrap(), "{request}: what the run is told");
+        refs += told.refs.len();
+        offered_objects += told
+            .why
+            .iter()
+            .filter(|w| w["because"] == "referenced-object")
+            .count();
+        told_lines += usize::from(!told.lines.is_empty());
+    }
+    drop(writer);
+    task.join();
+    println!(
+        "for_request: {} requests, {refs} references, {offered_objects} offered through one, {told_lines} told",
+        python.len()
+    );
+    assert!(refs >= 14, "the seed's references were read ({refs})");
+    assert!(offered_objects >= 2, "a held object is offered through its reference");
+    assert!(told_lines >= 4, "the runs that reference objects are told them");
+    // Each way a reference reads was compared, not only the easy ones.
+    let all: Vec<&Value> = python.iter().flat_map(|row| row["refs"].as_array().unwrap()).collect();
+    let has = |what: &dyn Fn(&Value) -> bool| all.iter().any(|c| what(c));
+    assert!(has(&|c| c["source"].is_string()), "a Markdown object's source is given");
+    assert!(has(&|c| c["artifact"].is_string()), "a held object is named");
+    assert!(has(&|c| c["live_resolves"] == false), "a live address that no longer resolves");
+    assert!(has(&|c| c["resolves"] == false), "a reference that does not resolve");
+}
