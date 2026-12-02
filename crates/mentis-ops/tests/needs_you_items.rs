@@ -87,6 +87,19 @@ own = cv.say(cid, agent, [text("# Ship it?")])
 cv.expect(own, of=owner, kind="decision", by=agent, conversation=cid, caused_by=work,
           because="A choice.", detail={"options": ["yes", "no"]})
 
+# Requests with no Turn: only what addresses THAT request answers it. The owner's replies elsewhere,
+# a response (`expectation-met`) and a withdrawal close it; an unrelated reply never does.
+chat = cv.say(cid, agent, [text("Anything new?")])
+cv.say(cid, owner, [text("Unrelated answer.")], replies_to=chat)
+stays = cv.expect(None, of=owner, kind="decision", by=agent, conversation=cid, caused_by=work,
+                  because="Stays owed after an unrelated reply.", detail={"options": ["x", "y"]})
+resolved = cv.expect(None, of=owner, kind="decision", by=agent, conversation=cid, caused_by=work,
+                     because="Resolved explicitly.", detail={"options": ["x", "y"]})
+act(owner, "expectation-met", resolved, because="done")
+withdrawn = cv.expect(None, of=owner, kind="decision", by=agent, conversation=cid, caused_by=work,
+                      because="Withdrawn.", detail={"options": ["x", "y"]})
+act(owner, "expectation-met", withdrawn, because="not needed", detail={"withdrawn": True})
+
 # An input: its set, one mark made before the wait and one by somebody else.
 fill = cv.say(cid, agent, [text("Fill this in.")])
 rs = corpus.write(kind="response-set", attributed_to=agent, body={
@@ -139,7 +152,7 @@ nobody = {
     "on": json.dumps(home.needs_you_on(est, epost, at="CURSOR")),
 }
 empty.close()
-print(json.dumps({"items": json.dumps(items), "live": live, "nobody": nobody, "post": epost,
+print(json.dumps({"items": json.dumps(items), "turnless": [stays, resolved, withdrawn], "live": live, "nobody": nobody, "post": epost,
                   "count": len(items["items"]),
                   "asks": sum(len(i["asks"]) for i in items["items"])}))
 "###;
@@ -223,6 +236,21 @@ fn what_asks_the_owner_is_python_s_item_by_item_with_every_question_s_state() {
     let got = read(&world.owned, args(NeedsYouMode::Items, held(live)))
         .unwrap_or_else(|e| panic!("answered here, not forwarded: {e:?}"));
     assert_eq!(got.dumps(), world.said["items"].as_str().unwrap());
+}
+
+#[test]
+fn a_request_with_no_turn_is_answered_only_by_what_addresses_it() {
+    let world = world();
+    let ids: Vec<&str> = world.said["turnless"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    let items = world.said["items"].as_str().unwrap();
+    assert!(items.contains(&format!("\"{}\"", ids[0])), "an unrelated reply must not answer it");
+    assert!(!items.contains(&format!("\"{}\"", ids[1])), "an explicit resolution closes it");
+    assert!(!items.contains(&format!("\"{}\"", ids[2])), "a withdrawal closes it");
 }
 
 #[test]

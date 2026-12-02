@@ -326,8 +326,11 @@ is empty (`mentis/conversation/__init__.py`), as is the `links(to=turn)` in `_re
 (`mentis/web/__init__.py`); native `expectation_states`, the resumable-intake list and the resumption state read a turnless
 request as having no replies. Test: `tests/test_unrelated_reply_answers_nothing.py`. What stays forwarded (writes, not
 this question): resuming an intake request that has no Turn.
-`mentis/spine/imported.py` still compares a Turn-less expectation with every reply (it is the import path's copy of the
-rule, for acts of an imported record); recorded here as a separate, unreached copy.
+`mentis/spine/imported.py` (the import path's copy of the rule) now also reads a Turn-less expectation as having no replies
+(lane m5needs). Tests: Python `tests/test_unrelated_reply_answers_nothing.py` (unrelated reply, explicit resolution, the
+request's own Turn, withdrawal, the imported copy); native oracle `needs_you_items` (turnless request stays after an
+unrelated owner reply; closed by `expectation-met` and by a withdrawal, byte for byte with Python). Supersession has no
+mechanism of its own beyond an `expectation-met` act, which is the resolution tested; none was added.
 
 ## Final state (lane completion, 2026-12-01)
 
