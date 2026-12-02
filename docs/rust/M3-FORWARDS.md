@@ -1,6 +1,6 @@
 # M3 forwards: classification (m3fwd, 2026-12-01)
 
-Every place a request Rust owns can go to Python, in exactly one class under the owner's 2026-12-01 17:55 rule.
+Every place a request Rust owns can go to Python ( in mentis-server,  in mentis-ops, door forwards), in exactly one class under the owner's 2026-12-01 17:55 rule.
 Generated from the code at `278306b7` by `builders\fwdclass.py` (a string/file heuristic, reviewed by hand for the
 mandatory list); rerun it to refresh. Evidence level: classes are INFERRED from reason text and file, not from a
 reachability trace; TEST `front.log` has logged no worker-op forwards since the Dec-1 releases (little agent traffic there).
@@ -37,20 +37,21 @@ per-route forward counters are the evidence to read before any retirement.
 | `ladder_writes.rs:362` material body beyond the common text form | m3fwd | Port the remaining body forms. |
 | `fluid_commands.rs:1156,1199,1341,1356` Magnet comment, managed Turn/Conversation addressing | m3fwd | Native per Python's Magnet/managed rules. |
 | `delegate.rs:1622,1647` NEEDS_OFFERS; `outcomes.rs:567` REVIEW_STEP | m3fwd | The door's second pass to `mars.offers()`; review-step dispatch. |
+| `ops/conversation_live.rs:511,560`, `ops/conversation_whole.rs:99,364`, `ops/turn_parts.rs:102`, `ops/views.rs:1587` (read-side caps: 512 Turns/versions, 64 linked Turns), `ops/delegated.rs:279` (`_stop_walk`) | m3fwd | Remove each cap with an iterative walk or paging that gives Python's answer for any size; seeded parity over a line/thread larger than the cap. |
 | `work_stage.rs:59` a question of git left to git | m3fwd | Native git reading exists (m3ops S5b); close the doubtful answer. |
 | `artifacts.rs:1495,1704,2501,2518`, `turns.rs:2083`, `agent_post_decided.rs:554,641`, `message_context.rs:326,355` | m3rest / m5obj | Outside m3fwd's split (object references: m5obj; respond and message context: m3rest). |
 
 
-fwd( sites: 792; Door::Forward sites: 53
+fwd( sites in mentis-server: 792; python_says( sites in mentis-ops (the read side): 429; Door::Forward sites: 53
 
 | Class | fwd( sites |
 |---|---|
-| mandatory core dependency (make native) | 25 |
-| compatibility: input shape | 687 |
+| mandatory core dependency (make native) | 32 |
+| compatibility: input shape | 1096 |
 | compatibility: grant bridge (retire with X-Mentis-Native-Grant) | 54 |
 | compatibility: refusal words | 11 |
-| compatibility, obsolete candidate | 8 |
-| pass-through (class of the originating guard) | 7 |
+| compatibility, obsolete candidate | 9 |
+| pass-through (class of the originating guard) | 19 |
 
 ## By file
 
@@ -61,46 +62,94 @@ fwd( sites: 792; Door::Forward sites: 53
 | turns.rs | 66 | 1 | 58 | 4 | 3 | 0 | 0 |
 | delegate.rs | 50 | 2 | 44 | 3 | 1 | 0 | 0 |
 | resumption.rs | 49 | 2 | 46 | 0 | 0 | 1 | 0 |
+| ops/window/objects.rs | 46 | 0 | 45 | 0 | 0 | 0 | 1 |
 | learning.rs | 46 | 0 | 45 | 0 | 0 | 1 | 0 |
+| ops/views.rs | 34 | 1 | 30 | 0 | 0 | 0 | 3 |
+| ops/find.rs | 31 | 0 | 31 | 0 | 0 | 0 | 0 |
 | decisions.rs | 29 | 0 | 29 | 0 | 0 | 0 | 0 |
 | inputs.rs | 28 | 0 | 28 | 0 | 0 | 0 | 0 |
 | resumption/status.rs | 26 | 0 | 26 | 0 | 0 | 0 | 0 |
 | work_api.rs | 26 | 0 | 26 | 0 | 0 | 0 | 0 |
 | fills.rs | 25 | 0 | 24 | 0 | 0 | 0 | 1 |
+| ops/governance/ladder.rs | 24 | 0 | 24 | 0 | 0 | 0 | 0 |
 | outcomes.rs | 23 | 1 | 19 | 2 | 0 | 0 | 1 |
+| ops/render_report.rs | 21 | 0 | 18 | 0 | 0 | 0 | 3 |
 | session_grant.rs | 21 | 0 | 0 | 20 | 0 | 0 | 1 |
 | session_work.rs | 20 | 0 | 0 | 20 | 0 | 0 | 0 |
 | fluid_commands.rs | 19 | 4 | 14 | 0 | 0 | 0 | 1 |
+| ops/conversation_live.rs | 17 | 2 | 15 | 0 | 0 | 0 | 0 |
+| ops/turn_parts.rs | 17 | 1 | 15 | 0 | 0 | 1 | 0 |
+| ops/object_reads.rs | 16 | 0 | 16 | 0 | 0 | 0 | 0 |
 | agent_post.rs | 16 | 0 | 16 | 0 | 0 | 0 | 0 |
 | work_items/workflow.rs | 15 | 0 | 15 | 0 | 0 | 0 | 0 |
+| ops/governance/history.rs | 14 | 0 | 14 | 0 | 0 | 0 | 0 |
 | agent_post_decided.rs | 14 | 2 | 11 | 0 | 0 | 1 | 0 |
 | anchors.rs | 14 | 0 | 11 | 0 | 0 | 3 | 0 |
+| ops/consent.rs | 13 | 0 | 13 | 0 | 0 | 0 | 0 |
 | resumption/words.rs | 13 | 1 | 12 | 0 | 0 | 0 | 0 |
 | versions.rs | 13 | 1 | 11 | 0 | 0 | 1 | 0 |
+| ops/governance/facts.rs | 12 | 0 | 12 | 0 | 0 | 0 | 0 |
+| ops/governed.rs | 12 | 0 | 12 | 0 | 0 | 0 | 0 |
+| ops/window/classify.rs | 12 | 0 | 12 | 0 | 0 | 0 | 0 |
 | work_stage.rs | 11 | 1 | 10 | 0 | 0 | 0 | 0 |
+| ops/governance/records.rs | 10 | 0 | 10 | 0 | 0 | 0 | 0 |
+| ops/hostpath.rs | 10 | 0 | 10 | 0 | 0 | 0 | 0 |
+| ops/window/collections.rs | 10 | 0 | 10 | 0 | 0 | 0 | 0 |
 | work_items/project.rs | 10 | 0 | 10 | 0 | 0 | 0 | 0 |
+| ops/conversation_secondary.rs | 9 | 0 | 9 | 0 | 0 | 0 | 0 |
+| ops/conversation_whole.rs | 9 | 2 | 7 | 0 | 0 | 0 | 0 |
+| ops/post_search.rs | 9 | 0 | 9 | 0 | 0 | 0 | 0 |
 | add_participant.rs | 9 | 0 | 9 | 0 | 0 | 0 | 0 |
 | message_context.rs | 8 | 2 | 5 | 0 | 0 | 0 | 1 |
 | thread_placement.rs | 8 | 0 | 8 | 0 | 0 | 0 | 0 |
+| ops/magnet.rs | 7 | 0 | 7 | 0 | 0 | 0 | 0 |
+| ops/topics.rs | 7 | 0 | 7 | 0 | 0 | 0 | 0 |
+| ops/vocabulary.rs | 7 | 0 | 7 | 0 | 0 | 0 | 0 |
 | resume_intake.rs | 7 | 0 | 5 | 0 | 1 | 1 | 0 |
 | summon_participant.rs | 7 | 0 | 5 | 1 | 1 | 0 | 0 |
 | work_items/drawer.rs | 7 | 0 | 7 | 0 | 0 | 0 | 0 |
+| ops/asked.rs | 6 | 0 | 6 | 0 | 0 | 0 | 0 |
+| ops/delegated.rs | 6 | 1 | 5 | 0 | 0 | 0 | 0 |
+| ops/stored.rs | 6 | 0 | 6 | 0 | 0 | 0 | 0 |
+| ops/working.rs | 6 | 0 | 6 | 0 | 0 | 0 | 0 |
 | inspect.rs | 6 | 0 | 6 | 0 | 0 | 0 | 0 |
 | work_items/results.rs | 6 | 0 | 6 | 0 | 0 | 0 | 0 |
 | workspace_objects.rs | 6 | 0 | 5 | 0 | 1 | 0 | 0 |
+| ops/forms.rs | 5 | 0 | 5 | 0 | 0 | 0 | 0 |
+| ops/history.rs | 5 | 0 | 5 | 0 | 0 | 0 | 0 |
 | contribute.rs | 5 | 1 | 4 | 0 | 0 | 0 | 0 |
 | detached.rs | 5 | 0 | 5 | 0 | 0 | 0 | 0 |
 | work_routing.rs | 5 | 0 | 3 | 0 | 0 | 0 | 2 |
+| ops/acts.rs | 4 | 0 | 4 | 0 | 0 | 0 | 0 |
+| ops/governance/authoring.rs | 4 | 0 | 4 | 0 | 0 | 0 | 0 |
+| ops/governance/suitability.rs | 4 | 0 | 4 | 0 | 0 | 0 | 0 |
+| ops/turn_line.rs | 4 | 0 | 4 | 0 | 0 | 0 | 0 |
+| ops/window/posts.rs | 4 | 0 | 4 | 0 | 0 | 0 | 0 |
 | change_workflow.rs | 4 | 0 | 3 | 0 | 1 | 0 | 0 |
 | work_items.rs | 4 | 0 | 4 | 0 | 0 | 0 | 0 |
+| ops/current_work/owed.rs | 3 | 0 | 3 | 0 | 0 | 0 | 0 |
+| ops/expectation_states.rs | 3 | 0 | 3 | 0 | 0 | 0 | 0 |
+| ops/governance/delivered.rs | 3 | 0 | 3 | 0 | 0 | 0 | 0 |
+| ops/owner_decisions.rs | 3 | 0 | 2 | 0 | 0 | 0 | 1 |
+| ops/set_changes.rs | 3 | 0 | 3 | 0 | 0 | 0 | 0 |
 | agent_post_chose.rs | 3 | 0 | 3 | 0 | 0 | 0 | 0 |
 | magnet_scope.rs | 3 | 0 | 2 | 1 | 0 | 0 | 0 |
 | review_writes.rs | 3 | 0 | 3 | 0 | 0 | 0 | 0 |
 | work_items/kept.rs | 3 | 0 | 3 | 0 | 0 | 0 | 0 |
+| ops/continuation.rs | 2 | 0 | 2 | 0 | 0 | 0 | 0 |
+| ops/decision_presentation.rs | 2 | 0 | 2 | 0 | 0 | 0 | 0 |
+| ops/governance/summaries.rs | 2 | 0 | 2 | 0 | 0 | 0 | 0 |
 | agent_post_intake.rs | 2 | 0 | 2 | 0 | 0 | 0 | 0 |
 | conversation_interactions.rs | 2 | 0 | 1 | 0 | 1 | 0 | 0 |
 | mars/recovery.rs | 2 | 0 | 2 | 0 | 0 | 0 | 0 |
 | waits.rs | 2 | 1 | 1 | 0 | 0 | 0 | 0 |
+| ops/activity.rs | 1 | 0 | 1 | 0 | 0 | 0 | 0 |
+| ops/current_work/relations.rs | 1 | 0 | 1 | 0 | 0 | 0 | 0 |
+| ops/evidence.rs | 1 | 0 | 0 | 0 | 0 | 0 | 1 |
+| ops/kinds.rs | 1 | 0 | 0 | 0 | 0 | 0 | 1 |
+| ops/resolve.rs | 1 | 0 | 0 | 0 | 0 | 0 | 1 |
+| ops/window/mod.rs | 1 | 0 | 0 | 0 | 0 | 0 | 1 |
+| ops/window/reads.rs | 1 | 0 | 1 | 0 | 0 | 0 | 0 |
 | agent_post_reply.rs | 1 | 0 | 1 | 0 | 0 | 0 | 0 |
 | follow_ups.rs | 1 | 0 | 0 | 0 | 1 | 0 | 0 |
 | governance_writes.rs | 1 | 0 | 1 | 0 | 0 | 0 | 0 |
@@ -111,6 +160,13 @@ fwd( sites: 792; Door::Forward sites: 53
 
 | Site | Reason |
 |---|---|
+| ops/conversation_live.rs:511 | a Conversation with more than 512 linked Turns |
+| ops/conversation_live.rs:560 | a Conversation with more than 64 linked Turns |
+| ops/conversation_whole.rs:99 | a batch of more than 512 Turns |
+| ops/conversation_whole.rs:364 | a batch of more than 512 Turns |
+| ops/delegated.rs:279 | awaited work whose wait ends when it stops (`_stop_walk`) |
+| ops/turn_parts.rs:102 | a line with more than 512 versions |
+| ops/views.rs:1587 | a thread with more than 512 Turns |
 | agent_post_decided.rs:554 | a retry of a managed request that may not be carried |
 | agent_post_decided.rs:641 | a retry of a request with no Turn |
 | artifacts.rs:1495 | an object reference on an asking Turn |
@@ -199,6 +255,435 @@ fwd( sites: 792; Door::Forward sites: 53
 
 | Site | Class | Reason |
 |---|---|---|
+| ops/activity.rs:234 | C | a participant Python raises on |
+| ops/acts.rs:150 | C | an act whose `about` isn't JSON |
+| ops/acts.rs:155 | C | an act's detail this read held back |
+| ops/acts.rs:159 | C | an act whose `detail` isn't JSON |
+| ops/acts.rs:171 | C | an act whose `about` isn't a list |
+| ops/asked.rs:30 | C | a stored value this can't hold |
+| ops/asked.rs:43 | C | a value read as a dict that isn't one |
+| ops/asked.rs:95 | C | `in` asked of None |
+| ops/asked.rs:96 | C | `in` asked of a number |
+| ops/asked.rs:198 | C | an erased body |
+| ops/asked.rs:311 | C | a follow-up's request that isn't text |
+| ops/consent.rs:169 | C | a non-ASCII letter beside research words |
+| ops/consent.rs:351 | C | a non-ASCII Windows workspace, whose case LCMapStringEx folds (not verified) |
+| ops/consent.rs:469 | C | no home directory to read |
+| ops/consent.rs:598 | C | a consent mode that isn't one |
+| ops/consent.rs:607 | C | a workspace that isn't text |
+| ops/consent.rs:610 | C | workspaces that aren't a list |
+| ops/consent.rs:615 | C | categories that aren't a list |
+| ops/consent.rs:668 | C | a repository path that isn't text |
+| ops/consent.rs:685 | C | parts that aren't a list |
+| ops/consent.rs:692 | C | a part's text that isn't text |
+| ops/consent.rs:810 | C | a follow-up's request that isn't text |
+| ops/consent.rs:920 | C | a run's workspace that isn't text |
+| ops/consent.rs:930 | C | tools that aren't a list |
+| ops/continuation.rs:74 | C | an authority whose operations aren't a list |
+| ops/continuation.rs:130 | C | a request with no state |
+| ops/conversation_live.rs:159 | C | a value this cannot encode |
+| ops/conversation_live.rs:160 | C | a value this cannot encode |
+| ops/conversation_live.rs:164 | C | an expectation value this cannot read |
+| ops/conversation_live.rs:243 | C | a form with no index |
+| ops/conversation_live.rs:252 | C | a form with no question |
+| ops/conversation_live.rs:491 | C | a linked piece with no answer |
+| ops/conversation_live.rs:511 | M | a Conversation with more than 512 linked Turns |
+| ops/conversation_live.rs:526 | C | a linked entry that is in no Conversation |
+| ops/conversation_live.rs:560 | M | a Conversation with more than 64 linked Turns |
+| ops/conversation_live.rs:567 | C | a linked entry that is not a Turn in a Conversation |
+| ops/conversation_live.rs:615 | C | a linked Turn body this cannot render exactly |
+| ops/conversation_live.rs:624 | C | a linked Turn with a filing, parent, or anchor |
+| ops/conversation_live.rs:655 | C | a linked Turn with recovery, discovered work, or an ask |
+| ops/conversation_live.rs:697 | C | a linked Turn secondary view this cannot render exactly |
+| ops/conversation_live.rs:706 | C | a linked Turn with no home |
+| ops/conversation_live.rs:850 | C | procedural material whose body this cannot read |
+| ops/conversation_live.rs:932 | C | a procedural field whose name is not text |
+| ops/conversation_secondary.rs:193 | C | more Turns than one secondary read answers |
+| ops/conversation_secondary.rs:384 | C | more Turns than one fields read answers |
+| ops/conversation_secondary.rs:392 | C | a Turn fields value this can't read exactly |
+| ops/conversation_secondary.rs:726 | C | a delivery's material this cannot read |
+| ops/conversation_secondary.rs:853 | C | an addressee status this cannot read exactly |
+| ops/conversation_secondary.rs:1108 | C | an answering reply this cannot read |
+| ops/conversation_secondary.rs:1113 | C | a reply's parts that are not a list |
+| ops/conversation_secondary.rs:1118 | C | a reply's part that is not an object |
+| ops/conversation_secondary.rs:1124 | C | a reply's text that is not text |
+| ops/conversation_whole.rs:80 | C | a count past any Conversation |
+| ops/conversation_whole.rs:99 | M | a batch of more than 512 Turns |
+| ops/conversation_whole.rs:128 | C | a batch this cannot quote as Python does |
+| ops/conversation_whole.rs:256 | C | a piece with no answer |
+| ops/conversation_whole.rs:264 | C | a piece without its value |
+| ops/conversation_whole.rs:301 | C | a Conversation that went |
+| ops/conversation_whole.rs:303 | C | a Conversation with no about |
+| ops/conversation_whole.rs:364 | M | a batch of more than 512 Turns |
+| ops/conversation_whole.rs:392 | C | a batch with too many Turns under it |
+| ops/current_work/owed.rs:20 | C | a value this cannot read |
+| ops/current_work/owed.rs:33 | C | options that have no length |
+| ops/current_work/owed.rs:49 | C | an obligation this does not word |
+| ops/current_work/relations.rs:57 | C | a work reference that isn't text |
+| ops/decision_presentation.rs:36 | C | decision presentation Python has to read |
+| ops/decision_presentation.rs:286 | C | incomplete or unclassified decision presentation |
+| ops/delegated.rs:74 | C | a returned artifact whose `about` isn't a list |
+| ops/delegated.rs:146 | C | a form that isn't a reference |
+| ops/delegated.rs:163 | C | an awaited act whose `about` isn't a list |
+| ops/delegated.rs:166 | C | awaited work that isn't a reference |
+| ops/delegated.rs:213 | C | no such expectation |
+| ops/delegated.rs:279 | M | awaited work whose wait ends when it stops (`_stop_walk`) |
+| ops/evidence.rs:1148 | U | &e.to_string( |
+| ops/expectation_states.rs:340 | C | a marked-ready with no body |
+| ops/expectation_states.rs:437 | C | an expectation with no Turn |
+| ops/expectation_states.rs:472 | C | a form that isn't a reference |
+| ops/find.rs:291 | C | a short number's text hits |
+| ops/find.rs:294 | C | a short substring this index can't spell |
+| ops/find.rs:312 | C | a short substring in a Brain without the gram index |
+| ops/find.rs:420 | C | a step with no answer |
+| ops/find.rs:472 | C | an entry that went between two reads |
+| ops/find.rs:474 | C | an entry Python has to read |
+| ops/find.rs:482 | C | a body this can't read |
+| ops/find.rs:509 | C | a name that isn't text |
+| ops/find.rs:511 | C | a name in letters newer than Python's |
+| ops/find.rs:541 | C | a stored value this can't read |
+| ops/find.rs:583 | C | an identity whose row the door's reads complete |
+| ops/find.rs:624 | C | acquired material: R5.2's source scan answers it |
+| ops/find.rs:665 | C | resolve answered nothing |
+| ops/find.rs:683 | C | a Conversation Python has to read |
+| ops/find.rs:686 | C | a body this can't read |
+| ops/find.rs:688 | C | a body that isn't an object |
+| ops/find.rs:717 | C | a Turn that went between two reads |
+| ops/find.rs:719 | C | a Turn Python has to read |
+| ops/find.rs:776 | C | no standing |
+| ops/find.rs:780 | C | no alias |
+| ops/find.rs:782 | C | an alias this can't read |
+| ops/find.rs:813 | C | a question in newer letters |
+| ops/find.rs:838 | C | a question in newer letters |
+| ops/find.rs:850 | C | a needle inside what a deleted Turn reads |
+| ops/find.rs:864 | C | a number in other digits |
+| ops/find.rs:871 | C | a number past what `int` reads |
+| ops/find.rs:911 | C | an indexed entry Python has to read |
+| ops/find.rs:914 | C | a body this can't read |
+| ops/find.rs:953 | C | words in newer letters |
+| ops/find.rs:1012 | C | an indexed Turn with no Conversation |
+| ops/find.rs:1039 | C | a matching Turn with a fillable block: the render engine |
+| ops/forms.rs:249 | C | a carrier that isn't a reference |
+| ops/forms.rs:330 | C | a question that takes other reads |
+| ops/forms.rs:387 | C | a question's index that isn't a whole number |
+| ops/forms.rs:414 | C | a decision form with no request |
+| ops/forms.rs:482 | C | a closed question with no time |
+| ops/governance/authoring.rs:46 | C | a definition value this can't hold |
+| ops/governance/authoring.rs:277 | C | a body that is not JSON |
+| ops/governance/authoring.rs:282 | C | a body that is not an object |
+| ops/governance/authoring.rs:345 | C | declared fields that are not a list |
+| ops/governance/delivered.rs:66 | C | a delivery source this can't read |
+| ops/governance/delivered.rs:213 | C | the delivery index is unusable |
+| ops/governance/delivered.rs:254 | C | delivery sources this can't read |
+| ops/governance/facts.rs:99 | C | a Kind's field that isn't a name |
+| ops/governance/facts.rs:133 | C | a Turn's parts that aren't a list |
+| ops/governance/facts.rs:140 | C | a text part that isn't text |
+| ops/governance/facts.rs:218 | C | a decline naming what isn't an id |
+| ops/governance/facts.rs:404 | C | evidence that isn't a list |
+| ops/governance/facts.rs:417 | C | evidence Python can't keep once |
+| ops/governance/facts.rs:522 | C | an act's detail this can't hold |
+| ops/governance/facts.rs:527 | C | an act's detail that isn't an object |
+| ops/governance/facts.rs:623 | C | a cite that isn't text |
+| ops/governance/facts.rs:639 | C | a range in another script's digits |
+| ops/governance/facts.rs:647 | C | a range past what is counted here |
+| ops/governance/facts.rs:664 | C | a file nothing described |
+| ops/governance/history.rs:137 | C | a time Python has to read |
+| ops/governance/history.rs:235 | C | a scope Python has to show |
+| ops/governance/history.rs:243 | C | a source this can't read |
+| ops/governance/history.rs:447 | C | a time Python has to read |
+| ops/governance/history.rs:452 | C | a standing nothing read |
+| ops/governance/history.rs:575 | C | a Persona's name that isn't text |
+| ops/governance/history.rs:658 | C | a declaration this can't hold |
+| ops/governance/history.rs:802 | C | delivery sources this can't read |
+| ops/governance/history.rs:806 | C | delivery sources that aren't a list |
+| ops/governance/history.rs:810 | C | a source that isn't an object |
+| ops/governance/history.rs:1043 | C | a number in another script |
+| ops/governance/history.rs:1048 | C | a limit past what is counted here |
+| ops/governance/history.rs:1187 | C | an act's JSON this can't hold |
+| ops/governance/history.rs:1484 | C | a question Python has to show |
+| ops/governance/ladder.rs:76 | C | a number in another script |
+| ops/governance/ladder.rs:143 | C | a delivered tier that isn't text |
+| ops/governance/ladder.rs:277 | C | two establishments at one time |
+| ops/governance/ladder.rs:287 | C | an establishment with no reason |
+| ops/governance/ladder.rs:319 | C | a place whose name isn't text |
+| ops/governance/ladder.rs:354 | C | a migration by what isn't an id |
+| ops/governance/ladder.rs:372 | C | somebody named by what isn't an id |
+| ops/governance/ladder.rs:383 | C | a request replacing what isn't a list |
+| ops/governance/ladder.rs:388 | C | a request replacing what isn't an id |
+| ops/governance/ladder.rs:417 | C | material that isn't a list |
+| ops/governance/ladder.rs:998 | C | an ask's detail this can't hold |
+| ops/governance/ladder.rs:1000 | C | an ask's detail that isn't an object |
+| ops/governance/ladder.rs:1009 | C | material that isn't an id |
+| ops/governance/ladder.rs:1014 | C | material that isn't a list |
+| ops/governance/ladder.rs:1018 | C | a request named by what isn't an id |
+| ops/governance/ladder.rs:1164 | C | a decline's body that is not an object |
+| ops/governance/ladder.rs:1178 | C | a request naming no entry |
+| ops/governance/ladder.rs:1182 | C | a request's body that is not an object |
+| ops/governance/ladder.rs:1294 | C | a declaration this can't read |
+| ops/governance/ladder.rs:1304 | C | proposed words that are not an object |
+| ops/governance/ladder.rs:1373 | C | a time Python has to read |
+| ops/governance/ladder.rs:1596 | C | a number in another script |
+| ops/governance/ladder.rs:1637 | C | what a held file is |
+| ops/governance/ladder.rs:1646 | C | a reference that is no entry |
+| ops/governance/records.rs:107 | C | a body that is not an object |
+| ops/governance/records.rs:122 | C | a body that is not an object |
+| ops/governance/records.rs:176 | C | a body that is not JSON |
+| ops/governance/records.rs:346 | C | a standing nothing read |
+| ops/governance/records.rs:446 | C | a reference the index doesn't hold |
+| ops/governance/records.rs:552 | C | somebody this can't read |
+| ops/governance/records.rs:556 | C | a body that is not an object |
+| ops/governance/records.rs:582 | C | a Conversation this can't read |
+| ops/governance/records.rs:586 | C | a body that is not an object |
+| ops/governance/records.rs:735 | C | words in newer letters |
+| ops/governance/suitability.rs:47 | C | a suitability act's detail that isn't an object |
+| ops/governance/suitability.rs:57 | C | a statement named by what isn't an id |
+| ops/governance/suitability.rs:67 | C | an act whose `about` isn't a list |
+| ops/governance/suitability.rs:178 | C | an act's JSON this can't hold |
+| ops/governance/summaries.rs:28 | C | record summaries this can't read |
+| ops/governance/summaries.rs:151 | C | earlier summaries that aren't a list |
+| ops/governed.rs:260 | C | a value Python has to show itself |
+| ops/governed.rs:285 | C | a cursor in another script's digits |
+| ops/governed.rs:319 | C | a Kind's field that isn't a name |
+| ops/governed.rs:340 | C | a Kind's fields this can't read |
+| ops/governed.rs:356 | C | something named here that Python can't read |
+| ops/governed.rs:393 | C | a name that isn't text |
+| ops/governed.rs:456 | C | a question in newer letters |
+| ops/governed.rs:644 | C | words in newer letters |
+| ops/governed.rs:847 | C | somebody this can't read |
+| ops/governed.rs:886 | C | a Persona's name that isn't text |
+| ops/governed.rs:887 | C | a Persona's name this can't read |
+| ops/governed.rs:1118 | C | an alias this can't read |
+| ops/history.rs:144 | C | a limit over what one read returns here |
+| ops/history.rs:182 | C | an act this can't read |
+| ops/history.rs:219 | C | an actor this can't read |
+| ops/history.rs:264 | C | an entry this can't read |
+| ops/history.rs:381 | C | a Turn this can't read |
+| ops/hostpath.rs:152 | C | a path with a NUL in it |
+| ops/hostpath.rs:155 | C | a relative path, which Python resolves where it runs |
+| ops/hostpath.rs:163 | C | a non-ASCII Windows path, whose case LCMapStringEx folds (not verified) |
+| ops/hostpath.rs:287 | C | a path that isn't Unicode |
+| ops/hostpath.rs:349 | C | a path through too many links |
+| ops/hostpath.rs:410 | C | a Windows path that doesn't resolve to its end (`_readlink_deep`, not verified) |
+| ops/hostpath.rs:415 | C | a path Windows refuses to resolve |
+| ops/hostpath.rs:432 | C | a path Windows refuses to resolve |
+| ops/hostpath.rs:487 | C | no HOME to read |
+| ops/hostpath.rs:496 | C | no USERPROFILE to read |
+| ops/kinds.rs:141 | U | &error.to_string( |
+| ops/magnet.rs:670 | C | a participant whose alias this can't read |
+| ops/magnet.rs:685 | C | a post this can't read |
+| ops/magnet.rs:698 | C | a text part whose text isn't text |
+| ops/magnet.rs:710 | C | a post this can't read |
+| ops/magnet.rs:716 | C | a post body this can't read |
+| ops/magnet.rs:726 | C | a text part whose text isn't text |
+| ops/magnet.rs:810 | C | a post this read didn't hold |
+| ops/object_reads.rs:77 | C | an id to show in other words |
+| ops/object_reads.rs:84 | C | a post that went between two reads |
+| ops/object_reads.rs:86 | C | a post Python has to read |
+| ops/object_reads.rs:89 | C | a body this can't read |
+| ops/object_reads.rs:109 | C | a body that isn't an object |
+| ops/object_reads.rs:115 | C | parts that aren't a list |
+| ops/object_reads.rs:131 | C | a reference field that isn't text |
+| ops/object_reads.rs:166 | C | objects answered nothing |
+| ops/object_reads.rs:211 | C | no bundle to read with |
+| ops/object_reads.rs:301 | C | no post's parts |
+| ops/object_reads.rs:303 | C | more references than one read takes |
+| ops/object_reads.rs:329 | C | no position |
+| ops/object_reads.rs:401 | C | a held file this can't read |
+| ops/object_reads.rs:422 | C | no description |
+| ops/object_reads.rs:426 | C | a description with no state |
+| ops/object_reads.rs:433 | C | held with no digest |
+| ops/owner_decisions.rs:86 | U | &error.to_string( |
+| ops/owner_decisions.rs:175 | C | a question this can't read |
+| ops/owner_decisions.rs:194 | C | a reply that isn't text |
+| ops/post_search.rs:124 | C | a body that isn't an object |
+| ops/post_search.rs:130 | C | parts that aren't a list |
+| ops/post_search.rs:135 | C | a part that isn't an object |
+| ops/post_search.rs:145 | C | a part's text that isn't text |
+| ops/post_search.rs:250 | C | a post Python has to read |
+| ops/post_search.rs:253 | C | a body this can't read |
+| ops/post_search.rs:303 | C | a needle whose case only `re` can say |
+| ops/post_search.rs:312 | C | no start |
+| ops/post_search.rs:320 | C | no page |
+| ops/render_report.rs:481 | C | an about that isn't a list |
+| ops/render_report.rs:486 | C | an about row that isn't an object |
+| ops/render_report.rs:492 | C | about ids that aren't a list |
+| ops/render_report.rs:497 | C | an about id that isn't text |
+| ops/render_report.rs:547 | C | no kinds |
+| ops/render_report.rs:559 | U | &format!("the about reads: {e} |
+| ops/render_report.rs:590 | C | an about row short of a field |
+| ops/render_report.rs:625 | C | warnings past what this holds |
+| ops/render_report.rs:626 | C | too many warnings |
+| ops/render_report.rs:647 | C | a build identity |
+| ops/render_report.rs:650 | C | a build identity that isn't an object |
+| ops/render_report.rs:690 | U | &why.to_string( |
+| ops/render_report.rs:693 | C | a report this can't read |
+| ops/render_report.rs:735 | C | a NUL, which only Python's engine can say what it does with |
+| ops/render_report.rs:752 | U | &why.to_string( |
+| ops/render_report.rs:755 | C | a report this can't read |
+| ops/render_report.rs:804 | C | a count past what this holds |
+| ops/render_report.rs:1069 | C | a block name Python would spell differently |
+| ops/render_report.rs:1095 | C | a value this door doesn't coerce |
+| ops/render_report.rs:1112 | C | a NUL, which only Python's engine can say what it does with |
+| ops/render_report.rs:1125 | C | a draft whose written choices only Python reads |
+| ops/resolve.rs:338 | U | what |
+| ops/set_changes.rs:72 | C | a `since` Python has to show itself |
+| ops/set_changes.rs:247 | C | an interpretation, which reads the words it quotes |
+| ops/set_changes.rs:259 | C | somebody this can't read |
+| ops/stored.rs:86 | C | a string this can't read |
+| ops/stored.rs:104 | C | a list that isn't one |
+| ops/stored.rs:171 | C | a body that is true to Python and not an object |
+| ops/stored.rs:179 | C | a body that isn't an object |
+| ops/stored.rs:217 | C | a value this can't read |
+| ops/stored.rs:228 | C | a value that isn't text |
+| ops/topics.rs:72 | C | a question in letters newer than Python's table |
+| ops/topics.rs:102 | C | a deleted Topic this can't read |
+| ops/topics.rs:110 | C | a Topic whose name is not text |
+| ops/topics.rs:113 | C | a name in letters newer than Python's table |
+| ops/topics.rs:137 | C | a Conversation whose name is not text |
+| ops/topics.rs:155 | C | a Conversation whose body can't be read here |
+| ops/topics.rs:159 | C | a Conversation whose name is not text |
+| ops/turn_line.rs:30 | C | a reference field that isn't plain text |
+| ops/turn_line.rs:39 | C | words this can't read |
+| ops/turn_line.rs:43 | C | words that aren't text |
+| ops/turn_line.rs:77 | C | a text part whose text isn't text |
+| ops/turn_parts.rs:63 | C | a version's body that is not an object |
+| ops/turn_parts.rs:68 | C | a version's parts that are not a list |
+| ops/turn_parts.rs:102 | M | a line with more than 512 versions |
+| ops/turn_parts.rs:141 | C | a deletion's body that is not an object |
+| ops/turn_parts.rs:198 | C | a link's body that is not an object |
+| ops/turn_parts.rs:331 | C | a filing's destination this can't read |
+| ops/turn_parts.rs:336 | C | a destination's body that is not an object |
+| ops/turn_parts.rs:346 | C | a deletion's body that is not an object |
+| ops/turn_parts.rs:449 | C | a recovery's detail that is not an object |
+| ops/turn_parts.rs:456 | C | a recovery's evidence that is not an object |
+| ops/turn_parts.rs:459 | O | a recovery by nobody |
+| ops/turn_parts.rs:516 | C | a reply cycle with nothing in it |
+| ops/turn_parts.rs:519 | C | a reply chain deeper than 512 Turns |
+| ops/turn_parts.rs:536 | C | a Turn's part that is not an object |
+| ops/turn_parts.rs:542 | C | an anchor part naming nothing |
+| ops/turn_parts.rs:560 | C | an anchor this can't resolve |
+| ops/turn_parts.rs:597 | C | an artifact part, with no Brain to look in |
+| ops/views.rs:46 | C | a body this cannot read |
+| ops/views.rs:51 | C | a body that is not an object |
+| ops/views.rs:56 | C | a field that is not text |
+| ops/views.rs:189 | C | a Conversation version this cannot read |
+| ops/views.rs:196 | C | a Conversation with no name |
+| ops/views.rs:242 | C | a field that is not text |
+| ops/views.rs:294 | C | a Topic version this cannot read |
+| ops/views.rs:299 | C | a Topic missing a field |
+| ops/views.rs:415 | C | an entry that is not a Turn |
+| ops/views.rs:507 | C | an answering reply that isn't an id |
+| ops/views.rs:529 | C | an answering reply this cannot read |
+| ops/views.rs:531 | C | an answering reply this cannot read |
+| ops/views.rs:537 | C | a reply's parts that are not a list |
+| ops/views.rs:542 | C | a reply's part that is not an object |
+| ops/views.rs:548 | C | a reply's text that is not text |
+| ops/views.rs:721 | C | a value this cannot encode |
+| ops/views.rs:780 | U | why |
+| ops/views.rs:793 | U | why |
+| ops/views.rs:880 | C | a later version asked by its own id |
+| ops/views.rs:886 | C | a Turn without a list of addressees |
+| ops/views.rs:892 | C | an addressee that isn't an id |
+| ops/views.rs:904 | C | a Turn's line this can't read |
+| ops/views.rs:910 | C | a Turn without a list of parts |
+| ops/views.rs:934 | C | a Turn in no Conversation |
+| ops/views.rs:985 | U | why |
+| ops/views.rs:1000 | C | a returned artifact, with no Brain to look in |
+| ops/views.rs:1008 | C | a returned artifact this can't describe |
+| ops/views.rs:1024 | C | anchors on a Turn this can't list |
+| ops/views.rs:1128 | C | a version without a list of parts |
+| ops/views.rs:1145 | C | a Turn with no standing |
+| ops/views.rs:1416 | C | an unassigned request with no Turn |
+| ops/views.rs:1434 | C | a resumable request on a Turn that isn't plain |
+| ops/views.rs:1587 | M | a thread with more than 512 Turns |
+| ops/views.rs:1830 | C | a form that isn't a reference |
+| ops/vocabulary.rs:182 | C | a definition with no version |
+| ops/vocabulary.rs:208 | C | a Kind whose name isn't text |
+| ops/vocabulary.rs:210 | C | a definition named other than its Kind |
+| ops/vocabulary.rs:257 | C | a Kind whose name isn't text |
+| ops/vocabulary.rs:285 | C | a superseding relation with no name |
+| ops/vocabulary.rs:288 | C | no relation declares the superseding role |
+| ops/vocabulary.rs:305 | C | a proposing relation with no name |
+| ops/window/classify.rs:115 | C | an act this can't read |
+| ops/window/classify.rs:126 | C | an act's detail that isn't an object |
+| ops/window/classify.rs:138 | C | a list of people that isn't a list |
+| ops/window/classify.rs:159 | C | a carrier that isn't in a list |
+| ops/window/classify.rs:203 | C | an event's data that isn't an object |
+| ops/window/classify.rs:224 | C | an event that isn't a word |
+| ops/window/classify.rs:286 | C | a body that isn't an object |
+| ops/window/classify.rs:373 | C | a request that isn't an id |
+| ops/window/classify.rs:388 | C | a delegation to something that isn't an id |
+| ops/window/classify.rs:565 | C | a body this can't read |
+| ops/window/classify.rs:586 | C | a request that isn't an id |
+| ops/window/classify.rs:689 | C | a body this can't read |
+| ops/window/collections.rs:97 | C | a cursor to show in other words |
+| ops/window/collections.rs:108 | C | a cursor to show in other words |
+| ops/window/collections.rs:119 | C | a cursor's time that Python has to read |
+| ops/window/collections.rs:124 | C | a cursor's place past what a row can hold |
+| ops/window/collections.rs:127 | C | a cursor's place in other digits |
+| ops/window/collections.rs:256 | C | an id to show in other words |
+| ops/window/collections.rs:357 | C | an id to show in other words |
+| ops/window/collections.rs:388 | C | a Topic to show in other words |
+| ops/window/collections.rs:417 | C | a later version of a Conversation |
+| ops/window/collections.rs:600 | C | an id to show in other words |
+| ops/window/mod.rs:158 | U | &format!("the bundle can't be read: {error} |
+| ops/window/objects.rs:114 | C | a body this can't read |
+| ops/window/objects.rs:119 | C | a body that isn't an object |
+| ops/window/objects.rs:124 | C | parts that aren't a list |
+| ops/window/objects.rs:221 | C | an admission this can't read |
+| ops/window/objects.rs:371 | C | what a run returned, in a shape this can't read |
+| ops/window/objects.rs:397 | C | a held file this can't read yet |
+| ops/window/objects.rs:438 | C | a held file this can't ask about |
+| ops/window/objects.rs:470 | C | a reference nothing read ahead of it |
+| ops/window/objects.rs:482 | C | an admission's body that isn't an object |
+| ops/window/objects.rs:495 | C | an envelope that isn't an object |
+| ops/window/objects.rs:533 | C | a held locator that names no digest |
+| ops/window/objects.rs:615 | C | a part's text that has no length |
+| ops/window/objects.rs:656 | U | &why.to_string( |
+| ops/window/objects.rs:658 | C | the bundle's answer doesn't read |
+| ops/window/objects.rs:661 | C | the bundle returned a malformed extraction |
+| ops/window/objects.rs:691 | C | a field the chip's rule reads that isn't text |
+| ops/window/objects.rs:768 | C | an object that isn't an object |
+| ops/window/objects.rs:776 | C | a chip that isn't text |
+| ops/window/objects.rs:785 | C | a name in letters newer than Python's table |
+| ops/window/objects.rs:845 | C | an object's part that isn't a number |
+| ops/window/objects.rs:852 | C | an object whose key isn't text |
+| ops/window/objects.rs:885 | C | an object that isn't an object |
+| ops/window/objects.rs:917 | C | an object's ref that isn't text |
+| ops/window/objects.rs:1208 | C | a line with no versions |
+| ops/window/objects.rs:1319 | C | a homed post with no line |
+| ops/window/objects.rs:1422 | C | a part in other digits |
+| ops/window/objects.rs:1426 | C | a part past what an object can have |
+| ops/window/objects.rs:1447 | C | an address to show in other words |
+| ops/window/objects.rs:1634 | C | an id to show in other words |
+| ops/window/objects.rs:1665 | C | an id to show in other words |
+| ops/window/objects.rs:1677 | C | a post with no line |
+| ops/window/objects.rs:1744 | C | a post with no line |
+| ops/window/objects.rs:1776 | C | a post with no line |
+| ops/window/objects.rs:1804 | C | a version that isn't in its line |
+| ops/window/objects.rs:1867 | C | an object that isn't an object |
+| ops/window/objects.rs:1902 | C | a part past what this holds |
+| ops/window/objects.rs:1904 | C | a part that isn't a number |
+| ops/window/objects.rs:1940 | C | a key to show in other words |
+| ops/window/objects.rs:2001 | C | a format that isn't text |
+| ops/window/objects.rs:2006 | C | formats that aren't a list |
+| ops/window/objects.rs:2019 | C | an object with no kind |
+| ops/window/objects.rs:2025 | C | an object's ref that isn't text |
+| ops/window/objects.rs:2065 | C | an object's `is` that isn't an object |
+| ops/window/objects.rs:2070 | C | a listing with no post |
+| ops/window/objects.rs:2073 | C | a listing with no address |
+| ops/window/objects.rs:2181 | C | a read that isn't a conversation's page |
+| ops/window/posts.rs:71 | C | a post's body that isn't an object |
+| ops/window/posts.rs:241 | C | a post this read didn't hold |
+| ops/window/posts.rs:244 | C | a deleted post this can't read |
+| ops/window/posts.rs:247 | C | a body this can't read |
+| ops/window/reads.rs:252 | C | a name that isn't text |
+| ops/working.rs:91 | C | a `picked_up_under` that isn't text |
+| ops/working.rs:605 | C | workers that aren't a list |
+| ops/working.rs:654 | C | a run's member this can't read |
+| ops/working.rs:660 | C | a run whose workers the front doesn't hold |
+| ops/working.rs:702 | C | a run's end or start that isn't there |
+| ops/working.rs:710 | C | an open run's start that isn't there |
 | add_participant.rs:121 | C | a version line with a superseded link (history's own walk) |
 | add_participant.rs:147 | C | a Participant version with no text alias |
 | add_participant.rs:151 | C | a Participant with no version |
