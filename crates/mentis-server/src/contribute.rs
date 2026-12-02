@@ -6,10 +6,10 @@
 //! resting on the Turn and every held evidence reference, and the `contribution-recorded` act. It
 //! stands for nothing and dispatches nobody.
 //!
-//! **Forwarded before anything is written:** a Brain whose Contributions Conversation isn't
-//! opened yet (opening it is once per Brain). Held-artifact and byte-range evidence citations are
-//! checked natively through [`crate::ladder_writes::check_basis_reference`]. Every refusal is said
-//! in Python's words.
+//! A Brain whose Contributions Conversation isn't opened yet gets it opened in the same writer
+//! transaction (once per Brain, by the Brain-wide operation key). Held-artifact and byte-range
+//! evidence citations are checked natively through
+//! [`crate::ladder_writes::check_basis_reference`]. Every refusal is said in Python's words.
 
 use mentis_record::pyjson::{self, Py};
 use mentis_record::write::EntryRecord;
@@ -24,6 +24,14 @@ const MAX_EVIDENCE: usize = 30;
 const MAX_REGARDING: usize = 20;
 const ONCE: &str = "contributions-conversation";
 const OWNER_KEY: &str = "brain";
+const CONVERSATION_NAME: &str = "Contributions";
+const CONVERSATION_ABOUT: &str = concat!(
+    "Contributions from independently launched agents: ",
+    "findings, problems, observations and proposed work, ",
+    "attributed and not standing. Nothing here is ",
+    "established or dispatched; the owner adopts or carries ",
+    "what they choose."
+);
 const PARTICIPATES_IN: &str = "participates-in";
 const EXTRACTED_FROM: &str = "extracted-from";
 const DERIVED_FROM: &str = "derived-from";
@@ -177,6 +185,82 @@ fn contributions(rec: &mut Rec<'_, '_>) -> R<Option<String>> {
         e.family.as_deref() == Some("entry") && e.def_name.as_deref() == Some("conversation")
     });
     Ok(is.then_some(cid))
+}
+
+/// `contributions_conversation`'s once-per-Brain creation, inside the caller's writer transaction
+/// (so two first contributions cannot open two: the writer is single, and `contributions` is asked
+/// first in the same transaction): the established Conversation, the owner joined, the Brain-wide
+/// operation key remembered, and the `conversation-opened` act.
+fn open_contributions(
+    rec: &mut Rec<'_, '_>,
+    world: &mut World<'_>,
+    actor: &str,
+    written_by: &Option<String>,
+    owner: Option<&str>,
+) -> R<String> {
+    let Some((version, _)) = crate::turns::definition(rec, "conversation")? else {
+        return fwd("a Brain without the Conversation Kind");
+    };
+    let cid = (world.new_id)("ent");
+    rec.tx.append_entry(&EntryRecord {
+        id: cid.clone(),
+        family: "entry".into(),
+        def_name: Some("conversation".into()),
+        def_version: Some(version),
+        body: pyjson::dict([
+            ("name", Py::str(CONVERSATION_NAME)),
+            ("about", Py::str(CONVERSATION_ABOUT)),
+        ]),
+        attributed_to: actor.into(),
+        written_by: written_by.clone(),
+        recorded_at: world.now,
+        origin: Some("human".into()),
+        link_from: None,
+        link_to: None,
+        link_relation: None,
+        link_relation_version: None,
+    })?;
+    link(rec, world, &cid, &cid, "establishes", "created directly", actor, written_by)?;
+    if let Some(owner) = owner {
+        link(rec, world, owner, &cid, PARTICIPATES_IN, "takes part", actor, written_by)?;
+    }
+    let request = pyjson::dict([
+        ("route", Py::str("contributions")),
+        ("name", Py::str(CONVERSATION_NAME)),
+    ]);
+    let key = opkeys::key_ref(OWNER_KEY, ONCE);
+    act(
+        rec,
+        world,
+        actor,
+        opkeys::KEYED,
+        Some(&cid),
+        None,
+        None,
+        Py::None,
+        Some(&key),
+        // `remember`: the result's values that are record ids.
+        if cid.starts_with("ent-") { vec![Py::str(&cid)] } else { Vec::new() },
+        pyjson::dict([
+            ("op", Py::str(ONCE)),
+            ("digest", Py::str(opkeys::digest(&request))),
+            ("result", pyjson::dict([("conversation", Py::str(&cid))])),
+        ]),
+    )?;
+    act(
+        rec,
+        world,
+        actor,
+        "conversation-opened",
+        Some(&cid),
+        None,
+        None,
+        Py::None,
+        None,
+        Vec::new(),
+        pyjson::dict([("contributions", Py::Bool(true))]),
+    )?;
+    Ok(cid)
 }
 
 fn refused(why: String) -> Answer {
@@ -431,8 +515,9 @@ pub(crate) fn contribute(
         "Not established and not dispatched: the owner adopts or carries what they choose.".into(),
     );
     let owner = owner(rec)?;
-    let Some(cid) = contributions(rec)? else {
-        return fwd("no Contributions Conversation yet (opened once per Brain)");
+    let cid = match contributions(rec)? {
+        Some(cid) => cid,
+        None => open_contributions(rec, world, &w.actor, &w.wrote, owner.as_deref())?,
     };
     let joined = rec
         .links_to(&cid, PARTICIPATES_IN)?

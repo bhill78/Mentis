@@ -418,6 +418,16 @@ fn steps(ids: &Value) -> Vec<Value> {
                           "op_key": "c3cite3"}));
     step(&bare, op, json!({"kind": "problem", "text": "cold starts exceed the budget",
                            "op_key": "c3p"}));
+    // Evidence that is a byte-range citation of a held file (`_held_basis` via `basis_reference`):
+    // good ranges link to the file with the citation; bad ones are skipped, never refused.
+    step(&cli, op, json!({"kind": "finding", "text": "cited", "op_key": "cev1",
+                          "evidence": [cite(0, 12, "0:5"), c1.clone()]}));
+    step(&cli, op, json!({"kind": "finding", "text": "cited out of range", "op_key": "cev2",
+                          "evidence": [cite(0, 12, "0:99"), cite(0, 12, "3:3"), cite(2, 12, "0:1"), "adm-000000000000"]}));
+    step(&cli, op, json!({"kind": "problem", "text": "cited twice", "op_key": "cev3",
+                          "evidence": [cite(0, 12, "0:5"), cite(0, 12, "0:5"), cite(0, 12, "5:12"), ids["files"][1].clone()]}));
+    step(&cli, op, json!({"kind": "proposed-work", "text": "keeps the evidence", "op_key": "cev4",
+                          "evidence": [cite(1, 12, "0:8")]}));
     step(&cli, op, json!({"kind": "idea", "text": "x", "op_key": "c4"}));
     step(&cli, op, json!({"kind": "observation", "text": "  ", "op_key": "c5"}));
     step(&cli, op, json!({"kind": "observation", "text": "x", "evidence": 5, "op_key": "c6"}));
@@ -3281,6 +3291,51 @@ fn concurrent_summons_of_one_key_are_recorded_once() {
     );
 }
 
+/// The first `contribute` on a Brain that has no Contributions Conversation yet opens it (the
+/// Conversation, the owner joined, the Brain-wide key remembered, the opened act), then records
+/// the contribution; a second contribution reuses it. Every answer and row is Python's, and
+/// nothing is forwarded.
+#[test]
+fn the_first_contribution_on_a_fresh_brain_opens_the_conversation_as_python_does() {
+    let (base, ids) = seeded_with("fresh-contribute", &["fresh"]);
+    let (a, b) = (base.with_file_name("fresh-python"), base.with_file_name("fresh-rust"));
+    copy(&base, &a);
+    copy(&base, &b);
+    let cli = session_grant(&ids, "S-33333333-cccc", Some("devbox"));
+    let mut steps: Vec<Value> = Vec::new();
+    for (n, args) in [
+        json!({"kind": "observation", "text": "first seen", "op_key": "fc1"}),
+        json!({"kind": "proposed-work", "text": "then this", "op_key": "fc2",
+               "authorized_by": {"source": "owner-in-chat"}}),
+        json!({"kind": "finding", "text": "it recurs", "op_key": "fc3"}),
+        json!({"kind": "observation", "text": "first seen", "op_key": "fc1"}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        steps.push(json!({"grant": cli, "op": "contribute", "args": args, "at": T0 + n as f64,
+            "ids": (0..40).map(|i| format!("ent-fc{n}{i:08x}")).collect::<Vec<_>>()}));
+    }
+    let file = base.with_file_name("fresh-steps.json");
+    std::fs::write(&file, Value::from(steps.clone()).to_string()).unwrap();
+    let python_says: Vec<Value> = serde_json::from_str(&side(&[
+        "run",
+        a.to_str().unwrap(),
+        file.to_str().unwrap(),
+    ]))
+    .unwrap();
+    let w = window(&b);
+    let (writer, task) = Writer::open(&b, WriterConfig::default()).unwrap();
+    for (n, step) in steps.iter().enumerate() {
+        let got = rust_answer(&writer, &w, step);
+        assert!(got.get("forwarded").is_none(), "step {n}: {got}");
+        assert_eq!(got, python_says[n], "step {n}");
+    }
+    drop(writer);
+    task.join();
+    same_rows(&a, &b);
+}
+
 /// An open challenge to material that could govern work (here the Persona): which of it a
 /// session's brief supplies is the composition's, now native (`learning::brief_governance`), so
 /// the learning hook's `_contested` is answered as Python answers it -- the same answer and the
@@ -3367,6 +3422,12 @@ fn an_outcome_held_short_of_met_or_presenting_work_is_recorded_as_python_records
     step(&cli, close(h("reviewed"), "done", "pe4"));
     step(&cli, close(h("plain_one"), "done", "pe5"));
     step(&cli, close(h("plain_one"), "partial", "pe6"));
+    // The review its Workflow requires, or not, as `review_required` reads the request natively:
+    // held where it is not itself review work, met where it is (by its words read whole, by a
+    // `review_of` that isn't an id, never by a Persona a later delegation replaced).
+    for (k, key) in [("rr_build", "rr1"), ("rr_parts", "rr2"), ("rr_review_of", "rr3"), ("rr_last", "rr4")] {
+        step(&cli, close(h(k), "done", key));
+    }
     // Presented for approval: asked on the outcome's post, and the claim held on it.
     let question = || {
         let mut q = one_choice("x");
@@ -3413,6 +3474,11 @@ fn an_outcome_held_short_of_met_or_presenting_work_is_recorded_as_python_records
     let at = |key: &str| {
         steps.iter().position(|s| s["args"]["op_key"] == json!(key)).unwrap()
     };
+    for (key, held) in [("rr1", true), ("rr2", false), ("rr3", false), ("rr4", true)] {
+        let said = &rust_says[at(key)];
+        let reasons = said["body"]["reconciled"]["reasons"].as_array().cloned().unwrap_or_default();
+        assert_eq!(reasons.contains(&json!("review required")), held, "{key}: {said}");
+    }
     let asked_on = &rust_says[at("ap1")]["body"]["claim"];
     assert!(asked_on.is_string(), "{}", rust_says[at("ap1")]);
     let (form, questions) = {

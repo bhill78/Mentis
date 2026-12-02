@@ -47,7 +47,7 @@ def _id(written):
     return written if isinstance(written, str) else written["entry"]
 
 
-def seed(root, disputed=False, closing=False):
+def seed(root, disputed=False, closing=False, fresh=False):
     corpus = open_corpus(root)
     surface = worker.Surface(root, corpus=corpus)
     cv = surface.cv
@@ -145,7 +145,8 @@ def seed(root, disputed=False, closing=False):
 
     # The Brain's Contributions Conversation, opened once; a hand-started session's Participant.
     from mentis.operational.contribution import contributions_conversation
-    contributions = contributions_conversation(cv, actor=owner, written_by=None)
+    contributions = (None if fresh else
+                     contributions_conversation(cv, actor=owner, written_by=None))
     session = cv.create_participant("@cli-claude")
 
     # A hand-started session's own requests (`record_request` under `parent`): one asked with
@@ -716,6 +717,26 @@ def seed(root, disputed=False, closing=False):
                 "other_shown": session_request(session, "another to be shown"),
                 "plain_one": session_request(session, "nothing holds it"),
                 "tried": session_request(session, "tried and tried")}
+        # Governed by the reviewed Workflow, but each itself review work in a way only Python's
+        # `is_review_work` reads (`rr_*`), or not (`rr_build`, `rr_last`): asked in parts that
+        # read as a review once joined by spaces; a `review_of` that isn't an id; and a piece
+        # whose delegations named a reviewing Persona first and a recording one last.
+        gov = {"governed": [review_workflow]}
+        held["rr_build"] = session_request(session, "build the change", gov)
+        parts_turn = cv.say(c1, session, [text("please"), text("review the change")])
+        held["rr_parts"] = cv.expect(parts_turn, of=session, kind="result", by=session,
+                                     detail={"manual_session": True, **gov})
+        held["rr_review_of"] = session_request(session, "build it again",
+                                               {**gov, "repository": {"review_of": 7}})
+        rr_parent = session_request(session, "the work the piece is of")
+        rr_turn = cv.say(c1, session, [text("a piece of the work")])
+        held["rr_last"] = cv.expect(rr_turn, of=session, kind="result", by=session,
+                                    caused_by=rr_parent,
+                                    detail={"manual_session": True, **gov})
+        for named in (review_persona, persona):
+            cv.record_act(actor=session, act="work-delegated", conversation=c1, turn=rr_turn,
+                          caused_by=rr_parent, about=[held["rr_last"]],
+                          detail={"participant": session, "persona": named})
     corpus.close()
     print(json.dumps({
         "fills": fills, "held": held,
@@ -1284,7 +1305,8 @@ def rules(root, claims_file):
 
 if __name__ == "__main__":
     {"seed": lambda: seed(sys.argv[2], disputed=sys.argv[3:] == ["disputed"],
-                          closing=sys.argv[3:] == ["closing"]),
+                          closing=sys.argv[3:] == ["closing"],
+                          fresh=sys.argv[3:] == ["fresh"]),
      "seed-managed": lambda: seed_managed(sys.argv[2], sys.argv[3:] in (["unedited"], ["raising"]),
                                           sys.argv[3:] == ["raising"]),
      "run": lambda: run(sys.argv[2], sys.argv[3]),

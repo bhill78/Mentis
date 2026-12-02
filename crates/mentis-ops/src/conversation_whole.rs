@@ -33,7 +33,7 @@ use crate::{Budget, OpError, ReadAnswer, ReadOp, ReadRequest};
 const DEFAULT_BATCH: usize = 20;
 /// `BATCH_FOLD_SCAN`: how far a batch may reach past what folds.
 const FOLD_SCAN: usize = 400;
-/// The most Turns one batch renders; more forwards.
+/// The Turns a batch's statement budget is sized for (a test bound, never a limit at run time).
 const MOST_SHOWN: usize = 512;
 
 const TURNS: &str = "SELECT DISTINCT e.id, e.recorded_at, e.seq FROM entry l JOIN entry e \
@@ -95,9 +95,6 @@ fn unfolded_lo(
         return Ok(lo);
     }
     let floor = lo.saturating_sub(FOLD_SCAN);
-    if hi - floor > FOLD_SCAN + MOST_SHOWN {
-        return Err(python_says("a batch of more than 512 Turns"));
-    }
     let folds = classify::classify(scope, &units[floor..hi])?;
     let mut drawn = 0;
     for at in (floor..hi).rev() {
@@ -360,9 +357,6 @@ impl ReadOp for ConversationWhole<'_> {
             }
         };
         let chosen = units.get(asked.lo..asked.hi).unwrap_or(&[]);
-        if chosen.len() > MOST_SHOWN {
-            return Err(python_says("a batch of more than 512 Turns"));
-        }
 
         // `_subtree`, for the Turns shown: every Turn under each, in the Conversation's order.
         let mut kids: HashMap<&str, Vec<&str>> = HashMap::new();

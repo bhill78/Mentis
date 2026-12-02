@@ -449,9 +449,6 @@ impl ReadOp for ConversationLinked<'_> {
     }
 }
 
-/// The most linked Turns one read renders; more forwards.
-const MOST_LINKED: usize = 512;
-
 /// `view["linked"]`: where a linked Turn lives, and who linked it here.
 fn linked_from(
     link: &reads::Link,
@@ -475,6 +472,9 @@ fn linked_from(
         ("at", link.recorded_at.clone()),
     ])
 }
+
+/// The linked Turns a read's statement budget is sized for (a test bound, never a limit at run time).
+const MOST_LINKED: usize = 512;
 
 impl ConversationLinked<'_> {
     /// The piece as a Topic in force draws it: only the linked Turns in `wanted`, with
@@ -507,9 +507,6 @@ impl ConversationLinked<'_> {
             .into_iter()
             .filter(|link| wanted.is_none_or(|wanted| wanted.contains(&link.from)))
             .collect();
-        if links.len() > MOST_LINKED {
-            return Err(python_says("a Conversation with more than 512 linked Turns"));
-        }
         let named: Vec<&str> = links.iter().map(|link| link.from.as_str()).collect();
         let homes = reads::homes_of(scope, &named)?;
         let home_ids: Vec<&str> = homes.values().map(String::as_str).collect();
@@ -519,17 +516,24 @@ impl ConversationLinked<'_> {
             .filter_map(|link| link.attributed_to.clone().map(Id))
             .collect();
         let linker_names = crate::lists::aliases_of(scope, &linker_ids)?;
+        if links.iter().any(|link| !homes.contains_key(&link.from)) {
+            return Err(python_says("a linked entry that is in no Conversation"));
+        }
+        // Every linked Turn's view read together, each numbered in its own home: what reading
+        // them one at a time reads, in a fixed number of statements.
+        let ids = crate::views::once(links.iter().map(|link| link.from.clone()));
+        let numbers = reads::numbers_of(scope, &homes)?;
+        let flow = crate::views::flowing(scope, "", &ids, numbers, &args.overlay)?;
         let mut shown = Vec::with_capacity(links.len());
         for link in &links {
-            let home = homes
-                .get(&link.from)
-                .ok_or_else(|| python_says("a linked entry that is in no Conversation"))?;
+            let home = &homes[&link.from];
             let mut view = crate::views::turn_shown_in(
                 scope,
                 &link.from,
                 &args.overlay,
                 conversation,
                 self.window,
+                Some(&flow),
             )?;
             view.set("linked", linked_from(link, home, &home_names, &linker_names));
             shown.push(view);
@@ -556,9 +560,6 @@ impl ConversationLinked<'_> {
         require_conversation(scope, conversation)?;
         let links = reads::links_to(scope, reads::LINKED_INTO, &[conversation])?;
         let links = reads::in_force(scope, links)?;
-        if links.len() > 64 {
-            return Err(python_says("a Conversation with more than 64 linked Turns"));
-        }
         let linked_total = links.len();
         let ids: Vec<String> = links.iter().map(|link| link.from.clone()).collect();
         let named: Vec<&str> = ids.iter().map(String::as_str).collect();

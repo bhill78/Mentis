@@ -99,9 +99,6 @@ fn branch_deletion(
                 todo.push(next);
             }
         }
-        if seen.len() > 512 {
-            return Err(python_says("a line with more than 512 versions"));
-        }
     }
     Ok(found)
 }
@@ -244,6 +241,7 @@ pub(crate) fn history(scope: &mut dyn ReadScope, turn: &str, line: &Line) -> Res
 }
 
 /// A filing or link made from a Turn, in the record's order.
+#[derive(Clone)]
 pub(crate) struct Filing {
     pub(crate) link: String,
     pub(crate) relation: String,
@@ -263,31 +261,82 @@ pub(crate) struct Filed {
     pub(crate) filings: Vec<Py>,
 }
 
-/// `topics_of`, `linked_into` and, where `history` is asked, `filings_of`.
+/// What [`filed`] reads of filings: each link's standing, and each Topic's home. For many Turns'
+/// filings at once, or one Turn's.
+#[derive(Default)]
+pub(crate) struct FiledReads {
+    standing: HashMap<Id, mentis_rules::Standing>,
+    /// The links whose standing was asked, and the Topics whose home was.
+    links: HashSet<String>,
+    topics: HashSet<String>,
+    homes: HashMap<String, String>,
+}
+
+impl FiledReads {
+    pub(crate) fn read(scope: &mut dyn ReadScope, filings: &[&Filing]) -> Result<Self, OpError> {
+        let mut out = FiledReads::default();
+        if filings.is_empty() {
+            return Ok(out);
+        }
+        let links: Vec<Id> = filings.iter().map(|f| Id(f.link.clone())).collect();
+        out.standing = standing_many(scope, &links, None)?;
+        out.links = filings.iter().map(|f| f.link.clone()).collect();
+        let topics: Vec<&str> = filings
+            .iter()
+            .filter(|f| f.relation == reads::ABOUT_TOPIC && out.ended_by(&f.link).is_empty())
+            .map(|f| f.to.as_str())
+            .collect();
+        // `conversation_of_topic`: the first `topic-of` link from each.
+        out.homes = reads::first_to(&reads::links_from(scope, reads::TOPIC_OF, &topics)?);
+        out.topics = topics.into_iter().map(str::to_owned).collect();
+        Ok(out)
+    }
+
+    fn ended_by(&self, link: &str) -> &[Id] {
+        self.standing
+            .get(&Id(link.to_owned()))
+            .map_or(&[][..], |state| state.superseded_by.as_slice())
+    }
+
+    /// Whether these reads hold all that `filings` asks.
+    fn cover(&self, filings: &[Filing]) -> bool {
+        filings.iter().all(|f| {
+            self.links.contains(&f.link)
+                && (f.relation != reads::ABOUT_TOPIC
+                    || !self.ended_by(&f.link).is_empty()
+                    || self.topics.contains(&f.to))
+        })
+    }
+}
+
+/// `topics_of`, `linked_into` and, where `history` is asked, `filings_of`. `ahead` is what was read
+/// for many Turns at once; what it doesn't hold is read here.
 pub(crate) fn filed(
     scope: &mut dyn ReadScope,
     filings: &[Filing],
     shown_in: &str,
     history: bool,
+    ahead: Option<&FiledReads>,
 ) -> Result<Filed, OpError> {
     let mut out = Filed::default();
     if filings.is_empty() {
         return Ok(out);
     }
-    let links: Vec<Id> = filings.iter().map(|f| Id(f.link.clone())).collect();
-    let standing = standing_many(scope, &links, None)?;
-    let ended_by = |link: &str| {
-        standing
-            .get(&Id(link.to_owned()))
-            .map_or(&[][..], |state| state.superseded_by.as_slice())
+    let read_here;
+    let held = match ahead.filter(|ahead| ahead.cover(filings)) {
+        Some(ahead) => ahead,
+        None => {
+            read_here = FiledReads::read(scope, &filings.iter().collect::<Vec<_>>())?;
+            &read_here
+        }
     };
+    let ended_by = |link: &str| held.ended_by(link);
+    let homes = &held.homes;
     let topics: Vec<&str> = filings
         .iter()
         .filter(|f| f.relation == reads::ABOUT_TOPIC && ended_by(&f.link).is_empty())
         .map(|f| f.to.as_str())
         .collect();
-    // `conversation_of_topic`: the first `topic-of` link from each.
-    let homes = reads::first_to(&reads::links_from(scope, reads::TOPIC_OF, &topics)?);
     out.topics = topics
         .iter()
         .filter(|topic| homes.get(**topic).map(String::as_str) == Some(shown_in))
@@ -369,6 +418,112 @@ pub(crate) fn filed(
     Ok(out)
 }
 
+/// The request a `work-discovered` act names first in its `about`.
+fn discovered_named(act: &Act) -> Result<Option<String>, OpError> {
+    let about = act.about_items()?;
+    Ok(match about.first() {
+        None => None,
+        Some(first) => first.string()?,
+    })
+}
+
+/// An act by its id, from what was read ahead where it was asked there.
+fn looked_up(
+    scope: &mut dyn ReadScope,
+    ahead: Option<&DiscoveredReads>,
+    id: &str,
+) -> Result<Option<Act>, OpError> {
+    match ahead.and_then(|ahead| ahead.acts.get(id)) {
+        Some(found) => Ok(found.clone()),
+        None => act_by_id(scope, id),
+    }
+}
+
+/// What [`discovered_under`] reads, for many Turns' findings at once: the requests their acts name
+/// and the requests those were caused by (`None` where the record holds no such act), and where
+/// each of those requests' Turns lives and its number there.
+#[derive(Default)]
+pub(crate) struct DiscoveredReads {
+    acts: HashMap<String, Option<Act>>,
+    /// The Turns whose homes and numbers were read.
+    placed: HashSet<String>,
+    homes: HashMap<String, String>,
+    numbers: HashMap<String, i64>,
+}
+
+impl DiscoveredReads {
+    /// Of these Turns' acts, each Turn's all, in order.
+    pub(crate) fn read<'a>(
+        scope: &mut dyn ReadScope,
+        turns: impl Iterator<Item = &'a [Act]>,
+    ) -> Result<Self, OpError> {
+        let mut out = DiscoveredReads::default();
+        let found: Vec<&Act> = turns
+            .filter_map(|acts| acts.iter().find(|a| a.is("work-discovered")))
+            .collect();
+        if found.is_empty() {
+            return Ok(out);
+        }
+        // A finding whose `about` this can't read is read alone, and says so there.
+        let named: Vec<String> = found
+            .iter()
+            .filter_map(|act| discovered_named(act).ok().flatten())
+            .filter(|id| !id.is_empty())
+            .collect();
+        out.look_up(scope, &named)?;
+        let parents: Vec<String> = found
+            .iter()
+            .filter_map(|act| {
+                let named = discovered_named(act).ok()?;
+                let expectation = named
+                    .filter(|id| !id.is_empty())
+                    .and_then(|id| out.acts.get(&id).cloned().flatten());
+                expectation
+                    .and_then(|e| e.caused_by)
+                    .filter(|id| !id.is_empty())
+                    .or_else(|| act.caused_by.clone())
+                    .filter(|id| !id.is_empty())
+            })
+            .collect();
+        out.look_up(scope, &parents)?;
+        let turns: Vec<String> = crate::views::once(
+            parents
+                .iter()
+                .filter_map(|id| out.acts.get(id).cloned().flatten())
+                .filter_map(|parent| parent.turn.filter(|turn| !turn.is_empty())),
+        );
+        if turns.is_empty() {
+            return Ok(out);
+        }
+        let asked: Vec<&str> = turns.iter().map(String::as_str).collect();
+        out.homes = reads::homes_of(scope, &asked)?;
+        out.numbers = reads::numbers_of(scope, &out.homes)?;
+        out.placed = turns.into_iter().collect();
+        Ok(out)
+    }
+
+    /// Each of `ids` not read yet: the act, or `None`, as [`act_by_id`] answers it.
+    fn look_up(&mut self, scope: &mut dyn ReadScope, ids: &[String]) -> Result<(), OpError> {
+        let wanted = crate::views::once(
+            ids.iter()
+                .filter(|id| !self.acts.contains_key(*id))
+                .cloned(),
+        );
+        if wanted.is_empty() {
+            return Ok(());
+        }
+        let asked = id_list(wanted.iter().map(String::as_str));
+        for act in crate::forms::read_acts(scope, crate::forms::BY_ID, &asked)? {
+            // `ORDER BY seq LIMIT 1`: the first.
+            self.acts.entry(act.id.clone()).or_insert(Some(act));
+        }
+        for id in wanted {
+            self.acts.entry(id).or_insert(None);
+        }
+        Ok(())
+    }
+}
+
 /// `_discovered_under`: which request's Turn a finding was discovered under.
 /// `known` is a whole Conversation's numbers that the caller has ranked (its home, then each Turn's
 /// number): a Turn at home there is not ranked again.
@@ -376,17 +531,14 @@ pub(crate) fn discovered_under(
     scope: &mut dyn ReadScope,
     acts: &[Act],
     known: Option<(&str, &HashMap<String, i64>)>,
+    ahead: Option<&DiscoveredReads>,
 ) -> Result<Py, OpError> {
     let Some(act) = acts.iter().find(|a| a.is("work-discovered")) else {
         return Ok(Py::None);
     };
-    let about = act.about_items()?;
-    let named = match about.first() {
-        None => None,
-        Some(first) => first.string()?,
-    };
+    let named = discovered_named(act)?;
     let expectation = match named.as_deref() {
-        Some(id) if !id.is_empty() => act_by_id(scope, id)?,
+        Some(id) if !id.is_empty() => looked_up(scope, ahead, id)?,
         _ => None,
     };
     let parent_id = expectation
@@ -394,7 +546,7 @@ pub(crate) fn discovered_under(
         .filter(|id| !id.is_empty())
         .or_else(|| act.caused_by.clone());
     let parent = match parent_id.as_deref() {
-        Some(id) if !id.is_empty() => act_by_id(scope, id)?,
+        Some(id) if !id.is_empty() => looked_up(scope, ahead, id)?,
         _ => None,
     };
     let held = parent.is_some();
@@ -419,15 +571,24 @@ pub(crate) fn discovered_under(
             ),
         ]));
     };
-    let homes = reads::homes_of(scope, &[turn.as_str()])?;
+    let ahead = ahead.filter(|ahead| ahead.placed.contains(&turn));
+    let homes = match ahead {
+        Some(ahead) => ahead
+            .homes
+            .get(&turn)
+            .map(|home| HashMap::from([(turn.clone(), home.clone())]))
+            .unwrap_or_default(),
+        None => reads::homes_of(scope, &[turn.as_str()])?,
+    };
     let ranked = known.and_then(|(home, numbers)| {
         (homes.get(&turn).map(String::as_str) == Some(home))
             .then(|| numbers.get(&turn).copied())
             .flatten()
     });
-    let number = match ranked {
-        Some(number) => Some(number),
-        None => reads::numbers_of(scope, &homes)?.get(&turn).copied(),
+    let number = match (ranked, ahead) {
+        (Some(number), _) => Some(number),
+        (None, Some(ahead)) => ahead.numbers.get(&turn).copied(),
+        (None, None) => reads::numbers_of(scope, &homes)?.get(&turn).copied(),
     };
     Ok(dict([
         ("turn", Py::str(&turn)),
@@ -530,6 +691,7 @@ pub(crate) fn annotated_parts(
     scope: &mut dyn ReadScope,
     window: Option<&Window>,
     parts: &[Py],
+    ahead: Option<PartsAhead<'_>>,
 ) -> Result<Vec<Py>, OpError> {
     let mut anchors = Vec::new();
     for part in parts {
@@ -544,11 +706,30 @@ pub(crate) fn annotated_parts(
             anchors.push(named);
         }
     }
-    let mut views = crate::annotations::anchor_views(scope, &anchors)?;
+    // Views read ahead are used where every anchor here was viewed; a refusal among them is read
+    // again here, so that it is what is said.
+    let viewed = ahead.and_then(|ahead| {
+        anchors
+            .iter()
+            .map(|aid| match ahead.anchor_views.get(*aid) {
+                Some(Ok(keys)) => Some(((*aid).to_owned(), Ok(keys.clone()))),
+                _ => None,
+            })
+            .collect::<Option<HashMap<_, _>>>()
+    });
+    let mut views = match viewed {
+        Some(views) => views,
+        None => crate::annotations::anchor_views(scope, &anchors)?,
+    };
     let mut out = Vec::with_capacity(parts.len());
     for part in parts {
         if part.get("type").and_then(Py::as_str) != Some("anchor") {
-            out.push(artifact_part(scope, window, part)?);
+            out.push(artifact_part(
+                scope,
+                window,
+                part,
+                ahead.map(|ahead| ahead.described),
+            )?);
             continue;
         }
         let named = part.get("ref").and_then(Py::as_str).unwrap_or_default();
@@ -571,35 +752,51 @@ pub(crate) fn annotated_parts(
     Ok(out)
 }
 
-/// `artifacts.annotate_part`.
+/// What a flow read ahead for its Turns' parts.
+#[derive(Clone, Copy)]
+pub(crate) struct PartsAhead<'a> {
+    pub(crate) anchor_views: &'a HashMap<String, crate::annotations::AnchorKeys>,
+    pub(crate) described: &'a objects::Described,
+}
+
+/// The reference `artifacts.annotate_part` describes for this part, if it describes one: a part
+/// that is an object, not text, acquired or an object part, whose `ref` is non-empty text (any other
+/// `ref` names nothing the record holds, and the part is left as it is).
+pub(crate) fn artifact_ref(part: &Py) -> Option<&str> {
+    if !part.is_dict()
+        || matches!(
+            part.get("type").and_then(Py::as_str),
+            Some("text" | "acquired" | "object")
+        )
+    {
+        return None;
+    }
+    part.get("ref").and_then(Py::as_str).filter(|r| !r.is_empty())
+}
+
+/// `artifacts.annotate_part`. `ahead` is what a flow read of the references its parts name.
 pub(crate) fn artifact_part(
     scope: &mut dyn ReadScope,
     window: Option<&Window>,
     part: &Py,
+    ahead: Option<&objects::Described>,
 ) -> Result<Py, OpError> {
-    if !part.is_dict() {
-        return Ok(part.clone());
-    }
-    if matches!(
-        part.get("type").and_then(Py::as_str),
-        Some("text" | "acquired" | "object")
-    ) {
-        return Ok(part.clone());
-    }
-    // A `ref` that isn't text names nothing the record holds, and the part is left as it is.
-    let Some(named) = part
-        .get("ref")
-        .and_then(Py::as_str)
-        .filter(|r| !r.is_empty())
-    else {
+    let Some(named) = artifact_ref(part) else {
         return Ok(part.clone());
     };
     let Some(window) = window else {
         return Err(python_says("an artifact part, with no Brain to look in"));
     };
-    let described = objects::read_described(scope, &[named.to_owned()])?;
+    let read_here;
+    let described = match ahead.filter(|ahead| ahead.covers(named)) {
+        Some(ahead) => ahead,
+        None => {
+            read_here = objects::read_described(scope, &[named.to_owned()])?;
+            &read_here
+        }
+    };
     let mut out = part.clone();
-    if let Some(about) = objects::annotated_artifact(window, &described, named)? {
+    if let Some(about) = objects::annotated_artifact(window, described, named)? {
         out.set("artifact", about);
     }
     Ok(out)

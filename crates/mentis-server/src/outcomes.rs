@@ -39,8 +39,6 @@ use crate::turns::{EXPECTATION, World, act, say, who};
 const OUTCOME_RECORDED: &str = "manual-session-outcome-recorded";
 const CLAIMED: &str = "outcome-claimed";
 pub(crate) const PENDING: &str = "outcome-pending";
-/// Why `review_quiet` forwards where the Workflow governing a request has a review step.
-const REVIEW_STEP: &str = "a Workflow with a review step (review_required)";
 const MET: &str = "expectation-met";
 const DISCOVERED: &str = "work-discovered";
 const ASSIGNED: &str = "expectation-assigned";
@@ -520,11 +518,22 @@ fn persona_name(rec: &mut Rec<'_, '_>, persona: Option<&Py>) -> R<String> {
     }
 }
 
-/// `review_required(cv, expectation)` is false, or the claim waits on a review: Python's (its
-/// verdicts are read across the record).
-fn review_quiet(rec: &mut Rec<'_, '_>, exp: &Act) -> R<()> {
+/// `completion.review_required(cv, expectation)`: the Workflow governing this request has a review
+/// activity (by the Persona it names, or by what it asks), and the request is not itself review
+/// work ([`native_review_request`]). Answered here whole; a shape Python spells its own way
+/// forwards as a compatibility path.
+pub(crate) fn review_required(rec: &mut Rec<'_, '_>, exp: &Act) -> R<bool> {
+    if review_step(rec, exp)? {
+        return Ok(!native_review_request(rec, exp)?);
+    }
+    Ok(false)
+}
+
+/// The first half of `review_required`: whether a Workflow governing `exp` (and not an activity it
+/// was handed under) has a review activity.
+fn review_step(rec: &mut Rec<'_, '_>, exp: &Act) -> R<bool> {
     if activity_named(rec, exp)? {
-        return Ok(());
+        return Ok(false);
     }
     for g in governed_named(rec, exp)? {
         let Some(id) = g.as_str() else {
@@ -564,12 +573,12 @@ fn review_quiet(rec: &mut Rec<'_, '_>, exp: &Act) -> R<()> {
                 let what = row.get("what").cloned().unwrap_or(Py::None);
                 let key = row.get("key").cloned().unwrap_or(Py::None);
                 if is_review([&what, &key], &persona)? {
-                    return fwd(REVIEW_STEP);
+                    return Ok(true);
                 }
             }
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 /// The record facts that can keep a dispatched run's claim of met pending. Unlike the narrow
@@ -831,7 +840,8 @@ pub(crate) fn native_reasons(
             halted_children.join(", ")
         ));
     }
-    if review_quiet(rec, exp).is_err() && !review_passed {
+    // (This older reading always reconciles: a shape `review_required` can't read holds the claim.)
+    if review_required(rec, exp).unwrap_or(true) && !review_passed {
         reasons.push("review required".into());
     }
     let missing = effectiveness_verdicts_missing(rec, exp)?;
@@ -899,11 +909,7 @@ pub(crate) fn claim_reasons(
         }
     }
     // 4. review before completion, where its Workflow requires it.
-    let required = match review_quiet(rec, work) {
-        Ok(()) => false,
-        Err(crate::artifacts::Stop::Forward(REVIEW_STEP)) => !native_review_request(rec, work)?,
-        Err(other) => return Err(other),
-    };
+    let required = review_required(rec, work)?;
     if required && !review_passed(rec)? {
         reasons.push("review required".to_owned());
     }
@@ -1121,43 +1127,74 @@ fn verdict_index(
     Ok(Some(index))
 }
 
+/// `completion.is_review_work(cv, expectation)`: this request is itself a review, by a declared
+/// `review_of`, by the Persona it wears (its own, else the one the delegation that made it names:
+/// the last that names one), or by what it was asked (`stage.is_review`).
 pub(crate) fn native_review_request(rec: &mut Rec<'_, '_>, exp: &Act) -> R<bool> {
     if exp
         .detail_get("repository")?
+        .filter(|repo| repo.is_dict())
         .and_then(|repo| repo.get("review_of"))
-        .and_then(Py::as_str)
-        .is_some_and(|id| !id.is_empty())
+        .is_some_and(Py::truthy)
     {
         return Ok(true);
     }
     let mut persona = exp.detail_get("persona")?.cloned();
     if persona.as_ref().is_none_or(|value| !value.truthy())
-        && let Some(parent) = exp.caused_by.as_deref()
+        && let Some(parent) = exp.caused_by.as_deref().filter(|p| !p.is_empty())
     {
+        // `persona = detail.get("persona") or persona` over every such delegation, in write order.
         for delegated in rec
             .children(parent)?
             .into_iter()
             .filter(|act| act.is(DELEGATED))
         {
             if delegated.about_first()?.and_then(Py::as_str) == Some(&exp.id)
-                && delegated.detail_get("persona")?.is_some_and(Py::truthy)
+                && let Some(named) = delegated.detail_get("persona")?.filter(|p| p.truthy())
             {
-                persona = delegated.detail_get("persona")?.cloned();
-                break;
+                persona = Some(named.clone());
             }
         }
     }
     let name = persona_name(rec, persona.as_ref())?;
-    let text = exp
-        .turn
-        .as_deref()
-        .map(|turn| rec.presented_flow_text(turn))
-        .transpose()?
-        .flatten()
-        .map(Py::str)
-        .unwrap_or(Py::None);
+    let text = Py::str(text_of(rec, exp.turn.as_deref())?);
     let because = exp.because.as_deref().map(Py::str).unwrap_or(Py::None);
     is_review([&text, &because], &name)
+}
+
+/// `completion._text_of(cv, turn)`: the stored Turn's parts' `text`, joined by spaces.
+fn text_of(rec: &mut Rec<'_, '_>, turn: Option<&str>) -> R<String> {
+    let Some(turn) = turn.filter(|t| !t.is_empty()) else {
+        return Ok(String::new());
+    };
+    let Some(entry) = rec.entry(turn)? else {
+        return Ok(String::new());
+    };
+    let parts = match &entry.body {
+        body if !body.truthy() => return Ok(String::new()),
+        Py::Dict(_) => match entry.body.get("parts") {
+            None => return Ok(String::new()),
+            Some(v) if !v.truthy() => return Ok(String::new()),
+            Some(Py::List(parts)) => parts.clone(),
+            // Iterated, a string or an object gives no part that is an object.
+            Some(Py::Str(_) | Py::Dict(_)) => return Ok(String::new()),
+            Some(_) => return fwd("a Turn's parts Python iterates its own way"),
+        },
+        _ => return fwd("a Turn body that isn't an object"),
+    };
+    let mut texts = Vec::new();
+    for part in &parts {
+        if !part.is_dict() {
+            continue;
+        }
+        match part.get("text") {
+            None => texts.push(String::new()),
+            Some(v) if !v.truthy() => texts.push(String::new()),
+            Some(Py::Str(s)) => texts.push(s.clone()),
+            Some(_) => return fwd("a Turn part's text `str()` would spell"),
+        }
+    }
+    Ok(texts.join(" "))
 }
 
 pub(crate) fn enclosing_work(rec: &mut Rec<'_, '_>, exp: &Act) -> R<Option<String>> {

@@ -2228,6 +2228,26 @@ pub(crate) fn decide(
     asked: &Asked,
     world: &mut World<'_>,
 ) -> R<Decision> {
+    decide_post(rec, asked, world, false)
+}
+
+/// [`decide`] for a Fluid comment: an anchored record-only reply, which `post_refusal` lets
+/// into a Magnet's Conversation (it asks for no work, carries no managed keys, and its anchor
+/// part is checked by the one anchor rule the post then runs).
+pub(crate) fn decide_comment(
+    rec: &mut Rec<'_, '_>,
+    asked: &Asked,
+    world: &mut World<'_>,
+) -> R<Decision> {
+    decide_post(rec, asked, world, true)
+}
+
+fn decide_post(
+    rec: &mut Rec<'_, '_>,
+    asked: &Asked,
+    world: &mut World<'_>,
+    comment: bool,
+) -> R<Decision> {
     let cid = asked.conversation.as_str();
     if !found(rec, CONVERSATION_ENTRY, &[Param::Text(cid)])? {
         return Ok(Decision::Refused {
@@ -2245,7 +2265,7 @@ pub(crate) fn decide(
     if found(rec, LATER_VERSION, &[Param::Text(cid)])? {
         return fwd("a later version of a Conversation");
     }
-    if magnet_of(rec, cid)?.is_some() && managed_door_refuses(rec, asked)? {
+    if magnet_of(rec, cid)?.is_some() && !comment && managed_door_refuses(rec, asked)? {
         return Ok(Decision::Refused {
             status: 422,
             body: dict([
