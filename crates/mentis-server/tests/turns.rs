@@ -3561,14 +3561,8 @@ fn what_rust_forwards_it_leaves_unwritten() {
     // (`contribute` and `record_material` artifact/byte-range citations are native now: `c3cite*`
     // and `cite1..cite14` in the parity script.)
     let cli = session_grant(&ids, "S-33333333-cccc", Some("devbox"));
-    // `record_material`: contextual outcomes remain Python's until their validators move. (A
-    // note body with an extra key is refused natively now: `rmf1` in the parity script.)
-    for args in [
-        json!({"kind": "outcome", "body": {"result": "x", "attempted": true},
-               "outcome_of": c1, "in_context": s("plain"), "op_key": "im2"}),
-    ] {
-        cases.push((plain.clone(), args));
-    }
+    // (`record_material` bodies with extra keys and contextual outcomes are refused natively
+    // now: `rmf*` and `rmd*` in the parity script.)
     cases.push((plain.clone(), json!({"kind": "lesson", "body": {"text": "x"},
         "basis": [c1.clone()], "because": "adopt this", "replaces": [c1.clone()],
         "op_key": "ipm1"})));
