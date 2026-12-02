@@ -155,7 +155,11 @@ fn names(rec: &mut Rec<'_, '_>, root: &str) -> R<(String, Vec<String>)> {
 }
 
 /// The renamed Participant whose former alias this is, with its current one.
-fn former(rec: &mut Rec<'_, '_>, all: &[Named], alias: &str) -> R<Option<(String, String)>> {
+pub(crate) fn former(
+    rec: &mut Rec<'_, '_>,
+    all: &[Named],
+    alias: &str,
+) -> R<Option<(String, String)>> {
     let ids = Py::List(all.iter().map(|p| Py::str(&p.id)).collect()).dumps();
     let mut renamed = std::collections::HashSet::new();
     rec.tx.query(RENAMED, &[Param::Text(&ids)], &mut |row| {

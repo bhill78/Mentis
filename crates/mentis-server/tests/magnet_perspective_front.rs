@@ -18,6 +18,7 @@ fn seed_mode(root: &Path, mode: Option<&str>) -> Json {
     let exe = std::env::var_os("MENTIS_PARITY_PYTHON").expect("MENTIS_PARITY_PYTHON");
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut command = std::process::Command::new(exe);
+    if mode == Some("started-object") { command.env("MENTIS_FLUID_DIST", fixture_dist()); }
     command.arg(repo.join("crates/mentis-server/tests/support/perspective_read_seed.py"))
         .arg(root);
     if let Some(mode) = mode { command.arg(mode); }
@@ -70,10 +71,20 @@ fn direct_oracle(root: &Path, mid: &str, topic: &str, body: &Json) -> Json {
 
 async fn front(root: &Path) -> SocketAddr {
     std::fs::create_dir_all(root.join("dist")).unwrap();
+    front_with(root, root.join("dist")).await
+}
+
+/// The UI build both sides read objects with (`render-check.js`), from the R1 fixtures.
+fn fixture_dist() -> PathBuf {
+    PathBuf::from(std::env::var_os("MENTIS_R1_FIXTURES").expect("MENTIS_R1_FIXTURES"))
+        .join("py-b8e324c").join("apps").join("fluid-web").join("dist")
+}
+
+async fn front_with(root: &Path, dist: PathBuf) -> SocketAddr {
     let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let config = Config {
         brain: root.to_path_buf(), host: "127.0.0.1".into(), port: 0,
-        upstream: upstream.local_addr().unwrap(), dist: root.join("dist"), route_table: None,
+        upstream: upstream.local_addr().unwrap(), dist, route_table: None,
         secret: "perspective-front-test".into(), drain_limit: Duration::from_secs(2),
         mars: vec!["no-mars-here".into()], lanes: None, public_origin: None,
         workspace: root.to_path_buf(),
@@ -407,6 +418,100 @@ async fn ordinary_preparation_requalifies_and_freezes_a_prior_answer() {
     assert!(references.contains(&reuse["snapshot"]["ref"].as_str().unwrap()));
 }
 
+/// A prepare rechecks every prior answer through `reconcile(..., purpose="reuse")`. If that read
+/// belongs to Python, the front must not have consumed the prepare body before it hands the
+/// request upstream. This uses a prior whose asking Turn carries an object: the first front has an
+/// object reader and freezes the answer; the second deliberately has no reader, so reuse forwards.
+#[tokio::test(flavor = "multi_thread")]
+async fn forwarded_prepare_reaches_python_with_its_whole_body() {
+    let root = root().with_file_name(format!("perspective-prepare-forward-{}",
+        std::process::id()));
+    let fixture = seed_mode(&root, Some("started-object"));
+    let mid = fixture["magnet"].as_str().unwrap();
+    let topic = fixture["ordinary"].as_str().unwrap();
+    let intent = fixture["bind_intent"].as_str().unwrap();
+    let execution = fixture["started"]["execution"].as_str().unwrap();
+    let base = format!("/fluid/api/magnets/{mid}/perspectives/{topic}");
+
+    // First freeze a real, qualified prior with the object reader available.
+    let first_upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let first = front::start_with(Config {
+        brain: root.clone(), host: "127.0.0.1".into(), port: 0,
+        upstream: first_upstream.local_addr().unwrap(), dist: fixture_dist(), route_table: None,
+        secret: "perspective-prepare-forward-first".into(), drain_limit: Duration::from_secs(2),
+        mars: vec!["no-mars-here".into()], lanes: None, public_origin: None,
+        workspace: root.clone(),
+    }, Arc::new(Brain::open(&root).unwrap())).await.unwrap();
+    let first_address = first.address;
+    let first_serving = tokio::spawn(first.serve());
+    let (mirror, _) = tokio::time::timeout(Duration::from_secs(1), first_upstream.accept())
+        .await.unwrap().unwrap();
+    drop(mirror);
+    let (status, qualified) = post(first_address, &format!("{base}/reconcile"),
+        &serde_json::json!({"brain": fixture["brain"], "op": "forward-prior-qualify",
+            "intent": intent, "execution": execution, "purpose": "display",
+            "declared_context": [fixture["declared"]["ref"].clone(),
+                fixture["object_artifact"].clone()]})).await;
+    assert_eq!(status, 200, "{qualified}");
+    assert_eq!(qualified["status"], "qualified", "{qualified}");
+    let (status, frozen) = post(first_address, &format!("{base}/finalize"),
+        &serde_json::json!({"brain": fixture["brain"], "op": "forward-prior-finalize",
+            "intent": intent, "execution": execution, "answer": fixture["reply"]})).await;
+    assert_eq!(status, 200, "{frozen}");
+    let prior = frozen["answer"]["ref"].as_str().unwrap().to_owned();
+    first_serving.abort();
+    let _ = first_serving.await;
+
+    // A fresh front has no cached extraction and no render bundle. Its reuse reconciliation asks
+    // for the object's read-ahead, cannot perform it, and returns `NotOwned` to the proxy.
+    let missing_dist = root.join("missing-dist");
+    std::fs::create_dir_all(&missing_dist).unwrap();
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let second = front::start_with(Config {
+        brain: root.clone(), host: "127.0.0.1".into(), port: 0,
+        upstream: upstream.local_addr().unwrap(), dist: missing_dist, route_table: None,
+        secret: "perspective-prepare-forward-second".into(), drain_limit: Duration::from_secs(2),
+        mars: vec!["no-mars-here".into()], lanes: None, public_origin: None,
+        workspace: root.clone(),
+    }, Arc::new(Brain::open(&root).unwrap())).await.unwrap();
+    let address = second.address;
+    let serving = tokio::spawn(second.serve());
+    let (mirror, _) = tokio::time::timeout(Duration::from_secs(1), upstream.accept())
+        .await.unwrap().unwrap();
+    drop(mirror);
+
+    let body = serde_json::json!({
+        "brain": fixture["brain"], "op": "prepare-forward-whole-body",
+        "question": fixture["question"], "batches": [fixture["batch"].clone()],
+        "selections": [], "priors": [prior]
+    });
+    let expected = body.to_string();
+    let python = tokio::spawn(async move {
+        let (mut stream, _) = upstream.accept().await.unwrap();
+        let mut heard = Vec::new();
+        let mut chunk = [0; 4096];
+        loop {
+            let got = stream.read(&mut chunk).await.unwrap();
+            assert!(got > 0, "the forwarded request ended before its body");
+            heard.extend_from_slice(&chunk[..got]);
+            let Some(head_end) = heard.windows(4).position(|part| part == b"\r\n\r\n")
+                .map(|at| at + 4) else { continue; };
+            let head = String::from_utf8_lossy(&heard[..head_end]);
+            let length = head.lines().find_map(|line| line.strip_prefix("Content-Length: "))
+                .unwrap().trim().parse::<usize>().unwrap();
+            if heard.len() < head_end + length { continue; }
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"python\":true}")
+                .await.unwrap();
+            return heard[head_end..head_end + length].to_vec();
+        }
+    });
+    let (status, answered) = post(address, &format!("{base}/prepare"), &body).await;
+    assert_eq!(status, 200, "{answered}");
+    assert_eq!(answered, serde_json::json!({"python": true}));
+    assert_eq!(python.await.unwrap(), expected.as_bytes());
+    serving.abort();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn standing_summary_preparation_freezes_its_scoped_context_in_rust() {
     let root = root().with_file_name(format!("perspective-summary-prepare-{}",
@@ -706,4 +811,83 @@ async fn ordinary_perspective_answer_is_frozen_and_read_back_from_rust() {
 
     let read = intent_oracle(&root, mid, topic, intent);
     assert_eq!(read["intent"]["answers"], serde_json::json!([frozen["answer"].clone()]));
+}
+
+/// Python's reconcile over the record as Rust left it, writing nothing
+/// (`perspective_reconcile_oracle.py`): Rust's receipt where the outcome is the same.
+fn reconcile_oracle(root: &Path, mid: &str, topic: &str, body: &Json) -> Json {
+    let exe = std::env::var_os("MENTIS_PARITY_PYTHON").expect("MENTIS_PARITY_PYTHON");
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = std::process::Command::new(exe)
+        .arg(repo.join("crates/mentis-server/tests/support/perspective_reconcile_oracle.py"))
+        .arg(root).arg(mid).arg(topic).arg(body.to_string()).current_dir(&repo)
+        .env("PYTHONPATH", &repo).env("PYTHONDONTWRITEBYTECODE", "1")
+        .env("MENTIS_FLUID_DIST", fixture_dist())
+        .output().unwrap();
+    assert!(read.status.success(), "{}", String::from_utf8_lossy(&read.stderr));
+    serde_json::from_slice(&read.stdout).unwrap()
+}
+
+/// F2 (m3offers' REFUTED #10): a reconcile whose request's asking Turn carries an `object` part
+/// reads that reference ahead of its writer job and answers natively, offering the object's held
+/// artifact exactly as Python's `artifacts.available` does; it used to forward to Python
+/// (`objectref::held_artifact` with nothing read ahead).
+#[tokio::test(flavor = "multi_thread")]
+async fn reconcile_follows_an_object_reference_on_the_asking_turn_as_python_does() {
+    let root = root().with_file_name(format!("perspective-reconcile-object-{}", std::process::id()));
+    let fixture = seed_mode(&root, Some("started-object"));
+    let address = front_with(&root, fixture_dist()).await;
+    let mid = fixture["magnet"].as_str().unwrap();
+    let topic = fixture["ordinary"].as_str().unwrap();
+    let intent = fixture["bind_intent"].as_str().unwrap();
+    let object_artifact = fixture["object_artifact"].as_str().unwrap();
+    let path = format!("/fluid/api/magnets/{mid}/perspectives/{topic}/reconcile");
+    for (n, declared) in [
+        (1, serde_json::json!([fixture["declared"]["ref"].clone()])),
+        (2, serde_json::json!([fixture["declared"]["ref"].clone(), object_artifact])),
+    ] {
+        for execution in [None, Some(fixture["started"]["execution"].clone())] {
+            let mut body = serde_json::json!({"brain": fixture["brain"],
+                "op": format!("reconcile-object-{n}-{}", execution.is_some()),
+                "intent": intent, "purpose": "display", "declared_context": declared});
+            if let Some(execution) = &execution { body["execution"] = execution.clone(); }
+            let (status, rust) = post(address, &path, &body).await;
+            assert_eq!(status, 200, "{rust}");
+            assert_eq!(rust["request"], fixture["started"]["request"]);
+            let offered = rust["available"].as_array().unwrap().iter()
+                .filter_map(|why| why["ref"].as_str()).collect::<Vec<_>>();
+            assert!(offered.contains(&object_artifact), "{rust}");
+            // A reconcile records its receipt, and a recorded grant is what the next one reads
+            // (`source` "recorded-live-grant", as `started_perspective_reconciliation_...`
+            // shows): Python, run after, is compared with Rust's settled second answer.
+            let first_op = body["op"].as_str().unwrap().to_owned();
+            body["op"] = Json::String(format!("{first_op}-again"));
+            let (status, rust) = post(address, &path, &body).await;
+            assert_eq!(status, 200, "{rust}");
+            body["op"] = Json::String(format!("{first_op}-python"));
+            let python = reconcile_oracle(&root, mid, topic, &body);
+            assert!(python.get("would_hold").is_none(),
+                "Python reconciles to another outcome: {python} (Rust: {rust})");
+            assert_eq!(python["receipt"], rust["receipt"]);
+            for field in ["available", "status", "source", "grant", "required_unavailable",
+                "reachable_not_declared", "closure", "errors", "request", "execution", "run"] {
+                assert_eq!(python[field], rust[field], "{field}");
+            }
+        }
+    }
+
+    // Finalize reconciles again inside its own job (`purpose: attach`): the same reference is
+    // read ahead for it, so it answers natively too, and Python reads the answer it froze.
+    let execution = fixture["started"]["execution"].as_str().unwrap();
+    let (status, frozen) = post(address, &format!("/fluid/api/magnets/{mid}/perspectives/{topic}/finalize"),
+        &serde_json::json!({"brain": fixture["brain"], "op": "finalize-object-1",
+            "intent": intent, "execution": execution, "answer": fixture["reply"]})).await;
+    assert_eq!(status, 200, "{frozen}");
+    let offered = frozen["receipt"]["available"].as_array().unwrap().iter()
+        .filter_map(|why| why["ref"].as_str()).collect::<Vec<_>>();
+    assert!(offered.contains(&object_artifact), "{frozen}");
+    let read = intent_oracle(&root, mid, topic, intent);
+    let answers = if frozen["answer"].is_null() { serde_json::json!([]) }
+        else { serde_json::json!([frozen["answer"].clone()]) };
+    assert_eq!(read["intent"]["answers"], answers);
 }

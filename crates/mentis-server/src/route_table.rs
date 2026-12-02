@@ -465,6 +465,14 @@ mod tests {
                 handler: "record-only-post"
             }
         );
+        for (path, handler) in [
+            ("/api/worker", "worker"),
+            ("/api/worker/session", "worker-session"),
+            ("/api/worker/session/end", "worker-session-end"),
+            ("/api/detached/resume/report", "detached-report"),
+        ] {
+            assert_eq!(t.decide("POST", path), Decision::Rust { handler }, "{path}");
+        }
         for (method, path, handler) in [
             ("POST", "/api/sources/plan", "source-plan"),
             ("POST", "/api/sources/bind", "source-bind"),

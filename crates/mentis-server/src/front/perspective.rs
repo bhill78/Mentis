@@ -375,6 +375,7 @@ fn operation(
     tx: &mut Txn<'_>, root: &Path, at: f64, actor: &str, conversation: &str,
     mid: &str, topic_id: Option<&str>, asked: &Asked, body: &Json,
     live_grant: Option<&crate::artifacts::Grant>,
+    objects: Option<&crate::objectref::Readings>,
 ) -> Result<Json, WriteError> {
     let reason = body.get("reason").cloned().unwrap_or(Json::Null);
     let brain = body.get("brain").and_then(Json::as_str).unwrap_or("");
@@ -440,13 +441,13 @@ fn operation(
             topic(tx, conversation, mid, topic_id)?;
             match other {
                 Asked::Prepare => super::perspective_grounded::prepare(
-                    tx, root, at, actor, conversation, mid, topic_id, body),
+                    tx, root, at, actor, conversation, mid, topic_id, body, objects),
                 Asked::Bind => super::perspective_grounded::bind(
                     tx, root, at, actor, conversation, mid, topic_id, body),
                 Asked::Reconcile => super::perspective_grounded::reconcile(
-                    tx, root, at, actor, conversation, mid, topic_id, body, live_grant),
+                    tx, root, at, actor, conversation, mid, topic_id, body, live_grant, objects),
                 Asked::Finalize => super::perspective_grounded::finalize(
-                    tx, root, at, actor, conversation, mid, topic_id, body, live_grant),
+                    tx, root, at, actor, conversation, mid, topic_id, body, live_grant, objects),
                 Asked::Answer => super::perspective_grounded::direct_answer(
                     tx, root, at, actor, conversation, mid, topic_id, body),
                 Asked::Question => {
@@ -697,43 +698,83 @@ pub async fn post(
     let op = format!("perspective:{}", body.get("op").and_then(Json::as_str).unwrap());
     let root = shared.mirror.brain().to_path_buf();
     let at = now();
-    let defer_drain = matches!(asked, Asked::Reconcile | Asked::Finalize | Asked::Answer);
+    // A prepare may reconcile a prior answer for reuse, and that nested read can still belong to
+    // Python. Keep its body beside the other verbs that can return `NotOwned` after validation.
+    let defer_drain = matches!(asked,
+        Asked::Prepare | Asked::Reconcile | Asked::Finalize | Asked::Answer);
     if !defer_drain { buffer.drain(..length); *still_unread = false; }
-    let result = writer.run(move |tx| {
-        let actor = one_text(tx, OWNER, &[])?.ok_or_else(|| WriteError::Refused { detail: "this record names no owner".into() })?;
-        if one_text(tx, NODE_KIND, &[Param::Text(&conversation)])?.as_deref() != Some("conversation") {
-            return Err(WriteError::Refused { detail: "Open the Magnet's own Conversation before creating a Perspective".into() });
-        }
-        let mut prior = None;
-        tx.query(PRIOR_KEY, &[Param::Text(&actor), Param::Text(&op)], &mut |row| {
-            let id = text_col(row, 0).unwrap_or_default();
-            let detail = text_col(row, 1).and_then(|raw| serde_json::from_str::<Json>(&raw).ok()).unwrap_or(Json::Null);
-            prior = Some((id, detail)); Ok(Flow::Stop)
-        })?;
-        if let Some((first, detail)) = prior {
-            if detail.get("digest").and_then(Json::as_str) != Some(&wanted) {
-                return Err(WriteError::Refused { detail: format!("this operation key was already used for a different request; nothing was written. A new occurrence uses a new key ({first})") });
+    // F2: a job whose reconcile reaches an object reference on a request's asking Turn ends asking
+    // for it (`NEEDS_OBJECTS`, nothing written); the engine reads that request's references here,
+    // outside any job (as the door's read_artifact does), and the job runs again with them. An
+    // exact address names an immutable version, so a reading holds in the next job. Bounded: two
+    // reads at most (a prepare's reuse may reach a second request); still asking after that, or a
+    // read that fails, forwards as before. A request with no object part costs nothing here.
+    let mut objects: Option<crate::objectref::Readings> = None;
+    let mut reads = 0;
+    let result = loop {
+        let (conversation, mid, topic_id, asked, body) =
+            (conversation.clone(), mid.clone(), topic_id.clone(), asked.clone(), body.clone());
+        let (live_grant, op, wanted, root, given) =
+            (live_grant.clone(), op.clone(), wanted.clone(), root.clone(), objects.clone());
+        let result = writer.run(move |tx| {
+            let actor = one_text(tx, OWNER, &[])?.ok_or_else(|| WriteError::Refused { detail: "this record names no owner".into() })?;
+            if one_text(tx, NODE_KIND, &[Param::Text(&conversation)])?.as_deref() != Some("conversation") {
+                return Err(WriteError::Refused { detail: "Open the Magnet's own Conversation before creating a Perspective".into() });
             }
-            let mut replay = detail.get("result").and_then(Json::as_object).cloned().unwrap_or_default();
-            replay.insert("replayed".into(), Json::Bool(true));
-            return Ok(Json::Object(replay));
+            let mut prior = None;
+            tx.query(PRIOR_KEY, &[Param::Text(&actor), Param::Text(&op)], &mut |row| {
+                let id = text_col(row, 0).unwrap_or_default();
+                let detail = text_col(row, 1).and_then(|raw| serde_json::from_str::<Json>(&raw).ok()).unwrap_or(Json::Null);
+                prior = Some((id, detail)); Ok(Flow::Stop)
+            })?;
+            if let Some((first, detail)) = prior {
+                if detail.get("digest").and_then(Json::as_str) != Some(&wanted) {
+                    return Err(WriteError::Refused { detail: format!("this operation key was already used for a different request; nothing was written. A new occurrence uses a new key ({first})") });
+                }
+                let mut replay = detail.get("result").and_then(Json::as_object).cloned().unwrap_or_default();
+                replay.insert("replayed".into(), Json::Bool(true));
+                return Ok(Json::Object(replay));
+            }
+            if let Asked::Create { parent: Some(parent) } = &asked { topic(tx, &conversation, &mid, parent)?; }
+            let mut out = operation(tx, &root, at, &actor, &conversation, &mid,
+                topic_id.as_deref(), &asked, &body, live_grant.as_ref(), given.as_ref())?;
+            out.as_object_mut().unwrap().insert("brain".into(), body.get("brain").cloned().unwrap());
+            let about = out.as_object().unwrap().values().filter_map(|value| value.as_str())
+                .filter(|value| value.starts_with("ent-")).take(8).map(Py::str).collect();
+            tx.append_act(&ActRecord {
+                id: super::door::new_id("opr"), at, actor, act: KEYED.into(),
+                about: Some(Py::List(about)), detail: Some(pyjson::dict([
+                    ("op", Py::str(&op)), ("digest", Py::str(&wanted)),
+                    ("result", json_py(&out).map_err(|detail| WriteError::Unsure { detail })?),
+                ])), ..ActRecord::default()
+            })?;
+            Ok(out)
+        });
+        let needed = match &result {
+            Err(WriteError::Unsure { detail }) if reads < 2 =>
+                detail.strip_prefix(super::perspective_grounded::NEEDS_OBJECTS).map(str::to_owned),
+            _ => None,
+        };
+        let Some(request) = needed else { break result; };
+        reads += 1;
+        let context = shared.context.clone();
+        let brain_root = shared.mirror.brain().to_path_buf();
+        let read = tokio::task::spawn_blocking(move || {
+            let engine = crate::objectref::Engine {
+                window: &context.window,
+                record: &*context.record,
+                class: ReadClass::Foreground,
+            };
+            crate::objectref::read_reach(&engine, &brain_root, &request)
+        }).await;
+        match read {
+            Ok(Ok(found)) => objects.get_or_insert_with(Default::default).extend(found),
+            _ => break result,
         }
-        if let Asked::Create { parent: Some(parent) } = &asked { topic(tx, &conversation, &mid, parent)?; }
-        let mut out = operation(tx, &root, at, &actor, &conversation, &mid,
-            topic_id.as_deref(), &asked, &body, live_grant.as_ref())?;
-        out.as_object_mut().unwrap().insert("brain".into(), body.get("brain").cloned().unwrap());
-        let about = out.as_object().unwrap().values().filter_map(|value| value.as_str())
-            .filter(|value| value.starts_with("ent-")).take(8).map(Py::str).collect();
-        tx.append_act(&ActRecord {
-            id: super::door::new_id("opr"), at, actor, act: KEYED.into(),
-            about: Some(Py::List(about)), detail: Some(pyjson::dict([
-                ("op", Py::str(&op)), ("digest", Py::str(&wanted)),
-                ("result", json_py(&out).map_err(|detail| WriteError::Unsure { detail })?),
-            ])), ..ActRecord::default()
-        })?;
-        Ok(out)
-    });
+    };
     match result {
+        Err(WriteError::Unsure { detail })
+            if detail.starts_with(super::perspective_grounded::NEEDS_OBJECTS) => Ended::NotOwned,
         Err(WriteError::Unsure { detail }) if detail == super::perspective_grounded::NOT_OWNED => Ended::NotOwned,
         Ok(value) => {
             if defer_drain { buffer.drain(..length); *still_unread = false; }

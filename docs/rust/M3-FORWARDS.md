@@ -10,7 +10,7 @@ Generated from the code at `8da0f450` by `builders\fwdclass.py` and hand-audited
 | **Mandatory core dependency (`M`)** | Make native (migration work). **Closed: 0 sites remain.** Every site in the original 32-site list and every newly discovered/added mandatory site is either ported natively (with Python-oracle parity) or reclassified below with writer/caller proof. | 0 |
 | **Internal Rust two-pass signal (`I`)** | Not a Python forward: `delegate.rs:1626,1651` (`crate::turns::NEEDS_OFFERS`) uses `fwd()` solely to roll back the first writer job so `front/door.rs:1037-1043` fetches `shared.mars.offers().await` and retries natively. | 2 |
 | **Optional capability** | Stays Python behind the capability host (`capability_host.rs`, `MENTIS_CAPABILITY_HOST`) with a tested "unavailable" answer, never a 5xx or silent forward. **No `fwd(` site is in this class**: source ops, `pdf-text`, `source-web-survey`/`source-web-check` already answer "unavailable" without the host (M3-REMAINING rows `read_source`, `search_sources`, `write_source`). | 0 |
-| **Compatibility path (`C` / `G` / `R` / `O`)** | Keep until cutover is verified (no-Python acceptance at the final head AND TEST forward counters zero for that path), then retire, with the `X-Mentis-Native-Grant` bridge (`front/forward.rs:21`). Sub-kinds: input shape (`C`, including audited unreachable/defensive guards), grant bridge (`G`), refusal words (`R`), obsolete candidate (`O`). | 1206 |
+| **Compatibility path (`C` / `G` / `R` / `O`)** | Keep until cutover is verified (no-Python acceptance at the final head AND TEST forward counters zero for that path), then retire, with the `X-Mentis-Native-Grant` bridge (`front/forward.rs:21`). Sub-kinds: input shape (`C`, including audited unreachable/defensive guards), grant bridge (`G`), refusal words (`R`), obsolete candidate (`O`). | 1207 |
 | **Pass-through (`U`)** | Propagates the reason string from an originating guard (inherits that guard's class). | 19 |
 | **Obsolete (proved)** | Remove only with a test showing nothing reaches it. Unreachable product paths below stay compatibility guards until post-cutover retirement so parity/regression tests continue to pass. | 0 removed |
 
@@ -39,7 +39,7 @@ Every route-level mandatory item named in the `278306b7` inventory is now native
 | 7 | `ops/views.rs:1587` | a thread with more than 512 Turns | **Gone (native)** | `264be0dc` |
 | 8 | `agent_post_decided.rs:554` | a retry of a managed request that may not be carried | **Gone (native)** | `05b488dc` |
 | 9 | `agent_post_decided.rs:641` | a retry of a request with no Turn | **Gone (native)** | `05b488dc` |
-| 10 | `artifacts.rs:1495` (moved to `objectref.rs:695`, plus `objectref.rs:348`) | an object reference on an asking Turn | **Ported + Reclassified (`C`, internal guard)** | `faf1738d` (`objectref::prepare`/`read_reach`) + `4e7322ca` (m3close: wired `read_reach` into `front/door.rs::turn_answer` for `respond`/`delegate` and `workspace_answer`; `front/post.rs` & `front/door.rs` pre-read `exact`). Unreachable from any product route. |
+| 10 | `artifacts.rs:1495` (moved to `objectref.rs:695`, plus `objectref.rs:348`) | an object reference on an asking Turn | **Ported + Reclassified (`C`, internal guard)** | `faf1738d` (`objectref::prepare`/`read_reach`) + `4e7322ca` (m3close: wired `read_reach` into `front/door.rs::turn_answer` for `respond`/`delegate` and `workspace_answer`; `front/post.rs` & `front/door.rs` pre-read `exact`). Was refuted by m3offers' verification (F2, 12-02): `POST /fluid/api/magnets/<mid>/perspectives/<topic>/reconcile` reached it through `perspective_grounded::reconcile` -> `artifacts::available_json` with nothing read ahead and forwarded (counted as compat). Fixed in m5obj `ed51019e` + `f60316b3`: a Perspective job whose reconcile (direct, a prepare's reuse of a prior answer, or a finalize's attach check) meets an object reference it was not given ends with `NEEDS_OBJECTS` naming the request (nothing written); the route reads that request's references with `objectref::read_reach` outside any job and runs the job again with them as `rec.objects` (at most two reads, then it forwards as before); oracle case `magnet_perspective_front::reconcile_follows_an_object_reference_on_the_asking_turn_as_python_does` (Python's reconcile, run without writing, answers Rust's own receipt; the object's held artifact is offered on both; a finalize on the same request answers natively and Python reads its answer). Every remaining caller of `artifacts::available` now sets `rec.objects` first (dispatch/admission, door `read_artifact`/`workspace_objects`, turns, `objectref::told`, the reconcile), so it is unreachable from a product route again: an internal guard (a reading missing for a request the job reaches only if the record changed between read and job). |
 | 11 | `artifacts.rs:1704` (now `artifacts.rs:1800`) | governing material that draws on held artifacts | **Reclassified (`G`, grant bridge)** | `drawn_on_by_governed` is native at `artifacts.rs:1787-1791`. Line 1800 runs only when `grant.delivered.is_none()` (legacy Python mirror push). Every current grant writer sets `delivered: Some(...)`: `mentis/mirror.py:82-88`, `front/native_grants.rs:86,161`. Covered by `tests/artifacts.rs:463-464`. |
 | 12 | `artifacts.rs:2501` (now `artifacts.rs:2621`) | deleted material, which a Quick Ask's banner notes | **Reclassified (`C`, retired Quick Ask scope)** | Only reached under `scope == "transient-read"` (`TRANSIENT_SCOPE`). Quick Ask (`Foundation.answer_once`) was removed in `9ec81cff`; no writer mints `transient-read` (`mentis/web/dispatch.py:3359,3474,3630`, `front/native_grants.rs`), and `take_deleted_served` has 0 callers. Covered by `tests/artifacts.rs:467`. |
 | 13 | `artifacts.rs:2518` (now `artifacts.rs:2638`) | deleted material, which a Quick Ask's banner notes | **Reclassified (`C`, retired Quick Ask scope)** | Same proof as #12 (`9ec81cff`, no product mint of `transient-read`). |
@@ -72,6 +72,7 @@ Every route-level mandatory item named in the `278306b7` inventory is now native
 | `ops/turn_parts.rs:681` | a reply chain deeper than 512 Turns | **Gone (native)** | `70e71f36` (m3close: unbounded `thread_root_of` with `HashSet` cycle detection) |
 | `message_context.rs:264` | a managed context Python raises on past `accepted` | **Gone (native)** | `8da0f450` (m3close: `fluid_commands::address` and `resume_intake::one` use `accepted_or_raised`, answering 400 `{error, kind}` per `commands.py:2824`; `accepted` wrapper removed) |
 | `resume_intake.rs:349` | resuming a request with no Turn | **Reclassified (`C`, unreachable by product)** | Every writer of `assignment-unresolved` (`mentis/conversation/posting.py:1149`, `agent_post.rs:2116`) records it inside `ask_mentis` with a freshly created Turn id (`turn` always non-empty). On a synthetic turnless `assignment-unresolved` row, Python itself raises `IndexError` at `mentis/web/__init__.py:1542` (`cv._c.read([None])[0]`). |
+| `session_grant.rs:565` (at `8da0f450`) | a default Participant Python creates | **Corrected: Gone (native)** | Final no-Python acceptance found this was a mandatory fresh-Brain dependency, not grant compatibility. The session writer now creates and establishes Python's exact `@<Runtime>-CLI-<HOST>` Participant on first use, in the same transaction as the session start; fresh-Brain rows and answer are byte-for-byte parity tested. Former aliases and malformed Brains remain explicit `G` compatibility guards. |
 
 ## What still needs Python after `m3close`
 
@@ -87,14 +88,14 @@ Every route-level mandatory item named in the `278306b7` inventory is now native
 
 ---
 
-fwd( sites in mentis-server: 786; python_says( sites in mentis-ops (the read side): 441; Door::Forward sites: 53
+fwd( sites in mentis-server: 787; python_says( sites in mentis-ops (the read side): 441; Door::Forward sites: 53
 
 | Class | fwd( sites |
 |---|---|
 | mandatory core dependency (make native) | 0 |
 | internal Rust two-pass signal (`NEEDS_OFFERS`, not a Python forward) | 2 |
 | compatibility: input shape (incl. audited unreachable/defensive guards) | 1131 |
-| compatibility: grant bridge (retire with X-Mentis-Native-Grant) | 55 |
+| compatibility: grant bridge (retire with X-Mentis-Native-Grant) | 56 |
 | compatibility: refusal words | 11 |
 | compatibility, obsolete candidate | 9 |
 | pass-through (class of the originating guard) | 19 |
@@ -120,7 +121,7 @@ fwd( sites in mentis-server: 786; python_says( sites in mentis-ops (the read sid
 | outcomes.rs | 25 | 0 | 0 | 22 | 2 | 0 | 0 | 1 |
 | ops/governance/ladder.rs | 24 | 0 | 0 | 24 | 0 | 0 | 0 | 0 |
 | ops/render_report.rs | 21 | 0 | 0 | 18 | 0 | 0 | 0 | 3 |
-| session_grant.rs | 21 | 0 | 0 | 0 | 20 | 0 | 0 | 1 |
+| session_grant.rs | 22 | 0 | 0 | 0 | 21 | 0 | 0 | 1 |
 | session_work.rs | 20 | 0 | 0 | 0 | 20 | 0 | 0 | 0 |
 | fluid_commands.rs | 16 | 0 | 0 | 15 | 0 | 0 | 0 | 1 |
 | ops/object_reads.rs | 16 | 0 | 0 | 16 | 0 | 0 | 0 | 0 |
@@ -1284,13 +1285,14 @@ None (0 sites).
 | session_grant.rs:532 | G | a default with a runtime declared |
 | session_grant.rs:535 | G | a default with a designation |
 | session_grant.rs:538 | G | a default carrying somebody else's work |
-| session_grant.rs:557 | G | a Participant alias outside ASCII |
-| session_grant.rs:565 | G | a default Participant Python creates |
-| session_grant.rs:570 | G | the owner's Participant as a default |
-| session_grant.rs:576 | G | an alias the owner must rename |
-| session_grant.rs:600 | G | a renewal Python refuses |
-| session_grant.rs:612 | G | a hostname this can't read |
-| session_grant.rs:657 | U | why |
+| session_grant.rs:563 | G | a Participant alias outside ASCII |
+| session_grant.rs:575 | G | a former default Participant alias |
+| session_grant.rs:578 | G | a Brain without the Participant Kind |
+| session_grant.rs:618 | G | the owner's Participant as a default |
+| session_grant.rs:624 | G | an alias the owner must rename |
+| session_grant.rs:648 | G | a renewal Python refuses |
+| session_grant.rs:660 | G | a hostname this can't read |
+| session_grant.rs:705 | U | why |
 | session_work.rs:240 | G | a version line with a superseded link (history's own walk) |
 | session_work.rs:264 | G | record_request outside a hand-started session |
 | session_work.rs:305 | G | an authorization naming no request |
