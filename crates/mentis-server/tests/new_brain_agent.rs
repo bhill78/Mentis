@@ -132,6 +132,7 @@ async fn a_brain_made_without_python_takes_an_agent_and_runs_what_it_is_asked() 
     // This integration-test binary contains one test, so its launch setting cannot race another.
     unsafe { std::env::set_var("MENTIS_DISPATCH", "rust") };
     unsafe { std::env::set_var("MENTIS_RUST_WRITES", mentis_install::runtime::CORE_WRITES) };
+    unsafe { std::env::set_var("MENTIS_TAIL_DIR", &dir) };
     let running = front::start_with(
         Config {
             brain: root.clone(),
@@ -183,7 +184,12 @@ async fn a_brain_made_without_python_takes_an_agent_and_runs_what_it_is_asked() 
         Some(grant),
     )
     .await;
-    assert_eq!(status, 200, "{contributed}");
+    assert_eq!(
+        status,
+        200,
+        "{contributed}; trace: {}",
+        std::fs::read_to_string(dir.join("trace.jsonl")).unwrap_or_default()
+    );
     let (status, ended) = send(
         address,
         "POST",
