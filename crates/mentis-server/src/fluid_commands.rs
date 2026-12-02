@@ -1382,9 +1382,10 @@ fn address_post(
     // own words, and the refusal is audited (the act is kept: `accepted` records it before it raises); only its owner may address it.
     let managed = match crate::message_context::accepted(rec, None, Some(tid))? {
         crate::message_context::Accepted::Refused(refused) => {
-            crate::turns::act(
+            crate::turns::act_at(
                 rec,
-                world,
+                world.now,
+                &mut *world.new_id,
                 &refused.actor,
                 crate::message_context::AUDIT,
                 refused.conversation.as_deref(),
