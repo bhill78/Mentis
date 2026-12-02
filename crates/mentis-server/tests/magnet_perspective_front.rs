@@ -775,4 +775,19 @@ async fn reconcile_follows_an_object_reference_on_the_asking_turn_as_python_does
             }
         }
     }
+
+    // Finalize reconciles again inside its own job (`purpose: attach`): the same reference is
+    // read ahead for it, so it answers natively too, and Python reads the answer it froze.
+    let execution = fixture["started"]["execution"].as_str().unwrap();
+    let (status, frozen) = post(address, &format!("/fluid/api/magnets/{mid}/perspectives/{topic}/finalize"),
+        &serde_json::json!({"brain": fixture["brain"], "op": "finalize-object-1",
+            "intent": intent, "execution": execution, "answer": fixture["reply"]})).await;
+    assert_eq!(status, 200, "{frozen}");
+    let offered = frozen["receipt"]["available"].as_array().unwrap().iter()
+        .filter_map(|why| why["ref"].as_str()).collect::<Vec<_>>();
+    assert!(offered.contains(&object_artifact), "{frozen}");
+    let read = intent_oracle(&root, mid, topic, intent);
+    let answers = if frozen["answer"].is_null() { serde_json::json!([]) }
+        else { serde_json::json!([frozen["answer"].clone()]) };
+    assert_eq!(read["intent"]["answers"], answers);
 }

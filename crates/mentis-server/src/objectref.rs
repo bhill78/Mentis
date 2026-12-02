@@ -685,6 +685,11 @@ pub fn prepare(
     Ok(Prepared { refs, readings })
 }
 
+/// Why [`held_artifact`] forwards when the part's address was not read ahead: a caller that can
+/// read ahead outside its job (the Perspective routes) recognises it and does so.
+pub(crate) const NOT_READ_AHEAD: &str =
+    "an object reference on an asking Turn whose address was not read ahead";
+
 /// The held artifact a part names, as the engine read it ahead (`_one`'s `artifact` where it
 /// resolves). A part whose address was not read ahead forwards.
 pub(crate) fn held_artifact(readings: Option<&Readings>, part: &Py) -> R<Option<String>> {
@@ -692,7 +697,7 @@ pub(crate) fn held_artifact(readings: Option<&Readings>, part: &Py) -> R<Option<
         return Ok(None);
     };
     let Some(reached) = readings.and_then(|all| all.get(&exact)) else {
-        return fwd("an object reference on an asking Turn whose address was not read ahead");
+        return fwd(NOT_READ_AHEAD);
     };
     let Reached::Read(seen) = reached else {
         return Ok(None);
