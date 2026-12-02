@@ -579,6 +579,12 @@ fn steps(ids: &Value) -> Vec<Value> {
         (&organising, json!({"kind": "discipline", "body": {"name": "n", "text": "x", "tools": ["git"]}, "op_key": "rmf10"})),
         (&organising, json!({"kind": "discipline", "body": {"name": "n", "text": "x", "tools": [], "bogus": 1}, "op_key": "rmf11"})),
         (&organising, json!({"kind": "lesson", "body": {"text": "x", "name": "extra"}, "basis": [lesson.clone()], "op_key": "rmf12"})),
+        (&organising, json!({"kind": "discipline", "body": {"name": "n", "text": "x", "requires": "resume"}, "op_key": "cap1"})),
+        (&organising, json!({"kind": "discipline", "body": {"name": "n", "text": "x", "requires": ["resume", 5]}, "op_key": "cap2"})),
+        (&organising, json!({"kind": "discipline", "body": {"name": "n", "text": "x", "requires": ["git", "resume", "nope"]}, "op_key": "cap3"})),
+        (&organising, json!({"kind": "discipline", "body": {"name": "n", "text": "x", "requires": ["resume", "discover"]}, "op_key": "cap4"})),
+        (&organising, json!({"kind": "discipline", "body": {"name": "n", "text": "x", "requires": []}, "op_key": "cap5"})),
+        (&organising, json!({"kind": "discipline", "body": {"name": "n", "text": "x", "requires": 7}, "op_key": "cap6"})),
         (&organising, json!({"of": "ent-ffffffffffff", "body": {"text": "n"}, "because": "x", "op_key": "ird1"})),
         (&organising, json!({"of": lesson, "body": {"text": "n"}, "because": " ", "op_key": "ird2"})),
         (&organising, json!({"of": lesson, "body": {}, "because": "x", "op_key": "ird3"})),
@@ -3476,9 +3482,6 @@ fn what_rust_forwards_it_leaves_unwritten() {
     // `record_material`: richer bodies, contextual outcomes and byte-range citations remain
     // Python's until their validators and artifact checks move together.
     for args in [
-        // A Capability input the body carries is Python's (the runtime vocabulary).
-        json!({"kind": "discipline", "body": {"name": "n", "text": "x", "requires": ["git"]},
-               "op_key": "im1"}),
         json!({"kind": "lesson", "body": {"text": "x"},
                "basis": ["adm-000000000001@0123456789ab[0:1]"], "op_key": "im3"}),
     ] {

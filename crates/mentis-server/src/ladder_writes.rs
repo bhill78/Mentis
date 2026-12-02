@@ -375,9 +375,43 @@ fn form_refusal(form: &[(String, Py)], body: &Py) -> R<Option<FormSaid>> {
         Some(Py::List(items)) if items.is_empty() => None,
         Some(value) => Some(value),
     };
+    // `capability_refusal` runs first, over every `capabilities` field, against `types.Capability`'s
+    // values (`mentis_ops::capabilities::NAMES`, held to `api.capability_names()` by agent_reads).
+    for (name, declaration) in form {
+        if declaration.get("input").and_then(Py::as_str) != Some("capabilities") {
+            continue;
+        }
+        let said = match body.get(name) {
+            None | Some(Py::None) => continue,
+            Some(Py::Str(text)) if text.is_empty() => continue,
+            Some(value) => value,
+        };
+        let names: Option<Vec<&str>> = match said {
+            Py::List(items) => items.iter().map(Py::as_str).collect(),
+            _ => None,
+        };
+        let Some(names) = names else {
+            return Ok(Some(FormSaid::Words(format!("`{name}` is a list of capability names"))));
+        };
+        let unknown: Vec<&str> = names
+            .into_iter()
+            .filter(|x| !mentis_ops::capabilities::NAMES.contains(x))
+            .collect();
+        if !unknown.is_empty() {
+            let spell = |items: &[&str]| -> R<String> {
+                let parts = items.iter().map(|x| crate::artifacts::repr(x)).collect::<R<Vec<_>>>()?;
+                Ok(format!("[{}]", parts.join(", ")))
+            };
+            return Ok(Some(FormSaid::Words(format!(
+                "{} name no capability any runtime can declare, so nothing could ever satisfy them. Known: {}",
+                spell(&unknown)?,
+                spell(&mentis_ops::capabilities::NAMES)?
+            ))));
+        }
+    }
     for (name, declaration) in form {
         let input = declaration.get("input").and_then(Py::as_str);
-        if matches!(input, Some("capabilities" | "participant" | "persona" | "activities"))
+        if matches!(input, Some("participant" | "persona" | "activities"))
             && carried(name).is_some()
         {
             return Ok(Some(FormSaid::Python));
