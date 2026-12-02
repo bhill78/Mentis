@@ -703,6 +703,39 @@ fn response_set(
     Ok(())
 }
 
+/// `_fillable` of a Turn, or `None` for one with neither a block nor a response set.
+fn fillable_of(
+    reference: &str,
+    deleted: bool,
+    record: &dyn RecordReader,
+    window: &Window,
+) -> Result<Option<Stored>, Forward> {
+    use crate::fillable::{Said, fillable};
+    let mut scope = record
+        .read_scope(ReadClass::Agent)
+        .map_err(OpError::from)?;
+    let stale = |e: mentis_ops::fill::Stop| match Said::from(e) {
+        Said::Op(error) => Forward::from(error),
+        Said::Python => Forward::Case,
+    };
+    let Some(now) = mentis_ops::fill::reading(scope.as_mut(), reference).map_err(stale)? else {
+        return Err(Forward::Case);
+    };
+    let Some(body) = mentis_ops::pyjson::loads(&now.body_json) else {
+        return Err(Forward::Case);
+    };
+    let parts = match body.get("parts") {
+        Some(p) if p.truthy() => p.clone(),
+        _ => Py::List(Vec::new()),
+    };
+    match fillable(scope.as_mut(), record, window, reference, &parts, deleted) {
+        Ok(Some(py)) => Ok(Some(stored_py(&py)?)),
+        Ok(None) => Ok(None),
+        Err(Said::Python) => Err(Forward::Case),
+        Err(Said::Op(error)) => Err(error.into()),
+    }
+}
+
 fn stored_py(value: &Py) -> Result<Stored, Forward> {
     Stored::parse(&value.dumps()).ok_or(Forward::Case)
 }
@@ -767,6 +800,43 @@ fn resolve(
             }
             // The fact the sentence below is chosen by. Python has no such key.
             "knowing" => {}
+            "anchor_wanted" => {
+                let Shape::Turn {
+                    anchor_wanted: Some(aid),
+                    ..
+                } = &row.shape
+                else {
+                    return Err(Forward::Case);
+                };
+                let mut scope = record
+                    .read_scope(ReadClass::Agent)
+                    .map_err(OpError::from)?;
+                let Some(Py::Dict(fields)) =
+                    mentis_ops::annotations::anchor_view(scope.as_mut(), aid)?
+                else {
+                    return Err(Forward::Case);
+                };
+                let mut anchored = Dict::new();
+                anchored.say("from", reference);
+                for (key, value) in &fields {
+                    anchored.put(key, stored_py(value)?);
+                }
+                out.put("anchored", Stored::of(&anchored.0));
+            }
+            "fill" => {
+                let Shape::Turn {
+                    fill_wanted: Some(deleted),
+                    ..
+                } = &row.shape
+                else {
+                    return Err(Forward::Case);
+                };
+                let deleted = *deleted;
+                let window = window.ok_or(Forward::Case)?;
+                if let Some(fillable) = fillable_of(reference, deleted, record, window)? {
+                    out.put("fillable", fillable);
+                }
+            }
             "decision_forms" => {
                 let Shape::Turn { decision_forms, .. } = &row.shape else {
                     return Err(Forward::Case);

@@ -145,6 +145,14 @@ pub enum Shape {
         author_alias: Option<String>,
         addressed_to: Vec<Named>,
         references: Vec<Reference>,
+        /// The Anchor the Turn's first anchor part names (`anchors.route_back`): the door reads
+        /// the anchor's view and says it as `anchored`.
+        #[serde(rename = "anchor_wanted", skip_serializing_if = "Option::is_none")]
+        anchor_wanted: Option<String>,
+        /// Present where the post may hold a fillable block or a response set (`_fillable`): whether
+        /// it was deleted. The door computes what the key stands for and says it as `fillable`.
+        #[serde(rename = "fill", skip_serializing_if = "Option::is_none")]
+        fill_wanted: Option<bool>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         decision_forms: Vec<Form>,
         /// The post this one replies to (`threads.replies_to_of`).
@@ -592,9 +600,21 @@ fn a_turn(
 ) -> Result<Shape, OpError> {
     let body = Object::exactly(&reading.body_json)?;
     let parts = parts_of(&body)?;
+    let mut anchor_wanted: Option<String> = None;
     for part in &parts {
         if part.says("type", "anchor")? {
-            return Err(forward("a Turn holding an anchor part"));
+            // `route_back` reads the first one; a deleted line, or a ref that isn't a name, is
+            // Python's to word.
+            if reading.deleted.is_some() {
+                return Err(forward("a deleted Turn holding an anchor part"));
+            }
+            match part.get("ref").map(|r| r.string()).transpose()? {
+                Some(Some(name)) if !name.is_empty() => {
+                    anchor_wanted = Some(name);
+                    break;
+                }
+                _ => return Err(forward("an anchor part naming no anchor")),
+            }
         }
     }
 
@@ -606,10 +626,8 @@ fn a_turn(
         has_sets = true;
         Ok(Flow::Stop)
     })?;
-    if has_sets {
-        return Err(forward("a Turn with a response set: the render engine"));
-    }
-    if reading.deleted.is_none() {
+    let mut fill_wanted = has_sets.then_some(reading.deleted.is_some());
+    if reading.deleted.is_none() && !has_sets {
         for part in &parts {
             if part.says("type", "text")? {
                 let words = match part.get("text") {
@@ -621,7 +639,8 @@ fn a_turn(
                     },
                 };
                 if words.is_some_and(|words| might_hold_a_block(&words)) {
-                    return Err(forward("a Turn with a fillable block: the render engine"));
+                    fill_wanted = Some(false);
+                    break;
                 }
             }
         }
@@ -718,6 +737,8 @@ fn a_turn(
         author_alias,
         addressed_to,
         references,
+        anchor_wanted,
+        fill_wanted,
         decision_forms,
         replies_to,
         replies,
