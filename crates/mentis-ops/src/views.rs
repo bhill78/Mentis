@@ -1533,7 +1533,7 @@ impl ReadOp for ThreadView<'_> {
 /// forms, returns, filings, anchors, parts and, in detail, its versions and inspector.
 const MOST_TURN_STATEMENTS: u32 = 600;
 
-/// The most Turns one thread is read with; a longer one forwards. Its cost is the thread's own.
+/// The Turns a thread's statement budget is sized for (a test bound, never a limit at run time).
 const MOST_THREAD: usize = 512;
 
 /// The thread route, where its refusals are answers.
@@ -1586,9 +1586,6 @@ fn thread_of(
         .map(String::as_str)
         .filter(|turn| thread_root(turn, &chain, &order) == root)
         .collect();
-    if members.len() > MOST_THREAD {
-        return Err(python_says("a thread with more than 512 Turns"));
-    }
     let mut views: HashMap<String, Py> = HashMap::new();
     let shown_here: Vec<String> = members.iter().map(|turn| (*turn).to_owned()).collect();
     let numbers: HashMap<String, i64> = turns
