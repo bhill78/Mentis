@@ -341,6 +341,11 @@ fn fullmatch(pattern: Pattern, text: &str) -> bool {
     }
 }
 
+/// `MAGNET_ID.fullmatch(text)`.
+pub fn is_magnet_id(text: &str) -> bool {
+    fullmatch(Pattern::MagnetId, text)
+}
+
 /// `_checks._match`.
 fn matched<'a>(pattern: Pattern, value: &'a Py, at: &str) -> Got<&'a str> {
     match value {
@@ -1093,7 +1098,7 @@ fn facet(name: &str, value: &Py, at: &str) -> Got<Py> {
 }
 
 /// An integer `json.loads` would have refused to read: Python never got this far.
-fn holds_an_unreadable_int(value: &Py) -> bool {
+pub fn holds_an_unreadable_int(value: &Py) -> bool {
     match value {
         Py::Int(digits) => digits.trim_start_matches('-').len() > INT_DIGITS_MOST,
         Py::List(items) => items.iter().any(holds_an_unreadable_int),

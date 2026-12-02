@@ -53,14 +53,28 @@ says so.
   refused value, a non-ASCII date or schedule. None is something Python's writer produces from the
   UI except perhaps an emoji in a refused field. With Python retired these become "unavailable"
   rather than a wrong answer.
-- **F4 Activation's native preflight covers 2 of TEST's 12 Magnets** (`mag-3475bee0bb0c8b99`,
-  `mag-a1daf3eb51eb8a64`); the other ten forward to Python's preflight unchanged (no regression
-  while Python runs). What keeps them out: an `identity` facet, file-collection sources, no
-  sources, no `activation` facet (older definitions), a scheduled activation. Before Python's
-  activation path is retired the slice must take these (file collections may belong to the
-  Sources capability under the Python boundary), or activation of most real Magnets will be
-  unavailable. Pinned by `front::activate` test
-  `test_s_real_definitions_activate_natively_only_inside_the_slice`.
+- **F4 RESOLVED (2026-12-02): activation's native preflight answers all 12 of TEST's Magnets.**
+  It covered 2 (`mag-3475bee0bb0c8b99`, `mag-a1daf3eb51eb8a64`); an `identity` facet,
+  file-collection sources, no sources, no `activation` facet and a scheduled collection kept the
+  rest on Python's preflight. `front::activate::prepared` now ports `activation._snapshot` past its
+  read line for line (too large, unreadable, later schema, `_cannot_run_code`,
+  `file-choice-required`), so 6 are prepared natively and 6 refused natively in Python's status
+  and bytes (4 have no `activation` facet, 2 no sources). File collections needed no capability
+  boundary here: the page read (`activation_page`, held files through the declared connector) was
+  already Rust for every definition, Python-prepared or not; a collection with no connector reads
+  `unavailable`, as before. Tests: `front::activate`
+  `test_s_real_definitions_activate_natively_only_inside_the_slice` (12 of 12),
+  `native_definition_accepts_only_the_fully_checked_first_slice` (conformance definitions against
+  `refusals.json` bytes), `tests/magnet_activation_preflight.rs` (Python `_snapshot` oracle over
+  the 12, 41 edits of each and the conformance set), `magnet_activation_front`
+  `test_s_real_definition_shapes_are_prepared_and_refused_in_rust` (end to end, Python never
+  asked). Left to Python's preflight: a lone surrogate (F3), an empty or absent file (Python's
+  read lifts arrangement-embedded definitions first: `arrangements.lift_all`, not ported), and F7.
+  Also fixed on the way, all in the native commit: Conversation order is now `_own_from`'s
+  (claim, named, stable key, new; it took the stable key before the named one); a new
+  Conversation's name is the source Conversation's CURRENT name (it read the first version's) and
+  a blank one falls through to the operation's name (it gave `" (Magnet)"`); `native_ready`
+  checks the segment is a Magnet id before building a path from it.
 - **F5 Other Rust definition readers keep looser checks** (handlers/magnet.rs GET,
   handlers/magnet_collection.rs, handlers/magnet_perspective.rs, front/perspective.rs,
   magnet_due.rs, mars/managed.rs): they can read a definition Python calls Unreadable. They should
@@ -69,3 +83,15 @@ says so.
 - **F6 Windows line endings**: Python's writer writes definitions in text mode, so on Windows they
   carry CRLF. Harmless (both readers accept it); noted because a byte comparison of files across
   machines will differ.
+- **F7 A Fluid zone's name for a new Magnet Conversation** (`commands._magnet_conversation_name`
+  -> `arrangements.zone_name`): Python names a Magnet's first Conversation after the Fluid
+  arrangement zone that shows it when the Magnet has no lone, named source Conversation. Rust
+  doesn't read arrangements (their checker, `arrangements.check`, is not ported), so an
+  activation that would create a Conversation (no claim, the named one isn't one) for a Magnet an
+  arrangement file holds stays with Python's preflight (`front::activate::zone_may_name`). All 12
+  of TEST's Magnets are placed in arrangements, but they already have their Conversations, so this
+  is only a never-activated Fluid Magnet. Fluid is legacy (Quiet is the default): porting the
+  zone read, or deciding the name differently without Python, is a coordinator/owner call.
+- **F8 Absent definition file** (`snapshot.raw_bytes` runs `arrangements.lift_all` before reading):
+  a definition still only embedded in a Fluid arrangement is lifted into its file by Python's
+  preflight. Rust forwards an absent file to Python. Same Fluid-legacy dependency as F7.
