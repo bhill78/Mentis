@@ -449,9 +449,6 @@ impl ReadOp for ConversationLinked<'_> {
     }
 }
 
-/// The most linked Turns one read renders; more forwards.
-const MOST_LINKED: usize = 512;
-
 /// `view["linked"]`: where a linked Turn lives, and who linked it here.
 fn linked_from(
     link: &reads::Link,
@@ -507,9 +504,6 @@ impl ConversationLinked<'_> {
             .into_iter()
             .filter(|link| wanted.is_none_or(|wanted| wanted.contains(&link.from)))
             .collect();
-        if links.len() > MOST_LINKED {
-            return Err(python_says("a Conversation with more than 512 linked Turns"));
-        }
         let named: Vec<&str> = links.iter().map(|link| link.from.as_str()).collect();
         let homes = reads::homes_of(scope, &named)?;
         let home_ids: Vec<&str> = homes.values().map(String::as_str).collect();
@@ -556,9 +550,6 @@ impl ConversationLinked<'_> {
         require_conversation(scope, conversation)?;
         let links = reads::links_to(scope, reads::LINKED_INTO, &[conversation])?;
         let links = reads::in_force(scope, links)?;
-        if links.len() > 64 {
-            return Err(python_says("a Conversation with more than 64 linked Turns"));
-        }
         let linked_total = links.len();
         let ids: Vec<String> = links.iter().map(|link| link.from.clone()).collect();
         let named: Vec<&str> = ids.iter().map(String::as_str).collect();
