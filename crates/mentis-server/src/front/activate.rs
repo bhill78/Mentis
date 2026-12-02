@@ -562,10 +562,10 @@ fn executable(checked: &Py) -> Option<(Py, Py)> {
     }) {
         return None;
     }
-    let [operation] = only("processing", "operations")?.as_list()? else {
+    let operations = only("processing", "operations")?;
+    let [operation] = operations.as_list()? else {
         return None;
     };
-    let operation = operation.clone();
     if operation.get("op").and_then(Py::as_str) != Some("extract") {
         return None;
     }
