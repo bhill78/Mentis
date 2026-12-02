@@ -40,10 +40,14 @@ def seed(root):
     c2 = cv.open_conversation("Linked", attributed_to=owner)
     c3 = cv.open_conversation("Elsewhere", attributed_to=owner)
     c_trash = cv.open_conversation("Binned", attributed_to=owner)
+    c_mag = cv.open_conversation("Claimed", attributed_to=owner)
     for p in (owner, coach, checker, builder):
         cv.join(p, c1, attributed_to=owner)
         cv.join(p, c2, attributed_to=owner)
 
+    for p in (owner, coach):
+        cv.join(p, c_mag, attributed_to=owner)
+    cv.record_act(actor=owner, act="own-conversation-claimed", conversation=c_mag, detail={"magnet": "mag-1"})
     t1 = cv.open_topic(c1, "Caching", attributed_to=owner)
     t2 = cv.open_topic(c1, "Releases", attributed_to=owner)
     t_other = cv.open_topic(c3, "OtherConvTopic", attributed_to=owner)
@@ -63,6 +67,9 @@ def seed(root):
     p_linked = cv.say(c1, owner, [{"type": "text", "text": "Shared post across conversations"}])
     cv.link_into(p_linked, c2, by=owner)
     t_c2 = cv.open_topic(c2, "InLinked", attributed_to=owner)
+    cv.link_into(p_linked, c_mag, by=owner)
+    p_mag = cv.say(c_mag, owner, [{"type": "text", "text": "In a Magnet Conversation"}])
+    p_mag_c = cv.say(c_mag, coach, [{"type": "text", "text": "A coach says"}])
 
     # A Turn to be deleted.
     p_del = cv.say(c1, coach, [{"type": "text", "text": "Temporary note to delete"}])
@@ -88,6 +95,9 @@ def seed(root):
                 "c2": c2,
                 "c3": c3,
                 "c_trash": c_trash,
+                "c_mag": c_mag,
+                "p_mag": p_mag,
+                "p_mag_c": p_mag_c,
                 "renamed_ver": renamed_ver,
                 "t1": t1,
                 "t2": t2,

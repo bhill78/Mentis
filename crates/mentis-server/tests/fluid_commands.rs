@@ -204,6 +204,7 @@ fn steps(ids: &Value) -> Vec<Value> {
     let (t1, t2, t_c2, t_other) = (s("t1"), s("t2"), s("t_c2"), s("t_other"));
     let (p1, p_linked, p_del, p_reply) = (s("p1"), s("p_linked"), s("p_del"), s("p_reply"));
     let p_trash = s("p_trash");
+    let (c_mag, p_mag, p_mag_c) = (s("c_mag"), s("p_mag"), s("p_mag_c"));
 
     // Pinned IDs that will be minted by steps and referenced by subsequent steps:
     let r1_id = "ent-cmd000010002"; // reaction 1 on p1 (anchor is ent-cmd000010000)
@@ -674,6 +675,49 @@ fn steps(ids: &Value) -> Vec<Value> {
             "withdraw-again",
             format!("/fluid/api/reactions/{r3_id}/withdraw"),
             json!({"attributed_to": coach}),
+            json!({}),
+        ),
+        // Magnet-claimed Conversation: comments are ordinary record-only replies.
+        (
+            "magnet-comment-home",
+            format!("/fluid/api/posts/{p_mag}/comments"),
+            json!({"author": owner, "text": "A comment in the Magnet's Conversation", "op": "mag-op-1"}),
+            json!({}),
+        ),
+        (
+            "magnet-comment-by-coach",
+            format!("/fluid/api/posts/{p_mag_c}/comments"),
+            json!({"author": coach, "text": "A coach's comment"}),
+            json!({}),
+        ),
+        (
+            "magnet-comment-grounded",
+            format!("/fluid/api/posts/{p_mag}/comments"),
+            json!({"author": owner, "text": "x", "mode": "grounded"}),
+            json!({}),
+        ),
+        (
+            "magnet-comment-override",
+            format!("/fluid/api/posts/{p_mag}/comments"),
+            json!({"author": owner, "text": "x", "dispatch": [{"work": "w"}]}),
+            json!({}),
+        ),
+        (
+            "magnet-comment-context",
+            format!("/fluid/api/posts/{p_mag}/comments"),
+            json!({"author": owner, "text": "x", "magnet_context": {"mode": "retained"}}),
+            json!({}),
+        ),
+        (
+            "magnet-comment-plain-mode",
+            format!("/fluid/api/posts/{p_mag}/comments"),
+            json!({"author": owner, "text": "y", "mode": "ordinary", "grounded": false}),
+            json!({}),
+        ),
+        (
+            "magnet-comment-linked-into",
+            format!("/fluid/api/posts/{p_linked}/comments"),
+            json!({"author": owner, "conversation": c_mag, "text": "Said in the Magnet's"}),
             json!({}),
         ),
     ];
