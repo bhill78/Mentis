@@ -1807,6 +1807,7 @@ fn rust_answer(w: &Writer, window: &Arc<Window>, s: &Value) -> Value {
             report_at: s["answers_at"].as_str(),
             token: &token,
             offers: None,
+            exact: None,
         };
         let args = pyjson::loads(&s["args"].to_string()).unwrap();
         let g = grant_of(&s["grant"]);

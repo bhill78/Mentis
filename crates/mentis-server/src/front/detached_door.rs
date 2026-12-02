@@ -126,6 +126,7 @@ pub(super) async fn answer(
                     report_at: None,
                     token: &token,
                     offers: None,
+                    exact: None,
                 };
                 let root = window.root();
                 crate::detached::report(tx, &root, &operation, &body, &mut world)
