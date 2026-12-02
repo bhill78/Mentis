@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import pytest
 
-from tests._loop import a_conversation, say, world  # noqa: F401
+from tests._loop import a_conversation, oracle_starts_sent, say, world  # noqa: F401
 from tests._loop import runs  # noqa: F401
 
 
@@ -246,7 +246,7 @@ def test_picked_up_work_by_activity_gets_the_step_too(world, step):
 # -- the door and the resumed child --------------------------------------------
 
 @pytest.fixture()
-def door_runs(world, monkeypatch):
+def door_runs(world, oracle_starts_sent, monkeypatch):
     """Every run ends as reported done. A run whose work says `[[hand-on]]`
     first makes the next queued delegations through the real `/api/worker`
     door with its own grant (as in test_delegate_handoff)."""

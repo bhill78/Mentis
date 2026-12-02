@@ -50,11 +50,16 @@ def held(world, runs, monkeypatch):
     """@Ada carries work the owner asked for; dispatches she causes are HELD,
     not run, so a test decides when a queued dispatch fires."""
     import mentis.web as web
+    from mentis.web import dispatch as D
     queued: list[dict] = []
-    monkeypatch.setattr(web, "dispatch_soon", lambda st, **kw: queued.append(kw))
+    hold = lambda st, **kw: queued.append(kw)               # noqa: E731
+    monkeypatch.setattr(web, "dispatch_soon", hold)
+    # The retained oracle's own follow-on starts (a12abafb): a carrier's
+    # resumption goes through these, no longer through `web.dispatch_soon`.
+    monkeypatch.setattr(D, "dispatch_oracle_soon", hold)
+    monkeypatch.setattr(D, "dispatch_soon", hold)
     cv = world["cv"]
     cid = a_conversation(world)
-    from mentis.web import dispatch as D
     asked = say(world, cid, "@Ada do the work", action="ask-participant",
                 dispatch=[{"participant": world["who"]["@Ada"], "work": "do it"}])
     top = asked["expectations"][0]
@@ -107,7 +112,8 @@ def test_a_child_that_ends_after_the_stop_does_not_resume_its_carrier(
                     return_to_me=True)
     # The child runs and ends; its end is handled only after the stop lands.
     ends = []
-    monkeypatch.setattr(D, "resume_if_ready", lambda st, exp: ends.append(exp) or [])
+    monkeypatch.setattr(D, "resume_if_ready",
+                        lambda st, exp, **_: ends.append(exp) or [])
     _dispatch(world, out["dispatch"], out["expectation"], h["cid"], out["turn"])
     assert _acts(world, out["expectation"], "execution-started")
     monkeypatch.undo()

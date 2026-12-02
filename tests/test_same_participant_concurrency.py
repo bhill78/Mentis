@@ -18,11 +18,12 @@ import json
 import threading
 import urllib.request
 
-from tests._loop import a_conversation, say, world  # noqa: F401
+from tests._loop import a_conversation, oracle_starts_sent, say, world  # noqa: F401
 from tests._loop import runs  # noqa: F401
 
 
-def test_two_concurrent_delegations_to_one_participant_do_not_collide(world):
+def test_two_concurrent_delegations_to_one_participant_do_not_collide(
+        world, oracle_starts_sent):
     import time
 
     from mentis.execution import RunResult

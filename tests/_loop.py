@@ -59,6 +59,29 @@ def world(tmp_path, monkeypatch):
     httpd.shutdown()
 
 
+@pytest.fixture()
+def oracle_starts_sent(world, monkeypatch):
+    """Capture the retained Python oracle's own follow-on starts in `world["sent"]`.
+
+    Before a12abafb (Retire Python production dispatch) every start the Python
+    dispatcher made -- a carrier's resumption when its child ends, a restart, a
+    detached report's resumption -- went through `web.dispatch_soon`, which
+    `world` captures. Since then `dispatch` hands them to its own module's
+    `dispatch_oracle_soon`, and `_resume` / `resume_if_ready` default to its
+    `dispatch_soon` (production's, which hands off to Rust and raises without
+    `MENTIS_DISPATCH=rust`). A test that reads those starts from `world["sent"]`
+    asks for this fixture; nothing else changes, so tests that run the oracle
+    for real are unaffected."""
+    from mentis.web import dispatch as D
+
+    def capture(st, **kw):
+        world["sent"].append(kw)
+
+    monkeypatch.setattr(D, "dispatch_oracle_soon", capture)
+    monkeypatch.setattr(D, "dispatch_soon", capture)
+    return world["sent"]
+
+
 def post(world, path, payload):
     req = urllib.request.Request(
         world["base"] + path, data=json.dumps(payload).encode(),
