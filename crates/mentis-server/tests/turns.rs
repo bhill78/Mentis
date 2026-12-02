@@ -131,9 +131,13 @@ fn rdw(work: &str, key: &str) -> Value {
 /// Each step: the grant, the op and its arguments, and the ids its writes take in order.
 fn steps(ids: &Value) -> Vec<Value> {
     let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let cite = |file: usize, prefix: usize, range: &str| {
+        format!("{}@{}[{range}]", ids["files"][file].as_str().unwrap(),
+                &ids["file_digests"][file].as_str().unwrap()[..prefix])
+    };
     let c1 = s("c1");
     let plain = grant(&s("coach"), "E-plain", Some(&s("plain")), &c1);
-    let deep = grant(&s("coach"), "E-deep", Some(&s("deep")), &c1);
+    let deep =grant(&s("coach"), "E-deep", Some(&s("deep")), &c1);
     let found = grant(&s("builder"), "E-found", Some(&s("finding")), &c1);
     let free = grant(&s("coach"), "E-free", Some(&s("free")), &c1);
     let widened = grant(&s("coach"), "E-wide", Some(&s("widened")), &c1);
@@ -393,8 +397,37 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&bare, op, json!({"kind": "proposed-work", "text": "and measure it", "op_key": "c3"}));
     step(&cli, op, json!({"kind": "finding", "text": "the cache key omits the branch",
                           "evidence": [c1.clone(), "not a held reference"], "op_key": "c3f"}));
+    step(&cli, op, json!({"kind": "finding", "text": "cites a held artifact byte range",
+                          "evidence": [cite(0, 12, "0:5")], "op_key": "c3cite1"}));
+    step(&bare, op, json!({"kind": "problem", "text": "cites several artifact ranges and entries",
+                           "evidence": [cite(0, 64, "0:12"), cite(0, 12, "0:5"), cite(0, 12, "5:12"),
+                                        ids["files"][1].clone(), c1.clone()],
+                           "op_key": "c3cite2"}));
+    step(&cli, op, json!({"kind": "finding", "text": "filters invalid cites and missing bytes",
+                          "evidence": [
+                              cite(0, 12, "0:5"),
+                              cite(0, 12, "0:5"),
+                              cite(0, 12, "0:13"),
+                              cite(0, 12, "3:3"),
+                              format!("{}@aaaaaaaaaaaa[0:1]", ids["files"][0].as_str().unwrap()),
+                              cite(2, 12, "0:1"),
+                              ids["files"][2].clone(),
+                              "adm-000000000001@0123456789ab[0:1]",
+                              "caf\u{e9} \u{2014} free text",
+                          ],
+                          "op_key": "c3cite3"}));
     step(&bare, op, json!({"kind": "problem", "text": "cold starts exceed the budget",
                            "op_key": "c3p"}));
+    // Evidence that is a byte-range citation of a held file (`_held_basis` via `basis_reference`):
+    // good ranges link to the file with the citation; bad ones are skipped, never refused.
+    step(&cli, op, json!({"kind": "finding", "text": "cited", "op_key": "cev1",
+                          "evidence": [cite(0, 12, "0:5"), c1.clone()]}));
+    step(&cli, op, json!({"kind": "finding", "text": "cited out of range", "op_key": "cev2",
+                          "evidence": [cite(0, 12, "0:99"), cite(0, 12, "3:3"), cite(2, 12, "0:1"), "adm-000000000000"]}));
+    step(&cli, op, json!({"kind": "problem", "text": "cited twice", "op_key": "cev3",
+                          "evidence": [cite(0, 12, "0:5"), cite(0, 12, "0:5"), cite(0, 12, "5:12"), ids["files"][1].clone()]}));
+    step(&cli, op, json!({"kind": "proposed-work", "text": "keeps the evidence", "op_key": "cev4",
+                          "evidence": [cite(1, 12, "0:8")]}));
     step(&cli, op, json!({"kind": "idea", "text": "x", "op_key": "c4"}));
     step(&cli, op, json!({"kind": "observation", "text": "  ", "op_key": "c5"}));
     step(&cli, op, json!({"kind": "observation", "text": "x", "evidence": 5, "op_key": "c6"}));
@@ -524,6 +557,128 @@ fn steps(ids: &Value) -> Vec<Value> {
         "body": {"text": "sessions retain calibrated measurements"},
         "because": "the calibration persists with the session", "op_key": "ra6"
     }));
+    // The ladder's own adoption diagnostics, said natively as a validation refusal (nothing
+    // written), in Python's order: delivery gate, reason, held, adoptable, standing, scope,
+    // replaces.
+    let session_lesson = format!("id-{session_lesson_step:04}-0");
+    let mut workflow_worker = organising.clone();
+    workflow_worker["delivered"] = json!([s("workflow")]);
+    for (who, args) in [
+        // A revision's richer body records natively (its Kind declares the fields).
+        (&workflow_worker, json!({"of": s("workflow"), "body": {"name": "richer"},
+            "because": "revise it", "op_key": "ir1"})),
+        (&organising, json!({"entry": lesson, "because": "  ", "op_key": "iad1"})),
+        (&organising, json!({"entry": lesson, "op_key": "iad2"})),
+        (&organising, json!({"entry": lesson, "because": 5, "op_key": "iad2b"})),
+        (&organising, json!({"entry": "ent-ffffffffffff", "because": "x", "op_key": "iad3"})),
+        (&organising, json!({"entry": c1.clone(), "because": "x", "op_key": "iad4"})),
+        (&organising, json!({"entry": s("workflow"), "because": "x", "op_key": "iad5"})),
+        (&organising, json!({"entry": lesson, "because": "x", "scope": "all", "op_key": "iad6"})),
+        (&organising, json!({"entry": lesson, "because": "x", "replaces": [session_lesson.clone(), "ent-ffffffffffff"], "op_key": "iad7"})),
+        (&organising, json!({"entry": lesson, "because": "x", "replaces": "one", "op_key": "iad8"})),
+        (&bare, json!({"entry": session_lesson, "because": "x", "replaces": "one", "op_key": "iad9"})),
+        (&bare, json!({"entry": session_lesson, "because": "x", "replaces": [5], "op_key": "iad10"})),
+        (&bare, json!({"entry": session_lesson, "because": "x", "replaces": ["ent-ffffffffffff"], "op_key": "iad11"})),
+        (&bare, json!({"entry": session_lesson, "because": "x", "replaces": [c1.clone(), session_lesson.clone()], "op_key": "iad12"})),
+        (&bare, json!({"entry": session_lesson, "because": "x", "replaces": ["ent-ffffffffffff", session_lesson.clone()], "op_key": "iad13"})),
+        (&bare, json!({"entry": session_lesson, "because": "x", "scope": ["a"], "replaces": 0, "op_key": "iad14"})),
+        (&organising, json!({"kind": "lesson", "body": {"text": "no basis given"}, "op_key": "rmd1"})),
+        (&organising, json!({"kind": "lesson", "body": {"text": "no basis given"}, "basis": [], "op_key": "rmd2"})),
+        (&organising, json!({"kind": "outcome", "body": {"text": "t", "result": "r", "attempted": true}, "op_key": "rmd3"})),
+        (&organising, json!({"kind": "outcome", "body": {"text": "t", "result": "r", "attempted": true}, "outcome_of": lesson, "op_key": "rmd4"})),
+        (&organising, json!({"kind": "outcome", "body": {"text": "t", "result": "r", "attempted": true}, "in_context": c1.clone(), "op_key": "rmd5"})),
+        (&organising, json!({"kind": "outcome", "body": {"text": "t", "result": "r", "attempted": true}, "basis": [lesson.clone()], "op_key": "rmd6"})),
+        (&organising, json!({"kind": "no-such-kind", "body": {"text": "t"}, "op_key": "rmd7"})),
+        (&organising, json!({"kind": "answer", "body": {"text": "t"}, "op_key": "rmd8"})),
+        (&organising, json!({"kind": "lesson", "body": {}, "op_key": "rmd9"})),
+        (&organising, json!({"kind": "lesson", "body": "text", "op_key": "rmd10"})),
+        (&organising, json!({"kind": "lesson", "op_key": "rmd11"})),
+        (&organising, json!({"kind": "lesson", "body": ["x"], "basis": [lesson.clone()], "op_key": "rmd12"})),
+        (&organising, json!({"kind": "outcome", "body": {"text": "t", "result": "r", "attempted": true}, "outcome_of": "ent-ffffffffffff", "in_context": c1.clone(), "op_key": "rmd13"})),
+        (&organising, json!({"kind": "outcome", "body": {"text": "t", "result": "r", "attempted": true}, "outcome_of": lesson.clone(), "in_context": "ent-ffffffffffff", "op_key": "rmd14"})),
+        (&organising, json!({"kind": "outcome", "body": {"text": "t", "result": "r", "attempted": true}, "outcome_of": lesson.clone(), "in_context": lesson.clone(), "op_key": "rmd15"})),
+        // The Kind's own declarations (`body_refusal`, `corpus.write`): body fields beyond the
+        // declared set, a `list` input that is not a list of lines, a contextual body that lacks
+        // its result, and a richer body that records.
+        (&organising, json!({"kind": "note", "body": {"text": "x", "extra": true}, "op_key": "rmf1"})),
+        (&organising, json!({"kind": "outcome", "body": {"result": "x", "attempted": true}, "outcome_of": lesson.clone(), "in_context": c1.clone(), "op_key": "rmf2"})),
+        (&organising, json!({"kind": "outcome", "body": {"text": "t", "result": "", "attempted": true}, "outcome_of": lesson.clone(), "in_context": c1.clone(), "op_key": "rmf3"})),
+        (&organising, json!({"kind": "outcome", "body": {"text": "t", "result": "r", "attempted": "yes"}, "outcome_of": lesson.clone(), "in_context": c1.clone(), "op_key": "rmf4"})),
+        (&organising, json!({"kind": "outcome", "body": {"text": "t", "result": "r", "attempted": true, "zzz": 1}, "outcome_of": lesson.clone(), "in_context": c1.clone(), "op_key": "rmf5"})),
+        (&organising, json!({"kind": "outcome", "body": {"text": "t", "result": "r"}, "op_key": "rmf6"})),
+        (&organising, json!({"kind": "outcome", "body": {"result": 3, "attempted": false}, "outcome_of": lesson.clone(), "in_context": "ent-ffffffffffff", "op_key": "rmf7"})),
+        (&organising, json!({"kind": "discipline", "body": {"name": "n", "text": "x", "tools": "git"}, "op_key": "rmf8"})),
+        (&organising, json!({"kind": "discipline", "body": {"name": "n", "text": "x", "tools": ["git", 5]}, "op_key": "rmf9"})),
+        (&organising, json!({"kind": "discipline", "body": {"name": "n", "text": "x", "tools": ["git"]}, "op_key": "rmf10"})),
+        (&organising, json!({"kind": "discipline", "body": {"name": "n", "text": "x", "tools": [], "bogus": 1}, "op_key": "rmf11"})),
+        (&organising, json!({"kind": "lesson", "body": {"text": "x", "name": "extra"}, "basis": [lesson.clone()], "op_key": "rmf12"})),
+        (&organising, json!({"kind": "discipline", "body": {"name": "n", "text": "x", "requires": "resume"}, "op_key": "cap1"})),
+        (&organising, json!({"kind": "discipline", "body": {"name": "n", "text": "x", "requires": ["resume", 5]}, "op_key": "cap2"})),
+        (&organising, json!({"kind": "discipline", "body": {"name": "n", "text": "x", "requires": ["git", "resume", "nope"]}, "op_key": "cap3"})),
+        (&organising, json!({"kind": "discipline", "body": {"name": "n", "text": "x", "requires": ["resume", "discover"]}, "op_key": "cap4"})),
+        (&organising, json!({"kind": "discipline", "body": {"name": "n", "text": "x", "requires": []}, "op_key": "cap5"})),
+        (&organising, json!({"kind": "discipline", "body": {"name": "n", "text": "x", "requires": 7}, "op_key": "cap6"})),
+        // `reference_refusal`: Participant / Persona inputs and the `activities` rows of a Workflow.
+        (&organising, json!({"kind": "workflow", "body": {"name": "w", "text": "x", "carrier": s("builder")}, "op_key": "ref1"})),
+        (&organising, json!({"kind": "workflow", "body": {"name": "w", "text": "x", "carrier": s("persona")}, "op_key": "ref2"})),
+        (&organising, json!({"kind": "workflow", "body": {"name": "w", "text": "x", "carrier": "ent-ffffffffffff"}, "op_key": "ref3"})),
+        (&organising, json!({"kind": "workflow", "body": {"name": "w", "text": "x", "carrier": 7}, "op_key": "ref4"})),
+        (&organising, json!({"kind": "workflow", "body": {"name": "w", "text": "x", "persona": s("persona")}, "op_key": "ref5"})),
+        (&organising, json!({"kind": "workflow", "body": {"name": "w", "text": "x", "persona": s("builder")}, "op_key": "ref6"})),
+        (&organising, json!({"kind": "workflow", "body": {"name": "w", "text": "x", "persona": c1.clone()}, "op_key": "ref7"})),
+        (&organising, json!({"kind": "workflow", "body": {"name": "w", "text": "x", "activities": "go"}, "op_key": "ref8"})),
+        (&organising, json!({"kind": "workflow", "body": {"name": "w", "text": "x", "activities": ["go"]}, "op_key": "ref9"})),
+        (&organising, json!({"kind": "workflow", "body": {"name": "w", "text": "x", "activities": [{"key": "a", "what": "w", "zzz": 1, "aaa": 2}]}, "op_key": "ref10"})),
+        (&organising, json!({"kind": "workflow", "body": {"name": "w", "text": "x", "activities": [{"key": "-a", "what": "w"}]}, "op_key": "ref11"})),
+        (&organising, json!({"kind": "workflow", "body": {"name": "w", "text": "x", "activities": [{"what": "w"}]}, "op_key": "ref12"})),
+        (&organising, json!({"kind": "workflow", "body": {"name": "w", "text": "x", "activities": [{"key": "a", "what": "w"}, {"key": "a", "what": "v"}]}, "op_key": "ref13"})),
+        (&organising, json!({"kind": "workflow", "body": {"name": "w", "text": "x", "activities": [{"key": "a", "what": " "}]}, "op_key": "ref14"})),
+        (&organising, json!({"kind": "workflow", "body": {"name": "w", "text": "x", "activities": [{"key": "a", "what": "w", "done_when": 5}]}, "op_key": "ref15"})),
+        (&organising, json!({"kind": "workflow", "body": {"name": "w", "text": "x", "activities": [{"key": "a", "what": "w", "coordinates": "yes"}]}, "op_key": "ref16"})),
+        (&organising, json!({"kind": "workflow", "body": {"name": "w", "text": "x", "activities": [{"key": "a", "what": "w", "authority_sensitive": null}]}, "op_key": "ref17"})),
+        (&organising, json!({"kind": "workflow", "body": {"name": "w", "text": "x", "activities": [{"key": "a", "what": "w", "default_tier": "huge"}]}, "op_key": "ref18"})),
+        (&organising, json!({"kind": "workflow", "body": {"name": "w", "text": "x", "activities": [{"key": "a", "what": "w", "who": {"boss": "x"}}]}, "op_key": "ref19"})),
+        (&organising, json!({"kind": "workflow", "body": {"name": "w", "text": "x", "activities": [{"key": "a", "what": "w", "who": {"persona": s("builder")}}]}, "op_key": "ref20"})),
+        (&organising, json!({"kind": "workflow", "body": {"name": "w", "text": "x", "activities": [{"key": "a", "what": "w", "who": {"participant": s("persona")}}]}, "op_key": "ref21"})),
+        (&organising, json!({"kind": "workflow", "body": {"name": "w", "text": "x", "activities": [{"key": "a", "what": "w", "who": {"role": 3}}]}, "op_key": "ref22"})),
+        (&organising, json!({"kind": "workflow", "body": {"name": "w", "text": "x", "activities": [{"key": "a", "what": "w", "disciplines": "care"}]}, "op_key": "ref23"})),
+        (&organising, json!({"kind": "workflow", "body": {"name": "w", "text": "x", "activities": [{"key": "a", "what": "w", "disciplines": [s("care")]}]}, "op_key": "ref24"})),
+        (&organising, json!({"kind": "workflow", "body": {"name": "w", "text": "x", "activities": [{"key": "a", "what": "w", "disciplines": [s("persona")]}]}, "op_key": "ref25"})),
+        (&organising, json!({"kind": "workflow", "body": {"name": "w", "text": "x", "activities": [{"key": "a", "what": "w", "disciplines": [s("workflow")]}]}, "op_key": "ref26"})),
+        (&organising, json!({"kind": "workflow", "body": {"name": "w", "text": "x", "activities": [{"key": "a", "what": "w", "disciplines": ["ent-ffffffffffff"]}]}, "op_key": "ref27"})),
+        (&organising, json!({"kind": "workflow", "body": {"name": "w", "text": "x", "activities": [{"key": "a", "what": "w", "who": {"persona": s("persona"), "role": "r"}, "default_tier": "coding", "coordinates": true}]}, "op_key": "ref28"})),
+        // Byte-range citations of held files (`basis_reference`): the png is 12 bytes, the note 8,
+        // the third file's bytes are gone.
+        (&organising, json!({"kind": "lesson", "body": {"text": "x"}, "basis": [cite(0, 12, "0:5")], "op_key": "cite1"})),
+        (&organising, json!({"kind": "lesson", "body": {"text": "x"}, "basis": [cite(0, 64, "0:12")], "op_key": "cite2"})),
+        (&organising, json!({"kind": "lesson", "body": {"text": "x"}, "basis": [cite(0, 12, "0:13")], "op_key": "cite3"})),
+        (&organising, json!({"kind": "lesson", "body": {"text": "x"}, "basis": [cite(0, 12, "3:3")], "op_key": "cite4"})),
+        (&organising, json!({"kind": "lesson", "body": {"text": "x"}, "basis": [cite(0, 12, "5:2")], "op_key": "cite5"})),
+        (&organising, json!({"kind": "lesson", "body": {"text": "x"}, "basis": [format!("{}@aaaaaaaaaaaa[0:1]", ids["files"][0].as_str().unwrap())], "op_key": "cite6"})),
+        (&organising, json!({"kind": "lesson", "body": {"text": "x"}, "basis": [cite(2, 12, "0:1")], "op_key": "cite7"})),
+        (&organising, json!({"kind": "lesson", "body": {"text": "x"}, "basis": [cite(1, 12, "0:8")], "op_key": "cite8"})),
+        (&organising, json!({"kind": "lesson", "body": {"text": "x"}, "basis": [cite(0, 12, "0:5"), cite(0, 12, "5:12"), ids["files"][1].clone(), lesson.clone()], "op_key": "cite9"})),
+        (&organising, json!({"kind": "lesson", "body": {"text": "x"}, "basis": [cite(0, 12, "0:5"), cite(0, 12, "0:99")], "op_key": "cite10"})),
+        (&organising, json!({"kind": "lesson", "body": {"text": "x"}, "basis": [cite(0, 12, "0:5"), cite(0, 12, "0:5")], "op_key": "cite11"})),
+        // Plain `adm-` with missing bytes, unheld `adm-` byte-range cite (former forward `im3`),
+        // and a range larger than u64::MAX: all refused natively in Python's exact words.
+        (&organising, json!({"kind": "lesson", "body": {"text": "x"}, "basis": [ids["files"][2].clone()], "op_key": "cite12"})),
+        (&organising, json!({"kind": "lesson", "body": {"text": "x"}, "basis": ["adm-000000000001@0123456789ab[0:1]"], "op_key": "cite13"})),
+        (&organising, json!({"kind": "lesson", "body": {"text": "x"}, "basis": [cite(0, 12, "0:99999999999999999999999999")], "op_key": "cite14"})),
+        (&organising, json!({"of": "ent-ffffffffffff", "body": {"text": "n"}, "because": "x", "op_key": "ird1"})),
+        (&organising, json!({"of": lesson, "body": {"text": "n"}, "because": " ", "op_key": "ird2"})),
+        (&organising, json!({"of": lesson, "body": {}, "because": "x", "op_key": "ird3"})),
+        (&organising, json!({"of": lesson, "body": "text", "because": "x", "op_key": "ird4"})),
+        (&organising, json!({"of": s("workflow"), "body": {"text": "n"}, "because": "x", "op_key": "ird5"})),
+        (&organising, json!({"of": lesson, "body": {"text": "n"}, "because": "x", "scope": "all", "op_key": "ird6"})),
+        (&organising, json!({"of": lesson, "body": {"text": "n"}, "because": "x", "replaces": [5], "op_key": "ird7"})),
+        (&organising, json!({"of": lesson, "body": {"text": "n"}, "because": "x", "replaces": ["ent-ffffffffffff"], "op_key": "ird8"})),
+        (&bare, json!({"of": session_lesson, "body": {}, "because": "x", "op_key": "ird9"})),
+        (&bare, json!({"of": "ent-ffffffffffff", "body": {"text": "n"}, "because": "x", "op_key": "ird10"})),
+    ] {
+        let op = if args.get("kind").is_some() { "record_material" } else { "request_adoption" };
+        step(who, op, args);
+    }
     // `open_conversation`: the established Conversation, opener membership and causal act are
     // one keyed write, for both carried organising work and a hand-started session.
     let op = "open_conversation";
@@ -1069,6 +1224,23 @@ fn steps(ids: &Value) -> Vec<Value> {
     let op = "withdraw_challenge";
     step(&material, op, json!({"dispute": format!("id-{challenge_step:04}-2"),
                                "because": "  the new run agrees  ", "op_key": "g3"}));
+    // The ladder's own diagnostics, said natively as a validation refusal (nothing written).
+    for (who, op, args) in [
+        (&material, "challenge", json!({"because": "x", "op_key": "ig2"})),
+        (&material, "challenge", json!({"target": "ent-ffffffffffff", "because": "x", "op_key": "ig1"})),
+        (&material, "challenge", json!({"target": s("workflow"), "because": "x", "evidence": [5], "op_key": "ig3"})),
+        (&material, "challenge", json!({"target": s("workflow"), "because": "x", "evidence": "one", "op_key": "ig3b"})),
+        (&material, "challenge", json!({"target": s("workflow"), "because": "x", "evidence": ["ent-ffffffffffff"], "op_key": "ig3c"})),
+        (&material, "challenge", json!({"target": s("workflow"), "because": "   ", "op_key": "ig4"})),
+        (&material, "challenge", json!({"target": s("workflow"), "op_key": "ig4b"})),
+        (&material, "withdraw_challenge", json!({"dispute": "", "because": "x", "op_key": "ig5"})),
+        (&material, "withdraw_challenge", json!({"dispute": "ent-ffffffffffff", "because": "x", "op_key": "ig5b"})),
+        (&material, "withdraw_challenge", json!({"dispute": s("workflow"), "because": "x", "op_key": "ig6"})),
+        (&material, "withdraw_challenge", json!({"dispute": s("doubt"), "because": "x", "op_key": "ig7"})),
+        (&material, "withdraw_challenge", json!({"dispute": s("doubt"), "because": " ", "op_key": "ig8"})),
+    ] {
+        step(who, op, args);
+    }
     // `regarding` (`check_regarding`, `link_regarding`): neutral links from the new record to
     // what it regards, the Relation defined on its first use; checked before anything is written.
     let run_act = ids["runs"]["r1"]["run"].clone();
@@ -3109,6 +3281,51 @@ fn concurrent_summons_of_one_key_are_recorded_once() {
     );
 }
 
+/// The first `contribute` on a Brain that has no Contributions Conversation yet opens it (the
+/// Conversation, the owner joined, the Brain-wide key remembered, the opened act), then records
+/// the contribution; a second contribution reuses it. Every answer and row is Python's, and
+/// nothing is forwarded.
+#[test]
+fn the_first_contribution_on_a_fresh_brain_opens_the_conversation_as_python_does() {
+    let (base, ids) = seeded_with("fresh-contribute", &["fresh"]);
+    let (a, b) = (base.with_file_name("fresh-python"), base.with_file_name("fresh-rust"));
+    copy(&base, &a);
+    copy(&base, &b);
+    let cli = session_grant(&ids, "S-33333333-cccc", Some("devbox"));
+    let mut steps: Vec<Value> = Vec::new();
+    for (n, args) in [
+        json!({"kind": "observation", "text": "first seen", "op_key": "fc1"}),
+        json!({"kind": "proposed-work", "text": "then this", "op_key": "fc2",
+               "authorized_by": {"source": "owner-in-chat"}}),
+        json!({"kind": "finding", "text": "it recurs", "op_key": "fc3"}),
+        json!({"kind": "observation", "text": "first seen", "op_key": "fc1"}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        steps.push(json!({"grant": cli, "op": "contribute", "args": args, "at": T0 + n as f64,
+            "ids": (0..40).map(|i| format!("ent-fc{n}{i:08x}")).collect::<Vec<_>>()}));
+    }
+    let file = base.with_file_name("fresh-steps.json");
+    std::fs::write(&file, Value::from(steps.clone()).to_string()).unwrap();
+    let python_says: Vec<Value> = serde_json::from_str(&side(&[
+        "run",
+        a.to_str().unwrap(),
+        file.to_str().unwrap(),
+    ]))
+    .unwrap();
+    let w = window(&b);
+    let (writer, task) = Writer::open(&b, WriterConfig::default()).unwrap();
+    for (n, step) in steps.iter().enumerate() {
+        let got = rust_answer(&writer, &w, step);
+        assert!(got.get("forwarded").is_none(), "step {n}: {got}");
+        assert_eq!(got, python_says[n], "step {n}");
+    }
+    drop(writer);
+    task.join();
+    same_rows(&a, &b);
+}
+
 /// An open challenge to material that could govern work (here the Persona): which of it a
 /// session's brief supplies is the composition's, now native (`learning::brief_governance`), so
 /// the learning hook's `_contested` is answered as Python answers it -- the same answer and the
@@ -3195,6 +3412,12 @@ fn an_outcome_held_short_of_met_or_presenting_work_is_recorded_as_python_records
     step(&cli, close(h("reviewed"), "done", "pe4"));
     step(&cli, close(h("plain_one"), "done", "pe5"));
     step(&cli, close(h("plain_one"), "partial", "pe6"));
+    // The review its Workflow requires, or not, as `review_required` reads the request natively:
+    // held where it is not itself review work, met where it is (by its words read whole, by a
+    // `review_of` that isn't an id, never by a Persona a later delegation replaced).
+    for (k, key) in [("rr_build", "rr1"), ("rr_parts", "rr2"), ("rr_review_of", "rr3"), ("rr_last", "rr4")] {
+        step(&cli, close(h(k), "done", key));
+    }
     // Presented for approval: asked on the outcome's post, and the claim held on it.
     let question = || {
         let mut q = one_choice("x");
@@ -3241,6 +3464,11 @@ fn an_outcome_held_short_of_met_or_presenting_work_is_recorded_as_python_records
     let at = |key: &str| {
         steps.iter().position(|s| s["args"]["op_key"] == json!(key)).unwrap()
     };
+    for (key, held) in [("rr1", true), ("rr2", false), ("rr3", false), ("rr4", true)] {
+        let said = &rust_says[at(key)];
+        let reasons = said["body"]["reconciled"]["reasons"].as_array().cloned().unwrap_or_default();
+        assert_eq!(reasons.contains(&json!("review required")), held, "{key}: {said}");
+    }
     let asked_on = &rust_says[at("ap1")]["body"]["claim"];
     assert!(asked_on.is_string(), "{}", rust_says[at("ap1")]);
     let (form, questions) = {
@@ -3396,45 +3624,19 @@ fn what_rust_forwards_it_leaves_unwritten() {
     ] {
         cases.push((g, args));
     }
-    // `contribute`: an artifact cite whose byte checks are still Python's.
+    // (`contribute` and `record_material` artifact/byte-range citations are native now: `c3cite*`
+    // and `cite1..cite14` in the parity script.)
     let cli = session_grant(&ids, "S-33333333-cccc", Some("devbox"));
-    cases.push((cli.clone(), json!({"kind": "finding", "text": "x",
-        "evidence": ["adm-000000000001@0123456789ab[0:1]"], "op_key": "i4"})));
-    // `record_material`: richer bodies, contextual outcomes and byte-range citations remain
-    // Python's until their validators and artifact checks move together.
-    for args in [
-        json!({"kind": "note", "body": {"text": "x", "extra": true}, "op_key": "im1"}),
-        json!({"kind": "outcome", "body": {"result": "x", "attempted": true},
-               "outcome_of": c1, "in_context": s("plain"), "op_key": "im2"}),
-        json!({"kind": "lesson", "body": {"text": "x"},
-               "basis": ["adm-000000000001@0123456789ab[0:1]"], "op_key": "im3"}),
-    ] {
-        cases.push((plain.clone(), args));
-    }
+    // (`record_material` bodies with extra keys and contextual outcomes are refused natively
+    // now: `rmf*` and `rmd*` in the parity script.)
     cases.push((plain.clone(), json!({"kind": "lesson", "body": {"text": "x"},
         "basis": [c1.clone()], "because": "adopt this", "replaces": [c1.clone()],
         "op_key": "ipm1"})));
     let mut revision = plain.clone();
     revision["delivered"] = json!([s("workflow")]);
-    cases.push((revision, json!({"of": s("workflow"), "body": {"name": "richer"},
-        "because": "revise it", "op_key": "ir1"})));
-    for args in [
-        json!({"dispute": "", "because": "x", "op_key": "ig5"}),
-        json!({"dispute": s("workflow"), "because": "x", "op_key": "ig6"}),
-        json!({"dispute": s("doubt"), "because": "x", "op_key": "ig7"}),
-        json!({"dispute": s("doubt"), "because": " ", "op_key": "ig8"}),
-    ] {
-        cases.push((plain.clone(), args));
-    }
-    // `challenge`: contextual links and diagnostics not owned here forward before the objection
-    // note or keyed act is written.
-    for args in [
-        json!({"because": "x", "op_key": "ig2"}),
-        json!({"target": s("workflow"), "because": "x", "evidence": [5], "op_key": "ig3"}),
-        json!({"target": s("workflow"), "because": "   ", "op_key": "ig4"}),
-    ] {
-        cases.push((plain.clone(), args));
-    }
+    cases.push((revision, json!({"of": s("workflow"), "body": {"name": "richer", "requires": ["git"]},
+        "because": "revise it", "op_key": "ir1f"})));
+    // (Challenge and withdrawal diagnostics are native now: `ig*` in the parity script.)
     // `record_request`: words `str()` spells that `repr` can't quote.
     cases.push((
         cli.clone(),
@@ -4812,9 +5014,11 @@ fn a_dispatched_run_proposes_no_successor_to_material_it_was_not_delivered() {
     task.join();
     let before = rows(&base);
     let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    // Revisions and the plain request with `replaces` are answered natively, in Python's words.
     for asked in &refused {
         let got = rust_answer(&writer, &w, asked);
-        assert!(got.get("forwarded").is_some(), "forwards: {got}");
+        assert!(got.get("forwarded").is_none(), "answered natively: {got}");
+        assert!(got.to_string().contains("was not delivered to this run"), "{got}");
     }
     drop(writer);
     task.join();
@@ -4829,4 +5033,100 @@ fn a_dispatched_run_proposes_no_successor_to_material_it_was_not_delivered() {
     drop(writer);
     task.join();
     assert!(got.get("forwarded").is_none(), "delivered, it is the job's: {got}");
+}
+
+/// The shared artifact `describe` read helper (`mentis_ops::window::objects::describe_artifact` /
+/// `describe_artifacts`): verifies every state (`held`, `held-but-missing`, `held-but-corrupt`,
+/// `not-an-artifact`, `unknown`), the fixed 2-statement budget, and that both `record_material`
+/// and `contribute` match Python when a held blob is corrupted in-place (same byte length).
+#[test]
+fn describe_artifact_helper_checks_held_missing_corrupt_and_fixed_statements() {
+    use mentis_ops::window::objects::{
+        DESCRIBE_STATEMENTS, Verify, describe_artifact, describe_artifacts,
+    };
+    use mentis_record::{Brain, BrainOpener, ReadClass, RecordReader};
+
+    let (base, ids) = seeded("describe-helper");
+    let f0 = ids["files"][0].as_str().unwrap().to_owned();
+    let f1 = ids["files"][1].as_str().unwrap().to_owned();
+    let f2 = ids["files"][2].as_str().unwrap().to_owned();
+    let d0 = ids["file_digests"][0].as_str().unwrap().to_owned();
+    let d1 = ids["file_digests"][1].as_str().unwrap().to_owned();
+    let c1 = ids["c1"].as_str().unwrap().to_owned();
+    let missing = "adm-000000000000".to_owned();
+
+    let w = window(&base);
+    let record = Brain::open(&base).unwrap();
+    let refs = vec![f0.clone(), f1.clone(), f2.clone(), c1.clone(), missing.clone()];
+    let mut scope = record.read_scope(ReadClass::Foreground).unwrap();
+    let before = scope.statements();
+    let batch = describe_artifacts(&w, scope.as_mut(), &refs, Verify::Full).unwrap();
+    assert_eq!(scope.statements() - before, DESCRIBE_STATEMENTS);
+    drop(scope);
+
+    assert!(batch[&f0].is_held());
+    assert_eq!(batch[&f0].held_ref(), Some((d0.as_str(), 12)));
+    assert!(batch[&f0].matches_digest_prefix(&d0[..12]));
+    assert!(!batch[&f0].matches_digest_prefix("aaaaaaaaaaaa"));
+    assert!(batch[&f1].is_held());
+    assert_eq!(batch[&f1].held_ref(), Some((d1.as_str(), 8)));
+    assert_eq!(batch[&f2].state, "held-but-missing");
+    assert!(!batch[&f2].is_held());
+    assert_eq!(batch[&f2].held_ref(), None);
+    assert_eq!(batch[&c1].state, "not-an-artifact");
+    assert_eq!(batch[&missing].state, "unknown");
+
+    // Corrupt `f1` in-place with the exact same byte length (8 bytes).
+    let blob = base.join("artifacts").join("sha256").join(&d1[..2]).join(&d1);
+    std::fs::write(&blob, b"CORRUPT!").unwrap();
+
+    let mut scope = record.read_scope(ReadClass::Foreground).unwrap();
+    let exists = describe_artifact(&w, scope.as_mut(), &f1, Verify::Exists).unwrap();
+    let full = describe_artifact(&w, scope.as_mut(), &f1, Verify::Full).unwrap();
+    drop(scope);
+    drop(record);
+    assert_eq!(exists.state, "held");
+    assert_eq!(full.state, "held-but-corrupt");
+    assert!(!full.is_held());
+    assert_eq!(full.held_ref(), None);
+
+    // Both `record_material` (plain + byte-range) and `contribute` (plain + byte-range) must match
+    // Python byte-for-byte on the corrupted artifact.
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let mut organising = grant(&s("coach"), "E-corrupt", Some(&s("plain")), &c1);
+    organising["scope"] = json!("organising");
+    let cli = session_grant(&ids, "S-corrupt-1111", Some("devbox"));
+    let f1_cite = format!("{f1}@{}[0:4]", &d1[..12]);
+    let script = vec![
+        json!({"grant": organising.clone(), "op": "record_material",
+               "args": {"kind": "lesson", "body": {"text": "x"}, "basis": [f1.clone()], "op_key": "cor1"},
+               "at": T0 + 1.0, "ids": (0..20).map(|i| format!("cor-1-{i}")).collect::<Vec<_>>()}),
+        json!({"grant": organising, "op": "record_material",
+               "args": {"kind": "lesson", "body": {"text": "x"}, "basis": [f1_cite.clone()], "op_key": "cor2"},
+               "at": T0 + 2.0, "ids": (0..20).map(|i| format!("cor-2-{i}")).collect::<Vec<_>>()}),
+        json!({"grant": cli, "op": "contribute",
+               "args": {"kind": "finding", "text": "corrupt evidence ignored", "evidence": [f1.clone(), f1_cite], "op_key": "cor3"},
+               "at": T0 + 3.0, "ids": (0..20).map(|i| format!("cor-3-{i}")).collect::<Vec<_>>()}),
+    ];
+
+    let py_copy = base.with_file_name("corrupt-python");
+    let rs_copy = base.with_file_name("corrupt-rust");
+    copy(&base, &py_copy);
+    copy(&base, &rs_copy);
+    let file = base.with_file_name("corrupt-steps.json");
+    std::fs::write(&file, Value::from(script.clone()).to_string()).unwrap();
+    let python_says: Vec<Value> =
+        serde_json::from_str(&side(&["run", py_copy.to_str().unwrap(), file.to_str().unwrap()])).unwrap();
+
+    let rs_w = window(&rs_copy);
+    let (writer, task) = Writer::open(&rs_copy, WriterConfig::default()).unwrap();
+    let rust_says: Vec<Value> = script.iter().map(|st| rust_answer(&writer, &rs_w, st)).collect();
+    drop(writer);
+    task.join();
+
+    for (i, (py, rs)) in python_says.iter().zip(rust_says.iter()).enumerate() {
+        assert!(rs.get("forwarded").is_none(), "corrupt step {i} forwarded: {rs}");
+        assert_eq!(rs, py, "corrupt step {i} differs");
+    }
+    assert_eq!(rows(&rs_copy), rows(&py_copy), "corrupt database rows differ");
 }

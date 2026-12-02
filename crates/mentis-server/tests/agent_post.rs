@@ -518,6 +518,7 @@ fn decided(ids: &Value, out: &mut Vec<(Value, Value)>) {
         ("d17", coach.clone(), on("empty_post", pick("empty", 0))),
         ("d18", owner.clone(), on("empty_post", pick("empty", 0))),
         ("d19", owner.clone(), on("empty_post", pick("empty", 0))),
+        ("d19b", owner.clone(), on("refused_post", pick("refused", 0))),
         ("d20", owner.clone(), on("parked_post", pick("parked", 1))),
         ("d21", owner.clone(), on("parked_post", pick("parked", 0))),
         // A running run's permission question, answered once.

@@ -320,11 +320,17 @@ def _earlier_work(cv, corpus, owner, people, c1, c4, review_p):
     offer("alone", [out["f3"]])
     offer("taken_back", [out["f4"]])
     offer("overlap", [out["f1"], out["f5"]])
-    for name in ("empty", "parked"):
+    for name in ("empty", "parked", "refused"):
         _, child = work(name + "_work", coach, detail={
             "requires": ["call_mentis_tools"], "constraints": {"model": "m-1", "effort": "high"}})
-        run(name + "_work", child, coach, "exe-0000000000000" + ("0d" if name == "empty" else "0e")
-            + "0")
+        run(name + "_work", child, coach,
+            "exe-0000000000000" + {"empty": "0d", "parked": "0e", "refused": "0f"}[name] + "0")
+        if name == "refused":
+            # A managed request whose context no longer checks: a retry is refused and audited.
+            cv.record_act(actor=owner, act="agent-request-routed", conversation=c1,
+                          turn=out["refused_work_turn"],
+                          detail={"managed_context_version": 0, "own": ["agent", "ent-gone"],
+                                  "managed_context": {"managed_context_version": 0}})
         asked_on = say(coach, f"{name}: retry or park?", to=[owner])
         out[name + "_post"] = asked_on
         out[name] = cv.expect(

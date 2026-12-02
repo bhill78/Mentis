@@ -8,7 +8,7 @@ use serde::Serialize;
 use crate::{Budget, OpError, ReadAnswer, ReadOp, ReadRequest};
 
 /// `types.Capability`'s values, sorted.
-const NAMES: [&str; 18] = [
+pub const NAMES: [&str; 18] = [
     "build_ui",
     "call_mentis_tools",
     "deliver_at_start",

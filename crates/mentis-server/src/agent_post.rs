@@ -543,11 +543,8 @@ pub fn asked(body: &Json) -> Option<Asked> {
         }
         _ => return None,
     };
-    // An object reference on a post that asks for work is read into the run's context
-    // (`objectref.for_request`): that is Python's.
-    if !matches!(action, Action::RecordOnly(_)) && parts.iter().any(crate::objectref::is_object) {
-        return None;
-    }
+    // An object reference on a post that asks for work is native too: its run is given the object
+    // by native dispatch (`objectref::prepare`, `objectref.for_request`).
     let mut keyed = Map::new();
     keyed.insert("route".into(), Json::String("turn".into()));
     keyed.insert("conversation".into(), Json::String(conversation.clone()));
@@ -2189,6 +2186,26 @@ pub(crate) fn decide(
     asked: &Asked,
     world: &mut World<'_>,
 ) -> R<Decision> {
+    decide_post(rec, asked, world, false)
+}
+
+/// [`decide`] for a Fluid comment: an anchored record-only reply, which `post_refusal` lets
+/// into a Magnet's Conversation (it asks for no work, carries no managed keys, and its anchor
+/// part is checked by the one anchor rule the post then runs).
+pub(crate) fn decide_comment(
+    rec: &mut Rec<'_, '_>,
+    asked: &Asked,
+    world: &mut World<'_>,
+) -> R<Decision> {
+    decide_post(rec, asked, world, true)
+}
+
+fn decide_post(
+    rec: &mut Rec<'_, '_>,
+    asked: &Asked,
+    world: &mut World<'_>,
+    comment: bool,
+) -> R<Decision> {
     let cid = asked.conversation.as_str();
     if !found(rec, CONVERSATION_ENTRY, &[Param::Text(cid)])? {
         return Ok(Decision::Refused {
@@ -2206,7 +2223,7 @@ pub(crate) fn decide(
     if found(rec, LATER_VERSION, &[Param::Text(cid)])? {
         return fwd("a later version of a Conversation");
     }
-    if magnet_of(rec, cid)?.is_some() {
+    if magnet_of(rec, cid)?.is_some() && !comment {
         return Ok(Decision::Refused {
             status: 422,
             body: dict([

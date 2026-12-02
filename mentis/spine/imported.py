@@ -519,8 +519,9 @@ def _replies_closing_work_here(store, entries, found_e) -> dict:
     is open HERE (ent-8b37c98bb8d5), each with why.
 
     An expectation that is not a decision form's question, an input or a
-    reconsideration is answered by a reply its carrier writes to its Turn
-    -- to ANY Turn when it names none (`expectation_state`). So a reply
+    reconsideration is answered by a reply its carrier writes to its Turn;
+    one that names no Turn is answered by no reply (`expectation_state`,
+    owner decision 2026-12-01). So a reply
     from the carrier would close work this Brain holds, whatever runs of it
     are open, and is refused."""
     links = [r for r in entries
@@ -532,10 +533,11 @@ def _replies_closing_work_here(store, entries, found_e) -> dict:
     author = {rid: r.get("attributed_to") for rid, r in batch.items()}
     author.update(_authors(store, froms))
     turns = sorted({r["link"]["to"] for r in links} & set(found_e))
+    # Only a request ON a Turn a reply names can be answered by it: a request
+    # with no Turn has no replies (owner decision 2026-12-01), so an imported
+    # reply never answers one, and none is read here.
     asked = [a for t in turns
              for a in store.operational(turn=t, act="expectation-recorded")]
-    asked += [a for a in store.operational(act="expectation-recorded")
-              if a.get("turn") is None]
     problems, memo = {}, {}
     for exp in asked:
         d = exp.get("detail") or {}
@@ -548,8 +550,7 @@ def _replies_closing_work_here(store, entries, found_e) -> dict:
         hits = [r for r in links
                 if (r.get("attributed_to") == carrier
                     or author.get(r["link"]["from"]) == carrier)
-                and (exp.get("turn") is None
-                     or r["link"]["to"] == exp["turn"])]
+                and r["link"]["to"] == exp.get("turn")]
         if hits and _open_here(store, exp, carrier, memo):
             for r in hits:
                 problems.setdefault(

@@ -115,6 +115,8 @@ pub struct Done {
 pub enum Decision {
     Done(Done),
     Refused { status: u16, body: Py },
+    /// A refusal that is answered after its writes COMMIT (a managed request's audit act is kept).
+    Audited { status: u16, body: Py },
     NeedsOffers,
     Forward(&'static str),
 }
@@ -1138,6 +1140,58 @@ fn keyed_act(
     Ok(finish_anchored(tid, on, out))
 }
 
+/// `message_context.gate(body)`: a comment's own body in a Magnet's Conversation may not carry
+/// the retired managed-context intent. `None` when it carries none (the gate passes).
+fn magnet_gate(body: &Json) -> R<Option<Py>> {
+    let key_set = |k: &str| body.get(k).is_some();
+    let old = body
+        .as_object()
+        .is_some_and(|o| o.keys().any(|k| k.starts_with("_magnet")))
+        || [
+            "managed_context",
+            "managed_context_version",
+            "input_handover",
+            "_input_handover",
+        ]
+        .iter()
+        .any(|k| key_set(k));
+    let overridden = match body.get("dispatch") {
+        Some(Json::Array(items)) => items.iter().any(|s| {
+            s.as_object()
+                .is_some_and(|o| o.get("work").is_some_and(|w| !w.is_null()))
+        }),
+        None | Some(Json::Null | Json::Object(_) | Json::String(_)) => false,
+        Some(_) => return fwd("a dispatch this can't iterate"),
+    };
+    let plain = |v: Option<&Json>| match v {
+        None | Some(Json::Null | Json::Bool(false)) => true,
+        Some(Json::String(s)) => s == "ordinary",
+        Some(Json::Number(n)) => n.as_f64() == Some(0.0),
+        Some(_) => false,
+    };
+    let mut retained = ["grounded", "retained", "retained_answer", "mode"]
+        .iter()
+        .any(|k| !plain(body.get(k)));
+    if let Some(Json::Object(context)) = body.get("magnet_context")
+        && !matches!(context.get("mode"), None | Some(Json::Null))
+        && context.get("mode").and_then(Json::as_str) != Some("ordinary")
+    {
+        retained = true;
+    }
+    if old || overridden || retained {
+        return Ok(Some(dict([
+            (
+                "error",
+                Py::str("generated Magnet work overrides are not supported"),
+            ),
+            ("code", Py::str("invalid-managed-intent")),
+            ("status", Py::Int("422".into())),
+            ("refused", Py::Bool(true)),
+        ])));
+    }
+    Ok(None)
+}
+
 fn comment_post(
     rec: &mut Rec<'_, '_>,
     world: &mut World<'_>,
@@ -1151,8 +1205,9 @@ fn comment_post(
     let home_conv = conversation_of(rec, tid)?;
     if let Some(ref c) = home_conv
         && agent_post::claimed_by_a_magnet(rec, c)?
+        && let Some(refusal) = magnet_gate(body)?
     {
-        return fwd("comment on a Magnet Conversation");
+        return Ok(refused_dict(refusal));
     }
     let on = match anchored(rec, world, tid, body)? {
         Ok(on) => on,
@@ -1194,9 +1249,6 @@ fn comment_post(
             ("version_of", Py::str(of)),
         ])));
     }
-    if agent_post::claimed_by_a_magnet(rec, &cid)? {
-        return fwd("comment in a Magnet Conversation");
-    }
     // The reply is an ordinary record-only post: `posting.post`, in this transaction.
     let mut post = serde_json::json!({
         "conversation": cid,
@@ -1212,7 +1264,7 @@ fn comment_post(
         // Python's words: an operation key it refuses.
         return fwd("a comment the post door doesn't take");
     };
-    let posted = match agent_post::decide(rec, &asked, world)? {
+    let posted = match agent_post::decide_comment(rec, &asked, world)? {
         agent_post::Decision::Posted(posted) => posted,
         agent_post::Decision::Refused { status, body } => {
             return Ok(Decision::Refused { status, body });
@@ -1228,16 +1280,6 @@ fn comment_post(
 }
 
 // -- addressing (`POST /fluid/api/posts/<id>/address`) -------------------------------------------
-
-fn has_managed_act(rec: &mut Rec<'_, '_>, tid: &str) -> R<bool> {
-    let mut found = false;
-    rec.tx
-        .query(MANAGED_ON_TURN, &[Param::Text(tid)], &mut |_| {
-            found = true;
-            Ok(Flow::Stop)
-        })?;
-    Ok(found)
-}
 
 /// `cv.addressees_of(turn)`.
 fn addressees_of(rec: &mut Rec<'_, '_>, tid: &str, original: &[Py]) -> R<Py> {
@@ -1336,8 +1378,43 @@ fn address_post(
             None => {}
         }
     }
-    if has_managed_act(rec, tid)? {
-        return fwd("managed Turn addressing");
+    // `MC.accepted(cv, turn=tid)`: a managed request that may not be carried is refused in its
+    // own words, and the refusal is audited (the act is kept: `accepted` records it before it raises); only its owner may address it.
+    let managed = match crate::message_context::accepted(rec, None, Some(tid))? {
+        crate::message_context::Accepted::Refused(refused) => {
+            crate::turns::act_at(
+                rec,
+                world.now,
+                &mut *world.new_id,
+                &refused.actor,
+                crate::message_context::AUDIT,
+                refused.conversation.as_deref(),
+                Some(&refused.turn),
+                None,
+                Py::str(&refused.error),
+                None,
+                Vec::new(),
+                refused.detail.clone(),
+            )?;
+            return Ok(match refused_dict(refused.refusal.clone()) {
+                Decision::Refused { status, body } => Decision::Audited { status, body },
+                other => other,
+            });
+        }
+        crate::message_context::Accepted::Context(context) => Some(context),
+        crate::message_context::Accepted::Unmanaged => None,
+    };
+    if let Some(context) = &managed
+        && context.get("author").and_then(Py::as_str) != Some(by.as_str())
+    {
+        return Ok(refused_dict(dict([
+            (
+                "error",
+                Py::str("only the recorded owner may address this managed request"),
+            ),
+            ("status", Py::int(403)),
+            ("refused", Py::Bool(true)),
+        ])));
     }
     let participant_opt = body.get("participant").and_then(Json::as_str);
     if let Some(refusal) = inert_refusal(rec, &[Some(tid), participant_opt])? {
@@ -1351,9 +1428,6 @@ fn address_post(
             Py::str("that is not a turn in a conversation"),
         )])));
     };
-    if agent_post::claimed_by_a_magnet(rec, &cid)? {
-        return fwd("managed Conversation addressing");
-    }
     let Some(participant) = participant_opt else {
         return Ok(refused_dict(dict([(
             "error",
@@ -1404,7 +1478,11 @@ fn address_post(
     let mut dispatch = Vec::new();
     if action == ASK_PARTICIPANT {
         // The run is told the post's words, and the sender's reason after them.
-        let Some(mut work) = rec.presented_flow_text(tid)? else {
+        let work = match &managed {
+            Some(context) => Some(crate::message_context::words(rec, context)?),
+            None => rec.presented_flow_text(tid)?,
+        };
+        let Some(mut work) = work else {
             return fwd("an addressed Turn this can't present");
         };
         if let Some(why) = because.as_deref().filter(|why| !why.is_empty()) {
@@ -1501,7 +1579,7 @@ pub fn run(
             offers: offers.as_deref(),
         };
         match job(tx, &cmd, &body, &mut world)? {
-            done @ Decision::Done(_) => Ok(done),
+            done @ (Decision::Done(_) | Decision::Audited { .. }) => Ok(done),
             other => {
                 *said
                     .lock()
