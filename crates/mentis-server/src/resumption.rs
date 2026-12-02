@@ -2574,6 +2574,12 @@ pub struct AfterRun {
     /// (the work, why): candidates this port could not read, each recorded as a
     /// `problem-noticed` act under the work.
     pub unread: Vec<(String, String)>,
+    /// (the work, its `work-resumed` act, the refusal's words): a resumption claimed whose
+    /// dispatch Python's `_resume` raises on (`resume_dispatch` reading the words of a managed
+    /// request that may not be carried). As in Python, the claim stands, that work is not
+    /// dispatched, and nothing after it is asked: the raise leaves `resume_if_ready`. Nothing is
+    /// recorded of it (Python prints the traceback); the caller says it.
+    pub raised: Option<(String, String, String)>,
 }
 
 /// `dispatch.resume_if_ready(st, expectation)`: resume whatever was waiting on this run, if it no
@@ -2672,7 +2678,13 @@ pub fn after_run(
                 let mut minted = Some(id);
                 let mut take = |_: &str| minted.take().expect("one act per claim");
                 match claim(&mut rec, &work, event, at, &mut take) {
-                    Ok(Some(act)) => Ok(Asked::Resumed(act)),
+                    Ok(Some(act)) => match words::raised(&mut rec, &work, &act) {
+                        Ok(None) => Ok(Asked::Resumed(act)),
+                        Ok(Some(error)) => Ok(Asked::Raised(act, error)),
+                        // Its words are not read here: dispatched, and told as its record.
+                        Err(Stop::Forward(_)) => Ok(Asked::Resumed(act)),
+                        Err(Stop::Write(error)) => Err(error),
+                    },
                     Ok(None) => {
                         // It did not resume: has it stopped by this run ending?
                         let mut r = Reading::new(&mut rec);
@@ -2689,6 +2701,10 @@ pub fn after_run(
             .map_err(|error| format!("asking whether {parent} resumes failed: {error}"))?;
         match asked_of {
             Asked::Resumed(act) => out.resumed.push((parent, act)),
+            Asked::Raised(act, error) => {
+                out.raised = Some((parent, act, error));
+                break;
+            }
             Asked::Not(next) => {
                 spare = Some(kept);
                 candidates.extend(next);
@@ -2713,6 +2729,7 @@ pub fn after_run(
 
 enum Asked {
     Resumed(String),
+    Raised(String, String),
     Not(Vec<(String, &'static str, String)>),
     Unread(String),
 }

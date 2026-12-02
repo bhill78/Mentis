@@ -36,7 +36,7 @@ def _pin(ids, at):
     seam._now = lambda: at                          # noqa: E731
 
 
-def seed(root):
+def seed(root, raising=False):
     corpus = open_corpus(root)
     surface = worker.Surface(root, corpus=corpus)
     cv = surface.cv
@@ -470,6 +470,15 @@ def seed(root):
     armed("report_live", ended=False)
     armed("report_late", expires=-1)
 
+    if raising:
+        # Work a Magnet routed whose frozen context changed, its child handed back: the child's
+        # end resumes it, and `resume_dispatch` raises reading its words (`request_words`).
+        from mentis.fluid import message_context as MC
+        child(work("raising"), "raising_c")
+        cv.record_act(actor=owner, act=MC.ROUTED, conversation=c1, turn=out["raising_turn"],
+                      detail={"own": ["magnet", "magnet-x"], "managed_context_version": 1,
+                              "managed_context": {"changed": True}})
+
     corpus.close()
     print(json.dumps(out, default=str))
 
@@ -553,6 +562,19 @@ def run(root, steps_file):
         elif s["op"] == "after_run":
             made = dispatch.resume_if_ready(st, s["expectation"], start=lambda *a, **k: None)
             out.append({"resumed": made})
+        elif s["op"] == "after_run_raising":
+            # `_resume` as it is, but for the start: `resume_dispatch` read, and what it raises
+            # leaves `resume_if_ready` (the resumptions it made are not returned).
+            stub, real = dispatch._resume, dispatch.resume_dispatch
+            dispatch._resume = lambda st_, parent, act, start=None: real(st_.cv, parent, act)
+            try:
+                made = dispatch.resume_if_ready(st, s["expectation"],
+                                                start=lambda *a, **k: None)
+                out.append({"resumed": made})
+            except Exception as exc:                              # noqa: BLE001
+                out.append({"raised": str(exc), "kind": type(exc).__name__})
+            finally:
+                dispatch._resume = stub
         elif s["op"] == "act":
             out.append({"act": cv.record_act(**s["record"])})
         elif s["op"] == "at_end":
@@ -823,6 +845,7 @@ if __name__ == "__main__":
      "posts": lambda: posts(sys.argv[2]),
      "wording": lambda: wording(sys.argv[2]),
      "seed": lambda: seed(sys.argv[2]),
+     "seed-raising": lambda: seed(sys.argv[2], raising=True),
      "wiring": lambda: wiring(sys.argv[2]),
      "wiring-unstartable": lambda: wiring(sys.argv[2], unstartable=True),
      "wiring-armed": lambda: wiring(sys.argv[2], armed=True),
