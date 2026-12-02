@@ -8,8 +8,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use mentis_record::{Flow, Id, Param, ReadScope, Value};
-use mentis_rules::{id_list, lines_of, now_reads, standing_many};
+use mentis_record::{Flow, Id, Param, ReadScope, RecordError, Row, Value};
+use mentis_rules::{Reading, id_list, lines_of, now_reads, standing_many};
 
 use crate::acts::Act;
 use crate::expectation_states::{ExpectationState, ExpectationStates, ExpectationStatesArgs};
@@ -311,6 +311,12 @@ fn topics(scope: &mut dyn ReadScope, conversation: &str) -> Result<Py, OpError> 
 
 const TURN: &str = "SELECT id, family, def_name, body, attributed_to, written_by, recorded_at, \
     link_relation FROM entry WHERE id = ?1 LIMIT 1";
+/// [`TURN`] of many Turns at once, for a flow's Turns.
+const TURNS_OF: &str = "SELECT id, family, def_name, body, attributed_to, written_by, recorded_at, \
+    link_relation FROM entry WHERE id IN (SELECT value FROM json_each(?1))";
+/// What a flow reads for all its Turns at once, beyond the shared readings: registered with the
+/// door's EXPLAIN-plan guard.
+pub const FLOW_STATEMENTS: [&str; 1] = [TURNS_OF];
 const TURN_ACTS: &str = "SELECT id, act, at, actor, conversation, turn, execution, runtime, because, \
     caused_by, about, detail FROM operational WHERE turn = ?1 ORDER BY seq";
 const TURN_LINKS_FROM: &str = "SELECT id, link_to, link_relation, attributed_to, recorded_at FROM entry \
@@ -346,6 +352,7 @@ pub struct TurnView<'w> {
     pub window: Option<&'w Window>,
 }
 
+#[derive(Clone)]
 struct TurnEntry {
     by: Option<String>,
     written_by: Option<String>,
@@ -382,6 +389,27 @@ impl ReadOp for TurnView<'_> {
     }
 }
 
+/// A row of [`TURN`] or [`TURNS_OF`], if it is a Turn's.
+fn turn_row(row: &dyn Row) -> Result<Option<TurnEntry>, RecordError> {
+    let family = reads::text(row, 1)?.unwrap_or_default();
+    let kind = reads::text(row, 2)?;
+    let is_link = !matches!(row.value(7)?, Value::Null);
+    if family != "entry" || kind.as_deref() != Some("contribution") || is_link {
+        return Ok(None);
+    }
+    let at = match row.value(6)? {
+        Value::Real(v) => v,
+        Value::Integer(v) => v as f64,
+        _ => 0.0,
+    };
+    Ok(Some(TurnEntry {
+        by: reads::text(row, 4)?,
+        written_by: reads::text(row, 5)?,
+        at,
+        body: reads::text(row, 3)?.unwrap_or_default(),
+    }))
+}
+
 /// The record's row, for a Turn. No row is [`OpError::NotFound`], Python's `IndexError`. A row that
 /// is not a Turn gets `KeyError` or something further on from Python, which is Python's to word.
 fn turn_entry(scope: &mut dyn ReadScope, id: &str) -> Result<TurnEntry, OpError> {
@@ -389,22 +417,7 @@ fn turn_entry(scope: &mut dyn ReadScope, id: &str) -> Result<TurnEntry, OpError>
     let mut held = false;
     scope.query(TURN, &[Param::Text(id)], &mut |row| {
         held = true;
-        let family = reads::text(row, 1)?.unwrap_or_default();
-        let kind = reads::text(row, 2)?;
-        let is_link = !matches!(row.value(7)?, Value::Null);
-        if family == "entry" && kind.as_deref() == Some("contribution") && !is_link {
-            let at = match row.value(6)? {
-                Value::Real(v) => v,
-                Value::Integer(v) => v as f64,
-                _ => 0.0,
-            };
-            got = Some(TurnEntry {
-                by: reads::text(row, 4)?,
-                written_by: reads::text(row, 5)?,
-                at,
-                body: reads::text(row, 3)?.unwrap_or_default(),
-            });
-        }
+        got = turn_row(row)?;
         Ok(Flow::Stop)
     })?;
     if !held {
@@ -413,6 +426,35 @@ fn turn_entry(scope: &mut dyn ReadScope, id: &str) -> Result<TurnEntry, OpError>
         });
     }
     got.ok_or_else(|| python_says("an entry that is not a Turn"))
+}
+
+/// A Turn's links from it, as `_turn_view` reads them: its home, its filings in order across both
+/// relations, and the Turn it answers.
+fn read_links(
+    scope: &mut dyn ReadScope,
+    turn: &str,
+    home: &mut Option<String>,
+    filings: &mut Vec<turn_parts::Filing>,
+    answering: &mut Option<String>,
+) -> Result<(), OpError> {
+    scope.query(TURN_LINKS_FROM, &[Param::Text(turn)], &mut |row| {
+        match reads::text(row, 2)?.as_deref() {
+            Some("in-conversation") if home.is_none() => *home = reads::text(row, 1)?,
+            Some(relation @ ("about-topic" | "linked-into")) => {
+                filings.push(turn_parts::Filing {
+                    link: reads::text(row, 0)?.unwrap_or_default(),
+                    relation: relation.to_owned(),
+                    to: reads::text(row, 1)?.unwrap_or_default(),
+                    by: reads::text(row, 3)?,
+                    at: reads::as_f64(&reads::number(row, 4)?),
+                });
+            }
+            Some("replies-to") if answering.is_none() => *answering = reads::text(row, 1)?,
+            _ => {}
+        }
+        Ok(Flow::Continue)
+    })?;
+    Ok(())
 }
 
 /// Whether anything supersedes this entry or it supersedes anything: edited, deleted, or itself a
@@ -763,6 +805,167 @@ pub(crate) struct Flowing {
     addressees: HashMap<String, Py>,
     expectations: HashMap<String, Py>,
     work: HashMap<String, Py>,
+    /// The rest of what `_turn_view` reads of each, read for all of them at once.
+    each: Each,
+}
+
+/// What `_turn_view` reads of each Turn one at a time, read for a flow's Turns together: a fixed
+/// number of statements however many Turns are shown. A Turn this didn't read, or read in a shape
+/// whose answer the Turn's own read words (a refusal), is read alone as before, so nothing here
+/// changes an answer: it only answers ahead.
+#[derive(Default)]
+struct Each {
+    /// Rows that are Turns'.
+    entries: HashMap<String, TurnEntry>,
+    /// What each Turn's links from and to it say, for every Turn of the flow.
+    links: HashMap<String, TurnLinks>,
+    /// How each edited or deleted line reads now.
+    readings: HashMap<Id, Reading>,
+    /// What each run returned, for the Turns whose lines aren't deleted.
+    returned: HashMap<String, Vec<String>>,
+    /// What the returns and the parts name, read ahead of `describe`.
+    described: objects::Described,
+    /// The parts' anchors, viewed.
+    anchor_views: HashMap<String, crate::annotations::AnchorKeys>,
+    /// The anchors on each anchored Turn.
+    anchors: HashMap<String, Py>,
+    /// The filings' standing and their Topics' homes.
+    filed: turn_parts::FiledReads,
+}
+
+/// A Turn's links, as `TURN_LINKS_FROM` and `TURN_LINKS_TO` give them to `_turn_view` (without the
+/// interleaving of filings across relations, which only `_turn_detail` shows).
+#[derive(Default)]
+struct TurnLinks {
+    home: Option<String>,
+    filings: Vec<turn_parts::Filing>,
+    answering: Option<String>,
+    replies: Vec<String>,
+    anchored: bool,
+}
+
+impl Each {
+    fn read(
+        scope: &mut dyn ReadScope,
+        shown: &[String],
+        lines: &HashMap<Id, mentis_rules::Line>,
+    ) -> Result<Each, OpError> {
+        let mut each = Each::default();
+        if shown.is_empty() {
+            return Ok(each);
+        }
+        let named: Vec<&str> = shown.iter().map(String::as_str).collect();
+        let list = id_list(named.iter().copied());
+        scope.query(TURNS_OF, &[Param::Text(&list)], &mut |row| {
+            if let Some(entry) = turn_row(row)? {
+                each.entries
+                    .insert(reads::text(row, 0)?.unwrap_or_default(), entry);
+            }
+            Ok(Flow::Continue)
+        })?;
+        for turn in shown {
+            each.links.insert(turn.clone(), TurnLinks::default());
+        }
+        for link in reads::links_from(scope, reads::IN_CONVERSATION, &named)? {
+            let links = each.links.entry(link.from).or_default();
+            links.home.get_or_insert(link.to);
+        }
+        for link in reads::links_from(scope, reads::REPLIES_TO, &named)? {
+            let links = each.links.entry(link.from).or_default();
+            links.answering.get_or_insert(link.to);
+        }
+        for relation in [reads::ABOUT_TOPIC, reads::LINKED_INTO] {
+            for link in reads::links_from(scope, relation, &named)? {
+                each.links
+                    .entry(link.from.clone())
+                    .or_default()
+                    .filings
+                    .push(turn_parts::Filing {
+                        link: link.id,
+                        relation: relation.to_owned(),
+                        to: link.to,
+                        by: link.attributed_to,
+                        at: reads::as_f64(&link.recorded_at),
+                    });
+            }
+        }
+        for link in reads::links_to(scope, reads::REPLIES_TO, &named)? {
+            each.links.entry(link.to).or_default().replies.push(link.from);
+        }
+        for link in reads::links_to(scope, "anchors-in", &named)? {
+            each.links.entry(link.to).or_default().anchored = true;
+        }
+        // `filed`'s two reads, for every filing.
+        let filings: Vec<&turn_parts::Filing> =
+            each.links.values().flat_map(|links| &links.filings).collect();
+        each.filed = ahead(turn_parts::FiledReads::read(scope, &filings))?;
+
+        // Edited or deleted lines read as they now read.
+        let changed: Vec<Id> = shown
+            .iter()
+            .map(|turn| Id(turn.clone()))
+            .filter(|id| {
+                lines
+                    .get(id)
+                    .is_some_and(|line| line.versions.len() > 1 || line.deletion.is_some())
+            })
+            .collect();
+        if !changed.is_empty() {
+            each.readings = now_reads(scope, &changed)?;
+        }
+        // What runs returned, where nothing was deleted; and what the current parts name.
+        let kept: Vec<&str> = named
+            .iter()
+            .copied()
+            .filter(|turn| {
+                lines
+                    .get(&Id((*turn).to_owned()))
+                    .is_some_and(|line| line.deletion.is_none())
+            })
+            .collect();
+        each.returned = ahead(objects::returned_of(scope, &kept))?;
+        let mut refs: Vec<String> = each.returned.values().flatten().cloned().collect();
+        let mut anchor_refs: Vec<String> = Vec::new();
+        for turn in shown {
+            let id = Id(turn.clone());
+            let body = match each.readings.get(&id) {
+                Some(reading) => Some(reading.body_json.as_str()),
+                None => each.entries.get(turn).map(|entry| entry.body.as_str()),
+            };
+            let Some(Py::List(parts)) = body.and_then(loads).and_then(|b| b.get("parts").cloned())
+            else {
+                continue;
+            };
+            for part in &parts {
+                if part.get("type").and_then(Py::as_str) == Some("anchor") {
+                    if let Some(named) = part.get("ref").and_then(Py::as_str) {
+                        anchor_refs.push(named.to_owned());
+                    }
+                } else if let Some(named) = turn_parts::artifact_ref(part) {
+                    refs.push(named.to_owned());
+                }
+            }
+        }
+        refs.sort();
+        refs.dedup();
+        if !refs.is_empty() {
+            each.described = ahead(objects::read_described(scope, &refs))?;
+        }
+        anchor_refs.sort();
+        anchor_refs.dedup();
+        let asked: Vec<&str> = anchor_refs.iter().map(String::as_str).collect();
+        each.anchor_views = ahead(crate::annotations::anchor_views(scope, &asked))?;
+        let anchored: Vec<&str> = named
+            .iter()
+            .copied()
+            .filter(|turn| each.links.get(*turn).is_some_and(|links| links.anchored))
+            .collect();
+        if !anchored.is_empty() {
+            let (rows, _) = ahead(crate::annotations::anchor_rows(scope, &anchored))?;
+            each.anchors = rows.into_iter().collect();
+        }
+        Ok(each)
+    }
 }
 
 /// [`Flowing`] for `shown`, whose numbers are in `numbers`: every Turn of `home`, ranked.
@@ -800,9 +1003,17 @@ pub(crate) fn flowing(
         classify::classify_each(scope, &named)?
     };
     let lines = lines_of(scope, &shown.iter().cloned().map(Id).collect::<Vec<_>>())?;
+    let each = Each::read(scope, shown, &lines)?;
+    // Each author, and whoever deleted a deleted Turn.
     let named: HashSet<String> = turns
         .values()
         .filter_map(|turn| turn.author.clone())
+        .chain(
+            each.readings
+                .values()
+                .filter_map(|reading| reading.deleted.as_ref())
+                .filter_map(|deleted| deleted.by.as_ref().map(|by| by.0.clone())),
+        )
         .collect();
     let names = if named.is_empty() {
         HashMap::new()
@@ -820,7 +1031,17 @@ pub(crate) fn flowing(
         addressees,
         expectations,
         work,
+        each,
     })
+}
+
+/// What a read ahead answers, or nothing where its answer is a refusal: the Turn whose own read
+/// meets that refusal says it, in its own words, when it is read alone.
+fn ahead<T: Default>(read: Result<T, OpError>) -> Result<T, OpError> {
+    match read {
+        Err(OpError::NotOwned { .. }) => Ok(T::default()),
+        other => other,
+    }
 }
 
 /// `_turn_view` of a Turn as the Conversation's own flow shows it.
@@ -847,12 +1068,13 @@ pub(crate) fn turn_shown_in(
     overlay: &Overlay,
     conversation: &str,
     window: Option<&Window>,
+    flow: Option<&Flowing>,
 ) -> Result<Py, OpError> {
     let shown = Shown {
         conversation: Some(conversation),
         detail: false,
         window,
-        flow: None,
+        flow,
     };
     turn_view(scope, turn, overlay, shown)
 }
@@ -865,7 +1087,15 @@ fn turn_view(
     overlay: &Overlay,
     shown: Shown<'_>,
 ) -> Result<Py, OpError> {
-    let entry = turn_entry(scope, turn)?;
+    // What the flow read of this Turn with the others: what it holds is the same read's answer.
+    let each = shown
+        .flow
+        .filter(|flow| flow.read.contains(turn))
+        .map(|flow| &flow.each);
+    let entry = match each.and_then(|each| each.entries.get(turn)) {
+        Some(entry) => entry.clone(),
+        None => turn_entry(scope, turn)?,
+    };
     let id = Id(turn.to_owned());
     let held = shown.flow.and_then(|flow| flow.lines.get(&id)).cloned();
     let line = match held {
@@ -898,8 +1128,12 @@ fn turn_view(
     let mut deleted = None;
     let mut current = stored.clone();
     if line.versions.len() > 1 || line.deletion.is_some() {
-        let reading = now_reads(scope, std::slice::from_ref(&id))?
-            .remove(&id)
+        let ahead = each.and_then(|each| each.readings.get(&id)).cloned();
+        let reading = match ahead {
+            Some(reading) => Some(reading),
+            None => now_reads(scope, std::slice::from_ref(&id))?.remove(&id),
+        };
+        let reading = reading
             .filter(|reading| !reading.python_says)
             .ok_or_else(|| python_says("a Turn's line this can't read"))?;
         current = py_body(&reading.body_json)?;
@@ -913,36 +1147,33 @@ fn turn_view(
     let mut home = None;
     let mut filings = Vec::new();
     let mut answering = None;
-    scope.query(TURN_LINKS_FROM, &[Param::Text(turn)], &mut |row| {
-        match reads::text(row, 2)?.as_deref() {
-            Some("in-conversation") if home.is_none() => home = reads::text(row, 1)?,
-            Some(relation @ ("about-topic" | "linked-into")) => {
-                filings.push(turn_parts::Filing {
-                    link: reads::text(row, 0)?.unwrap_or_default(),
-                    relation: relation.to_owned(),
-                    to: reads::text(row, 1)?.unwrap_or_default(),
-                    by: reads::text(row, 3)?,
-                    at: reads::as_f64(&reads::number(row, 4)?),
-                });
+    let mut replies = Vec::new();
+    let mut anchored = false;
+    // The flow's links keep each relation's order but not the interleaving of filings across
+    // relations, which only `_turn_detail`'s `filings` shows.
+    let links_ahead = each
+        .filter(|_| !shown.detail)
+        .and_then(|each| each.links.get(turn));
+    if let Some(links) = links_ahead {
+        home = links.home.clone();
+        filings = links.filings.clone();
+        answering = links.answering.clone();
+        replies = links.replies.clone();
+        anchored = links.anchored;
+    } else {
+        read_links(scope, turn, &mut home, &mut filings, &mut answering)?;
+        scope.query(TURN_LINKS_TO, &[Param::Text(turn)], &mut |row| {
+            match reads::text(row, 2)?.as_deref() {
+                Some("replies-to") => replies.push(reads::text(row, 1)?.unwrap_or_default()),
+                Some("anchors-in") => anchored = true,
+                _ => {}
             }
-            Some("replies-to") if answering.is_none() => answering = reads::text(row, 1)?,
-            _ => {}
-        }
-        Ok(Flow::Continue)
-    })?;
+            Ok(Flow::Continue)
+        })?;
+    }
     let Some(home) = home else {
         return Err(python_says("a Turn in no Conversation"));
     };
-    let mut replies = Vec::new();
-    let mut anchored = false;
-    scope.query(TURN_LINKS_TO, &[Param::Text(turn)], &mut |row| {
-        match reads::text(row, 2)?.as_deref() {
-            Some("replies-to") => replies.push(reads::text(row, 1)?.unwrap_or_default()),
-            Some("anchors-in") => anchored = true,
-            _ => {}
-        }
-        Ok(Flow::Continue)
-    })?;
     let showing = shown.conversation.unwrap_or(&home);
 
     // The flow read every shown Turn's acts at once, in the same statement's order.
@@ -987,19 +1218,32 @@ fn turn_view(
             (addressees.remove(turn), expectations.remove(turn))
         }
     };
-    let forms = forms::on_turn(scope, turn)?;
+    // The flow's acts are every act on the Turn, in order: the forms they name need no statement.
+    let forms = match each {
+        Some(_) => forms::on_turn_acts(scope, &ops)?,
+        None => forms::on_turn(scope, turn)?,
+    };
 
     // A DELETED TURN SHOWS NOTHING AS CURRENTLY USABLE, what its run returned included.
     let mut returned = Vec::new();
     if deleted.is_none() {
-        let refs = objects::returned_of(scope, &[turn])?
-            .remove(turn)
-            .unwrap_or_default();
+        let refs = match each.and_then(|each| each.returned.get(turn)) {
+            Some(refs) => refs.clone(),
+            None => objects::returned_of(scope, &[turn])?
+                .remove(turn)
+                .unwrap_or_default(),
+        };
         if !refs.is_empty() {
             let Some(window) = shown.window else {
                 return Err(python_says("a returned artifact, with no Brain to look in"));
             };
-            let described = objects::described_cached(window, scope, &refs)?;
+            let ahead = each
+                .map(|each| &each.described)
+                .filter(|described| refs.iter().all(|r| described.covers(r)));
+            let described = match ahead {
+                Some(ahead) => objects::described_cached_from(window, ahead, &refs)?,
+                None => objects::described_cached(window, scope, &refs)?,
+            };
             for named in &refs {
                 returned.push(
                     described
@@ -1016,11 +1260,24 @@ fn turn_view(
         &ops,
         shown.flow.map(|flow| (flow.home.as_str(), &flow.numbers)),
     )?;
-    let filed = turn_parts::filed(scope, &filings, showing, shown.detail)?;
+    let filed = turn_parts::filed(
+        scope,
+        &filings,
+        showing,
+        shown.detail,
+        each.map(|each| &each.filed),
+    )?;
     let mut anchors = Vec::new();
     if anchored {
-        let (rows, _) = crate::annotations::anchor_rows(scope, &[turn])?;
-        let Some((_, Py::List(rows))) = rows.into_iter().next() else {
+        let rows = match each.and_then(|each| each.anchors.get(turn)) {
+            Some(rows) => Some(rows.clone()),
+            None => crate::annotations::anchor_rows(scope, &[turn])?
+                .0
+                .into_iter()
+                .next()
+                .map(|(_, rows)| rows),
+        };
+        let Some(Py::List(rows)) = rows else {
             return Err(python_says("anchors on a Turn this can't list"));
         };
         // `anchors_on` shows everything but each anchor's reaction history.
@@ -1031,7 +1288,15 @@ fn turn_view(
             anchors.push(row);
         }
     }
-    let parts = turn_parts::annotated_parts(scope, shown.window, said)?;
+    let parts = turn_parts::annotated_parts(
+        scope,
+        shown.window,
+        said,
+        each.map(|each| turn_parts::PartsAhead {
+            anchor_views: &each.anchor_views,
+            described: &each.described,
+        }),
+    )?;
 
     let mut who: Vec<String> = entry.by.iter().cloned().collect();
     who.extend(
@@ -1129,7 +1394,7 @@ fn turn_view(
             };
             let mut shown_parts = Vec::with_capacity(parts.len());
             for part in &parts {
-                shown_parts.push(turn_parts::artifact_part(scope, shown.window, part)?);
+                shown_parts.push(turn_parts::artifact_part(scope, shown.window, part, None)?);
             }
             row.set("parts", Py::List(shown_parts));
             annotated.push(row);

@@ -522,20 +522,44 @@ pub fn forms(scope: &mut dyn ReadScope, ids: &[String]) -> Result<Vec<Form>, OpE
 pub fn on_turn(scope: &mut dyn ReadScope, root: &str) -> Result<Vec<Form>, OpError> {
     let mut ids: Vec<String> = Vec::new();
     scope.query(ON_TURN, &[Param::Text(root)], &mut |row| {
-        let found = match text(row, 1)?.as_deref() {
-            Some("decision-form") => text(row, 0)?,
-            Some("decision-form-attached") => text(row, 2)?.filter(|cause| !cause.is_empty()),
-            _ => None,
-        };
-        if let Some(found) = found
-            && !ids.contains(&found)
-        {
-            ids.push(found);
-        }
+        let act = text(row, 1)?;
+        named_form(&mut ids, act.as_deref(), text(row, 0)?, text(row, 2)?);
         Ok(Flow::Continue)
     })?;
     if ids.is_empty() {
         return Ok(Vec::new());
     }
     forms(scope, &ids)
+}
+
+/// [`on_turn`] of a post whose acts, all of them in the record's order, are already read.
+pub(crate) fn on_turn_acts(scope: &mut dyn ReadScope, acts: &[Act]) -> Result<Vec<Form>, OpError> {
+    let mut ids: Vec<String> = Vec::new();
+    for act in acts {
+        named_form(
+            &mut ids,
+            act.act.as_deref(),
+            Some(act.id.clone()),
+            act.caused_by.clone(),
+        );
+    }
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    forms(scope, &ids)
+}
+
+/// The form an act on a post names, if it names one not named before: a form asked `on` it is the
+/// act itself; one attached to it, the form the attaching act was caused by.
+fn named_form(ids: &mut Vec<String>, act: Option<&str>, id: Option<String>, cause: Option<String>) {
+    let found = match act {
+        Some("decision-form") => id,
+        Some("decision-form-attached") => cause.filter(|cause| !cause.is_empty()),
+        _ => None,
+    };
+    if let Some(found) = found
+        && !ids.contains(&found)
+    {
+        ids.push(found);
+    }
 }

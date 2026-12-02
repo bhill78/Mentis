@@ -100,6 +100,13 @@ pub struct Described {
     purged_by: HashMap<String, Vec<String>>,
 }
 
+impl Described {
+    /// Whether this was read for `reference`, so `describe` of it needs no statement.
+    pub(crate) fn covers(&self, reference: &str) -> bool {
+        self.asked.contains(reference)
+    }
+}
+
 /// What a finishing step needs and can't read any more, all taken before the scope was let go.
 #[derive(Debug, Default)]
 pub struct PreparedInputs {
@@ -298,15 +305,24 @@ pub(crate) fn described_cached(
     scope: &mut dyn ReadScope,
     refs: &[String],
 ) -> Result<HashMap<String, Py>, OpError> {
-    let mut out = HashMap::with_capacity(refs.len());
     if refs.is_empty() {
-        return Ok(out);
+        return Ok(HashMap::new());
     }
     let described = read_described(scope, refs)?;
+    described_cached_from(window, &described, refs)
+}
+
+/// [`described_cached`] of references already read.
+pub(crate) fn described_cached_from(
+    window: &Window,
+    described: &Described,
+    refs: &[String],
+) -> Result<HashMap<String, Py>, OpError> {
+    let mut out = HashMap::with_capacity(refs.len());
     for reference in refs {
         out.insert(
             reference.clone(),
-            window.describe(&described, reference, Verify::Cached)?,
+            window.describe(described, reference, Verify::Cached)?,
         );
     }
     Ok(out)

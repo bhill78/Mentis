@@ -243,6 +243,7 @@ pub(crate) fn history(scope: &mut dyn ReadScope, turn: &str, line: &Line) -> Res
 }
 
 /// A filing or link made from a Turn, in the record's order.
+#[derive(Clone)]
 pub(crate) struct Filing {
     pub(crate) link: String,
     pub(crate) relation: String,
@@ -262,31 +263,82 @@ pub(crate) struct Filed {
     pub(crate) filings: Vec<Py>,
 }
 
-/// `topics_of`, `linked_into` and, where `history` is asked, `filings_of`.
+/// What [`filed`] reads of filings: each link's standing, and each Topic's home. For many Turns'
+/// filings at once, or one Turn's.
+#[derive(Default)]
+pub(crate) struct FiledReads {
+    standing: HashMap<Id, mentis_rules::Standing>,
+    /// The links whose standing was asked, and the Topics whose home was.
+    links: HashSet<String>,
+    topics: HashSet<String>,
+    homes: HashMap<String, String>,
+}
+
+impl FiledReads {
+    pub(crate) fn read(scope: &mut dyn ReadScope, filings: &[&Filing]) -> Result<Self, OpError> {
+        let mut out = FiledReads::default();
+        if filings.is_empty() {
+            return Ok(out);
+        }
+        let links: Vec<Id> = filings.iter().map(|f| Id(f.link.clone())).collect();
+        out.standing = standing_many(scope, &links, None)?;
+        out.links = filings.iter().map(|f| f.link.clone()).collect();
+        let topics: Vec<&str> = filings
+            .iter()
+            .filter(|f| f.relation == reads::ABOUT_TOPIC && out.ended_by(&f.link).is_empty())
+            .map(|f| f.to.as_str())
+            .collect();
+        // `conversation_of_topic`: the first `topic-of` link from each.
+        out.homes = reads::first_to(&reads::links_from(scope, reads::TOPIC_OF, &topics)?);
+        out.topics = topics.into_iter().map(str::to_owned).collect();
+        Ok(out)
+    }
+
+    fn ended_by(&self, link: &str) -> &[Id] {
+        self.standing
+            .get(&Id(link.to_owned()))
+            .map_or(&[][..], |state| state.superseded_by.as_slice())
+    }
+
+    /// Whether these reads hold all that `filings` asks.
+    fn cover(&self, filings: &[Filing]) -> bool {
+        filings.iter().all(|f| {
+            self.links.contains(&f.link)
+                && (f.relation != reads::ABOUT_TOPIC
+                    || !self.ended_by(&f.link).is_empty()
+                    || self.topics.contains(&f.to))
+        })
+    }
+}
+
+/// `topics_of`, `linked_into` and, where `history` is asked, `filings_of`. `ahead` is what was read
+/// for many Turns at once; what it doesn't hold is read here.
 pub(crate) fn filed(
     scope: &mut dyn ReadScope,
     filings: &[Filing],
     shown_in: &str,
     history: bool,
+    ahead: Option<&FiledReads>,
 ) -> Result<Filed, OpError> {
     let mut out = Filed::default();
     if filings.is_empty() {
         return Ok(out);
     }
-    let links: Vec<Id> = filings.iter().map(|f| Id(f.link.clone())).collect();
-    let standing = standing_many(scope, &links, None)?;
-    let ended_by = |link: &str| {
-        standing
-            .get(&Id(link.to_owned()))
-            .map_or(&[][..], |state| state.superseded_by.as_slice())
+    let read_here;
+    let held = match ahead.filter(|ahead| ahead.cover(filings)) {
+        Some(ahead) => ahead,
+        None => {
+            read_here = FiledReads::read(scope, &filings.iter().collect::<Vec<_>>())?;
+            &read_here
+        }
     };
+    let ended_by = |link: &str| held.ended_by(link);
+    let homes = &held.homes;
     let topics: Vec<&str> = filings
         .iter()
         .filter(|f| f.relation == reads::ABOUT_TOPIC && ended_by(&f.link).is_empty())
         .map(|f| f.to.as_str())
         .collect();
-    // `conversation_of_topic`: the first `topic-of` link from each.
-    let homes = reads::first_to(&reads::links_from(scope, reads::TOPIC_OF, &topics)?);
     out.topics = topics
         .iter()
         .filter(|topic| homes.get(**topic).map(String::as_str) == Some(shown_in))
@@ -529,6 +581,7 @@ pub(crate) fn annotated_parts(
     scope: &mut dyn ReadScope,
     window: Option<&Window>,
     parts: &[Py],
+    ahead: Option<PartsAhead<'_>>,
 ) -> Result<Vec<Py>, OpError> {
     let mut anchors = Vec::new();
     for part in parts {
@@ -543,11 +596,30 @@ pub(crate) fn annotated_parts(
             anchors.push(named);
         }
     }
-    let mut views = crate::annotations::anchor_views(scope, &anchors)?;
+    // Views read ahead are used where every anchor here was viewed; a refusal among them is read
+    // again here, so that it is what is said.
+    let viewed = ahead.and_then(|ahead| {
+        anchors
+            .iter()
+            .map(|aid| match ahead.anchor_views.get(*aid) {
+                Some(Ok(keys)) => Some(((*aid).to_owned(), Ok(keys.clone()))),
+                _ => None,
+            })
+            .collect::<Option<HashMap<_, _>>>()
+    });
+    let mut views = match viewed {
+        Some(views) => views,
+        None => crate::annotations::anchor_views(scope, &anchors)?,
+    };
     let mut out = Vec::with_capacity(parts.len());
     for part in parts {
         if part.get("type").and_then(Py::as_str) != Some("anchor") {
-            out.push(artifact_part(scope, window, part)?);
+            out.push(artifact_part(
+                scope,
+                window,
+                part,
+                ahead.map(|ahead| ahead.described),
+            )?);
             continue;
         }
         let named = part.get("ref").and_then(Py::as_str).unwrap_or_default();
@@ -570,35 +642,51 @@ pub(crate) fn annotated_parts(
     Ok(out)
 }
 
-/// `artifacts.annotate_part`.
+/// What a flow read ahead for its Turns' parts.
+#[derive(Clone, Copy)]
+pub(crate) struct PartsAhead<'a> {
+    pub(crate) anchor_views: &'a HashMap<String, crate::annotations::AnchorKeys>,
+    pub(crate) described: &'a objects::Described,
+}
+
+/// The reference `artifacts.annotate_part` describes for this part, if it describes one: a part
+/// that is an object, not text, acquired or an object part, whose `ref` is non-empty text (any other
+/// `ref` names nothing the record holds, and the part is left as it is).
+pub(crate) fn artifact_ref(part: &Py) -> Option<&str> {
+    if !part.is_dict()
+        || matches!(
+            part.get("type").and_then(Py::as_str),
+            Some("text" | "acquired" | "object")
+        )
+    {
+        return None;
+    }
+    part.get("ref").and_then(Py::as_str).filter(|r| !r.is_empty())
+}
+
+/// `artifacts.annotate_part`. `ahead` is what a flow read of the references its parts name.
 pub(crate) fn artifact_part(
     scope: &mut dyn ReadScope,
     window: Option<&Window>,
     part: &Py,
+    ahead: Option<&objects::Described>,
 ) -> Result<Py, OpError> {
-    if !part.is_dict() {
-        return Ok(part.clone());
-    }
-    if matches!(
-        part.get("type").and_then(Py::as_str),
-        Some("text" | "acquired" | "object")
-    ) {
-        return Ok(part.clone());
-    }
-    // A `ref` that isn't text names nothing the record holds, and the part is left as it is.
-    let Some(named) = part
-        .get("ref")
-        .and_then(Py::as_str)
-        .filter(|r| !r.is_empty())
-    else {
+    let Some(named) = artifact_ref(part) else {
         return Ok(part.clone());
     };
     let Some(window) = window else {
         return Err(python_says("an artifact part, with no Brain to look in"));
     };
-    let described = objects::read_described(scope, &[named.to_owned()])?;
+    let read_here;
+    let described = match ahead.filter(|ahead| ahead.covers(named)) {
+        Some(ahead) => ahead,
+        None => {
+            read_here = objects::read_described(scope, &[named.to_owned()])?;
+            &read_here
+        }
+    };
     let mut out = part.clone();
-    if let Some(about) = objects::annotated_artifact(window, &described, named)? {
+    if let Some(about) = objects::annotated_artifact(window, described, named)? {
         out.set("artifact", about);
     }
     Ok(out)
