@@ -4833,15 +4833,12 @@ fn a_dispatched_run_proposes_no_successor_to_material_it_was_not_delivered() {
     task.join();
     let before = rows(&base);
     let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
-    let (plain, revisions) = refused.split_last().unwrap();
-    for asked in revisions {
+    // Revisions and the plain request with `replaces` are answered natively, in Python's words.
+    for asked in &refused {
         let got = rust_answer(&writer, &w, asked);
-        assert!(got.get("forwarded").is_some(), "forwards: {got}");
+        assert!(got.get("forwarded").is_none(), "answered natively: {got}");
+        assert!(got.to_string().contains("was not delivered to this run"), "{got}");
     }
-    // The plain request with `replaces` is answered natively, in Python's words.
-    let got = rust_answer(&writer, &w, plain);
-    assert!(got.get("forwarded").is_none(), "answered natively: {got}");
-    assert!(got.to_string().contains("was not delivered to this run"), "{got}");
     drop(writer);
     task.join();
     assert_eq!(rows(&base), before, "nothing written");
