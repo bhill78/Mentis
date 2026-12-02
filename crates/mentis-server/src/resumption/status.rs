@@ -1086,7 +1086,9 @@ pub(crate) fn trunk_status(
         awaits.push(py);
     }
 
-    at = crate::work_items::project::section(18, at);
+    // The last section's fresh Instant is not read again; record its measurement without
+    // assigning it (the compiler sees the assignment as dead).
+    crate::work_items::project::section(18, at);
     // -- the agent's claim, and whether review verified it ------------------
     let claimed = claim_view(r.rec, &exp, &own, now)?;
     let standing = match &claimed {
