@@ -312,6 +312,9 @@ mod tests {
         let mut seen = 0;
         for entry in std::fs::read_dir(fixtures).unwrap() {
             let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
             let id = path.file_stem().unwrap().to_str().unwrap().to_owned();
             let raw = std::fs::read_to_string(&path).unwrap();
             let root = brain(&format!("fixture-{id}"), &id, &raw);
