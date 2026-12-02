@@ -77,6 +77,7 @@ fn refused_first(head: &Head, target: &str, shared: &Shared) -> Option<&'static 
 }
 
 /// `Forward` unless the job answers the report, then its whole answer.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn answer(
     client: &mut TcpStream,
     head: &Head,
@@ -128,7 +129,7 @@ pub(super) async fn answer(
                     offers: None,
                 };
                 let root = window.root();
-                crate::detached::report(tx, &root, &operation, &body, &mut world)
+                crate::detached::report(tx, root, &operation, &body, &mut world)
             })
         }
     })

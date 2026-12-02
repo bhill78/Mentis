@@ -127,6 +127,7 @@ pub struct PreparedLifecycle {
     said_work: Option<String>,
 }
 
+#[allow(clippy::large_enum_variant)]
 pub enum DispatchOutcome {
     Performed {
         outcome: super::coordinator::CoordinatedOutcome,

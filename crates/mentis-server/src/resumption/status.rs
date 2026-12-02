@@ -1346,6 +1346,7 @@ fn names_of(rec: &mut Rec<'_, '_>, carriers: &[Option<String>]) -> R<String> {
 
 /// `recovery_hold` and `interruption_hold`, as the carriers each lists, the work's own interruption
 /// left out (`trunk_status` shows that by its own last end).
+#[allow(clippy::type_complexity)]
 fn holds(
     r: &mut Reading<'_, '_, '_>,
     waiting: &Waiting,
@@ -2018,6 +2019,7 @@ fn py_str(value: &Py) -> String {
 }
 
 /// `detached.operations(cv, parent)` as the state reads it: (report, expired, status, operation).
+#[allow(clippy::type_complexity)]
 fn detached_rows(
     r: &mut Reading<'_, '_, '_>,
     waiting: &Waiting,

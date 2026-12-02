@@ -69,13 +69,11 @@ fn standing_workflows_named(rec: &mut Rec<'_, '_>, name: &str) -> R<Vec<String>>
     let mut candidates = Vec::new();
     rec.tx
         .query(WORKFLOWS_BY_NAME, &[], &mut |row| {
-            if let (Some(id), Some(body)) = (text_col(row, 0)?, json_col(row, 1)?) {
-                if let Py::Dict(items) = body {
-                    if items.iter().any(|(k, v)| k == "name" && v.as_str() == Some(name)) {
+            if let (Some(id), Some(body)) = (text_col(row, 0)?, json_col(row, 1)?)
+                && let Py::Dict(items) = body
+                    && items.iter().any(|(k, v)| k == "name" && v.as_str() == Some(name)) {
                         candidates.push(id);
                     }
-                }
-            }
             Ok(Flow::Continue)
         })?;
     if candidates.is_empty() {
@@ -346,7 +344,7 @@ pub(crate) fn change_workflow(
             _ => grant
                 .operations
                 .as_ref()
-                .map_or(false, |ops| ops.iter().any(|op| op == "coordinate")),
+                .is_some_and(|ops| ops.iter().any(|op| op == "coordinate")),
         };
         if !coordinates {
             return Ok(structured(
@@ -490,24 +488,20 @@ pub(crate) fn change_workflow(
     let target_entry = rec.entry(&target_wf)?.unwrap();
     let target_projects = target_entry.body.get("projects");
     let declared_repo = declared_repository(rec, &target)?;
-    if let Some(repo) = &declared_repo {
-        if !repository_admitted(target_projects, repo) {
+    if let Some(repo) = &declared_repo
+        && !repository_admitted(target_projects, repo) {
             let projects_repr = match target_projects {
-                Some(p) => match p {
-                    Py::List(items) => {
-                        let reprs = items.iter().map(|it| it.as_str().map(repr).unwrap_or(Ok("None".into()))).collect::<R<Vec<_>>>()?;
-                        format!("[{}]", reprs.join(", "))
-                    }
-                    _ => "None".to_owned(),
-                },
-                None => "None".to_owned(),
+                Some(Py::List(items)) => {
+                    let reprs = items.iter().map(|it| it.as_str().map(repr).unwrap_or(Ok("None".into()))).collect::<R<Vec<_>>>()?;
+                    format!("[{}]", reprs.join(", "))
+                }
+                _ => "None".to_owned(),
             };
             return Ok(plain_refusal(format!(
                 "{target_wf} is written for {projects_repr}, and this request declared {}. Changing to it would take the work outside the scope it was asked in; ask the owner (request_decision)",
                 repr(repo)?
             )));
         }
-    }
 
     // 2. Carrier evidence check
     let turn_id = exp_act.turn.as_deref().unwrap_or("");

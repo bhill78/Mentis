@@ -45,6 +45,7 @@ struct Held<V> {
 }
 
 struct Kept<V: View> {
+    #[allow(clippy::type_complexity)]
     views: HashMap<V::Scope, (u64, Arc<Mutex<Held<V>>>)>,
     used: u64,
 }

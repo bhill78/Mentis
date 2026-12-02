@@ -424,6 +424,7 @@ fn verified(
 /// Verify one retained batch with the same parser and identity checks as the collection surface.
 /// Perspective input closure supplies the already-scoped record row and Admission body so it does
 /// not need a second implementation of the Magnet artifact format.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn verify_batch(
     root: &std::path::Path,
     magnet: &str,

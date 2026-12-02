@@ -975,6 +975,7 @@ fn constraints(binding: &Binding, spec: &Spec, author: &str, turn: &str) -> Opti
 
 // -- the writes ----------------------------------------------------------------------------------
 
+#[allow(clippy::too_many_arguments)]
 fn act(
     rec: &mut Rec<'_, '_>,
     world: &mut World<'_>,
@@ -1197,6 +1198,7 @@ fn governed_refusal(rec: &mut Rec<'_, '_>, named: &[String]) -> R<Option<Py>> {
     Ok(None)
 }
 
+#[allow(clippy::large_enum_variant)]
 enum PlannedResult {
     Ok(Planned),
     Refused(Py),
@@ -1241,14 +1243,13 @@ fn planned(
             }
         }
     }
-    if let Some(auth_raw) = &spec.authority_sensitive {
-        if !matches!(auth_raw, Py::Bool(_)) {
+    if let Some(auth_raw) = &spec.authority_sensitive
+        && !matches!(auth_raw, Py::Bool(_)) {
             return refused(dict([(
                 "error",
                 Py::str("authority_sensitive is true or false"),
             )]));
         }
-    }
     if let Some(named) = &spec.governed
         && let Some(refusal) = governed_refusal(rec, named)?
     {

@@ -184,13 +184,12 @@ pub(crate) fn resume_intake(
             // What nobody can resume now is not listed.
             continue;
         }
-        if let Py::Dict(items) = &mut body {
-            if let Some(at) = items.iter().position(|(key, _)| key == "dispatches")
+        if let Py::Dict(items) = &mut body
+            && let Some(at) = items.iter().position(|(key, _)| key == "dispatches")
                 && let (_, Py::List(asked)) = items.remove(at)
             {
                 dispatches.extend(asked);
             }
-        }
         resumed.push(body);
     }
     Ok(Answer {

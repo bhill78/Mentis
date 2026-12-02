@@ -462,7 +462,7 @@ fn follow_up_note(rec: &mut Rec<'_, '_>, expectation: &str) -> Result<Option<Str
     Ok(Some(super::prompt::follow_up_note(depth, generation)))
 }
 
-fn picked_scope<'a>(children: &'a [Act]) -> Option<&'a Act> {
+fn picked_scope(children: &[Act]) -> Option<&Act> {
     children.iter().rev().find(|act| {
         act.is(ASSIGNED)
             && act
@@ -752,6 +752,7 @@ pub(crate) fn recorded_runtime(
     Ok(runtime_binding(&children, constraints.as_ref(), expectation)?.0)
 }
 
+#[allow(clippy::type_complexity)]
 fn runtime_binding(
     children: &[Act],
     constraints: Option<&Py>,

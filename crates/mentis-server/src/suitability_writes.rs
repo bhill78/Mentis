@@ -131,7 +131,7 @@ pub(crate) fn propose_suitability(
         w.here.as_deref(),
         None,
         Some((&grant.execution, &grant.runtime)),
-        Py::str(&basis.chars().take(400).collect::<String>()),
+        Py::str(basis.chars().take(400).collect::<String>()),
         w.parent.as_deref(),
         evidence,
         detail,

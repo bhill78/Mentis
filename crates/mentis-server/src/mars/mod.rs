@@ -1138,7 +1138,7 @@ impl Mars {
         method: &str,
         params: Value,
     ) -> Result<Value, String> {
-        self.initialized(&link).await?;
+        self.initialized(link).await?;
         let (tell, told) = oneshot::channel();
         link.own_request(method, params, Some(tell));
         match tokio::time::timeout(std::time::Duration::from_secs(OWN_ASK_S), told).await {
@@ -1479,6 +1479,7 @@ impl Mars {
     }
 
     /// One message from relay client `client`, to the node it goes to.
+    #[allow(clippy::wrong_self_convention)]
     fn from_client(
         &self,
         client: u64,
@@ -1576,6 +1577,7 @@ impl Mars {
 }
 
 /// A request the relay answers itself: refused in `why`, as MARS refuses one it can't run.
+#[allow(clippy::too_many_arguments)]
 fn refuse(
     sender: &mpsc::UnboundedSender<String>,
     message: &serde_json::Map<String, Value>,
@@ -1594,6 +1596,8 @@ fn refuse(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+#[allow(clippy::type_complexity)]
 async fn native_wait(
     link: &Arc<Link>,
     receiver: &mut NativeReceiver,
@@ -1626,6 +1630,7 @@ async fn native_wait(
     .await
 }
 
+#[allow(clippy::type_complexity)]
 async fn native_wait_optional(
     link: &Arc<Link>,
     receiver: &mut NativeReceiver,
@@ -2335,6 +2340,7 @@ impl Link {
     }
 
     /// One message from MARS.
+    #[allow(clippy::wrong_self_convention)]
     fn from_mars(&self, line: &[u8]) {
         let Ok(Value::Object(mut message)) = serde_json::from_slice::<Value>(line) else {
             say("relay: a MARS line that is not a JSON-RPC message was dropped");

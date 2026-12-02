@@ -70,9 +70,7 @@ impl NativeStartPolicy {
         let scope = field(authority, "scope").and_then(Py::as_str);
         let mut organising = strings(field(authority, "organising"), "authority.organising")?;
         if organising.iter().any(|operation| {
-            !AUTHORITY
-                .iter()
-                .any(|allowed| *allowed == operation.as_str())
+            !AUTHORITY.contains(&operation.as_str())
         }) {
             return Err("execution-started authority names an unknown operation".into());
         }

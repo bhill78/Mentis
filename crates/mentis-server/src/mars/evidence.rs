@@ -1786,7 +1786,7 @@ fn record_tool_update(payload: &Value, tool_calls_map: &mut Vec<ToolCallItem>) {
                 if let Some(v) = w.get(*key)
                     && matches!(v, Value::String(_) | Value::Number(_))
                 {
-                    existing.set(*key, json_to_py(v));
+                    existing.set(key, json_to_py(v));
                 }
             }
         }

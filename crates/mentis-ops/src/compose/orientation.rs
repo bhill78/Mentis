@@ -287,8 +287,8 @@ fn replied_since(
         let Some(cause) = asked.caused_by.clone().filter(|cause| !cause.is_empty()) else {
             continue;
         };
-        if let Some(Later { turn, request, .. }) = owner_replied_later(r, &cause, &owner)? {
-            if request != cause {
+        if let Some(Later { turn, request, .. }) = owner_replied_later(r, &cause, &owner)?
+            && request != cause {
                 out.insert(
                     asked.id.clone(),
                     format!(
@@ -297,7 +297,6 @@ fn replied_since(
                     ),
                 );
             }
-        }
     }
     Ok(out)
 }
@@ -529,11 +528,10 @@ pub(crate) fn orientation(
 
     // THE POST BEING CARRIED AND WHAT IT REPLIES TO.
     let mut carried: Option<(String, String)> = None;
-    if let Some(carrying) = carrying.filter(|post| !post.is_empty()) {
-        if let Some(link) = r.links_from("replies-to", &[carrying])?.into_iter().next() {
+    if let Some(carrying) = carrying.filter(|post| !post.is_empty())
+        && let Some(link) = r.links_from("replies-to", &[carrying])?.into_iter().next() {
             carried = Some((carrying.to_owned(), link.to));
         }
-    }
 
     // As each of these now reads: the posts shown, and every post that was edited or deleted.
     let mut wanted: Vec<Id> = touched.iter().cloned().map(Id).collect();
@@ -544,11 +542,10 @@ pub(crate) fn orientation(
             .cloned()
             .map(Id),
     );
-    if let Some((_, target)) = &carried {
-        if !wanted.iter().any(|id| id.0 == *target) {
+    if let Some((_, target)) = &carried
+        && !wanted.iter().any(|id| id.0 == *target) {
             wanted.push(Id(target.clone()));
         }
-    }
     let readings = mentis_rules::now_reads(r.scope, &wanted)?;
     let here: HashSet<&str> = turns.iter().map(|(id, _)| id.as_str()).collect();
     let shown = |r: &mut Reader<'_>, id: &str| -> Result<Option<Shown>, OpError> {
@@ -997,9 +994,9 @@ pub(crate) fn structured(
                     .first()
                     .and_then(|asked| asked.caused_by.clone())
                     .filter(|cause| !cause.is_empty());
-                if let (Some(cause), Some(owner)) = (cause, owner.as_deref()) {
-                    if let Some(later) = owner_replied_later(r, &cause, owner)? {
-                        if later.request != cause {
+                if let (Some(cause), Some(owner)) = (cause, owner.as_deref())
+                    && let Some(later) = owner_replied_later(r, &cause, owner)?
+                        && later.request != cause {
                             shown.set(
                                 "owner_replied",
                                 dict([
@@ -1017,8 +1014,6 @@ pub(crate) fn structured(
                                 ]),
                             );
                         }
-                    }
-                }
                 out.push(shown);
             }
             Ok(Py::List(out))

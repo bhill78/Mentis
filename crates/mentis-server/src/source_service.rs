@@ -687,6 +687,7 @@ pub fn sweep_existing_local_because(
 }
 
 /// Preview one already-declared and bound filesystem collection.
+#[allow(clippy::too_many_arguments)]
 pub fn plan_existing(
     record: &dyn RecordReader,
     brain: &Path,

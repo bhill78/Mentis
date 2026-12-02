@@ -151,6 +151,7 @@ pub fn recorded_descriptor(tx: &mut Txn<'_>, reference: &str) -> Result<Json, Wr
 
 /// Verify and read one native package without following its dependency edges. Summary context
 /// quotes prior interpretations as untrusted text; their historical graphs confer no new reach.
+#[allow(clippy::too_many_arguments)]
 pub fn native_leaf(
     tx: &mut Txn<'_>, root: &Path, brain: &str, mid: &str, reference: &str,
     expected: Option<&Json>, remaining: usize, kind: &str,
@@ -472,7 +473,7 @@ fn integer(value: Option<&Json>) -> Option<i64> {
     value.and_then(Json::as_i64)
 }
 
-fn post_text<'a>(row: &'a Json, part: i64) -> Result<&'a str, WriteError> {
+fn post_text(row: &Json, part: i64) -> Result<&str, WriteError> {
     let value = row.get("value").and_then(Json::as_object).ok_or_else(|| {
         invalid_range("the captured post has no such text part")
     })?;
@@ -489,7 +490,7 @@ fn post_text<'a>(row: &'a Json, part: i64) -> Result<&'a str, WriteError> {
     Err(invalid_range("the captured post has no such text part"))
 }
 
-fn source_rows<'a>(batch: &'a Json) -> impl Iterator<Item = (&'a Json, &'a Json)> {
+fn source_rows(batch: &Json) -> impl Iterator<Item = (&Json, &Json)> {
     batch.get("page").and_then(|page| page.get("sources")).and_then(Json::as_array)
         .into_iter().flatten().flat_map(|source| {
             source.get("results").and_then(Json::as_array).into_iter().flatten()
@@ -549,6 +550,7 @@ pub fn originals(batches: &[(String, Json)], selections: &Json) -> Result<Vec<Js
     }
 
     let allowed = ["batch", "source", "item", "version", "part", "start", "end", "stance"];
+    #[allow(clippy::type_complexity)]
     let mut found: Vec<((Json, String, Option<i64>, i64, i64, &'static str), Json)> = Vec::new();
     for selection in choices {
         let selection = selection.as_object().filter(|value| {

@@ -110,6 +110,7 @@ pub(super) fn response(status: u16, value: &Py, client_closes: bool) -> Ended {
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn post(
     client: &mut TcpStream,
     head: &Head,
@@ -321,6 +322,7 @@ async fn record(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn fluid_command(
     client: &mut TcpStream,
     head: &Head,

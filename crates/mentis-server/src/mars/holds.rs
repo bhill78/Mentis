@@ -249,6 +249,7 @@ pub fn pending(writer: &Writer, now: f64, process: &str) -> Result<Vec<PendingHo
 
 /// One explicit bounded release pass. It is called only by startup or by the request that observes
 /// a drain ending; it creates no watcher, timer or retry loop.
+#[allow(clippy::too_many_arguments)]
 pub fn run_pass(
     writer: &Writer,
     root: &Path,

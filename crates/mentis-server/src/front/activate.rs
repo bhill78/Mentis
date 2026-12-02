@@ -746,7 +746,7 @@ fn native_ready(
             let detail = text_col(row, 1);
             let same = detail
                 .as_deref()
-                .and_then(|detail| pyjson::loads(&detail))
+                .and_then(pyjson::loads)
                 .and_then(|detail| detail.get("op").and_then(Py::as_str).map(str::to_owned))
                 .as_deref()
                 == Some(op.as_str());
@@ -859,6 +859,7 @@ fn conversation_name(tx: &mut Txn<'_>, id: &str) -> Result<Option<String>, Write
     Ok(name)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn append_link(
     tx: &mut Txn<'_>,
     now: f64,
@@ -888,6 +889,7 @@ fn append_link(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn append_act(
     tx: &mut Txn<'_>,
     now: f64,
@@ -1091,12 +1093,11 @@ fn native_record(
             .get("conversation")
             .and_then(Py::as_str)
             .map(str::to_owned);
-        if let Some(named) = named {
-            if entry_is_conversation(tx, &named)? {
+        if let Some(named) = named
+            && entry_is_conversation(tx, &named)? {
                 conversation = Some(named);
                 needs_claim = true;
             }
-        }
     }
     if conversation.is_none() {
         let source_name = ready

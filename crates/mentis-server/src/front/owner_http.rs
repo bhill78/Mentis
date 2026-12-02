@@ -575,6 +575,7 @@ async fn oidc_get(head: &Head, path: &str, shared: &Shared, client_closes: bool)
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn answer(
     client: &mut TcpStream,
     head: &Head,
