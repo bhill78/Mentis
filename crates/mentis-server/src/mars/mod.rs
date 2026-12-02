@@ -1163,20 +1163,29 @@ impl Mars {
     }
 
     async fn offer(&self, node: &str) -> NodeOffer {
-        let link = if node == LOCAL {
-            self.link().await.ok()
+        // The local node's start error (such as NO_LOCAL_MARS) is itself the clear state; a
+        // remote node simply not linked keeps its own words.
+        let (link, link_error) = if node == LOCAL {
+            match self.link().await {
+                Ok(link) => (Some(link), None),
+                Err(why) => (None, Some(why)),
+            }
         } else {
-            self.remote(node)
+            (self.remote(node), None)
+        };
+        let absent = |why: Option<&String>| {
+            why.cloned()
+                .unwrap_or_else(|| format!("execution node {node} is not linked"))
         };
         let facts = link.as_ref().and_then(|link| link.facts());
         let generation = link.as_ref().map_or(0, |link| link.generation());
         let backends = match &link {
             Some(link) => self.ask_link(link, "_mars/backends", json!({})).await,
-            None => Err(format!("execution node {node} is not linked")),
+            None => Err(absent(link_error.as_ref())),
         };
         let capacity = match &link {
             Some(link) if !link.is_dead() => self.ask_link(link, "_mars/capacity", json!({})).await,
-            _ => Err(format!("execution node {node} is not linked")),
+            _ => Err(absent(link_error.as_ref())),
         };
         let backends_error = backends.as_ref().err().cloned();
         let capacity_error = capacity.as_ref().err().cloned();
@@ -1891,6 +1900,22 @@ fn node_initialize() -> Value {
            "clientInfo": {"name": "mentis", "title": "Mentis", "version": "0.1.0"}})
 }
 
+/// The clear words for what an installation without a MARS carries in place of a command.
+/// mentis-install (`runtime::unavailable`) gives such an installation a stand-in that fails at
+/// once so agent work answers unavailable; spawning it only logs a misleading
+/// "MARS exited, code 127", so the front recognizes it and answers with these words instead.
+const NO_LOCAL_MARS: &str =
+    "this installation has no local MARS (its runtime has no bin/mars): agent work answers unavailable";
+
+/// Whether `command` is mentis-install's unavailable stand-in rather than a real MARS. The forms
+/// are the ones `runtime::unavailable` emits; keep them in step.
+fn unavailable_stand_in(command: &[String]) -> bool {
+    const WINDOWS: [&str; 5] = ["cmd.exe", "/d", "/c", "exit", "127"];
+    const POSIX: [&str; 1] = ["/bin/false"];
+    let words = command.iter().map(String::as_str);
+    words.clone().eq(WINDOWS) || words.eq(POSIX)
+}
+
 impl Link {
     fn wire(
         node: &str,
@@ -1918,6 +1943,9 @@ impl Link {
         let Some((program, args)) = command.split_first() else {
             return Err("no MARS command".into());
         };
+        if unavailable_stand_in(command) {
+            return Err(NO_LOCAL_MARS.into());
+        }
         let mut start = tokio::process::Command::new(program);
         start
             .args(args)
@@ -2625,6 +2653,29 @@ mod tests {
         .unwrap();
         assert!(matches!(mars.target(1, &mut capacity), Target::Refuse(_)));
         assert_eq!(capacity["params"], json!({}));
+    }
+
+    #[tokio::test]
+    async fn the_unavailable_stand_in_is_recognized_and_not_spawned() {
+        let stand_in: Vec<String> = if cfg!(windows) {
+            ["cmd.exe", "/d", "/c", "exit", "127"].map(String::from).to_vec()
+        } else {
+            vec!["/bin/false".to_owned()]
+        };
+        let mars = Mars::new(stand_in, Arc::new(Runs::new()));
+        let why = mars.link().await.unwrap_err();
+        assert_eq!(why, NO_LOCAL_MARS);
+        assert_eq!(mars.starts(), 0, "the stand-in is never spawned");
+        // The offers surface carries the same clear words, not "is not linked".
+        let offer = mars.local_offer().await;
+        assert_eq!(offer.backends_error.as_deref(), Some(NO_LOCAL_MARS));
+        assert_eq!(offer.capacity_error.as_deref(), Some(NO_LOCAL_MARS));
+        // Both of mentis-install's forms are recognized on every host, and nothing else is.
+        assert!(unavailable_stand_in(
+            &["cmd.exe".into(), "/d".into(), "/c".into(), "exit".into(), "127".into()]
+        ));
+        assert!(unavailable_stand_in(&["/bin/false".into()]));
+        assert!(!unavailable_stand_in(&["mars".into(), "stdio".into()]));
     }
 
     #[test]
