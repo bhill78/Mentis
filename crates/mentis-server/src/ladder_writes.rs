@@ -119,6 +119,7 @@ fn established_note(rec: &mut Rec<'_, '_>, world: &mut World<'_>, text: &str,
 }
 
 const OUTCOME_NEEDS_BOTH: &str = "an outcome needs both outcome_of and in_context: what was tried (an `outcome-of` link to a held entry) and where (an `in-context` link to a held Turn or Conversation)";
+const REQUIRES_BASIS_TAIL: &str = "declares requires_basis: recording one needs at least one basis reference -- what it was concluded or drawn from (an outcome, a Turn, an entry or an artifact cite) -- given as `basis`, a list of held references";
 const BLANK_REASON: &str = "say why in `because`; a blank reason records nothing";
 const EVIDENCE_SHAPE: &str = "evidence must be a list of held references";
 const REPLACES_SHAPE: &str = "replaces must be a list of held references";
@@ -132,9 +133,15 @@ fn missing_words(shown: &str) -> String {
 /// The worker door's answer to a `ValueError` of the ladder: a validation refusal, said in the
 /// ladder's own words.
 fn ladder_value_error(op: &str, said: String) -> Answer {
-    crate::leases::structured_with_message(
-        op, "validation", said.clone(),
-        vec![format!("call {op} again with what the reason names")], None, said)
+    let recovery = if said.contains("requires_basis") {
+        vec![
+            format!("{op}(..., basis=[<a held reference: a Turn, an entry, an outcome or an                      artifact cite>])"),
+            "contribute(kind=\"observation\", text, evidence) needs no basis".to_owned(),
+        ]
+    } else {
+        vec![format!("call {op} again with what the reason names")]
+    };
+    crate::leases::structured_with_message(op, "validation", said.clone(), recovery, None, said)
 }
 
 /// `ladder_writes.held` for a reference the record does not hold. A reference that exists but is
@@ -463,9 +470,7 @@ fn record_material_as(
         let Some(op) = op else {
             return fwd("a required-basis refusal Python words");
         };
-        let said = format!(
-            "{} declares requires_basis: recording one needs at least one basis reference --              what it was concluded or drawn from (an outcome, a Turn, an entry or an artifact              cite) -- given as `basis`, a list of held references",
-            crate::artifacts::repr(kind)?);
+        let said = format!("{} {}", crate::artifacts::repr(kind)?, REQUIRES_BASIS_TAIL);
         return Ok(ladder_value_error(op, said));
     }
     for reference in &basis {
