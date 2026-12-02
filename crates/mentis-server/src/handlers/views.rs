@@ -487,12 +487,12 @@ fn count(raw: &str, least: usize, most: usize) -> Option<usize> {
 /// on to Python's batch read; so is a Topic focus (`topic=`), which the window doesn't draw.
 fn window_asked(query: &Query) -> Option<(Mode, usize, usize, Option<String>)> {
     let raw = query.first("window")?;
-    // A Topic focus pages the Topic's Turns; a thread or ids read under one goes on to Python.
+    // A Topic focus pages the Topic's Turns. A thread or ids read NAMES its Turns -- a thread is a
+    // reply structure, not a Topic slice (Python's thread read is unfocused for that reason) -- so
+    // the Topic changes nothing about them: it is read as a plain id and left out of the answer.
     let topic = match query.first("topic") {
         None => None,
-        Some(topic) if plain_id(topic) && !matches!(raw, "thread" | "ids") => {
-            Some(topic.to_owned())
-        }
+        Some(topic) if plain_id(topic) => (!matches!(raw, "thread" | "ids")).then(|| topic.to_owned()),
         Some(_) => return None,
     };
     let replies = match query.first("replies") {
@@ -703,6 +703,16 @@ mod tests {
                 None
             ))
         );
+        // A Topic beside a thread or ids read changes nothing about the Turns they name.
+        assert_eq!(
+            asked("window=thread&root=ent-1&topic=ent-9"),
+            asked("window=thread&root=ent-1")
+        );
+        assert_eq!(
+            asked("window=ids&ids=ent-1,ent-2&topic=ent-9"),
+            asked("window=ids&ids=ent-1,ent-2")
+        );
+        assert!(asked("window=ids&ids=ent-1&topic=ent-9").is_some());
         for python in [
             "batch=30",
             "window=0",
@@ -711,8 +721,8 @@ mod tests {
             "window=20&before=3&after=4",
             "window=20&replies=65",
             "window=20&topic=a/b",
-            "window=thread&root=ent-1&topic=ent-9",
-            "window=ids&ids=ent-1&topic=ent-9",
+            "window=thread&root=ent-1&topic=a/b",
+            "window=ids&ids=ent-1&topic=a/b",
             "window=20&before=x",
             "window=thread",
             "window=ids&ids=a/b",

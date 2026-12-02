@@ -300,7 +300,7 @@ fn one(
     }
     // Answered by anybody but its author: with nobody assigned, the replies are asked here.
     let Some(turn) = turn else {
-        return fwd("a request with no Turn, whose replies Python reads record-wide");
+        return fwd("resuming a request with no Turn");
     };
     let mut answered = Vec::new();
     for (_, from) in rec.links_to(&turn, REPLIES_TO)? {

@@ -490,10 +490,13 @@ impl<'r, 't, 's> Reading<'r, 't, 's> {
                 replies.push(reply);
             }
         } else if carrier.is_some() {
-            let Some(turn) = exp.turn.clone().filter(|t| !t.is_empty()) else {
-                return fwd("a request with no Turn, whose replies Python reads record-wide");
+            // A request with no Turn has no replies: nothing but a response that addresses it
+            // answers it (Python's `_replies_to(None)` is empty).
+            let replying = match exp.turn.clone().filter(|t| !t.is_empty()) {
+                Some(turn) => self.rec.links_to(&turn, REPLIES_TO)?,
+                None => Vec::new(),
             };
-            for (link, from) in self.rec.links_to(&turn, REPLIES_TO)? {
+            for (link, from) in replying {
                 let by = self.rec.entry(&link)?.and_then(|e| e.attributed_to);
                 if by == carrier {
                     replies.push(opt(&from));

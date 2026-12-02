@@ -255,7 +255,7 @@ pub(super) fn write_refused(error: WriteError, client_closes: bool) -> Ended {
 /// One post: one writer job (a second one, given the catalogues, only when a declared default
 /// runtime has to be judged), the answer, and then each recorded request's hand-off.
 async fn record(
-    asked: agent_post::Asked,
+    mut asked: agent_post::Asked,
     writer: Writer,
     shared: &Shared,
     client_closes: bool,
@@ -263,6 +263,29 @@ async fn record(
 ) -> Ended {
     let conversation = asked.conversation.clone();
     let root = shared.mirror.brain().to_path_buf();
+    // What the render engine says of the objects the post references is read before the writer job,
+    // never inside it: a post whose objects can't be read is Python's.
+    if let Some(wanted) = asked.object_addresses() {
+        let context = shared.context.clone();
+        let read = tokio::task::spawn_blocking(move || {
+            let mut readings = crate::objectref::Readings::new();
+            for address in wanted {
+                let reached = mentis_ops::object_reads::read_exact(
+                    &context.window,
+                    &*context.record,
+                    mentis_record::ReadClass::Foreground,
+                    &address,
+                )?;
+                readings.insert(address, reached);
+            }
+            Ok::<_, mentis_ops::OpError>(readings)
+        })
+        .await;
+        match read {
+            Ok(Ok(readings)) => asked.exact = Some(readings),
+            _ => return Ended::NotOwned,
+        }
+    }
     let mut offers = None;
     loop {
         let judged = offers.is_some();

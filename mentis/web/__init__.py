@@ -1438,8 +1438,11 @@ def _resume_refusal(cv, expectation) -> tuple[dict | None, dict | None]:
                   satisfied_by=state["satisfied_by"])
     # ANSWERED BY ANYBODY BUT ITS AUTHOR. With nobody assigned,
     # `response_present` cannot see a reply, so the replies are asked here.
+    # (A request with no Turn has no replies: `links(to=None)` would read every
+    # reply in the record, and an unrelated one would then answer it.)
     answered = [x["link"]["from"]
-                for x in cv._c.links(relation="replies-to", to=state["turn"])
+                for x in (cv._c.links(relation="replies-to", to=state["turn"])
+                          if state["turn"] else [])
                 if cv._c.read([x["link"]["from"]])[0]["attributed_to"]
                 != state["requested_by"]]
     if answered:
