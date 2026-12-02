@@ -528,7 +528,12 @@ fn steps(ids: &Value) -> Vec<Value> {
     // written), in Python's order: delivery gate, reason, held, adoptable, standing, scope,
     // replaces.
     let session_lesson = format!("id-{session_lesson_step:04}-0");
+    let mut workflow_worker = organising.clone();
+    workflow_worker["delivered"] = json!([s("workflow")]);
     for (who, args) in [
+        // A revision's richer body records natively (its Kind declares the fields).
+        (&workflow_worker, json!({"of": s("workflow"), "body": {"name": "richer"},
+            "because": "revise it", "op_key": "ir1"})),
         (&organising, json!({"entry": lesson, "because": "  ", "op_key": "iad1"})),
         (&organising, json!({"entry": lesson, "op_key": "iad2"})),
         (&organising, json!({"entry": lesson, "because": 5, "op_key": "iad2b"})),
@@ -3484,8 +3489,8 @@ fn what_rust_forwards_it_leaves_unwritten() {
         "op_key": "ipm1"})));
     let mut revision = plain.clone();
     revision["delivered"] = json!([s("workflow")]);
-    cases.push((revision, json!({"of": s("workflow"), "body": {"name": "richer"},
-        "because": "revise it", "op_key": "ir1"})));
+    cases.push((revision, json!({"of": s("workflow"), "body": {"name": "richer", "requires": ["git"]},
+        "because": "revise it", "op_key": "ir1f"})));
     // (Challenge and withdrawal diagnostics are native now: `ig*` in the parity script.)
     // `record_request`: words `str()` spells that `repr` can't quote.
     cases.push((
