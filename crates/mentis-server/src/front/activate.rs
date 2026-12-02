@@ -2257,6 +2257,43 @@ mod tests {
         }
     }
 
+    /// TEST's Brain's own twelve definitions (mentis-ops' `test-brain-magnets` fixture): which
+    /// ones activation prepares natively today and which go through Python's preflight. Each one
+    /// the slice takes is checked by the one schema check (so its config is Python's, byte for
+    /// byte: mentis-ops `magnet_schema`); the rest forward unchanged. Recorded, not a goal: a
+    /// change to the slice changes this list (docs/rust/MAGNET-FOLLOWUPS.md).
+    #[test]
+    fn test_s_real_definitions_activate_natively_only_inside_the_slice() {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../mentis-ops/tests/fixtures/test-brain-magnets");
+        let mut native = Vec::new();
+        let mut all = 0;
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "json") {
+                continue;
+            }
+            all += 1;
+            let mid = path.file_stem().unwrap().to_str().unwrap().to_owned();
+            let raw = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                schema::definition(&mid, raw.as_bytes()).is_ok(),
+                "{mid}: a definition Python reads"
+            );
+            if let Some((checked, ..)) = native_definition(&mid, &raw) {
+                assert!(checked.get("schema_version").is_none(), "{mid}");
+                native.push(mid);
+            }
+        }
+        native.sort();
+        assert_eq!(all, 12);
+        assert_eq!(
+            native,
+            ["mag-3475bee0bb0c8b99", "mag-a1daf3eb51eb8a64"],
+            "TEST's definitions activation prepares natively"
+        );
+    }
+
     #[test]
     fn native_prior_answers_the_frozen_replay_or_the_exact_collision() {
         let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
