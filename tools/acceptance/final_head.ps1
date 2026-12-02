@@ -110,6 +110,13 @@ function Front {
         $env:MENTIS_R1_FIXTURES = $fixtures
         # Their copies go in one folder this step owns, removed afterwards (a failure too).
         $base = @('--basetemp', $tempBase)
+        # The broad run checks for the UI build (gitignored, so a fresh tree has none): take dist from the release
+        # being verified and install the UI's node modules.
+        $ui = Join-Path $repo 'appsluid-web'
+        if (-not (Test-Path (Join-Path $ui 'dist\index.html'))) { Copy-Item -Recurse -Force (Join-Path $Release 'codeppsluid-web\dist') (Join-Path $ui 'dist') }
+        if (-not (Test-Path (Join-Path $ui 'node_modules	ypescript'))) {
+            Push-Location $ui; try { npm ci --no-audit --no-fund; if ($LASTEXITCODE) { throw 'npm ci failed' } } finally { Pop-Location }
+        }
         # test_wrote_nothing.py (row I) is the item the integration gate cannot run on Linux.
         & $py -B -m pytest tests/front/test_wrote_nothing.py -q @base
         if ($LASTEXITCODE) { throw "tests/front/test_wrote_nothing.py exit $LASTEXITCODE" }
