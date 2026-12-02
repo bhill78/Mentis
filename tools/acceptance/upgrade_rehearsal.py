@@ -259,7 +259,10 @@ def run_migration(a, brain: Path, log: Path, interrupt: bool) -> dict:
             env={**os.environ, "PYTHONPATH": str(a.code), "PYTHONDONTWRITEBYTECODE": "1"})
         while process.poll() is None:
             elapsed = time.monotonic() - started
-            size = wal.stat().st_size if wal.exists() else 0
+            try:
+                size = wal.stat().st_size
+            except OSError:
+                size = 0
             if interrupt and killed is None:
                 if a.interrupt_after is not None and elapsed >= a.interrupt_after:
                     killed = f"after {elapsed:.2f} s"
