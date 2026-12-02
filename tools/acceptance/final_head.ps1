@@ -112,9 +112,9 @@ function Front {
         $base = @('--basetemp', $tempBase)
         # The broad run checks for the UI build (gitignored, so a fresh tree has none): take dist from the release
         # being verified and install the UI's node modules.
-        $ui = Join-Path $repo 'appsluid-web'
-        if (-not (Test-Path (Join-Path $ui 'dist\index.html'))) { Copy-Item -Recurse -Force (Join-Path $Release 'codeppsluid-web\dist') (Join-Path $ui 'dist') }
-        if (-not (Test-Path (Join-Path $ui 'node_modules	ypescript'))) {
+        $ui = Join-Path $repo 'apps\fluid-web'
+        if (-not (Test-Path (Join-Path $ui 'dist\index.html'))) { Copy-Item -Recurse -Force (Join-Path $Release 'code\apps\fluid-web\dist') (Join-Path $ui 'dist') }
+        if (-not (Test-Path (Join-Path $ui 'node_modules\typescript'))) {
             Push-Location $ui; try { npm ci --no-audit --no-fund; if ($LASTEXITCODE) { throw 'npm ci failed' } } finally { Pop-Location }
         }
         # test_wrote_nothing.py (row I) is the item the integration gate cannot run on Linux.
