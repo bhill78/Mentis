@@ -1115,7 +1115,8 @@ fn an_agent_post_is_recorded_as_python_s_door_records_it() {
     for (i, step) in steps.iter().enumerate() {
         let (mut rust, asked) = rust_answer(&writer, &b, step);
         judged += usize::from(asked);
-        if rust["status"] == 409 {
+        // (Python's side answers a Conversation that may not be written with its status alone.)
+        if rust["status"] == 409 && python_says[i].get("body").is_none() {
             rust = json!({"status": 409});
         }
         assert_eq!(python_says[i], rust, "step {i}: {step}");
