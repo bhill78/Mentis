@@ -37,7 +37,7 @@ per-route forward counters are the evidence to read before any retirement.
 | `ladder_writes.rs:362` material body beyond the common text form | m3fwd | Port the remaining body forms. |
 | `fluid_commands.rs:1156,1199,1341,1356` Magnet comment, managed Turn/Conversation addressing | m3fwd | Native per Python's Magnet/managed rules. |
 | `delegate.rs:1622,1647` NEEDS_OFFERS; `outcomes.rs:567` REVIEW_STEP | m3fwd | The door's second pass to `mars.offers()`; review-step dispatch. |
-| `ops/conversation_live.rs:511,560`, `ops/conversation_whole.rs:99,364`, `ops/turn_parts.rs:102`, `ops/views.rs:1587` (read-side caps: 512 Turns/versions, 64 linked Turns), `ops/delegated.rs:279` (`_stop_walk`) | m3fwd | Remove each cap with an iterative walk or paging that gives Python's answer for any size; seeded parity over a line/thread larger than the cap. |
+| (REMOVED in this lane: conversation_live 512/64, conversation_whole 512 x2, views thread 512; batch reads with fixed statement counts, so no cap; the statement `BUDGET` consts are test-only) `ops/turn_parts.rs:102` (read-side caps: 512 Turns/versions, 64 linked Turns), `ops/delegated.rs:279` (`_stop_walk`) | m3fwd | Remove each cap with an iterative walk or paging that gives Python's answer for any size; seeded parity over a line/thread larger than the cap. |
 | `work_stage.rs:59` a question of git left to git | m3fwd | Native git reading exists (m3ops S5b); close the doubtful answer. |
 | `artifacts.rs:1495,1704,2501,2518`, `turns.rs:2083`, `agent_post_decided.rs:554,641`, `message_context.rs:326,355` | m3rest / m5obj | Outside m3fwd's split (object references: m5obj; respond and message context: m3rest). |
 
