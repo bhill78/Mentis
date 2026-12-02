@@ -422,15 +422,14 @@ pub(crate) fn referenced_posts_block(rec: &mut Rec<'_, '_>, expectation: &str) -
     }
     // The request and those it was raised under; a finding starts its own part, so nothing above
     // it is told as referenced.
+    // As long as the lineage is: one point read per request above, each request once.
     let mut chain: Vec<(Act, bool)> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut next = Some(exp.clone());
     let mut collecting = true;
     while let Some(at) = next.take() {
-        if !at.is(EXPECTATION) || chain.iter().any(|(held, _)| held.id == at.id) {
+        if !at.is(EXPECTATION) || !seen.insert(at.id.clone()) {
             break;
-        }
-        if chain.len() >= 200 {
-            return fwd("a lineage longer than this walks");
         }
         let finding = crate::artifacts::is_finding(rec, &at)?;
         let cause = at.caused_by.clone().filter(|c| !c.is_empty());

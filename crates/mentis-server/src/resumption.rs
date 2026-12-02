@@ -52,10 +52,6 @@ const REPORTED: &str = "detached-reported";
 const REPLIES_TO: &str = "replies-to";
 /// `detached.DEADLINE_MOST_S`.
 const DEADLINE_MOST_S: f64 = 6.0 * 3600.0;
-/// The most requests one walk (a stop walk, a continuation line) reads before it stops unread.
-/// Python walks them all; this only bounds how long a walk may hold the writer, far past any
-/// recorded work (TEST's widest request has 112 children, 2026-11-30).
-const MOST_WALKED: usize = 5_000;
 /// `Conversations.LEGACY_AUTHORITY`.
 const LEGACY_AUTHORITY: [(&str, &str); 1] = [("delegate", "coordinate")];
 
@@ -795,9 +791,6 @@ impl<'r, 't, 's> Reading<'r, 't, 's> {
         while let Some(at) = frontier.pop_front() {
             for c in self.continuations_of(&at)? {
                 if seen.insert(c.clone()) {
-                    if seen.len() > MOST_WALKED {
-                        return fwd("a continuation line longer than this walks");
-                    }
                     out.push(c.clone());
                     frontier.push_back(c);
                 }
@@ -980,9 +973,6 @@ impl<'r, 't, 's> Reading<'r, 't, 's> {
                 continue;
             }
             if !facts.contains_key(&e) {
-                if facts.len() >= MOST_WALKED {
-                    return fwd("a wait graph larger than this walks");
-                }
                 let got = self.stop_facts(&e)?;
                 facts.insert(e.clone(), got);
             }
@@ -2651,11 +2641,6 @@ pub fn after_run(
     while let Some((parent, kind, ended)) = candidates.pop_front() {
         if parent.is_empty() || !asked.insert(parent.clone()) {
             continue;
-        }
-        if asked.len() > MOST_WALKED {
-            return Err(format!(
-                "more than {MOST_WALKED} requests waited on the end of {expectation}"
-            ));
         }
         let at = now();
         let id = spare.take().unwrap_or_else(|| new_id("opr"));
