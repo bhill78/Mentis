@@ -1526,7 +1526,7 @@ fn object_referenced_by_request(rec: &mut Rec<'_, '_>, exp: &str) -> R<Vec<Py>> 
 /// engine about, read ahead of the job that asks it.
 pub(crate) fn object_addresses(rec: &mut Rec<'_, '_>, exp_id: &str) -> R<Vec<String>> {
     let mut out: Vec<String> = Vec::new();
-    let mut add = |rec: &mut Rec<'_, '_>, exp: &str, out: &mut Vec<String>| -> R<()> {
+    let add = |rec: &mut Rec<'_, '_>, exp: &str, out: &mut Vec<String>| -> R<()> {
         for t in asking_turns(rec, exp)? {
             for p in rec.parts_of(&t)? {
                 if let Some(exact) = crate::objectref::readable(&p)?
@@ -1856,6 +1856,16 @@ pub(crate) fn offered(
         ),
         refs,
     ))
+}
+
+/// `available(corpus, cv, {"expectation": exp, "delivered": []})`, each reason as Python gives it.
+pub(crate) fn available_why(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Vec<Py>> {
+    let grant = Grant {
+        expectation: Some(expectation.to_owned()),
+        delivered: Some(Vec::new()),
+        ..Grant::default()
+    };
+    available(rec, &grant, None)
 }
 
 /// The artifact door's exact current available-reach calculation, for a product transaction that

@@ -1221,6 +1221,7 @@ async fn run_once(
                 via,
                 process,
                 window,
+                record,
             },
             "passed its bound",
         )

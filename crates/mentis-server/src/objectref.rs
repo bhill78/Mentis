@@ -862,3 +862,54 @@ pub fn read_reach(
     };
     read_ahead(engine, &addresses).map_err(|error| error.to_string())
 }
+
+/// What a run of `expectation` is given of the objects its request references, every part of it,
+/// as dispatch reads it (the oracle's door): each reference read for the run, why each artifact is
+/// offered (`available`), and the note the run is told.
+#[derive(Clone, Debug)]
+pub struct Told {
+    pub refs: Vec<serde_json::Value>,
+    pub why: Vec<serde_json::Value>,
+    pub lines: String,
+}
+
+/// [`Told`], read as dispatch reads it: [`prepare`] with no job, then one job over its readings.
+pub fn told(
+    writer: &mentis_record::write::Writer,
+    engine: &Engine<'_>,
+    root: &std::path::Path,
+    expectation: &str,
+) -> Result<Told, String> {
+    let prepared = prepare(engine, root, expectation)?;
+    let json = |value: &Py| {
+        serde_json::from_str::<serde_json::Value>(&value.dumps())
+            .map_err(|error| format!("a reference this can't spell as JSON: {error}"))
+    };
+    let refs = prepared.refs.iter().map(json).collect::<Result<Vec<_>, _>>()?;
+    let (root, expectation) = (root.to_path_buf(), expectation.to_owned());
+    writer
+        .run(move |tx| {
+            let mut rec = Rec::new(tx, &root);
+            rec.objects = Some(prepared.readings.clone());
+            let read = crate::artifacts::available_why(&mut rec, &expectation).and_then(|why| {
+                let offered: Vec<String> = why
+                    .iter()
+                    .filter_map(|w| w.get("ref").and_then(Py::as_str).map(str::to_owned))
+                    .collect();
+                Ok((why, context_lines(&prepared.refs, &offered)?))
+            });
+            match read {
+                Ok(read) => Ok(Ok(read)),
+                Err(Stop::Forward(why)) => Ok(Err(why.to_owned())),
+                Err(Stop::Write(error)) => Err(error),
+            }
+        })
+        .map_err(|error| format!("what the run is given could not be read: {error}"))?
+        .and_then(|(why, lines)| {
+            Ok(Told {
+                refs,
+                why: why.iter().map(json).collect::<Result<Vec<_>, _>>()?,
+                lines,
+            })
+        })
+}
