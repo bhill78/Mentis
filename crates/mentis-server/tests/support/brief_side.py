@@ -89,6 +89,11 @@ def work_seed(root):
     running = ask("A run is open on this one.")
     act(agent, "execution-started", running, execution="exe-open",
         detail={"runtime": "codex"})
+    # the helper ran twice: only the later run says what it wore
+    act(helper, "execution-started", running, execution="exe-helper-1",
+        detail={"persona": "Superseded", "runtime": "claude"})
+    act(helper, "execution-started", running, execution="exe-helper-2",
+        detail={"persona": builder, "runtime": "claude"})
     failed = ask("Retry the failed work.")
     act(agent, "delivery-failed", failed, because="no runtime",
         detail={"before_execution_started": True})
@@ -249,8 +254,28 @@ def answer(root, asks):
     return asks
 
 
+def more_runs(root, count):
+    """`count` further runs of the home Conversation's helper, each told much; the last of them
+    wears no Persona."""
+    from mentis.api import brain, open_corpus
+    corpus = open_corpus(root)
+    cv = brain(corpus).conversations
+    people = {cv.alias(p["id"]).lstrip("@"): p["id"] for p in cv.all_participants()}
+    home = next(e["id"] for e in corpus.entries_of_kind("conversation")
+                if e["body"].get("name") == "Work — in every state")
+    for n in range(count):
+        cv.record_act(actor=people["Zed"], act="execution-started", conversation=home,
+                      execution=f"exe-more-{count}-{n}",
+                      detail={"runtime": "claude", "told": "t" * 20000})
+    corpus.close()
+    return {"conversation": home}
+
+
 def main():
     what, root, *rest = sys.argv[1:]
+    if what == "more":
+        print(json.dumps(more_runs(root, int(rest[0]))))
+        return
     if what == "seed":
         compose_seed(root)
         asks = seeded_asks(root, work_seed(root))
