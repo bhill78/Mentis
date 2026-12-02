@@ -115,6 +115,8 @@ pub struct Done {
 pub enum Decision {
     Done(Done),
     Refused { status: u16, body: Py },
+    /// A refusal that is answered after its writes COMMIT (a managed request's audit act is kept).
+    Audited { status: u16, body: Py },
     NeedsOffers,
     Forward(&'static str),
 }
@@ -1377,10 +1379,26 @@ fn address_post(
         }
     }
     // `MC.accepted(cv, turn=tid)`: a managed request that may not be carried is refused in its
-    // own words (the audit act is rolled back with the transaction); only its owner may address it.
+    // own words, and the refusal is audited (the act is kept: `accepted` records it before it raises); only its owner may address it.
     let managed = match crate::message_context::accepted(rec, None, Some(tid))? {
         crate::message_context::Accepted::Refused(refused) => {
-            return Ok(refused_dict(refused.refusal.clone()));
+            crate::turns::act(
+                rec,
+                world,
+                &refused.actor,
+                crate::message_context::AUDIT,
+                refused.conversation.as_deref(),
+                Some(&refused.turn),
+                None,
+                Py::str(&refused.error),
+                None,
+                Vec::new(),
+                refused.detail.clone(),
+            )?;
+            return Ok(match refused_dict(refused.refusal.clone()) {
+                Decision::Refused { status, body } => Decision::Audited { status, body },
+                other => other,
+            });
         }
         crate::message_context::Accepted::Context(context) => Some(context),
         crate::message_context::Accepted::Unmanaged => None,
@@ -1560,7 +1578,7 @@ pub fn run(
             offers: offers.as_deref(),
         };
         match job(tx, &cmd, &body, &mut world)? {
-            done @ Decision::Done(_) => Ok(done),
+            done @ (Decision::Done(_) | Decision::Audited { .. }) => Ok(done),
             other => {
                 *said
                     .lock()

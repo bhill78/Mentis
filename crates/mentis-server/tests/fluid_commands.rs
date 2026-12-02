@@ -186,7 +186,7 @@ fn rust_answer(writer: &Writer, root: &Path, step: &Value) -> (Value, bool) {
                 "answer": serde_json::from_str::<Value>(&done.body.dumps()).unwrap(),
             })
         }
-        Ok(Decision::Refused { status, body }) => json!({
+        Ok(Decision::Refused { status, body } | Decision::Audited { status, body }) => json!({
             "status": status,
             "body": serde_json::from_str::<Value>(&body.dumps()).unwrap(),
         }),
@@ -774,10 +774,13 @@ fn steps(ids: &Value) -> Vec<Value> {
 #[test]
 fn fluid_post_commands_match_python_and_write_the_same_records() {
     let (base, ids) = seeded("parity");
+    // A managed request's context names the Brain by the folder it is served from, so each side
+    // is served from the SEEDED folder itself: Python first (the folder is then set aside as
+    // `py`), then Rust on a fresh copy put back in its place.
     let py_dir = base.parent().unwrap().join("py");
-    let rs_dir = base.parent().unwrap().join("rs");
-    copy(&base, &py_dir);
-    copy(&base, &rs_dir);
+    let pristine = base.parent().unwrap().join("pristine");
+    copy(&base, &pristine);
+    let rs_dir = base.clone();
 
     let all_steps = steps(&ids);
     let steps_file = base.parent().unwrap().join("steps.json");
@@ -785,10 +788,12 @@ fn fluid_post_commands_match_python_and_write_the_same_records() {
 
     let py_out: Vec<Value> = serde_json::from_str(&side(&[
         "run",
-        py_dir.to_str().unwrap(),
+        base.to_str().unwrap(),
         steps_file.to_str().unwrap(),
     ]))
     .unwrap();
+    std::fs::rename(&base, &py_dir).unwrap();
+    copy(&pristine, &rs_dir);
 
     let (writer, _task) = Writer::open(&rs_dir, WriterConfig::default()).unwrap();
     let mut judged_any = false;
