@@ -543,11 +543,10 @@ fn executable(checked: &Py) -> Option<(Py, Py)> {
         }
     };
     only("selection", "informationTypes")?;
-    let collection_ok = match checked.get("collection")?.get("mode").and_then(Py::as_str) {
-        Some("one-time") => true,
-        Some("scheduled") => true,
-        _ => false,
-    };
+    let collection_ok = matches!(
+        checked.get("collection")?.get("mode").and_then(Py::as_str),
+        Some("one-time" | "scheduled")
+    );
     let is = |name: &str, field: &str, word: &str| {
         only(name, field).is_some_and(|v| v.as_str() == Some(word))
     };
