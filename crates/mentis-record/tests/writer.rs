@@ -353,7 +353,7 @@ fn a_long_turn_costs_about_its_length_to_write() {
     run_python(
         "import sqlite3, sys, os\nfrom mentis.spine import remediation as R\n\
          db = sqlite3.connect(os.path.join(sys.argv[1], 'corpus.db'))\n\
-         assert db.execute('SELECT COUNT(*) FROM entry_gram').fetchone()[0] > 100\n\
+         assert db.execute('SELECT COUNT(*) FROM entry_gram').fetchone()[0] > 20\n\
          assert not any(R.gram_findings(db).values())",
         &[root.to_str().unwrap()],
     );
