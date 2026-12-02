@@ -398,23 +398,19 @@ pub(crate) fn request_words_or_raised(
     })
 }
 
-/// [`request_words`], with the whole refusal Python raised: a caller that catches
-/// `versions.Refused` answers its dict. Any other exception Python raises reading the words
-/// forwards: such a caller doesn't catch it.
-pub(crate) fn request_words_or_refused(
-    rec: &mut Rec<'_, '_>,
-    expectation: &str,
-) -> R<Result<String, Box<Refusal>>> {
-    match words_or_raised(rec, expectation)? {
-        Ok(words) => Ok(Ok(words)),
-        Err(Ok(refused)) => Ok(Err(refused)),
-        Err(Err(_)) => fwd("the words of a managed request Python raises on reading"),
-    }
-}
+/// What `request_words(cv, expectation)` raises: the `Refused` of a managed request that may not
+/// be carried (`Ok`), or another exception `accepted` raises (`Err`).
+pub(crate) type Unreadable = Result<Box<Refusal>, Raised>;
 
 /// What `request_words(cv, expectation)` reads or raises: its words, else the `Refused` it
 /// raises, else the other exception.
-type Words = Result<String, Result<Box<Refusal>, Raised>>;
+type Words = Result<String, Unreadable>;
+
+/// [`request_words`], with whatever Python raises reading them: for a caller that catches
+/// `versions.Refused` and lets anything else leave it.
+pub(crate) fn request_words_read(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Words> {
+    words_or_raised(rec, expectation)
+}
 
 fn words_or_raised(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Words> {
     let Some(turn) = rec

@@ -1250,6 +1250,70 @@ fn a_request_nobody_is_designated_to_carry_stays_owed_as_python_records_it() {
     }
 }
 
+/// The owner's answer whose work Fluid routed under a Magnet definition Python calls unreadable:
+/// retrying it after empty runs (`retry_if_chosen`'s `MC.accepted`) and closing a decision form
+/// under it (`resume_dispatch` reading its words) raise out of `posting.post`'s transaction, so
+/// both doors answer 400 `{error: str(exc), kind: <class>}` and nothing of the post stands, keyed
+/// or not. The context names this folder's Brain, so each side answers on that one folder in turn.
+#[test]
+fn an_answer_whose_managed_work_raises_is_answered_as_python_s_door_does() {
+    let (base, ids) = seeded_with("raising", "raising");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let (owner, c1) = (s("owner"), s("c1"));
+    let pristine = base.with_file_name("pristine");
+    copy(&base, &pristine);
+    let on = |post: &str, q: &str, op: Option<&str>| {
+        let mut body = note(
+            &c1,
+            &owner,
+            op.unwrap_or("unkeyed"),
+            json!({"replies_to": s(post), "chose": {"expectation": s(q), "option": 0}}),
+        );
+        if op.is_none() {
+            body["op"] = Value::Null;
+        }
+        (body, json!({}))
+    };
+    let steps = numbered(vec![
+        on("u_empty_post", "u_empty", Some("u1")),
+        on("u_empty_post", "u_empty", Some("u1")),
+        on("u_empty_post", "u_empty", None),
+        on("u_form_post", "u_form_q0", Some("u2")),
+        on("u_form_post", "u_form_q0", Some("u2")),
+        on("u_form_post", "u_form_q0", None),
+    ]);
+    let file = base.with_file_name("steps.json");
+    std::fs::write(&file, Value::from(steps.clone()).to_string()).unwrap();
+    let python_says: Vec<Value> = serde_json::from_str(&side(&[
+        "run",
+        base.to_str().unwrap(),
+        file.to_str().unwrap(),
+    ]))
+    .unwrap();
+    let python_rows = rows(&base);
+    std::fs::remove_dir_all(&base).unwrap();
+    copy(&pristine, &base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let rust_says: Vec<Value> = steps
+        .iter()
+        .map(|step| rust_answer(&writer, &base, step).0)
+        .collect();
+    drop(writer);
+    task.join();
+    let unreadable = "the Magnet definition mag-unreadable0 is not one: \
+                      definition mag-unreadable0: 'sources' is missing";
+    for (i, (p, r)) in python_says.iter().zip(&rust_says).enumerate() {
+        assert_eq!(p, r, "step {i}: {}", steps[i]);
+        assert_eq!(
+            r,
+            &json!({"status": 400, "body": {"error": unreadable, "kind": "Unreadable"}}),
+            "step {i}"
+        );
+    }
+    assert_eq!(python_rows, rows(&base), "nothing of any post stands");
+    assert_eq!(rows(&pristine), rows(&base), "nothing written");
+}
+
 #[test]
 fn what_an_agent_post_forwards_writes_nothing() {
     let (base, ids) = seeded("forwards");

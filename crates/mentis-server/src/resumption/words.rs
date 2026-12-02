@@ -169,18 +169,18 @@ fn told(rec: &mut Rec<'_, '_>, resumed_act: &str) -> R<Vec<String>> {
 }
 
 /// [`raised`], with the whole refusal: `posting.post` catches `versions.Refused` and answers its
-/// dict.
+/// dict (`Ok`); what else `accepted` raises (`Err`) leaves `post`.
 pub(crate) fn raised_refusal(
     rec: &mut Rec<'_, '_>,
     parent: &str,
     resumed_act: &str,
-) -> R<Option<Box<crate::message_context::Refusal>>> {
+) -> R<Option<crate::message_context::Unreadable>> {
     for request in told(rec, resumed_act)? {
-        if let Err(refused) = crate::message_context::request_words_or_refused(rec, &request)? {
-            return Ok(Some(refused));
+        if let Err(raised) = crate::message_context::request_words_read(rec, &request)? {
+            return Ok(Some(raised));
         }
     }
-    Ok(crate::message_context::request_words_or_refused(rec, parent)?.err())
+    Ok(crate::message_context::request_words_read(rec, parent)?.err())
 }
 
 /// `request_words(cv, expectation)`: the words of the post it was asked on, as shown now.

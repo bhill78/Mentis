@@ -1770,6 +1770,19 @@ struct IntakePlan {
     governed: Option<Vec<String>>,
 }
 
+/// What both doors answer when `posting.post` raises past its anchored refusals (`web.Handler`'s
+/// and Fluid's `handle_post`'s last answer to a POST): 400 `{error: str(exc), kind: <class>}`.
+/// The post's transaction rolled back: nothing stands.
+fn post_raised(raised: crate::message_context::Raised) -> Decision {
+    Decision::Refused {
+        status: 400,
+        body: dict([
+            ("error", Py::str(raised.error)),
+            ("kind", Py::str(raised.kind)),
+        ]),
+    }
+}
+
 fn refusal(mut body: Py) -> Decision {
     if body
         .get("kind")
@@ -2449,13 +2462,10 @@ pub(crate) fn decide(
     // The owner's answer to an empty-run question retries or parks the work; their choice about
     // findings is recorded once, and what they chose to pursue is carried and started.
     if let Some(choice) = choice.as_ref().filter(|c| c.withdraws.is_none()) {
-        handed.extend(decided::retry(
-            rec,
-            world,
-            &choice.chose,
-            &asked.author,
-            &turn,
-        )?);
+        match decided::retry(rec, world, &choice.chose, &asked.author, &turn)? {
+            Ok(retried) => handed.extend(retried),
+            Err(raised) => return Ok(post_raised(raised)),
+        }
     }
     let mut reconsidered = None;
     if let (Some(findings), Some(choice)) = (&findings, &choice) {
@@ -2581,7 +2591,13 @@ pub(crate) fn decide(
                     // post's transaction: one that may not be carried raises `versions.Refused`,
                     // which `post` catches as any anchored refusal (the post rolls back) and
                     // answers with its dict, at the status it names.
-                    if let Some(refused) = resumption::resume_refused(rec, &work, &claimed)? {
+                    let refused = match resumption::resume_refused(rec, &work, &claimed)? {
+                        Some(Ok(refused)) => Some(refused),
+                        // What else it raises leaves `post` too: nothing of the post stands.
+                        Some(Err(raised)) => return Ok(post_raised(raised)),
+                        None => None,
+                    };
+                    if let Some(refused) = refused {
                         let mut body = refused.refusal;
                         // `out.get("status", 422)`.
                         let status = match body.get("status") {

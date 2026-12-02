@@ -52,7 +52,7 @@ def seed(root, carriers="one"):
     one_p, two_p, chosen_p = persona("One"), persona("Two"), persona("Chosen")
     cv.designate_persona(people["coach"], coach_p, by=owner)
     cv.designate_persona(people["checker"], review_p, by=owner)
-    if carriers in ("one", "several"):
+    if carriers in ("one", "several", "raising"):
         cv.designate_intake_carrier(people["intake"], intake_p, attributed_to=owner)
     if carriers == "several":
         cv.designate_intake_carrier(people["coach"], coach_p, attributed_to=owner)
@@ -116,6 +116,8 @@ def seed(root, carriers="one"):
     renamed = cv.rename_conversation(c3, "New name", by=owner)["version"]
     cv.say(c1, owner, [{"type": "text", "text": "an earlier post"}])
     earlier = _earlier_work(cv, corpus, owner, people, c1, c4, review_p)
+    if carriers == "raising":
+        earlier.update(_raising(root, cv, corpus, owner, people["coach"], c1))
     # A directory a task may be given, beside the Brain.
     workspace = os.path.join(os.path.dirname(os.path.abspath(root)), "workspace")
     os.makedirs(workspace, exist_ok=True)
@@ -125,6 +127,61 @@ def seed(root, carriers="one"):
                       "chosen_p": chosen_p, "c1": c1, "c2": c2, "c3": c3, "c4": c4, "c5": c5,
                       "c6": c6, "t1": t1, "t2": t2, "elsewhere": elsewhere, "renamed": renamed,
                       "discipline": discipline, **earlier}))
+
+
+def _raising(root, cv, corpus, owner, coach, c1):
+    """Work Fluid routed whose Magnet definition Python raises on past `message_context.accepted`
+    (a saved question of a Magnet whose definition names another id: `Unreadable`), each run
+    ended: one whose empty runs asked the owner to retry or park it, and one under a decision
+    form. The context's Brain is this folder's, so both doors answer on this one folder in turn."""
+    from mentis.magnet import _path as definition_path
+    from turns_side import route_managed
+    unreadable = "mag-unreadable0"
+    where = definition_path(root, unreadable)
+    where.parent.mkdir(parents=True, exist_ok=True)
+    where.write_text(json.dumps({"id": "mag-a1c7e2f09b3d4e68", "conversation": c1,
+                                 "schema_version": 1}), encoding="utf-8")
+    out = {}
+
+    def say(who, words, to=(), replies_to=None):
+        return cv.say(c1, who, [{"type": "text", "text": words}], addressed_to=list(to),
+                      replies_to=replies_to)
+
+    def managed(name, execution, detail=None):
+        parts = [{"type": "text", "text": f"please do {name}"}]
+        turn = cv.say(c1, owner, parts, addressed_to=[coach], written_by=owner)
+        exp = cv.expect(turn, of=coach, kind="result", by=owner, detail=detail or {})
+        route_managed(cv, corpus, owner, turn, parts, c1,
+                      perspective={"id": "top-none", "question_ref": "adm-none",
+                                   "question_digest": "0" * 64},
+                      change=lambda c: c.update(magnet=unreadable))
+        start = cv.record_act(actor=coach, act="execution-started", conversation=c1,
+                              execution=execution, runtime="codex", caused_by=exp)
+        reply = say(coach, f"{name} is returned", replies_to=turn)
+        cv.record_act(actor=coach, act="result-returned", conversation=c1, turn=reply,
+                      execution=execution, runtime="codex", caused_by=start,
+                      detail={"terminal": "reported_done"})
+        out[f"{name}_turn"], out[name] = turn, exp
+        return exp
+
+    child = managed("u_empty_work", "exe-0000000000000120", detail={
+        "requires": ["call_mentis_tools"], "constraints": {"model": "m-1", "effort": "high"}})
+    asked_on = say(coach, "u_empty: retry or park?", to=[owner])
+    out["u_empty_post"] = asked_on
+    out["u_empty"] = cv.expect(
+        asked_on, of=owner, kind="decision", by=coach, caused_by=child,
+        detail={"options": [{"label": "retry"}, {"label": "park"}], "recovery": "empty-run",
+                "retry_of": child, "carrier": coach})
+    parent = managed("u_form_work", "exe-0000000000000121")
+    post = say(coach, "decide u_form", to=[owner])
+    made = cv.record_act(actor=coach, act="decision-form", conversation=c1, turn=post,
+                         caused_by=parent, detail={"questions": []})
+    out["u_form_post"] = post
+    out["u_form_q0"] = cv.expect(
+        post, of=owner, kind="decision", by=coach, caused_by=parent,
+        detail={"form": made, "index": 0, "question": "u_form 0?",
+                "options": [{"label": "yes"}, {"label": "no, keep it"}]})
+    return out
 
 
 def _earlier_work(cv, corpus, owner, people, c1, c4, review_p):
@@ -432,7 +489,7 @@ def run(root, steps_file):
         except _ExecutionModeRefused as exc:
             out.append({"status": 400, "body": exc.body()})
             continue
-        except ValueError as exc:
+        except Exception as exc:                          # noqa: BLE001
             # As production answers a POST that raised (`fluid.commands.handle_post`).
             out.append({"status": 400,
                         "body": {"error": str(exc), "kind": type(exc).__name__}})

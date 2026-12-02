@@ -809,6 +809,43 @@ def _fills(cv, c1, c2, owner, coach, builder):
 MAGNET = "mag-a1c7e2f09b3d4e68"
 
 
+def route_managed(cv, corpus, owner, turn, parts, conversation, *, references=(),
+                  perspective=None, change=None, after=None, context=True, writer=None,
+                  magnet=MAGNET):
+    """Fluid's routing of a request into a Magnet's Conversation, as `message_context.accepted`
+    reads it: a frozen context that holds, unless `change` or `after` alters it."""
+    from mentis.fluid import message_context as MC
+    from mentis.fluid.inspect import brain_key
+    writer = writer or owner
+    digest = MC.digest({})
+    words = "".join(p.get("text") or "" for p in parts)
+    selected = {"version": 1, "mode": "ordinary", "configuration_digest": digest,
+                "perspective": perspective, "references": list(references)}
+    value = {"managed_context_version": 1, "policy": MC.POLICY,
+             "policy_version": MC.POLICY, "brain": brain_key(corpus),
+             "brain_instance": brain_key(corpus), "magnet": magnet,
+             "configuration_digest": digest, "configuration": {},
+             "definition_digest": digest, "definition_revision": digest,
+             "conversation": conversation, "selector": selected,
+             "selections": json.loads(json.dumps(selected)), "author": owner,
+             "authored_parts_digest": MC.digest(parts),
+             "text_digest": MC.text_digest(words), "turn": turn, "authored_version": turn,
+             "writer": writer, "op": "op-1", "observed_writer": writer, "operation": "op-1"}
+    if change:
+        change(value)
+    value["asking"] = {"turn": turn, "revision": turn,
+                       "parts_digest": value["authored_parts_digest"],
+                       "text_digest": value["text_digest"]}
+    value["context_digest"] = MC.digest(value)
+    if after:
+        after(value)
+    detail = {"own": ["magnet", magnet]}
+    if context:
+        detail.update({"managed_context_version": 1, "managed_context": value})
+    cv.record_act(actor=owner, act=MC.ROUTED, conversation=conversation, turn=turn,
+                  detail=detail)
+
+
 def seed_managed(root, unedited=False, raising_intake=False):
     """Requests Fluid routed into a Magnet's Conversation, as `message_context.accepted` reads
     them: intake left each unassigned, and its frozen context holds, or fails one of the checks.
@@ -849,34 +886,8 @@ def seed_managed(root, unedited=False, raising_intake=False):
                 detail={"digest": digest_, "size": len(data), "claimed_name": name})
         return adm, digest_
 
-    def routed(turn, parts, conversation, *, references=(), perspective=None, change=None,
-               after=None, context=True, writer=owner):
-        words = "".join(p.get("text") or "" for p in parts)
-        selected = {"version": 1, "mode": "ordinary", "configuration_digest": digest,
-                    "perspective": perspective, "references": list(references)}
-        value = {"managed_context_version": 1, "policy": MC.POLICY,
-                 "policy_version": MC.POLICY, "brain": brain_key(corpus),
-                 "brain_instance": brain_key(corpus), "magnet": MAGNET,
-                 "configuration_digest": digest, "configuration": {},
-                 "definition_digest": digest, "definition_revision": digest,
-                 "conversation": conversation, "selector": selected,
-                 "selections": json.loads(json.dumps(selected)), "author": owner,
-                 "authored_parts_digest": MC.digest(parts),
-                 "text_digest": MC.text_digest(words), "turn": turn, "authored_version": turn,
-                 "writer": writer, "op": "op-1", "observed_writer": writer, "operation": "op-1"}
-        if change:
-            change(value)
-        value["asking"] = {"turn": turn, "revision": turn,
-                           "parts_digest": value["authored_parts_digest"],
-                           "text_digest": value["text_digest"]}
-        value["context_digest"] = MC.digest(value)
-        if after:
-            after(value)
-        detail = {"own": ["magnet", MAGNET]}
-        if context:
-            detail.update({"managed_context_version": 1, "managed_context": value})
-        cv.record_act(actor=owner, act=MC.ROUTED, conversation=conversation, turn=turn,
-                      detail=detail)
+    def routed(turn, parts, conversation, **kw):
+        route_managed(cv, corpus, owner, turn, parts, conversation, **kw)
 
     out = {"owner": owner, "coach": coach, "builder": builder, "c1": c1, "m1": m1, "m2": m2}
 
