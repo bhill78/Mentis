@@ -12,8 +12,16 @@ fn root() -> PathBuf {
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    // A process id repeats after a restart (WSL, containers): never inherit a folder an earlier process left.
-    let _ = std::fs::remove_dir_all(&root);
+    // A process id repeats after a restart (WSL, containers): never inherit a folder an earlier
+    // process left, and fail loudly when one cannot be cleared -- silently keeping a stale
+    // folder makes a later test read what it did not write.
+    if let Err(error) = std::fs::remove_dir_all(&root) {
+        assert!(
+            error.kind() == std::io::ErrorKind::NotFound,
+            "cannot clear stale test folder {}: {error}",
+            root.display()
+        );
+    }
     std::fs::create_dir_all(&root).unwrap();
     root
 }
