@@ -165,7 +165,11 @@ pub(crate) fn resume_intake(
         persona,
     };
     if which != "all" {
-        return one(rec, grant, world, &w, &which, &by, false);
+        let answer = one(rec, grant, world, &w, &which, &by, false)?;
+        if answer.status == RAISED {
+            rec.refused = true;
+        }
+        return Ok(answer);
     }
     let mut asked: Vec<String> = Vec::new();
     rec.tx.query(EVERY_UNRESOLVED, &[], &mut |row| {
@@ -176,6 +180,19 @@ pub(crate) fn resume_intake(
         }
         Ok(Flow::Continue)
     })?;
+    // `resumable_intake` asks `_resume_refusal` of every one before any is resumed, outside any
+    // transaction: a request in the record that Ask Mentis left unassigned is accepted there
+    // (`record_refusal=False`), and what `accepted` raises other than `Refused` leaves
+    // `resume_intake` before anything is written, keyed or not.
+    for request in &asked {
+        if rec.expectation(Some(request))?.is_none() || unresolved_of(rec, request)?.is_none() {
+            continue;
+        }
+        if let Err(raised) = message_context::accepted_or_raised(rec, Some(request), None)? {
+            rec.refused = true;
+            return Ok(raised_answer(raised));
+        }
+    }
     let (mut resumed, mut dispatches) = (Vec::new(), Vec::new());
     for request in asked {
         rec.forget();
@@ -203,6 +220,36 @@ pub(crate) fn resume_intake(
     })
 }
 
+/// The status `_api` answers an op's raise with.
+const RAISED: u16 = 400;
+
+/// What the route answers when `resume_intake` raises: 400 `{error: str(exc), kind: <class>}`.
+fn raised_answer(raised: message_context::Raised) -> Answer {
+    Answer {
+        status: RAISED,
+        body: pyjson::dict([
+            ("error", Py::str(raised.error)),
+            ("kind", Py::str(raised.kind)),
+        ]),
+    }
+}
+
+/// `_unresolved_intake(cv, exp)`: the latest `assignment-unresolved` act under the request by
+/// its own author (`max(.., key=at)`: the first of the latest), if any.
+fn unresolved_of(rec: &mut Rec<'_, '_>, which: &str) -> R<Option<crate::artifacts::Act>> {
+    let Some(asked) = rec.expectation(Some(which))? else {
+        return Ok(None);
+    };
+    Ok(rec
+        .children(which)?
+        .into_iter()
+        .filter(|a| a.is(UNRESOLVED) && a.actor == asked.actor)
+        .fold(None::<crate::artifacts::Act>, |best, a| match best {
+            Some(b) if b.at >= a.at => Some(b),
+            _ => Some(a),
+        }))
+}
+
 /// The intake designation in force.
 struct Designation {
     designation: String,
@@ -228,10 +275,18 @@ fn one(
     } = by;
     let no = |why: &str, more: Vec<(&str, Py)>| Ok(not_resumed(why, Some(which), more));
     // ALONE, IT IS ACCEPTED FIRST (`MC.accepted(cv, exp)`): a managed request that may not be
-    // carried is refused in those words, and the refusal audited.
-    if !listed
-        && let Accepted::Refused(refused) = message_context::accepted(rec, Some(which), None)?
-    {
+    // carried is refused in those words, and the refusal audited. What else `accepted` raises (a
+    // Magnet definition Python calls unreadable, ...) leaves `resume_intake` from inside the
+    // request's own transaction: nothing of it is written, and the route answers the raise.
+    let accepted = if listed {
+        None
+    } else {
+        match message_context::accepted_or_raised(rec, Some(which), None)? {
+            Err(raised) => return Ok(raised_answer(raised)),
+            Ok(accepted) => Some(accepted),
+        }
+    };
+    if let Some(Accepted::Refused(refused)) = accepted {
         act(
             rec,
             world,
@@ -258,15 +313,7 @@ fn one(
     };
     let turn = asked.turn.clone().filter(|t| !t.is_empty());
     // `max(.., key=at)`: the first of the latest.
-    let unresolved = rec
-        .children(which)?
-        .into_iter()
-        .filter(|a| a.is(UNRESOLVED) && a.actor == asked.actor)
-        .fold(None::<crate::artifacts::Act>, |best, a| match best {
-            Some(b) if b.at >= a.at => Some(b),
-            _ => Some(a),
-        });
-    let Some(unresolved) = unresolved else {
+    let Some(unresolved) = unresolved_of(rec, which)? else {
         return no(
             "that is not a request Ask Mentis left unassigned; only those are resumed here",
             Vec::new(),

@@ -605,6 +605,35 @@ pub(crate) fn claimed_by_a_magnet(rec: &mut Rec<'_, '_>, conversation: &str) -> 
     Ok(magnet_of(rec, conversation)?.is_some())
 }
 
+/// `message_context.post_refusal`, in a Conversation a Magnet claims: whether this post must go
+/// through the managed request door. Work asked of anybody must; so must a record-only post that
+/// carries a dispatch. A post by anybody but the owner may be recorded, and so may the owner's
+/// answer to a question already asked (`chose`, which `posting.chosen` then checks). An anchored
+/// comment's anchors are checked there (`anchors.check_parts`): Python's. (The intent keys `gate`
+/// reads and `magnet_context` are not in a body this module owns.)
+fn managed_door_refuses(rec: &mut Rec<'_, '_>, asked: &Asked) -> R<bool> {
+    let ignored = match &asked.action {
+        Action::RecordOnly(ignored) => ignored,
+        _ => return Ok(true),
+    };
+    if ignored.contains(&"dispatch") {
+        return Ok(true);
+    }
+    if crate::turns::owner(rec)?.as_deref() != Some(asked.author.as_str()) {
+        return Ok(false);
+    }
+    let answers = asked.replies_to.is_some() && !ignored.contains(&"governed");
+    if answers && asked.parts.iter().any(|p| p.get("type").and_then(Py::as_str) == Some("anchor")) {
+        return fwd("an anchored comment in a Magnet's Conversation");
+    }
+    let chooses = asked
+        .chose
+        .as_ref()
+        .and_then(|chose| chose.get("expectation"))
+        .is_some_and(|e| matches!(e, Py::Str(_)));
+    Ok(!(answers && chooses))
+}
+
 /// The one Magnet this Conversation is claimed by, `Ok(None)` for none.
 fn magnet_of(rec: &mut Rec<'_, '_>, conversation: &str) -> R<Option<String>> {
     let mut magnets = BTreeSet::new();
@@ -1770,6 +1799,19 @@ struct IntakePlan {
     governed: Option<Vec<String>>,
 }
 
+/// What both doors answer when `posting.post` raises past its anchored refusals (`web.Handler`'s
+/// and Fluid's `handle_post`'s last answer to a POST): 400 `{error: str(exc), kind: <class>}`.
+/// The post's transaction rolled back: nothing stands.
+fn post_raised(raised: crate::message_context::Raised) -> Decision {
+    Decision::Refused {
+        status: 400,
+        body: dict([
+            ("error", Py::str(raised.error)),
+            ("kind", Py::str(raised.kind)),
+        ]),
+    }
+}
+
 fn refusal(mut body: Py) -> Decision {
     if body
         .get("kind")
@@ -2223,7 +2265,7 @@ fn decide_post(
     if found(rec, LATER_VERSION, &[Param::Text(cid)])? {
         return fwd("a later version of a Conversation");
     }
-    if magnet_of(rec, cid)?.is_some() && !comment {
+    if magnet_of(rec, cid)?.is_some() && !comment && managed_door_refuses(rec, asked)? {
         return Ok(Decision::Refused {
             status: 422,
             body: dict([
@@ -2469,13 +2511,10 @@ fn decide_post(
     // The owner's answer to an empty-run question retries or parks the work; their choice about
     // findings is recorded once, and what they chose to pursue is carried and started.
     if let Some(choice) = choice.as_ref().filter(|c| c.withdraws.is_none()) {
-        handed.extend(decided::retry(
-            rec,
-            world,
-            &choice.chose,
-            &asked.author,
-            &turn,
-        )?);
+        match decided::retry(rec, world, &choice.chose, &asked.author, &turn)? {
+            Ok(retried) => handed.extend(retried),
+            Err(raised) => return Ok(post_raised(raised)),
+        }
     }
     let mut reconsidered = None;
     if let (Some(findings), Some(choice)) = (&findings, &choice) {
@@ -2597,6 +2636,27 @@ fn decide_post(
                     world.now,
                     &mut *world.new_id,
                 )? {
+                    // `resume_dispatch` reads the words of the requests it tells inside the
+                    // post's transaction: one that may not be carried raises `versions.Refused`,
+                    // which `post` catches as any anchored refusal (the post rolls back) and
+                    // answers with its dict, at the status it names.
+                    let refused = match resumption::resume_refused(rec, &work, &claimed)? {
+                        Some(Ok(refused)) => Some(refused),
+                        // What else it raises leaves `post` too: nothing of the post stands.
+                        Some(Err(raised)) => return Ok(post_raised(raised)),
+                        None => None,
+                    };
+                    if let Some(refused) = refused {
+                        let mut body = refused.refusal;
+                        // `out.get("status", 422)`.
+                        let status = match body.get("status") {
+                            Some(Py::Int(n)) => n.parse::<u16>().ok(),
+                            _ => None,
+                        }
+                        .unwrap_or(422);
+                        body.set("refused", Py::Bool(true));
+                        return Ok(Decision::Refused { status, body });
+                    }
                     operation.set("resumed", Py::List(vec![Py::str(&claimed)]));
                     resumed.push((work, claimed));
                 }

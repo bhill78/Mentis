@@ -1,0 +1,43 @@
+{
+ "activation": {
+  "mode": "manual"
+ },
+ "collection": {
+  "mode": "one-time"
+ },
+ "conversation": "ent-32b3d6e010db",
+ "id": "mag-a1daf3eb51eb8a64",
+ "notifications": {
+  "changes": false,
+  "failures": false,
+  "newItems": false
+ },
+ "presentation": {
+  "renderer": "disc"
+ },
+ "processing": {
+  "operations": [
+   {
+    "op": "extract"
+   }
+  ]
+ },
+ "schema_version": 1,
+ "selection": {
+  "informationTypes": [
+   "post",
+   "file",
+   "image",
+   "attachment"
+  ]
+ },
+ "sources": [
+  {
+   "conversation": "ent-aae5fb2dd737",
+   "kind": "conversation"
+  }
+ ],
+ "synthesis": {
+  "mode": "manual"
+ }
+}

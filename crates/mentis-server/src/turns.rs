@@ -713,6 +713,12 @@ pub(crate) fn file_under(
 /// `_show_follow_ups`: show a run the owner's follow-ups it was not given, instead of what it was
 /// about to do, and record that it was shown them (`follow-up-shown`), so they are not handed to
 /// the same work again when the run ends. The answer's body; `then` says what was not done.
+///
+/// A follow-up asked as a managed request that may not be carried: Python's `request_words`
+/// raises its `versions.Refused` out of `_show_follow_ups`, inside the op's transaction
+/// (`respond`'s `corpus.atomic()`, `delegate`'s `opkeys.writing`), so nothing of the op is written
+/// (its op key neither) and the route answers the generic raise: 400 `{error, kind: "Refused"}`.
+/// That answer is `Err`, with the job marked refused so the door rolls it back.
 pub(crate) fn show_follow_ups(
     rec: &mut Rec<'_, '_>,
     world: &mut World<'_>,
@@ -721,7 +727,7 @@ pub(crate) fn show_follow_ups(
     parent: &str,
     unseen: &[String],
     then: &str,
-) -> R<Py> {
+) -> R<Result<Py, Answer>> {
     let mut shown = Vec::new();
     for attached in unseen {
         let request = match rec.act(Some(attached))? {
@@ -731,7 +737,19 @@ pub(crate) fn show_follow_ups(
         // `dispatch.request_words`: nothing for no request.
         let words = match request.as_str().filter(|r| !r.is_empty()) {
             None => String::new(),
-            Some(request) => crate::message_context::request_words(rec, request)?,
+            Some(request) => match crate::message_context::request_words_or_raised(rec, request)? {
+                Ok(words) => words,
+                Err(raised) => {
+                    rec.refused = true;
+                    return Ok(Err(Answer {
+                        status: 400,
+                        body: pyjson::dict([
+                            ("error", Py::str(raised.error)),
+                            ("kind", Py::str(raised.kind)),
+                        ]),
+                    }));
+                }
+            },
         };
         shown.push(pyjson::dict([
             ("attached", Py::str(attached)),
@@ -752,7 +770,7 @@ pub(crate) fn show_follow_ups(
         unseen.iter().map(Py::str).collect(),
         pyjson::dict([("follow_ups", Py::List(unseen.iter().map(Py::str).collect()))]),
     )?;
-    Ok(pyjson::dict([
+    Ok(Ok(pyjson::dict([
         ("ok", Py::Bool(false)),
         (
             "why",
@@ -762,7 +780,7 @@ pub(crate) fn show_follow_ups(
             )),
         ),
         ("follow_ups", Py::List(shown)),
-    ]))
+    ])))
 }
 
 // -- a claim made with a reply (`completion`) -------------------------------------------------------
@@ -1981,31 +1999,57 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
     if let Some(refused) = under_refused(args, "respond")? {
         return Ok(refused);
     }
-    let (Some(execution), Some(run), Some(parent), Some(here)) = (
-        grant.execution.clone().filter(|e| !e.is_empty()),
-        grant.run.clone().filter(|r| !r.is_empty()),
-        w.parent.clone(),
-        w.here.clone(),
-    ) else {
-        return fwd("a run identity respond refuses in its own words");
+    // THE RUN COMES FROM THE CHECKED GRANT: its start, this execution's, of the request it
+    // carries and that request's Turn, in this Conversation; otherwise Python's identity refusal,
+    // nothing written.
+    let execution = grant.execution.clone().filter(|e| !e.is_empty());
+    let run = grant.run.clone().filter(|r| !r.is_empty());
+    let parent = w.parent.clone().filter(|p| !p.is_empty());
+    let start = match &run {
+        Some(run) => rec.act(Some(run))?,
+        None => None,
     };
-    let start = rec.act(Some(&run))?;
-    let request = rec.act(Some(&parent))?;
-    let (Some(start), Some(request)) = (start, request) else {
-        return fwd("a run identity respond refuses in its own words");
+    let request = match &parent {
+        Some(parent) => rec.act(Some(parent))?,
+        None => None,
     };
-    let Some(own_turn) = request.turn.clone().filter(|t| !t.is_empty()) else {
-        return fwd("a run identity respond refuses in its own words");
+    let here = w.here.clone();
+    let identified = match (&start, &execution, &request, &parent) {
+        (Some(start), Some(execution), Some(request), Some(parent)) => {
+            start.is("execution-started")
+                && start.execution.as_deref() == Some(execution.as_str())
+                && start.caused_by.as_deref() == Some(parent.as_str())
+                && request.turn.as_deref().is_some_and(|t| !t.is_empty())
+                && start.turn == request.turn
+                && start.conversation == here
+                && request.conversation == here
+        }
+        _ => false,
     };
-    if !start.is("execution-started")
-        || start.execution.as_deref() != Some(&execution)
-        || start.caused_by.as_deref() != Some(&parent)
-        || start.turn.as_deref() != Some(&own_turn)
-        || start.conversation.as_deref() != Some(&here)
-        || request.conversation.as_deref() != Some(&here)
-    {
-        return fwd("a run identity respond refuses in its own words");
+    if !identified {
+        return Ok(structured(
+            "respond",
+            "validation",
+            "identity-validation: respond needs a server-bound committed execution-started act \
+             matching this execution, carried request and request Turn; the grant's run identity \
+             is missing or invalid"
+                .into(),
+            vec!["report this identity-validation failure to the carrier; no answer, claim or \
+                  form was written"
+                .into()],
+            None,
+        ));
     }
+    let (Some(execution), Some(run), Some(parent), Some(start), Some(request)) =
+        (execution, run, parent, start, request)
+    else {
+        unreachable!("identified above");
+    };
+    let own_turn = request.turn.clone().unwrap_or_default();
+    // (A run of no Conversation whose start and request name none either is Python's to answer.)
+    let Some(here) = here else {
+        return fwd("a run identity in no Conversation");
+    };
     // ONE ANSWER PER RUN: an answer of this run after its start, to this request and its Turn.
     let mut after_start = false;
     for a in rec.of_execution(&execution)? {
@@ -2117,7 +2161,10 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
                 "Nothing was posted and the work is not claimed met. Read it, reconcile it, \
                  then respond again.",
             )?;
-            return Ok(Answer { status: 200, body });
+            return Ok(match body {
+                Ok(body) => Answer { status: 200, body },
+                Err(raised) => raised,
+            });
         }
         // WORK WAITING ON AN UNANSWERED DECISION IS NOT ANSWERED WORK, nor is work waiting for
         // input the owner has not marked ready: marking it met is what makes it unanswerable.
@@ -2598,7 +2645,9 @@ fn decide(
         let ran = run(&mut rec, op, grant, plain, &mut inner);
         after = rec.after.take();
         rendered_after = rec.rendered_after.take();
-        let refused = rec.refused;
+        // A raise outside the op's own transaction rolls back only inside a keyed one.
+        let refused = rec.refused
+            || (rec.raised && matches!(opkeys::key_of(args), Ok(Some(_))));
         match ran {
             Err(Stop::Forward(f)) => {
                 forwarded = Some(Forward(f));
