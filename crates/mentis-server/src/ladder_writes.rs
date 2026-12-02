@@ -48,14 +48,34 @@ fn plain_basis(value: Option<&Py>) -> R<Vec<String>> {
         let Some(reference) = item.as_str() else {
             return fwd("a basis shape Python words");
         };
-        if reference.starts_with("adm-") && reference.contains('@') {
-            return fwd("an artifact byte-range basis citation");
-        }
         if !out.iter().any(|seen| seen == reference) {
             out.push(reference.to_owned());
         }
     }
     Ok(out)
+}
+
+/// `re.fullmatch(r"(adm-[0-9a-f]{12})(?:@([0-9a-f]{12,64})\[(\d+):(\d+)\])?", ref)`: the base
+/// reference, and a byte-range citation's digest prefix and range where it carries one.
+fn citation(reference: &str) -> Option<(&str, Option<(&str, &str, &str)>)> {
+    let lower_hex = |text: &str| text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    let base = reference.get(..16)?;
+    if !base.starts_with("adm-") || !lower_hex(&base[4..]) {
+        return None;
+    }
+    let rest = &reference[16..];
+    if rest.is_empty() {
+        return Some((base, None));
+    }
+    let rest = rest.strip_prefix('@')?;
+    let (digest, range) = rest.split_once('[')?;
+    let range = range.strip_suffix(']')?;
+    let (start, end) = range.split_once(':')?;
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    if !(12..=64).contains(&digest.len()) || !lower_hex(digest) || !digits(start) || !digits(end) {
+        return None;
+    }
+    Some((base, Some((digest, start, end))))
 }
 
 fn is_relation(rec: &mut Rec<'_, '_>, name: &str) -> R<bool> {
@@ -754,10 +774,47 @@ fn record_material_as(
         let said = format!("{} {}", crate::artifacts::repr(kind)?, REQUIRES_BASIS_TAIL);
         return Ok(ladder_value_error(op, said));
     }
+    // `basis_reference`: a held base, and for a byte-range citation the held file's digest and size.
+    let mut cites: Vec<Option<String>> = Vec::with_capacity(basis.len());
     for reference in &basis {
-        if !rec.usable_basis(reference)? {
+        let cited = citation(reference);
+        let base = cited.map_or(reference.as_str(), |(base, _)| base);
+        if !rec.usable_basis(base)? {
             return fwd("a basis reference Python refuses");
         }
+        let Some((_, Some((digest, start, end)))) = cited else {
+            cites.push(None);
+            continue;
+        };
+        let held = {
+            let mut scope = InTxn { tx: &mut *rec.tx, n: 0 };
+            mentis_ops::window::objects::citable_artifact(world.window, &mut scope, base)
+        };
+        let Ok(held) = held else {
+            return fwd("a basis artifact Rust cannot describe");
+        };
+        let said = match held {
+            None => Some(format!("basis artifact {} is not held", crate::artifacts::repr(base)?)),
+            Some((held_digest, size)) => {
+                let (Ok(start), Ok(end)) = (start.parse::<u64>(), end.parse::<u64>()) else {
+                    return fwd("a citation range beyond the integers Rust holds");
+                };
+                if !held_digest.starts_with(digest) {
+                    Some("the citation digest does not match the held artifact".to_owned())
+                } else if !(start < end && end <= size) {
+                    Some("the citation byte range lies outside the held artifact".to_owned())
+                } else {
+                    None
+                }
+            }
+        };
+        if let Some(said) = said {
+            let Some(op) = op else {
+                return fwd("a basis citation Python refuses");
+            };
+            return Ok(ladder_value_error(op, said));
+        }
+        cites.push(Some(reference.clone()));
     }
     if outcome_unnamed {
         let Some(op) = op else {
@@ -855,7 +912,8 @@ fn record_material_as(
         link_relation_version: None,
     })?;
     let mut links = Vec::new();
-    for reference in basis {
+    for (reference, cite) in basis.into_iter().zip(cites) {
+        let reference = citation(&reference).map_or(reference.as_str(), |(base, _)| base).to_owned();
         let target = rec.entry(&reference)?;
         let extracted = reference.starts_with("adm-")
             || target.as_ref().and_then(|held| held.def_name.as_deref()) == Some("contribution");
@@ -869,7 +927,7 @@ fn record_material_as(
             } else {
                 DERIVED_FROM
             },
-            pyjson::dict([("cite", Py::None)]),
+            pyjson::dict([("cite", cite.map_or(Py::None, |cite| Py::str(&cite)))]),
             &w.actor,
             &w.wrote,
         )?);

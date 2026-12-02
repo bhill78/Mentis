@@ -273,6 +273,27 @@ pub(crate) fn annotated_artifact(
     })
 }
 
+/// What a byte-range citation of a held artifact is checked against (`basis_reference`): the held
+/// file's digest and its length in bytes, or `None` where `describe(corpus, ref)` does not say `held`.
+pub fn citable_artifact(
+    window: &Window,
+    scope: &mut dyn ReadScope,
+    reference: &str,
+) -> Result<Option<(String, u64)>, OpError> {
+    let described = read_described(scope, &[reference.to_owned()])?;
+    let about = window.describe(&described, reference, Verify::Cached)?;
+    if about.get("state").and_then(Py::as_str) != Some("held") {
+        return Ok(None);
+    }
+    let Some(digest) = about.get("digest").and_then(Py::as_str) else {
+        return Ok(None);
+    };
+    let length = std::fs::metadata(window.held_path(digest))
+        .map_err(|_| python_says("a held file this can't ask about"))?
+        .len();
+    Ok(Some((digest.to_owned(), length)))
+}
+
 /// Those of these whose `describe(verify="cached")` says `held`: a picture worth showing (`_avatar`).
 pub fn held_refs(
     window: &Window,
