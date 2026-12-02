@@ -397,6 +397,25 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&bare, op, json!({"kind": "proposed-work", "text": "and measure it", "op_key": "c3"}));
     step(&cli, op, json!({"kind": "finding", "text": "the cache key omits the branch",
                           "evidence": [c1.clone(), "not a held reference"], "op_key": "c3f"}));
+    step(&cli, op, json!({"kind": "finding", "text": "cites a held artifact byte range",
+                          "evidence": [cite(0, 12, "0:5")], "op_key": "c3cite1"}));
+    step(&bare, op, json!({"kind": "problem", "text": "cites several artifact ranges and entries",
+                           "evidence": [cite(0, 64, "0:12"), cite(0, 12, "0:5"), cite(0, 12, "5:12"),
+                                        ids["files"][1].clone(), c1.clone()],
+                           "op_key": "c3cite2"}));
+    step(&cli, op, json!({"kind": "finding", "text": "filters invalid cites and missing bytes",
+                          "evidence": [
+                              cite(0, 12, "0:5"),
+                              cite(0, 12, "0:5"),
+                              cite(0, 12, "0:13"),
+                              cite(0, 12, "3:3"),
+                              format!("{}@aaaaaaaaaaaa[0:1]", ids["files"][0].as_str().unwrap()),
+                              cite(2, 12, "0:1"),
+                              ids["files"][2].clone(),
+                              "adm-000000000001@0123456789ab[0:1]",
+                              "caf\u{e9} \u{2014} free text",
+                          ],
+                          "op_key": "c3cite3"}));
     step(&bare, op, json!({"kind": "problem", "text": "cold starts exceed the budget",
                            "op_key": "c3p"}));
     step(&cli, op, json!({"kind": "idea", "text": "x", "op_key": "c4"}));
@@ -631,6 +650,11 @@ fn steps(ids: &Value) -> Vec<Value> {
         (&organising, json!({"kind": "lesson", "body": {"text": "x"}, "basis": [cite(0, 12, "0:5"), cite(0, 12, "5:12"), ids["files"][1].clone(), lesson.clone()], "op_key": "cite9"})),
         (&organising, json!({"kind": "lesson", "body": {"text": "x"}, "basis": [cite(0, 12, "0:5"), cite(0, 12, "0:99")], "op_key": "cite10"})),
         (&organising, json!({"kind": "lesson", "body": {"text": "x"}, "basis": [cite(0, 12, "0:5"), cite(0, 12, "0:5")], "op_key": "cite11"})),
+        // Plain `adm-` with missing bytes, unheld `adm-` byte-range cite (former forward `im3`),
+        // and a range larger than u64::MAX: all refused natively in Python's exact words.
+        (&organising, json!({"kind": "lesson", "body": {"text": "x"}, "basis": [ids["files"][2].clone()], "op_key": "cite12"})),
+        (&organising, json!({"kind": "lesson", "body": {"text": "x"}, "basis": ["adm-000000000001@0123456789ab[0:1]"], "op_key": "cite13"})),
+        (&organising, json!({"kind": "lesson", "body": {"text": "x"}, "basis": [cite(0, 12, "0:99999999999999999999999999")], "op_key": "cite14"})),
         (&organising, json!({"of": "ent-ffffffffffff", "body": {"text": "n"}, "because": "x", "op_key": "ird1"})),
         (&organising, json!({"of": lesson, "body": {"text": "n"}, "because": " ", "op_key": "ird2"})),
         (&organising, json!({"of": lesson, "body": {}, "because": "x", "op_key": "ird3"})),
@@ -3517,22 +3541,9 @@ fn what_rust_forwards_it_leaves_unwritten() {
     ] {
         cases.push((g, args));
     }
-    // `contribute`: an artifact cite whose byte checks are still Python's.
+    // (`contribute` and `record_material` artifact/byte-range citations are native now: `c3cite*`
+    // and `cite1..cite14` in the parity script.)
     let cli = session_grant(&ids, "S-33333333-cccc", Some("devbox"));
-    for args in [
-        json!({"kind": "finding", "text": "x",
-               "evidence": ["adm-000000000001@0123456789ab[0:1]"], "op_key": "i4"}),
-    ] {
-        cases.push((cli.clone(), args));
-    }
-    // `record_material`: richer bodies, contextual outcomes and byte-range citations remain
-    // Python's until their validators and artifact checks move together.
-    for args in [
-        json!({"kind": "lesson", "body": {"text": "x"},
-               "basis": ["adm-000000000001@0123456789ab[0:1]"], "op_key": "im3"}),
-    ] {
-        cases.push((plain.clone(), args));
-    }
     cases.push((plain.clone(), json!({"kind": "lesson", "body": {"text": "x"},
         "basis": [c1.clone()], "because": "adopt this", "replaces": [c1.clone()],
         "op_key": "ipm1"})));
@@ -4937,4 +4948,100 @@ fn a_dispatched_run_proposes_no_successor_to_material_it_was_not_delivered() {
     drop(writer);
     task.join();
     assert!(got.get("forwarded").is_none(), "delivered, it is the job's: {got}");
+}
+
+/// The shared artifact `describe` read helper (`mentis_ops::window::objects::describe_artifact` /
+/// `describe_artifacts`): verifies every state (`held`, `held-but-missing`, `held-but-corrupt`,
+/// `not-an-artifact`, `unknown`), the fixed 2-statement budget, and that both `record_material`
+/// and `contribute` match Python when a held blob is corrupted in-place (same byte length).
+#[test]
+fn describe_artifact_helper_checks_held_missing_corrupt_and_fixed_statements() {
+    use mentis_ops::window::objects::{
+        DESCRIBE_STATEMENTS, Verify, describe_artifact, describe_artifacts,
+    };
+    use mentis_record::{Brain, BrainOpener, ReadClass, RecordReader};
+
+    let (base, ids) = seeded("describe-helper");
+    let f0 = ids["files"][0].as_str().unwrap().to_owned();
+    let f1 = ids["files"][1].as_str().unwrap().to_owned();
+    let f2 = ids["files"][2].as_str().unwrap().to_owned();
+    let d0 = ids["file_digests"][0].as_str().unwrap().to_owned();
+    let d1 = ids["file_digests"][1].as_str().unwrap().to_owned();
+    let c1 = ids["c1"].as_str().unwrap().to_owned();
+    let missing = "adm-000000000000".to_owned();
+
+    let w = window(&base);
+    let record = Brain::open(&base).unwrap();
+    let refs = vec![f0.clone(), f1.clone(), f2.clone(), c1.clone(), missing.clone()];
+    let mut scope = record.read_scope(ReadClass::Foreground).unwrap();
+    let before = scope.statements();
+    let batch = describe_artifacts(&w, scope.as_mut(), &refs, Verify::Full).unwrap();
+    assert_eq!(scope.statements() - before, DESCRIBE_STATEMENTS);
+    drop(scope);
+
+    assert!(batch[&f0].is_held());
+    assert_eq!(batch[&f0].held_ref(), Some((d0.as_str(), 12)));
+    assert!(batch[&f0].matches_digest_prefix(&d0[..12]));
+    assert!(!batch[&f0].matches_digest_prefix("aaaaaaaaaaaa"));
+    assert!(batch[&f1].is_held());
+    assert_eq!(batch[&f1].held_ref(), Some((d1.as_str(), 8)));
+    assert_eq!(batch[&f2].state, "held-but-missing");
+    assert!(!batch[&f2].is_held());
+    assert_eq!(batch[&f2].held_ref(), None);
+    assert_eq!(batch[&c1].state, "not-an-artifact");
+    assert_eq!(batch[&missing].state, "unknown");
+
+    // Corrupt `f1` in-place with the exact same byte length (8 bytes).
+    let blob = base.join("artifacts").join("sha256").join(&d1[..2]).join(&d1);
+    std::fs::write(&blob, b"CORRUPT!").unwrap();
+
+    let mut scope = record.read_scope(ReadClass::Foreground).unwrap();
+    let exists = describe_artifact(&w, scope.as_mut(), &f1, Verify::Exists).unwrap();
+    let full = describe_artifact(&w, scope.as_mut(), &f1, Verify::Full).unwrap();
+    drop(scope);
+    drop(record);
+    assert_eq!(exists.state, "held");
+    assert_eq!(full.state, "held-but-corrupt");
+    assert!(!full.is_held());
+    assert_eq!(full.held_ref(), None);
+
+    // Both `record_material` (plain + byte-range) and `contribute` (plain + byte-range) must match
+    // Python byte-for-byte on the corrupted artifact.
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let mut organising = grant(&s("coach"), "E-corrupt", Some(&s("plain")), &c1);
+    organising["scope"] = json!("organising");
+    let cli = session_grant(&ids, "S-corrupt-1111", Some("devbox"));
+    let f1_cite = format!("{f1}@{}[0:4]", &d1[..12]);
+    let script = vec![
+        json!({"grant": organising.clone(), "op": "record_material",
+               "args": {"kind": "lesson", "body": {"text": "x"}, "basis": [f1.clone()], "op_key": "cor1"},
+               "at": T0 + 1.0, "ids": (0..20).map(|i| format!("cor-1-{i}")).collect::<Vec<_>>()}),
+        json!({"grant": organising, "op": "record_material",
+               "args": {"kind": "lesson", "body": {"text": "x"}, "basis": [f1_cite.clone()], "op_key": "cor2"},
+               "at": T0 + 2.0, "ids": (0..20).map(|i| format!("cor-2-{i}")).collect::<Vec<_>>()}),
+        json!({"grant": cli, "op": "contribute",
+               "args": {"kind": "finding", "text": "corrupt evidence ignored", "evidence": [f1.clone(), f1_cite], "op_key": "cor3"},
+               "at": T0 + 3.0, "ids": (0..20).map(|i| format!("cor-3-{i}")).collect::<Vec<_>>()}),
+    ];
+
+    let py_copy = base.with_file_name("corrupt-python");
+    let rs_copy = base.with_file_name("corrupt-rust");
+    copy(&base, &py_copy);
+    copy(&base, &rs_copy);
+    let file = base.with_file_name("corrupt-steps.json");
+    std::fs::write(&file, Value::from(script.clone()).to_string()).unwrap();
+    let python_says: Vec<Value> =
+        serde_json::from_str(&side(&["run", py_copy.to_str().unwrap(), file.to_str().unwrap()])).unwrap();
+
+    let rs_w = window(&rs_copy);
+    let (writer, task) = Writer::open(&rs_copy, WriterConfig::default()).unwrap();
+    let rust_says: Vec<Value> = script.iter().map(|st| rust_answer(&writer, &rs_w, st)).collect();
+    drop(writer);
+    task.join();
+
+    for (i, (py, rs)) in python_says.iter().zip(rust_says.iter()).enumerate() {
+        assert!(rs.get("forwarded").is_none(), "corrupt step {i} forwarded: {rs}");
+        assert_eq!(rs, py, "corrupt step {i} differs");
+    }
+    assert_eq!(rows(&rs_copy), rows(&py_copy), "corrupt database rows differ");
 }
