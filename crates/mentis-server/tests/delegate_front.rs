@@ -1,9 +1,10 @@
-//! `delegate` naming a runtime, through a real front whose MARS is a real process, with nothing
-//! of Python behind it: the door's first job asks for the catalogues (`turns::NEEDS_OFFERS`, a
-//! signal that writes nothing and never leaves the door), the front reads them from MARS
-//! (`mars.offers()`), and the second job judges the runtime against them -- recorded as named,
-//! refused where it lacks what the work requires, warned where MARS says it can't take work now.
-//! Nothing is sent upstream. (Every answer's parity with Python's door, over many more cases:
+//! `delegate` naming a runtime, or to a Participant with a declared default runtime, through a
+//! real front whose MARS is a real process, with nothing of Python behind it: the door's first job
+//! asks for the catalogues (`turns::NEEDS_OFFERS`, a signal that writes nothing and never leaves
+//! the door), the front reads them from MARS (`mars.offers()`, again for each delegation), and the
+//! second job judges the runtime against them -- recorded as named, refused where it lacks what
+//! the work requires, warned where MARS says it can't take work; a declared default binds only
+//! while MARS says it can take the work. Nothing is sent upstream. (Every answer's parity with Python's door, over many more cases:
 //! `tests/delegate_runtime.rs`.)
 
 use std::net::SocketAddr;
@@ -77,25 +78,23 @@ async fn http(front: SocketAddr, path: &str, grant: Option<&str>, body: Value) -
     )
 }
 
-/// The `work-delegated` act about `child`: its detail.
-fn delegated(reader: &dyn RecordReader, child: &str) -> Option<Value> {
+/// The detail of the act `id` (the `work-delegated` act a delegation answers with).
+fn detail(reader: &dyn RecordReader, id: &str) -> Option<Value> {
+    let mut scope = reader.read_scope(ReadClass::Foreground).ok()?;
     let mut got = None;
-    reader
-        .read(ReadClass::Interactive, &mut |c| {
-            c.query(
-                "SELECT detail FROM operational WHERE act = 'work-delegated' \
-                 AND about LIKE '%' || ?1 || '%'",
-                &[Param::Text(child)],
-                &mut |row| {
-                    got = row
-                        .value(0)?
-                        .text()
-                        .and_then(|t| serde_json::from_str(t).ok());
-                    Ok(Flow::Stop)
-                },
-            )
-        })
-        .unwrap();
+    scope
+        .query(
+            "SELECT detail FROM operational WHERE id = ?1",
+            &[Param::Text(id)],
+            &mut |row| {
+                got = row
+                    .value(0)?
+                    .text()
+                    .and_then(|t| serde_json::from_str(t).ok());
+                Ok(Flow::Stop)
+            },
+        )
+        .ok()?;
     got
 }
 
@@ -129,25 +128,41 @@ async fn a_delegation_naming_a_runtime_is_judged_against_mars_with_no_python_beh
     ]))
     .unwrap();
     let id = |k: &str| ids[k].as_str().unwrap().to_owned();
+    // The default Participant a first `claude` session on `bench` binds, as Python creates it,
+    // in the Conversation the work is in; and the reviewer's declared default runtime, codex.
+    run_python(&[
+        "-c".as_ref(),
+        "import sys\nfrom mentis.api import open_corpus\nfrom mentis import worker, session_identity\n\
+         corpus = open_corpus(sys.argv[1])\ncv = worker.Surface(sys.argv[1], corpus=corpus).cv\n\
+         pid = session_identity.resolve(cv, runtime='claude', host='bench', participant=None)\n\
+         cv.join(pid, sys.argv[2], attributed_to=sys.argv[3])\n\
+         cv.declare_runtime_default(sys.argv[4], 'codex', by=sys.argv[3])\ncorpus.close()"
+            .as_ref(),
+        root.as_os_str(),
+        id("c1").as_ref(),
+        id("owner").as_ref(),
+        id("reviewer").as_ref(),
+    ]);
     std::fs::write(
         scratch.join("brain.owner-auth.json"),
         r#"{"format":1,"mode":"trusted-local"}"#,
     )
     .unwrap();
-    // claude lacks the UI build; codex has it, and is out of its weekly quota for the last call.
+    // claude lacks the UI build; codex has it, and is signed out for the last calls (MARS is
+    // asked again for each delegation that names a runtime).
     let catalogue = scratch.join("catalogue.json");
-    let write_catalogue = |capacity: Value| {
+    let write_catalogue = |codex: Value| {
         std::fs::write(
             &catalogue,
             json!({"backends": [
                 backend("claude", json!({"lacks": {"build_ui": "no UI toolchain on this host"}})),
-                backend("codex", json!({"capabilities": ["invoke_headless", "build_ui"]}))],
-                "capacity": capacity})
+                backend("codex", codex)],
+                "capacity": {}})
             .to_string(),
         )
         .unwrap();
     };
-    write_catalogue(json!({}));
+    write_catalogue(json!({"capabilities": ["invoke_headless", "build_ui"]}));
 
     // This binary's one test: its settings can't race another's.
     unsafe {
@@ -231,8 +246,9 @@ async fn a_delegation_naming_a_runtime_is_judged_against_mars_with_no_python_beh
         "requires": ["build_ui"]}))
     .await;
     assert_eq!(status, 200, "{named}");
-    let child = named["expectation"].as_str().expect("a child request").to_owned();
-    let act = delegated(reader.as_ref(), &child).expect("the delegation is recorded");
+    assert!(named["expectation"].is_string(), "{named}");
+    let act = detail(reader.as_ref(), named["delegation"].as_str().unwrap())
+        .expect("the delegation is recorded");
     assert_eq!(act["constraints"]["runtime"], "codex", "{act}");
     assert_eq!(act["constraints"]["field_sources"]["runtime"], "named", "{act}");
 
@@ -249,16 +265,45 @@ async fn a_delegation_naming_a_runtime_is_judged_against_mars_with_no_python_beh
     );
     assert!(lacking["expectation"].is_null(), "{lacking}");
 
-    // Named and exhausted, as MARS now reports it: a preference, so warned and still recorded.
-    write_catalogue(json!({"codex": {"windows": [{"label": "weekly", "usedFraction": 1.0,
-        "windowSeconds": 604_800, "resetsAt": 4_000_000_000.0_f64}], "ageSeconds": 4}}));
-    let (status, spent) = delegate("spent", json!({"runtime": "codex"})).await;
-    assert_eq!(status, 200, "{spent}");
-    assert!(
-        spent.to_string().contains("cannot take this work now"),
-        "{spent}"
-    );
-    assert!(spent["expectation"].is_string(), "{spent}");
+    // Named and signed out, as MARS now reports it, or not listed at all: a preference, so
+    // warned in MARS's words and still recorded.
+    write_catalogue(json!({"available": false, "reason": "signed out of its account"}));
+    for (key, runtime, words) in [
+        ("down", "codex", "codex is not available: signed out of its account"),
+        ("ghost", "ghost", "ghost is not a runtime MARS lists"),
+    ] {
+        let (status, warned) = delegate(key, json!({"runtime": runtime})).await;
+        assert_eq!(status, 200, "{warned}");
+        assert!(
+            warned["warnings"]
+                .as_array()
+                .is_some_and(|w| w.iter().any(|w| w.as_str().is_some_and(|w| w.contains(words)))),
+            "{key}: {warned}"
+        );
+        assert!(warned["expectation"].is_string(), "{warned}");
+    }
+
+    // The reviewer's declared default (codex), nothing named: it binds while MARS says codex can
+    // take the work, and gives way (nothing recorded of a runtime) while it can't.
+    for (key, codex, binds) in [
+        ("default-down", json!({"available": false, "reason": "signed out"}), false),
+        ("default-up", json!({"capabilities": ["invoke_headless", "build_ui"]}), true),
+    ] {
+        write_catalogue(codex);
+        let (status, handed) = delegate(key, json!({"participant": id("reviewer")})).await;
+        assert_eq!(status, 200, "{handed}");
+        let act = detail(reader.as_ref(), handed["delegation"].as_str().unwrap())
+            .expect("the delegation is recorded");
+        if binds {
+            assert_eq!(act["constraints"]["runtime"], "codex", "{key}: {act}");
+            assert_eq!(
+                act["constraints"]["field_sources"]["runtime"], "participant-default",
+                "{key}: {act}"
+            );
+        } else {
+            assert!(act["constraints"].is_null(), "{key}: {act}");
+        }
+    }
 
     assert_eq!(
         reached.load(Ordering::SeqCst),
