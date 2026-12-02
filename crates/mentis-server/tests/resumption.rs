@@ -720,14 +720,13 @@ fn same_posts(root: &Path) -> String {
         assert_eq!(posts, row["posts"].as_str().unwrap(), "{request} answers to");
         said.push_str(&replying);
         said.push_str(&posts);
-        // A request that waits on other work is the door's to forward: its offer is not listed.
-        match resumption::told_offer(&writer, root, &request, Vec::new()).unwrap() {
-            Ok(offer) => {
-                assert_eq!(offer, row["offer"].as_str().unwrap(), "{request} may read");
-                said.push_str(&offer);
-            }
-            Err(why) => assert_eq!(why, "a request that waits on other work", "{request}"),
-        }
+        // Every request's artifact offer matches Python byte for byte, including requests that
+        // wait on other work (`awaited_returns`).
+        let offer = resumption::told_offer(&writer, root, &request, Vec::new())
+            .unwrap()
+            .unwrap_or_else(|why| panic!("{request} offer forwarded: {why}"));
+        assert_eq!(offer, row["offer"].as_str().unwrap(), "{request} may read");
+        said.push_str(&offer);
     }
     drop(writer);
     task.join();

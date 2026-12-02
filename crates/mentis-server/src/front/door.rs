@@ -869,10 +869,26 @@ async fn workspace_answer(
     };
     let root = shared.mirror.brain().to_path_buf();
     let wid = args.get("workspace").and_then(Value::as_str).map(str::to_owned);
+    let context = shared.context.clone();
     let ran = tokio::task::spawn_blocking(move || {
         let manifest = wid.and_then(|wid| workspace_objects::load(&root, &wid));
+        let objects = grant.expectation.as_deref().filter(|e| !e.is_empty()).and_then(|exp| {
+            let engine = crate::objectref::Engine {
+                window: &context.window,
+                record: &*context.record,
+                class: mentis_record::ReadClass::Foreground,
+            };
+            crate::objectref::read_reach(&engine, &root, exp).ok()
+        });
         writer.run(move |tx| {
-            workspace_objects::answer(tx, &root, &grant, &parsed, manifest.as_ref())
+            workspace_objects::answer_with_objects(
+                tx,
+                &root,
+                &grant,
+                &parsed,
+                manifest.as_ref(),
+                objects.as_ref(),
+            )
         })
     })
     .await;
@@ -976,25 +992,55 @@ async fn turn_answer(
     };
     let op = op.to_owned();
     let report_at = shared.native_via.clone();
-    // What the render engine says of the objects a reply references is read before the writer
-    // job, never inside it: a reply whose objects can't be read is Python's.
+    // What the render engine says of the objects a reply references (for `objectref::refusal`)
+    // AND of the objects this request's asking Turns/lineage reference (for `artifacts::reachable`
+    // in `respond` carrying an `adm-` part or `delegate` handing on `artifacts`) is read before
+    // the writer job, never inside it.
     let mut exact: Option<std::sync::Arc<crate::objectref::Readings>> = None;
-    if op == "respond"
+    let reply_wanted = if op == "respond"
         && let Some(mentis_ops::pyjson::Py::List(items)) = parsed.get("parts")
         && items.iter().any(crate::objectref::is_object)
     {
-        let wanted = crate::objectref::wanted(items);
+        Some(crate::objectref::wanted(items))
+    } else {
+        None
+    };
+    let needs_reach = grant.expectation.as_deref().filter(|e| !e.is_empty()).filter(|_| {
+        (op == "respond"
+            && matches!(parsed.get("parts"), Some(mentis_ops::pyjson::Py::List(items))
+                if items.iter().any(|p| p.get("ref").and_then(mentis_ops::pyjson::Py::as_str)
+                    .is_some_and(|r| r.starts_with("adm-")))))
+            || (op == "delegate" && parsed.get("artifacts").is_some_and(mentis_ops::pyjson::Py::truthy))
+    });
+    if reply_wanted.is_some() || needs_reach.is_some() {
         let context = shared.context.clone();
+        let root = shared.mirror.brain().to_path_buf();
+        let reach_exp = needs_reach.map(str::to_owned);
         let read = tokio::task::spawn_blocking(move || {
             let mut readings = crate::objectref::Readings::new();
-            for address in wanted {
-                let reached = mentis_ops::object_reads::read_exact(
-                    &context.window,
-                    &*context.record,
-                    mentis_record::ReadClass::Foreground,
-                    &address,
-                )?;
-                readings.insert(address, reached);
+            if let Some(exp) = reach_exp {
+                let engine = crate::objectref::Engine {
+                    window: &context.window,
+                    record: &*context.record,
+                    class: mentis_record::ReadClass::Foreground,
+                };
+                if let Ok(found) = crate::objectref::read_reach(&engine, &root, &exp) {
+                    readings.extend(found);
+                }
+            }
+            if let Some(wanted) = reply_wanted {
+                for address in wanted {
+                    if readings.contains_key(&address) {
+                        continue;
+                    }
+                    let reached = mentis_ops::object_reads::read_exact(
+                        &context.window,
+                        &*context.record,
+                        mentis_record::ReadClass::Foreground,
+                        &address,
+                    )?;
+                    readings.insert(address, reached);
+                }
             }
             Ok::<_, mentis_ops::OpError>(readings)
         })

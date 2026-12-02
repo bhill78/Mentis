@@ -1743,14 +1743,43 @@ fn available(rec: &mut Rec<'_, '_>, grant: &Grant, target: Option<&str>) -> R<Ve
         if g.add(by_child) {
             break 'gather;
         }
-        // `awaited_returns`: the awaited work's continuation line reads authority, Python's.
+        // `awaited_returns(corpus, cv, exp)`: artifacts returned by each awaited work and its
+        // continuation line that are reachable in this Conversation (`artifacts.py:835-843`).
         if let Some(e) = rec.expectation(Some(&exp))?
-            && e.conversation.as_deref().is_some_and(|c| !c.is_empty())
+            && let Some(conv) = e.conversation.clone().filter(|c| !c.is_empty())
         {
+            let mut awaited: Vec<String> = Vec::new();
             for a in rec.children(&exp)? {
-                if a.is("work-awaited") && a.about_first()?.is_some() {
-                    return fwd("a request that waits on other work");
+                if !a.is("work-awaited") {
+                    continue;
                 }
+                match a.about_first()? {
+                    Some(Py::Str(id)) => {
+                        if !awaited.contains(id) {
+                            awaited.push(id.clone());
+                        }
+                    }
+                    Some(_) => return fwd("a wait on something that isn't an id"),
+                    None => {}
+                }
+            }
+            let mut by_awaited = Vec::new();
+            for w in &awaited {
+                for r in crate::resumption::awaited_line_returns(rec, w)? {
+                    let Py::Str(ref_str) = r else {
+                        return fwd("a returned artifact ref that isn't text");
+                    };
+                    if in_conversation(rec, Some(&conv), &ref_str, Some(&exp))?.is_ok() {
+                        by_awaited.push(pyjson::dict([
+                            ("ref", Py::Str(ref_str)),
+                            ("because", Py::str("returned-by-awaited")),
+                            ("awaited", Py::str(w)),
+                        ]));
+                    }
+                }
+            }
+            if g.add(by_awaited) {
+                break 'gather;
             }
         }
         // `drawn_on_by_governed`, from the grant's `delivered`. A mirror that doesn't carry it

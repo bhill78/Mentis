@@ -2641,6 +2641,7 @@ fn decide(
         }
         let mut rec = Rec::new(tx, root);
         rec.annotation = annotation.clone();
+        rec.objects = inner.exact.cloned();
         let ran = run(&mut rec, op, grant, plain, &mut inner);
         after = rec.after.take();
         rendered_after = rec.rendered_after.take();

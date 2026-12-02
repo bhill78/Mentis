@@ -959,10 +959,23 @@ pub fn answer(
     args: &Py,
     manifest: Option<&Kept>,
 ) -> Result<Answer, WriteError> {
+    answer_with_objects(tx, root, grant, args, manifest, None)
+}
+
+/// [`answer`], with pre-read object references (`objectref::read_reach`) for `artifacts::reachable`.
+pub fn answer_with_objects(
+    tx: &mut Txn<'_>,
+    root: &Path,
+    grant: &Grant,
+    args: &Py,
+    manifest: Option<&Kept>,
+    objects: Option<&crate::objectref::Readings>,
+) -> Result<Answer, WriteError> {
     let decided = if !args.is_dict() || !matches!(grant.scope.as_str(), "worker" | "organising") {
         Ok(Err(Forward("a scope whose reach is Python's")))
     } else {
         let mut rec = Rec::new(tx, root);
+        rec.objects = objects.cloned();
         match run(&mut rec, grant, args, manifest) {
             Ok(answer) => Ok(Ok(answer)),
             Err(Stop::Forward(why)) => Ok(Err(Forward(why))),
