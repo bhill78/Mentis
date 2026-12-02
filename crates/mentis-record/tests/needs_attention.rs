@@ -109,6 +109,10 @@ fn every_check_matches_python_and_decides_the_writer() {
                 let why = outcome.expect_err(name);
                 assert!(matches!(why, MigrationRefused::NeedsAttention { .. }), "{name}: {why:?}");
                 assert_eq!(format!("MigrationRefused: {why}"), case["apply"].as_str().unwrap());
+            } else if status.legacy_open {
+                // both refuse a legacy open until it is reconciled
+                assert!(matches!(outcome, Err(MigrationRefused::Unsupported { .. })), "{name}: {outcome:?}");
+                assert!(case["apply"].as_str().unwrap().starts_with("MigrationRefused:"));
             } else {
                 assert!(outcome.is_ok(), "{name}: {outcome:?}");
             }

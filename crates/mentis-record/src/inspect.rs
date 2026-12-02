@@ -9,7 +9,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::Connection;
-use rusqlite::types::Value as Sql;
 
 use crate::pyjson::{self, Py};
 use crate::{LEDGER, READER_VERSION};
@@ -275,9 +274,9 @@ pub(crate) fn inspect(conn: &Connection) -> rusqlite::Result<SchemaStatus> {
         let mut found = statement.query(["schema-migrated"])?;
         while let Some(row) = found.next()? {
             let id: String = row.get(0)?;
-            let detail = match row.get::<_, Sql>(1)? {
-                Sql::Text(text) => pyjson::loads(&text),
-                Sql::Blob(bytes) => String::from_utf8(bytes)
+            let detail = match row.get::<_, rusqlite::types::Value>(1)? {
+                rusqlite::types::Value::Text(text) => pyjson::loads(&text),
+                rusqlite::types::Value::Blob(bytes) => String::from_utf8(bytes)
                     .ok()
                     .and_then(|text| pyjson::loads(&text)),
                 _ => None,
