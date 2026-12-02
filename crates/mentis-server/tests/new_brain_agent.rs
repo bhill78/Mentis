@@ -116,6 +116,14 @@ async fn a_brain_made_without_python_takes_an_agent_and_runs_what_it_is_asked() 
     let dist = dir.join("dist");
     std::fs::create_dir_all(&dist).unwrap();
     std::fs::write(dist.join("index.html"), "<index>").unwrap();
+    std::fs::write(
+        dist.join("render-check.js"),
+        "var MentisRenderCheck = {\
+         extractPost: function () { return {objects: []} },\
+         checkRendering: function () { return {blocks: 0, errors: 0, warnings: 0, \
+                                                problems: [], types: [], about: []} }};",
+    )
+    .unwrap();
     let digest: String = Sha256::digest(TOKEN.as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
