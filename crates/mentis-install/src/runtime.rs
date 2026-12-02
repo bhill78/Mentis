@@ -15,6 +15,15 @@ use std::{env, fs};
 
 use crate::Configuration;
 
+/// Every native write family in the self-contained core. Compatibility installations may override
+/// this while Python is attached; an installation that owns a Brain has no Python writer to fall
+/// back to, so its server must take the complete native set.
+pub const CORE_WRITES: &str = "leases,artifacts,discovered_work,respond,decisions,contribute,\
+record_request,take_up,request_input,record_outcome,session_grant,ladder_writes,\
+conversation_writes,review_evidence,summon_participant,follow_ups,workflow_writes,\
+conversation_interactions,detached,posting,waits,delegation,resume_intake,detached_report,\
+participants,governance,fills,write_source";
+
 /// The declarations a runtime package carries, in the order they are read.
 const DECLARATIONS: [&str; 2] = ["etc/runtime.env", "etc/local-model.env"];
 
@@ -116,6 +125,7 @@ pub fn server_settings(
     [
         (config.native_dispatch, "MENTIS_DISPATCH", "rust"),
         (config.node_links, "MENTIS_NODE_LINKS", "1"),
+        (config.mode.has_brain(), "MENTIS_RUST_WRITES", CORE_WRITES),
     ]
     .into_iter()
     .filter(|(named, variable, _)| {

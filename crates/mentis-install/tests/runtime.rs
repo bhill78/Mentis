@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use mentis_install::runtime::{AgentRuntime, resolve, server_settings};
+use mentis_install::runtime::{AgentRuntime, CORE_WRITES, resolve, server_settings};
 use mentis_install::{Configuration, Layout, Mode};
 
 fn installed(name: &str) -> (PathBuf, Configuration) {
@@ -212,9 +212,12 @@ fn pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {
 }
 
 #[test]
-fn a_configuration_that_names_no_server_setting_gives_none_and_writes_none() {
+fn a_brain_configuration_enables_the_self_contained_core_writes() {
     let (top, config) = installed("no settings");
-    assert_eq!(settings(&config, &[]), pairs(&[]));
+    assert_eq!(
+        settings(&config, &[]),
+        pairs(&[("MENTIS_RUST_WRITES", CORE_WRITES)])
+    );
     config.write().unwrap();
     let written = fs::read_to_string(config.layout.config_file()).unwrap();
     assert!(!written.contains("native_dispatch"), "{written}");
@@ -232,25 +235,35 @@ fn named_server_settings_are_kept_and_the_operator_s_environment_wins() {
     config.set_server(Some(true), None).unwrap();
     assert_eq!(
         settings(&config, &[]),
-        pairs(&[("MENTIS_DISPATCH", "rust")])
+        pairs(&[
+            ("MENTIS_DISPATCH", "rust"),
+            ("MENTIS_RUST_WRITES", CORE_WRITES),
+        ])
     );
     config.set_server(None, Some(true)).unwrap();
     config.write().unwrap();
     let mut read = Configuration::read(&config.layout.config_file()).unwrap();
-    let both = pairs(&[("MENTIS_DISPATCH", "rust"), ("MENTIS_NODE_LINKS", "1")]);
+    let both = pairs(&[
+        ("MENTIS_DISPATCH", "rust"),
+        ("MENTIS_NODE_LINKS", "1"),
+        ("MENTIS_RUST_WRITES", CORE_WRITES),
+    ]);
     assert_eq!(settings(&read, &[]), both);
     // A blank variable is not a setting.
     assert_eq!(settings(&read, &[("MENTIS_NODE_LINKS", " ")]), both);
     assert_eq!(
         settings(&read, &[("MENTIS_NODE_LINKS", "0")]),
-        pairs(&[("MENTIS_DISPATCH", "rust")])
+        pairs(&[
+            ("MENTIS_DISPATCH", "rust"),
+            ("MENTIS_RUST_WRITES", CORE_WRITES),
+        ])
     );
     assert_eq!(
         settings(
             &read,
             &[("MENTIS_DISPATCH", "rust"), ("MENTIS_NODE_LINKS", "on")]
         ),
-        pairs(&[])
+        pairs(&[("MENTIS_RUST_WRITES", CORE_WRITES)])
     );
     // Unnamed leaves a setting as it is; off removes it.
     read.set_server(None, None).unwrap();

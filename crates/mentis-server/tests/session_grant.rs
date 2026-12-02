@@ -278,11 +278,6 @@ fn what_the_job_forwards_writes_nothing() {
         (json!({"host": "hostA"}), None, "asked"),
         // decided in the job, before anything is written
         (
-            json!({"runtime": "LoadAgent9", "host": "hostA"}),
-            None,
-            "a default Participant Python creates",
-        ),
-        (
             json!({"runtime": "LoadAgent1", "host": "hostA"}),
             None,
             "a default with a runtime declared",
@@ -295,7 +290,7 @@ fn what_the_job_forwards_writes_nothing() {
         (
             json!({"runtime": "LoadAgent5", "host": "hostA"}),
             None,
-            "a default Participant Python creates",
+            "a former default Participant alias",
         ),
         (
             json!({"runtime": "claude", "host": "hostA", "continues": s("ended_exe")}),
@@ -360,9 +355,42 @@ fn what_the_job_forwards_writes_nothing() {
     assert_eq!(
         statuses,
         [
-            200, 400, 400, 200, 400, 200, 200, 200, 400, 403, 403, 403, 403, 400
+            200, 400, 400, 200, 400, 200, 200, 400, 403, 403, 403, 403, 400
         ]
     );
+}
+
+#[test]
+fn a_fresh_brain_s_first_session_creates_python_s_exact_participant() {
+    let base = scratch("fresh-participant").join("base");
+    let made = python()
+        .arg("-c")
+        .arg("import sys\nfrom mentis.api import create_corpus\ncreate_corpus(sys.argv[1]).close()")
+        .arg(&base)
+        .output()
+        .unwrap();
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let (python_brain, rust_brain) = (base.with_file_name("python"), base.with_file_name("rust"));
+    copy(&base, &python_brain);
+    copy(&base, &rust_brain);
+    let first = step(50, json!({"runtime": "codex", "host": "Fresh Host"}));
+    let python_says = python_answers(&python_brain, std::slice::from_ref(&first));
+    let (writer, task) = Writer::open(&rust_brain, WriterConfig::default()).unwrap();
+    let (rust_says, adopted) = rust_answer(&writer, &first, None);
+    drop(writer);
+    task.join();
+
+    assert_eq!(python_says[0], rust_says);
+    assert_eq!(adopted.len(), 1);
+    assert_eq!(rust_says["body"]["alias"], "@Codex-CLI-Fresh-Host");
+    same_rows(&python_brain, &rust_brain);
+    let chains: Value =
+        serde_json::from_str(&side(&["verify", rust_brain.to_str().unwrap()])).unwrap();
+    assert_eq!(chains["intact"], json!(true), "{chains}");
 }
 
 #[test]
