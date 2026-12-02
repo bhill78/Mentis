@@ -4,7 +4,7 @@
 //! `mars::managed` re-reads the same snapshot at the send boundary and answers in its own words;
 //! this answers in Python's. A selected saved question is read as `_selections` reads it, the
 //! Magnet's own Conversation from its definition where Python certainly accepts that definition.
-//! Whatever it cannot word exactly (a definition only Python checks; numbers Python's canonical
+//! Whatever it cannot word exactly (a definition Python raises `Unreadable` on; numbers Python's canonical
 //! form refuses; a record missing what Python indexes) forwards, before anything is written.
 //! An asking post edited or deleted since it was accepted is refused in Python's words, naming the
 //! version the line now reads as (`versions.lineage`).
@@ -716,9 +716,10 @@ enum Definition {
     NotAnId,
     /// No definition file: `None`.
     Missing,
-    /// A file only Python checks (`Unreadable`, or a definition outside the fully checked slice).
+    /// `Unreadable`, which Python raises past `accepted` to the caller's own exception mapping
+    /// (a file its own writes never leave), or a file only Python can read.
     OnlyPython,
-    /// A definition Python certainly accepts, and the Conversation it names.
+    /// The definition as `mentis.magnet.read` returns it, and the Conversation it names.
     Read(Option<String>),
 }
 
@@ -738,22 +739,22 @@ fn definition(rec: &Rec<'_, '_>, mid: &str) -> Definition {
         .join("magnets")
         .join(format!("{mid}.json"));
     let raw = match std::fs::read(&path) {
-        Ok(raw) => raw,
+        Ok(raw) if raw.len() <= crate::front::activate::DEFINITION_MOST => raw,
+        Ok(_) => return Definition::OnlyPython,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Definition::Missing,
         Err(_) => return Definition::OnlyPython,
     };
-    let Some(raw) = (raw.len() <= crate::front::activate::DEFINITION_MOST)
-        .then(|| String::from_utf8(raw).ok())
-        .flatten()
-        .filter(|raw| crate::front::activate::native_definition(mid, raw).is_some())
-    else {
-        return Definition::OnlyPython;
-    };
-    Definition::Read(
-        pyjson::loads(&raw)
-            .and_then(|v| v.get("conversation").and_then(Py::as_str).map(str::to_owned))
-            .filter(|c| !c.is_empty()),
-    )
+    // `mentis.magnet.read`: the one native definition check, the same one activation reads.
+    match mentis_ops::magnet::schema::definition(mid, &raw) {
+        Ok(config) => Definition::Read(
+            config
+                .get("conversation")
+                .and_then(Py::as_str)
+                .filter(|c| !c.is_empty())
+                .map(str::to_owned),
+        ),
+        Err(_) => Definition::OnlyPython,
+    }
 }
 
 /// `perspectives.refuse(code, words)`: Python's Perspective refusal, which names no status.

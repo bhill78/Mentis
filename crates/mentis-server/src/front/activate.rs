@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use mentis_ops::magnet::{MagnetDefinition, NotADefinition, is_information_type};
+use mentis_ops::magnet::{MagnetDefinition, NotADefinition, schema};
 use mentis_ops::pyjson::{self, Py, dict};
 use mentis_ops::{OpError, RecordError};
 use mentis_record::write::{ActRecord, EntryRecord, Txn, WriteError};
@@ -466,17 +466,29 @@ fn text_col(row: &dyn mentis_record::Row, at: usize) -> Option<String> {
     }
 }
 
-/// The deliberately bounded native preflight slice. It accepts every executable shape in the M1
-/// activation conformance record, including a scheduled collection activated by hand, an already
-/// named Magnet Conversation, and unavailable web sources beside a readable Conversation. Anything
-/// outside this fully checked shape goes through Python's preflight unchanged; accepting less is
-/// safe, accepting a definition Rust has not checked is not.
-/// `checked(asked, json.loads(raw))` where this can be sure Python accepts it (the fully checked
-/// first slice); `None` for anything else, which only Python reads.
+/// The definition `asked` names, as `mentis.magnet.read` checks it ([`schema::definition`], the
+/// one native definition check), where it is also inside the deliberately bounded native preflight
+/// slice. The slice accepts every executable shape in the M1 activation conformance record,
+/// including a scheduled collection activated by hand, an already named Magnet Conversation, and
+/// unavailable web sources beside a readable Conversation. A definition Python refuses, one the
+/// check can't be sure of, or an executable shape outside the slice goes through Python's preflight
+/// unchanged; accepting less is safe, accepting a definition Rust has not checked is not.
+/// `(checked, operation name, operation options, read definition)`.
 pub(crate) fn native_definition(asked: &str, raw: &str) -> Option<(Py, Py, Py, MagnetDefinition)> {
-    let value: Json = serde_json::from_str(raw).ok()?;
-    let object = value.as_object()?;
-    const TOP: &[&str] = &[
+    let checked = schema::definition(asked, raw.as_bytes()).ok()?;
+    let (name, options) = executable(&checked)?;
+    let magnet = MagnetDefinition::parse(asked, raw).ok()?;
+    Some((checked, name, options, magnet))
+}
+
+/// Whether a checked definition is in the native preflight slice, and its one operation's name
+/// and options when it is. Only what execution needs is asked here: that the definition is one
+/// was settled by [`schema::definition`].
+fn executable(checked: &Py) -> Option<(Py, Py)> {
+    let Py::Dict(fields) = checked else {
+        return None;
+    };
+    const IN_SLICE: &[&str] = &[
         "id",
         "sources",
         "selection",
@@ -486,178 +498,99 @@ pub(crate) fn native_definition(asked: &str, raw: &str) -> Option<(Py, Py, Py, M
         "presentation",
         "activation",
         "processing",
-        "schema_version",
         "ai",
         "outputs",
         "destinations",
         "conversation",
     ];
-    if object.keys().any(|key| !TOP.contains(&key.as_str()))
-        || object.get("id")?.as_str()? != asked
-        || object
-            .get("schema_version")
-            .is_some_and(|version| version.as_u64() != Some(1))
-    {
+    if fields.iter().any(|(key, _)| !IN_SLICE.contains(&key.as_str())) {
         return None;
     }
-    let sources = object.get("sources")?.as_array()?;
-    let conversation_source = |source: &serde_json::Map<String, Json>| {
-        source.len() == 2
-            && source.get("kind").and_then(Json::as_str) == Some("conversation")
-            && source
-                .get("conversation")
-                .and_then(Json::as_str)
-                .is_some_and(|id| id.starts_with("ent-") && id.len() <= 64)
+    let ent = |id: &str| id.starts_with("ent-") && id.len() <= 64;
+    let kind = |source: &Py| source.get("kind").and_then(Py::as_str).map(str::to_owned);
+    let sources = checked.get("sources")?.as_list()?;
+    let conversation_source = |source: &Py| {
+        kind(source).as_deref() == Some("conversation")
+            && source.get("conversation").and_then(Py::as_str).is_some_and(ent)
     };
-    let web_source = |source: &serde_json::Map<String, Json>| {
-        source.get("kind").and_then(Json::as_str) == Some("web")
-            && source
-                .keys()
-                .all(|key| matches!(key.as_str(), "kind" | "url" | "domain"))
-            && source.get("url").is_some_and(|url| {
-                url.as_str().is_some_and(|url| {
-                    url.len() <= 2_000
-                        && (url.starts_with("http://") || url.starts_with("https://"))
-                })
-            })
-            && source
-                .get("domain")
-                .is_none_or(|domain| domain.as_str().is_some_and(|domain| domain.len() <= 253))
-    };
-    if sources.is_empty()
-        || !sources
+    // A web source is in the slice where it names its address (it is answered unavailable).
+    let web_source =
+        |source: &Py| kind(source).as_deref() == Some("web") && source.get("url").is_some();
+    if !sources.iter().any(conversation_source)
+        || sources
             .iter()
-            .any(|source| source.as_object().is_some_and(conversation_source))
-        || sources.iter().any(|source| {
-            source
-                .as_object()
-                .is_none_or(|source| !conversation_source(source) && !web_source(source))
-        })
+            .any(|source| !conversation_source(source) && !web_source(source))
     {
         return None;
     }
-    if object.get("conversation").is_some_and(|conversation| {
-        !conversation.is_null()
-            && conversation
-                .as_str()
-                .is_none_or(|id| !id.starts_with("ent-") || id.len() > 64)
-    }) {
-        return None;
-    }
-    let selection = object.get("selection")?.as_object()?;
-    if selection.len() != 1
-        || selection
-            .get("informationTypes")?
-            .as_array()?
-            .iter()
-            .any(|kind| kind.as_str().is_none_or(|kind| !is_information_type(kind)))
+    if checked
+        .get("conversation")
+        .is_some_and(|c| !matches!(c, Py::None) && c.as_str().is_none_or(|id| !ent(id)))
     {
         return None;
     }
-    let exactly = |name: &str, field: &str, word: &str| {
-        object
-            .get(name)
-            .and_then(Json::as_object)
-            .is_some_and(|value| {
-                value.len() == 1 && value.get(field).and_then(Json::as_str) == Some(word)
-            })
-    };
-    let collection = object.get("collection")?.as_object()?;
-    let collection_ok = match collection.get("mode").and_then(Json::as_str) {
-        Some("one-time") => collection.len() == 1,
-        Some("scheduled") => {
-            collection.len() == 2
-                && collection
-                    .get("schedule")
-                    .and_then(Json::as_str)
-                    .is_some_and(|schedule| {
-                        !schedule.is_empty()
-                            && schedule.len() <= 120
-                            && (schedule.starts_with('P')
-                                || schedule.split_whitespace().count() == 5)
-                    })
+    let only = |name: &str, field: &str| -> Option<Py> {
+        match checked.get(name)? {
+            Py::Dict(items) if items.len() == 1 && items[0].0 == field => Some(items[0].1.clone()),
+            _ => None,
         }
+    };
+    only("selection", "informationTypes")?;
+    let collection_ok = match checked.get("collection")?.get("mode").and_then(Py::as_str) {
+        Some("one-time") => true,
+        Some("scheduled") => true,
         _ => false,
     };
+    let is = |name: &str, field: &str, word: &str| {
+        only(name, field).is_some_and(|v| v.as_str() == Some(word))
+    };
     if !collection_ok
-        || !exactly("synthesis", "mode", "manual")
-        || !exactly("presentation", "renderer", "disc")
-        || !exactly("activation", "mode", "manual")
+        || !is("synthesis", "mode", "manual")
+        || !is("presentation", "renderer", "disc")
+        || !is("activation", "mode", "manual")
     {
         return None;
     }
-    let notifications = object.get("notifications")?.as_object()?;
-    if notifications.len() != 3
-        || ["newItems", "changes", "failures"]
-            .iter()
-            .any(|name| notifications.get(*name).and_then(Json::as_bool) != Some(false))
+    if ["newItems", "changes", "failures"]
+        .iter()
+        .any(|name| checked.get("notifications").and_then(|n| n.get(name)) != Some(&Py::Bool(false)))
     {
         return None;
     }
-    let operations = object
-        .get("processing")?
-        .as_object()
-        .filter(|processing| processing.len() == 1)?
-        .get("operations")?
-        .as_array()?;
-    let [operation] = operations.as_slice() else {
+    let [operation] = only("processing", "operations")?.as_list()? else {
         return None;
     };
-    let operation = operation.as_object()?;
-    if operation.len() > 3
-        || operation.get("op").and_then(Json::as_str) != Some("extract")
-        || operation
-            .get("name")
-            .is_some_and(|name| name.as_str().is_none())
-    {
+    let operation = operation.clone();
+    if operation.get("op").and_then(Py::as_str) != Some("extract") {
         return None;
     }
-    let options = operation.get("options");
-    if options.is_some_and(|options| {
-        options.as_object().is_none_or(|options| {
-            !(options.is_empty()
-                || (options.len() == 1
-                    && options.get("mode").and_then(Json::as_str) == Some("m1-page")))
+    let options = operation.get("options").cloned();
+    if options.as_ref().is_some_and(|options| match options {
+        Py::Dict(items) => !(items.is_empty()
+            || (items.len() == 1 && options.get("mode").and_then(Py::as_str) == Some("m1-page"))),
+        _ => true,
+    }) {
+        return None;
+    }
+    if checked.get("ai").is_some() && !is("ai", "mode", "none") {
+        return None;
+    }
+    if checked.get("outputs").is_some_and(|outputs| {
+        outputs.as_list().is_none_or(|o| o != [Py::str("records")])
+    }) {
+        return None;
+    }
+    if checked.get("destinations").is_some_and(|destinations| {
+        destinations.as_list().is_none_or(|d| {
+            d.len() != 1
+                || !matches!(&d[0], Py::Dict(items) if items.len() == 1
+                    && d[0].get("kind").and_then(Py::as_str) == Some("magnet-conversation"))
         })
     }) {
         return None;
     }
-    if object.get("ai").is_some() && !exactly("ai", "mode", "none") {
-        return None;
-    }
-    if object.get("outputs").is_some_and(|outputs| {
-        outputs
-            .as_array()
-            .is_none_or(|outputs| outputs.as_slice() != [Json::String("records".into())])
-    }) {
-        return None;
-    }
-    if object.get("destinations").is_some_and(|destinations| {
-        destinations.as_array().is_none_or(|destinations| {
-            destinations.len() != 1
-                || destinations[0].as_object().is_none_or(|destination| {
-                    destination.len() != 1
-                        || destination.get("kind").and_then(Json::as_str)
-                            != Some("magnet-conversation")
-                })
-        })
-    }) {
-        return None;
-    }
-    let magnet = MagnetDefinition::parse(asked, raw).ok()?;
-    let mut checked = pyjson::loads(raw)?;
-    let Py::Dict(fields) = &mut checked else {
-        return None;
-    };
-    fields.retain(|(name, _)| name != "schema_version");
-    let name = operation
-        .get("name")
-        .and_then(Json::as_str)
-        .map_or(Py::None, Py::str);
-    let options = options
-        .and_then(|options| pyjson::loads(&options.to_string()))
-        .unwrap_or_else(|| Py::Dict(Vec::new()));
-    Some((checked, name, options, magnet))
+    let name = operation.get("name").cloned().unwrap_or(Py::None);
+    Some((name, options.unwrap_or_else(|| Py::Dict(Vec::new()))))
 }
 
 fn native_prior(

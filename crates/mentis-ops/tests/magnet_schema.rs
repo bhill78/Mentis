@@ -1,0 +1,509 @@
+//! `mentis_ops::magnet::schema` against `mentis.magnet.read` itself: every facet, valid and
+//! malformed, the conformance record's definitions, the plan Brain's real definitions where
+//! `MENTIS_PLAN_BRAIN` names one, and `datetime.fromisoformat` over generated dates. Where Rust
+//! answers it answers exactly as Python does (the config byte for byte, or the same `Unreadable`
+//! words); it is unsure only where a case is listed as one it may be unsure of.
+
+#[path = "../../mentis-rules/tests/support/mod.rs"]
+mod support;
+
+use std::io::Write;
+use std::process::Stdio;
+
+use mentis_ops::magnet::schema::{self, Schema};
+use serde_json::{Value as Json, json};
+
+const ORACLE: &str = r#"
+import datetime, json, pathlib, sys, tempfile
+from mentis import magnet
+from mentis.fluid._checks import Unreadable
+asked = json.load(sys.stdin)
+out = {"defs": [], "dates": []}
+root = tempfile.mkdtemp()
+folder = pathlib.Path(root) / "presentation" / "magnets"
+folder.mkdir(parents=True)
+for mid, raw in asked["defs"]:
+    (folder / f"{mid}.json").write_bytes(bytes.fromhex(raw))
+    try:
+        out["defs"].append({"ok": json.dumps(magnet.read(root, mid))})
+    except Unreadable as exc:
+        out["defs"].append({"unreadable": str(exc)})
+    except Exception as exc:
+        out["defs"].append({"raised": type(exc).__name__})
+for said in asked["dates"]:
+    try:
+        datetime.datetime.fromisoformat(said)
+        out["dates"].append(True)
+    except ValueError:
+        out["dates"].append(False)
+print(json.dumps(out))
+"#;
+
+const MID: &str = "mag-test1";
+
+fn base() -> Json {
+    json!({
+        "id": MID,
+        "sources": [
+            {"kind": "conversation", "conversation": "ent-abc"},
+            {"kind": "web", "url": "https://x.org/a", "domain": "x.org"},
+            {"kind": "other", "type": "rss-feed", "ref": "r1"},
+            {"kind": "file", "collection": "col1", "path": "a/b"},
+            {"kind": "agent-results", "runtime": "codex"},
+            {"kind": "connector", "connector": "c1", "location": "inbox"},
+            {"kind": "database", "collection": "col2", "table": "t"},
+            {"kind": "brain", "brain": "b1"}
+        ],
+        "selection": {
+            "criteria": "",
+            "phrases": ["a phrase"],
+            "topics": ["ent-t1"],
+            "informationTypes": ["post", "link"],
+            "dates": {"after": "2026-01-01", "before": "2026-12-31T10:00:00Z"},
+            "filters": {"x": 1, "y": true, "z": "s", "w": 1.5}
+        },
+        "collection": {"mode": "scheduled", "schedule": "PT1H"},
+        "synthesis": {"mode": "manual"},
+        "notifications": {"newItems": false, "changes": true, "failures": false},
+        "presentation": {"renderer": "ring", "theme": "glass"},
+        "activation": {"mode": "event", "event": "on new"},
+        "processing": {"operations": [
+            {"op": "extract", "name": "n", "options": {"mode": "m1-page", "k": 2}},
+            {"op": "classify"}
+        ]},
+        "ai": {"mode": "runtime", "runtime": "codex", "model": "m"},
+        "outputs": ["records", "findings"],
+        "destinations": [{"kind": "magnet-conversation"}, {"kind": "brain", "ref": "x"}],
+        "identity": {"name": "My Magnet"},
+        "conversation": "ent-conv",
+        "schema_version": 1
+    })
+}
+
+fn long(n: usize) -> Json {
+    Json::String("a".repeat(n))
+}
+
+/// `(label, pointer, value)`: `None` deletes what the pointer names.
+fn mutations() -> Vec<(&'static str, &'static str, Option<Json>)> {
+    let many = |n: usize, f: &dyn Fn(usize) -> Json| Json::Array((0..n).map(f).collect());
+    let filters = |n: usize| {
+        Json::Object((0..n).map(|i| (format!("k{i}"), json!(i))).collect())
+    };
+    vec![
+        ("as is", "", None),
+        ("no schema_version", "/schema_version", None),
+        ("schema 2", "/schema_version", Some(json!(2))),
+        ("schema true", "/schema_version", Some(json!(true))),
+        ("schema text", "/schema_version", Some(json!("1"))),
+        ("schema float", "/schema_version", Some(json!(1.0))),
+        ("schema 0", "/schema_version", Some(json!(0))),
+        ("id short", "/id", Some(json!("mag-"))),
+        ("id bad", "/id", Some(json!("bad"))),
+        ("id number", "/id", Some(json!(5))),
+        ("id other", "/id", Some(json!("mag-other"))),
+        ("no id", "/id", None),
+        ("no sources", "/sources", None),
+        ("no selection", "/selection", None),
+        ("no notifications", "/notifications", None),
+        ("no presentation", "/presentation", None),
+        ("no collection", "/collection", None),
+        ("extra top", "/zzz", Some(json!(1))),
+        ("extra top early", "/aaa", Some(json!(1))),
+        ("sources mapping", "/sources", Some(json!({}))),
+        ("sources none", "/sources", Some(json!([]))),
+        ("sources 21", "/sources", Some(many(21, &|i| json!({"kind": "brain", "brain": format!("b{i}")})))),
+        ("sources 20", "/sources", Some(many(20, &|i| json!({"kind": "brain", "brain": format!("b{i}")})))),
+        ("source twice", "/sources", Some(json!([{"kind": "brain", "brain": "b"}, {"kind": "brain", "brain": "b"}]))),
+        ("source text", "/sources/0", Some(json!("x"))),
+        ("source kind", "/sources/0/kind", Some(json!("nope"))),
+        ("source no kind", "/sources/0/kind", None),
+        ("source extra", "/sources/0/extra", Some(json!(1))),
+        ("source bad id", "/sources/0/conversation", Some(json!("bad id!"))),
+        ("source id number", "/sources/0/conversation", Some(json!(7))),
+        ("source no id", "/sources/0/conversation", None),
+        ("web ftp", "/sources/1/url", Some(json!("ftp://x"))),
+        ("web empty url", "/sources/1/url", Some(json!(""))),
+        ("web long domain", "/sources/1/domain", Some(long(254))),
+        ("web only", "/sources", Some(json!([{"kind": "web"}]))),
+        ("other bad type", "/sources/2/type", Some(json!("Bad"))),
+        ("other no type", "/sources/2/type", None),
+        ("other no ref", "/sources/2/ref", None),
+        ("other neither", "/sources/2", Some(json!({"kind": "other"}))),
+        ("other neither extra", "/sources/2", Some(json!({"kind": "other", "x": 1}))),
+        ("file control", "/sources/3/path", Some(json!("a\u{1}"))),
+        ("file long path", "/sources/3/path", Some(long(301))),
+        ("connector no location", "/sources/5/location", None),
+        ("selection list", "/selection", Some(json!([]))),
+        ("selection empty", "/selection", Some(json!({}))),
+        ("selection extra", "/selection/zz", Some(json!(1))),
+        ("criteria long", "/selection/criteria", Some(long(2001))),
+        ("criteria null", "/selection/criteria", Some(Json::Null)),
+        ("criteria number", "/selection/criteria", Some(json!(3))),
+        ("phrases text", "/selection/phrases", Some(json!("x"))),
+        ("phrases blank", "/selection/phrases", Some(json!([""]))),
+        ("phrases 21", "/selection/phrases", Some(many(21, &|i| json!(format!("p{i}"))))),
+        ("phrase long", "/selection/phrases", Some(json!(["a".repeat(501)]))),
+        ("topics bad", "/selection/topics", Some(json!(["bad id!"]))),
+        ("topics 51", "/selection/topics", Some(many(51, &|i| json!(format!("t{i}"))))),
+        ("types twice", "/selection/informationTypes", Some(json!(["post", "post"]))),
+        ("types bad", "/selection/informationTypes", Some(json!(["nope"]))),
+        ("types 8", "/selection/informationTypes", Some(many(8, &|_| json!("post")))),
+        ("types text", "/selection/informationTypes", Some(json!("post"))),
+        ("date words", "/selection/dates", Some(json!({"after": "yesterday"}))),
+        ("date no day", "/selection/dates", Some(json!({"after": "2026-02-30"}))),
+        ("date compact", "/selection/dates", Some(json!({"after": "20260101"}))),
+        ("date short", "/selection/dates", Some(json!({"after": "2026-1"}))),
+        ("date extra", "/selection/dates", Some(json!({"x": 1}))),
+        ("date null", "/selection/dates", Some(json!({"after": null}))),
+        ("dates empty", "/selection/dates", Some(json!({}))),
+        ("date long", "/selection/dates", Some(json!({"before": "2026-01-01T00:00:00.000000+00:00000000000"}))),
+        ("date offset", "/selection/dates", Some(json!({"before": "2026-01-01T10:00-05:00"}))),
+        ("date fraction", "/selection/dates", Some(json!({"before": "2026-01-01 10:00:00.5"}))),
+        ("filters bad key", "/selection/filters", Some(json!({"bad key": 1}))),
+        ("filters list", "/selection/filters", Some(json!({"x": [1]}))),
+        ("filters big", "/selection/filters", Some(json!({"x": 1e16}))),
+        ("filters big int", "/selection/filters", Some(json!({"x": 10_000_000_000_000_001_u64}))),
+        ("filters edge int", "/selection/filters", Some(json!({"x": -1_000_000_000_000_000_i64}))),
+        ("filters edge float", "/selection/filters", Some(json!({"x": 1e15}))),
+        ("filters 21", "/selection/filters", Some(filters(21))),
+        ("filters 20", "/selection/filters", Some(filters(20))),
+        ("filters null", "/selection/filters", Some(json!({"x": null}))),
+        ("filters long text", "/selection/filters", Some(json!({"x": "a".repeat(501)}))),
+        ("filters mapping", "/selection/filters", Some(json!([]))),
+        ("collection unscheduled", "/collection", Some(json!({"mode": "scheduled"}))),
+        ("collection once scheduled", "/collection", Some(json!({"mode": "one-time", "schedule": "PT1H"}))),
+        ("collection once null", "/collection", Some(json!({"mode": "one-time", "schedule": null}))),
+        ("schedule words", "/collection/schedule", Some(json!("every hour"))),
+        ("schedule cron", "/collection/schedule", Some(json!("0 * * * 1-5"))),
+        ("schedule four", "/collection/schedule", Some(json!("0 * * *"))),
+        ("schedule P", "/collection/schedule", Some(json!("P"))),
+        ("schedule PT", "/collection/schedule", Some(json!("PT"))),
+        ("schedule long", "/collection/schedule", Some(long(121))),
+        ("collection mode", "/collection/mode", Some(json!("x"))),
+        ("collection no mode", "/collection/mode", None),
+        ("synthesis scheduled", "/synthesis", Some(json!({"mode": "scheduled", "schedule": "P1D"}))),
+        ("synthesis continuous", "/synthesis", Some(json!({"mode": "continuous"}))),
+        ("notifications number", "/notifications/newItems", Some(json!(1))),
+        ("notifications missing", "/notifications/changes", None),
+        ("renderer", "/presentation/renderer", Some(json!("x"))),
+        ("theme", "/presentation/theme", Some(json!("x"))),
+        ("theme null", "/presentation/theme", Some(Json::Null)),
+        ("presentation extra", "/presentation/x", Some(json!(1))),
+        ("activation unscheduled", "/activation", Some(json!({"mode": "scheduled"}))),
+        ("activation manual event", "/activation", Some(json!({"mode": "manual", "event": "x"}))),
+        ("activation blank condition", "/activation", Some(json!({"mode": "condition", "condition": ""}))),
+        ("activation cron", "/activation", Some(json!({"mode": "scheduled", "schedule": "0 0 * * *"}))),
+        ("activation null", "/activation", Some(Json::Null)),
+        ("activation source-change", "/activation", Some(json!({"mode": "source-change"}))),
+        ("activation mode", "/activation/mode", Some(json!("x"))),
+        ("operations 21", "/processing/operations", Some(many(21, &|_| json!({"op": "other"})))),
+        ("operations text", "/processing/operations", Some(json!("x"))),
+        ("op bad", "/processing/operations/1/op", Some(json!("x"))),
+        ("op extra", "/processing/operations/1/x", Some(json!(1))),
+        ("op options key", "/processing/operations/0/options", Some(json!({"bad-key": 1}))),
+        ("op options list", "/processing/operations/0/options", Some(json!([]))),
+        ("op options long", "/processing/operations/0/options", Some(json!({"k": "a".repeat(2001)}))),
+        ("op name long", "/processing/operations/0/name", Some(long(201))),
+        ("op name null", "/processing/operations/0/name", Some(Json::Null)),
+        ("processing extra", "/processing/x", Some(json!(1))),
+        ("ai none named", "/ai", Some(json!({"mode": "none", "model": "x"}))),
+        ("ai none", "/ai", Some(json!({"mode": "none"}))),
+        ("ai mode", "/ai/mode", Some(json!("x"))),
+        ("ai blank agent", "/ai", Some(json!({"mode": "local", "agent": ""}))),
+        ("outputs twice", "/outputs", Some(json!(["records", "records"]))),
+        ("outputs bad", "/outputs", Some(json!(["x"]))),
+        ("outputs text", "/outputs", Some(json!("records"))),
+        ("outputs null", "/outputs", Some(Json::Null)),
+        ("destination kind", "/destinations", Some(json!([{"kind": "x"}]))),
+        ("destination no kind", "/destinations", Some(json!([{"ref": "x"}]))),
+        ("destination long ref", "/destinations", Some(json!([{"kind": "brain", "ref": "a".repeat(301)}]))),
+        ("destinations 21", "/destinations", Some(many(21, &|_| json!({"kind": "brain"})))),
+        ("identity blank", "/identity", Some(json!({"name": ""}))),
+        ("identity long", "/identity", Some(json!({"name": "a".repeat(81)}))),
+        ("identity unnamed", "/identity", Some(json!({"name": null}))),
+        ("identity extra", "/identity", Some(json!({"x": 1}))),
+        ("identity accented", "/identity", Some(json!({"name": "Caf\u{e9} \u{2603}"}))),
+        ("conversation null", "/conversation", Some(Json::Null)),
+        ("conversation bad", "/conversation", Some(json!("bad id!"))),
+        ("conversation number", "/conversation", Some(json!(5))),
+        ("no conversation", "/conversation", None),
+        ("kind accented", "/sources/0/kind", Some(json!("caf\u{e9}"))),
+    ]
+}
+
+/// Labels of cases this may answer `Unsure` for: Python decides them.
+const UNSURE_OK: &[&str] = &[
+    "other neither",
+    "date compact",
+    "date long",
+    "kind accented",
+    "raw nan big",
+    "raw huge int",
+    "raw not json",
+    "raw deep",
+];
+
+fn mutated(label: &str, pointer: &str, value: &Option<Json>) -> Json {
+    let mut def = base();
+    if label == "as is" {
+        return def;
+    }
+    let (parent, last) = pointer.rsplit_once('/').unwrap();
+    let holder = def.pointer_mut(parent).unwrap();
+    match (holder, value) {
+        (Json::Object(map), Some(v)) => {
+            map.insert(last.to_owned(), v.clone());
+        }
+        (Json::Object(map), None) => {
+            map.remove(last);
+        }
+        (Json::Array(list), Some(v)) => list[last.parse::<usize>().unwrap()] = v.clone(),
+        (Json::Array(list), None) => {
+            list.remove(last.parse::<usize>().unwrap());
+        }
+        _ => panic!("{label}"),
+    }
+    def
+}
+
+fn raw_cases() -> Vec<(String, String, Vec<u8>)> {
+    let text = base().to_string();
+    let mut out = vec![
+        ("raw not json".to_owned(), MID.to_owned(), b"{not json".to_vec()),
+        ("raw list".to_owned(), MID.to_owned(), b"[1]".to_vec()),
+        ("raw null".to_owned(), MID.to_owned(), b"null".to_vec()),
+        ("raw bom".to_owned(), MID.to_owned(), format!("\u{feff}{text}").into_bytes()),
+        ("raw latin1".to_owned(), MID.to_owned(), b"{\"id\": \"mag-test1\xe9\"}".to_vec()),
+        (
+            "raw nan big".to_owned(),
+            MID.to_owned(),
+            text.replace("\"w\":1.5", "\"w\":NaN").into_bytes(),
+        ),
+        (
+            "raw infinity".to_owned(),
+            MID.to_owned(),
+            text.replace("\"w\":1.5", "\"w\":Infinity").into_bytes(),
+        ),
+        (
+            "raw huge int".to_owned(),
+            MID.to_owned(),
+            text.replace("\"w\":1.5", &format!("\"w\":{}", "9".repeat(5000))).into_bytes(),
+        ),
+        (
+            "raw duplicate key".to_owned(),
+            MID.to_owned(),
+            text.replacen("{\"activation\"", "{\"identity\":{\"name\":\"first\"},\"activation\"", 1)
+                .into_bytes(),
+        ),
+        (
+            "raw minus zero".to_owned(),
+            MID.to_owned(),
+            text.replace("\"w\":1.5", "\"w\":-0").into_bytes(),
+        ),
+        (
+            "raw exponent".to_owned(),
+            MID.to_owned(),
+            text.replace("\"w\":1.5", "\"w\":1E3").into_bytes(),
+        ),
+        (
+            "raw crlf".to_owned(),
+            MID.to_owned(),
+            serde_json::to_string_pretty(&base()).unwrap().replace('\n', "\r\n").into_bytes(),
+        ),
+        ("raw deep".to_owned(), MID.to_owned(), format!("{}{}", "[".repeat(5000), "]".repeat(5000)).into_bytes()),
+    ];
+    // Out of the order Python writes: the config comes back in its own.
+    let reordered = r#"{"schema_version": 1, "presentation": {"theme": "minimal", "renderer": "list"}, "notifications": {"failures": true, "changes": false, "newItems": true}, "synthesis": {"schedule": null, "mode": "manual"}, "collection": {"schedule": "P1W2DT3H", "mode": "scheduled"}, "selection": {"filters": {"b": 2, "a": 1}, "dates": {"before": "2027-01-01", "after": "2026-01-01"}, "informationTypes": ["link", "post"]}, "sources": [{"location": "l", "connector": "c", "kind": "connector"}, {"domain": "d.org", "kind": "web"}], "id": "mag-test1", "conversation": null}"#;
+    out.push(("raw reordered".to_owned(), MID.to_owned(), reordered.as_bytes().to_vec()));
+    out
+}
+
+/// Generated dates: what Rust is sure of must be what `fromisoformat` says.
+fn dates() -> Vec<String> {
+    let mut out = Vec::new();
+    let days = ["2026-01-01", "2024-02-29", "2026-02-29", "2026-02-28", "0000-01-01", "0001-01-01",
+        "9999-12-31", "2026-13-01", "2026-00-10", "2026-04-31", "2026-04-30", "1900-02-29",
+        "2000-02-29", "2026-1-01", "20260101", "2026-W01", "2026-W01-1", "2026-001"];
+    let times = ["", "T10", "T10:00", "T10:00:00", "T10:00:00.1", "T10:00:00.123456",
+        "T10:00:00.1234567", "T24:00", "T23:59:59", "T23:60", "T10:00:60", " 10:00", "x10:00",
+        "T", "T10:0", "T1000", "T10:00:00.", "T10:00.5", "T10:00:00,5"];
+    let zones = ["", "+00:00", "-05:30", "+23:59", "+24:00", "+0000", "+00", "+00:00:00", "Z",
+        "+00:60", "-"];
+    for d in days {
+        for t in times {
+            for z in zones {
+                if t.is_empty() && !z.is_empty() && z != "Z" {
+                    continue;
+                }
+                out.push(format!("{d}{t}{z}").replace('Z', "+00:00"));
+            }
+        }
+    }
+    for odd in ["", "2026", "202", "2026-1", "abcdefg", "yesterday", "2026-01-01Z", " 2026-01-01",
+        "2026-01-01 ", "2026/01/01", "٢٠٢٦-01-01", "2026-01-01T10:00:00+00:00Z"] {
+        out.push(odd.replace('Z', "+00:00"));
+    }
+    out
+}
+
+fn oracle(defs: &[(String, Vec<u8>)], dates: &[String]) -> Json {
+    let hex = |raw: &[u8]| raw.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let asked = json!({
+        "defs": defs.iter().map(|(mid, raw)| json!([mid, hex(raw)])).collect::<Vec<_>>(),
+        "dates": dates,
+    });
+    let mut child = support::python()
+        .arg("-c")
+        .arg(ORACLE)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(asked.to_string().as_bytes())
+        .unwrap();
+    let done = child.wait_with_output().unwrap();
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    serde_json::from_slice(&done.stdout).unwrap()
+}
+
+fn compare(label: &str, mid: &str, raw: &[u8], python: &Json, unsure_ok: bool) -> bool {
+    let rust = schema::definition(mid, raw);
+    match (&rust, python) {
+        (Ok(config), p) if p.get("ok").is_some() => {
+            assert_eq!(config.dumps(), p["ok"].as_str().unwrap(), "{label}");
+        }
+        (Err(Schema::Refused(words)), p) if p.get("unreadable").is_some() => {
+            assert_eq!(words, p["unreadable"].as_str().unwrap(), "{label}");
+        }
+        (Err(Schema::Unsure(why)), _) => {
+            assert!(unsure_ok, "{label}: unsure ({why}) where Python says {python}");
+            return false;
+        }
+        _ => panic!("{label}: Rust {rust:?}, Python {python}"),
+    }
+    true
+}
+
+#[test]
+fn every_facet_is_checked_as_python_checks_it() {
+    let mut cases: Vec<(String, String, Vec<u8>)> = mutations()
+        .iter()
+        .map(|(label, pointer, value)| {
+            (
+                (*label).to_owned(),
+                MID.to_owned(),
+                mutated(label, pointer, value).to_string().into_bytes(),
+            )
+        })
+        .collect();
+    cases.extend(raw_cases());
+    // The conformance record's definitions, as `mentis.magnet` wrote them.
+    let root = support::repo_root().join("tests/fixtures/magnet-conformance");
+    for file in ["definitions.json", "activation/definitions.json"] {
+        let held: Json =
+            serde_json::from_str(&std::fs::read_to_string(root.join(file)).unwrap()).unwrap();
+        let mut found = Vec::new();
+        collect_definitions(&held, &mut found);
+        for (i, def) in found.into_iter().enumerate() {
+            let mid = def["id"].as_str().unwrap().to_owned();
+            if !mid.starts_with("mag-") || mid.len() > 64 {
+                continue;
+            }
+            cases.push((format!("{file} #{i}"), mid, def.to_string().into_bytes()));
+        }
+    }
+    let defs: Vec<(String, Vec<u8>)> = cases.iter().map(|(_, m, r)| (m.clone(), r.clone())).collect();
+    let python = oracle(&defs, &[]);
+    let answers = python["defs"].as_array().unwrap();
+    let (mut native, mut ok, mut refused) = (0, 0, 0);
+    for ((label, mid, raw), p) in cases.iter().zip(answers) {
+        let unsure_ok = UNSURE_OK.contains(&label.as_str());
+        if compare(label, mid, raw, p, unsure_ok) {
+            native += 1;
+            if p.get("ok").is_some() {
+                ok += 1;
+            } else {
+                refused += 1;
+            }
+        }
+    }
+    println!("{native} of {} answered natively: {ok} configs, {refused} refusals", cases.len());
+    assert!(ok >= 20 && refused >= 70, "the cases still cover both answers");
+}
+
+fn collect_definitions(value: &Json, out: &mut Vec<Json>) {
+    match value {
+        Json::Object(map) => {
+            if map.get("id").and_then(Json::as_str).is_some() && map.contains_key("sources") {
+                out.push(value.clone());
+            }
+            map.values().for_each(|v| collect_definitions(v, out));
+        }
+        Json::Array(list) => list.iter().for_each(|v| collect_definitions(v, out)),
+        _ => {}
+    }
+}
+
+/// THE PLAN BRAIN'S OWN DEFINITIONS (devbox: `MENTIS_PLAN_BRAIN`). Every one is read as Python
+/// reads it; this one says how many were answered natively.
+#[test]
+fn the_plan_brains_definitions_are_read_as_python_reads_them() {
+    let Some(brain) = std::env::var_os("MENTIS_PLAN_BRAIN") else {
+        println!("MENTIS_PLAN_BRAIN is not set: the coordinator's devbox gate runs this");
+        return;
+    };
+    let brain = std::path::PathBuf::from(brain);
+    let root = if brain.is_file() { brain.parent().unwrap().to_path_buf() } else { brain };
+    let folder = root.join("presentation").join("magnets");
+    let mut defs = Vec::new();
+    for entry in std::fs::read_dir(&folder).unwrap() {
+        let path = entry.unwrap().path();
+        let Some(mid) = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_suffix(".json"))
+        else {
+            continue;
+        };
+        if mid.starts_with("mag-") && path.is_file() {
+            defs.push((mid.to_owned(), std::fs::read(&path).unwrap()));
+        }
+    }
+    assert!(!defs.is_empty(), "no definitions under {}", folder.display());
+    let python = oracle(&defs, &[]);
+    let mut native = 0;
+    for ((mid, raw), p) in defs.iter().zip(python["defs"].as_array().unwrap()) {
+        if compare(mid, mid, raw, p, true) {
+            native += 1;
+        }
+    }
+    println!("{native} of {} plan Brain definitions answered natively", defs.len());
+}
+
+#[test]
+fn dates_this_is_sure_of_are_what_fromisoformat_says() {
+    let dates = dates();
+    let python = oracle(&[], &dates);
+    let (mut sure, mut unsure) = (0, 0);
+    for (said, p) in dates.iter().zip(python["dates"].as_array().unwrap()) {
+        match schema::iso_date(said) {
+            Some(rust) => {
+                assert_eq!(Some(rust), p.as_bool(), "{said:?}");
+                sure += 1;
+            }
+            None => unsure += 1,
+        }
+    }
+    println!("{sure} dates sure, {unsure} left to Python");
+    assert!(sure > 400);
+}

@@ -23,6 +23,7 @@
 
 use std::collections::{HashMap, HashSet};
 mod collection_files;
+pub mod schema;
 mod held_file;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
