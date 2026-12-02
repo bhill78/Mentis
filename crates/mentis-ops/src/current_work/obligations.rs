@@ -17,8 +17,8 @@
 //! so here only a gap past [`super::tail::CAP`] and a permanent deletion rebuild the obligations.
 //! Equivalence with a full build after every transition is what `tests/current_work.rs` checks.
 //!
-//! **A state Python words and this does not** (an expectation with no Turn whose carrier may have
-//! replied anywhere; an act whose stored JSON does not decode) is held as [`Held::Python`]: an
+//! **A state Python words and this does not** (an act whose stored JSON does not decode; a request with
+//! no Turn is no longer one: it has no replies) is held as [`Held::Python`]: an
 //! answer that would need it says so and the route forwards.
 
 use std::collections::{BTreeMap, HashMap, HashSet};

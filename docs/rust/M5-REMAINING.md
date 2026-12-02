@@ -311,12 +311,24 @@ is read from the record (`execution-restart-asked` with no run end); the questio
 forms with no answer recorded when the change came, awaited up to 3 s. Test: `tests/run_consent.rs` (33 requests, answers
 and the `consent-set` rows equal Python's).
 
-## Open owner decision: `expectation_states` of a turnless request
+## Owner decision (2026-12-01 18:55), done: a request is answered only by what addresses THAT request
 
-`expectation_states` compares a request that has no Turn with every reply its responder ever wrote (Python's
-`_replies_to(None)`), so a turnless decision reads as "answered" once its responder has replied anywhere. Native forwards it
-(`brief`, `work_overview`). Porting it faithfully is history-sized; changing it changes what Needs You shows. Owner decision:
-what should Needs You show for a turnless request? Not a lane task until decided.
+`expectation_states` used to compare a request with no Turn with every reply its responder ever wrote (Python's
+`_replies_to(None)` asked for every reply link in the record), so a turnless decision read as "answered" once its
+responder had replied anywhere, and an unrelated reply made an outstanding request vanish from Needs You.
+
+Decision: a request counts as answered only when a response or an explicit resolution addresses that request. Unrelated
+replies never answer it. It uses the existing identity (the request's own id, its Turn's replies, `expectation-met`,
+withdraw, supersede under existing authority); no Turn is required where none is otherwise needed, no new tracking
+mechanism, no whole-history scan.
+
+Done (lane m5obj, a DEFECT correction, so Python parity does NOT preserve the old behaviour): Python's `_replies_to(None)`
+is empty (`mentis/conversation/__init__.py`), as is the `links(to=turn)` in `_resume_refusal` for a request with no Turn
+(`mentis/web/__init__.py`); native `expectation_states`, the resumable-intake list and the resumption state read a turnless
+request as having no replies. Test: `tests/test_unrelated_reply_answers_nothing.py`. What stays forwarded (writes, not
+this question): resuming an intake request that has no Turn.
+`mentis/spine/imported.py` still compares a Turn-less expectation with every reply (it is the import path's copy of the
+rule, for acts of an imported record); recorded here as a separate, unreached copy.
 
 ## Final state (lane completion, 2026-12-01)
 
@@ -327,7 +339,7 @@ forwards the coordinator DECIDED on 2026-12-01 16:20 (they stay forwards, declar
 | --- | --- |
 | Object references (`objectref.refusal`) in a post; a reply to a non-Turn (§1.3) | Declared forward (coordinator decision 3). Python-free core answers 503 "unavailable". |
 | Window `topic=` combined with `window=thread|ids` (§2) | Skipped by decision 3; forwards. |
-| `expectation_states` of a turnless request (`brief`, `work_overview`) | Open owner decision (section above); forwards until decided. |
+| `expectation_states` of a turnless request (`brief`, `work_overview`) | Decided and native (section above). |
 | Staged parts with extra fields, unreadable claimed media types, posts carrying a worker grant (§1.3) | Declared forwards (Python observes the writing run / mature media sniffing). |
 | Restored/retracted-version recall and `_turn_line`-rendered words in `find` (§4) | Known recall gaps, not new, same at every needle length. |
 

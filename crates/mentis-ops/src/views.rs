@@ -1411,21 +1411,24 @@ fn resumable(scope: &mut dyn ReadScope, overlay: &Overlay) -> Result<Vec<String>
         if !by_requester || !state.unassigned || !state.satisfied_by.is_empty() {
             continue;
         }
-        // With no Turn, `links(to=None)` reads every reply there is.
-        let Some(turn) = state.turn.as_deref() else {
-            return Err(python_says("an unassigned request with no Turn"));
-        };
+        // A request with no Turn has no replies (and no Turn to be inert): nothing answers it.
         let mut replied = false;
-        scope.query(REPLIES_TO, &[Param::Text(turn)], &mut |row| {
-            let by = reads::text(row, 0)?;
-            if by != state.requested_by {
-                replied = true
-            }
-            Ok(Flow::Continue)
-        })?;
+        if let Some(turn) = state.turn.as_deref() {
+            scope.query(REPLIES_TO, &[Param::Text(turn)], &mut |row| {
+                let by = reads::text(row, 0)?;
+                if by != state.requested_by {
+                    replied = true
+                }
+                Ok(Flow::Continue)
+            })?;
+        }
         if replied || execution_bool(overlay, &state, scope)? {
             continue;
         }
+        let Some(turn) = state.turn.as_deref() else {
+            out.push(state.expectation);
+            continue;
+        };
         // `inert_refusal(turn)`: refused by a deleted line, and an edited one takes reading.
         let plain_turn = reads::heads(scope, &[turn])?
             .get(turn)
