@@ -118,9 +118,12 @@ function Front {
             Push-Location $ui; try { npm ci --no-audit --no-fund; if ($LASTEXITCODE) { throw 'npm ci failed' } } finally { Pop-Location }
         }
         # test_wrote_nothing.py (row I) is the item the integration gate cannot run on Linux.
-        & $py -B -m pytest tests/front/test_wrote_nothing.py -q @base
+        # Serial (-n 0): tests/parallel_default.py otherwise injects -n 8, but tests/front shares fixed localhost
+        # ports (8851/8852/18852/8854..8859) across modules and copies 4.5 GB brain-copy-master per fixture.
+        & $py -B -m pytest tests/front/test_wrote_nothing.py -n 0 -rA --junitxml (Join-Path $Evidence 'front-wrote-nothing.xml') @base
         if ($LASTEXITCODE) { throw "tests/front/test_wrote_nothing.py exit $LASTEXITCODE" }
-        & $py -B -m pytest tests/front -q --deselect tests/front/test_kill.py -m "not live" @base
+        if (Test-Path $tempBase) { Remove-Item -Recurse -Force $tempBase -ErrorAction SilentlyContinue }
+        & $py -B -m pytest tests/front -n 0 -rA --junitxml (Join-Path $Evidence 'front-broad.xml') --deselect tests/front/test_kill.py --deselect tests/front/test_wrote_nothing.py -m "not live" @base
         if ($LASTEXITCODE) { throw "tests/front exit $LASTEXITCODE" }
     } finally {
         Pop-Location
