@@ -205,7 +205,7 @@ fn requires_the_triggers_python_requires() {
 fn the_check_does_not_grow_with_history() {
     let root = scratch_dir("attention-history").join("brain");
     Brain::create(&root).unwrap();
-    let conn = Connection::open(root.join("corpus.db")).unwrap();
+    let mut conn = Connection::open(root.join("corpus.db")).unwrap();
     let plan: Vec<String> = conn
         .prepare(&format!("EXPLAIN QUERY PLAN {EVIDENCE_SQL}"))
         .unwrap()
@@ -217,7 +217,7 @@ fn the_check_does_not_grow_with_history() {
         plan.iter().any(|line| line.contains("idx_operational_act")),
         "{plan:?}"
     );
-    let grow = |from: i64, to: i64| {
+    let grow = |conn: &Connection, from: i64, to: i64| {
         conn.execute_batch(&format!(
             "WITH RECURSIVE n(i) AS (SELECT {from} UNION ALL SELECT i+1 FROM n WHERE i<{to}) \
              INSERT INTO operational (seq, id, at, actor, act, about, detail, prev_hash, hash) \
@@ -226,7 +226,7 @@ fn the_check_does_not_grow_with_history() {
         ))
         .unwrap();
     };
-    let steps = || {
+    let steps = |conn: &mut Connection| {
         let count = Arc::new(AtomicU64::new(0));
         let seen = Arc::clone(&count);
         conn.progress_handler(1, Some(move || {
@@ -244,8 +244,8 @@ fn the_check_does_not_grow_with_history() {
         assert_eq!(found, LEDGER.len());
         count.load(Ordering::Relaxed)
     };
-    grow(1, 1_000);
-    let small = steps();
-    grow(1_001, 10_000);
-    assert_eq!(steps(), small, "VM steps at tenfold history");
+    grow(&conn, 1, 1_000);
+    let small = steps(&mut conn);
+    grow(&conn, 1_001, 10_000);
+    assert_eq!(steps(&mut conn), small, "VM steps at tenfold history");
 }
