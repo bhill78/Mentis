@@ -26,7 +26,7 @@ $head = (git -C $repo rev-parse --short=7 HEAD).Trim()
 if (-not $Release) {
     $Release = (Get-ChildItem 'C:\Work\Mentis-env\releases' -Directory | Where-Object { $_.Name -match "-$head-" } |
                 Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
-    if (-not $Release) { throw "no release under C:\Work\Mentis-env\releases was built from $head: pass -Release" }
+    if (-not $Release) { throw "no release under C:\Work\Mentis-env\releases was built from ${head}: pass -Release" }
 }
 if (-not $Evidence) { $Evidence = "C:\Work\evidence\rust-first-2026-11-28\accept-e2e\final-$head" }
 New-Item -ItemType Directory -Force -Path $Evidence | Out-Null
@@ -73,15 +73,53 @@ function NoPython {
 }
 
 function Front {
-    $env:MENTIS_R1_FIXTURES = 'C:\Work\Mentis-workspace\r1-fixtures'
+    $fixtures = 'C:\Work\Mentis-workspace\r1-fixtures'
+    $needGb = 20
+    # Each front test copies brain-copy-master (about 4.5 GB) under the temp folder: fail clearly, early.
+    $tempRoot = [System.IO.Path]::GetTempPath()
+    $drive = New-Object System.IO.DriveInfo ($tempRoot.Substring(0, 1))
+    $freeGb = [math]::Round($drive.AvailableFreeSpace / 1GB, 1)
+    if ($freeGb -lt $needGb) { throw "front step needs >= $needGb GB free for its Brain copies on $($drive.Name) (temp): $freeGb GB free" }
+    $target = 'C:\Work\Mentis-env\cargo-target\accept2'
+    $probeTarget = 'C:\Work\Mentis-env\cargo-target\accept2-probe'
+    $work = Join-Path $Evidence 'front-build'
+    $tempBase = Join-Path $tempRoot "mentis-front-accept-$head"
+    New-Item -ItemType Directory -Force -Path $work | Out-Null
     Push-Location $repo
     try {
+        # The front under test, built from this head: the launcher and the server it starts (the launcher
+        # finds mentis-server.exe beside itself) ...
+        $env:CARGO_TARGET_DIR = $target
+        cargo build --release --locked -p mentis-server --bin mentis-launch --bin mentis-server
+        if ($LASTEXITCODE) { throw 'cargo build mentis-launch/mentis-server failed' }
+        # ... and the tail-probe build the mirror tests ask for, in its own target so it never replaces the above.
+        $env:CARGO_TARGET_DIR = $probeTarget
+        cargo build --release --locked -p mentis-server --bin mentis-server --features tail-probe
+        if ($LASTEXITCODE) { throw 'cargo build tail-probe mentis-server failed' }
+        $probe = Join-Path $work 'tail-probe\mentis-server.exe'
+        New-Item -ItemType Directory -Force -Path (Split-Path $probe) | Out-Null
+        Copy-Item (Join-Path $probeTarget 'release\mentis-server.exe') $probe -Force
+        Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
+
+        # As docs/rust/R1-acceptance.md, row I (line 154): the launcher, attached, with the five placeholders.
+        $command = @((Join-Path $target 'release\mentis-launch.exe'), '{brain}', '--port', '{port}', '--workspace', '{ws}',
+            '--mars', '{mars}', '--python', (Join-Path $fixtures 'venv\Scripts\python.exe'), '--code', $repo,
+            '--dist', (Join-Path $fixtures 'py-b8e324c\apps\fluid-web\dist'), '--run-dir', '{run}', '--attached')
+        $env:MENTIS_UNDER_TEST = ConvertTo-Json -Compress -InputObject $command
+        $env:MENTIS_R3_FRONT = $probe
+        $env:MENTIS_R1_FIXTURES = $fixtures
+        # Their copies go in one folder this step owns, removed afterwards (a failure too).
+        $base = @('--basetemp', $tempBase)
         # test_wrote_nothing.py (row I) is the item the integration gate cannot run on Linux.
-        & $py -B -m pytest tests/front/test_wrote_nothing.py -q
+        & $py -B -m pytest tests/front/test_wrote_nothing.py -q @base
         if ($LASTEXITCODE) { throw "tests/front/test_wrote_nothing.py exit $LASTEXITCODE" }
-        & $py -B -m pytest tests/front -q --deselect tests/front/test_kill.py -m "not live"
+        & $py -B -m pytest tests/front -q --deselect tests/front/test_kill.py -m "not live" @base
         if ($LASTEXITCODE) { throw "tests/front exit $LASTEXITCODE" }
-    } finally { Pop-Location }
+    } finally {
+        Pop-Location
+        Remove-Item Env:MENTIS_UNDER_TEST, Env:MENTIS_R3_FRONT, Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
+        if (Test-Path $tempBase) { Remove-Item -Recurse -Force $tempBase -ErrorAction SilentlyContinue }
+    }
 }
 
 $steps = if ($Step -eq 'all') { 'Upgrade', 'NoPython', 'Front', 'Load' } else { @(@{ upgrade='Upgrade'; load='Load'; nopython='NoPython'; front='Front' }[$Step]) }
