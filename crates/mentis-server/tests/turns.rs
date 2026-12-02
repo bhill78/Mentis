@@ -418,6 +418,16 @@ fn steps(ids: &Value) -> Vec<Value> {
                           "op_key": "c3cite3"}));
     step(&bare, op, json!({"kind": "problem", "text": "cold starts exceed the budget",
                            "op_key": "c3p"}));
+    // Evidence that is a byte-range citation of a held file (`_held_basis` via `basis_reference`):
+    // good ranges link to the file with the citation; bad ones are skipped, never refused.
+    step(&cli, op, json!({"kind": "finding", "text": "cited", "op_key": "cev1",
+                          "evidence": [cite(0, 12, "0:5"), c1.clone()]}));
+    step(&cli, op, json!({"kind": "finding", "text": "cited out of range", "op_key": "cev2",
+                          "evidence": [cite(0, 12, "0:99"), cite(0, 12, "3:3"), cite(2, 12, "0:1"), "adm-000000000000"]}));
+    step(&cli, op, json!({"kind": "problem", "text": "cited twice", "op_key": "cev3",
+                          "evidence": [cite(0, 12, "0:5"), cite(0, 12, "0:5"), cite(0, 12, "5:12"), ids["files"][1].clone()]}));
+    step(&cli, op, json!({"kind": "proposed-work", "text": "keeps the evidence", "op_key": "cev4",
+                          "evidence": [cite(1, 12, "0:8")]}));
     step(&cli, op, json!({"kind": "idea", "text": "x", "op_key": "c4"}));
     step(&cli, op, json!({"kind": "observation", "text": "  ", "op_key": "c5"}));
     step(&cli, op, json!({"kind": "observation", "text": "x", "evidence": 5, "op_key": "c6"}));
