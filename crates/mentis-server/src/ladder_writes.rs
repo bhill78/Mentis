@@ -285,7 +285,7 @@ pub(crate) fn withdraw(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py,
             return fwd("a challenger whose repr Python words");
         };
         return Ok(ladder_value_error("withdraw_challenge", format!(
-            "only the participant who made a challenge may withdraw it; this one is attributed              to {shown}. Setting aside another participant's challenge is the owner's act")));
+            "only the participant who made a challenge may withdraw it; this one is attributed to {shown}. Setting aside another participant's challenge is the owner's act")));
     }
     let mut resolved = false;
     rec.tx.query(CHALLENGE_RESOLUTIONS, &[Param::Text(&target)], &mut |row| {
