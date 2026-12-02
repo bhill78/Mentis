@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import pathlib
 import shutil
 import sqlite3
 import sys
@@ -29,6 +30,9 @@ from mentis.spine import held
 from mentis.web import _surface, dispatch as D, fixture
 from tests.test_magnet_activation import MAGNET, World, artifact_of, ask_commit, define_from
 from tests.test_magnet_scope import CONFIGURED_COLLECTION, elsewhere, exchange
+
+
+REPO = pathlib.Path(__file__).resolve().parents[4]
 
 
 def build(root):
@@ -209,6 +213,24 @@ def main(root, pristine=None):
                       conversation=w.cid)
     (w.definition_path.parent / "mag-unreadable0.json").write_text(
         json.dumps(unreadable), encoding="utf-8")
+    # TEST's Brain's own Magnet definitions (crates/mentis-ops/tests/fixtures/test-brain-magnets):
+    # each as it is, under its own id with no request (its Conversation and collections are not in
+    # this world), and each moved into this world (its id `mag-real-<i>`, this Magnet's
+    # Conversation, the configured collection added to its own sources) under this Magnet's
+    # exchange. Every call of the matrix is asked under both.
+    real = sorted((REPO / "crates" / "mentis-ops" / "tests" / "fixtures"
+                   / "test-brain-magnets").glob("mag-*.json"))
+    for i, path in enumerate(real):
+        (w.definition_path.parent / path.name).write_bytes(path.read_bytes())
+        grants[f"real {path.stem}"] = {"scope": "magnet:" + path.stem, "expectation": None}
+        moved = json.loads(path.read_text(encoding="utf-8"))
+        moved.update(id=f"mag-real-{i}", conversation=w.cid,
+                     sources=[*moved.get("sources", ()),
+                              {"kind": "file", "collection": CONFIGURED_COLLECTION}])
+        (w.definition_path.parent / f"mag-real-{i}.json").write_text(
+            json.dumps(moved), encoding="utf-8")
+        grants[f"real-moved {path.stem}"] = {"scope": f"magnet:mag-real-{i}",
+                                              "expectation": ex["expectation"]}
     for g in grants.values():
         g["run"] = "opr-" + uuid.uuid4().hex[:12]
     # The exchange grants' runs, started as a dispatch records them (one execution per grant name,

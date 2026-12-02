@@ -1,0 +1,33 @@
+{
+ "collection": {
+  "mode": "one-time"
+ },
+ "conversation": "ent-2942eb4c0ffa",
+ "id": "mag-760626e002d3491f",
+ "notifications": {
+  "changes": false,
+  "failures": false,
+  "newItems": false
+ },
+ "presentation": {
+  "renderer": "disc"
+ },
+ "schema_version": 1,
+ "selection": {
+  "informationTypes": [
+   "post",
+   "file",
+   "image",
+   "attachment"
+  ]
+ },
+ "sources": [
+  {
+   "conversation": "ent-6c708e03870b",
+   "kind": "conversation"
+  }
+ ],
+ "synthesis": {
+  "mode": "manual"
+ }
+}

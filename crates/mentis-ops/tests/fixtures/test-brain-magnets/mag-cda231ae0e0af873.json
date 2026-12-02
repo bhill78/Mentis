@@ -1,0 +1,53 @@
+{
+ "activation": {
+  "mode": "manual"
+ },
+ "collection": {
+  "mode": "one-time"
+ },
+ "conversation": "ent-6ea3c32d5fe3",
+ "id": "mag-cda231ae0e0af873",
+ "notifications": {
+  "changes": false,
+  "failures": false,
+  "newItems": false
+ },
+ "presentation": {
+  "renderer": "disc"
+ },
+ "processing": {
+  "operations": [
+   {
+    "op": "extract"
+   }
+  ]
+ },
+ "schema_version": 1,
+ "selection": {
+  "dates": {},
+  "informationTypes": [
+   "post",
+   "file",
+   "image",
+   "attachment"
+  ]
+ },
+ "sources": [
+  {
+   "conversation": "ent-a1d2c5e714ea",
+   "kind": "conversation"
+  },
+  {
+   "conversation": "ent-5dce9d23f9d8",
+   "kind": "conversation"
+  },
+  {
+   "collection": "col-5260ed8d10f2",
+   "kind": "file",
+   "path": "README.md"
+  }
+ ],
+ "synthesis": {
+  "mode": "manual"
+ }
+}
