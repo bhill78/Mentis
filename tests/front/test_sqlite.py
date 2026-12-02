@@ -184,7 +184,7 @@ def start_front(brain: pathlib.Path, *, port: int = PORT,
         return subprocess.Popen(
             [str(front_exe()), str(brain), "--host", "127.0.0.1", "--port", str(port),
              "--upstream", f"http://127.0.0.1:{upstream_port}", "--dist", dist(),
-             "--mars", "no-mars-here"],
+             "--mars", "no-mars-here", "--workspace", str(run / "ws")],
             cwd=run, env=env, stdout=log, stderr=subprocess.STDOUT)
     finally:
         log.close()
