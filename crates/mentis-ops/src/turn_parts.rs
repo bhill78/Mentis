@@ -99,9 +99,6 @@ fn branch_deletion(
                 todo.push(next);
             }
         }
-        if seen.len() > 512 {
-            return Err(python_says("a line with more than 512 versions"));
-        }
     }
     Ok(found)
 }
