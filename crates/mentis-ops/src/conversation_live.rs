@@ -473,6 +473,9 @@ fn linked_from(
     ])
 }
 
+/// The linked Turns a read's statement budget is sized for (a test bound, never a limit at run time).
+const MOST_LINKED: usize = 512;
+
 impl ConversationLinked<'_> {
     /// The piece as a Topic in force draws it: only the linked Turns in `wanted`, with
     /// `linked_total` still counting every link.
