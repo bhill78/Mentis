@@ -1,10 +1,10 @@
-//! The common material-ladder writes on the M2 writer.
+//! The material-ladder writes on the M2 writer.
 //!
-//! This owns material whose current Kind declares `knowing: that|how`, whose body is exactly one
-//! non-blank `text` field, and whose grounds are plain held references. Contextual outcomes,
-//! artifact byte-range citations and richer Kind fields still forward before any
-//! write. The entry, grounds, operational act, and optional `produced` edge share the op-key
-//! transaction.
+//! This owns material whose current Kind declares `knowing: that|how`, including Kind-declared
+//! bodies (`body_refusal`: capabilities, participant/persona references, line lists, activities),
+//! contextual outcomes, and plain or byte-range artifact basis citations (`basis_reference`, over
+//! `mentis_ops::window::objects::describe_artifact`). The entry, grounds, operational act, and
+//! optional `produced` edge share the op-key transaction.
 
 use mentis_ops::rules;
 use mentis_record::Id;
@@ -48,14 +48,167 @@ fn plain_basis(value: Option<&Py>) -> R<Vec<String>> {
         let Some(reference) = item.as_str() else {
             return fwd("a basis shape Python words");
         };
-        if reference.starts_with("adm-") && reference.contains('@') {
-            return fwd("an artifact byte-range basis citation");
-        }
         if !out.iter().any(|seen| seen == reference) {
             out.push(reference.to_owned());
         }
     }
     Ok(out)
+}
+
+/// `re.fullmatch(r"(adm-[0-9a-f]{12})(?:@([0-9a-f]{12,64})\[(\d+):(\d+)\])?", ref)`: the base
+/// reference, and a byte-range citation's digest prefix and range where it carries one.
+fn citation(reference: &str) -> Option<(&str, Option<(&str, &str, &str)>)> {
+    let lower_hex = |text: &str| text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    let base = reference.get(..16)?;
+    if !base.starts_with("adm-") || !lower_hex(&base[4..]) {
+        return None;
+    }
+    let rest = &reference[16..];
+    if rest.is_empty() {
+        return Some((base, None));
+    }
+    let rest = rest.strip_prefix('@')?;
+    let (digest, range) = rest.split_once('[')?;
+    let range = range.strip_suffix(']')?;
+    let (start, end) = range.split_once(':')?;
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    if !(12..=64).contains(&digest.len()) || !lower_hex(digest) || !digits(start) || !digits(end) {
+        return None;
+    }
+    Some((base, Some((digest, start, end))))
+}
+
+/// A checked basis reference (`ladder_writes.basis_reference`): the base id to link to, whether
+/// the link relation is `extracted-from` (vs `derived-from`), and the full byte-range citation
+/// string for the link's `cite` body field when a range was given.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CheckedBasis {
+    pub(crate) base: String,
+    pub(crate) extracted: bool,
+    pub(crate) cite: Option<String>,
+}
+
+/// Why `ladder_writes.basis_reference` refused a reference.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum BasisRefusal {
+    /// Not in the record (`the record holds no such reference: <repr>`).
+    Missing(String),
+    /// Held in the record, refused by `inert_refusal`.
+    Inert(String),
+    /// An `adm-<12hex>` whose `describe(verify=True)["state"] != "held"`.
+    NotHeld(String),
+    /// Byte-range citation digest prefix does not match the held file's SHA-256.
+    DigestMismatch,
+    /// Byte-range citation `[start:end]` fails `0 <= start < end <= size`.
+    RangeOutside,
+}
+
+impl BasisRefusal {
+    /// Format in Python's exact `ValueError` words (forwarding only where `repr` cannot spell a
+    /// non-ASCII string).
+    pub(crate) fn into_words(self) -> R<String> {
+        Ok(match self {
+            BasisRefusal::Missing(base) => {
+                let Some(shown) = pyjson::repr(&base) else {
+                    return fwd("a reference whose repr Python words");
+                };
+                missing_words(&shown)
+            }
+            BasisRefusal::Inert(error) => error,
+            BasisRefusal::NotHeld(base) => {
+                format!("basis artifact {} is not held", crate::artifacts::repr(&base)?)
+            }
+            BasisRefusal::DigestMismatch => {
+                "the citation digest does not match the held artifact".to_owned()
+            }
+            BasisRefusal::RangeOutside => {
+                "the citation byte range lies outside the held artifact".to_owned()
+            }
+        })
+    }
+}
+
+/// `ladder_writes.basis_reference(corpus, ref)`: checks that the base reference is held and usable,
+/// and for any `adm-<12hex>` (plain or byte-range cited `adm-<12hex>@<digest>[start:end]`) checks
+/// the held artifact through `mentis_ops::window::objects::describe_artifact(..., Verify::Full)`.
+///
+/// Shared by `record_material`/`propose_material` (which refuse on `Err`) and `contribute` (which
+/// skips refused evidence items, matching Python's `_held_basis`).
+pub(crate) fn check_basis_reference(
+    rec: &mut Rec<'_, '_>,
+    window: &mentis_ops::window::Window,
+    reference: &str,
+) -> R<Result<CheckedBasis, BasisRefusal>> {
+    let cited = citation(reference);
+    if cited.is_none()
+        && reference.starts_with("adm-")
+        && reference.contains('@')
+        && !reference.is_ascii()
+    {
+        return fwd("a basis reference Python refuses");
+    }
+    let base = cited.map_or(reference, |(base, _)| base);
+    if !rec.usable_basis(base)? {
+        if rec.entry(base)?.is_some() {
+            if let Some(refusal) = crate::versions::inert_refusal(rec, &[Some(base)])?
+                && let Some(error) = refusal.get("error").and_then(Py::as_str)
+            {
+                return Ok(Err(BasisRefusal::Inert(error.to_owned())));
+            }
+            return fwd("a basis reference Python refuses");
+        }
+        return Ok(Err(BasisRefusal::Missing(base.to_owned())));
+    }
+    if let Some((base, range)) = cited {
+        let described = {
+            let mut scope = InTxn { tx: &mut *rec.tx, n: 0 };
+            mentis_ops::window::objects::describe_artifact(
+                window,
+                &mut scope,
+                base,
+                mentis_ops::window::objects::Verify::Full,
+            )
+        };
+        let Ok(described) = described else {
+            return fwd("a basis artifact Rust cannot describe");
+        };
+        let Some((_, size)) = described.held_ref() else {
+            return Ok(Err(BasisRefusal::NotHeld(base.to_owned())));
+        };
+        if let Some((digest, start, end)) = range {
+            if !described.matches_digest_prefix(digest) {
+                return Ok(Err(BasisRefusal::DigestMismatch));
+            }
+            let in_range = match (start.parse::<u64>(), end.parse::<u64>()) {
+                (Ok(start), Ok(end)) => start < end && end <= size,
+                // ASCII digits that overflow u64 are strictly greater than `size: u64`.
+                _ => false,
+            };
+            if !in_range {
+                return Ok(Err(BasisRefusal::RangeOutside));
+            }
+            return Ok(Ok(CheckedBasis {
+                base: base.to_owned(),
+                extracted: true,
+                cite: Some(reference.to_owned()),
+            }));
+        }
+        return Ok(Ok(CheckedBasis {
+            base: base.to_owned(),
+            extracted: true,
+            cite: None,
+        }));
+    }
+    let extracted = rec
+        .entry(base)?
+        .and_then(|held| held.def_name)
+        .as_deref()
+        == Some("contribution");
+    Ok(Ok(CheckedBasis {
+        base: base.to_owned(),
+        extracted,
+        cite: None,
+    }))
 }
 
 fn is_relation(rec: &mut Rec<'_, '_>, name: &str) -> R<bool> {
@@ -118,6 +271,47 @@ fn established_note(rec: &mut Rec<'_, '_>, world: &mut World<'_>, text: &str,
     Ok(note)
 }
 
+const OUTCOME_NEEDS_BOTH: &str = "an outcome needs both outcome_of and in_context: what was tried (an `outcome-of` link to a held entry) and where (an `in-context` link to a held Turn or Conversation)";
+const REQUIRES_BASIS_TAIL: &str = "declares requires_basis: recording one needs at least one basis reference -- what it was concluded or drawn from (an outcome, a Turn, an entry or an artifact cite) -- given as `basis`, a list of held references";
+const BLANK_REASON: &str = "say why in `because`; a blank reason records nothing";
+const EVIDENCE_SHAPE: &str = "evidence must be a list of held references";
+const REPLACES_SHAPE: &str = "replaces must be a list of held references";
+const NAME_THE_DISPUTE: &str = "name the challenge to withdraw: a `disputes` link id";
+const NAME_THE_LINK: &str = "name the challenge: a `disputes` link recorded against this entry";
+
+fn missing_words(shown: &str) -> String {
+    format!("the record holds no such reference: {shown}")
+}
+
+/// The worker door's answer to a `ValueError` of the ladder: a validation refusal, said in the
+/// ladder's own words.
+fn ladder_value_error(op: &str, said: String) -> Answer {
+    let recovery = if said.contains("requires_basis") {
+        vec![
+            format!("{op}(..., basis=[<a held reference: a Turn, an entry, an outcome or an artifact cite>])"),
+            "contribute(kind=\"observation\", text, evidence) needs no basis".to_owned(),
+        ]
+    } else {
+        vec![format!("call {op} again with what the reason names")]
+    };
+    crate::leases::structured_with_message(op, "validation", said.clone(), recovery, None, said)
+}
+
+/// `ladder_writes.held` for a reference the record does not hold. A reference that exists but is
+/// not usable (deleted, a deletion record, an anchor) is still Python's to word.
+fn held_or_said(rec: &mut Rec<'_, '_>, op: &str, reference: &str) -> R<Option<Answer>> {
+    if rec.usable_basis(reference)? {
+        return Ok(None);
+    }
+    if rec.entry(reference)?.is_some() {
+        return fwd("a reference Python refuses");
+    }
+    let Some(shown) = pyjson::repr(reference) else {
+        return fwd("a reference whose repr Python words");
+    };
+    Ok(Some(ladder_value_error(op, missing_words(&shown))))
+}
+
 /// `ladder_writes.challenge`: an objection note, the dispute carrying its evidence, and the act.
 /// It revokes nothing.
 pub(crate) fn challenge(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py,
@@ -134,38 +328,43 @@ pub(crate) fn challenge(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py,
         Ok(ids) => ids,
         Err(why) => return Ok(plain_refusal(why)),
     };
-    let Some(target) = args.get("target").and_then(Py::as_str) else {
-        return fwd("a challenge target Python diagnoses");
+    let target = match args.get("target") {
+        None | Some(Py::None) => return Ok(ladder_value_error("challenge", missing_words("None"))),
+        Some(Py::Str(target)) => target.as_str(),
+        Some(_) => return fwd("a challenge target Python diagnoses"),
     };
-    if !rec.usable_basis(target)? {
-        return fwd("a challenge target Python diagnoses");
+    if let Some(answer) = held_or_said(rec, "challenge", target)? {
+        return Ok(answer);
     }
-    let Some(because) = args.get("because").and_then(Py::as_str) else {
-        return fwd("a challenge reason Python diagnoses");
+    let because = match args.get("because").and_then(Py::as_str).map(|b| b.trim_matches(is_py_space)) {
+        Some(because) if !because.is_empty() => because,
+        _ => return Ok(ladder_value_error("challenge", BLANK_REASON.into())),
     };
-    let because = because.trim_matches(is_py_space);
-    if because.is_empty() {
-        return fwd("a challenge reason Python diagnoses");
-    }
-    let evidence = match args.get("evidence") {
+    let cited: Vec<&str> = match args.get("evidence") {
         None | Some(Py::None) => Vec::new(),
         Some(Py::List(items)) => {
-            let mut out = Vec::new();
+            let mut refs = Vec::new();
             for item in items {
-                let Some(reference) = item.as_str() else {
-                    return fwd("challenge evidence Python diagnoses");
-                };
-                if !rec.usable_basis(reference)? {
-                    return fwd("challenge evidence Python diagnoses");
-                }
-                if !out.iter().any(|seen| seen == reference) {
-                    out.push(reference.to_owned());
+                match item.as_str() {
+                    Some(reference) => refs.push(reference),
+                    None => return Ok(ladder_value_error("challenge", EVIDENCE_SHAPE.into())),
                 }
             }
-            out
+            refs
         }
-        Some(_) => return fwd("challenge evidence Python diagnoses"),
+        // `evidence or []`: a falsy value of another shape is no evidence.
+        Some(other) if !other.truthy() => Vec::new(),
+        Some(_) => return Ok(ladder_value_error("challenge", EVIDENCE_SHAPE.into())),
     };
+    let mut evidence: Vec<String> = Vec::new();
+    for reference in cited {
+        if let Some(answer) = held_or_said(rec, "challenge", reference)? {
+            return Ok(answer);
+        }
+        if !evidence.iter().any(|seen| seen == reference) {
+            evidence.push(reference.to_owned());
+        }
+    }
     if !is_relation(rec, DISPUTES)? {
         return fwd("a Brain whose ladder vocabulary Python diagnoses");
     }
@@ -207,10 +406,13 @@ pub(crate) fn challenge(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py,
 pub(crate) fn withdraw(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py,
                        world: &mut World<'_>) -> R<Answer> {
     let Some(dispute) = args.get("dispute").and_then(Py::as_str).filter(|d| !d.is_empty()) else {
-        return fwd("a challenge withdrawal Python diagnoses");
+        return Ok(ladder_value_error("withdraw_challenge", NAME_THE_DISPUTE.into()));
     };
     if !rec.usable_basis(dispute)? {
-        return fwd("a challenge withdrawal Python diagnoses");
+        if rec.entry(dispute)?.is_some() {
+            return fwd("a challenge withdrawal Python diagnoses");
+        }
+        return Ok(ladder_value_error("withdraw_challenge", NAME_THE_DISPUTE.into()));
     }
     let mut link: Option<(String, String, String)> = None;
     let mut odd = false;
@@ -225,21 +427,27 @@ pub(crate) fn withdraw(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py,
         Ok(Flow::Stop)
     })?;
     let Some((_, target, challenger)) = link else {
-        return fwd("a challenge withdrawal Python diagnoses");
+        // Not a link at all: `challenge_link` names the same thing.
+        return Ok(ladder_value_error("withdraw_challenge", NAME_THE_LINK.into()));
     };
     if odd {
-        return fwd("a challenge withdrawal Python diagnoses");
+        return Ok(ladder_value_error("withdraw_challenge", NAME_THE_LINK.into()));
     }
-    let w = who(grant)?;
-    if challenger != w.actor {
-        return fwd("a challenge made by another participant");
-    }
+    // `reason(because)` is said before the challenger is compared.
     let Some(because) = args.get("because").and_then(Py::as_str) else {
-        return fwd("a withdrawal reason Python diagnoses");
+        return Ok(ladder_value_error("withdraw_challenge", BLANK_REASON.into()));
     };
     let because = because.trim_matches(is_py_space);
     if because.is_empty() {
-        return fwd("a withdrawal reason Python diagnoses");
+        return Ok(ladder_value_error("withdraw_challenge", BLANK_REASON.into()));
+    }
+    let w = who(grant)?;
+    if challenger != w.actor {
+        let Some(shown) = pyjson::repr(&challenger) else {
+            return fwd("a challenger whose repr Python words");
+        };
+        return Ok(ladder_value_error("withdraw_challenge", format!(
+            "only the participant who made a challenge may withdraw it; this one is attributed to {shown}. Setting aside another participant's challenge is the owner's act")));
     }
     let mut resolved = false;
     rec.tx.query(CHALLENGE_RESOLUTIONS, &[Param::Text(&target)], &mut |row| {
@@ -292,6 +500,289 @@ pub(crate) fn record_material(
     args: &Py,
     world: &mut World<'_>,
 ) -> R<Answer> {
+    record_material_as(Some("record_material"), rec, grant, args, world)
+}
+
+/// `op` names the worker operation whose refusals are said natively; `None` (the revision path's
+/// internal call, whose Python order differs) forwards them instead.
+enum FormSaid {
+    /// `body_refusal`'s own words, said natively.
+    Words(String),
+}
+
+fn declared_form(declared: &Py) -> &[(String, Py)] {
+    match declared.get("form") {
+        Some(Py::Dict(items)) => items,
+        _ => &[],
+    }
+}
+
+/// `body_refusal` for the inputs a Kind's `form` declares (conversation/__init__.py:572).
+/// A `list` input is checked here; every other special input a body carries is Python's.
+fn form_refusal(rec: &mut Rec<'_, '_>, form: &[(String, Py)], body: &Py) -> R<Option<FormSaid>> {
+    let carried = |name: &str| match body.get(name) {
+        None | Some(Py::None) => None,
+        Some(Py::Str(text)) if text.is_empty() => None,
+        Some(Py::List(items)) if items.is_empty() => None,
+        Some(value) => Some(value),
+    };
+    // `capability_refusal` runs first, over every `capabilities` field, against `types.Capability`'s
+    // values (`mentis_ops::capabilities::NAMES`, held to `api.capability_names()` by agent_reads).
+    for (name, declaration) in form {
+        if declaration.get("input").and_then(Py::as_str) != Some("capabilities") {
+            continue;
+        }
+        let said = match body.get(name) {
+            None | Some(Py::None) => continue,
+            Some(Py::Str(text)) if text.is_empty() => continue,
+            Some(value) => value,
+        };
+        let names: Option<Vec<&str>> = match said {
+            Py::List(items) => items.iter().map(Py::as_str).collect(),
+            _ => None,
+        };
+        let Some(names) = names else {
+            return Ok(Some(FormSaid::Words(format!("`{name}` is a list of capability names"))));
+        };
+        let unknown: Vec<&str> = names
+            .into_iter()
+            .filter(|x| !mentis_ops::capabilities::NAMES.contains(x))
+            .collect();
+        if !unknown.is_empty() {
+            let spell = |items: &[&str]| -> R<String> {
+                let parts = items.iter().map(|x| crate::artifacts::repr(x)).collect::<R<Vec<_>>>()?;
+                Ok(format!("[{}]", parts.join(", ")))
+            };
+            return Ok(Some(FormSaid::Words(format!(
+                "{} name no capability any runtime can declare, so nothing could ever satisfy them. Known: {}",
+                spell(&unknown)?,
+                spell(&mentis_ops::capabilities::NAMES)?
+            ))));
+        }
+    }
+    // `reference_refusal`: one loop over the form in order, by input.
+    for (name, declaration) in form {
+        let Some(value) = carried(name) else { continue };
+        match declaration.get("input").and_then(Py::as_str) {
+            Some("participant") => {
+                if let Some(said) = entry_of_kind_refusal(rec, value, name, Want::Participant)? {
+                    return Ok(Some(FormSaid::Words(said)));
+                }
+            }
+            Some("persona") => {
+                if let Some(said) = entry_of_kind_refusal(rec, value, name, Want::Persona)? {
+                    return Ok(Some(FormSaid::Words(said)));
+                }
+            }
+            Some("list") => {
+                if !matches!(value, Py::List(items) if items.iter().all(|x| matches!(x, Py::Str(_)))) {
+                    return Ok(Some(FormSaid::Words(format!("`{name}` is a list of lines"))));
+                }
+            }
+            Some("activities") => {
+                if let Some(said) = rows_refusal(rec, name, value)? {
+                    return Ok(Some(FormSaid::Words(said)));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(None)
+}
+
+#[derive(Clone, Copy)]
+enum Want {
+    Participant,
+    Persona,
+    /// Procedural material a child is given (a `how` Kind, not a Persona, no activities of its own).
+    Procedural,
+}
+
+fn spell_list(items: &[&str]) -> R<String> {
+    let parts = items.iter().map(|x| crate::artifacts::repr(x)).collect::<R<Vec<_>>>()?;
+    Ok(format!("[{}]", parts.join(", ")))
+}
+
+const ACTIVITY_KEYS: [&str; 8] = [
+    "key", "what", "who", "disciplines", "done_when", "coordinates", "default_tier",
+    "authority_sensitive",
+];
+const WHO_KEYS: [&str; 3] = ["persona", "participant", "role"];
+const TIERS: [&str; 3] = ["economy", "coding", "frontier"];
+
+/// `_entry_of_kind_refusal`, in the words it says.
+fn entry_of_kind_refusal(
+    rec: &mut Rec<'_, '_>,
+    reference: &Py,
+    field: &str,
+    want: Want,
+) -> R<Option<String>> {
+    let Some(id) = reference
+        .as_str()
+        .filter(|x| !x.trim_matches(is_py_space).is_empty())
+    else {
+        return Ok(Some(format!("`{field}` is an entry reference")));
+    };
+    let ref_repr = crate::artifacts::repr(id)?;
+    let Some(row) = crate::versions::entry_row(rec, id)? else {
+        return Ok(Some(format!(
+            "{ref_repr} is not something this record holds, so `{field}` cannot name it"
+        )));
+    };
+    let kind = row.def_name.clone();
+    let ok_kind = match want {
+        Want::Participant => kind.as_deref() == Some("participant"),
+        Want::Persona => kind.as_deref() == Some("persona"),
+        Want::Procedural => match kind.as_deref() {
+            Some(k) if k != "persona" => match definition(rec, k)? {
+                Some((_, declared)) => {
+                    declared.get("knowing").and_then(Py::as_str) == Some("how")
+                        && !declared_form(&declared)
+                            .iter()
+                            .any(|(_, d)| d.get("input").and_then(Py::as_str) == Some("activities"))
+                }
+                None => false,
+            },
+            _ => false,
+        },
+    };
+    if row.family.as_deref() != Some("entry") || row.link_from.is_some() || !ok_kind {
+        let kind_repr = match &kind {
+            Some(k) => crate::artifacts::repr(k)?,
+            None => "None".to_owned(),
+        };
+        let why = match want {
+            Want::Participant => "a Participant",
+            Want::Persona => "a Persona",
+            Want::Procedural => {
+                "procedural material a child is given -- a Kind that directs how work is done, not a Persona and not material that carries activities of its own"
+            }
+        };
+        return Ok(Some(format!("{ref_repr} is {kind_repr} material; `{field}` names {why}")));
+    }
+    if let Some(refusal) = crate::versions::inert_refusal(rec, &[Some(id)])? {
+        let error = refusal.get("error").and_then(Py::as_str).unwrap_or_default().to_owned();
+        return Ok(Some(format!("{ref_repr} cannot be named in `{field}`: {error}")));
+    }
+    Ok(None)
+}
+
+/// `_rows_refusal` for one `activities` value.
+fn rows_refusal(rec: &mut Rec<'_, '_>, name: &str, value: &Py) -> R<Option<String>> {
+    let Py::List(rows) = value else {
+        return Ok(Some(format!("`{name}` is a list of activities")));
+    };
+    let keys = spell_list(&ACTIVITY_KEYS)?;
+    let mut seen: Vec<&str> = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        let at = format!("{name}[{i}]");
+        let Py::Dict(fields) = row else {
+            return Ok(Some(format!("`{at}` is an activity: an object holding {keys}")));
+        };
+        let mut extra: Vec<&str> = fields
+            .iter()
+            .map(|(k, _)| k.as_str())
+            .filter(|k| !ACTIVITY_KEYS.contains(k))
+            .collect();
+        extra.sort_unstable();
+        if !extra.is_empty() {
+            return Ok(Some(format!(
+                "`{at}` says {}, which an activity does not hold; it holds {keys}",
+                spell_list(&extra)?
+            )));
+        }
+        let key = row.get("key");
+        let key_ok = match key {
+            Some(Py::Str(k)) => {
+                let n = k.chars().count();
+                (1..=40).contains(&n)
+                    && k.chars().enumerate().all(|(j, c)| {
+                        c.is_ascii_alphanumeric() || (j > 0 && matches!(c, '_' | '.' | '-'))
+                    })
+            }
+            _ => false,
+        };
+        if !key_ok {
+            return Ok(Some(format!(
+                "`{at}.key` names the activity: letters, digits, `_`, `.` or `-`, up to 40, starting with a letter or digit"
+            )));
+        }
+        let key = key.and_then(Py::as_str).unwrap_or_default();
+        if seen.contains(&key) {
+            return Ok(Some(format!(
+                "two activities are keyed {}; a key names one activity",
+                crate::artifacts::repr(key)?
+            )));
+        }
+        seen.push(key);
+        if !matches!(row.get("what"), Some(Py::Str(w)) if !w.trim_matches(is_py_space).is_empty()) {
+            return Ok(Some(format!("`{at}.what` says what the activity is")));
+        }
+        let words = |v: Option<&Py>| match v {
+            None => true,
+            Some(x) => !x.truthy() || matches!(x, Py::Str(_)),
+        };
+        if !words(row.get("done_when")) {
+            return Ok(Some(format!("`{at}.done_when` is words")));
+        }
+        for flag in ["coordinates", "authority_sensitive"] {
+            if !matches!(row.get(flag), None | Some(Py::Bool(_))) {
+                return Ok(Some(format!("`{at}.{flag}` is true or false")));
+            }
+        }
+        let tier_ok = match row.get("default_tier") {
+            None | Some(Py::None) => true,
+            Some(Py::Str(t)) => t.is_empty() || TIERS.contains(&t.as_str()),
+            _ => false,
+        };
+        if !tier_ok {
+            return Ok(Some(format!("`{at}.default_tier` is one of {}", spell_list(&TIERS)?)));
+        }
+        let empty = Py::Dict(Vec::new());
+        let who = match row.get("who") {
+            Some(w) if w.truthy() => w,
+            _ => &empty,
+        };
+        let who_ok = matches!(who, Py::Dict(items) if items.iter().all(|(k, _)| WHO_KEYS.contains(&k.as_str())));
+        if !who_ok {
+            return Ok(Some(format!("`{at}.who` holds {}", spell_list(&WHO_KEYS)?)));
+        }
+        for (k, want) in [("persona", Want::Persona), ("participant", Want::Participant)] {
+            if let Some(v) = who.get(k).filter(|v| v.truthy())
+                && let Some(said) = entry_of_kind_refusal(rec, v, &format!("{at}.who.{k}"), want)?
+            {
+                return Ok(Some(said));
+            }
+        }
+        if !words(who.get("role")) {
+            return Ok(Some(format!("`{at}.who.role` is words")));
+        }
+        let none = Py::List(Vec::new());
+        let ds = match row.get("disciplines") {
+            Some(d) if d.truthy() => d,
+            _ => &none,
+        };
+        let Py::List(ds) = ds else {
+            return Ok(Some(format!("`{at}.disciplines` is a list of references")));
+        };
+        for d in ds {
+            if let Some(said) =
+                entry_of_kind_refusal(rec, d, &format!("{at}.disciplines"), Want::Procedural)?
+            {
+                return Ok(Some(said));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn record_material_as(
+    op: Option<&str>,
+    rec: &mut Rec<'_, '_>,
+    grant: &Grant,
+    args: &Py,
+    world: &mut World<'_>,
+) -> R<Answer> {
     // AN OUTCOME OF THE WORK THIS RUN CARRIES IS RECORDED AGAINST POSTS OF THAT WORK'S THREAD
     // (`_outcome_misplaced`), checked before anything is written.
     let carried = who(grant)?;
@@ -314,80 +805,177 @@ pub(crate) fn record_material(
     let Some(Py::Str(kind)) = args.get("kind") else {
         return fwd("a material Kind Python words");
     };
-    let Some(body @ Py::Dict(fields)) = args.get("body") else {
-        return fwd("a material body Python validates");
+    // The revision path's internal record call has no op to word a refusal under: Python's.
+    let say = |said: String| match op {
+        Some(op) => Ok(ladder_value_error(op, said)),
+        None => fwd("a material Kind or body Python words"),
     };
-    let Some((version, declared)) = definition(rec, kind)? else {
-        return fwd("a material Kind the record doesn't define");
-    };
-    if !matches!(
-        declared.get("knowing").and_then(Py::as_str),
-        Some("that" | "how")
+    if matches!(
+        kind.as_str(),
+        "response-set" | "answer" | "marked-ready" | "own-words" | "interpretation"
+            | "interpretation-reply" | "timer-mark"
     ) {
-        return fwd("a Kind outside the material ladder");
+        let said = format!(
+            "a {kind} is written only by its own operation (filling in the block it belongs to), never by a generic door"
+        );
+        return say(said);
     }
+    let defined = definition(rec, kind)?;
+    let Some((version, declared)) = defined.filter(|(_, declared)| {
+        matches!(declared.get("knowing").and_then(Py::as_str), Some("that" | "how"))
+    }) else {
+        let said = format!(
+            "{} is not material this surface can record: its current definition declares no usable `knowing`, so nothing says whether its material states something ('that') or directs how work is done ('how')",
+            crate::artifacts::repr(kind)?
+        );
+        return say(said);
+    };
+    let (body, fields) = match args.get("body") {
+        Some(body @ Py::Dict(fields)) if !fields.is_empty() => (body, fields),
+        _ => {
+            return say("recorded material needs a body".to_owned());
+        }
+    };
     let contextual = matches!(declared.get("fields"), Some(Py::List(names))
         if names.iter().any(|field| field.as_str() == Some("result"))
             && names.iter().any(|field| field.as_str() == Some("attempted")));
+    // THE KIND'S OWN INPUTS (`body_refusal`): capabilities, participant/persona references, line
+    // lists, and activity row groups.
+    if let Some(said_list) = form_refusal(rec, declared_form(&declared), body)? {
+        return match said_list {
+            FormSaid::Words(said) => say(said),
+        };
+    }
     let mut context = Vec::new();
+    let mut outcome_unnamed = false;
+    let mut bad_outcome_body = false;
+    let mut ungrounded: Option<(String, String)> = None;
     if contextual {
-        let valid_body = fields.len() == 3
-            && matches!(body.get("text"), Some(Py::Str(text))
-                if !text.trim_matches(is_py_space).is_empty())
-            && matches!(body.get("result"), Some(Py::Str(result))
-                if !result.trim_matches(is_py_space).is_empty())
+        // `outcome_refs`: after both links are named, "an outcome needs result and a boolean
+        // attempted" -- said before either link is looked at.
+        let valid_body = body.get("result").is_some_and(Py::truthy)
             && matches!(body.get("attempted"), Some(Py::Bool(_)));
-        let (Some(outcome_of), Some(in_context)) = (
+        let named = (
             args.get("outcome_of").and_then(Py::as_str).filter(|r| !r.is_empty()),
             args.get("in_context").and_then(Py::as_str).filter(|r| !r.is_empty()),
-        ) else {
-            return fwd("a contextual outcome Python diagnoses");
+        );
+        let (outcome_of, in_context) = match named {
+            (Some(outcome_of), Some(in_context)) => (outcome_of, in_context),
+            _ => {
+                // BOTH LINKS ARE REQUIRED, said after the basis checks (Python's order:
+                // basis_refs, then outcome_refs). Only a plainly absent link is said here;
+                // anything else truthy is held-checked by Python.
+                let absent = |name: &str| args.get(name).is_none_or(|v| !v.truthy());
+                if op.is_some() && (absent("outcome_of") || absent("in_context")) {
+                    outcome_unnamed = true;
+                } else {
+                    return fwd("a contextual outcome Python diagnoses");
+                }
+                ("", "")
+            }
         };
-        if !valid_body || !rec.usable_basis(outcome_of)? || !rec.usable_basis(in_context)? {
-            return fwd("a contextual outcome Python diagnoses");
+        if !outcome_unnamed && !valid_body {
+            if op.is_none() {
+                return fwd("a contextual outcome Python diagnoses");
+            }
+            bad_outcome_body = true;
+        } else if !outcome_unnamed {
+            let usable = rec.usable_basis(outcome_of)? && rec.usable_basis(in_context)?;
+            let place_kind = match rec.entry(in_context)? {
+                Some(place) if usable => place.def_name,
+                _ => None,
+            };
+            if usable && matches!(place_kind.as_deref(), Some("contribution" | "conversation")) {
+                context.push(("outcome-of", outcome_of.to_owned()));
+                context.push(("in-context", in_context.to_owned()));
+            } else if op.is_some() {
+                // Said after the basis checks, in Python's order (`outcome_refs`).
+                ungrounded = Some((outcome_of.to_owned(), in_context.to_owned()));
+            } else {
+                return fwd("a contextual outcome Python diagnoses");
+            }
         }
-        let Some(place) = rec.entry(in_context)? else {
-            return fwd("a contextual outcome Python diagnoses");
-        };
-        if !matches!(place.def_name.as_deref(), Some("contribution" | "conversation")) {
-            return fwd("a contextual outcome Python diagnoses");
-        }
-        context.push(("outcome-of", outcome_of.to_owned()));
-        context.push(("in-context", in_context.to_owned()));
-    } else {
-        match fields.as_slice() {
-            [(name, Py::Str(text))]
-                if name == "text" && !text.trim_matches(is_py_space).is_empty() => {}
-            _ => return fwd("a material body beyond the common text form"),
-        }
-        if args.get("outcome_of").is_some_and(Py::truthy)
-                || args.get("in_context").is_some_and(Py::truthy) {
-            return fwd("context links on non-contextual material");
-        }
-    }
-    let text_declared = matches!(declared.get("fields"), Some(Py::List(fields))
-        if fields.iter().any(|field| field.as_str() == Some("text")));
-    let text_has_special_input = declared
-        .get("form")
-        .and_then(|form| form.get("text"))
-        .and_then(|field| field.get("input"))
-        .and_then(Py::as_str)
-        .is_some_and(|input| {
-            matches!(
-                input,
-                "capabilities" | "participant" | "persona" | "list" | "activities"
-            )
-        });
-    if !text_declared || text_has_special_input {
-        return fwd("a material Kind whose fields need Python validation");
+    } else if args.get("outcome_of").is_some_and(Py::truthy)
+        || args.get("in_context").is_some_and(Py::truthy)
+    {
+        return fwd("context links on non-contextual material");
     }
     let basis = plain_basis(args.get("basis"))?;
     if declared.get("requires_basis") == Some(&Py::Bool(true)) && basis.is_empty() {
-        return fwd("a required-basis refusal Python words");
+        let Some(op) = op else {
+            return fwd("a required-basis refusal Python words");
+        };
+        let said = format!("{} {}", crate::artifacts::repr(kind)?, REQUIRES_BASIS_TAIL);
+        return Ok(ladder_value_error(op, said));
     }
+    // `basis_reference`: a held base, and for any `adm-<12hex>` (plain or byte-range citation)
+    // checked against the held file via `describe_artifact(..., Verify::Full)`.
+    let mut checked_basis: Vec<CheckedBasis> = Vec::with_capacity(basis.len());
     for reference in &basis {
-        if !rec.usable_basis(reference)? {
-            return fwd("a basis reference Python refuses");
+        match check_basis_reference(rec, world.window, reference)? {
+            Ok(checked) => checked_basis.push(checked),
+            Err(refusal) => {
+                let Some(op) = op else {
+                    return fwd("a basis citation Python refuses");
+                };
+                return Ok(ladder_value_error(op, refusal.into_words()?));
+            }
+        }
+    }
+    if outcome_unnamed {
+        let Some(op) = op else {
+            return fwd("a contextual outcome Python diagnoses");
+        };
+        return Ok(ladder_value_error(op, OUTCOME_NEEDS_BOTH.to_owned()));
+    }
+    if bad_outcome_body {
+        let Some(op) = op else {
+            return fwd("a contextual outcome Python diagnoses");
+        };
+        return Ok(ladder_value_error(
+            op,
+            "an outcome needs result and a boolean attempted".to_owned(),
+        ));
+    }
+    if let (Some((outcome_of, in_context)), Some(op)) = (&ungrounded, op) {
+        if let Some(answer) = held_or_said(rec, op, outcome_of)? {
+            return Ok(answer);
+        }
+        if !is_relation(rec, "in-context")? {
+            return fwd("a Brain whose ladder vocabulary Python diagnoses");
+        }
+        if let Some(answer) = held_or_said(rec, op, in_context)? {
+            return Ok(answer);
+        }
+        return Ok(ladder_value_error(op, "in_context must name a held Turn or Conversation".to_owned()));
+    }
+    // `corpus.write`: a body may carry only the fields its Kind declares. Written after the
+    // basis and outcome checks, before any link is.
+    if let Some(Py::List(allowed)) = declared.get("fields") {
+        let mut names = Vec::new();
+        for name in allowed {
+            let Some(name) = name.as_str() else {
+                return fwd("a Kind whose declared fields aren't all words");
+            };
+            names.push(name.to_owned());
+        }
+        if fields.iter().any(|(given, _)| !names.contains(given)) {
+            let Some(op) = op else {
+                return fwd("a material body Python words");
+            };
+            names.sort();
+            let mut given: Vec<&str> = fields.iter().map(|(name, _)| name.as_str()).collect();
+            given.sort();
+            let spell = |items: &[&str]| -> R<String> {
+                let said: Vec<String> = items
+                    .iter()
+                    .map(|item| crate::artifacts::repr(item))
+                    .collect::<R<_>>()?;
+                Ok(format!("[{}]", said.join(", ")))
+            };
+            let allowed_said = spell(&names.iter().map(String::as_str).collect::<Vec<_>>())?;
+            let said = format!("{kind} allows {allowed_said}, got {}", spell(&given)?);
+            return Ok(ladder_value_error(op, said));
         }
     }
     for relation in [EXTRACTED_FROM, DERIVED_FROM] {
@@ -430,21 +1018,18 @@ pub(crate) fn record_material(
         link_relation_version: None,
     })?;
     let mut links = Vec::new();
-    for reference in basis {
-        let target = rec.entry(&reference)?;
-        let extracted = reference.starts_with("adm-")
-            || target.as_ref().and_then(|held| held.def_name.as_deref()) == Some("contribution");
+    for item in checked_basis {
         links.push(ladder_link(
             rec,
             world,
             &entry,
-            &reference,
-            if extracted {
+            &item.base,
+            if item.extracted {
                 EXTRACTED_FROM
             } else {
                 DERIVED_FROM
             },
-            pyjson::dict([("cite", Py::None)]),
+            pyjson::dict([("cite", item.cite.map_or(Py::None, Py::Str))]),
             &w.actor,
             &w.wrote,
         )?);
@@ -533,7 +1118,7 @@ pub(crate) fn propose_material(
         declared.get("knowing").and_then(Py::as_str),
         Some("that" | "how")
     ) && declared.get("standing_apt") == Some(&Py::Bool(true));
-    let mut answer = record_material(rec, grant, args, world)?;
+    let mut answer = record_material_as(Some("propose_material"), rec, grant, args, world)?;
     if answer.status != 200 {
         return Ok(answer);
     }
@@ -574,9 +1159,117 @@ pub(crate) fn request_adoption(
     let Some(entry) = args.get("entry").and_then(Py::as_str).filter(|s| !s.is_empty()) else {
         return fwd("an adoption target Python diagnoses");
     };
+    if let Some(answer) = adoption_diagnosed(rec, grant, args, entry)? {
+        return Ok(answer);
+    }
     let mut answer = adoption(rec, grant, args, world, entry)?;
     answer.body.set("evidence", Py::List(Vec::new()));
     Ok(answer)
+}
+
+/// The ladder's own diagnostics for the plain adoption request, said natively in Python's order
+/// (the worker's delivery gate, then `ladder_writes.request`): a validation refusal, nothing
+/// written. Anything this does not word is left to `adoption`, which forwards it.
+fn adoption_diagnosed(
+    rec: &mut Rec<'_, '_>,
+    grant: &Grant,
+    args: &Py,
+    entry: &str,
+) -> R<Option<Answer>> {
+    adoption_or_revision_diagnosed(rec, grant, args, Some(entry), None)
+}
+
+/// The shared diagnostics: `entry` for the plain request, `of` for a revision (exactly one).
+fn adoption_or_revision_diagnosed(
+    rec: &mut Rec<'_, '_>,
+    grant: &Grant,
+    args: &Py,
+    entry_opt: Option<&str>,
+    of: Option<&str>,
+) -> R<Option<Answer>> {
+    const OP: &str = "request_adoption";
+    let entry = entry_opt.unwrap_or("");
+    // The worker's gate: a dispatched run proposes successors only to what it was delivered.
+    if grant.scope != "manual-session" {
+        // A string `replaces` is iterated by character, as Python does.
+        let letters: Vec<String>;
+        let named: Vec<&str> = match args.get("replaces") {
+            Some(Py::List(items)) => items.iter().filter_map(Py::as_str).collect(),
+            Some(Py::Str(text)) => {
+                letters = text.chars().map(String::from).collect();
+                letters.iter().map(String::as_str).collect()
+            }
+            Some(other) if other.truthy() => return fwd("a replacement set Python diagnoses"),
+            _ => Vec::new(),
+        };
+        let delivered = grant.delivered.as_deref().unwrap_or_default();
+        let named: Vec<&str> = of.into_iter().chain(named).collect();
+        if let Some(first) = named.iter().find(|r| !delivered.iter().any(|held| held == *r)) {
+            let Some(shown) = pyjson::repr(first) else {
+                return fwd("a reference whose repr Python words");
+            };
+            return Ok(Some(ladder_value_error(OP, format!(
+                "{shown} was not delivered to this run; a dispatched run proposes successors \
+                 to material it was delivered"))));
+        }
+    }
+    match args.get("because") {
+        Some(Py::Str(because)) if !because.trim_matches(is_py_space).is_empty() => {}
+        _ => return Ok(Some(ladder_value_error(OP, BLANK_REASON.into()))),
+    }
+    let subject = of.unwrap_or(entry);
+    if let Some(answer) = held_or_said(rec, OP, subject)? {
+        return Ok(Some(answer));
+    }
+    let Some(material) = rec.entry(subject)? else {
+        return Ok(None);
+    };
+    let Some(kind) = material.def_name.as_deref() else {
+        return Ok(None);
+    };
+    let Some((_, declared)) = definition(rec, kind)? else {
+        return Ok(None);
+    };
+    let adoptable = matches!(declared.get("knowing").and_then(Py::as_str), Some("that" | "how"))
+        && declared.get("standing_apt") == Some(&Py::Bool(true));
+    if !adoptable {
+        return Ok(Some(ladder_value_error(OP, NOT_ADOPTABLE.into())));
+    }
+    if of.is_none() && stands(rec, entry)? {
+        return Ok(Some(ladder_value_error(OP, "this material already stands".into())));
+    }
+    if of.is_some() && !matches!(args.get("body"), Some(Py::Dict(map)) if !map.is_empty()) {
+        return Ok(Some(ladder_value_error(OP, "a revision needs its whole new body".into())));
+    }
+    if let Some(scope) = args.get("scope") {
+        if !matches!(scope, Py::None | Py::Dict(_)) {
+            return Ok(Some(ladder_value_error(OP, "scope must be an object".into())));
+        }
+    }
+    match args.get("replaces") {
+        None | Some(Py::None) => {}
+        Some(Py::List(items)) => {
+            if !items.iter().all(|item| item.as_str().is_some()) {
+                return Ok(Some(ladder_value_error(OP, REPLACES_SHAPE.into())));
+            }
+            let mut named: Vec<&str> = Vec::new();
+            for reference in items.iter().filter_map(Py::as_str) {
+                if !named.contains(&reference) {
+                    named.push(reference);
+                }
+            }
+            for reference in &named {
+                if let Some(answer) = held_or_said(rec, OP, reference)? {
+                    return Ok(Some(answer));
+                }
+            }
+            if of.is_none() && named.contains(&entry) {
+                return Ok(Some(ladder_value_error(OP, "material cannot replace itself".into())));
+            }
+        }
+        Some(_) => return Ok(Some(ladder_value_error(OP, REPLACES_SHAPE.into()))),
+    }
+    Ok(None)
 }
 
 /// `ladder_writes.request(of=..., body=...)`, for the same deliberately narrow material form as
@@ -596,6 +1289,11 @@ fn revision_adoption(
     let Some(predecessor) = args.get("of").and_then(Py::as_str).filter(|s| !s.is_empty()) else {
         return fwd("a revision target Python diagnoses");
     };
+    if let Some(answer) =
+        adoption_or_revision_diagnosed(rec, grant, args, None, Some(predecessor))?
+    {
+        return Ok(answer);
+    }
     let Some(body @ Py::Dict(_)) = args.get("body") else {
         return fwd("a revision body Python diagnoses");
     };
@@ -624,7 +1322,7 @@ fn revision_adoption(
         ("body", body.clone()),
         ("basis", Py::List(vec![Py::str(predecessor)])),
     ]);
-    let recorded = record_material(rec, grant, &recorded_args, world)?;
+    let recorded = record_material_as(None, rec, grant, &recorded_args, world)?;
     let candidate = recorded
         .body
         .get("entry")
@@ -762,10 +1460,25 @@ fn adoption(
     let proposed = links_from(rec, entry, "proposes-to-supersede")?;
     let replacements = match args.get("replaces") {
         None | Some(Py::None) => {
-            if !proposed.is_empty() {
-                return fwd("an adoption with inferred replacement predecessors");
+            // `proposed_predecessors`: the targets of proposal links nothing supersedes.
+            let mut inferred: Vec<String> = Vec::new();
+            for (link, target) in &proposed {
+                let live = matches!(standing(rec, link)?.get("superseded_by"),
+                    Some(Py::List(by)) if by.is_empty());
+                if !live {
+                    continue;
+                }
+                if target == entry {
+                    return fwd("material proposed to replace itself");
+                }
+                if rec.entry(target)?.is_none() {
+                    return fwd("an unheld replacement predecessor");
+                }
+                if !inferred.iter().any(|seen| seen == target) {
+                    inferred.push(target.clone());
+                }
             }
-            Vec::new()
+            inferred
         }
         Some(Py::List(items)) => {
             let mut named = Vec::new();

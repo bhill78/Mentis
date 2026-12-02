@@ -1,6 +1,6 @@
 //! What a post's object references name now, and a document's words: `conversation/objectref.py`'s
-//! `resolve` and `resolve_post`, and `fluid/objects.py`'s `document_text`. Python's stay for their write
-//! side and for `for_request` until R7 (`docs/rust/routes.md`).
+//! `resolve` and `resolve_post`, and `fluid/objects.py`'s `document_text`; and the engine reads under
+//! `for_request` ([`read_address`]). Python's stay for their write side until R7 (`docs/rust/routes.md`).
 //!
 //! **Each object read is the window's own** ([`Objects`]): one op to an address, each with its own scope,
 //! and no scope held while an engine runs or a file is read. So nothing here parses Markdown, and no
@@ -148,8 +148,20 @@ pub fn read_exact(
     class: ReadClass,
     address: &str,
 ) -> Result<Reached, OpError> {
+    read_address(window, record, class, address, "json")
+}
+
+/// `one_object(corpus, address, fmt)` read for a run (`objectref.for_request`): `json`, or `md` for a
+/// Markdown object's source. The same window op as every other object read.
+pub fn read_address(
+    window: &Window,
+    record: &dyn RecordReader,
+    class: ReadClass,
+    address: &str,
+    format: &str,
+) -> Result<Reached, OpError> {
     let bundle = window.bundle()?;
-    one_object(window, record, class, &bundle, address)
+    one_object_as(window, record, class, &bundle, address, format)
 }
 
 /// `one_object(corpus, address)`.
@@ -160,12 +172,23 @@ fn one_object(
     bundle: &mentis_extract::Bundle,
     address: &str,
 ) -> Result<Reached, OpError> {
+    one_object_as(window, record, class, bundle, address, "json")
+}
+
+fn one_object_as(
+    window: &Window,
+    record: &dyn RecordReader,
+    class: ReadClass,
+    bundle: &mentis_extract::Bundle,
+    address: &str,
+    format: &str,
+) -> Result<Reached, OpError> {
     let op = Objects { window };
     let request = asked(ObjectsArgs {
         bundle: bundle.clone(),
         ask: ObjectsAsk::One {
             address: address.to_owned(),
-            format: "json".to_owned(),
+            format: format.to_owned(),
         },
     });
     let mut read = match crate::run(&op, record, class, &request) {

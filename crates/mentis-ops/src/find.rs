@@ -175,6 +175,53 @@ const GRAM_CANDIDATES: &str = "WITH RECURSIVE superseding(relation) AS ( \
                h.kind <> 'conversation', \
                COALESCE((SELECT seq FROM entry WHERE id = h.ref), h.rowid), h.rowid LIMIT ?2";
 
+/// THE ENTRIES A WITHDRAWN SUPERSESSION RESTORED, for every needle: the index's rows hold each
+/// version's text where its successor put it (`entry_fts_supersede`), so a post whose first edit was
+/// withdrawn (a supersedes link that supersedes a supersedes link) reads as text no row holds. Python
+/// reads every post and finds it; here each such entry is a candidate like any hit, walked to its
+/// root, and the current reading confirms the needle as for every other. Found from the supersedes
+/// links by their Relation (`def_name`, indexed), each withdrawal by its target's id: the cost is the
+/// Brain's supersessions (its edits), never its unrelated Turns, and no row is copied anywhere.
+const RESTORED_CANDIDATES: &str = "WITH RECURSIVE superseding(relation) AS ( \
+       SELECT json_extract(body, '$.relation') FROM entry \
+        WHERE family = 'definition' AND json_extract(body, '$.substrate_role') = 'supersedes' \
+        ORDER BY seq LIMIT 1), \
+     hits(rowid, source, kind, conversation) AS ( \
+       SELECT DISTINCT f.rowid, f.ref, f.kind, f.conversation \
+        FROM superseding s JOIN entry r ON r.def_name = s.relation \
+          AND r.link_relation = s.relation \
+         JOIN entry l ON l.id = r.link_to AND l.link_relation = s.relation \
+         JOIN entry t ON t.id = l.link_to \
+         JOIN entry_fts_trigram f ON f.rowid = t.seq \
+        WHERE f.family = 'entry' \
+          AND f.kind IN ('participant','conversation','topic','contribution')), \
+     line(rowid, source, ref, kind, conversation, depth) AS ( \
+       SELECT rowid, source, source, kind, conversation, 0 FROM hits \
+       UNION ALL \
+       SELECT n.rowid, n.source, l.link_to, n.kind, n.conversation, n.depth + 1 \
+        FROM line n JOIN entry l ON l.link_from = n.ref JOIN superseding s \
+          ON l.link_relation = s.relation WHERE n.depth < 64), \
+     roots(rowid, ref, kind, conversation) AS ( \
+       SELECT n.rowid, n.ref, n.kind, n.conversation FROM line n \
+        WHERE NOT EXISTS (SELECT 1 FROM entry l, superseding s \
+          WHERE l.link_from = n.ref AND l.link_relation = s.relation)) \
+     SELECT h.ref, h.kind, COALESCE(h.conversation, root.conversation), \
+            (SELECT seq FROM entry WHERE id = h.ref), \
+            COALESCE((SELECT seq FROM entry WHERE id = COALESCE(h.conversation, \
+                      root.conversation)), \
+                     CASE WHEN h.kind = 'conversation' THEN \
+                          (SELECT seq FROM entry WHERE id = h.ref) END, \
+                     9223372036854775807) \
+      FROM roots h LEFT JOIN entry_fts_trigram root \
+        ON root.rowid = (SELECT seq FROM entry WHERE id = h.ref) \
+      ORDER BY COALESCE((SELECT seq FROM entry WHERE id = COALESCE(h.conversation, \
+                         root.conversation)), \
+                        CASE WHEN h.kind = 'conversation' THEN \
+                             (SELECT seq FROM entry WHERE id = h.ref) END, \
+                        9223372036854775807), \
+               h.kind <> 'conversation', \
+               COALESCE((SELECT seq FROM entry WHERE id = h.ref), h.rowid), h.rowid LIMIT ?1";
+
 /// Most spellings of a short needle asked for at once; a needle with more is Python's.
 const GRAM_VARIANTS_MOST: usize = 8;
 
@@ -351,6 +398,26 @@ fn indexed_candidates(
             if seen.insert(row.id.clone()) {
                 out.push(row);
             }
+        }
+    }
+    // And what a withdrawn supersession restored, whatever the needle: no index row holds its text.
+    let restored = step(record, class, |scope| {
+        let mut rows = Vec::new();
+        scope.query(RESTORED_CANDIDATES, &[Param::Integer(CAP)], &mut |row| {
+            rows.push(Candidate {
+                id: text(row, 0)?.unwrap_or_default(),
+                kind: text(row, 1)?.unwrap_or_default(),
+                conversation: text(row, 2)?,
+                seq: place(row, 3)?,
+                group: place(row, 4)?,
+            });
+            Ok(Flow::Continue)
+        })?;
+        Ok(rows)
+    })?;
+    for row in restored {
+        if seen.insert(row.id.clone()) {
+            out.push(row);
         }
     }
     Ok(out)

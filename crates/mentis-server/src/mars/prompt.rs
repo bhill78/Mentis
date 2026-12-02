@@ -92,7 +92,9 @@ pub fn compose_with(
         situation.push_str("\n\n---\n");
         situation.push_str(&magnet_context(managed, &authored.managed_opens));
     }
-    // THE POSTS DELEGATED WORK ANSWERS TO, where Python tells them: before its permissions.
+    // THE OBJECTS ITS REQUEST REFERENCES, then THE POSTS DELEGATED WORK ANSWERS TO, where
+    // Python tells them: before its permissions.
+    situation.push_str(&authored.objects);
     situation.push_str(&authored.posts);
     // THE ARTIFACTS IT MAY READ, after them.
     situation.push_str(&authored.offered);
@@ -561,6 +563,7 @@ mod tests {
             resume_detail: None,
             resume_words: None,
             replying: String::new(),
+            objects: String::new(),
             posts: String::new(),
             offered: String::new(),
             restarted: None,

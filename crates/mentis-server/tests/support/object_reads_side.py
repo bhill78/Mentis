@@ -3,6 +3,8 @@
     object_reads_side.py change <brain>    what `agent_reads_side.py change` writes, and what these
                                            routes read: attachments, object references, odd letters
     object_reads_side.py wire <brain>      print every case as JSON, each with Python's answer
+    object_reads_side.py asks <brain>      requests whose asking Turns reference objects, and what a
+                                           run of each is given (`objectref.for_request`)
     object_reads_side.py declare <brain>   declare a source, so a `find` is the source scan's
     object_reads_side.py grow <brain> <n>  a Conversation of n posts, for the search's cost
     object_reads_side.py grow-unrelated <brain> <n>  n unrelated Conversations and Turns
@@ -284,6 +286,41 @@ def change(brain):
         "edited_holder": edited_holder, "deleted_holder": deleted_holder, "many": many,
         "plain_post": plain_post, "later": later, "deleted": deleted,
         "evidence_exp": evidence_exp}), encoding="utf-8")
+
+
+def asks(brain):
+    """Requests whose asking Turns carry object references, recorded on a changed seed, and what
+    a run of each is given: `objectref.for_request`, what `artifacts.available` offers (an object's
+    held artifact among it) and `objectref.context_lines` over both, as dispatch tells them."""
+    from mentis.conversation import objectref
+    world = json.loads((pathlib.Path(brain) / "r5-1-world.json").read_text(encoding="utf-8"))
+    corpus, cv = python_side._open(brain)
+    owner, known = world["owner"], world["known"]
+    parts = corpus.read([world["holder"]])[0]["body"]["parts"]
+    media, edited_away = parts[2], parts[3]
+
+    def ask(turn):
+        return cv.expect(turn, of=owner, kind="result", by=owner,
+                         because="what a run of it is given", conversation=known)
+
+    requests = [
+        ask(world["holder"]),
+        ask(cv.say(known, owner, [{"type": "text", "text": "read this "}, media])),
+        ask(cv.say(known, owner, [world["whole"]])),
+        ask(cv.say(known, owner, [edited_away, {"type": "text", "text": " and"}, media])),
+        ask(world["plain_post"]),
+        ask(world["edited_holder"]),
+        ask(world["deleted_holder"]),
+    ]
+    out = []
+    for request in requests:
+        refs = objectref.for_request(corpus, cv, request)
+        why = artifacts.available(corpus, cv, {"expectation": request, "delivered": []})
+        offered = [w["ref"] for w in why]
+        out.append({"request": request, "refs": refs, "why": why,
+                    "lines": objectref.context_lines(refs, offered)})
+    corpus.close()
+    print(json.dumps(out))
 
 
 def declare(brain):
@@ -746,6 +783,8 @@ def wire(brain):
                  "9", "0", "007", "99999", "٣", "²", "fencedword", "budget", "BUDGET DEADLINE",
                  "owner name", "budget plan", "notes", "budget sheet", "budget view", "anon", "budget b",
                  "budget bad", "formal", "budget x", "no-such-relation",
+                 # a post whose edit was withdrawn reads as text no index row holds
+                 "kept after all", "KEPT", "after all", "never current",
                  "zzz-no-such", "said", "words", " words ", "turn", "x" * 501, "x" * 500, "#" + "x" * 500,
                  *relations[:8], *[p for p in posts[:6]], *conversations[:3], *topics[:2], *others[:10],
                  "ent-000000000000", "opr-000000000000", "adm-000000000000", posts[0].upper(),
@@ -952,7 +991,7 @@ if __name__ == "__main__":
     if what == "letters":
         letters()
     else:
-        {"change": change, "wire": wire, "declare": declare, "grow": grow,
+        {"change": change, "wire": wire, "declare": declare, "grow": grow, "asks": asks,
          "grow-unrelated": grow_unrelated,
          "foundation": foundation,
          "prepared": prepared,
