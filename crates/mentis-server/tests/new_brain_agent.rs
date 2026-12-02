@@ -29,6 +29,16 @@ async fn send(
     path: &str,
     body: Option<&Value>,
 ) -> (u16, Value) {
+    send_with_grant(address, method, path, body, None).await
+}
+
+async fn send_with_grant(
+    address: std::net::SocketAddr,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+    grant: Option<&str>,
+) -> (u16, Value) {
     let body = body.map(Value::to_string).unwrap_or_default();
     let framing = if method == "GET" {
         String::new()
@@ -38,12 +48,15 @@ async fn send(
             body.len()
         )
     };
+    let grant = grant.map_or(String::new(), |token| {
+        format!("X-Mentis-Worker: {token}\r\n")
+    });
     let mut stream = TcpStream::connect(address).await.unwrap();
     stream
         .write_all(
             format!(
                 "{method} {path} HTTP/1.1\r\nHost: {address}\r\nX-Mentis-Client: 1\r\n\
-                 Authorization: Bearer {TOKEN}\r\n{framing}Connection: close\r\n\r\n{body}"
+                 Authorization: Bearer {TOKEN}\r\n{grant}{framing}Connection: close\r\n\r\n{body}"
             )
             .as_bytes(),
         )
@@ -103,6 +116,14 @@ async fn a_brain_made_without_python_takes_an_agent_and_runs_what_it_is_asked() 
     let dist = dir.join("dist");
     std::fs::create_dir_all(&dist).unwrap();
     std::fs::write(dist.join("index.html"), "<index>").unwrap();
+    std::fs::write(
+        dist.join("render-check.js"),
+        "var MentisRenderCheck = {\
+         extractPost: function () { return {objects: []} },\
+         checkRendering: function () { return {blocks: 0, errors: 0, warnings: 0, \
+                                                problems: [], types: [], about: []} }};",
+    )
+    .unwrap();
     let digest: String = Sha256::digest(TOKEN.as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -118,6 +139,8 @@ async fn a_brain_made_without_python_takes_an_agent_and_runs_what_it_is_asked() 
 
     // This integration-test binary contains one test, so its launch setting cannot race another.
     unsafe { std::env::set_var("MENTIS_DISPATCH", "rust") };
+    unsafe { std::env::set_var("MENTIS_RUST_WRITES", mentis_install::runtime::CORE_WRITES) };
+    unsafe { std::env::set_var("MENTIS_TAIL_DIR", &dir) };
     let running = front::start_with(
         Config {
             brain: root.clone(),
@@ -145,6 +168,45 @@ async fn a_brain_made_without_python_takes_an_agent_and_runs_what_it_is_asked() 
     .unwrap();
     let address = running.address;
     let serving = tokio::spawn(running.serve());
+
+    // A standalone installation's exact route table and native-write setting take a fresh Brain
+    // from first session through a keyed worker write without a Python capability host.
+    let (status, session) = send(
+        address,
+        "POST",
+        "/api/worker/session",
+        Some(&json!({"runtime": "codex", "host": "fresh-host"})),
+    )
+    .await;
+    assert_eq!(status, 200, "{session}");
+    assert_eq!(session["alias"], "@Codex-CLI-fresh-host", "{session}");
+    let grant = session["grant"].as_str().unwrap();
+    let contribution = json!({"op": "contribute", "args": {
+        "kind": "observation", "text": "fresh Brain contribution", "op_key": "fresh-1"
+    }});
+    let (status, contributed) = send_with_grant(
+        address,
+        "POST",
+        "/api/worker",
+        Some(&contribution),
+        Some(grant),
+    )
+    .await;
+    assert_eq!(
+        status,
+        200,
+        "{contributed}; trace: {}",
+        std::fs::read_to_string(dir.join("trace.jsonl")).unwrap_or_default()
+    );
+    let (status, ended) = send(
+        address,
+        "POST",
+        "/api/worker/session/end",
+        Some(&json!({"grant": grant})),
+    )
+    .await;
+    assert_eq!(status, 200, "{ended}");
+    assert_eq!(ended["ended"], session["execution"], "{ended}");
 
     let add = format!("/api/conversations/{welcome}/participants");
     let asked = json!({"alias": "@Helper", "author": owner, "op": "add-helper"});

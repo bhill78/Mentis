@@ -2,10 +2,10 @@
 //! hand-started session's grant, issued and renewed as `web._routes` does, in one writer job.
 //!
 //! **What it answers.** A session that asks as its runtime and host's default Participant
-//! (`session_identity.resolve` with no `participant`), where that Participant already exists, is
-//! not the owner, and is bindable (`bindable_problem` says nothing), under a runtime Mentis names or
-//! a label it accepts. A renewal (`continues`) of an execution this record shows that Participant
-//! starting on that runtime and never ending.
+//! (`session_identity.resolve` with no `participant`), creating it on first use exactly as Python
+//! does, is not the owner, and is bindable (`bindable_problem` says nothing), under a runtime Mentis
+//! names or a label it accepts. A renewal (`continues`) of an execution this record shows that
+//! Participant starting on that runtime and never ending.
 //!
 //! **Read from the record inside the job, never from the mirror**: who the Participant is (every
 //! Participant, renamed ones presented), the owner, every one of `bindable_problem`'s reasons and
@@ -20,14 +20,14 @@
 //! took whose job did not commit is given back by the door (`/drop`).
 //!
 //! **Forwarded, decided before anything is written** (the job rolls back): a Participant asked by
-//! name, a default that doesn't exist yet (Python creates it) or that `bindable_problem` might
-//! refuse for any reason (each one Python's to word, the next default `-2` Python's to take), a
+//! name, a default whose former alias must be refused or that `bindable_problem` might refuse for
+//! any reason (each one Python's to word, the next default `-2` Python's to take), a
 //! reserved or unspellable alias, a renewal the record doesn't show, a runtime only MARS might
 //! name, and any text whose whitespace or case Python and Rust might read apart.
 
 use mentis_ops::rules::permitted as rules;
 use mentis_record::pyjson::{self, Py};
-use mentis_record::write::{ActRecord, Txn, WriteError};
+use mentis_record::write::{ActRecord, EntryRecord, Txn, WriteError};
 use mentis_record::{Flow, Param};
 use serde_json::{Map, Value};
 
@@ -542,7 +542,13 @@ fn bindable(rec: &mut Rec<'_, '_>, pid: &str) -> R<()> {
 
 /// `session_identity.resolve(cv, runtime=..., host=..., participant=None)`, where it resolves to
 /// an existing default without walking past it.
-fn resolve(rec: &mut Rec<'_, '_>, alias: &str) -> R<String> {
+fn resolve(
+    rec: &mut Rec<'_, '_>,
+    alias: &str,
+    runtime: &str,
+    host: &str,
+    world: &mut World<'_>,
+) -> R<String> {
     let everyone = participants(rec)?;
     let exact = everyone
         .iter()
@@ -562,7 +568,49 @@ fn resolve(rec: &mut Rec<'_, '_>, alias: &str) -> R<String> {
                 .find(|p| p.alias.to_ascii_lowercase() == lower)
             {
                 Some(p) => p.id.clone(),
-                None => return fwd("a default Participant Python creates"),
+                None => {
+                    // `resolve_participant` refuses a former alias before it creates. Python owns
+                    // the exact refusal words; importantly, Rust must not create a second identity.
+                    if crate::add_participant::former(rec, &everyone, alias)?.is_some() {
+                        return fwd("a former default Participant alias");
+                    }
+                    let Some((version, _)) = crate::turns::definition(rec, "participant")? else {
+                        return fwd("a Brain without the Participant Kind");
+                    };
+                    let pid = (world.new_id)("ent");
+                    let written_by = Some(WRITTEN_BY.to_owned());
+                    let about = format!(
+                        "{ABOUT}: {} CLI · {host}. Created on first use; each session is its own execution.",
+                        runtime_label(runtime)
+                    );
+                    rec.tx.append_entry(&EntryRecord {
+                        id: pid.clone(),
+                        family: "entry".into(),
+                        def_name: Some("participant".into()),
+                        def_version: Some(version),
+                        body: pyjson::dict([("alias", Py::str(alias)), ("about", Py::str(about))]),
+                        attributed_to: "human".into(),
+                        written_by: written_by.clone(),
+                        recorded_at: world.now,
+                        origin: Some("human".into()),
+                        link_from: None,
+                        link_to: None,
+                        link_relation: None,
+                        link_relation_version: None,
+                    })?;
+                    crate::turns::link_at(
+                        rec,
+                        world.now,
+                        world.new_id,
+                        &pid,
+                        &pid,
+                        "establishes",
+                        "created directly",
+                        "human",
+                        &written_by,
+                    )?;
+                    pid
+                }
             }
         }
     };
@@ -614,7 +662,7 @@ fn run(rec: &mut Rec<'_, '_>, asked: &Asked, world: &mut World<'_>) -> R<Answer>
     };
     let host = host_label(&claimed);
     let alias = default_alias(&asked.runtime, &host);
-    let pid = resolve(rec, &alias)?;
+    let pid = resolve(rec, &alias, &asked.runtime, &host, world)?;
     if let Some(c) = &asked.continues {
         renewable(rec, c, &pid, &asked.runtime)?;
     }
