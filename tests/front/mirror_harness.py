@@ -194,7 +194,8 @@ class ServerPython:
     def answering(self) -> bool:
         try:
             return http(self.port, "GET", "/api/server", timeout=2.0)[0] == 200
-        except OSError:
+        except (OSError, Short):
+            # `Short`: no whole answer within the 2 s. A loaded machine is asked again, to the start limit.
             return False
 
     def wait_answering(self) -> None:

@@ -101,10 +101,14 @@ function Front {
         Copy-Item (Join-Path $probeTarget 'release\mentis-server.exe') $probe -Force
         Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
 
+        # The UI build of PY_COMMIT's checkout (tools/r1/common.py), the one PY-ALONE serves, so both sides of a
+        # differential serve the same files. It is gitignored: a re-cloned fixture has none until it is built.
+        $dist = Join-Path $fixtures 'py-3dea184\apps\fluid-web\dist'
+        if (-not (Test-Path (Join-Path $dist 'index.html'))) { throw "no UI build in the R1 fixture: run 'npm ci; npm run build' in $(Split-Path $dist)" }
         # As docs/rust/R1-acceptance.md, row I (line 154): the launcher, attached, with the five placeholders.
         $command = @((Join-Path $target 'release\mentis-launch.exe'), '{brain}', '--port', '{port}', '--workspace', '{ws}',
             '--mars', '{mars}', '--python', (Join-Path $fixtures 'venv\Scripts\python.exe'), '--code', $repo,
-            '--dist', (Join-Path $fixtures 'py-b8e324c\apps\fluid-web\dist'), '--run-dir', '{run}', '--attached')
+            '--dist', $dist, '--run-dir', '{run}', '--attached')
         $env:MENTIS_UNDER_TEST = ConvertTo-Json -Compress -InputObject $command
         $env:MENTIS_R3_FRONT = $probe
         $env:MENTIS_R1_FIXTURES = $fixtures
@@ -118,12 +122,15 @@ function Front {
             Push-Location $ui; try { npm ci --no-audit --no-fund; if ($LASTEXITCODE) { throw 'npm ci failed' } } finally { Pop-Location }
         }
         # test_wrote_nothing.py (row I) is the item the integration gate cannot run on Linux.
-        # Serial (-n 0): tests/parallel_default.py otherwise injects -n 8, but tests/front shares fixed localhost
-        # ports (8851/8852/18852/8854..8859) across modules and copies 4.5 GB brain-copy-master per fixture.
+        # Never tests/parallel_default.py's -n 8: tests/front shares R1's localhost ports and copies
+        # brain-copy-master (about 4.5 GB) per test. Row I runs alone; the broad run uses two workers, each
+        # on its own ports (tests/front/conftest.py).
         & $py -B -m pytest tests/front/test_wrote_nothing.py -n 0 -rA --junitxml (Join-Path $Evidence 'front-wrote-nothing.xml') @base
         if ($LASTEXITCODE) { throw "tests/front/test_wrote_nothing.py exit $LASTEXITCODE" }
         if (Test-Path $tempBase) { Remove-Item -Recurse -Force $tempBase -ErrorAction SilentlyContinue }
-        & $py -B -m pytest tests/front -n 0 -rA --junitxml (Join-Path $Evidence 'front-broad.xml') --deselect tests/front/test_kill.py --deselect tests/front/test_wrote_nothing.py -m "not live" @base
+        # test_fixture_brain_copy.py tests the copy tool, not the product (owner, 2026-12-02); each copy a
+        # test takes is still checked against the manifest.
+        & $py -B -m pytest tests/front -n 2 --dist loadfile -rA --junitxml (Join-Path $Evidence 'front-broad.xml') --deselect tests/front/test_kill.py --deselect tests/front/test_wrote_nothing.py --deselect tests/front/test_fixture_brain_copy.py -m "not live" @base
         if ($LASTEXITCODE) { throw "tests/front exit $LASTEXITCODE" }
     } finally {
         Pop-Location
