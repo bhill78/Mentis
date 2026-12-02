@@ -639,9 +639,6 @@ pub(crate) fn recovered(scope: &mut dyn ReadScope, acts: &[Act]) -> Result<Py, O
     Ok(Py::None)
 }
 
-/// The most replies climbed to find a thread's root.
-const MOST_DEPTH: usize = 512;
-
 /// `_root_of_turn`: the thread `turn` is in, climbing only Turns of `home`; of a cycle, the oldest.
 pub(crate) fn thread_root_of(
     scope: &mut dyn ReadScope,
@@ -649,6 +646,7 @@ pub(crate) fn thread_root_of(
     home: &str,
 ) -> Result<String, OpError> {
     let mut walked = vec![turn.to_owned()];
+    let mut seen: HashSet<String> = HashSet::from([turn.to_owned()]);
     let mut up = turn.to_owned();
     loop {
         let next = reads::links_from(scope, reads::REPLIES_TO, &[up.as_str()])?
@@ -666,7 +664,7 @@ pub(crate) fn thread_root_of(
         {
             return Ok(up);
         }
-        if walked.contains(&next) {
+        if !seen.insert(next.clone()) {
             // A cycle: `climb`'s ring is everything walked, and the oldest of it is the root.
             let ring: Vec<&str> = walked.iter().map(String::as_str).collect();
             let homes = reads::homes_of(scope, &ring)?;
@@ -676,9 +674,6 @@ pub(crate) fn thread_root_of(
                 .min_by_key(|id| (numbers.get(*id).copied().unwrap_or(0), (*id).clone()))
                 .cloned()
                 .ok_or_else(|| python_says("a reply cycle with nothing in it"));
-        }
-        if walked.len() >= MOST_DEPTH {
-            return Err(python_says("a reply chain deeper than 512 Turns"));
         }
         walked.push(next.clone());
         up = next;
