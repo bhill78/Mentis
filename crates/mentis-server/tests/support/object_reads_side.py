@@ -783,6 +783,8 @@ def wire(brain):
                  "9", "0", "007", "99999", "٣", "²", "fencedword", "budget", "BUDGET DEADLINE",
                  "owner name", "budget plan", "notes", "budget sheet", "budget view", "anon", "budget b",
                  "budget bad", "formal", "budget x", "no-such-relation",
+                 # a post whose edit was withdrawn reads as text no index row holds
+                 "kept after all", "KEPT", "after all", "never current",
                  "zzz-no-such", "said", "words", " words ", "turn", "x" * 501, "x" * 500, "#" + "x" * 500,
                  *relations[:8], *[p for p in posts[:6]], *conversations[:3], *topics[:2], *others[:10],
                  "ent-000000000000", "opr-000000000000", "adm-000000000000", posts[0].upper(),
