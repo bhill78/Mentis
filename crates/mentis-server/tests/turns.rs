@@ -3178,6 +3178,12 @@ fn an_outcome_held_short_of_met_or_presenting_work_is_recorded_as_python_records
     step(&cli, close(h("reviewed"), "done", "pe4"));
     step(&cli, close(h("plain_one"), "done", "pe5"));
     step(&cli, close(h("plain_one"), "partial", "pe6"));
+    // The review its Workflow requires, or not, as `review_required` reads the request natively:
+    // held where it is not itself review work, met where it is (by its words read whole, by a
+    // `review_of` that isn't an id, never by a Persona a later delegation replaced).
+    for (k, key) in [("rr_build", "rr1"), ("rr_parts", "rr2"), ("rr_review_of", "rr3"), ("rr_last", "rr4")] {
+        step(&cli, close(h(k), "done", key));
+    }
     // Presented for approval: asked on the outcome's post, and the claim held on it.
     let question = || {
         let mut q = one_choice("x");
@@ -3224,6 +3230,11 @@ fn an_outcome_held_short_of_met_or_presenting_work_is_recorded_as_python_records
     let at = |key: &str| {
         steps.iter().position(|s| s["args"]["op_key"] == json!(key)).unwrap()
     };
+    for (key, held) in [("rr1", true), ("rr2", false), ("rr3", false), ("rr4", true)] {
+        let said = &rust_says[at(key)];
+        let reasons = said["body"]["reconciled"]["reasons"].as_array().cloned().unwrap_or_default();
+        assert_eq!(reasons.contains(&json!("review required")), held, "{key}: {said}");
+    }
     let asked_on = &rust_says[at("ap1")]["body"]["claim"];
     assert!(asked_on.is_string(), "{}", rust_says[at("ap1")]);
     let (form, questions) = {
