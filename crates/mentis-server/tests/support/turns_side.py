@@ -809,7 +809,7 @@ def _fills(cv, c1, c2, owner, coach, builder):
 MAGNET = "mag-a1c7e2f09b3d4e68"
 
 
-def seed_managed(root, unedited=False):
+def seed_managed(root, unedited=False, raising_intake=False):
     """Requests Fluid routed into a Magnet's Conversation, as `message_context.accepted` reads
     them: intake left each unassigned, and its frozen context holds, or fails one of the checks.
     The Brain's identity is of the folder served, so both sides answer on this one."""
@@ -1171,6 +1171,26 @@ def seed_managed(root, unedited=False):
                                 turn=turn, execution="E-bad_u", runtime="claude", caused_by=bad)
         out["bad_u"] = {"exp": bad, "run": started, "exe": "E-bad_u", "conversation": m2}
         routed(turn, parts, m2, **raising["r_unreadable"])
+    if raising_intake:
+        # Requests intake left unassigned whose Magnet definition Python raises on past
+        # `accepted`: a saved question of a Magnet whose definition names another id
+        # (`Unreadable`) and a collected record of no Magnet id (`fluid.BadRequest`). Alone,
+        # `resume_intake` raises inside the request's transaction; `"all"` raises out of
+        # `resumable_intake`, before any request is resumed.
+        from mentis.magnet import _path as definition_path
+        unreadable = "mag-unreadable0"
+        where = definition_path(root, unreadable)
+        where.parent.mkdir(parents=True, exist_ok=True)
+        where.write_text(json.dumps({"id": MAGNET, "conversation": m1, "schema_version": 1}),
+                         encoding="utf-8")
+        unassigned("u_unreadable", "a saved question (unreadable)",
+                   perspective={"id": "top-none", "question_ref": "adm-none",
+                                "question_digest": "0" * 64},
+                   change=lambda c: c.update(magnet=unreadable))
+        unassigned("u_notamagnet", "a collected record (no Magnet)",
+                   references=[{"kind": "collected_item", "ref": "row-1",
+                                "version": "adm-000000000000", "digest": "0" * 64}],
+                   change=lambda c: c.update(magnet="not a magnet"))
     print(json.dumps(out))
     corpus.close()
 
@@ -1254,6 +1274,7 @@ def rules(root, claims_file):
 if __name__ == "__main__":
     {"seed": lambda: seed(sys.argv[2], disputed=sys.argv[3:] == ["disputed"],
                           closing=sys.argv[3:] == ["closing"]),
-     "seed-managed": lambda: seed_managed(sys.argv[2], sys.argv[3:] == ["unedited"]),
+     "seed-managed": lambda: seed_managed(sys.argv[2], sys.argv[3:] in (["unedited"], ["raising"]),
+                                          sys.argv[3:] == ["raising"]),
      "run": lambda: run(sys.argv[2], sys.argv[3]),
      "rules": lambda: rules(sys.argv[2], sys.argv[3])}[sys.argv[1]]()

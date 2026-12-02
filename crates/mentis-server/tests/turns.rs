@@ -4534,6 +4534,111 @@ fn the_rust_door_sweeps_managed_requests_as_python_s_door_does() {
     }
 }
 
+/// Requests intake left unassigned whose Magnet definition Python raises on past
+/// `message_context.accepted` (not `Refused`): alone, `resume_intake` raises inside the request's
+/// own transaction; `"all"` raises out of `resumable_intake` before anything is resumed. Either
+/// way the route answers 400 `{error: str(exc), kind: <class>}` and nothing is written, keyed or
+/// not, as Python's door does, byte for byte and row for row.
+#[test]
+fn the_rust_door_answers_what_resume_intake_raises_as_python_s_door_does() {
+    let work = scratch("managed-raising").join("work");
+    let made = python()
+        .arg("-c")
+        .arg("import sys
+from mentis.api import create_corpus
+create_corpus(sys.argv[1]).close()")
+        .arg(&work)
+        .output()
+        .unwrap();
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let ids: Value = serde_json::from_str(&side(&[
+        "seed-managed",
+        work.to_str().unwrap(),
+        "raising",
+    ]))
+    .unwrap();
+    let base = work.with_file_name("seeded");
+    copy(&work, &base);
+    let r = &ids["coord"];
+    let coordinating = json!({"participant": ids["coach"], "instance": r["exe"],
+        "runtime": "claude", "scope": "organising", "operations": ["coordinate"],
+        "expectation": r["exp"], "conversation": r["conversation"], "run": r["run"],
+        "delivered": []});
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let asked: Vec<(String, Option<&str>)> = vec![
+        (s("u_unreadable"), Some("r1")),
+        (s("u_unreadable"), None),
+        (s("u_notamagnet"), Some("r2")),
+        (s("u_notamagnet"), None),
+        ("all".into(), Some("r3")),
+        ("all".into(), None),
+        // Alone, one that may be carried still is.
+        (s("plain"), Some("r4")),
+    ];
+    let steps: Vec<Value> = asked
+        .iter()
+        .enumerate()
+        .map(|(n, (which, key))| {
+            let mut args = json!({"expectation": which});
+            if let Some(key) = key {
+                args["op_key"] = json!(key);
+            }
+            json!({"grant": coordinating, "op": "resume_intake", "args": args,
+                   "at": T0 + n as f64,
+                   "ids": (0..80).map(|i| format!("id-{n:04}-{i:02}")).collect::<Vec<_>>()})
+        })
+        .collect();
+    let file = base.with_file_name("steps.json");
+    std::fs::write(&file, Value::from(steps.clone()).to_string()).unwrap();
+    let python_says: Vec<Value> = serde_json::from_str(&side(&[
+        "run",
+        work.to_str().unwrap(),
+        file.to_str().unwrap(),
+    ]))
+    .unwrap();
+    let python_rows = rows(&work);
+    std::fs::remove_dir_all(&work).unwrap();
+    copy(&base, &work);
+    let w = window(&work);
+    let (writer, task) = Writer::open(&work, WriterConfig::default()).unwrap();
+    let rust_says: Vec<Value> = steps.iter().map(|s| rust_answer(&writer, &w, s)).collect();
+    drop(writer);
+    task.join();
+    for (i, (p, r)) in python_says.iter().zip(&rust_says).enumerate() {
+        println!("step {i}: {p}");
+        assert_eq!(p, r, "step {i}: {}", steps[i]);
+    }
+    let unreadable = "the Magnet definition mag-unreadable0 is not one:                       definition mag-unreadable0: 'sources' is missing";
+    for i in [0, 1, 4, 5] {
+        assert_eq!(
+            rust_says[i],
+            json!({"status": 400, "body": {"error": unreadable, "kind": "Unreadable"}}),
+            "step {i}"
+        );
+    }
+    for i in [2, 3] {
+        assert_eq!(
+            rust_says[i],
+            json!({"status": 400, "body": {"error": "that is not a Magnet id",
+                                           "kind": "BadRequest"}}),
+            "step {i}"
+        );
+    }
+    assert_eq!(rust_says[6]["body"]["resumed"], json!(true), "{}", rust_says[6]);
+    let rust_rows = rows(&work);
+    for (table, p) in &python_rows {
+        let r = &rust_rows[table];
+        assert_eq!(p.len(), r.len(), "the same number of {table} rows");
+        for (p, r) in p.iter().zip(r) {
+            assert_eq!(p, r, "one {table} row, column for column");
+        }
+    }
+}
+
 /// `resume_intake` leaves to Python what it does not read, with nothing written: a name that
 /// isn't text, and a run the authority in force does not admit.
 #[test]
