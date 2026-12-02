@@ -714,10 +714,10 @@ fn resolve_reflog(refs: &Refs, s: &mut Store, name: &str, index: usize) -> Resul
             }
             return Ok(oid);
         }
-        if index == 0 {
-            if let Ok(Some(oid)) = refs.resolve(full, 0) {
-                return Ok(oid);
-            }
+        if index == 0
+            && let Ok(Some(oid)) = refs.resolve(full, 0)
+        {
+            return Ok(oid);
         }
     }
     Err(RevErr::NotFound)
