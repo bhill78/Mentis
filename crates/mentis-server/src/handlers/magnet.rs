@@ -97,6 +97,14 @@ fn answer(context: &Context, ask: &Ask) -> Reply {
         }
     };
 
+    // `mentis.magnet.read`'s own check, the one native check: a file Python calls Unreadable (or
+    // only Python can read) is Python's to answer, never read here by a looser one.
+    if !matches!(
+        crate::magnet_scope::read_definition(context.window.root(), id),
+        crate::magnet_scope::Definition::Config(_)
+    ) {
+        return Reply::NotOwned;
+    }
     let mode = match query.first("mode").unwrap_or("summary") {
         "summary" => MagnetMode::Summary,
         "page" => {
@@ -256,8 +264,14 @@ mod tests {
         })
     }
 
-    const GOOD: &str = r#"{"id":"mag-a","schema_version":1,"selection":{},
-        "sources":[{"kind":"conversation","conversation":"ent-1"}]}"#;
+    const GOOD: &str = r#"{"id":"mag-a","schema_version":1,
+        "activation":{"mode":"manual"},"collection":{"mode":"one-time"},
+        "conversation":"ent-b4a0d1538cad","identity":{"name":"Test"},
+        "notifications":{"changes":false,"failures":false,"newItems":false},
+        "presentation":{"renderer":"disc"},"processing":{"operations":[{"op":"extract"}]},
+        "selection":{"informationTypes":["post"]},
+        "sources":[{"kind":"conversation","conversation":"ent-1"}],
+        "synthesis":{"mode":"manual"}}"#;
 
     fn says(reply: Reply) -> (u16, String) {
         match reply {
@@ -279,6 +293,35 @@ mod tests {
         let twice = GOOD.replace(once, &format!("{once},{once}"));
         let repeated = brain("repeated", "mag-a", &twice);
         assert_eq!(asking(&repeated, "mag-a", ""), Reply::NotOwned);
+    }
+
+    /// F5: a file `mentis.magnet.read` calls Unreadable is Python's to answer, even where a
+    /// looser reading would have taken it; and every real TEST definition is read (Busy comes
+    /// of the full class, after the definition).
+    #[test]
+    fn the_one_native_check_decides_what_is_read() {
+        let schema_bad = GOOD.replace(r#""renderer":"disc""#, r#""renderer":42"#);
+        assert_ne!(schema_bad, GOOD);
+        let root = brain("schema-bad", "mag-a", &schema_bad);
+        assert_eq!(asking(&root, "mag-a", ""), Reply::NotOwned);
+        let named = GOOD.replace(r#""id":"mag-a""#, r#""id":"mag-b""#);
+        let root = brain("names-another", "mag-a", &named);
+        assert_eq!(asking(&root, "mag-a", ""), Reply::NotOwned);
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../mentis-ops/tests/fixtures/test-brain-magnets");
+        let mut seen = 0;
+        for entry in std::fs::read_dir(fixtures).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let id = path.file_stem().unwrap().to_str().unwrap().to_owned();
+            let raw = std::fs::read_to_string(&path).unwrap();
+            let root = brain(&format!("fixture-{id}"), &id, &raw);
+            assert_eq!(asking(&root, &id, ""), Reply::Busy, "{id}");
+            seen += 1;
+        }
+        assert_eq!(seen, 12);
     }
 
     #[test]
