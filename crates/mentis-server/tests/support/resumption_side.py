@@ -272,6 +272,7 @@ def seed(root, raising=False):
         req = cv.expect(t, of=coach, kind="result", by=owner)
         got = cv.attach_follow_up(req, out[key], by=coach)
         out[key + "_fu"] = got["attached"]
+        out[key + "_fu_turn"] = t
 
     child(work("told"), "told_c", how="running")
     follow_up("told")
@@ -478,6 +479,17 @@ def seed(root, raising=False):
         cv.record_act(actor=owner, act=MC.ROUTED, conversation=c1, turn=out["raising_turn"],
                       detail={"own": ["magnet", "magnet-x"], "managed_context_version": 1,
                               "managed_context": {"changed": True}})
+        # A helper armed by a run that was still going when the owner's follow-up came, so the
+        # follow-up waits for it; that run then ended, and the follow-up's request is managed
+        # work whose frozen context changed. The report's claim resumes the work telling the
+        # follow-up, and `resume_dispatch` raises reading its words.
+        armed("report_raising", ended=False)
+        follow_up("report_raising")
+        end(out["report_raising_run"], coach, "E-report_raising")
+        cv.record_act(actor=owner, act=MC.ROUTED, conversation=c1,
+                      turn=out["report_raising_fu_turn"],
+                      detail={"own": ["magnet", "magnet-x"], "managed_context_version": 1,
+                              "managed_context": {"changed": True}})
 
     corpus.close()
     print(json.dumps(out, default=str))
@@ -584,6 +596,22 @@ def run(root, steps_file):
             from mentis.operational import completion
             completion.reconcile_held_by(cv, s["expectation"])
             out.append({"asked": True})
+        elif s["op"] == "report_raising":
+            # `report` as the route runs it, but for the start: `_resume` reads
+            # `resume_dispatch`, and what it raises leaves the route after the report's commit,
+            # answered by `_api`'s POST branch (400 `{error, kind}`).
+            from mentis.operational import detached
+            stub, real = dispatch._resume, dispatch.resume_dispatch
+            dispatch._resume = lambda st_, parent, act, start=None: real(st_.cv, parent, act)
+            try:
+                out.append({"status": 200, "body": detached.report(st, s["operation"], s["body"])})
+            except PermissionError as exc:
+                out.append({"status": 403,
+                            "body": {"error": str(exc), "kind": "PermissionError"}})
+            except Exception as exc:                              # noqa: BLE001
+                out.append({"status": 400, "body": {"error": str(exc), "kind": type(exc).__name__}})
+            finally:
+                dispatch._resume = stub
         elif s["op"] == "report":
             from mentis.operational import detached
             try:

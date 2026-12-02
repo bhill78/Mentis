@@ -344,6 +344,22 @@ fn reported(
         ("expectation", Py::str(&parent)),
     ]);
     let resumed = crate::resumption::claim(rec, &parent, event, world.now, &mut *world.new_id)?;
+    // Python commits the report and the claim, then `_resume` reads the words of each request
+    // `resume_dispatch` tells (`request_words`): a managed one that may not be carried raises out
+    // of the route after the commit, so the report and the claim stand, no run starts, and the
+    // POST answers the raise 400 `{error, kind}` (no refusal of `accepted` says the Conversation
+    // is not writable, so never the 409 of one that does).
+    if let Some(act) = resumed.as_deref()
+        && let Some(raised) = crate::resumption::resume_raised(rec, &parent, act)?
+    {
+        return Ok(Answer {
+            status: 400,
+            body: pyjson::dict([
+                ("error", Py::str(raised.error)),
+                ("kind", Py::str(raised.kind)),
+            ]),
+        });
+    }
     *dispatch = resumed.as_ref().map(|act| Dispatch {
         expectation: parent.clone(),
         resumed_from: Some(act.clone()),
