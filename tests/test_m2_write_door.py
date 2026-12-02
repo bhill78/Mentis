@@ -21,10 +21,12 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sqlite3
 import statistics
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -373,8 +375,15 @@ WRITER = r"""
 import json, os, sys, time
 sys.path.insert(0, sys.argv[1])
 from mentis.spine.store import Store
-root, tag, secs = sys.argv[2], sys.argv[3], float(sys.argv[4])
+root, tag, secs, gate = sys.argv[2], sys.argv[3], float(sys.argv[4]), sys.argv[5]
 s = Store(root, access="write")
+# A common start: every writer is open before any writes, so each one's window is the same window.
+open(os.path.join(gate, "ready-" + tag), "w").close()
+waited = time.monotonic() + 300
+while not os.path.exists(os.path.join(gate, "go")):
+    if time.monotonic() > waited:
+        sys.exit("no start signal")
+    time.sleep(0.001)
 lat, n, errors = [], 0, 0
 until = time.monotonic() + secs
 while time.monotonic() < until:
@@ -399,11 +408,25 @@ print(json.dumps({"commits": len(lat), "errors": errors, "lat": lat}))
 
 
 def _run_writers(root, n, secs, env):
+    """`n` writer processes for `secs` each, from one common start. Without it each writer's window
+    began when its own interpreter had started, so on Windows (slow process start) the first and the
+    last ran partly alone and their larger shares read as unfairness of the door (RC 63747944)."""
+    gate = Path(tempfile.mkdtemp(prefix="m2-gate-"))
     procs = [subprocess.Popen([sys.executable, "-c", WRITER, str(REPO), str(root),
-                               f"{(n << 4) + p:02x}", str(secs)],
+                               f"{(n << 4) + p:02x}", str(secs), str(gate)],
                               env={**os.environ, **env}, stdout=subprocess.PIPE, text=True)
              for p in range(n)]
-    return [json.loads(p.communicate()[0]) for p in procs]
+    try:
+        until = time.monotonic() + 300
+        while len(list(gate.glob("ready-*"))) < n:
+            assert all(p.poll() is None for p in procs), "a writer ended before the start"
+            assert time.monotonic() < until, "the writers never all opened"
+            time.sleep(0.01)
+    finally:
+        (gate / "go").touch()
+    out = [json.loads(p.communicate()[0]) for p in procs]
+    shutil.rmtree(gate, ignore_errors=True)
+    return out
 
 
 def _summary(out):
