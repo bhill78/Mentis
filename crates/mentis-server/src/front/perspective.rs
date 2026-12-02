@@ -28,7 +28,7 @@ const DEFINITION: &str = "SELECT def_version FROM entry WHERE family = 'definiti
 const NODE_KIND: &str = "SELECT def_name FROM entry WHERE id = ?1";
 const TOPIC_HOME: &str = "SELECT link_to FROM entry INDEXED BY idx_entry_link_from \
     WHERE link_from = ?1 AND link_relation = 'topic-of' ORDER BY seq LIMIT 1";
-const LAST_EVENT: &str = "SELECT seq,turn,detail FROM operational \
+pub(crate) const LAST_EVENT: &str = "SELECT seq,turn,detail FROM operational \
     INDEXED BY idx_operational_conversation WHERE conversation=?1 AND act='magnet-perspective-event' \
     AND json_extract(detail,'$.magnet')=?2 AND json_extract(detail,'$.perspective') IS ?3 \
     AND json_extract(detail,'$.event')=?4 ORDER BY seq DESC LIMIT 1";

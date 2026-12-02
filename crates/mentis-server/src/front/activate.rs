@@ -471,7 +471,9 @@ fn text_col(row: &dyn mentis_record::Row, at: usize) -> Option<String> {
 /// named Magnet Conversation, and unavailable web sources beside a readable Conversation. Anything
 /// outside this fully checked shape goes through Python's preflight unchanged; accepting less is
 /// safe, accepting a definition Rust has not checked is not.
-fn native_definition(asked: &str, raw: &str) -> Option<(Py, Py, Py, MagnetDefinition)> {
+/// `checked(asked, json.loads(raw))` where this can be sure Python accepts it (the fully checked
+/// first slice); `None` for anything else, which only Python reads.
+pub(crate) fn native_definition(asked: &str, raw: &str) -> Option<(Py, Py, Py, MagnetDefinition)> {
     let value: Json = serde_json::from_str(raw).ok()?;
     let object = value.as_object()?;
     const TOP: &[&str] = &[

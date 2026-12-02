@@ -4154,6 +4154,14 @@ fn the_rust_door_accepts_managed_requests_as_python_s_door_does() {
         ("edited", "authored-revision-changed"),
         ("deleted", "authored-revision-changed"),
         ("edited_deleted", "authored-revision-changed"),
+        ("retired", "stale-perspective"),
+        ("q_reretired", "stale-perspective"),
+        ("q_changed", "stale-perspective"),
+        ("q_elsewhere", "stale-perspective"),
+        ("q_unasked", "stale-perspective"),
+        ("q_lost", "unavailable-reference"),
+        ("no_definition", "missing-magnet"),
+        ("bad_magnet", "invalid-magnet"),
     ];
     // Each alone: refused in Python's words, the refusal audited; asked again, audited again; its
     // resend is the first answer. Then two accepted ones, each alone.
@@ -4163,7 +4171,7 @@ fn the_rust_door_accepts_managed_requests_as_python_s_door_does() {
         .collect();
     asked.push(("stale_post", "m-again".into()));
     asked.push(("stale_post", "m-stale_post".into()));
-    for key in ["plain", "referring"] {
+    for key in ["plain", "referring", "asking", "q_resumed"] {
         asked.push((key, format!("m-{key}")));
     }
     let mut steps: Vec<Value> = asked
@@ -4203,6 +4211,9 @@ fn the_rust_door_accepts_managed_requests_as_python_s_door_does() {
     ] {
         steps.push(numbered(steps.len() + 1, &run("bad_req", &["respond"]), "attach_follow_up", args));
     }
+    // Then everything left, `"all"`: those that may be carried are; the rest are left out.
+    steps.push(numbered(steps.len() + 1, &coordinating, "resume_intake",
+        resume("all", "m-all".into())));
     let file = base.with_file_name("steps.json");
     std::fs::write(&file, Value::from(steps.clone()).to_string()).unwrap();
     let python_says: Vec<Value> = serde_json::from_str(&side(&[
@@ -4226,7 +4237,7 @@ fn the_rust_door_accepts_managed_requests_as_python_s_door_does() {
     for (i, (key, code)) in refused.iter().enumerate() {
         assert_eq!(rust_says[i]["body"]["code"], json!(code), "{key}: {}", rust_says[i]);
     }
-    for key in ["m-plain", "m-referring"] {
+    for key in ["m-plain", "m-referring", "m-asking", "m-q_resumed"] {
         let at = steps
             .iter()
             .position(|s| s["args"]["op_key"] == json!(key))
@@ -4235,7 +4246,7 @@ fn the_rust_door_accepts_managed_requests_as_python_s_door_does() {
     }
     let shown = &rust_says[first_raising - 1]["body"]["follow_ups"][0]["words"];
     assert_eq!(shown, &json!("and stop after the first step"));
-    for said in &rust_says[first_raising..] {
+    for said in &rust_says[first_raising..steps.len() - 1] {
         assert_eq!(
             said,
             &json!({"status": 400, "body": {
@@ -4250,19 +4261,6 @@ fn the_rust_door_accepts_managed_requests_as_python_s_door_does() {
             assert_eq!(p, r, "one {table} row, column for column");
         }
     }
-    // What is left: a saved question forwards, alone and among `"all"`, nothing written.
-    let before = rows(&work);
-    let (writer, task) = Writer::open(&work, WriterConfig::default()).unwrap();
-    let left = [s("asking"), s("retired"), "all".to_owned()];
-    for (n, which) in left.iter().enumerate() {
-        let step = numbered(900 + n, &coordinating, "resume_intake", resume(which, format!("f{n}")));
-        let got = rust_answer(&writer, &w, &step);
-        assert!(got.get("forwarded").is_some(), "{which} forwards: {got}");
-        println!("forwarded {which}: {}", got["forwarded"]);
-    }
-    drop(writer);
-    task.join();
-    assert_eq!(rows(&work), before, "nothing written");
 }
 
 /// `"all"` among managed requests: those that may be carried are, historic and accented ones

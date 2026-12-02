@@ -2,9 +2,11 @@
 //! carried, as the agent door asks it before it hands that request on or words it.
 //!
 //! `mars::managed` re-reads the same snapshot at the send boundary and answers in its own words;
-//! this answers in Python's. Whatever it cannot word exactly (a selected saved question, which
-//! is read with the Magnet's definition; a collected-record reference; deleted material a reference
-//! or handover names; numbers Python's canonical form refuses) forwards, before anything is written.
+//! this answers in Python's. A selected saved question is read as `_selections` reads it, the
+//! Magnet's own Conversation from its definition where Python certainly accepts that definition.
+//! Whatever it cannot word exactly (a definition only Python checks; a collected-record reference;
+//! deleted material a reference or handover names; numbers Python's canonical form refuses)
+//! forwards, before anything is written.
 //! An asking post edited or deleted since it was accepted is refused in Python's words, naming the
 //! version the line now reads as (`versions.lineage`).
 
@@ -547,7 +549,11 @@ fn check(
     let parts = authored;
     let selector = get("selector");
     gate(&selector)?;
-    selections(rec, conversation, &selector, expectation)?;
+    // `context["magnet"]`, read as `_selections` is called.
+    let Some(magnet) = context.get("magnet") else {
+        return forward("a managed context naming no Magnet");
+    };
+    selections(rec, magnet, conversation, &selector, expectation)?;
     if let Some(handover) = context.get("input_handover").filter(|h| h.truthy()) {
         let Some(post) = handover.get("post").and_then(Py::as_str) else {
             return forward("an input handover naming no post");
@@ -579,13 +585,15 @@ fn check(
     Ok(())
 }
 
-/// `_artifact(..)`: the artifact held at exactly this digest and reachable in this Conversation.
+/// `_artifact(..)`: the artifact held at exactly this digest and, unless the owner selected it
+/// intentionally, reachable in this Conversation.
 fn artifact(
     rec: &mut Rec<'_, '_>,
     named: &str,
     expected: &str,
     conversation: Option<&str>,
     reader: Option<&str>,
+    intentional: bool,
 ) -> Check {
     if !rec.held_exact(named, Some(expected))? || crate::artifacts::deleted_from(rec, named)? {
         return Err(refuse(
@@ -595,15 +603,185 @@ fn artifact(
             Vec::new(),
         ));
     }
+    if intentional {
+        return Ok(());
+    }
     if let Err(why) = in_conversation(rec, conversation, named, reader)? {
         return Err(refuse("restricted-reference", &why, 403, Vec::new()));
     }
     Ok(())
 }
 
+/// `perspectives.refuse(code, words)`: Python's Perspective refusal, which names no status.
+fn refuse_perspective(code: &str, words: &str) -> No {
+    No::Refused(
+        pyjson::dict([
+            ("refused", Py::Bool(true)),
+            ("code", Py::str(code)),
+            ("error", Py::str(words)),
+        ]),
+        words.to_owned(),
+    )
+}
+
+/// `perspectives.home(st, mid)`: the Magnet's own Conversation, from its definition.
+fn magnet_home(rec: &mut Rec<'_, '_>, magnet: &Py) -> Result<String, No> {
+    let Some(mid) = magnet.as_str().filter(|mid| {
+        mid.len() > 4
+            && mid.len() <= 64
+            && mid.starts_with("mag-")
+            && mid[4..]
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    }) else {
+        return Err(refuse_perspective("invalid-magnet", "that is not a Magnet id"));
+    };
+    let path = rec
+        .root
+        .join("presentation")
+        .join("magnets")
+        .join(format!("{mid}.json"));
+    let raw = match std::fs::read(&path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(refuse_perspective(
+                "missing-magnet",
+                "this Magnet has no definition",
+            ));
+        }
+        Err(_) => return forward("a Magnet definition this can't read"),
+    };
+    // Only a definition Python certainly accepts is read here; `magnet.read` raises on the rest.
+    let Some(raw) = (raw.len() <= crate::front::activate::DEFINITION_MOST)
+        .then(|| String::from_utf8(raw).ok())
+        .flatten()
+        .filter(|raw| crate::front::activate::native_definition(mid, raw).is_some())
+    else {
+        return forward("a Magnet definition only Python checks");
+    };
+    let conversation = pyjson::loads(&raw)
+        .and_then(|v| v.get("conversation").and_then(Py::as_str).map(str::to_owned))
+        .filter(|c| !c.is_empty());
+    let required = || {
+        refuse_perspective(
+            "conversation-required",
+            "Open the Magnet's own Conversation before creating a Perspective",
+        )
+    };
+    let Some(conversation) = conversation else {
+        return Err(required());
+    };
+    // `cv._is_kind(cid, "conversation")`.
+    let is_conversation = rec.entry(&conversation)?.is_some_and(|e| {
+        e.family.as_deref() == Some("entry") && e.def_name.as_deref() == Some("conversation")
+    });
+    if !is_conversation {
+        return Err(required());
+    }
+    Ok(conversation)
+}
+
+/// `perspectives._last(st, mid, topic, event)`: the newest such event's seq and detail.
+fn last_event(
+    rec: &mut Rec<'_, '_>,
+    home: &str,
+    mid: &str,
+    topic: &str,
+    event: &str,
+) -> R<Option<(i64, Py)>> {
+    let mut found = None;
+    let mut odd = false;
+    rec.tx.query(
+        crate::front::perspective::LAST_EVENT,
+        &[
+            mentis_record::Param::Text(home),
+            mentis_record::Param::Text(mid),
+            mentis_record::Param::Text(topic),
+            mentis_record::Param::Text(event),
+        ],
+        &mut |row| {
+            let seq = row.value(0)?.integer().unwrap_or(0);
+            match row.value(2)?.text().and_then(pyjson::loads) {
+                Some(detail) if detail.is_dict() => found = Some((seq, detail)),
+                _ => odd = true,
+            }
+            Ok(Flow::Stop)
+        },
+    )?;
+    if odd {
+        return fwd("a Perspective event whose detail isn't an object");
+    }
+    Ok(found)
+}
+
+/// The saved question `_selections` reads: the Perspective's latest events in the Magnet's own
+/// Conversation, still live, its question snapshot exactly as selected, and that artifact held.
+fn saved_question(
+    rec: &mut Rec<'_, '_>,
+    magnet: &Py,
+    conversation: Option<&str>,
+    perspective: &Py,
+    expectation: Option<&str>,
+) -> Check {
+    let Some(topic) = perspective.get("id") else {
+        return forward("a selected saved question naming no id");
+    };
+    let home = magnet_home(rec, magnet)?;
+    let (Some(mid), Some(topic)) = (magnet.as_str(), topic.as_str()) else {
+        return forward("a selected saved question whose id isn't text");
+    };
+    let created = last_event(rec, &home, mid, topic, "created")?;
+    let question = last_event(rec, &home, mid, topic, "question")?;
+    let life = last_event(rec, &home, mid, topic, "retired")?;
+    let resumed = last_event(rec, &home, mid, topic, "resumed")?;
+    let stale = || {
+        refuse(
+            "stale-perspective",
+            "this saved question changed or is unavailable",
+            409,
+            Vec::new(),
+        )
+    };
+    if created.is_none() || rec.first_link_from(topic, "topic-of")?.as_deref() != conversation {
+        return Err(stale());
+    }
+    let Some((_, question)) = question else {
+        return Err(stale());
+    };
+    if let Some((retired, _)) = life
+        && resumed.is_none_or(|(resumed, _)| retired > resumed)
+    {
+        return Err(stale());
+    }
+    let (Some(snapshot), Some(wanted_ref)) =
+        (question.get("snapshot"), perspective.get("question_ref"))
+    else {
+        return forward("a saved question missing a member Python indexes");
+    };
+    let Some(snapshot_ref) = snapshot.get("ref") else {
+        return forward("a question snapshot missing a member Python indexes");
+    };
+    if !same(snapshot_ref, wanted_ref) {
+        return Err(stale());
+    }
+    let (Some(snapshot_digest), Some(wanted_digest)) =
+        (snapshot.get("digest"), perspective.get("question_digest"))
+    else {
+        return forward("a saved question digest Python indexes and the record lacks");
+    };
+    if !same(snapshot_digest, wanted_digest) {
+        return Err(stale());
+    }
+    let (Some(named), Some(wanted)) = (wanted_ref.as_str(), wanted_digest.as_str()) else {
+        return forward("a saved question's artifact named by something other than text");
+    };
+    artifact(rec, named, wanted, conversation, expectation, true)
+}
+
 /// `_selections(cv, magnet, conversation, selected, expectation=..)`, for what it refuses.
 fn selections(
     rec: &mut Rec<'_, '_>,
+    magnet: &Py,
     conversation: Option<&str>,
     selected: &Py,
     expectation: Option<&str>,
@@ -614,7 +792,10 @@ fn selections(
         return forward("a selector missing its members");
     };
     if !matches!(perspective, Py::None) {
-        return forward("a selected saved question, read with the Magnet's definition");
+        if !perspective.is_dict() {
+            return forward("a selected saved question that isn't an object");
+        }
+        saved_question(rec, magnet, conversation, perspective, expectation)?;
     }
     let Some(references) = references.as_list() else {
         return forward("selected references that aren't a list");
@@ -668,7 +849,7 @@ fn selections(
                     ));
                 }
             }
-            "artifact" => artifact(rec, named, wanted, conversation, expectation)?,
+            "artifact" => artifact(rec, named, wanted, conversation, expectation, false)?,
             _ => return forward("a selected collected record, whose membership Python reads"),
         }
     }

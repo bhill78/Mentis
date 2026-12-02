@@ -915,24 +915,54 @@ def seed_managed(root, unedited=False):
         {"kind": "artifact", "ref": other, "version": None, "digest": other_digest}])
     unassigned("wrong_digest", "bytes that changed",
                references=[{**held_ref, "digest": "0" * 64}])
-    saved = []
-    for name, retired in (() if unedited else
-                          (("A saved question", False), ("A retired question", True))):
-        t = cv.open_topic(m1, name, attributed_to=owner)
-        q, q_digest = hold(m1, f"question: {name}", "question.json")
-        events = [("created", {"data": {"name": "q"}}),
-                  ("question", {"snapshot": {"ref": q, "digest": q_digest},
-                                "data": {"text": "What was kept?"}})]
-        if retired:
-            events.append(("retired", {"data": {"reason": "done"}}))
-        for event, more in events:
-            cv.record_act(actor=owner, act="magnet-perspective-event", conversation=m1,
-                          about=[t], detail={"magnet": MAGNET, "perspective": t,
-                                             "event": event, **more})
-        saved.append({"id": t, "question_ref": q, "question_digest": q_digest})
-    if saved:
-        unassigned("asking", "answer the saved question", perspective=saved[0])
-        unassigned("retired", "answer the retired question", perspective=saved[1])
+    # Saved questions (`_selections`' Perspective): read in the Magnet's own Conversation, which
+    # its definition names; each live, retired, resumed, changed, elsewhere, unasked or its
+    # question's bytes gone; and a Magnet with no definition, and an id that is no Magnet's.
+    if not unedited:
+        from mentis.magnet import _path as definition_path
+        where = definition_path(root, MAGNET)
+        where.parent.mkdir(parents=True, exist_ok=True)
+        where.write_text(json.dumps({
+            "id": MAGNET, "sources": [{"kind": "conversation", "conversation": m1}],
+            "selection": {"informationTypes": ["post"]}, "collection": {"mode": "one-time"},
+            "synthesis": {"mode": "manual"},
+            "notifications": {"newItems": False, "changes": False, "failures": False},
+            "presentation": {"renderer": "disc"}, "activation": {"mode": "manual"},
+            "processing": {"operations": [{"op": "extract"}]}, "schema_version": 1,
+            "conversation": m1}), encoding="utf-8")
+
+        def saved(key, name, *, life=(), asked=True, home=m1, tweak=None, lose=False, **kw):
+            t = cv.open_topic(home, name, attributed_to=owner)
+            q, q_digest = hold(m1, f"question: {name}", "question.json")
+            events = [("created", {"data": {"name": "q"}})]
+            if asked:
+                events.append(("question", {"snapshot": {"ref": q, "digest": q_digest},
+                                            "data": {"text": "What was kept?"}}))
+            events += [(event, {"data": {}}) for event in life]
+            for event, more in events:
+                cv.record_act(actor=owner, act="magnet-perspective-event", conversation=m1,
+                              about=[t], detail={"magnet": MAGNET, "perspective": t,
+                                                 "event": event, **more})
+            chosen = {"id": t, "question_ref": q, "question_digest": q_digest}
+            if tweak:
+                tweak(chosen)
+            unassigned(key, f"answer {name}", perspective=chosen, **kw)
+            if lose:
+                os.remove(held.path(root, q_digest))
+
+        saved("asking", "A saved question")
+        saved("retired", "A retired question", life=("retired",))
+        saved("q_resumed", "A resumed question", life=("retired", "resumed"))
+        saved("q_reretired", "A question retired again", life=("retired", "resumed", "retired"))
+        saved("q_changed", "A changed question",
+              tweak=lambda c: c.update(question_digest="0" * 64))
+        saved("q_elsewhere", "A question of another Conversation", home=c1)
+        saved("q_unasked", "A question never asked", asked=False)
+        saved("q_lost", "A question whose bytes are gone", lose=True)
+        saved("no_definition", "A question of a Magnet with no definition",
+              change=lambda c: c.update(magnet="mag-nodefinition0"))
+        saved("bad_magnet", "A question of no Magnet",
+              change=lambda c: c.update(magnet="not a magnet"))
     unassigned("elsewhere_brain", "from another Brain", change=lambda c: c.update(
         brain="corpus-x@0000000000000000", brain_instance="corpus-x@0000000000000000"))
     unassigned("bad_digest", "a context that changed",
