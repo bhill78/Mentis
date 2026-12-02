@@ -69,7 +69,7 @@ refused in Python's words (`versions.inert_refusal`). Attaching is native on bot
 (2026-12-01): `POST /api/artifacts` stages the bytes (`front::stage`; routes
 `artifact-stage[-compat]`, write family `artifacts` while Python is attached) and the post door
 submits them in the post's own transaction (`artifacts::submit_staged`), a ref whose bytes never
-arrived refused as production answers it. Object references (`objectref.refusal`, in a post that asks for no work) and a reply to something that isn't a Turn are native (lane m5obj). Still forwarding: object references on a post that asks for work, a staged part carrying other fields
+arrived refused as production answers it. Object references (`objectref.refusal`) in any post, a reply to something that isn't a Turn, and what a run of a request whose asking Turn references an object is given (`objectref.for_request`, `context_lines`, `available`'s `referenced-object`) are native (lane m5obj). Still forwarding: a staged part carrying other fields
 than the composer's (`type`, `ref`, `media_type`, `alt`, `text`), a claimed media type Rust can't
 read as Python does, and a post carrying a worker grant (Python observes which run wrote it).
 
@@ -336,7 +336,7 @@ forwards the coordinator DECIDED on 2026-12-01 16:20 (they stay forwards, declar
 
 | Forward | Disposition |
 | --- | --- |
-| Object references (`objectref.refusal`) in a post; a reply to a non-Turn (§1.3) | Native in a record-only post and a reply to anything (lane m5obj, `objectref.rs`; the render engine is read before the writer job). Still forwards: an object reference on a post that asks for work (its run is given the object, `objectref.for_request`). |
+| Object references (`objectref.refusal`) in a post; a reply to a non-Turn (§1.3) | Native in every post and a reply to anything (lane m5obj, `objectref.rs`; the render engine is read before the writer job). A post that asks for work is native too: its run is given the object (`objectref::prepare` before dispatch's admission job: `for_request`, `context_lines`), and the door's `read_artifact` reads the lineage's object addresses before its job, so `available` offers a held object's artifact (`referenced-object`) natively. Parity: `tests/object_reads.rs` `a_run_is_given_the_objects_its_request_references_as_python_gives_them`. |
 | Window `topic=` combined with `window=thread|ids` (§2) | Native (lane m5obj): the Topic does not change the Turns a thread or ids read names. |
 | `expectation_states` of a turnless request (`brief`, `work_overview`) | Decided and native (section above). |
 | Staged parts with extra fields, unreadable claimed media types, posts carrying a worker grant (§1.3) | Declared forwards (Python observes the writing run / mature media sniffing). |
