@@ -135,7 +135,7 @@ fn missing_words(shown: &str) -> String {
 fn ladder_value_error(op: &str, said: String) -> Answer {
     let recovery = if said.contains("requires_basis") {
         vec![
-            format!("{op}(..., basis=[<a held reference: a Turn, an entry, an outcome or an                      artifact cite>])"),
+            format!("{op}(..., basis=[<a held reference: a Turn, an entry, an outcome or an artifact cite>])"),
             "contribute(kind=\"observation\", text, evidence) needs no basis".to_owned(),
         ]
     } else {
