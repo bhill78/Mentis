@@ -107,6 +107,24 @@ parts = [{"type": "text", "text": "What changed?"}] + [
     {"type": "file", "ref": item["ref"], "media_type": item["media_type"],
      "alt": "Perspective evidence"}
     for item in (ordinary["question"], manifest, records, *([declared] if declared else []))]
+objected = None
+if mode == "object":
+    # The asking Turn also references an object by its exact address: a file attached to a post
+    # in the Magnet's Conversation, whose held artifact the request's reach then offers
+    # (`referenced-object`), read by the render engine ahead of any job.
+    from mentis.fluid import objects as fluid_objects
+    evidence = P.hold(state, mid, {"format": P.FORMAT, "version": 1, "kind": "records",
+        "brain": brain, "magnet": mid, "perspective": ordinary["perspective"],
+        "dependencies": [], "events": [{"text": "object evidence"}]}, by, name="object-evidence")
+    holder = state.cv.say(definition["conversation"], by,
+                          [artifacts.part(evidence["ref"], corpus=state.corpus)])
+    media = next(o for o in fluid_objects.post_objects(state.corpus, holder)["objects"])
+    parts.append({"type": "object", "ref": holder, "key": media["key"],
+                  "exact": media["address"]["exact"], "text": "the evidence",
+                  "about": {"kind": media.get("kind"), "title": media.get("title"),
+                            "home": definition["conversation"], "home_name": "the Magnet",
+                            "number": state.cv.turn_number(holder), "by": "@owner"}})
+    objected = {"artifact": evidence["ref"], "post": holder, "exact": media["address"]["exact"]}
 status, sent, _ = commands.write_post(state, {
     "conversation": definition["conversation"], "author": by, "text": "What changed?",
     "parts": parts, "op": "perspective-request:" + bind_intent,
@@ -121,7 +139,7 @@ started = None
 reply = None
 summary_started = None
 summary_reply = None
-if mode in ("started", "continuation"):
+if mode in ("started", "continuation", "object"):
     command("bind", ordinary["perspective"], "bind-started", intent=bind_intent,
             request=bind_request)
     execution = "exe-" + uuid.uuid4().hex[:12]
@@ -231,6 +249,6 @@ print(json.dumps({"brain": brain, "magnet": mid,
                   "question": ordinary["question"]["ref"],
                   "standing_question": standing["question"]["ref"], "batch": batch["ref"],
                   "bind_intent": bind_intent, "bind_request": bind_request,
-                  "started": started, "declared": declared, "reply": reply,
+                  "started": started, "declared": declared, "reply": reply, "objected": objected,
                   "summary_started": summary_started, "summary_reply": summary_reply,
                   "expected": expected}, sort_keys=True))

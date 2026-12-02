@@ -1905,12 +1905,16 @@ pub(crate) fn available_why(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Vec<P
 
 /// The artifact door's exact current available-reach calculation, for a product transaction that
 /// must report the same facts without supplying bytes.  No policy is copied into the caller.
+/// `objects`: what the engine said of the object references on the request's asking Turns and its
+/// lineage, read before the job (`objectref::read_reach`); one not read ahead forwards.
 pub(crate) fn available_json(
     tx: &mut Txn<'_>,
     root: &Path,
     grant: &Grant,
+    objects: Option<&crate::objectref::Readings>,
 ) -> Result<Vec<serde_json::Value>, Stop> {
     let mut rec = Rec::new(tx, root);
+    rec.objects = objects.cloned();
     available(&mut rec, grant, None)?
         .into_iter()
         .map(|value| {

@@ -863,6 +863,29 @@ pub fn read_reach(
     read_ahead(engine, &addresses).map_err(|error| error.to_string())
 }
 
+/// The request a run's `execution-started` act was recorded under (its `caused_by`), read outside
+/// any job, so what [`read_reach`] reads ahead for it is the request that run carries. `None`:
+/// no such act, or one under no request.
+pub fn request_of_run(
+    engine: &Engine<'_>,
+    root: &std::path::Path,
+    run: &str,
+) -> Result<Option<String>, String> {
+    let mut scope = engine
+        .record
+        .read_scope(engine.class)
+        .map_err(|error| format!("the record could not be read: {error}"))?;
+    let mut rec = Rec::reading(scope.as_mut(), root);
+    match rec.act(Some(run)) {
+        Ok(act) => Ok(act
+            .filter(|act| act.is("execution-started"))
+            .and_then(|act| act.caused_by)
+            .filter(|request| !request.is_empty())),
+        Err(Stop::Forward(why)) => Err(why.to_owned()),
+        Err(Stop::Write(error)) => Err(error.to_string()),
+    }
+}
+
 /// What a run of `expectation` is given of the objects its request references, every part of it,
 /// as dispatch reads it (the oracle's door): each reference read for the run, why each artifact is
 /// offered (`available`), and the note the run is told.

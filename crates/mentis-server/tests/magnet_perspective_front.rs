@@ -13,7 +13,10 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("perspective-front-{}", std::process::id()))
 }
 
-fn seed_mode(root: &Path, mode: Option<&str>) -> Json {
+fn seed_mode(root: &Path, mode: Option<&str>) -> Json { seed_with(root, mode, None) }
+
+/// [`seed_mode`], with the UI build its render bundle is read from (`MENTIS_FLUID_DIST`).
+fn seed_with(root: &Path, mode: Option<&str>, dist: Option<&Path>) -> Json {
     let _ = std::fs::remove_dir_all(root);
     let exe = std::env::var_os("MENTIS_PARITY_PYTHON").expect("MENTIS_PARITY_PYTHON");
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -21,6 +24,7 @@ fn seed_mode(root: &Path, mode: Option<&str>) -> Json {
     command.arg(repo.join("crates/mentis-server/tests/support/perspective_read_seed.py"))
         .arg(root);
     if let Some(mode) = mode { command.arg(mode); }
+    if let Some(dist) = dist { command.env("MENTIS_FLUID_DIST", dist); }
     let made = command.current_dir(&repo)
         .env("PYTHONPATH", &repo)
         .env("PYTHONDONTWRITEBYTECODE", "1")
@@ -706,4 +710,80 @@ async fn ordinary_perspective_answer_is_frozen_and_read_back_from_rust() {
 
     let read = intent_oracle(&root, mid, topic, intent);
     assert_eq!(read["intent"]["answers"], serde_json::json!([frozen["answer"].clone()]));
+}
+
+/// The UI build whose render bundle reads object addresses (the R1 fixtures' Fluid build).
+fn fluid_dist() -> PathBuf {
+    PathBuf::from(std::env::var_os("MENTIS_R1_FIXTURES").expect("MENTIS_R1_FIXTURES"))
+        .join("py-b8e324c").join("apps").join("fluid-web").join("dist")
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() { copy_tree(&entry.path(), &target); }
+        else { std::fs::copy(entry.path(), &target).unwrap(); }
+    }
+}
+
+/// A started run whose request's asking Turn references an object (a file attached to a post in
+/// the Magnet's Conversation) by its exact address: the reconcile reads that address ahead of its
+/// writer job, offers the object's held artifact as Python does (`referenced-object`), and answers
+/// in Rust what Python answers, never forwarding (m3close verification F2, objectref.rs:695).
+#[tokio::test(flavor = "multi_thread")]
+async fn reconcile_of_a_request_with_an_object_part_reads_it_ahead_and_answers_as_python() {
+    let root = root().with_file_name(format!("perspective-object-{}", std::process::id()));
+    // The seed extracts the object with the same render bundle the front reads it with.
+    let fixture = seed_with(&root, Some("object"), Some(&fluid_dist()));
+    let mid = fixture["magnet"].as_str().unwrap();
+    let topic = fixture["ordinary"].as_str().unwrap();
+    let intent = fixture["bind_intent"].as_str().unwrap();
+    let artifact = fixture["objected"]["artifact"].as_str().unwrap();
+    let body = serde_json::json!({"brain": fixture["brain"], "op": "reconcile-object-1",
+        "intent": intent, "purpose": "display"});
+
+    // Python answers first over the seeded folder (a Brain's instance key is its folder's), then
+    // the untouched record is put back in the same folder for Rust.
+    let saved = root.with_file_name(format!("perspective-object-saved-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&saved);
+    copy_tree(&root, &saved);
+    let exe = std::env::var_os("MENTIS_PARITY_PYTHON").expect("MENTIS_PARITY_PYTHON");
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let ran = std::process::Command::new(exe)
+        .arg(repo.join("crates/mentis-server/tests/support/perspective_reconcile_oracle.py"))
+        .arg(&root).arg(mid).arg(topic).arg(body.to_string()).current_dir(&repo)
+        .env("PYTHONPATH", &repo).env("PYTHONDONTWRITEBYTECODE", "1")
+        .env("MENTIS_FLUID_DIST", fluid_dist())
+        .output().unwrap();
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    let python: Json = serde_json::from_slice(&ran.stdout).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    copy_tree(&saved, &root);
+
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let config = Config {
+        brain: root.to_path_buf(), host: "127.0.0.1".into(), port: 0,
+        upstream: upstream.local_addr().unwrap(), dist: fluid_dist(), route_table: None,
+        secret: "perspective-front-test".into(), drain_limit: Duration::from_secs(2),
+        mars: vec!["no-mars-here".into()], lanes: None, public_origin: None,
+        workspace: root.to_path_buf(),
+    };
+    let running = front::start_with(config, Arc::new(Brain::open(&root).unwrap())).await.unwrap();
+    let address = running.address;
+    tokio::spawn(running.serve());
+    let (mirror, _) = tokio::time::timeout(Duration::from_secs(1), upstream.accept())
+        .await.unwrap().unwrap();
+    drop(mirror);
+
+    let path = format!("/fluid/api/magnets/{mid}/perspectives/{topic}/reconcile");
+    let (status, rust) = post(address, &path, &body).await;
+    assert_eq!(status, 200, "{rust}");
+    let offered = rust["available"].as_array().unwrap().iter()
+        .find(|row| row["ref"] == artifact).expect("the object's artifact is offered");
+    assert_eq!(offered["because"], "referenced-object", "{offered}");
+    assert_eq!(rust["status"], "unqualified", "{rust}");
+    // The whole answer is Python's, the receipt held of it included.
+    assert_eq!(rust, python);
 }
