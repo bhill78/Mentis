@@ -15,6 +15,12 @@ use std::process::Command;
 use mentis_ops::current_work::items::GitQuestion;
 use mentis_server::git_read::{Answer, Git, contains, counts, read_ref, tip};
 
+/// Serialize tests in this binary: `the_reader_answers_every_question_as_git_does` asserts on
+/// process-wide `counts()` atomics and `STORES_HELD` cache hits while
+/// `seeded_edge_repositories_match_git_natively` opens 6+ repositories and reads objects in the
+/// same process.
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn git(dir: &Path, args: &[&str]) -> (bool, String, String) {
     let out = Command::new("git")
         .arg("-C")
@@ -128,6 +134,7 @@ fn init_repo(repo: &Path) {
 
 #[test]
 fn the_reader_answers_every_question_as_git_does() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let root = scratch("main");
     let repo = root.join("repo");
     init_repo(&repo);
@@ -281,6 +288,7 @@ fn the_reader_answers_every_question_as_git_does() {
 
 #[test]
 fn seeded_edge_repositories_match_git_natively() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let root = scratch("edge");
     let repo = root.join("repo");
     init_repo(&repo);
