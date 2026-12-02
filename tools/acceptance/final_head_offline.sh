@@ -10,6 +10,17 @@
 set -eu
 for kv in "$@"; do export "$kv"; done
 cd "$(dirname "$0")/../.."
+
+# This entry point owns one shared heavy slot for the entire acceptance.  Tell the
+# package builder not to enter the helper again: a nested helper needs a second
+# slot and can leave this acceptance waiting behind unrelated work while it
+# already holds the first one.
+heavy_lock=$(readlink "/proc/$$/fd/9" 2>/dev/null || true)
+case "$heavy_lock" in
+    "$HOME"/.heavy.1.lock|"$HOME"/.heavy.2.lock) export MENTIS_HEAVY_HELD=1 ;;
+    *) echo "run final_head_offline.sh inside $HOME/bin/heavy" >&2; exit 1 ;;
+esac
+
 if [ -n "$(git status --porcelain --untracked-files=all)" ]; then
     echo "the tree is not clean: a package of it would not be of the commit" >&2
     exit 1
