@@ -25,7 +25,13 @@ const MAX_REGARDING: usize = 20;
 const ONCE: &str = "contributions-conversation";
 const OWNER_KEY: &str = "brain";
 const CONVERSATION_NAME: &str = "Contributions";
-const CONVERSATION_ABOUT: &str = "Contributions from independently launched agents: findings,      problems, observations and proposed work, attributed and not standing. Nothing here is      established or dispatched; the owner adopts or carries what they choose.";
+const CONVERSATION_ABOUT: &str = concat!(
+    "Contributions from independently launched agents: ",
+    "findings, problems, observations and proposed work, ",
+    "attributed and not standing. Nothing here is ",
+    "established or dispatched; the owner adopts or carries ",
+    "what they choose."
+);
 const PARTICIPATES_IN: &str = "participates-in";
 const EXTRACTED_FROM: &str = "extracted-from";
 const DERIVED_FROM: &str = "derived-from";
