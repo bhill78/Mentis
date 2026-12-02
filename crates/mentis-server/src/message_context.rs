@@ -3,9 +3,10 @@
 //!
 //! `mars::managed` re-reads the same snapshot at the send boundary and answers in its own words;
 //! this answers in Python's. Whatever it cannot word exactly (a selected saved question, which
-//! is read with the Magnet's definition; a collected-record reference; an edited or deleted asking
-//! post; deleted material a reference or handover names; numbers Python's canonical form refuses)
-//! forwards, before anything is written.
+//! is read with the Magnet's definition; a collected-record reference; deleted material a reference
+//! or handover names; numbers Python's canonical form refuses) forwards, before anything is written.
+//! An asking post edited or deleted since it was accepted is refused in Python's words, naming the
+//! version the line now reads as (`versions.lineage`).
 
 use std::path::Path;
 
@@ -466,10 +467,45 @@ fn check(
             Vec::new(),
         ));
     }
-    // `lineage(turn)`: only an asking post still on its first version is read here.
+    // `lineage(turn)`: the asking post and every later version of it, and whether the line was
+    // deleted; the version the context names is found among them.
     let expected = get("authored_version");
-    let entry = rec.entry(turn)?;
-    let changed = |observed: Py| {
+    let line = crate::versions::line_of(rec, turn)?;
+    let (versions, deletion) = match &line {
+        Some(line) => (line.versions.as_slice(), line.deletion.as_ref()),
+        None => (&[][..], None),
+    };
+    let found = expected
+        .as_str()
+        .and_then(|wanted| versions.iter().position(|v| v.id == wanted));
+    if let Some(at) = found {
+        let Some(version) = rec.entry(&versions[at].id)? else {
+            return forward("a version its line names that the record can't read");
+        };
+        let same_text = |stored: &Option<String>, name: &str| match context.get(name) {
+            Some(Py::Str(s)) => stored.as_deref() == Some(s.as_str()),
+            None | Some(Py::None) => stored.is_none(),
+            Some(_) => false,
+        };
+        if !same_text(&version.attributed_to, "author")
+            || !same_text(&version.written_by, "observed_writer")
+            || !same(
+                &routed.actor.as_deref().map_or(Py::None, Py::str),
+                &get("author"),
+            )
+        {
+            return Err(refuse(
+                "invalid-managed-context",
+                "the asking author or observed writer does not match its snapshot",
+                409,
+                Vec::new(),
+            ));
+        }
+    }
+    let changed = || {
+        let observed = deletion
+            .or(versions.last())
+            .map_or(Py::None, |v| Py::str(&v.id));
         refuse(
             "authored-revision-changed",
             "the asking message was edited or deleted; send a new explicit request",
@@ -480,47 +516,35 @@ fn check(
             ],
         )
     };
-    let Some(entry) = entry else {
-        return Err(changed(Py::None));
+    let Some(at) = found.filter(|_| deletion.is_none()) else {
+        return Err(changed());
     };
-    if expected.as_str() != Some(turn) {
-        return forward("an authored version that isn't the asking post");
-    }
-    let same_text = |stored: &Option<String>, name: &str| match context.get(name) {
-        Some(Py::Str(s)) => stored.as_deref() == Some(s.as_str()),
-        None | Some(Py::None) => stored.is_none(),
-        Some(_) => false,
+    let (Some(parts_digest), Some(text_digest)) = (
+        context.get("authored_parts_digest"),
+        context.get("text_digest"),
+    ) else {
+        return forward("a managed context missing a digest Python indexes");
     };
-    if !same_text(&entry.attributed_to, "author")
-        || !same_text(&entry.written_by, "observed_writer")
-        || !same(
-            &routed.actor.as_deref().map_or(Py::None, Py::str),
-            &get("author"),
-        )
-    {
-        return Err(refuse(
-            "invalid-managed-context",
-            "the asking author or observed writer does not match its snapshot",
-            409,
-            Vec::new(),
-        ));
+    let mut authored = Py::List(Vec::new());
+    for (n, version) in versions[at..].iter().enumerate() {
+        let Some(body) = pyjson::loads(&version.body_json) else {
+            return forward("a version body this can't read");
+        };
+        let parts = match body.get("parts") {
+            Some(v) if v.truthy() => v.clone(),
+            _ => Py::List(Vec::new()),
+        };
+        if parts_digest.as_str() != Some(digest(&parts)?.as_str())
+            || text_digest.as_str()
+                != Some(mentis_record::sha256_hex(flow_text(&parts)?.as_bytes()).as_str())
+        {
+            return Err(changed());
+        }
+        if n == 0 {
+            authored = parts;
+        }
     }
-    let Some(now) = rec.presented(turn)? else {
-        return forward("an asking post the record can't present");
-    };
-    if now.deleted || now.edited_by.is_some() {
-        return forward("an asking post that was edited or deleted, refused in Python's words");
-    }
-    let parts = match entry.body.get("parts") {
-        Some(v) if v.truthy() => v.clone(),
-        _ => Py::List(Vec::new()),
-    };
-    if context.get("authored_parts_digest").and_then(Py::as_str) != Some(digest(&parts)?.as_str())
-        || context.get("text_digest").and_then(Py::as_str)
-            != Some(mentis_record::sha256_hex(flow_text(&parts)?.as_bytes()).as_str())
-    {
-        return Err(changed(Py::str(turn)));
-    }
+    let parts = authored;
     let selector = get("selector");
     gate(&selector)?;
     selections(rec, conversation, &selector, expectation)?;

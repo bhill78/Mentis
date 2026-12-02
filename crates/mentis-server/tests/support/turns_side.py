@@ -952,11 +952,16 @@ def seed_managed(root, unedited=False):
                parts=[text("an attachment gone"),
                       {"type": "file", "ref": lost, "media_type": "text/plain"}])
     os.remove(held.path(root, lost_digest))
-    # A request edited after it was accepted: refused naming a version only Python reads. With
-    # `unedited`, nothing among `"all"` is only Python's to word.
+    # Requests edited or deleted after they were accepted: refused naming the version the line
+    # reads as now (its current version, or its deletion). With `unedited`, none of these.
     if not unedited:
         edited = unassigned("edited", "as first asked")
         versions.edit(cv, edited, by=owner, text="asked otherwise")
+        deleted = unassigned("deleted", "asked, then taken back")
+        versions.delete(cv, deleted, by=owner, because="taken back")
+        twice = unassigned("edited_deleted", "asked, edited, then taken back")
+        versions.edit(cv, twice, by=owner, text="asked again otherwise")
+        versions.delete(cv, twice, by=owner)
     intake = cv.define_persona("Intake", "Carry what is addressed to nobody.")
     out["designation"] = cv.designate_intake_carrier(coach, intake, attributed_to=owner)
 
