@@ -544,6 +544,12 @@ fn steps(ids: &Value) -> Vec<Value> {
         (&bare, json!({"entry": session_lesson, "because": "x", "replaces": [c1.clone(), session_lesson.clone()], "op_key": "iad12"})),
         (&bare, json!({"entry": session_lesson, "because": "x", "replaces": ["ent-ffffffffffff", session_lesson.clone()], "op_key": "iad13"})),
         (&bare, json!({"entry": session_lesson, "because": "x", "scope": ["a"], "replaces": 0, "op_key": "iad14"})),
+        (&organising, json!({"kind": "lesson", "body": {"text": "no basis given"}, "op_key": "rmd1"})),
+        (&organising, json!({"kind": "lesson", "body": {"text": "no basis given"}, "basis": [], "op_key": "rmd2"})),
+        (&organising, json!({"kind": "outcome", "body": {"text": "t", "result": "r", "attempted": true}, "op_key": "rmd3"})),
+        (&organising, json!({"kind": "outcome", "body": {"text": "t", "result": "r", "attempted": true}, "outcome_of": lesson, "op_key": "rmd4"})),
+        (&organising, json!({"kind": "outcome", "body": {"text": "t", "result": "r", "attempted": true}, "in_context": c1.clone(), "op_key": "rmd5"})),
+        (&organising, json!({"kind": "outcome", "body": {"text": "t", "result": "r", "attempted": true}, "basis": [lesson.clone()], "op_key": "rmd6"})),
         (&organising, json!({"of": "ent-ffffffffffff", "body": {"text": "n"}, "because": "x", "op_key": "ird1"})),
         (&organising, json!({"of": lesson, "body": {"text": "n"}, "because": " ", "op_key": "ird2"})),
         (&organising, json!({"of": lesson, "body": {}, "because": "x", "op_key": "ird3"})),
@@ -555,7 +561,8 @@ fn steps(ids: &Value) -> Vec<Value> {
         (&bare, json!({"of": session_lesson, "body": {}, "because": "x", "op_key": "ird9"})),
         (&bare, json!({"of": "ent-ffffffffffff", "body": {"text": "n"}, "because": "x", "op_key": "ird10"})),
     ] {
-        step(who, "request_adoption", args);
+        let op = if args.get("kind").is_some() { "record_material" } else { "request_adoption" };
+        step(who, op, args);
     }
     // `open_conversation`: the established Conversation, opener membership and causal act are
     // one keyed write, for both carried organising work and a hand-started session.

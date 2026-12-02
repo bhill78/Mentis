@@ -399,20 +399,24 @@ fn record_material_as(
             && matches!(body.get("result"), Some(Py::Str(result))
                 if !result.trim_matches(is_py_space).is_empty())
             && matches!(body.get("attempted"), Some(Py::Bool(_)));
-        let (Some(outcome_of), Some(in_context)) = (
+        let named = (
             args.get("outcome_of").and_then(Py::as_str).filter(|r| !r.is_empty()),
             args.get("in_context").and_then(Py::as_str).filter(|r| !r.is_empty()),
-        ) else {
-            // BOTH LINKS ARE REQUIRED, said after the basis checks (Python's order: basis_refs,
-            // then outcome_refs). Only a plainly absent link is said here; anything else truthy
-            // is held-checked by Python.
-            let absent = |name: &str| args.get(name).is_none_or(|v| !v.truthy());
-            if valid_body && op.is_some() && (absent("outcome_of") || absent("in_context")) {
-                outcome_unnamed = true;
-            } else {
-                return fwd("a contextual outcome Python diagnoses");
+        );
+        let (outcome_of, in_context) = match named {
+            (Some(outcome_of), Some(in_context)) => (outcome_of, in_context),
+            _ => {
+                // BOTH LINKS ARE REQUIRED, said after the basis checks (Python's order:
+                // basis_refs, then outcome_refs). Only a plainly absent link is said here;
+                // anything else truthy is held-checked by Python.
+                let absent = |name: &str| args.get(name).is_none_or(|v| !v.truthy());
+                if valid_body && op.is_some() && (absent("outcome_of") || absent("in_context")) {
+                    outcome_unnamed = true;
+                } else {
+                    return fwd("a contextual outcome Python diagnoses");
+                }
+                ("", "")
             }
-            ("", "")
         };
         if !outcome_unnamed {
             if !valid_body || !rec.usable_basis(outcome_of)? || !rec.usable_basis(in_context)? {
