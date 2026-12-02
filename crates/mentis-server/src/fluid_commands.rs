@@ -1138,6 +1138,58 @@ fn keyed_act(
     Ok(finish_anchored(tid, on, out))
 }
 
+/// `message_context.gate(body)`: a comment's own body in a Magnet's Conversation may not carry
+/// the retired managed-context intent. `None` when it carries none (the gate passes).
+fn magnet_gate(body: &Json) -> R<Option<Py>> {
+    let key_set = |k: &str| body.get(k).is_some();
+    let old = body
+        .as_object()
+        .is_some_and(|o| o.keys().any(|k| k.starts_with("_magnet")))
+        || [
+            "managed_context",
+            "managed_context_version",
+            "input_handover",
+            "_input_handover",
+        ]
+        .iter()
+        .any(|k| key_set(k));
+    let overridden = match body.get("dispatch") {
+        Some(Json::Array(items)) => items.iter().any(|s| {
+            s.as_object()
+                .is_some_and(|o| o.get("work").is_some_and(|w| !w.is_null()))
+        }),
+        None | Some(Json::Null | Json::Object(_) | Json::String(_)) => false,
+        Some(_) => return fwd("a dispatch this can't iterate"),
+    };
+    let plain = |v: Option<&Json>| match v {
+        None | Some(Json::Null | Json::Bool(false)) => true,
+        Some(Json::String(s)) => s == "ordinary",
+        Some(Json::Number(n)) => n.as_f64() == Some(0.0),
+        Some(_) => false,
+    };
+    let mut retained = ["grounded", "retained", "retained_answer", "mode"]
+        .iter()
+        .any(|k| !plain(body.get(k)));
+    if let Some(Json::Object(context)) = body.get("magnet_context")
+        && !matches!(context.get("mode"), None | Some(Json::Null))
+        && context.get("mode").and_then(Json::as_str) != Some("ordinary")
+    {
+        retained = true;
+    }
+    if old || overridden || retained {
+        return Ok(Some(dict([
+            (
+                "error",
+                Py::str("generated Magnet work overrides are not supported"),
+            ),
+            ("code", Py::str("invalid-managed-intent")),
+            ("status", Py::Int("422".into())),
+            ("refused", Py::Bool(true)),
+        ])));
+    }
+    Ok(None)
+}
+
 fn comment_post(
     rec: &mut Rec<'_, '_>,
     world: &mut World<'_>,
@@ -1151,8 +1203,9 @@ fn comment_post(
     let home_conv = conversation_of(rec, tid)?;
     if let Some(ref c) = home_conv
         && agent_post::claimed_by_a_magnet(rec, c)?
+        && let Some(refusal) = magnet_gate(body)?
     {
-        return fwd("comment on a Magnet Conversation");
+        return Ok(refused_dict(refusal));
     }
     let on = match anchored(rec, world, tid, body)? {
         Ok(on) => on,
@@ -1194,9 +1247,6 @@ fn comment_post(
             ("version_of", Py::str(of)),
         ])));
     }
-    if agent_post::claimed_by_a_magnet(rec, &cid)? {
-        return fwd("comment in a Magnet Conversation");
-    }
     // The reply is an ordinary record-only post: `posting.post`, in this transaction.
     let mut post = serde_json::json!({
         "conversation": cid,
@@ -1212,7 +1262,7 @@ fn comment_post(
         // Python's words: an operation key it refuses.
         return fwd("a comment the post door doesn't take");
     };
-    let posted = match agent_post::decide(rec, &asked, world)? {
+    let posted = match agent_post::decide_comment(rec, &asked, world)? {
         agent_post::Decision::Posted(posted) => posted,
         agent_post::Decision::Refused { status, body } => {
             return Ok(Decision::Refused { status, body });
