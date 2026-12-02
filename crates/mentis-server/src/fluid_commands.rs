@@ -1379,9 +1379,20 @@ fn address_post(
         }
     }
     // `MC.accepted(cv, turn=tid)`: a managed request that may not be carried is refused in its
-    // own words, and the refusal is audited (the act is kept: `accepted` records it before it raises); only its owner may address it.
-    let managed = match crate::message_context::accepted(rec, None, Some(tid))? {
-        crate::message_context::Accepted::Refused(refused) => {
+    // own words, and the refusal is audited (the act is kept: `accepted` records it before it
+    // raises); another exception past `accepted` (unreadable Magnet definition, ...) answers 400
+    // `{error, kind}` as `commands.py:2824` does; only its owner may address it.
+    let managed = match crate::message_context::accepted_or_raised(rec, None, Some(tid))? {
+        Err(raised) => {
+            return Ok(Decision::Refused {
+                status: 400,
+                body: dict([
+                    ("error", Py::str(raised.error)),
+                    ("kind", Py::str(raised.kind)),
+                ]),
+            });
+        }
+        Ok(crate::message_context::Accepted::Refused(refused)) => {
             crate::turns::act_at(
                 rec,
                 world.now,
@@ -1401,8 +1412,8 @@ fn address_post(
                 other => other,
             });
         }
-        crate::message_context::Accepted::Context(context) => Some(context),
-        crate::message_context::Accepted::Unmanaged => None,
+        Ok(crate::message_context::Accepted::Context(context)) => Some(context),
+        Ok(crate::message_context::Accepted::Unmanaged) => None,
     };
     if let Some(context) = &managed
         && context.get("author").and_then(Py::as_str) != Some(by.as_str())
