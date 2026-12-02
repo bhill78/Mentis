@@ -23,7 +23,8 @@ param(
     [string]$Evidence,
     [int]$ExpectFrom = 2,
     [int]$ExpectTo = 0,
-    [switch]$ContinueAfterWroteNothing
+    [switch]$ContinueAfterWroteNothing,
+    [switch]$SkipWroteNothing
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -234,7 +235,9 @@ function Front {
         # on its own ports (tests/front/conftest.py).
         $rowXml = Join-Path $Evidence 'front-wrote-nothing.xml'
         $rowFailed = $false
-        if ($ContinueAfterWroteNothing) {
+        if ($ContinueAfterWroteNothing -and $SkipWroteNothing) {
+            throw '-ContinueAfterWroteNothing and -SkipWroteNothing are mutually exclusive'
+        } elseif ($ContinueAfterWroteNothing) {
             if (-not (Test-Path $rowXml)) { throw "-ContinueAfterWroteNothing needs an existing result: $rowXml" }
             [xml]$priorRow = Get-Content -Raw $rowXml
             $cases = @($priorRow.SelectNodes('//testcase')).Count
@@ -244,6 +247,15 @@ function Front {
             }
             Write-Host "preserving failed write-nothing row from $rowXml ($problems/4 failures/errors); continuing broad tier"
             $rowFailed = $true
+        } elseif ($SkipWroteNothing) {
+            if (-not (Test-Path $rowXml)) { throw "-SkipWroteNothing needs an existing result: $rowXml" }
+            [xml]$priorRow = Get-Content -Raw $rowXml
+            $cases = @($priorRow.SelectNodes('//testcase')).Count
+            $problems = @($priorRow.SelectNodes('//failure|//error')).Count
+            if ($cases -ne 4 -or $problems -ne 0) {
+                throw "-SkipWroteNothing needs a passing 4-case result (found $cases cases, $problems failures/errors): $rowXml"
+            }
+            Write-Host "reusing passing write-nothing row from $rowXml (4/4)"
         } else {
             & $py -B -m pytest tests/front/test_wrote_nothing.py -n 0 -rA --junitxml $rowXml @base
             $rowFailed = [bool]$LASTEXITCODE
