@@ -1433,4 +1433,11 @@ fn a_run_is_given_the_objects_its_request_references_as_python_gives_them() {
     assert!(refs >= 14, "the seed's references were read ({refs})");
     assert!(offered_objects >= 2, "a held object is offered through its reference");
     assert!(told_lines >= 4, "the runs that reference objects are told them");
+    // Each way a reference reads was compared, not only the easy ones.
+    let all: Vec<&Value> = python.iter().flat_map(|row| row["refs"].as_array().unwrap()).collect();
+    let has = |what: &dyn Fn(&Value) -> bool| all.iter().any(|c| what(c));
+    assert!(has(&|c| c["source"].is_string()), "a Markdown object's source is given");
+    assert!(has(&|c| c["artifact"].is_string()), "a held object is named");
+    assert!(has(&|c| c["live_resolves"] == false), "a live address that no longer resolves");
+    assert!(has(&|c| c["resolves"] == false), "a reference that does not resolve");
 }
