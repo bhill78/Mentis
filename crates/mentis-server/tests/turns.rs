@@ -1134,7 +1134,7 @@ fn steps(ids: &Value) -> Vec<Value> {
     {
         let mut unrun = pc("pc6");
         unrun["run"] = run;
-        step(&unrun, "respond", json!({"text": "who am I", "op_key": format!("ri{n}")}));
+        step(&unrun, "respond", json!({"text": "who am I", "op_key": format!("rid{n}")}));
     }
     // A reply of several text parts (`respond(parts=)`): written as given; each part checked for
     // rendering on its own, its problems saying their part; a claim read from the last part only,
@@ -3357,7 +3357,7 @@ fn what_rust_forwards_it_leaves_unwritten() {
     ];
     let mut cases: Vec<(Value, Value)> = cases.into_iter().collect();
     let r = |k: &str| answering(&ids, k);
-    // (A run whose identity doesn't hold is refused natively now: `ri*` in the parity script.)
+    // (A run whose identity doesn't hold is refused natively now: `rid*` in the parity script.)
     // `respond`: a claim presenting work for approval or saying more than this reads, a choice,
     // a placement or a form, or what isn't admitted, forwards. (A claim is made natively now:
     // `cm*` in the parity script.)
