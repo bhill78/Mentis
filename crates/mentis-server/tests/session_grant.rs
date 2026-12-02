@@ -363,17 +363,8 @@ fn what_the_job_forwards_writes_nothing() {
 #[test]
 fn a_fresh_brain_s_first_session_creates_python_s_exact_participant() {
     let base = scratch("fresh-participant").join("base");
-    let made = python()
-        .arg("-c")
-        .arg("import sys\nfrom mentis.api import create_corpus\ncreate_corpus(sys.argv[1]).close()")
-        .arg(&base)
-        .output()
-        .unwrap();
-    assert!(
-        made.status.success(),
-        "{}",
-        String::from_utf8_lossy(&made.stderr)
-    );
+    mentis_record::Brain::create(&base).unwrap();
+    mentis_install::initialize_new_brain(&base).unwrap();
     let (python_brain, rust_brain) = (base.with_file_name("python"), base.with_file_name("rust"));
     copy(&base, &python_brain);
     copy(&base, &rust_brain);
