@@ -244,6 +244,15 @@ def _earlier_work(cv, corpus, owner, people, c1, c4, review_p):
         run(name + "_work", parent, coach, execution)
         form(name, coach, parent, count=2 if name == "formed" else 1)
     form("permitted", coach, out["open_work"], permission=True)
+    # A form asked under work Fluid routed whose frozen context no longer holds (no Magnet claims
+    # the Conversation): the answer closing it resumes that work, `resume_dispatch` raises reading
+    # its words, and the whole post rolls back.
+    managed_turn, managed = work("managed_work", coach)
+    run("managed_work", managed, coach, "exe-000000000000000d")
+    cv.record_act(actor=owner, act="agent-request-routed", conversation=c1, turn=managed_turn,
+                  detail={"managed_context_version": 1,
+                          "managed_context": {"policy": "magnet-ordinary-v1"}})
+    form("managed", coach, managed)
     # A child that asked and returned: the answer resumes the work it returns to.
     _, over = work("over_work", coach)
     run("over_work", over, coach, "exe-000000000000000b")

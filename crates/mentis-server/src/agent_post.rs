@@ -2579,6 +2579,15 @@ pub(crate) fn decide(
                     world.now,
                     &mut *world.new_id,
                 )? {
+                    // `resume_dispatch` reads the words of the requests it tells inside the
+                    // post's transaction: one that may not be carried raises its refusal, the
+                    // whole post rolls back, and both owner routes answer the raise 400.
+                    if let Some(error) = resumption::resume_raised(rec, &work, &claimed)? {
+                        return Ok(Decision::Refused {
+                            status: 400,
+                            body: dict([("error", Py::str(error)), ("kind", Py::str("Refused"))]),
+                        });
+                    }
                     operation.set("resumed", Py::List(vec![Py::str(&claimed)]));
                     resumed.push((work, claimed));
                 }
