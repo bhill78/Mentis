@@ -22,7 +22,8 @@ handler, which already owns `GET /api/conversations/{}` (the route table refuses
 path): `fields=` keeps its own form, and without it `window=` is the window. Any other parameter,
 `batch=` included, is ignored, so a client can send `batch=` beside `window=` for the forwarded
 answer. A `topic=` focus is the window over that Topic's Turns (below); with `thread`/`ids` it
-is forwarded. The op is `mentis_ops::conversation_window`
+changes nothing: those name their Turns (a thread is a reply structure, not a Topic slice, as Python's
+thread read says), so a plain-id `topic=` beside them is accepted and left out of the answer. The op is `mentis_ops::conversation_window`
 (`ConversationWindow`, op name `conversation-window`). `before=n` and `after=n` are roots numbered
 below and above `n`, which need not be a root; `around=n` names a Turn of this Conversation. Where Rust declines (anything it can't be sure of, or a busy/expired scope) the request is
 forwarded unchanged, Python ignores `window` and answers its legacy batch read (no `window` key);

@@ -69,8 +69,7 @@ refused in Python's words (`versions.inert_refusal`). Attaching is native on bot
 (2026-12-01): `POST /api/artifacts` stages the bytes (`front::stage`; routes
 `artifact-stage[-compat]`, write family `artifacts` while Python is attached) and the post door
 submits them in the post's own transaction (`artifacts::submit_staged`), a ref whose bytes never
-arrived refused as production answers it. Still forwarding: object references
-(`objectref.refusal`), a reply to something that isn't a Turn, a staged part carrying other fields
+arrived refused as production answers it. Object references (`objectref.refusal`, in a post that asks for no work) and a reply to something that isn't a Turn are native (lane m5obj). Still forwarding: object references on a post that asks for work, a staged part carrying other fields
 than the composer's (`type`, `ref`, `media_type`, `alt`, `text`), a claimed media type Rust can't
 read as Python does, and a post carrying a worker grant (Python observes which run wrote it).
 
@@ -100,7 +99,7 @@ window's; these are what still forwards:
 | `GET /api/conversations/<id>/awaiting`, `/failures` | ambiguous or unreadable failure evidence | `conversation_live::ConversationResponses` |
 | `GET /api/conversations/<id>/owed` | an obligation state the shared projection cannot read | `conversation_live` owed projection |
 | `GET /api/conversations/<id>/instructions` | an exotic structured declared-field value Rust cannot spell as Python renders it | `conversation_live::ConversationInstructions` |
-| window topic focus | `topic=` combined with `window=thread` or `window=ids`; `around=` naming a Turn not of the Topic (Python's named refusal) | `conversation_window` topic path |
+| window topic focus | `around=` naming a Turn not of the Topic (Python's named refusal). (`topic=` beside `window=thread`/`ids` is native: it changes nothing about the Turns they name.) | `conversation_window` topic path |
 
 ### 2.1 UI reads with the largest forward counts on TEST (lane m5ui, 2026-11-30)
 
@@ -337,8 +336,8 @@ forwards the coordinator DECIDED on 2026-12-01 16:20 (they stay forwards, declar
 
 | Forward | Disposition |
 | --- | --- |
-| Object references (`objectref.refusal`) in a post; a reply to a non-Turn (§1.3) | Declared forward (coordinator decision 3). Python-free core answers 503 "unavailable". |
-| Window `topic=` combined with `window=thread|ids` (§2) | Skipped by decision 3; forwards. |
+| Object references (`objectref.refusal`) in a post; a reply to a non-Turn (§1.3) | Native in a record-only post and a reply to anything (lane m5obj, `objectref.rs`; the render engine is read before the writer job). Still forwards: an object reference on a post that asks for work (its run is given the object, `objectref.for_request`). |
+| Window `topic=` combined with `window=thread|ids` (§2) | Native (lane m5obj): the Topic does not change the Turns a thread or ids read names. |
 | `expectation_states` of a turnless request (`brief`, `work_overview`) | Decided and native (section above). |
 | Staged parts with extra fields, unreadable claimed media types, posts carrying a worker grant (§1.3) | Declared forwards (Python observes the writing run / mature media sniffing). |
 | Restored/retracted-version recall and `_turn_line`-rendered words in `find` (§4) | Known recall gaps, not new, same at every needle length. |
