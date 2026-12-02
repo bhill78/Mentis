@@ -24,7 +24,7 @@ import pytest
 
 from mentis.conversation import text as text_part
 from mentis.operational import completion as C
-from tests._loop import a_conversation, oracle_starts_sent, say, world  # noqa: F401
+from tests._loop import a_conversation, say, world  # noqa: F401
 from tests.test_completion_reconcile import (_claim, _delegate, _met, _review_of,
                                              _review_workflow, _run, _status,
                                              _work)
@@ -311,8 +311,7 @@ def test_met_while_delegated_work_still_runs_is_pending(world):
 MET_BLOCK = "Built it.\n```outcome\nresult: met\nsummary: built\n```"
 
 
-def test_a_follow_up_given_mid_run_holds_the_met_claim_and_is_delivered(
-        world, oracle_starts_sent):
+def test_a_follow_up_given_mid_run_holds_the_met_claim_and_is_delivered(world):
     import time as _time
     from mentis.execution import RunResult
     from mentis.web import dispatch as D

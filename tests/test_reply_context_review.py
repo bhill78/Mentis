@@ -18,7 +18,7 @@ from __future__ import annotations
 import pytest
 
 from mentis.conversation import posting, text
-from tests._loop import _coordinator, a_conversation, oracle_starts_sent, say, world  # noqa: F401
+from tests._loop import _coordinator, a_conversation, say, world  # noqa: F401
 from tests.test_reply_context import _answer, _reply_block, told  # noqa: F401
 
 
@@ -65,7 +65,7 @@ def test_r2_a_promise_of_other_work_cannot_arm_this_request(world):
     assert not [a for a in cv._own_acts(parent) if a["act"] == "detached-armed"]
 
 
-def test_r4_the_report_turn_is_basis_for_the_resumed_outcome(world, oracle_starts_sent):
+def test_r4_the_report_turn_is_basis_for_the_resumed_outcome(world):
     from mentis.operational import detached
     cv = world["cv"]
     actor, parent, grant = _coordinator(world, a_conversation(world))

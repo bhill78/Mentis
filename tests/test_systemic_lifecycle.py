@@ -26,7 +26,7 @@ import pytest
 from mentis.operational import completion, detached
 from mentis.web import _surface
 from mentis.worker import NotPermitted, _operate
-from tests._loop import _coordinator, a_conversation, oracle_starts_sent, say, world  # noqa: F401
+from tests._loop import _coordinator, a_conversation, say, world  # noqa: F401
 from tests.test_delegate_coordinate import _present
 
 
@@ -66,8 +66,7 @@ def _item(world, expectation):
 
 # -- 1. detached helpers have a deadline and this server's address -----------
 
-def test_an_arm_is_handed_this_servers_report_url_and_a_bounded_deadline(
-        world, oracle_starts_sent):
+def test_an_arm_is_handed_this_servers_report_url_and_a_bounded_deadline(world):
     world["state"].answers_at = world["base"]
     _, parent, grant = _coordinator(world, a_conversation(world))
     before = time.time()
@@ -102,8 +101,7 @@ def test_a_caller_may_shorten_the_deadline_never_lengthen_it(world):
     assert "report_url" not in armed      # no address known: none is invented
 
 
-def test_an_unreported_helper_past_its_deadline_is_no_continuation(
-        world, oracle_starts_sent, monkeypatch):
+def test_an_unreported_helper_past_its_deadline_is_no_continuation(world, monkeypatch):
     cv = world["cv"]
     _, parent, grant = _coordinator(world, a_conversation(world))
     armed = _arm(world, grant, expires_in=60)
