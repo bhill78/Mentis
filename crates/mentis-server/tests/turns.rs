@@ -1167,6 +1167,22 @@ fn steps(ids: &Value) -> Vec<Value> {
         tp("a Turn")]));
     not_one["op_key"] = json!("an9b");
     step(&pc("an9"), "respond", not_one);
+    // AN OBJECT REFERENCE A REPLY CARRIES (`objectref.refusal`): refused for a shape it lacks, a
+    // field it adds, a post the record does not hold, and something that is not a post.
+    let about = json!({"kind": "table", "title": "Totals"});
+    let object = |extra: Value| {
+        let mut part = json!({"type": "object", "ref": "ent-000000000000", "key": "t1",
+            "exact": "exact:ent-000000000000:1:t1", "text": "the totals", "about": about});
+        for (k, v) in extra.as_object().unwrap() {
+            part[k] = v.clone();
+        }
+        part
+    };
+    step(&pc("ob1"), "respond", mp("ob1", json!([tp("See "), {"type": "object", "ref": "ent-000000000000"}])));
+    step(&pc("ob2"), "respond", mp("ob2", json!([tp("See "), object(json!({"colour": "red"}))])));
+    step(&pc("ob3"), "respond", mp("ob3", json!([tp("See "), object(json!({}))])));
+    step(&pc("ob4"), "respond", mp("ob4", json!([tp("See "),
+        object(json!({"ref": ids["runs"]["ob4"]["exp"]}))])));
     // A HELD ARTIFACT A REPLY CARRIES is one this run may read itself (`artifacts.reachable`):
     // the request's own Conversation's attachments, as a file and as an image; refused for one the
     // record lacks; the attachment whose bytes have gone. A Turn a reply cites, standing.
@@ -1807,6 +1823,7 @@ fn rust_answer(w: &Writer, window: &Arc<Window>, s: &Value) -> Value {
             report_at: s["answers_at"].as_str(),
             token: &token,
             offers: None,
+            exact: None,
         };
         let args = pyjson::loads(&s["args"].to_string()).unwrap();
         let g = grant_of(&s["grant"]);

@@ -965,6 +965,34 @@ async fn turn_answer(
     };
     let op = op.to_owned();
     let report_at = shared.native_via.clone();
+    // What the render engine says of the objects a reply references is read before the writer
+    // job, never inside it: a reply whose objects can't be read is Python's.
+    let mut exact: Option<std::sync::Arc<crate::objectref::Readings>> = None;
+    if op == "respond"
+        && let Some(mentis_ops::pyjson::Py::List(items)) = parsed.get("parts")
+        && items.iter().any(crate::objectref::is_object)
+    {
+        let wanted = crate::objectref::wanted(items);
+        let context = shared.context.clone();
+        let read = tokio::task::spawn_blocking(move || {
+            let mut readings = crate::objectref::Readings::new();
+            for address in wanted {
+                let reached = mentis_ops::object_reads::read_exact(
+                    &context.window,
+                    &*context.record,
+                    mentis_record::ReadClass::Foreground,
+                    &address,
+                )?;
+                readings.insert(address, reached);
+            }
+            Ok::<_, mentis_ops::OpError>(readings)
+        })
+        .await;
+        match read {
+            Ok(Ok(readings)) => exact = Some(std::sync::Arc::new(readings)),
+            _ => return Err("the objects a reply references could not be read"),
+        }
+    }
     // ONE JOB, AND A SECOND GIVEN THE CATALOGUES only when the first says it must judge a runtime
     // against them (`turns::NEEDS_OFFERS`): the first wrote nothing (a forward rolls it back).
     let mut offers: Option<Vec<crate::mars::NodeOffer>> = None;
@@ -973,6 +1001,7 @@ async fn turn_answer(
         let (writer, window, bundle, report_at) =
             (writer.clone(), window.clone(), bundle.clone(), report_at.clone());
         let (grant, op, parsed, offered) = (grant.clone(), op.clone(), parsed.clone(), offers.take());
+        let exact = exact.clone();
         let ran = tokio::task::spawn_blocking(move || {
             writer.run(move |tx| {
                 let now = SystemTime::now()
@@ -988,6 +1017,7 @@ async fn turn_answer(
                     report_at: Some(&report_at),
                     token: &token,
                     offers: offered.as_deref(),
+                    exact: exact.as_deref(),
                 };
                 turns::job(tx, &op, &grant, &parsed, &mut world)
             })

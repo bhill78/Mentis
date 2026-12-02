@@ -672,6 +672,9 @@ def seed(root, disputed=False, closing=False):
         anchors[key] = A.create_anchor(cv, {"version": vid, "type": "version",
                                             "op": f"anchor-{key}"}, by=owner)["anchor"]
     V.delete(cv, runs["an9"]["turn"], by=owner, because="withdrawn")
+    # Replies carrying an object reference the record or its own shape refuses.
+    for key in ("ob1", "ob2", "ob3", "ob4"):
+        answerable(key, f"@Coach answer with an object {key}", ops=["respond"])
     # Replies carrying a held artifact, or citing a Turn.
     for key in ("ar1", "ar2", "ar3", "ar4", "ar5"):
         answerable(key, f"@Coach answer with what you made {key}", ops=["respond"])
