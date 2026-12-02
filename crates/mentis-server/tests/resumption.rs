@@ -649,6 +649,55 @@ fn a_resumption_whose_words_may_not_be_carried_is_not_dispatched() {
     same_rows(&a, &b);
 }
 
+/// A detached helper's report on work whose waiting follow-up is a managed request that may no
+/// longer be carried (its frozen context changed): Python commits the report and the claim, then
+/// `_resume` raises reading the follow-up's words, so the route answers 400 `{error, kind}`, the
+/// report and the claim stand and no run starts. Rust answers the same, starts nothing, and
+/// leaves the same rows (m3close verification F1).
+#[test]
+fn a_detached_report_whose_resumption_may_not_be_carried_starts_nothing() {
+    let root = scratch("report-raising").join("base");
+    let made = python()
+        .arg("-c")
+        .arg("import sys
+from mentis.api import create_corpus
+create_corpus(sys.argv[1]).close()")
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+    let ids: Value =
+        serde_json::from_str(&side(&["seed-raising", root.to_str().unwrap()])).unwrap();
+    let (a, b) = (root.with_file_name("python"), root.with_file_name("rust"));
+    copy(&root, &a);
+    copy(&root, &b);
+    let body = json!({"token": "tok-report_raising", "result": "succeeded",
+                      "summary": "deployed", "evidence": ["deploy.log"]});
+    let step = json!({"op": "report_raising", "operation": ids["report_raising_arm"],
+                      "body": body, "at": T0 + 5000.0,
+                      "ids": (0..20).map(|i| format!("opr-rrais{i:07}")).collect::<Vec<_>>()});
+    let file = root.with_file_name("steps.json");
+    std::fs::write(&file, json!([step]).to_string()).unwrap();
+    let python_says: Vec<Value> =
+        serde_json::from_str(&side(&["run", a.to_str().unwrap(), file.to_str().unwrap()])).unwrap();
+    assert_eq!(
+        python_says[0],
+        json!({"status": 400, "body": {"error": "the managed request snapshot is inconsistent",
+                                       "kind": "Refused"}}),
+    );
+    let (writer, task) = Writer::open(&b, WriterConfig::default()).unwrap();
+    let mut as_rust = step.clone();
+    as_rust["op"] = json!("report");
+    // `rust_answer` also holds that what the door starts is what the answer says resumed: none.
+    let rust_says = rust_answer(&writer, &b, &as_rust);
+    drop(writer);
+    task.join();
+    assert_eq!(rust_says, python_says[0]);
+    // The claim stands on both sides (and the report with it): the rows are the same.
+    assert_eq!(resumed(&b), resumed(&root) + 1);
+    same_rows(&a, &b);
+}
+
 /// Every branch of the words, over acts built by hand on real records: the owner's follow-ups
 /// with what they reply to, each way a child, a decision, an input and awaited work can stand.
 #[test]
