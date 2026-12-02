@@ -5,8 +5,10 @@
 //! **Rust owns the door, the read, the artifact's bytes and the commit** of every definition Python's
 //! preflight would take, manual or scheduled (scheduled_activate), and answers every definition it would
 //! refuse in its words ([`prepared`]). Only a body Rust doesn't word, and the few definitions [`prepared`]
-//! and [`zone_may_name`] leave to Python, retain Python's private protocol, and it commits nothing the
-//! native path would not. Nothing here retries or queues: the next request simply tries again.
+//! leaves to Python, retain Python's private protocol, and it commits nothing the native path would not.
+//! A Fluid arrangement zone's name is not read: a new Magnet Conversation is named by Python's rule for a
+//! Magnet no zone shows (MAGNET-FOLLOWUPS F7, deferred with Fluid). Nothing here retries or queues: the
+//! next request simply tries again.
 //!
 //! **The owner's authentication stays at the public door.** Activating writes the record, so it needs the
 //! live owner session every other owner write needs. Rust checks that session immediately before a native
@@ -523,6 +525,22 @@ fn file_choice_required(magnet: &str) -> Said {
     )
 }
 
+/// `schema.MISSING`.
+const MISSING: &str = "This Magnet configuration is missing; use recovery to recreate it.";
+
+/// `no_definition(mid)`: 404, `b""` from the read (no file, or an empty one).
+fn no_definition(magnet: &str) -> Said {
+    (
+        404,
+        dict([
+            ("error", Py::str(MISSING)),
+            ("kind", Py::str("NotFound")),
+            ("refused", Py::Bool(true)),
+            ("magnet", Py::str(magnet)),
+        ]),
+    )
+}
+
 /// `_unreadable(words)`: 409.
 fn unreadable(words: String) -> Said {
     (
@@ -704,20 +722,20 @@ fn is_later_schema(data: &Py) -> bool {
 }
 
 /// What Python's preflight (`activation._snapshot`, after its one read) says of a definition's
-/// exact bytes: the parts of a [`Ready`], or Python's refusal with its status and bytes (too
-/// large, unreadable, a later schema, `_cannot_run_code`, `file-choice-required`). The one native
+/// exact bytes: the parts of a [`Ready`], or Python's refusal with its status and bytes (none:
+/// `no_definition`; too large, unreadable, a later schema, `_cannot_run_code`, `file-choice-required`). The one native
 /// definition check is [`schema`]'s; what Python asks past it is ported here line for line, so
 /// every definition Python's preflight takes is taken here (identity, file collections, scheduled
 /// collection, no `activation` facet, no sources: docs/rust/MAGNET-FOLLOWUPS.md F4). `None` only
 /// where Rust can't be sure of Python's answer (a lone surrogate, nesting `pyjson` can't hold, an
-/// int `json.loads` refuses, words `schema` can't spell, an empty file): Python's preflight answers
+/// int `json.loads` refuses, words `schema` can't spell): Python's preflight answers
 /// those, unchanged.
 pub fn prepared(asked: &str, raw: &[u8]) -> Option<Prepared> {
     if raw.len() > DEFINITION_MOST {
         return Some(Err(definition_too_large(asked)));
     }
     if raw.is_empty() {
-        return None;
+        return Some(Err(no_definition(asked)));
     }
     let data = std::str::from_utf8(raw)
         .ok()
@@ -811,7 +829,7 @@ fn native_prior(
 
 /// A fresh, ordinary activation that Rust can prove is ready, or Python's answer about its
 /// definition ([`prepared`]). Replays and collisions are answered here too; malformed requests,
-/// and what [`prepared`] or [`zone_may_name`] leave to Python, return `None` and keep the existing
+/// and what [`prepared`] leaves to Python, return `None` and keep the existing
 /// private preflight as their oracle. Every record read is index-led and one bounded scope.
 fn native_ready(
     context: &crate::handlers::Context,
@@ -893,9 +911,17 @@ fn native_ready(
         .join("presentation")
         .join("magnets")
         .join(format!("{asked}.json"));
-    // A file that isn't there may still be lifted out of an arrangement by Python's read; one Rust
-    // can't read is Python's to word (`_read_bytes`' OSError).
-    let meta = std::fs::metadata(&path).ok()?;
+    // A file that isn't there is `no_definition`'s 404, as Python's read says once its lift has
+    // found nothing to lift: Rust doesn't lift definitions embedded in a Fluid arrangement
+    // (MAGNET-FOLLOWUPS F8, deferred with Fluid: no Brain holds one). One Rust can't read is
+    // Python's to word (`_read_bytes`' OSError).
+    let meta = match std::fs::metadata(&path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Some(Err(no_definition(asked)));
+        }
+        Err(_) => return None,
+    };
     if !meta.is_file() {
         return None;
     }
@@ -913,9 +939,6 @@ fn native_ready(
         Ok(parts) => parts,
         Err(said) => return Some(Err(said)),
     };
-    if zone_may_name(&mut *scope, context.window.root(), asked, &value)? {
-        return None;
-    }
     let raw = String::from_utf8(raw).ok()?;
     Some(Ok(Ready {
         author,
@@ -927,76 +950,6 @@ fn native_ready(
         options,
         magnet,
     }))
-}
-
-/// Whether Python's commit could name a new Magnet Conversation after a Fluid arrangement's zone
-/// (`commands._magnet_conversation_name` -> `arrangements.zone_name`), which Rust doesn't read.
-/// Only then does the activation go through Python's preflight (MAGNET-FOLLOWUPS F7). A zone can
-/// name it only where an arrangement file holds the id as a string (a file Python couldn't read
-/// says nothing, as it is skipped there too; one only Python could read might, so it counts), and
-/// only where a new Conversation is made: no claim, and the Conversation the definition names isn't
-/// one. The record is read only for a Magnet an arrangement holds. Conservative where the lone
-/// source Conversation's current name would come first. `None`: the record couldn't be read.
-fn zone_may_name(
-    scope: &mut dyn mentis_record::ReadScope,
-    root: &std::path::Path,
-    magnet: &str,
-    value: &Py,
-) -> Option<bool> {
-    fn holds(value: &Py, magnet: &str) -> bool {
-        match value {
-            Py::Str(text) => text == magnet,
-            Py::List(items) => items.iter().any(|v| holds(v, magnet)),
-            Py::Dict(items) => items.iter().any(|(k, v)| k == magnet || holds(v, magnet)),
-            _ => false,
-        }
-    }
-    let folder = root.join("presentation").join("fluid-arrangements");
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return Some(false);
-    };
-    let mut held = false;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().is_none_or(|e| e != "json") {
-            continue;
-        }
-        let Ok(bytes) = std::fs::read(&path) else {
-            continue;
-        };
-        let Ok(text) = std::str::from_utf8(&bytes) else {
-            continue;
-        };
-        if pyjson::loads(text).is_none_or(|layout| holds(&layout, magnet)) {
-            held = true;
-            break;
-        }
-    }
-    if !held {
-        return Some(false);
-    }
-    let mut claimed = false;
-    scope
-        .query(CLAIMED, &[Param::Text(magnet)], &mut |_row| {
-            claimed = true;
-            Ok(Flow::Stop)
-        })
-        .ok()?;
-    if claimed {
-        return Some(false);
-    }
-    let Some(named) = value.get("conversation").and_then(Py::as_str) else {
-        return Some(true);
-    };
-    let mut is_conversation = false;
-    scope
-        .query(ENTRY_KIND, &[Param::Text(named)], &mut |row| {
-            is_conversation = text_col(row, 0).as_deref() == Some("entry")
-                && text_col(row, 1).as_deref() == Some("conversation");
-            Ok(Flow::Stop)
-        })
-        .ok()?;
-    Some(!is_conversation)
 }
 
 fn tx_text(
@@ -1330,8 +1283,9 @@ fn native_record(
             })
             .map(str::to_owned);
         // `_magnet_conversation_name`: the first that is text and not blank, stripped as Python
-        // strips. (A zone's name comes between these two; `zone_may_name` sent every activation
-        // that could reach one to Python's preflight.)
+        // strips. A Fluid zone's name, which Python puts between these two, is not read: Fluid is
+        // legacy, and Rust names the Conversation as Python does for a Magnet no zone shows
+        // (MAGNET-FOLLOWUPS F7).
         let said = |name: &str| {
             let name = name.trim_matches(py_space);
             (!name.is_empty()).then(|| format!("{name} (Magnet)"))
@@ -2537,13 +2491,16 @@ mod tests {
             })
             .collect();
         for row in fixture["files"].as_array().unwrap() {
-            let Some(text) = row["file_base64"].as_str() else {
-                continue; // `absent`: no file, which Python's lift may still give one
-            };
+            // `absent`: the read's `b""` (no arrangement embeds a definition to lift: F8). The
+            // padded rows (`pad`, `size`) are the bound's, pinned by `prepared`'s first check.
             use base64::Engine as _;
-            let raw = base64::engine::general_purpose::STANDARD
-                .decode(text)
-                .unwrap();
+            let raw = match row["file_base64"].as_str() {
+                Some(text) => base64::engine::general_purpose::STANDARD
+                    .decode(text)
+                    .unwrap(),
+                None if row["id"] == "absent" => Vec::new(),
+                None => continue,
+            };
             rows.push((
                 row["id"].as_str().unwrap().to_owned(),
                 raw,
@@ -2827,68 +2784,6 @@ mod tests {
         fn statements(&self) -> u32 {
             3
         }
-    }
-
-    /// A scope where the Magnet has no claim and `claimed_named` is the one Conversation there is.
-    struct ZoneScope {
-        asked: Vec<&'static str>,
-        conversation: &'static str,
-    }
-
-    impl ReadScope for ZoneScope {
-        fn position(&self) -> Position {
-            Position::default()
-        }
-
-        fn query(
-            &mut self,
-            sql: &'static str,
-            params: &[Param<'_>],
-            each: &mut dyn FnMut(&dyn Row) -> Result<Flow, RecordError>,
-        ) -> Result<(), RecordError> {
-            self.asked.push(sql);
-            if sql == ENTRY_KIND && matches!(params, [Param::Text(id)] if *id == self.conversation) {
-                let row = NativeRow(vec!["entry".into(), "conversation".into(), "{}".into()]);
-                let _ = each(&row)?;
-            } else if sql != CLAIMED && sql != ENTRY_KIND {
-                panic!("not a zone statement: {sql}");
-            }
-            Ok(())
-        }
-
-        fn statements(&self) -> u32 {
-            2
-        }
-    }
-
-    /// MAGNET-FOLLOWUPS F7: only a Magnet an arrangement holds, with a Conversation still to make,
-    /// stays with Python's preflight; the record isn't read for one no arrangement holds.
-    #[test]
-    fn only_a_new_conversation_a_zone_could_name_stays_with_python() {
-        let root = std::env::temp_dir().join(format!("mentis-zone-{}", std::process::id()));
-        let folder = root.join("presentation").join("fluid-arrangements");
-        std::fs::create_dir_all(&folder).unwrap();
-        let magnet = "mag-zoned";
-        let named = |conversation: &str| {
-            pyjson::loads(&format!(r#"{{"id":"{magnet}","conversation":"{conversation}"}}"#))
-                .unwrap()
-        };
-        let mut scope = ZoneScope {
-            asked: Vec::new(),
-            conversation: "ent-there",
-        };
-        std::fs::write(folder.join("home.json"), r#"{"layout":{"id":"mag-other"}}"#).unwrap();
-        assert_eq!(zone_may_name(&mut scope, &root, magnet, &named("ent-gone")), Some(false));
-        assert!(scope.asked.is_empty(), "{:?}", scope.asked);
-        std::fs::write(folder.join("ent-x.json"), format!(r#"{{"z":[{{"id":"{magnet}"}}]}}"#))
-            .unwrap();
-        assert_eq!(zone_may_name(&mut scope, &root, magnet, &named("ent-gone")), Some(true));
-        assert_eq!(zone_may_name(&mut scope, &root, magnet, &named("ent-there")), Some(false));
-        let unnamed = pyjson::loads(&format!(r#"{{"id":"{magnet}"}}"#)).unwrap();
-        assert_eq!(zone_may_name(&mut scope, &root, magnet, &unnamed), Some(true));
-        std::fs::write(folder.join("ent-x.json"), "{\"deep\": [[[").unwrap();
-        assert_eq!(zone_may_name(&mut scope, &root, magnet, &named("ent-gone")), Some(true));
-        let _ = std::fs::remove_dir_all(root);
     }
 
     struct NativeRecord;
