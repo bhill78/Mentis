@@ -612,6 +612,137 @@ fn artifact(
     Ok(())
 }
 
+/// `collection.member(st, mid, selected)` (and `hydrated`'s second read of the same verified
+/// batch, which refuses nothing more): one collected row, at its recorded batch, in this
+/// Magnet's own retained collection at exactly the digest selected.
+fn collected(rec: &mut Rec<'_, '_>, magnet: &Py, r: &Py, row: &str, wanted: &str) -> Check {
+    let Some(version) = r.get("version") else {
+        return forward("a selected collected record naming no batch");
+    };
+    let batch = version.as_str().filter(|v| {
+        v.len() == 16
+            && v.starts_with("adm-")
+            && v[4..]
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    });
+    let Some(batch) = batch else {
+        return Err(refuse(
+            "invalid-reference",
+            "a collected record is selected at its recorded batch identity",
+            422,
+            Vec::new(),
+        ));
+    };
+    // `_config(st, mid)`: what isn't a readable definition raises, not refuses.
+    let Some(mid) = magnet.as_str() else {
+        return forward("a collected record of a Magnet named by something other than text");
+    };
+    let Definition::Read(Some(home)) = definition(rec, mid) else {
+        return forward("a collected record of a Magnet whose definition only Python reads");
+    };
+    let stale = || {
+        refuse(
+            "stale-reference",
+            "the selected collected record changed or is not in that collection",
+            409,
+            Vec::new(),
+        )
+    };
+    let read_failed = |e: mentis_ops::OpError| {
+        crate::artifacts::Stop::Write(mentis_record::write::WriteError::Refused {
+            detail: e.to_string(),
+        })
+    };
+    let act = {
+        let mut scope = rec.scope();
+        crate::handlers::magnet_collection::recorded_extract(&mut scope, &home, mid, batch)
+            .map_err(read_failed)?
+    };
+    let Some(act) = act else {
+        return Err(stale());
+    };
+    match act.detail.get("artifact") {
+        None => return Err(stale()),
+        Some(a) if a.is_object() => {
+            if a.get("ref").and_then(serde_json::Value::as_str) != Some(batch) {
+                return Err(stale());
+            }
+        }
+        Some(_) => return forward("a recorded extract whose artifact isn't an object"),
+    }
+    if crate::artifacts::deleted_from(rec, batch)? {
+        return Err(stale());
+    }
+    if let Some(made) = crate::artifacts::producing_act(rec, batch)?
+        && let Some(cause) = made.caused_by.filter(|c| !c.is_empty())
+        && crate::artifacts::restriction_of(rec, Some(&cause))?.is_some()
+    {
+        return Err(refuse(
+            "restricted-reference",
+            "that collection was recorded under restricted work",
+            403,
+            Vec::new(),
+        ));
+    }
+    let root = rec.root.clone();
+    let got = {
+        let mut scope = rec.scope();
+        crate::handlers::magnet_collection::row_identity(&root, &mut scope, mid, &act, row)
+            .map_err(read_failed)?
+    };
+    if got.as_deref() != Some(wanted) {
+        return Err(stale());
+    }
+    Ok(())
+}
+
+/// What `magnet.read(root, mid)` answers, as far as this is sure of it.
+enum Definition {
+    /// `MAGNET_ID` doesn't match.
+    NotAnId,
+    /// No definition file: `None`.
+    Missing,
+    /// A file only Python checks (`Unreadable`, or a definition outside the fully checked slice).
+    OnlyPython,
+    /// A definition Python certainly accepts, and the Conversation it names.
+    Read(Option<String>),
+}
+
+fn definition(rec: &Rec<'_, '_>, mid: &str) -> Definition {
+    let well_formed = mid.len() > 4
+        && mid.len() <= 64
+        && mid.starts_with("mag-")
+        && mid[4..]
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
+    if !well_formed {
+        return Definition::NotAnId;
+    }
+    let path = rec
+        .root
+        .join("presentation")
+        .join("magnets")
+        .join(format!("{mid}.json"));
+    let raw = match std::fs::read(&path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Definition::Missing,
+        Err(_) => return Definition::OnlyPython,
+    };
+    let Some(raw) = (raw.len() <= crate::front::activate::DEFINITION_MOST)
+        .then(|| String::from_utf8(raw).ok())
+        .flatten()
+        .filter(|raw| crate::front::activate::native_definition(mid, raw).is_some())
+    else {
+        return Definition::OnlyPython;
+    };
+    Definition::Read(
+        pyjson::loads(&raw)
+            .and_then(|v| v.get("conversation").and_then(Py::as_str).map(str::to_owned))
+            .filter(|c| !c.is_empty()),
+    )
+}
+
 /// `perspectives.refuse(code, words)`: Python's Perspective refusal, which names no status.
 fn refuse_perspective(code: &str, words: &str) -> No {
     No::Refused(
@@ -626,42 +757,20 @@ fn refuse_perspective(code: &str, words: &str) -> No {
 
 /// `perspectives.home(st, mid)`: the Magnet's own Conversation, from its definition.
 fn magnet_home(rec: &mut Rec<'_, '_>, magnet: &Py) -> Result<String, No> {
-    let Some(mid) = magnet.as_str().filter(|mid| {
-        mid.len() > 4
-            && mid.len() <= 64
-            && mid.starts_with("mag-")
-            && mid[4..]
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-    }) else {
-        return Err(refuse_perspective("invalid-magnet", "that is not a Magnet id"));
-    };
-    let path = rec
-        .root
-        .join("presentation")
-        .join("magnets")
-        .join(format!("{mid}.json"));
-    let raw = match std::fs::read(&path) {
-        Ok(raw) => raw,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+    let conversation = match magnet.as_str().map(|mid| definition(rec, mid)) {
+        None | Some(Definition::NotAnId) => {
+            return Err(refuse_perspective("invalid-magnet", "that is not a Magnet id"));
+        }
+        Some(Definition::Missing) => {
             return Err(refuse_perspective(
                 "missing-magnet",
                 "this Magnet has no definition",
             ));
         }
-        Err(_) => return forward("a Magnet definition this can't read"),
+        // `magnet.read` raises on what only it checks.
+        Some(Definition::OnlyPython) => return forward("a Magnet definition only Python checks"),
+        Some(Definition::Read(conversation)) => conversation,
     };
-    // Only a definition Python certainly accepts is read here; `magnet.read` raises on the rest.
-    let Some(raw) = (raw.len() <= crate::front::activate::DEFINITION_MOST)
-        .then(|| String::from_utf8(raw).ok())
-        .flatten()
-        .filter(|raw| crate::front::activate::native_definition(mid, raw).is_some())
-    else {
-        return forward("a Magnet definition only Python checks");
-    };
-    let conversation = pyjson::loads(&raw)
-        .and_then(|v| v.get("conversation").and_then(Py::as_str).map(str::to_owned))
-        .filter(|c| !c.is_empty());
     let required = || {
         refuse_perspective(
             "conversation-required",
@@ -850,7 +959,7 @@ fn selections(
                 }
             }
             "artifact" => artifact(rec, named, wanted, conversation, expectation, false)?,
-            _ => return forward("a selected collected record, whose membership Python reads"),
+            _ => collected(rec, magnet, r, named, wanted)?,
         }
     }
     Ok(())

@@ -1945,7 +1945,7 @@ pub(crate) fn lineage(rec: &mut Rec<'_, '_>, exp: Option<&str>) -> R<HashSet<Str
     Ok(out)
 }
 
-fn producing_act(rec: &mut Rec<'_, '_>, r: &str) -> R<Option<Act>> {
+pub(crate) fn producing_act(rec: &mut Rec<'_, '_>, r: &str) -> R<Option<Act>> {
     for (_, from) in rec.links_to(r, PRODUCED)? {
         if let Some(a) = rec.act(from.as_deref())? {
             return Ok(Some(a));

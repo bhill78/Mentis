@@ -963,6 +963,67 @@ def seed_managed(root, unedited=False):
               change=lambda c: c.update(magnet="mag-nodefinition0"))
         saved("bad_magnet", "A question of no Magnet",
               change=lambda c: c.update(magnet="not a magnet"))
+
+        # Collected records (`collection.member`): a row of this Magnet's recorded batch, as
+        # selected, changed, of no batch, of an unrecorded batch, not in it, and of a batch
+        # recorded under restricted work.
+        import hashlib
+        from pathlib import Path
+        from types import SimpleNamespace
+        from mentis.magnet import activation as X
+        from mentis.magnet import collection as C
+        fixture = (Path(__file__).parents[4] / "tests" / "fixtures" / "magnet-conformance"
+                   / "activation" / "artifacts" / "complete.bin")
+
+        def batch(caused_by=None, label="Retained collection"):
+            envelope = json.loads(fixture.read_bytes())
+            envelope["request"]["author"] = owner
+            raw = json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode()
+            digest_ = hashlib.sha256(raw).hexdigest()
+            verified = X._verified(SimpleNamespace(cv=cv, corpus=corpus), MAGNET, raw, digest_,
+                                   X.MEDIA_TYPE)
+            held.put(root, raw)
+            summary = verified["summary"]
+            with corpus.atomic():
+                adm = artifacts.admit_generated(
+                    corpus, digest_, len(raw), source=f"magnet:{MAGNET}", door="magnet-extract",
+                    name=f"{MAGNET}-extract.json", media_type=X.MEDIA_TYPE, actor=owner)
+                post = cv.say(m1, owner, [text(label),
+                                          {"type": "file", "ref": adm, "media_type": X.MEDIA_TYPE}],
+                              written_by=owner)
+                aid = cv.record_act(
+                    actor=owner, act=X.MAGNET_EXTRACTED, conversation=m1, turn=post,
+                    about=[adm], because="a retained collection", caused_by=caused_by,
+                    detail={"magnet": MAGNET, "mode": X.MODE,
+                            "operation": {"index": verified["operation"]["index"],
+                                          "name": verified["operation"]["name"]},
+                            "definition_sha256": verified["definition_sha256"],
+                            "page": {"cursor": summary["cursor"], "state": verified["state"],
+                                     "results": summary["results"],
+                                     "statuses": summary["statuses"]},
+                            "artifact": {"ref": adm, "digest": digest_, "size": len(raw)}})
+                corpus.write(body={"reason": "made here from what was read"},
+                             attributed_to=owner,
+                             link={"from": aid, "to": adm, "relation": artifacts.PRODUCED})
+            row = envelope["page"]["sources"][0]["results"][0]
+            return {"kind": "collected_item", "ref": row["id"], "version": adm,
+                    "digest": C.row_digest(row)}
+
+        chosen = batch()
+        unassigned("collected", "about a collected record", references=[chosen])
+        unassigned("collected_changed", "about a changed collected record",
+                   references=[{**chosen, "digest": "0" * 64}])
+        unassigned("collected_unbatched", "about a record of no batch",
+                   references=[{**chosen, "version": "not-a-batch"}])
+        unassigned("collected_unrecorded", "about a record of an unrecorded batch",
+                   references=[{**chosen, "version": "adm-000000000000"}])
+        unassigned("collected_absent", "about a record not in the batch",
+                   references=[{**chosen, "ref": "no-such-row"}])
+        hidden = cv.expect(cv.say(m1, owner, [text("private work")]), of=None, kind="result",
+                           by=owner)
+        artifacts.restrict(cv, hidden, by=owner, because="its returns are its own")
+        unassigned("collected_restricted", "about a record of restricted work",
+                   references=[batch(caused_by=hidden, label="Restricted collection")])
     unassigned("elsewhere_brain", "from another Brain", change=lambda c: c.update(
         brain="corpus-x@0000000000000000", brain_instance="corpus-x@0000000000000000"))
     unassigned("bad_digest", "a context that changed",

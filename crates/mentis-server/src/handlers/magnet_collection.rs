@@ -120,13 +120,50 @@ fn definition(context: &Context, id: &str) -> Option<(Json, String)> {
 }
 
 #[derive(Debug)]
-struct Act {
+pub(crate) struct Act {
     actor: String,
     turn: String,
     at: Json,
     about: Json,
-    detail: Json,
+    pub(crate) detail: Json,
     seq: i64,
+}
+
+/// `collection.member`'s batch read: this Magnet's newest recorded extract about `batch`, in its
+/// own Conversation (the act only; whether it is that batch's is the caller's check).
+pub(crate) fn recorded_extract(
+    scope: &mut dyn ReadScope,
+    conversation: &str,
+    magnet: &str,
+    batch: &str,
+) -> Result<Option<Act>, OpError> {
+    selected(scope, conversation, magnet, batch)
+}
+
+/// `references(*_retained(st, mid, act)).get(row)["digest"]`: the selected row's identity in the
+/// verified batch, or `None` where the batch doesn't verify (`UnreadableCollection`) or offers
+/// that row no identity.
+pub(crate) fn row_identity(
+    root: &std::path::Path,
+    scope: &mut dyn ReadScope,
+    magnet: &str,
+    act: &Act,
+    row: &str,
+) -> Result<Option<String>, OpError> {
+    let Some(reference) = act.detail.pointer("/artifact/ref").and_then(Json::as_str) else {
+        return Ok(None);
+    };
+    let Some(admission) = admission(scope, reference)? else {
+        return Ok(None);
+    };
+    let Some((activation, page)) = verified(root, magnet, act, &admission) else {
+        return Ok(None);
+    };
+    Ok(references(&activation, &page)
+        .get(row)
+        .and_then(|got| got.get("digest"))
+        .and_then(Json::as_str)
+        .map(str::to_owned))
 }
 
 fn one_text(
