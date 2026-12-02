@@ -2,10 +2,15 @@
 //! carried, as the agent door asks it before it hands that request on or words it.
 //!
 //! `mars::managed` re-reads the same snapshot at the send boundary and answers in its own words;
-//! this answers in Python's. Whatever it cannot word exactly (a selected saved question, which
-//! is read with the Magnet's definition; a collected-record reference; an edited or deleted asking
-//! post; deleted material a reference or handover names; numbers Python's canonical form refuses)
-//! forwards, before anything is written.
+//! this answers in Python's. A selected saved question is read as `_selections` reads it, the
+//! Magnet's own Conversation from its definition where Python certainly accepts that definition.
+//! A definition Python raises on (`Unreadable`, and `collection._config`'s `BadRequest`,
+//! `NotFound`, `UnreadableCollection`) is raised past `accepted` as Python raises it
+//! ([`Raised`]); a caller that doesn't answer that raise natively forwards. Whatever it cannot
+//! word exactly (a definition the native check is unsure of; numbers Python's canonical form
+//! refuses; a record missing what Python indexes) forwards, before anything is written.
+//! An asking post edited or deleted since it was accepted is refused in Python's words, naming the
+//! version the line now reads as (`versions.lineage`).
 
 use std::path::Path;
 
@@ -53,10 +58,20 @@ pub(crate) struct Refusal {
     pub(crate) detail: Py,
 }
 
-/// `Refused` raised inside the check, or a read that forwards.
+/// `Refused` raised inside the check, another exception Python raises past `accepted` (its
+/// class name and `str(exc)`), or a read that forwards.
 enum No {
     Refused(Py, String),
+    Raised(&'static str, String),
     Stop(crate::artifacts::Stop),
+}
+
+/// An exception other than `Refused` that Python raises out of `accepted` (and so out of
+/// `request_words`): its class name and `str(exc)`. A POST route answers it 400
+/// `{"error": str(exc), "kind": <class name>}`.
+pub(crate) struct Raised {
+    pub(crate) kind: &'static str,
+    pub(crate) error: String,
 }
 
 impl From<crate::artifacts::Stop> for No {
@@ -244,6 +259,19 @@ pub(crate) fn accepted(
     expectation: Option<&str>,
     turn: Option<&str>,
 ) -> R<Accepted> {
+    match accepted_or_raised(rec, expectation, turn)? {
+        Ok(accepted) => Ok(accepted),
+        Err(_) => fwd("a managed context Python raises on past `accepted`"),
+    }
+}
+
+/// [`accepted`], with what Python raises past it other than `Refused` (a Magnet definition it
+/// calls unreadable, ...) as `Err`: for a caller that answers that raise natively.
+pub(crate) fn accepted_or_raised(
+    rec: &mut Rec<'_, '_>,
+    expectation: Option<&str>,
+    turn: Option<&str>,
+) -> R<Result<Accepted, Raised>> {
     let exp = rec.act(expectation.filter(|e| !e.is_empty()))?;
     let asked = match &exp {
         Some(exp) => crate::resumption::status::asked_on(rec, exp)?,
@@ -253,7 +281,7 @@ pub(crate) fn accepted(
         .filter(|t| !t.is_empty())
         .or_else(|| turn.filter(|t| !t.is_empty()).map(str::to_owned))
     else {
-        return Ok(Accepted::Unmanaged);
+        return Ok(Ok(Accepted::Unmanaged));
     };
     let routed = rec.on_turn(&turn)?.into_iter().find(|a| a.is(ROUTED));
     let detail = match routed.as_ref().map(|r| &r.detail) {
@@ -269,14 +297,14 @@ pub(crate) fn accepted(
         None => false,
     };
     if routed.is_none() && !association {
-        return Ok(Accepted::Unmanaged);
+        return Ok(Ok(Accepted::Unmanaged));
     }
     let own_magnet = detail
         .get("own")
         .and_then(Py::as_list)
         .is_some_and(|own| own.first().and_then(Py::as_str) == Some("magnet"));
     if matches!(context, Py::None) && !association && !own_magnet {
-        return Ok(Accepted::Unmanaged);
+        return Ok(Ok(Accepted::Unmanaged));
     }
     let checked = check(
         rec,
@@ -288,9 +316,10 @@ pub(crate) fn accepted(
         &context,
     );
     match checked {
-        Ok(()) if matches!(context, Py::None) => Ok(Accepted::Unmanaged),
-        Ok(()) => Ok(Accepted::Context(context)),
+        Ok(()) if matches!(context, Py::None) => Ok(Ok(Accepted::Unmanaged)),
+        Ok(()) => Ok(Ok(Accepted::Context(context))),
         Err(No::Stop(stop)) => Err(stop),
+        Err(No::Raised(kind, error)) => Ok(Err(Raised { kind, error })),
         Err(No::Refused(refusal, error)) => {
             let mut audit = pyjson::dict([("state", Py::str("refused"))]);
             for name in [
@@ -305,7 +334,7 @@ pub(crate) fn accepted(
             }
             audit.set("grant", Py::None);
             audit.set("refusal", refusal.clone());
-            Ok(Accepted::Refused(Box::new(Refusal {
+            Ok(Ok(Accepted::Refused(Box::new(Refusal {
                 refusal,
                 error,
                 actor: routed
@@ -315,7 +344,7 @@ pub(crate) fn accepted(
                 conversation,
                 turn,
                 detail: audit,
-            })))
+            }))))
         }
     }
 }
@@ -336,25 +365,66 @@ pub(crate) fn flow_words(parts: Option<&Py>) -> R<String> {
     match flow_text(parts.unwrap_or(&Py::None)) {
         Ok(words) => Ok(words),
         Err(No::Stop(stop)) => Err(stop),
-        Err(No::Refused(..)) => fwd("parts Python reads"),
+        Err(No::Refused(..) | No::Raised(..)) => fwd("parts Python reads"),
     }
 }
 
 /// `dispatch.request_words(cv, expectation)`: the words of the post the request was asked on;
 /// a managed request's are its accepted version's, and any other's what the post now shows. A
-/// managed request that may not be carried forwards: Python raises its refusal.
+/// managed request that may not be carried forwards: Python raises its refusal, and a caller
+/// that answers that raise natively reads [`request_words_or_raised`].
 pub(crate) fn request_words(rec: &mut Rec<'_, '_>, expectation: &str) -> R<String> {
+    match request_words_or_raised(rec, expectation)? {
+        Ok(words) => Ok(words),
+        Err(_) => fwd("the words of a managed request that may not be carried"),
+    }
+}
+
+/// [`request_words`], with what Python raises reading them as `Err`: the `versions.Refused` of a
+/// managed request that may not be carried (`accepted(..., record_refusal=False)`: nothing is
+/// audited) as kind `"Refused"` and its `error` words, or another exception `accepted` raises
+/// (a Magnet definition Python calls unreadable, ...) as its class name and `str(exc)`.
+pub(crate) fn request_words_or_raised(
+    rec: &mut Rec<'_, '_>,
+    expectation: &str,
+) -> R<Result<String, Raised>> {
+    Ok(match words_or_raised(rec, expectation)? {
+        Ok(words) => Ok(words),
+        Err(Ok(refused)) => Err(Raised {
+            kind: "Refused",
+            error: refused.error,
+        }),
+        Err(Err(raised)) => Err(raised),
+    })
+}
+
+/// What `request_words(cv, expectation)` raises: the `Refused` of a managed request that may not
+/// be carried (`Ok`), or another exception `accepted` raises (`Err`).
+pub(crate) type Unreadable = Result<Box<Refusal>, Raised>;
+
+/// What `request_words(cv, expectation)` reads or raises: its words, else the `Refused` it
+/// raises, else the other exception.
+type Words = Result<String, Unreadable>;
+
+/// [`request_words`], with whatever Python raises reading them: for a caller that catches
+/// `versions.Refused` and lets anything else leave it.
+pub(crate) fn request_words_read(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Words> {
+    words_or_raised(rec, expectation)
+}
+
+fn words_or_raised(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Words> {
     let Some(turn) = rec
         .act(Some(expectation))?
         .and_then(|exp| exp.turn)
         .filter(|turn| !turn.is_empty())
     else {
-        return Ok(String::new());
+        return Ok(Ok(String::new()));
     };
-    match accepted(rec, Some(expectation), None)? {
-        Accepted::Refused(_) => fwd("the words of a managed request that may not be carried"),
-        Accepted::Context(context) => words(rec, &context),
-        Accepted::Unmanaged => Ok(rec.presented_flow_text(&turn)?.unwrap_or_default()),
+    match accepted_or_raised(rec, Some(expectation), None)? {
+        Err(raised) => Ok(Err(Err(raised))),
+        Ok(Accepted::Refused(refused)) => Ok(Err(Ok(refused))),
+        Ok(Accepted::Context(context)) => words(rec, &context).map(Ok),
+        Ok(Accepted::Unmanaged) => Ok(Ok(rec.presented_flow_text(&turn)?.unwrap_or_default())),
     }
 }
 
@@ -452,10 +522,45 @@ fn check(
             Vec::new(),
         ));
     }
-    // `lineage(turn)`: only an asking post still on its first version is read here.
+    // `lineage(turn)`: the asking post and every later version of it, and whether the line was
+    // deleted; the version the context names is found among them.
     let expected = get("authored_version");
-    let entry = rec.entry(turn)?;
-    let changed = |observed: Py| {
+    let line = crate::versions::line_of(rec, turn)?;
+    let (versions, deletion) = match &line {
+        Some(line) => (line.versions.as_slice(), line.deletion.as_ref()),
+        None => (&[][..], None),
+    };
+    let found = expected
+        .as_str()
+        .and_then(|wanted| versions.iter().position(|v| v.id == wanted));
+    if let Some(at) = found {
+        let Some(version) = rec.entry(&versions[at].id)? else {
+            return forward("a version its line names that the record can't read");
+        };
+        let same_text = |stored: &Option<String>, name: &str| match context.get(name) {
+            Some(Py::Str(s)) => stored.as_deref() == Some(s.as_str()),
+            None | Some(Py::None) => stored.is_none(),
+            Some(_) => false,
+        };
+        if !same_text(&version.attributed_to, "author")
+            || !same_text(&version.written_by, "observed_writer")
+            || !same(
+                &routed.actor.as_deref().map_or(Py::None, Py::str),
+                &get("author"),
+            )
+        {
+            return Err(refuse(
+                "invalid-managed-context",
+                "the asking author or observed writer does not match its snapshot",
+                409,
+                Vec::new(),
+            ));
+        }
+    }
+    let changed = || {
+        let observed = deletion
+            .or(versions.last())
+            .map_or(Py::None, |v| Py::str(&v.id));
         refuse(
             "authored-revision-changed",
             "the asking message was edited or deleted; send a new explicit request",
@@ -466,56 +571,53 @@ fn check(
             ],
         )
     };
-    let Some(entry) = entry else {
-        return Err(changed(Py::None));
+    let Some(at) = found.filter(|_| deletion.is_none()) else {
+        return Err(changed());
     };
-    if expected.as_str() != Some(turn) {
-        return forward("an authored version that isn't the asking post");
-    }
-    let same_text = |stored: &Option<String>, name: &str| match context.get(name) {
-        Some(Py::Str(s)) => stored.as_deref() == Some(s.as_str()),
-        None | Some(Py::None) => stored.is_none(),
-        Some(_) => false,
+    let (Some(parts_digest), Some(text_digest)) = (
+        context.get("authored_parts_digest"),
+        context.get("text_digest"),
+    ) else {
+        return forward("a managed context missing a digest Python indexes");
     };
-    if !same_text(&entry.attributed_to, "author")
-        || !same_text(&entry.written_by, "observed_writer")
-        || !same(
-            &routed.actor.as_deref().map_or(Py::None, Py::str),
-            &get("author"),
-        )
-    {
-        return Err(refuse(
-            "invalid-managed-context",
-            "the asking author or observed writer does not match its snapshot",
-            409,
-            Vec::new(),
-        ));
+    let mut authored = Py::List(Vec::new());
+    for (n, version) in versions[at..].iter().enumerate() {
+        let Some(body) = pyjson::loads(&version.body_json) else {
+            return forward("a version body this can't read");
+        };
+        let parts = match body.get("parts") {
+            Some(v) if v.truthy() => v.clone(),
+            _ => Py::List(Vec::new()),
+        };
+        if parts_digest.as_str() != Some(digest(&parts)?.as_str())
+            || text_digest.as_str()
+                != Some(mentis_record::sha256_hex(flow_text(&parts)?.as_bytes()).as_str())
+        {
+            return Err(changed());
+        }
+        if n == 0 {
+            authored = parts;
+        }
     }
-    let Some(now) = rec.presented(turn)? else {
-        return forward("an asking post the record can't present");
-    };
-    if now.deleted || now.edited_by.is_some() {
-        return forward("an asking post that was edited or deleted, refused in Python's words");
-    }
-    let parts = match entry.body.get("parts") {
-        Some(v) if v.truthy() => v.clone(),
-        _ => Py::List(Vec::new()),
-    };
-    if context.get("authored_parts_digest").and_then(Py::as_str) != Some(digest(&parts)?.as_str())
-        || context.get("text_digest").and_then(Py::as_str)
-            != Some(mentis_record::sha256_hex(flow_text(&parts)?.as_bytes()).as_str())
-    {
-        return Err(changed(Py::str(turn)));
-    }
+    let parts = authored;
     let selector = get("selector");
     gate(&selector)?;
-    selections(rec, conversation, &selector, expectation)?;
+    // `context["magnet"]`, read as `_selections` is called.
+    let Some(magnet) = context.get("magnet") else {
+        return forward("a managed context naming no Magnet");
+    };
+    selections(rec, magnet, conversation, &selector, expectation)?;
     if let Some(handover) = context.get("input_handover").filter(|h| h.truthy()) {
         let Some(post) = handover.get("post").and_then(Py::as_str) else {
             return forward("an input handover naming no post");
         };
-        if !crate::delegate::usable(rec, post)? {
-            return forward("an input handover `inert_refusal` might refuse");
+        if crate::versions::inert_refusal(rec, &[Some(post)])?.is_some() {
+            return Err(refuse(
+                "unavailable-input",
+                "the input's source post is unavailable",
+                409,
+                Vec::new(),
+            ));
         }
     }
     let Py::List(parts) = parts else {
@@ -541,13 +643,15 @@ fn check(
     Ok(())
 }
 
-/// `_artifact(..)`: the artifact held at exactly this digest and reachable in this Conversation.
+/// `_artifact(..)`: the artifact held at exactly this digest and, unless the owner selected it
+/// intentionally, reachable in this Conversation.
 fn artifact(
     rec: &mut Rec<'_, '_>,
     named: &str,
     expected: &str,
     conversation: Option<&str>,
     reader: Option<&str>,
+    intentional: bool,
 ) -> Check {
     if !rec.held_exact(named, Some(expected))? || crate::artifacts::deleted_from(rec, named)? {
         return Err(refuse(
@@ -557,15 +661,291 @@ fn artifact(
             Vec::new(),
         ));
     }
+    if intentional {
+        return Ok(());
+    }
     if let Err(why) = in_conversation(rec, conversation, named, reader)? {
         return Err(refuse("restricted-reference", &why, 403, Vec::new()));
     }
     Ok(())
 }
 
+/// `collection.member(st, mid, selected)` (and `hydrated`'s second read of the same verified
+/// batch, which refuses nothing more): one collected row, at its recorded batch, in this
+/// Magnet's own retained collection at exactly the digest selected.
+fn collected(rec: &mut Rec<'_, '_>, magnet: &Py, r: &Py, row: &str, wanted: &str) -> Check {
+    let Some(version) = r.get("version") else {
+        return forward("a selected collected record naming no batch");
+    };
+    let batch = version.as_str().filter(|v| {
+        v.len() == 16
+            && v.starts_with("adm-")
+            && v[4..]
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    });
+    let Some(batch) = batch else {
+        return Err(refuse(
+            "invalid-reference",
+            "a collected record is selected at its recorded batch identity",
+            422,
+            Vec::new(),
+        ));
+    };
+    // `_config(st, mid)`: what isn't a readable definition raises, not refuses.
+    let Some(mid) = magnet.as_str() else {
+        return forward("a collected record of a Magnet named by something other than text");
+    };
+    // `_config` raises `fluid.BadRequest`, `fluid.NotFound(mid)`, or `UnreadableCollection` in
+    // `Unreadable`'s words.
+    let home = match definition(rec, mid) {
+        Definition::Read(Some(home)) => home,
+        Definition::NotAnId => {
+            return Err(No::Raised("BadRequest", "that is not a Magnet id".to_owned()));
+        }
+        Definition::Missing => return Err(No::Raised("NotFound", mid.to_owned())),
+        Definition::Unreadable(words) => return Err(No::Raised("UnreadableCollection", words)),
+        Definition::OnlyPython | Definition::Read(None) => {
+            return forward("a collected record of a Magnet whose definition only Python reads");
+        }
+    };
+    let stale = || {
+        refuse(
+            "stale-reference",
+            "the selected collected record changed or is not in that collection",
+            409,
+            Vec::new(),
+        )
+    };
+    let read_failed = |e: mentis_ops::OpError| {
+        crate::artifacts::Stop::Write(mentis_record::write::WriteError::Refused {
+            detail: e.to_string(),
+        })
+    };
+    let act = {
+        let mut scope = rec.scope();
+        crate::handlers::magnet_collection::recorded_extract(&mut scope, &home, mid, batch)
+            .map_err(read_failed)?
+    };
+    let Some(act) = act else {
+        return Err(stale());
+    };
+    match act.detail.get("artifact") {
+        None => return Err(stale()),
+        Some(a) if a.is_object() => {
+            if a.get("ref").and_then(serde_json::Value::as_str) != Some(batch) {
+                return Err(stale());
+            }
+        }
+        Some(_) => return forward("a recorded extract whose artifact isn't an object"),
+    }
+    if crate::artifacts::deleted_from(rec, batch)? {
+        return Err(stale());
+    }
+    if let Some(made) = crate::artifacts::producing_act(rec, batch)?
+        && let Some(cause) = made.caused_by.filter(|c| !c.is_empty())
+        && crate::artifacts::restriction_of(rec, Some(&cause))?.is_some()
+    {
+        return Err(refuse(
+            "restricted-reference",
+            "that collection was recorded under restricted work",
+            403,
+            Vec::new(),
+        ));
+    }
+    let root = rec.root.clone();
+    let got = {
+        let mut scope = rec.scope();
+        crate::handlers::magnet_collection::row_identity(&root, &mut scope, mid, &act, row)
+            .map_err(read_failed)?
+    };
+    if got.as_deref() != Some(wanted) {
+        return Err(stale());
+    }
+    Ok(())
+}
+
+/// What `magnet.read(root, mid)` answers, as far as this is sure of it.
+enum Definition {
+    /// `MAGNET_ID` doesn't match.
+    NotAnId,
+    /// No definition file: `None`.
+    Missing,
+    /// `Unreadable`, in its words: Python raises it past `accepted` to the caller's own
+    /// exception mapping (a file its own writes never leave).
+    Unreadable(String),
+    /// A file only Python can read, or one the native check is unsure of: Python decides.
+    OnlyPython,
+    /// The definition as `mentis.magnet.read` returns it, and the Conversation it names.
+    Read(Option<String>),
+}
+
+fn definition(rec: &Rec<'_, '_>, mid: &str) -> Definition {
+    use crate::magnet_scope::Definition as Read;
+    match crate::magnet_scope::read_definition(&rec.root, mid) {
+        Read::NotAnId => Definition::NotAnId,
+        Read::Missing => Definition::Missing,
+        Read::Unreadable(words) => Definition::Unreadable(words),
+        Read::OnlyPython => Definition::OnlyPython,
+        Read::Config(config) => Definition::Read(
+            config
+                .get("conversation")
+                .and_then(Py::as_str)
+                .filter(|c| !c.is_empty())
+                .map(str::to_owned),
+        ),
+    }
+}
+
+/// `perspectives.refuse(code, words)`: Python's Perspective refusal, which names no status.
+fn refuse_perspective(code: &str, words: &str) -> No {
+    No::Refused(
+        pyjson::dict([
+            ("refused", Py::Bool(true)),
+            ("code", Py::str(code)),
+            ("error", Py::str(words)),
+        ]),
+        words.to_owned(),
+    )
+}
+
+/// `perspectives.home(st, mid)`: the Magnet's own Conversation, from its definition.
+fn magnet_home(rec: &mut Rec<'_, '_>, magnet: &Py) -> Result<String, No> {
+    let conversation = match magnet.as_str().map(|mid| definition(rec, mid)) {
+        None | Some(Definition::NotAnId) => {
+            return Err(refuse_perspective("invalid-magnet", "that is not a Magnet id"));
+        }
+        Some(Definition::Missing) => {
+            return Err(refuse_perspective(
+                "missing-magnet",
+                "this Magnet has no definition",
+            ));
+        }
+        // `magnet.read` raises `Unreadable`, past `accepted`.
+        Some(Definition::Unreadable(words)) => return Err(No::Raised("Unreadable", words)),
+        Some(Definition::OnlyPython) => return forward("a Magnet definition only Python checks"),
+        Some(Definition::Read(conversation)) => conversation,
+    };
+    let required = || {
+        refuse_perspective(
+            "conversation-required",
+            "Open the Magnet's own Conversation before creating a Perspective",
+        )
+    };
+    let Some(conversation) = conversation else {
+        return Err(required());
+    };
+    // `cv._is_kind(cid, "conversation")`.
+    let is_conversation = rec.entry(&conversation)?.is_some_and(|e| {
+        e.family.as_deref() == Some("entry") && e.def_name.as_deref() == Some("conversation")
+    });
+    if !is_conversation {
+        return Err(required());
+    }
+    Ok(conversation)
+}
+
+/// `perspectives._last(st, mid, topic, event)`: the newest such event's seq and detail.
+fn last_event(
+    rec: &mut Rec<'_, '_>,
+    home: &str,
+    mid: &str,
+    topic: &str,
+    event: &str,
+) -> R<Option<(i64, Py)>> {
+    let mut found = None;
+    let mut odd = false;
+    rec.tx.query(
+        crate::front::perspective::LAST_EVENT,
+        &[
+            mentis_record::Param::Text(home),
+            mentis_record::Param::Text(mid),
+            mentis_record::Param::Text(topic),
+            mentis_record::Param::Text(event),
+        ],
+        &mut |row| {
+            let seq = row.value(0)?.integer().unwrap_or(0);
+            match row.value(2)?.text().and_then(pyjson::loads) {
+                Some(detail) if detail.is_dict() => found = Some((seq, detail)),
+                _ => odd = true,
+            }
+            Ok(Flow::Stop)
+        },
+    )?;
+    if odd {
+        return fwd("a Perspective event whose detail isn't an object");
+    }
+    Ok(found)
+}
+
+/// The saved question `_selections` reads: the Perspective's latest events in the Magnet's own
+/// Conversation, still live, its question snapshot exactly as selected, and that artifact held.
+fn saved_question(
+    rec: &mut Rec<'_, '_>,
+    magnet: &Py,
+    conversation: Option<&str>,
+    perspective: &Py,
+    expectation: Option<&str>,
+) -> Check {
+    let Some(topic) = perspective.get("id") else {
+        return forward("a selected saved question naming no id");
+    };
+    let home = magnet_home(rec, magnet)?;
+    let (Some(mid), Some(topic)) = (magnet.as_str(), topic.as_str()) else {
+        return forward("a selected saved question whose id isn't text");
+    };
+    let created = last_event(rec, &home, mid, topic, "created")?;
+    let question = last_event(rec, &home, mid, topic, "question")?;
+    let life = last_event(rec, &home, mid, topic, "retired")?;
+    let resumed = last_event(rec, &home, mid, topic, "resumed")?;
+    let stale = || {
+        refuse(
+            "stale-perspective",
+            "this saved question changed or is unavailable",
+            409,
+            Vec::new(),
+        )
+    };
+    if created.is_none() || rec.first_link_from(topic, "topic-of")?.as_deref() != conversation {
+        return Err(stale());
+    }
+    let Some((_, question)) = question else {
+        return Err(stale());
+    };
+    if let Some((retired, _)) = life
+        && resumed.is_none_or(|(resumed, _)| retired > resumed)
+    {
+        return Err(stale());
+    }
+    let (Some(snapshot), Some(wanted_ref)) =
+        (question.get("snapshot"), perspective.get("question_ref"))
+    else {
+        return forward("a saved question missing a member Python indexes");
+    };
+    let Some(snapshot_ref) = snapshot.get("ref") else {
+        return forward("a question snapshot missing a member Python indexes");
+    };
+    if !same(snapshot_ref, wanted_ref) {
+        return Err(stale());
+    }
+    let (Some(snapshot_digest), Some(wanted_digest)) =
+        (snapshot.get("digest"), perspective.get("question_digest"))
+    else {
+        return forward("a saved question digest Python indexes and the record lacks");
+    };
+    if !same(snapshot_digest, wanted_digest) {
+        return Err(stale());
+    }
+    let (Some(named), Some(wanted)) = (wanted_ref.as_str(), wanted_digest.as_str()) else {
+        return forward("a saved question's artifact named by something other than text");
+    };
+    artifact(rec, named, wanted, conversation, expectation, true)
+}
+
 /// `_selections(cv, magnet, conversation, selected, expectation=..)`, for what it refuses.
 fn selections(
     rec: &mut Rec<'_, '_>,
+    magnet: &Py,
     conversation: Option<&str>,
     selected: &Py,
     expectation: Option<&str>,
@@ -576,7 +956,10 @@ fn selections(
         return forward("a selector missing its members");
     };
     if !matches!(perspective, Py::None) {
-        return forward("a selected saved question, read with the Magnet's definition");
+        if !perspective.is_dict() {
+            return forward("a selected saved question that isn't an object");
+        }
+        saved_question(rec, magnet, conversation, perspective, expectation)?;
     }
     let Some(references) = references.as_list() else {
         return forward("selected references that aren't a list");
@@ -617,8 +1000,8 @@ fn selections(
                 if digest(&parts)? != wanted {
                     return Err(stale());
                 }
-                if !crate::delegate::usable(rec, named)? {
-                    return forward("a selected post `inert_refusal` might refuse");
+                if crate::versions::inert_refusal(rec, &[Some(named)])?.is_some() {
+                    return Err(stale());
                 }
                 if crate::thread_placement::conversation_of(rec, named)?.as_deref() != conversation
                 {
@@ -630,8 +1013,8 @@ fn selections(
                     ));
                 }
             }
-            "artifact" => artifact(rec, named, wanted, conversation, expectation)?,
-            _ => return forward("a selected collected record, whose membership Python reads"),
+            "artifact" => artifact(rec, named, wanted, conversation, expectation, false)?,
+            _ => collected(rec, magnet, r, named, wanted)?,
         }
     }
     Ok(())

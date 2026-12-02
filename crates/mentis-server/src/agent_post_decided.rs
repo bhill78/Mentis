@@ -489,40 +489,42 @@ pub(crate) fn pursue(
 /// `retry_if_chosen`: the owner's answer to an empty-run question starts the same request again
 /// (option 0, `work-retried`) or records it parked (any other, `work-parked`). Any other question,
 /// an answer by anybody but the person asked, or a question already acted on starts nothing.
+/// `Err`: what `MC.accepted(cv, child)` raises other than `Refused` (a Magnet definition Python
+/// calls unreadable, ...); it leaves the post's transaction, so nothing of the post stands.
 pub(crate) fn retry(
     rec: &mut Rec<'_, '_>,
     world: &mut World<'_>,
     chose: &Py,
     by: &str,
     turn: &str,
-) -> R<Option<(String, CallerSaid)>> {
+) -> R<Result<Option<(String, CallerSaid)>, crate::message_context::Raised>> {
     if chose.get("withdraw").is_some_and(Py::truthy) {
-        return Ok(None);
+        return Ok(Ok(None));
     }
     let Some(option) = chose.get("option").filter(|o| **o != Py::None) else {
-        return Ok(None);
+        return Ok(Ok(None));
     };
     rec.forget();
     let named = chose.get("expectation").and_then(Py::as_str);
     let Some(asked) = rec.act(named)? else {
-        return Ok(None);
+        return Ok(Ok(None));
     };
     if asked.detail_get("recovery")?.and_then(Py::as_str) != Some(EMPTY_RUN) {
-        return Ok(None);
+        return Ok(Ok(None));
     }
     if crate::resumption::question_state(rec, &asked.id)?
         .of
         .as_deref()
         != Some(by)
     {
-        return Ok(None);
+        return Ok(Ok(None));
     }
     let child = asked
         .detail_get("retry_of")?
         .and_then(Py::as_str)
         .map(str::to_owned);
     let Some(exp) = rec.act(child.as_deref())? else {
-        return Ok(None);
+        return Ok(Ok(None));
     };
     let child = exp.id.clone();
     let under = rec.children(&child)?;
@@ -530,7 +532,7 @@ pub(crate) fn retry(
         if (a.is(RETRIED) || a.is(PARKED))
             && a.detail_get("asked")?.and_then(Py::as_str) == Some(asked.id.as_str())
         {
-            return Ok(None);
+            return Ok(Ok(None));
         }
     }
     if *option != Py::int(0) {
@@ -545,12 +547,14 @@ pub(crate) fn retry(
             "the owner chose to park it after its runs ended with nothing reported".into(),
             dict([("asked", Py::str(&asked.id)), ("reply", Py::str(turn))]),
         )?;
-        return Ok(None);
+        return Ok(Ok(None));
     }
     // `MC.accepted(cv, child)` audits its refusal, and `except Refused: return []`: nothing starts.
-    if let crate::message_context::Accepted::Refused(refused) =
-        crate::message_context::accepted(rec, Some(&child), None)?
-    {
+    let accepted = match crate::message_context::accepted_or_raised(rec, Some(&child), None)? {
+        Ok(accepted) => accepted,
+        Err(raised) => return Ok(Err(raised)),
+    };
+    if let crate::message_context::Accepted::Refused(refused) = accepted {
         crate::turns::act_at(
             rec,
             world.now,
@@ -565,7 +569,7 @@ pub(crate) fn retry(
             Vec::new(),
             refused.detail.clone(),
         )?;
-        return Ok(None);
+        return Ok(Ok(None));
     }
     let assigned = assigned_carrier(rec, &exp)?.0;
     let carrier = match asked.detail_get("carrier")? {
@@ -579,7 +583,7 @@ pub(crate) fn retry(
         _ => assigned,
     };
     if carrier.filter(|c| !c.is_empty()).is_none() {
-        return Ok(None);
+        return Ok(Ok(None));
     }
     // `recorded_requires` and `execution_scope(...)["constraints"]`.
     let mut requires: Vec<Py> = Vec::new();
@@ -655,7 +659,7 @@ pub(crate) fn retry(
         // `read([None])` finds nothing: no words.
         None => String::new(),
     };
-    Ok(Some((
+    Ok(Ok(Some((
         child,
         CallerSaid {
             because: Some(format!("retried by the owner's choice {}", asked.id)),
@@ -666,5 +670,5 @@ pub(crate) fn retry(
             // Matched against the request's words, not the retry's preamble.
             question: Some(words).filter(|words| !words.is_empty()),
         },
-    )))
+    ))))
 }

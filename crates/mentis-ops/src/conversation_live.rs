@@ -516,17 +516,24 @@ impl ConversationLinked<'_> {
             .filter_map(|link| link.attributed_to.clone().map(Id))
             .collect();
         let linker_names = crate::lists::aliases_of(scope, &linker_ids)?;
+        if links.iter().any(|link| !homes.contains_key(&link.from)) {
+            return Err(python_says("a linked entry that is in no Conversation"));
+        }
+        // Every linked Turn's view read together, each numbered in its own home: what reading
+        // them one at a time reads, in a fixed number of statements.
+        let ids = crate::views::once(links.iter().map(|link| link.from.clone()));
+        let numbers = reads::numbers_of(scope, &homes)?;
+        let flow = crate::views::flowing(scope, "", &ids, numbers, &args.overlay)?;
         let mut shown = Vec::with_capacity(links.len());
         for link in &links {
-            let home = homes
-                .get(&link.from)
-                .ok_or_else(|| python_says("a linked entry that is in no Conversation"))?;
+            let home = &homes[&link.from];
             let mut view = crate::views::turn_shown_in(
                 scope,
                 &link.from,
                 &args.overlay,
                 conversation,
                 self.window,
+                Some(&flow),
             )?;
             view.set("linked", linked_from(link, home, &home_names, &linker_names));
             shown.push(view);
