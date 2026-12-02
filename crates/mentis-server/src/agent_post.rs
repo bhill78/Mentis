@@ -606,32 +606,59 @@ pub(crate) fn claimed_by_a_magnet(rec: &mut Rec<'_, '_>, conversation: &str) -> 
 }
 
 /// `message_context.post_refusal`, in a Conversation a Magnet claims: whether this post must go
-/// through the managed request door. Work asked of anybody must; so must a record-only post that
-/// carries a dispatch. A post by anybody but the owner may be recorded, and so may the owner's
-/// answer to a question already asked (`chose`, which `posting.chosen` then checks). An anchored
-/// comment's anchors are checked there (`anchors.check_parts`): Python's. (The intent keys `gate`
-/// reads and `magnet_context` are not in a body this module owns.)
-fn managed_door_refuses(rec: &mut Rec<'_, '_>, asked: &Asked) -> R<bool> {
+/// through the managed request door, or an anchor refusal if an anchored comment fails
+/// `anchors.check_parts`. Work asked of anybody must go through the managed door; so must a
+/// record-only post that carries a dispatch. A post by anybody but the owner may be recorded, and so
+/// may the owner's anchored comment (checked here by `anchors.check_parts`) or answer to a question
+/// already asked (`chose`, which `posting.chosen` then checks). (The intent keys `gate` reads and
+/// `magnet_context` are not in a body this module owns.)
+fn managed_door_refusal(rec: &mut Rec<'_, '_>, asked: &Asked) -> R<Option<Decision>> {
+    let door = || {
+        Decision::Refused {
+            status: 422,
+            body: dict([
+                (
+                    "error",
+                    Py::str("send managed Magnet messages through /fluid/api/requests"),
+                ),
+                ("code", Py::str("managed-request-door")),
+                ("refused", Py::Bool(true)),
+            ]),
+        }
+    };
     let ignored = match &asked.action {
         Action::RecordOnly(ignored) => ignored,
-        _ => return Ok(true),
+        _ => return Ok(Some(door())),
     };
     if ignored.contains(&"dispatch") {
-        return Ok(true);
+        return Ok(Some(door()));
     }
     if crate::turns::owner(rec)?.as_deref() != Some(asked.author.as_str()) {
-        return Ok(false);
+        return Ok(None);
     }
     let answers = asked.replies_to.is_some() && !ignored.contains(&"governed");
-    if answers && asked.parts.iter().any(|p| p.get("type").and_then(Py::as_str) == Some("anchor")) {
-        return fwd("an anchored comment in a Magnet's Conversation");
+    if answers
+        && asked
+            .parts
+            .iter()
+            .any(|p| p.get("type").and_then(Py::as_str) == Some("anchor"))
+    {
+        if let Some(body) = crate::anchors::check_parts(
+            rec,
+            &asked.conversation,
+            &asked.parts,
+            asked.replies_to.as_deref(),
+        )? {
+            return Ok(Some(refusal(body)));
+        }
+        return Ok(None);
     }
     let chooses = asked
         .chose
         .as_ref()
         .and_then(|chose| chose.get("expectation"))
         .is_some_and(|e| matches!(e, Py::Str(_)));
-    Ok(!(answers && chooses))
+    Ok((!(answers && chooses)).then(door))
 }
 
 /// The one Magnet this Conversation is claimed by, `Ok(None)` for none.
@@ -2265,18 +2292,11 @@ fn decide_post(
     if found(rec, LATER_VERSION, &[Param::Text(cid)])? {
         return fwd("a later version of a Conversation");
     }
-    if magnet_of(rec, cid)?.is_some() && !comment && managed_door_refuses(rec, asked)? {
-        return Ok(Decision::Refused {
-            status: 422,
-            body: dict([
-                (
-                    "error",
-                    Py::str("send managed Magnet messages through /fluid/api/requests"),
-                ),
-                ("code", Py::str("managed-request-door")),
-                ("refused", Py::Bool(true)),
-            ]),
-        });
+    if magnet_of(rec, cid)?.is_some()
+        && !comment
+        && let Some(refused) = managed_door_refusal(rec, asked)?
+    {
+        return Ok(refused);
     }
     let digest = opkeys::digest(&asked.request);
     match replay(rec, asked, &digest)? {

@@ -573,7 +573,7 @@ fn note(conversation: &str, author: &str, op: &str, extra: Value) -> Value {
 /// question asked under work.
 fn recorded(ids: &Value, out: &mut Vec<(Value, Value)>) {
     let s = |k: &str| ids[k].as_str().unwrap().to_owned();
-    let (owner, c1, c4) = (s("owner"), s("c1"), s("c4"));
+    let (owner, c1, c4, c5) = (s("owner"), s("c1"), s("c4"), s("c5"));
     let referred = json!([
         {"type": "text", "text": "see "},
         {"type": "topic", "ref": s("t1"), "text": "#Caching"},
@@ -701,7 +701,7 @@ fn attaching(ids: &Value, staged: &[Value], out: &mut Vec<(Value, Value)>) {
 /// words.
 fn quoting(ids: &Value, out: &mut Vec<(Value, Value)>) {
     let s = |k: &str| ids[k].as_str().unwrap().to_owned();
-    let (owner, c1, c4) = (s("owner"), s("c1"), s("c4"));
+    let (owner, c1, c4, c5) = (s("owner"), s("c1"), s("c4"), s("c5"));
     let anchor = |k: &str| json!({"type": "anchor", "ref": s(k)});
     let words = json!({"type": "text", "text": "about that"});
     let gone = json!({"type": "turn", "ref": s("gone"), "text": "#gone"});
@@ -728,6 +728,16 @@ fn quoting(ids: &Value, out: &mut Vec<(Value, Value)>) {
         ("q11", &c1, json!({"parts": [anchor("gone_anchor"), words], "replies_to": s("quoted")})),
         ("q12", &c1, json!({"replies_to": s("gone"),
               "parts": [anchor("gone_anchor"), words]})),
+        // Owner's anchored comment in a Magnet's Conversation: valid passes `post_refusal` and
+        // records natively; invalid anchor refuses natively; `governed` hits the managed door.
+        ("q13", &c5, json!({"replies_to": s("magnet_post"),
+              "parts": [anchor("magnet_anchor"), words]})),
+        ("q14", &c5, json!({"replies_to": s("magnet_post"),
+              "parts": [anchor("quoted_anchor"), words]})),
+        ("q15", &c5, json!({"replies_to": s("magnet_post"),
+              "parts": [{"type": "anchor", "ref": "ent-000000000000"}, words]})),
+        ("q16", &c5, json!({"replies_to": s("magnet_post"),
+              "parts": [anchor("magnet_anchor"), words], "governed": [s("discipline")]})),
     ];
     for (op, conversation, extra) in steps {
         out.push((note(conversation, &owner, op, extra), json!({})));
@@ -761,7 +771,7 @@ fn ask_mentis(conversation: &str, author: &str, op: &str, extra: Value) -> Value
 /// replies that hand nothing on, and refusals.
 fn unaddressed(ids: &Value, out: &mut Vec<(Value, Value)>) {
     let s = |k: &str| ids[k].as_str().unwrap().to_owned();
-    let (owner, c1, c4) = (s("owner"), s("c1"), s("c4"));
+    let (owner, c1, c4, c5) = (s("owner"), s("c1"), s("c4"), s("c5"));
     let task = json!({"mode": "task", "workspaces": [s("workspace")]});
     let steps = [
         ("a1", &c1, &owner, json!({})),
@@ -1105,6 +1115,7 @@ fn an_agent_post_is_recorded_as_python_s_door_records_it() {
         &of("owner"),
         &of("c1"),
         &of("c4"),
+        &of("c5"),
     ]))
     .unwrap();
     for (key, value) in quoted.as_object().unwrap() {
