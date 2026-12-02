@@ -986,7 +986,8 @@ print(json.dumps(kept))
         kept.len() + 2,
         "every kept definition, the broken one and the renamed one"
     );
-    assert_eq!(native, held, "every one answered natively");
+    // All but the file that isn't JSON, which only Python words (`raw not json`).
+    assert_eq!(native, held - 1, "every one but mag-broken answered natively");
     let _ = std::fs::remove_dir_all(&root);
 }
 
