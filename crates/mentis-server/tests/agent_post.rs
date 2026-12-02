@@ -359,6 +359,20 @@ fn steps(ids: &Value) -> Vec<(Value, Value)> {
         build,
     ));
     out.push((here(&s("c5"), "coach", json!({}), "k21"), json!({})));
+    // Record-only posts in a Magnet's Conversation (`message_context.post_refusal`): anybody but
+    // the owner may post; the owner's own goes through the managed door, unless it answers a
+    // question (`chose`, which `posting.chosen` then checks).
+    out.push((note(&s("c5"), &s("coach"), "k21b", json!({})), json!({})));
+    out.push((note(&s("c5"), &s("owner"), "k21c", json!({})), json!({})));
+    out.push((
+        note(&s("c5"), &s("owner"), "k21d", json!({"replies_to": s("formed_post")})),
+        json!({}),
+    ));
+    out.push((
+        note(&s("c5"), &s("owner"), "k21e", json!({"replies_to": s("formed_post"),
+            "chose": {"expectation": "opr-000000000000", "option": 0}})),
+        json!({}),
+    ));
     out.push((here(&s("c2"), "coach", json!({}), "k22"), json!({})));
     out.push((
         here("ent-000000000000", "coach", json!({}), "k23"),
