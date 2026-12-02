@@ -2,9 +2,10 @@
 //! `docs/magnets/M1-contract.md`, "Manual activation", whose fixtures are
 //! `tests/fixtures/magnet-conformance/activation/`.
 //!
-//! **Rust owns the door, the read, the artifact's bytes and the ordinary manual commit.** Shapes not yet
-//! admitted by the native preflight and scheduled activity retain Python's private protocol while they
-//! move. Nothing here retries or queues: the next request simply tries again.
+//! **Rust owns the door, the read, the artifact's bytes and the commit** of every executable shape in the M1
+//! conformance record, manual or scheduled (scheduled_activate). Only a body or definition outside that
+//! record (refusals, replays and collisions Python words) retains Python's private protocol, and it commits
+//! nothing the native path would not. Nothing here retries or queues: the next request simply tries again.
 //!
 //! **The owner's authentication stays at the public door.** Activating writes the record, so it needs the
 //! live owner session every other owner write needs. Rust checks that session immediately before a native
@@ -2141,8 +2142,7 @@ pub(super) async fn activate(
     if let Some(said) = brain_refusal(shared, head) {
         return answered(said);
     }
-    // Scheduled activity remains on Python's deliberately scoped credential until the Rust due
-    // runner owns that authority. Fresh manual activations of the fully checked native shape need
+    // Scheduled activity is native too (scheduled_activate, called by the due runner). Fresh manual activations of the fully checked native shape need
     // no private round trip; commit still rechecks the owner session and every artifact fact.
     let native =
         shared.owner_write.admits_write(head) && head.get("X-Mentis-Lane") != Some("background");
