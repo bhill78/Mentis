@@ -499,6 +499,7 @@ const UNSURE_OK: &[&str] = &[
     "raw deep then syntax",
     // A character only Python's Unicode tables place (`str.isprintable` decides).
     "kind symbol",
+    "kind astral",
 ];
 
 /// Python's words for a case; more than one where they aren't one answer: `PYTHONHASHSEED`
@@ -1184,12 +1185,8 @@ print(json.dumps(kept))
         kept.len() + 2,
         "every kept definition, the broken one and the renamed one"
     );
-    // All but the file that isn't JSON, which only Python words (`raw not json`).
-    assert_eq!(
-        native,
-        held - 1,
-        "every one but mag-broken answered natively"
-    );
+    // Every one, the file that isn't JSON too (`JSONDecodeError`, in Python's words).
+    assert_eq!(native, held, "every one answered natively");
     let _ = std::fs::remove_dir_all(&root);
 }
 
