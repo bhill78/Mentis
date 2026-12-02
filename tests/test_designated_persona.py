@@ -274,7 +274,11 @@ def test_who_and_participants_show_the_designation(world):
 
 # -- what must not change ---------------------------------------------------------
 
-def test_a_resumed_carrier_keeps_its_designated_persona(world, door_runs):
+def test_a_resumed_carrier_keeps_its_designated_persona(world, door_runs, monkeypatch):
+    from mentis.web import dispatch as D
+    monkeypatch.setattr(
+        D, "dispatch_oracle_soon",
+        lambda st, **kw: world["sent"].append(kw))
     cv = world["cv"]
     p = _persona(world, "Carrier")
     cv.designate_persona(world["steward"], p, by=_owner(world))

@@ -756,14 +756,14 @@ def test_a_restarted_run_has_not_ended_for_what_waits_on_it(world, tmp_path, mon
     log = []
     real_restart, real_resume = compiled_runs.restart_if_asked, D.resume_if_ready
 
-    def restart(st, run, dispatched=None):
-        got = real_restart(st, run, dispatched=dispatched)
+    def restart(st, run, dispatched=None, *, start=None):
+        got = real_restart(st, run, dispatched=dispatched, start=start)
         log.append(("restart", bool(got)))
         return got
 
-    def resume(st, exp):
+    def resume(st, exp, *, start=None):
         log.append(("resume", exp))
-        return real_resume(st, exp)
+        return real_resume(st, exp, start=start)
     monkeypatch.setattr(compiled_runs, "restart_if_asked", restart)
     monkeypatch.setattr(D, "resume_if_ready", resume)
     specs, halted = _blocking_claude(world, monkeypatch)
@@ -1092,9 +1092,10 @@ def test_a_halted_run_that_is_not_restarted_resumes_nothing(world, monkeypatch):
     from mentis.web import compiled_runs
     from mentis.web import dispatch as D
     resumed = []
-    monkeypatch.setattr(D, "resume_if_ready", lambda st, exp: resumed.append(exp))
+    monkeypatch.setattr(
+        D, "resume_if_ready", lambda st, exp, *, start=None: resumed.append(exp))
     monkeypatch.setattr(compiled_runs, "restart_if_asked",
-                        lambda st, run, dispatched=None: compiled_runs.HELD)
+                        lambda st, run, dispatched=None, start=None: compiled_runs.HELD)
     D._here.started = "opr-fake"
     monkeypatch.setattr(D, "_dispatch", lambda st, **kw: {"ok": True})
     D.dispatch(world["state"], expectation="exp-x")
@@ -1166,16 +1167,20 @@ def test_a_held_claim_is_not_reconciled_over_a_halted_child(world, monkeypatch):
     calls = []
     monkeypatch.setattr(_completion, "reconcile_held_by_quietly",
                         lambda cv, exp: calls.append(("reconcile", exp)))
-    monkeypatch.setattr(D, "resume_if_ready", lambda st, exp: calls.append(("resume", exp)))
+    monkeypatch.setattr(
+        D, "resume_if_ready",
+        lambda st, exp, *, start=None: calls.append(("resume", exp)))
     for got in (compiled_runs.HELD, {"work": "x"}):
         calls.clear()
         monkeypatch.setattr(compiled_runs, "restart_if_asked",
-                            lambda st, run, dispatched=None, got=got: got)
+                            lambda st, run, dispatched=None, start=None, got=got: got)
         D._here.started = "opr-fake"
         monkeypatch.setattr(D, "_dispatch", lambda st, **kw: {"ok": True})
         D.dispatch(world["state"], expectation="exp-x")
         assert calls == []
-    monkeypatch.setattr(compiled_runs, "restart_if_asked", lambda st, run, dispatched=None: None)
+    monkeypatch.setattr(
+        compiled_runs, "restart_if_asked",
+        lambda st, run, dispatched=None, start=None: None)
     D._here.started = "opr-fake"
     D.dispatch(world["state"], expectation="exp-x")
     assert calls == [("reconcile", "exp-x"), ("resume", "exp-x")]
