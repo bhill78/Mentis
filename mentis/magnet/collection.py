@@ -162,7 +162,14 @@ def member(st, mid, selected) -> dict:
     if not isinstance(version, str) or not re.fullmatch(r"adm-[0-9a-f]{12}", version):
         refuse("invalid-reference", "a collected record is selected at its recorded "
                "batch identity")
-    cid = _config(st, mid).get("conversation")
+    try:
+        cid = _config(st, mid).get("conversation")
+    except (fluid.NotFound, UnreadableCollection):
+        # A selection from another (or no longer readable) Magnet is still a
+        # stale selection at this send boundary.  Looking up its Conversation
+        # only scopes the indexed history read; it must not change the
+        # established refusal into the collection route's NotFound answer.
+        stale()
     acts = st.corpus.operational(conversation=cid, act=X.MAGNET_EXTRACTED,
                                  detail_is={"magnet": mid},
                                  about=version, newest_first=True, limit=1)
