@@ -721,6 +721,7 @@ fn compare(label: &str, mid: &str, raw: &[u8], python: &Json, unsure_ok: bool) -
                 unsure_ok,
                 "{label}: unsure ({why}) where Python says {python}"
             );
+            println!("UNSURE {label}: {why}; Python: {python}");
             return false;
         }
         _ => panic!("{label}: Rust {rust:?}, Python {python}"),
