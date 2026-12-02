@@ -724,36 +724,18 @@ enum Definition {
 }
 
 fn definition(rec: &Rec<'_, '_>, mid: &str) -> Definition {
-    let well_formed = mid.len() > 4
-        && mid.len() <= 64
-        && mid.starts_with("mag-")
-        && mid[4..]
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
-    if !well_formed {
-        return Definition::NotAnId;
-    }
-    let path = rec
-        .root
-        .join("presentation")
-        .join("magnets")
-        .join(format!("{mid}.json"));
-    let raw = match std::fs::read(&path) {
-        Ok(raw) if raw.len() <= crate::front::activate::DEFINITION_MOST => raw,
-        Ok(_) => return Definition::OnlyPython,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Definition::Missing,
-        Err(_) => return Definition::OnlyPython,
-    };
-    // `mentis.magnet.read`: the one native definition check, the same one activation reads.
-    match mentis_ops::magnet::schema::definition(mid, &raw) {
-        Ok(config) => Definition::Read(
+    use crate::magnet_scope::Definition as Read;
+    match crate::magnet_scope::read_definition(&rec.root, mid) {
+        Read::NotAnId => Definition::NotAnId,
+        Read::Missing => Definition::Missing,
+        Read::Unreadable(_) | Read::OnlyPython => Definition::OnlyPython,
+        Read::Config(config) => Definition::Read(
             config
                 .get("conversation")
                 .and_then(Py::as_str)
                 .filter(|c| !c.is_empty())
                 .map(str::to_owned),
         ),
-        Err(_) => Definition::OnlyPython,
     }
 }
 
