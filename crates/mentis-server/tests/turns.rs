@@ -4544,9 +4544,7 @@ fn the_rust_door_answers_what_resume_intake_raises_as_python_s_door_does() {
     let work = scratch("managed-raising").join("work");
     let made = python()
         .arg("-c")
-        .arg("import sys
-from mentis.api import create_corpus
-create_corpus(sys.argv[1]).close()")
+        .arg("import sys\nfrom mentis.api import create_corpus\ncreate_corpus(sys.argv[1]).close()")
         .arg(&work)
         .output()
         .unwrap();
@@ -4612,7 +4610,8 @@ create_corpus(sys.argv[1]).close()")
         println!("step {i}: {p}");
         assert_eq!(p, r, "step {i}: {}", steps[i]);
     }
-    let unreadable = "the Magnet definition mag-unreadable0 is not one:                       definition mag-unreadable0: 'sources' is missing";
+    let unreadable = "the Magnet definition mag-unreadable0 is not one: \
+                      definition mag-unreadable0: 'sources' is missing";
     for i in [0, 1, 4, 5] {
         assert_eq!(
             rust_says[i],
