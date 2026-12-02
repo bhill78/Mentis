@@ -698,7 +698,10 @@ pub async fn post(
     let op = format!("perspective:{}", body.get("op").and_then(Json::as_str).unwrap());
     let root = shared.mirror.brain().to_path_buf();
     let at = now();
-    let defer_drain = matches!(asked, Asked::Reconcile | Asked::Finalize | Asked::Answer);
+    // A prepare may reconcile a prior answer for reuse, and that nested read can still belong to
+    // Python. Keep its body beside the other verbs that can return `NotOwned` after validation.
+    let defer_drain = matches!(asked,
+        Asked::Prepare | Asked::Reconcile | Asked::Finalize | Asked::Answer);
     if !defer_drain { buffer.drain(..length); *still_unread = false; }
     // F2: a job whose reconcile reaches an object reference on a request's asking Turn ends asking
     // for it (`NEEDS_OBJECTS`, nothing written); the engine reads that request's references here,

@@ -418,6 +418,100 @@ async fn ordinary_preparation_requalifies_and_freezes_a_prior_answer() {
     assert!(references.contains(&reuse["snapshot"]["ref"].as_str().unwrap()));
 }
 
+/// A prepare rechecks every prior answer through `reconcile(..., purpose="reuse")`. If that read
+/// belongs to Python, the front must not have consumed the prepare body before it hands the
+/// request upstream. This uses a prior whose asking Turn carries an object: the first front has an
+/// object reader and freezes the answer; the second deliberately has no reader, so reuse forwards.
+#[tokio::test(flavor = "multi_thread")]
+async fn forwarded_prepare_reaches_python_with_its_whole_body() {
+    let root = root().with_file_name(format!("perspective-prepare-forward-{}",
+        std::process::id()));
+    let fixture = seed_mode(&root, Some("started-object"));
+    let mid = fixture["magnet"].as_str().unwrap();
+    let topic = fixture["ordinary"].as_str().unwrap();
+    let intent = fixture["bind_intent"].as_str().unwrap();
+    let execution = fixture["started"]["execution"].as_str().unwrap();
+    let base = format!("/fluid/api/magnets/{mid}/perspectives/{topic}");
+
+    // First freeze a real, qualified prior with the object reader available.
+    let first_upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let first = front::start_with(Config {
+        brain: root.clone(), host: "127.0.0.1".into(), port: 0,
+        upstream: first_upstream.local_addr().unwrap(), dist: fixture_dist(), route_table: None,
+        secret: "perspective-prepare-forward-first".into(), drain_limit: Duration::from_secs(2),
+        mars: vec!["no-mars-here".into()], lanes: None, public_origin: None,
+        workspace: root.clone(),
+    }, Arc::new(Brain::open(&root).unwrap())).await.unwrap();
+    let first_address = first.address;
+    let first_serving = tokio::spawn(first.serve());
+    let (mirror, _) = tokio::time::timeout(Duration::from_secs(1), first_upstream.accept())
+        .await.unwrap().unwrap();
+    drop(mirror);
+    let (status, qualified) = post(first_address, &format!("{base}/reconcile"),
+        &serde_json::json!({"brain": fixture["brain"], "op": "forward-prior-qualify",
+            "intent": intent, "execution": execution, "purpose": "display",
+            "declared_context": [fixture["declared"]["ref"].clone(),
+                fixture["object_artifact"].clone()]})).await;
+    assert_eq!(status, 200, "{qualified}");
+    assert_eq!(qualified["status"], "qualified", "{qualified}");
+    let (status, frozen) = post(first_address, &format!("{base}/finalize"),
+        &serde_json::json!({"brain": fixture["brain"], "op": "forward-prior-finalize",
+            "intent": intent, "execution": execution, "answer": fixture["reply"]})).await;
+    assert_eq!(status, 200, "{frozen}");
+    let prior = frozen["answer"]["ref"].as_str().unwrap().to_owned();
+    first_serving.abort();
+    let _ = first_serving.await;
+
+    // A fresh front has no cached extraction and no render bundle. Its reuse reconciliation asks
+    // for the object's read-ahead, cannot perform it, and returns `NotOwned` to the proxy.
+    let missing_dist = root.join("missing-dist");
+    std::fs::create_dir_all(&missing_dist).unwrap();
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let second = front::start_with(Config {
+        brain: root.clone(), host: "127.0.0.1".into(), port: 0,
+        upstream: upstream.local_addr().unwrap(), dist: missing_dist, route_table: None,
+        secret: "perspective-prepare-forward-second".into(), drain_limit: Duration::from_secs(2),
+        mars: vec!["no-mars-here".into()], lanes: None, public_origin: None,
+        workspace: root.clone(),
+    }, Arc::new(Brain::open(&root).unwrap())).await.unwrap();
+    let address = second.address;
+    let serving = tokio::spawn(second.serve());
+    let (mirror, _) = tokio::time::timeout(Duration::from_secs(1), upstream.accept())
+        .await.unwrap().unwrap();
+    drop(mirror);
+
+    let body = serde_json::json!({
+        "brain": fixture["brain"], "op": "prepare-forward-whole-body",
+        "question": fixture["question"], "batches": [fixture["batch"].clone()],
+        "selections": [], "priors": [prior]
+    });
+    let expected = body.to_string();
+    let python = tokio::spawn(async move {
+        let (mut stream, _) = upstream.accept().await.unwrap();
+        let mut heard = Vec::new();
+        let mut chunk = [0; 4096];
+        loop {
+            let got = stream.read(&mut chunk).await.unwrap();
+            assert!(got > 0, "the forwarded request ended before its body");
+            heard.extend_from_slice(&chunk[..got]);
+            let Some(head_end) = heard.windows(4).position(|part| part == b"\r\n\r\n")
+                .map(|at| at + 4) else { continue; };
+            let head = String::from_utf8_lossy(&heard[..head_end]);
+            let length = head.lines().find_map(|line| line.strip_prefix("Content-Length: "))
+                .unwrap().trim().parse::<usize>().unwrap();
+            if heard.len() < head_end + length { continue; }
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"python\":true}")
+                .await.unwrap();
+            return heard[head_end..head_end + length].to_vec();
+        }
+    });
+    let (status, answered) = post(address, &format!("{base}/prepare"), &body).await;
+    assert_eq!(status, 200, "{answered}");
+    assert_eq!(answered, serde_json::json!({"python": true}));
+    assert_eq!(python.await.unwrap(), expected.as_bytes());
+    serving.abort();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn standing_summary_preparation_freezes_its_scoped_context_in_rust() {
     let root = root().with_file_name(format!("perspective-summary-prepare-{}",
