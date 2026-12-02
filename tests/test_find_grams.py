@@ -4,6 +4,7 @@ migration's backfill makes from live content, and permanent deletion leaves none
 entry's, even under a writer that predates the index (it runs the trigger all the same)."""
 from __future__ import annotations
 
+import gc
 import os
 import random
 import sqlite3
@@ -147,6 +148,8 @@ def test_a_brain_upgraded_to_the_split_keeps_its_grams_and_cuts_by_halves(tmp_pa
     db = _db(root)
     before = db.execute("SELECT gram, seq, title FROM entry_gram ORDER BY gram, seq").fetchall()
     db.close()
+    # the fixture's builder leaves its handle to the collector, and a migration needs the Brain alone
+    gc.collect()
     assert M.apply(root)["applied"] == ["0009-find-grams-split"]
     db = _db(root)
     try:
