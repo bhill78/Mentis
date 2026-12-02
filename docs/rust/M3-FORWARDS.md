@@ -1,6 +1,6 @@
 # M3 forwards: classification (m3fwd, 2026-12-01)
 
-Every place a request Rust owns can go to Python ( in mentis-server,  in mentis-ops, door forwards), in exactly one class under the owner's 2026-12-01 17:55 rule.
+Every place a request Rust owns can go to Python (`fwd(` in mentis-server, `python_says(` in mentis-ops, door forwards), in exactly one class under the owner's 2026-12-01 17:55 rule.
 Generated from the code at `278306b7` by `builders\fwdclass.py` (a string/file heuristic, reviewed by hand for the
 mandatory list); rerun it to refresh. Evidence level: classes are INFERRED from reason text and file, not from a
 reachability trace; TEST `front.log` has logged no worker-op forwards since the Dec-1 releases (little agent traffic there).
