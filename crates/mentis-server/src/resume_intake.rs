@@ -320,10 +320,12 @@ fn one(
         );
     };
     // Among `"all"`, one that may not be carried is only left out.
-    if listed
-        && let Accepted::Refused(refused) = message_context::accepted(rec, Some(which), None)?
-    {
-        return no(&refused.error, Vec::new());
+    if listed {
+        match message_context::accepted_or_raised(rec, Some(which), None)? {
+            Err(raised) => return Ok(raised_answer(raised)),
+            Ok(Accepted::Refused(refused)) => return no(&refused.error, Vec::new()),
+            Ok(Accepted::Context(_) | Accepted::Unmanaged) => {}
+        }
     }
     let (assigned, _) = crate::session_work::assigned_carrier(rec, &asked)?;
     if let Some(assigned) = assigned.filter(|c| !c.is_empty()) {

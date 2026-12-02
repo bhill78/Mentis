@@ -1538,6 +1538,19 @@ pub(crate) fn awaited_now(rec: &mut Rec<'_, '_>, awaited: &str) -> R<AwaitedNow>
     })
 }
 
+/// Artifacts returned under `awaited` and every continuation on its line
+/// (`artifacts.awaited_returns`: `(awaited, *cv._continuation_line(awaited))`).
+pub(crate) fn awaited_line_returns(rec: &mut Rec<'_, '_>, awaited: &str) -> R<Vec<Py>> {
+    let mut r = Reading::new(rec);
+    let mut lines = vec![awaited.to_owned()];
+    lines.extend(r.line(awaited)?);
+    let mut out = Vec::new();
+    for line in lines {
+        out.extend(r.child(&line)?.returned_artifacts);
+    }
+    Ok(out)
+}
+
 /// The report ids resumptions of this work already handed to its carrier (`handed_reports`).
 fn reports_handed(own: &[Act]) -> R<HashSet<String>> {
     let mut out = HashSet::new();

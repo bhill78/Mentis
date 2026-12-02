@@ -452,6 +452,11 @@ class Pair:
         return ask(self.port, "POST", "/private/stop", headers={"X-Mentis-Boot-Secret": self.secret,
                                                                 "Content-Length": "0"})
 
+    def _second_workspace(self):
+        ws = self.run_dir / "second-ws"
+        ws.mkdir(exist_ok=True)
+        return ws
+
     @contextlib.contextmanager
     def second_front(self, host: str, port: int, upstream: str | None = None):
         """Another front on this pair's Python, by the launcher's step 4 and this boot's secret.
@@ -463,7 +468,8 @@ class Pair:
         command = [self.state["front"]["executable"], str(self.brain), "--host", host,
                    "--port", str(port),
                    "--upstream", upstream or f"http://127.0.0.1:{self.private_port}",
-                   "--dist", dist[dist.index("--dist") + 1], "--mars", self.mars]
+                   "--dist", dist[dist.index("--dist") + 1], "--mars", self.mars,
+                   "--workspace", str(self._second_workspace())]
         with open(self.run_dir / "second-front.log", "ab") as log:
             front = subprocess.Popen(command, env={**self._environment(),
                                                    "MENTIS_BOOT_SECRET": self.secret},

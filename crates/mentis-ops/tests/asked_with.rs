@@ -179,6 +179,62 @@ elif step == "5":
 elif step == "6":
     # A awaits work that is not delegated to it: whether that wait is over is `_stop_walk`'s
     act("AW2", actor=ids["lead"], act="work-awaited", caused_by=ids["A"], about=[ids["K"]])
+elif step == "7":
+    # K's open run KR ends and stops; A awaits SW1 -> SW2 -> pending continuation SW2C, plus a cycle
+    act("KE", actor=ids["lead"], act="result-returned", caused_by=ids["KR"], execution="exe-6",
+        detail={})
+    act("SW1", actor=ids["owner"], act="expectation-recorded", turn=ids["T1"], detail={})
+    act("SW1R", actor=ids["lead"], act="execution-started", caused_by=ids["SW1"], execution="exe-s1",
+        detail={})
+    act("SW1E", actor=ids["lead"], act="result-returned", caused_by=ids["SW1R"], execution="exe-s1",
+        detail={})
+    act("SW2", actor=ids["owner"], act="expectation-recorded", turn=ids["T1"], detail={})
+    act("SW2R", actor=ids["lead"], act="execution-started", caused_by=ids["SW2"], execution="exe-s2",
+        detail={})
+    act("SW2E", actor=ids["lead"], act="result-returned", caused_by=ids["SW2R"], execution="exe-s2",
+        detail={})
+    act("AW_S1_S2", actor=ids["lead"], act="work-awaited", caused_by=ids["SW1"], about=[ids["SW2"]])
+    act("SW2C", actor=ids["owner"], act="expectation-recorded", caused_by=ids["SW2"], turn=ids["T1"],
+        detail={})
+    act("SW2CA", actor=ids["owner"], act="authority-granted", caused_by=ids["SW2C"],
+        detail={"origin": ids["SW2"], "operations": ["delegate"]})
+    act("AW_S1", actor=ids["lead"], act="work-awaited", caused_by=ids["A"], about=[ids["SW1"]])
+    # Mutual wait cycle (CY1 <-> CY2), both ended: reads as still waiting
+    act("CY1", actor=ids["owner"], act="expectation-recorded", turn=ids["T1"], detail={})
+    act("CY1R", actor=ids["lead"], act="execution-started", caused_by=ids["CY1"], execution="exe-cy1",
+        detail={})
+    act("CY1E", actor=ids["lead"], act="result-returned", caused_by=ids["CY1R"], execution="exe-cy1",
+        detail={})
+    act("CY2", actor=ids["owner"], act="expectation-recorded", turn=ids["T1"], detail={})
+    act("CY2R", actor=ids["lead"], act="execution-started", caused_by=ids["CY2"], execution="exe-cy2",
+        detail={})
+    act("CY2E", actor=ids["lead"], act="result-returned", caused_by=ids["CY2R"], execution="exe-cy2",
+        detail={})
+    act("AW_CY12", actor=ids["lead"], act="work-awaited", caused_by=ids["CY1"], about=[ids["CY2"]])
+    act("AW_CY21", actor=ids["lead"], act="work-awaited", caused_by=ids["CY2"], about=[ids["CY1"]])
+    act("AW_CY", actor=ids["lead"], act="work-awaited", caused_by=ids["A"], about=[ids["CY1"]])
+elif step == "8":
+    # SW2C runs and ends, but SW1 arms a detached helper (unreported -> still moving);
+    # also a withdrawn returns_to work whose run ended (stopped via _stop_walk)
+    act("SW2CR", actor=ids["lead"], act="execution-started", caused_by=ids["SW2C"], execution="exe-s2c",
+        detail={})
+    act("SW2CE", actor=ids["lead"], act="result-returned", caused_by=ids["SW2CR"], execution="exe-s2c",
+        detail={})
+    act("DA1", actor=ids["lead"], act="detached-armed", caused_by=ids["SW1"], turn=ids["T1"],
+        detail={"what": "build", "result_location": "out.txt"})
+    act("WR1", actor=ids["lead"], act="expectation-recorded", caused_by=ids["A"], turn=ids["T1"],
+        detail={"returns_to": ids["A"]})
+    act("WR1R", actor=ids["lead"], act="execution-started", caused_by=ids["WR1"], execution="exe-wr1",
+        detail={})
+    act("WR1E", actor=ids["lead"], act="result-returned", caused_by=ids["WR1R"], execution="exe-wr1",
+        detail={})
+    act("WR1W", actor=ids["owner"], act="expectation-met", caused_by=ids["WR1"],
+        detail={"withdrawn": True})
+    act("AW_WR1", actor=ids["lead"], act="work-awaited", caused_by=ids["A"], about=[ids["WR1"]])
+elif step == "9":
+    # DA1 reports -> SW1 stops and leaves outstanding; CY1 stays outstanding
+    act("DA1R", actor=ids["lead"], act="detached-reported", caused_by=ids["SW1"], turn=ids["T1"],
+        detail={"operation": ids["DA1"], "result": "succeeded"})
 if step:
     json.dump(ids, open(state, "w"))
 elif what == "activity":
@@ -481,7 +537,7 @@ fn the_full_working_answer_is_python_s_with_what_waits_on_delegated_work() {
     use mentis_ops::pyjson::Py;
     use mentis_ops::working::{Utc, Working, WorkingArgs};
     use mentis_ops::working_views::Registry;
-    use mentis_ops::{OpError, ReadOp, ReadRequest};
+    use mentis_ops::{ReadOp, ReadRequest};
     use std::sync::Arc;
 
     const NOW: f64 = 1_795_873_507.25;
@@ -511,7 +567,7 @@ fn the_full_working_answer_is_python_s_with_what_waits_on_delegated_work() {
         answer.map(|mut read| read.rows.pop().unwrap().0.dumps())
     };
     let mut waited = Vec::new();
-    for step in ["1", "2", "3", "4", "5", "6"] {
+    for step in ["1", "2", "3", "4", "5", "6", "7", "8", "9"] {
         python(&brain_dir, &format!("write:{step}"));
         // R1 is held here, with a runtime-native worker in its feed
         let ids: Json =
@@ -571,18 +627,13 @@ fn the_full_working_answer_is_python_s_with_what_waits_on_delegated_work() {
                     panic!("activity, step {step}:\n ours   {o:#}\n theirs {t:#}");
                 }
             }
-            Err(OpError::NotOwned { why }) => {
-                assert_eq!(step, "6", "activity, step {step} forwarded: {why}")
-            }
             Err(other) => panic!("activity, step {step}: {other:?}"),
         }
         match ask(&brain, &held) {
             Ok(ours) => {
                 if ours.trim() != theirs.trim() {
                     let o: Json = serde_json::from_str(&ours).unwrap();
-                    panic!("step {step}:
- ours   {o:#}
- theirs {theirs_json:#}");
+                    panic!("step {step}:\n ours   {o:#}\n theirs {theirs_json:#}");
                 }
                 assert!(
                     theirs_json["open"].as_array().unwrap().len() >= 4,
@@ -591,11 +642,6 @@ fn the_full_working_answer_is_python_s_with_what_waits_on_delegated_work() {
                 if waits {
                     waited.push(step);
                 }
-            }
-            Err(OpError::NotOwned { why }) => {
-                assert_eq!(step, "6", "step {step} forwarded: {why}");
-                assert!(why.contains("_stop_walk"), "{why}");
-                assert!(waits, "the forward is for a run Python says waits");
             }
             Err(other) => panic!("step {step}: {other:?}"),
         }
@@ -617,6 +663,28 @@ fn the_full_working_answer_is_python_s_with_what_waits_on_delegated_work() {
             let outstanding = a["delegated"]["outstanding"].as_array().unwrap().len();
             assert_eq!(outstanding, 3, "D1, I1 and W: {a:#}");
         }
+        if step == "9" {
+            let a = theirs_json["open"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["delegated"]["words"].as_str().is_some_and(|w| w.contains("decision")))
+                .unwrap_or_else(|| panic!("A waits on its decision: {theirs_json:#}"));
+            let out: Vec<&str> = a["delegated"]["outstanding"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|v| v.as_str())
+                .collect();
+            assert!(!out.contains(&ids["K"].as_str().unwrap()), "K stopped: {a:#}");
+            assert!(!out.contains(&ids["SW1"].as_str().unwrap()), "SW1 stopped: {a:#}");
+            assert!(!out.contains(&ids["WR1"].as_str().unwrap()), "WR1 stopped: {a:#}");
+            assert!(out.contains(&ids["CY1"].as_str().unwrap()), "CY1 cycle still waiting: {a:#}");
+        }
     }
-    assert_eq!(waited, ["4", "5"], "Rust answered, byte for byte, what waits");
+    assert_eq!(
+        waited,
+        ["4", "5", "6", "7", "8", "9"],
+        "Rust answered, byte for byte, what waits (including _stop_walk)"
+    );
 }

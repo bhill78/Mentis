@@ -1785,6 +1785,202 @@ async fn a_fresh_trusted_local_activation_commits_wholly_in_rust() {
     let _ = std::fs::remove_file(credential);
 }
 
+/// MAGNET-FOLLOWUPS F4: the shapes TEST's real Magnets have (an `identity`, a file collection
+/// beside a Conversation, a scheduled collection pressed by hand, no named Conversation) are
+/// activated with Python never asked, and the definitions Python's preflight refuses (no
+/// `activation` facet, no sources) are refused in its exact bytes, here too without Python.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_s_real_definition_shapes_are_prepared_and_refused_in_rust() {
+    let brain = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "activation-wide");
+    let author = first_participant(&brain);
+    let conversation = biggest_conversation(&brain);
+    let folder = brain.join("presentation").join("magnets");
+    std::fs::create_dir_all(&folder).unwrap();
+    let credential = brain.parent().unwrap().join(format!(
+        "{}.owner-auth.json",
+        brain.file_name().unwrap().to_string_lossy()
+    ));
+    std::fs::write(
+        &credential,
+        r#"{"format":1,"install":"native","mode":"trusted-local","sessions":[]}"#,
+    )
+    .unwrap();
+    let stand_in = python(scripted(|heard| {
+        panic!("a native activation reached Python: {heard:?}")
+    }))
+    .await;
+    let reader = Brain::open(&brain).unwrap();
+    let binding = mentis_server::front::brain::key(&brain, &reader)
+        .unwrap()
+        .unwrap();
+    let front = front_on(&brain, stand_in.address, None, Arc::new(reader)).await;
+    let bound = format!("X-Mentis-Brain: {binding}\r\n");
+    let press = |op: &str| {
+        activation(
+            &format!("/fluid/api/magnets/{MAGNET}/activate"),
+            &format!(r#"{{"author":"{author}","op":"{op}"}}"#),
+            &bound,
+        )
+    };
+    let wide = format!(
+        "{{\r\n \"id\": \"{MAGNET}\", \"identity\": {{\"name\": \"Wide — real shape\"}},\r\n \
+         \"sources\": [{}, {{\"kind\": \"file\", \"collection\": \"col-0123456789ab\"}}],\r\n \
+         \"selection\": {{\"criteria\": \"anything\", \"informationTypes\": [\"post\", \"file\"]}},\r\n \
+         \"collection\": {{\"mode\": \"scheduled\", \"schedule\": \"PT6H\"}}, \"synthesis\": {{\"mode\": \"manual\"}},\r\n \
+         \"notifications\": {{\"newItems\": false, \"changes\": false, \"failures\": false}},\r\n \
+         \"presentation\": {{\"renderer\": \"disc\"}}, \"activation\": {{\"mode\": \"manual\"}},\r\n \
+         \"processing\": {{\"operations\": [{{\"op\": \"extract\", \"name\": \"wide page\"}}]}},\r\n \
+         \"ai\": {{\"mode\": \"none\"}}, \"outputs\": [\"records\"], \"destinations\": [{{\"kind\": \"magnet-conversation\"}}],\r\n \
+         \"schema_version\": 1\r\n}}",
+        conversation_source(&conversation)
+    );
+    std::fs::write(folder.join(format!("{MAGNET}.json")), &wide).unwrap();
+    let answer = exchange(front, &press("wide-1")).await;
+    assert_eq!(
+        status_of(&answer),
+        201,
+        "{}",
+        String::from_utf8_lossy(&answer)
+    );
+    let body: Json = serde_json::from_str(&body_of(&answer)).unwrap();
+    assert_eq!(body["conversation_created"], true);
+    assert_eq!(body["page"]["sources"], 2);
+    assert_eq!(body["state"], "partial", "{body}");
+    assert!(stand_in.heard().is_empty());
+
+    let refusals = fixture("refusals.json");
+    let mut definition: Json = serde_json::from_str(&wide).unwrap();
+    definition.as_object_mut().unwrap().remove("activation");
+    std::fs::write(
+        folder.join(format!("{MAGNET}.json")),
+        serde_json::to_vec_pretty(&definition).unwrap(),
+    )
+    .unwrap();
+    let answer = exchange(front, &press("wide-2")).await;
+    assert_eq!(status_of(&answer), 422);
+    assert_eq!(
+        body_of(&answer),
+        refusals["activation-not-supported"]["bytes"].as_str().unwrap()
+    );
+    definition["activation"] = serde_json::json!({"mode": "manual"});
+    definition["sources"] = serde_json::json!([]);
+    std::fs::write(
+        folder.join(format!("{MAGNET}.json")),
+        serde_json::to_vec_pretty(&definition).unwrap(),
+    )
+    .unwrap();
+    let answer = exchange(front, &press("wide-3")).await;
+    assert_eq!(status_of(&answer), 422);
+    assert_eq!(
+        body_of(&answer),
+        refusals["no-readable-source"]["bytes"].as_str().unwrap()
+    );
+    assert!(stand_in.heard().is_empty());
+    let _ = std::fs::remove_file(credential);
+}
+
+/// MAGNET-FOLLOWUPS F7 (owner 12-02 09:30: the Fluid zone name is deferred with Fluid): a Magnet a
+/// Fluid arrangement holds, with its Conversation still to make, is activated in Rust with Python
+/// never asked, and its new Conversation is named by Python's rule for a Magnet no zone shows (the
+/// lone source Conversation's name, else the lone operation's), never by the zone's name.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_arrangement_held_magnet_activates_natively_and_its_zone_does_not_name_it() {
+    let brain = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "activation-zoned");
+    let author = first_participant(&brain);
+    let conversation = biggest_conversation(&brain);
+    let folder = brain.join("presentation").join("magnets");
+    std::fs::create_dir_all(&folder).unwrap();
+    let arrangements = brain.join("presentation").join("fluid-arrangements");
+    std::fs::create_dir_all(&arrangements).unwrap();
+    std::fs::write(
+        arrangements.join("home.json"),
+        format!(
+            r#"{{"version": 3, "zones": [{{"name": "Zone name", "kind": "magnet", "magnet": "{MAGNET}", "items": ["{MAGNET}"]}}]}}"#
+        ),
+    )
+    .unwrap();
+    let credential = brain.parent().unwrap().join(format!(
+        "{}.owner-auth.json",
+        brain.file_name().unwrap().to_string_lossy()
+    ));
+    std::fs::write(
+        &credential,
+        r#"{"format":1,"install":"native","mode":"trusted-local","sessions":[]}"#,
+    )
+    .unwrap();
+    let stand_in = python(scripted(|heard| {
+        panic!("a native activation reached Python: {heard:?}")
+    }))
+    .await;
+    let reader = Brain::open(&brain).unwrap();
+    let binding = mentis_server::front::brain::key(&brain, &reader)
+        .unwrap()
+        .unwrap();
+    let front = front_on(&brain, stand_in.address, None, Arc::new(reader)).await;
+    let bound = format!("X-Mentis-Brain: {binding}\r\n");
+    std::fs::write(
+        folder.join(format!("{MAGNET}.json")),
+        definition_text(&conversation_source(&conversation)),
+    )
+    .unwrap();
+    let answer = exchange(
+        front,
+        &activation(
+            &format!("/fluid/api/magnets/{MAGNET}/activate"),
+            &format!(r#"{{"author":"{author}","op":"zoned-1"}}"#),
+            &bound,
+        ),
+    )
+    .await;
+    assert_eq!(
+        status_of(&answer),
+        201,
+        "{}",
+        String::from_utf8_lossy(&answer)
+    );
+    let body: Json = serde_json::from_str(&body_of(&answer)).unwrap();
+    assert_eq!(body["conversation_created"], true, "{body}");
+    assert!(stand_in.heard().is_empty());
+    let made = body["conversation"].as_str().unwrap().to_owned();
+    let reader = Brain::open(&brain).unwrap();
+    let mut scope = reader.read_scope(ReadClass::Connector).unwrap();
+    let mut name = None;
+    scope
+        .query(
+            "SELECT body FROM entry WHERE id = ?1",
+            &[Param::Text(&made)],
+            &mut |row| {
+                if let Value::Text(text) = row.value(0)? {
+                    let body: Json = serde_json::from_slice(text).unwrap();
+                    name = body["name"].as_str().map(str::to_owned);
+                }
+                Ok(Flow::Stop)
+            },
+        )
+        .unwrap();
+    let name = name.expect("the new Conversation has a name");
+    assert!(name.ends_with(" (Magnet)"), "{name}");
+    assert_ne!(name, "Zone name (Magnet)");
+    drop(scope);
+
+    // F8: a definition no file holds is `no_definition`'s 404 in Python's bytes, Python not asked
+    // (Rust lifts nothing out of an arrangement; no Brain holds an embedded definition).
+    std::fs::remove_file(folder.join(format!("{MAGNET}.json"))).unwrap();
+    let answer = exchange(
+        front,
+        &activation(
+            &format!("/fluid/api/magnets/{MAGNET}/activate"),
+            &format!(r#"{{"author":"{author}","op":"zoned-2"}}"#),
+            &bound,
+        ),
+    )
+    .await;
+    assert_eq!(status_of(&answer), 404);
+    assert_eq!(body_of(&answer), refusal_bytes("no-definition"));
+    assert!(stand_in.heard().is_empty());
+    let _ = std::fs::remove_file(credential);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_serving_front_runs_one_due_activation_in_rust() {
     let brain = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "activation-due");

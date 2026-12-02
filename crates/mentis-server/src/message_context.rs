@@ -252,21 +252,10 @@ fn brain_key(rec: &mut Rec<'_, '_>) -> R<String> {
     }
 }
 
-/// `message_context.accepted(cv, expectation, turn=turn, record_refusal=False)`. A caller that
-/// records refusals appends the audit act of [`Refusal`] itself, under its own annotations.
-pub(crate) fn accepted(
-    rec: &mut Rec<'_, '_>,
-    expectation: Option<&str>,
-    turn: Option<&str>,
-) -> R<Accepted> {
-    match accepted_or_raised(rec, expectation, turn)? {
-        Ok(accepted) => Ok(accepted),
-        Err(_) => fwd("a managed context Python raises on past `accepted`"),
-    }
-}
-
-/// [`accepted`], with what Python raises past it other than `Refused` (a Magnet definition it
-/// calls unreadable, ...) as `Err`: for a caller that answers that raise natively.
+/// `message_context.accepted(cv, expectation, turn=turn, record_refusal=False)`, with what Python
+/// raises past it other than `Refused` (a Magnet definition it calls unreadable, ...) as `Err`. A
+/// caller that records refusals appends the audit act of [`Refusal`] itself, under its own
+/// annotations.
 pub(crate) fn accepted_or_raised(
     rec: &mut Rec<'_, '_>,
     expectation: Option<&str>,

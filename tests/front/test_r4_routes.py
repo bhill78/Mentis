@@ -108,6 +108,7 @@ def world(tmp_path_factory):
     env.pop("PYTHONPATH", None)
     run = brain.parent / "run"
     run.mkdir()
+    (run / "ws").mkdir(exist_ok=True)
     script = pathlib.Path(routes_diff.__file__).with_name("live_python.py")
     python = subprocess.Popen([sys.executable, str(script), str(brain), "--port", str(PY), "--control",
                                str(CONTROL), "--workspace", str(run / "ws")],
@@ -121,7 +122,7 @@ def world(tmp_path_factory):
         binary = pathlib.Path(words[0]).with_name("mentis-server.exe")
         front = subprocess.Popen([str(binary), str(brain), "--host", "127.0.0.1", "--port", str(FRONT),
                                   "--upstream", f"http://127.0.0.1:{RELAY}", "--dist", str(run),
-                                  "--mars", live_relay.STAND_IN],
+                                  "--mars", live_relay.STAND_IN, "--workspace", str(run / "ws")],
                                  env=env, stdout=open(run / "front.log", "ab"), stderr=subprocess.STDOUT)
         routes_diff.wait_port(FRONT, process=front)
         told = live_relay.Told(FRONT, SECRET)

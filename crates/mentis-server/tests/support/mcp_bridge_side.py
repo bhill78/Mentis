@@ -109,7 +109,8 @@ def answer(door: Door, body: dict, grant: str):
         if say == "no-bytes":
             del out["bytes_b64"]
         return 200, js(out)
-    value = {"op": op, "echo": args, "floats": [1.0, 0.1, 1e16, 1e-05, 2.5],
+    value = {"op": op, "echo": args,
+             "floats": [1.0, 0.1, 1e16, 1e-05, 2.5, 1796212627.14453125, -1796212627.14453125],
              "big": 123456789012345678901234567890, "text": "caf\u00e9 \u2014 \U0001F600 \"q\" \\ \t",
              "empty": {}, "none": None, "nested": [[], {"a": [1, {"b": True}]}]}
     if op == "return_artifact":

@@ -2,10 +2,13 @@
 //! `docs/magnets/M1-contract.md`, "Manual activation", whose fixtures are
 //! `tests/fixtures/magnet-conformance/activation/`.
 //!
-//! **Rust owns the door, the read, the artifact's bytes and the commit** of every executable shape in the M1
-//! conformance record, manual or scheduled (scheduled_activate). Only a body or definition outside that
-//! record (refusals, replays and collisions Python words) retains Python's private protocol, and it commits
-//! nothing the native path would not. Nothing here retries or queues: the next request simply tries again.
+//! **Rust owns the door, the read, the artifact's bytes and the commit** of every definition Python's
+//! preflight would take, manual or scheduled (scheduled_activate), and answers every definition it would
+//! refuse in its words ([`prepared`]). Only a body Rust doesn't word, and the few definitions [`prepared`]
+//! leaves to Python, retain Python's private protocol, and it commits nothing the native path would not.
+//! A Fluid arrangement zone's name is not read: a new Magnet Conversation is named by Python's rule for a
+//! Magnet no zone shows (MAGNET-FOLLOWUPS F7, deferred with Fluid). Nothing here retries or queues: the
+//! next request simply tries again.
 //!
 //! **The owner's authentication stays at the public door.** Activating writes the record, so it needs the
 //! live owner session every other owner write needs. Rust checks that session immediately before a native
@@ -467,139 +470,324 @@ fn text_col(row: &dyn mentis_record::Row, at: usize) -> Option<String> {
     }
 }
 
-/// The definition `asked` names, as `mentis.magnet.read` checks it ([`schema::definition`], the
-/// one native definition check), where it is also inside the deliberately bounded native preflight
-/// slice. The slice accepts every executable shape in the M1 activation conformance record,
-/// including a scheduled collection activated by hand, an already named Magnet Conversation, and
-/// unavailable web sources beside a readable Conversation. A definition Python refuses, one the
-/// check can't be sure of, or an executable shape outside the slice goes through Python's preflight
-/// unchanged; accepting less is safe, accepting a definition Rust has not checked is not.
+/// What a preflight makes of a definition's bytes: the read [`Ready`] parts, or Python's own answer.
 /// `(checked, operation name, operation options, read definition)`.
-pub(crate) fn native_definition(asked: &str, raw: &str) -> Option<(Py, Py, Py, MagnetDefinition)> {
-    let checked = schema::definition(asked, raw.as_bytes()).ok()?;
-    let (name, options) = executable(&checked)?;
-    let magnet = MagnetDefinition::parse(asked, raw).ok()?;
-    Some((checked, name, options, magnet))
+pub type Prepared = Result<(Py, Py, Py, MagnetDefinition), Said>;
+
+/// `_CANNOT_RUN`'s words, by code (`mentis.magnet.activation`; `refusals.json`).
+fn cannot_run_words(code: &str) -> &'static str {
+    match code {
+        "schema-version-not-supported" => {
+            "this Magnet definition is from a later schema than this build reads, so it is not run"
+        }
+        "activation-not-supported" => {
+            "this build activates a Magnet only by hand: its activation must be manual"
+        }
+        "collection-not-supported" => {
+            "this build collects once per activation, by hand or when its schedule says it is due: \
+             its collection may not be continuous or paused"
+        }
+        "synthesis-not-supported" => {
+            "this build synthesizes nothing by itself: its synthesis must be manual"
+        }
+        "notifications-not-supported" => {
+            "this build sends no notifications: every notification must be off"
+        }
+        "pipeline-not-supported" => "this build runs one operation, extract, and nothing else",
+        "extract-mode-not-supported" => {
+            "this build's extract materializes one M1 page: its options may say only that mode"
+        }
+        "ai-not-supported" => "this build's extract uses no AI: its ai mode must be none",
+        "output-not-supported" => {
+            "this build's extract records the page: its outputs may say only records"
+        }
+        "destination-not-supported" => {
+            "this build's extract goes to the Magnet's own Conversation and nowhere else"
+        }
+        _ => unreachable!("a code of _CANNOT_RUN"),
+    }
 }
 
-/// Whether a checked definition is in the native preflight slice, and its one operation's name
-/// and options when it is. Only what execution needs is asked here: that the definition is one
-/// was settled by [`schema::definition`].
-fn executable(checked: &Py) -> Option<(Py, Py)> {
-    let Py::Dict(fields) = checked else {
-        return None;
-    };
-    const IN_SLICE: &[&str] = &[
-        "id",
-        "sources",
-        "selection",
-        "collection",
-        "synthesis",
-        "notifications",
-        "presentation",
-        "activation",
-        "processing",
-        "ai",
-        "outputs",
-        "destinations",
-        "conversation",
-    ];
-    if fields
-        .iter()
-        .any(|(key, _)| !IN_SLICE.contains(&key.as_str()))
-    {
-        return None;
+/// `cannot_run(mid, code)`: 422, `_reasoned`'s shape (no `kind`).
+fn cannot_run(magnet: &str, code: &str) -> Said {
+    (
+        422,
+        refusal(magnet, None, code, cannot_run_words(code), false),
+    )
+}
+
+/// `FILE_CHOICE`, refused as `file-choice-required` (422).
+fn file_choice_required(magnet: &str) -> Said {
+    let words = "Choose a path, a prefix ending in `/`, or the whole collection.";
+    (
+        422,
+        refusal(magnet, None, "file-choice-required", words, false),
+    )
+}
+
+/// `schema.MISSING`.
+const MISSING: &str = "This Magnet configuration is missing; use recovery to recreate it.";
+
+/// `no_definition(mid)`: 404, `b""` from the read (no file, or an empty one).
+fn no_definition(magnet: &str) -> Said {
+    (
+        404,
+        dict([
+            ("error", Py::str(MISSING)),
+            ("kind", Py::str("NotFound")),
+            ("refused", Py::Bool(true)),
+            ("magnet", Py::str(magnet)),
+        ]),
+    )
+}
+
+/// `_unreadable(words)`: 409.
+fn unreadable(words: String) -> Said {
+    (
+        409,
+        dict([("error", Py::Str(words)), ("kind", Py::str("Unreadable"))]),
+    )
+}
+
+/// `definition_too_large(mid)`: 409.
+fn definition_too_large(magnet: &str) -> Said {
+    unreadable(format!(
+        "the Magnet definition {magnet} could not be read: it is over 262,144 bytes"
+    ))
+}
+
+/// Python's truth of a JSON value.
+fn truthy(value: &Py) -> bool {
+    match value {
+        Py::None => false,
+        Py::Bool(b) => *b,
+        Py::Int(digits) => !digits.trim_start_matches('-').trim_start_matches('0').is_empty(),
+        Py::Float(f) => *f != 0.0,
+        Py::Str(s) => !s.is_empty(),
+        Py::List(items) => !items.is_empty(),
+        Py::Dict(items) => !items.is_empty(),
     }
-    let ent = |id: &str| id.starts_with("ent-") && id.len() <= 64;
-    let kind = |source: &Py| source.get("kind").and_then(Py::as_str).map(str::to_owned);
-    let sources = checked.get("sources")?.as_list()?;
-    let conversation_source = |source: &Py| {
-        kind(source).as_deref() == Some("conversation")
-            && source
-                .get("conversation")
-                .and_then(Py::as_str)
-                .is_some_and(ent)
-    };
-    // A web source is in the slice where it names its address (it is answered unavailable).
-    let web_source =
-        |source: &Py| kind(source).as_deref() == Some("web") && source.get("url").is_some();
-    if !sources.iter().any(conversation_source)
-        || sources
-            .iter()
-            .any(|source| !conversation_source(source) && !web_source(source))
-    {
-        return None;
-    }
-    if checked
-        .get("conversation")
-        .is_some_and(|c| !matches!(c, Py::None) && c.as_str().is_none_or(|id| !ent(id)))
-    {
-        return None;
-    }
-    let only = |name: &str, field: &str| -> Option<Py> {
-        match checked.get(name)? {
-            Py::Dict(items) if items.len() == 1 && items[0].0 == field => Some(items[0].1.clone()),
+}
+
+/// Python's `==` of two JSON values: a mapping's order doesn't count, and `True == 1 == 1.0`.
+fn py_eq(one: &Py, other: &Py) -> bool {
+    fn number(value: &Py) -> Option<f64> {
+        match value {
+            Py::Bool(b) => Some(f64::from(u8::from(*b))),
+            Py::Int(digits) => digits.parse::<i64>().ok().map(|n| n as f64),
+            Py::Float(f) => Some(*f),
             _ => None,
         }
+    }
+    match (one, other) {
+        (Py::Int(a), Py::Int(b)) => a == b,
+        (Py::Dict(a), Py::Dict(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(k, v)| other.get(k).is_some_and(|w| py_eq(v, w)))
+        }
+        (Py::List(a), Py::List(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(v, w)| py_eq(v, w))
+        }
+        (Py::Str(a), Py::Str(b)) => a == b,
+        (Py::None, Py::None) => true,
+        _ => match (number(one), number(other)) {
+            (Some(a), Some(b)) => a == b,
+            _ => false,
+        },
+    }
+}
+
+/// `_cannot_run_code(value)`: the first of the contract's lines a checked definition fails, in
+/// Python's order, every facet read as Python reads it.
+fn cannot_run_code(value: &Py) -> Option<&'static str> {
+    let empty = Py::Dict(Vec::new());
+    let or_empty = |said: Option<&Py>| -> Py {
+        said.filter(|v| truthy(v))
+            .cloned()
+            .unwrap_or_else(|| empty.clone())
     };
-    only("selection", "informationTypes")?;
-    let collection_ok = matches!(
-        checked.get("collection")?.get("mode").and_then(Py::as_str),
-        Some("one-time" | "scheduled")
-    );
-    let is = |name: &str, field: &str, word: &str| {
-        only(name, field).is_some_and(|v| v.as_str() == Some(word))
+    let activation = or_empty(value.get("activation"));
+    if activation.get("mode").and_then(Py::as_str) != Some("manual") {
+        return Some("activation-not-supported");
+    }
+    let mode = |facet: &str| {
+        value
+            .get(facet)
+            .and_then(|f| f.get("mode"))
+            .and_then(Py::as_str)
     };
-    if !collection_ok
-        || !is("synthesis", "mode", "manual")
-        || !is("presentation", "renderer", "disc")
-        || !is("activation", "mode", "manual")
+    if !matches!(mode("collection"), Some("one-time" | "scheduled")) {
+        return Some("collection-not-supported");
+    }
+    if mode("synthesis") != Some("manual") {
+        return Some("synthesis-not-supported");
+    }
+    if let Some(Py::Dict(items)) = value.get("notifications")
+        && items.iter().any(|(_, v)| truthy(v))
     {
-        return None;
+        return Some("notifications-not-supported");
     }
-    if ["newItems", "changes", "failures"].iter().any(|name| {
-        checked.get("notifications").and_then(|n| n.get(name)) != Some(&Py::Bool(false))
-    }) {
-        return None;
-    }
-    let operations = only("processing", "operations")?;
-    let [operation] = operations.as_list()? else {
-        return None;
+    let processing = or_empty(value.get("processing"));
+    let operations = processing
+        .get("operations")
+        .filter(|o| truthy(o))
+        .and_then(Py::as_list)
+        .unwrap_or(&[]);
+    let [operation] = operations else {
+        return Some("pipeline-not-supported");
     };
     if operation.get("op").and_then(Py::as_str) != Some("extract") {
-        return None;
+        return Some("pipeline-not-supported");
     }
-    let options = operation.get("options").cloned();
-    if options.as_ref().is_some_and(|options| match options {
-        Py::Dict(items) => {
-            !(items.is_empty()
-                || (items.len() == 1
-                    && options.get("mode").and_then(Py::as_str) == Some("m1-page")))
-        }
-        _ => true,
-    }) {
-        return None;
+    let options = or_empty(operation.get("options"));
+    let m1 = dict([("mode", Py::str("m1-page"))]);
+    if !py_eq(&options, &empty) && !py_eq(&options, &m1) {
+        return Some("extract-mode-not-supported");
     }
-    if checked.get("ai").is_some() && !is("ai", "mode", "none") {
-        return None;
-    }
-    if checked
-        .get("outputs")
-        .is_some_and(|outputs| outputs.as_list().is_none_or(|o| o != [Py::str("records")]))
+    if let Some(ai) = value.get("ai")
+        && !py_eq(ai, &dict([("mode", Py::str("none"))]))
     {
-        return None;
+        return Some("ai-not-supported");
     }
-    if checked.get("destinations").is_some_and(|destinations| {
-        destinations.as_list().is_none_or(|d| {
-            d.len() != 1
-                || !matches!(&d[0], Py::Dict(items) if items.len() == 1
-                    && d[0].get("kind").and_then(Py::as_str) == Some("magnet-conversation"))
-        })
+    if let Some(outputs) = value.get("outputs")
+        && !py_eq(outputs, &Py::List(vec![Py::str("records")]))
+    {
+        return Some("output-not-supported");
+    }
+    if let Some(destinations) = value.get("destinations")
+        && !py_eq(
+            destinations,
+            &Py::List(vec![dict([("kind", Py::str("magnet-conversation"))])]),
+        )
+    {
+        return Some("destination-not-supported");
+    }
+    let sources = value.get("sources").and_then(Py::as_list).unwrap_or(&[]);
+    if !sources.iter().any(|s| {
+        matches!(
+            s.get("kind").and_then(Py::as_str),
+            Some("conversation" | "file")
+        )
     }) {
+        return Some("no-readable-source");
+    }
+    None
+}
+
+/// `str.strip()`'s whitespace (`str.isspace`): Unicode's White_Space and U+001C..U+001F.
+fn py_space(c: char) -> bool {
+    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+}
+
+/// `file_choice(source) is not None`, word for word (`mentis.magnet.activation.file_choice`).
+fn file_choice_reads(source: &Py) -> bool {
+    if !source.get("collection").is_some_and(truthy) {
+        return false;
+    }
+    let path = match source.get("path") {
+        None | Some(Py::None) => return true,
+        Some(Py::Str(path)) => path,
+        Some(_) => return false,
+    };
+    if path.is_empty()
+        || path.trim_matches(py_space) != path
+        || path.contains(['\\', ':', '*', '?', '[', ']', '\0'])
+    {
+        return false;
+    }
+    let head = path.strip_suffix('/').unwrap_or(path);
+    !head.split('/').any(|p| matches!(p, "" | "." | ".."))
+}
+
+/// `runnable_files(value)`.
+fn runnable_files(value: &Py) -> bool {
+    value
+        .get("sources")
+        .and_then(Py::as_list)
+        .unwrap_or(&[])
+        .iter()
+        .filter(|s| s.get("kind").and_then(Py::as_str) == Some("file"))
+        .all(file_choice_reads)
+}
+
+/// `_is_later_schema(data)`: an int (not a bool) past this build's `SCHEMA_VERSION`, 1.
+fn is_later_schema(data: &Py) -> bool {
+    match data.get("schema_version") {
+        Some(Py::Int(digits)) => {
+            !digits.starts_with('-') && digits.parse::<u128>().map_or(true, |n| n > 1)
+        }
+        _ => false,
+    }
+}
+
+/// What Python's preflight (`activation._snapshot`, after its one read) says of a definition's
+/// exact bytes: the parts of a [`Ready`], or Python's refusal with its status and bytes (none:
+/// `no_definition`; too large, unreadable, a later schema, `_cannot_run_code`, `file-choice-required`). The one native
+/// definition check is [`schema`]'s; what Python asks past it is ported here line for line, so
+/// every definition Python's preflight takes is taken here (identity, file collections, scheduled
+/// collection, no `activation` facet, no sources: docs/rust/MAGNET-FOLLOWUPS.md F4). `None` only
+/// where Rust can't be sure of Python's answer (a lone surrogate, nesting `pyjson` can't hold, an
+/// int `json.loads` refuses, words `schema` can't spell): Python's preflight answers
+/// those, unchanged.
+pub fn prepared(asked: &str, raw: &[u8]) -> Option<Prepared> {
+    if raw.len() > DEFINITION_MOST {
+        return Some(Err(definition_too_large(asked)));
+    }
+    if raw.is_empty() {
+        return Some(Err(no_definition(asked)));
+    }
+    let data = std::str::from_utf8(raw)
+        .ok()
+        .filter(|text| !text.starts_with('\u{feff}'))
+        .and_then(pyjson::loads);
+    let Some(data) = data else {
+        // `raw.decode` or `json.loads` raised: the words are `magnet.read`'s too.
+        return match schema::definition(asked, raw) {
+            Err(schema::Schema::Refused(words)) => Some(Err(unreadable(words))),
+            _ => None,
+        };
+    };
+    if schema::holds_an_unreadable_int(&data) {
         return None;
     }
+    if data.is_dict() && is_later_schema(&data) {
+        return Some(Err(cannot_run(asked, "schema-version-not-supported")));
+    }
+    let value = match schema::checked(asked, &data) {
+        Ok(value) => value,
+        Err(schema::Schema::Refused(words)) => return Some(Err(unreadable(words))),
+        Err(schema::Schema::Unsure(_)) => return None,
+    };
+    if let Some(code) = cannot_run_code(&value) {
+        return Some(Err(if code == "no-readable-source" {
+            no_readable_source(asked)
+        } else {
+            cannot_run(asked, code)
+        }));
+    }
+    if !runnable_files(&value) {
+        return Some(Err(file_choice_required(asked)));
+    }
+    // What Python approves and Rust's reader refuses is the two halves disagreeing, as
+    // `preflight_decides` says of the same `ready` from Python.
+    let text = std::str::from_utf8(raw).expect("parsed above");
+    let Ok(magnet) = MagnetDefinition::parse(asked, text) else {
+        return Some(Err(internal_protocol_error(asked)));
+    };
+    let operation = value
+        .get("processing")
+        .and_then(|p| p.get("operations"))
+        .and_then(Py::as_list)
+        .and_then(<[Py]>::first)
+        .cloned()
+        .expect("one extract, as _cannot_run_code said");
     let name = operation.get("name").cloned().unwrap_or(Py::None);
-    Some((name, options.unwrap_or_else(|| Py::Dict(Vec::new()))))
+    let options = operation
+        .get("options")
+        .cloned()
+        .unwrap_or_else(|| Py::Dict(Vec::new()));
+    Some(Ok((value, name, options, magnet)))
 }
 
 fn native_prior(
@@ -639,14 +827,19 @@ fn native_prior(
     is_result(&result).then_some((200, result))
 }
 
-/// A fresh, ordinary manual activation that Rust can prove is ready. Replays, collisions, malformed
-/// requests and definitions outside [`native_definition`] deliberately return `None` and keep the
-/// existing private preflight as their oracle. Every record read is index-led and one bounded scope.
+/// A fresh, ordinary activation that Rust can prove is ready, or Python's answer about its
+/// definition ([`prepared`]). Replays and collisions are answered here too; malformed requests,
+/// and what [`prepared`] leaves to Python, return `None` and keep the existing
+/// private preflight as their oracle. Every record read is index-led and one bounded scope.
 fn native_ready(
     context: &crate::handlers::Context,
     asked: &str,
     body: &[u8],
 ) -> Option<Result<Ready, Said>> {
+    // Python's first check (`_asked`): never a path from a segment that isn't an id.
+    if !schema::is_magnet_id(asked) {
+        return None;
+    }
     let body = pyjson::loads(std::str::from_utf8(body).ok()?)?;
     let Py::Dict(fields) = &body else {
         return None;
@@ -718,12 +911,35 @@ fn native_ready(
         .join("presentation")
         .join("magnets")
         .join(format!("{asked}.json"));
-    let meta = std::fs::metadata(&path).ok()?;
-    if !meta.is_file() || meta.len() > DEFINITION_MOST as u64 {
+    // A file that isn't there is `no_definition`'s 404, as Python's read says once its lift has
+    // found nothing to lift: Rust doesn't lift definitions embedded in a Fluid arrangement
+    // (MAGNET-FOLLOWUPS F8, deferred with Fluid: no Brain holds one). One Rust can't read is
+    // Python's to word (`_read_bytes`' OSError).
+    let meta = match std::fs::metadata(&path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Some(Err(no_definition(asked)));
+        }
+        Err(_) => return None,
+    };
+    if !meta.is_file() {
         return None;
     }
-    let raw = std::fs::read_to_string(path).ok()?;
-    let (value, name, options, magnet) = native_definition(asked, &raw)?;
+    let raw = if meta.len() > DEFINITION_MOST as u64 {
+        Vec::new()
+    } else {
+        std::fs::read(&path).ok()?
+    };
+    let prepared = if meta.len() > DEFINITION_MOST as u64 {
+        Err(definition_too_large(asked))
+    } else {
+        prepared(asked, &raw)?
+    };
+    let (value, name, options, magnet) = match prepared {
+        Ok(parts) => parts,
+        Err(said) => return Some(Err(said)),
+    };
+    let raw = String::from_utf8(raw).ok()?;
     Some(Ok(Ready {
         author,
         op,
@@ -787,20 +1003,26 @@ fn entry_is_conversation(tx: &mut Txn<'_>, id: &str) -> Result<bool, WriteError>
     Ok(yes)
 }
 
-fn conversation_name(tx: &mut Txn<'_>, id: &str) -> Result<Option<String>, WriteError> {
-    let mut name = None;
-    tx.query(ENTRY_KIND, &[Param::Text(id)], &mut |row| {
-        if text_col(row, 0).as_deref() == Some("entry")
-            && text_col(row, 1).as_deref() == Some("conversation")
-        {
-            name = text_col(row, 2)
-                .as_deref()
-                .and_then(pyjson::loads)
-                .and_then(|body| body.get("name").and_then(Py::as_str).map(str::to_owned));
-        }
-        Ok(Flow::Stop)
-    })?;
-    Ok(name)
+/// `cv.conversation_name(id)`: the Conversation's CURRENT name (its presented version's), or
+/// `None` where `id` isn't a Conversation or its name isn't text. A version only Python can
+/// present is `Unsure`, so the commit writes nothing rather than a name Python wouldn't give.
+fn conversation_name(
+    tx: &mut Txn<'_>,
+    root: &std::path::Path,
+    id: &str,
+) -> Result<Option<String>, WriteError> {
+    if !entry_is_conversation(tx, id)? {
+        return Ok(None);
+    }
+    let mut rec = crate::artifacts::Rec::new(tx, root);
+    match rec.presented_body(id) {
+        Ok(body) => Ok(body
+            .and_then(|body| body.get("name").and_then(Py::as_str).map(str::to_owned))),
+        Err(crate::artifacts::Stop::Write(error)) => Err(error),
+        Err(crate::artifacts::Stop::Forward(why)) => Err(WriteError::Unsure {
+            detail: format!("a Magnet Conversation's source name: {why}"),
+        }),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1021,7 +1243,22 @@ fn native_record(
     let next = |prefix: &str| super::door::new_id(prefix);
     let mut created = false;
     let mut needs_claim = false;
+    // `commands._own_from`'s order: the claim, then the Conversation the definition names, then
+    // what the Magnet's stable key opened before claims existed, then a new one.
     let mut conversation = claimed_conversation(tx, magnet)?;
+    if conversation.is_none() {
+        let named = ready
+            .value
+            .get("conversation")
+            .and_then(Py::as_str)
+            .map(str::to_owned);
+        if let Some(named) = named
+            && entry_is_conversation(tx, &named)?
+        {
+            conversation = Some(named);
+            needs_claim = true;
+        }
+    }
     if conversation.is_none() {
         conversation = stable_conversation(tx, magnet)?;
         if let Some(id) = conversation.as_deref()
@@ -1030,18 +1267,6 @@ fn native_record(
             conversation = None;
         }
         needs_claim = conversation.is_some();
-    }
-    if conversation.is_none() {
-        let named = ready
-            .value
-            .get("conversation")
-            .and_then(Py::as_str)
-            .map(str::to_owned);
-        if let Some(named) = named
-            && entry_is_conversation(tx, &named)? {
-                conversation = Some(named);
-                needs_claim = true;
-            }
     }
     if conversation.is_none() {
         let source_name = ready
@@ -1057,18 +1282,20 @@ fn native_record(
                     .flatten()
             })
             .map(str::to_owned);
+        // `_magnet_conversation_name`: the first that is text and not blank, stripped as Python
+        // strips. A Fluid zone's name, which Python puts between these two, is not read: Fluid is
+        // legacy, and Rust names the Conversation as Python does for a Magnet no zone shows
+        // (MAGNET-FOLLOWUPS F7).
+        let said = |name: &str| {
+            let name = name.trim_matches(py_space);
+            (!name.is_empty()).then(|| format!("{name} (Magnet)"))
+        };
         let mut name = match source_name {
-            Some(source) => {
-                conversation_name(tx, &source)?.map(|name| format!("{} (Magnet)", name.trim()))
-            }
+            Some(source) => conversation_name(tx, root, &source)?.as_deref().and_then(said),
             None => None,
         };
-        if name.as_deref().is_none_or(str::is_empty) {
-            name = ready
-                .name
-                .as_str()
-                .filter(|name| !name.trim().is_empty())
-                .map(|name| format!("{} (Magnet)", name.trim()));
+        if name.is_none() {
+            name = ready.name.as_str().and_then(said);
         }
         let name = name.unwrap_or_else(|| format!("Magnet {magnet}"));
         let cid = next("ent");
@@ -2239,34 +2466,82 @@ mod tests {
         super::super::head::parse(text.to_vec())
     }
 
+    /// The M1 conformance record's definitions, executable rows and file rows alike, each answered
+    /// as Python's preflight answers it: `ready`, or the refusal's status and exact bytes
+    /// (`refusals.json`). Only a lone surrogate is still Python's to word (`pyjson` can't hold it).
     #[test]
     fn native_definition_accepts_only_the_fully_checked_first_slice() {
-        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/magnet-conformance/activation/definitions.json");
-        let fixture: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/magnet-conformance/activation");
+        let read = |name: &str| -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(dir.join(name)).unwrap()).unwrap()
+        };
+        let (fixture, refusals) = (read("definitions.json"), read("refusals.json"));
         let magnet = fixture["magnet"].as_str().unwrap();
-        for row in fixture["executable"].as_array().unwrap() {
-            let id = row["id"].as_str().unwrap();
-            let raw = row["definition"].to_string();
-            let got = native_definition(magnet, &raw);
-            assert_eq!(got.is_some(), row["answer"] == "ready", "{id}");
-            if let Some((checked, _, _, _)) = got {
-                assert!(checked.get("schema_version").is_none(), "{id}");
+        let mut rows: Vec<(String, Vec<u8>, String)> = fixture["executable"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["id"].as_str().unwrap().to_owned(),
+                    row["definition"].to_string().into_bytes(),
+                    row["answer"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        for row in fixture["files"].as_array().unwrap() {
+            // `absent`: the read's `b""` (no arrangement embeds a definition to lift: F8). The
+            // padded rows (`pad`, `size`) are the bound's, pinned by `prepared`'s first check.
+            use base64::Engine as _;
+            let raw = match row["file_base64"].as_str() {
+                Some(text) => base64::engine::general_purpose::STANDARD
+                    .decode(text)
+                    .unwrap(),
+                None if row["id"] == "absent" => Vec::new(),
+                None => continue,
+            };
+            rows.push((
+                row["id"].as_str().unwrap().to_owned(),
+                raw,
+                row["answer"].as_str().unwrap().to_owned(),
+            ));
+        }
+        let mut ready = 0;
+        for (id, raw, answer) in &rows {
+            let got = prepared(magnet, raw);
+            match (got, answer.as_str()) {
+                (None, "definition-surrogate") => {}
+                (Some(Ok((checked, ..))), "ready") => {
+                    assert!(checked.get("schema_version").is_none(), "{id}");
+                    ready += 1;
+                }
+                (Some(Err((status, body))), "unreadable") => {
+                    assert_eq!(status, 409, "{id}");
+                    assert_eq!(body.get("kind"), Some(&Py::str("Unreadable")), "{id}");
+                }
+                (Some(Err((status, body))), code) => {
+                    let want = &refusals[code];
+                    assert_eq!(u64::from(status), want["status"].as_u64().unwrap(), "{id}");
+                    assert_eq!(body.dumps(), want["bytes"].as_str().unwrap(), "{id}");
+                }
+                (got, code) => panic!("{id}: {code}, but Rust {got:?}"),
             }
         }
+        assert!(ready >= 10, "{ready}");
     }
 
-    /// TEST's Brain's own twelve definitions (mentis-ops' `test-brain-magnets` fixture): which
-    /// ones activation prepares natively today and which go through Python's preflight. Each one
-    /// the slice takes is checked by the one schema check (so its config is Python's, byte for
-    /// byte: mentis-ops `magnet_schema`); the rest forward unchanged. Recorded, not a goal: a
-    /// change to the slice changes this list (docs/rust/MAGNET-FOLLOWUPS.md).
+    /// TEST's Brain's own twelve definitions (mentis-ops' `test-brain-magnets` fixture): every one
+    /// is answered by the native preflight now (MAGNET-FOLLOWUPS F4), six ready -- identity, file
+    /// collections, scheduled collections among them -- and six refused in Python's words (no
+    /// `activation` facet, no sources). `magnet_activation_preflight` holds each answer to
+    /// Python's own preflight, byte for byte.
     #[test]
     fn test_s_real_definitions_activate_natively_only_inside_the_slice() {
         let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../mentis-ops/tests/fixtures/test-brain-magnets");
-        let mut native = Vec::new();
+        let mut ready = Vec::new();
+        let mut refused = Vec::new();
         let mut all = 0;
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
@@ -2275,23 +2550,98 @@ mod tests {
             }
             all += 1;
             let mid = path.file_stem().unwrap().to_str().unwrap().to_owned();
-            let raw = std::fs::read_to_string(&path).unwrap();
+            let raw = std::fs::read(&path).unwrap();
             assert!(
-                schema::definition(&mid, raw.as_bytes()).is_ok(),
+                schema::definition(&mid, &raw).is_ok(),
                 "{mid}: a definition Python reads"
             );
-            if let Some((checked, ..)) = native_definition(&mid, &raw) {
-                assert!(checked.get("schema_version").is_none(), "{mid}");
-                native.push(mid);
+            match prepared(&mid, &raw) {
+                Some(Ok((checked, ..))) => {
+                    assert!(checked.get("schema_version").is_none(), "{mid}");
+                    ready.push(mid);
+                }
+                Some(Err((status, body))) => {
+                    let code = body.get("reason").and_then(|r| r.get("code")).cloned();
+                    refused.push((mid, status, code.and_then(|c| c.as_str().map(str::to_owned))));
+                }
+                None => panic!("{mid}: left to Python's preflight"),
             }
         }
-        native.sort();
+        ready.sort();
+        refused.sort();
         assert_eq!(all, 12);
         assert_eq!(
-            native,
-            ["mag-3475bee0bb0c8b99", "mag-a1daf3eb51eb8a64"],
+            ready,
+            [
+                "mag-265878e92e5c987c",
+                "mag-3475bee0bb0c8b99",
+                "mag-4d842f91d378546b",
+                "mag-6bf10fd14c3fc3e9",
+                "mag-a1daf3eb51eb8a64",
+                "mag-cda231ae0e0af873",
+            ],
             "TEST's definitions activation prepares natively"
         );
+        let code = |mid: &str, code: &str| (mid.to_owned(), 422, Some(code.to_owned()));
+        assert_eq!(
+            refused,
+            [
+                code("mag-22b31363f0c54d61", "no-readable-source"),
+                code("mag-2d4bc428f55751fd", "activation-not-supported"),
+                code("mag-760626e002d3491f", "activation-not-supported"),
+                code("mag-cda5e8b032984f83", "activation-not-supported"),
+                code("mag-d56746e7e32244d3", "activation-not-supported"),
+                code("mag-e0ff6bd6b578dae2", "no-readable-source"),
+            ]
+        );
+    }
+
+    /// `_cannot_run_code` reads facets as Python does: a falsy `activation` / `processing` /
+    /// `options` is `{}`, a mapping's order doesn't count, and `1` is `True`.
+    #[test]
+    fn python_s_equality_and_truth_decide_what_runs() {
+        let options = |o: &str| {
+            pyjson::loads(&format!(
+                r#"{{"activation":{{"mode":"manual"}},"collection":{{"mode":"one-time"}},
+                "synthesis":{{"mode":"manual"}},"notifications":{{"newItems":false}},
+                "processing":{{"operations":[{{"op":"extract","options":{o}}}]}},
+                "sources":[{{"kind":"file","collection":"col-1"}}]}}"#
+            ))
+            .unwrap()
+        };
+        assert_eq!(cannot_run_code(&options("{}")), None);
+        assert_eq!(cannot_run_code(&options("null")), None);
+        assert_eq!(cannot_run_code(&options(r#"{"mode":"m1-page"}"#)), None);
+        assert_eq!(
+            cannot_run_code(&options(r#"{"mode":"other"}"#)),
+            Some("extract-mode-not-supported")
+        );
+        assert!(py_eq(
+            &pyjson::loads(r#"{"a":1,"b":true}"#).unwrap(),
+            &pyjson::loads(r#"{"b":1,"a":1.0}"#).unwrap()
+        ));
+        assert!(!py_eq(
+            &pyjson::loads(r#"{"a":1}"#).unwrap(),
+            &pyjson::loads(r#"{"a":"1"}"#).unwrap()
+        ));
+        for (path, reads) in [
+            (None, true),
+            (Some("a/b.md"), true),
+            (Some("docs/"), true),
+            (Some("a//b"), false),
+            (Some("../x"), false),
+            (Some(" a"), false),
+            (Some("a\u{1f}"), false),
+            (Some("c:x"), false),
+            (Some("a*"), false),
+        ] {
+            let mut source = dict([("kind", Py::str("file")), ("collection", Py::str("col-1"))]);
+            if let Some(path) = path {
+                source.set("path", Py::str(path));
+            }
+            assert_eq!(file_choice_reads(&source), reads, "{path:?}");
+        }
+        assert!(!file_choice_reads(&dict([("kind", Py::str("file"))])));
     }
 
     #[test]
