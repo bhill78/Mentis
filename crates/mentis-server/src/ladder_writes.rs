@@ -1301,10 +1301,25 @@ fn adoption(
     let proposed = links_from(rec, entry, "proposes-to-supersede")?;
     let replacements = match args.get("replaces") {
         None | Some(Py::None) => {
-            if !proposed.is_empty() {
-                return fwd("an adoption with inferred replacement predecessors");
+            // `proposed_predecessors`: the targets of proposal links nothing supersedes.
+            let mut inferred: Vec<String> = Vec::new();
+            for (link, target) in &proposed {
+                let live = matches!(standing(rec, link)?.get("superseded_by"),
+                    Some(Py::List(by)) if by.is_empty());
+                if !live {
+                    continue;
+                }
+                if target == entry {
+                    return fwd("material proposed to replace itself");
+                }
+                if rec.entry(target)?.is_none() {
+                    return fwd("an unheld replacement predecessor");
+                }
+                if !inferred.iter().any(|seen| seen == target) {
+                    inferred.push(target.clone());
+                }
             }
-            Vec::new()
+            inferred
         }
         Some(Py::List(items)) => {
             let mut named = Vec::new();
