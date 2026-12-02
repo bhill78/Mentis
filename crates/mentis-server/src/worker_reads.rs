@@ -1156,47 +1156,16 @@ fn push_unit(unit: u16, out: &mut String) {
     }
 }
 
-/// `float.__repr__`: the shortest digits that read back the same, which both languages agree on,
-/// laid out as Python lays them out. `None` for what isn't finite, where `json.dumps` writes
-/// `Infinity` or `NaN`.
+/// `float.__repr__`: the shortest digits that read back the same, laid out as Python lays them
+/// out (round half to even on exact midpoints, via [`mentis_record::python_float`]). `None` for
+/// what isn't finite, where `json.dumps` writes `Infinity` or `NaN`.
 fn float_repr(value: f64) -> Option<String> {
     if !value.is_finite() {
         return None;
     }
-    if value == 0.0 {
-        return Some(
-            if value.is_sign_negative() {
-                "-0.0"
-            } else {
-                "0.0"
-            }
-            .to_owned(),
-        );
-    }
-    let shown = format!("{value:e}");
-    let (mantissa, exponent) = shown.split_once('e')?;
-    let exponent: i32 = exponent.parse().ok()?;
-    let (sign, mantissa) = match mantissa.strip_prefix('-') {
-        Some(rest) => ("-", rest),
-        None => ("", mantissa),
-    };
-    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
-    let point = exponent + 1;
-    let length = digits.len() as i32;
-    let body = if point > 16 || point <= -4 {
-        let (head, rest) = digits.split_at(1);
-        let dot = if rest.is_empty() { "" } else { "." };
-        let power = if exponent < 0 { '-' } else { '+' };
-        format!("{head}{dot}{rest}e{power}{:02}", exponent.abs())
-    } else if point <= 0 {
-        format!("0.{}{digits}", "0".repeat((-point) as usize))
-    } else if point >= length {
-        format!("{digits}{}.0", "0".repeat((point - length) as usize))
-    } else {
-        let (whole, fraction) = digits.split_at(point as usize);
-        format!("{whole}.{fraction}")
-    };
-    Some(format!("{sign}{body}"))
+    let mut out = String::new();
+    mentis_record::python_float(value, &mut out).ok()?;
+    Some(out)
 }
 
 #[cfg(test)]
@@ -1210,6 +1179,9 @@ mod tests {
             (-1.5, "-1.5"),
             (0.1, "0.1"),
             (1793500123.456, "1793500123.456"),
+            (1796212627.14453125, "1796212627.1445312"),
+            (-1796212627.14453125, "-1796212627.1445312"),
+            (810299654.76953125, "810299654.7695312"),
             (1e15, "1000000000000000.0"),
             (1e16, "1e+16"),
             (1.5e16, "1.5e+16"),
@@ -1255,6 +1227,10 @@ mod tests {
                 assert_eq!(got.as_deref(), Some(want), "{given}");
             }
         }
+        assert_eq!(
+            python_text(&serde_json::to_string(&1796212627.14453125_f64).unwrap()).as_deref(),
+            Some("1796212627.1445312")
+        );
         assert_eq!(python_text("[1,]"), None);
         assert_eq!(python_text("01"), None);
         assert_eq!(python_text("\"a\nb\""), None);

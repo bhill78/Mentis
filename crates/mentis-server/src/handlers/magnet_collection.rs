@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use mentis_ops::magnet::{MagnetDefinition, NotADefinition};
+use mentis_ops::magnet::MagnetDefinition;
 use mentis_ops::{OpError, ReadClass};
 use mentis_record::{Flow, Param, ReadScope, Row, Value};
 use serde_json::{Map, Value as Json};
@@ -99,24 +99,31 @@ fn magnet_id(id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
-fn definition(context: &Context, id: &str) -> Option<(Json, String)> {
+/// What `collection._config` says: the config, `NotFound` (404), or `Unreadable` (422, in its
+/// words), through the one native read of a definition.
+enum Config {
+    Found(Json, String),
+    Missing,
+    Unreadable(String),
+    /// Only Python can say (not an id, or a file only it reads).
+    Python,
+}
+
+fn definition(context: &Context, id: &str) -> Config {
+    use crate::magnet_scope::{Definition, read_definition_bytes};
     if !magnet_id(id) {
-        return None;
+        return Config::Python;
     }
-    let path = context
-        .window
-        .root()
-        .join("presentation")
-        .join("magnets")
-        .join(format!("{id}.json"));
-    let raw = std::fs::read_to_string(path).ok()?;
-    match MagnetDefinition::parse(id, &raw) {
-        Ok(_) => {}
-        Err(NotADefinition::Malformed(_) | NotADefinition::LaterSchema(_)) => return None,
+    let (read, raw) = read_definition_bytes(context.window.root(), id);
+    match read {
+        Definition::Config(config) => match serde_json::from_str::<Json>(&config.dumps()) {
+            Ok(value) => Config::Found(value, String::from_utf8_lossy(&raw).into_owned()),
+            Err(_) => Config::Python,
+        },
+        Definition::Missing => Config::Missing,
+        Definition::Unreadable(words) => Config::Unreadable(words),
+        Definition::NotAnId | Definition::OnlyPython => Config::Python,
     }
-    let mut value: Json = serde_json::from_str(&raw).ok()?;
-    value.as_object_mut()?.remove("schema_version");
-    Some((value, raw))
 }
 
 #[derive(Debug)]
@@ -823,8 +830,16 @@ fn answer(context: &Context, ask: &Ask) -> Reply {
     } else {
         return Reply::NotOwned;
     };
-    let Some((config, _raw)) = definition(context, id) else {
-        return not_found(&ask.path);
+    let (config, _raw) = match definition(context, id) {
+        Config::Found(config, raw) => (config, raw),
+        Config::Missing => return not_found(&ask.path),
+        Config::Unreadable(words) => {
+            return sent(
+                422,
+                serde_json::json!({"error": words, "kind": "Unreadable", "refused": true}),
+            );
+        }
+        Config::Python => return Reply::NotOwned,
     };
     let mut scope = match context.record.read_scope(ReadClass::Background) {
         Ok(scope) => scope,

@@ -208,6 +208,12 @@ pub(crate) enum Definition {
 /// check of it (`mentis_ops::magnet::schema`), for the scope, `message_context` and anything else
 /// that asks what a Magnet's definition says.
 pub(crate) fn read_definition(root: &std::path::Path, mid: &str) -> Definition {
+    read_definition_bytes(root, mid).0
+}
+
+/// [`read_definition`], and the file's bytes where there were any (the digest of a definition is
+/// of those bytes).
+pub(crate) fn read_definition_bytes(root: &std::path::Path, mid: &str) -> (Definition, Vec<u8>) {
     let well_formed = mid.len() > 4
         && mid.len() <= 64
         && mid.starts_with("mag-")
@@ -215,7 +221,7 @@ pub(crate) fn read_definition(root: &std::path::Path, mid: &str) -> Definition {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
     if !well_formed {
-        return Definition::NotAnId;
+        return (Definition::NotAnId, Vec::new());
     }
     let path = root
         .join("presentation")
@@ -223,14 +229,26 @@ pub(crate) fn read_definition(root: &std::path::Path, mid: &str) -> Definition {
         .join(format!("{mid}.json"));
     let raw = match std::fs::read(&path) {
         Ok(raw) if raw.len() <= crate::front::activate::DEFINITION_MOST => raw,
-        Ok(_) => return Definition::OnlyPython,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Definition::Missing,
-        Err(_) => return Definition::OnlyPython,
+        Ok(_) => return (Definition::OnlyPython, Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return (Definition::Missing, Vec::new());
+        }
+        Err(_) => return (Definition::OnlyPython, Vec::new()),
     };
-    match mentis_ops::magnet::schema::definition(mid, &raw) {
+    let read = match mentis_ops::magnet::schema::definition(mid, &raw) {
         Ok(config) => Definition::Config(config),
         Err(mentis_ops::magnet::schema::Schema::Refused(words)) => Definition::Unreadable(words),
         Err(mentis_ops::magnet::schema::Schema::Unsure(_)) => Definition::OnlyPython,
+    };
+    (read, raw)
+}
+
+/// The definition as JSON, where Python reads one (`mentis.magnet.read` is a config): `None` for
+/// none, for one it calls `Unreadable`, and for one only Python can read.
+pub(crate) fn config_json(root: &std::path::Path, mid: &str) -> Option<serde_json::Value> {
+    match read_definition(root, mid) {
+        Definition::Config(config) => serde_json::from_str(&config.dumps()).ok(),
+        _ => None,
     }
 }
 

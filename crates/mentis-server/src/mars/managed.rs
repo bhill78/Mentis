@@ -459,6 +459,14 @@ fn verify_current_definition(i: &Identity) -> Result<(), WriteError> {
     {
         return Err(refused("the Magnet definition changed after this request"));
     }
+    // The one native check of a definition (`magnet.checked`, as `snapshot.take` makes it): a
+    // file Python calls Unreadable is not a current definition. What it is unsure of falls to
+    // the exact comparison below, as before.
+    if let Err(mentis_ops::magnet::schema::Schema::Refused(words)) =
+        mentis_ops::magnet::schema::definition(magnet, &bytes)
+    {
+        return Err(refused(&words));
+    }
     let text = std::str::from_utf8(&bytes)
         .map_err(|_| refused("the current Magnet definition is not UTF-8"))?;
     let mut definition = pyjson::loads(text)
