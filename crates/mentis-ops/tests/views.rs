@@ -19,7 +19,7 @@ use mentis_ops::views::{
 };
 use mentis_ops::window::Window;
 use mentis_ops::{Position, ReadClass, ReadRequest};
-use mentis_record::{Brain, BrainOpener};
+use mentis_record::{Brain, BrainOpener, RecordReader};
 use serde_json::Value;
 
 fn world(label: &str) -> (PathBuf, Value) {
