@@ -342,6 +342,7 @@ fn report_view(reading: &Reading, model: Option<&str>, now: f64) -> View {
         }
         judged
     };
+    #[allow(clippy::type_complexity)]
     let pools: Vec<(Option<&str>, Vec<(&Window, f64)>)> = judged
         .iter()
         .map(|group| {
@@ -386,11 +387,10 @@ fn report_view(reading: &Reading, model: Option<&str>, now: f64) -> View {
     {
         let mut ends: Option<Num> = None;
         for group in &full {
-            if let Some(at) = freed(*group) {
-                if ends.as_ref().is_none_or(|held| at.value < held.value) {
+            if let Some(at) = freed(*group)
+                && ends.as_ref().is_none_or(|held| at.value < held.value) {
                     ends = Some(at);
                 }
-            }
         }
         let what = if groups.is_empty() {
             windows

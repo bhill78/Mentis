@@ -994,7 +994,7 @@ impl<'t, 's> Rec<'t, 's> {
         let ids = [Id(id.to_owned())];
         let read = match &mut self.tx {
             Source::Write(tx) => {
-                let mut scope = InTxn { tx: &mut **tx, n: 0 };
+                let mut scope = InTxn { tx, n: 0 };
                 rules::now_reads(&mut scope, &ids)
             }
             Source::Read(scope) => rules::now_reads(&mut **scope, &ids),
@@ -3106,6 +3106,7 @@ pub(crate) fn submit_staged(
 
 /// `record_submissions`: the `artifact-submitted` act and `produced` for each, once the Turn
 /// exists, in the same transaction.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn record_submissions(
     rec: &mut Rec<'_, '_>,
     pending: &[Submission],

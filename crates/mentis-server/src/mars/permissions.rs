@@ -705,6 +705,7 @@ impl NativeAudit {
         Self { writer }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn record(
         &self,
         id: impl Into<String>,
@@ -1363,6 +1364,7 @@ fn project_consent(
 }
 
 /// How a wait for the owner ended.
+#[allow(clippy::large_enum_variant)]
 enum Waited {
     State(Result<OwnerQuestionState, String>),
     /// Its run was stopped, or ended, while it was asked: why it stops being asked.
@@ -1376,6 +1378,7 @@ enum Waited {
 }
 
 /// What deciding a waiting question again under the consent now in force came to.
+#[allow(clippy::large_enum_variant)]
 enum Again {
     /// Still to be asked.
     Asks,
@@ -1965,7 +1968,7 @@ fn classify_command_text(
         };
     }
     let command = statements.first().map(String::as_str).unwrap_or(command);
-    let Some(words) = simple_command_words(&command) else {
+    let Some(words) = simple_command_words(command) else {
         return unreadable_command(command.into(), cwd, shell);
     };
     let mut words = words;

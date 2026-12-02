@@ -309,11 +309,10 @@ pub(super) async fn answer(
                 && shared.writes("leases"))
             || op == source_write::OP
             || turn_writes(shared, &op));
-    if writes && granted.of_this_brain() {
-        if let Err(why) = check_grant(&granted, shared) {
+    if writes && granted.of_this_brain()
+        && let Err(why) = check_grant(&granted, shared) {
             return Door::Forward(why);
         }
-    }
     if !rules::repr_is_simple(&granted.grant().scope) || !rules::repr_is_simple(&op) {
         return Door::Forward("repr");
     }

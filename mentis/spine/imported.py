@@ -593,9 +593,12 @@ def _open_here(store, exp, carrier, memo) -> bool:
                 nxt.append(a["id"])
         frontier = nxt
     key = exp.get("turn")
+    if key is None:
+        # No Turn has no replies: an unrelated reply by the carrier anywhere
+        # never answers a request (owner decision, 2026-12-01 18:55).
+        return True
     if key not in memo:
-        memo[key] = (store.links(relation=REPLIES_TO, to=key)
-                     if key is not None else store.links(relation=REPLIES_TO))
+        memo[key] = store.links(relation=REPLIES_TO, to=key)
     replies = memo[key]
     authors = _authors(store, {r["link"]["from"] for r in replies})
     return not any(r.get("attributed_to") == carrier

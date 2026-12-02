@@ -312,11 +312,13 @@ impl<'a> Records<'a> {
     }
 
     /// `corpus.links(relation=, to=)`.
+    #[allow(clippy::wrong_self_convention)]
     pub fn to_by(&mut self, relation: &str, id: &str) -> Result<Vec<Rc<Entry>>, OpError> {
         Ok(of(&self.links_to(id)?, relation))
     }
 
     /// `corpus.links(relation=, frm=)`.
+    #[allow(clippy::wrong_self_convention)]
     pub fn from_by(&mut self, relation: &str, id: &str) -> Result<Vec<Rc<Entry>>, OpError> {
         Ok(of(&self.links_from(id)?, relation))
     }

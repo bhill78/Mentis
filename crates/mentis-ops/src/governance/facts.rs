@@ -190,6 +190,7 @@ pub(crate) fn is_deleted(rec: &mut Records<'_>, id: &str) -> Result<bool, OpErro
 }
 
 /// `_requests`: the adoption requests naming this entry and the declines, each by time.
+#[allow(clippy::type_complexity)]
 pub(crate) fn requests(
     rec: &mut Records<'_>,
     id: &str,
@@ -817,6 +818,7 @@ pub(crate) fn citation(rec: &mut Records<'_>, link: &Entry) -> Result<Py, OpErro
 }
 
 /// `lineage`: what this came from and what came from it, three steps each way.
+#[allow(clippy::type_complexity)]
 pub(crate) fn lineage(
     rec: &mut Records<'_>,
     id: &str,

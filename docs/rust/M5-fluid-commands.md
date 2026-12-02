@@ -43,7 +43,7 @@ is attached; the no-Python table owns the routes outright.
 - a comment on, or into, a Magnet's Conversation, and addressing a managed Turn or Conversation (the
   managed message context is M4/M6's door);
 - a continuation refusal on `address`, and anything the native request path itself forwards;
-- values Python raises on or spells its own way (a non-text `because`, a line over 512 versions, a
+- values Python raises on or spells its own way (a non-text `because`, a
   stored body this can't read).
 
 ## Verified

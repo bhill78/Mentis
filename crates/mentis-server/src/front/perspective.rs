@@ -207,6 +207,7 @@ pub(super) fn hold(
         "media_type": "application/json"}))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn hold_bytes(
     tx: &mut Txn<'_>, root: &Path, at: f64, actor: &str, bytes: &[u8], source: &str,
     door: &str, claimed_name: &str, media_type: &str,
@@ -248,6 +249,7 @@ pub(super) fn hold_bytes(
         "media_type": media_type}))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn event(
     tx: &mut Txn<'_>, root: &Path, at: f64, actor: &str, conversation: &str,
     mid: &str, brain: &str, topic: Option<&str>, verb: &str, data: Json, snapshot: Option<Json>,
@@ -368,6 +370,7 @@ pub(super) fn topic(tx: &mut Txn<'_>, conversation: &str, mid: &str, topic: &str
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn operation(
     tx: &mut Txn<'_>, root: &Path, at: f64, actor: &str, conversation: &str,
     mid: &str, topic_id: Option<&str>, asked: &Asked, body: &Json,
@@ -597,6 +600,7 @@ fn response(status: u16, value: Json, client_closes: bool) -> Ended {
     Ended::Answered(answers::send_json(status, &value.to_string(), false, client_closes))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn post(
     client: &mut TcpStream, head: &Head, target: &str, path: &str, buffer: &mut Vec<u8>,
     still_unread: &mut bool, shared: &Shared, client_closes: bool,
@@ -650,14 +654,13 @@ pub async fn post(
                         .and_then(|detail| detail.get("data")?.get("request")?.as_str().map(str::to_owned));
                     Ok(Flow::Stop)
                 });
-                if binding.is_ok() {
-                    if let Some(request) = request {
+                if binding.is_ok()
+                    && let Some(request) = request {
                         let _ = scope.query(super::perspective_grounded::START_FOR_REQUEST,
                             &[Param::Text(&request)], &mut |row| {
                                 run = text_col(row, 0); Ok(Flow::Stop)
                             });
                     }
-                }
             }
         }
         run.as_deref().and_then(|run| shared.mirror.grant_for_run(run)).and_then(|grant| {

@@ -351,6 +351,7 @@ fn input_given(
 }
 
 /// `_form_post` of each form named. A form the record doesn't hold has none.
+#[allow(clippy::type_complexity)]
 fn form_posts(
     scope: &mut dyn ReadScope,
     named: &[&str],

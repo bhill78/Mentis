@@ -161,9 +161,10 @@ Progress after the inventory commit:
   the form's block (own words and every other interpretation are handed over); a request with no
   Turn, whose replies Python reads from the whole record (on TEST the 241 such requests are
   decision-form questions, none with a run or a request under it); a form of several questions
-  one of which was closed with no time, which Python cannot compare either; and walks over
-  5,000 requests. Awaited decision-form questions and one-question forms closed by a reply in
-  words are read since 2026-11-30.
+  one of which was closed with no time, which Python cannot compare either. Awaited decision-form
+  questions and one-question forms closed by a reply in words are read since 2026-11-30. Walks of
+  any length (stop walk, continuation line, run-end cascade, lineage, version line, wait cycle) are
+  native since 2026-12-02 (m3walks; `tests/long_walks.rs`, seeded past every former cap).
 
   Not ported at a run's end (Python's `_dispatch_to_its_end` also does them):
   `learning.after_run`, `reconsider_after` (the trunk's findings offer), and

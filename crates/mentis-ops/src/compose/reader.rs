@@ -421,11 +421,10 @@ impl<'a> Reader<'a> {
         if entry.is_deletion() {
             return Ok(true);
         }
-        if let Some(from) = entry.link_from.as_deref().filter(|from| !from.is_empty()) {
-            if self.entry(from)?.is_some_and(|source| source.is_deletion()) {
+        if let Some(from) = entry.link_from.as_deref().filter(|from| !from.is_empty())
+            && self.entry(from)?.is_some_and(|source| source.is_deletion()) {
                 return Ok(true);
             }
-        }
         if !entry.is_node() {
             return Ok(false);
         }

@@ -20,7 +20,7 @@ impl LocalTime for HostZone {
 
 #[cfg(unix)]
 fn local(seconds: i64) -> Option<Civil> {
-    let at: libc::time_t = seconds.try_into().ok()?;
+    let at: libc::time_t = seconds;
     // SAFETY: `tm` is plain data, zeroed is a valid value, and `localtime_r` only writes into the
     // one we lend it; it reads `at` and the process's zone.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };

@@ -800,7 +800,7 @@ async fn mfa_enrolment_recovery_and_disable_are_rust_owned() {
 async fn a_write_from_another_origin_is_refused_by_every_door_the_front_answers() {
     let (python, seen) = stand_in().await;
     let dir = scratch("foreign-origin", &credential(&[("live", LATER)]));
-    let mut config = config(&dir, python, Some(ORIGIN));
+    let config = config(&dir, python, Some(ORIGIN));
     std::fs::write(
         config.route_table.as_ref().unwrap(),
         r#"{"format":1,"routes":[

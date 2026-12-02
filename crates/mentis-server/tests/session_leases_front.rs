@@ -87,10 +87,7 @@ async fn counted(upstream: SocketAddr, asked: Arc<AtomicUsize>) -> SocketAddr {
                 let line = b"POST /api/worker HTTP";
                 let mut seen: Vec<u8> = Vec::new();
                 let mut chunk = [0u8; 4096];
-                loop {
-                    let Ok(n) = client_read.read(&mut chunk).await else {
-                        break;
-                    };
+                while let Ok(n) = client_read.read(&mut chunk).await {
                     if n == 0 {
                         break;
                     }

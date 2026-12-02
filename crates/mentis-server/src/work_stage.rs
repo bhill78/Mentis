@@ -595,7 +595,7 @@ fn review_json(rv: Option<&Review>) -> Py {
 }
 
 fn texts(list: &[String]) -> Py {
-    Py::List(list.iter().map(|s| Py::str(s)).collect())
+    Py::List(list.iter().map(Py::str).collect())
 }
 
 fn said(r: Option<&str>) -> bool {
@@ -1408,12 +1408,12 @@ fn verdict_word(c: &[char], at: usize) -> Option<&'static str> {
         // could\s*n[o']?t\s+(run|complete|finish)
         let sp = (p..c.len()).take_while(|&k| isspace(c[k])).count();
         let q = p + sp;
-        if c.get(q).is_some_and(|x| x.to_ascii_lowercase() == 'n') {
+        if c.get(q).is_some_and(|x| x.eq_ignore_ascii_case(&'n')) {
             let mut r = q + 1;
             if matches!(c.get(r).map(|x| x.to_ascii_lowercase()), Some('o' | '\'')) {
                 r += 1;
             }
-            if c.get(r).is_some_and(|x| x.to_ascii_lowercase() == 't') {
+            if c.get(r).is_some_and(|x| x.eq_ignore_ascii_case(&'t')) {
                 for w in ["run", "complete", "finish"] {
                     if let Some(end) = spaced(r + 1, w)
                         && ends(end)

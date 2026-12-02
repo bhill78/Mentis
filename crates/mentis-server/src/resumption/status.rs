@@ -1086,7 +1086,9 @@ pub(crate) fn trunk_status(
         awaits.push(py);
     }
 
-    at = crate::work_items::project::section(18, at);
+    // The last section's fresh Instant is not read again; record its measurement without
+    // assigning it (the compiler sees the assignment as dead).
+    crate::work_items::project::section(18, at);
     // -- the agent's claim, and whether review verified it ------------------
     let claimed = claim_view(r.rec, &exp, &own, now)?;
     let standing = match &claimed {
@@ -1344,6 +1346,7 @@ fn names_of(rec: &mut Rec<'_, '_>, carriers: &[Option<String>]) -> R<String> {
 
 /// `recovery_hold` and `interruption_hold`, as the carriers each lists, the work's own interruption
 /// left out (`trunk_status` shows that by its own last end).
+#[allow(clippy::type_complexity)]
 fn holds(
     r: &mut Reading<'_, '_, '_>,
     waiting: &Waiting,
@@ -2016,6 +2019,7 @@ fn py_str(value: &Py) -> String {
 }
 
 /// `detached.operations(cv, parent)` as the state reads it: (report, expired, status, operation).
+#[allow(clippy::type_complexity)]
 fn detached_rows(
     r: &mut Reading<'_, '_, '_>,
     waiting: &Waiting,

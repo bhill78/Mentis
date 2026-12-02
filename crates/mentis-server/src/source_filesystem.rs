@@ -77,6 +77,7 @@ enum CapabilityExamined {
 }
 
 impl Survey {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn from_capability(
         observations: Vec<Map<String, Json>>,
         bytes: BTreeMap<String, Vec<u8>>,

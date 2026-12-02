@@ -184,6 +184,7 @@ fn refused(why: String) -> Answer {
 
 /// A ladder link. Unlike a Conversation link, its body carries the citation (`null` for a plain
 /// held reference), exactly as `ladder_writes.write_grounds` records it.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn ladder_link(
     rec: &mut Rec<'_, '_>,
     world: &mut World<'_>,
@@ -218,6 +219,7 @@ pub(crate) fn ladder_link(
 
 /// `ladder_writes.record` for contribution material. The fixed finding/problem bodies exercise
 /// only the generic ladder path: one entry, its checked basis, the material act and `produced`.
+#[allow(clippy::too_many_arguments)]
 fn material(
     rec: &mut Rec<'_, '_>,
     grant: &Grant,

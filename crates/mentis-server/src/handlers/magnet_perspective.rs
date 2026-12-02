@@ -379,8 +379,7 @@ fn freshness(scope: &mut dyn ReadScope, root: &std::path::Path, conversation: &s
         ("unknown", vec![Json::String("legacy-context-not-recorded".into())])
     } else {
         let before = before.unwrap();
-        let reasons = current.as_object().unwrap().iter().filter_map(|(key, value)|
-            (before.get(key) != Some(value)).then(|| Json::String(key.clone()))).collect::<Vec<_>>();
+        let reasons = current.as_object().unwrap().iter().filter(|&(key, value)| before.get(key) != Some(value)).map(|(key, _value)| Json::String(key.clone())).collect::<Vec<_>>();
         (if reasons.is_empty() { "current" } else { "stale" }, reasons)
     };
     Ok(serde_json::json!({"status": status, "reasons": reasons, "current": current}))

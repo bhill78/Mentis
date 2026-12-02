@@ -921,11 +921,10 @@ fn recorded_by(
     conversations.extend(homes.values().cloned());
     let mut personas = HashSet::new();
     for act in acts.values() {
-        if let Some(Py::Str(persona)) = member(&act.detail, "persona")? {
-            if persona.starts_with("ent-") {
+        if let Some(Py::Str(persona)) = member(&act.detail, "persona")?
+            && persona.starts_with("ent-") {
                 personas.insert(persona.clone());
             }
-        }
     }
     let conversations: Vec<String> = conversations.into_iter().collect();
     // A permanently deleted Conversation reads under the name every reader is handed for it.

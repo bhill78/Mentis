@@ -226,9 +226,6 @@ fn line_deletion(rec: &mut Rec<'_, '_>, eid: &str) -> R<Option<Deletion>> {
                 });
             }
         }
-        if seen.len() > 512 {
-            return fwd("a line with more than 512 versions");
-        }
     }
     Ok(found)
 }
@@ -517,8 +514,8 @@ pub(crate) fn history_view(rec: &mut Rec<'_, '_>, tid: &str) -> R<Py> {
         }
         None => None,
     };
-    if deletion.is_none() && !line.versions.is_empty() {
-        if let Some(Deletion {
+    if deletion.is_none() && !line.versions.is_empty()
+        && let Some(Deletion {
             id: del_id,
             at: del_at,
             by: del_by,
@@ -529,7 +526,6 @@ pub(crate) fn history_view(rec: &mut Rec<'_, '_>, tid: &str) -> R<Py> {
                 .unwrap_or_else(|| dict([]));
             deletion = Some((del_id, del_at.unwrap_or_default(), del_by, body));
         }
-    }
     let mut rows = Vec::with_capacity(line.versions.len());
     for (i, v) in line.versions.iter().enumerate() {
         let Some(v_body) = pyjson::loads(&v.body_json) else {

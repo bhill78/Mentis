@@ -833,6 +833,7 @@ pub fn get_run(shared: &Shared, path: &str, client_closes: bool) -> Ended {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn cancel(
     client: &mut TcpStream,
     head: &Head,
@@ -885,6 +886,7 @@ pub async fn cancel(
 }
 
 /// Inspect without draining; a compatibility case can therefore be forwarded byte for byte.
+#[allow(clippy::too_many_arguments)]
 pub async fn post(
     client: &mut TcpStream,
     head: &Head,

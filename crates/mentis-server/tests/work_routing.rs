@@ -115,7 +115,7 @@ fn cases(ids: &Value, count: usize) -> Vec<Value> {
             .to_owned()
     };
     let wf = s("workflow");
-    let mut picks = Picks(0x776f_726b_7265_71);
+    let mut picks = Picks(0x0077_6f72_6b72_6571);
     let solution = json!([null, null, null, "specified", "open"]);
     let reasoning = json!([null, null, null, "light", "substantial", "deep"]);
     let difficulty = json!([null, null, null, "mechanical", "bounded", "routine", "complex", "ordinary"]);
@@ -169,7 +169,7 @@ fn cases(ids: &Value, count: usize) -> Vec<Value> {
                 args[name] = picked;
             }
         }
-        if picks.next() % 9 == 0 {
+        if picks.next().is_multiple_of(9) {
             args["exploratory"] = json!(true);
             args["done_when"] = json!("when the probe answers");
         }

@@ -585,11 +585,11 @@ pub(crate) fn anchor_rows(
 /// Everything attached to these anchors, read together: where each sits, its reactions and each
 /// reactor's own line, the replies to its Turn and the Conversations opened from it.
 fn read_anchors(scope: &mut dyn ReadScope, aids: &[&str]) -> Result<Read, OpError> {
-    let roots = reads::first_to(&reads::links_from(scope, ANCHORS_IN, &aids)?);
+    let roots = reads::first_to(&reads::links_from(scope, ANCHORS_IN, aids)?);
     let root_ids: Vec<&str> = roots.values().map(String::as_str).collect();
     let homes = reads::homes_of(scope, &root_ids)?;
 
-    let reacting = reads::links_to(scope, REACTS_TO, &aids)?;
+    let reacting = reads::links_to(scope, REACTS_TO, aids)?;
     let mut reactions: HashMap<String, Vec<String>> = HashMap::new();
     for link in &reacting {
         reactions
@@ -606,7 +606,7 @@ fn read_anchors(scope: &mut dyn ReadScope, aids: &[&str]) -> Result<Read, OpErro
             .or_default()
             .push(link.from.clone());
     }
-    let opened = reads::links_to(scope, OPENED_FROM, &aids)?;
+    let opened = reads::links_to(scope, OPENED_FROM, aids)?;
     let mut dives: HashMap<String, Vec<String>> = HashMap::new();
     for link in &opened {
         dives

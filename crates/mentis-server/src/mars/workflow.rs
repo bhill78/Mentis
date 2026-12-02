@@ -146,7 +146,7 @@ pub(crate) fn authority_snapshot(rec: &mut Rec<'_, '_>, expectation: &str) -> R<
 /// `consent.of_request`, on the writer's transaction.
 fn request_consent(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Py> {
     let mut scope = crate::artifacts::InTxn {
-        tx: &mut *rec.tx,
+        tx: &mut rec.tx,
         n: 0,
     };
     mentis_ops::asked::request_consent(&mut scope, expectation)
