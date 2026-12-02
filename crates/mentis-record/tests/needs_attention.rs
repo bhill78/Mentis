@@ -119,7 +119,7 @@ fn every_check_matches_python_and_decides_the_writer() {
         }
     }
     // each doctoring that should break a Brain did
-    assert_eq!(attention, 21, "cases that need attention");
+    assert_eq!(attention, 23, "cases that need attention");
     let state = |name: &str| {
         cases.iter().find(|c| c["name"] == name).unwrap()["state"]
             .as_str()

@@ -182,3 +182,47 @@ fn unhealthy_without_a_migration_switches_back_to_the_verified_reader() {
     );
     clean(&top);
 }
+
+/// A Brain whose schema needs attention is not upgraded: refused before anything is stopped.
+#[test]
+fn a_brain_that_needs_attention_is_refused_before_anything_stops() {
+    let Some(python) = std::env::var_os("MENTIS_PARITY_PYTHON") else {
+        eprintln!("skipped: MENTIS_PARITY_PYTHON is not set");
+        return;
+    };
+    let (top, two, config) = fixture("attention");
+    let done = std::process::Command::new(python)
+        .arg("-I")
+        .arg("-c")
+        .arg(
+            "import sys, sqlite3, glob, os\n\
+             (db,) = glob.glob(os.path.join(sys.argv[1], '*.db'))\n\
+             c = sqlite3.connect(db, isolation_level=None)\n\
+             c.execute('DROP TRIGGER entry_no_delete'); c.close()",
+        )
+        .arg(config.brain().unwrap())
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    let mock = Mock {
+        events: RefCell::new(Vec::new()),
+        fail_stop_once: Cell::new(false),
+        health_failures: Cell::new(0),
+    };
+    let refused = managed_update_with(&two, &config, &mock).unwrap_err();
+    assert!(
+        refused.0.contains("NEEDS ATTENTION")
+            && refused.0.contains("append-only triggers missing: entry_no_delete"),
+        "{}",
+        refused.0
+    );
+    assert!(mock.events.borrow().is_empty());
+    assert!(
+        !config
+            .layout
+            .configuration
+            .join("update-journal.json")
+            .exists()
+    );
+    clean(&top);
+}
