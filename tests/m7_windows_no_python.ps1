@@ -52,9 +52,10 @@ function Invoke-Mentis([string[]]$Arguments) {
 }
 
 # Status and body of one request, whatever the status.
-function Ask([string]$Method, [string]$Path, $Body = $null) {
+function Ask([string]$Method, [string]$Path, $Body = $null, $Headers = $null) {
+    $useHeaders = if ($null -ne $Headers) { $Headers } else { $script:headers }
     $request = @{ UseBasicParsing = $true; Uri = "$script:base$Path"; Method = $Method
-                  Headers = $script:headers; TimeoutSec = 20 }
+                  Headers = $useHeaders; TimeoutSec = 20 }
     if ($null -ne $Body) {
         $request.ContentType = 'application/json'
         $request.Body = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $Body -Compress -Depth 8))
@@ -317,6 +318,61 @@ try {
         $got = Ask 'GET' $path
         $short = $got.text; if ($short.Length -gt 160) { $short = $short.Substring(0, 160) }
         Check "Quiet Chat read $path" ($got.status -eq 200) "$($got.status) $short"
+    }
+
+    # -- fresh-Brain contribute through a hand-started session (no Python) -----------------------
+    $freshBrain = Join-Path ((Get-Content -Raw -LiteralPath $config | ConvertFrom-Json).layout.data) 'brain'
+    $sessHeaders = @{ 'X-Mentis-Client' = '1' }
+    $sess = Ask 'POST' '/api/worker/session' ([ordered]@{
+        corpus = $freshBrain; runtime = 'codex'; host = $env:COMPUTERNAME }) $sessHeaders
+    $sessionGrant = if ($sess.status -eq 200 -and $sess.json -and $sess.json.grant) { [string]$sess.json.grant } else { '' }
+    Check 'fresh Brain: hand-started session receives a manual-session grant' (
+        $sess.status -eq 200 -and [bool]$sessionGrant -and $sess.json.scope -eq 'manual-session') "$($sess.status) $($sess.text)"
+    if ($sessionGrant) {
+        $workerHeaders = @{ 'X-Mentis-Worker' = $sessionGrant }
+        $c1 = Ask 'POST' '/api/worker' ([ordered]@{
+            corpus = $freshBrain; op = 'contribute'
+            args = [ordered]@{ kind = 'observation'; text = 'Fresh-Brain no-Python acceptance contribution.'
+                op_key = "m7-contrib-1-$PID" } }) $workerHeaders
+        $contribConv = if ($c1.status -eq 200 -and $c1.json -and $c1.json.conversation) { [string]$c1.json.conversation } else { '' }
+        $contribTurn = if ($c1.status -eq 200 -and $c1.json -and $c1.json.turn) { [string]$c1.json.turn } else { '' }
+        Check 'fresh Brain: first contribute opens Contributions Conversation' (
+            $c1.status -eq 200 -and $c1.json.ok -eq $true -and [bool]$contribConv -and [bool]$contribTurn -and
+            $c1.json.stands -eq $false -and $c1.json.dispatched -eq $false) "$($c1.status) $($c1.text)"
+        $c2 = Ask 'POST' '/api/worker' ([ordered]@{
+            corpus = $freshBrain; op = 'contribute'
+            args = [ordered]@{ kind = 'finding'; text = 'Second fresh-Brain contribution reuses Contributions.'
+                op_key = "m7-contrib-2-$PID" } }) $workerHeaders
+        Check 'fresh Brain: second contribute reuses Contributions Conversation' (
+            $c2.status -eq 200 -and $c2.json.ok -eq $true -and [bool]$contribConv -and
+            $c2.json.conversation -eq $contribConv -and [bool]$c2.json.material) "$($c2.status) $($c2.text)"
+        $c1Again = Ask 'POST' '/api/worker' ([ordered]@{
+            corpus = $freshBrain; op = 'contribute'
+            args = [ordered]@{ kind = 'observation'; text = 'Fresh-Brain no-Python acceptance contribution.'
+                op_key = "m7-contrib-1-$PID" } }) $workerHeaders
+        Check 'fresh Brain: replayed contribute returns the same Turn' (
+            $c1Again.status -eq 200 -and $c1Again.json.replayed -eq $true -and
+            [bool]$contribTurn -and $c1Again.json.turn -eq $contribTurn) "$($c1Again.status) $($c1Again.text)"
+        $convList = Ask 'GET' '/api/conversations'
+        $turnRead = if ($contribTurn) { Ask 'GET' "/api/turns?ids=$contribTurn" } else { @{ status = 0; text = '' } }
+        Check 'fresh Brain: Contributions Conversation and Turn read back' (
+            [bool]$contribConv -and [bool]$contribTurn -and $convList.status -eq 200 -and
+            $convList.text.Contains($contribConv) -and $convList.text.Contains('Contributions') -and
+            $turnRead.status -eq 200 -and $turnRead.text.Contains('Fresh-Brain no-Python acceptance contribution.')) (
+            "convs=$($convList.status) turn=$($turnRead.status)")
+        $ended = Ask 'POST' '/api/worker/session/end' ([ordered]@{
+            corpus = $freshBrain; grant = $sessionGrant }) $sessHeaders
+        Check 'fresh Brain: hand-started session ends its grant' (
+            $ended.status -eq 200 -and $ended.json.ok -eq $true) "$($ended.status) $($ended.text)"
+    } else {
+        foreach ($name in @(
+                'fresh Brain: first contribute opens Contributions Conversation',
+                'fresh Brain: second contribute reuses Contributions Conversation',
+                'fresh Brain: replayed contribute returns the same Turn',
+                'fresh Brain: Contributions Conversation and Turn read back',
+                'fresh Brain: hand-started session ends its grant')) {
+            Check $name $false 'skipped: no manual-session grant'
+        }
     }
     Stop-Front
 
