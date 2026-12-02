@@ -1,0 +1,67 @@
+{
+ "activation": {
+  "mode": "manual"
+ },
+ "ai": {
+  "mode": "none"
+ },
+ "collection": {
+  "mode": "scheduled",
+  "schedule": "P1D"
+ },
+ "conversation": "ent-c3e44b5c8f76",
+ "destinations": [
+  {
+   "kind": "magnet-conversation"
+  }
+ ],
+ "id": "mag-6bf10fd14c3fc3e9",
+ "identity": {
+  "name": "NASA published news - ongoing discovery"
+ },
+ "notifications": {
+  "changes": false,
+  "failures": false,
+  "newItems": false
+ },
+ "outputs": [
+  "records"
+ ],
+ "presentation": {
+  "renderer": "disc"
+ },
+ "processing": {
+  "operations": [
+   {
+    "op": "extract"
+   }
+  ]
+ },
+ "schema_version": 1,
+ "selection": {
+  "criteria": "NASA published news and discoveries from https://www.nasa.gov/news-release/feed/ every day",
+  "informationTypes": [
+   "post",
+   "file",
+   "image",
+   "attachment"
+  ]
+ },
+ "sources": [
+  {
+   "conversation": "ent-aaaa16f17d07",
+   "kind": "conversation"
+  },
+  {
+   "conversation": "ent-158f4c9feb82",
+   "kind": "conversation"
+  },
+  {
+   "collection": "col-3027c08e5b09",
+   "kind": "file"
+  }
+ ],
+ "synthesis": {
+  "mode": "manual"
+ }
+}

@@ -507,7 +507,7 @@ const UNSURE_OK: &[&str] = &[
 /// refused naming either.
 fn either_word(label: &str, python: &str) -> Vec<String> {
     let mut words = vec![python.to_owned()];
-    if label == "other neither" {
+    if label.ends_with("other neither") {
         for (a, b) in [
             ("'ref' is missing", "'type' is missing"),
             ("'type' is missing", "'ref' is missing"),
@@ -1212,4 +1212,245 @@ fn dates_this_is_sure_of_are_what_fromisoformat_says() {
     }
     println!("{sure} dates sure, {unsure} left to Python");
     assert!(sure > 6000 && unsure <= 1, "{sure} sure, {unsure} not");
+}
+
+/// TEST's Brain's own Magnet definitions (`presentation/magnets`, copied read-only into
+/// `tests/fixtures/test-brain-magnets` on 2026-12-02): twelve definitions the owner made through
+/// Python's writer while Magnets were in hands-on testing -- no sources, conversation sources,
+/// file collections with and without paths, scheduled collection (`PT6H`, `P1D`), `ai`,
+/// `outputs`, `destinations`, `identity`, empty `dates`, older ones without `activation`. Found
+/// and read as `mentis.magnet.definitions` finds and reads them, each config byte for byte, every
+/// one native; then each edited as an owner might edit it (a facet changed, broken, or left
+/// out), every answer Python's and native.
+#[test]
+fn test_s_real_definitions_and_their_edits_are_read_as_python_reads_them() {
+    let fixtures =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/test-brain-magnets");
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("magnet-test-brain-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let folder = root.join("presentation").join("magnets");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut real = Vec::new();
+    for entry in std::fs::read_dir(&fixtures).unwrap() {
+        let path = entry.unwrap().path();
+        let raw = std::fs::read(&path).unwrap();
+        std::fs::write(folder.join(path.file_name().unwrap()), &raw).unwrap();
+        let mid = path.file_stem().unwrap().to_str().unwrap().to_owned();
+        real.push((mid, raw));
+    }
+    real.sort();
+    assert_eq!(real.len(), 12, "TEST's twelve definitions");
+    let (held, native) = the_catalogue_is_python_s(&root);
+    assert_eq!(
+        (held, native),
+        (12, 12),
+        "every real definition read natively"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+
+    let edits: Vec<(&str, &str, Option<Json>)> = vec![
+        ("as is", "", None),
+        ("no schema_version", "/schema_version", None),
+        ("schema_version 2", "/schema_version", Some(json!(2))),
+        (
+            "accented name",
+            "/identity/name",
+            Some(json!("R\u{e9}sum\u{e9} \u{2014} \u{30c6}\u{30b9}\u{30c8}")),
+        ),
+        (
+            "name too long",
+            "/identity/name",
+            Some(json!("n".repeat(81))),
+        ),
+        (
+            "criteria",
+            "/selection/criteria",
+            Some(json!("Launches \u{2014} and what was found.")),
+        ),
+        (
+            "dates iso",
+            "/selection/dates",
+            Some(json!({"after": "2026-01-01", "before": "2026-12-31T23:59:59Z"})),
+        ),
+        (
+            "dates compact",
+            "/selection/dates",
+            Some(json!({"after": "20260101"})),
+        ),
+        (
+            "dates week",
+            "/selection/dates",
+            Some(json!({"after": "2026-W10-2"})),
+        ),
+        (
+            "dates impossible",
+            "/selection/dates",
+            Some(json!({"after": "2026-02-30"})),
+        ),
+        (
+            "dates words",
+            "/selection/dates",
+            Some(json!({"after": "last week"})),
+        ),
+        (
+            "scheduled cron",
+            "/collection",
+            Some(json!({"mode": "scheduled", "schedule": "0 9 * * 1-5"})),
+        ),
+        (
+            "scheduled duration",
+            "/collection",
+            Some(json!({"mode": "scheduled", "schedule": "P1W"})),
+        ),
+        (
+            "scheduled nonsense",
+            "/collection",
+            Some(json!({"mode": "scheduled", "schedule": "hourly"})),
+        ),
+        ("paused", "/collection", Some(json!({"mode": "paused"}))),
+        (
+            "activation scheduled",
+            "/activation",
+            Some(json!({"mode": "scheduled", "schedule": "PT1H"})),
+        ),
+        (
+            "activation event",
+            "/activation",
+            Some(json!({"mode": "event", "event": "on new"})),
+        ),
+        (
+            "activation unknown",
+            "/activation",
+            Some(json!({"mode": "sometimes"})),
+        ),
+        ("no activation", "/activation", None),
+        (
+            "ai runtime",
+            "/ai",
+            Some(json!({"mode": "runtime", "runtime": "codex", "model": "m"})),
+        ),
+        ("ai unknown", "/ai", Some(json!({"mode": "always"}))),
+        (
+            "renderer unknown",
+            "/presentation",
+            Some(json!({"renderer": "nope"})),
+        ),
+        ("conversation null", "/conversation", Some(Json::Null)),
+        (
+            "conversation bad",
+            "/conversation",
+            Some(json!("not an id")),
+        ),
+        ("id elsewhere", "/id", Some(json!("mag-0000000000000000"))),
+        ("unknown facet", "/colour", Some(json!("blue"))),
+        ("no sources", "/sources", None),
+        (
+            "source other",
+            "/sources/-",
+            Some(json!({"kind": "other", "type": "rss-feed", "ref": "r1"})),
+        ),
+        (
+            "source other neither",
+            "/sources/-",
+            Some(json!({"kind": "other"})),
+        ),
+        (
+            "source web",
+            "/sources/-",
+            Some(json!({"kind": "web", "url": "https://x.org/a", "domain": "x.org"})),
+        ),
+        (
+            "source web ftp",
+            "/sources/-",
+            Some(json!({"kind": "web", "url": "ftp://x.org/a"})),
+        ),
+        (
+            "source kind accented",
+            "/sources/-",
+            Some(json!({"kind": "caf\u{e9}"})),
+        ),
+        ("source twice", "/sources/-", Some(json!("first again"))),
+        (
+            "operations unknown",
+            "/processing",
+            Some(json!({"operations": [{"op": "summon"}]})),
+        ),
+        (
+            "filters",
+            "/selection/filters",
+            Some(json!({"w": 1.5, "x": 1, "y": true, "z": "s"})),
+        ),
+    ];
+    let mut cases = Vec::new();
+    for (mid, raw) in &real {
+        let original: Json = serde_json::from_slice(raw).unwrap();
+        for (label, pointer, value) in &edits {
+            let mut def = original.clone();
+            if !pointer.is_empty() {
+                let (parent, last) = pointer.rsplit_once('/').unwrap();
+                if !parent.is_empty() && def.pointer(parent).is_none() {
+                    // A facet this definition doesn't have: given whole, holding the field.
+                    let Some(v) = value else { continue };
+                    let facet = parent.trim_start_matches('/');
+                    def[facet] = json!({ last: v });
+                } else {
+                    let holder = if parent.is_empty() {
+                        &mut def
+                    } else {
+                        def.pointer_mut(parent).unwrap()
+                    };
+                    match (holder, value) {
+                        (Json::Array(items), Some(Json::String(again)))
+                            if again == "first again" =>
+                        {
+                            let Some(first) = items.first().cloned() else {
+                                continue;
+                            };
+                            items.push(first);
+                        }
+                        (Json::Array(items), Some(v)) if last == "-" => items.push(v.clone()),
+                        (Json::Object(map), Some(v)) => {
+                            map.insert(last.to_owned(), v.clone());
+                        }
+                        (Json::Object(map), None) => {
+                            if map.remove(last).is_none() {
+                                continue;
+                            }
+                        }
+                        _ => continue,
+                    }
+                }
+            }
+            let pretty = serde_json::to_string_pretty(&def).unwrap();
+            cases.push((format!("{mid} {label}"), mid.clone(), pretty.into_bytes()));
+        }
+    }
+    let defs: Vec<(String, Vec<u8>)> = cases
+        .iter()
+        .map(|(_, m, r)| (m.clone(), r.clone()))
+        .collect();
+    let python = oracle(&defs, &[]);
+    let answers = python["defs"].as_array().unwrap();
+    let (mut ok, mut refused) = (0, 0);
+    for ((label, mid, raw), p) in cases.iter().zip(answers) {
+        let label = label.replace(mid.as_str(), "").trim().to_owned();
+        assert!(
+            compare(&label, mid, raw, p, false),
+            "{mid} {label}: every edit of a real definition is answered natively"
+        );
+        if p.get("ok").is_some() {
+            ok += 1;
+        } else {
+            refused += 1;
+        }
+    }
+    println!(
+        "{} edits of TEST's real definitions, all native and Python's: {ok} configs, {refused} refusals",
+        cases.len()
+    );
+    assert!(
+        ok >= 12 * 12 && refused >= 12 * 12,
+        "both answers, for every definition"
+    );
 }

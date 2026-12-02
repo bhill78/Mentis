@@ -1,0 +1,112 @@
+{
+ "activation": {
+  "mode": "manual"
+ },
+ "ai": {
+  "mode": "none"
+ },
+ "collection": {
+  "mode": "one-time"
+ },
+ "conversation": "ent-0db5ea9a3307",
+ "destinations": [
+  {
+   "kind": "magnet-conversation"
+  }
+ ],
+ "id": "mag-265878e92e5c987c",
+ "identity": {
+  "name": "Space missions and astronomy — what launched, what was found"
+ },
+ "notifications": {
+  "changes": false,
+  "failures": false,
+  "newItems": false
+ },
+ "outputs": [
+  "records"
+ ],
+ "presentation": {
+  "renderer": "disc"
+ },
+ "processing": {
+  "operations": [
+   {
+    "op": "extract"
+   }
+  ]
+ },
+ "schema_version": 1,
+ "selection": {
+  "criteria": "Space missions and astronomy — what launched, what was found.",
+  "dates": {},
+  "informationTypes": [
+   "post",
+   "file",
+   "image"
+  ]
+ },
+ "sources": [
+  {
+   "collection": "col-fea202869d76",
+   "kind": "file"
+  },
+  {
+   "collection": "col-3027c08e5b09",
+   "kind": "file",
+   "path": "www-nasa-gov/0033172620276ee1"
+  },
+  {
+   "collection": "col-3027c08e5b09",
+   "kind": "file",
+   "path": "www-nasa-gov/0b890baece2f68d2"
+  },
+  {
+   "collection": "col-3027c08e5b09",
+   "kind": "file",
+   "path": "www-nasa-gov/31d51918dd2b44eb"
+  },
+  {
+   "collection": "col-3027c08e5b09",
+   "kind": "file",
+   "path": "www-nasa-gov/50ec26238900a57f"
+  },
+  {
+   "collection": "col-3027c08e5b09",
+   "kind": "file",
+   "path": "www-nasa-gov/540136650cbe4fce"
+  },
+  {
+   "collection": "col-3027c08e5b09",
+   "kind": "file",
+   "path": "www-nasa-gov/5e9cb9003e1bacb3"
+  },
+  {
+   "collection": "col-3027c08e5b09",
+   "kind": "file",
+   "path": "www-nasa-gov/91ad342092e20eab"
+  },
+  {
+   "collection": "col-3027c08e5b09",
+   "kind": "file",
+   "path": "www-nasa-gov/c509944375f39967"
+  },
+  {
+   "collection": "col-3027c08e5b09",
+   "kind": "file",
+   "path": "www-nasa-gov/ce035f775d0cf817"
+  },
+  {
+   "collection": "col-3027c08e5b09",
+   "kind": "file",
+   "path": "www-nasa-gov/ec349123538b946a"
+  },
+  {
+   "collection": "col-a5c6d56e4f43",
+   "kind": "file"
+  }
+ ],
+ "synthesis": {
+  "mode": "manual"
+ }
+}

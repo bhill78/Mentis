@@ -1,0 +1,57 @@
+{
+ "activation": {
+  "mode": "manual"
+ },
+ "ai": {
+  "mode": "none"
+ },
+ "collection": {
+  "mode": "scheduled",
+  "schedule": "PT6H"
+ },
+ "conversation": "ent-cb72b4d603c7",
+ "destinations": [
+  {
+   "kind": "magnet-conversation"
+  }
+ ],
+ "id": "mag-4d842f91d378546b",
+ "identity": {
+  "name": "Agent Client Protocol — upstream, against our MARS boundary"
+ },
+ "notifications": {
+  "changes": false,
+  "failures": false,
+  "newItems": false
+ },
+ "outputs": [
+  "records"
+ ],
+ "presentation": {
+  "renderer": "disc"
+ },
+ "processing": {
+  "operations": [
+   {
+    "op": "extract"
+   }
+  ]
+ },
+ "schema_version": 1,
+ "selection": {
+  "criteria": "Agent Client Protocol — upstream, against our MARS boundary."
+ },
+ "sources": [
+  {
+   "collection": "col-24df7b4cc3f6",
+   "kind": "file"
+  },
+  {
+   "collection": "col-f3e8af8f3fbb",
+   "kind": "file"
+  }
+ ],
+ "synthesis": {
+  "mode": "manual"
+ }
+}
