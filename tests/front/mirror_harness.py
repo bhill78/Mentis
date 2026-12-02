@@ -12,6 +12,7 @@ import ctypes
 import json
 import os
 import pathlib
+import random
 import shutil
 import socket
 import subprocess
@@ -34,9 +35,16 @@ def front_exe() -> str:
 
 
 def free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+    """A port nothing holds, below the ephemeral range: a port the system picks (bind 0) is one the load
+    tests' own client connections can be given before the server under test binds it."""
+    while True:
+        port = random.randrange(20000, 45000)
+        try:
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", port))
+        except OSError:
+            continue
+        return port
 
 
 def kill_tree(pid: int) -> None:
@@ -194,7 +202,8 @@ class ServerPython:
     def answering(self) -> bool:
         try:
             return http(self.port, "GET", "/api/server", timeout=2.0)[0] == 200
-        except OSError:
+        except (OSError, Short):
+            # `Short`: no whole answer within the 2 s. A loaded machine is asked again, to the start limit.
             return False
 
     def wait_answering(self) -> None:

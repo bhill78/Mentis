@@ -73,6 +73,8 @@ def shapes(source: pathlib.Path, dest: pathlib.Path) -> dict:
     on the copy's own posts and people, so `run` can compare them. What Python refuses is reported, not
     worked around: nothing here invents a body."""
     copy_brain(source, dest)
+    from tools.r1 import common
+    common.current_schema(dest)  # the master is recorded at schema 1; Python writes only its own
     from mentis.conversation import anchors, responses, versions
     from mentis.operational.work_overview import owner_of
     from mentis.web import _State
@@ -732,9 +734,9 @@ def run(args) -> int:
         front_log = open(out / "front.log", "ab")
         front = subprocess.Popen([args.front, str(copy), "--host", "127.0.0.1", "--port", str(front_port),
                                   "--upstream", f"http://127.0.0.1:{relay_port}", "--dist", str(out),
-                                  "--mars", NO_MARS],
+                                  "--mars", NO_MARS, "--workspace", str(out / "ws")],
                                  env=env, stdout=front_log, stderr=front_log)
-        wait_port(front_port)
+        wait_port(front_port, process=front)
         threading.Thread(target=keep_pulsing, args=(front_port, stop), daemon=True).start()
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
@@ -976,9 +978,9 @@ def load(args) -> int:
         front_log = open(out / "front.log", "ab")
         front = subprocess.Popen([args.front, str(copy), "--host", "127.0.0.1", "--port", str(front_port),
                                   "--upstream", f"http://127.0.0.1:{relay_port}", "--dist", str(out),
-                                  "--mars", NO_MARS],
+                                  "--mars", NO_MARS, "--workspace", str(out / "ws")],
                                  env=env, stdout=front_log, stderr=front_log)
-        wait_port(front_port)
+        wait_port(front_port, process=front)
         threading.Thread(target=keep_pulsing, args=(front_port, stop), daemon=True).start()
         stream = socket.create_connection(("127.0.0.1", control_port)).makefile("rwb")
 

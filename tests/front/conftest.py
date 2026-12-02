@@ -18,6 +18,13 @@ import pytest
 
 from tools.r1 import common, copy_brain
 
+# Two workers (`-n 2`, the acceptance run) must not share R1's ports. Set before any test module reads
+# `MENTIS_R1_PORTS`; a serial run, or one that chose its own ports, is untouched. Both workers move, so
+# neither collides with a file that uses PY-ALONE's own default port.
+_WORKER = os.environ.get("PYTEST_XDIST_WORKER", "")
+if _WORKER.startswith("gw") and not os.environ.get("MENTIS_R1_PORTS"):
+    os.environ["MENTIS_R1_PORTS"] = str(9200 + 20 * int(_WORKER[2:]))
+
 NEED_NO_FIXTURE = {"test_fixture_tools.py", "test_permission_matrix.py"}
 
 if os.environ.get("MENTIS_R1_FIXTURES"):
