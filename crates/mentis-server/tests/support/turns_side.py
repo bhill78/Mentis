@@ -986,6 +986,20 @@ def seed_managed(root, unedited=False):
     follow = cv.expect(turn, of=coach, kind="result", by=owner)
     routed(turn, parts, m2, after=lambda v: v.update(context_digest="0" * 64))
     out["late_bad_follow"] = cv.attach_follow_up(follow, long, by=coach)["attached"]
+    # Work whose run ended, and a run of a managed follow-up to it whose context changed:
+    # attaching it resumes the work, and `resume_dispatch` raises reading the follow-up's words.
+    run("ended", m2, "@Coach a build that stopped", ["respond"])
+    cv.record_act(actor=coach, act="result-returned", conversation=m2, execution="E-ended",
+                  runtime="claude", caused_by=out["ended"]["run"],
+                  detail={"terminal": "reported_done"})
+    parts = [text("and redo the last step")]
+    turn = cv.say(m2, owner, parts, written_by=owner)
+    bad = cv.expect(turn, of=coach, kind="result", by=owner)
+    cv.grant_authority(bad, ["respond"], by=owner, source="explicit", because="asked")
+    started = cv.record_act(actor=coach, act="execution-started", conversation=m2, turn=turn,
+                            execution="E-bad_req", runtime="claude", caused_by=bad)
+    out["bad_req"] = {"exp": bad, "run": started, "exe": "E-bad_req", "conversation": m2}
+    routed(turn, parts, m2, after=lambda v: v.update(context_digest="0" * 64))
     print(json.dumps(out))
     corpus.close()
 

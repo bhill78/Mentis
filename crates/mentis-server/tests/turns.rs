@@ -4190,6 +4190,16 @@ fn the_rust_door_accepts_managed_requests_as_python_s_door_does() {
     for (op, args) in raising.iter().cloned() {
         steps.push(numbered(steps.len() + 1, &run("late_bad", &["respond"]), op, args));
     }
+    // Attached as a follow-up to work whose run ended, the same request resumes it, and
+    // `resume_dispatch` raises reading its words: keyed, nothing is written; unkeyed, the attach
+    // and the resumption stand as Python committed them. Both answer 400 `Refused`.
+    let ended = ids["ended"]["exp"].clone();
+    for args in [
+        json!({"work": ended, "op_key": "m-bad3"}),
+        json!({"work": ended}),
+    ] {
+        steps.push(numbered(steps.len() + 1, &run("bad_req", &["respond"]), "attach_follow_up", args));
+    }
     let file = base.with_file_name("steps.json");
     std::fs::write(&file, Value::from(steps.clone()).to_string()).unwrap();
     let python_says: Vec<Value> = serde_json::from_str(&side(&[

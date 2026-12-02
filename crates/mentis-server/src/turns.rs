@@ -2619,7 +2619,9 @@ fn decide(
         let ran = run(&mut rec, op, grant, plain, &mut inner);
         after = rec.after.take();
         rendered_after = rec.rendered_after.take();
-        let refused = rec.refused;
+        // A raise outside the op's own transaction rolls back only inside a keyed one.
+        let refused = rec.refused
+            || (rec.raised && matches!(opkeys::key_of(args), Ok(Some(_))));
         match ran {
             Err(Stop::Forward(f)) => {
                 forwarded = Some(Forward(f));

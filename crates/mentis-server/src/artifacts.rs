@@ -556,6 +556,11 @@ pub(crate) struct Rec<'t, 's> {
     /// The refusal an op answers with is one it found after writing (`record_outcome`'s
     /// approval): the job writes none of it (`leases::refused_unwritten`).
     pub(crate) refused: bool,
+    /// The answer is a raise Python makes outside any transaction of the op's own (an
+    /// `attach_follow_up` whose resumption's words may not be read): what the op wrote before it
+    /// stands, as Python committed it, unless the call is keyed, whose transaction `keyed` rolls
+    /// back whole ([`Self::refused`] then).
+    pub(crate) raised: bool,
 }
 
 pub(crate) fn text_col(row: &dyn Row, i: usize) -> Result<Option<String>, RecordError> {
@@ -605,6 +610,7 @@ impl<'t, 's> Rec<'t, 's> {
             after: None,
             rendered_after: None,
             refused: false,
+            raised: false,
         }
     }
 

@@ -218,6 +218,19 @@ pub(crate) fn attach_follow_up(
         ("attached", Py::str(&attached_id)),
     ]);
     let resumed = crate::resumption::claim(rec, &work_string, event, world.now, &mut *world.new_id)?;
+    // `resume_dispatch` reads the words of the requests it tells: one that may not be carried
+    // raises its refusal out of the op, after the attach and the resumption were written outside
+    // any transaction of the op's own (kept, unless the call is keyed), and the route answers
+    // the raise: 400 `{error, kind: "Refused"}`.
+    if let Some(act) = resumed.as_deref()
+        && let Some(error) = crate::resumption::resume_raised(rec, &work_string, act)?
+    {
+        rec.raised = true;
+        return Ok(Answer {
+            status: 400,
+            body: pyjson::dict([("error", Py::str(error)), ("kind", Py::str("Refused"))]),
+        });
+    }
     // What the door starts once this is durable, never part of what a resend is answered with:
     // the same work, to whoever carries it now, with its `work-resumed` act as the hand-off.
     let dispatches = Py::List(

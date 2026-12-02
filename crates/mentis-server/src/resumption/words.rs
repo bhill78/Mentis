@@ -130,6 +130,31 @@ pub(crate) fn turn_number(rec: &mut Rec<'_, '_>, turn: &str) -> R<Option<i64>> {
     crate::agent_post::number_in(rec, &home, turn)
 }
 
+/// What `resume_dispatch(cv, parent, resumed_act)` raises reading the words of a request
+/// (`request_words`), in its order: each follow-up it tells, then the resumed request's own
+/// (`question`). `Some(str(exc))` of the `versions.Refused` of a managed request that may not be
+/// carried; `None` when every one may be read. Only these reads: the rest of the words are the
+/// admitted run's to read.
+pub(crate) fn raised(rec: &mut Rec<'_, '_>, parent: &str, resumed_act: &str) -> R<Option<String>> {
+    let Some(act) = rec.act(Some(resumed_act))? else {
+        return fwd("no work-resumed act of that id");
+    };
+    for follow_up in texts(act.detail.get("follow_ups"))? {
+        let Some(follow_up) = rec.act(Some(&follow_up))? else {
+            continue;
+        };
+        let request = follow_up.detail_get("request")?.cloned();
+        // `request_words(cv, None)` and of "" are "", nothing raised.
+        let Some(request) = request.as_ref().and_then(Py::as_str).filter(|r| !r.is_empty()) else {
+            continue;
+        };
+        if let Err(error) = crate::message_context::request_words_or_raised(rec, request)? {
+            return Ok(Some(error));
+        }
+    }
+    Ok(crate::message_context::request_words_or_raised(rec, parent)?.err())
+}
+
 /// `request_words(cv, expectation)`: the words of the post it was asked on, as shown now.
 fn request_words(rec: &mut Rec<'_, '_>, expectation: &str) -> R<String> {
     crate::message_context::request_words(rec, expectation)
