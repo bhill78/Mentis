@@ -1049,7 +1049,18 @@ def seed_managed(root, unedited=False):
         edited = unassigned("edited", "as first asked")
         versions.edit(cv, edited, by=owner, text="asked otherwise")
         deleted = unassigned("deleted", "asked, then taken back")
-        versions.delete(cv, deleted, by=owner, because="taken back")
+        record = versions.delete(cv, deleted, by=owner, because="taken back")["deletion"]
+        # A reference naming a deletion's own record (`inert_refusal`), and an input handed over
+        # from a post since deleted and from one that stands.
+        unassigned("quoting_deletion", "quoting a deletion", references=[
+            {"kind": "post", "ref": record, "version": record, "digest": MC.digest([])}])
+        gone = cv.say(m1, owner, [text("input that went away")])
+        versions.delete(cv, gone, by=owner)
+        unassigned("handover_gone", "with input that went away",
+                   change=lambda c: c.update(input_handover={"post": gone}))
+        kept_input = cv.say(m1, owner, [text("input that stands")])
+        unassigned("handover_kept", "with input that stands",
+                   change=lambda c: c.update(input_handover={"post": kept_input}))
         twice = unassigned("edited_deleted", "asked, edited, then taken back")
         versions.edit(cv, twice, by=owner, text="asked again otherwise")
         versions.delete(cv, twice, by=owner)

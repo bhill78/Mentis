@@ -4175,6 +4175,8 @@ fn the_rust_door_accepts_managed_requests_as_python_s_door_does() {
         ("collected_unrecorded", "stale-reference"),
         ("collected_absent", "stale-reference"),
         ("collected_restricted", "restricted-reference"),
+        ("quoting_deletion", "stale-reference"),
+        ("handover_gone", "unavailable-input"),
     ];
     // Each alone: refused in Python's words, the refusal audited; asked again, audited again; its
     // resend is the first answer. Then two accepted ones, each alone.
@@ -4184,7 +4186,7 @@ fn the_rust_door_accepts_managed_requests_as_python_s_door_does() {
         .collect();
     asked.push(("stale_post", "m-again".into()));
     asked.push(("stale_post", "m-stale_post".into()));
-    for key in ["plain", "referring", "asking", "q_resumed", "collected"] {
+    for key in ["plain", "referring", "asking", "q_resumed", "collected", "handover_kept"] {
         asked.push((key, format!("m-{key}")));
     }
     let mut steps: Vec<Value> = asked
@@ -4250,7 +4252,8 @@ fn the_rust_door_accepts_managed_requests_as_python_s_door_does() {
     for (i, (key, code)) in refused.iter().enumerate() {
         assert_eq!(rust_says[i]["body"]["code"], json!(code), "{key}: {}", rust_says[i]);
     }
-    for key in ["m-plain", "m-referring", "m-asking", "m-q_resumed", "m-collected"] {
+    for key in ["m-plain", "m-referring", "m-asking", "m-q_resumed", "m-collected",
+                "m-handover_kept"] {
         let at = steps
             .iter()
             .position(|s| s["args"]["op_key"] == json!(key))

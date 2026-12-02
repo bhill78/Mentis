@@ -4,9 +4,8 @@
 //! `mars::managed` re-reads the same snapshot at the send boundary and answers in its own words;
 //! this answers in Python's. A selected saved question is read as `_selections` reads it, the
 //! Magnet's own Conversation from its definition where Python certainly accepts that definition.
-//! Whatever it cannot word exactly (a definition only Python checks; a collected-record reference;
-//! deleted material a reference or handover names; numbers Python's canonical form refuses)
-//! forwards, before anything is written.
+//! Whatever it cannot word exactly (a definition only Python checks; numbers Python's canonical
+//! form refuses; a record missing what Python indexes) forwards, before anything is written.
 //! An asking post edited or deleted since it was accepted is refused in Python's words, naming the
 //! version the line now reads as (`versions.lineage`).
 
@@ -567,8 +566,13 @@ fn check(
         let Some(post) = handover.get("post").and_then(Py::as_str) else {
             return forward("an input handover naming no post");
         };
-        if !crate::delegate::usable(rec, post)? {
-            return forward("an input handover `inert_refusal` might refuse");
+        if crate::versions::inert_refusal(rec, &[Some(post)])?.is_some() {
+            return Err(refuse(
+                "unavailable-input",
+                "the input's source post is unavailable",
+                409,
+                Vec::new(),
+            ));
         }
     }
     let Py::List(parts) = parts else {
@@ -954,8 +958,8 @@ fn selections(
                 if digest(&parts)? != wanted {
                     return Err(stale());
                 }
-                if !crate::delegate::usable(rec, named)? {
-                    return forward("a selected post `inert_refusal` might refuse");
+                if crate::versions::inert_refusal(rec, &[Some(named)])?.is_some() {
+                    return Err(stale());
                 }
                 if crate::thread_placement::conversation_of(rec, named)?.as_deref() != conversation
                 {
