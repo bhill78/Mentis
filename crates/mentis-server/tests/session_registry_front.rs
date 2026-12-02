@@ -229,8 +229,8 @@ async fn a_session_grant_lives_in_the_front_alone_from_issue_to_end() {
         assert_eq!(status, 200, "{got}");
         got
     };
-    // A host's first session creates its Participant, which is Python's to do: that one is
-    // Python's grant, and so is its end.
+    // A host's first session creates its Participant, which the front does itself (as Python
+    // does, `session_grant.rs`): its grant and its end are the front's, Python is never asked.
     for host in ["host-a", "host-b"] {
         let first = start(host).await;
         let (status, ended) = post(
@@ -244,10 +244,10 @@ async fn a_session_grant_lives_in_the_front_alone_from_issue_to_end() {
         assert_eq!(status, 200, "{ended}");
         assert_eq!(ended["ended"], first["execution"], "{ended}");
     }
-    assert_eq!(session_route(), 4, "Python issued and ended the first sessions");
+    assert_eq!(session_route(), 0, "the front issued and ended the first sessions");
     let a = start("host-a").await;
     let b = start("host-b").await;
-    assert_eq!(session_route(), 4, "both issued by the front");
+    assert_eq!(session_route(), 0, "both issued by the front");
     let (a_grant, b_grant) = (a["grant"].as_str().unwrap(), b["grant"].as_str().unwrap());
     let a_execution = a["execution"].as_str().unwrap();
     let op = async |grant: &str, op: &str, args: Value| {
@@ -298,7 +298,7 @@ async fn a_session_grant_lives_in_the_front_alone_from_issue_to_end() {
     .await;
     assert_eq!(status, 403, "{again}");
     assert!(again["error"].as_str().unwrap().contains("no live grant"), "{again}");
-    assert_eq!(session_route(), 5, "the renewal by name was Python's");
+    assert_eq!(session_route(), 1, "the renewal by name was Python's");
 
     // THE END is the front's: recorded with its lease's release, then nothing is admitted.
     let before = session_route();
