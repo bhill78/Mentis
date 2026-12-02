@@ -46,8 +46,10 @@ for n in range(539):
     reply = say(1001 + n, replies_to=tip if n % 3 else long_root)
     thread.append(reply)
     tip = reply
-# 70 plain Turns linked into one Conversation: past the plain read's old 64.
-for turn in roots[:70]:
+# 70 plain Turns (nothing filed, asked or answered) linked into one Conversation: past the plain
+# read's old 64.
+plain = [turn for n, turn in enumerate(roots) if n % 10 and n % 97][:70]
+for turn in plain:
     cv.link_into(turn, plain_home, by=nadia)
 # 520 linked into another, replies among them: past 512, read one Turn view at a time.
 for turn in thread[:520]:
