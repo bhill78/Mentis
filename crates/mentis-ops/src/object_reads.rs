@@ -133,10 +133,23 @@ fn shown_field(value: Option<&Py>) -> Result<String, OpError> {
 }
 
 /// How one address went.
-enum Reached {
+#[derive(Clone, Debug)]
+pub enum Reached {
     Read(Py),
     Unresolved(Py),
     Bad(String),
+}
+
+/// `one_object(corpus, address)` for a post being written (`objectref.refusal`): the bundle read here,
+/// each op in its own scope, and no scope held while the engine runs. The `ReadClass` is the caller's.
+pub fn read_exact(
+    window: &Window,
+    record: &dyn RecordReader,
+    class: ReadClass,
+    address: &str,
+) -> Result<Reached, OpError> {
+    let bundle = window.bundle()?;
+    one_object(window, record, class, &bundle, address)
 }
 
 /// `one_object(corpus, address)`.

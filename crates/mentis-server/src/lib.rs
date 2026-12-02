@@ -21,6 +21,7 @@ mod inspect;
 mod inputs;
 mod ladder_writes;
 pub mod message_context;
+pub mod objectref;
 pub mod launch;
 pub mod leases;
 pub mod learning;
