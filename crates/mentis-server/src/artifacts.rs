@@ -13,7 +13,8 @@
 //! byte is put in `artifacts/`:
 //! - a Magnet, session or Quick Ask grant at the door (the mirror holds none of their reach), though
 //!   the Quick Ask reach is here for when it does ([`quick_reach`]);
-//! - an asking Turn carrying an object reference (`objectref.for_request`), a request that declared
+//! - an asking Turn carrying an object reference whose address was not read ahead of the job
+//!   (`objectref.for_request`; the door and dispatch read them first), a request that declared
 //!   it waits on other work (`awaited_returns`, whose continuation line reads authority), a
 //!   `draws-on` link that could offer the artifact (the grant's `delivered` is not mirrored);
 //! - a person's attachment no longer on the Turn it came in on (Python then reads every Turn of the
@@ -556,6 +557,10 @@ pub(crate) struct Rec<'t, 's> {
     /// The refusal an op answers with is one it found after writing (`record_outcome`'s
     /// approval): the job writes none of it (`leases::refused_unwritten`).
     pub(crate) refused: bool,
+    /// What the render engine said of the exact object addresses this job's asking Turns name,
+    /// read before the job (`objectref::read_ahead`), never inside it. `None`: nothing was read
+    /// ahead, and an object reference on an asking Turn forwards.
+    pub(crate) objects: Option<crate::objectref::Readings>,
 }
 
 pub(crate) fn text_col(row: &dyn Row, i: usize) -> Result<Option<String>, RecordError> {
@@ -605,6 +610,7 @@ impl<'t, 's> Rec<'t, 's> {
             after: None,
             rendered_after: None,
             refused: false,
+            objects: None,
         }
     }
 
@@ -1027,7 +1033,7 @@ impl<'t, 's> Rec<'t, 's> {
     }
 
     /// `_parts_of(corpus, turn)`: the Turn's parts as it now reads.
-    fn parts_of(&mut self, turn: &str) -> R<Vec<Py>> {
+    pub(crate) fn parts_of(&mut self, turn: &str) -> R<Vec<Py>> {
         let Some(now) = self.presented(turn)? else {
             return Ok(Vec::new());
         };
@@ -1209,7 +1215,7 @@ impl<'t, 's> Rec<'t, 's> {
     }
 
     /// `held_refs(corpus, parts)`.
-    fn held_refs(&mut self, parts: &[Py]) -> R<Vec<String>> {
+    pub(crate) fn held_refs(&mut self, parts: &[Py]) -> R<Vec<String>> {
         let mut out: Vec<String> = Vec::new();
         for p in parts {
             let Py::Dict(_) = p else { continue };
@@ -1487,16 +1493,65 @@ fn referenced_by_request(rec: &mut Rec<'_, '_>, exp: &str) -> R<Vec<Py>> {
     Ok(out)
 }
 
-/// `object_referenced_by_request`: forwards where an asking Turn carries an object reference.
+/// `object_referenced_by_request`: the held artifact each asking Turn's object reference names,
+/// read at the version the author selected (`objectref.for_request(content=False)`), over what the
+/// engine said of it before the job ([`Rec::objects`]). One that was not read ahead forwards.
 fn object_referenced_by_request(rec: &mut Rec<'_, '_>, exp: &str) -> R<Vec<Py>> {
+    let mut out = Vec::new();
     for t in asking_turns(rec, exp)? {
         for p in rec.parts_of(&t)? {
-            if p.get("type").and_then(Py::as_str) == Some(OBJECT_PART) {
-                return fwd("an object reference on an asking Turn");
+            if p.get("type").and_then(Py::as_str) != Some(OBJECT_PART) || !p.is_dict() {
+                continue;
             }
+            let Some(r) = crate::objectref::held_artifact(rec.objects.as_ref(), &p)? else {
+                continue;
+            };
+            if rec.held_refs(&[pyjson::dict([("ref", Py::str(&r))])])?.is_empty() {
+                continue;
+            }
+            out.push(pyjson::dict([
+                ("ref", Py::str(&r)),
+                ("because", Py::str("referenced-object")),
+                ("object", p.get("exact").cloned().unwrap_or(Py::None)),
+                ("referenced_turn", p.get("ref").cloned().unwrap_or(Py::None)),
+                ("referenced_by", Py::str(&t)),
+            ]));
         }
     }
-    Ok(Vec::new())
+    Ok(out)
+}
+
+/// The exact addresses of the object references on the asking Turns of this work and of every
+/// request it was handed down from (`inherited_from_lineage`'s line): what `available` may ask the
+/// engine about, read ahead of the job that asks it.
+pub(crate) fn object_addresses(rec: &mut Rec<'_, '_>, exp_id: &str) -> R<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |rec: &mut Rec<'_, '_>, exp: &str, out: &mut Vec<String>| -> R<()> {
+        for t in asking_turns(rec, exp)? {
+            for p in rec.parts_of(&t)? {
+                if let Some(exact) = crate::objectref::readable(&p)?
+                    && !out.contains(&exact)
+                {
+                    out.push(exact);
+                }
+            }
+        }
+        Ok(())
+    };
+    add(rec, exp_id, &mut out)?;
+    let Some(exp) = rec.expectation(Some(exp_id))? else {
+        return Ok(out);
+    };
+    let mut seen: HashSet<String> = HashSet::from([exp_id.to_owned()]);
+    let mut cur = handed_down_from(rec, &exp)?;
+    while let Some(c) = cur {
+        if !seen.insert(c.id.clone()) {
+            break;
+        }
+        add(rec, &c.id, &mut out)?;
+        cur = handed_down_from(rec, &c)?;
+    }
+    Ok(out)
 }
 
 pub(crate) fn is_finding(rec: &mut Rec<'_, '_>, exp: &Act) -> R<bool> {
@@ -1598,7 +1653,10 @@ fn inherited_from_lineage(rec: &mut Rec<'_, '_>, exp_id: &str, g: &mut Gather) -
         if g.add(r.into_iter().map(wrap).collect()) {
             return Ok(true);
         }
-        object_referenced_by_request(rec, &up)?;
+        let o = object_referenced_by_request(rec, &up)?;
+        if g.add(o.into_iter().map(wrap).collect()) {
+            return Ok(true);
+        }
         cur = handed_down_from(rec, &c)?;
     }
     Ok(false)
@@ -1627,7 +1685,10 @@ fn available(rec: &mut Rec<'_, '_>, grant: &Grant, target: Option<&str>) -> R<Ve
         if g.add(r) {
             break 'gather;
         }
-        object_referenced_by_request(rec, &exp)?;
+        let o = object_referenced_by_request(rec, &exp)?;
+        if g.add(o) {
+            break 'gather;
+        }
         if inherited_from_lineage(rec, &exp, &mut g)? {
             break 'gather;
         }
@@ -1729,16 +1790,27 @@ pub(crate) fn offer_note(
     expectation: &str,
     delivered: Vec<String>,
 ) -> R<String> {
+    Ok(offered(rec, expectation, delivered)?.0)
+}
+
+/// [`offer_note`], and the refs it offers (`offered`, which `objectref.context_lines` is told).
+pub(crate) fn offered(
+    rec: &mut Rec<'_, '_>,
+    expectation: &str,
+    delivered: Vec<String>,
+) -> R<(String, Vec<String>)> {
     let grant = Grant {
         expectation: Some(expectation.to_owned()),
         delivered: Some(delivered),
         ..Grant::default()
     };
     let mut lines = Vec::new();
+    let mut refs = Vec::new();
     for why in available(rec, &grant, None)? {
         let Some(r) = why.get("ref").and_then(Py::as_str).map(str::to_owned) else {
             return fwd("an offered ref that isn't text");
         };
+        refs.push(r.clone());
         // `describe(corpus, ref, verify=False)`, as far as the line says.
         let possession = rec.held(&r)?;
         let admission = rec
@@ -1773,13 +1845,16 @@ pub(crate) fn offer_note(
         ));
     }
     if lines.is_empty() {
-        return Ok(String::new());
+        return Ok((String::new(), refs));
     }
-    Ok(format!(
-        "\n\n---\nARTIFACTS YOU MAY READ. Mentis holds their bytes; read one with your \
-         `read_artifact` tool and its reference, and return a file you make with \
-         `return_artifact`. Names are metadata.\n{}",
-        lines.join("\n")
+    Ok((
+        format!(
+            "\n\n---\nARTIFACTS YOU MAY READ. Mentis holds their bytes; read one with your \
+             `read_artifact` tool and its reference, and return a file you make with \
+             `return_artifact`. Names are metadata.\n{}",
+            lines.join("\n")
+        ),
+        refs,
     ))
 }
 
@@ -3397,6 +3472,7 @@ fn decide(
     grant: &Grant,
     args: &Py,
     world: &mut World<'_>,
+    objects: Option<&crate::objectref::Readings>,
 ) -> Result<Result<Answer, Forward>, WriteError> {
     if !args.is_dict() || !MOVED.contains(&op) {
         return Ok(Err(Forward("not an artifact op this answers")));
@@ -3466,6 +3542,7 @@ fn decide(
             new_id: &mut next,
         };
         let mut rec = Rec::new(tx, root);
+        rec.objects = objects.cloned();
         return match run(&mut rec, op, grant, &plain, &mut inner) {
             Ok(a) => Ok(Ok(a)),
             Err(Stop::Forward(why)) => Ok(Err(Forward(why))),
@@ -3509,6 +3586,7 @@ fn decide(
             new_id: &mut next,
         };
         let mut rec = Rec::new(tx, root);
+        rec.objects = objects.cloned();
         match run(&mut rec, op, grant, plain, &mut inner) {
             Err(Stop::Forward(f)) => {
                 forwarded = Some(Forward(f));
@@ -3576,5 +3654,18 @@ pub fn answer(
     args: &Py,
     world: &mut World<'_>,
 ) -> Result<Answer, WriteError> {
-    crate::leases::rolled_back(decide(tx, op, grant, args, world))
+    crate::leases::rolled_back(decide(tx, op, grant, args, world, None))
+}
+
+/// [`answer`], with what the engine said of the object references on the request's asking Turns
+/// and its lineage, read before the job (`objectref::read_ahead`).
+pub fn answer_with_objects(
+    tx: &mut Txn<'_>,
+    op: &str,
+    grant: &Grant,
+    args: &Py,
+    world: &mut World<'_>,
+    objects: Option<&crate::objectref::Readings>,
+) -> Result<Answer, WriteError> {
+    crate::leases::rolled_back(decide(tx, op, grant, args, world, objects))
 }

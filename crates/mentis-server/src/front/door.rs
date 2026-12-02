@@ -818,14 +818,25 @@ async fn artifact_answer(
     };
     let root = shared.mirror.brain().to_path_buf();
     let op = op.to_owned();
+    let context = shared.context.clone();
     let ran = tokio::task::spawn_blocking(move || {
+        // The object references on the request's asking Turns and its lineage, read by the engine
+        // before the job (never inside it), so its reach can follow them; unread, they forward.
+        let objects = grant.expectation.as_deref().filter(|e| !e.is_empty()).and_then(|exp| {
+            let engine = crate::objectref::Engine {
+                window: &context.window,
+                record: &*context.record,
+                class: mentis_record::ReadClass::Foreground,
+            };
+            crate::objectref::read_reach(&engine, &root, exp).ok()
+        });
         writer.run(move |tx| {
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0.0, |since| since.as_secs_f64());
             let mut next = new_id;
             let mut world = artifacts::World { now, root: &root, new_id: &mut next };
-            artifacts::answer(tx, &op, &grant, &parsed, &mut world)
+            artifacts::answer_with_objects(tx, &op, &grant, &parsed, &mut world, objects.as_ref())
         })
     })
     .await;

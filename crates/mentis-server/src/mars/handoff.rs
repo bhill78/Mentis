@@ -106,8 +106,22 @@ pub fn compose_said(
     asked: Asked,
     said: &CallerSaid,
 ) -> Result<Prepared, String> {
+    compose_with_objects(writer, expectation, environment, asked, said, None)
+}
+
+/// [`compose_said`], with what the engine said of the object references the request's asking
+/// Turns carry, read before any job (`objectref::prepare`).
+pub fn compose_with_objects(
+    writer: &Writer,
+    expectation: impl Into<String>,
+    environment: Environment<'_>,
+    asked: Asked,
+    said: &CallerSaid,
+    objects: Option<crate::objectref::Prepared>,
+) -> Result<Prepared, String> {
     let composing = now();
-    let authored = admission::read(writer, environment.root, expectation)?;
+    let authored =
+        admission::read_with_objects(writer, environment.root, expectation, objects)?;
     let admission_read = now();
     if authored.resumed_from.as_deref() != environment.resumed_from {
         return Err("the native continuation hand-off does not match the record's unconsumed work-resumed act".into());

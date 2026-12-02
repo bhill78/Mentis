@@ -543,11 +543,8 @@ pub fn asked(body: &Json) -> Option<Asked> {
         }
         _ => return None,
     };
-    // An object reference on a post that asks for work is read into the run's context
-    // (`objectref.for_request`): that is Python's.
-    if !matches!(action, Action::RecordOnly(_)) && parts.iter().any(crate::objectref::is_object) {
-        return None;
-    }
+    // An object reference on a post that asks for work is native too: its run is given the object
+    // by native dispatch (`objectref::prepare`, `objectref.for_request`).
     let mut keyed = Map::new();
     keyed.insert("route".into(), Json::String("turn".into()));
     keyed.insert("conversation".into(), Json::String(conversation.clone()));

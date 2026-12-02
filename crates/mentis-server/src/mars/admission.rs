@@ -70,6 +70,9 @@ pub struct Authored {
     /// What the run is told of the post its request replies to (`threads.reply_target_block`),
     /// or empty: it replies to nothing, or a record it names is not read here.
     pub replying: String,
+    /// The objects the request's asking Turns reference, as a note of the prompt
+    /// (`objectref.context_lines`), or empty: none, or they were not read ahead.
+    pub objects: String,
     /// The posts delegated work answers to, as a note of the prompt (`posts_lines`), or empty.
     pub posts: String,
     /// The artifacts it may read, as a note of the prompt (`_offer`), or empty.
@@ -134,14 +137,33 @@ pub fn read(
     root: impl AsRef<Path>,
     expectation: impl Into<String>,
 ) -> Result<Authored, String> {
+    read_with_objects(writer, root, expectation, None)
+}
+
+/// [`read`], with what the engine said of the object references the request's asking Turns carry
+/// (`objectref::prepare`, read before this job): the run is told them and offered what they hold.
+pub fn read_with_objects(
+    writer: &Writer,
+    root: impl AsRef<Path>,
+    expectation: impl Into<String>,
+    objects: Option<crate::objectref::Prepared>,
+) -> Result<Authored, String> {
     let root = root.as_ref().to_path_buf();
     let expectation = expectation.into();
     if expectation.is_empty() {
         return Err("a native dispatch hand-off needs its durable request".into());
     }
     writer
-        .run(move |tx| read_in(tx, &root, &expectation))
+        .run(move |tx| read_in(tx, &root, &expectation, Notes::Compose(objects.as_ref())))
         .map_err(|error| format!("native dispatch admission could not be read: {error}"))
+}
+
+/// Whether the admission is read to compose a run (with the notes only the prompt reads), or to
+/// verify its projection at the start.
+#[derive(Clone, Copy)]
+enum Notes<'a> {
+    Verify,
+    Compose(Option<&'a crate::objectref::Prepared>),
 }
 
 pub(crate) fn verify(
@@ -150,7 +172,7 @@ pub(crate) fn verify(
     expectation: &str,
     expected: &Py,
 ) -> Result<(), WriteError> {
-    let current = read_in(tx, root, expectation)?.projection;
+    let current = read_in(tx, root, expectation, Notes::Verify)?.projection;
     if &current != expected {
         return Err(refused(
             "the request's authored dispatch facts changed before the native start",
@@ -159,8 +181,16 @@ pub(crate) fn verify(
     Ok(())
 }
 
-fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored, WriteError> {
+fn read_in(
+    tx: &mut Txn<'_>,
+    root: &Path,
+    expectation: &str,
+    notes: Notes<'_>,
+) -> Result<Authored, WriteError> {
     let mut rec = Rec::new(tx, root);
+    if let Notes::Compose(Some(objects)) = notes {
+        rec.objects = Some(objects.readings.clone());
+    }
     let exp = rec
         .expectation(Some(expectation))
         .map_err(policy_read)?
@@ -392,13 +422,48 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         .filter(|component| component.governs)
         .map(|component| component.id.clone())
         .collect();
-    let offered = match crate::artifacts::offer_note(&mut rec, expectation, told) {
-        Ok(note) => note,
-        Err(crate::artifacts::Stop::Forward(why)) => {
-            eprintln!("the artifacts {expectation} may read are not listed: {why}");
-            String::new()
+    // Only the prompt reads them: a start's verification compares the projection alone.
+    let (offered, offered_refs) = match notes {
+        Notes::Verify => (String::new(), None),
+        Notes::Compose(_) => match crate::artifacts::offered(&mut rec, expectation, told) {
+            Ok((note, refs)) => (note, Some(refs)),
+            Err(crate::artifacts::Stop::Forward(why)) => {
+                eprintln!("the artifacts {expectation} may read are not listed: {why}");
+                (String::new(), None)
+            }
+            Err(crate::artifacts::Stop::Write(error)) => return Err(error),
+        },
+    };
+    // THE OBJECTS THE REQUEST REFERENCES, one each, as the author selected them: a held one is
+    // among `offered`, a Markdown one is told by its source, and one that does not resolve is
+    // said to. Where what was offered is not known, a held one could not be said truly, so the
+    // note is left out rather than told wrong.
+    let objects = match (notes, offered_refs.as_deref()) {
+        (Notes::Compose(Some(prepared)), offered) if !prepared.refs.is_empty() => {
+            let holds = prepared
+                .refs
+                .iter()
+                .any(|c| c.get("artifact").is_some_and(Py::truthy));
+            match (offered, holds) {
+                (None, true) => {
+                    eprintln!(
+                        "the objects {expectation} references are not told: what it may read was not listed"
+                    );
+                    String::new()
+                }
+                (offered, _) => {
+                    match crate::objectref::context_lines(&prepared.refs, offered.unwrap_or(&[])) {
+                        Ok(note) => note,
+                        Err(crate::artifacts::Stop::Forward(why)) => {
+                            eprintln!("the objects {expectation} references are not told: {why}");
+                            String::new()
+                        }
+                        Err(crate::artifacts::Stop::Write(error)) => return Err(error),
+                    }
+                }
+            }
         }
-        Err(crate::artifacts::Stop::Write(error)) => return Err(error),
+        _ => String::new(),
     };
     Ok(Authored {
         expectation: expectation.to_owned(),
@@ -409,6 +474,7 @@ fn read_in(tx: &mut Txn<'_>, root: &Path, expectation: &str) -> Result<Authored,
         resume_detail,
         resume_words,
         replying,
+        objects,
         posts,
         offered,
         restarted,

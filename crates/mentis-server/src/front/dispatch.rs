@@ -35,8 +35,11 @@ struct ReleaseLaunch {
     bridge: String,
     via: String,
     process: String,
-    /// The server's Window, for the render check of a reply a run's end writes.
+    /// The server's Window, for the render check of a reply a run's end writes, and for the
+    /// objects a request references (`objectref::prepare`).
     window: std::sync::Arc<mentis_ops::window::Window>,
+    /// The server's record reader, for what the engine is asked about those objects.
+    record: std::sync::Arc<dyn mentis_record::RecordReader>,
 }
 
 impl ReleaseLaunch {
@@ -53,6 +56,7 @@ impl ReleaseLaunch {
             via: shared.native_via.clone(),
             process: shared.native_process.clone(),
             window: shared.context.window.clone(),
+            record: shared.context.record.clone(),
         }
     }
 }
@@ -1050,6 +1054,7 @@ async fn run_once(
         via,
         process,
         window,
+        record,
     } = launch;
     let resumed = resumed_from.is_some();
     let offers = mars.offers().await;
@@ -1058,7 +1063,23 @@ async fn run_once(
         dispatch_began: Some(dispatch_began),
         offers_read: Some(epoch()),
     };
-    let prepared = handoff::compose_said(
+    // THE OBJECTS THE REQUEST REFERENCES are read by the engine before any job: what the run is
+    // told of them, and what the admission's offer may reach through them.
+    let objects = {
+        let engine = crate::objectref::Engine {
+            window: &window,
+            record: &*record,
+            class: mentis_record::ReadClass::Foreground,
+        };
+        match crate::objectref::prepare(&engine, &root, &expectation) {
+            Ok(prepared) => Some(prepared),
+            Err(why) => {
+                eprintln!("the objects {expectation} references were not read: {why}");
+                None
+            }
+        }
+    };
+    let prepared = handoff::compose_with_objects(
         &writer,
         expectation,
         handoff::Environment {
@@ -1077,6 +1098,7 @@ async fn run_once(
         },
         asked,
         &said,
+        objects,
     )?;
     let handoff::Prepared {
         authored,
