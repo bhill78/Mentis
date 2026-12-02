@@ -3381,12 +3381,8 @@ fn what_rust_forwards_it_leaves_unwritten() {
     }
     // `contribute`: an artifact cite whose byte checks are still Python's.
     let cli = session_grant(&ids, "S-33333333-cccc", Some("devbox"));
-    for args in [
-        json!({"kind": "finding", "text": "x",
-               "evidence": ["adm-000000000001@0123456789ab[0:1]"], "op_key": "i4"}),
-    ] {
-        cases.push((cli.clone(), args));
-    }
+    cases.push((cli.clone(), json!({"kind": "finding", "text": "x",
+        "evidence": ["adm-000000000001@0123456789ab[0:1]"], "op_key": "i4"})));
     // `record_material`: richer bodies, contextual outcomes and byte-range citations remain
     // Python's until their validators and artifact checks move together.
     for args in [

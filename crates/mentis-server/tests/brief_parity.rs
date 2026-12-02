@@ -151,7 +151,7 @@ fn report(what: &str, out: &Outcome) {
         out.slowest
     );
     let mut took = out.took.clone();
-    took.sort_by(|a, b| b.0.cmp(&a.0));
+    took.sort_by_key(|a| std::cmp::Reverse(a.0));
     for (took, refreshed, asked) in took.iter().take(5) {
         eprintln!("  slow {took:?} (model brought up in {refreshed:?}): {asked}");
     }

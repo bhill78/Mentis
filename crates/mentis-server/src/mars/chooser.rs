@@ -384,7 +384,7 @@ fn tier_of_row(row: &Row) -> Option<&'static str> {
 // ---------------------------------------------------------------------------------------------
 // What the catalogue says.
 
-fn array<'a>(value: Option<&'a Value>) -> impl Iterator<Item = &'a Value> {
+fn array(value: Option<&Value>) -> impl Iterator<Item = &Value> {
     value.and_then(Value::as_array).into_iter().flatten()
 }
 
@@ -1393,6 +1393,7 @@ impl Judge<'_> {
         let floor = least.iter().map(|row| rank(row)).min().expect("not empty");
         // `r["strength"] <= floor[1]`: the weakest statement among the least sufficient.
         let floor_strength = (floor.1, floor.2);
+        #[allow(clippy::type_complexity)]
         let mut found: Vec<(f64, (u8, i8, bool, usize), usize, usize, String, usize)> = Vec::new();
         for key in adequate {
             for (i, row) in listed.get(key).into_iter().flatten().enumerate() {
@@ -1460,14 +1461,13 @@ impl Judge<'_> {
                 continue;
             }
             let (got, _, rows) = self.candidate_on(key, need, None, None, false)?;
-            if let Some((route, i)) = got {
-                if best
+            if let Some((route, i)) = got
+                && best
                     .as_ref()
                     .is_none_or(|(_, held, _)| rank(&rows[i]) < rank(held))
                 {
                     best = Some((route, rows[i].clone(), key.clone()));
                 }
-            }
         }
         let Some((route, row, key)) = best else {
             return Ok(None);
@@ -1864,6 +1864,7 @@ pub fn choose(
         )
     };
     if !requires.is_empty() {
+        #[allow(clippy::type_complexity)]
         let judged: Vec<(String, Vec<(String, &'static str, String)>)> = present
             .iter()
             .map(|key| {
@@ -3022,8 +3023,8 @@ pub fn choose(
             because.push(words.clone());
             inputs.disclose(&words);
         }
-        if let Some(runtime) = runtime {
-            if !models_of(&place.backend).contains(model) {
+        if let Some(runtime) = runtime
+            && !models_of(&place.backend).contains(model) {
                 let words = format!(
                     "model {} is not in {runtime}'s catalogue; run exactly as named",
                     repr(model)
@@ -3031,7 +3032,6 @@ pub fn choose(
                 because.push(words.clone());
                 inputs.disclose(&words);
             }
-        }
     } else if let Some(model) = &filled_model {
         because.push(format!("model {} from tier {tier_words}", repr(model)));
     } else {
@@ -3074,9 +3074,9 @@ pub fn choose(
             }
         }
     }
-    if let Some((key, i)) = &picked {
-        if let Some(row) = listed.get_mut(key).and_then(|rows| rows.get_mut(*i)) {
-            if !row.established() && !(explore && row.selected_why.is_none()) {
+    if let Some((key, i)) = &picked
+        && let Some(row) = listed.get_mut(key).and_then(|rows| rows.get_mut(*i))
+            && !row.established() && !(explore && row.selected_why.is_none()) {
                 // Chosen for work that is not exploratory: an unverified attempt.
                 row.attempt = true;
                 if row.selected_why.is_none() {
@@ -3084,8 +3084,6 @@ pub fn choose(
                 }
                 route.attempt = true;
             }
-        }
-    }
     if let Some(need) = &need {
         let candidates = account(
             &judge,
@@ -3112,8 +3110,8 @@ pub fn choose(
         }
         selection.set("candidates", Py::List(candidates));
         because.push(line);
-        if (runtime.is_some() || model.is_some() || effort.is_some()) && active {
-            if let Some((recommendation, why)) = judge.recommend(
+        if (runtime.is_some() || model.is_some() || effort.is_some()) && active
+            && let Some((recommendation, why)) = judge.recommend(
                 &eligible_all,
                 need,
                 running.as_deref().filter(|_| model.is_some()),
@@ -3122,7 +3120,6 @@ pub fn choose(
                 selection.set("recommendation", recommendation);
                 because.push(why);
             }
-        }
         inputs.set("selection", selection);
     }
     inputs.set("routing", route.py());

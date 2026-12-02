@@ -216,11 +216,10 @@ fn delivery(
     }
     let id = c.source_id.as_deref().unwrap_or_default();
     // 3a. WRITTEN FOR OTHER PROJECTS.
-    if let Repository::Declared(declared) = repository {
-        if let Some(out) = out_of_projects(r, id, declared)? {
+    if let Repository::Declared(declared) = repository
+        && let Some(out) = out_of_projects(r, id, declared)? {
             return Ok(out);
         }
-    }
     // 4. NAMED FOR THIS WORK, OR KNOWN TO IT.
     if c.scope == "invocation:named" || c.also.iter().any(|scope| scope == "invocation:named") {
         return Ok(Delivery::of(

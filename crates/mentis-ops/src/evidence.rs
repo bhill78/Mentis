@@ -206,40 +206,36 @@ pub fn requirement_profile(request: Option<&OpAct>, start: Option<&OpAct>) -> Re
     };
 
     let get_val = |key: &str, default: &str| -> String {
-        if let Some(r) = req {
-            if let Some(v) = r.get(key) {
+        if let Some(r) = req
+            && let Some(v) = r.get(key) {
                 if let Py::Dict(_) = v {
-                    if let Some(inner) = v.get("value") {
-                        if let Some(s) = inner.as_str() {
+                    if let Some(inner) = v.get("value")
+                        && let Some(s) = inner.as_str() {
                             return s.to_owned();
                         }
-                    }
                     return default.to_owned();
                 }
                 if let Some(s) = v.as_str() {
                     return s.to_owned();
                 }
             }
-        }
         default.to_owned()
     };
 
     let get_bool = |key: &str, default: bool| -> bool {
-        if let Some(r) = req {
-            if let Some(v) = r.get(key) {
+        if let Some(r) = req
+            && let Some(v) = r.get(key) {
                 if let Py::Dict(_) = v {
-                    if let Some(inner) = v.get("value") {
-                        if let Py::Bool(b) = inner {
+                    if let Some(inner) = v.get("value")
+                        && let Py::Bool(b) = inner {
                             return *b;
                         }
-                    }
                     return default;
                 }
                 if let Py::Bool(b) = v {
                     return *b;
                 }
             }
-        }
         default
     };
 
@@ -376,8 +372,8 @@ pub fn failure_class(because: Option<&str>, detail: Option<&Py>) -> &'static str
         return "infrastructure";
     }
 
-    if let Some(exp) = explicit {
-        if FAILURE_CLASSES.contains(&exp) {
+    if let Some(exp) = explicit
+        && FAILURE_CLASSES.contains(&exp) {
             return match exp {
                 "substantive" => "substantive",
                 "infrastructure" => "infrastructure",
@@ -389,7 +385,6 @@ pub fn failure_class(because: Option<&str>, detail: Option<&Py>) -> &'static str
                 _ => "unclassified",
             };
         }
-    }
 
     "unclassified"
 }
@@ -722,19 +717,17 @@ fn is_review_work(
         return Ok(true);
     }
     let mut persona = d.get("persona").cloned();
-    if persona.is_none() {
-        if let Some(cause) = ra.caused_by.as_deref() {
+    if persona.is_none()
+        && let Some(cause) = ra.caused_by.as_deref() {
             let children = query_acts(scope, SQL_CHILD_DELEGATED, &[Param::Text(cause)])?;
             for c in children {
-                if c.about.first().map(String::as_str) == Some(&ra.id) {
-                    if let Some(p) = c.detail.get("persona") {
+                if c.about.first().map(String::as_str) == Some(&ra.id)
+                    && let Some(p) = c.detail.get("persona") {
                         persona = Some(p.clone());
                         break;
                     }
-                }
             }
         }
-    }
     let p_name = if let Some(p_id) = persona.as_ref().and_then(Py::as_str) {
         persona_name(scope, p_id)?
     } else {
@@ -782,11 +775,10 @@ fn _attempts(
             continue;
         }
         let mut request = a.caused_by.clone();
-        if !request.as_ref().is_some_and(|r| requests.contains_key(r)) {
-            if let Some(req_about) = a.about.iter().find(|r| requests.contains_key(r.as_str())) {
+        if !request.as_ref().is_some_and(|r| requests.contains_key(r))
+            && let Some(req_about) = a.about.iter().find(|r| requests.contains_key(r.as_str())) {
                 request = Some(req_about.clone());
             }
-        }
         let d = &a.detail;
         let model = d.get("effective_model").and_then(Py::as_str).map(String::from);
         let effort = d
@@ -834,37 +826,30 @@ fn _attempts(
     let preceding = |rows: &[usize], act_id: &str, attempts: &[AttemptRow]| -> Option<usize> {
         let act_pos = positions.get(act_id)?;
         for &r in rows.iter().rev() {
-            if let Some(s) = attempts[r].started.as_deref() {
-                if let Some(sp) = positions.get(s) {
-                    if sp <= act_pos {
+            if let Some(s) = attempts[r].started.as_deref()
+                && let Some(sp) = positions.get(s)
+                    && sp <= act_pos {
                         return Some(r);
                     }
-                }
-            }
         }
         None
     };
 
     let target = |a: &OpAct, attempts: &[AttemptRow], attributed: &HashMap<String, usize>| -> Option<usize> {
         let d = &a.detail;
-        if let Some(rf) = d.get("reconciled_from").and_then(Py::as_str) {
-            if let Some(idx) = attributed.get(rf) {
+        if let Some(rf) = d.get("reconciled_from").and_then(Py::as_str)
+            && let Some(idx) = attributed.get(rf) {
                 return Some(*idx);
             }
-        }
-        if let Some(cause) = a.caused_by.as_deref() {
-            if let Some(idx) = by_start.get(cause) {
+        if let Some(cause) = a.caused_by.as_deref()
+            && let Some(idx) = by_start.get(cause) {
                 return Some(*idx);
             }
-        }
         let execution = a.execution.as_deref().or_else(|| d.get("claimed_by").and_then(Py::as_str));
         let exec_rows = execution.and_then(|e| by_execution.get(e));
-        let rows = match exec_rows {
-            Some(r) => r,
-            None => return None,
-        };
-        if let Some(cause) = a.caused_by.as_deref() {
-            if requests.contains_key(cause) {
+        let rows = exec_rows?;
+        if let Some(cause) = a.caused_by.as_deref()
+            && requests.contains_key(cause) {
                 let filtered: Vec<usize> = rows
                     .iter()
                     .copied()
@@ -872,7 +857,6 @@ fn _attempts(
                     .collect();
                 return preceding(&filtered, &a.id, attempts);
             }
-        }
         preceding(rows, &a.id, attempts)
     };
 
@@ -917,11 +901,10 @@ fn _attempts(
             attempts.push(before_start_row);
             row_idx = Some(new_idx);
         }
-        if row_idx.is_none() && a.act == "expectation-met" {
-            if let Some(rows) = by_request.get(&a.caused_by) {
+        if row_idx.is_none() && a.act == "expectation-met"
+            && let Some(rows) = by_request.get(&a.caused_by) {
                 row_idx = preceding(rows, &a.id, &attempts);
             }
-        }
         if let Some(idx) = row_idx {
             attributed.insert(a.id.clone(), idx);
             facts.entry(idx).or_default().push(a.id.clone());
@@ -944,11 +927,10 @@ fn _attempts(
         } else {
             request.as_ref().and_then(|r| by_request.get(&Some(r.clone()))).and_then(|rows| preceding(rows, &a.id, &attempts))
         };
-        if let Some(idx) = row_idx {
-            if attempts[idx].expectation == request {
+        if let Some(idx) = row_idx
+            && attempts[idx].expectation == request {
                 facts.entry(idx).or_default().push(a.id.clone());
             }
-        }
     }
 
     for (request, reviews) in verdicts {
@@ -966,25 +948,23 @@ fn _attempts(
                 .as_deref()
                 .filter(|r| requests.contains_key(*r))
                 .unwrap_or(&a.id);
-            if let Some(req_rows) = by_request.get(&Some(request.clone())) {
-                if let Some(idx) = preceding(req_rows, anchor_act_id, &attempts) {
-                    if !a.actor.is_empty()
+            if let Some(req_rows) = by_request.get(&Some(request.clone()))
+                && let Some(idx) = preceding(req_rows, anchor_act_id, &attempts)
+                    && !a.actor.is_empty()
                         && Some(&a.actor) != attempts[idx].participant.as_ref()
                         && (a.execution.is_none() || a.execution != attempts[idx].execution)
                     {
                         facts.entry(idx).or_default().push(a.id.clone());
                     }
-                }
-            }
         }
     }
 
     let acts_map: HashMap<&str, &OpAct> = acts.iter().map(|a| (a.id.as_str(), a)).collect();
 
-    for idx in 0..attempts.len() {
+    for (idx, attempt) in attempts.iter_mut().enumerate() {
         let mut own_ids = facts.remove(&idx).unwrap_or_default();
         own_ids.sort_by_key(|id| positions.get(id).copied().unwrap_or(0));
-        attempts[idx].evidence = own_ids.clone();
+        attempt.evidence = own_ids.clone();
 
         let mut levels = HashSet::new();
         let mut latest_review: Option<String> = None;
@@ -1004,7 +984,7 @@ fn _attempts(
                 "expectation-met" => {
                     levels.insert("recorded");
                     if let Some(rb) = d.get("reconciled_by").and_then(Py::as_str) {
-                        attempts[idx].reconciled_by.push(rb.to_owned());
+                        attempt.reconciled_by.push(rb.to_owned());
                     }
                 }
                 "review-verdict" => {
@@ -1031,14 +1011,13 @@ fn _attempts(
             .into_iter()
             .find(|l| levels.contains(l));
         let mut final_level = level.map(String::from);
-        if let Some(ov) = latest_owner.as_deref() {
-            if ov == "accepted" || ov == "rejected" {
+        if let Some(ov) = latest_owner.as_deref()
+            && (ov == "accepted" || ov == "rejected") {
                 final_level = Some(format!("owner_{ov}"));
             }
-        }
-        attempts[idx].level = final_level;
-        attempts[idx].review_verdict = latest_review.clone();
-        attempts[idx].owner_verdict = latest_owner.clone();
+        attempt.level = final_level;
+        attempt.review_verdict = latest_review.clone();
+        attempt.owner_verdict = latest_owner.clone();
 
         let mut facts_list = Vec::new();
         for l in ["claimed", "recorded", "verified"] {
@@ -1046,17 +1025,17 @@ fn _attempts(
                 facts_list.push(l.to_owned());
             }
         }
-        attempts[idx].facts = facts_list;
+        attempt.facts = facts_list;
 
         if latest_owner.as_deref() == Some("rejected")
             || (latest_owner.is_none() && latest_review.as_deref() == Some("block"))
         {
-            attempts[idx].failure_class = Some("substantive".to_owned());
+            attempt.failure_class = Some("substantive".to_owned());
         } else if stopped {
-            attempts[idx].failure_class = Some("cancelled".to_owned());
+            attempt.failure_class = Some("cancelled".to_owned());
         } else if let Some(last_fail) = failures.last() {
             let fc = failure_class(last_fail.because.as_deref(), Some(&last_fail.detail));
-            attempts[idx].failure_class = Some(fc.to_owned());
+            attempt.failure_class = Some(fc.to_owned());
         }
     }
 
@@ -1072,6 +1051,7 @@ fn _attempts(
     attempts
 }
 
+#[allow(clippy::type_complexity)]
 fn _whole_reads(scope: &mut dyn ReadScope) -> Result<(Vec<OpAct>, HashMap<String, usize>, HashMap<String, OpAct>, HashMap<String, Vec<OpAct>>), OpError> {
     let acts = query_acts(scope, SQL_WHOLE_ACTS, &[])?;
     let mut positions = HashMap::with_capacity(acts.len());
@@ -1206,6 +1186,7 @@ fn _scoped_verdicts(
     Ok(list)
 }
 
+#[allow(clippy::type_complexity)]
 fn _scoped_reads(
     scope: &mut dyn ReadScope,
     expectation: &str,
@@ -1223,11 +1204,10 @@ fn _scoped_reads(
         if !ACTS_FILTER.contains(&a.act.as_str()) {
             return;
         }
-        if must && exact.insert(a.id.clone()) {
-            if got.contains_key(&a.id) {
+        if must && exact.insert(a.id.clone())
+            && got.contains_key(&a.id) {
                 pending.push(a.id.clone());
             }
-        }
         if !got.contains_key(&a.id) {
             got.insert(a.id.clone(), a.clone());
             pending.push(a.id);
@@ -1277,11 +1257,10 @@ fn _scoped_reads(
 
     let mut handles: BTreeSet<String> = BTreeSet::new();
     for s in &mine {
-        if let Some(h) = &s.execution {
-            if !h.is_empty() {
+        if let Some(h) = &s.execution
+            && !h.is_empty() {
                 handles.insert(h.clone());
             }
-        }
     }
 
     for h in handles {
@@ -1303,12 +1282,11 @@ fn _scoped_reads(
         };
         let d = &a.detail;
         if !FACTS.contains(&a.act.as_str()) {
-            if a.act == RESULT_VERDICT {
-                if let Some(res) = d.get("result").and_then(Py::as_str) {
+            if a.act == RESULT_VERDICT
+                && let Some(res) = d.get("result").and_then(Py::as_str) {
                     let res_act = load_act_by_id(scope, res)?;
                     take(res_act, false, &mut got, &mut pending, &mut exact);
                 }
-            }
             continue;
         }
 
@@ -1333,19 +1311,18 @@ fn _scoped_reads(
 
         if must || cause.as_deref() == Some(expectation) || cause_not_in_requests {
             let h = a.execution.clone().or_else(|| d.get("claimed_by").and_then(Py::as_str).map(String::from));
-            if let Some(handle) = h {
-                if !handle.is_empty() && asked.insert(("handle".to_owned(), handle.clone())) {
+            if let Some(handle) = h
+                && !handle.is_empty() && asked.insert(("handle".to_owned(), handle.clone())) {
                     let starts = query_acts(scope, SQL_STARTS_ON_HANDLE, &[Param::Text(&handle)])?;
                     for s in starts {
                         take(Some(s), false, &mut got, &mut pending, &mut exact);
                     }
                 }
-            }
         }
 
-        if must && a.act == "expectation-met" {
-            if let Some(c) = cause.as_deref() {
-                if asked.insert(("request".to_owned(), c.to_owned())) {
+        if must && a.act == "expectation-met"
+            && let Some(c) = cause.as_deref()
+                && asked.insert(("request".to_owned(), c.to_owned())) {
                     let starts = query_acts(scope, SQL_STARTS_BY_CAUSED_BY, &[Param::Text(c)])?;
                     for s in starts {
                         take(Some(s), false, &mut got, &mut pending, &mut exact);
@@ -1355,8 +1332,6 @@ fn _scoped_reads(
                         take(Some(s), false, &mut got, &mut pending, &mut exact);
                     }
                 }
-            }
-        }
     }
 
     let verdicts = _scoped_verdicts(scope, expectation, &own)?;
@@ -1369,13 +1344,11 @@ fn _scoped_reads(
             }
         }
         let r = r.or_else(|| v.caused_by.clone());
-        if let Some(rid) = r {
-            if requests_cache.contains_key(scope, &rid)? {
-                if let Some(req_act) = requests_cache.get(scope, &rid)? {
+        if let Some(rid) = r
+            && requests_cache.contains_key(scope, &rid)?
+                && let Some(req_act) = requests_cache.get(scope, &rid)? {
                     got.entry(req_act.id.clone()).or_insert_with(|| req_act.clone());
                 }
-            }
-        }
     }
 
     let mut sorted_acts: Vec<OpAct> = got.into_values().collect();

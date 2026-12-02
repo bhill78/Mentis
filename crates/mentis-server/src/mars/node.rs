@@ -331,6 +331,11 @@ async fn carry(stream: TcpStream, already: Vec<u8>, config: &NodeConfig) -> Stri
     let Some((program, args)) = config.mars.split_first() else {
         return "no MARS command".into();
     };
+    // An installation without a runtime carries mentis-install's unavailable stand-in: spawning
+    // it only logs a misleading "MARS exited, code 127" on every redial. Say the true state.
+    if super::unavailable_stand_in(&config.mars) {
+        return super::NO_LOCAL_MARS.to_owned();
+    }
     let mut start = tokio::process::Command::new(program);
     start
         .args(args)
@@ -824,6 +829,31 @@ mod tests {
     async fn localhost_resolves_to_loopback_and_is_dialable() {
         let got = resolve("localhost", 9).await.unwrap();
         assert!(got.iter().all(|a| a.ip().is_loopback()));
+    }
+
+    #[tokio::test]
+    async fn a_link_against_the_unavailable_stand_in_says_so_and_spawns_nothing() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let stream = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let config = NodeConfig {
+            server: "http://127.0.0.1:1".into(),
+            token: "token".into(),
+            mars: if cfg!(windows) {
+                ["cmd.exe", "/d", "/c", "exit", "127"].map(String::from).to_vec()
+            } else {
+                vec!["/bin/false".to_owned()]
+            },
+            workspaces: Vec::new(),
+            first_redial: FIRST_REDIAL,
+            most_redial: MOST_REDIAL,
+            attempts: Default::default(),
+            dial_timeout: Duration::from_secs(DIAL_S),
+            dialled_at: Default::default(),
+        };
+        let how = carry(stream, Vec::new(), &config).await;
+        assert_eq!(how, super::super::NO_LOCAL_MARS);
     }
 
     #[test]

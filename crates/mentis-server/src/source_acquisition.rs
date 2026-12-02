@@ -721,16 +721,14 @@ fn prior_field_digests(
     let data = std::fs::read(source_sweep::blob(root, digest)?).ok()?;
     let value: Json = serde_json::from_slice(&data).ok()?;
     let fields = value.get("fields")?.as_object()?;
-    Some(
-        fields
+    fields
             .iter()
             .map(|(name, value)| {
                 let canonical = mentis_record::pyjson::loads(&value.to_string())?.dumps();
                 let digest = hex(Sha256::digest(canonical.as_bytes()).as_slice());
                 Some((name.clone(), digest[..16].to_owned()))
             })
-            .collect::<Option<BTreeMap<_, _>>>()?,
-    )
+            .collect::<Option<BTreeMap<_, _>>>()
 }
 
 fn sqlite_change(

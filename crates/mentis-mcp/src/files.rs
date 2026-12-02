@@ -238,7 +238,7 @@ pub fn b64decode(text: &str) -> Option<Vec<u8>> {
         .collect();
     let body: Vec<u8> = kept.iter().copied().take_while(|b| *b != b'=').collect();
     let pads = kept.len() - body.len();
-    if (body.len() + pads) % 4 != 0 && body.len() % 4 != 0 {
+    if !(body.len() + pads).is_multiple_of(4) && !body.len().is_multiple_of(4) {
         return None;
     }
     if body.len() % 4 == 1 {

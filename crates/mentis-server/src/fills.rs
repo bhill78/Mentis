@@ -41,7 +41,7 @@ pub(crate) const STATEMENTS: [&str; 5] = [
 /// The record, read through the job's transaction.
 fn scope<'a, 'b>(rec: &'a mut Rec<'_, 'b>) -> InTxn<'a, 'b> {
     InTxn {
-        tx: &mut *rec.tx,
+        tx: &mut rec.tx,
         n: 0,
     }
 }
@@ -1387,6 +1387,7 @@ enum Proposes {
 
 /// `responses._proposal(corpus, sb, root, proposes)`: (what is kept, the field it maps to, the
 /// check of a proposed value).
+#[allow(clippy::type_complexity)]
 fn proposal(
     rec: &mut Rec<'_, '_>,
     world: &World<'_>,

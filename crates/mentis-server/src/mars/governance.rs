@@ -60,7 +60,8 @@ fn activity_named(rec: &mut Rec<'_, '_>, expectation: &str) -> Result<Option<Py>
 pub fn compose(writer: &Writer, root: &Path, authored: &Authored) -> Result<Composed, String> {
     let root = root.to_path_buf();
     let authored = authored.clone();
-    let composed = writer
+    
+    writer
         .run(move |tx| {
             let activity = {
                 let mut rec = Rec::new(tx, &root);
@@ -74,8 +75,7 @@ pub fn compose(writer: &Writer, root: &Path, authored: &Authored) -> Result<Comp
             Ok(composed_in(&mut scope, &root, &authored, activity.as_ref())
                 .map_err(|e| e.to_string()))
         })
-        .map_err(|error: WriteError| error.to_string())?;
-    composed
+        .map_err(|error: WriteError| error.to_string())?
 }
 
 fn composed_in(
@@ -150,6 +150,7 @@ fn composed_in(
 
 /// `Conversations.record_delivery` for a native run that started: what crossed, to whom, by what
 /// means, from where, and how much of each. One record, written once the run has ended.
+#[allow(clippy::too_many_arguments)]
 pub fn delivery(
     id: String,
     composed: &Composed,

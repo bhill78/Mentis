@@ -534,15 +534,14 @@ fn named_refs(name: &str, args: &Py) -> Vec<String> {
             _ => {}
         }
     }
-    if name == "respond" {
-        if let Some(parts) = args.get("parts").filter(|p| p.truthy()).and_then(Py::as_list) {
+    if name == "respond"
+        && let Some(parts) = args.get("parts").filter(|p| p.truthy()).and_then(Py::as_list) {
             for part in parts {
                 if let Some(r) = part.get("ref").and_then(Py::as_str) {
                     out.push(r.to_owned());
                 }
             }
         }
-    }
     let mut seen: Vec<String> = Vec::new();
     for r in out {
         let r = strip(&r).to_owned();

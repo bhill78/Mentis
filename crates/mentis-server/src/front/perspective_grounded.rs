@@ -450,6 +450,7 @@ fn prepared_answer(row: &Json, brain: &str, mid: &str, topic: &str) -> Json {
 /// Prepare an ordinary Perspective, including re-qualified prior answers, explicitly declared
 /// inputs and durable continuation history. The standing summary carries additional context
 /// semantics and remains unclaimed until its native reader composes with this same closure.
+#[allow(clippy::too_many_arguments)]
 pub fn prepare(
     tx: &mut Txn<'_>, root: &Path, at: f64, actor: &str, conversation: &str,
     mid: &str, topic: &str, body: &Json,
@@ -915,6 +916,7 @@ fn direct_selections(batch: &str, rows: &[Json], lines: &[Json]) -> Vec<Json> {
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn direct_answer(
     tx: &mut Txn<'_>, root: &Path, at: f64, actor: &str, conversation: &str,
     mid: &str, topic: &str, body: &Json,
@@ -1216,6 +1218,7 @@ fn receipt_rows(
     Ok(rows)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn usable_receipt(
     tx: &mut Txn<'_>, root: &Path, brain: &str, conversation: &str, mid: &str,
     rows: &[Json], identity: &str, data: &Json,
@@ -1233,6 +1236,7 @@ fn usable_receipt(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn reconcile(
     tx: &mut Txn<'_>, root: &Path, at: f64, actor: &str, conversation: &str,
     mid: &str, topic: &str, body: &Json, live: Option<&crate::artifacts::Grant>,
@@ -1329,13 +1333,12 @@ pub fn reconcile(
         let execution = start.get("execution").and_then(Json::as_str).unwrap_or("");
         let start_seq = start.get("seq").and_then(Json::as_i64).unwrap_or(i64::MAX);
         tx.query(RETURNED_FOR_REQUEST, &[Param::Text(execution), Param::Text(request)], &mut |row| {
-            if row.value(0).ok().and_then(|value| value.integer()).is_some_and(|seq| seq > start_seq) {
-                if let Some(values) = text(row, 1).and_then(|raw| serde_json::from_str::<Json>(&raw).ok())
+            if row.value(0).ok().and_then(|value| value.integer()).is_some_and(|seq| seq > start_seq)
+                && let Some(values) = text(row, 1).and_then(|raw| serde_json::from_str::<Json>(&raw).ok())
                     .and_then(|value| value.as_array().cloned())
                 {
                     outputs.extend(values.into_iter().filter_map(|value| value.as_str().map(str::to_owned)));
                 }
-            }
             Ok(Flow::Continue)
         })?;
         extra = available.iter().filter(|value| value.get("ref").and_then(Json::as_str)
@@ -1430,14 +1433,13 @@ fn boundary(detail: Option<&Json>, parts: &[Json]) -> Map<String, Json> {
 fn attachment_refs(value: &Json, found: &mut Vec<String>) {
     match value {
         Json::Object(object) => {
-            if matches!(object.get("type").and_then(Json::as_str), Some("file" | "image" | "artifact")) {
-                if let Some(reference) = object.get("ref").and_then(Json::as_str)
+            if matches!(object.get("type").and_then(Json::as_str), Some("file" | "image" | "artifact"))
+                && let Some(reference) = object.get("ref").and_then(Json::as_str)
                     .filter(|reference| reference.starts_with("adm-") && reference.len() == 16)
                     .filter(|reference| reference[4..].bytes().all(|byte| byte.is_ascii_digit()
                         || (b'a'..=b'f').contains(&byte)))
                     .filter(|reference| !found.iter().any(|held| held == *reference))
                 { found.push(reference.into()); }
-            }
             for child in object.values() { attachment_refs(child, found); }
         }
         Json::Array(values) => for child in values { attachment_refs(child, found); },
@@ -1459,6 +1461,7 @@ fn presentation(words: &str) -> Json {
     serde_json::json!({"title": title, "excerpt": excerpt, "account": words})
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn finalize(
     tx: &mut Txn<'_>, root: &Path, at: f64, actor: &str, conversation: &str,
     mid: &str, topic: &str, body: &Json, live: Option<&crate::artifacts::Grant>,
@@ -1680,6 +1683,7 @@ fn prepared(
     Ok((row, Json::Object(data)))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn bind(
     tx: &mut Txn<'_>,
     root: &Path,

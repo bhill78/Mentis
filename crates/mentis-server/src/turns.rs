@@ -1509,7 +1509,7 @@ pub(crate) fn rendering_of_parts(
     texts: &[(usize, &str)],
 ) -> R<Py> {
     let mut scope = InTxn {
-        tx: &mut *rec.tx,
+        tx: &mut rec.tx,
         n: 0,
     };
     render_report::of_posted_texts(texts, world.window, world.bundle, &mut scope)
@@ -1518,7 +1518,7 @@ pub(crate) fn rendering_of_parts(
 
 pub(crate) fn rendering(rec: &mut Rec<'_, '_>, world: &World<'_>, text: &str) -> R<Py> {
     let mut scope = InTxn {
-        tx: &mut *rec.tx,
+        tx: &mut rec.tx,
         n: 0,
     };
     render_report::of_posted_text(text, world.window, world.bundle, &mut scope)
@@ -2762,11 +2762,10 @@ fn handoff_body(kw: &Py) -> Py {
         }
     }
     let mut body = Py::Dict(body);
-    if body.dumps().len() > HANDOFF_MOST {
-        if let Py::Dict(items) = &mut body {
+    if body.dumps().len() > HANDOFF_MOST
+        && let Py::Dict(items) = &mut body {
             items.retain(|(k, _)| k != "work" && k != "question");
         }
-    }
     body
 }
 

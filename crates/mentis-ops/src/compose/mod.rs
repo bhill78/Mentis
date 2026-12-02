@@ -126,11 +126,10 @@ impl Component {
         } else {
             format!("{tag} {}\n{text}", self.title)
         };
-        if let Some(id) = self.source_id.as_deref() {
-            if self.governs() || offered {
+        if let Some(id) = self.source_id.as_deref()
+            && (self.governs() || offered) {
                 body.push_str(&format!("\n(reference: {id})"));
             }
-        }
         if let Some(trailer) = self.trailer.as_ref().filter(|trailer| trailer.truthy()) {
             let line = if self.tier == Some("governing") {
                 governing_note(trailer)?

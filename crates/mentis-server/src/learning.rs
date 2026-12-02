@@ -560,9 +560,7 @@ fn scope(rec: &mut Rec<'_, '_>, exp: &Act, fired: &mut Vec<Py>, out: &mut Vec<Py
 fn corrections(rec: &mut Rec<'_, '_>, exp: &Act, fired: &mut Vec<Py>, out: &mut Vec<Py>) -> R<()> {
     let claims = claims_of(rec, &exp.id)?;
     let short: Vec<Act> = claims
-        .iter()
-        .cloned()
-        .filter(|a| matches!(a.detail_get("result"), Ok(Some(Py::Str(r))) if r == "not-met"))
+        .iter().filter(|&a| matches!(a.detail_get("result"), Ok(Some(Py::Str(r))) if r == "not-met")).cloned()
         .collect();
     if short.len() >= CORRECTIONS {
         let met = claims
@@ -707,7 +705,7 @@ fn brief_governance(rec: &mut Rec<'_, '_>, exp: &Act) -> R<Vec<String>> {
     }
     let question = said_of(rec, &exp.id)?;
     let mut scope = InTxn {
-        tx: &mut *rec.tx,
+        tx: &mut rec.tx,
         n: 0,
     };
     let composed = mentis_ops::compose::compose(
@@ -1013,7 +1011,7 @@ fn adopted(rec: &mut Rec<'_, '_>, exp: &Act, fired: &mut Vec<Py>) -> R<()> {
 /// `knowledge.considered`: the standing material whose words overlap `said`, in its order.
 fn considered(rec: &mut Rec<'_, '_>, said: &str) -> R<Vec<String>> {
     let mut scope = InTxn {
-        tx: &mut *rec.tx,
+        tx: &mut rec.tx,
         n: 0,
     };
     match mentis_ops::recall::considered(&mut scope, said) {
@@ -1054,7 +1052,7 @@ fn adopted_before(rec: &mut Rec<'_, '_>, ids: &[String], at: f64) -> R<Vec<Strin
     let asked: Vec<mentis_record::Id> =
         ids.iter().map(|id| mentis_record::Id(id.clone())).collect();
     let mut scope = InTxn {
-        tx: &mut *rec.tx,
+        tx: &mut rec.tx,
         n: 0,
     };
     let got = mentis_ops::rules::standing_many(&mut scope, &asked, None).map_err(|e| {
@@ -1259,7 +1257,7 @@ fn answered(rec: &mut Rec<'_, '_>, evaluation: &str) -> R<bool> {
         deadline: std::time::Instant::now() + std::time::Duration::from_secs(5),
     };
     let mut scope = InTxn {
-        tx: &mut *rec.tx,
+        tx: &mut rec.tx,
         n: 0,
     };
     let Ok(read) = ExpectationStates.read(&mut scope, &asked) else {
@@ -1292,13 +1290,10 @@ fn failure(rec: &mut Rec<'_, '_>, exp: &Act, fired: &mut Vec<Py>, out: &mut Vec<
     let mut shown: Vec<String> = Vec::new();
     for ev in &prior {
         shown.extend(refs(ev.detail_get("evidence")?)?);
-        match ev.detail_get("signals")? {
-            Some(Py::List(items)) => {
-                for was in items {
-                    shown.extend(refs(was.get("counted"))?);
-                }
+        if let Some(Py::List(items)) = ev.detail_get("signals")? {
+            for was in items {
+                shown.extend(refs(was.get("counted"))?);
             }
-            _ => {}
         }
     }
     let fresh: Vec<&Act> = failures.iter().filter(|a| !shown.contains(&a.id)).collect();

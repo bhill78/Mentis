@@ -45,6 +45,7 @@ struct Held<V> {
 }
 
 struct Kept<V: View> {
+    #[allow(clippy::type_complexity)]
     views: HashMap<V::Scope, (u64, Arc<Mutex<Held<V>>>)>,
     used: u64,
 }
@@ -568,6 +569,7 @@ mod tests {
     use mentis_record::{Position, RecordError, Row};
 
     /// A scope over rows held in memory, answering the three statements as SQLite would.
+    #[allow(clippy::type_complexity)]
     struct Rows {
         rows: Vec<(
             u64,

@@ -150,11 +150,10 @@ pub(crate) fn check_where(
     let Some(asked) = conv else {
         return Ok(Ok(()));
     };
-    if let Some(here) = w.here.as_deref() {
-        if asked == here {
+    if let Some(here) = w.here.as_deref()
+        && asked == here {
             return Ok(Ok(()));
         }
-    }
     let Some(dest) = rec.entry(asked)? else {
         let repr_asked = repr(asked)?;
         return Ok(Err(plain_refusal(format!(

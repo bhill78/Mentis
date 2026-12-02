@@ -1852,6 +1852,7 @@ fn listed_ids(
     ]))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn activity(
     scope: &mut dyn ReadScope,
     after: Option<&str>,

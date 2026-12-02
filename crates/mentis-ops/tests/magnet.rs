@@ -1328,7 +1328,7 @@ fn what_the_bound_doesn_t_settle_is_absent_with_its_reason() {
     assert!(got.get("absent").is_none(), "{got}");
     let over = grow(&brain, "alone", LINKS_MOST as u32);
     let id = &over[1];
-    let got = source(&window, &brain, &id);
+    let got = source(&window, &brain, id);
     assert!(got.get("latest").is_none(), "{got}");
     assert!(
         reason_of(&got, "latest").contains("accepted import order"),

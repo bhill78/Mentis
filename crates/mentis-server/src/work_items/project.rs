@@ -452,6 +452,7 @@ impl Ctx {
     }
 
     /// `_motion(ctx, expectation, ...)`: what a piece of awaited work is.
+    #[allow(clippy::too_many_arguments)]
     fn motion(
         &mut self,
         rec: &mut Rec<'_, '_>,
@@ -518,9 +519,9 @@ impl Ctx {
             || (v == "started-no-end" && it.seen == Some("live"))
         {
             ("moving", None)
-        } else if v == "started-no-end" && matches!(it.seen, Some("ended" | "failed")) {
-            ("ended", None)
-        } else if ENDED.contains(&v.as_str()) {
+        } else if (v == "started-no-end" && matches!(it.seen, Some("ended" | "failed")))
+            || ENDED.contains(&v.as_str())
+        {
             ("ended", None)
         } else if STALLED.contains(&v.as_str()) || NOT_STARTED.contains(&v.as_str()) {
             ("stalled", None)
@@ -540,6 +541,7 @@ impl Ctx {
     }
 
     /// `project(ctx, act, viewer=viewer, runtime=runtime, _depth=depth)`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn project(
         &mut self,
         rec: &mut Rec<'_, '_>,

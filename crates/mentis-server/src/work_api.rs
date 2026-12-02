@@ -419,7 +419,7 @@ pub(crate) fn overview(model: &Model, asked: &Asked<'_>) -> R<Py> {
             .filter(|i| i.get("group").and_then(Py::as_str) == Some(g))
             .collect();
         // `sorted(..., key=_newest, reverse=True)`: stable, newest first
-        mine.sort_by(|a, b| newest(b).cmp(&newest(a)));
+        mine.sort_by_key(|a| std::cmp::Reverse(newest(a)));
         let mut cut = 0;
         if let Some(cap) = cap
             && mine.len() > cap
@@ -555,6 +555,7 @@ fn why_of(state: &str) -> Option<&'static str> {
 }
 
 /// `artifacts._VERIFIED`: a held file's verified state by `(root, digest, size, mtime)`.
+#[allow(clippy::type_complexity)]
 static VERIFIED: Mutex<Option<HashMap<(String, String, u64, i128), &'static str>>> = Mutex::new(None);
 
 /// `artifacts._state_cached(root, digest)`: `present`, `missing` or `corrupt`, hashed once per

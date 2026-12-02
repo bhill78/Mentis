@@ -2320,6 +2320,7 @@ pub fn claim_once(
 /// `completion._rules(cv, expectation, claim)` for a claim the record holds, as the native run
 /// end reads it: `(reasons, notes)`, or `Err(why)` for a shape the one waiting model leaves
 /// unread (the run end then falls back to its older reading). Reads only.
+#[allow(clippy::type_complexity)]
 pub fn claim_rules(
     writer: &Writer,
     root: &std::path::Path,
@@ -2798,7 +2799,7 @@ pub(crate) fn carried_note(
     continues: Option<&str>,
 ) -> String {
     let mut scope = crate::artifacts::InTxn {
-        tx: &mut *rec.tx,
+        tx: &mut rec.tx,
         n: 0,
     };
     match mentis_ops::compose::already_carried(

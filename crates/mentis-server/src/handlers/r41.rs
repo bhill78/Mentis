@@ -136,7 +136,7 @@ pub(super) fn marked(value: &mut Py, live: Option<&LiveRead>) {
             "live",
             dict([
                 ("state", Py::str(state)),
-                ("age_ms", mark.age_ms.map_or(Py::None, |ms| Py::int(ms))),
+                ("age_ms", mark.age_ms.map_or(Py::None, Py::int)),
             ]),
         );
     }

@@ -42,6 +42,7 @@ const EXPECTATIONS: &str = "SELECT seq, id, at, conversation, turn FROM operatio
 
 /// One expectation's state as the record stands, or why it is Python's to word.
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum Held {
     State(ExpectationState),
     Python(String),

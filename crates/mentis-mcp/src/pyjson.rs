@@ -418,7 +418,7 @@ fn write(v: &V, out: &mut String, style: &Style, level: usize) {
             }
             let mut order: Vec<&(Vec<u16>, V)> = items.iter().collect();
             if style.sort {
-                order.sort_by(|a, b| code_points(&a.0).cmp(&code_points(&b.0)));
+                order.sort_by_key(|a| code_points(&a.0));
             }
             out.push('{');
             for (i, (k, item)) in order.into_iter().enumerate() {
@@ -542,7 +542,7 @@ pub fn repr_units(units: &[u16]) -> String {
     let text: Vec<Result<char, u16>> = char::decode_utf16(units.iter().copied())
         .map(|c| c.map_err(|e| e.unpaired_surrogate()))
         .collect();
-    let has = |q: char| text.iter().any(|c| *c == Ok(q));
+    let has = |q: char| text.contains(&Ok(q));
     let quote = if has('\'') && !has('"') { '"' } else { '\'' };
     let mut out = String::new();
     out.push(quote);

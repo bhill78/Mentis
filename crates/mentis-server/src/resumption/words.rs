@@ -69,7 +69,7 @@ fn held<'a>(value: &'a Py, key: &str) -> Option<&'a Py> {
 }
 
 /// `x or ()` of a list.
-fn list<'a>(value: Option<&'a Py>) -> R<&'a [Py]> {
+fn list(value: Option<&Py>) -> R<&[Py]> {
     match value {
         None => Ok(&[]),
         Some(v) if !v.truthy() => Ok(&[]),
@@ -753,7 +753,7 @@ fn resumed_words(rec: &mut Rec<'_, '_>, given: &Py) -> R<Vec<String>> {
             line += &format!(", changed to {}", quoted(changed));
         }
         // On an earlier wording: read from own words this resumption does not hand over.
-        if !words.iter().any(|w| *w == source) {
+        if !words.contains(&source) {
             line += "; read against an earlier wording";
         }
         lines.push(line);
