@@ -589,17 +589,14 @@ fn say_written(
 ) -> R<String> {
     for p in &parts {
         match p.get("type") {
+            Some(Py::Str(t)) if checked && !t.is_empty() => {}
             Some(Py::Str(t)) if t == "text" && matches!(p.get("text"), Some(Py::Str(_))) => {}
             Some(Py::Str(t))
                 if handing
                     && matches!(t.as_str(), "file" | "image")
                     && matches!(p.get("ref"), Some(Py::Str(_))) => {}
-            Some(Py::Str(t))
-                if checked
-                    && matches!(t.as_str(), "anchor" | "turn" | "object")
-                    && matches!(p.get("ref"), Some(Py::Str(_))) => {}
             // An anchor part is `anchors.check_parts`', and every other part type is read by its
-            // own rules: Python's.
+            // own rules when not already checked by the caller.
             _ => return fwd("a part that isn't plain text"),
         }
     }
@@ -2094,10 +2091,12 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
             vec![pyjson::dict([("type", Py::str("text")), ("text", Py::str(said))])]
         }
     };
-    // Plain text parts, one or several; anchor parts (an anchored answer, checked below by
-    // `anchors.check_parts`); a held artifact as a `file` or `image` part (`artifacts.reachable`);
-    // and a Turn reference (`inert_refusal`). Anything else a reply's checks read (an object
-    // reference, another reference part) is read by its own rule, Python's.
+    // Every part must be an object naming a non-empty string `type` (`cv.say`). Any part carrying
+    // an `adm-` ref is checked by `artifacts.reachable` (`worker.py:8428`); `turn` parts by
+    // `inert_refusal`, `object` parts by `objectref.refusal`, `anchor` parts by
+    // `anchors.check_parts`, and `text` parts feed claim/choice/rendering checks. Other valid part
+    // kinds (`topic`, `conversation`, `acquired`, non-`adm-` `file`/`image`, ...) are stored as
+    // given, matching `worker.py:8428-8486`.
     let mut texts: Vec<(usize, String)> = Vec::new();
     let mut anchor_refs: Vec<Py> = Vec::new();
     let mut artifact_refs: Vec<String> = Vec::new();
@@ -2109,27 +2108,27 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
         }
         let named = p.get("ref").cloned().unwrap_or(Py::None);
         // `if ref and str(ref).startswith("adm-")`: an artifact named is reached by its own rule.
-        let artifact = match &named {
-            Py::Str(r) if r.starts_with("adm-") => Some(r.clone()),
-            v if !v.truthy() => None,
-            Py::Str(_) => None,
+        match &named {
+            Py::Str(r) if r.starts_with("adm-") => artifact_refs.push(r.clone()),
+            v if !v.truthy() => {}
+            Py::Str(_) => {}
             _ => return fwd("a part naming something `str()` spells"),
+        }
+        let Some(kind) = p.get("type").and_then(Py::as_str).filter(|t| !t.is_empty()) else {
+            return fwd("a part naming no type");
         };
-        match p.get("type").and_then(Py::as_str) {
-            Some("text") if p.get("ref").is_none() => match p.get("text") {
+        match kind {
+            "text" => match p.get("text") {
                 Some(Py::Str(t)) => texts.push((i, t.clone())),
                 _ => return fwd("a text part whose text isn't text"),
             },
-            Some("anchor") if artifact.is_none() => anchor_refs.push(named),
-            Some("file" | "image") if artifact.is_some() => {
-                artifact_refs.extend(artifact);
-            }
-            Some("object") if artifact.is_none() => objects = true,
-            Some("turn") if artifact.is_none() => match named {
+            "anchor" => anchor_refs.push(named),
+            "object" => objects = true,
+            "turn" => match named {
                 Py::Str(r) if !r.is_empty() => cited.push(r),
                 _ => return fwd("a Turn reference naming nothing"),
             },
-            _ => return fwd("a part other than text, an anchor, a held artifact or a Turn"),
+            _ => {}
         }
     }
     let Some(last) = parts.len().checked_sub(1) else {
@@ -2300,7 +2299,7 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
             &w.wrote,
             Vec::new(),
             !artifact_refs.is_empty(),
-            !anchor_refs.is_empty() || !cited.is_empty() || objects,
+            true,
         )?
     };
     let mut said_detail = pyjson::dict([

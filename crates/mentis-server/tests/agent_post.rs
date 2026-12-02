@@ -573,7 +573,7 @@ fn note(conversation: &str, author: &str, op: &str, extra: Value) -> Value {
 /// question asked under work.
 fn recorded(ids: &Value, out: &mut Vec<(Value, Value)>) {
     let s = |k: &str| ids[k].as_str().unwrap().to_owned();
-    let (owner, c1, c4, c5) = (s("owner"), s("c1"), s("c4"), s("c5"));
+    let (owner, c1, c4) = (s("owner"), s("c1"), s("c4"));
     let referred = json!([
         {"type": "text", "text": "see "},
         {"type": "topic", "ref": s("t1"), "text": "#Caching"},
@@ -771,7 +771,7 @@ fn ask_mentis(conversation: &str, author: &str, op: &str, extra: Value) -> Value
 /// replies that hand nothing on, and refusals.
 fn unaddressed(ids: &Value, out: &mut Vec<(Value, Value)>) {
     let s = |k: &str| ids[k].as_str().unwrap().to_owned();
-    let (owner, c1, c4, c5) = (s("owner"), s("c1"), s("c4"), s("c5"));
+    let (owner, c1, c4) = (s("owner"), s("c1"), s("c4"));
     let task = json!({"mode": "task", "workspaces": [s("workspace")]});
     let steps = [
         ("a1", &c1, &owner, json!({})),

@@ -1326,6 +1326,27 @@ fn steps(ids: &Value) -> Vec<Value> {
     step(&pc("mp5"), "respond", mp("mp5", json!([tp("Done."), tp("Should I merge it now?")])));
     step(&pc("mp6"), "respond", mp("mp6", json!([tp("```mermaid\nnot a diagram\n```"),
         tp(written)])));
+    // Non-text content part kinds (`topic`, `conversation`, `acquired`, non-`adm-` `file`, and
+    // `text` carrying `ref`): stored natively, with `adm-` reachability checked on any part kind.
+    let files = ids["files"].as_array().unwrap().clone();
+    step(&pc("mp7"), "respond", mp("mp7", json!([
+        tp("See "),
+        {"type": "topic", "ref": s("t1"), "text": "#Caching"},
+        {"type": "conversation", "ref": c1, "text": "@Main"},
+        {"type": "file", "name": "notes.txt"},
+        {"type": "text", "text": " done.", "ref": null}
+    ])));
+    step(&pc("mp8"), "respond", mp("mp8", json!([
+        tp("From source "),
+        {"type": "acquired", "ref": files[1], "text": "notes.md"}
+    ])));
+    step(&pc("mp9"), "respond", mp("mp9", json!([
+        tp("Unreachable source "),
+        {"type": "acquired", "ref": "adm-000000000000", "text": "missing"}
+    ])));
+    step(&pc("mp10"), "respond", mp("mp10", json!([
+        {"type": "text", "text": "Unreachable on text", "ref": "adm-000000000000"}
+    ])));
     // AN ANCHORED ANSWER (`anchors.check_parts`): one anchor part naming a passage of the
     // request's own Turn, with words or alone, claimed in its last text part or by `fulfils`;
     // refused for an anchor in another Turn, two anchor parts, and an anchor the record lacks.
