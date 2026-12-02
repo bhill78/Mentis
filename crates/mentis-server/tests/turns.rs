@@ -131,9 +131,13 @@ fn rdw(work: &str, key: &str) -> Value {
 /// Each step: the grant, the op and its arguments, and the ids its writes take in order.
 fn steps(ids: &Value) -> Vec<Value> {
     let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let cite = |file: usize, prefix: usize, range: &str| {
+        format!("{}@{}[{range}]", ids["files"][file].as_str().unwrap(),
+                &ids["file_digests"][file].as_str().unwrap()[..prefix])
+    };
     let c1 = s("c1");
     let plain = grant(&s("coach"), "E-plain", Some(&s("plain")), &c1);
-    let deep = grant(&s("coach"), "E-deep", Some(&s("deep")), &c1);
+    let deep =grant(&s("coach"), "E-deep", Some(&s("deep")), &c1);
     let found = grant(&s("builder"), "E-found", Some(&s("finding")), &c1);
     let free = grant(&s("coach"), "E-free", Some(&s("free")), &c1);
     let widened = grant(&s("coach"), "E-wide", Some(&s("widened")), &c1);
@@ -614,6 +618,19 @@ fn steps(ids: &Value) -> Vec<Value> {
         (&organising, json!({"kind": "workflow", "body": {"name": "w", "text": "x", "activities": [{"key": "a", "what": "w", "disciplines": [s("workflow")]}]}, "op_key": "ref26"})),
         (&organising, json!({"kind": "workflow", "body": {"name": "w", "text": "x", "activities": [{"key": "a", "what": "w", "disciplines": ["ent-ffffffffffff"]}]}, "op_key": "ref27"})),
         (&organising, json!({"kind": "workflow", "body": {"name": "w", "text": "x", "activities": [{"key": "a", "what": "w", "who": {"persona": s("persona"), "role": "r"}, "default_tier": "coding", "coordinates": true}]}, "op_key": "ref28"})),
+        // Byte-range citations of held files (`basis_reference`): the png is 12 bytes, the note 8,
+        // the third file's bytes are gone.
+        (&organising, json!({"kind": "lesson", "body": {"text": "x"}, "basis": [cite(0, 12, "0:5")], "op_key": "cite1"})),
+        (&organising, json!({"kind": "lesson", "body": {"text": "x"}, "basis": [cite(0, 64, "0:12")], "op_key": "cite2"})),
+        (&organising, json!({"kind": "lesson", "body": {"text": "x"}, "basis": [cite(0, 12, "0:13")], "op_key": "cite3"})),
+        (&organising, json!({"kind": "lesson", "body": {"text": "x"}, "basis": [cite(0, 12, "3:3")], "op_key": "cite4"})),
+        (&organising, json!({"kind": "lesson", "body": {"text": "x"}, "basis": [cite(0, 12, "5:2")], "op_key": "cite5"})),
+        (&organising, json!({"kind": "lesson", "body": {"text": "x"}, "basis": [format!("{}@aaaaaaaaaaaa[0:1]", ids["files"][0].as_str().unwrap())], "op_key": "cite6"})),
+        (&organising, json!({"kind": "lesson", "body": {"text": "x"}, "basis": [cite(2, 12, "0:1")], "op_key": "cite7"})),
+        (&organising, json!({"kind": "lesson", "body": {"text": "x"}, "basis": [cite(1, 12, "0:8")], "op_key": "cite8"})),
+        (&organising, json!({"kind": "lesson", "body": {"text": "x"}, "basis": [cite(0, 12, "0:5"), cite(0, 12, "5:12"), ids["files"][1].clone(), lesson.clone()], "op_key": "cite9"})),
+        (&organising, json!({"kind": "lesson", "body": {"text": "x"}, "basis": [cite(0, 12, "0:5"), cite(0, 12, "0:99")], "op_key": "cite10"})),
+        (&organising, json!({"kind": "lesson", "body": {"text": "x"}, "basis": [cite(0, 12, "0:5"), cite(0, 12, "0:5")], "op_key": "cite11"})),
         (&organising, json!({"of": "ent-ffffffffffff", "body": {"text": "n"}, "because": "x", "op_key": "ird1"})),
         (&organising, json!({"of": lesson, "body": {"text": "n"}, "because": " ", "op_key": "ird2"})),
         (&organising, json!({"of": lesson, "body": {}, "because": "x", "op_key": "ird3"})),
