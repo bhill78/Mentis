@@ -205,7 +205,8 @@ fn steps(ids: &Value) -> Vec<Value> {
     let (p1, p_linked, p_del, p_reply) = (s("p1"), s("p_linked"), s("p_del"), s("p_reply"));
     let p_trash = s("p_trash");
     let (c_mag, p_mag, p_mag_c) = (s("c_mag"), s("p_mag"), s("p_mag_c"));
-    let (p_man, p_man_edit) = (s("p_man"), s("p_man_edit"));
+    // (`p_man_edit`, an edited managed Turn, still forwards `authored-revision-changed`: m3rest.)
+    let p_man = s("p_man");
 
     // Pinned IDs that will be minted by steps and referenced by subsequent steps:
     let r1_id = "ent-cmd000010002"; // reaction 1 on p1 (anchor is ent-cmd000010000)
@@ -731,12 +732,6 @@ fn steps(ids: &Value) -> Vec<Value> {
             "managed-address-not-owner",
             format!("/fluid/api/posts/{p_man}/address"),
             json!({"by": coach, "participant": coach, "action": "ask-participant", "op": "man-op-2"}),
-            json!({}),
-        ),
-        (
-            "managed-address-edited",
-            format!("/fluid/api/posts/{p_man_edit}/address"),
-            json!({"by": owner, "participant": coach, "action": "ask-participant", "op": "man-op-3"}),
             json!({}),
         ),
         (
