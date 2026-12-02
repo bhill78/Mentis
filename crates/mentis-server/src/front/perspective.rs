@@ -441,13 +441,13 @@ fn operation(
             topic(tx, conversation, mid, topic_id)?;
             match other {
                 Asked::Prepare => super::perspective_grounded::prepare(
-                    tx, root, at, actor, conversation, mid, topic_id, body),
+                    tx, root, at, actor, conversation, mid, topic_id, body, objects),
                 Asked::Bind => super::perspective_grounded::bind(
                     tx, root, at, actor, conversation, mid, topic_id, body),
                 Asked::Reconcile => super::perspective_grounded::reconcile(
                     tx, root, at, actor, conversation, mid, topic_id, body, live_grant, objects),
                 Asked::Finalize => super::perspective_grounded::finalize(
-                    tx, root, at, actor, conversation, mid, topic_id, body, live_grant),
+                    tx, root, at, actor, conversation, mid, topic_id, body, live_grant, objects),
                 Asked::Answer => super::perspective_grounded::direct_answer(
                     tx, root, at, actor, conversation, mid, topic_id, body),
                 Asked::Question => {
@@ -642,8 +642,8 @@ pub async fn post(
         buffer.drain(..length); *still_unread = false;
         return response(422, serde_json::json!({"refused": true, "code": "conversation-required", "error": "Open the Magnet's own Conversation before creating a Perspective"}), client_closes);
     };
-    let mut run = None;
     let live_grant = if matches!(asked, Asked::Reconcile | Asked::Finalize) {
+        let mut run = None;
         if let Ok(mut scope) = shared.context.record.read_scope(ReadClass::Foreground) {
             if let Some(execution) = body.get("execution").and_then(Json::as_str) {
                 let _ = scope.query(super::perspective_grounded::START_FOR_EXECUTION,
@@ -681,28 +681,6 @@ pub async fn post(
             })
         })
     } else { None };
-    // What the engine says of the object references on the asking Turns of the request the
-    // reconciled run carries and of its lineage, read before the job (never inside it), so its
-    // available reach can follow them as the artifact door's does; unread, they forward.
-    let objects = match (&asked, run) {
-        (Asked::Reconcile, Some(run)) => {
-            let context = shared.context.clone();
-            let root = shared.mirror.brain().to_path_buf();
-            tokio::task::spawn_blocking(move || {
-                let engine = crate::objectref::Engine {
-                    window: &context.window,
-                    record: &*context.record,
-                    class: ReadClass::Foreground,
-                };
-                let request = crate::objectref::request_of_run(&engine, &root, &run).ok()??;
-                crate::objectref::read_reach(&engine, &root, &request).ok()
-            })
-            .await
-            .ok()
-            .flatten()
-        }
-        _ => None,
-    };
     let Some(writer) = shared.writer() else { return Ended::NotOwned; };
     let request = serde_json::json!({"route": "magnet-perspective", "magnet": mid,
         "perspective": topic_id, "verb": match &asked {
@@ -720,44 +698,77 @@ pub async fn post(
     let op = format!("perspective:{}", body.get("op").and_then(Json::as_str).unwrap());
     let root = shared.mirror.brain().to_path_buf();
     let at = now();
-    let defer_drain = matches!(asked, Asked::Reconcile | Asked::Finalize | Asked::Answer);
+    // Every verb that can still leave the job to Python (a reconcile, also inside a prepare's
+    // reuse check and a finalize) keeps its body unread until it is answered here.
+    let defer_drain = matches!(asked,
+        Asked::Prepare | Asked::Reconcile | Asked::Finalize | Asked::Answer);
     if !defer_drain { buffer.drain(..length); *still_unread = false; }
-    let result = writer.run(move |tx| {
-        let actor = one_text(tx, OWNER, &[])?.ok_or_else(|| WriteError::Refused { detail: "this record names no owner".into() })?;
-        if one_text(tx, NODE_KIND, &[Param::Text(&conversation)])?.as_deref() != Some("conversation") {
-            return Err(WriteError::Refused { detail: "Open the Magnet's own Conversation before creating a Perspective".into() });
-        }
-        let mut prior = None;
-        tx.query(PRIOR_KEY, &[Param::Text(&actor), Param::Text(&op)], &mut |row| {
-            let id = text_col(row, 0).unwrap_or_default();
-            let detail = text_col(row, 1).and_then(|raw| serde_json::from_str::<Json>(&raw).ok()).unwrap_or(Json::Null);
-            prior = Some((id, detail)); Ok(Flow::Stop)
-        })?;
-        if let Some((first, detail)) = prior {
-            if detail.get("digest").and_then(Json::as_str) != Some(&wanted) {
-                return Err(WriteError::Refused { detail: format!("this operation key was already used for a different request; nothing was written. A new occurrence uses a new key ({first})") });
+    // A reconcile whose request (or a request it was handed down from) has an asking Turn that
+    // references an object names that request: the engine reads its object addresses here,
+    // outside any job, as the artifact door does, and the job runs again with them. Nothing of a
+    // job that asked is written. Asked twice for one request, it is Python's to answer.
+    let mut objects: Option<crate::objectref::Readings> = None;
+    let mut read_for: Vec<String> = Vec::new();
+    let result = loop {
+        let (conversation, mid, topic_id, asked, body, live_grant, op, wanted, root, objects_now) = (
+            conversation.clone(), mid.clone(), topic_id.clone(), asked.clone(), body.clone(),
+            live_grant.clone(), op.clone(), wanted.clone(), root.clone(), objects.clone());
+        let result = writer.run(move |tx| {
+            let actor = one_text(tx, OWNER, &[])?.ok_or_else(|| WriteError::Refused { detail: "this record names no owner".into() })?;
+            if one_text(tx, NODE_KIND, &[Param::Text(&conversation)])?.as_deref() != Some("conversation") {
+                return Err(WriteError::Refused { detail: "Open the Magnet's own Conversation before creating a Perspective".into() });
             }
-            let mut replay = detail.get("result").and_then(Json::as_object).cloned().unwrap_or_default();
-            replay.insert("replayed".into(), Json::Bool(true));
-            return Ok(Json::Object(replay));
-        }
-        if let Asked::Create { parent: Some(parent) } = &asked { topic(tx, &conversation, &mid, parent)?; }
-        let mut out = operation(tx, &root, at, &actor, &conversation, &mid,
-            topic_id.as_deref(), &asked, &body, live_grant.as_ref(), objects.as_ref())?;
-        out.as_object_mut().unwrap().insert("brain".into(), body.get("brain").cloned().unwrap());
-        let about = out.as_object().unwrap().values().filter_map(|value| value.as_str())
-            .filter(|value| value.starts_with("ent-")).take(8).map(Py::str).collect();
-        tx.append_act(&ActRecord {
-            id: super::door::new_id("opr"), at, actor, act: KEYED.into(),
-            about: Some(Py::List(about)), detail: Some(pyjson::dict([
-                ("op", Py::str(&op)), ("digest", Py::str(&wanted)),
-                ("result", json_py(&out).map_err(|detail| WriteError::Unsure { detail })?),
-            ])), ..ActRecord::default()
-        })?;
-        Ok(out)
-    });
+            let mut prior = None;
+            tx.query(PRIOR_KEY, &[Param::Text(&actor), Param::Text(&op)], &mut |row| {
+                let id = text_col(row, 0).unwrap_or_default();
+                let detail = text_col(row, 1).and_then(|raw| serde_json::from_str::<Json>(&raw).ok()).unwrap_or(Json::Null);
+                prior = Some((id, detail)); Ok(Flow::Stop)
+            })?;
+            if let Some((first, detail)) = prior {
+                if detail.get("digest").and_then(Json::as_str) != Some(&wanted) {
+                    return Err(WriteError::Refused { detail: format!("this operation key was already used for a different request; nothing was written. A new occurrence uses a new key ({first})") });
+                }
+                let mut replay = detail.get("result").and_then(Json::as_object).cloned().unwrap_or_default();
+                replay.insert("replayed".into(), Json::Bool(true));
+                return Ok(Json::Object(replay));
+            }
+            if let Asked::Create { parent: Some(parent) } = &asked { topic(tx, &conversation, &mid, parent)?; }
+            let mut out = operation(tx, &root, at, &actor, &conversation, &mid,
+                topic_id.as_deref(), &asked, &body, live_grant.as_ref(), objects_now.as_ref())?;
+            out.as_object_mut().unwrap().insert("brain".into(), body.get("brain").cloned().unwrap());
+            let about = out.as_object().unwrap().values().filter_map(|value| value.as_str())
+                .filter(|value| value.starts_with("ent-")).take(8).map(Py::str).collect();
+            tx.append_act(&ActRecord {
+                id: super::door::new_id("opr"), at, actor, act: KEYED.into(),
+                about: Some(Py::List(about)), detail: Some(pyjson::dict([
+                    ("op", Py::str(&op)), ("digest", Py::str(&wanted)),
+                    ("result", json_py(&out).map_err(|detail| WriteError::Unsure { detail })?),
+                ])), ..ActRecord::default()
+            })?;
+            Ok(out)
+        });
+        let Err(WriteError::Unsure { detail }) = &result else { break result; };
+        let Some(request) = detail.strip_prefix(super::perspective_grounded::OBJECTS_FOR)
+            .filter(|request| !read_for.iter().any(|done| done == request)).map(str::to_owned)
+        else { break result; };
+        let context = shared.context.clone();
+        let brain_root = shared.mirror.brain().to_path_buf();
+        let read = tokio::task::spawn_blocking({
+            let request = request.clone();
+            move || {
+                let engine = crate::objectref::Engine {
+                    window: &context.window, record: &*context.record, class: ReadClass::Foreground,
+                };
+                crate::objectref::read_reach(&engine, &brain_root, &request)
+            }
+        }).await;
+        let Ok(Ok(found)) = read else { break result; };
+        objects.get_or_insert_with(Default::default).extend(found);
+        read_for.push(request);
+    };
     match result {
-        Err(WriteError::Unsure { detail }) if detail == super::perspective_grounded::NOT_OWNED => Ended::NotOwned,
+        Err(WriteError::Unsure { detail }) if detail == super::perspective_grounded::NOT_OWNED
+            || detail.starts_with(super::perspective_grounded::OBJECTS_FOR) => Ended::NotOwned,
         Ok(value) => {
             if defer_drain { buffer.drain(..length); *still_unread = false; }
             response(200, value, client_closes)
