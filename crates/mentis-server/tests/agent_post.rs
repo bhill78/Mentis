@@ -450,6 +450,10 @@ fn choices(ids: &Value, out: &mut Vec<(Value, Value)>) {
         ("c21", owner.clone(), on("bare_post", json!({"expectation": "opr-000000000000"}))),
         ("c22", owner.clone(), on("bare_post", json!("yes"))),
         ("c23", owner.clone(), on("single2_post", pick("bare", 0))),
+        // The last answer closing a form under managed work that may not be carried: 400
+        // `Refused`, nothing written, so asked again it is answered the same.
+        ("c25", owner.clone(), on("managed_post", pick("managed_q0", 0))),
+        ("c25", owner.clone(), on("managed_post", pick("managed_q0", 0))),
     ];
     for (op, author, extra) in steps {
         out.push((note(&c1, &author, op, extra), json!({})));
