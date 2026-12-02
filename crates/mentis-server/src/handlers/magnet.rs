@@ -97,6 +97,14 @@ fn answer(context: &Context, ask: &Ask) -> Reply {
         }
     };
 
+    // `mentis.magnet.read`'s own check, the one native check: a file Python calls Unreadable (or
+    // only Python can read) is Python's to answer, never read here by a looser one.
+    if !matches!(
+        crate::magnet_scope::read_definition(context.window.root(), id),
+        crate::magnet_scope::Definition::Config(_)
+    ) {
+        return Reply::NotOwned;
+    }
     let mode = match query.first("mode").unwrap_or("summary") {
         "summary" => MagnetMode::Summary,
         "page" => {

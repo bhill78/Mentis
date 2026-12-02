@@ -212,9 +212,17 @@ fn home(context: &Context, scope: &mut dyn ReadScope, mid: &str) -> Result<Strin
         return Err(refused("invalid-magnet", "that is not a Magnet id"));
     }
     let path = context.window.root().join("presentation").join("magnets").join(format!("{mid}.json"));
-    let raw = std::fs::read(&path).map_err(|_| refused("missing-magnet", "this Magnet has no definition"))?;
-    let definition: Json = serde_json::from_slice(&raw)
-        .map_err(|_| refused("missing-magnet", "this Magnet has no definition"))?;
+    let _ = path;
+    // `mentis.magnet.read`, the one native check: no definition is `missing-magnet`; one Python
+    // calls Unreadable (or only it can read) is Python's to answer.
+    let definition: Json = match crate::magnet_scope::read_definition(context.window.root(), mid) {
+        crate::magnet_scope::Definition::Config(config) => serde_json::from_str(&config.dumps())
+            .map_err(|_| Reply::NotOwned)?,
+        crate::magnet_scope::Definition::Missing => {
+            return Err(refused("missing-magnet", "this Magnet has no definition"));
+        }
+        _ => return Err(Reply::NotOwned),
+    };
     let conversation = definition.get("conversation").and_then(Json::as_str)
         .ok_or_else(|| refused("conversation-required", "Open the Magnet's own Conversation before creating a Perspective"))?;
     let kind = one_text(scope, NODE_KIND, &[Param::Text(conversation)])

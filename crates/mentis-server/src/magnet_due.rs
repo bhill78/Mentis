@@ -124,10 +124,10 @@ pub fn scheduled(root: &Path) -> Vec<Scheduled> {
             if !magnet_id(&magnet) {
                 return None;
             }
-            let raw = std::fs::read_to_string(path).ok()?;
-            MagnetDefinition::parse(&magnet, &raw).ok()?;
-            let mut config: Json = serde_json::from_str(&raw).ok()?;
-            config.as_object_mut()?.remove("schema_version");
+            // `mentis.magnet.read`: what Python calls Unreadable (or only Python can read) is
+            // not scheduled.
+            let _ = path;
+            let config = crate::magnet_scope::config_json(root, &magnet)?;
             (config.get("collection")?.get("mode")?.as_str()? == "scheduled")
                 .then_some(Scheduled { magnet, config })
         })

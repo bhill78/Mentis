@@ -627,9 +627,15 @@ pub async fn post(
         buffer.drain(..length); *still_unread = false;
         return response(422, serde_json::json!({"refused": true, "code": "wrong-brain", "error": "this intent belongs to another Brain instance"}), client_closes);
     }
-    let definition: Json = match definition_bytes(shared.mirror.brain(), &mid)
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok()) {
-        Some(value) => value, None => { buffer.drain(..length); *still_unread = false; return response(422, serde_json::json!({"refused": true, "code": "missing-magnet", "error": "this Magnet has no definition"}), client_closes); }
+    // `mentis.magnet.read`, the one native check of a definition: one Python calls Unreadable (or
+    // only it can read) is Python's to answer, with the body still unread.
+    let definition: Json = match crate::magnet_scope::read_definition(shared.mirror.brain(), &mid) {
+        crate::magnet_scope::Definition::Config(config) => match serde_json::from_str(&config.dumps()) {
+            Ok(value) => value,
+            Err(_) => return Ended::NotOwned,
+        },
+        crate::magnet_scope::Definition::Missing => { buffer.drain(..length); *still_unread = false; return response(422, serde_json::json!({"refused": true, "code": "missing-magnet", "error": "this Magnet has no definition"}), client_closes); }
+        _ => return Ended::NotOwned,
     };
     let Some(conversation) = definition.get("conversation").and_then(Json::as_str).map(str::to_owned) else {
         buffer.drain(..length); *still_unread = false;
