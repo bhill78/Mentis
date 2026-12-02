@@ -5,8 +5,8 @@
 //! **Git.** Work that recorded commits in a repository (`worktree-committed` under a
 //! `worktree-provisioned`) reads branch tips and containment from git: here from the repository's
 //! own files ([`crate::git_read`]), with git's answers and git's words for what it cannot say.
-//! What that reader leaves to git, and a stage that needs the commit this server runs where that
-//! isn't known here ([`StageGit::deployed`]), forwards (`Stop::Forward`).
+//! Only a stage that needs the commit this server runs where that isn't known here
+//! ([`StageGit::deployed`]) forwards (`Stop::Forward`).
 //!
 //! `is_review` and `verdict_of` are Python's `re` patterns matched by hand, `re`'s Unicode `\w`,
 //! `\s` and case folding for ASCII letters (the patterns are ASCII); `tests/work_stage_text.rs`
@@ -51,12 +51,11 @@ fn commit_of(a: &Act) -> R<String> {
     }
 }
 
-/// Git's answer, or git's words for what it can't say; what this reader leaves to git forwards.
-fn asked<T>(got: Answer<T>) -> R<Result<T, String>> {
+/// Git's answer, or git's words for what it can't say.
+fn asked<T>(got: Answer<T>) -> Result<T, String> {
     match got {
-        Answer::Is(v) => Ok(Ok(v)),
-        Answer::Why(w) => Ok(Err(w)),
-        Answer::Unsure(_) => fwd("a question of git this reader leaves to git"),
+        Answer::Is(v) => Ok(v),
+        Answer::Why(w) => Err(w),
     }
 }
 
@@ -667,7 +666,7 @@ fn produced(p: ProducedIn<'_>, sg: &mut StageGit) -> R<Py> {
                 continue;
             }
             let sha = commit_of(c)?;
-            match asked(sg.git.contains(&repo, &t, &sha))? {
+            match asked(sg.git.contains(&repo, &t, &sha)) {
                 Ok(true) => {}
                 Ok(false) => kept.push(c),
                 Err(why) => {
@@ -690,7 +689,7 @@ fn produced(p: ProducedIn<'_>, sg: &mut StageGit) -> R<Py> {
                 if o == sha {
                     continue;
                 }
-                match asked(sg.git.contains(&repo, o, sha))? {
+                match asked(sg.git.contains(&repo, o, sha)) {
                     Ok(true) => {
                         held = true;
                         break;
@@ -732,14 +731,14 @@ fn produced(p: ProducedIn<'_>, sg: &mut StageGit) -> R<Py> {
         }
     }
     let target = target.unwrap_or_else(|| "main".to_owned());
-    let tip = match asked(sg.git.tip(&repo, &target))? {
+    let tip = match asked(sg.git.tip(&repo, &target)) {
         Ok(tip) => tip,
         Err(why) => return say(format!("git could not say where {target} is: {why}")),
     };
     let mut in_target: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
     for c in &every_tip {
         let t = commit_of(c)?;
-        match asked(sg.git.contains(&repo, &tip, &t))? {
+        match asked(sg.git.contains(&repo, &tip, &t)) {
             Ok(b) => {
                 in_target.insert(t, b);
             }
@@ -804,7 +803,7 @@ fn produced(p: ProducedIn<'_>, sg: &mut StageGit) -> R<Py> {
     let mut deployed = None;
     if let Some(d) = dep.as_deref().filter(|d| !d.is_empty()) {
         for t in &tips {
-            let got = match asked(sg.git.contains(&repo, d, t))? {
+            let got = match asked(sg.git.contains(&repo, d, t)) {
                 Ok(b) => b,
                 Err(why) => {
                     let low = why.to_lowercase();
@@ -842,7 +841,7 @@ fn produced(p: ProducedIn<'_>, sg: &mut StageGit) -> R<Py> {
                 return Ok(ri >= ci);
             }
         }
-        Ok(asked(git.contains(&repo, &r, c))?.unwrap_or(false))
+        Ok(asked(git.contains(&repo, &r, c)).unwrap_or(false))
     };
     let passes: Vec<&Review> = reviews
         .iter()
