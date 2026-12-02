@@ -483,54 +483,10 @@ fn write_str(units: &[u16], out: &mut String, ascii: bool) {
     out.push('"');
 }
 
-/// `float.__repr__`: the shortest digits that round-trip, fixed between 1e-4 and 1e16.
+/// `float.__repr__`: the shortest digits that round-trip, fixed between 1e-4 and 1e16
+/// (round half to even on exact midpoints, via [`mentis_record::python_float`]).
 pub fn float_repr(f: f64) -> String {
-    if f.is_nan() {
-        return "NaN".into();
-    }
-    if f.is_infinite() {
-        return if f > 0.0 { "Infinity" } else { "-Infinity" }.into();
-    }
-    if f == 0.0 {
-        return if f.is_sign_negative() { "-0.0" } else { "0.0" }.into();
-    }
-    let sci = format!("{:e}", f);
-    let (mantissa, exp) = sci.split_once('e').expect("{:e} always has an exponent");
-    let exp: i32 = exp.parse().expect("an exponent is an integer");
-    let (sign, mantissa) = match mantissa.strip_prefix('-') {
-        Some(m) => ("-", m),
-        None => ("", mantissa),
-    };
-    let digits: String = mantissa.chars().filter(|c| *c != '.').collect();
-    let mut out = String::from(sign);
-    if (-4..16).contains(&exp) {
-        let point = exp + 1;
-        if point <= 0 {
-            out.push_str("0.");
-            for _ in 0..(-point) {
-                out.push('0');
-            }
-            out.push_str(&digits);
-        } else if point as usize >= digits.len() {
-            out.push_str(&digits);
-            for _ in 0..(point as usize - digits.len()) {
-                out.push('0');
-            }
-            out.push_str(".0");
-        } else {
-            out.push_str(&digits[..point as usize]);
-            out.push('.');
-            out.push_str(&digits[point as usize..]);
-        }
-    } else {
-        out.push_str(&digits[..1]);
-        if digits.len() > 1 {
-            out.push('.');
-            out.push_str(&digits[1..]);
-        }
-        let _ = write!(out, "e{}{:02}", if exp < 0 { '-' } else { '+' }, exp.abs());
-    }
-    out
+    mentis_record::pyjson::float_repr(f)
 }
 
 // -- repr / str ---------------------------------------------------------------------------------------
@@ -628,8 +584,11 @@ mod tests {
     use super::*;
 
     #[test]
+    #[allow(clippy::excessive_precision)]
     fn floats_spell_as_python() {
         for (f, want) in [
+            (0.0, "0.0"),
+            (-0.0, "-0.0"),
             (1.0, "1.0"),
             (0.1, "0.1"),
             (1e16, "1e+16"),
@@ -640,9 +599,26 @@ mod tests {
             (123456789.125, "123456789.125"),
             (1.7976931348623157e308, "1.7976931348623157e+308"),
             (1764340000.123456, "1764340000.123456"),
+            // Exact binary midpoints: Python rounds half to even, not half up.
+            (1796212627.14453125, "1796212627.1445312"),
+            (-1796212627.14453125, "-1796212627.1445312"),
+            (810299654.76953125, "810299654.7695312"),
+            (-810299654.76953125, "-810299654.7695312"),
         ] {
             assert_eq!(float_repr(f), want, "{f}");
         }
+        assert_eq!(float_repr(f64::NAN), "NaN");
+        assert_eq!(float_repr(f64::INFINITY), "Infinity");
+        assert_eq!(float_repr(f64::NEG_INFINITY), "-Infinity");
+        assert_eq!(dumps(&V::Float(1796212627.14453125)), "1796212627.1445312");
+        assert_eq!(
+            py_repr(&V::Float(1796212627.14453125)),
+            "1796212627.1445312"
+        );
+        assert_eq!(
+            dumps(&loads("1796212627.14453125").unwrap()),
+            "1796212627.1445312"
+        );
     }
 
     #[test]
