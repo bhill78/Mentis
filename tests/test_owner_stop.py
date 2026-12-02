@@ -107,7 +107,8 @@ def test_a_child_that_ends_after_the_stop_does_not_resume_its_carrier(
                     return_to_me=True)
     # The child runs and ends; its end is handled only after the stop lands.
     ends = []
-    monkeypatch.setattr(D, "resume_if_ready", lambda st, exp: ends.append(exp) or [])
+    monkeypatch.setattr(D, "resume_if_ready",
+                        lambda st, exp, **_: ends.append(exp) or [])
     _dispatch(world, out["dispatch"], out["expectation"], h["cid"], out["turn"])
     assert _acts(world, out["expectation"], "execution-started")
     monkeypatch.undo()
