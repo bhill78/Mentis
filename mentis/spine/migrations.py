@@ -1072,28 +1072,33 @@ _GRAM_TEXT_ONE_LINE = " ".join(_GRAM_TEXT.split())
 _GRAM_TITLE_ONE_LINE = " ".join(_GRAM_TITLE.split())
 _GRAM_ERASED = ("CASE WHEN json_extract(NEW.body, '$.erased') IS NOT NULL "
                 "THEN '' ELSE {} END")
-_GRAM_TRIGGERS = (
-    "CREATE TRIGGER entry_gram_insert AFTER INSERT ON entry WHEN NEW.family = "
-    "'entry' AND NEW.def_name IN " + _GRAM_KINDS + " BEGIN\n    "
-    + _gram_part("NEW.seq", _GRAM_TITLE_ONE_LINE, 1) + ";\n    "
-    + _gram_part("NEW.seq", _GRAM_TEXT_ONE_LINE, 0) + ";\nEND",
-    "CREATE TRIGGER entry_gram_supersede AFTER INSERT ON entry WHEN "
-    "NEW.link_relation IS NOT NULL AND NEW.link_relation = (" + _GRAM_SUPERSEDES
-    + ") BEGIN\n    DELETE FROM entry_gram WHERE seq = (SELECT seq FROM entry "
-    "WHERE id = NEW.link_to AND family = 'entry' AND def_name IN "
-    + _GRAM_KINDS + ");\n    INSERT OR IGNORE INTO entry_gram(gram, seq, title) "
-    "SELECT g.gram, t.seq, g.title FROM entry t JOIN entry_gram g ON g.seq = "
-    "(SELECT seq FROM entry WHERE id = NEW.link_from) WHERE t.id = "
-    "NEW.link_to AND t.family = 'entry' AND t.def_name IN " + _GRAM_KINDS
-    + ";\nEND",
-    "CREATE TRIGGER entry_gram_erasure AFTER UPDATE OF body ON entry WHEN "
-    "NEW.family = 'entry' AND NEW.def_name IN " + _GRAM_KINDS
-    + " BEGIN\n    DELETE FROM entry_gram WHERE seq = NEW.seq;\n    "
-    + _gram_part("NEW.seq", _GRAM_ERASED.format(_GRAM_TITLE_ONE_LINE), 1)
-    + ";\n    "
-    + _gram_part("NEW.seq", _GRAM_ERASED.format(_GRAM_TEXT_ONE_LINE), 0)
-    + ";\nEND",
-)
+def _gram_triggers(part) -> tuple:
+    """The insert, supersede and erasure triggers, cutting text as `part` does."""
+    return (
+        "CREATE TRIGGER entry_gram_insert AFTER INSERT ON entry WHEN NEW.family = "
+        "'entry' AND NEW.def_name IN " + _GRAM_KINDS + " BEGIN\n    "
+        + part("NEW.seq", _GRAM_TITLE_ONE_LINE, 1) + ";\n    "
+        + part("NEW.seq", _GRAM_TEXT_ONE_LINE, 0) + ";\nEND",
+        "CREATE TRIGGER entry_gram_supersede AFTER INSERT ON entry WHEN "
+        "NEW.link_relation IS NOT NULL AND NEW.link_relation = (" + _GRAM_SUPERSEDES
+        + ") BEGIN\n    DELETE FROM entry_gram WHERE seq = (SELECT seq FROM entry "
+        "WHERE id = NEW.link_to AND family = 'entry' AND def_name IN "
+        + _GRAM_KINDS + ");\n    INSERT OR IGNORE INTO entry_gram(gram, seq, title) "
+        "SELECT g.gram, t.seq, g.title FROM entry t JOIN entry_gram g ON g.seq = "
+        "(SELECT seq FROM entry WHERE id = NEW.link_from) WHERE t.id = "
+        "NEW.link_to AND t.family = 'entry' AND t.def_name IN " + _GRAM_KINDS
+        + ";\nEND",
+        "CREATE TRIGGER entry_gram_erasure AFTER UPDATE OF body ON entry WHEN "
+        "NEW.family = 'entry' AND NEW.def_name IN " + _GRAM_KINDS
+        + " BEGIN\n    DELETE FROM entry_gram WHERE seq = NEW.seq;\n    "
+        + part("NEW.seq", _GRAM_ERASED.format(_GRAM_TITLE_ONE_LINE), 1)
+        + ";\n    "
+        + part("NEW.seq", _GRAM_ERASED.format(_GRAM_TEXT_ONE_LINE), 0)
+        + ";\nEND",
+    )
+
+
+_GRAM_TRIGGERS = _gram_triggers(_gram_part)
 _FIND_GRAMS = _GRAM_TABLES + _GRAM_BACKFILL + _GRAM_TRIGGERS
 
 
@@ -1115,10 +1120,71 @@ FIND_GRAMS = Migration(
                "result changes"),
     apply=_find_grams)
 
+# 0009-find-grams-split. 0008 cut a text into chunks by taking, at every step,
+# what was left of it: each step copied the whole remainder, so one write cost
+# the square of what was written (1 MiB: 55 s; 8 MiB: about an hour). The text
+# is now halved, and the halves halved, until a piece is a chunk: each byte is
+# copied once per halving. The rows are 0008's, so nothing is filled again.
+
+
+def _gram_split_select(seed: str, flag: int) -> str:
+    """`_gram_select`'s rows, at a cost near the text's length. A piece holds
+    the `own` positions whose grams it gives and, where the text goes on, the
+    character after them."""
+    return (
+        "INSERT OR IGNORE INTO entry_gram(gram, seq, title) "
+        "SELECT gram, seq, " + str(flag) + " FROM (WITH RECURSIVE "
+        "c(seq, piece, own) AS (SELECT seq, v, length(v) FROM (" + seed
+        + ") UNION ALL SELECT seq, CASE h.side WHEN 0 THEN "
+        "substr(piece, 1, own / 2 + 1) ELSE substr(piece, own / 2 + 1) END, "
+        "CASE h.side WHEN 0 THEN own / 2 ELSE own - own / 2 END FROM c, "
+        "(SELECT 0 AS side UNION ALL SELECT 1) h WHERE own > "
+        + str(_GRAM_CHUNK) + "), n(i) AS (SELECT 1 UNION ALL SELECT i + 1 "
+        "FROM n WHERE i < " + str(_GRAM_CHUNK) + ") SELECT substr("
+        + _GRAM_LOWER.format(x="substr(c.piece, n.i, k.k)")
+        + ", 1, k.k) AS gram, c.seq AS seq FROM c CROSS JOIN n CROSS JOIN "
+        "(SELECT 1 AS k UNION ALL SELECT 2) k WHERE c.own <= "
+        + str(_GRAM_CHUNK) + " AND n.i <= c.own AND n.i + k.k - 1 <= "
+        "length(c.piece))")
+
+
+def _gram_split_part(seq: str, source: str, flag: int) -> str:
+    return _gram_split_select("SELECT " + seq + " AS seq, " + source + " AS v",
+                              flag)
+
+
+#: what live content says the gram index holds (0008's backfill, cut as above)
+_GRAM_REFERENCE = tuple(
+    _gram_split_select("SELECT f.rowid AS seq, f." + col + " AS v FROM "
+                       "entry_fts_trigram f WHERE f.family = 'entry' AND "
+                       "f.kind IN " + _GRAM_KINDS, flag)
+    for col, flag in (("title", 1), ("text", 0)))
+
+_GRAM_SPLIT = tuple(
+    stmt for name, made in zip(("entry_gram_insert", "entry_gram_erasure"),
+                               _gram_triggers(_gram_split_part)[::2])
+    for stmt in ("DROP TRIGGER " + name, made))
+
+
+def _find_grams_split(ctx: "MigrationContext") -> None:
+    for stmt in _GRAM_SPLIT:
+        ctx.execute(stmt)
+
+
+FIND_GRAMS_SPLIT = Migration(
+    id="0009-find-grams-split", from_version=8, to_version=9,
+    kind="additive", min_reader=2, statements=_GRAM_SPLIT,
+    procedure=("drop and re-create entry_gram_insert and entry_gram_erasure "
+               "under the same names, cutting a text by halves, so a write "
+               "costs about the length of what is written rather than its "
+               "square. The grams they keep are 0008's. No record row, index "
+               "row, rule or search result changes"),
+    apply=_find_grams_split)
+
 #: THE ordered list. One per version, contiguous from 0. There is no other.
 MIGRATIONS: tuple[Migration, ...] = (
     ADOPT, ERASURE, ACT_INDEX, ENTRY_FTS, ENTRY_FTS_PLAN, ENTRY_FTS_UPKEEP,
-    RECALL_INDEX, FIND_GRAMS)
+    RECALL_INDEX, FIND_GRAMS, FIND_GRAMS_SPLIT)
 
 
 def migrations() -> tuple[Migration, ...]:

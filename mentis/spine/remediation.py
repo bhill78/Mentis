@@ -183,7 +183,7 @@ def gram_findings(conn) -> dict:
                  "seq INTEGER NOT NULL, title INTEGER NOT NULL, "
                  "PRIMARY KEY (gram, seq)) WITHOUT ROWID")
     try:
-        for stmt in migrations._GRAM_BACKFILL:
+        for stmt in migrations._GRAM_REFERENCE:
             conn.execute(stmt.replace("INTO entry_gram(",
                                       "INTO temp.entry_gram_reference(", 1))
         one = "SELECT gram, seq, title FROM main.entry_gram"

@@ -5,7 +5,9 @@ entry's, even under a writer that predates the index (it runs the trigger all th
 from __future__ import annotations
 
 import os
+import random
 import sqlite3
+import time
 
 import pytest
 
@@ -101,3 +103,81 @@ def test_a_superseding_version_has_its_predecessors_grams(tmp_path):
         assert "zz" in grams and "qq" not in grams
     finally:
         db.close()
+
+
+def _odd_texts():
+    """Texts whose cutting could go wrong: lengths around the chunk and its multiples, characters of
+    one to four bytes, the two Python lowers to ASCII, NULs, and values that are not text."""
+    r = random.Random(9)
+    alphabet = ["a", "b", " ", "'", "é", "İ", "K", "Σ", "ß", "\U0001F600"] \
+        + [chr(0x100 + i) for i in range(200)]
+    lengths = [0, 1, 2, 3, 126, 127, 128, 129, 130, 254, 255, 256, 257, 258, 383, 384, 385,
+               511, 512, 513, 1000, 4096, 4097]
+    for length in lengths:
+        for letters in (alphabet, alphabet[:2], alphabet[3:10]):
+            yield "".join(r.choice(letters) for _ in range(length))
+        # every position's pair is its own: a pair lost at any cut shows
+        yield "".join(chr(0x4E00 + i) for i in range(length))
+    yield from (None, 5, -3, 1.5, "\0", "ab\0cd", "x" * 127 + "\0y" * 200,
+                "q" * 600 + "\0tail" + "r" * 600)
+
+
+def test_a_text_cut_by_halves_has_the_grams_0008_cut_it_into():
+    db = sqlite3.connect(":memory:")
+    for stmt in M._GRAM_TABLES:
+        db.execute(stmt)
+    db.execute("CREATE TABLE said(seq INTEGER PRIMARY KEY, v)")
+    db.executemany("INSERT INTO said(v) VALUES (?)", [(v,) for v in _odd_texts()])
+    rows = []
+    for select in (M._gram_select, M._gram_split_select):
+        db.execute("DELETE FROM entry_gram")
+        db.execute(select("SELECT seq, v FROM said", 0))
+        rows.append(db.execute(
+            "SELECT gram, seq, title FROM entry_gram ORDER BY gram, seq").fetchall())
+    assert len(rows[0]) > 10000
+    assert rows[1] == rows[0]
+
+
+def test_a_brain_upgraded_to_the_split_keeps_its_grams_and_cuts_by_halves(tmp_path):
+    root = str(tmp_path / "brain")
+    with world.at_schema(8):
+        ids = world.build(root)
+        with world.World(root) as w:
+            w.cv.say(ids["kept"], ids["me"], [{"type": "text", "text": "long " + "abcdefg " * 300}])
+    db = _db(root)
+    before = db.execute("SELECT gram, seq, title FROM entry_gram ORDER BY gram, seq").fetchall()
+    db.close()
+    assert M.apply(root)["applied"] == ["0009-find-grams-split"]
+    db = _db(root)
+    try:
+        after = db.execute("SELECT gram, seq, title FROM entry_gram ORDER BY gram, seq").fetchall()
+        made = dict(db.execute(
+            "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'entry_gram%'"))
+        assert after == before
+        assert not any(R.gram_findings(db).values())
+    finally:
+        db.close()
+    assert "own / 2" in made["entry_gram_insert"] and "own / 2" in made["entry_gram_erasure"]
+    assert M.verify(root)["ok"]
+    with world.World(root) as w:
+        w.cv.say(ids["kept"], ids["me"], [{"type": "text", "text": "after " + "hijklmn " * 300}])
+        world.delete(w, ids["doomed"]["id"], ids["me"])
+    db = _db(root)
+    try:
+        assert not any(R.gram_findings(db).values())
+    finally:
+        db.close()
+
+
+def test_a_long_turn_costs_about_its_length_to_write(tmp_path):
+    """Eight times the text must not cost the square of that: under 0008's cut a 128 KiB Turn took
+    1 s and a 1 MiB Turn 55 s."""
+    root = str(tmp_path / "brain")
+    ids = world.build(root)
+    spent = []
+    with world.World(root) as w:
+        for size in (1 << 17, 1 << 20):
+            began = time.process_time()
+            w.cv.say(ids["kept"], ids["me"], [{"type": "text", "text": "x" * size}])
+            spent.append(time.process_time() - began)
+    assert spent[1] < 24 * max(spent[0], 0.1), spent
