@@ -202,6 +202,7 @@ class World:
         self.front.wait(20)
         self.log.close()
         self.proxy.srv.shutdown()
+        self.proxy.srv.server_close()
         self.server.shutdown()
         self.server.server_close()
 
