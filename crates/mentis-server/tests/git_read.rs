@@ -406,6 +406,27 @@ fn seeded_edge_repositories_match_git_natively() {
     assert_tip_matches_git(&nongit_s, "main");
     assert_contains_matches_git(&nongit_s, &c3, &[c0.as_str()]);
 
+    // Also test a non-git folder under CARGO_TARGET_TMPDIR (which may live on a separate mount)
+    // and Unix mount-separated directories when present.
+    let target_nongit = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "mentis-git-read-nongit-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&target_nongit).unwrap();
+    let target_nongit_s = target_nongit.to_string_lossy().into_owned();
+    assert_tip_matches_git(&target_nongit_s, "main");
+    assert_contains_matches_git(&target_nongit_s, &c3, &[c0.as_str()]);
+    let _ = std::fs::remove_dir_all(&target_nongit);
+
+    #[cfg(unix)]
+    for mount_dir in ["/", "/tmp", "/dev/shm"] {
+        let p = Path::new(mount_dir);
+        if p.is_dir() && std::fs::read_dir(p).is_ok() {
+            assert_tip_matches_git(mount_dir, "main");
+            assert_contains_matches_git(mount_dir, &c3, &[c0.as_str()]);
+        }
+    }
+
     let plainfile = root.join("plainfile");
     std::fs::write(&plainfile, "not a directory").unwrap();
     let pf_s = plainfile.to_string_lossy().into_owned();

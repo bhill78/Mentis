@@ -207,8 +207,36 @@ fn not_a_dir(repo: &str) -> String {
     }
 }
 
+/// Parse a boolean environment variable the way git's `git_env_bool` / `git_parse_maybe_bool` does.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn parse_git_env_bool(val: &str) -> bool {
+    let v = val.trim();
+    if v.is_empty()
+        || v.eq_ignore_ascii_case("false")
+        || v.eq_ignore_ascii_case("no")
+        || v.eq_ignore_ascii_case("off")
+    {
+        return false;
+    }
+    if v.eq_ignore_ascii_case("true")
+        || v.eq_ignore_ascii_case("yes")
+        || v.eq_ignore_ascii_case("on")
+    {
+        return true;
+    }
+    v.parse::<i64>().is_ok_and(|n| n != 0)
+}
+
+#[cfg(unix)]
+fn discovery_across_filesystem() -> bool {
+    std::env::var("GIT_DISCOVERY_ACROSS_FILESYSTEM")
+        .ok()
+        .is_some_and(|v| parse_git_env_bool(&v))
+}
+
 /// Discover `(own_git_dir, common_git_dir)` as `git -C <repo>` does: checks `<path>/.git`, bare
-/// repository layout, and walks up parent directories.
+/// repository layout, and walks up parent directories (stopping at a filesystem boundary on Unix
+/// unless `GIT_DISCOVERY_ACROSS_FILESYSTEM` is set, matching git's `setup.c`).
 fn open(path: &Path, repo: &str) -> Result<(PathBuf, PathBuf), String> {
     let meta = match std::fs::metadata(path) {
         Ok(m) => m,
@@ -219,6 +247,16 @@ fn open(path: &Path, repo: &str) -> Result<(PathBuf, PathBuf), String> {
         return Err(not_a_dir(repo));
     }
     let mut cur = resolve(path);
+    #[cfg(unix)]
+    let start_dev = {
+        use std::os::unix::fs::MetadataExt;
+        (!discovery_across_filesystem()).then(|| {
+            std::fs::metadata(&cur)
+                .ok()
+                .map(|m| m.dev())
+                .unwrap_or_else(|| meta.dev())
+        })
+    };
     loop {
         let dot = cur.join(".git");
         if dot.is_dir() {
@@ -255,6 +293,18 @@ fn open(path: &Path, repo: &str) -> Result<(PathBuf, PathBuf), String> {
         };
         if parent == cur {
             break;
+        }
+        #[cfg(unix)]
+        if let Some(dev) = start_dev
+            && let Ok(pm) = std::fs::metadata(parent)
+        {
+            use std::os::unix::fs::MetadataExt;
+            if pm.dev() != dev {
+                return Err(format!(
+                    "fatal: not a git repository (or any parent up to mount point {})",
+                    parent.display()
+                ));
+            }
         }
         cur = parent.to_path_buf();
     }
@@ -1122,5 +1172,20 @@ impl Git {
             GitQuestion::Contains { repo, tip, commit } => said(&self.contains(repo, tip, commit)),
         };
         now == asked.said
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_git_env_bool;
+
+    #[test]
+    fn git_env_bool_matches_git_rules() {
+        for falsy in ["", "0", "00", "false", "FALSE", "no", "No", "off", "OFF", "  false  "] {
+            assert!(!parse_git_env_bool(falsy), "expected false for {falsy:?}");
+        }
+        for truthy in ["1", "2", "-1", "true", "TRUE", "yes", "Yes", "on", "ON", " 1 "] {
+            assert!(parse_git_env_bool(truthy), "expected true for {truthy:?}");
+        }
     }
 }
