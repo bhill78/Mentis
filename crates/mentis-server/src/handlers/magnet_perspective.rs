@@ -211,8 +211,6 @@ fn home(context: &Context, scope: &mut dyn ReadScope, mid: &str) -> Result<Strin
     if !magnet_id(mid) {
         return Err(refused("invalid-magnet", "that is not a Magnet id"));
     }
-    let path = context.window.root().join("presentation").join("magnets").join(format!("{mid}.json"));
-    let _ = path;
     // `mentis.magnet.read`, the one native check: no definition is `missing-magnet`; one Python
     // calls Unreadable (or only it can read) is Python's to answer.
     let definition: Json = match crate::magnet_scope::read_definition(context.window.root(), mid) {

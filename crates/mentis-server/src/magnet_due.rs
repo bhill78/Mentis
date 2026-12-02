@@ -7,7 +7,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Mutex;
 
-use mentis_ops::magnet::MagnetDefinition;
 use mentis_record::write::{Txn, WriteError};
 use mentis_record::{Flow, Param, ReadClass, ReadScope, RecordReader};
 use serde_json::Value as Json;
@@ -126,7 +125,6 @@ pub fn scheduled(root: &Path) -> Vec<Scheduled> {
             }
             // `mentis.magnet.read`: what Python calls Unreadable (or only Python can read) is
             // not scheduled.
-            let _ = path;
             let config = crate::magnet_scope::config_json(root, &magnet)?;
             (config.get("collection")?.get("mode")?.as_str()? == "scheduled")
                 .then_some(Scheduled { magnet, config })

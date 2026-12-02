@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use mentis_ops::magnet::{MagnetDefinition, NotADefinition};
+use mentis_ops::magnet::MagnetDefinition;
 use mentis_ops::{OpError, ReadClass};
 use mentis_record::{Flow, Param, ReadScope, Row, Value};
 use serde_json::{Map, Value as Json};
