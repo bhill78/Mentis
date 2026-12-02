@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mentis_record::{
-    BackupKind, Brain, BrainOpener, RecordReader, create_backup, migrate, verify_backup,
+    BackupKind, Brain, BrainOpener, RecordReader, create_backup, migrate, schema_status, verify_backup,
 };
 
 use crate::service::{self, Action};
@@ -96,6 +96,13 @@ pub fn managed_update_with(
             .map_err(|why| Refused(format!("cannot read the Brain before update: {why}")))?
             .corpus_id()
             .to_owned();
+        // A Brain whose schema needs attention is not upgraded (Python's installer: nothing is
+        // repaired by installing). Said before anything is stopped.
+        let schema = schema_status(&brain)
+            .map_err(|why| Refused(format!("cannot read the Brain before update: {why}")))?;
+        if let Some(why) = schema.needs_attention(&brain.display().to_string()) {
+            return Err(Refused(format!("the update is refused and nothing was stopped: {why}")));
+        }
         let backup = brain
             .parent()
             .ok_or_else(|| Refused("the Brain has no data parent".into()))?

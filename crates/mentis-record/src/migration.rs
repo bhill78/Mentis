@@ -50,6 +50,8 @@ pub enum MigrationRefused {
     Restoring { root: String },
     Busy { root: String },
     Unsupported { detail: String },
+    /// The schema needs attention (`inspect.rs`): Python's own words; nothing is upgraded.
+    NeedsAttention { explain: String },
     Failed { detail: String },
 }
 
@@ -63,6 +65,7 @@ impl fmt::Display for MigrationRefused {
                 "the Brain at {root} is already open or under maintenance"
             ),
             Self::Unsupported { detail } => write!(f, "the Brain cannot be migrated: {detail}"),
+            Self::NeedsAttention { explain } => f.write_str(explain),
             Self::Failed { detail } => write!(f, "the Brain migration was rolled back: {detail}"),
         }
     }
@@ -80,10 +83,10 @@ pub fn migrate(root: &Path) -> Result<MigratedBrain, MigrationRefused> {
     let shown = root.display().to_string();
     let db = root.join(CORPUS_DB);
     if !db.is_file() {
-        return Err(MigrationRefused::Missing { root: shown });
+        return Err(MigrationRefused::Missing { root: shown.clone() });
     }
     if root.join(RESTORING).exists() {
-        return Err(MigrationRefused::Restoring { root: shown });
+        return Err(MigrationRefused::Restoring { root: shown.clone() });
     }
     let maintenance = Maintenance::exclusive(root).map_err(|why| match why {
         NotTaken::Exclusive => MigrationRefused::Busy {
@@ -115,9 +118,11 @@ pub fn migrate(root: &Path) -> Result<MigratedBrain, MigrationRefused> {
             ),
         });
     }
-    let user_version: i64 = conn
-        .pragma_query_value(None, "user_version", |row| row.get(0))
-        .map_err(failed)?;
+    let status = crate::inspect::inspect(conn).map_err(failed)?;
+    if let Some(explain) = status.needs_attention(&shown) {
+        return Err(MigrationRefused::NeedsAttention { explain });
+    }
+    let user_version = status.user_version;
     if user_version != MIRROR_BASE + from {
         return Err(MigrationRefused::Unsupported {
             detail: format!(

@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 use crate::lock::NotTaken;
 use crate::open::{RecoveryRead, backup_finalize, backup_read};
 use crate::write::{Writer, WriterConfig};
-use crate::{Brain, BrainOpener, CHAINED_TABLES, CORPUS_DB, ChainVerifier, Chains, LEDGER};
+use crate::{Brain, BrainOpener, CHAINED_TABLES, CORPUS_DB, ChainVerifier, Chains};
 
 const FORMAT: u32 = 1;
 pub(crate) const MANIFEST: &str = "BACKUP.json";
@@ -177,7 +177,8 @@ pub fn create_backup(
     fs::create_dir(&partial).map_err(failed)?;
     let made = (|| {
         let (writer, task) =
-            Writer::open(root, WriterConfig::default()).map_err(|why| failed(why.to_string()))?;
+            Writer::open_for_backup(root, WriterConfig::default())
+                .map_err(|why| failed(why.to_string()))?;
         let corpus_id = writer.corpus_id().to_owned();
         writer
             .backup_to(&partial.join(CORPUS_DB))
@@ -195,14 +196,8 @@ pub fn create_backup(
         let conn = backup_finalize(&copied_db).map_err(failed)?;
         let (referenced, purged) = stored_sets(&conn)?;
         let tables = heads(&conn)?;
-        let min_reader: i64 = conn
-            .query_row("SELECT MAX(min_reader) FROM schema_migration", [], |row| {
-                row.get(0)
-            })
-            .map_err(failed)?;
-        let user_version: i64 = conn
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .map_err(failed)?;
+        // what Python's `_ledger` records of the copy: a Brain that needs attention says so
+        let schema = crate::inspect::inspect(&conn).map_err(failed)?;
         drop(conn);
 
         let mut stored = Vec::new();
@@ -273,8 +268,8 @@ pub fn create_backup(
             "created_at_utc": created.to_string(),
             "code": {"component": "mentis-record", "language": "rust"},
             "ledger": {
-                "state": "open", "version": LEDGER.len(), "min_reader": min_reader,
-                "user_version": user_version
+                "state": schema.state.name(), "version": schema.version,
+                "min_reader": schema.min_reader, "user_version": schema.user_version
             },
             "db_sha256": db_sha256,
             "tables": tables,

@@ -401,8 +401,26 @@ impl<T> Drop for Pending<T> {
 impl Writer {
     /// Opens `root`'s Brain for writing, refusing as a reader is refused (no `corpus.db`, a restore
     /// in progress, `.mentis.lock` held exclusive, a schema ledger this build does not name, a
-    /// deletion the ledger lists and the Brain does not hold), and starts the writer task.
+    /// deletion the ledger lists and the Brain does not hold), or whose schema needs attention
+    /// (`inspect.rs`: Python opens such a Brain read-only), and starts the writer task.
     pub fn open(root: &Path, config: WriterConfig) -> Result<(Writer, WriterTask), WriterRefused> {
+        Self::open_as(root, config, true)
+    }
+
+    /// For the owner's backup alone, which copies a Brain that needs attention as Python's does
+    /// and appends nothing.
+    pub(crate) fn open_for_backup(
+        root: &Path,
+        config: WriterConfig,
+    ) -> Result<(Writer, WriterTask), WriterRefused> {
+        Self::open_as(root, config, false)
+    }
+
+    fn open_as(
+        root: &Path,
+        config: WriterConfig,
+        to_append: bool,
+    ) -> Result<(Writer, WriterTask), WriterRefused> {
         let shown = || root.display().to_string();
         let db = root.join(CORPUS_DB);
         if !db.is_file() {
@@ -432,6 +450,9 @@ impl Writer {
         )
         .map_err(unwritable)?;
         crate::open::check_ledger(&conn).map_err(WriterRefused::Open)?;
+        if to_append {
+            crate::open::refuse_needs_attention(&conn, root).map_err(WriterRefused::Open)?;
+        }
         if crate::open::search_index_unrepaired(&conn).map_err(unwritable)? {
             return Err(WriterRefused::Open(OpenRefused::SearchIndexUnrepaired {
                 root: shown(),
