@@ -2491,13 +2491,16 @@ mod tests {
             })
             .collect();
         for row in fixture["files"].as_array().unwrap() {
-            // `absent`: the read's `b""` (no arrangement embeds a definition to lift: F8).
+            // `absent`: the read's `b""` (no arrangement embeds a definition to lift: F8). The
+            // padded rows (`pad`, `size`) are the bound's, pinned by `prepared`'s first check.
             use base64::Engine as _;
-            let raw = row["file_base64"].as_str().map_or_else(Vec::new, |text| {
-                base64::engine::general_purpose::STANDARD
+            let raw = match row["file_base64"].as_str() {
+                Some(text) => base64::engine::general_purpose::STANDARD
                     .decode(text)
-                    .unwrap()
-            });
+                    .unwrap(),
+                None if row["id"] == "absent" => Vec::new(),
+                None => continue,
+            };
             rows.push((
                 row["id"].as_str().unwrap().to_owned(),
                 raw,
