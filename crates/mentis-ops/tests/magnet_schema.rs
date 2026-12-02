@@ -502,6 +502,10 @@ const UNSURE_OK: &[&str] = &[
     "kind astral",
 ];
 
+/// Cases where Python's `magnet.read` raises `OverflowError` (an int past a float's range in a
+/// number field) and Rust refuses the definition as Unreadable.
+const PYTHON_OVERFLOWS: &[&str] = &["raw int at the limit", "raw int past a float"];
+
 /// Python's words for a case; more than one where they aren't one answer: `PYTHONHASHSEED`
 /// orders a set differently in each process, so a source missing both of `other`'s names is
 /// refused naming either.
@@ -637,6 +641,11 @@ fn raw_cases() -> Vec<(String, String, Vec<u8>)> {
             format!("{{, \"w\": {}}}", nine(5000)),
         ),
         ("raw int at the limit", w(&nine(4300))),
+        ("raw int past a float", w(&nine(400))),
+        (
+            "raw int within a float",
+            w(&format!("1{}", "0".repeat(307))),
+        ),
         ("raw int past the limit", w(&format!("-{}", nine(4301)))),
         ("raw long float", w(&format!("{}.5", nine(5000)))),
         ("raw pair then syntax", r#"{"a": "😀", }"#.to_owned()),
@@ -903,6 +912,18 @@ fn compare(label: &str, mid: &str, raw: &[u8], python: &Json, unsure_ok: bool) -
             assert!(
                 python.contains(words),
                 "{label}: Rust {words:?}, Python {python:?}"
+            );
+        }
+        // A pre-existing Python defect (docs/rust/MAGNET-FOLLOWUPS.md): `_num` takes `float(v)` of
+        // an int past a float's range and raises `OverflowError` out of `magnet.read`, where any
+        // other number out of range is `Unreadable`. Rust refuses it as one: the definition is
+        // unusable either way, and Rust's answer is the clean one.
+        (Err(Schema::Refused(words)), p)
+            if p["raised"] == json!("OverflowError") && PYTHON_OVERFLOWS.contains(&label) =>
+        {
+            println!(
+                "PYTHON RAISES {label}: OverflowError; Rust refuses: {:.120}",
+                words
             );
         }
         (Err(Schema::Unsure(why)), _) => {
