@@ -418,6 +418,7 @@ fn record_material_as(
             && names.iter().any(|field| field.as_str() == Some("attempted")));
     let mut context = Vec::new();
     let mut outcome_unnamed = false;
+    let mut ungrounded: Option<(String, String)> = None;
     if contextual {
         let valid_body = fields.len() == 3
             && matches!(body.get("text"), Some(Py::Str(text))
@@ -445,17 +446,23 @@ fn record_material_as(
             }
         };
         if !outcome_unnamed {
-            if !valid_body || !rec.usable_basis(outcome_of)? || !rec.usable_basis(in_context)? {
+            if !valid_body {
                 return fwd("a contextual outcome Python diagnoses");
             }
-            let Some(place) = rec.entry(in_context)? else {
-                return fwd("a contextual outcome Python diagnoses");
+            let usable = rec.usable_basis(outcome_of)? && rec.usable_basis(in_context)?;
+            let place_kind = match rec.entry(in_context)? {
+                Some(place) if usable => place.def_name,
+                _ => None,
             };
-            if !matches!(place.def_name.as_deref(), Some("contribution" | "conversation")) {
+            if usable && matches!(place_kind.as_deref(), Some("contribution" | "conversation")) {
+                context.push(("outcome-of", outcome_of.to_owned()));
+                context.push(("in-context", in_context.to_owned()));
+            } else if op.is_some() {
+                // Said after the basis checks, in Python's order (`outcome_refs`).
+                ungrounded = Some((outcome_of.to_owned(), in_context.to_owned()));
+            } else {
                 return fwd("a contextual outcome Python diagnoses");
             }
-            context.push(("outcome-of", outcome_of.to_owned()));
-            context.push(("in-context", in_context.to_owned()));
         }
     } else {
         match fields.as_slice() {
@@ -502,6 +509,18 @@ fn record_material_as(
             return fwd("a contextual outcome Python diagnoses");
         };
         return Ok(ladder_value_error(op, OUTCOME_NEEDS_BOTH.to_owned()));
+    }
+    if let (Some((outcome_of, in_context)), Some(op)) = (&ungrounded, op) {
+        if let Some(answer) = held_or_said(rec, op, outcome_of)? {
+            return Ok(answer);
+        }
+        if !is_relation(rec, "in-context")? {
+            return fwd("a Brain whose ladder vocabulary Python diagnoses");
+        }
+        if let Some(answer) = held_or_said(rec, op, in_context)? {
+            return Ok(answer);
+        }
+        return Ok(ladder_value_error(op, "in_context must name a held Turn or Conversation".to_owned()));
     }
     for relation in [EXTRACTED_FROM, DERIVED_FROM] {
         if !is_relation(rec, relation)? {
