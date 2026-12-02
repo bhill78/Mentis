@@ -239,7 +239,8 @@ fn open_contributions(
         None,
         Py::None,
         Some(&key),
-        vec![Py::str(&cid)],
+        // `remember`: the result's values that are record ids.
+        if cid.starts_with("ent-") { vec![Py::str(&cid)] } else { Vec::new() },
         pyjson::dict([
             ("op", Py::str(ONCE)),
             ("digest", Py::str(opkeys::digest(&request))),

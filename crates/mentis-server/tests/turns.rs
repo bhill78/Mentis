@@ -3304,7 +3304,7 @@ fn the_first_contribution_on_a_fresh_brain_opens_the_conversation_as_python_does
     .enumerate()
     {
         steps.push(json!({"grant": cli, "op": "contribute", "args": args, "at": T0 + n as f64,
-            "ids": (0..40).map(|i| format!("fc-{n}-{i:03}")).collect::<Vec<_>>()}));
+            "ids": (0..40).map(|i| format!("ent-fc{n}{i:08x}")).collect::<Vec<_>>()}));
     }
     let file = base.with_file_name("fresh-steps.json");
     std::fs::write(&file, Value::from(steps.clone()).to_string()).unwrap();
