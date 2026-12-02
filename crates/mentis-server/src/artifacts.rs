@@ -557,6 +557,11 @@ pub(crate) struct Rec<'t, 's> {
     /// The refusal an op answers with is one it found after writing (`record_outcome`'s
     /// approval): the job writes none of it (`leases::refused_unwritten`).
     pub(crate) refused: bool,
+    /// The answer is a raise Python makes outside any transaction of the op's own (an
+    /// `attach_follow_up` whose resumption's words may not be read): what the op wrote before it
+    /// stands, as Python committed it, unless the call is keyed, whose transaction `keyed` rolls
+    /// back whole ([`Self::refused`] then).
+    pub(crate) raised: bool,
     /// What the render engine said of the exact object addresses this job's asking Turns name,
     /// read before the job (`objectref::read_ahead`), never inside it. `None`: nothing was read
     /// ahead, and an object reference on an asking Turn forwards.
@@ -610,6 +615,7 @@ impl<'t, 's> Rec<'t, 's> {
             after: None,
             rendered_after: None,
             refused: false,
+            raised: false,
             objects: None,
         }
     }
@@ -2024,7 +2030,7 @@ pub(crate) fn lineage(rec: &mut Rec<'_, '_>, exp: Option<&str>) -> R<HashSet<Str
     Ok(out)
 }
 
-fn producing_act(rec: &mut Rec<'_, '_>, r: &str) -> R<Option<Act>> {
+pub(crate) fn producing_act(rec: &mut Rec<'_, '_>, r: &str) -> R<Option<Act>> {
     for (_, from) in rec.links_to(r, PRODUCED)? {
         if let Some(a) = rec.act(from.as_deref())? {
             return Ok(Some(a));

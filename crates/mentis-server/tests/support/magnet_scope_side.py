@@ -200,7 +200,15 @@ def main(root, pristine=None):
         "authorized-synthesis": {"scope": "magnet-synthesis:" + MAGNET,
                                  "expectation": opening["expectation"]},
         "forged": {"scope": "magnet:" + MAGNET, "expectation": forged["expectation"]},
+        # A definition `mentis.magnet.read` calls Unreadable (a renderer no build draws), naming
+        # this Magnet's own Conversation and sources: it reaches nothing.
+        "unreadable-magnet": {"scope": "magnet:mag-unreadable0", "expectation": None},
     }
+    unreadable = json.loads(w.definition_path.read_text(encoding="utf-8"))
+    unreadable.update(id="mag-unreadable0", presentation={"renderer": "nope"},
+                      conversation=w.cid)
+    (w.definition_path.parent / "mag-unreadable0.json").write_text(
+        json.dumps(unreadable), encoding="utf-8")
     for g in grants.values():
         g["run"] = "opr-" + uuid.uuid4().hex[:12]
     # The exchange grants' runs, started as a dispatch records them (one execution per grant name,

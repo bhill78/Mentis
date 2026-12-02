@@ -189,17 +189,62 @@ fn context(rec: &mut Rec<'_, '_>, expectation: Option<&str>) -> R<(Option<String
     Ok((Some(turn), context))
 }
 
-/// `magnet.read(root, mid)` as `_definition` takes it: the definition, or `None` for none and for
-/// one that isn't wholly a definition.
-fn definition(rec: &Rec<'_, '_>, mid: &str) -> Option<serde_json::Value> {
-    let path = rec
-        .root()
+/// What `mentis.magnet.read(root, mid)` answers.
+pub(crate) enum Definition {
+    /// `MAGNET_ID` doesn't match (`_path` refuses).
+    NotAnId,
+    /// No definition file: `None`.
+    Missing,
+    /// The config as `read` returns it (`wire(checked(...))`).
+    Config(Py),
+    /// `Unreadable`, in its words.
+    Unreadable(String),
+    /// A file only Python can read (or one larger than activation's bound, which this never
+    /// reads): Python decides.
+    OnlyPython,
+}
+
+/// `mentis.magnet.read(root, mid)`: THE ONE NATIVE READ OF A DEFINITION FILE, and the one native
+/// check of it (`mentis_ops::magnet::schema`), for the scope, `message_context` and anything else
+/// that asks what a Magnet's definition says.
+pub(crate) fn read_definition(root: &std::path::Path, mid: &str) -> Definition {
+    let well_formed = mid.len() > 4
+        && mid.len() <= 64
+        && mid.starts_with("mag-")
+        && mid[4..]
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
+    if !well_formed {
+        return Definition::NotAnId;
+    }
+    let path = root
         .join("presentation")
         .join("magnets")
         .join(format!("{mid}.json"));
-    let text = std::fs::read_to_string(path).ok()?;
-    mentis_ops::magnet::MagnetDefinition::parse(mid, &text).ok()?;
-    serde_json::from_str(&text).ok()
+    let raw = match std::fs::read(&path) {
+        Ok(raw) if raw.len() <= crate::front::activate::DEFINITION_MOST => raw,
+        Ok(_) => return Definition::OnlyPython,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Definition::Missing,
+        Err(_) => return Definition::OnlyPython,
+    };
+    match mentis_ops::magnet::schema::definition(mid, &raw) {
+        Ok(config) => Definition::Config(config),
+        Err(mentis_ops::magnet::schema::Schema::Refused(words)) => Definition::Unreadable(words),
+        Err(mentis_ops::magnet::schema::Schema::Unsure(_)) => Definition::OnlyPython,
+    }
+}
+
+/// `_definition(corpus, mid)`: the definition, or `None` for none and for one that is
+/// `Unreadable`.
+fn definition(rec: &Rec<'_, '_>, mid: &str) -> R<Option<Py>> {
+    match read_definition(rec.root(), mid) {
+        Definition::Config(config) => Ok(Some(config)),
+        Definition::Missing | Definition::Unreadable(_) => Ok(None),
+        // `_path` raises `Refused` for an id `parsed` already holds to the pattern.
+        Definition::NotAnId | Definition::OnlyPython => {
+            fwd("a Magnet definition only Python reads")
+        }
+    }
 }
 
 /// `scope.reach`, less the owner's authorization ([`opened`]).
@@ -221,11 +266,11 @@ fn reach(
         return Ok(nothing(None, None));
     };
     let (turn, context) = context(rec, grant.expectation)?;
-    let config = definition(rec, mid);
+    let config = definition(rec, mid)?;
     let mut conversation = config
         .as_ref()
         .and_then(|c| c.get("conversation"))
-        .and_then(serde_json::Value::as_str)
+        .and_then(Py::as_str)
         .map(str::to_owned);
     if let Some(context) = &context {
         if context.get("magnet").and_then(Py::as_str) != Some(mid) {
@@ -240,10 +285,10 @@ fn reach(
     let collections = config
         .as_ref()
         .and_then(|c| c.get("sources"))
-        .and_then(serde_json::Value::as_array)
+        .and_then(Py::as_list)
         .into_iter()
         .flatten()
-        .filter_map(|s| s.get("collection").and_then(serde_json::Value::as_str))
+        .filter_map(|s| s.get("collection").and_then(Py::as_str))
         .map(str::to_owned)
         .collect();
     Ok(Reach {

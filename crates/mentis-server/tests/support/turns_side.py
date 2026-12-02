@@ -830,7 +830,44 @@ def _fills(cv, c1, c2, owner, coach, builder):
 MAGNET = "mag-a1c7e2f09b3d4e68"
 
 
-def seed_managed(root, unedited=False):
+def route_managed(cv, corpus, owner, turn, parts, conversation, *, references=(),
+                  perspective=None, change=None, after=None, context=True, writer=None,
+                  magnet=MAGNET):
+    """Fluid's routing of a request into a Magnet's Conversation, as `message_context.accepted`
+    reads it: a frozen context that holds, unless `change` or `after` alters it."""
+    from mentis.fluid import message_context as MC
+    from mentis.fluid.inspect import brain_key
+    writer = writer or owner
+    digest = MC.digest({})
+    words = "".join(p.get("text") or "" for p in parts)
+    selected = {"version": 1, "mode": "ordinary", "configuration_digest": digest,
+                "perspective": perspective, "references": list(references)}
+    value = {"managed_context_version": 1, "policy": MC.POLICY,
+             "policy_version": MC.POLICY, "brain": brain_key(corpus),
+             "brain_instance": brain_key(corpus), "magnet": magnet,
+             "configuration_digest": digest, "configuration": {},
+             "definition_digest": digest, "definition_revision": digest,
+             "conversation": conversation, "selector": selected,
+             "selections": json.loads(json.dumps(selected)), "author": owner,
+             "authored_parts_digest": MC.digest(parts),
+             "text_digest": MC.text_digest(words), "turn": turn, "authored_version": turn,
+             "writer": writer, "op": "op-1", "observed_writer": writer, "operation": "op-1"}
+    if change:
+        change(value)
+    value["asking"] = {"turn": turn, "revision": turn,
+                       "parts_digest": value["authored_parts_digest"],
+                       "text_digest": value["text_digest"]}
+    value["context_digest"] = MC.digest(value)
+    if after:
+        after(value)
+    detail = {"own": ["magnet", magnet]}
+    if context:
+        detail.update({"managed_context_version": 1, "managed_context": value})
+    cv.record_act(actor=owner, act=MC.ROUTED, conversation=conversation, turn=turn,
+                  detail=detail)
+
+
+def seed_managed(root, unedited=False, raising_intake=False):
     """Requests Fluid routed into a Magnet's Conversation, as `message_context.accepted` reads
     them: intake left each unassigned, and its frozen context holds, or fails one of the checks.
     The Brain's identity is of the folder served, so both sides answer on this one."""
@@ -870,34 +907,8 @@ def seed_managed(root, unedited=False):
                 detail={"digest": digest_, "size": len(data), "claimed_name": name})
         return adm, digest_
 
-    def routed(turn, parts, conversation, *, references=(), perspective=None, change=None,
-               after=None, context=True, writer=owner):
-        words = "".join(p.get("text") or "" for p in parts)
-        selected = {"version": 1, "mode": "ordinary", "configuration_digest": digest,
-                    "perspective": perspective, "references": list(references)}
-        value = {"managed_context_version": 1, "policy": MC.POLICY,
-                 "policy_version": MC.POLICY, "brain": brain_key(corpus),
-                 "brain_instance": brain_key(corpus), "magnet": MAGNET,
-                 "configuration_digest": digest, "configuration": {},
-                 "definition_digest": digest, "definition_revision": digest,
-                 "conversation": conversation, "selector": selected,
-                 "selections": json.loads(json.dumps(selected)), "author": owner,
-                 "authored_parts_digest": MC.digest(parts),
-                 "text_digest": MC.text_digest(words), "turn": turn, "authored_version": turn,
-                 "writer": writer, "op": "op-1", "observed_writer": writer, "operation": "op-1"}
-        if change:
-            change(value)
-        value["asking"] = {"turn": turn, "revision": turn,
-                           "parts_digest": value["authored_parts_digest"],
-                           "text_digest": value["text_digest"]}
-        value["context_digest"] = MC.digest(value)
-        if after:
-            after(value)
-        detail = {"own": ["magnet", MAGNET]}
-        if context:
-            detail.update({"managed_context_version": 1, "managed_context": value})
-        cv.record_act(actor=owner, act=MC.ROUTED, conversation=conversation, turn=turn,
-                      detail=detail)
+    def routed(turn, parts, conversation, **kw):
+        route_managed(cv, corpus, owner, turn, parts, conversation, **kw)
 
     out = {"owner": owner, "coach": coach, "builder": builder, "c1": c1, "m1": m1, "m2": m2}
 
@@ -944,24 +955,124 @@ def seed_managed(root, unedited=False):
         {"kind": "artifact", "ref": other, "version": None, "digest": other_digest}])
     unassigned("wrong_digest", "bytes that changed",
                references=[{**held_ref, "digest": "0" * 64}])
-    saved = []
-    for name, retired in (() if unedited else
-                          (("A saved question", False), ("A retired question", True))):
-        t = cv.open_topic(m1, name, attributed_to=owner)
-        q, q_digest = hold(m1, f"question: {name}", "question.json")
-        events = [("created", {"data": {"name": "q"}}),
-                  ("question", {"snapshot": {"ref": q, "digest": q_digest},
-                                "data": {"text": "What was kept?"}})]
-        if retired:
-            events.append(("retired", {"data": {"reason": "done"}}))
-        for event, more in events:
-            cv.record_act(actor=owner, act="magnet-perspective-event", conversation=m1,
-                          about=[t], detail={"magnet": MAGNET, "perspective": t,
-                                             "event": event, **more})
-        saved.append({"id": t, "question_ref": q, "question_digest": q_digest})
-    if saved:
-        unassigned("asking", "answer the saved question", perspective=saved[0])
-        unassigned("retired", "answer the retired question", perspective=saved[1])
+    # Saved questions (`_selections`' Perspective): read in the Magnet's own Conversation, which
+    # its definition names; each live, retired, resumed, changed, elsewhere, unasked or its
+    # question's bytes gone; and a Magnet with no definition, and an id that is no Magnet's.
+    if not unedited:
+        from mentis.magnet import _path as definition_path
+        where = definition_path(root, MAGNET)
+        where.parent.mkdir(parents=True, exist_ok=True)
+        # A definition outside activation's executable slice, its keys out of the order Python
+        # writes them in: only the one native definition check (`magnet::schema`) reads it.
+        where.write_text(json.dumps({
+            "conversation": m1, "identity": {"name": "A seeded Magnet"},
+            "id": MAGNET, "sources": [{"kind": "conversation", "conversation": m1},
+                                      {"kind": "other", "ref": "r1", "type": "rss-feed"}],
+            "selection": {"informationTypes": ["post"], "phrases": ["kept"],
+                          "dates": {"after": "2026-01-01T00:00:00Z"}},
+            "collection": {"mode": "scheduled", "schedule": "0 * * * 1-5"},
+            "synthesis": {"mode": "manual"},
+            "notifications": {"newItems": True, "changes": False, "failures": False},
+            "presentation": {"theme": "glass", "renderer": "cards"},
+            "ai": {"mode": "runtime", "runtime": "codex"}, "outputs": ["findings", "records"],
+            "activation": {"mode": "manual"},
+            "processing": {"operations": [{"op": "extract"}, {"op": "classify",
+                                                              "options": {"k": 2}}]},
+            "schema_version": 1}), encoding="utf-8")
+
+        def saved(key, name, *, life=(), asked=True, home=m1, tweak=None, lose=False, **kw):
+            t = cv.open_topic(home, name, attributed_to=owner)
+            q, q_digest = hold(m1, f"question: {name}", "question.json")
+            events = [("created", {"data": {"name": "q"}})]
+            if asked:
+                events.append(("question", {"snapshot": {"ref": q, "digest": q_digest},
+                                            "data": {"text": "What was kept?"}}))
+            events += [(event, {"data": {}}) for event in life]
+            for event, more in events:
+                cv.record_act(actor=owner, act="magnet-perspective-event", conversation=m1,
+                              about=[t], detail={"magnet": MAGNET, "perspective": t,
+                                                 "event": event, **more})
+            chosen = {"id": t, "question_ref": q, "question_digest": q_digest}
+            if tweak:
+                tweak(chosen)
+            unassigned(key, f"answer {name}", perspective=chosen, **kw)
+            if lose:
+                os.remove(held.path(root, q_digest))
+
+        saved("asking", "A saved question")
+        saved("retired", "A retired question", life=("retired",))
+        saved("q_resumed", "A resumed question", life=("retired", "resumed"))
+        saved("q_reretired", "A question retired again", life=("retired", "resumed", "retired"))
+        saved("q_changed", "A changed question",
+              tweak=lambda c: c.update(question_digest="0" * 64))
+        saved("q_elsewhere", "A question of another Conversation", home=c1)
+        saved("q_unasked", "A question never asked", asked=False)
+        saved("q_lost", "A question whose bytes are gone", lose=True)
+        saved("no_definition", "A question of a Magnet with no definition",
+              change=lambda c: c.update(magnet="mag-nodefinition0"))
+        saved("bad_magnet", "A question of no Magnet",
+              change=lambda c: c.update(magnet="not a magnet"))
+
+        # Collected records (`collection.member`): a row of this Magnet's recorded batch, as
+        # selected, changed, of no batch, of an unrecorded batch, not in it, and of a batch
+        # recorded under restricted work.
+        import hashlib
+        from pathlib import Path
+        from types import SimpleNamespace
+        from mentis.magnet import activation as X
+        from mentis.magnet import collection as C
+        fixture = (Path(__file__).parents[4] / "tests" / "fixtures" / "magnet-conformance"
+                   / "activation" / "artifacts" / "complete.bin")
+
+        def batch(caused_by=None, label="Retained collection"):
+            envelope = json.loads(fixture.read_bytes())
+            envelope["request"]["author"] = owner
+            raw = json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode()
+            digest_ = hashlib.sha256(raw).hexdigest()
+            verified = X._verified(SimpleNamespace(cv=cv, corpus=corpus), MAGNET, raw, digest_,
+                                   X.MEDIA_TYPE)
+            held.put(root, raw)
+            summary = verified["summary"]
+            with corpus.atomic():
+                adm = artifacts.admit_generated(
+                    corpus, digest_, len(raw), source=f"magnet:{MAGNET}", door="magnet-extract",
+                    name=f"{MAGNET}-extract.json", media_type=X.MEDIA_TYPE, actor=owner)
+                post = cv.say(m1, owner, [text(label),
+                                          {"type": "file", "ref": adm, "media_type": X.MEDIA_TYPE}],
+                              written_by=owner)
+                aid = cv.record_act(
+                    actor=owner, act=X.MAGNET_EXTRACTED, conversation=m1, turn=post,
+                    about=[adm], because="a retained collection", caused_by=caused_by,
+                    detail={"magnet": MAGNET, "mode": X.MODE,
+                            "operation": {"index": verified["operation"]["index"],
+                                          "name": verified["operation"]["name"]},
+                            "definition_sha256": verified["definition_sha256"],
+                            "page": {"cursor": summary["cursor"], "state": verified["state"],
+                                     "results": summary["results"],
+                                     "statuses": summary["statuses"]},
+                            "artifact": {"ref": adm, "digest": digest_, "size": len(raw)}})
+                corpus.write(body={"reason": "made here from what was read"},
+                             attributed_to=owner,
+                             link={"from": aid, "to": adm, "relation": artifacts.PRODUCED})
+            row = envelope["page"]["sources"][0]["results"][0]
+            return {"kind": "collected_item", "ref": row["id"], "version": adm,
+                    "digest": C.row_digest(row)}
+
+        chosen = batch()
+        unassigned("collected", "about a collected record", references=[chosen])
+        unassigned("collected_changed", "about a changed collected record",
+                   references=[{**chosen, "digest": "0" * 64}])
+        unassigned("collected_unbatched", "about a record of no batch",
+                   references=[{**chosen, "version": "not-a-batch"}])
+        unassigned("collected_unrecorded", "about a record of an unrecorded batch",
+                   references=[{**chosen, "version": "adm-000000000000"}])
+        unassigned("collected_absent", "about a record not in the batch",
+                   references=[{**chosen, "ref": "no-such-row"}])
+        hidden = cv.expect(cv.say(m1, owner, [text("private work")]), of=None, kind="result",
+                           by=owner)
+        artifacts.restrict(cv, hidden, by=owner, because="its returns are its own")
+        unassigned("collected_restricted", "about a record of restricted work",
+                   references=[batch(caused_by=hidden, label="Restricted collection")])
     unassigned("elsewhere_brain", "from another Brain", change=lambda c: c.update(
         brain="corpus-x@0000000000000000", brain_instance="corpus-x@0000000000000000"))
     unassigned("bad_digest", "a context that changed",
@@ -981,11 +1092,27 @@ def seed_managed(root, unedited=False):
                parts=[text("an attachment gone"),
                       {"type": "file", "ref": lost, "media_type": "text/plain"}])
     os.remove(held.path(root, lost_digest))
-    # A request edited after it was accepted: refused naming a version only Python reads. With
-    # `unedited`, nothing among `"all"` is only Python's to word.
+    # Requests edited or deleted after they were accepted: refused naming the version the line
+    # reads as now (its current version, or its deletion). With `unedited`, none of these.
     if not unedited:
         edited = unassigned("edited", "as first asked")
         versions.edit(cv, edited, by=owner, text="asked otherwise")
+        deleted = unassigned("deleted", "asked, then taken back")
+        record = versions.delete(cv, deleted, by=owner, because="taken back")["deletion"]
+        # A reference naming a deletion's own record (`inert_refusal`), and an input handed over
+        # from a post since deleted and from one that stands.
+        unassigned("quoting_deletion", "quoting a deletion", references=[
+            {"kind": "post", "ref": record, "version": record, "digest": MC.digest([])}])
+        gone = cv.say(m1, owner, [text("input that went away")])
+        versions.delete(cv, gone, by=owner)
+        unassigned("handover_gone", "with input that went away",
+                   change=lambda c: c.update(input_handover={"post": gone}))
+        kept_input = cv.say(m1, owner, [text("input that stands")])
+        unassigned("handover_kept", "with input that stands",
+                   change=lambda c: c.update(input_handover={"post": kept_input}))
+        twice = unassigned("edited_deleted", "asked, edited, then taken back")
+        versions.edit(cv, twice, by=owner, text="asked again otherwise")
+        versions.delete(cv, twice, by=owner)
     intake = cv.define_persona("Intake", "Carry what is addressed to nobody.")
     out["designation"] = cv.designate_intake_carrier(coach, intake, attributed_to=owner)
 
@@ -1007,6 +1134,95 @@ def seed_managed(root, unedited=False):
     follow = cv.expect(turn, of=coach, kind="result", by=owner)
     routed(turn, parts, m2)
     out["late_follow"] = cv.attach_follow_up(follow, long, by=coach)["attached"]
+    # A run handed a managed follow-up that may not be carried (its context changed after it was
+    # frozen): `request_words` raises the refusal out of `_show_follow_ups`, nothing is written.
+    long = run("late_bad", m2, "@Coach another long build", ["respond"])
+    parts = [text("and stop before the second step")]
+    turn = cv.say(m2, owner, parts, written_by=owner)
+    follow = cv.expect(turn, of=coach, kind="result", by=owner)
+    routed(turn, parts, m2, after=lambda v: v.update(context_digest="0" * 64))
+    out["late_bad_follow"] = cv.attach_follow_up(follow, long, by=coach)["attached"]
+    # Work whose run ended, and a run of a managed follow-up to it whose context changed:
+    # attaching it resumes the work, and `resume_dispatch` raises reading the follow-up's words.
+    run("ended", m2, "@Coach a build that stopped", ["respond"])
+    cv.record_act(actor=coach, act="result-returned", conversation=m2, execution="E-ended",
+                  runtime="claude", caused_by=out["ended"]["run"],
+                  detail={"terminal": "reported_done"})
+    parts = [text("and redo the last step")]
+    turn = cv.say(m2, owner, parts, written_by=owner)
+    bad = cv.expect(turn, of=coach, kind="result", by=owner)
+    cv.grant_authority(bad, ["respond"], by=owner, source="explicit", because="asked")
+    started = cv.record_act(actor=coach, act="execution-started", conversation=m2, turn=turn,
+                            execution="E-bad_req", runtime="claude", caused_by=bad)
+    out["bad_req"] = {"exp": bad, "run": started, "exe": "E-bad_req", "conversation": m2}
+    routed(turn, parts, m2, after=lambda v: v.update(context_digest="0" * 64))
+    if not unedited:
+        # Managed follow-ups whose Magnet definition Python raises on past `accepted` (not
+        # `Refused`): a saved question of a Magnet whose definition names another id
+        # (`magnet.read` -> `Unreadable`), and collected records of that Magnet
+        # (`collection._config` -> `UnreadableCollection`), of a Magnet with no definition
+        # (`NotFound`) and of no Magnet id (`fluid.BadRequest`). The op's route answers each
+        # 400 `{error: str(exc), kind: <class>}`.
+        from mentis.magnet import _path as definition_path
+        unreadable = "mag-unreadable0"
+        where = definition_path(root, unreadable)
+        where.parent.mkdir(parents=True, exist_ok=True)
+        where.write_text(json.dumps({"id": MAGNET, "conversation": m1, "schema_version": 1}),
+                         encoding="utf-8")
+        any_row = {"kind": "collected_item", "ref": "row-1", "version": "adm-000000000000",
+                   "digest": "0" * 64}
+        raising = {
+            "r_unreadable": dict(perspective={"id": "top-none", "question_ref": "adm-none",
+                                              "question_digest": "0" * 64},
+                                 change=lambda c: c.update(magnet=unreadable)),
+            "r_uncollectable": dict(references=[any_row],
+                                    change=lambda c: c.update(magnet=unreadable)),
+            "r_nodefinition": dict(references=[any_row],
+                                   change=lambda c: c.update(magnet="mag-nodefinition0")),
+            "r_notamagnet": dict(references=[any_row],
+                                 change=lambda c: c.update(magnet="not a magnet")),
+        }
+        for key, how in raising.items():
+            long = run(key, m2, f"@Coach a build ({key})", ["respond"])
+            parts = [text(f"and then ({key})")]
+            turn = cv.say(m2, owner, parts, written_by=owner)
+            follow = cv.expect(turn, of=coach, kind="result", by=owner)
+            routed(turn, parts, m2, **how)
+            out[f"{key}_follow"] = cv.attach_follow_up(follow, long, by=coach)["attached"]
+        # Work whose run ended, and a run of a follow-up to it whose definition is unreadable:
+        # attaching it resumes the work, and `resume_dispatch` raises `Unreadable`.
+        run("ended_u", m2, "@Coach another build that stopped", ["respond"])
+        cv.record_act(actor=coach, act="result-returned", conversation=m2, execution="E-ended_u",
+                      runtime="claude", caused_by=out["ended_u"]["run"],
+                      detail={"terminal": "reported_done"})
+        parts = [text("and redo it (unreadable)")]
+        turn = cv.say(m2, owner, parts, written_by=owner)
+        bad = cv.expect(turn, of=coach, kind="result", by=owner)
+        cv.grant_authority(bad, ["respond"], by=owner, source="explicit", because="asked")
+        started = cv.record_act(actor=coach, act="execution-started", conversation=m2,
+                                turn=turn, execution="E-bad_u", runtime="claude", caused_by=bad)
+        out["bad_u"] = {"exp": bad, "run": started, "exe": "E-bad_u", "conversation": m2}
+        routed(turn, parts, m2, **raising["r_unreadable"])
+    if raising_intake:
+        # Requests intake left unassigned whose Magnet definition Python raises on past
+        # `accepted`: a saved question of a Magnet whose definition names another id
+        # (`Unreadable`) and a collected record of no Magnet id (`fluid.BadRequest`). Alone,
+        # `resume_intake` raises inside the request's transaction; `"all"` raises out of
+        # `resumable_intake`, before any request is resumed.
+        from mentis.magnet import _path as definition_path
+        unreadable = "mag-unreadable0"
+        where = definition_path(root, unreadable)
+        where.parent.mkdir(parents=True, exist_ok=True)
+        where.write_text(json.dumps({"id": MAGNET, "conversation": m1, "schema_version": 1}),
+                         encoding="utf-8")
+        unassigned("u_unreadable", "a saved question (unreadable)",
+                   perspective={"id": "top-none", "question_ref": "adm-none",
+                                "question_digest": "0" * 64},
+                   change=lambda c: c.update(magnet=unreadable))
+        unassigned("u_notamagnet", "a collected record (no Magnet)",
+                   references=[{"kind": "collected_item", "ref": "row-1",
+                                "version": "adm-000000000000", "digest": "0" * 64}],
+                   change=lambda c: c.update(magnet="not a magnet"))
     print(json.dumps(out))
     corpus.close()
 
@@ -1091,6 +1307,7 @@ if __name__ == "__main__":
     {"seed": lambda: seed(sys.argv[2], disputed=sys.argv[3:] == ["disputed"],
                           closing=sys.argv[3:] == ["closing"],
                           fresh=sys.argv[3:] == ["fresh"]),
-     "seed-managed": lambda: seed_managed(sys.argv[2], sys.argv[3:] == ["unedited"]),
+     "seed-managed": lambda: seed_managed(sys.argv[2], sys.argv[3:] in (["unedited"], ["raising"]),
+                                          sys.argv[3:] == ["raising"]),
      "run": lambda: run(sys.argv[2], sys.argv[3]),
      "rules": lambda: rules(sys.argv[2], sys.argv[3])}[sys.argv[1]]()
