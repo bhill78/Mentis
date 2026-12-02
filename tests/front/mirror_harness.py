@@ -247,6 +247,7 @@ class Front:
         self.dir.mkdir(parents=True, exist_ok=True)
         dist = self.dir / "dist"
         dist.mkdir(exist_ok=True)
+        (self.dir / "ws").mkdir(exist_ok=True)
         env = environment(secret)
         env["MENTIS_TAIL_DIR"] = str(self.dir)
         if send_bound_ms is not None:
@@ -254,7 +255,8 @@ class Front:
         with open(self.dir / "front.log", "ab") as log:
             self.process = subprocess.Popen(
                 [front_exe(), str(brain), "--host", "127.0.0.1", "--port", str(port),
-                 "--upstream", f"http://127.0.0.1:{upstream}", "--dist", str(dist), "--mars", "no-mars-here"],
+                 "--upstream", f"http://127.0.0.1:{upstream}", "--dist", str(dist), "--mars", "no-mars-here",
+                 "--workspace", str(self.dir / "ws")],
                 cwd=str(self.dir), env=env, stdout=log, stderr=subprocess.STDOUT)
         self.suspended = False
 
@@ -340,13 +342,19 @@ class World:
         self.public, self.private = free_port(), free_port()
         self.pythons: list[ServerPython] = []
         self.counter = 0
-        self.b = self.python()
-        self.b.wait_answering()
-        self.front = Front(brain, self.public, self.private, directory=work / "front",
-                           send_bound_ms=send_bound_ms)
-        self.front.wait_answering()
-        self.token = self.b.session()
-        self.wait_held(self.token)
+        self.front = None
+        try:
+            self.b = self.python()
+            self.b.wait_answering()
+            self.front = Front(brain, self.public, self.private, directory=work / "front",
+                               send_bound_ms=send_bound_ms)
+            self.front.wait_answering()
+            self.token = self.b.session()
+            self.wait_held(self.token)
+        except BaseException:
+            # A world that failed to start must not leave its processes holding the Brain copy.
+            self.end()
+            raise
 
     def python(self, **options) -> ServerPython:
         self.counter += 1
@@ -365,7 +373,8 @@ class World:
         wait_until(answered, limit=limit, message="the front never answered from the mirror")
 
     def end(self) -> None:
-        self.front.end()
+        if self.front is not None:
+            self.front.end()
         for python in self.pythons:
             python.end()
 

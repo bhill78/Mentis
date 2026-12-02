@@ -168,7 +168,8 @@ class World:
         self.front = subprocess.Popen(
             [_front_binary(words), str(brain), "--host", "127.0.0.1", "--port", str(FRONT_PORT),
              "--upstream", f"http://127.0.0.1:{PROXY_PORT}", "--dist",
-             words[words.index("--dist") + 1], "--mars", live_relay.STAND_IN],
+             words[words.index("--dist") + 1], "--mars", live_relay.STAND_IN,
+             "--workspace", str(workspace)],
             env={**_clean_env(), "MENTIS_BOOT_SECRET": SECRET},
             stdout=self.log, stderr=subprocess.STDOUT)
         self.fresh_key = itertools.count(1)
@@ -201,6 +202,7 @@ class World:
         self.front.wait(20)
         self.log.close()
         self.proxy.srv.shutdown()
+        self.proxy.srv.server_close()
         self.server.shutdown()
         self.server.server_close()
 

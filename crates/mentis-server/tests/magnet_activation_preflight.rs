@@ -221,14 +221,18 @@ fn conformance() -> Vec<(String, String, Vec<u8>)> {
         ));
     }
     for row in fixture["files"].as_array().unwrap() {
-        if let Some(text) = row["file_base64"].as_str() {
-            use base64::Engine as _;
-            out.push((
-                format!("conformance file {}", row["id"].as_str().unwrap()),
-                magnet.clone(),
-                base64::engine::general_purpose::STANDARD.decode(text).unwrap(),
-            ));
-        }
+        // `absent` is the read's `b""`: here an empty file, which Python's read says the same of.
+        use base64::Engine as _;
+        let raw = match row["file_base64"].as_str() {
+            Some(text) => base64::engine::general_purpose::STANDARD.decode(text).unwrap(),
+            None if row["id"] == "absent" => Vec::new(),
+            None => continue,
+        };
+        out.push((
+            format!("conformance file {}", row["id"].as_str().unwrap()),
+            magnet.clone(),
+            raw,
+        ));
     }
     out
 }

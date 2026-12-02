@@ -1879,6 +1879,108 @@ async fn test_s_real_definition_shapes_are_prepared_and_refused_in_rust() {
     let _ = std::fs::remove_file(credential);
 }
 
+/// MAGNET-FOLLOWUPS F7 (owner 12-02 09:30: the Fluid zone name is deferred with Fluid): a Magnet a
+/// Fluid arrangement holds, with its Conversation still to make, is activated in Rust with Python
+/// never asked, and its new Conversation is named by Python's rule for a Magnet no zone shows (the
+/// lone source Conversation's name, else the lone operation's), never by the zone's name.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_arrangement_held_magnet_activates_natively_and_its_zone_does_not_name_it() {
+    let brain = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "activation-zoned");
+    let author = first_participant(&brain);
+    let conversation = biggest_conversation(&brain);
+    let folder = brain.join("presentation").join("magnets");
+    std::fs::create_dir_all(&folder).unwrap();
+    let arrangements = brain.join("presentation").join("fluid-arrangements");
+    std::fs::create_dir_all(&arrangements).unwrap();
+    std::fs::write(
+        arrangements.join("home.json"),
+        format!(
+            r#"{{"version": 3, "zones": [{{"name": "Zone name", "kind": "magnet", "magnet": "{MAGNET}", "items": ["{MAGNET}"]}}]}}"#
+        ),
+    )
+    .unwrap();
+    let credential = brain.parent().unwrap().join(format!(
+        "{}.owner-auth.json",
+        brain.file_name().unwrap().to_string_lossy()
+    ));
+    std::fs::write(
+        &credential,
+        r#"{"format":1,"install":"native","mode":"trusted-local","sessions":[]}"#,
+    )
+    .unwrap();
+    let stand_in = python(scripted(|heard| {
+        panic!("a native activation reached Python: {heard:?}")
+    }))
+    .await;
+    let reader = Brain::open(&brain).unwrap();
+    let binding = mentis_server::front::brain::key(&brain, &reader)
+        .unwrap()
+        .unwrap();
+    let front = front_on(&brain, stand_in.address, None, Arc::new(reader)).await;
+    let bound = format!("X-Mentis-Brain: {binding}\r\n");
+    std::fs::write(
+        folder.join(format!("{MAGNET}.json")),
+        definition_text(&conversation_source(&conversation)),
+    )
+    .unwrap();
+    let answer = exchange(
+        front,
+        &activation(
+            &format!("/fluid/api/magnets/{MAGNET}/activate"),
+            &format!(r#"{{"author":"{author}","op":"zoned-1"}}"#),
+            &bound,
+        ),
+    )
+    .await;
+    assert_eq!(
+        status_of(&answer),
+        201,
+        "{}",
+        String::from_utf8_lossy(&answer)
+    );
+    let body: Json = serde_json::from_str(&body_of(&answer)).unwrap();
+    assert_eq!(body["conversation_created"], true, "{body}");
+    assert!(stand_in.heard().is_empty());
+    let made = body["conversation"].as_str().unwrap().to_owned();
+    let reader = Brain::open(&brain).unwrap();
+    let mut scope = reader.read_scope(ReadClass::Connector).unwrap();
+    let mut name = None;
+    scope
+        .query(
+            "SELECT body FROM entry WHERE id = ?1",
+            &[Param::Text(&made)],
+            &mut |row| {
+                if let Value::Text(text) = row.value(0)? {
+                    let body: Json = serde_json::from_slice(text).unwrap();
+                    name = body["name"].as_str().map(str::to_owned);
+                }
+                Ok(Flow::Stop)
+            },
+        )
+        .unwrap();
+    let name = name.expect("the new Conversation has a name");
+    assert!(name.ends_with(" (Magnet)"), "{name}");
+    assert_ne!(name, "Zone name (Magnet)");
+    drop(scope);
+
+    // F8: a definition no file holds is `no_definition`'s 404 in Python's bytes, Python not asked
+    // (Rust lifts nothing out of an arrangement; no Brain holds an embedded definition).
+    std::fs::remove_file(folder.join(format!("{MAGNET}.json"))).unwrap();
+    let answer = exchange(
+        front,
+        &activation(
+            &format!("/fluid/api/magnets/{MAGNET}/activate"),
+            &format!(r#"{{"author":"{author}","op":"zoned-2"}}"#),
+            &bound,
+        ),
+    )
+    .await;
+    assert_eq!(status_of(&answer), 404);
+    assert_eq!(body_of(&answer), refusal_bytes("no-definition"));
+    assert!(stand_in.heard().is_empty());
+    let _ = std::fs::remove_file(credential);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_serving_front_runs_one_due_activation_in_rust() {
     let brain = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "activation-due");

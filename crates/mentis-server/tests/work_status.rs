@@ -555,3 +555,215 @@ fn produced_work_is_staged_from_git_as_python_stages_it() {
     let stages = STAGES.lock().unwrap().clone();
     assert!(stages.len() >= 4, "stages read from git: {stages:?}");
 }
+
+fn clear_readonly(dir: &Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            clear_readonly(&p);
+        } else if let Ok(meta) = std::fs::metadata(&p) {
+            let mut perms = meta.permissions();
+            if perms.readonly() {
+                #[allow(clippy::permissions_set_readonly_false)]
+                perms.set_readonly(false);
+                let _ = std::fs::set_permissions(&p, perms);
+            }
+        }
+    }
+}
+
+/// Seeded repositories exercising every case `work_stage` previously forwarded via
+/// `Answer::Unsure`: shallow clones, detached HEADs, octopus/diamond merges, missing ancestor
+/// objects (linear & merge), missing tips, grafts, replace refs, alternates, bare repos,
+/// subdirectories, non-git folders, and revision-expression integration targets (`main~1`,
+/// `HEAD^`, `HEAD`, abbreviated sha, reflog). Every trunk is staged natively by Rust and compared
+/// byte-for-byte against Python's `work_overview.project` with zero forwards.
+#[test]
+fn staged_work_matches_python_across_shallow_detached_merge_and_missing_repos() {
+    let dir = support::changed_seed(
+        env!("CARGO_TARGET_TMPDIR").as_ref(),
+        "work-stage-git-edge",
+    );
+    let root = dir.with_file_name("work-stage-git-edge-repos");
+    if root.exists() {
+        clear_readonly(&root);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    std::fs::create_dir_all(&root).unwrap();
+
+    // 1. Main repository with linear commits, 2-parent merge, and 3-parent octopus merge.
+    let main_repo = root.join("main");
+    std::fs::create_dir_all(&main_repo).unwrap();
+    git(&main_repo, &["init", "-q", "-b", "main"]);
+    git(&main_repo, &["config", "user.email", "t@example.invalid"]);
+    git(&main_repo, &["config", "user.name", "t"]);
+    git(&main_repo, &["config", "commit.gpgsign", "false"]);
+    let c0 = commit(&main_repo, 0);
+    let c1 = commit(&main_repo, 1);
+    let c2 = commit(&main_repo, 2);
+    let c3 = commit(&main_repo, 3);
+    git(&main_repo, &["checkout", "-q", "-b", "b1", &c1]);
+    let b1 = commit(&main_repo, 10);
+    git(&main_repo, &["checkout", "-q", "-b", "b2", &c1]);
+    let b2 = commit(&main_repo, 20);
+    git(&main_repo, &["checkout", "-q", "main"]);
+    git(&main_repo, &["merge", "-q", "--no-ff", "-m", "octopus", "b1", "b2"]);
+    let octo = git(&main_repo, &["rev-parse", "HEAD"]);
+    git(&main_repo, &["checkout", "-q", "-b", "unmerged", &c2]);
+    let unmerged = commit(&main_repo, 30);
+    git(&main_repo, &["checkout", "-q", "main"]);
+    let sub_dir = main_repo.join("nested").join("sub");
+    std::fs::create_dir_all(&sub_dir).unwrap();
+
+    // 2. Real shallow clone (`--depth 2`), where `c0`/`c1` are genuinely absent on disk.
+    let shallow_repo = root.join("shallow");
+    let url = format!(
+        "file:///{}",
+        main_repo
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_start_matches('/')
+    );
+    git(&root, &["clone", "-q", "--depth", "2", &url, shallow_repo.to_str().unwrap()]);
+    assert!(shallow_repo.join(".git").join("shallow").is_file());
+
+    // 3. Detached HEAD repository (and linked worktree with detached HEAD).
+    let detached_repo = root.join("detached");
+    git(&root, &["clone", "-q", main_repo.to_str().unwrap(), detached_repo.to_str().unwrap()]);
+    git(&detached_repo, &["checkout", "-q", "--detach", &c3]);
+    let detached_wt = root.join("detached-wt");
+    git(&detached_repo, &["worktree", "add", "-q", "--detach", detached_wt.to_str().unwrap(), &b1]);
+
+    // 4. Repository with a missing ancestor object (`bc2` removed from loose store).
+    let missing_repo = root.join("missing");
+    std::fs::create_dir_all(&missing_repo).unwrap();
+    git(&missing_repo, &["init", "-q", "-b", "main"]);
+    git(&missing_repo, &["config", "user.email", "t@example.invalid"]);
+    git(&missing_repo, &["config", "user.name", "t"]);
+    git(&missing_repo, &["config", "commit.gpgsign", "false"]);
+    let bc0 = commit(&missing_repo, 0);
+    let bc1 = commit(&missing_repo, 1);
+    let bc2 = commit(&missing_repo, 2);
+    let bc3 = commit(&missing_repo, 3);
+    git(&missing_repo, &["checkout", "-q", "-b", "intact", &bc1]);
+    let bintact = commit(&missing_repo, 10);
+    git(&missing_repo, &["checkout", "-q", "main"]);
+    git(&missing_repo, &["merge", "-q", "--no-ff", "-m", "merge intact", "intact"]);
+    let bmerge = git(&missing_repo, &["rev-parse", "HEAD"]);
+    let obj_bc2 = missing_repo.join(".git").join("objects").join(&bc2[..2]).join(&bc2[2..]);
+    clear_readonly(obj_bc2.parent().unwrap());
+    std::fs::remove_file(&obj_bc2).unwrap();
+
+    // 5. Bare repo, non-git folder, grafted repo, replace-ref repo, alternates repo.
+    let bare_repo = root.join("bare.git");
+    git(&root, &["clone", "-q", "--bare", main_repo.to_str().unwrap(), bare_repo.to_str().unwrap()]);
+
+    let nongit_dir = root.join("nongit");
+    std::fs::create_dir_all(&nongit_dir).unwrap();
+
+    let graft_repo = root.join("graft");
+    git(&root, &["clone", "-q", main_repo.to_str().unwrap(), graft_repo.to_str().unwrap()]);
+    // Suppress git's stderr deprecation hint so `git rev-list <unknown>` prints `fatal: bad object`
+    // on line 1 across git versions.
+    git(&graft_repo, &["config", "advice.graftFileDeprecated", "false"]);
+    std::fs::write(graft_repo.join(".git").join("info").join("grafts"), format!("{c3} {c0}\n")).unwrap();
+
+    let replace_repo = root.join("replace");
+    git(&root, &["clone", "-q", main_repo.to_str().unwrap(), replace_repo.to_str().unwrap()]);
+    git(&replace_repo, &["replace", &c2, &c0]);
+
+    let alt_repo = root.join("alt");
+    std::fs::create_dir_all(&alt_repo).unwrap();
+    git(&alt_repo, &["init", "-q", "-b", "main"]);
+    let alt_obj = main_repo.join(".git").join("objects").to_string_lossy().replace('\\', "/");
+    std::fs::write(
+        alt_repo.join(".git").join("objects").join("info").join("alternates"),
+        format!("{alt_obj}\n"),
+    )
+    .unwrap();
+    std::fs::write(alt_repo.join(".git").join("refs").join("heads").join("main"), format!("{octo}\n")).unwrap();
+
+    // Seed trunks into the Brain via Python's conversation store, covering every repo + target.
+    let cases = serde_json::json!([
+        // Shallow clone: reachable commit (`c3`), cut-off ancestor (`c0`), target `main`, target `HEAD`, target `main~1`
+        { "repo": shallow_repo.to_string_lossy(), "target": "main", "commit": c3, "pass": true },
+        { "repo": shallow_repo.to_string_lossy(), "target": "main", "commit": c0, "pass": true },
+        { "repo": shallow_repo.to_string_lossy(), "target": "HEAD", "commit": octo, "pass": false },
+        { "repo": shallow_repo.to_string_lossy(), "target": "main~1", "commit": c3, "pass": true },
+        // Detached HEAD & detached linked worktree
+        { "repo": detached_repo.to_string_lossy(), "target": "HEAD", "commit": c2, "pass": true },
+        { "repo": detached_repo.to_string_lossy(), "target": "HEAD~1", "commit": c3, "pass": false },
+        { "repo": detached_wt.to_string_lossy(), "target": "HEAD", "commit": c1, "pass": true },
+        // Octopus merge + revision-expression targets + abbreviated sha target + reflog target
+        { "repo": main_repo.to_string_lossy(), "target": "main", "commit": b2, "pass": true },
+        { "repo": main_repo.to_string_lossy(), "target": "main^3", "commit": b2, "pass": true },
+        { "repo": main_repo.to_string_lossy(), "target": "main^2", "commit": b2, "pass": false },
+        { "repo": main_repo.to_string_lossy(), "target": &c3[..7], "commit": c2, "pass": true },
+        { "repo": main_repo.to_string_lossy(), "target": "main@{0}", "commit": unmerged, "pass": false },
+        // Missing object in ancestry (linear & merge) + intact side branch + missing tip
+        { "repo": missing_repo.to_string_lossy(), "target": "main", "commit": bc3, "pass": true },
+        { "repo": missing_repo.to_string_lossy(), "target": "main", "commit": bintact, "pass": true },
+        { "repo": missing_repo.to_string_lossy(), "target": "HEAD", "commit": bmerge, "pass": false },
+        { "repo": missing_repo.to_string_lossy(), "target": "intact", "commit": bc0, "pass": true },
+        { "repo": missing_repo.to_string_lossy(), "target": "intact", "commit": bc2, "pass": true },
+        // Bare repo, subdirectory, non-git dir, grafts, replace refs, alternates
+        { "repo": bare_repo.to_string_lossy(), "target": "main", "commit": b1, "pass": true },
+        { "repo": sub_dir.to_string_lossy(), "target": "main", "commit": b1, "pass": true },
+        { "repo": nongit_dir.to_string_lossy(), "target": "main", "commit": c3, "pass": true },
+        { "repo": graft_repo.to_string_lossy(), "target": "main", "commit": c2, "pass": true },
+        { "repo": replace_repo.to_string_lossy(), "target": "main", "commit": c1, "pass": true },
+        { "repo": alt_repo.to_string_lossy(), "target": "main", "commit": b2, "pass": true },
+        // PASS covering an ancestor via merge ancestry (`octo` covers `b1` via `git.contains`)
+        { "repo": main_repo.to_string_lossy(), "target": "main", "commit": b1, "pass": true, "pass_commit": octo }
+    ]);
+    let cases_path = dir.with_file_name("edge-cases.json");
+    std::fs::write(&cases_path, serde_json::to_string(&cases).unwrap()).unwrap();
+
+    let done = support::python()
+        .arg("-c")
+        .arg(
+            r#"import json, sys
+from mentis import api
+from mentis.conversation import text
+from mentis.operational import work_overview as wo
+cv = api.brain(api.open_corpus(sys.argv[1])).conversations
+owner = wo.owner_of(cv) or cv.create_participant('@Owner', about='owns it')
+doer = cv.create_participant('@Doer', about='does work')
+cid = cv.open_conversation('Git edge cases', attributed_to=owner)
+for i, case in enumerate(json.loads(open(sys.argv[2], encoding='utf-8').read())):
+    turn = cv.say(cid, owner, [text(f'git edge case {i}')])
+    exp = cv.expect(turn, of=doer, kind='result', by=owner, conversation=cid)
+    cv.record_act(actor=doer, act='worktree-provisioned', conversation=cid, caused_by=exp,
+                  detail={'repo': case['repo'], 'branch': f'work-{i}',
+                          'integration_target': case['target']})
+    cv.record_act(actor=doer, act='worktree-committed', conversation=cid, caused_by=exp,
+                  detail={'commit': case['commit']})
+    if case.get('pass'):
+        cv.record_act(actor=doer, act='review-verdict', conversation=cid, caused_by=exp,
+                      about=[exp], detail={'verdict': 'pass', 'commit': case.get('pass_commit', case['commit'])})
+"#,
+        )
+        .arg(&dir)
+        .arg(&cases_path)
+        .output()
+        .expect("Python seeds git edge cases");
+    assert!(
+        done.status.success(),
+        "seeding git edge cases failed: {}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+
+    // Compare every trunk byte-for-byte with Python under deployed=c3, deployed=empty, and deployed=missing.
+    for dep in [c3.as_str(), "", "fedcba9876543210fedcba9876543210fedcba98"] {
+        let env = [("MENTIS_STAGE_DEPLOYED", dep)];
+        let (compared, staged) = items_as_python(&dir, &format!("edge repos deployed={dep}"), &env);
+        assert!(compared >= 22, "compared {compared}");
+        assert!(staged >= 22, "staged from git {staged}");
+    }
+
+    clear_readonly(&root);
+    let _ = std::fs::remove_dir_all(&root);
+}

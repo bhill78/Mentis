@@ -1,13 +1,10 @@
 //! A REPOSITORY'S OBJECTS, READ FROM ITS FILES: loose objects (`objects/xx/...`, zlib) and packs
-//! (`objects/pack/*.idx` version 2 beside its `.pack`, with offset and reference deltas). Only
-//! what stage derivation asks: an object's type and body, and a commit's parents.
-//!
-//! What this reader does not hold an answer for is said as [`Miss::Unsure`], never guessed: an
-//! object store with alternates, a shallow or grafted history, replace refs, a SHA-256
-//! repository, an object it cannot find or cannot read. The caller then leaves the question to
-//! the process that asks git.
+//! (`objects/pack/*.idx` version 1 or 2 beside its `.pack`, with offset and reference deltas),
+//! plus alternate object directories (`objects/info/alternates`), shallow roots (`shallow`),
+//! grafts (`info/grafts`), and replace refs (`refs/replace/`). Only what stage derivation asks:
+//! an object's type and body, prefix lookup, and a commit's parents and ancestry.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -26,13 +23,37 @@ pub enum Kind {
     Tag,
 }
 
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Commit => "commit",
+            Kind::Tree => "tree",
+            Kind::Blob => "blob",
+            Kind::Tag => "tag",
+        }
+    }
+}
+
 /// Why an object was not read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Miss {
     /// The store does not hold it (every pack and the loose objects were looked in).
     Absent,
-    /// Something this reader does not read; ask git.
-    Unsure(String),
+    /// Corrupt, unreadable, or unsupported object/pack data.
+    Bad(String),
+}
+
+/// Repository-level history modifications read from git files: shallow roots, grafts, replace
+/// refs, and alternate object directories. Kept on [`Store`] so caches invalidate automatically
+/// whenever any of these change.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HistoryMods {
+    /// Commit -> overridden parent list (`shallow` maps to an empty `Vec`).
+    pub grafts: HashMap<Oid, Vec<Oid>>,
+    /// Original OID -> replacement OID (`refs/replace/<orig>`).
+    pub replace: HashMap<Oid, Oid>,
+    /// Resolved alternate object directories (`objects/info/alternates`), in lookup order.
+    pub alternates: Vec<PathBuf>,
 }
 
 pub fn hex(oid: &Oid) -> String {
@@ -56,9 +77,22 @@ pub fn parse_hex(text: &str) -> Option<Oid> {
     Some(out)
 }
 
+/// A full 40-char hex sha, case-insensitive (as `git rev-parse` / `git rev-list` accept).
+pub fn parse_hex_any(text: &str) -> Option<Oid> {
+    let b = text.as_bytes();
+    if b.len() != 40 || !b.iter().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut out = [0u8; 20];
+    for (i, o) in out.iter_mut().enumerate() {
+        *o = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
 struct Pack {
     pack: PathBuf,
-    /// The idx's names, in order.
+    /// The idx's names, in sorted order.
     names: Vec<Oid>,
     offsets: Vec<u64>,
     /// Every object's offset, sorted, then the end of the data: where each object's bytes stop.
@@ -69,39 +103,61 @@ impl Pack {
     fn open(idx: &Path) -> Result<Pack, String> {
         INDEXES.fetch_add(1, Ordering::Relaxed);
         let data = std::fs::read(idx).map_err(|e| format!("{}: {e}", idx.display()))?;
-        if data.len() < 8 + 1024 || data[..4] != [0xff, b't', b'O', b'c'] {
-            return Err(format!("{}: not a version 2 pack index", idx.display()));
-        }
-        if u32::from_be_bytes(data[4..8].try_into().unwrap()) != 2 {
-            return Err(format!("{}: not a version 2 pack index", idx.display()));
-        }
-        let n = u32::from_be_bytes(data[8 + 255 * 4..8 + 256 * 4].try_into().unwrap()) as usize;
-        let names_at = 8 + 1024;
-        let crc_at = names_at + 20 * n;
-        let off_at = crc_at + 4 * n;
-        let large_at = off_at + 4 * n;
-        if data.len() < large_at + 40 {
-            return Err(format!("{}: a short pack index", idx.display()));
-        }
-        let mut names = Vec::with_capacity(n);
-        for i in 0..n {
-            let mut o = [0u8; 20];
-            o.copy_from_slice(&data[names_at + 20 * i..names_at + 20 * i + 20]);
-            names.push(o);
-        }
-        let mut offsets = Vec::with_capacity(n);
-        for i in 0..n {
-            let v = u32::from_be_bytes(data[off_at + 4 * i..off_at + 4 * i + 4].try_into().unwrap());
-            if v & 0x8000_0000 != 0 {
-                let j = large_at + 8 * (v & 0x7fff_ffff) as usize;
-                let big = data
-                    .get(j..j + 8)
-                    .ok_or_else(|| format!("{}: a large offset out of range", idx.display()))?;
-                offsets.push(u64::from_be_bytes(big.try_into().unwrap()));
-            } else {
-                offsets.push(v as u64);
+        let (names, offsets) = if data.len() >= 8 + 1024 && data[..4] == [0xff, b't', b'O', b'c'] {
+            if u32::from_be_bytes(data[4..8].try_into().unwrap()) != 2 {
+                return Err(format!("{}: unsupported pack index version", idx.display()));
             }
-        }
+            let n =
+                u32::from_be_bytes(data[8 + 255 * 4..8 + 256 * 4].try_into().unwrap()) as usize;
+            let names_at = 8 + 1024;
+            let crc_at = names_at + 20 * n;
+            let off_at = crc_at + 4 * n;
+            let large_at = off_at + 4 * n;
+            if data.len() < large_at + 40 {
+                return Err(format!("{}: a short pack index", idx.display()));
+            }
+            let mut names = Vec::with_capacity(n);
+            for i in 0..n {
+                let mut o = [0u8; 20];
+                o.copy_from_slice(&data[names_at + 20 * i..names_at + 20 * i + 20]);
+                names.push(o);
+            }
+            let mut offsets = Vec::with_capacity(n);
+            for i in 0..n {
+                let v = u32::from_be_bytes(
+                    data[off_at + 4 * i..off_at + 4 * i + 4].try_into().unwrap(),
+                );
+                if v & 0x8000_0000 != 0 {
+                    let j = large_at + 8 * (v & 0x7fff_ffff) as usize;
+                    let big = data
+                        .get(j..j + 8)
+                        .ok_or_else(|| format!("{}: a large offset out of range", idx.display()))?;
+                    offsets.push(u64::from_be_bytes(big.try_into().unwrap()));
+                } else {
+                    offsets.push(v as u64);
+                }
+            }
+            (names, offsets)
+        } else if data.len() >= 1024 + 40 {
+            // Version 1 pack index: 256-entry fanout at 0, then n * (4-byte offset + 20-byte oid)
+            let n = u32::from_be_bytes(data[255 * 4..256 * 4].try_into().unwrap()) as usize;
+            let entries_at = 1024;
+            if data.len() < entries_at + 24 * n + 40 {
+                return Err(format!("{}: a short v1 pack index", idx.display()));
+            }
+            let mut names = Vec::with_capacity(n);
+            let mut offsets = Vec::with_capacity(n);
+            for i in 0..n {
+                let base = entries_at + 24 * i;
+                offsets.push(u32::from_be_bytes(data[base..base + 4].try_into().unwrap()) as u64);
+                let mut o = [0u8; 20];
+                o.copy_from_slice(&data[base + 4..base + 24]);
+                names.push(o);
+            }
+            (names, offsets)
+        } else {
+            return Err(format!("{}: not a valid pack index", idx.display()));
+        };
         let pack = idx.with_extension("pack");
         let len = std::fs::metadata(&pack)
             .map_err(|e| format!("{}: {e}", pack.display()))?
@@ -116,6 +172,20 @@ impl Pack {
         self.names.binary_search(oid).ok().map(|i| self.offsets[i])
     }
 
+    /// Collect every OID in this pack whose lowercase hex starts with `prefix_lower`.
+    fn find_prefix(&self, prefix_lower: &str, out: &mut HashSet<Oid>) {
+        let Some((lo, hi)) = prefix_bounds(prefix_lower) else {
+            return;
+        };
+        let start = self.names.partition_point(|o| *o < lo);
+        for o in &self.names[start..] {
+            if *o > hi {
+                break;
+            }
+            out.insert(*o);
+        }
+    }
+
     fn end_of(&self, offset: u64) -> u64 {
         match self.ends.binary_search(&offset) {
             Ok(i) => self.ends[i + 1],
@@ -124,49 +194,47 @@ impl Pack {
     }
 }
 
-/// One repository's object store, as far as it has been read. What a commit or a tag names
-/// never changes, so parents, peeled tags and what a history holds are kept.
-pub struct Store {
+/// Inclusive `[lo, hi]` OID range for all 20-byte OIDs whose lowercase hex starts with `prefix`.
+fn prefix_bounds(prefix_lower: &str) -> Option<(Oid, Oid)> {
+    let b = prefix_lower.as_bytes();
+    if b.is_empty() || b.len() > 40 {
+        return None;
+    }
+    let mut lo = [0u8; 20];
+    let mut hi = [0xffu8; 20];
+    for (idx, &ch) in b.iter().enumerate() {
+        let nibble = match ch {
+            b'0'..=b'9' => ch - b'0',
+            b'a'..=b'f' => ch - b'a' + 10,
+            _ => return None,
+        };
+        let byte_i = idx / 2;
+        if idx % 2 == 0 {
+            lo[byte_i] = nibble << 4;
+            hi[byte_i] = (nibble << 4) | 0x0f;
+        } else {
+            lo[byte_i] |= nibble;
+            hi[byte_i] = (hi[byte_i] & 0xf0) | nibble;
+        }
+    }
+    Some((lo, hi))
+}
+
+struct ObjectDir {
     dir: PathBuf,
     packs: Vec<Pack>,
     scanned: Vec<PathBuf>,
-    parents: HashMap<Oid, Vec<Oid>>,
-    peeled: HashMap<Oid, Oid>,
-    /// `(from, want)`: whether `want` is in `from`'s history, as a walk found it.
-    reached: HashMap<(Oid, Oid), bool>,
-    /// Whole histories lately walked to their end, the latest last.
-    whole: Vec<(Oid, HashSet<Oid>)>,
 }
 
-const DEPTH_MAX: usize = 64;
-
-/// How many answers a store keeps before it starts again.
-const REACHED_HELD: usize = 65_536;
-
-/// How many whole histories a store keeps: what a deployed commit and a target's tip hold is
-/// asked of many commits.
-const WHOLE_HELD: usize = 8;
-
-impl Store {
-    /// The store under `objects` (the common git dir's).
-    pub fn open(objects: &Path) -> Result<Store, Miss> {
-        if objects.join("info").join("alternates").exists() {
-            return Err(Miss::Unsure("an object store with alternates".into()));
-        }
-        let mut s = Store {
-            dir: objects.to_path_buf(),
+impl ObjectDir {
+    fn new(dir: PathBuf) -> ObjectDir {
+        ObjectDir {
+            dir,
             packs: Vec::new(),
             scanned: Vec::new(),
-            parents: HashMap::new(),
-            peeled: HashMap::new(),
-            reached: HashMap::new(),
-            whole: Vec::new(),
-        };
-        s.rescan()?;
-        Ok(s)
+        }
     }
 
-    /// Open the packs not yet open (a repack or fetch adds them); a pack gone is dropped.
     fn rescan(&mut self) -> Result<bool, Miss> {
         let dir = self.dir.join("pack");
         let mut idx: Vec<PathBuf> = match std::fs::read_dir(&dir) {
@@ -189,7 +257,7 @@ impl Store {
         for p in &idx {
             match held.remove(p) {
                 Some(pack) => packs.push(pack),
-                None => packs.push(Pack::open(p).map_err(Miss::Unsure)?),
+                None => packs.push(Pack::open(p).map_err(Miss::Bad)?),
             }
         }
         self.packs = packs;
@@ -197,113 +265,309 @@ impl Store {
         Ok(true)
     }
 
-    /// An object's kind and body.
+    fn find_loose_prefix(&self, prefix_lower: &str, out: &mut HashSet<Oid>) {
+        if prefix_lower.len() < 2 {
+            return;
+        }
+        let fanout = &prefix_lower[..2];
+        let rest = &prefix_lower[2..];
+        let Ok(rd) = std::fs::read_dir(self.dir.join(fanout)) else {
+            return;
+        };
+        for entry in rd.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if name.len() == 38 && name.starts_with(rest) {
+                let full = format!("{fanout}{name}");
+                if let Some(oid) = parse_hex(&full) {
+                    out.insert(oid);
+                }
+            }
+        }
+    }
+}
+
+/// One repository's object store, as far as it has been read. What a commit or a tag names
+/// never changes unless shallow/grafts/replace/alternates change, so parents, peeled tags and
+/// what a history holds are kept and invalidated when [`HistoryMods`] moves.
+pub struct Store {
+    primary: PathBuf,
+    dirs: Vec<ObjectDir>,
+    mods: HistoryMods,
+    parents: HashMap<Oid, Vec<Oid>>,
+    peeled: HashMap<Oid, Oid>,
+    /// `(from, want)`: whether `want` is in `from`'s history, as a full walk found it.
+    reached: HashMap<(Oid, Oid), bool>,
+    /// Whole histories lately walked to their end, the latest last.
+    whole: Vec<(Oid, HashSet<Oid>)>,
+}
+
+const REPLACE_DEPTH_MAX: usize = 5;
+
+/// How many answers a store keeps before it starts again.
+const REACHED_HELD: usize = 65_536;
+
+/// How many whole histories a store keeps: what a deployed commit and a target's tip hold is
+/// asked of many commits.
+const WHOLE_HELD: usize = 8;
+
+impl Store {
+    /// The store under `objects` (the common git dir's), with any initial [`HistoryMods`].
+    pub fn open(objects: &Path, mods: HistoryMods) -> Result<Store, Miss> {
+        let mut dirs = vec![ObjectDir::new(objects.to_path_buf())];
+        for alt in &mods.alternates {
+            dirs.push(ObjectDir::new(alt.clone()));
+        }
+        let mut s = Store {
+            primary: objects.to_path_buf(),
+            dirs,
+            mods,
+            parents: HashMap::new(),
+            peeled: HashMap::new(),
+            reached: HashMap::new(),
+            whole: Vec::new(),
+        };
+        s.rescan()?;
+        Ok(s)
+    }
+
+    /// Keep history overrides and alternate object directories in step with disk; invalidate
+    /// cached ancestry/parents/peels whenever any of them changed.
+    pub fn sync_mods(&mut self, mods: &HistoryMods) -> Result<(), Miss> {
+        if self.mods == *mods {
+            return Ok(());
+        }
+        let alts_changed = self.mods.alternates != mods.alternates;
+        self.mods = mods.clone();
+        self.parents.clear();
+        self.peeled.clear();
+        self.reached.clear();
+        self.whole.clear();
+        if alts_changed {
+            let mut dirs = vec![ObjectDir::new(self.primary.clone())];
+            for alt in &self.mods.alternates {
+                dirs.push(ObjectDir::new(alt.clone()));
+            }
+            self.dirs = dirs;
+            self.rescan()?;
+        }
+        Ok(())
+    }
+
+    /// Open the packs not yet open (a repack or fetch adds them); a pack gone is dropped.
+    fn rescan(&mut self) -> Result<bool, Miss> {
+        let mut changed = false;
+        for d in &mut self.dirs {
+            changed |= d.rescan()?;
+        }
+        Ok(changed)
+    }
+
+    fn resolve_replace(&self, oid: &Oid) -> Oid {
+        let mut cur = *oid;
+        for _ in 0..REPLACE_DEPTH_MAX {
+            match self.mods.replace.get(&cur) {
+                Some(&next) if next != cur => cur = next,
+                _ => break,
+            }
+        }
+        cur
+    }
+
+    /// An object's kind and body (honoring `refs/replace`).
     pub fn read(&mut self, oid: &Oid) -> Result<(Kind, Vec<u8>), Miss> {
-        match self.read_once(oid, 0) {
-            Err(Miss::Absent) if self.rescan()? => self.read_once(oid, 0),
+        let actual = self.resolve_replace(oid);
+        match self.read_once(&actual) {
+            Err(Miss::Absent) if self.rescan()? => self.read_once(&actual),
             other => other,
         }
     }
 
-    fn read_once(&self, oid: &Oid, depth: usize) -> Result<(Kind, Vec<u8>), Miss> {
-        if depth > DEPTH_MAX {
-            return Err(Miss::Unsure("a delta chain deeper than this reader follows".into()));
+    /// All object IDs in the store whose lowercase hex begins with `prefix_lower` (4..=40 chars).
+    pub fn resolve_prefix(&mut self, prefix_lower: &str) -> Result<Vec<Oid>, Miss> {
+        let mut matches = self.find_prefix_once(prefix_lower);
+        if matches.is_empty() && self.rescan()? {
+            matches = self.find_prefix_once(prefix_lower);
         }
-        for p in &self.packs {
-            if let Some(at) = p.find(oid) {
-                return self.packed(p, at, depth);
-            }
-        }
-        let h = hex(oid);
-        let path = self.dir.join(&h[..2]).join(&h[2..]);
-        let raw = match std::fs::read(&path) {
-            Ok(raw) => raw,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(Miss::Absent),
-            Err(e) => return Err(Miss::Unsure(format!("{}: {e}", path.display()))),
-        };
-        OBJECTS.fetch_add(1, Ordering::Relaxed);
-        let body = miniz_oxide::inflate::decompress_to_vec_zlib(&raw)
-            .map_err(|e| Miss::Unsure(format!("{}: {e:?}", path.display())))?;
-        let nul = body
-            .iter()
-            .position(|b| *b == 0)
-            .ok_or_else(|| Miss::Unsure(format!("{}: no header", path.display())))?;
-        let head = std::str::from_utf8(&body[..nul]).unwrap_or("");
-        let kind = match head.split(' ').next() {
-            Some("commit") => Kind::Commit,
-            Some("tree") => Kind::Tree,
-            Some("blob") => Kind::Blob,
-            Some("tag") => Kind::Tag,
-            _ => return Err(Miss::Unsure(format!("{}: an unknown object type", path.display()))),
-        };
-        Ok((kind, body[nul + 1..].to_vec()))
+        let mut out: Vec<Oid> = matches.into_iter().collect();
+        out.sort();
+        Ok(out)
     }
 
-    fn packed(&self, p: &Pack, at: u64, depth: usize) -> Result<(Kind, Vec<u8>), Miss> {
-        OBJECTS.fetch_add(1, Ordering::Relaxed);
-        let bad = |why: &str| Miss::Unsure(format!("{} at {at}: {why}", p.pack.display()));
-        let end = p.end_of(at);
-        if end <= at {
-            return Err(bad("no data"));
+    fn find_prefix_once(&self, prefix_lower: &str) -> HashSet<Oid> {
+        let mut found = HashSet::new();
+        for d in &self.dirs {
+            for p in &d.packs {
+                p.find_prefix(prefix_lower, &mut found);
+            }
+            d.find_loose_prefix(prefix_lower, &mut found);
         }
-        let mut f = File::open(&p.pack).map_err(|e| bad(&e.to_string()))?;
-        f.seek(SeekFrom::Start(at)).map_err(|e| bad(&e.to_string()))?;
-        let mut buf = vec![0u8; (end - at) as usize];
-        f.read_exact(&mut buf).map_err(|e| bad(&e.to_string()))?;
-        let mut i = 0usize;
-        let mut c = *buf.first().ok_or_else(|| bad("empty"))?;
-        let ty = (c >> 4) & 7;
-        let mut size = (c & 15) as u64;
-        let mut shift = 4;
-        while c & 0x80 != 0 {
-            i += 1;
-            c = *buf.get(i).ok_or_else(|| bad("a short header"))?;
-            size |= ((c & 0x7f) as u64) << shift;
-            shift += 7;
-        }
-        i += 1;
-        let inflate = |from: usize| -> Result<Vec<u8>, Miss> {
-            let out = miniz_oxide::inflate::decompress_to_vec_zlib(&buf[from..])
-                .map_err(|e| bad(&format!("{e:?}")))?;
-            Ok(out)
-        };
-        let kind = match ty {
-            1 => Kind::Commit,
-            2 => Kind::Tree,
-            3 => Kind::Blob,
-            4 => Kind::Tag,
-            6 => {
-                let mut c = *buf.get(i).ok_or_else(|| bad("a short offset"))?;
-                let mut ofs = (c & 0x7f) as u64;
-                while c & 0x80 != 0 {
-                    i += 1;
-                    c = *buf.get(i).ok_or_else(|| bad("a short offset"))?;
-                    ofs = ((ofs + 1) << 7) | (c & 0x7f) as u64;
+        if let Some((lo, hi)) = prefix_bounds(prefix_lower) {
+            for &orig in self.mods.replace.keys() {
+                if orig >= lo && orig <= hi {
+                    found.insert(orig);
                 }
-                i += 1;
-                let base_at = at.checked_sub(ofs).ok_or_else(|| bad("a base before the pack"))?;
-                let (kind, base) = self.packed(p, base_at, depth + 1)?;
-                let delta = inflate(i)?;
-                return Ok((kind, apply(&base, &delta).ok_or_else(|| bad("a bad delta"))?));
             }
-            7 => {
-                let mut base = [0u8; 20];
-                base.copy_from_slice(buf.get(i..i + 20).ok_or_else(|| bad("a short base"))?);
-                i += 20;
-                let (kind, base) = match self.read_once(&base, depth + 1) {
-                    Err(Miss::Absent) => return Err(bad("a delta whose base is absent")),
-                    other => other?,
-                };
-                let delta = inflate(i)?;
-                return Ok((kind, apply(&base, &delta).ok_or_else(|| bad("a bad delta"))?));
+        }
+        found
+    }
+
+    fn read_once(&self, oid: &Oid) -> Result<(Kind, Vec<u8>), Miss> {
+        enum Step<'a> {
+            Oid(Oid),
+            PackAt(&'a Pack, u64),
+        }
+
+        let mut step = Step::Oid(*oid);
+        let mut visited_oids: HashSet<Oid> = HashSet::new();
+        let mut visited_packs: HashSet<(*const Pack, u64)> = HashSet::new();
+        // Pending deltas (outermost first) plus the pack/offset context for error messages.
+        let mut deltas: Vec<(Vec<u8>, String)> = Vec::new();
+        let mut ref_delta_from: Option<String> = None;
+
+        let (kind, mut body) = loop {
+            match step {
+                Step::Oid(cur) => {
+                    if !visited_oids.insert(cur) {
+                        return Err(Miss::Bad("a circular delta chain".into()));
+                    }
+                    let mut in_pack = None;
+                    'packs: for d in &self.dirs {
+                        for p in &d.packs {
+                            if let Some(at) = p.find(&cur) {
+                                in_pack = Some((p, at));
+                                break 'packs;
+                            }
+                        }
+                    }
+                    if let Some((p, at)) = in_pack {
+                        step = Step::PackAt(p, at);
+                        continue;
+                    }
+                    if let Some(got) = self.read_loose(&cur)? {
+                        break got;
+                    }
+                    if let Some(ctx) = ref_delta_from {
+                        return Err(Miss::Bad(format!("{ctx}: a delta whose base is absent")));
+                    }
+                    return Err(Miss::Absent);
+                }
+                Step::PackAt(p, at) => {
+                    if !visited_packs.insert((p as *const Pack, at)) {
+                        return Err(Miss::Bad("a circular delta chain".into()));
+                    }
+                    OBJECTS.fetch_add(1, Ordering::Relaxed);
+                    let ctx = format!("{} at {at}", p.pack.display());
+                    let bad = |why: &str| Miss::Bad(format!("{ctx}: {why}"));
+                    let end = p.end_of(at);
+                    if end <= at {
+                        return Err(bad("no data"));
+                    }
+                    let mut f = File::open(&p.pack).map_err(|e| bad(&e.to_string()))?;
+                    f.seek(SeekFrom::Start(at)).map_err(|e| bad(&e.to_string()))?;
+                    let mut buf = vec![0u8; (end - at) as usize];
+                    f.read_exact(&mut buf).map_err(|e| bad(&e.to_string()))?;
+                    let mut i = 0usize;
+                    let mut c = *buf.first().ok_or_else(|| bad("empty"))?;
+                    let ty = (c >> 4) & 7;
+                    let mut size = (c & 15) as u64;
+                    let mut shift = 4;
+                    while c & 0x80 != 0 {
+                        i += 1;
+                        c = *buf.get(i).ok_or_else(|| bad("a short header"))?;
+                        size |= ((c & 0x7f) as u64) << shift;
+                        shift += 7;
+                    }
+                    i += 1;
+                    let inflate = |from: usize| -> Result<Vec<u8>, Miss> {
+                        miniz_oxide::inflate::decompress_to_vec_zlib(&buf[from..]).map_err(|_| {
+                            Miss::Bad(
+                                "error: inflate: data stream error (incorrect header check)".into(),
+                            )
+                        })
+                    };
+                    let kind = match ty {
+                        1 => Kind::Commit,
+                        2 => Kind::Tree,
+                        3 => Kind::Blob,
+                        4 => Kind::Tag,
+                        6 => {
+                            let mut c = *buf.get(i).ok_or_else(|| bad("a short offset"))?;
+                            let mut ofs = (c & 0x7f) as u64;
+                            while c & 0x80 != 0 {
+                                i += 1;
+                                c = *buf.get(i).ok_or_else(|| bad("a short offset"))?;
+                                ofs = ((ofs + 1) << 7) | (c & 0x7f) as u64;
+                            }
+                            i += 1;
+                            let base_at = at
+                                .checked_sub(ofs)
+                                .ok_or_else(|| bad("a base before the pack"))?;
+                            let delta = inflate(i)?;
+                            deltas.push((delta, ctx));
+                            ref_delta_from = None;
+                            step = Step::PackAt(p, base_at);
+                            continue;
+                        }
+                        7 => {
+                            let mut base = [0u8; 20];
+                            base.copy_from_slice(
+                                buf.get(i..i + 20).ok_or_else(|| bad("a short base"))?,
+                            );
+                            i += 20;
+                            let delta = inflate(i)?;
+                            deltas.push((delta, ctx.clone()));
+                            ref_delta_from = Some(ctx);
+                            step = Step::Oid(base);
+                            continue;
+                        }
+                        _ => return Err(bad("an unknown object type")),
+                    };
+                    let body = inflate(i)?;
+                    if body.len() as u64 != size {
+                        return Err(bad("a size that does not match"));
+                    }
+                    break (kind, body);
+                }
             }
-            _ => return Err(bad("an unknown object type")),
         };
-        let body = inflate(i)?;
-        if body.len() as u64 != size {
-            return Err(bad("a size that does not match"));
+
+        for (delta, ctx) in deltas.into_iter().rev() {
+            body = apply(&body, &delta).ok_or_else(|| Miss::Bad(format!("{ctx}: a bad delta")))?;
         }
         Ok((kind, body))
+    }
+
+    fn read_loose(&self, oid: &Oid) -> Result<Option<(Kind, Vec<u8>)>, Miss> {
+        let h = hex(oid);
+        for d in &self.dirs {
+            let path = d.dir.join(&h[..2]).join(&h[2..]);
+            let raw = match std::fs::read(&path) {
+                Ok(raw) => raw,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(Miss::Bad(format!("{}: {e}", path.display()))),
+            };
+            OBJECTS.fetch_add(1, Ordering::Relaxed);
+            let body = miniz_oxide::inflate::decompress_to_vec_zlib(&raw).map_err(|_| {
+                Miss::Bad("error: inflate: data stream error (incorrect header check)".into())
+            })?;
+            let nul = body
+                .iter()
+                .position(|b| *b == 0)
+                .ok_or_else(|| Miss::Bad(format!("{}: no header", path.display())))?;
+            let head = std::str::from_utf8(&body[..nul]).unwrap_or("");
+            let kind = match head.split(' ').next() {
+                Some("commit") => Kind::Commit,
+                Some("tree") => Kind::Tree,
+                Some("blob") => Kind::Blob,
+                Some("tag") => Kind::Tag,
+                _ => return Err(Miss::Bad(format!("{}: an unknown object type", path.display()))),
+            };
+            return Ok(Some((kind, body[nul + 1..].to_vec())));
+        }
+        Ok(None)
     }
 
     /// The commit `oid` was last read to name.
@@ -315,62 +579,80 @@ impl Store {
         self.peeled.insert(oid, commit);
     }
 
-    /// Whether `want` is `from` or one of its ancestors; else the commit the walk could not
-    /// read, and why. Only an answer is kept, never a miss.
-    pub fn reaches(&mut self, from: Oid, want: Oid) -> Result<bool, (Oid, Miss)> {
-        if from == want {
-            return Ok(true);
-        }
-        if let Some(held) = self.reached.get(&(from, want)) {
-            return Ok(*held);
+    /// Whether `want` is `from` or one of its ancestors, walking the full reachable history of
+    /// `from` (matching `git rev-list <from>`, which fails if any reachable ancestor is missing or
+    /// corrupt). Only verified complete answers are cached, never a miss.
+    pub fn reaches(&mut self, from: Oid, want: Option<Oid>) -> Result<bool, (Oid, Miss)> {
+        if let Some(w) = want
+            && let Some(&held) = self.reached.get(&(from, w))
+        {
+            return Ok(held);
         }
         if let Some(at) = self.whole.iter().position(|(tip, _)| *tip == from) {
             let kept = self.whole.remove(at);
-            let held = kept.1.contains(&want);
+            let held = want.is_some_and(|w| kept.1.contains(&w));
             self.whole.push(kept);
+            if let Some(w) = want {
+                if self.reached.len() >= REACHED_HELD {
+                    self.reached.clear();
+                }
+                self.reached.insert((from, w), held);
+            }
             return Ok(held);
         }
         let mut seen: HashSet<Oid> = HashSet::new();
-        let mut todo = vec![from];
-        let mut held = false;
-        while let Some(c) = todo.pop() {
-            if c == want {
-                held = true;
-                break;
-            }
+        let mut todo = VecDeque::from([from]);
+        while let Some(c) = todo.pop_front() {
             if !seen.insert(c) {
                 continue;
             }
+            // If `c` already has a verified complete ancestry set in `self.whole`, absorb it
+            // directly without re-walking its ancestors.
+            if let Some((_, sub)) = self.whole.iter().find(|(tip, _)| *tip == c) {
+                seen.extend(sub.iter().copied());
+                continue;
+            }
             match self.parents(&c) {
-                Ok(ps) => todo.extend(ps.into_iter().filter(|p| !seen.contains(p))),
+                Ok(ps) => {
+                    for p in ps {
+                        if !seen.contains(&p) {
+                            todo.push_back(p);
+                        }
+                    }
+                }
                 Err(why) => return Err((c, why)),
             }
         }
-        if self.reached.len() >= REACHED_HELD {
-            self.reached.clear();
-        }
-        self.reached.insert((from, want), held);
-        if !held {
-            // walked to the end: this is all `from` holds
-            self.whole.push((from, seen));
-            if self.whole.len() > WHOLE_HELD {
-                self.whole.remove(0);
+        let held = want.is_some_and(|w| seen.contains(&w));
+        if let Some(w) = want {
+            if self.reached.len() >= REACHED_HELD {
+                self.reached.clear();
             }
+            self.reached.insert((from, w), held);
+        }
+        self.whole.push((from, seen));
+        if self.whole.len() > WHOLE_HELD {
+            self.whole.remove(0);
         }
         Ok(held)
     }
 
-    /// A commit's parents; `Absent` when the store does not hold it, `Unsure` when it is no
-    /// commit or cannot be read.
+    /// A commit's parents (honoring `shallow`, `info/grafts`, and `refs/replace`); `Absent` when
+    /// the store does not hold it, `Bad` when it is no commit or cannot be read.
     pub fn parents(&mut self, oid: &Oid) -> Result<Vec<Oid>, Miss> {
         if let Some(p) = self.parents.get(oid) {
             return Ok(p.clone());
         }
         let (kind, body) = self.read(oid)?;
         if kind != Kind::Commit {
-            return Err(Miss::Unsure(format!("{} is no commit", hex(oid))));
+            return Err(Miss::Bad(format!("{} is no commit", hex(oid))));
         }
-        let got = commit_parents(&body).ok_or_else(|| Miss::Unsure(format!("{}: an unreadable commit", hex(oid))))?;
+        let got = if let Some(grafted) = self.mods.grafts.get(oid) {
+            grafted.clone()
+        } else {
+            commit_parents(&body)
+                .ok_or_else(|| Miss::Bad(format!("{}: an unreadable commit", hex(oid))))?
+        };
         self.parents.insert(*oid, got.clone());
         Ok(got)
     }
@@ -388,6 +670,19 @@ pub fn commit_parents(body: &[u8]) -> Option<Vec<Oid>> {
         }
     }
     Some(out)
+}
+
+/// The `tree` line of a commit's header.
+pub fn commit_tree(body: &[u8]) -> Option<Oid> {
+    for line in body.split(|b| *b == b'\n') {
+        if line.is_empty() {
+            break;
+        }
+        if let Some(rest) = line.strip_prefix(b"tree ") {
+            return parse_hex(std::str::from_utf8(rest).ok()?);
+        }
+    }
+    None
 }
 
 /// A tag's `object` and `type`.
@@ -479,6 +774,24 @@ mod tests {
         let s = "0123456789abcdef0123456789abcdef01234567";
         assert_eq!(hex(&parse_hex(s).unwrap()), s);
         assert!(parse_hex(&s.to_uppercase()).is_none());
+        assert_eq!(hex(&parse_hex_any(&s.to_uppercase()).unwrap()), s);
         assert!(parse_hex(&s[..39]).is_none());
+    }
+
+    #[test]
+    fn prefix_bounds_cover_even_and_odd_nibbles() {
+        let (lo, hi) = prefix_bounds("458a").unwrap();
+        assert_eq!(lo[0], 0x45);
+        assert_eq!(lo[1], 0x8a);
+        assert_eq!(lo[2], 0x00);
+        assert_eq!(hi[0], 0x45);
+        assert_eq!(hi[1], 0x8a);
+        assert_eq!(hi[2], 0xff);
+
+        let (lo, hi) = prefix_bounds("458").unwrap();
+        assert_eq!(lo[0], 0x45);
+        assert_eq!(lo[1], 0x80);
+        assert_eq!(hi[0], 0x45);
+        assert_eq!(hi[1], 0x8f);
     }
 }

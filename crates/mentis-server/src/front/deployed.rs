@@ -33,7 +33,7 @@ pub(crate) fn of_code(code: &Path) -> Option<Deployed> {
         Some(_) => None,
         None => match git_read::tip(&code.to_string_lossy(), "HEAD") {
             Answer::Is(sha) => Some((Some(sha), None)),
-            Answer::Why(_) | Answer::Unsure(_) => None,
+            Answer::Why(_) => None,
         },
     }
 }

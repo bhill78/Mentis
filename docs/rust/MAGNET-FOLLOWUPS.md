@@ -68,8 +68,8 @@ says so.
   `refusals.json` bytes), `tests/magnet_activation_preflight.rs` (Python `_snapshot` oracle over
   the 12, 41 edits of each and the conformance set), `magnet_activation_front`
   `test_s_real_definition_shapes_are_prepared_and_refused_in_rust` (end to end, Python never
-  asked). Left to Python's preflight: a lone surrogate (F3), an empty or absent file (Python's
-  read lifts arrangement-embedded definitions first: `arrangements.lift_all`, not ported), and F7.
+  asked). Left to Python's preflight: only a lone surrogate (F3). (An empty or absent file and
+  a Magnet an arrangement holds were Python's too until the 12-02 09:30 decision: F7, F8.)
   Also fixed on the way, all in the native commit: Conversation order is now `_own_from`'s
   (claim, named, stable key, new; it took the stable key before the named one); a new
   Conversation's name is the source Conversation's CURRENT name (it read the first version's) and
@@ -83,15 +83,31 @@ says so.
 - **F6 Windows line endings**: Python's writer writes definitions in text mode, so on Windows they
   carry CRLF. Harmless (both readers accept it); noted because a byte comparison of files across
   machines will differ.
-- **F7 A Fluid zone's name for a new Magnet Conversation** (`commands._magnet_conversation_name`
-  -> `arrangements.zone_name`): Python names a Magnet's first Conversation after the Fluid
-  arrangement zone that shows it when the Magnet has no lone, named source Conversation. Rust
-  doesn't read arrangements (their checker, `arrangements.check`, is not ported), so an
-  activation that would create a Conversation (no claim, the named one isn't one) for a Magnet an
-  arrangement file holds stays with Python's preflight (`front::activate::zone_may_name`). All 12
-  of TEST's Magnets are placed in arrangements, but they already have their Conversations, so this
-  is only a never-activated Fluid Magnet. Fluid is legacy (Quiet is the default): porting the
-  zone read, or deciding the name differently without Python, is a coordinator/owner call.
-- **F8 Absent definition file** (`snapshot.raw_bytes` runs `arrangements.lift_all` before reading):
-  a definition still only embedded in a Fluid arrangement is lifted into its file by Python's
-  preflight. Rust forwards an absent file to Python. Same Fluid-legacy dependency as F7.
+- **F7 A Fluid zone's name for a new Magnet Conversation: DEFERRED with Fluid** (owner 12-02
+  09:30: Quiet is the only UI going forward; Fluid presentation behaviour is not ported).
+  Python names a Magnet's first Conversation, when it has no lone source Conversation with a
+  name, after the Fluid arrangement zone that shows it (`commands._magnet_conversation_name` ->
+  `arrangements.zone_name`), before the lone operation's name and `Magnet <id>`. Rust doesn't
+  read arrangements: native activation takes every Magnet, held in an arrangement or not, and
+  names a new Conversation by Python's rule for a Magnet no zone shows (lone source
+  Conversation's current name, else the lone operation's, `" (Magnet)"` added; else `Magnet <id>`). `zone_may_name`
+  and its Python fallback are removed. **Recorded naming difference:** a Magnet a Fluid zone
+  shows, activated for the first time with no lone named source Conversation, gets the
+  operation's name instead of the zone's (only the Conversation's name; nothing else differs; a
+  later rename is the owner's as ever). On TEST all 12 Magnets are held in arrangements and all
+  already have their Conversations, so none would be named now. Test:
+  `magnet_activation_front::an_arrangement_held_magnet_activates_natively_and_its_zone_does_not_name_it`
+  (Python never asked; the zone's name is not used).
+- **F8 Definitions embedded in an arrangement file: none exist; lift DEFERRED with that evidence**
+  (owner 12-02 09:30). Python's preflight read (`snapshot.raw_bytes`) runs
+  `arrangements.lift_all` first, which writes into `presentation/magnets/` any definition an
+  older arrangement file still embeds (`layout.magnets`). Checked read-only on 12-02: TEST's
+  Brain has 6 arrangement files (all version 3, keys `key/layout/ops/saved`, none with
+  `layout.magnets`) naming 12 Magnet ids, every one with its definition file; DAY-TO-DAY's has 4
+  arrangement files (same shape, none embedding) naming 3 ids, each with its file. Today's writer
+  never embeds (`_for_disk` drops `magnets`; `_write` lifts before every save). So nothing is
+  lost: native activation now answers an absent or empty definition itself, `no_definition`'s
+  404 in Python's bytes (conformance row `absent`; `magnet_activation_preflight` 557 cases,
+  Python's `_snapshot` as oracle). Should an older arrangement embedding a definition ever turn
+  up, Fluid's own arrangement read/save still lifts it (Python, legacy UI); activation before
+  that says "missing; use recovery".
