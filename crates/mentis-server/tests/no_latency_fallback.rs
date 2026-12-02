@@ -169,7 +169,16 @@ async fn front(name: &str, upstream: SocketAddr, reader: Reader, lanes: &str) ->
     std::fs::create_dir_all(&magnets).unwrap();
     std::fs::write(
         magnets.join("mag-a.json"),
-        r#"{"id":"mag-a","schema_version":1,"selection":{},"sources":[{"kind":"conversation","conversation":"ent-1"}]}"#,
+        // A definition `mentis.magnet.read` accepts (every facet Python requires): the one native
+        // check hands anything less to Python, and this test is about the background place.
+        r#"{"id":"mag-a","schema_version":1,
+            "activation":{"mode":"manual"},"collection":{"mode":"one-time"},
+            "conversation":"ent-b4a0d1538cad","identity":{"name":"Test"},
+            "notifications":{"changes":false,"failures":false,"newItems":false},
+            "presentation":{"renderer":"disc"},"processing":{"operations":[{"op":"extract"}]},
+            "selection":{"informationTypes":["post"]},
+            "sources":[{"kind":"conversation","conversation":"ent-1"}],
+            "synthesis":{"mode":"manual"}}"#,
     )
     .unwrap();
     let config = Config {
