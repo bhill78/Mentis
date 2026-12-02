@@ -524,6 +524,29 @@ fn steps(ids: &Value) -> Vec<Value> {
         "body": {"text": "sessions retain calibrated measurements"},
         "because": "the calibration persists with the session", "op_key": "ra6"
     }));
+    // The ladder's own adoption diagnostics, said natively as a validation refusal (nothing
+    // written), in Python's order: delivery gate, reason, held, adoptable, standing, scope,
+    // replaces.
+    let session_lesson = format!("id-{session_lesson_step:04}-0");
+    for (who, args) in [
+        (&organising, json!({"entry": lesson, "because": "  ", "op_key": "iad1"})),
+        (&organising, json!({"entry": lesson, "op_key": "iad2"})),
+        (&organising, json!({"entry": lesson, "because": 5, "op_key": "iad2b"})),
+        (&organising, json!({"entry": "ent-ffffffffffff", "because": "x", "op_key": "iad3"})),
+        (&organising, json!({"entry": c1.clone(), "because": "x", "op_key": "iad4"})),
+        (&organising, json!({"entry": s("workflow"), "because": "x", "op_key": "iad5"})),
+        (&organising, json!({"entry": lesson, "because": "x", "scope": "all", "op_key": "iad6"})),
+        (&organising, json!({"entry": lesson, "because": "x", "replaces": [session_lesson.clone(), "ent-ffffffffffff"], "op_key": "iad7"})),
+        (&organising, json!({"entry": lesson, "because": "x", "replaces": "one", "op_key": "iad8"})),
+        (&bare, json!({"entry": session_lesson, "because": "x", "replaces": "one", "op_key": "iad9"})),
+        (&bare, json!({"entry": session_lesson, "because": "x", "replaces": [5], "op_key": "iad10"})),
+        (&bare, json!({"entry": session_lesson, "because": "x", "replaces": ["ent-ffffffffffff"], "op_key": "iad11"})),
+        (&bare, json!({"entry": session_lesson, "because": "x", "replaces": [c1.clone(), session_lesson.clone()], "op_key": "iad12"})),
+        (&bare, json!({"entry": session_lesson, "because": "x", "replaces": ["ent-ffffffffffff", session_lesson.clone()], "op_key": "iad13"})),
+        (&bare, json!({"entry": session_lesson, "because": "x", "scope": ["a"], "replaces": 0, "op_key": "iad14"})),
+    ] {
+        step(who, "request_adoption", args);
+    }
     // `open_conversation`: the established Conversation, opener membership and causal act are
     // one keyed write, for both carried organising work and a hand-started session.
     let op = "open_conversation";

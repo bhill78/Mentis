@@ -120,6 +120,7 @@ fn established_note(rec: &mut Rec<'_, '_>, world: &mut World<'_>, text: &str,
 
 const BLANK_REASON: &str = "say why in `because`; a blank reason records nothing";
 const EVIDENCE_SHAPE: &str = "evidence must be a list of held references";
+const REPLACES_SHAPE: &str = "replaces must be a list of held references";
 const NAME_THE_DISPUTE: &str = "name the challenge to withdraw: a `disputes` link id";
 const NAME_THE_LINK: &str = "name the challenge: a `disputes` link recorded against this entry";
 
@@ -621,9 +622,94 @@ pub(crate) fn request_adoption(
     let Some(entry) = args.get("entry").and_then(Py::as_str).filter(|s| !s.is_empty()) else {
         return fwd("an adoption target Python diagnoses");
     };
+    if let Some(answer) = adoption_diagnosed(rec, grant, args, entry)? {
+        return Ok(answer);
+    }
     let mut answer = adoption(rec, grant, args, world, entry)?;
     answer.body.set("evidence", Py::List(Vec::new()));
     Ok(answer)
+}
+
+/// The ladder's own diagnostics for the plain adoption request, said natively in Python's order
+/// (the worker's delivery gate, then `ladder_writes.request`): a validation refusal, nothing
+/// written. Anything this does not word is left to `adoption`, which forwards it.
+fn adoption_diagnosed(
+    rec: &mut Rec<'_, '_>,
+    grant: &Grant,
+    args: &Py,
+    entry: &str,
+) -> R<Option<Answer>> {
+    const OP: &str = "request_adoption";
+    // The worker's gate: a dispatched run proposes successors only to what it was delivered.
+    if grant.scope != "manual-session" {
+        let named: Vec<&str> = match args.get("replaces") {
+            Some(Py::List(items)) => items.iter().filter_map(Py::as_str).collect(),
+            Some(other) if other.truthy() => return fwd("a replacement set Python diagnoses"),
+            _ => Vec::new(),
+        };
+        let delivered = grant.delivered.as_deref().unwrap_or_default();
+        if let Some(first) = named.iter().find(|r| !delivered.iter().any(|held| held == *r)) {
+            let Some(shown) = pyjson::repr(first) else {
+                return fwd("a reference whose repr Python words");
+            };
+            return Ok(Some(ladder_value_error(OP, format!(
+                "{shown} was not delivered to this run; a dispatched run proposes successors \
+                 to material it was delivered"))));
+        }
+    }
+    match args.get("because") {
+        Some(Py::Str(because)) if !because.trim_matches(is_py_space).is_empty() => {}
+        _ => return Ok(Some(ladder_value_error(OP, BLANK_REASON.into()))),
+    }
+    if let Some(answer) = held_or_said(rec, OP, entry)? {
+        return Ok(Some(answer));
+    }
+    let Some(material) = rec.entry(entry)? else {
+        return Ok(None);
+    };
+    let Some(kind) = material.def_name.as_deref() else {
+        return Ok(None);
+    };
+    let Some((_, declared)) = definition(rec, kind)? else {
+        return Ok(None);
+    };
+    let adoptable = matches!(declared.get("knowing").and_then(Py::as_str), Some("that" | "how"))
+        && declared.get("standing_apt") == Some(&Py::Bool(true));
+    if !adoptable {
+        return Ok(Some(ladder_value_error(OP, NOT_ADOPTABLE.into())));
+    }
+    if stands(rec, entry)? {
+        return Ok(Some(ladder_value_error(OP, "this material already stands".into())));
+    }
+    if let Some(scope) = args.get("scope") {
+        if !matches!(scope, Py::None | Py::Dict(_)) {
+            return Ok(Some(ladder_value_error(OP, "scope must be an object".into())));
+        }
+    }
+    match args.get("replaces") {
+        None | Some(Py::None) => {}
+        Some(Py::List(items)) => {
+            if !items.iter().all(|item| item.as_str().is_some()) {
+                return Ok(Some(ladder_value_error(OP, REPLACES_SHAPE.into())));
+            }
+            let mut named: Vec<&str> = Vec::new();
+            for reference in items.iter().filter_map(Py::as_str) {
+                if !named.contains(&reference) {
+                    named.push(reference);
+                }
+            }
+            for reference in &named {
+                if let Some(answer) = held_or_said(rec, OP, reference)? {
+                    return Ok(Some(answer));
+                }
+            }
+            if named.contains(&entry) {
+                return Ok(Some(ladder_value_error(OP, "material cannot replace itself".into())));
+            }
+        }
+        Some(_) => return Ok(Some(ladder_value_error(OP, REPLACES_SHAPE.into()))),
+    }
+    Ok(None)
 }
 
 /// `ladder_writes.request(of=..., body=...)`, for the same deliberately narrow material form as
