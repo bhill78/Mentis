@@ -9,6 +9,7 @@
 mod backup;
 mod chain;
 mod deletions;
+mod inspect;
 mod lock;
 mod migration;
 mod new_brain;
@@ -33,9 +34,10 @@ pub use chain::{
     is_erasure_marker, python_float, row_hash, sha256_hex,
 };
 pub use deletions::{LEDGER_SUFFIX, Signature, erase_set_dir, ledger_path};
+pub use inspect::{EVIDENCE_SQL, SchemaState, SchemaStatus, required_triggers};
 pub use migration::{MigratedBrain, MigrationRefused, migrate};
 pub use new_brain::{CreateRefused, CreatedBrain};
-pub use open::{Brain, LEDGER, LEDGER_WATCH, READER_CAPS, READER_VERSION, Reader};
+pub use open::{Brain, LEDGER, LEDGER_WATCH, READER_CAPS, READER_VERSION, Reader, schema_status};
 pub use restore::{
     QuarantineDiscarded, RestoreDone, RestorePlan, RestoreRefused, discard_quarantine,
     plan_restore, restore_backup, resume_restore,
@@ -288,6 +290,12 @@ pub enum OpenRefused {
     SearchIndexUnrepaired {
         root: String,
     },
+    /// The schema ledger does not add up (`inspect.rs`, Python's `needs-attention`): the Brain is
+    /// read, never written, and nothing is repaired.
+    NeedsAttention {
+        root: String,
+        problems: Vec<String>,
+    },
 }
 
 impl fmt::Display for OpenRefused {
@@ -310,6 +318,9 @@ impl fmt::Display for OpenRefused {
                 write!(f, "the Brain could not be read: {detail}")
             }
             OpenRefused::DeletionsNotHeld { detail } => f.write_str(detail),
+            OpenRefused::NeedsAttention { root, problems } => {
+                f.write_str(&inspect::explain_attention(root, problems))
+            }
             OpenRefused::SearchIndexUnrepaired { root } => write!(
                 f,
                 "the Brain at {root} ran 0004-entry-fts without 0006-entry-fts-upkeep and is                  not opened for writing: its search index would keep erased words in its files.                  Repair, with the server stopped: `python -m mentis.migrate \"{root}\" --apply`                  (or `mentis brain migrate --brain \"{root}\"`), then `python -m mentis.brain                  remediate-erasure \"{root}\"`"

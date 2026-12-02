@@ -504,6 +504,17 @@ fn spawn_magnet_due(shared: Arc<Shared>) -> tokio::task::JoinHandle<()> {
 pub async fn start(config: Config) -> Result<Running, Refused> {
     let record =
         brain::open::<brain::Opener>(&config.brain).map_err(|why| Refused(why.to_string()))?;
+    // A SERVER NEVER HALF-RUNS ON A READ-ONLY BRAIN, as Python's refuses to start on one: a schema
+    // that needs attention is refused here in its words, whoever would write it. A harmless
+    // warning is said and the Brain served.
+    let schema = mentis_record::schema_status(&config.brain)
+        .map_err(|why| Refused(why.to_string()))?;
+    if let Some(why) = schema.needs_attention(&config.brain.display().to_string()) {
+        return Err(Refused(why));
+    }
+    for warning in &schema.warnings {
+        say(&format!("schema: WARNING: {warning}"));
+    }
     start_with(config, record).await
 }
 

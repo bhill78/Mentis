@@ -11,7 +11,7 @@ use crate::lock::{NotTaken, OpenLock};
 use crate::scope::{Clock, Reaper, Scope};
 use crate::{
     BrainOpener, CORPUS_DB, OPEN_FLAGS, OPEN_LOCK, OPEN_PRAGMAS, OpenRefused, RESTORING, ReadClass,
-    ReadScope, RecordError, RecordReader,
+    ReadScope, RecordError, RecordReader, SchemaState, SchemaStatus,
 };
 
 /// The `schema_migration` rows this build reads: id and checksum, in order.
@@ -473,6 +473,40 @@ pub(crate) fn search_index_unrepaired(conn: &Connection) -> rusqlite::Result<boo
         [],
         |row| row.get(0),
     )
+}
+
+/// What `root`'s Brain says its schema state is (Python's `migrations.status_of`): the one check
+/// the writer, an upgrade, an update and a serving front share. Reads only, under the shared OPEN
+/// lock.
+pub fn schema_status(root: &Path) -> Result<SchemaStatus, OpenRefused> {
+    let shown = || root.display().to_string();
+    let db = root.join(CORPUS_DB);
+    if !db.is_file() {
+        return Err(OpenRefused::Missing { root: shown() });
+    }
+    if root.join(RESTORING).exists() {
+        return Err(OpenRefused::Restoring { root: shown() });
+    }
+    let _lock = OpenLock::shared(root).map_err(|why| match why {
+        NotTaken::Exclusive => OpenRefused::Exclusive { root: shown() },
+        NotTaken::Failed(error) => OpenRefused::Unreadable {
+            detail: format!("{OPEN_LOCK}: {error}"),
+        },
+    })?;
+    let conn = open_connection(&db).map_err(unreadable)?;
+    crate::inspect::inspect(&conn).map_err(unreadable)
+}
+
+/// Refuses a Brain that needs attention, in Python's words.
+pub(crate) fn refuse_needs_attention(conn: &Connection, root: &Path) -> Result<(), OpenRefused> {
+    let status = crate::inspect::inspect(conn).map_err(unreadable)?;
+    if status.state == SchemaState::NeedsAttention {
+        return Err(OpenRefused::NeedsAttention {
+            root: root.display().to_string(),
+            problems: status.problems,
+        });
+    }
+    Ok(())
 }
 
 pub(crate) fn check_ledger(conn: &Connection) -> Result<(), OpenRefused> {
