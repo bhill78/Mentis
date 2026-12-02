@@ -382,18 +382,35 @@ fn record_material_as(
     let Some(Py::Str(kind)) = args.get("kind") else {
         return fwd("a material Kind Python words");
     };
-    let Some(body @ Py::Dict(fields)) = args.get("body") else {
-        return fwd("a material body Python validates");
+    let Some(said_op) = op else {
+        return fwd("a material Kind Python words");
     };
-    let Some((version, declared)) = definition(rec, kind)? else {
-        return fwd("a material Kind the record doesn't define");
-    };
-    if !matches!(
-        declared.get("knowing").and_then(Py::as_str),
-        Some("that" | "how")
+    if matches!(
+        kind.as_str(),
+        "response-set" | "answer" | "marked-ready" | "own-words" | "interpretation"
+            | "interpretation-reply" | "timer-mark"
     ) {
-        return fwd("a Kind outside the material ladder");
+        let said = format!(
+            "a {kind} is written only by its own operation (filling in the block it belongs to), never by a generic door"
+        );
+        return Ok(ladder_value_error(said_op, said));
     }
+    let defined = definition(rec, kind)?;
+    let Some((version, declared)) = defined.filter(|(_, declared)| {
+        matches!(declared.get("knowing").and_then(Py::as_str), Some("that" | "how"))
+    }) else {
+        let said = format!(
+            "{} is not material this surface can record: its current definition declares no usable `knowing`, so nothing says whether its material states something ('that') or directs how work is done ('how')",
+            crate::artifacts::repr(kind)?
+        );
+        return Ok(ladder_value_error(said_op, said));
+    };
+    let (body, fields) = match args.get("body") {
+        Some(body @ Py::Dict(fields)) if !fields.is_empty() => (body, fields),
+        _ => {
+            return Ok(ladder_value_error(said_op, "recorded material needs a body".to_owned()));
+        }
+    };
     let contextual = matches!(declared.get("fields"), Some(Py::List(names))
         if names.iter().any(|field| field.as_str() == Some("result"))
             && names.iter().any(|field| field.as_str() == Some("attempted")));
