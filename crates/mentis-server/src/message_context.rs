@@ -342,19 +342,33 @@ pub(crate) fn flow_words(parts: Option<&Py>) -> R<String> {
 
 /// `dispatch.request_words(cv, expectation)`: the words of the post the request was asked on;
 /// a managed request's are its accepted version's, and any other's what the post now shows. A
-/// managed request that may not be carried forwards: Python raises its refusal.
+/// managed request that may not be carried forwards: Python raises its refusal, and a caller
+/// that answers that raise natively reads [`request_words_or_raised`].
 pub(crate) fn request_words(rec: &mut Rec<'_, '_>, expectation: &str) -> R<String> {
+    match request_words_or_raised(rec, expectation)? {
+        Ok(words) => Ok(words),
+        Err(_) => fwd("the words of a managed request that may not be carried"),
+    }
+}
+
+/// [`request_words`], with the `versions.Refused` Python raises for a managed request that may
+/// not be carried (`accepted(..., record_refusal=False)`: nothing is audited) as `Err(str(exc))`:
+/// the refusal's `error` words, `"refused"` when it has none.
+pub(crate) fn request_words_or_raised(
+    rec: &mut Rec<'_, '_>,
+    expectation: &str,
+) -> R<Result<String, String>> {
     let Some(turn) = rec
         .act(Some(expectation))?
         .and_then(|exp| exp.turn)
         .filter(|turn| !turn.is_empty())
     else {
-        return Ok(String::new());
+        return Ok(Ok(String::new()));
     };
     match accepted(rec, Some(expectation), None)? {
-        Accepted::Refused(_) => fwd("the words of a managed request that may not be carried"),
-        Accepted::Context(context) => words(rec, &context),
-        Accepted::Unmanaged => Ok(rec.presented_flow_text(&turn)?.unwrap_or_default()),
+        Accepted::Refused(refused) => Ok(Err(refused.error)),
+        Accepted::Context(context) => words(rec, &context).map(Ok),
+        Accepted::Unmanaged => Ok(Ok(rec.presented_flow_text(&turn)?.unwrap_or_default())),
     }
 }
 

@@ -4177,6 +4177,19 @@ fn the_rust_door_accepts_managed_requests_as_python_s_door_does() {
         "delegate",
         json!({"participant": s("builder"), "work": "the next piece", "op_key": "m-late"}),
     ));
+    // A run shown a managed follow-up that may not be carried: Python raises the refusal out of
+    // `_show_follow_ups` inside the op's transaction, so the route answers 400 `Refused` and
+    // nothing is written, keyed or not, delegating or claiming met.
+    let raising = [
+        ("delegate", json!({"participant": s("builder"), "work": "more", "op_key": "m-bad1"})),
+        ("delegate", json!({"participant": s("builder"), "work": "more"})),
+        ("respond", json!({"text": "All done.", "fulfils": true, "op_key": "m-bad2"})),
+        ("respond", json!({"text": "All done.", "fulfils": true})),
+    ];
+    let first_raising = steps.len();
+    for (op, args) in raising.iter().cloned() {
+        steps.push(numbered(steps.len() + 1, &run("late_bad", &["respond"]), op, args));
+    }
     let file = base.with_file_name("steps.json");
     std::fs::write(&file, Value::from(steps.clone()).to_string()).unwrap();
     let python_says: Vec<Value> = serde_json::from_str(&side(&[
@@ -4207,8 +4220,15 @@ fn the_rust_door_accepts_managed_requests_as_python_s_door_does() {
             .unwrap();
         assert_eq!(rust_says[at]["body"]["resumed"], json!(true), "{key}");
     }
-    let shown = &rust_says.last().unwrap()["body"]["follow_ups"][0]["words"];
+    let shown = &rust_says[first_raising - 1]["body"]["follow_ups"][0]["words"];
     assert_eq!(shown, &json!("and stop after the first step"));
+    for said in &rust_says[first_raising..] {
+        assert_eq!(
+            said,
+            &json!({"status": 400, "body": {
+                "error": "the managed request snapshot is inconsistent", "kind": "Refused"}}),
+        );
+    }
     let rust_rows = rows(&work);
     for (table, p) in &python_rows {
         let r = &rust_rows[table];

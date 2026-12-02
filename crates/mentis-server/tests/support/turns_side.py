@@ -978,6 +978,14 @@ def seed_managed(root, unedited=False):
     follow = cv.expect(turn, of=coach, kind="result", by=owner)
     routed(turn, parts, m2)
     out["late_follow"] = cv.attach_follow_up(follow, long, by=coach)["attached"]
+    # A run handed a managed follow-up that may not be carried (its context changed after it was
+    # frozen): `request_words` raises the refusal out of `_show_follow_ups`, nothing is written.
+    long = run("late_bad", m2, "@Coach another long build", ["respond"])
+    parts = [text("and stop before the second step")]
+    turn = cv.say(m2, owner, parts, written_by=owner)
+    follow = cv.expect(turn, of=coach, kind="result", by=owner)
+    routed(turn, parts, m2, after=lambda v: v.update(context_digest="0" * 64))
+    out["late_bad_follow"] = cv.attach_follow_up(follow, long, by=coach)["attached"]
     print(json.dumps(out))
     corpus.close()
 

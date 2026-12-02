@@ -713,6 +713,12 @@ pub(crate) fn file_under(
 /// `_show_follow_ups`: show a run the owner's follow-ups it was not given, instead of what it was
 /// about to do, and record that it was shown them (`follow-up-shown`), so they are not handed to
 /// the same work again when the run ends. The answer's body; `then` says what was not done.
+///
+/// A follow-up asked as a managed request that may not be carried: Python's `request_words`
+/// raises its `versions.Refused` out of `_show_follow_ups`, inside the op's transaction
+/// (`respond`'s `corpus.atomic()`, `delegate`'s `opkeys.writing`), so nothing of the op is written
+/// (its op key neither) and the route answers the generic raise: 400 `{error, kind: "Refused"}`.
+/// That answer is `Err`, with the job marked refused so the door rolls it back.
 pub(crate) fn show_follow_ups(
     rec: &mut Rec<'_, '_>,
     world: &mut World<'_>,
@@ -721,7 +727,7 @@ pub(crate) fn show_follow_ups(
     parent: &str,
     unseen: &[String],
     then: &str,
-) -> R<Py> {
+) -> R<Result<Py, Answer>> {
     let mut shown = Vec::new();
     for attached in unseen {
         let request = match rec.act(Some(attached))? {
@@ -731,7 +737,19 @@ pub(crate) fn show_follow_ups(
         // `dispatch.request_words`: nothing for no request.
         let words = match request.as_str().filter(|r| !r.is_empty()) {
             None => String::new(),
-            Some(request) => crate::message_context::request_words(rec, request)?,
+            Some(request) => match crate::message_context::request_words_or_raised(rec, request)? {
+                Ok(words) => words,
+                Err(error) => {
+                    rec.refused = true;
+                    return Ok(Err(Answer {
+                        status: 400,
+                        body: pyjson::dict([
+                            ("error", Py::str(error)),
+                            ("kind", Py::str("Refused")),
+                        ]),
+                    }));
+                }
+            },
         };
         shown.push(pyjson::dict([
             ("attached", Py::str(attached)),
@@ -752,7 +770,7 @@ pub(crate) fn show_follow_ups(
         unseen.iter().map(Py::str).collect(),
         pyjson::dict([("follow_ups", Py::List(unseen.iter().map(Py::str).collect()))]),
     )?;
-    Ok(pyjson::dict([
+    Ok(Ok(pyjson::dict([
         ("ok", Py::Bool(false)),
         (
             "why",
@@ -762,7 +780,7 @@ pub(crate) fn show_follow_ups(
             )),
         ),
         ("follow_ups", Py::List(shown)),
-    ]))
+    ])))
 }
 
 // -- a claim made with a reply (`completion`) -------------------------------------------------------
@@ -2117,7 +2135,10 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
                 "Nothing was posted and the work is not claimed met. Read it, reconcile it, \
                  then respond again.",
             )?;
-            return Ok(Answer { status: 200, body });
+            return Ok(match body {
+                Ok(body) => Answer { status: 200, body },
+                Err(raised) => raised,
+            });
         }
         // WORK WAITING ON AN UNANSWERED DECISION IS NOT ANSWERED WORK, nor is work waiting for
         // input the owner has not marked ready: marking it met is what makes it unanswerable.

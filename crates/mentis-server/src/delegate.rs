@@ -636,7 +636,7 @@ pub(crate) fn delegate(
         crate::mars::recovery::unseen_follow_ups(rec, &asked, &execution)?
     };
     if !unseen.is_empty() {
-        let mut body = crate::turns::show_follow_ups(
+        let mut body = match crate::turns::show_follow_ups(
             rec,
             world,
             grant,
@@ -645,7 +645,10 @@ pub(crate) fn delegate(
             &unseen,
             "Nothing was delegated. Read it, reconcile your plan with it, and delegate again \
              only what it still needs.",
-        )?;
+        )? {
+            Ok(body) => body,
+            Err(raised) => return Ok(raised),
+        };
         body.set("delegated", Py::Bool(false));
         return Ok(Answer { status: 200, body });
     }
