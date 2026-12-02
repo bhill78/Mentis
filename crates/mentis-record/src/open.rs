@@ -65,6 +65,12 @@ pub const LEDGER: &[(&str, &str)] = &[
         "0008-find-grams",
         "9e734b2a608481e55d1e1306b5d4b6a71904ad738f32bb8d822a2b85505aa7ca",
     ),
+    // 0008 cut a long text by copying what was left of it at every step, so a write cost the square
+    // of its size; the same grams, cut by halves. Additive, min_reader 2.
+    (
+        "0009-find-grams-split",
+        "597ff086f4417c1297839d3c1a5ed8f9a48052cd2f87804cc8f9fd4edabea253",
+    ),
 ];
 
 /// The schema version this build reads to: the last of [`LEDGER`]. A Brain at a later version is

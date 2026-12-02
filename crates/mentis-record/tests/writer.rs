@@ -10,7 +10,7 @@ use std::thread;
 use std::time::Duration;
 
 use mentis_record::pyjson::Py;
-use mentis_record::write::{ActRecord, WriteError, Writer, WriterConfig, WriterRefused};
+use mentis_record::write::{ActRecord, EntryRecord, WriteError, Writer, WriterConfig, WriterRefused};
 use mentis_record::{BrainOpener, Flow, OpenRefused, Param, Value, canonical, row_hash};
 use rusqlite::Connection;
 use support::{run_python, scratch_dir};
@@ -301,4 +301,60 @@ fn the_writer_is_refused_where_a_reader_is() {
         Writer::open(&other, WriterConfig::default()).err(),
         Some(WriterRefused::Open(OpenRefused::UnsupportedSchema { .. }))
     ));
+}
+
+/// A Turn's text is indexed by the Brain's own triggers, whichever writer appends it. Eight times
+/// the text must not cost the square of that (under `0008-find-grams` alone, 1 MiB took 55 s and
+/// 128 KiB took 1 s), and the grams kept are the ones live content says.
+#[test]
+fn a_long_turn_costs_about_its_length_to_write() {
+    let root = new_brain("writer-long-turn");
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let mut spent = Vec::new();
+    for (id, size) in [("ent-00000000c001", 1usize << 17), ("ent-00000000c002", 1 << 20)] {
+        let text: String = "lorem ipsum dolor ".chars().cycle().take(size).collect();
+        let record = EntryRecord {
+            id: id.into(),
+            family: "entry".into(),
+            def_name: Some("contribution".into()),
+            def_version: Some(1),
+            body: Py::Dict(vec![(
+                "parts".into(),
+                Py::List(vec![Py::Dict(vec![
+                    ("type".into(), Py::str("text")),
+                    ("text".into(), Py::str(&text)),
+                ])]),
+            )]),
+            attributed_to: "owner".into(),
+            recorded_at: 1795000000.5,
+            written_by: None,
+            origin: None,
+            link_from: None,
+            link_to: None,
+            link_relation: None,
+            link_relation_version: None,
+        };
+        let began = std::time::Instant::now();
+        writer
+            .run(move |tx| {
+                tx.append_entry(&record)?;
+                Ok(())
+            })
+            .unwrap();
+        spent.push(began.elapsed());
+    }
+    drop(writer);
+    task.join();
+    eprintln!("128 KiB {:?}, 1 MiB {:?}", spent[0], spent[1]);
+    assert!(
+        spent[1] < spent[0].max(Duration::from_millis(100)) * 24,
+        "{spent:?}"
+    );
+    run_python(
+        "import sqlite3, sys, os\nfrom mentis.spine import remediation as R\n\
+         db = sqlite3.connect(os.path.join(sys.argv[1], 'corpus.db'))\n\
+         assert db.execute('SELECT COUNT(*) FROM entry_gram').fetchone()[0] > 20\n\
+         assert not any(R.gram_findings(db).values())",
+        &[root.to_str().unwrap()],
+    );
 }

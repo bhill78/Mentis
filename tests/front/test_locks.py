@@ -58,7 +58,9 @@ def test_the_front_refuses_on_an_unsupported_ledger(brain):
         row = dict(zip(columns, conn.execute(
             "SELECT * FROM schema_migration ORDER BY seq DESC LIMIT 1").fetchone()))
         row.update(seq=row["seq"] + 1, id="9999-from-a-newer-build", checksum="0" * 64,
-                   from_version=row["to_version"], to_version=row["to_version"] + 1)
+                   from_version=row["to_version"], to_version=row["to_version"] + 1,
+                   # a breaking later migration: one a permitted additive one would open
+                   min_reader=row["to_version"] + 1)
         conn.execute(f"INSERT INTO schema_migration ({','.join(row)}) "
                      f"VALUES ({','.join('?' * len(row))})", tuple(row.values()))
         conn.commit()

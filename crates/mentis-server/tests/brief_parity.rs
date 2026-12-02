@@ -15,7 +15,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mentis_ops::current_work::CurrentWork;
-use mentis_record::{Brain, BrainOpener};
+use mentis_record::{
+    Brain, BrainOpener, Flow, Param, Position, ReadClass, ReadScope, RecordError, RecordReader, Row,
+    Value as Cell,
+};
 use mentis_server::brief_op::{self, Asker};
 use mentis_server::work_items::{KeptItems, Observed};
 use mentis_server::worker_reads::Read;
@@ -183,6 +186,69 @@ fn every_brief_answers_as_python_answers_it() {
     };
     let unexpected: Vec<&String> = out.forwarded.iter().filter(|line| !coerced(line)).collect();
     assert!(unexpected.is_empty(), "forwarded: {unexpected:#?}");
+}
+
+/// A scope that counts what one statement hands back.
+struct Counted {
+    inner: Box<dyn ReadScope>,
+    runs: (u64, u64),
+}
+
+impl ReadScope for Counted {
+    fn position(&self) -> Position {
+        self.inner.position()
+    }
+
+    fn query(
+        &mut self,
+        sql: &'static str,
+        params: &[Param<'_>],
+        each: &mut dyn FnMut(&dyn Row) -> Result<Flow, RecordError>,
+    ) -> Result<(), RecordError> {
+        let counts = sql.contains("'execution-started'");
+        let runs = &mut self.runs;
+        self.inner.query(sql, params, &mut |row| {
+            if counts {
+                runs.0 += 1;
+                for column in 0..row.column_count() {
+                    if let Cell::Text(held) = row.value(column)? {
+                        runs.1 += held.len() as u64;
+                    }
+                }
+            }
+            each(row)
+        })
+    }
+
+    fn statements(&self) -> u32 {
+        self.inner.statements()
+    }
+}
+
+/// The foundation asks each participant's latest run here and reads no other: what that read
+/// hands back is the same after ten times the runs, each told 20 KB.
+#[test]
+fn the_participants_runs_cost_the_latest_of_each_however_many_there_were() {
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("brief-runs");
+    if root.exists() {
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+    side(&["seed", root.to_str().unwrap()]);
+    let read = |count: &str| {
+        let home = side(&["more", root.to_str().unwrap(), count]);
+        let record = Brain::open(&root).unwrap();
+        let mut scope = Counted {
+            inner: record.read_scope(ReadClass::Agent).unwrap(),
+            runs: (0, 0),
+        };
+        mentis_ops::brief::foundation_in(&mut scope, home["conversation"].as_str().unwrap(), "brain")
+            .unwrap();
+        scope.runs
+    };
+    let few = read("4");
+    let many = read("40");
+    assert!(few.0 > 0 && few.1 > 20_000, "no run was read: {few:?}");
+    assert_eq!(many, few, "rows and bytes grew with the runs");
 }
 
 #[test]

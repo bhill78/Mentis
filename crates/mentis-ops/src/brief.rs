@@ -27,8 +27,9 @@ const PARTICIPANTS: &str = "SELECT id,link_from FROM entry WHERE link_relation =
      AND link_to = ?1 ORDER BY seq";
 const PARTICIPANT_BODIES: &str = "SELECT id,body FROM entry WHERE +family = 'entry' \
      AND link_relation IS NULL AND id IN (SELECT value FROM json_each(?1)) ORDER BY seq";
-const PARTICIPANT_EXECUTIONS: &str = "SELECT actor,detail FROM operational WHERE conversation = ?1 \
-     AND +act = 'execution-started' AND actor IN (SELECT value FROM json_each(?2)) ORDER BY seq";
+/// The newest `execution-started` of each of these in the Conversation, and no other's detail: a
+/// run's detail holds all it was given (tens of KB), so reading each past one cost the history.
+const LAST_EXECUTIONS: &str = "SELECT actor,detail FROM operational WHERE seq IN (SELECT MAX(seq)      FROM operational WHERE conversation = ?1 AND +act = 'execution-started'      AND +actor IN (SELECT value FROM json_each(?2)) GROUP BY +actor) ORDER BY seq";
 const PLACEMENTS: &str = "SELECT id,link_from,link_to,body,recorded_at FROM entry \
      WHERE link_relation = 'scoped-to' AND link_to IN (SELECT value FROM json_each(?1)) \
      ORDER BY seq";
@@ -55,7 +56,7 @@ pub const STATEMENTS: &[&str] = &[
     WHOLE_BRAIN,
     PARTICIPANTS,
     PARTICIPANT_BODIES,
-    PARTICIPANT_EXECUTIONS,
+    LAST_EXECUTIONS,
     PLACEMENTS,
     MATERIAL,
     RECENT,
@@ -120,12 +121,19 @@ fn participants(scope: &mut dyn ReadScope, conversation: &str) -> Result<Vec<Py>
             declared.insert(id, body_string(&body, "persona")?);
         }
     }
+    // As `foundation`: only who declares no Persona is asked of their last run here.
+    let unworn: Vec<&str> = ids
+        .iter()
+        .filter(|id| declared.get(*id).is_none_or(Option::is_none))
+        .map(String::as_str)
+        .collect();
     let mut executed: HashMap<String, Option<String>> = HashMap::new();
-    if !ids.is_empty() {
+    if !unworn.is_empty() {
+        let unworn = mentis_rules::id_list(unworn.into_iter());
         let mut executions = Vec::new();
         scope.query(
-            PARTICIPANT_EXECUTIONS,
-            &[Param::Text(conversation), Param::Text(&list)],
+            LAST_EXECUTIONS,
+            &[Param::Text(conversation), Param::Text(&unworn)],
             &mut |row| {
                 executions.push((
                     text(row, 0)?.unwrap_or_default(),
