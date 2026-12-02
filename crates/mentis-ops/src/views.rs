@@ -829,6 +829,10 @@ struct Each {
     anchor_views: HashMap<String, crate::annotations::AnchorKeys>,
     /// The anchors on each anchored Turn.
     anchors: HashMap<String, Py>,
+    /// What the findings among them were discovered under.
+    discovered: turn_parts::DiscoveredReads,
+    /// Every form the Turns' acts name, by its id; `None` where they weren't read together.
+    forms: Option<HashMap<String, Form>>,
     /// The filings' standing and their Topics' homes.
     filed: turn_parts::FiledReads,
 }
@@ -849,6 +853,7 @@ impl Each {
         scope: &mut dyn ReadScope,
         shown: &[String],
         lines: &HashMap<Id, mentis_rules::Line>,
+        acts: &HashMap<String, Vec<Act>>,
     ) -> Result<Each, OpError> {
         let mut each = Each::default();
         if shown.is_empty() {
@@ -964,6 +969,21 @@ impl Each {
             let (rows, _) = ahead(crate::annotations::anchor_rows(scope, &anchored))?;
             each.anchors = rows.into_iter().collect();
         }
+        // The forms and findings their acts name: the acts are every Turn's, in order.
+        let held: Vec<&[Act]> = shown
+            .iter()
+            .map(|turn| acts.get(turn).map_or(&[][..], Vec::as_slice))
+            .collect();
+        each.discovered = ahead(turn_parts::DiscoveredReads::read(
+            scope,
+            held.iter().copied(),
+        ))?;
+        let named = once(held.iter().flat_map(|acts| forms::named_by(acts)));
+        each.forms = match forms::forms(scope, &named) {
+            Ok(read) => Some(read.into_iter().map(|form| (form.form.clone(), form)).collect()),
+            Err(OpError::NotOwned { .. }) => None,
+            Err(other) => return Err(other),
+        };
         Ok(each)
     }
 }
@@ -1003,7 +1023,7 @@ pub(crate) fn flowing(
         classify::classify_each(scope, &named)?
     };
     let lines = lines_of(scope, &shown.iter().cloned().map(Id).collect::<Vec<_>>())?;
-    let each = Each::read(scope, shown, &lines)?;
+    let each = Each::read(scope, shown, &lines, &acts)?;
     // Each author, and whoever deleted a deleted Turn.
     let named: HashSet<String> = turns
         .values()
@@ -1220,6 +1240,13 @@ fn turn_view(
     };
     // The flow's acts are every act on the Turn, in order: the forms they name need no statement.
     let forms = match each {
+        // `forms` answers each id on its own: those it read for all the Turns are this Turn's.
+        Some(Each {
+            forms: Some(read), ..
+        }) => forms::named_by(&ops)
+            .iter()
+            .filter_map(|id| read.get(id).cloned())
+            .collect(),
         Some(_) => forms::on_turn_acts(scope, &ops)?,
         None => forms::on_turn(scope, turn)?,
     };
@@ -1259,6 +1286,7 @@ fn turn_view(
         scope,
         &ops,
         shown.flow.map(|flow| (flow.home.as_str(), &flow.numbers)),
+        each.map(|each| &each.discovered),
     )?;
     let filed = turn_parts::filed(
         scope,

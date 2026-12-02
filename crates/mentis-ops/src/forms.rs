@@ -534,6 +534,15 @@ pub fn on_turn(scope: &mut dyn ReadScope, root: &str) -> Result<Vec<Form>, OpErr
 
 /// [`on_turn`] of a post whose acts, all of them in the record's order, are already read.
 pub(crate) fn on_turn_acts(scope: &mut dyn ReadScope, acts: &[Act]) -> Result<Vec<Form>, OpError> {
+    let ids = named_by(acts);
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    forms(scope, &ids)
+}
+
+/// The forms a post's acts (all of them, in the record's order) name, as [`on_turn`] asks them.
+pub(crate) fn named_by(acts: &[Act]) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
     for act in acts {
         named_form(
@@ -543,10 +552,7 @@ pub(crate) fn on_turn_acts(scope: &mut dyn ReadScope, acts: &[Act]) -> Result<Ve
             act.caused_by.clone(),
         );
     }
-    if ids.is_empty() {
-        return Ok(Vec::new());
-    }
-    forms(scope, &ids)
+    ids
 }
 
 /// The form an act on a post names, if it names one not named before: a form asked `on` it is the

@@ -420,6 +420,112 @@ pub(crate) fn filed(
     Ok(out)
 }
 
+/// The request a `work-discovered` act names first in its `about`.
+fn discovered_named(act: &Act) -> Result<Option<String>, OpError> {
+    let about = act.about_items()?;
+    Ok(match about.first() {
+        None => None,
+        Some(first) => first.string()?,
+    })
+}
+
+/// An act by its id, from what was read ahead where it was asked there.
+fn looked_up(
+    scope: &mut dyn ReadScope,
+    ahead: Option<&DiscoveredReads>,
+    id: &str,
+) -> Result<Option<Act>, OpError> {
+    match ahead.and_then(|ahead| ahead.acts.get(id)) {
+        Some(found) => Ok(found.clone()),
+        None => act_by_id(scope, id),
+    }
+}
+
+/// What [`discovered_under`] reads, for many Turns' findings at once: the requests their acts name
+/// and the requests those were caused by (`None` where the record holds no such act), and where
+/// each of those requests' Turns lives and its number there.
+#[derive(Default)]
+pub(crate) struct DiscoveredReads {
+    acts: HashMap<String, Option<Act>>,
+    /// The Turns whose homes and numbers were read.
+    placed: HashSet<String>,
+    homes: HashMap<String, String>,
+    numbers: HashMap<String, i64>,
+}
+
+impl DiscoveredReads {
+    /// Of these Turns' acts, each Turn's all, in order.
+    pub(crate) fn read<'a>(
+        scope: &mut dyn ReadScope,
+        turns: impl Iterator<Item = &'a [Act]>,
+    ) -> Result<Self, OpError> {
+        let mut out = DiscoveredReads::default();
+        let found: Vec<&Act> = turns
+            .filter_map(|acts| acts.iter().find(|a| a.is("work-discovered")))
+            .collect();
+        if found.is_empty() {
+            return Ok(out);
+        }
+        // A finding whose `about` this can't read is read alone, and says so there.
+        let named: Vec<String> = found
+            .iter()
+            .filter_map(|act| discovered_named(act).ok().flatten())
+            .filter(|id| !id.is_empty())
+            .collect();
+        out.look_up(scope, &named)?;
+        let parents: Vec<String> = found
+            .iter()
+            .filter_map(|act| {
+                let named = discovered_named(act).ok()?;
+                let expectation = named
+                    .filter(|id| !id.is_empty())
+                    .and_then(|id| out.acts.get(&id).cloned().flatten());
+                expectation
+                    .and_then(|e| e.caused_by)
+                    .filter(|id| !id.is_empty())
+                    .or_else(|| act.caused_by.clone())
+                    .filter(|id| !id.is_empty())
+            })
+            .collect();
+        out.look_up(scope, &parents)?;
+        let turns: Vec<String> = crate::views::once(
+            parents
+                .iter()
+                .filter_map(|id| out.acts.get(id).cloned().flatten())
+                .filter_map(|parent| parent.turn.filter(|turn| !turn.is_empty())),
+        );
+        if turns.is_empty() {
+            return Ok(out);
+        }
+        let asked: Vec<&str> = turns.iter().map(String::as_str).collect();
+        out.homes = reads::homes_of(scope, &asked)?;
+        out.numbers = reads::numbers_of(scope, &out.homes)?;
+        out.placed = turns.into_iter().collect();
+        Ok(out)
+    }
+
+    /// Each of `ids` not read yet: the act, or `None`, as [`act_by_id`] answers it.
+    fn look_up(&mut self, scope: &mut dyn ReadScope, ids: &[String]) -> Result<(), OpError> {
+        let wanted = crate::views::once(
+            ids.iter()
+                .filter(|id| !self.acts.contains_key(*id))
+                .cloned(),
+        );
+        if wanted.is_empty() {
+            return Ok(());
+        }
+        let asked = id_list(wanted.iter().map(String::as_str));
+        for act in crate::forms::read_acts(scope, crate::forms::BY_ID, &asked)? {
+            // `ORDER BY seq LIMIT 1`: the first.
+            self.acts.entry(act.id.clone()).or_insert(Some(act));
+        }
+        for id in wanted {
+            self.acts.entry(id).or_insert(None);
+        }
+        Ok(())
+    }
+}
+
 /// `_discovered_under`: which request's Turn a finding was discovered under.
 /// `known` is a whole Conversation's numbers that the caller has ranked (its home, then each Turn's
 /// number): a Turn at home there is not ranked again.
@@ -427,17 +533,14 @@ pub(crate) fn discovered_under(
     scope: &mut dyn ReadScope,
     acts: &[Act],
     known: Option<(&str, &HashMap<String, i64>)>,
+    ahead: Option<&DiscoveredReads>,
 ) -> Result<Py, OpError> {
     let Some(act) = acts.iter().find(|a| a.is("work-discovered")) else {
         return Ok(Py::None);
     };
-    let about = act.about_items()?;
-    let named = match about.first() {
-        None => None,
-        Some(first) => first.string()?,
-    };
+    let named = discovered_named(act)?;
     let expectation = match named.as_deref() {
-        Some(id) if !id.is_empty() => act_by_id(scope, id)?,
+        Some(id) if !id.is_empty() => looked_up(scope, ahead, id)?,
         _ => None,
     };
     let parent_id = expectation
@@ -445,7 +548,7 @@ pub(crate) fn discovered_under(
         .filter(|id| !id.is_empty())
         .or_else(|| act.caused_by.clone());
     let parent = match parent_id.as_deref() {
-        Some(id) if !id.is_empty() => act_by_id(scope, id)?,
+        Some(id) if !id.is_empty() => looked_up(scope, ahead, id)?,
         _ => None,
     };
     let held = parent.is_some();
@@ -470,15 +573,24 @@ pub(crate) fn discovered_under(
             ),
         ]));
     };
-    let homes = reads::homes_of(scope, &[turn.as_str()])?;
+    let ahead = ahead.filter(|ahead| ahead.placed.contains(&turn));
+    let homes = match ahead {
+        Some(ahead) => ahead
+            .homes
+            .get(&turn)
+            .map(|home| HashMap::from([(turn.clone(), home.clone())]))
+            .unwrap_or_default(),
+        None => reads::homes_of(scope, &[turn.as_str()])?,
+    };
     let ranked = known.and_then(|(home, numbers)| {
         (homes.get(&turn).map(String::as_str) == Some(home))
             .then(|| numbers.get(&turn).copied())
             .flatten()
     });
-    let number = match ranked {
-        Some(number) => Some(number),
-        None => reads::numbers_of(scope, &homes)?.get(&turn).copied(),
+    let number = match (ranked, ahead) {
+        (Some(number), _) => Some(number),
+        (None, Some(ahead)) => ahead.numbers.get(&turn).copied(),
+        (None, None) => reads::numbers_of(scope, &homes)?.get(&turn).copied(),
     };
     Ok(dict([
         ("turn", Py::str(&turn)),
