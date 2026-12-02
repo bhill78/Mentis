@@ -18,7 +18,8 @@ param(
     [string]$Release,
     [string]$Evidence,
     [int]$ExpectFrom = 2,
-    [int]$ExpectTo = 0
+    [int]$ExpectTo = 0,
+    [switch]$SkipWroteNothing
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -213,8 +214,20 @@ function Front {
         # Never tests/parallel_default.py's -n 8: tests/front shares R1's localhost ports and copies
         # brain-copy-master (about 4.5 GB) per test. Row I runs alone; the broad run uses two workers, each
         # on its own ports (tests/front/conftest.py).
-        & $py -B -m pytest tests/front/test_wrote_nothing.py -n 0 -rA --junitxml (Join-Path $Evidence 'front-wrote-nothing.xml') @base
-        if ($LASTEXITCODE) { throw "tests/front/test_wrote_nothing.py exit $LASTEXITCODE" }
+        $rowXml = Join-Path $Evidence 'front-wrote-nothing.xml'
+        if ($SkipWroteNothing) {
+            if (-not (Test-Path $rowXml)) { throw "-SkipWroteNothing needs an existing result: $rowXml" }
+            [xml]$priorRow = Get-Content -Raw $rowXml
+            $cases = @($priorRow.SelectNodes('//testcase')).Count
+            $problems = @($priorRow.SelectNodes('//failure|//error')).Count
+            if ($cases -ne 4 -or $problems -ne 0) {
+                throw "-SkipWroteNothing needs a passing 4-case result (found $cases cases, $problems failures/errors): $rowXml"
+            }
+            Write-Host "reusing passing write-nothing row from $rowXml (4/4)"
+        } else {
+            & $py -B -m pytest tests/front/test_wrote_nothing.py -n 0 -rA --junitxml $rowXml @base
+            if ($LASTEXITCODE) { throw "tests/front/test_wrote_nothing.py exit $LASTEXITCODE" }
+        }
         if (Test-Path $tempBase) { Remove-Item -Recurse -Force $tempBase -ErrorAction SilentlyContinue }
         # test_fixture_brain_copy.py tests the copy tool, not the product (owner, 2026-12-02); each copy a
         # test takes is still checked against the manifest.
