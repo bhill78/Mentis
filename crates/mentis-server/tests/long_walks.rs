@@ -336,6 +336,7 @@ fn rust_op(writer: &Writer, window: &Arc<Window>, s: &Value) -> Value {
             report_at: None,
             token: &token,
             offers: None,
+            exact: None,
         };
         let args = pyjson::loads(&s["args"].to_string()).unwrap();
         turns::job(tx, s["op"].as_str().unwrap(), &grant_of(&s["grant"]), &args, &mut world)
