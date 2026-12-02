@@ -118,6 +118,7 @@ fn established_note(rec: &mut Rec<'_, '_>, world: &mut World<'_>, text: &str,
     Ok(note)
 }
 
+const OUTCOME_NEEDS_BOTH: &str = "an outcome needs both outcome_of and in_context: what was tried (an `outcome-of` link to a held entry) and where (an `in-context` link to a held Turn or Conversation)";
 const BLANK_REASON: &str = "say why in `because`; a blank reason records nothing";
 const EVIDENCE_SHAPE: &str = "evidence must be a list of held references";
 const REPLACES_SHAPE: &str = "replaces must be a list of held references";
@@ -339,6 +340,18 @@ pub(crate) fn record_material(
     args: &Py,
     world: &mut World<'_>,
 ) -> R<Answer> {
+    record_material_as(Some("record_material"), rec, grant, args, world)
+}
+
+/// `op` names the worker operation whose refusals are said natively; `None` (the revision path's
+/// internal call, whose Python order differs) forwards them instead.
+fn record_material_as(
+    op: Option<&str>,
+    rec: &mut Rec<'_, '_>,
+    grant: &Grant,
+    args: &Py,
+    world: &mut World<'_>,
+) -> R<Answer> {
     // AN OUTCOME OF THE WORK THIS RUN CARRIES IS RECORDED AGAINST POSTS OF THAT WORK'S THREAD
     // (`_outcome_misplaced`), checked before anything is written.
     let carried = who(grant)?;
@@ -378,6 +391,7 @@ pub(crate) fn record_material(
         if names.iter().any(|field| field.as_str() == Some("result"))
             && names.iter().any(|field| field.as_str() == Some("attempted")));
     let mut context = Vec::new();
+    let mut outcome_unnamed = false;
     if contextual {
         let valid_body = fields.len() == 3
             && matches!(body.get("text"), Some(Py::Str(text))
@@ -389,19 +403,30 @@ pub(crate) fn record_material(
             args.get("outcome_of").and_then(Py::as_str).filter(|r| !r.is_empty()),
             args.get("in_context").and_then(Py::as_str).filter(|r| !r.is_empty()),
         ) else {
-            return fwd("a contextual outcome Python diagnoses");
+            // BOTH LINKS ARE REQUIRED, said after the basis checks (Python's order: basis_refs,
+            // then outcome_refs). Only a plainly absent link is said here; anything else truthy
+            // is held-checked by Python.
+            let absent = |name: &str| args.get(name).is_none_or(|v| !v.truthy());
+            if valid_body && op.is_some() && (absent("outcome_of") || absent("in_context")) {
+                outcome_unnamed = true;
+            } else {
+                return fwd("a contextual outcome Python diagnoses");
+            }
+            ("", "")
         };
-        if !valid_body || !rec.usable_basis(outcome_of)? || !rec.usable_basis(in_context)? {
-            return fwd("a contextual outcome Python diagnoses");
+        if !outcome_unnamed {
+            if !valid_body || !rec.usable_basis(outcome_of)? || !rec.usable_basis(in_context)? {
+                return fwd("a contextual outcome Python diagnoses");
+            }
+            let Some(place) = rec.entry(in_context)? else {
+                return fwd("a contextual outcome Python diagnoses");
+            };
+            if !matches!(place.def_name.as_deref(), Some("contribution" | "conversation")) {
+                return fwd("a contextual outcome Python diagnoses");
+            }
+            context.push(("outcome-of", outcome_of.to_owned()));
+            context.push(("in-context", in_context.to_owned()));
         }
-        let Some(place) = rec.entry(in_context)? else {
-            return fwd("a contextual outcome Python diagnoses");
-        };
-        if !matches!(place.def_name.as_deref(), Some("contribution" | "conversation")) {
-            return fwd("a contextual outcome Python diagnoses");
-        }
-        context.push(("outcome-of", outcome_of.to_owned()));
-        context.push(("in-context", in_context.to_owned()));
     } else {
         match fields.as_slice() {
             [(name, Py::Str(text))]
@@ -431,12 +456,24 @@ pub(crate) fn record_material(
     }
     let basis = plain_basis(args.get("basis"))?;
     if declared.get("requires_basis") == Some(&Py::Bool(true)) && basis.is_empty() {
-        return fwd("a required-basis refusal Python words");
+        let Some(op) = op else {
+            return fwd("a required-basis refusal Python words");
+        };
+        let said = format!(
+            "{} declares requires_basis: recording one needs at least one basis reference --              what it was concluded or drawn from (an outcome, a Turn, an entry or an artifact              cite) -- given as `basis`, a list of held references",
+            crate::artifacts::repr(kind)?);
+        return Ok(ladder_value_error(op, said));
     }
     for reference in &basis {
         if !rec.usable_basis(reference)? {
             return fwd("a basis reference Python refuses");
         }
+    }
+    if outcome_unnamed {
+        let Some(op) = op else {
+            return fwd("a contextual outcome Python diagnoses");
+        };
+        return Ok(ladder_value_error(op, OUTCOME_NEEDS_BOTH.to_owned()));
     }
     for relation in [EXTRACTED_FROM, DERIVED_FROM] {
         if !is_relation(rec, relation)? {
@@ -581,7 +618,7 @@ pub(crate) fn propose_material(
         declared.get("knowing").and_then(Py::as_str),
         Some("that" | "how")
     ) && declared.get("standing_apt") == Some(&Py::Bool(true));
-    let mut answer = record_material(rec, grant, args, world)?;
+    let mut answer = record_material_as(Some("propose_material"), rec, grant, args, world)?;
     if answer.status != 200 {
         return Ok(answer);
     }
@@ -785,7 +822,7 @@ fn revision_adoption(
         ("body", body.clone()),
         ("basis", Py::List(vec![Py::str(predecessor)])),
     ]);
-    let recorded = record_material(rec, grant, &recorded_args, world)?;
+    let recorded = record_material_as(None, rec, grant, &recorded_args, world)?;
     let candidate = recorded
         .body
         .get("entry")
