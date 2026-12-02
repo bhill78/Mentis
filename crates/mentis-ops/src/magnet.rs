@@ -908,7 +908,7 @@ impl MagnetRead<'_> {
             .before
             .as_ref()
             .and_then(|b| b.at)
-            .map(|at| format!("{at:?}_{}", i64::MAX));
+            .map(|at| format!("{}_{}", crate::pyjson::float_repr(at), i64::MAX));
         let before = cursor.map(str::to_owned).or(dated);
         let posts_asked = types.iter().any(|t| t == "post");
         let objects_asked = types.iter().any(|t| OBJECT_TYPES.contains(&t.as_str()));

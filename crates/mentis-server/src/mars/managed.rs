@@ -1415,7 +1415,7 @@ pub(crate) fn canonical(value: &Py) -> String {
         Py::Bool(true) => "true".into(),
         Py::Bool(false) => "false".into(),
         Py::Int(n) => n.clone(),
-        Py::Float(n) => n.to_string(),
+        Py::Float(n) => pyjson::float_repr(*n),
         Py::Str(_) => pyjson::dump(value),
         Py::List(items) => format!(
             "[{}]",
@@ -1536,6 +1536,19 @@ mod canonical_tests {
         assert_eq!(
             digest(&value),
             "7fc505773cd1038819db729f5a071090385401b838db88378dbbec440f074bd6"
+        );
+    }
+
+    #[test]
+    #[allow(clippy::excessive_precision)]
+    fn canonical_formats_floats_via_python_float() {
+        let value = pyjson::dict([
+            ("at", Py::Float(1796212627.14453125)),
+            ("whole", Py::Float(1.0)),
+        ]);
+        assert_eq!(
+            canonical(&value),
+            r#"{"at":1796212627.1445312,"whole":1.0}"#
         );
     }
 }

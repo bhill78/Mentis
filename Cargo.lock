@@ -1025,6 +1025,7 @@ dependencies = [
 name = "mentis-mcp"
 version = "0.1.0"
 dependencies = [
+ "mentis-record",
  "sha2 0.11.1",
 ]
 
