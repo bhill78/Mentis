@@ -4,9 +4,10 @@
 #
 # Steps (run from a clean checkout of the release's commit; the venv is C:\Work\Mentis-test-venv):
 #   upgrade   DAY-TO-DAY upgrade rehearsal on ONE copy of the production Brain (read-only source), killed
-#             part way, finished, checked, deleted. -ExpectTo is the release's last migration (default 8).
-#   load      the 1/4/8/16 load gate against TEST (quiet machine only: refuses if integrating.lock is held or
-#             a cargo/pytest job is running); p95 and failures against m0-load-baseline.json, 10 % slack.
+#             part way, finished, checked, deleted. -ExpectTo defaults to the release's migration count (0 = auto).
+#   load      the 1/4/8/16 load gate against TEST (quiet machine only: reserves both win-heavy locks and
+#             refuses if integrating.lock or either win-heavy lock is held, or a cargo/rustc/pytest/test-server
+#             job is running); p95 and failures against m0-load-baseline.json, 10 % slack.
 #   nopython  the no-Python Windows acceptance (tests\m7_windows_no_python.ps1); builds mentis.exe and the
 #             stand-in runtime first (a release holds neither).
 #   front     the Windows front tier: tests\front\ files that need R1 fixtures (r1-fixtures, brain-copy-master).
@@ -17,7 +18,7 @@ param(
     [string]$Release,
     [string]$Evidence,
     [int]$ExpectFrom = 2,
-    [int]$ExpectTo = 8
+    [int]$ExpectTo = 0
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -32,26 +33,103 @@ if (-not $Evidence) { $Evidence = "C:\Work\evidence\rust-first-2026-11-28\accept
 New-Item -ItemType Directory -Force -Path $Evidence | Out-Null
 $failed = @()
 
-function Quiet {
-    if (Test-Path 'C:\Work\evidence\rust-first-2026-11-28\builders\integrating.lock') { throw 'integrating.lock is held: not a quiet window' }
-    $busy = Get-Process cargo, rustc, pytest, python -ErrorAction SilentlyContinue |
-        Where-Object { $_.CPU -gt 30 -and $_.Path -notmatch 'Mentis-env\\(releases|test)' }
-    if ($busy) { throw "not quiet: $(($busy | ForEach-Object { $_.ProcessName + ' ' + $_.Id }) -join ', ')" }
+function Acquire-QuietLocks {
+    $dir = 'C:\Work\evidence\rust-first-2026-11-28\builders'
+    if (Test-Path (Join-Path $dir 'integrating.lock')) { throw 'integrating.lock is held: not a quiet window' }
+    $held = @()
+    $locks = @()
+    foreach ($name in @('win-heavy.lock', 'win-heavy.2.lock')) {
+        $path = Join-Path $dir $name
+        try {
+            $locks += [IO.File]::Open($path, 'OpenOrCreate', 'ReadWrite', 'None')
+        } catch {
+            $held += $name
+        }
+    }
+    if ($held) {
+        foreach ($l in $locks) { try { $l.Close() } catch {} }
+        throw "win-heavy lock held ($($held -join ', ')): not a quiet window"
+    }
+    return ,$locks
+}
+
+function Assert-QuietProcesses {
+    $procs = Get-CimInstance Win32_Process | Where-Object {
+        $_.Name -match '^(cargo|rustc|pytest|python|mentis-server|mentis-launch)\.exe$'
+    }
+    $busy = @()
+    foreach ($p in $procs) {
+        $cmd = if ($p.CommandLine) { $p.CommandLine } else { '' }
+        if ($p.Name -match '^(cargo|rustc|pytest)\.exe$') {
+            $busy += "$($p.Name) $($p.ProcessId)"
+            continue
+        }
+        if ($p.Name -match '^mentis-(server|launch)\.exe$') {
+            # Standing DAY-TO-DAY (8760 / Mark-IV) and TEST (8780 / Mentis-env\test) servers are expected.
+            if ($cmd -notmatch 'Mentis\\Mark-IV\\brain|\\run\\8760\\|Mentis-env\\test\\') {
+                $busy += "$($p.Name) $($p.ProcessId)"
+            }
+            continue
+        }
+        if ($p.Name -eq 'python.exe') {
+            if ($cmd -match '\b(pytest|run_load\.py|load_check\.py|upgrade_rehearsal\.py|mentis_env\.py|m3walks-triage)\b|-m mentis\.migrate\b') {
+                $busy += "python.exe $($p.ProcessId)"
+                continue
+            }
+            # Standing services (DAY-TO-DAY / TEST mentis.web, mentis3 surface, idle MARS worker) are allowed.
+            if ($cmd -match '-m mentis\.web\s+.*(Mark-IV\\brain|Mentis-env\\test\\brain)|-m mentis3\.surface\.server|-m mars\.workers\.local_agent') {
+                continue
+            }
+            $gp = Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue
+            if ($gp -and $gp.CPU -gt 30) {
+                $busy += "python.exe $($p.ProcessId)"
+            }
+        }
+    }
+    if ($busy) { throw "not quiet: $($busy -join ', ')" }
+}
+
+function Release-MigrationCount([string]$codeDir) {
+    $env:PYTHONPATH = $codeDir
+    try {
+        $out = & $py -B -X utf8 -c "from mentis.spine import migrations as M; print(len(M.MIGRATIONS))"
+        if ($LASTEXITCODE) { throw "could not read migration count from $codeDir" }
+        return [int](($out | Select-Object -Last 1).Trim())
+    } finally {
+        Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
+    }
 }
 
 function Upgrade {
     $brain = Join-Path $env:LOCALAPPDATA 'Mentis\Mark-IV\brain'
     $cred = Join-Path $env:LOCALAPPDATA 'Mentis\Mark-IV\brain.owner-auth.json'
-    & $py -B -X utf8 (Join-Path $repo 'tools\acceptance\upgrade_rehearsal.py') --source $brain `
-        --work 'C:\Work\Mentis-rehearsal\copy1' --out (Join-Path $Evidence 'upgrade.json') --code $repo `
-        --credential $cred --expect-from $ExpectFrom --expect-to $ExpectTo
-    if ($LASTEXITCODE) { throw "upgrade rehearsal exit $LASTEXITCODE" }
+    $releaseCode = Join-Path $Release 'code'
+    $codeDir = if (Test-Path (Join-Path $releaseCode 'mentis\spine\migrations.py')) { $releaseCode } else { $repo }
+    $targetTo = if ($ExpectTo -gt 0) { $ExpectTo } else { Release-MigrationCount $codeDir }
+    Write-Host "upgrade rehearsal: expect schema $ExpectFrom -> $targetTo using $codeDir"
+    $prevPrio = [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass
+    try {
+        try { [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'BelowNormal' } catch {}
+        & $py -B -X utf8 (Join-Path $repo 'tools\acceptance\upgrade_rehearsal.py') --source $brain `
+            --work 'C:\Work\Mentis-rehearsal\copy1' --out (Join-Path $Evidence 'upgrade.json') --code $codeDir `
+            --credential $cred --expect-from $ExpectFrom --expect-to $targetTo
+        if ($LASTEXITCODE) { throw "upgrade rehearsal exit $LASTEXITCODE" }
+    } finally {
+        try { [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = $prevPrio } catch {}
+    }
 }
 
 function Load {
-    Quiet
-    & $py -I -B (Join-Path $repo 'tools\acceptance\load_check.py') run --out (Join-Path $Evidence 'load')
-    if ($LASTEXITCODE) { throw "load gate exit $LASTEXITCODE" }
+    # Reserve both win-heavy locks for the duration of the load run so no lane cargo/pytest can start mid-run.
+    $locks = Acquire-QuietLocks
+    try {
+        Assert-QuietProcesses
+        Write-Host "R11 quiet window reserved (integrating.lock absent, both win-heavy locks held by load gate, no heavy processes)"
+        & $py -I -B (Join-Path $repo 'tools\acceptance\load_check.py') run --out (Join-Path $Evidence 'load')
+        if ($LASTEXITCODE) { throw "load gate exit $LASTEXITCODE" }
+    } finally {
+        foreach ($l in $locks) { try { $l.Close() } catch {} }
+    }
 }
 
 function NoPython {
