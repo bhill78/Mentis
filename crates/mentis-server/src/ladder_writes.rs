@@ -642,8 +642,14 @@ fn adoption_diagnosed(
     const OP: &str = "request_adoption";
     // The worker's gate: a dispatched run proposes successors only to what it was delivered.
     if grant.scope != "manual-session" {
+        // A string `replaces` is iterated by character, as Python does.
+        let letters: Vec<String>;
         let named: Vec<&str> = match args.get("replaces") {
             Some(Py::List(items)) => items.iter().filter_map(Py::as_str).collect(),
+            Some(Py::Str(text)) => {
+                letters = text.chars().map(String::from).collect();
+                letters.iter().map(String::as_str).collect()
+            }
             Some(other) if other.truthy() => return fwd("a replacement set Python diagnoses"),
             _ => Vec::new(),
         };
