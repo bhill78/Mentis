@@ -763,8 +763,14 @@ async fn reconcile_follows_an_object_reference_on_the_asking_turn_as_python_does
             let offered = rust["available"].as_array().unwrap().iter()
                 .filter_map(|why| why["ref"].as_str()).collect::<Vec<_>>();
             assert!(offered.contains(&object_artifact), "{rust}");
-
-            body["op"] = Json::String(format!("{}-python", body["op"].as_str().unwrap()));
+            // A reconcile records its receipt, and a recorded grant is what the next one reads
+            // (`source` "recorded-live-grant", as `started_perspective_reconciliation_...`
+            // shows): Python, run after, is compared with Rust's settled second answer.
+            let first_op = body["op"].as_str().unwrap().to_owned();
+            body["op"] = Json::String(format!("{first_op}-again"));
+            let (status, rust) = post(address, &path, &body).await;
+            assert_eq!(status, 200, "{rust}");
+            body["op"] = Json::String(format!("{first_op}-python"));
             let python = reconcile_oracle(&root, mid, topic, &body);
             assert!(python.get("would_hold").is_none(),
                 "Python reconciles to another outcome: {python} (Rust: {rust})");
