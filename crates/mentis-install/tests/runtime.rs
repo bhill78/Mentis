@@ -265,11 +265,15 @@ fn named_server_settings_are_kept_and_the_operator_s_environment_wins() {
         ),
         pairs(&[("MENTIS_RUST_WRITES", CORE_WRITES)])
     );
-    // Unnamed leaves a setting as it is; off removes it.
+    // Unnamed leaves the optional settings as they are; off removes them, while a Brain still
+    // receives its self-contained core writes.
     read.set_server(None, None).unwrap();
     assert_eq!(settings(&read, &[]), both);
     read.set_server(Some(false), Some(false)).unwrap();
-    assert_eq!(settings(&read, &[]), pairs(&[]));
+    assert_eq!(
+        settings(&read, &[]),
+        pairs(&[("MENTIS_RUST_WRITES", CORE_WRITES)])
+    );
     let _ = fs::remove_dir_all(top);
 }
 
