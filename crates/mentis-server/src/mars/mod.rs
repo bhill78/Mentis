@@ -1630,6 +1630,7 @@ async fn native_wait(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 #[allow(clippy::type_complexity)]
 async fn native_wait_optional(
     link: &Arc<Link>,
@@ -3093,7 +3094,7 @@ mod tests {
                     Ok(())
                 })),
                 on_delivery: Box::new(move |evidence| {
-                    observing.lock().unwrap().push(evidence.state.clone())
+                    observing.lock().unwrap().push(evidence.state)
                 }),
             })
         });

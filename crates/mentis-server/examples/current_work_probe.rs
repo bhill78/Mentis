@@ -153,14 +153,14 @@ fn say(what: &str, started: Instant, timed: &Timed) {
         git.len(),
         took.iter().filter(|t| !t.3).count()
     );
-    took.sort_by(|a, b| b.0.cmp(&a.0));
+    took.sort_by_key(|a| std::cmp::Reverse(a.0));
     for (t, id, git, ok) in took.iter().take(8) {
         println!("    {t:?} {id} git={git} native={ok}");
     }
     println!("    git so far: {:?}", mentis_server::git_read::counts());
     let said = std::mem::take(&mut *timed.statements.lock().unwrap());
     let mut said: Vec<_> = said.into_iter().collect();
-    said.sort_by(|a, b| b.1.1.cmp(&a.1.1));
+    said.sort_by_key(|a| std::cmp::Reverse(a.1.1));
     let all: Duration = said.iter().map(|s| s.1.1).sum();
     let ran: u64 = said.iter().map(|s| s.1.0).sum();
     if ran > 0 {

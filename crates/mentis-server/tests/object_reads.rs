@@ -411,7 +411,7 @@ fn recall_cost_is_independent_of_tenfold_unrelated_history() {
             let started = Instant::now();
             let got = object_worker_reads::read(
                 "recall",
-                &args,
+                args,
                 &*context.record,
                 &context.window,
                 &NO_IDENTITY,

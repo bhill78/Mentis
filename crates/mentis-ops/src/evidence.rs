@@ -961,10 +961,10 @@ fn _attempts(
 
     let acts_map: HashMap<&str, &OpAct> = acts.iter().map(|a| (a.id.as_str(), a)).collect();
 
-    for idx in 0..attempts.len() {
+    for (idx, attempt) in attempts.iter_mut().enumerate() {
         let mut own_ids = facts.remove(&idx).unwrap_or_default();
         own_ids.sort_by_key(|id| positions.get(id).copied().unwrap_or(0));
-        attempts[idx].evidence = own_ids.clone();
+        attempt.evidence = own_ids.clone();
 
         let mut levels = HashSet::new();
         let mut latest_review: Option<String> = None;
@@ -984,7 +984,7 @@ fn _attempts(
                 "expectation-met" => {
                     levels.insert("recorded");
                     if let Some(rb) = d.get("reconciled_by").and_then(Py::as_str) {
-                        attempts[idx].reconciled_by.push(rb.to_owned());
+                        attempt.reconciled_by.push(rb.to_owned());
                     }
                 }
                 "review-verdict" => {
@@ -1015,9 +1015,9 @@ fn _attempts(
             && (ov == "accepted" || ov == "rejected") {
                 final_level = Some(format!("owner_{ov}"));
             }
-        attempts[idx].level = final_level;
-        attempts[idx].review_verdict = latest_review.clone();
-        attempts[idx].owner_verdict = latest_owner.clone();
+        attempt.level = final_level;
+        attempt.review_verdict = latest_review.clone();
+        attempt.owner_verdict = latest_owner.clone();
 
         let mut facts_list = Vec::new();
         for l in ["claimed", "recorded", "verified"] {
@@ -1025,17 +1025,17 @@ fn _attempts(
                 facts_list.push(l.to_owned());
             }
         }
-        attempts[idx].facts = facts_list;
+        attempt.facts = facts_list;
 
         if latest_owner.as_deref() == Some("rejected")
             || (latest_owner.is_none() && latest_review.as_deref() == Some("block"))
         {
-            attempts[idx].failure_class = Some("substantive".to_owned());
+            attempt.failure_class = Some("substantive".to_owned());
         } else if stopped {
-            attempts[idx].failure_class = Some("cancelled".to_owned());
+            attempt.failure_class = Some("cancelled".to_owned());
         } else if let Some(last_fail) = failures.last() {
             let fc = failure_class(last_fail.because.as_deref(), Some(&last_fail.detail));
-            attempts[idx].failure_class = Some(fc.to_owned());
+            attempt.failure_class = Some(fc.to_owned());
         }
     }
 

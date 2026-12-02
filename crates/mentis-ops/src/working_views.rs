@@ -569,6 +569,7 @@ mod tests {
     use mentis_record::{Position, RecordError, Row};
 
     /// A scope over rows held in memory, answering the three statements as SQLite would.
+    #[allow(clippy::type_complexity)]
     struct Rows {
         rows: Vec<(
             u64,

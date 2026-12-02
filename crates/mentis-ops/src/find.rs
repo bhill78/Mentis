@@ -1096,57 +1096,6 @@ pub fn record_hits_in(
     ]))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_fence_is_as_python_s_fill_fence_reads_it() {
-        let yes = |t: &str| assert!(fill_fence(t).unwrap(), "{t:?}");
-        let no = |t: &str| assert!(!fill_fence(t).unwrap(), "{t:?}");
-        yes("```form name=x");
-        yes("words\n \t~~~~ checklist\n");
-        yes("```table");
-        yes("```  pad");
-        yes("````panel\n");
-        yes("```form-x");
-        no("```formal");
-        no("```form_x");
-        no("``form");
-        no("a ```form");
-        no("```chart");
-        no("\r```form");
-        no("``~form");
-        assert!(fill_fence("```formé").is_err(), "a letter past ASCII is Python's \\w to decide");
-    }
-
-    #[test]
-    fn an_entry_ref_is_lower_case_hex_after_its_prefix() {
-        assert!(is_entry_ref("ent-0a"));
-        assert!(is_entry_ref("adm-9"));
-        assert!(!is_entry_ref("ent-"));
-        assert!(!is_entry_ref("ent-xyz"));
-        assert!(!is_entry_ref("def-0a"));
-    }
-
-    #[test]
-    fn a_phrase_past_the_scan_s_limit_has_no_scan_to_report() {
-        assert!(matches!(nothing_scanned("#word"), Py::Dict(_)));
-        assert_eq!(nothing_scanned(&"x".repeat(501)), Py::None);
-        assert!(matches!(nothing_scanned(&"x".repeat(500)), Py::Dict(_)));
-    }
-
-    #[test]
-    fn numbering_is_by_time_and_stable() {
-        let turns = vec![
-            ("a".to_owned(), 2.0),
-            ("b".to_owned(), 1.0),
-            ("c".to_owned(), 2.0),
-        ];
-        assert_eq!(numbered(&turns), ["b", "a", "c"]);
-    }
-}
-
 // -- fillable blocks (forms build, P6) -------------------------------------------------------------
 
 /// `_FILL_TYPES`: the block types that take answers.
@@ -1416,4 +1365,55 @@ fn form_hits(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fence_is_as_python_s_fill_fence_reads_it() {
+        let yes = |t: &str| assert!(fill_fence(t).unwrap(), "{t:?}");
+        let no = |t: &str| assert!(!fill_fence(t).unwrap(), "{t:?}");
+        yes("```form name=x");
+        yes("words\n \t~~~~ checklist\n");
+        yes("```table");
+        yes("```  pad");
+        yes("````panel\n");
+        yes("```form-x");
+        no("```formal");
+        no("```form_x");
+        no("``form");
+        no("a ```form");
+        no("```chart");
+        no("\r```form");
+        no("``~form");
+        assert!(fill_fence("```formé").is_err(), "a letter past ASCII is Python's \\w to decide");
+    }
+
+    #[test]
+    fn an_entry_ref_is_lower_case_hex_after_its_prefix() {
+        assert!(is_entry_ref("ent-0a"));
+        assert!(is_entry_ref("adm-9"));
+        assert!(!is_entry_ref("ent-"));
+        assert!(!is_entry_ref("ent-xyz"));
+        assert!(!is_entry_ref("def-0a"));
+    }
+
+    #[test]
+    fn a_phrase_past_the_scan_s_limit_has_no_scan_to_report() {
+        assert!(matches!(nothing_scanned("#word"), Py::Dict(_)));
+        assert_eq!(nothing_scanned(&"x".repeat(501)), Py::None);
+        assert!(matches!(nothing_scanned(&"x".repeat(500)), Py::Dict(_)));
+    }
+
+    #[test]
+    fn numbering_is_by_time_and_stable() {
+        let turns = vec![
+            ("a".to_owned(), 2.0),
+            ("b".to_owned(), 1.0),
+            ("c".to_owned(), 2.0),
+        ];
+        assert_eq!(numbered(&turns), ["b", "a", "c"]);
+    }
 }

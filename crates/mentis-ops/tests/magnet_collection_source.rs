@@ -222,7 +222,7 @@ fn a_whole_collection_a_prefix_and_an_exact_file_read_as_rows_python_verifies() 
         "{}",
         bounds["sources"][2]
     );
-    assert!(COLLECTION_ADMISSIONS_MOST > COLLECTION_OBJECTS_MOST);
+    const { assert!(COLLECTION_ADMISSIONS_MOST > COLLECTION_OBJECTS_MOST) };
 
     // A COLLECTION NOBODY DECLARED IS READ BY NOTHING, whatever a definition says.
     let undeclared = &named("undeclared")["sources"][0];

@@ -91,7 +91,7 @@ fn start(writer: &Writer, root: &Path, seeded: &Value, run: &str, execution: &st
             because: "the managed request was dispatched here".into(),
         },
         StartDecision {
-            authority: authority::read(writer, root, &text(seeded, "request")).unwrap(),
+            authority: authority::read(writer, root, text(seeded, "request")).unwrap(),
             reused: false,
             continuity: Vec::new(),
             requested_runtime: Some("codex".into()),
@@ -1756,7 +1756,7 @@ fn prompt_spec(observer: managed::DeliveryObserver, reservation: Value) -> Promp
 fn production_composition_owns_the_managed_gate_permission_and_delivery_hooks() {
     let (root, seeded) = seed_brain(None);
     let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
-    let authority = authority::read(&writer, &root, &text(&seeded, "request")).unwrap();
+    let authority = authority::read(&writer, &root, text(&seeded, "request")).unwrap();
     let offer = NodeOffer {
         node: LOCAL.into(),
         generation: 11,
