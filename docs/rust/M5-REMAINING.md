@@ -194,11 +194,16 @@ progressive expansion (`docs/rust/M5-find.md`). Still forwarding:
   not fold is asked as every spelling that lowers to it (at most 8 spellings; more is Python's).
   **Still Python's:** a short number (a coordinate's words), a needle holding U+0307, a Brain without
   `0008`, and (every length) a needle inside `[deleted]`, which Python matches in a deleted Turn.
-  **Known recall gaps, not new (every needle length, FTS-based retrieval):** a Turn whose *current*
-  reading differs from its original's text through a retraction/restore ("kept after all" restored over
-  "never current text"), and words Python's `_turn_line` renders that are not words of the Turn
-  (`None` for a null `exact`, the `[entry:...]` frame). The parity questions avoid them; the first is
-  open for the coordinator (needs the index to follow a restore).
+  **Restored versions: done (m5obj, query-side, no migration).** A post whose edit was withdrawn (a
+  supersedes link that supersedes a supersedes link) reads as text no index row holds; `find` now adds
+  the entries a withdrawn supersession restored as candidates (`RESTORED_CANDIDATES`: the supersedes
+  links by their Relation, `def_name`-indexed, each withdrawal by its target's id), walked to their roots
+  and confirmed against the current reading like every hit. Cost: the Brain's supersessions, never its
+  unrelated Turns (tenfold guard unchanged). A migration 0009 was not needed: TEST's Brain (137
+  supersessions) and the R1 master (71) hold no withdrawn supersession and no product path writes one.
+  Parity: "kept after all" and friends are among object_reads' find questions (they fail without it).
+  **Known recall gap, not new:** words Python's `_turn_line` renders that are not words of the Turn
+  (`None` for a null `exact`, the `[entry:...]` frame). The parity questions avoid it.
   **Deliberate order change:** `find` lists Participants as they were added and each Conversation before
   its own Topics, as Python walks them (progressive expansion had put a title's exact-word hits first).
 - ~~A matching Turn carrying a fillable block.~~ **Done (m5forms):** `find_in` reads the post's objects
@@ -340,6 +345,6 @@ forwards the coordinator DECIDED on 2026-12-01 16:20 (they stay forwards, declar
 | Window `topic=` combined with `window=thread|ids` (§2) | Native (lane m5obj): the Topic does not change the Turns a thread or ids read names. |
 | `expectation_states` of a turnless request (`brief`, `work_overview`) | Decided and native (section above). |
 | Staged parts with extra fields, unreadable claimed media types, posts carrying a worker grant (§1.3) | Declared forwards (Python observes the writing run / mature media sniffing). |
-| Restored/retracted-version recall and `_turn_line`-rendered words in `find` (§4) | Known recall gaps, not new, same at every needle length. |
+| Restored/retracted-version recall and `_turn_line`-rendered words in `find` (§4) | Restored versions native (m5obj, query-side, no migration). `_turn_line`-rendered words: known recall gap, not new. |
 
 `find` now covers 1-2 character needles natively through migration 0008 (`entry_gram`), erasure-gated.
