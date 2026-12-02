@@ -24,7 +24,7 @@ Status has three meanings:
 | `orient` | Rust-owned | `orient.rs`, with a Conversation and for the whole Brain. |
 | `recall` | Rust read only | `object_worker_reads::MOVED`; scoped native recall. |
 | `work_overview` | Rust-owned where the kept model words it (m3ops S6); Python otherwise | Its answer is Python's kept `CurrentWork` model (`operational/current_work.py`, `work_overview.project`, `work.trunk_status`, `stage.stage_of`). The Rust model is `mentis_ops::current_work` with `mentis-server::work_items::KeptItems`: obligations, trunks, items (stage and git included), the op, `GET /api/owed` and `GET /api/work` are native (S1-S7). Forwarded: a model not yet built or not current, an item Python words. See "`work_overview`: what it needs" below. |
-| `resolve` | Rust read only | `worker_reads::MOVED`; held artifacts, acquired observations and Anchors too (2026-12-01). A response set too (2026-12-01, `set_view`: `fill::state`/`accounting` on one reader scope). Forwarded: a fillable or anchored Turn, an observation of a PDF whose current extraction isn't stored. |
+| `resolve` | Rust read only | `worker_reads::MOVED`; held artifacts, acquired observations and Anchors too (2026-12-01). A response set too (2026-12-01, `set_view`: `fill::state`/`accounting` on one reader scope). A Turn's `fillable` too (2026-12-01, `fillable.rs`: ops marks a Turn that may hold a block or a response set, the door computes blocks, saveability, fields and the sets standing on it). An anchored Turn too (2026-12-01: ops marks the first anchor part, the door says `anchored` from `annotations::anchor_view`). Forwarded: a deleted Turn holding an anchor part, an observation of a PDF whose current extraction isn't stored. |
 | `history` | Rust read only | `worker_reads::MOVED`. A Conversation's posts view (the default for a Conversation alone) is native since 2026-12-01 (`mentis_ops::history_posts`). |
 | `find` | Rust read only | `object_worker_reads::MOVED`; native FTS5 route. |
 | `kinds` | Rust read only | `worker_reads::MOVED`. |
@@ -161,9 +161,10 @@ Progress after the inventory commit:
   the form's block (own words and every other interpretation are handed over); a request with no
   Turn, whose replies Python reads from the whole record (on TEST the 241 such requests are
   decision-form questions, none with a run or a request under it); a form of several questions
-  one of which was closed with no time, which Python cannot compare either; and walks over
-  5,000 requests. Awaited decision-form questions and one-question forms closed by a reply in
-  words are read since 2026-11-30.
+  one of which was closed with no time, which Python cannot compare either. Awaited decision-form
+  questions and one-question forms closed by a reply in words are read since 2026-11-30. Walks of
+  any length (stop walk, continuation line, run-end cascade, lineage, version line, wait cycle) are
+  native since 2026-12-02 (m3walks; `tests/long_walks.rs`, seeded past every former cap).
 
   Not ported at a run's end (Python's `_dispatch_to_its_end` also does them):
   `learning.after_run`, `reconsider_after` (the trunk's findings offer), and

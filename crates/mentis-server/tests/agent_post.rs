@@ -583,6 +583,24 @@ fn recorded(ids: &Value, out: &mut Vec<(Value, Value)>) {
         ("n6", &c1, &s("coach"), json!({"replies_to": s("away_turn")})),
         ("n7", &c1, &owner, json!({"replies_to": s("question2"), "text": "yes"})),
         ("n8", &c4, &owner, json!({"dispatch": null})),
+        // A reply to what isn't a Turn is recorded as Python records it: a link to whatever id.
+        ("n11", &c1, &owner, json!({"replies_to": c4.clone()})),
+        ("n12", &c1, &owner, json!({"replies_to": "ent-000000000000"})),
+        ("n13", &c1, &owner, json!({"replies_to": s("t1")})),
+        ("n14", &c1, &owner, json!({"replies_to": owner.clone()})),
+        // Object references: each refusal Python words, in the order it asks.
+        ("o1", &c1, &owner, json!({"parts": [{"type": "object", "ref": s("silent"), "key": "k", "exact": {}}]})),
+        ("o2", &c1, &owner, json!({"parts": [{"type": "object"}]})),
+        ("o3", &c1, &owner, json!({"parts": [{"type": "object", "ref": s("silent"), "key": "k", "exact": "exact:v:-:k", "text": "x", "about": {"kind": "chart", "number": "7"}}]})),
+        ("o4", &c1, &owner, json!({"parts": [{"type": "object", "ref": s("silent"), "key": "k", "exact": "exact:v:-:k", "text": "x", "about": {"kind": "chart", "bogus": 1}}]})),
+        ("o5", &c1, &owner, json!({"parts": [{"type": "object", "ref": "ent-000000000000", "key": "k", "exact": "exact:v:-:k", "text": "x", "about": {}}]})),
+        ("o6", &c1, &owner, json!({"parts": [{"type": "object", "ref": c4.clone(), "key": "k", "exact": "exact:v:-:k", "text": "x", "about": {}}]})),
+        ("o7", &c1, &owner, json!({"parts": [{"type": "object", "ref": s("silent"), "key": "k", "exact": "nonsense", "text": "x", "about": {}}]})),
+        ("o8", &c1, &owner, json!({"parts": [{"type": "object", "ref": s("silent"), "key": "k", "exact": "live:silent:k", "text": "x", "about": {}}]})),
+        ("o9", &c1, &owner, json!({"parts": [{"type": "object", "ref": s("silent"), "key": "k", "exact": "exact:v:-:other", "text": "x", "about": {}}]})),
+        ("o11", &c1, &owner, json!({"parts": [{"type": "object", "ref": s("silent"), "key": "k", "exact": "exact:v:-:k", "text": "x", "about": {"title": "\u{e9}\"\\u{1b}"}, "extra": 1}]})),
+        ("o12", &c1, &owner, json!({"parts": [{"type": "object", "ref": s("silent"), "key": "k", "exact": "exact:v:-:k", "text": "x", "about": {"title": "t".repeat(201)}}]})),
+        ("o13", &c1, &owner, json!({"parts": [{"type": "object", "ref": s("silent"), "key": "k", "exact": "exact:v:-:k", "text": "x", "about": {"title": "\u{1b}".repeat(200), "kind": "k"}}]})),
         ("n2", &c1, &owner, json!({"parts": referred, "topics": [s("t1")],
              "addressed_to": [s("coach")], "because": "worth keeping"})),
     ];
@@ -1275,7 +1293,6 @@ fn what_an_agent_post_forwards_writes_nothing() {
         ("dispatch", json!("coach")),
         ("parts", json!([{"type": "artifact", "ref": "staged:sha256:00", "text": "x"}])),
         ("parts", json!([{"type": "turn", "ref": "staged:sha256:00", "text": "x"}])),
-        ("parts", json!([{"type": "object", "ref": s("silent"), "key": "k", "exact": {}}])),
         ("parts", json!([{"type": "anchor", "ref": s("silent"), "text": "x"}])),
     ] {
         let mut body = note(&c1, &owner, "f6", json!({}));
@@ -1286,8 +1303,6 @@ fn what_an_agent_post_forwards_writes_nothing() {
     let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
     let before = rows(&base);
     for (key, value) in [
-        ("replies_to", json!(c1)),
-        ("replies_to", json!("ent-000000000000")),
         // A workspace that holds secrets, one that isn't there, an unknown mode: Python's words.
         (
             "dispatch",

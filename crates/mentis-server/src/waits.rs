@@ -17,8 +17,6 @@ use crate::turns::{EXPECTATION, World, act, who};
 
 const WORK_AWAITED: &str = "work-awaited";
 const MET: &str = "expectation-met";
-/// The most requests one cycle walk reads before it leaves the answer to Python.
-const MOST_WALKED: usize = 200;
 
 const NOTE: &str = "this work resumes by itself when a RUN of that work ends having claimed it \
      met, or leaves it stopped: no run going or about to start and nothing it waits on -- or, if \
@@ -61,9 +59,6 @@ fn waits_back(
         for work in frontier {
             if !seen.insert(work.clone()) {
                 continue;
-            }
-            if seen.len() > MOST_WALKED {
-                return fwd("a wait graph larger than this walks");
             }
             let mut ahead = awaits(rec, &work)?;
             for child in rec.children(&work)? {

@@ -534,7 +534,7 @@ pub(crate) fn with_view(rec: &mut Rec<'_, '_>, mut out: Py) -> R<Py> {
     };
     rec.forget();
     let mut scope = InTxn {
-        tx: &mut *rec.tx,
+        tx: &mut rec.tx,
         n: 0,
     };
     let Ok(Some(Py::Dict(view))) = mentis_ops::annotations::anchor_view(&mut scope, &aid) else {

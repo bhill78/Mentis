@@ -142,8 +142,7 @@ fn lead(s: &[char]) -> Option<usize> {
     };
     let mut taken = 0;
     let mut i = spaces(0);
-    loop {
-        let Some(&c) = s.get(i) else { break };
+    while let Some(&c) = s.get(i) {
         let spaced = |j: usize| s.get(j).is_some_and(|&c| space(c));
         let next = if c == '#' {
             let marks = s[i..].iter().take_while(|&&c| c == '#').count();

@@ -672,6 +672,9 @@ def seed(root, disputed=False, closing=False):
         anchors[key] = A.create_anchor(cv, {"version": vid, "type": "version",
                                             "op": f"anchor-{key}"}, by=owner)["anchor"]
     V.delete(cv, runs["an9"]["turn"], by=owner, because="withdrawn")
+    # Replies carrying an object reference the record or its own shape refuses.
+    for key in ("ob1", "ob2", "ob3", "ob4"):
+        answerable(key, f"@Coach answer with an object {key}", ops=["respond"])
     # Replies carrying a held artifact, or citing a Turn.
     for key in ("ar1", "ar2", "ar3", "ar4", "ar5"):
         answerable(key, f"@Coach answer with what you made {key}", ops=["respond"])
@@ -890,7 +893,15 @@ def seed_managed(root, unedited=False):
         return turn
 
     # Routed before managed routing was switched on, with no context: historic.
-    unassigned("legacy", "an old request", context=False)
+    legacy = unassigned("legacy", "an old request", context=False)
+    # Historic means strictly before the fence (`accepted`: routed and recorded `at <` it). A
+    # coarse clock (Windows' time.time()) can give both the same instant, which reads, rightly,
+    # as not positively pre-cutover: let the clock pass the routing before switching on.
+    import time
+    last = max(cv._c.operational(act=MC.ROUTED, turn=legacy, limit=1)[0]["at"],
+               cv._c.read([legacy])[0]["recorded_at"])
+    while time.time() <= last:
+        time.sleep(0.001)
     cv.record_act(actor=owner, act=MC.ACTIVATED,
                   detail={"managed_context_version": 1, "policy": MC.POLICY})
     unassigned("missing", "routed with no context", context=False)

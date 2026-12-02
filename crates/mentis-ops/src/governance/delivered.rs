@@ -144,6 +144,7 @@ fn words(value: &Option<serde_json::Value>) -> (Py, bool) {
 /// One record and what its sources say of each item.
 fn kept(mut delivery: Delivery, sources: Vec<Source>) -> (Arc<Delivery>, Vec<(String, Named)>) {
     delivery.sources = sources.len();
+    #[allow(clippy::type_complexity)]
     let mut named: Vec<(String, Option<Arc<str>>, bool, Vec<Way>)> = Vec::new();
     let mut at: HashMap<&str, usize> = HashMap::new();
     for (index, source) in sources.iter().enumerate() {

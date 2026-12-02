@@ -144,6 +144,7 @@ fn job(w: &Writer, window: &Arc<Window>, s: &Value, given: Option<Vec<NodeOffer>
             report_at: None,
             token: &token,
             offers: given.as_deref(),
+            exact: None,
         };
         let args = pyjson::loads(&s["args"].to_string()).unwrap();
         turns::job(tx, s["op"].as_str().unwrap(), &grant_of(&s["grant"]), &args, &mut world)

@@ -683,7 +683,7 @@ pub(crate) fn native_reasons(
     let mut halted_children = Vec::new();
     for child in &children {
         if child.is(EXPECTATION) {
-            let kind = expects(&child)?;
+            let kind = expects(child)?;
             if matches!(kind.as_deref(), Some("decision" | "input")) {
                 let permission = match child.detail_get("form")?.and_then(Py::as_str) {
                     Some(form) => rec.act(Some(form))?.is_some_and(|form| {
@@ -706,7 +706,7 @@ pub(crate) fn native_reasons(
                         }
                     ));
                 }
-            } else if says(&child, "returns_to")? {
+            } else if says(child, "returns_to")? {
                 declared.push(child.id.clone());
                 let (state, _) = native_child_state(rec, &child.id)?;
                 if matches!(state.as_str(), "running" | "not-ended") {
@@ -717,8 +717,8 @@ pub(crate) fn native_reasons(
                     notes.push(format!("child {} not met", child.id));
                 }
             }
-        } else if child.is("work-awaited") {
-            if let Some(id) = child.about_first()?.and_then(Py::as_str)
+        } else if child.is("work-awaited")
+            && let Some(id) = child.about_first()?.and_then(Py::as_str)
                 && !child_met(rec, id)?
                 && matches!(
                     native_child_state(rec, id)?.0.as_str(),
@@ -727,7 +727,6 @@ pub(crate) fn native_reasons(
             {
                 reasons.push(format!("awaited work {id} has not ended"));
             }
-        }
     }
     let mut running = Vec::new();
     for delegated in children.iter().filter(|act| act.is(DELEGATED)) {
@@ -1007,7 +1006,7 @@ fn newest_verdict(
                 Ok(targets) => targets,
                 Err(why) => return fwd(why),
             };
-            if !targets.iter().any(|t| *t == work.id) {
+            if !targets.contains(&work.id) {
                 continue;
             }
             if newest.is_none_or(|n| verdict.seq > n.act.seq) {
@@ -1192,7 +1191,7 @@ fn expectation_answered(rec: &mut Rec<'_, '_>, expectation: &str) -> R<bool> {
         deadline: std::time::Instant::now() + std::time::Duration::from_secs(5),
     };
     let mut scope = InTxn {
-        tx: &mut *rec.tx,
+        tx: &mut rec.tx,
         n: 0,
     };
     let Ok(read) = ExpectationStates.read(&mut scope, &asked) else {

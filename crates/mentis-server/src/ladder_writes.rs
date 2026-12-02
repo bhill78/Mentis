@@ -65,7 +65,7 @@ fn is_relation(rec: &mut Rec<'_, '_>, name: &str) -> R<bool> {
 /// `Corpus.stands`, read after the challenge is appended in the same transaction.
 fn standing(rec: &mut Rec<'_, '_>, entry: &str) -> R<Py> {
     let id = Id(entry.to_owned());
-    let mut scope = InTxn { tx: &mut *rec.tx, n: 0 };
+    let mut scope = InTxn { tx: &mut rec.tx, n: 0 };
     let got = rules::standing_many(&mut scope, std::slice::from_ref(&id), None)
         .map_err(|error| Stop::Write(mentis_record::write::WriteError::Refused {
             detail: error.to_string(),
@@ -304,14 +304,13 @@ pub(crate) fn record_material(
         Ok(ids) => ids,
         Err(why) => return Ok(plain_refusal(why)),
     };
-    if let Some(parent) = carried.parent.as_deref() {
-        if text_arg(args, "kind")? == "outcome"
+    if let Some(parent) = carried.parent.as_deref()
+        && text_arg(args, "kind")? == "outcome"
             && let Some(misplaced) =
                 crate::thread_placement::outcome_misplaced(rec, args, parent, &carried.actor)?
         {
             return Ok(plain_refusal(misplaced));
         }
-    }
     let Some(Py::Str(kind)) = args.get("kind") else {
         return fwd("a material Kind Python words");
     };
@@ -750,11 +749,10 @@ fn adoption(
     if stands(rec, entry)? {
         return fwd("material that already stands");
     }
-    if let Some(scope) = args.get("scope") {
-        if !matches!(scope, Py::None | Py::Dict(_)) {
+    if let Some(scope) = args.get("scope")
+        && !matches!(scope, Py::None | Py::Dict(_)) {
             return fwd("an adoption scope Python diagnoses");
         }
-    }
     let Some((_, proposal_definition)) = definition(rec, "proposes-to-supersede")? else {
         return fwd("a Brain whose proposal vocabulary Python diagnoses");
     };
@@ -835,7 +833,7 @@ fn adoption(
     let open = rec.links_to(entry, PROPOSES)?.into_iter()
         .filter(|(id, _)| !declined.iter().any(|closed| closed == id))
         .map(|(id, _)| id)
-        .last();
+        .next_back();
     if let Some(request) = open {
         return Ok(Answer { status: 200, body: pyjson::dict([
             ("entry", Py::str(entry)), ("request", Py::str(request)),

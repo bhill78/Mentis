@@ -120,7 +120,7 @@ pub(crate) fn attach_follow_up(
     let coordinates = grant
         .operations
         .as_ref()
-        .map_or(false, |ops| ops.iter().any(|op| op == "coordinate"));
+        .is_some_and(|ops| ops.iter().any(|op| op == "coordinate"));
     if !coordinates && carrier != w.actor {
         return Ok(structured(
             "attach_follow_up",

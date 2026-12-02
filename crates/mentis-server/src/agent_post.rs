@@ -151,6 +151,9 @@ pub struct Asked {
     op: Option<String>,
     /// What the operation key's digest covers (`keyed_request`).
     request: Py,
+    /// What the render engine said of each exact address the post's object references name
+    /// (`objectref`), read before the writer job; `None` when it was not asked.
+    pub exact: Option<crate::objectref::Readings>,
 }
 
 /// What the author asked the post to do.
@@ -170,6 +173,15 @@ struct Intake {
 }
 
 impl Asked {
+    /// The exact addresses the engine is asked about before this post is written, when it
+    /// carries object references (`objectref::wanted`); `None` when it carries none.
+    pub fn object_addresses(&self) -> Option<Vec<String>> {
+        self.parts
+            .iter()
+            .any(crate::objectref::is_object)
+            .then(|| crate::objectref::wanted(&self.parts))
+    }
+
     fn action(&self) -> &'static str {
         match self.action {
             Action::AskParticipant => ACTION,
@@ -410,6 +422,10 @@ fn part(value: &Json) -> Option<Py> {
         return Some(staged);
     }
     let kind = object.get("type")?.as_str()?;
+    if kind == crate::objectref::PART {
+        // Whatever shape it has: `objectref.refusal` judges it, in Python's words.
+        return json_py(value);
+    }
     if kind == "anchor" {
         let anchor = object.get("ref")?.as_str()?;
         return (object.len() == 2 && !anchor.starts_with("staged:"))
@@ -527,6 +543,11 @@ pub fn asked(body: &Json) -> Option<Asked> {
         }
         _ => return None,
     };
+    // An object reference on a post that asks for work is read into the run's context
+    // (`objectref.for_request`): that is Python's.
+    if !matches!(action, Action::RecordOnly(_)) && parts.iter().any(crate::objectref::is_object) {
+        return None;
+    }
     let mut keyed = Map::new();
     keyed.insert("route".into(), Json::String("turn".into()));
     keyed.insert("conversation".into(), Json::String(conversation.clone()));
@@ -563,6 +584,7 @@ pub fn asked(body: &Json) -> Option<Asked> {
         chose: said(object.get("chose"))?,
         op,
         request: json_py(&Json::Object(keyed))?,
+        exact: None,
     })
 }
 
@@ -975,6 +997,7 @@ fn constraints(binding: &Binding, spec: &Spec, author: &str, turn: &str) -> Opti
 
 // -- the writes ----------------------------------------------------------------------------------
 
+#[allow(clippy::too_many_arguments)]
 fn act(
     rec: &mut Rec<'_, '_>,
     world: &mut World<'_>,
@@ -1197,6 +1220,7 @@ fn governed_refusal(rec: &mut Rec<'_, '_>, named: &[String]) -> R<Option<Py>> {
     Ok(None)
 }
 
+#[allow(clippy::large_enum_variant)]
 enum PlannedResult {
     Ok(Planned),
     Refused(Py),
@@ -1241,14 +1265,13 @@ fn planned(
             }
         }
     }
-    if let Some(auth_raw) = &spec.authority_sensitive {
-        if !matches!(auth_raw, Py::Bool(_)) {
+    if let Some(auth_raw) = &spec.authority_sensitive
+        && !matches!(auth_raw, Py::Bool(_)) {
             return refused(dict([(
                 "error",
                 Py::str("authority_sensitive is true or false"),
             )]));
         }
-    }
     if let Some(named) = &spec.governed
         && let Some(refusal) = governed_refusal(rec, named)?
     {
@@ -1686,6 +1709,7 @@ pub(crate) fn owe_addressed(
         chose: None,
         op: None,
         request: Py::None,
+        exact: None,
     };
     let spec = Spec {
         participant: participant.to_owned(),
@@ -2236,14 +2260,6 @@ pub(crate) fn decide(
         }
         Some(_) => return fwd("a Kind's fields this can't read"),
     }
-    if let Some(to) = asked.replies_to.as_deref() {
-        let turn = rec.entry(to)?.is_some_and(|e| {
-            e.family.as_deref() == Some("entry") && e.def_name.as_deref() == Some(CONTRIBUTION)
-        });
-        if !turn {
-            return fwd("a reply to something that isn't a Turn");
-        }
-    }
     let unaddressed = match &asked.action {
         Action::AskMentis(said) => match intake_plan(rec, asked, said)? {
             Ok(plan) => Some(plan),
@@ -2312,6 +2328,14 @@ pub(crate) fn decide(
             .map(|part| part.get("ref").and_then(Py::as_str)),
     );
     if let Some(body) = crate::versions::inert_refusal(rec, &used)? {
+        return Ok(refusal(body));
+    }
+    // An object reference names one object in a post that stands, at a version where it is
+    // (`objectref.refusal`), asked before anything is written.
+    if asked.parts.iter().any(crate::objectref::is_object)
+        && let Some(body) =
+            crate::objectref::refusal(rec, &asked.parts, asked.exact.as_ref())?
+    {
         return Ok(refusal(body));
     }
     if let Some(body) =

@@ -351,6 +351,7 @@ fn input_given(
 }
 
 /// `_form_post` of each form named. A form the record doesn't hold has none.
+#[allow(clippy::type_complexity)]
 fn form_posts(
     scope: &mut dyn ReadScope,
     named: &[&str],
@@ -429,20 +430,19 @@ fn state(expectation: &Act, batch: &Batch<'_>) -> Result<ExpectationState, OpErr
         // no responder: no reply is from them, whatever the Turn
         Vec::new()
     } else {
-        // `turn=None` asks for every reply link in the record, which is what an expectation with
-        // no Turn has always been compared with. That read is Python's.
-        let turn = expectation
-            .turn
-            .as_deref()
-            .ok_or_else(|| python_says("an expectation with no Turn"))?;
-        batch
-            .replies
-            .get(turn)
-            .map_or(&[][..], Vec::as_slice)
-            .iter()
-            .filter(|link| responder.is_some() && link.attributed_to == responder)
-            .map(|link| Stored::of(&link.from))
-            .collect()
+        // A request with no Turn has no replies (Python's `_replies_to(None)` is empty): only a
+        // response or an explicit resolution that addresses THAT request answers it.
+        match expectation.turn.as_deref() {
+            None => Vec::new(),
+            Some(turn) => batch
+                .replies
+                .get(turn)
+                .map_or(&[][..], Vec::as_slice)
+                .iter()
+                .filter(|link| responder.is_some() && link.attributed_to == responder)
+                .map(|link| Stored::of(&link.from))
+                .collect(),
+        }
     };
     let withdrawn = forms::withdrawn_in(&mine, responder.as_ref())?;
     let lapsed = forms::lapsed_in(&mine)?;

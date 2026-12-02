@@ -363,9 +363,7 @@ fn owner_approval(rec: &mut Rec<'_, '_>, reference: &str) -> R<Option<Py>> {
         {
             let answered = rec
                 .children(reference)?
-                .into_iter()
-                .filter(|a| a.is(ANSWERED) && a.actor.as_deref() == Some(owner.as_str()))
-                .last();
+                .into_iter().rfind(|a| a.is(ANSWERED) && a.actor.as_deref() == Some(owner.as_str()));
             return Ok(answered.and_then(|a| {
                 approval(
                     "owner_decision",

@@ -305,6 +305,7 @@ fn descendants(rec: &mut Rec<'_, '_>, request: &str) -> Result<Vec<String>, Writ
     Ok(requests)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn stop_evidence(
     tx: &mut Txn<'_>,
     request: &str,

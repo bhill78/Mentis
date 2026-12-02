@@ -213,6 +213,9 @@ pub struct World<'a> {
     /// The nodes' catalogues, given to a second job only when the first forwarded
     /// [`NEEDS_OFFERS`] (a runtime to judge against what MARS reports: `delegate`).
     pub offers: Option<&'a [crate::mars::NodeOffer]>,
+    /// What the render engine said of the exact addresses a reply's object references name, read
+    /// before the job (`objectref::wanted`); `None` when it carries none.
+    pub exact: Option<&'a crate::objectref::Readings>,
 }
 
 /// The forward that asks the door for the catalogues and a second job (nothing was written).
@@ -593,7 +596,7 @@ fn say_written(
                     && matches!(p.get("ref"), Some(Py::Str(_))) => {}
             Some(Py::Str(t))
                 if checked
-                    && matches!(t.as_str(), "anchor" | "turn")
+                    && matches!(t.as_str(), "anchor" | "turn" | "object")
                     && matches!(p.get("ref"), Some(Py::Str(_))) => {}
             // An anchor part is `anchors.check_parts`', and every other part type is read by its
             // own rules: Python's.
@@ -1509,7 +1512,7 @@ pub(crate) fn rendering_of_parts(
     texts: &[(usize, &str)],
 ) -> R<Py> {
     let mut scope = InTxn {
-        tx: &mut *rec.tx,
+        tx: &mut rec.tx,
         n: 0,
     };
     render_report::of_posted_texts(texts, world.window, world.bundle, &mut scope)
@@ -1518,7 +1521,7 @@ pub(crate) fn rendering_of_parts(
 
 pub(crate) fn rendering(rec: &mut Rec<'_, '_>, world: &World<'_>, text: &str) -> R<Py> {
     let mut scope = InTxn {
-        tx: &mut *rec.tx,
+        tx: &mut rec.tx,
         n: 0,
     };
     render_report::of_posted_text(text, world.window, world.bundle, &mut scope)
@@ -2055,6 +2058,7 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
     let mut anchor_refs: Vec<Py> = Vec::new();
     let mut artifact_refs: Vec<String> = Vec::new();
     let mut cited: Vec<String> = Vec::new();
+    let mut objects = false;
     for (i, p) in parts.iter().enumerate() {
         if !p.is_dict() {
             return fwd("a part that isn't an object");
@@ -2076,6 +2080,7 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
             Some("file" | "image") if artifact.is_some() => {
                 artifact_refs.extend(artifact);
             }
+            Some("object") if artifact.is_none() => objects = true,
             Some("turn") if artifact.is_none() => match named {
                 Py::Str(r) if !r.is_empty() => cited.push(r),
                 _ => return fwd("a Turn reference naming nothing"),
@@ -2185,6 +2190,21 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
         parts[last].set("text", Py::str(&said.text));
         *text = said.text.clone();
     }
+    // AN OBJECT REFERENCE, by the rule the owner's door asks (`objectref.refusal`): a post that
+    // stands, the object at the version named, by the same key. It names; it reaches nothing.
+    if objects
+        && let Some(refused) = crate::objectref::refusal(rec, &parts, world.exact)?
+    {
+        let (Some(part), Some(error)) = (
+            refused.get("part").and_then(|p| match p { Py::Int(n) => Some(n.clone()), _ => None }),
+            refused.get("error").and_then(Py::as_str),
+        ) else {
+            return fwd("an object refusal without words");
+        };
+        return Ok(plain_refusal(format!(
+            "this reply cannot carry that object reference (part {part}): {error}"
+        )));
+    }
     let indexed: Vec<(usize, &str)> = texts.iter().map(|(i, t)| (*i, t.as_str())).collect();
     if let Some(refused) = crate::thread_placement::refuse_answer_placement(
         rec,
@@ -2233,7 +2253,7 @@ fn respond(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py, world: &mut World<'_
             &w.wrote,
             Vec::new(),
             !artifact_refs.is_empty(),
-            !anchor_refs.is_empty() || !cited.is_empty(),
+            !anchor_refs.is_empty() || !cited.is_empty() || objects,
         )?
     };
     let mut said_detail = pyjson::dict([
@@ -2499,7 +2519,8 @@ fn decide(
         .map(|an| Py::Dict(an.extra.clone()));
     let now = world.now;
     let (window, bundle) = (world.window, world.bundle);
-    let (report_at, token, offers) = (world.report_at, world.token, world.offers);
+    let (report_at, token, offers, exact) =
+        (world.report_at, world.token, world.offers, world.exact);
     let ids = std::cell::RefCell::new(&mut *world.new_id);
     let mut forwarded: Option<Forward> = None;
     let mut status = 200;
@@ -2532,6 +2553,7 @@ fn decide(
             report_at,
             token,
             offers,
+            exact,
         };
         // A MAGNET-SCOPED CALL IS CONFINED FIRST, inside the key's transaction and after its look
         // (`_operation`'s `_magnet_confined`, run by `keyed`): a resend of a recorded write replays
@@ -2762,11 +2784,10 @@ fn handoff_body(kw: &Py) -> Py {
         }
     }
     let mut body = Py::Dict(body);
-    if body.dumps().len() > HANDOFF_MOST {
-        if let Py::Dict(items) = &mut body {
+    if body.dumps().len() > HANDOFF_MOST
+        && let Py::Dict(items) = &mut body {
             items.retain(|(k, _)| k != "work" && k != "question");
         }
-    }
     body
 }
 

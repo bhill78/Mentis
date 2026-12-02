@@ -70,6 +70,7 @@ fn parts_in(body_json: &str) -> Result<Vec<Py>, OpError> {
 }
 
 /// `line_deletion`: the earliest deletion ending any line that leads on from `root`.
+#[allow(clippy::type_complexity)]
 fn branch_deletion(
     scope: &mut dyn ReadScope,
     root: &str,

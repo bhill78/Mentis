@@ -513,7 +513,7 @@ fn current_filing(rec: &mut Rec<'_, '_>, tid: &str, topic: &str) -> R<Option<Str
     }
     let refs: Vec<&str> = links.iter().map(String::as_str).collect();
     let mut scope = InTxn {
-        tx: &mut *rec.tx,
+        tx: &mut rec.tx,
         n: 0,
     };
     let ended = rules::ended(&mut scope, &refs).map_err(|e| {
@@ -532,7 +532,7 @@ fn linked_into_now(rec: &mut Rec<'_, '_>, tid: &str) -> R<Vec<String>> {
     }
     let refs: Vec<&str> = links.iter().map(|(id, _)| id.as_str()).collect();
     let mut scope = InTxn {
-        tx: &mut *rec.tx,
+        tx: &mut rec.tx,
         n: 0,
     };
     let ended = rules::ended(&mut scope, &refs).map_err(|e| {
@@ -555,7 +555,7 @@ fn topics_of_in(rec: &mut Rec<'_, '_>, tid: &str, conversation: Option<&str>) ->
     }
     let refs: Vec<&str> = links.iter().map(|(id, _)| id.as_str()).collect();
     let mut scope = InTxn {
-        tx: &mut *rec.tx,
+        tx: &mut rec.tx,
         n: 0,
     };
     let ended = rules::ended(&mut scope, &refs).map_err(|e| {
@@ -568,11 +568,10 @@ fn topics_of_in(rec: &mut Rec<'_, '_>, tid: &str, conversation: Option<&str>) ->
         if ended.contains(&id) {
             continue;
         }
-        if let Some(wanted) = conversation {
-            if conversation_of_topic(rec, &topic)?.as_deref() != Some(wanted) {
+        if let Some(wanted) = conversation
+            && conversation_of_topic(rec, &topic)?.as_deref() != Some(wanted) {
                 continue;
             }
-        }
         out.push(topic);
     }
     Ok(out)
@@ -586,7 +585,7 @@ fn filings_of(rec: &mut Rec<'_, '_>, tid: &str) -> R<Vec<Py>> {
     }
     let ids: Vec<Id> = rows.iter().map(|r| Id(r.id.clone())).collect();
     let mut scope = InTxn {
-        tx: &mut *rec.tx,
+        tx: &mut rec.tx,
         n: 0,
     };
     let standing = rules::standing_many(&mut scope, &ids, None).map_err(|e| {

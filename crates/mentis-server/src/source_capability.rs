@@ -12,6 +12,7 @@ use crate::capability_host::{self, Answer};
 use crate::source_filesystem::Survey;
 
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum Outcome {
     Survey {
         survey: Survey,
@@ -35,11 +36,11 @@ fn digest(value: &str) -> bool {
 }
 
 fn base64(value: &str) -> Option<Vec<u8>> {
-    if value.len() % 4 != 0 || !value.is_ascii() {
+    if !value.len().is_multiple_of(4) || !value.is_ascii() {
         return None;
     }
     let mut out = Vec::with_capacity(value.len() / 4 * 3);
-    for (chunk_at, chunk) in value.as_bytes().chunks_exact(4).enumerate() {
+    for (chunk_at, chunk) in value.as_bytes().as_chunks::<4>().0.iter().enumerate() {
         let last = chunk_at + 1 == value.len() / 4;
         let pad = usize::from(chunk[3] == b'=') + usize::from(chunk[2] == b'=');
         if pad > 2 || pad > 0 && !last || pad == 2 && chunk[3] != b'=' {

@@ -243,11 +243,10 @@ fn job(
             .prepare_session(grant, a.token.clone())
             .map_err(|_| "a live grant holds that execution")?;
         // A job retried by the writer reserves again: the earlier reservation goes first.
-        if let Ok(mut h) = held.lock() {
-            if let Some(earlier) = h.replace(prepared) {
+        if let Ok(mut h) = held.lock()
+            && let Some(earlier) = h.replace(prepared) {
                 earlier.revoke();
             }
-        }
         Ok(())
     };
     let mut world = session_grant::World {

@@ -251,7 +251,7 @@ fn needs_ui(work: &str) -> Option<bool> {
             }
             for start in starts {
                 if let Some(end) = lit(start, "test")
-                    && (boundary(end) || lit(end, "s").is_some_and(&boundary))
+                    && (boundary(end) || lit(end, "s").is_some_and(boundary))
                 {
                     return Some(true);
                 }
@@ -259,23 +259,23 @@ fn needs_ui(work: &str) -> Option<bool> {
         }
         // \bnpm\s+run\s+build\b
         if lit(at, "npm")
-            .and_then(&space)
+            .and_then(space)
             .and_then(|at| lit(at, "run"))
-            .and_then(&space)
+            .and_then(space)
             .and_then(|at| lit(at, "build"))
-            .is_some_and(&boundary)
+            .is_some_and(boundary)
         {
             return Some(true);
         }
         // \bbuild(?:ing)?\s+the\s+(?:web\s+)?ui\b
         if let Some(end) = lit(at, "build") {
             for start in [Some(end), lit(end, "ing")].into_iter().flatten() {
-                let Some(the) = space(start).and_then(|at| lit(at, "the")).and_then(&space) else {
+                let Some(the) = space(start).and_then(|at| lit(at, "the")).and_then(space) else {
                     continue;
                 };
-                let web = lit(the, "web").and_then(&space);
+                let web = lit(the, "web").and_then(space);
                 for ui in [Some(the), web].into_iter().flatten() {
-                    if lit(ui, "ui").is_some_and(&boundary) {
+                    if lit(ui, "ui").is_some_and(boundary) {
                         return Some(true);
                     }
                 }
@@ -283,16 +283,16 @@ fn needs_ui(work: &str) -> Option<bool> {
         }
         // \bui\s+build\b
         if lit(at, "ui")
-            .and_then(&space)
+            .and_then(space)
             .and_then(|at| lit(at, "build"))
-            .is_some_and(&boundary)
+            .is_some_and(boundary)
         {
             return Some(true);
         }
         // \brender[-_ ]check\b
         if let Some(end) = lit(at, "render")
             && matches!(text.get(end), Some('-' | '_' | ' '))
-            && lit(end + 1, "check").is_some_and(&boundary)
+            && lit(end + 1, "check").is_some_and(boundary)
         {
             return Some(true);
         }
@@ -497,6 +497,7 @@ pub(crate) fn incomplete_words(incomplete: &Py) -> R<Vec<String>> {
 /// delegated. A warning, not a refusal. The caller has established that this is review work.
 fn review_readiness(rec: &mut Rec<'_, '_>, reviewed: &str) -> R<Vec<String>> {
     // Only each Participant's latest return, per activity.
+    #[allow(clippy::type_complexity)]
     let mut latest: Vec<((Option<String>, Option<String>), String, f64)> = Vec::new();
     for c in crate::resumption::required_children(rec, reviewed)? {
         let Some(ended_at) = c.ended_at.filter(|at| c.state == "returned" && *at != 0.0) else {
@@ -1441,7 +1442,7 @@ pub(crate) fn delegate(
             let mut failed = Vec::new();
             for exp in &prior {
                 let mut scope = crate::artifacts::InTxn {
-                    tx: &mut *rec.tx,
+                    tx: &mut rec.tx,
                     n: 0,
                 };
                 // What cannot be read is no evidence of failure, as Python reads it.

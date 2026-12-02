@@ -87,8 +87,8 @@ fn clock(text: &[u8]) -> Option<[i64; 4]> {
     let mut out = [0i64; 4];
     let mut pos = 0;
     let mut separated = false;
-    for comp in 0..3 {
-        out[comp] = digits(text.get(pos..pos + 2)?)?;
+    for (comp, slot) in out.iter_mut().enumerate().take(3) {
+        *slot = digits(text.get(pos..pos + 2)?)?;
         pos += 2;
         let next = text.get(pos).copied();
         if comp == 0 {

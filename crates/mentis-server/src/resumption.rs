@@ -52,10 +52,6 @@ const REPORTED: &str = "detached-reported";
 const REPLIES_TO: &str = "replies-to";
 /// `detached.DEADLINE_MOST_S`.
 const DEADLINE_MOST_S: f64 = 6.0 * 3600.0;
-/// The most requests one walk (a stop walk, a continuation line) reads before it stops unread.
-/// Python walks them all; this only bounds how long a walk may hold the writer, far past any
-/// recorded work (TEST's widest request has 112 children, 2026-11-30).
-const MOST_WALKED: usize = 5_000;
 /// `Conversations.LEGACY_AUTHORITY`.
 const LEGACY_AUTHORITY: [(&str, &str); 1] = [("delegate", "coordinate")];
 
@@ -490,10 +486,13 @@ impl<'r, 't, 's> Reading<'r, 't, 's> {
                 replies.push(reply);
             }
         } else if carrier.is_some() {
-            let Some(turn) = exp.turn.clone().filter(|t| !t.is_empty()) else {
-                return fwd("a request with no Turn, whose replies Python reads record-wide");
+            // A request with no Turn has no replies: nothing but a response that addresses it
+            // answers it (Python's `_replies_to(None)` is empty).
+            let replying = match exp.turn.clone().filter(|t| !t.is_empty()) {
+                Some(turn) => self.rec.links_to(&turn, REPLIES_TO)?,
+                None => Vec::new(),
             };
-            for (link, from) in self.rec.links_to(&turn, REPLIES_TO)? {
+            for (link, from) in replying {
                 let by = self.rec.entry(&link)?.and_then(|e| e.attributed_to);
                 if by == carrier {
                     replies.push(opt(&from));
@@ -792,9 +791,6 @@ impl<'r, 't, 's> Reading<'r, 't, 's> {
         while let Some(at) = frontier.pop_front() {
             for c in self.continuations_of(&at)? {
                 if seen.insert(c.clone()) {
-                    if seen.len() > MOST_WALKED {
-                        return fwd("a continuation line longer than this walks");
-                    }
                     out.push(c.clone());
                     frontier.push_back(c);
                 }
@@ -977,9 +973,6 @@ impl<'r, 't, 's> Reading<'r, 't, 's> {
                 continue;
             }
             if !facts.contains_key(&e) {
-                if facts.len() >= MOST_WALKED {
-                    return fwd("a wait graph larger than this walks");
-                }
                 let got = self.stop_facts(&e)?;
                 facts.insert(e.clone(), got);
             }
@@ -2317,6 +2310,7 @@ pub fn claim_once(
 /// `completion._rules(cv, expectation, claim)` for a claim the record holds, as the native run
 /// end reads it: `(reasons, notes)`, or `Err(why)` for a shape the one waiting model leaves
 /// unread (the run end then falls back to its older reading). Reads only.
+#[allow(clippy::type_complexity)]
 pub fn claim_rules(
     writer: &Writer,
     root: &std::path::Path,
@@ -2649,11 +2643,6 @@ pub fn after_run(
         if parent.is_empty() || !asked.insert(parent.clone()) {
             continue;
         }
-        if asked.len() > MOST_WALKED {
-            return Err(format!(
-                "more than {MOST_WALKED} requests waited on the end of {expectation}"
-            ));
-        }
         let at = now();
         let id = spare.take().unwrap_or_else(|| new_id("opr"));
         let kept = id.clone();
@@ -2795,7 +2784,7 @@ pub(crate) fn carried_note(
     continues: Option<&str>,
 ) -> String {
     let mut scope = crate::artifacts::InTxn {
-        tx: &mut *rec.tx,
+        tx: &mut rec.tx,
         n: 0,
     };
     match mentis_ops::compose::already_carried(

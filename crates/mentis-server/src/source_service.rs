@@ -54,7 +54,7 @@ fn free_space(path: &Path) -> Result<u64, String> {
         return Err(std::io::Error::last_os_error().to_string());
     }
     let value = unsafe { value.assume_init() };
-    Ok((value.f_bavail as u64).saturating_mul(value.f_frsize as u64))
+    Ok(value.f_bavail.saturating_mul(value.f_frsize))
 }
 
 #[cfg(windows)]
@@ -687,6 +687,7 @@ pub fn sweep_existing_local_because(
 }
 
 /// Preview one already-declared and bound filesystem collection.
+#[allow(clippy::too_many_arguments)]
 pub fn plan_existing(
     record: &dyn RecordReader,
     brain: &Path,

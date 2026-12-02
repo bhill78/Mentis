@@ -486,7 +486,7 @@ pub(crate) fn structural(
         ),
         (
             "deps",
-            Py::List(deps.iter().map(|d| Py::str(d)).collect()),
+            Py::List(deps.iter().map(Py::str).collect()),
         ),
     ]);
     Ok((index, deps))

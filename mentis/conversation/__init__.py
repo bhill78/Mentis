@@ -4063,10 +4063,15 @@ class Conversations:
                                  self._c.operational(caused_by=parent)))
 
     def _replies_to(self, turn) -> list[dict]:
-        """The reply links to this Turn, in append order. `turn=None` asks for
-        every reply link in the record, exactly as the link read does -- that
-        is what an expectation with no Turn has always been compared with."""
-        if turn is not None and not isinstance(turn, str):
+        """The reply links to this Turn, in append order. No Turn has no
+        replies. (It used to ask for every reply link in the record, so a
+        request that had no Turn read as answered by any reply its responder
+        had written anywhere: an unrelated reply made an outstanding request
+        disappear. Only a response or an explicit resolution that addresses
+        THAT request answers it.)"""
+        if turn is None:
+            return []
+        if not isinstance(turn, str):
             return self._c.links(relation=REPLIES_TO, to=turn)
         return list(self._recall(("replies_to", turn), lambda:
                                  self._c.links(relation=REPLIES_TO, to=turn)))

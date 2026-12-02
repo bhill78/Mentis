@@ -161,8 +161,8 @@ fn validate_statement(id: &str, statement: &serde_json::Map<String, Value>) -> R
             "standing suitability statement {id} has a non-boolean verdict"
         ));
     }
-    if let Some(runtimes) = statement.get("runtimes").filter(|value| !value.is_null()) {
-        if !runtimes.as_array().is_some_and(|runtimes| {
+    if let Some(runtimes) = statement.get("runtimes").filter(|value| !value.is_null())
+        && !runtimes.as_array().is_some_and(|runtimes| {
             runtimes.iter().all(|runtime| {
                 runtime
                     .as_str()
@@ -173,7 +173,6 @@ fn validate_statement(id: &str, statement: &serde_json::Map<String, Value>) -> R
                 "standing suitability statement {id} has invalid runtimes"
             ));
         }
-    }
     Ok(())
 }
 
@@ -520,8 +519,8 @@ pub fn verdict(
         let Some(pattern) = statement.get("pattern").and_then(Value::as_str) else {
             continue;
         };
-        if let Some(runtimes) = statement.get("runtimes").filter(|value| !value.is_null()) {
-            if !runtimes
+        if let Some(runtimes) = statement.get("runtimes").filter(|value| !value.is_null())
+            && !runtimes
                 .as_array()
                 .into_iter()
                 .flatten()
@@ -529,7 +528,6 @@ pub fn verdict(
             {
                 continue;
             }
-        }
         if !std::iter::once(model)
             .chain(aliases.iter().map(String::as_str))
             .any(|name| fnmatch(pattern, name))
@@ -756,13 +754,12 @@ pub fn judged(
             {
                 continue;
             }
-            if candidate.model.as_deref() != Some(named) {
-                if let Some(model) = candidate.model.replace(named.to_owned()) {
+            if candidate.model.as_deref() != Some(named)
+                && let Some(model) = candidate.model.replace(named.to_owned()) {
                     candidate.aliases.insert(0, model);
                     let mut seen = BTreeSet::new();
                     candidate.aliases.retain(|alias| seen.insert(alias.clone()));
                 }
-            }
         }
         rows.push(judge(backend, candidate, need, statements, named_effort)?);
     }
@@ -999,7 +996,7 @@ fn decision(
 
 /// The best established, usable tuple on this backend. Unknown handling remains a separate
 /// production-policy step because exploratory, soft fallback and unverified attempts differ.
-pub fn established_route<'a>(rows: &'a [Judged]) -> Option<&'a Judged> {
+pub fn established_route(rows: &[Judged]) -> Option<&Judged> {
     rows.iter()
         .find(|row| row.verdict == "established" && row.usable)
 }
