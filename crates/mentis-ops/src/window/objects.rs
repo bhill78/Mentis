@@ -100,6 +100,13 @@ pub struct Described {
     purged_by: HashMap<String, Vec<String>>,
 }
 
+impl Described {
+    /// Whether this was read for `reference`, so `describe` of it needs no statement.
+    pub(crate) fn covers(&self, reference: &str) -> bool {
+        self.asked.contains(reference)
+    }
+}
+
 /// What a finishing step needs and can't read any more, all taken before the scope was let go.
 #[derive(Debug, Default)]
 pub struct PreparedInputs {
@@ -312,13 +319,25 @@ pub fn describe_artifacts(
         return Ok(out);
     }
     let described = read_described(scope, refs)?;
+    describe_artifacts_read(window, &described, refs, verify)
+}
+
+/// [`describe_artifacts`] of references already read by [`read_described`] (a flow reads every
+/// Turn's references in one go): no statement. Each reference must be [`Described::covers`]ed.
+pub(crate) fn describe_artifacts_read(
+    window: &Window,
+    described: &Described,
+    refs: &[String],
+    verify: Verify,
+) -> Result<HashMap<String, DescribedArtifact>, OpError> {
+    let mut out = HashMap::with_capacity(refs.len());
     for reference in refs {
         if out.contains_key(reference) {
             continue;
         }
         out.insert(
             reference.clone(),
-            window.describe_detail(&described, reference, verify)?,
+            window.describe_detail(described, reference, verify)?,
         );
     }
     Ok(out)
@@ -368,7 +387,9 @@ pub fn citable_artifact(
     reference: &str,
 ) -> Result<Option<(String, u64)>, OpError> {
     let detail = describe_artifact(window, scope, reference, Verify::Full)?;
-    Ok(detail.held_ref().map(|(digest, len)| (digest.to_owned(), len)))
+    Ok(detail
+        .held_ref()
+        .map(|(digest, len)| (digest.to_owned(), len)))
 }
 
 /// Those of these whose `describe(verify="cached")` says `held`: a picture worth showing (`_avatar`).
@@ -527,7 +548,9 @@ impl Window {
         let path = self.held_path(digest);
         let meta = match std::fs::metadata(&path) {
             Ok(meta) => meta,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(("missing", None)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(("missing", None));
+            }
             Err(_) => return Err(python_says("a held file this can't ask about")),
         };
         let modified_ns = meta

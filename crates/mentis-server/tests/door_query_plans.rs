@@ -1218,6 +1218,10 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_ops::views::DELIVERY_STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
+    // What a flow (a thread, a batch, the linked Turns) reads of all its Turns at once.
+    for sql in mentis_ops::views::FLOW_STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
     // What a Turn view reads beyond its row and acts, whether a reply would continue work, and
     // the whole read's Turns.
     for sql in mentis_ops::turn_parts::STATEMENTS
