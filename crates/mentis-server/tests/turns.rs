@@ -544,6 +544,16 @@ fn steps(ids: &Value) -> Vec<Value> {
         (&bare, json!({"entry": session_lesson, "because": "x", "replaces": [c1.clone(), session_lesson.clone()], "op_key": "iad12"})),
         (&bare, json!({"entry": session_lesson, "because": "x", "replaces": ["ent-ffffffffffff", session_lesson.clone()], "op_key": "iad13"})),
         (&bare, json!({"entry": session_lesson, "because": "x", "scope": ["a"], "replaces": 0, "op_key": "iad14"})),
+        (&organising, json!({"of": "ent-ffffffffffff", "body": {"text": "n"}, "because": "x", "op_key": "ird1"})),
+        (&organising, json!({"of": lesson, "body": {"text": "n"}, "because": " ", "op_key": "ird2"})),
+        (&organising, json!({"of": lesson, "body": {}, "because": "x", "op_key": "ird3"})),
+        (&organising, json!({"of": lesson, "body": "text", "because": "x", "op_key": "ird4"})),
+        (&organising, json!({"of": s("workflow"), "body": {"text": "n"}, "because": "x", "op_key": "ird5"})),
+        (&organising, json!({"of": lesson, "body": {"text": "n"}, "because": "x", "scope": "all", "op_key": "ird6"})),
+        (&organising, json!({"of": lesson, "body": {"text": "n"}, "because": "x", "replaces": [5], "op_key": "ird7"})),
+        (&organising, json!({"of": lesson, "body": {"text": "n"}, "because": "x", "replaces": ["ent-ffffffffffff"], "op_key": "ird8"})),
+        (&bare, json!({"of": session_lesson, "body": {}, "because": "x", "op_key": "ird9"})),
+        (&bare, json!({"of": "ent-ffffffffffff", "body": {"text": "n"}, "because": "x", "op_key": "ird10"})),
     ] {
         step(who, "request_adoption", args);
     }

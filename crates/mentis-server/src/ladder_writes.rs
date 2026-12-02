@@ -639,7 +639,19 @@ fn adoption_diagnosed(
     args: &Py,
     entry: &str,
 ) -> R<Option<Answer>> {
+    adoption_or_revision_diagnosed(rec, grant, args, Some(entry), None)
+}
+
+/// The shared diagnostics: `entry` for the plain request, `of` for a revision (exactly one).
+fn adoption_or_revision_diagnosed(
+    rec: &mut Rec<'_, '_>,
+    grant: &Grant,
+    args: &Py,
+    entry_opt: Option<&str>,
+    of: Option<&str>,
+) -> R<Option<Answer>> {
     const OP: &str = "request_adoption";
+    let entry = entry_opt.unwrap_or("");
     // The worker's gate: a dispatched run proposes successors only to what it was delivered.
     if grant.scope != "manual-session" {
         // A string `replaces` is iterated by character, as Python does.
@@ -654,6 +666,7 @@ fn adoption_diagnosed(
             _ => Vec::new(),
         };
         let delivered = grant.delivered.as_deref().unwrap_or_default();
+        let named: Vec<&str> = of.into_iter().chain(named).collect();
         if let Some(first) = named.iter().find(|r| !delivered.iter().any(|held| held == *r)) {
             let Some(shown) = pyjson::repr(first) else {
                 return fwd("a reference whose repr Python words");
@@ -667,10 +680,11 @@ fn adoption_diagnosed(
         Some(Py::Str(because)) if !because.trim_matches(is_py_space).is_empty() => {}
         _ => return Ok(Some(ladder_value_error(OP, BLANK_REASON.into()))),
     }
-    if let Some(answer) = held_or_said(rec, OP, entry)? {
+    let subject = of.unwrap_or(entry);
+    if let Some(answer) = held_or_said(rec, OP, subject)? {
         return Ok(Some(answer));
     }
-    let Some(material) = rec.entry(entry)? else {
+    let Some(material) = rec.entry(subject)? else {
         return Ok(None);
     };
     let Some(kind) = material.def_name.as_deref() else {
@@ -684,8 +698,11 @@ fn adoption_diagnosed(
     if !adoptable {
         return Ok(Some(ladder_value_error(OP, NOT_ADOPTABLE.into())));
     }
-    if stands(rec, entry)? {
+    if of.is_none() && stands(rec, entry)? {
         return Ok(Some(ladder_value_error(OP, "this material already stands".into())));
+    }
+    if of.is_some() && !matches!(args.get("body"), Some(Py::Dict(map)) if !map.is_empty()) {
+        return Ok(Some(ladder_value_error(OP, "a revision needs its whole new body".into())));
     }
     if let Some(scope) = args.get("scope") {
         if !matches!(scope, Py::None | Py::Dict(_)) {
@@ -709,7 +726,7 @@ fn adoption_diagnosed(
                     return Ok(Some(answer));
                 }
             }
-            if named.contains(&entry) {
+            if of.is_none() && named.contains(&entry) {
                 return Ok(Some(ladder_value_error(OP, "material cannot replace itself".into())));
             }
         }
@@ -735,6 +752,11 @@ fn revision_adoption(
     let Some(predecessor) = args.get("of").and_then(Py::as_str).filter(|s| !s.is_empty()) else {
         return fwd("a revision target Python diagnoses");
     };
+    if let Some(answer) =
+        adoption_or_revision_diagnosed(rec, grant, args, None, Some(predecessor))?
+    {
+        return Ok(answer);
+    }
     let Some(body @ Py::Dict(_)) = args.get("body") else {
         return fwd("a revision body Python diagnoses");
     };
