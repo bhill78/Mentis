@@ -30,6 +30,7 @@ pub use words::Told;
 pub(crate) use words::{referenced_posts_block, reply_target_block, repr as quoted_repr};
 pub(crate) use words::words as resume_words;
 pub(crate) use words::raised as resume_raised;
+pub(crate) use words::raised_refusal as resume_refused;
 
 const EXPECTATION: &str = "expectation-recorded";
 const STARTED: &str = "execution-started";

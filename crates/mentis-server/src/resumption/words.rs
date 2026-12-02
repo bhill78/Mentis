@@ -136,6 +136,16 @@ pub(crate) fn turn_number(rec: &mut Rec<'_, '_>, turn: &str) -> R<Option<i64>> {
 /// carried; `None` when every one may be read. Only these reads: the rest of the words are the
 /// admitted run's to read.
 pub(crate) fn raised(rec: &mut Rec<'_, '_>, parent: &str, resumed_act: &str) -> R<Option<String>> {
+    Ok(raised_refusal(rec, parent, resumed_act)?.map(|refused| refused.error))
+}
+
+/// [`raised`], with the whole refusal: `posting.post` catches `versions.Refused` and answers its
+/// dict.
+pub(crate) fn raised_refusal(
+    rec: &mut Rec<'_, '_>,
+    parent: &str,
+    resumed_act: &str,
+) -> R<Option<Box<crate::message_context::Refusal>>> {
     let Some(act) = rec.act(Some(resumed_act))? else {
         return fwd("no work-resumed act of that id");
     };
@@ -148,11 +158,11 @@ pub(crate) fn raised(rec: &mut Rec<'_, '_>, parent: &str, resumed_act: &str) -> 
         let Some(request) = request.as_ref().and_then(Py::as_str).filter(|r| !r.is_empty()) else {
             continue;
         };
-        if let Err(error) = crate::message_context::request_words_or_raised(rec, request)? {
-            return Ok(Some(error));
+        if let Err(refused) = crate::message_context::request_words_or_refused(rec, request)? {
+            return Ok(Some(refused));
         }
     }
-    Ok(crate::message_context::request_words_or_raised(rec, parent)?.err())
+    Ok(crate::message_context::request_words_or_refused(rec, parent)?.err())
 }
 
 /// `request_words(cv, expectation)`: the words of the post it was asked on, as shown now.

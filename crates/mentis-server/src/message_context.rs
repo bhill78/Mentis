@@ -361,6 +361,15 @@ pub(crate) fn request_words_or_raised(
     rec: &mut Rec<'_, '_>,
     expectation: &str,
 ) -> R<Result<String, String>> {
+    Ok(request_words_or_refused(rec, expectation)?.map_err(|refused| refused.error))
+}
+
+/// [`request_words_or_raised`], with the whole refusal Python raised: a caller that catches
+/// `versions.Refused` answers its dict.
+pub(crate) fn request_words_or_refused(
+    rec: &mut Rec<'_, '_>,
+    expectation: &str,
+) -> R<Result<String, Box<Refusal>>> {
     let Some(turn) = rec
         .act(Some(expectation))?
         .and_then(|exp| exp.turn)
@@ -369,7 +378,7 @@ pub(crate) fn request_words_or_raised(
         return Ok(Ok(String::new()));
     };
     match accepted(rec, Some(expectation), None)? {
-        Accepted::Refused(refused) => Ok(Err(refused.error)),
+        Accepted::Refused(refused) => Ok(Err(refused)),
         Accepted::Context(context) => words(rec, &context).map(Ok),
         Accepted::Unmanaged => Ok(Ok(rec.presented_flow_text(&turn)?.unwrap_or_default())),
     }
