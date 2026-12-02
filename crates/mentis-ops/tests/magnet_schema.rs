@@ -1,6 +1,7 @@
 //! `mentis_ops::magnet::schema` against `mentis.magnet.read` itself: every facet, valid and
-//! malformed, the conformance record's definitions, the plan Brain's real definitions where
-//! `MENTIS_PLAN_BRAIN` names one, and `datetime.fromisoformat` over generated dates. Where Rust
+//! malformed, the conformance record's definitions, a Brain's catalogue as
+//! `mentis.magnet.definitions` reads it (one Python's writer kept, and the plan Brain where
+//! `MENTIS_PLAN_BRAIN` names one), and `datetime.fromisoformat` over generated dates. Where Rust
 //! answers it answers exactly as Python does (the config byte for byte, or the same `Unreadable`
 //! words); it is unsure only where a case is listed as one it may be unsure of.
 
@@ -796,8 +797,102 @@ fn collect_definitions(value: &Json, out: &mut Vec<Json>) {
     }
 }
 
-/// THE PLAN BRAIN'S OWN DEFINITIONS (devbox: `MENTIS_PLAN_BRAIN`). Every one is read as Python
-/// reads it; this one says how many were answered natively.
+/// `mentis.magnet.definitions(root)` itself: every definition the Brain holds, in its order,
+/// and the ones it could not read, each with its words.
+const CATALOGUE: &str = r#"
+import json, sys
+from mentis import magnet
+rows, bad = magnet.definitions(sys.argv[1])
+print(json.dumps({"rows": [[r["id"], json.dumps(r)] for r in rows], "bad": bad}))
+"#;
+
+/// Whether `name` is a Magnet id (`MAGNET_ID.fullmatch`: `mag-[A-Za-z0-9_-]{1,60}`).
+fn is_magnet_id(name: &str) -> bool {
+    name.strip_prefix("mag-").is_some_and(|rest| {
+        (1..=60).contains(&rest.len())
+            && rest
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    })
+}
+
+/// The Brain's definitions, found where `mentis.magnet.definitions` finds them: the files
+/// `<brain>/presentation/magnets/<id>.json` whose name is a Magnet id (backup and conflict copies
+/// beside them are not definitions), by name; none when there is no such folder. Each as
+/// `(id, bytes)`.
+fn held_definitions(root: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+    let folder = root.join("presentation").join("magnets");
+    if !folder.is_dir() {
+        return Vec::new();
+    }
+    let mut held: Vec<(String, Vec<u8>)> = std::fs::read_dir(&folder)
+        .unwrap()
+        .filter_map(|entry| {
+            let path = entry.unwrap().path();
+            let mid = path.file_name()?.to_str()?.strip_suffix(".json")?.to_owned();
+            (is_magnet_id(&mid) && path.is_file()).then(|| {
+                let raw = std::fs::read(&path).unwrap();
+                (mid, raw)
+            })
+        })
+        .collect();
+    held.sort();
+    held
+}
+
+/// Every definition a Brain holds, read natively, against `mentis.magnet.definitions(root)`: the
+/// same ids in the same order, each config byte for byte, and the same unreadable ones in the
+/// same words. Returns (definitions found, answered natively).
+fn the_catalogue_is_python_s(root: &std::path::Path) -> (usize, usize) {
+    let done = support::python()
+        .arg("-c")
+        .arg(CATALOGUE)
+        .arg(root)
+        .output()
+        .unwrap();
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    let python: Json = serde_json::from_slice(&done.stdout).unwrap();
+    let held = held_definitions(root);
+    let (mut rows, mut bad, mut native) = (Vec::new(), serde_json::Map::new(), 0);
+    for (mid, raw) in &held {
+        match schema::definition(mid, raw) {
+            Ok(config) => {
+                native += 1;
+                rows.push(json!([mid, config.dumps()]));
+            }
+            Err(Schema::Refused(words)) => {
+                native += 1;
+                bad.insert(mid.clone(), json!(words));
+            }
+            // Python's answer stands for it (the caller forwards).
+            Err(Schema::Unsure(_)) => {
+                let python_row = python["rows"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|r| r[0] == json!(mid))
+                    .cloned();
+                if let Some(row) = python_row {
+                    rows.push(row);
+                } else if let Some(words) = python["bad"].get(mid.as_str()) {
+                    bad.insert(mid.clone(), words.clone());
+                }
+            }
+        }
+    }
+    assert_eq!(Json::from(rows), python["rows"], "the definitions, in order");
+    assert_eq!(Json::from(bad), python["bad"], "the unreadable ones");
+    (held.len(), native)
+}
+
+/// THE PLAN BRAIN'S OWN DEFINITIONS (devbox: `MENTIS_PLAN_BRAIN`), found and read as
+/// `mentis.magnet.definitions` finds and reads them. (The plan Brain of 2026-12-02 holds none:
+/// it has no `presentation/magnets`, and Python lists none either. The seeded case below is what
+/// proves definitions are found and read.)
 #[test]
 fn the_plan_brains_definitions_are_read_as_python_reads_them() {
     let Some(brain) = std::env::var_os("MENTIS_PLAN_BRAIN") else {
@@ -810,37 +905,89 @@ fn the_plan_brains_definitions_are_read_as_python_reads_them() {
     } else {
         brain
     };
-    let folder = root.join("presentation").join("magnets");
-    let mut defs = Vec::new();
-    for entry in std::fs::read_dir(&folder).unwrap() {
-        let path = entry.unwrap().path();
-        let Some(mid) = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .and_then(|n| n.strip_suffix(".json"))
-        else {
-            continue;
-        };
-        if mid.starts_with("mag-") && path.is_file() {
-            defs.push((mid.to_owned(), std::fs::read(&path).unwrap()));
-        }
-    }
     assert!(
-        !defs.is_empty(),
-        "no definitions under {}",
-        folder.display()
+        root.join("corpus.db").is_file(),
+        "MENTIS_PLAN_BRAIN names no Brain: {}",
+        root.display()
     );
-    let python = oracle(&defs, &[]);
-    let mut native = 0;
-    for ((mid, raw), p) in defs.iter().zip(python["defs"].as_array().unwrap()) {
-        if compare(mid, mid, raw, p, true) {
-            native += 1;
-        }
-    }
+    let (held, native) = the_catalogue_is_python_s(&root);
     println!(
-        "{native} of {} plan Brain definitions answered natively",
-        defs.len()
+        "{native} of {held} plan Brain definitions answered natively; Python lists the same"
     );
+}
+
+/// A Brain whose definitions Python's own writer kept (`mentis.magnet.write`, and `lift`'s copy
+/// of an embedded config that disagrees, kept beside it), with a file that isn't JSON, one naming
+/// another id and one whose name is no Magnet id: found and read as `mentis.magnet.definitions`
+/// finds and reads them.
+#[test]
+fn a_brains_definitions_are_found_and_read_as_python_finds_them() {
+    const SEED: &str = r#"
+import json, pathlib, sys
+from mentis import magnet
+root, defs = sys.argv[1], json.load(sys.stdin)
+kept = []
+for data in defs:
+    mid = data["id"]
+    try:
+        config = magnet.checked(mid, data)
+    except magnet.Unreadable:
+        continue
+    if mid in kept:
+        continue
+    magnet.write(root, mid, config)
+    kept.append(mid)
+# An arrangement's embedded copy that disagrees with what is kept: kept beside it, not listed.
+other = dict(magnet.read(root, kept[0]), name="an older name")
+magnet.lift(root, "home", kept[0], other)
+folder = pathlib.Path(root) / "presentation" / "magnets"
+(folder / "mag-broken.json").write_text("{not json", encoding="utf-8")
+(folder / "mag-renamed.json").write_text(
+    json.dumps({**magnet.read(root, kept[0]), "schema_version": 1}), encoding="utf-8")
+(folder / "notes.json").write_text("{}", encoding="utf-8")
+print(json.dumps(kept))
+"#;
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("magnet-catalogue-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let fixtures = support::repo_root().join("tests/fixtures/magnet-conformance");
+    let mut found = Vec::new();
+    for file in ["definitions.json", "activation/definitions.json"] {
+        let held: Json =
+            serde_json::from_str(&std::fs::read_to_string(fixtures.join(file)).unwrap()).unwrap();
+        collect_definitions(&held, &mut found);
+    }
+    let mut seed = support::python()
+        .arg("-c")
+        .arg(SEED)
+        .arg(&root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    seed.stdin
+        .take()
+        .unwrap()
+        .write_all(Json::from(found).to_string().as_bytes())
+        .unwrap();
+    let done = seed.wait_with_output().unwrap();
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    let kept: Vec<String> = serde_json::from_slice(&done.stdout).unwrap();
+    assert!(kept.len() >= 3, "Python's writer kept real definitions: {kept:?}");
+    let (held, native) = the_catalogue_is_python_s(&root);
+    assert_eq!(
+        held,
+        kept.len() + 2,
+        "every kept definition, the broken one and the renamed one"
+    );
+    assert_eq!(native, held, "every one answered natively");
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
