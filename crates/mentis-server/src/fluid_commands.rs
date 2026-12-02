@@ -1279,16 +1279,6 @@ fn comment_post(
 
 // -- addressing (`POST /fluid/api/posts/<id>/address`) -------------------------------------------
 
-fn has_managed_act(rec: &mut Rec<'_, '_>, tid: &str) -> R<bool> {
-    let mut found = false;
-    rec.tx
-        .query(MANAGED_ON_TURN, &[Param::Text(tid)], &mut |_| {
-            found = true;
-            Ok(Flow::Stop)
-        })?;
-    Ok(found)
-}
-
 /// `cv.addressees_of(turn)`.
 fn addressees_of(rec: &mut Rec<'_, '_>, tid: &str, original: &[Py]) -> R<Py> {
     let acts = rec.on_turn(tid)?;
@@ -1386,8 +1376,26 @@ fn address_post(
             None => {}
         }
     }
-    if has_managed_act(rec, tid)? {
-        return fwd("managed Turn addressing");
+    // `MC.accepted(cv, turn=tid)`: a managed request that may not be carried is refused in its
+    // own words (the audit act is rolled back with the transaction); only its owner may address it.
+    let managed = match crate::message_context::accepted(rec, None, Some(tid))? {
+        crate::message_context::Accepted::Refused(refused) => {
+            return Ok(refused_dict(refused.refusal.clone()));
+        }
+        crate::message_context::Accepted::Context(context) => Some(context),
+        crate::message_context::Accepted::Unmanaged => None,
+    };
+    if let Some(context) = &managed
+        && context.get("author").and_then(Py::as_str) != Some(by.as_str())
+    {
+        return Ok(refused_dict(dict([
+            (
+                "error",
+                Py::str("only the recorded owner may address this managed request"),
+            ),
+            ("status", Py::int(403)),
+            ("refused", Py::Bool(true)),
+        ])));
     }
     let participant_opt = body.get("participant").and_then(Json::as_str);
     if let Some(refusal) = inert_refusal(rec, &[Some(tid), participant_opt])? {
@@ -1401,9 +1409,6 @@ fn address_post(
             Py::str("that is not a turn in a conversation"),
         )])));
     };
-    if agent_post::claimed_by_a_magnet(rec, &cid)? {
-        return fwd("managed Conversation addressing");
-    }
     let Some(participant) = participant_opt else {
         return Ok(refused_dict(dict([(
             "error",
@@ -1454,7 +1459,11 @@ fn address_post(
     let mut dispatch = Vec::new();
     if action == ASK_PARTICIPANT {
         // The run is told the post's words, and the sender's reason after them.
-        let Some(mut work) = rec.presented_flow_text(tid)? else {
+        let work = match &managed {
+            Some(context) => Some(crate::message_context::words(rec, context)?),
+            None => rec.presented_flow_text(tid)?,
+        };
+        let Some(mut work) = work else {
             return fwd("an addressed Turn this can't present");
         };
         if let Some(why) = because.as_deref().filter(|why| !why.is_empty()) {
