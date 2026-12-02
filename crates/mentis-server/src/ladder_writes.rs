@@ -118,6 +118,38 @@ fn established_note(rec: &mut Rec<'_, '_>, world: &mut World<'_>, text: &str,
     Ok(note)
 }
 
+const BLANK_REASON: &str = "say why in `because`; a blank reason records nothing";
+const EVIDENCE_SHAPE: &str = "evidence must be a list of held references";
+const NAME_THE_DISPUTE: &str = "name the challenge to withdraw: a `disputes` link id";
+const NAME_THE_LINK: &str = "name the challenge: a `disputes` link recorded against this entry";
+
+fn missing_words(shown: &str) -> String {
+    format!("the record holds no such reference: {shown}")
+}
+
+/// The worker door's answer to a `ValueError` of the ladder: a validation refusal, said in the
+/// ladder's own words.
+fn ladder_value_error(op: &str, said: String) -> Answer {
+    crate::leases::structured_with_message(
+        op, "validation", said.clone(),
+        vec![format!("call {op} again with what the reason names")], None, said)
+}
+
+/// `ladder_writes.held` for a reference the record does not hold. A reference that exists but is
+/// not usable (deleted, a deletion record, an anchor) is still Python's to word.
+fn held_or_said(rec: &mut Rec<'_, '_>, op: &str, reference: &str) -> R<Option<Answer>> {
+    if rec.usable_basis(reference)? {
+        return Ok(None);
+    }
+    if rec.entry(reference)?.is_some() {
+        return fwd("a reference Python refuses");
+    }
+    let Some(shown) = pyjson::repr(reference) else {
+        return fwd("a reference whose repr Python words");
+    };
+    Ok(Some(ladder_value_error(op, missing_words(&shown))))
+}
+
 /// `ladder_writes.challenge`: an objection note, the dispute carrying its evidence, and the act.
 /// It revokes nothing.
 pub(crate) fn challenge(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py,
@@ -134,38 +166,43 @@ pub(crate) fn challenge(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py,
         Ok(ids) => ids,
         Err(why) => return Ok(plain_refusal(why)),
     };
-    let Some(target) = args.get("target").and_then(Py::as_str) else {
-        return fwd("a challenge target Python diagnoses");
+    let target = match args.get("target") {
+        None | Some(Py::None) => return Ok(ladder_value_error("challenge", missing_words("None"))),
+        Some(Py::Str(target)) => target.as_str(),
+        Some(_) => return fwd("a challenge target Python diagnoses"),
     };
-    if !rec.usable_basis(target)? {
-        return fwd("a challenge target Python diagnoses");
+    if let Some(answer) = held_or_said(rec, "challenge", target)? {
+        return Ok(answer);
     }
-    let Some(because) = args.get("because").and_then(Py::as_str) else {
-        return fwd("a challenge reason Python diagnoses");
+    let because = match args.get("because").and_then(Py::as_str).map(|b| b.trim_matches(is_py_space)) {
+        Some(because) if !because.is_empty() => because,
+        _ => return Ok(ladder_value_error("challenge", BLANK_REASON.into())),
     };
-    let because = because.trim_matches(is_py_space);
-    if because.is_empty() {
-        return fwd("a challenge reason Python diagnoses");
-    }
-    let evidence = match args.get("evidence") {
+    let cited: Vec<&str> = match args.get("evidence") {
         None | Some(Py::None) => Vec::new(),
         Some(Py::List(items)) => {
-            let mut out = Vec::new();
+            let mut refs = Vec::new();
             for item in items {
-                let Some(reference) = item.as_str() else {
-                    return fwd("challenge evidence Python diagnoses");
-                };
-                if !rec.usable_basis(reference)? {
-                    return fwd("challenge evidence Python diagnoses");
-                }
-                if !out.iter().any(|seen| seen == reference) {
-                    out.push(reference.to_owned());
+                match item.as_str() {
+                    Some(reference) => refs.push(reference),
+                    None => return Ok(ladder_value_error("challenge", EVIDENCE_SHAPE.into())),
                 }
             }
-            out
+            refs
         }
-        Some(_) => return fwd("challenge evidence Python diagnoses"),
+        // `evidence or []`: a falsy value of another shape is no evidence.
+        Some(other) if !other.truthy() => Vec::new(),
+        Some(_) => return Ok(ladder_value_error("challenge", EVIDENCE_SHAPE.into())),
     };
+    let mut evidence: Vec<String> = Vec::new();
+    for reference in cited {
+        if let Some(answer) = held_or_said(rec, "challenge", reference)? {
+            return Ok(answer);
+        }
+        if !evidence.iter().any(|seen| seen == reference) {
+            evidence.push(reference.to_owned());
+        }
+    }
     if !is_relation(rec, DISPUTES)? {
         return fwd("a Brain whose ladder vocabulary Python diagnoses");
     }
@@ -207,10 +244,13 @@ pub(crate) fn challenge(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py,
 pub(crate) fn withdraw(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py,
                        world: &mut World<'_>) -> R<Answer> {
     let Some(dispute) = args.get("dispute").and_then(Py::as_str).filter(|d| !d.is_empty()) else {
-        return fwd("a challenge withdrawal Python diagnoses");
+        return Ok(ladder_value_error("withdraw_challenge", NAME_THE_DISPUTE.into()));
     };
     if !rec.usable_basis(dispute)? {
-        return fwd("a challenge withdrawal Python diagnoses");
+        if rec.entry(dispute)?.is_some() {
+            return fwd("a challenge withdrawal Python diagnoses");
+        }
+        return Ok(ladder_value_error("withdraw_challenge", NAME_THE_DISPUTE.into()));
     }
     let mut link: Option<(String, String, String)> = None;
     let mut odd = false;
@@ -225,21 +265,27 @@ pub(crate) fn withdraw(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py,
         Ok(Flow::Stop)
     })?;
     let Some((_, target, challenger)) = link else {
-        return fwd("a challenge withdrawal Python diagnoses");
+        // Not a link at all: `challenge_link` names the same thing.
+        return Ok(ladder_value_error("withdraw_challenge", NAME_THE_LINK.into()));
     };
     if odd {
-        return fwd("a challenge withdrawal Python diagnoses");
+        return Ok(ladder_value_error("withdraw_challenge", NAME_THE_LINK.into()));
     }
-    let w = who(grant)?;
-    if challenger != w.actor {
-        return fwd("a challenge made by another participant");
-    }
+    // `reason(because)` is said before the challenger is compared.
     let Some(because) = args.get("because").and_then(Py::as_str) else {
-        return fwd("a withdrawal reason Python diagnoses");
+        return Ok(ladder_value_error("withdraw_challenge", BLANK_REASON.into()));
     };
     let because = because.trim_matches(is_py_space);
     if because.is_empty() {
-        return fwd("a withdrawal reason Python diagnoses");
+        return Ok(ladder_value_error("withdraw_challenge", BLANK_REASON.into()));
+    }
+    let w = who(grant)?;
+    if challenger != w.actor {
+        let Some(shown) = pyjson::repr(&challenger) else {
+            return fwd("a challenger whose repr Python words");
+        };
+        return Ok(ladder_value_error("withdraw_challenge", format!(
+            "only the participant who made a challenge may withdraw it; this one is attributed              to {shown}. Setting aside another participant's challenge is the owner's act")));
     }
     let mut resolved = false;
     rec.tx.query(CHALLENGE_RESOLUTIONS, &[Param::Text(&target)], &mut |row| {

@@ -1069,6 +1069,23 @@ fn steps(ids: &Value) -> Vec<Value> {
     let op = "withdraw_challenge";
     step(&material, op, json!({"dispute": format!("id-{challenge_step:04}-2"),
                                "because": "  the new run agrees  ", "op_key": "g3"}));
+    // The ladder's own diagnostics, said natively as a validation refusal (nothing written).
+    for (who, op, args) in [
+        (&material, "challenge", json!({"because": "x", "op_key": "ig2"})),
+        (&material, "challenge", json!({"target": "ent-ffffffffffff", "because": "x", "op_key": "ig1"})),
+        (&material, "challenge", json!({"target": s("workflow"), "because": "x", "evidence": [5], "op_key": "ig3"})),
+        (&material, "challenge", json!({"target": s("workflow"), "because": "x", "evidence": "one", "op_key": "ig3b"})),
+        (&material, "challenge", json!({"target": s("workflow"), "because": "x", "evidence": ["ent-ffffffffffff"], "op_key": "ig3c"})),
+        (&material, "challenge", json!({"target": s("workflow"), "because": "   ", "op_key": "ig4"})),
+        (&material, "challenge", json!({"target": s("workflow"), "op_key": "ig4b"})),
+        (&material, "withdraw_challenge", json!({"dispute": "", "because": "x", "op_key": "ig5"})),
+        (&material, "withdraw_challenge", json!({"dispute": "ent-ffffffffffff", "because": "x", "op_key": "ig5b"})),
+        (&material, "withdraw_challenge", json!({"dispute": s("workflow"), "because": "x", "op_key": "ig6"})),
+        (&material, "withdraw_challenge", json!({"dispute": s("doubt"), "because": "x", "op_key": "ig7"})),
+        (&material, "withdraw_challenge", json!({"dispute": s("doubt"), "because": " ", "op_key": "ig8"})),
+    ] {
+        step(who, op, args);
+    }
     // `regarding` (`check_regarding`, `link_regarding`): neutral links from the new record to
     // what it regards, the Relation defined on its first use; checked before anything is written.
     let run_act = ids["runs"]["r1"]["run"].clone();
@@ -3405,23 +3422,7 @@ fn what_rust_forwards_it_leaves_unwritten() {
     revision["delivered"] = json!([s("workflow")]);
     cases.push((revision, json!({"of": s("workflow"), "body": {"name": "richer"},
         "because": "revise it", "op_key": "ir1"})));
-    for args in [
-        json!({"dispute": "", "because": "x", "op_key": "ig5"}),
-        json!({"dispute": s("workflow"), "because": "x", "op_key": "ig6"}),
-        json!({"dispute": s("doubt"), "because": "x", "op_key": "ig7"}),
-        json!({"dispute": s("doubt"), "because": " ", "op_key": "ig8"}),
-    ] {
-        cases.push((plain.clone(), args));
-    }
-    // `challenge`: contextual links and diagnostics not owned here forward before the objection
-    // note or keyed act is written.
-    for args in [
-        json!({"because": "x", "op_key": "ig2"}),
-        json!({"target": s("workflow"), "because": "x", "evidence": [5], "op_key": "ig3"}),
-        json!({"target": s("workflow"), "because": "   ", "op_key": "ig4"}),
-    ] {
-        cases.push((plain.clone(), args));
-    }
+    // (Challenge and withdrawal diagnostics are native now: `ig*` in the parity script.)
     // `record_request`: words `str()` spells that `repr` can't quote.
     cases.push((
         cli.clone(),
