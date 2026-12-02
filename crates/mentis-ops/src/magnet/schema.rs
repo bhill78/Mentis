@@ -5,8 +5,9 @@
 //!
 //! Three answers, never a guess: the config as Python returns it (`wire(checked(...))`, key order
 //! and all), the words Python refuses it with, or [`Schema::Unsure`] where this can't be certain
-//! of either -- a `repr` of text outside printable ASCII, a set Python iterates in hash order, a
-//! date only `datetime.fromisoformat`'s full grammar decides, an integer `json.loads` can't hold.
+//! of either -- a `repr` of a character only Python's Unicode tables place, a date outside ASCII,
+//! a file holding a lone surrogate or nesting deeper than `pyjson` holds. Where Python's own
+//! words vary from process to process (a set iterated in hash order) this gives one of them.
 //! A caller forwards on `Unsure`; accepting less is safe, accepting what Python refuses is not.
 
 use crate::pyjson::{self, Py};
@@ -153,10 +154,56 @@ fn repr(value: &Py) -> Got<String> {
 }
 
 fn text_repr(text: &str) -> Got<String> {
-    match pyjson::repr(text) {
-        Some(shown) => Ok(shown),
-        None => unsure("the repr of text outside printable ASCII"),
+    if let Some(shown) = pyjson::repr(text) {
+        return Ok(shown);
     }
+    // `str.__repr__` beyond printable ASCII: a character is shown as itself where
+    // `str.isprintable()` holds, else escaped. This is certain of letters and digits (printable)
+    // and of controls and separators (not); any other character only Python's Unicode tables
+    // decide.
+    let quote = if text.contains('\'') && !text.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push(quote);
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            c if c == quote => {
+                out.push('\\');
+                out.push(c);
+            }
+            ' '..='~' => out.push(c),
+            c if c.is_ascii() || (c.is_control() || (c.is_whitespace() && c != ' ')) => {
+                let n = u32::from(c);
+                out.push_str(&if n <= 0xff {
+                    format!("\\x{n:02x}")
+                } else if n <= 0xffff {
+                    format!("\\u{n:04x}")
+                } else {
+                    format!("\\U{n:08x}")
+                });
+            }
+            c if c.is_alphanumeric() && settled(c) => out.push(c),
+            _ => return unsure("the repr of a character only Python's Unicode tables place"),
+        }
+    }
+    out.push(quote);
+    Ok(out)
+}
+
+/// Blocks whose letters and digits were all assigned long before Python 3.12's Unicode 15.0, so
+/// Rust's newer tables and Python's agree on them (Latin, Greek, Cyrillic, kana, CJK, Hangul).
+fn settled(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x00A0..=0x052F | 0x1E00..=0x1FFF | 0x3040..=0x30FF | 0x4E00..=0x9FFF | 0xAC00..=0xD7A3
+    )
 }
 
 /// `repr(list)` of words.
@@ -349,22 +396,9 @@ fn source(value: &Py, at: &str) -> Got<Py> {
         .iter()
         .find(|(k, ..)| *k == kind)
         .expect("one of the kinds");
-    // `("kind", *need)`: a set of two is iterated in hash order, so which is missing first is
-    // only certain when at most one is.
-    if need.len() > 1 && need.iter().filter(|k| !has(fields, k)).count() > 1 {
-        let mut keys: Vec<&str> = vec!["kind"];
-        keys.extend(need.iter());
-        // Anything extra is still refused first, in sorted order, as Python does.
-        let mut extra: Vec<&str> = fields
-            .iter()
-            .map(|(key, _)| key.as_str())
-            .filter(|key| !keys.contains(key) && !may.contains(key))
-            .collect();
-        extra.sort_unstable();
-        if extra.is_empty() {
-            return unsure("a source missing two of the names a set holds");
-        }
-    }
+    // `("kind", *need)`: `need` is a set, iterated in hash order, which `PYTHONHASHSEED` changes
+    // from one process to the next. Where two of its names are missing, which Python names first
+    // is not one answer but either; this names them in `SOURCE_KINDS` order.
     let mut keys: Vec<&str> = vec!["kind"];
     keys.extend(need.iter());
     exactly(value, &keys, may, at)?;
@@ -444,77 +478,254 @@ fn date(value: &Py, at: &str) -> Got<Py> {
     }
 }
 
-fn digits(bytes: &[u8]) -> Option<u32> {
-    (!bytes.is_empty() && bytes.iter().all(u8::is_ascii_digit))
-        .then(|| std::str::from_utf8(bytes).ok()?.parse().ok())
-        .flatten()
-}
-
-fn days_in(year: u32, month: u32) -> u32 {
+fn days_in(year: i64, month: i64) -> i64 {
     match month {
-        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 if is_leap(year) => 29,
         2 => 28,
         4 | 6 | 9 | 11 => 30,
         _ => 31,
     }
 }
 
-/// Whether `datetime.fromisoformat(said)` (3.12) reads `said`, where this is certain: `Some(true)`
-/// for `YYYY-MM-DD` with a real day, then perhaps `T` or a space and `HH[:MM[:SS[.ffffff]]]` and
-/// perhaps `±HH:MM`; `Some(false)` for what can't be a date at all (fewer than seven characters, no
-/// four-digit year first, or a `YYYY-MM-DD` that names no day); `None` for the rest of its grammar.
+fn is_leap(year: i64) -> bool {
+    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+}
+
+/// `ymd_to_ord`, for a year of at least 1.
+fn ymd_to_ord(year: i64, month: i64, day: i64) -> i64 {
+    let y = year - 1;
+    let before_month: i64 = (1..month).map(|m| days_in(year, m)).sum();
+    y * 365 + y / 4 - y / 100 + y / 400 + before_month + day
+}
+
+/// The year `ord_to_ymd(ordinal)` names.
+fn ord_year(ordinal: i64) -> i64 {
+    let n = ordinal - 1;
+    let (n400, n) = (n.div_euclid(146_097), n.rem_euclid(146_097));
+    let (n100, n) = (n / 36_524, n % 36_524);
+    let (n4, n) = (n / 1_461, n % 1_461);
+    let n1 = n / 365;
+    let year = n400 * 400 + 1 + n100 * 100 + n4 * 4 + n1;
+    if n1 == 4 || n100 == 4 { year - 1 } else { year }
+}
+
+/// `iso_to_ymd`: the year an ISO year, week and weekday land in, if the week and weekday are
+/// ones (a date reached by ordinal is a real one: only its year can be out of range).
+fn iso_year_reached(year: i64, week: i64, day: i64) -> Option<i64> {
+    if year == 0 {
+        // Python's C reckons year 0 with truncating division; whatever it reaches is before
+        // year 1, which `datetime` refuses.
+        return Some(0);
+    }
+    let first_day = ymd_to_ord(year, 1, 1);
+    let first_weekday = (first_day + 6) % 7;
+    if !(1..53).contains(&week) {
+        let long = week == 53 && (first_weekday == 3 || (first_weekday == 2 && is_leap(year)));
+        if !long {
+            return None;
+        }
+    }
+    if !(1..8).contains(&day) {
+        return None;
+    }
+    let mut monday = first_day - first_weekday;
+    if first_weekday > 3 {
+        monday += 7;
+    }
+    Some(ord_year(monday + (week - 1) * 7 + day - 1))
+}
+
+/// The C reader's view of the text: its bytes, then the terminating NUL.
+struct Cstr<'a>(&'a [u8]);
+
+impl Cstr<'_> {
+    fn at(&self, i: usize) -> u8 {
+        self.0.get(i).copied().unwrap_or(0)
+    }
+
+    /// `parse_digits(p, &var, n)`: the next `n` bytes as a number, where all are digits.
+    fn digits(&self, p: usize, n: usize) -> Option<(usize, i64)> {
+        let mut value = 0;
+        for i in p..p + n {
+            let c = self.at(i);
+            if !c.is_ascii_digit() {
+                return None;
+            }
+            value = value * 10 + i64::from(c - b'0');
+        }
+        Some((p + n, value))
+    }
+
+    /// `_find_isoformat_datetime_separator`, for a text of at least seven bytes.
+    fn separator(&self) -> Option<usize> {
+        let len = self.0.len();
+        if len == 7 {
+            return Some(7);
+        }
+        if self.at(4) == b'-' {
+            if self.at(5) != b'W' {
+                return Some(10);
+            }
+            if len > 8 && self.at(8) == b'-' {
+                if len == 9 {
+                    return None;
+                }
+                if len > 10 && self.at(10).is_ascii_digit() {
+                    return Some(8);
+                }
+                return Some(10);
+            }
+            return Some(8);
+        }
+        if self.at(4) != b'W' {
+            return Some(8);
+        }
+        let mut idx = 7;
+        while idx < len && self.at(idx).is_ascii_digit() {
+            idx += 1;
+        }
+        Some(if idx < 9 {
+            idx
+        } else if idx % 2 == 0 {
+            7
+        } else {
+            8
+        })
+    }
+
+    /// `parse_isoformat_date(dtstr, len, ...)`: `(year, month, day)` if it parses; a week date
+    /// answers the year it lands in and a day that is always real.
+    fn date(&self, len: usize) -> Option<(i64, i64, i64)> {
+        let (mut p, year) = self.digits(0, 4)?;
+        let uses_separator = self.at(p) == b'-';
+        if uses_separator {
+            p += 1;
+        }
+        if self.at(p) == b'W' {
+            let (mut p, week) = self.digits(p + 1, 2)?;
+            let day = if p < len {
+                if uses_separator {
+                    if self.at(p) != b'-' {
+                        return None;
+                    }
+                    p += 1;
+                }
+                self.digits(p, 1)?.1
+            } else {
+                1
+            };
+            return Some((iso_year_reached(year, week, day)?, 1, 1));
+        }
+        let (mut p, month) = self.digits(p, 2)?;
+        if uses_separator {
+            if self.at(p) != b'-' {
+                return None;
+            }
+            p += 1;
+        }
+        let (_, day) = self.digits(p, 2)?;
+        Some((year, month, day))
+    }
+
+    /// `parse_hh_mm_ss_ff(p, end, ...)`: whether it returned 1 (not at the text's end), the
+    /// hours, minutes and seconds, and the microseconds; `None` where it returns an error.
+    fn clock(&self, mut p: usize, end: usize) -> Option<(bool, [i64; 3], i64)> {
+        let mut vals = [0; 3];
+        let mut has_separator = true;
+        for i in 0..3 {
+            let (q, v) = self.digits(p, 2)?;
+            vals[i] = v;
+            let c = self.at(q);
+            p = q + 1;
+            if i == 0 {
+                has_separator = c == b':';
+            }
+            if p >= end {
+                return Some((c != 0, vals, 0));
+            } else if has_separator && c == b':' {
+                continue;
+            } else if c == b'.' || c == b',' {
+                break;
+            } else if !has_separator {
+                p -= 1;
+            } else {
+                return None;
+            }
+        }
+        let to_parse = (end - p).min(6);
+        let (mut q, mut micro) = self.digits(p, to_parse)?;
+        for _ in to_parse..6 {
+            micro *= 10;
+        }
+        while self.at(q).is_ascii_digit() {
+            q += 1;
+        }
+        Some((self.at(q) != 0, vals, micro))
+    }
+}
+
+/// Whether `datetime.fromisoformat(said)` (CPython 3.12's C reader, ported step for step) reads
+/// `said`: `Some(true)` or `Some(false)` for any ASCII text without a NUL; `None` for text
+/// outside ASCII (3.12 rewrites some separators before reading it) or holding a NUL (which its
+/// C reader takes for the end).
 pub fn iso_date(said: &str) -> Option<bool> {
     let b = said.as_bytes();
     if said.chars().count() < 7 || !b[..4].iter().all(u8::is_ascii_digit) {
         return Some(false);
     }
-    let is_full_date = b.len() >= 10
-        && b[4] == b'-'
-        && b[7] == b'-'
-        && digits(&b[5..7]).is_some()
-        && digits(&b[8..10]).is_some();
-    if !is_full_date {
+    if !said.is_ascii() || b.contains(&0) {
         return None;
     }
-    let (year, month, day) = (digits(&b[..4])?, digits(&b[5..7])?, digits(&b[8..10])?);
-    let real = year >= 1 && (1..=12).contains(&month) && day >= 1 && day <= days_in(year, month);
-    if b.len() == 10 {
-        return Some(real);
-    }
-    if !real || !matches!(b[10], b'T' | b' ') {
-        return None;
-    }
-    let rest = &b[11..];
-    let (clock, offset) = match rest.iter().position(|c| matches!(c, b'+' | b'-')) {
-        Some(at) => (&rest[..at], Some(&rest[at + 1..])),
-        None => (rest, None),
+    let s = Cstr(b);
+    let len = b.len();
+    let Some(separator) = s.separator() else {
+        return Some(false);
     };
-    if let Some(offset) = offset {
-        let ok = offset.len() == 5
-            && offset[2] == b':'
-            && digits(&offset[..2]).is_some_and(|h| h <= 23)
-            && digits(&offset[3..]).is_some_and(|m| m <= 59);
-        if !ok {
-            return None;
+    let Some((year, month, day)) = s.date(separator) else {
+        return Some(false);
+    };
+    let real_day = (1..=9999).contains(&year)
+        && (1..=12).contains(&month)
+        && day >= 1
+        && day <= days_in(year, month);
+    if len <= separator {
+        return Some(real_day);
+    }
+    // `parse_isoformat_time(p + separator + 1, len - separator - 1, ...)`.
+    let start = separator + 1;
+    let mut zone = start;
+    loop {
+        if matches!(s.at(zone), b'Z' | b'+' | b'-') {
+            break;
+        }
+        zone += 1;
+        if zone >= len {
+            break;
         }
     }
-    let (whole, fraction) = match clock.iter().position(|c| *c == b'.') {
-        Some(at) => (&clock[..at], Some(&clock[at + 1..])),
-        None => (clock, None),
+    let Some((rest, [hour, minute, second], _)) = s.clock(start, zone) else {
+        return Some(false);
     };
-    let fields: Vec<&[u8]> = whole.split(|c| *c == b':').collect();
-    let ok = (1..=3).contains(&fields.len())
-        && fields.iter().all(|f| f.len() == 2 && digits(f).is_some())
-        && digits(fields[0]).is_some_and(|h| h <= 23)
-        && fields
-            .get(1)
-            .is_none_or(|m| digits(m).is_some_and(|m| m <= 59))
-        && fields
-            .get(2)
-            .is_none_or(|s| digits(s).is_some_and(|s| s <= 59))
-        && fraction
-            .is_none_or(|f| fields.len() == 3 && (1..=6).contains(&f.len()) && digits(f).is_some());
-    ok.then_some(true)
+    let mut offset_ok = true;
+    if zone >= len {
+        if rest {
+            return Some(false);
+        }
+    } else if s.at(zone) == b'Z' {
+        if s.at(zone + 1) != 0 {
+            return Some(false);
+        }
+    } else {
+        let Some((rest, [h, m, sec], micro)) = s.clock(zone + 1, len) else {
+            return Some(false);
+        };
+        if rest {
+            return Some(false);
+        }
+        // `timezone(timedelta(...))`: strictly within a day either way.
+        offset_ok = (h * 3600 + m * 60 + sec) * 1_000_000 + micro < 86_400 * 1_000_000;
+    }
+    Some(real_day && hour <= 23 && minute <= 59 && second <= 59 && offset_ok)
 }
 
 fn selection(value: &Py, at: &str) -> Got<Py> {
@@ -982,10 +1193,240 @@ pub fn definition(mid: &str, raw: &[u8]) -> Result<Py, Schema> {
         return refused(unreadable("JSONDecodeError"));
     }
     let Some(data) = pyjson::loads(text) else {
-        // Python's error, or a value this parser can't hold: only Python can say which.
-        return unsure("a file json.loads reads, or raises on, as only Python can say");
+        // Python's error, or a value `pyjson` can't hold: what `json.loads` meets first decides.
+        let mut scan = Scan {
+            b: text.as_bytes(),
+            at: 0,
+        };
+        return match scan.document() {
+            Err(Fault::Raises(kind)) => refused(unreadable(kind)),
+            Err(Fault::CantHold) | Ok(()) => {
+                unsure("a file json.loads reads, or raises on, as only Python can say")
+            }
+        };
     };
     checked(mid, &data)
+}
+
+/// The first thing `json.loads` meets in a file `pyjson::loads` gave nothing for.
+enum Fault {
+    /// What Python raises there (`JSONDecodeError`, or `ValueError` for an int past
+    /// `sys.get_int_max_str_digits()`).
+    Raises(&'static str),
+    /// Something Python reads and `pyjson` doesn't hold: a lone surrogate, or nesting past its
+    /// depth. Python reads on, so what it says of the file is its own.
+    CantHold,
+}
+
+/// `pyjson::loads`'s grammar (which is `json.loads`'s), scanned for its first fault in the order
+/// Python's scanner meets them.
+struct Scan<'a> {
+    b: &'a [u8],
+    at: usize,
+}
+
+const SYNTAX: Fault = Fault::Raises("JSONDecodeError");
+/// `pyjson`'s `MOST_DEPTH`.
+const PYJSON_DEPTH: usize = 200;
+
+impl Scan<'_> {
+    fn peek(&self) -> Option<u8> {
+        self.b.get(self.at).copied()
+    }
+
+    fn space(&mut self) {
+        while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+            self.at += 1;
+        }
+    }
+
+    fn word(&mut self, word: &[u8]) -> Result<(), Fault> {
+        if self.b[self.at..].starts_with(word) {
+            self.at += word.len();
+            Ok(())
+        } else {
+            Err(SYNTAX)
+        }
+    }
+
+    fn document(&mut self) -> Result<(), Fault> {
+        self.space();
+        self.value(0)?;
+        self.space();
+        if self.at == self.b.len() {
+            Ok(())
+        } else {
+            Err(SYNTAX)
+        }
+    }
+
+    fn value(&mut self, depth: usize) -> Result<(), Fault> {
+        if depth > PYJSON_DEPTH {
+            return Err(Fault::CantHold);
+        }
+        match self.peek().ok_or(SYNTAX)? {
+            b'"' => self.string(),
+            b'{' => self.object(depth),
+            b'[' => self.array(depth),
+            b'n' => self.word(b"null"),
+            b't' => self.word(b"true"),
+            b'f' => self.word(b"false"),
+            b'N' => self.word(b"NaN"),
+            b'I' => self.word(b"Infinity"),
+            b'-' if self.b[self.at..].starts_with(b"-Infinity") => self.word(b"-Infinity"),
+            b'-' | b'0'..=b'9' => self.number(),
+            _ => Err(SYNTAX),
+        }
+    }
+
+    fn digits(&mut self) -> usize {
+        let start = self.at;
+        while self.peek().is_some_and(|c| c.is_ascii_digit()) {
+            self.at += 1;
+        }
+        self.at - start
+    }
+
+    fn number(&mut self) -> Result<(), Fault> {
+        if self.peek() == Some(b'-') {
+            self.at += 1;
+        }
+        let whole = match self.peek() {
+            Some(b'0') => {
+                self.at += 1;
+                1
+            }
+            Some(b'1'..=b'9') => self.digits(),
+            _ => return Err(SYNTAX),
+        };
+        let mut is_float = false;
+        if self.peek() == Some(b'.') && self.b.get(self.at + 1).is_some_and(u8::is_ascii_digit) {
+            is_float = true;
+            self.at += 1;
+            self.digits();
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            let mut past = self.at + 1;
+            if matches!(self.b.get(past), Some(b'+' | b'-')) {
+                past += 1;
+            }
+            if self.b.get(past).is_some_and(u8::is_ascii_digit) {
+                is_float = true;
+                self.at = past;
+                self.digits();
+            }
+        }
+        if !is_float && whole > INT_DIGITS_MOST {
+            return Err(Fault::Raises("ValueError"));
+        }
+        Ok(())
+    }
+
+    fn hex4(&mut self) -> Result<u32, Fault> {
+        let four = self.b.get(self.at..self.at + 4).ok_or(SYNTAX)?;
+        if !four.iter().all(u8::is_ascii_hexdigit) {
+            return Err(SYNTAX);
+        }
+        self.at += 4;
+        Ok(four.iter().fold(0, |n, c| {
+            n * 16 + char::from(*c).to_digit(16).expect("a hex digit")
+        }))
+    }
+
+    fn string(&mut self) -> Result<(), Fault> {
+        self.at += 1;
+        loop {
+            match self.peek().ok_or(SYNTAX)? {
+                b'"' => {
+                    self.at += 1;
+                    return Ok(());
+                }
+                b'\\' => {
+                    self.at += 1;
+                    let escape = self.peek().ok_or(SYNTAX)?;
+                    self.at += 1;
+                    match escape {
+                        b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => {}
+                        b'u' => {
+                            let first = self.hex4()?;
+                            if (0xd800..0xe000).contains(&first) {
+                                // A pair is one character to both; a lone half Python reads and
+                                // `pyjson` can't hold.
+                                let pair = (0xd800..0xdc00).contains(&first)
+                                    && self.b[self.at..].starts_with(b"\\u")
+                                    && {
+                                        self.at += 2;
+                                        self.hex4()
+                                            .is_ok_and(|second| (0xdc00..0xe000).contains(&second))
+                                    };
+                                if !pair {
+                                    return Err(Fault::CantHold);
+                                }
+                            }
+                        }
+                        _ => return Err(SYNTAX),
+                    }
+                }
+                // `strict=True`: a control character in a string raises.
+                0..=0x1f => return Err(SYNTAX),
+                _ => self.at += 1,
+            }
+        }
+    }
+
+    fn array(&mut self, depth: usize) -> Result<(), Fault> {
+        self.at += 1;
+        self.space();
+        if self.peek() == Some(b']') {
+            self.at += 1;
+            return Ok(());
+        }
+        loop {
+            self.space();
+            self.value(depth + 1)?;
+            self.space();
+            match self.peek().ok_or(SYNTAX)? {
+                b',' => self.at += 1,
+                b']' => {
+                    self.at += 1;
+                    return Ok(());
+                }
+                _ => return Err(SYNTAX),
+            }
+        }
+    }
+
+    fn object(&mut self, depth: usize) -> Result<(), Fault> {
+        self.at += 1;
+        self.space();
+        if self.peek() == Some(b'}') {
+            self.at += 1;
+            return Ok(());
+        }
+        loop {
+            self.space();
+            if self.peek() != Some(b'"') {
+                return Err(SYNTAX);
+            }
+            self.string()?;
+            self.space();
+            if self.peek() != Some(b':') {
+                return Err(SYNTAX);
+            }
+            self.at += 1;
+            self.space();
+            self.value(depth + 1)?;
+            self.space();
+            match self.peek().ok_or(SYNTAX)? {
+                b',' => self.at += 1,
+                b'}' => {
+                    self.at += 1;
+                    return Ok(());
+                }
+                _ => return Err(SYNTAX),
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1019,7 +1460,13 @@ mod tests {
         assert_eq!(iso_date("2026-11-01T10:00:00.123+00:00"), Some(true));
         assert_eq!(iso_date("yesterday"), Some(false));
         assert_eq!(iso_date("2026-1"), Some(false));
-        assert_eq!(iso_date("20261101"), None);
-        assert_eq!(iso_date("2026-11-01T24:00"), None);
+        assert_eq!(iso_date("20261101"), Some(true));
+        assert_eq!(iso_date("2026W011"), Some(true));
+        assert_eq!(iso_date("2026-W53"), Some(true));
+        assert_eq!(iso_date("9999-W52-7"), Some(false));
+        assert_eq!(iso_date("2026-01-01T10:00:00.+05:00"), Some(true));
+        assert_eq!(iso_date("2026-01-01T10:00:00+24:00"), Some(false));
+        assert_eq!(iso_date("2026-01-01\u{e9}10:00"), None);
+        assert_eq!(iso_date("2026-11-01T24:00"), Some(false));
     }
 }

@@ -474,20 +474,48 @@ fn mutations() -> Vec<(&'static str, &'static str, Option<Json>)> {
         ("conversation number", "/conversation", Some(json!(5))),
         ("no conversation", "/conversation", None),
         ("kind accented", "/sources/0/kind", Some(json!("caf\u{e9}"))),
+        (
+            "kind cjk",
+            "/sources/0/kind",
+            Some(json!("\u{985e}\u{ac00}")),
+        ),
+        (
+            "kind control",
+            "/sources/0/kind",
+            Some(json!("a\u{85}\u{3000}\u{e9}'\t\n\r\u{7f}\u{1}")),
+        ),
+        ("kind quoted", "/sources/0/kind", Some(json!("\u{e9}'\"\\"))),
+        ("kind astral", "/sources/0/kind", Some(json!("a\u{1F600}"))),
+        ("kind symbol", "/sources/0/kind", Some(json!("caf\u{2603}"))),
     ]
 }
 
 /// Labels of cases this may answer `Unsure` for: Python decides them.
 const UNSURE_OK: &[&str] = &[
-    "other neither",
-    "date compact",
-    "date long",
-    "kind accented",
-    "raw nan big",
-    "raw huge int",
-    "raw not json",
+    // Nesting past `pyjson`'s depth and a lone surrogate: Python reads on, so only it can say.
     "raw deep",
+    "raw lone surrogate",
+    "raw lone low surrogate",
+    "raw deep then syntax",
+    // A character only Python's Unicode tables place (`str.isprintable` decides).
+    "kind symbol",
 ];
+
+/// Python's words for a case; more than one where they aren't one answer: `PYTHONHASHSEED`
+/// orders a set differently in each process, so a source missing both of `other`'s names is
+/// refused naming either.
+fn either_word(label: &str, python: &str) -> Vec<String> {
+    let mut words = vec![python.to_owned()];
+    if label == "other neither" {
+        for (a, b) in [
+            ("'ref' is missing", "'type' is missing"),
+            ("'type' is missing", "'ref' is missing"),
+        ] {
+            words.push(python.replace(a, b));
+        }
+    }
+    words
+}
 
 fn mutated(label: &str, pointer: &str, value: &Option<Json>) -> Json {
     let mut def = base();
@@ -582,6 +610,48 @@ fn raw_cases() -> Vec<(String, String, Vec<u8>)> {
             format!("{}{}", "[".repeat(5000), "]".repeat(5000)).into_bytes(),
         ),
     ];
+    let nine = |n: usize| "9".repeat(n);
+    let w = |said: &str| text.replace("\"w\":1.5", &format!("\"w\":{said}"));
+    for (label, raw) in [
+        ("raw empty", String::new()),
+        ("raw spaces", " \r\n\t".to_owned()),
+        ("raw extra data", format!("{text} {{}}")),
+        ("raw trailing comma", text.replacen('}', ",}", 1)),
+        ("raw trailing comma list", "[1,]".to_owned()),
+        ("raw bad escape", w(r#""\x""#)),
+        ("raw short unicode", w(r#""\u12""#)),
+        ("raw control in text", w("\"a\tb\"")),
+        ("raw single quotes", "{'id': 1}".to_owned()),
+        ("raw leading zero", w("01")),
+        ("raw bare minus", w("-")),
+        ("raw dot no digit", w("1.")),
+        ("raw nul", "nul".to_owned()),
+        ("raw minus infinity word", w("-Infinite")),
+        (
+            "raw int then syntax",
+            format!("{{\"w\": {}, ,}}", nine(5000)),
+        ),
+        (
+            "raw syntax then int",
+            format!("{{, \"w\": {}}}", nine(5000)),
+        ),
+        ("raw int at the limit", w(&nine(4300))),
+        ("raw int past the limit", w(&format!("-{}", nine(4301)))),
+        ("raw long float", w(&format!("{}.5", nine(5000)))),
+        ("raw pair then syntax", r#"{"a": "😀", }"#.to_owned()),
+        ("raw lone surrogate", w(r#""\ud800""#)),
+        ("raw lone low surrogate", w(r#""\udc00x""#)),
+        (
+            "raw deep then syntax",
+            format!("{}{}", "[".repeat(300), "]".repeat(299)),
+        ),
+        (
+            "raw syntax before deep",
+            format!("[,{}{}", "[".repeat(300), "]".repeat(301)),
+        ),
+    ] {
+        out.push((label.to_owned(), MID.to_owned(), raw.into_bytes()));
+    }
     // Out of the order Python writes: the config comes back in its own.
     let reordered = r#"{"schema_version": 1, "presentation": {"theme": "minimal", "renderer": "list"}, "notifications": {"failures": true, "changes": false, "newItems": true}, "synthesis": {"schedule": null, "mode": "manual"}, "collection": {"schedule": "P1W2DT3H", "mode": "scheduled"}, "selection": {"filters": {"b": 2, "a": 1}, "dates": {"before": "2027-01-01", "after": "2026-01-01"}, "informationTypes": ["link", "post"]}, "sources": [{"location": "l", "connector": "c", "kind": "connector"}, {"domain": "d.org", "kind": "web"}], "id": "mag-test1", "conversation": null}"#;
     out.push((
@@ -614,6 +684,30 @@ fn dates() -> Vec<String> {
         "2026-W01",
         "2026-W01-1",
         "2026-001",
+        "2026W01",
+        "2026W011",
+        "2026W017",
+        "2026W018",
+        "2026-W53",
+        "2026-W53-7",
+        "2025-W53",
+        "2020-W53-1",
+        "2026-W00",
+        "2026-W01-0",
+        "0001-W01-1",
+        "0000-W01-1",
+        "0000-W52-7",
+        "9999-W52-5",
+        "9999-W52-6",
+        "9999-W52-7",
+        "2026-W1",
+        "2026W1",
+        "2026-W01-",
+        "2026-W011",
+        "2026W01-1",
+        "202601",
+        "2026-0101",
+        "202601-01",
     ];
     let times = [
         "",
@@ -675,6 +769,96 @@ fn dates() -> Vec<String> {
     ] {
         out.push(odd.replace('Z', "+00:00"));
     }
+    for z in [
+        "+05:99",
+        "+0599",
+        "+23:59:59.999999",
+        "+23:59:60",
+        "-00:00",
+        "+05:00:00.5",
+        "+05:00x",
+        "+5",
+        "+",
+        "+05:",
+        "+05:0",
+        "+050",
+        "++05",
+    ] {
+        out.push(format!("2026-01-01T10:00{z}"));
+    }
+    for t in [
+        "T10:00:00.+05:00",
+        "T10:00:00.1234567xyz+05:00",
+        "T10:00:00.1234567xyz",
+        "T1000.5",
+        "T10,5",
+        "T10.5",
+        "T100000",
+        "T100000.5",
+        "T10:0000",
+        "T1000:00",
+        "T10:00:",
+        "T10:",
+        "T+05:00",
+        "T-",
+        "T10-",
+        "T10Z",
+        "T10:00:00.12x+05:00",
+        "Tx",
+        "T10x",
+        "T 10",
+        "10:00",
+    ] {
+        out.push(format!("2026-01-01{t}").replace('Z', "+00:00"));
+    }
+    for w in [
+        "2026-W01-1T10",
+        "2026-W01-10",
+        "2026-W01-1-10:00",
+        "2026W0110:00",
+        "2026W01110:00",
+        "2026W01T10",
+        "2026W011T10",
+        "2026-W01T10",
+        "2026-W01-1x",
+        "20260101T10",
+        "20260101 10:00",
+        "2026W0111",
+        "2026W01111",
+        "2026W011111",
+        "2026-W01-1+05:00",
+        "2026-W01+05:00",
+    ] {
+        out.push(w.to_owned());
+    }
+    // Strings drawn from the grammar's own characters, so every branch of the reader is met.
+    let alphabet: &[u8] = b"0123456789--::++..,TTWW Zx";
+    let mut seed: u64 = 0x5eed_1234_abcd_0001;
+    let mut next = move || {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) as usize
+    };
+    let stems = [
+        "2026-01-01",
+        "20260101",
+        "2026-W01-1",
+        "2026W011",
+        "2026-W01",
+        "2026W01",
+    ];
+    for _ in 0..6000 {
+        let mut said = if next() % 3 == 0 {
+            "2026".to_owned()
+        } else {
+            stems[next() % stems.len()].to_owned()
+        };
+        for _ in 0..(next() % 16) {
+            said.push(char::from(alphabet[next() % alphabet.len()]));
+        }
+        out.push(said.replace('Z', "+00:00"));
+    }
     out
 }
 
@@ -714,7 +898,11 @@ fn compare(label: &str, mid: &str, raw: &[u8], python: &Json, unsure_ok: bool) -
             assert_eq!(config.dumps(), p["ok"].as_str().unwrap(), "{label}");
         }
         (Err(Schema::Refused(words)), p) if p.get("unreadable").is_some() => {
-            assert_eq!(words, p["unreadable"].as_str().unwrap(), "{label}");
+            let python = either_word(label, p["unreadable"].as_str().unwrap());
+            assert!(
+                python.contains(words),
+                "{label}: Rust {words:?}, Python {python:?}"
+            );
         }
         (Err(Schema::Unsure(why)), _) => {
             assert!(
@@ -830,7 +1018,11 @@ fn held_definitions(root: &std::path::Path) -> Vec<(String, Vec<u8>)> {
         .unwrap()
         .filter_map(|entry| {
             let path = entry.unwrap().path();
-            let mid = path.file_name()?.to_str()?.strip_suffix(".json")?.to_owned();
+            let mid = path
+                .file_name()?
+                .to_str()?
+                .strip_suffix(".json")?
+                .to_owned();
             (is_magnet_id(&mid) && path.is_file()).then(|| {
                 let raw = std::fs::read(&path).unwrap();
                 (mid, raw)
@@ -885,7 +1077,11 @@ fn the_catalogue_is_python_s(root: &std::path::Path) -> (usize, usize) {
             }
         }
     }
-    assert_eq!(Json::from(rows), python["rows"], "the definitions, in order");
+    assert_eq!(
+        Json::from(rows),
+        python["rows"],
+        "the definitions, in order"
+    );
     assert_eq!(Json::from(bad), python["bad"], "the unreadable ones");
     (held.len(), native)
 }
@@ -912,9 +1108,7 @@ fn the_plan_brains_definitions_are_read_as_python_reads_them() {
         root.display()
     );
     let (held, native) = the_catalogue_is_python_s(&root);
-    println!(
-        "{native} of {held} plan Brain definitions answered natively; Python lists the same"
-    );
+    println!("{native} of {held} plan Brain definitions answered natively; Python lists the same");
 }
 
 /// A Brain whose definitions Python's own writer kept (`mentis.magnet.write`, and `lift`'s copy
@@ -980,7 +1174,10 @@ print(json.dumps(kept))
         String::from_utf8_lossy(&done.stderr)
     );
     let kept: Vec<String> = serde_json::from_slice(&done.stdout).unwrap();
-    assert!(kept.len() >= 3, "Python's writer kept real definitions: {kept:?}");
+    assert!(
+        kept.len() >= 3,
+        "Python's writer kept real definitions: {kept:?}"
+    );
     let (held, native) = the_catalogue_is_python_s(&root);
     assert_eq!(
         held,
@@ -988,7 +1185,11 @@ print(json.dumps(kept))
         "every kept definition, the broken one and the renamed one"
     );
     // All but the file that isn't JSON, which only Python words (`raw not json`).
-    assert_eq!(native, held - 1, "every one but mag-broken answered natively");
+    assert_eq!(
+        native,
+        held - 1,
+        "every one but mag-broken answered natively"
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -1003,9 +1204,15 @@ fn dates_this_is_sure_of_are_what_fromisoformat_says() {
                 assert_eq!(Some(rust), p.as_bool(), "{said:?}");
                 sure += 1;
             }
-            None => unsure += 1,
+            None => {
+                assert!(
+                    !said.is_ascii(),
+                    "{said:?}: only text outside ASCII is left to Python"
+                );
+                unsure += 1;
+            }
         }
     }
     println!("{sure} dates sure, {unsure} left to Python");
-    assert!(sure > 200);
+    assert!(sure > 6000 && unsure <= 1, "{sure} sure, {unsure} not");
 }
