@@ -138,7 +138,7 @@ def test_the_binary_is_there():
     assert LAUNCH.is_file(), f"build it first: {LAUNCH}"
 
 
-@pytest.mark.parametrize("taken", [PUBLIC, PRIVATE])
+@pytest.mark.parametrize("taken", [PUBLIC, PRIVATE], ids=["public", "private"])
 def test_a_port_in_use_is_refused_and_nothing_is_written(rig, taken):
     with socket.create_server(("127.0.0.1", taken)):
         done = rig.launch(*rig.args())
@@ -156,8 +156,12 @@ def test_a_run_directory_in_the_brain_is_refused(rig):
     assert rig.events() == []
 
 
-@pytest.mark.parametrize("bad", [f"http://localhost:{UPSTREAM}", f"https://127.0.0.1:{UPSTREAM}",
-                                 f"http://127.0.0.1:{UPSTREAM}/", f"http://10.0.0.1:{UPSTREAM}"])
+@pytest.mark.parametrize(
+    "bad",
+    [f"http://localhost:{UPSTREAM}", f"https://127.0.0.1:{UPSTREAM}",
+     f"http://127.0.0.1:{UPSTREAM}/", f"http://10.0.0.1:{UPSTREAM}"],
+    ids=["localhost", "https-loopback", "loopback-trailing-slash", "non-loopback"],
+)
 def test_an_upstream_that_is_not_this_machines_port_is_refused(rig, bad):
     done = rig.launch(*rig.args("--upstream", bad))
     assert done.returncode == 3 and "--upstream is only" in done.stderr
