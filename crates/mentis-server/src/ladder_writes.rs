@@ -352,6 +352,50 @@ pub(crate) fn record_material(
 
 /// `op` names the worker operation whose refusals are said natively; `None` (the revision path's
 /// internal call, whose Python order differs) forwards them instead.
+enum FormSaid {
+    /// `body_refusal`'s own words, said natively.
+    Words(String),
+    /// A Capability / Participant / Persona / activities input this body carries.
+    Python,
+}
+
+fn declared_form(declared: &Py) -> &[(String, Py)] {
+    match declared.get("form") {
+        Some(Py::Dict(items)) => items,
+        _ => &[],
+    }
+}
+
+/// `body_refusal` for the inputs a Kind's `form` declares (conversation/__init__.py:572).
+/// A `list` input is checked here; every other special input a body carries is Python's.
+fn form_refusal(form: &[(String, Py)], body: &Py) -> R<Option<FormSaid>> {
+    let carried = |name: &str| match body.get(name) {
+        None | Some(Py::None) => None,
+        Some(Py::Str(text)) if text.is_empty() => None,
+        Some(Py::List(items)) if items.is_empty() => None,
+        Some(value) => Some(value),
+    };
+    for (name, declaration) in form {
+        let input = declaration.get("input").and_then(Py::as_str);
+        if matches!(input, Some("capabilities" | "participant" | "persona" | "activities"))
+            && carried(name).is_some()
+        {
+            return Ok(Some(FormSaid::Python));
+        }
+    }
+    for (name, declaration) in form {
+        if declaration.get("input").and_then(Py::as_str) != Some("list") {
+            continue;
+        }
+        if let Some(value) = carried(name)
+            && !matches!(value, Py::List(items) if items.iter().all(|x| matches!(x, Py::Str(_))))
+        {
+            return Ok(Some(FormSaid::Words(format!("`{name}` is a list of lines"))));
+        }
+    }
+    Ok(None)
+}
+
 fn record_material_as(
     op: Option<&str>,
     rec: &mut Rec<'_, '_>,
@@ -416,15 +460,23 @@ fn record_material_as(
     let contextual = matches!(declared.get("fields"), Some(Py::List(names))
         if names.iter().any(|field| field.as_str() == Some("result"))
             && names.iter().any(|field| field.as_str() == Some("attempted")));
+    // THE KIND'S OWN INPUTS (`body_refusal`): a `list` input is a list of lines, checked here; a
+    // Capability, Participant, Persona or activities input a body actually carries is
+    // Python's (those checks read the runtime vocabulary and the record's Personas).
+    if let Some(said_list) = form_refusal(declared_form(&declared), body)? {
+        return match said_list {
+            FormSaid::Words(said) => say(said),
+            FormSaid::Python => fwd("a material body whose Kind form needs Python validation"),
+        };
+    }
     let mut context = Vec::new();
     let mut outcome_unnamed = false;
+    let mut bad_outcome_body = false;
     let mut ungrounded: Option<(String, String)> = None;
     if contextual {
-        let valid_body = fields.len() == 3
-            && matches!(body.get("text"), Some(Py::Str(text))
-                if !text.trim_matches(is_py_space).is_empty())
-            && matches!(body.get("result"), Some(Py::Str(result))
-                if !result.trim_matches(is_py_space).is_empty())
+        // `outcome_refs`: after both links are named, "an outcome needs result and a boolean
+        // attempted" -- said before either link is looked at.
+        let valid_body = body.get("result").is_some_and(Py::truthy)
             && matches!(body.get("attempted"), Some(Py::Bool(_)));
         let named = (
             args.get("outcome_of").and_then(Py::as_str).filter(|r| !r.is_empty()),
@@ -437,7 +489,7 @@ fn record_material_as(
                 // basis_refs, then outcome_refs). Only a plainly absent link is said here;
                 // anything else truthy is held-checked by Python.
                 let absent = |name: &str| args.get(name).is_none_or(|v| !v.truthy());
-                if valid_body && op.is_some() && (absent("outcome_of") || absent("in_context")) {
+                if op.is_some() && (absent("outcome_of") || absent("in_context")) {
                     outcome_unnamed = true;
                 } else {
                     return fwd("a contextual outcome Python diagnoses");
@@ -445,10 +497,12 @@ fn record_material_as(
                 ("", "")
             }
         };
-        if !outcome_unnamed {
-            if !valid_body {
+        if !outcome_unnamed && !valid_body {
+            if op.is_none() {
                 return fwd("a contextual outcome Python diagnoses");
             }
+            bad_outcome_body = true;
+        } else if !outcome_unnamed {
             let usable = rec.usable_basis(outcome_of)? && rec.usable_basis(in_context)?;
             let place_kind = match rec.entry(in_context)? {
                 Some(place) if usable => place.def_name,
@@ -464,32 +518,10 @@ fn record_material_as(
                 return fwd("a contextual outcome Python diagnoses");
             }
         }
-    } else {
-        match fields.as_slice() {
-            [(name, Py::Str(text))]
-                if name == "text" && !text.trim_matches(is_py_space).is_empty() => {}
-            _ => return fwd("a material body beyond the common text form"),
-        }
-        if args.get("outcome_of").is_some_and(Py::truthy)
-                || args.get("in_context").is_some_and(Py::truthy) {
-            return fwd("context links on non-contextual material");
-        }
-    }
-    let text_declared = matches!(declared.get("fields"), Some(Py::List(fields))
-        if fields.iter().any(|field| field.as_str() == Some("text")));
-    let text_has_special_input = declared
-        .get("form")
-        .and_then(|form| form.get("text"))
-        .and_then(|field| field.get("input"))
-        .and_then(Py::as_str)
-        .is_some_and(|input| {
-            matches!(
-                input,
-                "capabilities" | "participant" | "persona" | "list" | "activities"
-            )
-        });
-    if !text_declared || text_has_special_input {
-        return fwd("a material Kind whose fields need Python validation");
+    } else if args.get("outcome_of").is_some_and(Py::truthy)
+        || args.get("in_context").is_some_and(Py::truthy)
+    {
+        return fwd("context links on non-contextual material");
     }
     let basis = plain_basis(args.get("basis"))?;
     if declared.get("requires_basis") == Some(&Py::Bool(true)) && basis.is_empty() {
@@ -510,6 +542,15 @@ fn record_material_as(
         };
         return Ok(ladder_value_error(op, OUTCOME_NEEDS_BOTH.to_owned()));
     }
+    if bad_outcome_body {
+        let Some(op) = op else {
+            return fwd("a contextual outcome Python diagnoses");
+        };
+        return Ok(ladder_value_error(
+            op,
+            "an outcome needs result and a boolean attempted".to_owned(),
+        ));
+    }
     if let (Some((outcome_of, in_context)), Some(op)) = (&ungrounded, op) {
         if let Some(answer) = held_or_said(rec, op, outcome_of)? {
             return Ok(answer);
@@ -521,6 +562,35 @@ fn record_material_as(
             return Ok(answer);
         }
         return Ok(ladder_value_error(op, "in_context must name a held Turn or Conversation".to_owned()));
+    }
+    // `corpus.write`: a body may carry only the fields its Kind declares. Written after the
+    // basis and outcome checks, before any link is.
+    if let Some(Py::List(allowed)) = declared.get("fields") {
+        let mut names = Vec::new();
+        for name in allowed {
+            let Some(name) = name.as_str() else {
+                return fwd("a Kind whose declared fields aren't all words");
+            };
+            names.push(name.to_owned());
+        }
+        if fields.iter().any(|(given, _)| !names.contains(given)) {
+            let Some(op) = op else {
+                return fwd("a material body Python words");
+            };
+            names.sort();
+            let mut given: Vec<&str> = fields.iter().map(|(name, _)| name.as_str()).collect();
+            given.sort();
+            let spell = |items: &[&str]| -> R<String> {
+                let said: Vec<String> = items
+                    .iter()
+                    .map(|item| crate::artifacts::repr(item))
+                    .collect::<R<_>>()?;
+                Ok(format!("[{}]", said.join(", ")))
+            };
+            let allowed_said = spell(&names.iter().map(String::as_str).collect::<Vec<_>>())?;
+            let said = format!("{kind} allows {allowed_said}, got {}", spell(&given)?);
+            return Ok(ladder_value_error(op, said));
+        }
     }
     for relation in [EXTRACTED_FROM, DERIVED_FROM] {
         if !is_relation(rec, relation)? {

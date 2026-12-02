@@ -559,6 +559,21 @@ fn steps(ids: &Value) -> Vec<Value> {
         (&organising, json!({"kind": "outcome", "body": {"text": "t", "result": "r", "attempted": true}, "outcome_of": "ent-ffffffffffff", "in_context": c1.clone(), "op_key": "rmd13"})),
         (&organising, json!({"kind": "outcome", "body": {"text": "t", "result": "r", "attempted": true}, "outcome_of": lesson.clone(), "in_context": "ent-ffffffffffff", "op_key": "rmd14"})),
         (&organising, json!({"kind": "outcome", "body": {"text": "t", "result": "r", "attempted": true}, "outcome_of": lesson.clone(), "in_context": lesson.clone(), "op_key": "rmd15"})),
+        // The Kind's own declarations (`body_refusal`, `corpus.write`): body fields beyond the
+        // declared set, a `list` input that is not a list of lines, a contextual body that lacks
+        // its result, and a richer body that records.
+        (&organising, json!({"kind": "note", "body": {"text": "x", "extra": true}, "op_key": "rmf1"})),
+        (&organising, json!({"kind": "outcome", "body": {"result": "x", "attempted": true}, "outcome_of": lesson.clone(), "in_context": c1.clone(), "op_key": "rmf2"})),
+        (&organising, json!({"kind": "outcome", "body": {"text": "t", "result": "", "attempted": true}, "outcome_of": lesson.clone(), "in_context": c1.clone(), "op_key": "rmf3"})),
+        (&organising, json!({"kind": "outcome", "body": {"text": "t", "result": "r", "attempted": "yes"}, "outcome_of": lesson.clone(), "in_context": c1.clone(), "op_key": "rmf4"})),
+        (&organising, json!({"kind": "outcome", "body": {"text": "t", "result": "r", "attempted": true, "zzz": 1}, "outcome_of": lesson.clone(), "in_context": c1.clone(), "op_key": "rmf5"})),
+        (&organising, json!({"kind": "outcome", "body": {"text": "t", "result": "r"}, "op_key": "rmf6"})),
+        (&organising, json!({"kind": "outcome", "body": {"result": 3, "attempted": false}, "outcome_of": lesson.clone(), "in_context": "ent-ffffffffffff", "op_key": "rmf7"})),
+        (&organising, json!({"kind": "discipline", "body": {"name": "n", "text": "x", "tools": "git"}, "op_key": "rmf8"})),
+        (&organising, json!({"kind": "discipline", "body": {"name": "n", "text": "x", "tools": ["git", 5]}, "op_key": "rmf9"})),
+        (&organising, json!({"kind": "discipline", "body": {"name": "n", "text": "x", "tools": ["git"]}, "op_key": "rmf10"})),
+        (&organising, json!({"kind": "discipline", "body": {"name": "n", "text": "x", "tools": [], "bogus": 1}, "op_key": "rmf11"})),
+        (&organising, json!({"kind": "lesson", "body": {"text": "x", "name": "extra"}, "basis": [lesson.clone()], "op_key": "rmf12"})),
         (&organising, json!({"of": "ent-ffffffffffff", "body": {"text": "n"}, "because": "x", "op_key": "ird1"})),
         (&organising, json!({"of": lesson, "body": {"text": "n"}, "because": " ", "op_key": "ird2"})),
         (&organising, json!({"of": lesson, "body": {}, "because": "x", "op_key": "ird3"})),
@@ -3456,9 +3471,9 @@ fn what_rust_forwards_it_leaves_unwritten() {
     // `record_material`: richer bodies, contextual outcomes and byte-range citations remain
     // Python's until their validators and artifact checks move together.
     for args in [
-        json!({"kind": "note", "body": {"text": "x", "extra": true}, "op_key": "im1"}),
-        json!({"kind": "outcome", "body": {"result": "x", "attempted": true},
-               "outcome_of": c1, "in_context": s("plain"), "op_key": "im2"}),
+        // A Capability input the body carries is Python's (the runtime vocabulary).
+        json!({"kind": "discipline", "body": {"name": "n", "text": "x", "requires": ["git"]},
+               "op_key": "im1"}),
         json!({"kind": "lesson", "body": {"text": "x"},
                "basis": ["adm-000000000001@0123456789ab[0:1]"], "op_key": "im3"}),
     ] {
