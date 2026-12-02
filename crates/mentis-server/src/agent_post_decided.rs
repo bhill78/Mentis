@@ -547,11 +547,25 @@ pub(crate) fn retry(
         )?;
         return Ok(None);
     }
-    if matches!(
-        crate::message_context::accepted(rec, Some(&child), None)?,
-        crate::message_context::Accepted::Refused(_)
-    ) {
-        return fwd("a retry of a managed request that may not be carried");
+    // `MC.accepted(cv, child)` audits its refusal, and `except Refused: return []`: nothing starts.
+    if let crate::message_context::Accepted::Refused(refused) =
+        crate::message_context::accepted(rec, Some(&child), None)?
+    {
+        crate::turns::act_at(
+            rec,
+            world.now,
+            &mut *world.new_id,
+            &refused.actor,
+            crate::message_context::AUDIT,
+            refused.conversation.as_deref(),
+            Some(&refused.turn),
+            None,
+            Py::str(&refused.error),
+            Some(&child),
+            Vec::new(),
+            refused.detail.clone(),
+        )?;
+        return Ok(None);
     }
     let assigned = assigned_carrier(rec, &exp)?.0;
     let carrier = match asked.detail_get("carrier")? {
@@ -638,7 +652,8 @@ pub(crate) fn retry(
             Some(entry) => crate::message_context::flow_words(entry.body.get("parts"))?,
             None => String::new(),
         },
-        None => return fwd("a retry of a request with no Turn"),
+        // `read([None])` finds nothing: no words.
+        None => String::new(),
     };
     Ok(Some((
         child,
