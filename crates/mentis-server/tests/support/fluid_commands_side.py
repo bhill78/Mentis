@@ -23,6 +23,56 @@ def _pin(ids, at):
     seam._now = lambda: at  # noqa: E731
 
 
+def _managed(corpus, cv, owner, agent, root, mode):
+    """One Conversation holding one owner Turn with a frozen, accepted managed context."""
+    import json as _json
+    from pathlib import Path
+    from mentis.conversation import text
+    from mentis.fluid import message_context as M
+    from mentis.fluid.inspect import brain_key
+    from mentis.magnet import snapshot as S
+
+    magnet = "mag-a1c7e2f09b3d4e68"
+    fixture = (Path(__file__).parents[4] / "tests" / "fixtures" / "magnet-conformance"
+               / "activation" / "artifacts" / "complete.bin")
+    definition_file = Path(root) / "presentation" / "magnets" / f"{magnet}.json"
+    definition_file.parent.mkdir(parents=True, exist_ok=True)
+    definition_file.write_text(_json.loads(fixture.read_bytes())["definition"]["raw"], encoding="utf-8")
+    definition = S.take(corpus.root, magnet)
+    configuration = _json.loads(definition.canonical)
+    conversation = cv.open_conversation(f"Managed {mode}", attributed_to=owner)
+    cv.join(owner, conversation, attributed_to=owner)
+    cv.join(agent, conversation, attributed_to=owner)
+    words = "Use this exact managed request."
+    parts = [text(words)]
+    turn = cv.say(conversation, owner, parts, addressed_to=[agent], written_by=owner)
+    selection = {"version": 1, "mode": "ordinary", "configuration_digest": definition.digest,
+                 "perspective": None, "references": []}
+    base = {
+        "managed_context_version": M.VERSION, "policy": M.POLICY, "policy_version": M.POLICY,
+        "brain": brain_key(corpus), "corpus": corpus.corpus_id, "magnet": magnet,
+        "brain_instance": brain_key(corpus), "configuration_digest": definition.digest,
+        "configuration": configuration, "definition_digest": definition.digest,
+        "definition_revision": definition.revision, "definition_file_sha256": definition.file_sha256,
+        "conversation": conversation, "selector": selection, "question": None, "references": [],
+        "submitted_form": "omitted", "selections": selection, "author": owner,
+        "action": "ask-participant", "authored_parts_digest": M.digest(parts),
+        "submitted_parts_digest": M.digest(parts), "text_digest": M.text_digest(words),
+    }
+    context = M.bind(base, turn=turn, conversation=conversation, writer=owner,
+                     op=f"managed-{mode}", origin=("magnet", magnet), destination=None,
+                     fence=f"opr-managed-{mode}", authored_parts=parts)
+    context = _json.loads(_json.dumps(context, ensure_ascii=False))
+    cv.record_act(actor=owner, act=M.ROUTED, conversation=conversation, turn=turn,
+                  detail={"managed_context_version": M.VERSION, "own": ["magnet", "ent-magnet-mc"],
+                          "managed_context": context})
+    if mode == "edited":
+        from mentis.conversation import versions
+
+        versions.edit(cv, turn, text="changed after the managed snapshot", by=owner)
+    return conversation, turn
+
+
 def seed(root):
     corpus = open_corpus(root)
     surface = worker.Surface(root, corpus=corpus)
@@ -82,6 +132,10 @@ def seed(root):
     p_trash = cv.say(c_trash, owner, [{"type": "text", "text": "Said before the bin"}])
     cv.change_conversation_state(c_trash, "trash", by=owner)
 
+    # Managed Magnet Turns (frozen contexts), for `address`: one intact, one edited after freezing.
+    man = _managed(corpus, cv, owner, builder, root, "intact")
+    man_edit = _managed(corpus, cv, owner, builder, root, "edited")
+
     corpus.close()
     print(
         json.dumps(
@@ -108,6 +162,10 @@ def seed(root):
                 "p_del": p_del,
                 "p_reply": p_reply,
                 "p_trash": p_trash,
+                "c_man": man[0],
+                "p_man": man[1],
+                "c_man_edit": man_edit[0],
+                "p_man_edit": man_edit[1],
             }
         )
     )
