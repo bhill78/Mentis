@@ -1,10 +1,10 @@
-//! The common material-ladder writes on the M2 writer.
+//! The material-ladder writes on the M2 writer.
 //!
-//! This owns material whose current Kind declares `knowing: that|how`, whose body is exactly one
-//! non-blank `text` field, and whose grounds are plain held references. Contextual outcomes,
-//! artifact byte-range citations and richer Kind fields still forward before any
-//! write. The entry, grounds, operational act, and optional `produced` edge share the op-key
-//! transaction.
+//! This owns material whose current Kind declares `knowing: that|how`, including Kind-declared
+//! bodies (`body_refusal`: capabilities, participant/persona references, line lists, activities),
+//! contextual outcomes, and plain or byte-range artifact basis citations (`basis_reference`, over
+//! `mentis_ops::window::objects::describe_artifact`). The entry, grounds, operational act, and
+//! optional `produced` edge share the op-key transaction.
 
 use mentis_ops::rules;
 use mentis_record::Id;
@@ -76,6 +76,139 @@ fn citation(reference: &str) -> Option<(&str, Option<(&str, &str, &str)>)> {
         return None;
     }
     Some((base, Some((digest, start, end))))
+}
+
+/// A checked basis reference (`ladder_writes.basis_reference`): the base id to link to, whether
+/// the link relation is `extracted-from` (vs `derived-from`), and the full byte-range citation
+/// string for the link's `cite` body field when a range was given.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CheckedBasis {
+    pub(crate) base: String,
+    pub(crate) extracted: bool,
+    pub(crate) cite: Option<String>,
+}
+
+/// Why `ladder_writes.basis_reference` refused a reference.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum BasisRefusal {
+    /// Not in the record (`the record holds no such reference: <repr>`).
+    Missing(String),
+    /// Held in the record, refused by `inert_refusal`.
+    Inert(String),
+    /// An `adm-<12hex>` whose `describe(verify=True)["state"] != "held"`.
+    NotHeld(String),
+    /// Byte-range citation digest prefix does not match the held file's SHA-256.
+    DigestMismatch,
+    /// Byte-range citation `[start:end]` fails `0 <= start < end <= size`.
+    RangeOutside,
+}
+
+impl BasisRefusal {
+    /// Format in Python's exact `ValueError` words (forwarding only where `repr` cannot spell a
+    /// non-ASCII string).
+    pub(crate) fn into_words(self) -> R<String> {
+        Ok(match self {
+            BasisRefusal::Missing(base) => {
+                let Some(shown) = pyjson::repr(&base) else {
+                    return fwd("a reference whose repr Python words");
+                };
+                missing_words(&shown)
+            }
+            BasisRefusal::Inert(error) => error,
+            BasisRefusal::NotHeld(base) => {
+                format!("basis artifact {} is not held", crate::artifacts::repr(&base)?)
+            }
+            BasisRefusal::DigestMismatch => {
+                "the citation digest does not match the held artifact".to_owned()
+            }
+            BasisRefusal::RangeOutside => {
+                "the citation byte range lies outside the held artifact".to_owned()
+            }
+        })
+    }
+}
+
+/// `ladder_writes.basis_reference(corpus, ref)`: checks that the base reference is held and usable,
+/// and for any `adm-<12hex>` (plain or byte-range cited `adm-<12hex>@<digest>[start:end]`) checks
+/// the held artifact through `mentis_ops::window::objects::describe_artifact(..., Verify::Full)`.
+///
+/// Shared by `record_material`/`propose_material` (which refuse on `Err`) and `contribute` (which
+/// skips refused evidence items, matching Python's `_held_basis`).
+pub(crate) fn check_basis_reference(
+    rec: &mut Rec<'_, '_>,
+    window: &mentis_ops::window::Window,
+    reference: &str,
+) -> R<Result<CheckedBasis, BasisRefusal>> {
+    let cited = citation(reference);
+    if cited.is_none()
+        && reference.starts_with("adm-")
+        && reference.contains('@')
+        && !reference.is_ascii()
+    {
+        return fwd("a basis reference Python refuses");
+    }
+    let base = cited.map_or(reference, |(base, _)| base);
+    if !rec.usable_basis(base)? {
+        if rec.entry(base)?.is_some() {
+            if let Some(refusal) = crate::versions::inert_refusal(rec, &[Some(base)])?
+                && let Some(error) = refusal.get("error").and_then(Py::as_str)
+            {
+                return Ok(Err(BasisRefusal::Inert(error.to_owned())));
+            }
+            return fwd("a basis reference Python refuses");
+        }
+        return Ok(Err(BasisRefusal::Missing(base.to_owned())));
+    }
+    if let Some((base, range)) = cited {
+        let described = {
+            let mut scope = InTxn { tx: &mut *rec.tx, n: 0 };
+            mentis_ops::window::objects::describe_artifact(
+                window,
+                &mut scope,
+                base,
+                mentis_ops::window::objects::Verify::Full,
+            )
+        };
+        let Ok(described) = described else {
+            return fwd("a basis artifact Rust cannot describe");
+        };
+        let Some((_, size)) = described.held_ref() else {
+            return Ok(Err(BasisRefusal::NotHeld(base.to_owned())));
+        };
+        if let Some((digest, start, end)) = range {
+            if !described.matches_digest_prefix(digest) {
+                return Ok(Err(BasisRefusal::DigestMismatch));
+            }
+            let in_range = match (start.parse::<u64>(), end.parse::<u64>()) {
+                (Ok(start), Ok(end)) => start < end && end <= size,
+                // ASCII digits that overflow u64 are strictly greater than `size: u64`.
+                _ => false,
+            };
+            if !in_range {
+                return Ok(Err(BasisRefusal::RangeOutside));
+            }
+            return Ok(Ok(CheckedBasis {
+                base: base.to_owned(),
+                extracted: true,
+                cite: Some(reference.to_owned()),
+            }));
+        }
+        return Ok(Ok(CheckedBasis {
+            base: base.to_owned(),
+            extracted: true,
+            cite: None,
+        }));
+    }
+    let extracted = rec
+        .entry(base)?
+        .and_then(|held| held.def_name)
+        .as_deref()
+        == Some("contribution");
+    Ok(Ok(CheckedBasis {
+        base: base.to_owned(),
+        extracted,
+        cite: None,
+    }))
 }
 
 fn is_relation(rec: &mut Rec<'_, '_>, name: &str) -> R<bool> {
@@ -484,7 +617,10 @@ fn entry_of_kind_refusal(
     field: &str,
     want: Want,
 ) -> R<Option<String>> {
-    let Some(id) = reference.as_str().filter(|x| !x.trim().is_empty()) else {
+    let Some(id) = reference
+        .as_str()
+        .filter(|x| !x.trim_matches(is_py_space).is_empty())
+    else {
         return Ok(Some(format!("`{field}` is an entry reference")));
     };
     let ref_repr = crate::artifacts::repr(id)?;
@@ -579,7 +715,7 @@ fn rows_refusal(rec: &mut Rec<'_, '_>, name: &str, value: &Py) -> R<Option<Strin
             )));
         }
         seen.push(key);
-        if !matches!(row.get("what"), Some(Py::Str(w)) if !w.trim().is_empty()) {
+        if !matches!(row.get("what"), Some(Py::Str(w)) if !w.trim_matches(is_py_space).is_empty()) {
             return Ok(Some(format!("`{at}.what` says what the activity is")));
         }
         let words = |v: Option<&Py>| match v {
@@ -704,9 +840,8 @@ fn record_material_as(
     let contextual = matches!(declared.get("fields"), Some(Py::List(names))
         if names.iter().any(|field| field.as_str() == Some("result"))
             && names.iter().any(|field| field.as_str() == Some("attempted")));
-    // THE KIND'S OWN INPUTS (`body_refusal`): a `list` input is a list of lines, checked here; a
-    // Capability, Participant, Persona or activities input a body actually carries is
-    // Python's (those checks read the runtime vocabulary and the record's Personas).
+    // THE KIND'S OWN INPUTS (`body_refusal`): capabilities, participant/persona references, line
+    // lists, and activity row groups.
     if let Some(said_list) = form_refusal(rec, declared_form(&declared), body)? {
         return match said_list {
             FormSaid::Words(said) => say(said),
@@ -774,47 +909,19 @@ fn record_material_as(
         let said = format!("{} {}", crate::artifacts::repr(kind)?, REQUIRES_BASIS_TAIL);
         return Ok(ladder_value_error(op, said));
     }
-    // `basis_reference`: a held base, and for a byte-range citation the held file's digest and size.
-    let mut cites: Vec<Option<String>> = Vec::with_capacity(basis.len());
+    // `basis_reference`: a held base, and for any `adm-<12hex>` (plain or byte-range citation)
+    // checked against the held file via `describe_artifact(..., Verify::Full)`.
+    let mut checked_basis: Vec<CheckedBasis> = Vec::with_capacity(basis.len());
     for reference in &basis {
-        let cited = citation(reference);
-        let base = cited.map_or(reference.as_str(), |(base, _)| base);
-        if !rec.usable_basis(base)? {
-            return fwd("a basis reference Python refuses");
-        }
-        let Some((_, Some((digest, start, end)))) = cited else {
-            cites.push(None);
-            continue;
-        };
-        let held = {
-            let mut scope = InTxn { tx: &mut *rec.tx, n: 0 };
-            mentis_ops::window::objects::citable_artifact(world.window, &mut scope, base)
-        };
-        let Ok(held) = held else {
-            return fwd("a basis artifact Rust cannot describe");
-        };
-        let said = match held {
-            None => Some(format!("basis artifact {} is not held", crate::artifacts::repr(base)?)),
-            Some((held_digest, size)) => {
-                let (Ok(start), Ok(end)) = (start.parse::<u64>(), end.parse::<u64>()) else {
-                    return fwd("a citation range beyond the integers Rust holds");
+        match check_basis_reference(rec, world.window, reference)? {
+            Ok(checked) => checked_basis.push(checked),
+            Err(refusal) => {
+                let Some(op) = op else {
+                    return fwd("a basis citation Python refuses");
                 };
-                if !held_digest.starts_with(digest) {
-                    Some("the citation digest does not match the held artifact".to_owned())
-                } else if !(start < end && end <= size) {
-                    Some("the citation byte range lies outside the held artifact".to_owned())
-                } else {
-                    None
-                }
+                return Ok(ladder_value_error(op, refusal.into_words()?));
             }
-        };
-        if let Some(said) = said {
-            let Some(op) = op else {
-                return fwd("a basis citation Python refuses");
-            };
-            return Ok(ladder_value_error(op, said));
         }
-        cites.push(Some(reference.clone()));
     }
     if outcome_unnamed {
         let Some(op) = op else {
@@ -912,22 +1019,18 @@ fn record_material_as(
         link_relation_version: None,
     })?;
     let mut links = Vec::new();
-    for (reference, cite) in basis.into_iter().zip(cites) {
-        let reference = citation(&reference).map_or(reference.as_str(), |(base, _)| base).to_owned();
-        let target = rec.entry(&reference)?;
-        let extracted = reference.starts_with("adm-")
-            || target.as_ref().and_then(|held| held.def_name.as_deref()) == Some("contribution");
+    for item in checked_basis {
         links.push(ladder_link(
             rec,
             world,
             &entry,
-            &reference,
-            if extracted {
+            &item.base,
+            if item.extracted {
                 EXTRACTED_FROM
             } else {
                 DERIVED_FROM
             },
-            pyjson::dict([("cite", cite.map_or(Py::None, |cite| Py::str(&cite)))]),
+            pyjson::dict([("cite", item.cite.map_or(Py::None, Py::Str))]),
             &w.actor,
             &w.wrote,
         )?);
