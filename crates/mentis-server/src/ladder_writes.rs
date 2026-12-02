@@ -382,8 +382,10 @@ fn record_material_as(
     let Some(Py::Str(kind)) = args.get("kind") else {
         return fwd("a material Kind Python words");
     };
-    let Some(said_op) = op else {
-        return fwd("a material Kind Python words");
+    // The revision path's internal record call has no op to word a refusal under: Python's.
+    let say = |said: String| match op {
+        Some(op) => Ok(ladder_value_error(op, said)),
+        None => fwd("a material Kind or body Python words"),
     };
     if matches!(
         kind.as_str(),
@@ -393,7 +395,7 @@ fn record_material_as(
         let said = format!(
             "a {kind} is written only by its own operation (filling in the block it belongs to), never by a generic door"
         );
-        return Ok(ladder_value_error(said_op, said));
+        return say(said);
     }
     let defined = definition(rec, kind)?;
     let Some((version, declared)) = defined.filter(|(_, declared)| {
@@ -403,12 +405,12 @@ fn record_material_as(
             "{} is not material this surface can record: its current definition declares no usable `knowing`, so nothing says whether its material states something ('that') or directs how work is done ('how')",
             crate::artifacts::repr(kind)?
         );
-        return Ok(ladder_value_error(said_op, said));
+        return say(said);
     };
     let (body, fields) = match args.get("body") {
         Some(body @ Py::Dict(fields)) if !fields.is_empty() => (body, fields),
         _ => {
-            return Ok(ladder_value_error(said_op, "recorded material needs a body".to_owned()));
+            return say("recorded material needs a body".to_owned());
         }
     };
     let contextual = matches!(declared.get("fields"), Some(Py::List(names))
