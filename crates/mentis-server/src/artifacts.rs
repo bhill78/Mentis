@@ -2718,71 +2718,16 @@ fn head_of(path: &Path) -> Option<Vec<u8>> {
 
 // -- what is served ----------------------------------------------------------------------------------
 
-const SIGNATURES: [(&[u8], &str); 5] = [
-    (b"\x89PNG\r\n\x1a\n", "image/png"),
-    (b"\xff\xd8\xff", "image/jpeg"),
-    (b"GIF87a", "image/gif"),
-    (b"GIF89a", "image/gif"),
-    (b"%PDF-", "application/pdf"),
-];
+/// `_signature(data)`: one copy, `mentis_ops::treatment`.
+pub(crate) use mentis_ops::treatment::signature;
 
-pub(crate) fn signature(data: &[u8]) -> Option<&'static str> {
-    for (sig, ctype) in SIGNATURES {
-        if data.starts_with(sig) {
-            return Some(ctype);
-        }
-    }
-    if data.len() >= 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WEBP" {
-        return Some("image/webp");
-    }
-    None
-}
-
-/// `treatment(data, claimed)`: (content type, view, ext).
+/// `treatment(data, claimed)`: (content type, view, ext), by `mentis_ops::treatment`. A claim
+/// Python would decide differently forwards.
 fn treatment(data: &[u8], claimed: &Py) -> R<(&'static str, &'static str, &'static str)> {
-    // `(claimed or "").split(";")` comes first: a claim that isn't text raises, image or not.
-    if claimed.truthy() && claimed.as_str().is_none() {
-        return fwd("a claimed media type that isn't text");
+    match mentis_ops::treatment::treatment(data, claimed) {
+        Ok((treated, _)) => Ok((treated.content_type, treated.view, treated.ext)),
+        Err(undecided) => fwd(undecided.0),
     }
-    if let Some(ctype) = signature(data) {
-        let ext = match ctype {
-            "image/png" => ".png",
-            "image/jpeg" => ".jpg",
-            "image/gif" => ".gif",
-            "image/webp" => ".webp",
-            _ => ".pdf",
-        };
-        let view = if ctype == "application/pdf" {
-            "pdf"
-        } else {
-            "image"
-        };
-        return Ok((ctype, view, ext));
-    }
-    if !data.contains(&0) && std::str::from_utf8(data).is_ok() {
-        let claim = match claimed {
-            v if !v.truthy() => String::new(),
-            Py::Str(s) if s.is_ascii() => s
-                .split(';')
-                .next()
-                .unwrap_or("")
-                .trim_matches(is_py_space)
-                .to_ascii_lowercase(),
-            _ => return fwd("a claimed media type this can't read as Python does"),
-        };
-        let view = match claim.as_str() {
-            "text/html" | "application/xhtml+xml" => "html",
-            "text/markdown" | "text/x-markdown" => "markdown",
-            _ => "text",
-        };
-        let ext = match view {
-            "html" => ".html.txt",
-            "markdown" => ".md",
-            _ => ".txt",
-        };
-        return Ok(("text/plain; charset=utf-8", view, ext));
-    }
-    Ok(("application/octet-stream", "download", ".bin"))
 }
 
 /// `_artifact_bytes(surface, ref, why)` for a ref found reachable: the answer, and the size the
@@ -3070,23 +3015,11 @@ pub(crate) fn stage(root: &Path, data: &[u8], claimed: Option<&str>) -> Result<P
         Stop::Write(error) => error.to_string(),
     };
     let claimed = Py::opt_str(claimed);
-    let (served_as, view, _) = treatment(data, &claimed).map_err(why)?;
+    let (treated, about) =
+        mentis_ops::treatment::treatment(data, &claimed).map_err(|undecided| undecided.0.to_owned())?;
+    let (served_as, view) = (treated.content_type, treated.view);
     let fresh = put(&target, data, &digest).map_err(why)?;
-    let claim = claimed
-        .as_str()
-        .and_then(|claimed| claimed.split(';').next())
-        .map(|claim| claim.trim_matches(is_py_space).to_lowercase())
-        .filter(|claim| !claim.is_empty());
-    let agrees = if signature(data).is_some() {
-        claim.as_deref() == Some(served_as)
-    } else if view == "download" {
-        false
-    } else {
-        claim.as_deref().is_none_or(|claim| {
-            claim.starts_with("text/")
-                || ["application/json", "image/svg+xml", "application/xhtml+xml"].contains(&claim)
-        })
-    };
+    let agrees = about.get("agrees") == Some(&Py::Bool(true));
     Ok(pyjson::dict([
         ("staged", Py::str(format!("{LOCATOR}{digest}"))),
         ("digest", Py::str(&digest)),

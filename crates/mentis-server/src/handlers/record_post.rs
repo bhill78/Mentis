@@ -133,6 +133,14 @@ pub const ARTIFACT_STAGE_COMPAT: Route = Route {
     answer,
 };
 
+/// The bytes behind a held Admission (`GET /api/artifacts/<ref>`, `front::artifact_serve`): the
+/// connection answers it, since its headers are its own.
+pub const ARTIFACT_SERVE: Route = Route {
+    name: crate::front::artifact_serve::HANDLER,
+    door: Door::Artifact,
+    answer,
+};
+
 /// Fluid's post commands (`POST /fluid/api/posts/{}/{}`) in the Python-free core.
 pub const FLUID_POST_COMMAND: Route = Route {
     name: "fluid-post-command",

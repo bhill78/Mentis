@@ -10,6 +10,7 @@ pub mod answers;
 pub mod brain;
 pub mod checks;
 mod capacity;
+mod execution;
 mod connection;
 mod deployed;
 mod detached_door;
@@ -29,6 +30,7 @@ mod owner_http;
 mod owner_operations;
 mod participants;
 mod persona;
+pub mod artifact_serve;
 mod stage;
 pub mod perspective;
 mod perspective_grounded;
@@ -253,6 +255,8 @@ pub struct Shared {
     /// What `/api/capacity` last read from it.
     capacity: capacity::Reading,
     identity: server::Identity,
+    /// The MARS catalogue `/api/execution` holds (`svc._backends()`).
+    execution: Arc<execution::Catalogue>,
     stop_requested: watch::Sender<bool>,
     listener_gone: watch::Sender<bool>,
     in_flight: AtomicUsize,
@@ -646,6 +650,7 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         native_selection: crate::mars::selection::History::default(),
         capacity: capacity::Reading::default(),
         identity: server::Identity::at_start(),
+        execution: Arc::default(),
         native_process: format!(
             "{}-{}",
             std::process::id(),

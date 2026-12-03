@@ -30,6 +30,7 @@ pub fn phrase(code: u16) -> &'static str {
         403 => "Forbidden",
         404 => "Not Found",
         409 => "Conflict",
+        410 => "Gone",
         // Python 3.13's. `door.json` holds an activation's to these words on every Python.
         413 => "Content Too Large",
         415 => "Unsupported Media Type",
@@ -171,6 +172,37 @@ pub fn send_artifact(
          Cross-Origin-Resource-Policy: same-origin\r\nReferrer-Policy: no-referrer\r\n\r\n",
         body.len()
     ));
+    let mut bytes = head.into_bytes();
+    bytes.extend_from_slice(body);
+    Written {
+        bytes,
+        closes: closing || client_closes,
+    }
+}
+
+/// An answer whose headers after `Content-Length` are exactly these, in this order: for a route
+/// whose own answer sets them (`front::artifact_serve`). Closes as [`send`] does.
+pub fn send_exactly(
+    code: u16,
+    content_type: &str,
+    body: &[u8],
+    body_unread: bool,
+    client_closes: bool,
+    headers: &[(&str, &str)],
+) -> Written {
+    let closing = code >= 400 || body_unread;
+    let mut head = status_block(code, phrase(code), closing);
+    head.push_str(&format!(
+        "Content-Type: {content_type}\r\nContent-Length: {}\r\n",
+        body.len()
+    ));
+    for (name, value) in headers {
+        head.push_str(name);
+        head.push_str(": ");
+        head.push_str(value);
+        head.push_str("\r\n");
+    }
+    head.push_str("\r\n");
     let mut bytes = head.into_bytes();
     bytes.extend_from_slice(body);
     Written {

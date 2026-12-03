@@ -279,7 +279,7 @@ fn objects(context: &Context, ask: &Ask) -> Reply {
 
 /// `urllib.parse.unquote`, or `None` where something would have been replaced, or where `urlparse` would
 /// have read the path differently: `;` starts its params and `#` its fragment.
-fn unquoted(raw: &str) -> Option<String> {
+pub(crate) fn unquoted(raw: &str) -> Option<String> {
     let bytes = raw.as_bytes();
     if !bytes.iter().all(|byte| matches!(byte, 0x21..=0x7e)) || raw.contains(['#', ';']) {
         return None;
