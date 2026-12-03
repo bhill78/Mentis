@@ -104,6 +104,25 @@ fn rust_json(ctx: &Context, name: &str, path: &str, query: &str) -> Value {
     }
 }
 
+fn first_byte_difference(left: &str, right: &str) -> String {
+    let at = left
+        .as_bytes()
+        .iter()
+        .zip(right.as_bytes())
+        .position(|(left, right)| left != right)
+        .unwrap_or_else(|| left.len().min(right.len()));
+    let from = at.saturating_sub(40);
+    let to_left = (at + 80).min(left.len());
+    let to_right = (at + 80).min(right.len());
+    format!(
+        "first byte {at}; Rust len {}, Python len {}; Rust {:?}; Python {:?}",
+        left.len(),
+        right.len(),
+        String::from_utf8_lossy(&left.as_bytes()[from..to_left]),
+        String::from_utf8_lossy(&right.as_bytes()[from..to_right]),
+    )
+}
+
 async fn http_send(
     address: std::net::SocketAddr,
     method: &str,
@@ -430,9 +449,10 @@ async fn needs_you_decisions_python_free_fresh_brain_e2e() {
     )
     .await;
     assert_eq!(status, 200, "post in welcome: {posted}");
-    let post_id = posted["post"].as_str().unwrap();
+    assert!(posted["post"].is_string());
 
-    // Agent records a decision form via native `/api/worker` (`request_decision`).
+    // A hand-started agent records adoptable material and asks the owner to adopt it. This is a
+    // native decision request admitted by the manual-session scope.
     let (status, req_dec) = http_send(
         addr,
         "POST",
@@ -443,31 +463,36 @@ async fn needs_you_decisions_python_free_fresh_brain_e2e() {
             ("X-Mentis-Worker", grant),
         ],
         Some(&json!({
-            "op": "request_decision",
+            "op": "propose_material",
             "args": {
-                "conversation": welcome,
-                "on": post_id,
+                "kind": "lesson",
+                "body": {"text": "Prefer the stable release channel."},
                 "because": "choose release channel",
-                "questions": [{
-                    "question": "Which channel?",
-                    "options": [
-                        {"key": "beta", "label": "Beta"},
-                        {"key": "stable", "label": "Stable"}
-                    ]
-                }],
                 "op_key": "npactivity-dec-1"
             }
         })),
     )
     .await;
-    assert_eq!(status, 200, "request_decision: {req_dec}");
-    let exp_id = req_dec["questions"][0]["expectation"].as_str().unwrap();
+    assert_eq!(status, 200, "propose_material: {req_dec}");
+    let exp_id = req_dec["ask"].as_str().unwrap();
 
-    // Owner reads `/fluid/api/needs-you/decisions?post=<post_id>` and `?ids=<exp_id>`.
+    // Owner reads `?ids=<exp_id>`, then follows the returned Turn through the post view too.
+    let (status, by_ids) = http_send(
+        addr,
+        "GET",
+        &format!("/fluid/api/needs-you/decisions?ids={exp_id}"),
+        &owner_hdrs,
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "decisions by ids: {by_ids}");
+    assert_eq!(by_ids["questions"][0]["expectation"], exp_id);
+    let decision_post = by_ids["questions"][0]["turn"].as_str().unwrap();
+
     let (status, by_post) = http_send(
         addr,
         "GET",
-        &format!("/fluid/api/needs-you/decisions?post={post_id}"),
+        &format!("/fluid/api/needs-you/decisions?post={decision_post}"),
         &owner_hdrs,
         None,
     )
@@ -481,17 +506,7 @@ async fn needs_you_decisions_python_free_fresh_brain_e2e() {
     assert_eq!(by_post["questions"][0]["expectation"], exp_id);
     assert_eq!(by_post["questions"][0]["response_present"], false);
 
-    let (status, by_ids) = http_send(
-        addr,
-        "GET",
-        &format!("/fluid/api/needs-you/decisions?ids={exp_id}"),
-        &owner_hdrs,
-        None,
-    )
-    .await;
-    assert_eq!(status, 200, "decisions by ids: {by_ids}");
     assert_eq!(by_ids["brain"], by_post["brain"]);
-    assert_eq!(by_ids["questions"][0]["expectation"], exp_id);
 
     // Owner reads `/fluid/api/needs-you/about?items=1` and `?ids=<exp_id>` Python-free.
     let (status, about_auth) = http_send(
@@ -533,7 +548,7 @@ async fn needs_you_decisions_python_free_fresh_brain_e2e() {
     assert_eq!(status, 200, "needs-you/about?items=1: {about_items}");
     assert_eq!(about_items["brain"], by_post["brain"]);
     assert_eq!(about_items["about"][0]["id"], exp_id);
-    assert_eq!(about_items["about"][0]["kind"], "form");
+    assert_eq!(about_items["about"][0]["kind"], "adoption");
 
     let (status, about_ids) = http_send(
         addr,
@@ -551,21 +566,22 @@ async fn needs_you_decisions_python_free_fresh_brain_e2e() {
         "the record holds no such act"
     );
 
-    // Owner answers the decision using `X-Mentis-Brain` derived from the response.
+    // Owner answers the adoption decision using the native owner action and the Brain binding
+    // derived from the read response.
     let brain_hdr = format!("{corpus_id}@{instance}");
+    let entry = req_dec["entry"].as_str().unwrap();
     let (status, answered) = http_send(
         addr,
         "POST",
-        &format!("/api/conversations/{welcome}/turns"),
+        &format!("/api/entries/{entry}/adopt"),
         &[
             ("X-Mentis-Client", "1"),
             ("Authorization", auth.as_str()),
             ("X-Mentis-Brain", brain_hdr.as_str()),
         ],
         Some(&json!({
-            "parts": [{"type": "text", "text": "Go with Beta"}],
-            "replies_to": post_id,
-            "chose": [{"expectation": exp_id, "key": "beta"}]
+            "attributed_to": owner,
+            "because": "the owner chose the stable release channel"
         })),
     )
     .await;
@@ -575,7 +591,7 @@ async fn needs_you_decisions_python_free_fresh_brain_e2e() {
     let (status, after) = http_send(
         addr,
         "GET",
-        &format!("/fluid/api/needs-you/decisions?post={post_id}"),
+        &format!("/fluid/api/needs-you/decisions?post={decision_post}"),
         &owner_hdrs,
         None,
     )
@@ -635,7 +651,11 @@ fn run_feed_matches_python_byte_for_byte_for_recorded_erased_and_held_runs() {
             } => {
                 let rust_body = String::from_utf8(body).unwrap();
                 assert_eq!(status, py_status, "{label}: status mismatch");
-                assert_eq!(rust_body, py_body, "{label}: body mismatch");
+                assert!(
+                    rust_body == py_body,
+                    "{label}: body mismatch: {}",
+                    first_byte_difference(&rust_body, py_body)
+                );
                 assert!(
                     !rust_body.contains("SECRET-RUN"),
                     "{label}: erased content leaked: {rust_body}"
@@ -995,7 +1015,7 @@ async fn run_feed_python_free_fresh_brain_e2e() {
             "op": "npactivity-ask-helper-1",
             "dispatch": [{
                 "participant": helper,
-                "runtime": "codex",
+                "runtime": null,
                 "model": null,
                 "effort": null,
                 "persona": null,
@@ -1285,7 +1305,11 @@ fn fluid_runs_matches_python_byte_for_byte() {
             } => {
                 let rust_body = String::from_utf8(body).unwrap();
                 assert_eq!(status, py_status, "{label}: status mismatch");
-                assert_eq!(rust_body, py_body, "{label}: body mismatch");
+                assert!(
+                    rust_body == py_body,
+                    "{label}: body mismatch: {}",
+                    first_byte_difference(&rust_body, py_body)
+                );
                 assert!(
                     !rust_body.contains("SECRET-RUN"),
                     "{label}: erased content leaked: {rust_body}"
@@ -1507,7 +1531,11 @@ fn needs_you_about_matches_python_byte_for_byte() {
             } => {
                 let rust_body = String::from_utf8(body).unwrap();
                 assert_eq!(status, py_status, "{label}: status mismatch");
-                assert_eq!(rust_body, py_body, "{label}: body mismatch");
+                assert!(
+                    rust_body == py_body,
+                    "{label}: body mismatch: {}",
+                    first_byte_difference(&rust_body, py_body)
+                );
                 assert!(
                     !rust_body.contains("SECRET-ABOUT"),
                     "{label}: erased content leaked: {rust_body}"

@@ -10,7 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use mentis_ops::current_work::Model;
 use mentis_ops::current_work::items::Below;
@@ -922,8 +922,13 @@ pub(crate) fn fluid_work_by_ids(
     let names = mentis_ops::window::reads::names_of(scope, &name_ids)
         .map_err(|_| crate::artifacts::Stop::Forward("names_of failed"))?;
 
+    // The shared projector's result index reads the same relationship view Python builds from
+    // `idx_operational_act`: one indexed pass for the whole requested batch, never once per id.
+    let relations = mentis_ops::current_work::relations::Relations::build(scope)
+        .map_err(|_| crate::artifacts::Stop::Forward("work relations failed"))?;
     let mut rec = Rec::reading(scope, brain_root);
     let mut ctx = crate::work_items::Ctx::fluid(viewer.clone());
+    ctx.relations = Some(Arc::new(relations));
     let mut motion = crate::work_items::project::Motion::default();
     let mut out: Vec<Py> = Vec::with_capacity(ids.len());
 

@@ -24,7 +24,7 @@ use mentis_ops::working::{
 };
 
 use super::query::Query;
-use super::r41::run;
+use super::r41::{read, reply_live, run};
 use super::{Ask, Context, Door, Reply, Route};
 use crate::zone::HostZone;
 
@@ -229,7 +229,11 @@ fn fluid_runs(context: &Context, ask: &Ask) -> Reply {
         now,
         zone: Arc::new(HostZone),
     };
-    run(context, &FluidRuns, args, None, false)
+    let done = read(context, &FluidRuns, &args, None);
+    if let Err(error) = &done {
+        eprintln!("fluid-runs native projection declined: {error:?}");
+    }
+    reply_live(done, false, None)
 }
 
 /// `GET /fluid/api/home/activity`: the collection Quiet's Activity > Recent reads.
