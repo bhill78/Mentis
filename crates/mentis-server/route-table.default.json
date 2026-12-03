@@ -12,6 +12,7 @@
     {"id": "artifact-serve", "method": "GET", "path": "/api/artifacts/*", "owner": "rust"},
     {"id": "result-ref", "method": "GET", "path": "/fluid/api/result-ref", "owner": "rust"},
     {"id": "continuation", "method": "GET", "path": "/api/continuation", "owner": "rust"},
+    {"id": "execution", "method": "GET", "path": "/api/execution", "owner": "rust"},
     {"id": "conversation-collection", "method": "GET", "path": "/fluid/api/collections/conversation", "owner": "rust"},
     {"id": "thread-collection", "method": "GET", "path": "/fluid/api/collections/thread", "owner": "rust"},
     {"id": "objects", "method": "GET", "path": "/fluid/api/objects", "owner": "rust"},

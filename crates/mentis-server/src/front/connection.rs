@@ -944,6 +944,36 @@ async fn request(
         }
         return (give(client, answer).await, filed);
     }
+    // `/api/execution` reads MARS's catalogue (held as Python holds it), so it too is answered
+    // here, behind the route's own door (`front::execution`).
+    if let Decision::Rust { handler } = decision
+        && handler == super::execution::HANDLER
+        && method == "GET"
+        && shared.mars.configured()
+        && let Some(route) = handlers::find(handler)
+    {
+        let refused = door_refuses(route.door, &head, &method, &path, body_unread, shared);
+        if head.expects_continue() {
+            let _ = client.write_all(CONTINUE).await;
+        }
+        let answer = match refused {
+            Some(refused) => refused,
+            None => {
+                let body = super::execution::answer(
+                    &shared.execution,
+                    &shared.capacity,
+                    &shared.mars,
+                    &shared.workspace,
+                )
+                .await;
+                answers::send(200, "application/json", &body, body_unread, client_closes)
+            }
+        };
+        if answer.closes && !head.has_value("Transfer-Encoding") {
+            discard(client, buffer, &head, still_unread).await;
+        }
+        return (give(client, answer).await, filed);
+    }
     if let Decision::Rust { handler } = decision
         && method == "GET"
         && let Some(route) = handlers::find(handler)

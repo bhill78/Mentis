@@ -10,6 +10,7 @@ pub mod answers;
 pub mod brain;
 pub mod checks;
 mod capacity;
+mod execution;
 mod connection;
 mod deployed;
 mod detached_door;
@@ -250,6 +251,8 @@ pub struct Shared {
     pub(crate) mars: Arc<crate::mars::Mars>,
     /// What `/api/capacity` last read from it.
     capacity: capacity::Reading,
+    /// The MARS catalogue `/api/execution` holds (`svc._backends()`).
+    execution: Arc<execution::Catalogue>,
     stop_requested: watch::Sender<bool>,
     listener_gone: watch::Sender<bool>,
     in_flight: AtomicUsize,
@@ -641,6 +644,7 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         native_drain,
         native_selection: crate::mars::selection::History::default(),
         capacity: capacity::Reading::default(),
+        execution: Arc::default(),
         native_process: format!(
             "{}-{}",
             std::process::id(),

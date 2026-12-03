@@ -33,6 +33,15 @@ pub const CONTINUATION: Route = Route {
     answer: continuation,
 };
 
+/// `GET /api/execution`. It reads MARS's catalogue, which a handler cannot wait for, so a front
+/// that holds MARS answers it at its connection, behind this route's door (`front/execution.rs`);
+/// one that holds none leaves it to Python.
+pub const EXECUTION: Route = Route {
+    name: "execution",
+    door: Door::Api,
+    answer: |_, _| Reply::NotOwned,
+};
+
 pub const RESULT_REF: Route = Route {
     name: "result-ref",
     door: Door::FluidGet,

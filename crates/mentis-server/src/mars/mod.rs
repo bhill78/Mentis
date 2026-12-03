@@ -59,6 +59,7 @@ pub mod prompt;
 mod prompt_text;
 pub mod provenance;
 pub mod quota;
+pub mod runtime_catalogue;
 pub mod recovery;
 pub mod reply;
 pub mod run_reply;
@@ -1211,6 +1212,31 @@ impl Mars {
     /// What the server's own MARS offers: the local node alone.
     pub async fn local_offer(&self) -> NodeOffer {
         self.offer(LOCAL).await
+    }
+
+    /// The local node's catalogue alone (`_mars/backends`, as Python's `execution.backends()` asks
+    /// it: no capacity read), with the generation of the link that answered. A MARS that cannot
+    /// be started or asked answers nothing, as Python's client gives `[]`.
+    pub async fn local_backends(&self) -> (u64, Vec<Value>) {
+        let Ok(link) = self.link().await else {
+            return (0, Vec::new());
+        };
+        let backends = self
+            .ask_link(&link, "_mars/backends", json!({}))
+            .await
+            .ok()
+            .and_then(|answer| answer.get("backends").and_then(Value::as_array).cloned())
+            .unwrap_or_default();
+        (link.generation(), backends)
+    }
+
+    /// The generation of the local link held now, without starting one; None while the link is
+    /// being replaced, or when none was ever started.
+    pub fn local_generation(&self) -> Option<u64> {
+        self.link
+            .try_lock()
+            .ok()
+            .and_then(|held| held.as_ref().map(|link| link.generation()))
     }
 
     /// Whether this front holds a MARS to ask.
