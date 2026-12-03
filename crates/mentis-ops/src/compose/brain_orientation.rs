@@ -25,7 +25,7 @@ const ATTENTION_CAP: usize = 10;
 /// Root contributions in every requested Conversation, oldest first within each Conversation.
 /// `json_each` drives `idx_entry_link_to`, so the cost is the requested Conversations' links,
 /// never unrelated history, and statement count is independent of Conversation count.
-const CONV_TURNS: &str = "SELECT c.value, e.id, e.recorded_at, e.seq \
+const CONV_TURNS: &str = "SELECT DISTINCT c.value, e.id, e.recorded_at, e.seq \
     FROM json_each(?1) c JOIN entry l INDEXED BY idx_entry_link_to \
       ON l.link_to = c.value AND l.link_relation = 'in-conversation' \
     JOIN entry e ON e.id = l.link_from \
