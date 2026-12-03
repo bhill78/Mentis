@@ -837,6 +837,10 @@ async fn request(
                 | "fluid-conversation-trash-compat"
                 | "fluid-conversation-restore"
                 | "fluid-conversation-restore-compat"
+                | "fluid-conversation-members"
+                | "fluid-conversation-members-compat"
+                | "fluid-conversation-group"
+                | "fluid-conversation-group-compat"
         )
         && method == "POST"
         && (path == "/fluid/api/posts"
@@ -905,6 +909,8 @@ async fn request(
                 | "fluid-conversation-unarchive"
                 | "fluid-conversation-trash"
                 | "fluid-conversation-restore"
+                | "fluid-conversation-members"
+                | "fluid-conversation-group"
         ) || ((governance || persona_write) && !handler.ends_with("-compat"));
         let ended = if handler == "operation-void" {
             super::owner_operations::post(client, &head, &target, buffer, still_unread, shared,

@@ -52,3 +52,23 @@ is attached; the no-Python table owns the routes outright.
 of a seeded Brain, the same answers, dispatches and every row of every table; the Python-free front
 over HTTP; tenfold unrelated history. `tests/turns.rs` holds the agent ops' oracle script.
 Statements are in `door_query_plans`.
+
+## Conversation commands (lane npconv)
+
+`conversation_commands.rs`, through the same door and writer transaction as the post commands, native in
+both route tables (`-compat` ids in the default table, `python_handler: false` in the no-Python one):
+
+- `POST /fluid/api/conversations` (open, provisional name when unnamed), `/<id>/name`,
+  `/<id>/{archive,unarchive,trash,restore}`; production's `POST /api/conversations` and
+  `/api/conversations/<id>/topics`.
+- Trash is refused while work is in flight (`Conversations._flight`, `work_in_flight`), read inside the
+  write; what only the door sees (MARS runs in the Conversation, requests being handed to dispatch) is
+  passed in as `Here`.
+- `POST /fluid/api/conversations/<id>/members` (`cv.include`) and `/fluid/api/conversations/group`
+  (`cv.group`): `link_into`/`unlink` in `fluid_commands.rs`, sharing `end_link` with un-filing; the front
+  adds the projection and, for members, the changed posts as `GET /fluid/api/posts?ids=` reads them.
+- A Conversation in Trash or deleted answers Fluid's 409 (`not_writable`, no `kind`).
+
+Verified by `tests/conversation_commands.rs` (Python's doors vs native on copies of one seeded Brain:
+every answer and every row; Trash's walk over tenfold unrelated history) and `tests/conversation_front.rs`
+(fresh `Brain::create`, no-Python table, over HTTP).

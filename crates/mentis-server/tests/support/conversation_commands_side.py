@@ -55,10 +55,34 @@ def seed(root):
     cv.rename_participant(renamed, "@Hopper", by=owner)
     later = [x["link"]["from"] for x in corpus.links(
         relation=corpus.superseding_relation(), to=renamed)][0]
+    posts = _posts(cv, owner, c1, c2)
     corpus.close()
     print(json.dumps({"owner": owner, "coach": coach, "c1": c1, "c2": c2,
                       "archived": archived, "binned": binned, "old": old,
-                      "version": version, "busy": busy, "grace_later": later}))
+                      "version": version, "busy": busy, "grace_later": later,
+                      "posts": posts}))
+
+
+def _posts(cv, owner, c1, c2):
+    """Posts for members and group: written in c1 and c2, one linked into c1 and filed under a
+    Topic there, one in a Conversation in Trash, one deleted, and an edited one's later version."""
+    from mentis.conversation import text, versions
+    out = {}
+    for name, home in (("p1", c1), ("p2", c1), ("q1", c2), ("q2", c2), ("q3", c2),
+                       ("filed", c2), ("gone", c2), ("edited", c2)):
+        out[name] = cv.say(home, owner, [text(f"post {name}")])
+    cv.link_into(out["filed"], c1, by=owner)
+    topic = cv.open_topic(c1, "Linked here", attributed_to=owner)
+    cv.assign_topic(out["filed"], topic, attributed_to=owner)
+    other = cv.open_topic(c1, "Also here", attributed_to=owner)
+    cv.assign_topic(out["filed"], other, attributed_to=owner)
+    out["topic"] = topic
+    bin2 = cv.open_conversation("Binned later", attributed_to=owner)
+    out["binned_post"] = cv.say(bin2, owner, [text("in the bin")])
+    cv.change_conversation_state(bin2, "trash", by=owner)
+    versions.delete(cv, out["gone"], by=owner)
+    out["later_version"] = versions.edit(cv, out["edited"], by=owner, text="edited")["version"]
+    return out
 
 
 def _busy(cv, owner, coach):
@@ -160,7 +184,11 @@ def _fluid(st, path, body):
     writer = lambda: "unattributed-local-request"  # noqa: E731
     if not rest:
         return commands.open_conversation(st, body, written_by=writer)
+    if rest == "group":
+        return commands.group(st, body, written_by=writer)
     cid, verb = rest.split("/")
+    if verb == "members":
+        return commands.members(st, cid, body, written_by=writer)
     if verb == "name":
         return commands.rename_conversation(st, cid, body, written_by=writer)
     return commands.conversation_state(st, cid, verb, body)
@@ -187,7 +215,7 @@ def run(root, steps_file):
                 status, answer, _later = _fluid(st, path, s["body"])
                 if status < 300:
                     answer = {k: v for k, v in answer.items()
-                              if k not in ("cursor", "projection")}
+                              if k not in ("cursor", "projection", "posts")}
             else:
                 status, answer = 200, web._routes(st, path, {}, s["body"], "POST")
         except ConversationNotWritable as exc:

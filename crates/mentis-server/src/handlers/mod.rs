@@ -87,6 +87,10 @@ pub const ROUTES: &[Route] = &[
     record_post::FLUID_CONVERSATION_TRASH_COMPAT,
     record_post::FLUID_CONVERSATION_RESTORE,
     record_post::FLUID_CONVERSATION_RESTORE_COMPAT,
+    record_post::FLUID_CONVERSATION_MEMBERS,
+    record_post::FLUID_CONVERSATION_MEMBERS_COMPAT,
+    record_post::FLUID_CONVERSATION_GROUP,
+    record_post::FLUID_CONVERSATION_GROUP_COMPAT,
     record_post::ARTIFACT_STAGE,
     record_post::ARTIFACT_STAGE_COMPAT,
     static_files::ROUTE,
@@ -307,6 +311,7 @@ pub enum Reply {
 }
 
 pub(crate) use lists::conversation_projection;
+pub(crate) use window::posts_projection;
 
 /// The route with this name, if this build has it.
 pub fn find(name: &str) -> Option<&'static Route> {

@@ -229,6 +229,34 @@ pub const FLUID_CONVERSATION_RESTORE: Route = Route { name: "fluid-conversation-
 /// Fluid restore where unowned shapes forward to Python.
 pub const FLUID_CONVERSATION_RESTORE_COMPAT: Route = Route { name: "fluid-conversation-restore-compat", door: Door::FluidPost, answer };
 
+/// `POST /fluid/api/conversations/{}/members`.
+pub const FLUID_CONVERSATION_MEMBERS: Route = Route {
+    name: "fluid-conversation-members",
+    door: Door::FluidPost,
+    answer,
+};
+
+/// `POST /fluid/api/conversations/{}/members`. Unowned shapes forward to Python.
+pub const FLUID_CONVERSATION_MEMBERS_COMPAT: Route = Route {
+    name: "fluid-conversation-members-compat",
+    door: Door::FluidPost,
+    answer,
+};
+
+/// `POST /fluid/api/conversations/group`.
+pub const FLUID_CONVERSATION_GROUP: Route = Route {
+    name: "fluid-conversation-group",
+    door: Door::FluidPost,
+    answer,
+};
+
+/// `POST /fluid/api/conversations/group`. Unowned shapes forward to Python.
+pub const FLUID_CONVERSATION_GROUP_COMPAT: Route = Route {
+    name: "fluid-conversation-group-compat",
+    door: Door::FluidPost,
+    answer,
+};
+
 fn answer(_context: &Context, _ask: &Ask) -> Reply {
     Reply::NotOwned
 }
