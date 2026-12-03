@@ -26,7 +26,9 @@
 # (tools/acceptance/ui_stand_in.py), which plays the external runtime an installation does not
 # ship. The report checks that no other Python process hangs under the server.
 #
-# Exit 0: every flow passed. 1: a flow failed (see OUT/report.md). 2: the run itself broke.
+# Exit 0: every flow passed (the installation under OUT/run is then removed; the report stays).
+# 1: a flow failed (see OUT/report.md). 2: the run itself broke. 3: --only ran a subset and it
+# passed: partial, not an acceptance.
 set -eu
 kit=$(cd "$(dirname "$0")" && pwd)
 tree=$(cd "$kit/../.." && pwd)
@@ -90,9 +92,13 @@ fi
 
 run="$out/run"
 if [ -f "$out/server.pid" ]; then
-    kill -- "-$(cat "$out/server.pid")" 2>/dev/null || true
+    # A recorded group is stopped only while its leader is still a process of this OUT: after a
+    # crash or a restart of the machine the number may be somebody else's.
+    old=$(cat "$out/server.pid")
+    case "$(ps -o args= -p "$old" 2>/dev/null || true)" in
+        *"$run/"*) kill -- "-$old" 2>/dev/null || true; sleep 1 ;;
+    esac
     rm -f "$out/server.pid"
-    sleep 1
 fi
 rm -rf "$run"
 mkdir -p "$run/home" "$run/empty" "$run/stand-in" "$run/source/notes"
@@ -112,15 +118,22 @@ clean RPASS="$passphrase" "$install/app/bin/mentis" owner set --config "$install
 printf 'The heron stands in the shallows.\n' >"$run/source/notes/heron.md"
 printf 'Tide tables for the estuary.\n' >"$run/source/notes/tide.txt"
 
-# Not through `clean`: a shell keeps copies of a redirected function's streams while it waits,
-# and a caller reading this script's output through a pipe would wait with it.
 stand_in="$toolchain/pwvenv/bin/python $kit/ui_stand_in.py"
 brain="$install/data/brain"
+base="http://127.0.0.1:$port"
+# OUT/serve.sh starts the installation's server (again), records its process group in
+# OUT/server.pid and returns when it answers; it fails if the server ends or never answers.
+# Not through `clean`: a shell keeps copies of a redirected function's streams while it waits,
+# and a caller reading this script's output through a pipe would wait with it.
 if [ -z "$oracle" ]; then
-    setsid env -i HOME="$run/home" PATH="$run/empty" MENTIS_DISPATCH=rust \
-        MENTIS_MARS_COMMAND="$stand_in" UI_STAND_IN_STATE="$run/stand-in" \
-        "$install/app/bin/mentis" start --config "$install/config/mentis.json" \
-        >"$out/server.log" 2>&1 </dev/null &
+    cat >"$out/serve.sh" <<EOF
+setsid env -i HOME="$run/home" PATH="$run/empty" MENTIS_DISPATCH=rust \\
+    MENTIS_MARS_COMMAND="$stand_in" UI_STAND_IN_STATE="$run/stand-in" \\
+    "$install/app/bin/mentis" start --config "$install/config/mentis.json" \\
+    >>"$out/server.log" 2>&1 </dev/null &
+started=\$!
+answers() { curl -fsS -o /dev/null "$base/" 2>/dev/null; }
+EOF
 else
     private=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
     mkdir -p "$run/workspace" "$run/launch"
@@ -128,31 +141,47 @@ else
     # configuration directory: the reference run holds the same one.
     cp "$install/config/owner-auth.json" "$brain.owner-auth.json"
     rm -f "$brain.owner-auth.json.setup"
-    setsid env -i HOME="$run/home" PATH=/usr/bin:/bin MENTIS_DISPATCH=rust \
-        UI_STAND_IN_STATE="$run/stand-in" \
-        "$target/mentis-launch" "$brain" --port "$port" --private-port "$private" \
-        --workspace "$run/workspace" --python "${UI_PYTHON:-$HOME/src/oracle-venv-312/bin/python}" \
-        --code "$tree" --front "$target/mentis-server" --dist "$web" \
-        --route-table "$tree/crates/mentis-server/route-table.default.json" \
-        --run-dir "$run/launch" --mars "$stand_in" --foreground \
-        >"$out/server.log" 2>&1 </dev/null &
-fi
-echo $! >"$out/server.pid"
-base="http://127.0.0.1:$port"
-tries=0
-ready() {
-    curl -fsS -o /dev/null "$base/" 2>/dev/null || return 1
-    # The reference run's front answers before the Python behind it does, which says when it is.
-    [ -z "$oracle" ] || grep -q "^Mentis on http://127.0.0.1:$private " "$out/server.log"
+    cat >"$out/serve.sh" <<EOF
+said=\$(cat "$out/server.log" 2>/dev/null | wc -l)
+setsid env -i HOME="$run/home" PATH=/usr/bin:/bin MENTIS_DISPATCH=rust \\
+    UI_STAND_IN_STATE="$run/stand-in" \\
+    "$target/mentis-launch" "$brain" --port "$port" --private-port "$private" \\
+    --workspace "$run/workspace" --python "${UI_PYTHON:-$HOME/src/oracle-venv-312/bin/python}" \\
+    --code "$tree" --front "$target/mentis-server" --dist "$web" \\
+    --route-table "$tree/crates/mentis-server/route-table.default.json" \\
+    --run-dir "$run/launch" --mars "$stand_in" --foreground \\
+    >>"$out/server.log" 2>&1 </dev/null &
+started=\$!
+# The reference run's front answers before the Python behind it does, which says when it is.
+answers() {
+    curl -fsS -o /dev/null "$base/" 2>/dev/null &&
+        tail -n +\$((said + 1)) "$out/server.log" | grep -q "^Mentis on http://127.0.0.1:$private "
 }
-until ready; do
-    tries=$((tries + 1))
-    [ $tries -lt 120 ] || { tail -20 "$out/server.log" >&2; exit 2; }
+EOF
+fi
+cat >>"$out/serve.sh" <<EOF
+echo \$started >"$out/server.pid"
+tries=0
+until answers; do
+    tries=\$((tries + 1))
+    if ! kill -0 \$started 2>/dev/null || [ \$tries -ge 120 ]; then
+        kill -- "-\$started" 2>/dev/null
+        rm -f "$out/server.pid"
+        tail -20 "$out/server.log" >&2
+        exit 2
+    fi
     sleep 0.5
 done
+EOF
+: >"$out/server.log"
+sh "$out/serve.sh" || exit 2
 
+# It holds the throwaway passphrase: readable by this user only.
+rm -f "$out/env.sh"
+(umask 077 && : >"$out/env.sh")
 cat >"$out/env.sh" <<EOF
 export BASE=$base PASSPHRASE=$passphrase RUN=$run TOOLCHAIN=$toolchain COMMIT=$commit BRAIN=$brain
+export INSTALL=$install SERVE=$out/serve.sh
 export ORACLE=$oracle SUPPLY_BINDING=$supply
 export LD_LIBRARY_PATH=$toolchain/root/usr/lib/x86_64-linux-gnu PLAYWRIGHT_BROWSERS_PATH=$toolchain/pwb
 export FONTCONFIG_FILE=$toolchain/fonts.conf
@@ -164,6 +193,7 @@ if [ -n "$serve" ]; then
 fi
 
 stop() {
+    [ -f "$out/server.pid" ] || return 0
     kill -- "-$(cat "$out/server.pid")" 2>/dev/null || true
     rm -f "$out/server.pid"
 }
@@ -172,4 +202,8 @@ echo "== drive Quiet"
 rc=0
 "$toolchain/pwvenv/bin/python" -u "$kit/ui_acceptance.py" --out "$out" --server-pid "$(cat "$out/server.pid")" \
     ${only:+--only "$only"} || rc=$?
+if [ $rc -eq 0 ]; then
+    stop
+    rm -rf "$run" "$out/env.sh" "$out/serve.sh"
+fi
 exit $rc
