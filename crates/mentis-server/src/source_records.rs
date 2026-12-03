@@ -408,6 +408,8 @@ pub fn append_revision_stamped(
     because: Option<&str>,
     stamp: Stamp<'_>,
 ) -> Result<String, WriteError> {
+    // Python records `because or None`; Quiet sends an empty reason box.
+    let because = because.filter(|value| !value.is_empty());
     if !revision_changes(previous, include, exclude, options) {
         return Err(WriteError::Refused {
             detail: "that is already this collection's scope; nothing was recorded".into(),
