@@ -7,7 +7,8 @@ words, each acted on once (a continued run carries the same words):
 
   UIA-DECIDE    asks the owner a decision with two options, then answers
   UIA-PROPOSE   records a rule and asks the owner to adopt it, then answers
-  UIA-FORM      posts a form and asks the owner to fill it in
+  UIA-FORM      asks the owner to fill in the form of the post named in
+                $UI_STAND_IN_STATE/form-post
   UIA-RECORD    records a lesson, then answers
   (none)        answers that the work is done
 
@@ -101,12 +102,10 @@ def _act(door: Door, prompt: str) -> str:
                                 "primary_reason": "both tables are named in the choices"})
         return "I need one decision before the survey."
     if "UIA-FORM" in prompt and _first("UIA-FORM"):
-        said = door.call("respond", text=FORM)
-        body = said.get("body")
-        post = body.get("turn") if isinstance(body, dict) else None
-        if post:
-            door.call("request_input", post=post, block="survey",
-                      because="the survey needs its topic")
+        # The post with the form is the one the test put in this Conversation before asking.
+        post = (_state() / "form-post").read_text(encoding="utf-8").strip()
+        door.call("request_input", post=post, block="survey",
+                  because="the survey needs its topic")
         return "The form is waiting for you."
     if "UIA-RECORD" in prompt and _first("UIA-RECORD"):
         door.call("record_material", kind="lesson", body={"text": LESSON})
