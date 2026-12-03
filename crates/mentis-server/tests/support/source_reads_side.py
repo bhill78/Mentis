@@ -843,6 +843,30 @@ def owner_wire(brain):
     ask("provenance", "/api/sources/provenance")
     ask("provenance", "/api/sources/provenance", enc({"ref": "adm-nope"}))
     ask("provenance", "/api/sources/provenance", enc({"ref": "ent-nope"}))
+    # `/compare`: one object's versions both ways and with itself, two objects, a missing side.
+    from mentis.sources.reading import observation
+    for connector, col in [("filesystem", "col-docs"), ("filesystem", "col-links"),
+                           ("filesystem", "col-pages"), ("git", "col-git"),
+                           ("rss-atom", "col-feed"), ("filesystem", "col-pdf"),
+                           ("no-such-connector", "col-odd")]:
+        versions = {}
+        for e in corpus.admissions_from(source_id(connector, col)):
+            versions.setdefault(observation(e).get("object"), []).append(e["id"])
+        for key, ids in sorted(versions.items(), key=lambda kv: str(kv[0])):
+            for a, b in zip(ids, ids[1:]):
+                ask("compare", "/api/sources/compare", enc({"a": a, "b": b}))
+                ask("compare", "/api/sources/compare", enc({"a": b, "b": a}))
+            ask("compare", "/api/sources/compare", enc({"a": ids[0], "b": ids[0]}))
+        firsts = [ids[0] for _, ids in sorted(versions.items(), key=lambda kv: str(kv[0]))]
+        if len(firsts) > 1:
+            ask("compare", "/api/sources/compare", enc({"a": firsts[0], "b": firsts[1]}))
+    some = of("filesystem", "col-docs", "notes/a.md")
+    ask("compare", "/api/sources/compare")
+    ask("compare", "/api/sources/compare", enc({"a": some}))
+    ask("compare", "/api/sources/compare", enc({"b": some}))
+    ask("compare", "/api/sources/compare", enc({"a": some, "b": "adm-nope"}))
+    ask("compare", "/api/sources/compare", enc({"a": "ent-nope", "b": some}))
+    ask("compare", "/api/sources/compare", enc({"a": some, "b": pdf}))
 
     for query in [enc({"q": "needle"}), enc({"q": "needle", "limit": 2}),
                   enc({"q": "needle", "limit": 2, "offset": 3}), enc({"q": "needle", "offset": -2}),

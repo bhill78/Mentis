@@ -436,6 +436,7 @@ fn owner_routes_are_python_s_bytes(world: &World, reader: &dyn RecordReader) {
             "page" => OwnerRead::Page,
             "search" => OwnerRead::Search,
             "provenance" => OwnerRead::Provenance,
+            "compare" => OwnerRead::Compare,
             other => panic!("no route {other}"),
         };
         let one = |key: &str| query.get(key).and_then(Value::as_str).map(str::to_owned);
@@ -520,6 +521,13 @@ fn owner_routes_are_python_s_bytes(world: &World, reader: &dyn RecordReader) {
         "\"by_state\": {",
         "\"sources_with_extractor\": 0, \"by_state\": {}",
         "names 2 collections; give its id (col-...)",
+        // `/compare`.
+        "these are observations of two different objects; compare compares one object's versions",
+        "\"same_bytes\": false",
+        "\"same_bytes\": true, \"differences\": {}",
+        "\"differences\": {\"digest\": {\"a\": ",
+        "\"pages\": {\"a\": {",
+        "\"pages\": {\"a\": null, \"b\": null}",
     ] {
         assert!(all.contains(needle), "no compared owner answer holds {needle}");
     }
