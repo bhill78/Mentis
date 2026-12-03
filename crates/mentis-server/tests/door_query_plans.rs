@@ -1266,6 +1266,10 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     statements
         .entry(mentis_ops::working_views::CONVERSATION_WORK_SINCE.to_owned())
         .or_default();
+    // Personas, conversation instructions, and participant management reads in the writer job.
+    for sql in mentis_server::persona_writes::STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
     // And the op key's look, which every keyed write asks, and `contribute` asks of the Brain's
     // Contributions Conversation (`opkeys::find`).
     statements
