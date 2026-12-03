@@ -546,6 +546,54 @@ def test_ports_are_integers_and_stateful_paths_are_not_shared(tmp_path, monkeypa
         _cfg(tmp_path, monkeypatch, doc=doc)
 
 
+@pytest.mark.parametrize("var", ["LOCALAPPDATA", "USERPROFILE", "MENTIS_STATE_ROOT", "MENTIS_TAIL_DIR",
+                                 "MENTIS_CONTEXT_CACHE", "MENTIS_RUN_DIR", "MENTIS_STANDIN_DIR",
+                                 "MARS_BACKENDS_FILE", "SOME_FUTURE_SETTING"])
+def test_a_path_under_any_setting_name_is_kept_apart(tmp_path, monkeypatch, var):
+    """Isolation does not depend on knowing a variable: an unlisted name fails safe."""
+    root = tmp_path / "env"
+    doc = _doc(root)
+    doc["environments"]["test"]["env"] = {var: str(root / "prod" / "ws" / "x")}
+    with pytest.raises(me.Refused, match="inside one another"):
+        _cfg(tmp_path, monkeypatch, doc=doc)
+    doc = _doc(root)
+    for name in ("prod", "test"):
+        doc["environments"][name]["env"] = {var: str(root / "shared" / "x")}
+    with pytest.raises(me.Refused, match="share"):
+        _cfg(tmp_path, monkeypatch, doc=doc)
+    doc = _doc(root)
+    local = tmp_path / "local"
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    doc["environments"]["test"]["env"] = {var: str(local / "Mentis" / "x")}
+    with pytest.raises(me.Refused, match="production whatever this file calls it"):
+        _cfg(tmp_path, monkeypatch, doc=doc)
+
+
+def test_only_the_same_program_setting_may_name_the_same_path(tmp_path, monkeypatch):
+    root = tmp_path / "env"
+    exe = str(root / "shared" / "capability-host.exe")
+    doc = _doc(root)
+    for name in ("prod", "test"):
+        doc["environments"][name]["env"] = {"MENTIS_CAPABILITY_HOST": exe}
+    _cfg(tmp_path, monkeypatch, doc=doc)
+    # the program one environment runs is not a place the other may keep state in
+    for env in ({"SOME_FUTURE_SETTING": exe}, {"MENTIS_CAPABILITY_HOST": exe, "MENTIS_TAIL_DIR": exe}):
+        doc = _doc(root)
+        doc["environments"]["prod"]["env"] = {"MENTIS_CAPABILITY_HOST": exe}
+        doc["environments"]["test"]["env"] = env
+        with pytest.raises(me.Refused, match="share"):
+            _cfg(tmp_path, monkeypatch, doc=doc)
+        doc = _doc(root)
+        doc["environments"]["prod"]["env"] = env
+        doc["environments"]["test"]["env"] = {"MENTIS_CAPABILITY_HOST": exe}
+        with pytest.raises(me.Refused, match="share"):
+            _cfg(tmp_path, monkeypatch, doc=doc)
+    doc = _doc(root)
+    doc["environments"]["test"]["env"] = {"MENTIS_CAPABILITY_HOST": str(root / "prod" / "ws" / "host.exe")}
+    with pytest.raises(me.Refused, match="inside one another"):
+        _cfg(tmp_path, monkeypatch, doc=doc)
+
+
 def test_readiness_never_runs_the_candidate_against_the_production_brain(tmp_path, monkeypatch):
     """Whether a release would migrate production is read from the two manifests; the planner
     is only ever run on the real Brain inside `switch`."""

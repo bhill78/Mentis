@@ -86,6 +86,10 @@ ENVIRONMENT_LOCAL_PRESENCE_SETTINGS = frozenset({
     "MENTIS_SOURCE_CACHE",
 })
 ENVIRONMENT_LOCAL_PATH = "<environment-local>"
+# Isolation fails safe the other way round: every env value that is one absolute path is taken to
+# be a place an environment keeps state in, whatever its name, except these. Each names a program
+# that environments run and never write, so two of them may give the same setting the same path.
+SHARED_EXECUTABLE_SETTINGS = frozenset({"MENTIS_CAPABILITY_HOST"})
 SCHEMA = ("import json,sys\nsys.path.insert(0, sys.argv[1])\n"
           "from mentis.spine import migrations as m\nms = m.migrations()\n"
           "print(json.dumps({'schema_target': m.target(), 'migrations': [x.id for x in ms],"
@@ -422,16 +426,16 @@ class Config:
         roles = [e.get("role") for e in self.envs.values()]
         if roles.count("production") != 1 or "test" not in roles or set(roles) - {"production", "test"}:
             raise Refused(f"{self.path}: exactly one environment is `production` and the rest are `test`")
-        seen: dict[str, str] = {}
+        seen: dict[str, list] = {}        # path or port -> every (environment, setting) that has it
         for name, e in self.envs.items():
             paths = {k: e.get(k) for k in ("brain", "workspace", "run_dir", "mars_data", "backends",
                                            "start_script")}
-            # Only named environment-local values are places. A flag, list, command line or bare
-            # executable is a setting two environments may share (owner-approved 2026-12-03:
-            # DAY-TO-DAY needs the same launch settings TEST accepted the release with).
+            # an env value is a place when it is one absolute path, under any name; flags
+            # ("rust"), lists and command lines are settings two environments may share
+            # (owner-approved 2026-12-03: DAY-TO-DAY needs the same cutover flags TEST accepted
+            # the release with). The comparison of launch settings names its local paths instead.
             paths.update({f"env.{k}": v for k, v in (e.get("env") or {}).items()
-                          if k in ENVIRONMENT_LOCAL_PATH_SETTINGS and isinstance(v, str)
-                          and os.path.isabs(v) and not any(c.isspace() for c in v)})
+                          if isinstance(v, str) and os.path.isabs(v) and not any(c.isspace() for c in v)})
             paths["its state folder"] = str(self.state(name))
             for key, value in paths.items():
                 if value and UNSAFE_IN_PATH & set(str(value)):
@@ -449,18 +453,23 @@ class Config:
             for key, value in paths.items():
                 if value:
                     k = os.path.normcase(os.path.abspath(str(value)))
-                    if k in seen and seen[k] != name:
-                        raise Refused(f"{self.path}: {name} and {seen[k]} share {value} ({key})")
-                    for other, owner in list(seen.items()):
-                        if owner != name and not other.isdigit() and (
-                                _under(k, other) or _under(other, k)):
-                            raise Refused(f"{self.path}: {name}.{key} ({value}) and a path of "
-                                          f"{owner} ({other}) are inside one another")
-                    seen[k] = name
+                    program = key.removeprefix("env.") in SHARED_EXECUTABLE_SETTINGS
+                    for owner, held in seen.get(k, ()):
+                        if owner != name and not (program and held == key):
+                            raise Refused(f"{self.path}: {name} and {owner} share {value} ({key})")
+                    for other, holders in seen.items():
+                        if other == k or other.isdigit() or not (_under(k, other) or _under(other, k)):
+                            continue
+                        for owner, _held in holders:
+                            if owner != name:
+                                raise Refused(f"{self.path}: {name}.{key} ({value}) and a path of "
+                                              f"{owner} ({other}) are inside one another")
+                    seen.setdefault(k, []).append((name, key))
             for port in (e["port"], e["private_port"]):
-                if str(port) in seen and seen[str(port)] != name:
-                    raise Refused(f"{self.path}: {name} and {seen[str(port)]} share port {port}")
-                seen[str(port)] = name
+                for owner, _held in seen.get(str(port), ()):
+                    if owner != name:
+                        raise Refused(f"{self.path}: {name} and {owner} share port {port}")
+                seen.setdefault(str(port), []).append((name, "port"))
 
     def env(self, name: str) -> dict:
         if name not in self.envs:
