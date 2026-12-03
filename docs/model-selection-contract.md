@@ -201,7 +201,17 @@ Outcome evidence (`mentis/evidence.py`): per execution, the ladder
 `owner_rejected` (NEW act `result-verdict`, OWNER ONLY, owner route, about the
 request: {"verdict": "accepted"|"rejected", "why", "result": act id}); and the
 failure class: `substantive` | `infrastructure` | `quota` | `permission` |
-`cancelled` | `interrupted` | `capability_missing` | `unclassified`. A report
+`cancelled` | `interrupted` | `capability_missing` | `no_claim` | `unclassified`.
+An ended attempt with no attributed claim has the distinct non-success level
+`no_claim` and retains `outcome_unclaimed.kind` (`missing` when the terminal did
+not state one). Review verdicts, owner verdicts, and terminals where Mentis has
+direct evidence may carry multiple analytical causes as
+`detail.causes: [{kind, certainty, recorded_by, evidence}]`. The canonical kinds
+are model suitability, runtime, tooling, context, Workflow, coordination,
+environment, requirements, verification, and unknown; readers preserve later
+non-empty kinds without a migration. Certainty is `finding` or `hypothesis`.
+These facts confer no authority and change no suitability or standing policy.
+A report
 counts recorded facts per runtime × model × requirement profile; no scores.
 Evidence never changes standing by itself (D1).
 

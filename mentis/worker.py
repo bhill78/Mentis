@@ -4314,7 +4314,9 @@ ACT_TOOLS = [
             "runtime cannot do something the review needs -- build the UI, "
             "drive a browser -- name those capabilities in `lacks` "
             "(build_ui, drive_browser, ...), so whoever carries the work on "
-            "can send it where they are. `commit` is the commit you judged. Say what you found in "
+            "can send it where they are. `causes` may record multiple analytical "
+            "findings or hypotheses, each with its evidence reference; they change "
+            "no policy. `commit` is the commit you judged. Say what you found in "
             "your reply as well; this records the outcome, not the review."
         ),
         "inputSchema": {
@@ -4327,6 +4329,15 @@ ACT_TOOLS = [
                 "lacks": {"type": "array", "items": {"type": "string"},
                           "description": "declared capabilities this run "
                                          "lacked, for an incomplete verdict"},
+                "causes": {"type": "array", "items": {
+                    "type": "object",
+                    "properties": {
+                        "kind": {"type": "string", "minLength": 1},
+                        "certainty": {"type": "string",
+                                      "enum": ["finding", "hypothesis"]},
+                        "evidence": {"type": "string", "minLength": 1}},
+                    "required": ["kind", "certainty", "evidence"]},
+                    "description": "optional contributing causes; each cites a record"},
                 "summary": {"type": "string"}},
             "required": ["verdict", "summary"],
         },
@@ -6605,12 +6616,17 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
                 f"Known: {sorted(known)}")
         if lacks and verdict != "incomplete":
             raise NotPermitted("`lacks` goes with an incomplete verdict only")
+        from mentis.evidence import validate_causes
+        try:
+            causes = validate_causes(args.get("causes"), recorded_by=actor)
+        except ValueError as exc:
+            raise NotPermitted(str(exc)) from None
         commit = str(args.get("commit") or "").strip() or None
         act = _act(REVIEW_VERDICT, conversation=here, about=[parent],
                    because=summary[:400],
                    detail={"verdict": verdict, "commit": commit,
                            "lacks": lacks, "summary": summary,
-                           "runtime": runtime})
+                           "runtime": runtime, "causes": causes})
         # A PASS MAY BE WHAT A CLAIM OF MET WAS WAITING FOR (`completion`,
         # rule 4): the reviewed work's pending claim is reconciled now.
         if verdict == "pass":

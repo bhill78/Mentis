@@ -79,6 +79,12 @@ pub fn record(
     if let Some(withdrawal) = withdrawal {
         detail.set("withdrawal", Py::str(withdrawal));
     }
+    let causes = mentis_ops::evidence::terminal_causes(
+        Some(&error), &detail, &identity.request,
+    );
+    if !causes.is_empty() {
+        detail.set("causes", Py::List(causes));
+    }
     Ok(ActRecord {
         id: identity.id,
         at: identity.at,

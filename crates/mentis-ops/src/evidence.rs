@@ -20,15 +20,16 @@ use crate::{Budget, OpError, ReadAnswer, ReadOp, ReadRequest};
 pub const RESULT_VERDICT: &str = "result-verdict";
 pub const REVIEW_VERDICT: &str = "review-verdict";
 
-pub const LEVELS: [&str; 5] = [
+pub const LEVELS: [&str; 6] = [
     "claimed",
     "recorded",
     "verified",
     "owner_accepted",
     "owner_rejected",
+    "no_claim",
 ];
 
-pub const FAILURE_CLASSES: [&str; 8] = [
+pub const FAILURE_CLASSES: [&str; 9] = [
     "substantive",
     "infrastructure",
     "quota",
@@ -36,17 +37,26 @@ pub const FAILURE_CLASSES: [&str; 8] = [
     "cancelled",
     "interrupted",
     "capability_missing",
+    "no_claim",
     "unclassified",
 ];
 
-pub const ALL_LEVELS: [&str; 6] = [
+pub const ALL_LEVELS: [&str; 7] = [
     "claimed",
     "recorded",
     "verified",
     "owner_accepted",
     "owner_rejected",
+    "no_claim",
     "none",
 ];
+
+pub const CAUSE_KINDS: [&str; 10] = [
+    "model_suitability", "runtime", "tooling", "context", "workflow",
+    "coordination", "environment", "requirements", "verification", "unknown",
+];
+
+pub const CAUSE_CERTAINTIES: [&str; 2] = ["finding", "hypothesis"];
 
 pub const ACTS_FILTER: [&str; 10] = [
     "expectation-recorded",
@@ -382,11 +392,116 @@ pub fn failure_class(because: Option<&str>, detail: Option<&Py>) -> &'static str
                 "cancelled" => "cancelled",
                 "interrupted" => "interrupted",
                 "capability_missing" => "capability_missing",
+                "no_claim" => "no_claim",
                 _ => "unclassified",
             };
         }
 
     "unclassified"
+}
+
+pub fn validated_causes(causes: Option<&Py>, recorded_by: &str) -> Result<Py, String> {
+    let Some(causes) = causes else {
+        return Ok(Py::List(Vec::new()));
+    };
+    let Py::List(items) = causes else {
+        return Err("causes must be a list".into());
+    };
+    let mut out = Vec::new();
+    for (i, cause) in items.iter().enumerate() {
+        let Py::Dict(_) = cause else {
+            return Err(format!("causes[{i}] must be an object"));
+        };
+        let kind = cause.get("kind").and_then(Py::as_str).map(str::trim).unwrap_or("");
+        if kind.is_empty() {
+            return Err(format!("causes[{i}].kind must be a non-empty string"));
+        }
+        let certainty = cause.get("certainty").and_then(Py::as_str).unwrap_or("");
+        if !CAUSE_CERTAINTIES.contains(&certainty) {
+            return Err(format!("causes[{i}].certainty is finding or hypothesis"));
+        }
+        let evidence = cause.get("evidence").and_then(Py::as_str).map(str::trim).unwrap_or("");
+        if evidence.is_empty() {
+            return Err(format!("causes[{i}].evidence must name a record"));
+        }
+        out.push(pyjson::dict([
+            ("kind", Py::str(kind)),
+            ("certainty", Py::str(certainty)),
+            ("recorded_by", Py::str(recorded_by)),
+            ("evidence", Py::str(evidence)),
+        ]));
+    }
+    Ok(Py::List(out))
+}
+
+pub fn terminal_causes(because: Option<&str>, detail: &Py, evidence: &str) -> Vec<Py> {
+    let ev = detail.get("runtime_evidence");
+    let kind = ev
+        .and_then(|e| e.get("error_kind"))
+        .and_then(Py::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let terminal = detail
+        .get("terminal")
+        .and_then(Py::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let classified = failure_class(because, Some(detail));
+    let cause = if detail.get("terminated_by").is_some_and(Py::truthy)
+        || kind == "server_restart"
+        || terminal == "interrupted"
+    {
+        Some("environment")
+    } else if matches!(classified, "quota" | "permission" | "capability_missing") {
+        Some("runtime")
+    } else if classified == "infrastructure" {
+        Some(if matches!(kind.as_str(), "backend_exited" | "backend_unavailable")
+            || kind.contains("timeout")
+            || terminal == "stopped_at_deadline"
+        {
+            "runtime"
+        } else {
+            "environment"
+        })
+    } else {
+        None
+    };
+    cause.into_iter().map(|kind| pyjson::dict([
+        ("kind", Py::str(kind)),
+        ("certainty", Py::str("finding")),
+        ("recorded_by", Py::str("mentis")),
+        ("evidence", Py::str(evidence)),
+    ])).collect()
+}
+
+fn causes_on(act: &OpAct) -> Vec<Py> {
+    let mut found = Vec::new();
+    if let Some(Py::List(causes)) = act.detail.get("causes") {
+        for cause in causes {
+            let valid = matches!(cause, Py::Dict(_))
+                && cause.get("kind").and_then(Py::as_str).is_some()
+                && cause.get("certainty").and_then(Py::as_str)
+                    .is_some_and(|v| CAUSE_CERTAINTIES.contains(&v))
+                && cause.get("recorded_by").and_then(Py::as_str).is_some()
+                && cause.get("evidence").and_then(Py::as_str).is_some();
+            if valid && !found.contains(cause) {
+                found.push(cause.clone());
+            }
+        }
+    }
+    if act.act == "delivery-failed" {
+        for cause in terminal_causes(act.because.as_deref(), &act.detail, &act.id) {
+            let same_attribution = found.iter().any(|held| {
+                ["kind", "certainty", "recorded_by"]
+                    .iter()
+                    .all(|key| held.get(key) == cause.get(key))
+            });
+            if !same_attribution {
+                found.push(cause);
+            }
+        }
+    }
+    found
 }
 
 fn first_line(text: &str) -> Option<String> {
@@ -754,6 +869,8 @@ pub struct AttemptRow {
     pub level: Option<String>,
     pub failure_class: Option<String>,
     pub evidence: Vec<String>,
+    pub causes: Vec<Py>,
+    pub outcome_unclaimed: Option<Py>,
     pub reconciled_by: Vec<String>,
     pub before_start: bool,
     pub review_verdict: Option<String>,
@@ -802,6 +919,8 @@ fn _attempts(
             level: None,
             failure_class: None,
             evidence: Vec::new(),
+            causes: Vec::new(),
+            outcome_unclaimed: None,
             reconciled_by: Vec::new(),
             before_start: false,
             review_verdict: None,
@@ -891,6 +1010,8 @@ fn _attempts(
                 level: None,
                 failure_class: None,
                 evidence: Vec::new(),
+                causes: Vec::new(),
+                outcome_unclaimed: None,
                 reconciled_by: Vec::new(),
                 before_start: true,
                 review_verdict: None,
@@ -970,6 +1091,7 @@ fn _attempts(
         let mut latest_review: Option<String> = None;
         let mut latest_owner: Option<String> = None;
         let mut failures: Vec<&OpAct> = Vec::new();
+        let mut ended: Vec<&OpAct> = Vec::new();
         let mut stopped = false;
 
         for id in &own_ids {
@@ -977,6 +1099,11 @@ fn _attempts(
                 continue;
             };
             let d = &a.detail;
+            for cause in causes_on(a) {
+                if !attempt.causes.contains(&cause) {
+                    attempt.causes.push(cause);
+                }
+            }
             match a.act.as_str() {
                 "outcome-claimed" => {
                     levels.insert("claimed");
@@ -995,6 +1122,10 @@ fn _attempts(
                 }
                 "delivery-failed" => {
                     failures.push(*a);
+                    ended.push(*a);
+                }
+                "result-returned" | "result-recovered" => {
+                    ended.push(*a);
                 }
                 "execution-stop-asked" => {
                     stopped = true;
@@ -1027,6 +1158,21 @@ fn _attempts(
         }
         attempt.facts = facts_list;
 
+        let no_claim = !attempt.before_start
+            && !ended.is_empty()
+            && !levels.iter().any(|level| matches!(*level, "claimed" | "recorded" | "verified"));
+        if no_claim {
+            let unclaimed = ended.last()
+                .and_then(|a| a.detail.get("outcome_unclaimed"))
+                .cloned()
+                .filter(|v| matches!(v, Py::Dict(_)))
+                .unwrap_or_else(|| pyjson::dict([("kind", Py::str("missing"))]));
+            attempt.outcome_unclaimed = Some(unclaimed);
+            if attempt.level.is_none() {
+                attempt.level = Some("no_claim".to_owned());
+            }
+        }
+
         if latest_owner.as_deref() == Some("rejected")
             || (latest_owner.is_none() && latest_review.as_deref() == Some("block"))
         {
@@ -1036,6 +1182,8 @@ fn _attempts(
         } else if let Some(last_fail) = failures.last() {
             let fc = failure_class(last_fail.because.as_deref(), Some(&last_fail.detail));
             attempt.failure_class = Some(fc.to_owned());
+        } else if no_claim && attempt.level.as_deref() == Some("no_claim") {
+            attempt.failure_class = Some("no_claim".to_owned());
         }
     }
 
@@ -1420,6 +1568,7 @@ struct ModelGroupCounts {
     levels_verified: u64,
     levels_owner_accepted: u64,
     levels_owner_rejected: u64,
+    levels_no_claim: u64,
     levels_none: u64,
     failures_substantive: u64,
     failures_infrastructure: u64,
@@ -1428,6 +1577,7 @@ struct ModelGroupCounts {
     failures_cancelled: u64,
     failures_interrupted: u64,
     failures_capability_missing: u64,
+    failures_no_claim: u64,
     failures_unclassified: u64,
 }
 
@@ -1455,6 +1605,7 @@ impl ModelGroupCounts {
                     ("verified", Py::int(self.levels_verified)),
                     ("owner_accepted", Py::int(self.levels_owner_accepted)),
                     ("owner_rejected", Py::int(self.levels_owner_rejected)),
+                    ("no_claim", Py::int(self.levels_no_claim)),
                     ("none", Py::int(self.levels_none)),
                 ]),
             ),
@@ -1468,6 +1619,7 @@ impl ModelGroupCounts {
                     ("cancelled", Py::int(self.failures_cancelled)),
                     ("interrupted", Py::int(self.failures_interrupted)),
                     ("capability_missing", Py::int(self.failures_capability_missing)),
+                    ("no_claim", Py::int(self.failures_no_claim)),
                     ("unclassified", Py::int(self.failures_unclassified)),
                 ]),
             ),
@@ -1518,6 +1670,7 @@ pub fn report(
             Some("verified") => g.levels_verified += 1,
             Some("owner_accepted") => g.levels_owner_accepted += 1,
             Some("owner_rejected") => g.levels_owner_rejected += 1,
+            Some("no_claim") => g.levels_no_claim += 1,
             _ => g.levels_none += 1,
         }
         for fact in &row.facts {
@@ -1537,6 +1690,7 @@ pub fn report(
                 "cancelled" => g.failures_cancelled += 1,
                 "interrupted" => g.failures_interrupted += 1,
                 "capability_missing" => g.failures_capability_missing += 1,
+                "no_claim" => g.failures_no_claim += 1,
                 _ => g.failures_unclassified += 1,
             }
         }
@@ -1590,5 +1744,78 @@ impl ReadOp for ModelEvidence {
             more: None,
             not_searched: Vec::new(),
         })
+    }
+}
+
+#[cfg(test)]
+mod cause_tests {
+    use super::*;
+
+    fn act(seq: i64, id: &str, name: &str, caused_by: Option<&str>, detail: Py) -> OpAct {
+        OpAct {
+            seq,
+            id: id.into(),
+            at: seq as f64,
+            actor: "builder".into(),
+            act: name.into(),
+            conversation: None,
+            turn: None,
+            execution: (name != "expectation-recorded").then(|| "run-1".into()),
+            runtime: (name == "execution-started").then(|| "codex".into()),
+            because: None,
+            caused_by: caused_by.map(str::to_owned),
+            about: Vec::new(),
+            detail,
+        }
+    }
+
+    #[test]
+    fn an_unclaimed_terminal_keeps_multiple_open_vocabulary_causes() {
+        let request = act(1, "opr-work", "expectation-recorded", None, pyjson::dict([]));
+        let start = act(2, "opr-start", "execution-started", Some("opr-work"),
+            pyjson::dict([("effective_model", Py::str("model-a"))]));
+        let end = act(3, "opr-end", "delivery-failed", Some("opr-start"), pyjson::dict([
+            ("terminal", Py::str("failed")),
+            ("outcome_unclaimed", pyjson::dict([("kind", Py::str("unterminated"))])),
+            ("runtime_evidence", pyjson::dict([("error_kind", Py::str("backend_exited"))])),
+            ("causes", Py::List(vec![
+                pyjson::dict([
+                    ("kind", Py::str("future-cause")),
+                    ("certainty", Py::str("hypothesis")),
+                    ("recorded_by", Py::str("reviewer")),
+                    ("evidence", Py::str("opr-finding")),
+                ]),
+                pyjson::dict([
+                    ("kind", Py::str("runtime")),
+                    ("certainty", Py::str("finding")),
+                    ("recorded_by", Py::str("mentis")),
+                    ("evidence", Py::str("opr-start")),
+                ]),
+            ])),
+        ]));
+        let acts = vec![request.clone(), start, end];
+        let positions = acts.iter().enumerate().map(|(i, a)| (a.id.clone(), i)).collect();
+        let requests = HashMap::from([(request.id.clone(), request)]);
+        let rows = _attempts(&acts, &positions, &requests, &HashMap::new());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].level.as_deref(), Some("no_claim"));
+        assert_eq!(rows[0].failure_class.as_deref(), Some("infrastructure"));
+        assert_eq!(rows[0].outcome_unclaimed,
+            Some(pyjson::dict([("kind", Py::str("unterminated"))])));
+        assert_eq!(rows[0].causes.len(), 2);
+        assert_eq!(rows[0].causes[0].get("kind").and_then(Py::as_str), Some("future-cause"));
+        assert_eq!(rows[0].causes[1].get("kind").and_then(Py::as_str), Some("runtime"));
+    }
+
+    #[test]
+    fn cause_validation_sets_the_recorder_without_closing_the_vocabulary() {
+        let causes = Py::List(vec![pyjson::dict([
+            ("kind", Py::str("later-analytical-term")),
+            ("certainty", Py::str("finding")),
+            ("evidence", Py::str("opr-evidence")),
+        ])]);
+        let got = validated_causes(Some(&causes), "ent-reviewer").unwrap();
+        assert_eq!(got.as_list().and_then(|items| items.first())
+            .and_then(|c| c.get("recorded_by")).and_then(Py::as_str), Some("ent-reviewer"));
     }
 }

@@ -10,9 +10,15 @@ from collections import defaultdict
 import json
 
 RESULT_VERDICT = "result-verdict"
-LEVELS = ("claimed", "recorded", "verified", "owner_accepted", "owner_rejected")
+LEVELS = ("claimed", "recorded", "verified", "owner_accepted", "owner_rejected",
+          "no_claim")
 FAILURE_CLASSES = ("substantive", "infrastructure", "quota", "permission",
-                   "cancelled", "interrupted", "capability_missing", "unclassified")
+                   "cancelled", "interrupted", "capability_missing", "no_claim",
+                   "unclassified")
+CAUSE_KINDS = ("model_suitability", "runtime", "tooling", "context", "workflow",
+               "coordination", "environment", "requirements", "verification",
+               "unknown")
+CAUSE_CERTAINTIES = ("finding", "hypothesis")
 _ACTS = ("expectation-recorded", "execution-started", "delivery-failed",
          "result-returned", "result-recovered", "outcome-claimed", "expectation-met",
          "review-verdict", RESULT_VERDICT, "execution-stop-asked")
@@ -80,6 +86,85 @@ def failure_class(failure) -> str:
     if explicit in FAILURE_CLASSES:
         return explicit
     return "unclassified"
+
+
+def validate_causes(causes, *, recorded_by: str) -> list[dict]:
+    """Validate cause facts for a write, without closing the vocabulary.
+
+    The owner-established vocabulary is offered by ``CAUSE_KINDS``.  ``kind``
+    deliberately remains an open string: a later analytical term is data, not
+    a Brain migration or a new authority mechanism.
+    """
+    if causes is None:
+        return []
+    if not isinstance(causes, list):
+        raise ValueError("causes must be a list")
+    out = []
+    for i, cause in enumerate(causes):
+        if not isinstance(cause, dict):
+            raise ValueError(f"causes[{i}] must be an object")
+        kind = cause.get("kind")
+        certainty = cause.get("certainty")
+        evidence = cause.get("evidence")
+        if not isinstance(kind, str) or not kind.strip():
+            raise ValueError(f"causes[{i}].kind must be a non-empty string")
+        if certainty not in CAUSE_CERTAINTIES:
+            raise ValueError(f"causes[{i}].certainty is finding or hypothesis")
+        if not isinstance(evidence, str) or not evidence.strip():
+            raise ValueError(f"causes[{i}].evidence must name a record")
+        out.append({"kind": kind.strip(), "certainty": certainty,
+                    "recorded_by": recorded_by, "evidence": evidence.strip()})
+    return out
+
+
+def terminal_causes(failure, *, evidence: str) -> list[dict]:
+    """Causes Mentis can establish from a recorded failed terminal.
+
+    This is intentionally narrow.  It never guesses that a model, context, or
+    workflow caused a failure.  Runtime-originated failures and host/process
+    failures are the two observations the terminal itself can establish.
+    """
+    d = (failure or {}).get("detail") or {}
+    ev = d.get("runtime_evidence") or {}
+    kind = str(ev.get("error_kind") or "").lower()
+    terminal = str(d.get("terminal") or "").lower()
+    classified = failure_class(failure)
+    cause = None
+    if (d.get("terminated_by") or kind == "server_restart"
+            or terminal == "interrupted"):
+        cause = "environment"
+    elif classified in ("quota", "permission", "capability_missing"):
+        cause = "runtime"
+    elif classified == "infrastructure":
+        cause = ("runtime" if (kind in ("backend_exited", "backend_unavailable")
+                               or "timeout" in kind
+                               or terminal == "stopped_at_deadline")
+                 else "environment")
+    return ([{"kind": cause, "certainty": "finding", "recorded_by": "mentis",
+              "evidence": evidence}] if cause else [])
+
+
+def causes_on(act) -> list[dict]:
+    """Cause records carried by an act, plus narrow legacy terminal inference."""
+    d = (act or {}).get("detail") or {}
+    found = []
+    for cause in d.get("causes") or ():
+        if (isinstance(cause, dict) and isinstance(cause.get("kind"), str)
+                and cause.get("certainty") in CAUSE_CERTAINTIES
+                and isinstance(cause.get("recorded_by"), str)
+                and isinstance(cause.get("evidence"), str)):
+            found.append({k: cause[k] for k in
+                          ("kind", "certainty", "recorded_by", "evidence")})
+    if (act or {}).get("act") == "delivery-failed":
+        for derived in terminal_causes(act, evidence=act["id"]):
+            if not any(all(cause.get(k) == derived[k] for k in
+                           ("kind", "certainty", "recorded_by")) for cause in found):
+                found.append(derived)
+    unique = []
+    for cause in found:
+        if cause not in unique:
+            unique.append(cause)
+    return unique
 
 
 def per_execution(cv, *, expectation=None) -> list[dict]:
@@ -313,7 +398,8 @@ def _attempts(acts, positions, requests, verdicts) -> list[dict]:
                "runtime": a.get("runtime"), "model": d.get("effective_model"),
                "effort": d.get("selected_effort") or d.get("requested_effort"),
                "requirements": requirement_profile(requests.get(request), a),
-               "level": None, "failure_class": None, "evidence": [],
+               "level": None, "failure_class": None, "evidence": [], "causes": [],
+               "outcome_unclaimed": None,
                "reconciled_by": [], "before_start": False}
         attempts.append(row)
         by_start[a["id"]] = row
@@ -355,7 +441,8 @@ def _attempts(acts, positions, requests, verdicts) -> list[dict]:
                    "runtime": a.get("runtime") or (d.get("requested") or {}).get("runtime"),
                    "model": None, "effort": None,
                    "requirements": requirement_profile(requests.get(request)),
-                   "level": None, "failure_class": None, "evidence": [],
+                   "level": None, "failure_class": None, "evidence": [], "causes": [],
+                   "outcome_unclaimed": None,
                    "reconciled_by": [], "before_start": True}
             attempts.append(row)
         # Older met acts sometimes name only the request. They can describe
@@ -395,9 +482,12 @@ def _attempts(acts, positions, requests, verdicts) -> list[dict]:
         row["evidence"] = [a["id"] for a in own]
         levels = set()
         latest_review, latest_owner = None, None
-        failures, stopped = [], False
+        failures, ended, stopped = [], [], False
         for a in own:
             name, d = a["act"], a.get("detail") or {}
+            for cause in causes_on(a):
+                if cause not in row["causes"]:
+                    row["causes"].append(cause)
             if name == "outcome-claimed":
                 levels.add("claimed")
             elif name == "expectation-met":
@@ -410,6 +500,9 @@ def _attempts(acts, positions, requests, verdicts) -> list[dict]:
                 latest_owner = d.get("verdict")
             elif name == "delivery-failed":
                 failures.append(a)
+                ended.append(a)
+            elif name in ("result-returned", "result-recovered"):
+                ended.append(a)
             elif name == "execution-stop-asked":
                 stopped = True
         if latest_review == "pass":
@@ -420,12 +513,22 @@ def _attempts(acts, positions, requests, verdicts) -> list[dict]:
         row["review_verdict"] = latest_review
         row["owner_verdict"] = latest_owner
         row["facts"] = sorted(levels, key=LEVELS.index)
+        no_claim = (not row["before_start"] and bool(ended)
+                    and not levels.intersection(("claimed", "recorded", "verified")))
+        if no_claim:
+            unclaimed = (ended[-1].get("detail") or {}).get("outcome_unclaimed")
+            row["outcome_unclaimed"] = (unclaimed if isinstance(unclaimed, dict)
+                                         else {"kind": "missing"})
+            if row["level"] is None:
+                row["level"] = "no_claim"
         if latest_owner == "rejected" or (latest_owner is None and latest_review == "block"):
             row["failure_class"] = "substantive"
         elif stopped:
             row["failure_class"] = "cancelled"
         elif failures:
             row["failure_class"] = failure_class(failures[-1])
+        elif no_claim and row["level"] == "no_claim":
+            row["failure_class"] = "no_claim"
     attempts.sort(key=lambda r: positions[r["started"] or r["evidence"][0]])
     return attempts
 

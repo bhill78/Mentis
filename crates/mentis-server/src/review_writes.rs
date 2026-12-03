@@ -376,6 +376,10 @@ pub(crate) fn record_verdict(
         Py::str(&commit)
     };
     let actor = grant.participant.as_deref().unwrap_or_default();
+    let causes = match mentis_ops::evidence::validated_causes(args.get("causes"), actor) {
+        Ok(causes) => causes,
+        Err(why) => return Ok(plain_refusal(why)),
+    };
     let run = (&grant.execution, &grant.runtime);
     let because: String = summary.chars().take(400).collect();
     // Work reviewed by this request.  Read before appending, then forget the record memo before
@@ -426,6 +430,7 @@ pub(crate) fn record_verdict(
             ("lacks", Py::List(lacks.iter().map(Py::str).collect())),
             ("summary", Py::str(&summary)),
             ("runtime", Py::opt_str(grant.runtime.as_deref())),
+            ("causes", causes),
         ]),
     )?;
     if !targets.is_empty() {

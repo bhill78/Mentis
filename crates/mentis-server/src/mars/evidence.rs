@@ -533,6 +533,10 @@ impl EndIdentity {
             why.push_str("; ");
             why.push_str(words);
         }
+        let causes = mentis_ops::evidence::terminal_causes(Some(&why), &detail, &self.start);
+        if !causes.is_empty() {
+            detail.set("causes", Py::List(causes));
+        }
 
         Ok(ActRecord {
             id: boundary.id,
@@ -2331,6 +2335,13 @@ mod tests {
             evidence.get("resets_at"),
             Some(&Py::Float(120.0)),
             "resets_at is the absolute time Python's `_resets_at` computes"
+        );
+        let causes = get(detail, "causes").and_then(Py::as_list).unwrap();
+        assert_eq!(causes.len(), 1);
+        assert_eq!(causes[0].get("kind").and_then(Py::as_str), Some("runtime"));
+        assert_eq!(
+            causes[0].get("recorded_by").and_then(Py::as_str),
+            Some("mentis")
         );
 
         let quiet = identity
