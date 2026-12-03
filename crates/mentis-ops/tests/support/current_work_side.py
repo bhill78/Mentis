@@ -121,6 +121,14 @@ class Work:
                            conversation=self._cid(exp), caused_by=exp,
                            about=[self.rng.choice([self.doer, self.other, self.owner])])
 
+    def coordinated(self):
+        """The owner names who coordinates a piece of work (`coordination-assigned`)."""
+        exp = self._pick(self.requests)
+        who = self.rng.choice([self.doer, self.other, self.owner])
+        self.cv.record_act(actor=self.owner, act="coordination-assigned",
+                           conversation=self._cid(exp), caused_by=exp, about=[who],
+                           detail={"coordinator": who})
+
     def awaited(self):
         a, b = self._pick(self.requests), self._pick(self.requests)
         if a != b:

@@ -6203,6 +6203,8 @@ class Conversations:
                 because=f"interrupted: {why}",
                 detail={"terminal": "interrupted", "observed_end": False,
                         "result": None, "evidence": dict(evidence or {}),
+                        "causes": [{"kind": "environment", "certainty": "finding",
+                                    "recorded_by": "mentis", "evidence": start["id"]}],
                         "not_established": [
                             "what the run had done when it stopped: only "
                             "what it posted, returned or committed before "

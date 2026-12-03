@@ -605,6 +605,8 @@ mod tests {
             workflow_line: None,
             quota_holds: Vec::new(),
             auth_holds: Vec::new(),
+            capacity_policy: None,
+            evidence: None,
             authority: Py::Dict(Vec::new()),
             projection: Py::Dict(Vec::new()),
         }

@@ -1,4 +1,4 @@
-"""O7: the approved background behaviour is bounded (AGENTS.md "Background work").
+"""O7: the approved background behaviour is bounded (docs/background-work.md).
 
 The capacity/catalogue keeper only asks MARS while dispatches are recent and ends with the
 service (`tests/test_execution_continuity.py` proves the activity bound); the bridge outbox

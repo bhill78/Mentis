@@ -48,6 +48,22 @@ function activityFields(kinds: KindRow[]): Map<string, string[]> {
   return out
 }
 
+/** At most this many characters stand for one step that has no short key. */
+const STEP_LEAD = 24
+
+/** A step's short name: its recorded `key` ("plan", "review"), else the
+ *  first words of what it says, cut at a word. Never the whole instruction:
+ *  the row summarises the steps, the Workflow itself holds them. */
+export function stepName(r: Record<string, unknown>): string {
+  const key = text(r.key)
+  if (key) return key
+  const what = text(r.what).replace(/\s+/g, ' ')
+  if (what.length <= STEP_LEAD) return what
+  const cut = what.slice(0, STEP_LEAD + 1)
+  const at = cut.lastIndexOf(' ')
+  return (at > 8 ? cut.slice(0, at) : what.slice(0, STEP_LEAD)).replace(/[\s,.;:]+$/, '') + '…'
+}
+
 function stepsOf(detail: EntryDetail | null, fields: string[]): string[] {
   const out: string[] = []
   for (const field of fields) {
@@ -55,12 +71,16 @@ function stepsOf(detail: EntryDetail | null, fields: string[]): string[] {
     if (!Array.isArray(rows)) continue
     for (const row of rows) {
       if (!row || typeof row !== 'object') continue
-      const r = row as Record<string, unknown>
-      const said = text(r.what) || text(r.key)
+      const said = stepName(row as Record<string, unknown>)
       if (said) out.push(said)
     }
   }
   return out
+}
+
+/** The one line a row shows for its steps. */
+export function stepSummary(steps: string[] | undefined): string {
+  return steps?.length ? steps.join(' · ') : 'No steps recorded.'
 }
 
 export function workflowRows(
@@ -78,6 +98,11 @@ export function workflowRows(
       steps: stepsOf(details[r.entry] ?? null, fields.get(r.kind) ?? []),
       kind: r.kind,
     }))
+}
+
+/** The standing rows of one Workflow Kind. */
+export function workflowsPath(kind: string): string {
+  return '/fluid/api/governed?state=standing&limit=200&kind=' + encodeURIComponent(kind)
 }
 
 function defaultContextPath(conversation: Id | null, participant: Id | null, persona: Id | null): string {
@@ -107,12 +132,14 @@ export default function WorkflowSelector({ use, conversation, participant, perso
 
   useEffect(() => {
     let live = true
-    void Promise.all([
-      getJson<{ kinds: KindRow[] }>('/fluid/api/governance/authoring'),
-      getJson<{ groups: Record<string, GovernedRow[]> }>('/fluid/api/governed?state=standing&limit=200'),
-    ]).then(async ([authoring, governed]) => {
+    void getJson<{ kinds: KindRow[] }>('/fluid/api/governance/authoring').then(async (authoring) => {
       const declared = activityFields(authoring.kinds)
-      const candidates = (governed.groups.standing ?? []).filter((r) => declared.has(r.kind) && r.governs !== false)
+      /* One read per declared Workflow Kind, so other standing material can
+         never crowd Workflows out of the page. */
+      const pages = await Promise.all([...declared.keys()].map((kind) =>
+        getJson<{ groups: Record<string, GovernedRow[]> }>(workflowsPath(kind))))
+      const candidates = pages.flatMap((p) => p.groups?.standing ?? [])
+        .filter((r) => declared.has(r.kind) && r.governs !== false)
       const detailRows = await Promise.all(candidates.map(async (r) => {
         try { return [r.entry, await getJson<EntryDetail>('/api/entries/' + encodeURIComponent(r.entry))] as const }
         catch { return [r.entry, null] as const }
@@ -154,7 +181,12 @@ export default function WorkflowSelector({ use, conversation, participant, perso
     const choices = [...(root.current?.querySelectorAll<HTMLButtonElement>('[data-workflow-choice]') ?? [])]
     const at = choices.indexOf(document.activeElement as HTMLButtonElement)
     if (e.key === 'Enter' && document.activeElement === field) {
-      if (choices[0]) { e.preventDefault(); choices[0].click() }
+      /* Nothing typed: Enter keeps what is chosen (opening the chip to
+         inspect it and pressing Enter must not reset it). Typed: the first
+         match. */
+      const current = !field?.value.trim() ? choices.find((c) => c.getAttribute('aria-pressed') === 'true') : undefined
+      const pick = current ?? choices[0]
+      if (pick) { e.preventDefault(); pick.click() }
       return
     }
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
@@ -188,7 +220,7 @@ export default function WorkflowSelector({ use, conversation, participant, perso
         </>}
         {shown.map((r) => {
           const on = mode === 'explicit' && selected === r.entry
-          const stepWords = r.steps?.length ? r.steps.join(' · ') : 'No steps recorded.'
+          const stepWords = stepSummary(r.steps)
           return <li key={r.entry}>
             <button data-workflow-choice={r.entry} data-workflow={r.entry} className={on ? 'on' : ''}
               aria-pressed={on} onClick={() => choose(r)}>

@@ -12,7 +12,7 @@ use mentis_record::{Brain, BrainOpener, ReadClass, RecordReader};
 use mentis_server::work_items::KeptItems;
 use serde_json::Value as Json;
 
-const TRANSITIONS: [&str; 30] = [
+const TRANSITIONS: [&str; 31] = [
     "request",
     "reply",
     "run_started",
@@ -27,6 +27,7 @@ const TRANSITIONS: [&str; 30] = [
     "delegated",
     "delegated_back",
     "reassigned",
+    "coordinated",
     "awaited",
     "decision",
     "answered",
@@ -113,13 +114,14 @@ fn kept_model(
 /// `work_overview` at the door from the kept model, beside Python's `Surface.work_overview`,
 /// Brain-wide and for every Conversation with work, at two limits. A scope holding an item with a
 /// run no end names forwards (Python words it by what its server observes of runs); no other
-/// forwards. Returns (whether an owner-replied item was shown, how many answers were compared).
+/// forwards. Returns (whether an owner-replied item was shown, how many answers were compared,
+/// whether an item with a recorded coordinator was shown).
 fn op_is_pythons(
     dir: &std::path::Path,
     kept: &CurrentWork,
     runtime: Option<&std::path::Path>,
     why: &str,
-) -> (bool, usize) {
+) -> (bool, usize, bool) {
     use mentis_server::worker_reads::Read;
     let said: serde_json::Map<String, Json> =
         {
@@ -134,6 +136,7 @@ fn op_is_pythons(
     assert!(said.len() > 2, "{why}: Conversations to ask about");
     let brain = Brain::open(dir).unwrap();
     let mut replied = false;
+    let mut coordinated = false;
     let mut compared = 0;
     for (key, python) in said {
         let (cid_of, _) = key.split_once('|').unwrap();
@@ -167,6 +170,7 @@ fn op_is_pythons(
         }
         compared += 1;
         replied |= python.as_str().unwrap().contains("\"owner_replied\"");
+        coordinated |= python.as_str().unwrap().contains("\"coordinator\"");
         let (cid, limit) = key.split_once('|').unwrap();
         let mut args = serde_json::Map::new();
         if !cid.is_empty() {
@@ -184,7 +188,7 @@ fn op_is_pythons(
             _ => panic!("{why}: {key}: forwarded"),
         }
     }
-    (replied, compared)
+    (replied, compared, coordinated)
 }
 
 /// `availability_checked_at` says when the answer was made: the same field, either side.
@@ -255,7 +259,8 @@ fn api_work_is_pythons(
     (compared, with_results, with_records)
 }
 
-fn run(seed: u64, observed: bool) {
+/// Returns whether an item with a recorded coordinator was compared.
+fn run(seed: u64, observed: bool) -> bool {
     let dir = support::changed_seed(
         env!("CARGO_TARGET_TMPDIR").as_ref(),
         &format!("kept-work-{seed}-{observed}"),
@@ -286,6 +291,7 @@ fn run(seed: u64, observed: bool) {
     let mut done = Vec::new();
     let mut answered = 0;
     let mut saw_replied = false;
+    let mut saw_coordinator = false;
     let (mut work_answers, mut work_results, mut work_records) = (0, 0, 0);
     for (n, name) in order(seed, 20).into_iter().enumerate() {
         if side(&["step", &brain_dir, &state, &seed_text, name]).trim() != "true" {
@@ -311,18 +317,21 @@ fn run(seed: u64, observed: bool) {
         });
         assert!(differ.is_empty(), "step {n} {name}: {differ:?}");
         if n % 3 == 0 {
-            let (replied, n) = op_is_pythons(&dir, &kept, runtime, &format!("step {n} {name}"));
+            let (replied, n, coordinated) =
+                op_is_pythons(&dir, &kept, runtime, &format!("step {n} {name}"));
             answered += n;
             saw_replied |= replied;
+            saw_coordinator |= coordinated;
             let (w, r, c) = api_work_is_pythons(&dir, &kept, runtime, &format!("step {n}"));
             work_answers += w;
             work_results += r;
             work_records += c;
         }
     }
-    let (replied, last) = op_is_pythons(&dir, &kept, runtime, "last");
+    let (replied, last, coordinated) = op_is_pythons(&dir, &kept, runtime, "last");
     answered += last;
     saw_replied |= replied;
+    saw_coordinator |= coordinated;
     let (w, r, c) = api_work_is_pythons(&dir, &kept, runtime, "last");
     work_answers += w;
     work_results += r;
@@ -372,11 +381,13 @@ fn run(seed: u64, observed: bool) {
         }
     }
     assert!(compared > 3);
+    saw_coordinator
 }
 
 #[test]
 fn kept_items_are_a_fresh_build_after_every_transition_and_pythons() {
-    run(6, false);
+    // Seed 6 shows an item with a recorded coordinator (`coordinated`), compared with Python's.
+    assert!(run(6, false), "an item with a recorded coordinator was compared");
 }
 
 #[test]

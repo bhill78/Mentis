@@ -196,7 +196,7 @@ def test_a_magnet_scoped_grant_is_never_mirrored_to_the_rust_front(magnet):
     """What this execution may read is decided per target, in Python, at the
     door. The front's moved reads (`resolve`, `history`, `find`) would answer
     one from the ordinary worker set, so the front must hold nothing of this
-    grant and forward it (AGENTS.md: a grant Rust doesn't hold is forwarded)."""
+    grant and forward it (docs/rust/README.md: a grant Rust doesn't hold is forwarded)."""
     from mentis.mirror import mirrored
     ordinary = {"corpus": "c", "scope": "organising", "operations": ["respond"]}
     assert mirrored(ordinary) is not None

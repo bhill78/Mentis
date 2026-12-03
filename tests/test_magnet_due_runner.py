@@ -1,9 +1,8 @@
 """THE BOUND OF THE SCHEDULED-COLLECTION PASS (`mentis.magnet.due`, Part D2/D1).
 
-AGENTS.md asks a new background mechanism for an owner decision, a stated bound and a test of
-that bound. The decision is owner request #802 (`ent-d8b83ce78ac2`) and its correction
-(`ent-8a4357b5f7fc`); the bound is stated in `mentis/magnet/due.py`'s docstring and in AGENTS.md
-under "Background work"; this file is the test of it. Every limit is checked by its named
+Its basis is owner request #802 (`ent-d8b83ce78ac2`) and its correction
+(`ent-8a4357b5f7fc`); the bound is stated in `mentis/magnet/due.py`'s docstring and in
+`docs/background-work.md`; this file is the test of it. Every limit is checked by its named
 constant, so raising one here does not weaken the test.
 
 What is NOT tested here, and cannot be from Python: the processor that reads a Magnet's sources

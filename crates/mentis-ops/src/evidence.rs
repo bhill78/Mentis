@@ -20,15 +20,16 @@ use crate::{Budget, OpError, ReadAnswer, ReadOp, ReadRequest};
 pub const RESULT_VERDICT: &str = "result-verdict";
 pub const REVIEW_VERDICT: &str = "review-verdict";
 
-pub const LEVELS: [&str; 5] = [
+pub const LEVELS: [&str; 6] = [
     "claimed",
     "recorded",
     "verified",
     "owner_accepted",
     "owner_rejected",
+    "no_claim",
 ];
 
-pub const FAILURE_CLASSES: [&str; 8] = [
+pub const FAILURE_CLASSES: [&str; 9] = [
     "substantive",
     "infrastructure",
     "quota",
@@ -36,17 +37,26 @@ pub const FAILURE_CLASSES: [&str; 8] = [
     "cancelled",
     "interrupted",
     "capability_missing",
+    "no_claim",
     "unclassified",
 ];
 
-pub const ALL_LEVELS: [&str; 6] = [
+pub const ALL_LEVELS: [&str; 7] = [
     "claimed",
     "recorded",
     "verified",
     "owner_accepted",
     "owner_rejected",
+    "no_claim",
     "none",
 ];
+
+pub const CAUSE_KINDS: [&str; 10] = [
+    "model_suitability", "runtime", "tooling", "context", "workflow",
+    "coordination", "environment", "requirements", "verification", "unknown",
+];
+
+pub const CAUSE_CERTAINTIES: [&str; 2] = ["finding", "hypothesis"];
 
 pub const ACTS_FILTER: [&str; 10] = [
     "expectation-recorded",
@@ -107,7 +117,22 @@ pub const SQL_ENTRY_BODY_BY_ID: &str = "SELECT body FROM entry WHERE id = ?1 AND
 pub const SQL_VERDICTS_BY_CAUSED_BY: &str = "SELECT seq, id, at, actor, act, conversation, turn, execution, runtime, because, caused_by, about, detail \
     FROM operational WHERE caused_by = ?1 AND act = 'review-verdict' ORDER BY seq";
 
+/// A page of the unscoped report (`report`): one kind of dispatch act, newest first below a
+/// `seq`, by the act index (`idx_operational_act`, act then seq). Mirrors `cv.history(act=...,
+/// before_seq=..., newest_first=True, limit=...)`.
+pub const SQL_PAGE_STARTS: &str = "SELECT seq, id, at, actor, act, conversation, turn, execution, runtime, because, caused_by, about, detail \
+    FROM operational WHERE act = 'execution-started' AND seq < ?1 ORDER BY seq DESC LIMIT ?2";
+pub const SQL_PAGE_FAILURES: &str = "SELECT seq, id, at, actor, act, conversation, turn, execution, runtime, because, caused_by, about, detail \
+    FROM operational WHERE act = 'delivery-failed' AND seq < ?1 ORDER BY seq DESC LIMIT ?2";
+
+/// The newest run starts, by the act index: what `comparable` looks at.
+pub const SQL_NEWEST_STARTS: &str = "SELECT seq, id, at, actor, act, conversation, turn, execution, runtime, because, caused_by, about, detail \
+    FROM operational WHERE act = 'execution-started' ORDER BY seq DESC LIMIT ?1";
+
 pub const STATEMENTS: &[&str] = &[
+    SQL_NEWEST_STARTS,
+    SQL_PAGE_STARTS,
+    SQL_PAGE_FAILURES,
     SQL_WHOLE_ACTS,
     SQL_ACT_BY_ID,
     SQL_STARTS_BY_CAUSED_BY,
@@ -382,11 +407,116 @@ pub fn failure_class(because: Option<&str>, detail: Option<&Py>) -> &'static str
                 "cancelled" => "cancelled",
                 "interrupted" => "interrupted",
                 "capability_missing" => "capability_missing",
+                "no_claim" => "no_claim",
                 _ => "unclassified",
             };
         }
 
     "unclassified"
+}
+
+pub fn validated_causes(causes: Option<&Py>, recorded_by: &str) -> Result<Py, String> {
+    let Some(causes) = causes else {
+        return Ok(Py::List(Vec::new()));
+    };
+    let Py::List(items) = causes else {
+        return Err("causes must be a list".into());
+    };
+    let mut out = Vec::new();
+    for (i, cause) in items.iter().enumerate() {
+        let Py::Dict(_) = cause else {
+            return Err(format!("causes[{i}] must be an object"));
+        };
+        let kind = cause.get("kind").and_then(Py::as_str).map(str::trim).unwrap_or("");
+        if kind.is_empty() {
+            return Err(format!("causes[{i}].kind must be a non-empty string"));
+        }
+        let certainty = cause.get("certainty").and_then(Py::as_str).unwrap_or("");
+        if !CAUSE_CERTAINTIES.contains(&certainty) {
+            return Err(format!("causes[{i}].certainty is finding or hypothesis"));
+        }
+        let evidence = cause.get("evidence").and_then(Py::as_str).map(str::trim).unwrap_or("");
+        if evidence.is_empty() {
+            return Err(format!("causes[{i}].evidence must name a record"));
+        }
+        out.push(pyjson::dict([
+            ("kind", Py::str(kind)),
+            ("certainty", Py::str(certainty)),
+            ("recorded_by", Py::str(recorded_by)),
+            ("evidence", Py::str(evidence)),
+        ]));
+    }
+    Ok(Py::List(out))
+}
+
+pub fn terminal_causes(because: Option<&str>, detail: &Py, evidence: &str) -> Vec<Py> {
+    let ev = detail.get("runtime_evidence");
+    let kind = ev
+        .and_then(|e| e.get("error_kind"))
+        .and_then(Py::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let terminal = detail
+        .get("terminal")
+        .and_then(Py::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let classified = failure_class(because, Some(detail));
+    let cause = if detail.get("terminated_by").is_some_and(Py::truthy)
+        || kind == "server_restart"
+        || terminal == "interrupted"
+    {
+        Some("environment")
+    } else if matches!(classified, "quota" | "permission" | "capability_missing") {
+        Some("runtime")
+    } else if classified == "infrastructure" {
+        Some(if matches!(kind.as_str(), "backend_exited" | "backend_unavailable")
+            || kind.contains("timeout")
+            || terminal == "stopped_at_deadline"
+        {
+            "runtime"
+        } else {
+            "environment"
+        })
+    } else {
+        None
+    };
+    cause.into_iter().map(|kind| pyjson::dict([
+        ("kind", Py::str(kind)),
+        ("certainty", Py::str("finding")),
+        ("recorded_by", Py::str("mentis")),
+        ("evidence", Py::str(evidence)),
+    ])).collect()
+}
+
+fn causes_on(act: &OpAct) -> Vec<Py> {
+    let mut found = Vec::new();
+    if let Some(Py::List(causes)) = act.detail.get("causes") {
+        for cause in causes {
+            let valid = matches!(cause, Py::Dict(_))
+                && cause.get("kind").and_then(Py::as_str).is_some()
+                && cause.get("certainty").and_then(Py::as_str)
+                    .is_some_and(|v| CAUSE_CERTAINTIES.contains(&v))
+                && cause.get("recorded_by").and_then(Py::as_str).is_some()
+                && cause.get("evidence").and_then(Py::as_str).is_some();
+            if valid && !found.contains(cause) {
+                found.push(cause.clone());
+            }
+        }
+    }
+    if act.act == "delivery-failed" {
+        for cause in terminal_causes(act.because.as_deref(), &act.detail, &act.id) {
+            let same_attribution = found.iter().any(|held| {
+                ["kind", "certainty", "recorded_by"]
+                    .iter()
+                    .all(|key| held.get(key) == cause.get(key))
+            });
+            if !same_attribution {
+                found.push(cause);
+            }
+        }
+    }
+    found
 }
 
 fn first_line(text: &str) -> Option<String> {
@@ -754,6 +884,8 @@ pub struct AttemptRow {
     pub level: Option<String>,
     pub failure_class: Option<String>,
     pub evidence: Vec<String>,
+    pub causes: Vec<Py>,
+    pub outcome_unclaimed: Option<Py>,
     pub reconciled_by: Vec<String>,
     pub before_start: bool,
     pub review_verdict: Option<String>,
@@ -802,6 +934,8 @@ fn _attempts(
             level: None,
             failure_class: None,
             evidence: Vec::new(),
+            causes: Vec::new(),
+            outcome_unclaimed: None,
             reconciled_by: Vec::new(),
             before_start: false,
             review_verdict: None,
@@ -891,6 +1025,8 @@ fn _attempts(
                 level: None,
                 failure_class: None,
                 evidence: Vec::new(),
+                causes: Vec::new(),
+                outcome_unclaimed: None,
                 reconciled_by: Vec::new(),
                 before_start: true,
                 review_verdict: None,
@@ -970,6 +1106,7 @@ fn _attempts(
         let mut latest_review: Option<String> = None;
         let mut latest_owner: Option<String> = None;
         let mut failures: Vec<&OpAct> = Vec::new();
+        let mut ended: Vec<&OpAct> = Vec::new();
         let mut stopped = false;
 
         for id in &own_ids {
@@ -977,6 +1114,11 @@ fn _attempts(
                 continue;
             };
             let d = &a.detail;
+            for cause in causes_on(a) {
+                if !attempt.causes.contains(&cause) {
+                    attempt.causes.push(cause);
+                }
+            }
             match a.act.as_str() {
                 "outcome-claimed" => {
                     levels.insert("claimed");
@@ -995,6 +1137,10 @@ fn _attempts(
                 }
                 "delivery-failed" => {
                     failures.push(*a);
+                    ended.push(*a);
+                }
+                "result-returned" | "result-recovered" => {
+                    ended.push(*a);
                 }
                 "execution-stop-asked" => {
                     stopped = true;
@@ -1027,6 +1173,21 @@ fn _attempts(
         }
         attempt.facts = facts_list;
 
+        let no_claim = !attempt.before_start
+            && !ended.is_empty()
+            && !levels.iter().any(|level| matches!(*level, "claimed" | "recorded" | "verified"));
+        if no_claim {
+            let unclaimed = ended.last()
+                .and_then(|a| a.detail.get("outcome_unclaimed"))
+                .cloned()
+                .filter(|v| matches!(v, Py::Dict(_)))
+                .unwrap_or_else(|| pyjson::dict([("kind", Py::str("missing"))]));
+            attempt.outcome_unclaimed = Some(unclaimed);
+            if attempt.level.is_none() {
+                attempt.level = Some("no_claim".to_owned());
+            }
+        }
+
         if latest_owner.as_deref() == Some("rejected")
             || (latest_owner.is_none() && latest_review.as_deref() == Some("block"))
         {
@@ -1036,6 +1197,8 @@ fn _attempts(
         } else if let Some(last_fail) = failures.last() {
             let fc = failure_class(last_fail.because.as_deref(), Some(&last_fail.detail));
             attempt.failure_class = Some(fc.to_owned());
+        } else if no_claim && attempt.level.as_deref() == Some("no_claim") {
+            attempt.failure_class = Some("no_claim".to_owned());
         }
     }
 
@@ -1351,13 +1514,25 @@ fn _scoped_reads(
                 }
     }
 
+    // THE VERDICTS GO WITH THE ACTS: `_attempts` reads each fact's act from the acts it is handed
+    // (Python's rows hold the act itself), and a review verdict is inert in every other pass there.
+    for v in &verdicts {
+        got.entry(v.id.clone()).or_insert_with(|| v.clone());
+    }
     let mut sorted_acts: Vec<OpAct> = got.into_values().collect();
     sorted_acts.sort_by_key(|a| a.seq);
 
-    let mut positions = HashMap::with_capacity(sorted_acts.len() + verdicts.len());
+    // THE RECORD'S OWN WRITE ORDER FOR EVERY ID THE ANSWER COMPARES, verdicts included, as
+    // Python's `cv._write_order(ids)` gives it. Without the verdicts here and among the acts,
+    // `_attempts` passed every review verdict over: a scoped answer never counted an independent
+    // review (verified) or a review block (D4's substantive failure), where the whole-record
+    // answer and Python's did (evidsel, 2026-12-03).
+    let mut positions = HashMap::with_capacity(sorted_acts.len());
     let mut requests = HashMap::new();
-    for (i, a) in sorted_acts.iter().enumerate() {
-        positions.insert(a.id.clone(), i);
+    for a in &sorted_acts {
+        positions.insert(a.id.clone(), usize::try_from(a.seq).unwrap_or(0));
+    }
+    for a in &sorted_acts {
         if a.act == "expectation-recorded" {
             requests.insert(a.id.clone(), a.clone());
         }
@@ -1420,6 +1595,7 @@ struct ModelGroupCounts {
     levels_verified: u64,
     levels_owner_accepted: u64,
     levels_owner_rejected: u64,
+    levels_no_claim: u64,
     levels_none: u64,
     failures_substantive: u64,
     failures_infrastructure: u64,
@@ -1428,6 +1604,7 @@ struct ModelGroupCounts {
     failures_cancelled: u64,
     failures_interrupted: u64,
     failures_capability_missing: u64,
+    failures_no_claim: u64,
     failures_unclassified: u64,
 }
 
@@ -1455,6 +1632,7 @@ impl ModelGroupCounts {
                     ("verified", Py::int(self.levels_verified)),
                     ("owner_accepted", Py::int(self.levels_owner_accepted)),
                     ("owner_rejected", Py::int(self.levels_owner_rejected)),
+                    ("no_claim", Py::int(self.levels_no_claim)),
                     ("none", Py::int(self.levels_none)),
                 ]),
             ),
@@ -1468,6 +1646,7 @@ impl ModelGroupCounts {
                     ("cancelled", Py::int(self.failures_cancelled)),
                     ("interrupted", Py::int(self.failures_interrupted)),
                     ("capability_missing", Py::int(self.failures_capability_missing)),
+                    ("no_claim", Py::int(self.failures_no_claim)),
                     ("unclassified", Py::int(self.failures_unclassified)),
                 ]),
             ),
@@ -1475,13 +1654,272 @@ impl ModelGroupCounts {
     }
 }
 
+/// How many dispatch acts one page of the unscoped report reads, by default and at most
+/// (`mentis.evidence.PAGE_DEFAULT`, `PAGE_MOST`).
+pub const PAGE_DEFAULT: u32 = 25;
+pub const PAGE_MOST: u32 = 100;
+
+/// The report's paging and scope words as every door reads them (`mentis.evidence.asked`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Paging {
+    pub limit: Option<u32>,
+    pub cursor: Option<i64>,
+    pub since: Option<f64>,
+    pub until: Option<f64>,
+    pub requires: Option<Vec<String>>,
+}
+
+fn digits(text: &str, point: bool) -> bool {
+    let (head, tail) = match text.split_once('.') {
+        Some((head, tail)) if point => (head, Some(tail)),
+        _ => (text, None),
+    };
+    let all = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+    all(head) && tail.is_none_or(all)
+}
+
+/// `asked`: a `limit` of 1..PAGE_MOST, a `cursor` this report gave, `since`/`until` in seconds
+/// since the epoch (digits, one optional point), `requires` as comma-separated capabilities. The
+/// refusal is in Python's words.
+pub fn asked(
+    limit: Option<&str>,
+    cursor: Option<&str>,
+    since: Option<&str>,
+    until: Option<&str>,
+    requires: Option<&str>,
+) -> Result<Paging, String> {
+    let mut got = Paging::default();
+    if let Some(limit) = limit {
+        match limit.parse::<u64>() {
+            Ok(n) if digits(limit, false) && (1..=u64::from(PAGE_MOST)).contains(&n) => {
+                got.limit = Some(n as u32);
+            }
+            _ => return Err(format!("limit is a whole number from 1 to {PAGE_MOST}")),
+        }
+    }
+    if let Some(cursor) = cursor {
+        match cursor.parse::<i64>() {
+            Ok(n) if digits(cursor, false) => got.cursor = Some(n),
+            _ => return Err("cursor is not one this report gave".into()),
+        }
+    }
+    for (name, value, slot) in [("since", since, &mut got.since), ("until", until, &mut got.until)] {
+        if let Some(value) = value {
+            if !digits(value, true) {
+                return Err(format!("{name} is seconds since the epoch"));
+            }
+            *slot = Some(value.parse::<f64>().map_err(|_| format!("{name} is seconds since the epoch"))?);
+        }
+    }
+    if let Some(requires) = requires {
+        let set: BTreeSet<String> = requires
+            .split(',')
+            .map(|r| r.trim_matches(isspace))
+            .filter(|r| !r.is_empty())
+            .map(str::to_owned)
+            .collect();
+        got.requires = Some(set.into_iter().collect());
+    }
+    Ok(got)
+}
+
+/// What a page read: `{"limit", "read", "more"}`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageAccount {
+    pub limit: u32,
+    pub read: usize,
+    pub more: Option<String>,
+}
+
+/// `_page`: one page of attempts, newest dispatch acts first, and its account. At most `limit`
+/// acts of each dispatch kind are read below `cursor` by the act index, so a page reads the same
+/// few rows however long the record is; each act's request is answered by the scoped
+/// `per_execution`, keeping only the attempts whose own start (or before-start failure) is on
+/// this page, so paging through counts every attempt exactly once.
+pub fn page(
+    scope: &mut dyn ReadScope,
+    paging: &Paging,
+) -> Result<(Vec<AttemptRow>, PageAccount), OpError> {
+    let n = paging.limit.unwrap_or(PAGE_DEFAULT);
+    let below = paging.cursor.unwrap_or(i64::MAX);
+    let take = i64::from(n) + 1;
+    let mut found = query_acts(scope, SQL_PAGE_STARTS, &[Param::Integer(below), Param::Integer(take)])?;
+    found.extend(query_acts(scope, SQL_PAGE_FAILURES, &[Param::Integer(below), Param::Integer(take)])?);
+    found.sort_by_key(|a| std::cmp::Reverse(a.seq));
+    let mut more = found.len() > n as usize;
+    found.truncate(n as usize);
+    let mut read = Vec::new();
+    for a in &found {
+        if paging.since.is_some_and(|since| a.at < since) {
+            more = false;
+            break;
+        }
+        read.push(a);
+    }
+    let mut known: HashMap<String, bool> = HashMap::new();
+    let mut is_request = |scope: &mut dyn ReadScope, id: &str| -> Result<bool, OpError> {
+        if let Some(got) = known.get(id) {
+            return Ok(*got);
+        }
+        let got = load_act_by_id(scope, id)?.is_some_and(|a| a.act == "expectation-recorded");
+        known.insert(id.to_owned(), got);
+        Ok(got)
+    };
+    let mut mine: HashMap<String, (HashSet<String>, HashMap<String, i64>)> = HashMap::new();
+    let mut order: Vec<String> = Vec::new();
+    for a in &read {
+        if paging.until.is_some_and(|until| a.at > until) {
+            continue;
+        }
+        let started = a.act == "execution-started";
+        if !started && !a.detail.get("before_execution_started").is_some_and(Py::truthy) {
+            continue;
+        }
+        let mut request = a.caused_by.clone();
+        if started {
+            let cause_is = match request.as_deref() {
+                Some(r) if !r.is_empty() => is_request(scope, r)?,
+                _ => false,
+            };
+            if !cause_is {
+                for r in &a.about {
+                    if !r.is_empty() && is_request(scope, r)? {
+                        request = Some(r.clone());
+                        break;
+                    }
+                }
+            }
+        }
+        let Some(request) = request.filter(|r| !r.is_empty()) else {
+            continue;
+        };
+        if !mine.contains_key(&request) {
+            order.push(request.clone());
+        }
+        let entry = mine.entry(request).or_default();
+        entry.0.insert(a.id.clone());
+        entry.1.insert(a.id.clone(), a.seq);
+    }
+    let mut rows: Vec<(i64, AttemptRow)> = Vec::new();
+    for request in &order {
+        let (ids, seqs) = &mine[request];
+        for r in per_execution(scope, Some(request))? {
+            let key = match &r.started {
+                Some(started) => ids.contains(started).then(|| started.clone()),
+                None => r.evidence.iter().find(|e| ids.contains(*e)).cloned(),
+            };
+            if let Some(key) = key {
+                rows.push((seqs[&key], r));
+            }
+        }
+    }
+    rows.sort_by_key(|(seq, _)| *seq);
+    let account = PageAccount {
+        limit: n,
+        read: read.len(),
+        more: if more { found.last().map(|a| a.seq.to_string()) } else { None },
+    };
+    Ok((rows.into_iter().map(|(_, r)| r).collect(), account))
+}
+
+/// The scopes beyond runtime and model (`_in_scope`).
+#[derive(Clone, Debug, Default)]
+pub struct Scope<'a> {
+    pub persona: Option<&'a str>,
+    pub workflow: Option<&'a str>,
+    pub discipline: Option<&'a str>,
+    pub requires: Option<&'a [String]>,
+}
+
+/// `_in_scope`: the Persona its run acted as (else its request's), the Workflow its request is
+/// governed by, a Discipline its run reported, every capability `requires` names.
+pub fn in_scope(scope: &mut dyn ReadScope, row: &AttemptRow, asked: &Scope<'_>) -> Result<bool, OpError> {
+    if let Some(requires) = asked.requires.filter(|r| !r.is_empty())
+        && !requires.iter().all(|r| row.requirements.requires.contains(r))
+    {
+        return Ok(false);
+    }
+    if asked.persona.is_none() && asked.workflow.is_none() && asked.discipline.is_none() {
+        return Ok(true);
+    }
+    let request = match row.expectation.as_deref() {
+        Some(e) if !e.is_empty() => load_act_by_id(scope, e)?,
+        _ => None,
+    };
+    let rd = request.as_ref().map(|a| &a.detail);
+    if let Some(persona) = asked.persona {
+        let start = match row.started.as_deref() {
+            Some(s) if !s.is_empty() => load_act_by_id(scope, s)?,
+            _ => None,
+        };
+        let theirs = start
+            .as_ref()
+            .and_then(|a| a.detail.get("persona"))
+            .filter(|p| p.truthy())
+            .cloned()
+            .or_else(|| rd.and_then(|d| d.get("persona")).cloned());
+        if theirs.as_ref().and_then(Py::as_str) != Some(persona) {
+            return Ok(false);
+        }
+    }
+    if let Some(workflow) = asked.workflow
+        && rd.and_then(|d| d.get("workflow")).and_then(Py::as_str) != Some(workflow)
+    {
+        return Ok(false);
+    }
+    if let Some(discipline) = asked.discipline {
+        let mut said = false;
+        for e in &row.evidence {
+            let Some(a) = load_act_by_id(scope, e)? else {
+                continue;
+            };
+            let listed = a
+                .detail
+                .get("runtime_evidence")
+                .and_then(|ev| ev.get("disciplines"))
+                .and_then(Py::as_list)
+                .is_some_and(|ds| ds.iter().any(|d| d.as_str() == Some(discipline)));
+            said |= listed;
+        }
+        if !said {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// `report`. About one `expectation`, that request's attempts as always; otherwise one bounded
+/// page (`page`) with `page: {limit, read, more}`. The scopes narrow either.
 pub fn report(
     scope: &mut dyn ReadScope,
     runtime: Option<&str>,
     model: Option<&str>,
     expectation: Option<&str>,
 ) -> Result<Py, OpError> {
-    let rows = per_execution(scope, expectation)?;
+    report_scoped(scope, &ModelEvidenceArgs {
+        runtime: runtime.map(str::to_owned),
+        model: model.map(str::to_owned),
+        expectation: expectation.map(str::to_owned),
+        ..Default::default()
+    })
+}
+
+pub fn report_scoped(scope: &mut dyn ReadScope, args: &ModelEvidenceArgs) -> Result<Py, OpError> {
+    let runtime = args.runtime.as_deref();
+    let model = args.model.as_deref();
+    let (rows, account) = match args.expectation.as_deref() {
+        Some(e) => (per_execution(scope, Some(e))?, None),
+        None => {
+            let (rows, account) = page(scope, &args.paging)?;
+            (rows, Some(account))
+        }
+    };
+    let asked_scope = Scope {
+        persona: args.persona.as_deref(),
+        workflow: args.workflow.as_deref(),
+        discipline: args.discipline.as_deref(),
+        requires: args.paging.requires.as_deref(),
+    };
     let mut order = Vec::new();
     let mut groups: HashMap<(Option<String>, Option<String>, String), ModelGroupCounts> = HashMap::new();
 
@@ -1490,6 +1928,9 @@ pub fn report(
             continue;
         }
         if model.is_some() && row.model.as_deref() != model {
+            continue;
+        }
+        if !in_scope(scope, &row, &asked_scope)? {
             continue;
         }
         let req_json = row.requirements.to_canonical_json_string();
@@ -1518,6 +1959,7 @@ pub fn report(
             Some("verified") => g.levels_verified += 1,
             Some("owner_accepted") => g.levels_owner_accepted += 1,
             Some("owner_rejected") => g.levels_owner_rejected += 1,
+            Some("no_claim") => g.levels_no_claim += 1,
             _ => g.levels_none += 1,
         }
         for fact in &row.facts {
@@ -1537,6 +1979,7 @@ pub fn report(
                 "cancelled" => g.failures_cancelled += 1,
                 "interrupted" => g.failures_interrupted += 1,
                 "capability_missing" => g.failures_capability_missing += 1,
+                "no_claim" => g.failures_no_claim += 1,
                 _ => g.failures_unclassified += 1,
             }
         }
@@ -1551,10 +1994,21 @@ pub fn report(
         }
     }
 
-    Ok(pyjson::dict([
+    let mut out = pyjson::dict([
         ("models", Py::List(models_py)),
         ("attempts", Py::int(total_attempts)),
-    ]))
+    ]);
+    if let Some(account) = account {
+        out.set(
+            "page",
+            pyjson::dict([
+                ("limit", Py::int(account.limit)),
+                ("read", Py::int(account.read)),
+                ("more", Py::opt_str(account.more.as_deref())),
+            ]),
+        );
+    }
+    Ok(out)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1562,6 +2016,400 @@ pub struct ModelEvidenceArgs {
     pub runtime: Option<String>,
     pub model: Option<String>,
     pub expectation: Option<String>,
+    pub persona: Option<String>,
+    pub workflow: Option<String>,
+    pub discipline: Option<String>,
+    pub paging: Paging,
+}
+
+// -- comparable recorded work, for selection (`mentis.evidence.comparable` / `prefer`) ----------
+
+/// The newest run starts `comparable` looks at, and at most how many of their requests it answers.
+pub const COMPARABLE_SCAN: i64 = 120;
+pub const COMPARABLE_MOST: usize = 16;
+/// When comparable evidence prefers: see `prefer`.
+pub const MIN_ATTEMPTS: u64 = 4;
+pub const MIN_JUDGED: u64 = 3;
+pub const MARGIN: f64 = 0.25;
+pub const COST_RATIO: f64 = 1.5;
+
+/// `work_profile`: what makes recorded work comparable to a request.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorkProfile {
+    pub persona: Option<String>,
+    pub workflow: Option<String>,
+    pub requires: Vec<String>,
+    pub solution: String,
+    pub reasoning: String,
+}
+
+impl WorkProfile {
+    pub fn to_py(&self) -> Py {
+        pyjson::dict([
+            ("persona", Py::opt_str(self.persona.as_deref())),
+            ("workflow", Py::opt_str(self.workflow.as_deref())),
+            ("requires", Py::List(self.requires.iter().map(Py::str).collect())),
+            ("solution", Py::str(&self.solution)),
+            ("reasoning", Py::str(&self.reasoning)),
+        ])
+    }
+}
+
+/// A detail value equal to `want`, as Python's `==` between a decoded value and `str | None`.
+fn same(value: Option<&Py>, want: Option<&str>) -> bool {
+    match (value, want) {
+        (None | Some(Py::None), None) => true,
+        (Some(Py::Str(got)), Some(want)) => got == want,
+        _ => false,
+    }
+}
+
+fn text_of(detail: &Py, key: &str) -> Option<String> {
+    detail.get(key).and_then(Py::as_str).map(str::to_owned)
+}
+
+/// `work_profile`: the Persona and Workflow the request records and its requirement profile; `None`
+/// for anything but a recorded request, and for exploratory work (never steered by evidence, D2).
+pub fn work_profile(
+    scope: &mut dyn ReadScope,
+    expectation: &str,
+) -> Result<Option<WorkProfile>, OpError> {
+    if expectation.is_empty() {
+        return Ok(None);
+    }
+    let Some(request) = load_act_by_id(scope, expectation)? else {
+        return Ok(None);
+    };
+    if request.act != "expectation-recorded" {
+        return Ok(None);
+    }
+    let prof = requirement_profile(Some(&request), None);
+    if prof.exploratory {
+        return Ok(None);
+    }
+    Ok(Some(WorkProfile {
+        persona: text_of(&request.detail, "persona"),
+        workflow: text_of(&request.detail, "workflow"),
+        requires: prof.requires,
+        solution: prof.solution,
+        reasoning: prof.reasoning,
+    }))
+}
+
+/// Comparable attempts of one runtime and model: counts only, no score.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tally {
+    pub runtime: Option<String>,
+    pub model: Option<String>,
+    pub attempts: u64,
+    pub verified: u64,
+    pub rejected: u64,
+    pub corrected: u64,
+    pub cost: f64,
+    pub cost_reported: u64,
+    pub currency: Option<String>,
+    pub evidence: Vec<String>,
+}
+
+/// `_cost_of`: the cost a run reported at its end, as (amount, currency).
+fn cost_of(
+    scope: &mut dyn ReadScope,
+    row: &AttemptRow,
+) -> Result<Option<(f64, Option<String>)>, OpError> {
+    for e in &row.evidence {
+        let Some(a) = load_act_by_id(scope, e)? else {
+            continue;
+        };
+        if !matches!(
+            a.act.as_str(),
+            "result-returned" | "delivery-failed" | "result-recovered"
+        ) {
+            continue;
+        }
+        let Some(cost @ Py::Dict(_)) = a.detail.get("cost") else {
+            continue;
+        };
+        let amount = match cost.get("amount") {
+            Some(Py::Int(n)) => n.parse::<f64>().ok(),
+            Some(Py::Float(f)) => Some(*f),
+            _ => None,
+        };
+        if let Some(amount) = amount {
+            return Ok(Some((amount, text_of(cost, "currency"))));
+        }
+    }
+    Ok(None)
+}
+
+/// `comparable`: tallies of comparable recorded attempts per (runtime, model), from the newest
+/// `COMPARABLE_SCAN` starts and at most `COMPARABLE_MOST` of their requests.
+pub fn comparable(
+    scope: &mut dyn ReadScope,
+    profile: &WorkProfile,
+    exclude: Option<&str>,
+) -> Result<Vec<Tally>, OpError> {
+    let starts = query_acts(
+        scope,
+        SQL_NEWEST_STARTS,
+        &[Param::Integer(COMPARABLE_SCAN)],
+    )?;
+    let mut known: HashMap<String, Option<OpAct>> = HashMap::new();
+    let mut request_of =
+        |scope: &mut dyn ReadScope, id: &str| -> Result<Option<OpAct>, OpError> {
+            if id.is_empty() {
+                return Ok(None);
+            }
+            if let Some(got) = known.get(id) {
+                return Ok(got.clone());
+            }
+            let got = load_act_by_id(scope, id)?.filter(|a| a.act == "expectation-recorded");
+            known.insert(id.to_owned(), got.clone());
+            Ok(got)
+        };
+    let mut picked: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut chosen: Vec<String> = Vec::new();
+    for a in &starts {
+        let mut found = match a.caused_by.as_deref() {
+            Some(c) => request_of(scope, c)?,
+            None => None,
+        };
+        if found.is_none() {
+            for r in &a.about {
+                if let Some(got) = request_of(scope, r)? {
+                    found = Some(got);
+                    break;
+                }
+            }
+        }
+        let Some(ra) = found else {
+            continue;
+        };
+        if exclude == Some(ra.id.as_str()) {
+            continue;
+        }
+        let prof = requirement_profile(Some(&ra), Some(a));
+        let persona = a
+            .detail
+            .get("persona")
+            .filter(|p| p.truthy())
+            .or_else(|| ra.detail.get("persona"));
+        if prof.exploratory
+            || !same(persona, profile.persona.as_deref())
+            || !same(ra.detail.get("workflow"), profile.workflow.as_deref())
+            || prof.requires != profile.requires
+            || prof.solution != profile.solution
+            || prof.reasoning != profile.reasoning
+        {
+            continue;
+        }
+        if !picked.contains_key(&ra.id) {
+            if chosen.len() >= COMPARABLE_MOST {
+                continue;
+            }
+            picked.insert(ra.id.clone(), HashSet::new());
+            chosen.push(ra.id.clone());
+        }
+        picked
+            .get_mut(&ra.id)
+            .expect("picked")
+            .insert(a.id.clone());
+    }
+    let mut tallies: Vec<Tally> = Vec::new();
+    for request in chosen.iter().rev() {
+        let rows: Vec<AttemptRow> = per_execution(scope, Some(request))?
+            .into_iter()
+            .filter(|r| r.started.is_some())
+            .collect();
+        let last = rows.len().saturating_sub(1);
+        for (i, r) in rows.iter().enumerate() {
+            let started = r.started.as_deref().expect("a started row");
+            if !picked[request].contains(started) {
+                continue;
+            }
+            let at = match tallies
+                .iter()
+                .position(|t| t.runtime == r.runtime && t.model == r.model)
+            {
+                Some(at) => at,
+                None => {
+                    tallies.push(Tally {
+                        runtime: r.runtime.clone(),
+                        model: r.model.clone(),
+                        ..Tally::default()
+                    });
+                    tallies.len() - 1
+                }
+            };
+            let cost = cost_of(scope, r)?;
+            let t = &mut tallies[at];
+            t.attempts += 1;
+            t.evidence.push(started.to_owned());
+            if matches!(r.level.as_deref(), Some("verified" | "owner_accepted")) {
+                t.verified += 1;
+            } else if r.level.as_deref() == Some("owner_rejected")
+                || r.failure_class.as_deref() == Some("substantive")
+            {
+                t.rejected += 1;
+            }
+            if i < last {
+                t.corrected += 1;
+            }
+            if let Some((amount, currency)) = cost
+                && (t.currency.is_none() || t.currency == currency)
+            {
+                t.cost += amount;
+                t.cost_reported += 1;
+                t.currency = currency;
+            }
+        }
+    }
+    Ok(tallies)
+}
+
+/// What `prefer` concluded.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Preference {
+    /// Each place, with its comparable counts or `None`.
+    pub places: Vec<(String, Py)>,
+    /// The places passed over, in the order decided, with why.
+    pub deferred: Vec<(String, String)>,
+    pub said: String,
+}
+
+impl Preference {
+    pub fn places_py(&self) -> Py {
+        Py::Dict(self.places.clone())
+    }
+
+    pub fn deferred_py(&self) -> Py {
+        Py::Dict(
+            self.deferred
+                .iter()
+                .map(|(k, why)| (k.clone(), Py::str(why)))
+                .collect(),
+        )
+    }
+}
+
+fn tally_words(t: &Tally) -> String {
+    format!(
+        "{} verified and {} rejected of {} comparable attempts, {} corrected",
+        t.verified, t.rejected, t.attempts, t.corrected
+    )
+}
+
+/// `prefer`: which of these eligible places comparable recorded work shows evidently worse. A place
+/// with too little evidence is never passed over; conflicting evidence is no preference; at least
+/// one place always remains (a place is deferred only by one with at least its verified share).
+pub fn prefer(places: &[(String, String, Option<String>)], tallies: &[Tally]) -> Preference {
+    let share = |t: &Tally| t.verified as f64 / (t.verified + t.rejected) as f64;
+    let corrected = |t: &Tally| t.corrected as f64 / t.attempts as f64;
+    let per_verified = |t: &Tally| {
+        (t.verified > 0 && t.cost_reported == t.attempts).then(|| t.cost / t.verified as f64)
+    };
+    let mut seen = Vec::new();
+    let mut enough: Vec<(&str, &Tally)> = Vec::new();
+    for (key, runtime, model) in places {
+        let t = model.as_deref().filter(|m| !m.is_empty()).and_then(|m| {
+            tallies.iter().find(|t| {
+                t.runtime.as_deref() == Some(runtime.as_str()) && t.model.as_deref() == Some(m)
+            })
+        });
+        seen.push((
+            key.clone(),
+            t.map_or(Py::None, |t| {
+                pyjson::dict([
+                    ("model", Py::opt_str(t.model.as_deref())),
+                    ("attempts", Py::int(t.attempts)),
+                    ("verified", Py::int(t.verified)),
+                    ("rejected", Py::int(t.rejected)),
+                    ("corrected", Py::int(t.corrected)),
+                    ("cost_reported", Py::int(t.cost_reported)),
+                ])
+            }),
+        ));
+        if let Some(t) = t
+            && t.attempts >= MIN_ATTEMPTS
+            && t.verified + t.rejected >= MIN_JUDGED
+        {
+            enough.push((key, t));
+        }
+    }
+    let mut deferred: Vec<(String, String)> = Vec::new();
+    let mut conflicts: Vec<String> = Vec::new();
+    for (key, t) in &enough {
+        for (other, b) in &enough {
+            if other == key || deferred.iter().any(|(k, _)| k == other) {
+                continue;
+            }
+            let lead = share(b) - share(t);
+            if lead >= MARGIN && corrected(b) <= corrected(t) {
+                deferred.push((
+                    (*key).to_owned(),
+                    format!(
+                        "comparable recorded work favours {other}: {}; here {}",
+                        tally_words(b),
+                        tally_words(t)
+                    ),
+                ));
+                break;
+            }
+            if lead >= MARGIN {
+                conflicts.push(format!("{other} over {key}: more verified, more corrected"));
+                continue;
+            }
+            if let (Some(cb), Some(ct)) = (per_verified(b), per_verified(t))
+                && lead >= 0.0
+                && corrected(b) <= corrected(t)
+                && b.currency == t.currency
+                && cb * COST_RATIO <= ct
+            {
+                deferred.push((
+                    (*key).to_owned(),
+                    format!(
+                        "comparable recorded work favours {other} at less cost per verified \
+                         outcome: {}; here {}",
+                        tally_words(b),
+                        tally_words(t)
+                    ),
+                ));
+                break;
+            }
+        }
+    }
+    let said = if enough.len() < 2 {
+        "comparable recorded work: too little to prefer any eligible runtime over another"
+            .to_owned()
+    } else if !deferred.is_empty() {
+        format!(
+            "comparable recorded work: {}",
+            deferred
+                .iter()
+                .map(|(k, _)| format!("{k} deferred"))
+                .collect::<Vec<_>>()
+                .join("; ")
+        )
+    } else if conflicts.is_empty() {
+        "comparable recorded work: no eligible runtime is evidently better for this work"
+            .to_owned()
+    } else {
+        format!(
+            "comparable recorded work: no eligible runtime is evidently better for this work ({})",
+            conflicts.join("; ")
+        )
+    };
+    Preference {
+        places: seen,
+        deferred,
+        said,
+    }
+}
+
+/// What selection is handed: the profile it was read for and its tallies (`evidence=`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Evidence {
+    pub profile: WorkProfile,
+    pub tallies: Vec<Tally>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -1571,24 +2419,94 @@ impl ReadOp for ModelEvidence {
     type Args = ModelEvidenceArgs;
     type Row = ViewRow;
     const NAME: &'static str = "model-evidence";
-    const BUDGET: Budget = Budget { statements: 256 };
+    /// One request's scoped read (256), and for the unscoped page that for each of at most
+    /// `PAGE_MOST` dispatch acts, its request lookup and its scope's reads, plus the two page reads.
+    const BUDGET: Budget = Budget { statements: 2 + PAGE_MOST * (256 + 8) };
 
     fn read(
         &self,
         scope: &mut dyn ReadScope,
         request: &ReadRequest<Self::Args>,
     ) -> Result<ReadAnswer<Self::Row>, OpError> {
-        let answer_py = report(
-            scope,
-            request.args.runtime.as_deref(),
-            request.args.model.as_deref(),
-            request.args.expectation.as_deref(),
-        )?;
+        let answer_py = report_scoped(scope, &request.args)?;
         Ok(ReadAnswer {
             as_of: scope.position(),
             rows: vec![ViewRow(answer_py)],
             more: None,
             not_searched: Vec::new(),
         })
+    }
+}
+
+#[cfg(test)]
+mod cause_tests {
+    use super::*;
+
+    fn act(seq: i64, id: &str, name: &str, caused_by: Option<&str>, detail: Py) -> OpAct {
+        OpAct {
+            seq,
+            id: id.into(),
+            at: seq as f64,
+            actor: "builder".into(),
+            act: name.into(),
+            conversation: None,
+            turn: None,
+            execution: (name != "expectation-recorded").then(|| "run-1".into()),
+            runtime: (name == "execution-started").then(|| "codex".into()),
+            because: None,
+            caused_by: caused_by.map(str::to_owned),
+            about: Vec::new(),
+            detail,
+        }
+    }
+
+    #[test]
+    fn an_unclaimed_terminal_keeps_multiple_open_vocabulary_causes() {
+        let request = act(1, "opr-work", "expectation-recorded", None, pyjson::dict([]));
+        let start = act(2, "opr-start", "execution-started", Some("opr-work"),
+            pyjson::dict([("effective_model", Py::str("model-a"))]));
+        let end = act(3, "opr-end", "delivery-failed", Some("opr-start"), pyjson::dict([
+            ("terminal", Py::str("failed")),
+            ("outcome_unclaimed", pyjson::dict([("kind", Py::str("unterminated"))])),
+            ("runtime_evidence", pyjson::dict([("error_kind", Py::str("backend_exited"))])),
+            ("causes", Py::List(vec![
+                pyjson::dict([
+                    ("kind", Py::str("future-cause")),
+                    ("certainty", Py::str("hypothesis")),
+                    ("recorded_by", Py::str("reviewer")),
+                    ("evidence", Py::str("opr-finding")),
+                ]),
+                pyjson::dict([
+                    ("kind", Py::str("runtime")),
+                    ("certainty", Py::str("finding")),
+                    ("recorded_by", Py::str("mentis")),
+                    ("evidence", Py::str("opr-start")),
+                ]),
+            ])),
+        ]));
+        let acts = vec![request.clone(), start, end];
+        let positions = acts.iter().enumerate().map(|(i, a)| (a.id.clone(), i)).collect();
+        let requests = HashMap::from([(request.id.clone(), request)]);
+        let rows = _attempts(&acts, &positions, &requests, &HashMap::new());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].level.as_deref(), Some("no_claim"));
+        assert_eq!(rows[0].failure_class.as_deref(), Some("infrastructure"));
+        assert_eq!(rows[0].outcome_unclaimed,
+            Some(pyjson::dict([("kind", Py::str("unterminated"))])));
+        assert_eq!(rows[0].causes.len(), 2);
+        assert_eq!(rows[0].causes[0].get("kind").and_then(Py::as_str), Some("future-cause"));
+        assert_eq!(rows[0].causes[1].get("kind").and_then(Py::as_str), Some("runtime"));
+    }
+
+    #[test]
+    fn cause_validation_sets_the_recorder_without_closing_the_vocabulary() {
+        let causes = Py::List(vec![pyjson::dict([
+            ("kind", Py::str("later-analytical-term")),
+            ("certainty", Py::str("finding")),
+            ("evidence", Py::str("opr-evidence")),
+        ])]);
+        let got = validated_causes(Some(&causes), "ent-reviewer").unwrap();
+        assert_eq!(got.as_list().and_then(|items| items.first())
+            .and_then(|c| c.get("recorded_by")).and_then(Py::as_str), Some("ent-reviewer"));
     }
 }

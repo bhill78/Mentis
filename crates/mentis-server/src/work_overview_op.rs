@@ -253,6 +253,12 @@ pub fn read(
             Ok(None) => {}
             Err(_) => return Read::NotOwned,
         }
+        // WHO COORDINATES IT, where the record names somebody (`coordination::current`).
+        match crate::coordination::current(&mut rec, expectation) {
+            Ok(Some(coordinator)) => row.set("coordinator", coordinator.py()),
+            Ok(None) => {}
+            Err(_) => return Read::NotOwned,
+        }
         shown.push(row);
     }
     let body = pyjson::dict([

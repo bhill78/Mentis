@@ -641,6 +641,7 @@ fn native_handoff_separates_review_from_the_recorded_author_runtime() {
             open_timeout: Duration::from_secs(20),
             cleanup_timeout: Duration::from_secs(2),
             resumed_from: None,
+            live: Vec::new(),
         },
     )
     .unwrap();
@@ -716,6 +717,7 @@ fn native_handoff_never_starts_a_node_run_without_its_secret_read_deny() {
                 open_timeout: Duration::from_secs(20),
                 cleanup_timeout: Duration::from_secs(2),
                 resumed_from: None,
+                live: Vec::new(),
             },
         )
     };
@@ -854,6 +856,7 @@ fn native_handoff_binds_an_usable_participant_default_in_the_start_transaction()
             open_timeout: Duration::from_secs(20),
             cleanup_timeout: Duration::from_secs(2),
             resumed_from: None,
+            live: Vec::new(),
         },
     )
     .unwrap();
@@ -933,6 +936,7 @@ fn native_handoff_binds_an_usable_participant_default_in_the_start_transaction()
             open_timeout: Duration::from_secs(20),
             cleanup_timeout: Duration::from_secs(2),
             resumed_from: None,
+            live: Vec::new(),
         },
     )
     .unwrap();
@@ -1068,6 +1072,7 @@ fn native_handoff_matches_python_quota_holds_and_avoids_a_held_runtime() {
             open_timeout: Duration::from_secs(20),
             cleanup_timeout: Duration::from_secs(2),
             resumed_from: None,
+            live: Vec::new(),
         },
     )
     .unwrap();
@@ -1134,6 +1139,7 @@ fn production_handoff_composes_selection_and_start_only_from_the_request() {
             open_timeout: Duration::from_secs(20),
             cleanup_timeout: Duration::from_secs(2),
             resumed_from: None,
+            live: Vec::new(),
         },
     )
     .unwrap();
@@ -1295,6 +1301,7 @@ fn production_completion_posts_one_fallback_answer_and_owns_the_end() {
                 "content": {"type": "text", "text": "Native answer."}
             }}}),
         }],
+        folded: Default::default(),
         answer: Some(json!({"result": {"stopReason": "end_turn"}})),
         delivery: DeliveryEvidence {
             state: DeliveryState::Supplied,

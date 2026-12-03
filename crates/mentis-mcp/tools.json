@@ -82,6 +82,7 @@
   "record_discovered_work",
   "propose_suitability",
   "change_workflow",
+  "transfer_coordination",
   "record_material",
   "request_adoption",
   "challenge",
@@ -2295,6 +2296,58 @@
    }
   },
   {
+   "name": "transfer_coordination",
+   "description": "Hand on the standing responsibility for coordinating a Work: keeping it and the work delegated under it moving, integrating what comes back and routing what needs a decision. A Work has one coordinating Participant, recorded until somebody with authority records the next one. You may hand it on only if you coordinate it now, from a run holding organising authority (coordinate); while nobody coordinates it, its carrier holding coordinate may take it up. The owner may record a transfer at any time. Say why in `because`. It grants nothing: authority, consent and Task Gravity stay as they were. work_overview shows each Work's coordinator.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "to": {
+      "type": "string",
+      "description": "the Participant (ent- id) who coordinates the Work next"
+     },
+     "because": {
+      "type": "string",
+      "description": "why coordination changes hands"
+     },
+     "expectation": {
+      "type": "string",
+      "description": "the Work (its request id); defaults to the one this run carries"
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     }
+    },
+    "required": [
+     "to",
+     "because"
+    ]
+   }
+  },
+  {
    "name": "change_workflow",
    "description": "Change the Workflow that governs a request you carry, when what the work turned out to be no longer fits it (a bug that is a gap in the requirements, research the owner approved building). Say why in `because` and cite what it rests on in `evidence` (ent-/opr- references: a finding, a result, a decision). The next run of the request is given the new Workflow; the old one and this change stay in the record. It changes the Workflow only: it grants nothing and authorises no further work, so the request's authority, consent and Task Gravity stay as they were. A dispatched run may use it only on the request it carries and only with organising authority (coordinate). The evidence must include something learned since the request was asked, not only the request itself. A change outside the request's scope (a Workflow written for other projects than its repository) is refused -- ask the owner with request_decision instead, as you should whenever the new Workflow would do more than the owner asked for (research the owner has not approved building).",
    "inputSchema": {
@@ -2445,7 +2498,7 @@
   },
   {
    "name": "record_verdict",
-   "description": "Record the verdict of the review you are carrying: `pass`, `block` (it must not go in as it is), or `incomplete` (you could not finish judging it). When it is incomplete because this runtime cannot do something the review needs -- build the UI, drive a browser -- name those capabilities in `lacks` (build_ui, drive_browser, ...), so whoever carries the work on can send it where they are. `commit` is the commit you judged. Say what you found in your reply as well; this records the outcome, not the review.",
+   "description": "Record the verdict of the review you are carrying: `pass`, `block` (it must not go in as it is), or `incomplete` (you could not finish judging it). When it is incomplete because this runtime cannot do something the review needs -- build the UI, drive a browser -- name those capabilities in `lacks` (build_ui, drive_browser, ...), so whoever carries the work on can send it where they are. `causes` may record multiple analytical findings or hypotheses, each with its evidence reference; they change no policy. `commit` is the commit you judged. Say what you found in your reply as well; this records the outcome, not the review.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -2467,6 +2520,35 @@
        "type": "string"
       },
       "description": "declared capabilities this run lacked, for an incomplete verdict"
+     },
+     "causes": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "kind": {
+         "type": "string",
+         "minLength": 1
+        },
+        "certainty": {
+         "type": "string",
+         "enum": [
+          "finding",
+          "hypothesis"
+         ]
+        },
+        "evidence": {
+         "type": "string",
+         "minLength": 1
+        }
+       },
+       "required": [
+        "kind",
+        "certainty",
+        "evidence"
+       ]
+      },
+      "description": "optional contributing causes; each cites a record"
      },
      "summary": {
       "type": "string"

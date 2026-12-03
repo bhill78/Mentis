@@ -16,6 +16,8 @@
 
 - **D1 Preservation:** Counts observed operational facts per `(runtime, model, requirement_profile)` tuple ("no scores"). Never establishes, alters, or computes suitability standing.
 - **D4 Compatibility:** Exact compatibility with the delegation reassessment gate (`mentis/worker.py: _reassessment`), returning identical evidence structures and classifications.
+- **Outcome Causes:** Attempt rows preserve multiple append-only analytical causes from verdicts and known terminals. Each cause records its open vocabulary term, finding/hypothesis certainty, recorder, and evidence reference. This is evidence only: it does not establish suitability or add an approval mechanism.
+- **No-claim endings:** An ended attempt without a claim is reported as the explicit `no_claim` level (and failure class when no stronger terminal class exists), with the recorded unclaimed diagnostic or `kind: missing`.
 - **Oracle Parity:** Verified byte-for-byte against the Python reference implementation across all query parameter combinations (`runtime`, `model`, `expectation`, `limit`, and default unfiltered report).
 
 ## Performance & Scaling Guards

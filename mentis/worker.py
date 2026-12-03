@@ -214,7 +214,7 @@ ASKS = ("request_decision", "request_input", "answer", "timer",
         "record_discovered_work",
         "return_artifact", "read_artifact", "await_work", "arm_detached",
         "propose_revision", "record_verdict", "propose_suitability", "change_workflow",
-        WORKSPACE_READ) + LADDER_ACTS
+        "transfer_coordination", WORKSPACE_READ) + LADDER_ACTS
 
 #: WHAT ORGANISING WORK REQUIRES, AND WHY IT IS A SEPARATE SET. These are
 #: admissible only for an execution dispatched to carry an unaddressed request
@@ -1356,6 +1356,19 @@ class Surface:
                 got = None
             if got:
                 replied[i["expectation"]] = got
+        # WHO COORDINATES EACH WORK (`coordination-assigned`, the newest act
+        # caused by it; the native twin is `coordination::current`). Said
+        # only where one is recorded.
+        coordinators = {}
+        for i in outstanding[:cap]:
+            named = [a for a in self.cv._children(i["expectation"])
+                     if a.get("act") == "coordination-assigned"]
+            who = ((named[-1].get("detail") or {}).get("coordinator")
+                   if named else None)
+            if isinstance(who, str) and who:
+                coordinators[i["expectation"]] = {
+                    "participant": who, "since": float(named[-1]["at"]),
+                    "act": named[-1]["id"], "by": named[-1].get("actor")}
         return {"conversation": cid, "counts": counts,
                 "stage_counts": stage_counts,
                 "outstanding_count": len(outstanding),
@@ -1374,7 +1387,9 @@ class Surface:
                                + " (the owner has since replied to a later "
                                  "round of this work; it is not a fresh "
                                  "pending choice)"}}
-                              if i["expectation"] in replied else {})}
+                              if i["expectation"] in replied else {}),
+                           **({"coordinator": coordinators[i["expectation"]]}
+                              if i["expectation"] in coordinators else {})}
                           for i in outstanding[:cap]],
                 "omitted": max(0, len(outstanding) - cap), "limit": cap,
                 "needs_owner_unknown": viewer is None,
@@ -4221,6 +4236,36 @@ ACT_TOOLS = [
         },
     },
     {
+        "name": "transfer_coordination",
+        "description": (
+            "Hand on the standing responsibility for coordinating a Work: "
+            "keeping it and the work delegated under it moving, integrating "
+            "what comes back and routing what needs a decision. A Work has "
+            "one coordinating Participant, recorded until somebody with "
+            "authority records the next one. You may hand it on only if you "
+            "coordinate it now, from a run holding organising authority "
+            "(coordinate); while nobody coordinates it, its carrier holding "
+            "coordinate may take it up. The owner may record a transfer at "
+            "any time. Say why in `because`. It grants nothing: authority, "
+            "consent and Task Gravity stay as they were. work_overview shows "
+            "each Work's coordinator."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "to": {"type": "string",
+                       "description": "the Participant (ent- id) who "
+                                      "coordinates the Work next"},
+                "because": {"type": "string",
+                            "description": "why coordination changes hands"},
+                "expectation": {"type": "string",
+                                "description": "the Work (its request id); "
+                                               "defaults to the one this run "
+                                               "carries"}},
+            "required": ["to", "because"],
+        },
+    },
+    {
         "name": "change_workflow",
         "description": (
             "Change the Workflow that governs a request you carry, when what "
@@ -4288,7 +4333,9 @@ ACT_TOOLS = [
             "runtime cannot do something the review needs -- build the UI, "
             "drive a browser -- name those capabilities in `lacks` "
             "(build_ui, drive_browser, ...), so whoever carries the work on "
-            "can send it where they are. `commit` is the commit you judged. Say what you found in "
+            "can send it where they are. `causes` may record multiple analytical "
+            "findings or hypotheses, each with its evidence reference; they change "
+            "no policy. `commit` is the commit you judged. Say what you found in "
             "your reply as well; this records the outcome, not the review."
         ),
         "inputSchema": {
@@ -4301,6 +4348,15 @@ ACT_TOOLS = [
                 "lacks": {"type": "array", "items": {"type": "string"},
                           "description": "declared capabilities this run "
                                          "lacked, for an incomplete verdict"},
+                "causes": {"type": "array", "items": {
+                    "type": "object",
+                    "properties": {
+                        "kind": {"type": "string", "minLength": 1},
+                        "certainty": {"type": "string",
+                                      "enum": ["finding", "hypothesis"]},
+                        "evidence": {"type": "string", "minLength": 1}},
+                    "required": ["kind", "certainty", "evidence"]},
+                    "description": "optional contributing causes; each cites a record"},
                 "summary": {"type": "string"}},
             "required": ["verdict", "summary"],
         },
@@ -6460,6 +6516,19 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
                               here=here, wrote=wrote, act=_act, where=_where,
                               execution=execution)
 
+    if name == "transfer_coordination":
+        """Answered by the native server (`crates/mentis-server/src/coordination.rs`),
+        which records `coordination-assigned` in the writer's transaction. A
+        front that forwards it here does not answer it natively, so nothing is
+        recorded."""
+        raise NotPermitted(
+            op=name, boundary="coordination",
+            why="transfer_coordination is answered only by the native "
+                "server, and this one did not answer it, so nothing was "
+                "recorded",
+            recovery=["request_decision: ask the owner to record the "
+                      "transfer"])
+
     if name == "change_workflow":
         """Change the Workflow governing a request this caller carries.
 
@@ -6568,12 +6637,17 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
                 f"Known: {sorted(known)}")
         if lacks and verdict != "incomplete":
             raise NotPermitted("`lacks` goes with an incomplete verdict only")
+        from mentis.evidence import validate_causes
+        try:
+            causes = validate_causes(args.get("causes"), recorded_by=actor)
+        except ValueError as exc:
+            raise NotPermitted(str(exc)) from None
         commit = str(args.get("commit") or "").strip() or None
         act = _act(REVIEW_VERDICT, conversation=here, about=[parent],
                    because=summary[:400],
                    detail={"verdict": verdict, "commit": commit,
                            "lacks": lacks, "summary": summary,
-                           "runtime": runtime})
+                           "runtime": runtime, "causes": causes})
         # A PASS MAY BE WHAT A CLAIM OF MET WAS WAITING FOR (`completion`,
         # rule 4): the reviewed work's pending claim is reconciled now.
         if verdict == "pass":

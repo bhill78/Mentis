@@ -242,6 +242,23 @@ TEST's data. A release that would migrate the Brain is refused without `--migrat
       C:\Work\Mentis-test-venv\Scripts\python -m pip install -r runtime.txt pytest-xdist==3.8.0
  Add `-m installer --dist load` when `tools/installer` or a
   migration changed.
+
+  Test tiers and setup notes (moved from `AGENTS.md`, 2026-12-03):
+  - Run the ordinary suite without `MENTIS_R1_FIXTURES`: that variable opts in the Rust
+    acceptance tier (`tests/front`), where each test copies the 3.4 GB master Brain; with it set
+    the run took over 50 minutes (2026-11-28). The suite stops at once if the UI build or the
+    UI's node modules are missing. `deploy test` refuses a release that drops a test the serving
+    release has.
+  - Never install test-only packages into `C:\Work\Mentis\.venv`: DAY-TO-DAY and TEST run from
+    it, and the release tool treats a change there as an unverified runtime.
+  - Load-sensitive under parallel runs; rerun alone before treating a failure as real:
+    `test_result_destinations_scaling`.
+  - Opt-in tiers: `-m installer --dist load` (install/update/rollback lifecycle, about 1 minute
+    across the workers; the real build and install also needs `MENTIS_INSTALLER_BUILD=1`);
+    `-m live` (needs a real MARS and logged-in runtimes); `MENTIS_QUIET_BROWSER=1` (browser
+    tests of constructed edge cases).
+  - Tests that read a real Brain take its copy from `MENTIS_TEST_BRAIN` and must leave it
+    byte-for-byte unchanged (`tests/test_brain_compat.py` checks).
 - **browser**: `python tools/env/test_smoke.py --out <evidence folder>` against TEST once it
   serves the release, plus whatever the change itself needs checked by hand.
 
