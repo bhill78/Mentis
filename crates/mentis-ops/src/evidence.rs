@@ -1366,17 +1366,22 @@ fn _scoped_reads(
                 }
     }
 
+    // THE VERDICTS GO WITH THE ACTS: `_attempts` reads each fact's act from the acts it is handed
+    // (Python's rows hold the act itself), and a review verdict is inert in every other pass there.
+    for v in &verdicts {
+        got.entry(v.id.clone()).or_insert_with(|| v.clone());
+    }
     let mut sorted_acts: Vec<OpAct> = got.into_values().collect();
     sorted_acts.sort_by_key(|a| a.seq);
 
     // THE RECORD'S OWN WRITE ORDER FOR EVERY ID THE ANSWER COMPARES, verdicts included, as
-    // Python's `cv._write_order(ids)` gives it. Positions by index into the acts alone left every
-    // review verdict out, so `_attempts` passed each one over: a scoped answer never counted an
-    // independent review (verified) or a review block (D4's substantive failure), where the
-    // whole-record answer and Python's did (evidsel, 2026-12-03).
-    let mut positions = HashMap::with_capacity(sorted_acts.len() + verdicts.len());
+    // Python's `cv._write_order(ids)` gives it. Without the verdicts here and among the acts,
+    // `_attempts` passed every review verdict over: a scoped answer never counted an independent
+    // review (verified) or a review block (D4's substantive failure), where the whole-record
+    // answer and Python's did (evidsel, 2026-12-03).
+    let mut positions = HashMap::with_capacity(sorted_acts.len());
     let mut requests = HashMap::new();
-    for a in sorted_acts.iter().chain(verdicts.iter()) {
+    for a in &sorted_acts {
         positions.insert(a.id.clone(), usize::try_from(a.seq).unwrap_or(0));
     }
     for a in &sorted_acts {
