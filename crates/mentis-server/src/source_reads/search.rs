@@ -1000,7 +1000,7 @@ fn embeds(
             recorded.push(relation);
         }
     }
-    let mut scope = record.read_scope(ReadClass::Agent)?;
+    let mut scope = record.read_scope(class())?;
     let judged = match judged.entry(row.collection) {
         Entry::Occupied(held) => held.into_mut(),
         Entry::Vacant(free) => free.insert(Judged {
@@ -1208,12 +1208,12 @@ fn order_words() -> String {
 }
 
 /// What a request asked, after the worker's checks.
-struct Asked {
-    q: String,
-    collection: Option<String>,
-    offset: i128,
-    limit: i128,
-    continuation: Option<String>,
+pub(super) struct Asked {
+    pub(super) q: String,
+    pub(super) collection: Option<String>,
+    pub(super) offset: i128,
+    pub(super) limit: i128,
+    pub(super) continuation: Option<String>,
 }
 
 /// `_coverage`: how much of the scope has been examined, from the record.
@@ -1303,12 +1303,10 @@ fn coverage(
     (out.0, complete, n, so_far)
 }
 
-fn search(asked: &Asked, record: &dyn RecordReader, root: &Path, budget: u64) -> Answered {
+pub(super) fn search(asked: &Asked, record: &dyn RecordReader, root: &Path, budget: u64) -> Answered {
     let q = python::strip(&asked.q);
     if q.chars().count() > PHRASE_CHARS {
-        return refused(
-            OP,
-            &format!(
+        return refused(&format!(
                 "a phrase is at most {PHRASE_CHARS} characters; this one is {}",
                 q.chars().count()
             ),
@@ -1323,17 +1321,17 @@ fn search(asked: &Asked, record: &dyn RecordReader, root: &Path, budget: u64) ->
         None => None,
         Some(given) => match untoken(given)? {
             Ok(prior) => Some(prior),
-            Err(why) => return refused(OP, &why),
+            Err(why) => return refused(&why),
         },
     };
     let needle = fold(q);
     let corpus = record.corpus_id().to_owned();
     // The record first, in one scope; the files after it is dropped.
     let (plan, stood) = {
-        let mut scope = record.read_scope(ReadClass::Agent)?;
+        let mut scope = record.read_scope(class())?;
         let plan = match plan(&mut *scope, asked.collection.as_deref())? {
             Ok(plan) => plan,
-            Err(why) => return refused(OP, &why),
+            Err(why) => return refused(&why),
         };
         // Worked out here, and needed only where a continuation is checked or given.
         let stood = states(&mut *scope, &plan, root, &corpus);
@@ -1343,11 +1341,11 @@ fn search(asked: &Asked, record: &dyn RecordReader, root: &Path, budget: u64) ->
     if let Some(prior) = &prior {
         let now = stood.as_ref().map_err(|why| why.clone())?;
         if let Some(why) = check(prior, &needle, &plan, now)? {
-            return refused(OP, &why);
+            return refused(&why);
         }
         start = match start_of(&plan, prior)? {
             Ok(start) => start,
-            Err(why) => return refused(OP, &why),
+            Err(why) => return refused(&why),
         };
     }
     let window = (offset, offset.saturating_add(limit));
@@ -1511,7 +1509,7 @@ pub(super) fn search_sources(
     })();
     let asked = match parsed {
         Ok(asked) => asked,
-        Err(Stop::Say(why)) => return refused(OP, &why),
+        Err(Stop::Say(why)) => return refused(&why),
         Err(Stop::Forward) => return Err(Forward::Case),
     };
     search(&asked, record, root, budget)
