@@ -31,7 +31,7 @@ fn python_answers(dir: &Path, ids_file: &Path) -> BTreeMap<String, String> {
 }
 
 /// (Rust's answer, the statements it took).
-fn rust_answer(brain: &Brain, id: &str) -> (String, u32) {
+fn rust_answer(brain: &dyn RecordReader, id: &str) -> (String, u32) {
     let mut scope = brain.read_scope(ReadClass::Foreground).unwrap();
     let before = scope.statements();
     let got = mentis_ops::lineage::lineage(scope.as_mut(), id).unwrap();
