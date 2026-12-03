@@ -449,7 +449,7 @@ async fn needs_you_decisions_python_free_fresh_brain_e2e() {
     )
     .await;
     assert_eq!(status, 200, "post in welcome: {posted}");
-    assert!(posted["post"].is_string());
+    let post_id = posted["post"].as_str().unwrap();
 
     // A hand-started agent records adoptable material and asks the owner to adopt it. This is a
     // native decision request admitted by the manual-session scope.
@@ -467,6 +467,7 @@ async fn needs_you_decisions_python_free_fresh_brain_e2e() {
             "args": {
                 "kind": "lesson",
                 "body": {"text": "Prefer the stable release channel."},
+                "basis": [post_id],
                 "because": "choose release channel",
                 "op_key": "npactivity-dec-1"
             }
@@ -1113,7 +1114,7 @@ async fn run_feed_python_free_fresh_brain_e2e() {
     assert_eq!(status, 200, "fluid runs: {fr}");
     assert_eq!(fr["runs"][0]["id"], run_id);
     assert_eq!(fr["runs"][0]["participant"], helper);
-    assert_eq!(fr["runs"][0]["runtime"], "codex");
+    assert_eq!(fr["runs"][0]["runtime"], "native-stand-in");
     assert_eq!(fr["runs"][1]["error"], "the record holds no such act");
 
     // Quiet's Activity > Recent flow reads the ended run from Home's activity collection.

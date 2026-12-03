@@ -734,17 +734,33 @@ pub(crate) fn about_rows(
     brain_root: &std::path::Path,
     ids: &[String],
 ) -> R<Vec<Py>> {
-    let found = found_ids(scope, ids)?;
-    let is_found = |id: &str| found.contains(id);
-    let mut resolver = Resolver::new(&is_found);
     let mut rec = Rec::reading(scope, brain_root);
-    let mut out = Vec::with_capacity(ids.len());
+    let mut acts = Vec::with_capacity(ids.len());
+    let mut finding_candidates = ids.to_vec();
     for id in ids {
         let act = if id.starts_with("opr-") {
             rec.act(Some(id))?
         } else {
             None
         };
+        if let Some(findings) = act
+            .as_ref()
+            .and_then(|act| act.detail.get("reconsideration"))
+            .and_then(|reconsideration| reconsideration.get("findings"))
+            .and_then(Py::as_list)
+        {
+            finding_candidates.extend(findings.iter().filter_map(Py::as_str).map(str::to_owned));
+        }
+        acts.push(act);
+    }
+    let found = {
+        let mut shared = rec.scope();
+        found_ids(&mut shared, &finding_candidates)?
+    };
+    let is_found = |id: &str| found.contains(id);
+    let mut resolver = Resolver::new(&is_found);
+    let mut out = Vec::with_capacity(ids.len());
+    for (id, act) in ids.iter().zip(acts) {
         match act {
             Some(act) if act.is("expectation-recorded") => {
                 out.push(about_one(&mut resolver, &mut rec, &act)?);

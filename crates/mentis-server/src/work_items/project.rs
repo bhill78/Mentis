@@ -168,6 +168,7 @@ fn status_words(
     c: &Py,
     decisions_open: usize,
     owed_n: usize,
+    own_decision: bool,
     seen: Option<&str>,
     awaits: Option<&str>,
 ) -> String {
@@ -192,7 +193,9 @@ fn status_words(
                 label.unwrap_or("Stopped for a consent change \u{b7} not restarted")
             );
         }
-        let ask = if decisions_open > 0 && decisions_open == owed_n {
+        let ask = if own_decision {
+            format!("{owed_n} question{}", if owed_n == 1 { "" } else { "s" })
+        } else if decisions_open > 0 && decisions_open == owed_n {
             format!(
                 "{decisions_open} decision{}",
                 if decisions_open == 1 { "" } else { "s" }
@@ -862,6 +865,7 @@ impl Ctx {
                 &c,
                 decisions_open,
                 owed_ids.len(),
+                act.detail_get("expects")?.and_then(Py::as_str) == Some("decision"),
                 seen,
                 awaits,
             )),

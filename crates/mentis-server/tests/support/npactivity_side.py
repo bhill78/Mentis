@@ -40,6 +40,9 @@ class _Agents:
                 out[run] = spec["obs"]
         return out
 
+    def agents_list(self, *, include_finished=False):
+        return []
+
     def agents_run_feed(self, run, after=0):
         spec = self._live.get(run)
         if spec is None:

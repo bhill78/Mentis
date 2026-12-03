@@ -273,7 +273,11 @@ impl Ctx {
                     && e.def_name.as_deref() == Some("conversation") =>
             {
                 let body = rec.presented_body(cid)?.unwrap_or(e.body);
-                body.get("name").cloned().unwrap_or(Py::None)
+                if body.get("erased").is_some_and(Py::truthy) {
+                    Py::str("Deleted conversation")
+                } else {
+                    body.get("name").cloned().unwrap_or(Py::None)
+                }
             }
             _ => Py::None,
         };
