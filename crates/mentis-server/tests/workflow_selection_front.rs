@@ -47,7 +47,7 @@ fn seed() -> (PathBuf, Value) {
 }
 
 /// One column of one operational row, by a query naming it `?1`.
-fn one(reader: &dyn RecordReader, sql: &str, key: &str) -> Option<String> {
+fn one(reader: &dyn RecordReader, sql: &'static str, key: &str) -> Option<String> {
     let mut scope = reader.read_scope(ReadClass::Foreground).ok()?;
     let mut out = None;
     scope
