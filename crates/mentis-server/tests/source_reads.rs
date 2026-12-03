@@ -274,6 +274,49 @@ fn sources_is_python_s_bytes_or_forwarded() {
     );
 }
 
+/// Whether `find`'s record work alone forwards this `/api/references` query.
+fn record_forwards(context: &Context, query: &str) -> bool {
+    let parsed: Vec<(String, String)> = url_pairs(query);
+    let first = |key: &str| parsed.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
+    let ask = mentis_ops::find::FindAsk {
+        q: first("q").unwrap_or_default(),
+        limit: first("limit").map_or(12, |l| l.parse().unwrap()),
+        here: None,
+    };
+    mentis_ops::find::record_rows_in(
+        &*context.record,
+        mentis_record::ReadClass::Foreground,
+        &ask,
+        Some(&context.window),
+    )
+    .is_err()
+}
+
+/// `parse_qs` of the simple queries these cases send.
+fn url_pairs(query: &str) -> Vec<(String, String)> {
+    query
+        .split('&')
+        .filter_map(|field| field.split_once('='))
+        .filter(|(_, v)| !v.is_empty())
+        .map(|(k, v)| {
+            let v = v.replace('+', " ");
+            let mut bytes = Vec::new();
+            let raw = v.as_bytes();
+            let mut at = 0;
+            while at < raw.len() {
+                if raw[at] == b'%' && at + 2 < raw.len() {
+                    bytes.push(u8::from_str_radix(&v[at + 1..at + 3], 16).unwrap());
+                    at += 3;
+                } else {
+                    bytes.push(raw[at]);
+                    at += 1;
+                }
+            }
+            (k.to_owned(), String::from_utf8(bytes).unwrap())
+        })
+        .collect()
+}
+
 /// A handler's view of `brain`, as the front builds one.
 fn handler_context(brain: &Path) -> Context {
     let record: Arc<dyn RecordReader> = Arc::new(Brain::open(brain).unwrap());
@@ -328,6 +371,9 @@ fn owner_routes_are_python_s_bytes(world: &World, reader: &dyn RecordReader) {
                     }
                 }
                 (Reply::NotOwned, None) => {}
+                // `find`'s record side forwards this question with or without a Source: not the
+                // acquired material's to answer.
+                (Reply::NotOwned, Some(_)) if record_forwards(&context, query) => {}
                 (Reply::NotOwned, Some(_)) => forwarded.push(asked),
                 (other, _) => failures.push(format!("{asked}: {other:?} / {case}")),
             }

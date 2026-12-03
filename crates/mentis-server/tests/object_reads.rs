@@ -1060,10 +1060,19 @@ fn a_brain_with_a_source_declared_answers_references_with_python_s_bytes() {
     on_brain("declare", &copy);
     let said: Value = serde_json::from_str(&on_brain("declared-references", &copy)).unwrap();
     let context = self::context(&copy);
+    let undeclared = self::context(brain);
     let known = world["world"]["known"].as_str().unwrap();
+    let mut answered_here = 0;
     for q in ["needle", "1", "ent-000000000000", "r1", "zzz-no-such", "%20", "budget"] {
         let python = &said[q];
-        match answered("references", &context, "/api/references", &format!("q={q}")) {
+        let query = format!("q={q}");
+        // What `find`'s record side forwards without a Source it forwards with one.
+        if answered("references", &undeclared, "/api/references", &query) == Reply::NotOwned {
+            assert_eq!(answered("references", &context, "/api/references", &query), Reply::NotOwned);
+            continue;
+        }
+        answered_here += 1;
+        match answered("references", &context, "/api/references", &query) {
             Reply::Answer { status: 200, body, .. } => assert_eq!(
                 Some(String::from_utf8(body).unwrap().as_str()),
                 python["body"].as_str(),
@@ -1085,6 +1094,7 @@ fn a_brain_with_a_source_declared_answers_references_with_python_s_bytes() {
             "{q}"
         );
     }
+    assert!(answered_here >= 5, "too few answered: {answered_here}");
     assert!(matches!(
         answered(
             "references",
