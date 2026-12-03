@@ -69,7 +69,9 @@ release({}); await third
 const hook = read('fluid/composer/useWorkflows.ts')
 ok(hook.includes('setTimeout(() => { void reread() }, PAUSE_MS)'), 'the palette opening asks after a pause')
 ok(hook.includes('return () => clearTimeout(t)'), 'and asks nothing if it closed within it')
-const use = composer.slice(composer.indexOf('function UsePanel('))
+// Use…'s panel moved, unchanged in how it reads, into the selector Use… and /workflow share.
+ok(!composer.includes('function UsePanel('), 'no second copy of the panel left in the composer')
+const use = read('fluid/composer/UseSelector.tsx')
 ok(use.includes('const asked = useDebounced(q.trim())'), 'Use... searches once typing pauses')
 ok(use.includes('}, [asked, kinds])') && !use.includes('}, [q])'), 'never on each keystroke')
 ok(/useEffect\(\(\) => \{ setKinds\(getJson<[^\n]*'\/fluid\/api\/governance\/authoring'\)\) \}, \[\]\)/.test(use), 'the Kinds are read once per opening')

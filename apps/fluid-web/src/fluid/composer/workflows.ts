@@ -2,13 +2,14 @@
  * picking one does to the draft. Pure, so it is testable without a DOM; the
  * read itself is `useWorkflows.ts`.
  *
- * Picking attaches the Workflow the way the "Use…" picker does: its id goes
+ * Picking attaches the Workflow the way the "Use…" selector does: its id goes
  * into `draft.use.governed`, its name into `draft.use.said` for the chip, and
  * `bodyOf` sends it as `governed` wherever it sends it today. Nothing new is
  * sent and nothing is placed. */
 
 import type { Draft } from '../../composer/draft'
 import type { Trigger } from '../../composer/trigger'
+import { withWorkflow } from './selection'
 
 /** One established Workflow, as the governed register lists it. */
 export interface WorkflowRow { entry: string; name: string }
@@ -28,17 +29,13 @@ export function matchWorkflows(list: WorkflowRow[], query: string): WorkflowRow[
   return q ? list.filter((w) => w.name.toLowerCase().includes(q)) : list
 }
 
-/** The draft with the Workflow attached. Already attached: unchanged in its
- *  list (never twice); removing it stays on the chip's ×. */
+/** The draft with the Workflow attached as THE Workflow of this request
+ *  (`selection.withWorkflow`, the same reading the selector makes): one picked
+ *  before is replaced, other material named with Use… is kept, and picking
+ *  the attached one again leaves it attached once. Removing it stays on the
+ *  chip's ×. */
 export function attachWorkflow(d: Draft, w: WorkflowRow): Draft {
-  const governed = d.use?.governed ?? []
-  return {
-    ...d,
-    use: {
-      governed: governed.includes(w.entry) ? governed : [...governed, w.entry],
-      said: { ...d.use?.said, [w.entry]: w.name },
-    },
-  }
+  return { ...d, use: withWorkflow(d.use, w) }
 }
 
 /** The text without the `/…` token, and where the caret goes. One space is

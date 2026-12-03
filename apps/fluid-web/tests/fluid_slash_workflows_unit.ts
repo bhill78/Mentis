@@ -63,7 +63,7 @@ eq(dropToken('/soft', triggerAt('/soft', 5)!), { text: '', caret: 0 }, 'token al
 
 const base: Draft = { ...emptyDraft(), text: out.text }
 const picked = attachWorkflow(base, WF[0])
-eq(picked.use, { governed: ['ent-sw'], said: { 'ent-sw': 'Software change' } }, 'attached as Use… attaches, with the chip label')
+eq(picked.use, { governed: ['ent-sw'], said: { 'ent-sw': 'Software change' }, workflows: ['ent-sw'] }, 'attached as Use… attaches, with the chip label, remembered as the Workflow')
 eq(bodyOf(picked, 'me', [], 'ask-mentis').governed, ['ent-sw'], 'Ask Mentis carries governed')
 const working: Draft = { ...picked, to: [{ participant: 'p-1', alias: '@Quill', dispatch: true }] }
 eq(bodyOf(working, 'me', []).dispatch[0].governed, ['ent-sw'], 'a dispatched request carries governed')
@@ -72,7 +72,7 @@ ok(!('governed' in bodyOf(picked, 'me', [], 'record-only')), 'a reply (record-on
 
 // alongside what Use… already attached
 const viaUse: Draft = { ...base, use: { governed: ['ent-x'], said: { 'ent-x': 'Other' } } }
-eq(attachWorkflow(viaUse, WF[0]).use, { governed: ['ent-x', 'ent-sw'], said: { 'ent-x': 'Other', 'ent-sw': 'Software change' } },
+eq(attachWorkflow(viaUse, WF[0]).use, { governed: ['ent-x', 'ent-sw'], said: { 'ent-x': 'Other', 'ent-sw': 'Software change' }, workflows: ['ent-sw'] },
   'added after what Use… chose, keeping its labels')
 
 // 3. no duplicates

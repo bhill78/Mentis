@@ -446,6 +446,8 @@ a.fx-num:hover { color: var(--accent-ink); }
 .fx .fc-use li button { display: flex; gap: 6px; align-items: baseline; width: 100%; text-align: left; padding: 6px 10px; border-radius: 6px; color: var(--text); font: var(--type-body); }
 .fx .fc-use li button:hover, .fx .fc-use li button.on { background: var(--wash-strong); }
 .fc-use .fw-meta { color: var(--text-faint); font: var(--type-meta); }
+/* the selector's two groups (Workflow, Also directs work): the meta line it already uses */
+.fc-use .fc-use-group { margin: 8px 10px 2px; }
 
 /* -- an expanding object never moves what you are reading (#184 Mixed) ------
    The stage never scrolls sideways under an open thread: at a narrow window

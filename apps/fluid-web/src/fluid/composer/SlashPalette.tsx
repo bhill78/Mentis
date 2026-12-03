@@ -31,13 +31,27 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   },
 ]
 
+/** `/workflow`: opens the composer's selector for what the work is done
+ *  under (the one "Use…" opens). Offered only where a composer has that
+ *  selector (`selector`), so a palette without it never lists a command that
+ *  could do nothing. */
+export const WORKFLOW_SELECTOR: SlashCommand = {
+  id: 'workflow',
+  name: '/workflow',
+  title: 'Workflow',
+  note: 'Choose the Workflow this request is done under',
+  icon: '↻',
+  keywords: ['use', 'procedure', 'process'],
+}
+
 /** One row of the palette: a command, or an established Workflow after them. */
 export type SlashItem = { kind: 'command'; cmd: SlashCommand } | { kind: 'workflow'; workflow: WorkflowRow }
 
 /** The rows for what follows the `/`: the commands that match, then the
  *  Workflows whose names contain it. */
-export function slashItems(query: string, workflows: WorkflowRow[] = []): SlashItem[] {
+export function slashItems(query: string, workflows: WorkflowRow[] = [], selector = false): SlashItem[] {
   return [
+    ...(selector && matches(WORKFLOW_SELECTOR, query) ? [{ kind: 'command' as const, cmd: WORKFLOW_SELECTOR }] : []),
     ...SLASH_COMMANDS.filter((cmd) => matches(cmd, query)).map((cmd) => ({ kind: 'command' as const, cmd })),
     ...matchWorkflows(workflows, query).map((workflow) => ({ kind: 'workflow' as const, workflow })),
   ]
@@ -49,6 +63,8 @@ export interface SlashPaletteProps {
   /** established Workflows offered after the commands */
   workflows?: WorkflowRow[]
   onWorkflow?: (w: WorkflowRow) => void
+  /** the composer has the Workflow selector: offer `/workflow` (first) */
+  selector?: boolean
   onDismiss: () => void
   bind: (handler: (e: React.KeyboardEvent) => boolean) => void
 }
@@ -66,11 +82,11 @@ function matches(cmd: SlashCommand, q: string): boolean {
   return false
 }
 
-export default function SlashPalette({ query, onSelect, workflows, onWorkflow, onDismiss, bind }: SlashPaletteProps) {
+export default function SlashPalette({ query, onSelect, workflows, onWorkflow, selector, onDismiss, bind }: SlashPaletteProps) {
   const [at, setAt] = useState(0)
   const listRef = useRef<HTMLDivElement>(null)
 
-  const filtered = slashItems(query, onWorkflow ? workflows : [])
+  const filtered = slashItems(query, onWorkflow ? workflows : [], !!selector)
   const pick = (it: SlashItem) => (it.kind === 'command' ? onSelect(it.cmd.id) : onWorkflow?.(it.workflow))
 
   /* Back to the first row when the query changes, or when the Workflows are

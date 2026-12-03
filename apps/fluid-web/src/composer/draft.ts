@@ -244,6 +244,9 @@ export interface ScratchExecution { runtime?: string; model?: string }
 export interface Use {
   governed: Id[]
   said?: Record<Id, string>
+  /** Which of `governed` are Workflows, as the selector or `/` chose them:
+   *  for the chip and for keeping the Workflow to one. Never sent. */
+  workflows?: Id[]
 }
 
 export interface Draft {

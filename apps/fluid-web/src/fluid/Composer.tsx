@@ -42,7 +42,6 @@ import {
   type BodySeam,
   type Draft,
 } from '../composer/draft'
-import { usable } from '../composer/Use'
 import { useCapacity, useExecution } from '../composer/execution'
 import { completeTrigger, triggerAt, type Trigger } from '../composer/trigger'
 import { continueLine } from '../composer/markdown'
@@ -50,7 +49,6 @@ import * as nav from './nav'
 import { store, type Id } from './store'
 import { getJson, refreshPeopleAndTopics, usePeopleAndTopics, type Person } from './conversation/facts'
 import { useAddressable } from './composer/useAddressable'
-import { useDebounced } from './composer/useDebounced'
 import { onAsk, posted } from './conversation/threads'
 import { Float } from './composer/Float'
 /* `@` and `#` LANDING, shared with Quiet Chat's composer (composer/choose.ts):
@@ -61,6 +59,8 @@ import Palette, { type Pick } from './composer/Palette'
 import SlashPalette from './composer/SlashPalette'
 import { useWorkflows } from './composer/useWorkflows'
 import { attachWorkflow, dropToken, type WorkflowRow } from './composer/workflows'
+import UseSelector from './composer/UseSelector'
+import { chosenWorkflow, without } from './composer/selection'
 import TimerDialog from './composer/TimerDialog'
 import FormDialog from './composer/FormDialog'
 import Settings, { useDesignations, usePersonaNames } from './composer/Settings'
@@ -85,7 +85,6 @@ import { draggedOf } from './conversation/linkDrop'
 import { ObjectRefCard } from './render/ObjectRefPart'
 import { agentLine, turnRefPart, type ObjectRefPart } from './render/objectRef'
 
-interface GovernedRow { entry: Id; kind: string; summary: string; governs?: boolean }
 
 const newOp = () => `fluid-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
 const num = (id: Id | null | undefined) => {
@@ -519,6 +518,21 @@ export default function Composer({ conversation, start, asking, replyTo, onClear
     answered.current = null
     setTrigger(null)
     box.current?.focus()
+  }
+  /* `/workflow` OPENS THE SELECTOR "Use…" opens -- the same component, the
+     same Float, the same anchor. The token goes first, by the same rule a
+     picked Workflow's does, so the words are left as they were. */
+  const openSelector = () => {
+    const t = trigger
+    const out = t && draft.text.slice(t.start, t.end) === '/' + t.query ? dropToken(draft.text, t) : null
+    if (out) {
+      setDraft((d) => retexted(d, out.text))
+      pending.current = [out.caret, out.caret]
+    }
+    answered.current = null
+    setTrigger(null)
+    setActiveHelper(null)
+    setFloating('use')
   }
   /* A NAME FROM ELSEWHERE IS BROUGHT IN, through the conversation's own seam
      (production's onSummon): the answer says whether it was new. */
@@ -1077,15 +1091,21 @@ export default function Composer({ conversation, start, asking, replyTo, onClear
         )}
       {draft.use && draft.use.governed.length > 0 && !closed && (
         <div className="fw-composer-attached">
-          {draft.use.governed.map((g) => (
-            <span key={g} className="fw-chip" data-use={g}>
-              {words.action === 'record-only' ? 'not sent (record only): ' : 'uses '}{draft.use?.said?.[g] ?? g}
-              <button aria-label={`stop using ${draft.use?.said?.[g] ?? g}`} onClick={() => setDraft((d) => {
-                const rest = (d.use?.governed ?? []).filter((x) => x !== g)
-                return { ...d, use: rest.length ? { ...d.use!, governed: rest } : undefined }
-              })}>×</button>
-            </span>
-          ))}
+          {draft.use.governed.map((g) => {
+            const label = draft.use?.said?.[g] ?? g
+            const prefix = words.action === 'record-only' ? 'not sent (record only): ' : g === chosenWorkflow(draft.use) ? 'Workflow: ' : 'uses '
+            return (
+              <span key={g} className="fw-chip" data-use={g}>
+                {/* THE CHOSEN WORKFLOW opens the selector again, to change it;
+                    the × clears it and the request goes under the default. */}
+                {g === chosenWorkflow(draft.use)
+                  ? <button className="fc-use-chip" aria-label={`change Workflow ${label}`} aria-haspopup="dialog" title="Change the Workflow (or type /workflow)"
+                      onClick={() => setFloating(floating === 'use' ? null : 'use')}>{prefix}{label} ▾</button>
+                  : <>{prefix}{label}</>}
+                <button aria-label={`stop using ${label}`} onClick={() => setDraft((d) => ({ ...d, use: without(d.use, g) }))}>×</button>
+              </span>
+            )
+          })}
         </div>
       )}
       {dragging && <div className="fc-drop" aria-hidden="true">Drop to attach</div>}
@@ -1117,7 +1137,7 @@ export default function Composer({ conversation, start, asking, replyTo, onClear
             <button className={trigger?.sigil === '@' ? 'on' : ''} aria-label="address" title="Address somebody (or type @)" onMouseDown={(e) => e.preventDefault()} onClick={() => openSigil('@')}>@</button>
             <button className={trigger?.sigil === '#' ? 'on' : ''} aria-label="reference" title="Refer to a topic, a post or a conversation (or type #)" onMouseDown={(e) => e.preventDefault()} onClick={() => openSigil('#')}>#</button>
             <button className={activeHelper === 'timer' || trigger?.sigil === '/' ? 'on' : ''} aria-label="timer" title="Insert timer: Pomodoro, Stopwatch, Timebox (or type /timer)" onMouseDown={(e) => e.preventDefault()} onClick={openTimer}>⏱</button>
-            <button ref={useAt} className={floating === 'use' ? 'on' : ''} aria-expanded={floating === 'use'} aria-label="use" title="Use… name the Brain records this work is done under"
+            <button ref={useAt} className={floating === 'use' ? 'on' : ''} aria-expanded={floating === 'use'} aria-label="use" title="Use… choose the Workflow, or other Brain records, this work is done under (or type /workflow)"
               onClick={() => setFloating(floating === 'use' ? null : 'use')}>Use…</button>
             <input ref={files} type="file" multiple hidden onChange={(e) => { attach([...(e.target.files ?? [])]); e.target.value = '' }} />
           </div>
@@ -1210,9 +1230,11 @@ export default function Composer({ conversation, start, asking, replyTo, onClear
               onSelect={(cmdId) => {
                 if (cmdId === 'timer') setActiveHelper('timer')
                 else if (cmdId === 'form') setActiveHelper('form')
+                else if (cmdId === 'workflow') openSelector()
               }}
               workflows={workflows}
               onWorkflow={pickWorkflow}
+              selector
               onDismiss={() => {
                 if (trigger?.sigil === '/') {
                   answered.current = { start: trigger.start, name: trigger.query, exact: true }
@@ -1272,9 +1294,10 @@ export default function Composer({ conversation, start, asking, replyTo, onClear
         </Float>
       )}
       {floating === 'use' && (
-        <Float at={useAt.current} width={360} label="use" onClose={() => setFloating(null)}>
-          <UsePanel chosen={draft.use?.governed ?? []}
-            onChange={(governed, said) => setDraft((d) => ({ ...d, use: governed.length ? { governed, said: { ...d.use?.said, ...said } } : undefined }))} />
+        <Float at={useAt.current ?? box.current} width={360} label="use"
+          onClose={(how) => { setFloating(null); if (how === 'escape') box.current?.focus() }}>
+          <UseSelector use={draft.use} onChange={(use) => setDraft((d) => ({ ...d, use }))}
+            onDone={() => { setFloating(null); box.current?.focus() }} />
         </Float>
       )}
       </>}
@@ -1314,73 +1337,5 @@ function SendRow({ on, name, why, pick }: { on: boolean; name: string; why: stri
       <span className="fw-send-name">{on ? '✓ ' : ''}{name}</span>
       <span className="fw-meta">{why}</span>
     </button>
-  )
-}
-
-/* Use...: standing material whose Kind directs work, as production's Use...
-   offers it (`usable`), named by reference on the request. */
-function UsePanel({ chosen, onChange }: { chosen: Id[]; onChange: (governed: Id[], said: Record<Id, string>) => void }) {
-  const [q, setQ] = useState('')
-  const [rows, setRows] = useState<GovernedRow[] | null>(null)
-  const [said, setSaid] = useState<Record<Id, string>>({})
-  const [why, setWhy] = useState<string | null>(null)
-  /* ONE ASK PER TYPING PAUSE (stage 1c): the search goes out once the words
-     hold still, and the Kinds that direct work -- which no search changes --
-     are read once per opening, not again with every word. */
-  const asked = useDebounced(q.trim())
-  const [kinds, setKinds] = useState<Promise<{ kinds: Parameters<typeof usable>[1] }> | null>(null)
-  useEffect(() => { setKinds(getJson<{ kinds: Parameters<typeof usable>[1] }>('/fluid/api/governance/authoring')) }, [])
-  useEffect(() => {
-    if (!kinds) return
-    let live = true
-    void Promise.all([
-      kinds,
-      getJson<{ groups: Record<string, GovernedRow[]> }>('/fluid/api/governed?state=standing&limit=200' + (asked ? '&q=' + encodeURIComponent(asked) : '')),
-    ])
-      .then(([k, g]) => live && setRows(usable(g.groups.standing ?? [], k.kinds) as GovernedRow[]))
-      .catch((e: Error) => live && setWhy(e.message))
-    return () => { live = false }
-  }, [asked, kinds])
-  /* THE PALETTE'S KEYS: ↓/↑ move between the rows (and back to the search),
-     Enter on the search adds the first row not yet chosen, Enter on a row toggles it. */
-  const keys = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (e.nativeEvent.isComposing) return
-    const field = e.currentTarget.querySelector('input')
-    const list = [...e.currentTarget.querySelectorAll<HTMLButtonElement>('li button')]
-    const at = list.indexOf(document.activeElement as HTMLButtonElement)
-    // Enter on the search ADDS the first row not yet chosen; it never removes
-    // one (found by the independent review: it toggled an already-chosen row).
-    if (e.key === 'Enter' && document.activeElement === field) {
-      e.preventDefault()
-      list.find((b) => b.getAttribute('aria-pressed') !== 'true')?.click()
-      return
-    }
-    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
-    if (!list.length) return
-    e.preventDefault()
-    const next = e.key === 'ArrowDown' ? (at < 0 ? 0 : (at + 1) % list.length) : at <= 0 ? -1 : at - 1
-    if (next < 0) field?.focus()
-    else list[next].focus()
-  }
-  return (
-    <div className="fc-use" onKeyDown={keys}>
-      <input autoFocus placeholder="Use…" aria-label="Find a record to work under" value={q} onChange={(e) => setQ(e.target.value)} />
-      {why && <p className="fw-meta">{why}</p>}
-      {rows && rows.length === 0 && <p className="fw-meta">No established record directs work{q ? ' by that name' : ''}.</p>}
-      <ul>
-        {(rows ?? []).map((r) => {
-          const on = chosen.includes(r.entry)
-          return (
-            <li key={r.entry}>
-              <button aria-pressed={on} className={on ? 'on' : ''} onClick={() => {
-                const w = { ...said, [r.entry]: r.summary }
-                setSaid(w)
-                onChange(on ? chosen.filter((x) => x !== r.entry) : [...chosen, r.entry], w)
-              }}>{on ? '✓ ' : ''}{r.summary} <span className="fw-meta">{r.kind}</span></button>
-            </li>
-          )
-        })}
-      </ul>
-    </div>
   )
 }
