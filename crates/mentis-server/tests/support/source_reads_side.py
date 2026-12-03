@@ -512,9 +512,13 @@ def _search_cases(corpus, cv, surface, owner, cases):
                  {"q": "x", "continuation": "bad", "collection": "nope"}):
         ask(args)
 
-    # Not this process's token: it may be Python's, so it is handed on.
+    # One Python's own checks refuse is refused in its words, whoever issued it.
+    for continuation in ("srch1.", "srch1.e30", "srch1.WzFd", "srch1.A"):
+        ask({"q": "needle", "continuation": continuation})
+    # Not this process's token, well formed: it may be Python's, so it is handed on. So is one past
+    # the alphabet, whose decoding is `binascii`'s.
     other = token[:-4] + ("AAAA" if not token.endswith("AAAA") else "BBBB")
-    for continuation in (other, "srch1.", "srch1.!!!", "srch1.e30"):
+    for continuation in (other, "srch1.!!!"):
         cases.append({"op": "search_sources", "args": {"q": "needle", "continuation":
                       continuation}, "forward": True, "body": ""})
     cases.append({"op": "search_sources", "args": {"q": "\U00010d50"}, "forward": False,
