@@ -326,6 +326,7 @@ fn resume_ready(
                     because: Some(told.because),
                     work: Some(told.work),
                     question: None,
+                    deadline_s: None,
                 },
             ));
         }
