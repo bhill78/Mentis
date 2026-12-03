@@ -98,6 +98,7 @@ async fn raw(address: SocketAddr, method: &str, target: &str, headers: &str, bod
     );
     stream.write_all(head.as_bytes()).await.unwrap();
     stream.write_all(body).await.unwrap();
+    stream.shutdown().await.unwrap();
     let mut answer = Vec::new();
     stream.read_to_end(&mut answer).await.unwrap();
     answer
@@ -108,7 +109,7 @@ fn dateless(answer: &[u8]) -> Vec<u8> {
     let end = answer
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
-        .expect("a head")
+        .unwrap_or_else(|| panic!("no head in {:?}", String::from_utf8_lossy(answer)))
         + 4;
     let head = String::from_utf8(answer[..end].to_vec()).expect("an ASCII head");
     let mut out: Vec<u8> = head
@@ -122,7 +123,11 @@ fn dateless(answer: &[u8]) -> Vec<u8> {
 }
 
 fn split(answer: &[u8]) -> (u16, String, Vec<u8>) {
-    let end = answer.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    let end = answer
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .unwrap_or_else(|| panic!("no head in {:?}", String::from_utf8_lossy(answer)))
+        + 4;
     let head = String::from_utf8(answer[..end].to_vec()).unwrap();
     let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
     (status, head, answer[end..].to_vec())
