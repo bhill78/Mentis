@@ -29,7 +29,12 @@
       "agents": true,
       "env": {
         "MENTIS_SOURCE_BINDINGS": "C:\\Users\\bhill\\AppData\\Local\\Mentis\\Mark-IV\\source-bindings.json",
-        "MENTIS_SOURCE_CACHE": "C:\\Users\\bhill\\AppData\\Local\\Mentis\\Mark-IV\\source-cache"
+        "MENTIS_SOURCE_CACHE": "C:\\Users\\bhill\\AppData\\Local\\Mentis\\Mark-IV\\source-cache",
+        "MENTIS_WRITE_DOOR": "rust",
+        "MENTIS_RUST_WRITES": "leases,artifacts,discovered_work,respond,decisions,contribute,record_request,take_up,request_input,record_outcome,session_grant,ladder_writes,conversation_writes,review_evidence,summon_participant,follow_ups,workflow_writes,conversation_interactions,detached,posting,waits,delegation,resume_intake,detached_report,participants,governance,fills,write_source",
+        "MENTIS_DISPATCH": "rust",
+        "MENTIS_CAPABILITY_HOST": "C:\\Work\\Mentis\\.venv\\Scripts\\python.exe -B -X utf8 -m mentis.capability_host",
+        "MENTIS_PROTECTED_PATHS": "C:\\Users\\bhill\\AppData\\Local\\Mentis\\Mark-IV\\brain"
       }
     },
     "test": {
