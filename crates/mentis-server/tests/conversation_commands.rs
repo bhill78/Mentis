@@ -334,6 +334,50 @@ fn conversation_commands_are_recorded_as_python_s_doors_record_them() {
     }
 }
 
+/// The best of five: Trash refused in a Conversation with every kind of work in flight (the walk at
+/// its widest, rolled back), and Trash and Restore of one whose work is settled.
+fn timed_trash(writer: &Writer, root: &Path, ids: &Value, phase: &str) -> std::time::Duration {
+    let owner = ids["owner"].as_str().unwrap();
+    let mut best = std::time::Duration::MAX;
+    for attempt in 0..5 {
+        let started = std::time::Instant::now();
+        for (name, verb, want) in [
+            ("several", "trash", 422),
+            ("ended", "trash", 200),
+            ("ended", "restore", 200),
+        ] {
+            let cid = ids["busy"][name].as_str().unwrap();
+            let step = json!({"path": format!("/fluid/api/conversations/{cid}/{verb}"),
+                "body": {"author": owner}, "at": T0 + attempt as f64,
+                "ids": [format!("opr-{phase}-{attempt}-{name}-{verb}")]});
+            let got = rust_answer(writer, root, &step);
+            assert_eq!(got["status"], want, "{phase}: {got}");
+        }
+        best = best.min(started.elapsed());
+    }
+    best
+}
+
+#[test]
+fn trash_s_walk_costs_the_same_over_tenfold_unrelated_history() {
+    let (root, ids) = seeded("tenfold");
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let small = timed_trash(&writer, &root, &ids, "small");
+    drop(writer);
+    task.join();
+    let grown: Value = serde_json::from_str(&side(&["grow", root.to_str().unwrap(), "2000"])).unwrap();
+    assert_eq!(grown["requests"], 2000);
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let large = timed_trash(&writer, &root, &ids, "large");
+    drop(writer);
+    task.join();
+    eprintln!("Trash's walk: {small:?} -> {large:?} over 2,000 unrelated requests and runs");
+    assert!(
+        large <= small.saturating_mul(10).max(std::time::Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
+}
+
 #[test]
 fn trash_refusal_words_are_python_s() {
     use conversation_commands::trash_refusal_words as words;

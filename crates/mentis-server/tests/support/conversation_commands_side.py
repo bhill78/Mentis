@@ -205,6 +205,30 @@ def run(root, steps_file):
     corpus.close()
 
 
+def grow(root, count):
+    """`count` unrelated requests in Conversations of their own, each with a run started and
+    ended: history Trash's walk must not read."""
+    corpus = open_corpus(root)
+    cv = conversations(corpus)
+    from mentis.conversation import text
+    owner = cv.create_participant("@grower", about="unrelated")
+    helper = cv.create_participant("@helper")
+    count = int(count)
+    for at in range(max(1, count // 20)):
+        home = cv.open_conversation(f"Unrelated {at}", attributed_to=owner)
+        for number in range(20):
+            t = cv.say(home, owner, [text(f"unrelated {at} {number}")], addressed_to=[helper])
+            e = cv.expect(t, of=helper, kind="result", by=owner)
+            run = cv.record_act(actor=helper, act="execution-started", conversation=home,
+                                execution=f"U-{e}", runtime="claude", caused_by=e)
+            cv.record_act(actor=helper, act="result-returned", conversation=home,
+                          execution=f"U-{e}", runtime="claude", caused_by=run,
+                          detail={"terminal": "reported_done"})
+    corpus.close()
+    print(json.dumps({"requests": count}))
+
+
 if __name__ == "__main__":
-    {"seed": lambda: seed(sys.argv[2]),
+    {"grow": lambda: grow(sys.argv[2], sys.argv[3]),
+     "seed": lambda: seed(sys.argv[2]),
      "run": lambda: run(sys.argv[2], sys.argv[3])}[sys.argv[1]]()
