@@ -154,6 +154,7 @@ pub const ROUTES: &[Route] = &[
     record::NEIGHBORHOOD,
     record::WHO,
     record::OPERATIONAL,
+    record::ENTRY,
     brain::ROUTE,
 ];
 

@@ -459,6 +459,9 @@ def _ladder_cases(st, api):
     for eid in material[-30:] + others + turns:
         api("ladder-resolve", "/api/ladder/resolve", "id", f"ref={eid}")
         api("record-provenance", "/api/provenance", "provenance", f"entry={eid}")
+    for eid in dict.fromkeys(material + others + turns + admissions):
+        api("record-entry", f"/api/entries/{eid}", "entry", "")
+    api("record-entry", "/api/entries/ent-000000000000", "missing", "")
     for admission in admissions:
         api("ladder-resolve", "/api/ladder/resolve", "artifact", f"ref={admission}",
             f"ref={admission}%40000000000000%5B0%3A1%5D")
@@ -596,6 +599,7 @@ def real(brain):
         api("ladder-resolve", "/api/ladder/resolve", "id", f"ref={eid}")
         api("record-provenance", "/api/provenance", "provenance", f"entry={eid}")
         api("record-neighborhood", "/api/neighborhood", "neighborhood", f"entry={eid}")
+        api("record-entry", f"/api/entries/{eid}", "entry", "")
     api("governance-applies", "/api/governance/applies", "applies", "",
         "&".join(f"entry={e}" for e in delivered))
     api("governance-conditions", "/api/governance/conditions", "conditions",

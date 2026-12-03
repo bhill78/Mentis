@@ -12,7 +12,7 @@ use super::records::{Entry, Records};
 
 const DEFINITION: &str = "SELECT body FROM entry WHERE family='definition' AND def_name=?1 \
     AND def_version=?2 ORDER BY seq LIMIT 1";
-const CURRENT_DEFINITION: &str = "SELECT body FROM entry WHERE family='definition' AND def_name=?1 \
+const CURRENT_DEFINITION: &str = "SELECT body, def_version FROM entry WHERE family='definition' AND def_name=?1 \
     ORDER BY def_version DESC, seq DESC LIMIT 1";
 macro_rules! operational_sql {
     ($where:literal, $order:literal) => {
@@ -98,6 +98,14 @@ pub struct OperationalArgs {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Operational;
 
+#[derive(Clone, Debug)]
+pub struct EntryArgs {
+    pub entry: String,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EntryDetail;
+
 impl ReadOp for Provenance {
     type Args = ProvenanceArgs;
     type Row = PyRow;
@@ -177,6 +185,27 @@ impl ReadOp for Operational {
     ) -> Result<ReadAnswer<PyRow>, OpError> {
         let as_of = scope.position();
         let value = operational(scope, &request.args)?;
+        Ok(answer(as_of, value))
+    }
+}
+
+impl ReadOp for EntryDetail {
+    type Args = EntryArgs;
+    type Row = PyRow;
+
+    const NAME: &'static str = "record-entry";
+    const BUDGET: Budget = Budget {
+        statements: u32::MAX,
+    };
+
+    fn read(
+        &self,
+        scope: &mut dyn ReadScope,
+        request: &ReadRequest<EntryArgs>,
+    ) -> Result<ReadAnswer<PyRow>, OpError> {
+        let as_of = scope.position();
+        let mut rec = Records::new(scope);
+        let value = entry_detail(&mut rec, &request.args.entry)?;
         Ok(answer(as_of, value))
     }
 }
@@ -752,6 +781,471 @@ fn who(scope: &mut dyn ReadScope, args: &WhoArgs) -> Result<Py, OpError> {
     out.push(("recent".to_owned(), Py::List(recent)));
     out.push(("acts_seen".to_owned(), Py::int(page.acts.len() as i64)));
     Ok(Py::Dict(out))
+}
+
+fn strings(ids: impl IntoIterator<Item = String>) -> Py {
+    Py::List(ids.into_iter().map(Py::Str).collect())
+}
+
+fn proposed_supersessions(rec: &mut Records<'_>, id: &str) -> Result<Py, OpError> {
+    let Some(relation) = rec.vocabulary()?.proposal_relation()? else {
+        return Ok(Py::None);
+    };
+    let mut sides = Vec::new();
+    for (links, incoming) in [
+        (rec.to_by(&relation, id)?, true),
+        (rec.from_by(&relation, id)?, false),
+    ] {
+        let mut kept = Vec::new();
+        let mut withdrawn = 0usize;
+        for link in links {
+            if rec.stands(&link.id)?.superseded_by.is_empty() {
+                kept.push(link);
+            } else {
+                withdrawn += 1;
+            }
+        }
+        kept.sort_by(|a, b| b.recorded_at.total_cmp(&a.recorded_at));
+        let total = kept.len();
+        let mut items = Vec::new();
+        for link in kept.into_iter().take(50) {
+            let other = if incoming { link.source() } else { link.target() };
+            let (kind, summary) = super::facts::kind_and_words(rec, other)?;
+            let standing = rec.stands(other)?;
+            let state = crate::vocabulary::standing_state(&standing);
+            items.push(dict([
+                ("entry", Py::str(other)),
+                ("link", Py::str(&link.id)),
+                ("reason", link.field("reason")?),
+                ("attributed_to", Py::opt_str(link.attributed_to.as_deref())),
+                ("written_by", Py::opt_str(link.written_by.as_deref())),
+                ("at", link.at.clone()),
+                ("kind", Py::opt_str(kind.as_deref())),
+                ("summary", Py::opt_str(summary.as_deref())),
+                ("by_alias", rec.shown_alias(link.attributed_to.as_deref())?),
+                ("stands", Py::Bool(standing.stands)),
+                ("state", Py::str(state)),
+            ]));
+        }
+        sides.push(dict([
+            ("items", Py::List(items)),
+            ("total", Py::int(total)),
+            ("omitted", Py::int(total.saturating_sub(50))),
+            ("withdrawn", Py::int(withdrawn)),
+        ]));
+    }
+    Ok(dict([
+        ("entry", Py::str(id)),
+        ("relation", Py::str(&relation)),
+        ("successors", sides.remove(0)),
+        ("predecessors", sides.remove(0)),
+        (
+            "confers",
+            Py::str(
+                "nothing. Every predecessor named here stands exactly as it stood; only an owner establishing a successor replaces anything, and that writes its own link.",
+            ),
+        ),
+    ]))
+}
+
+fn versions_view(rec: &mut Records<'_>, entry: &Entry) -> Result<(Py, Py), OpError> {
+    if !entry.is_node() {
+        return Ok((
+            dict([
+                ("entry", Py::str(&entry.id)),
+                ("versions", Py::List(Vec::new())),
+                ("current", Py::None),
+                ("deleted", Py::None),
+            ]),
+            Py::None,
+        ));
+    }
+    let asked = mentis_record::Id(entry.id.clone());
+    let root = mentis_rules::history_of(rec.scope, &asked)?
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| entry.id.clone());
+    let root = mentis_record::Id(root);
+    let lines = mentis_rules::lines_of(rec.scope, std::slice::from_ref(&root))?;
+    let Some(line) = lines.get(&root) else {
+        return Err(crate::stored::python_says("an entry's version line this cannot read"));
+    };
+    let relation = rec.vocabulary()?.superseding_relation()?;
+    let mut rows = Vec::new();
+    for (at, version) in line.versions.iter().enumerate() {
+        let held = rec
+            .entry(&version.id)?
+            .ok_or_else(|| crate::stored::python_says("a version this cannot read"))?;
+        let because = if at == 0 {
+            Py::None
+        } else {
+            let older = &line.versions[at - 1].id;
+            rec.from_by(&relation, &held.id)?
+                .into_iter()
+                .find(|link| link.target() == older)
+                .map(|link| link.field("reason"))
+                .transpose()?
+                .unwrap_or(Py::None)
+        };
+        rows.push(dict([
+            ("entry", Py::str(&held.id)),
+            ("version", Py::int(at + 1)),
+            ("body", held.body.clone()),
+            ("at", held.at.clone()),
+            ("by", Py::opt_str(held.attributed_to.as_deref())),
+            ("by_alias", rec.alias_or_none(held.attributed_to.as_deref())?),
+            ("written_by", Py::opt_str(held.written_by.as_deref())),
+            ("because", because),
+            (
+                "current",
+                Py::Bool(at + 1 == line.versions.len() && line.deletion.is_none()),
+            ),
+        ]));
+    }
+    let deleted = match &line.deletion {
+        None => Py::None,
+        Some(deletion) => {
+            let held = rec
+                .entry(&deletion.id)?
+                .ok_or_else(|| crate::stored::python_says("a deletion this cannot read"))?;
+            dict([
+                ("record", Py::str(&held.id)),
+                ("at", held.at.clone()),
+                ("by", Py::opt_str(held.attributed_to.as_deref())),
+                ("by_alias", rec.alias_or_none(held.attributed_to.as_deref())?),
+                (
+                    "because",
+                    held.get("reason")?
+                        .filter(|reason| reason.truthy())
+                        .cloned()
+                        .unwrap_or(Py::None),
+                ),
+            ])
+        }
+    };
+    let presented_deleted = match &line.deletion {
+        None => Py::None,
+        Some(deletion) => {
+            let held = rec
+                .entry(&deletion.id)?
+                .ok_or_else(|| crate::stored::python_says("a deletion this cannot read"))?;
+            dict([
+                ("record", Py::str(&held.id)),
+                ("at", held.at.clone()),
+                ("by", Py::opt_str(held.attributed_to.as_deref())),
+                (
+                    "because",
+                    held.get("reason")?
+                        .filter(|reason| reason.truthy())
+                        .cloned()
+                        .unwrap_or(Py::None),
+                ),
+            ])
+        }
+    };
+    let current = line
+        .versions
+        .last()
+        .map_or(Py::None, |entry| Py::str(&entry.id));
+    Ok((
+        dict([
+            ("entry", Py::str(&entry.id)),
+            ("versions", Py::List(rows)),
+            ("current", current),
+            ("deleted", deleted),
+        ]),
+        presented_deleted,
+    ))
+}
+
+const NOT_EDITABLE: &[&str] = &[
+    "conversation", "participant", "anchor", "reaction", "response-set", "answer",
+    "marked-ready", "own-words", "interpretation", "interpretation-reply", "timer-mark",
+];
+const NOT_DELETABLE: &[&str] = &[
+    "conversation", "participant", "topic", "deletion", "anchor", "response-set", "answer",
+    "marked-ready", "own-words", "interpretation", "interpretation-reply", "timer-mark",
+];
+
+fn offers(rec: &mut Records<'_>, entry: &Entry, deleted: bool) -> Result<Py, OpError> {
+    let no = |why: &str| {
+        dict([
+            ("edit", Py::Bool(false)),
+            ("delete", Py::Bool(false)),
+            ("edit_mode", Py::None),
+            ("why_not", Py::str(why)),
+        ])
+    };
+    if !entry.is_node() {
+        return Ok(no("not an entry of a Kind"));
+    }
+    if deleted {
+        return Ok(no(
+            "that was deleted. It has no current standing or effect and is not used as new support or provenance; if its content is wanted again, write it again as new material",
+        ));
+    }
+    if super::facts::is_deletion(entry) {
+        return Ok(no(
+            "that is the record of a deletion, not material; it cannot be established, replaced, edited or used as support",
+        ));
+    }
+    let kind = entry.kind.as_deref().unwrap_or_default();
+    let asked = mentis_record::Id(entry.id.clone());
+    let root = mentis_rules::history_of(rec.scope, &asked)?
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| entry.id.clone());
+    let root = mentis_record::Id(root);
+    let line = mentis_rules::lines_of(rec.scope, std::slice::from_ref(&root))?;
+    let head = line
+        .get(&root)
+        .and_then(|line| line.versions.last())
+        .map(|entry| entry.id.as_str())
+        .unwrap_or(entry.id.as_str());
+    let root_identity = matches!(kind, "contribution" | "topic" | "conversation" | "participant");
+    if head != entry.id && !root_identity {
+        let mut out = no("a later version replaced this one");
+        out.set("current", Py::str(head));
+        return Ok(out);
+    }
+    let kinds = rec.kinds()?;
+    let definition = kinds.get(kind);
+    let knowing = definition
+        .and_then(|definition| definition.knowing.string().ok().flatten());
+    let gated = knowing.as_deref() == Some("how")
+        || (kind != "topic" && !definition.is_some_and(|d| d.standing_apt.text() == "false"));
+    let stands = rec.stands(head)?.stands;
+    let mode = if gated && stands {
+        "proposed"
+    } else if gated {
+        "candidate"
+    } else {
+        "edited"
+    };
+    let editable = !NOT_EDITABLE.contains(&kind);
+    let why = match kind {
+        "anchor" => Some("an anchor names a place in one immutable version and is never edited; anchor the new place instead"),
+        "reaction" => Some("a reaction is a historical occurrence and is never edited; change it with a new reaction that names it in `changes`, or withdraw it"),
+        "response-set" => Some("a response set names one block of one Turn and is never edited"),
+        "answer" => Some("an answer is what somebody gave and is never edited; answer again, naming the answer it replaces"),
+        "marked-ready" => Some("marking ready is a historical occurrence and is never edited; mark ready again"),
+        "own-words" => Some("own words are kept exactly as written and are never edited here; write a new version naming the one it replaces"),
+        "interpretation" => Some("an interpretation is what somebody read into these words and is never edited; propose again"),
+        "interpretation-reply" => Some("confirming, changing or declining an interpretation is a historical occurrence and is never edited"),
+        "timer-mark" => Some("a timer mark is when somebody started or stopped and is never edited; correct a stop with a new stop that names the one it replaces"),
+        _ => None,
+    };
+    Ok(dict([
+        ("edit", Py::Bool(editable)),
+        ("delete", Py::Bool(!NOT_DELETABLE.contains(&kind))),
+        ("edit_mode", if editable { Py::str(mode) } else { Py::None }),
+        ("why_not", why.map_or(Py::None, Py::str)),
+    ]))
+}
+
+fn authoring_placeable(kind: &str, definition: Option<&crate::vocabulary::KindDefinition>) -> bool {
+    if let Some(definition) = definition
+        && let Some(Py::Dict(fields)) = loads(definition.authoring.text())
+    {
+        let section = fields
+            .iter()
+            .find(|(key, _)| key == "section")
+            .and_then(|(_, value)| value.as_str());
+        let door = fields
+            .iter()
+            .find(|(key, _)| key == "door")
+            .and_then(|(_, value)| value.as_str())
+            .unwrap_or("entry");
+        let valid = section.is_some_and(|section| {
+            section != "start"
+                && section.len() <= 40
+                && section.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
+                && section.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        });
+        if valid && door == "entry" {
+            return !fields
+                .iter()
+                .find(|(key, _)| key == "placeable")
+                .is_some_and(|(_, value)| value == &Py::Bool(false));
+        }
+    }
+    matches!(kind, "conversation-instruction" | "rule" | "decision" | "lesson")
+}
+
+fn placement_rows(rec: &mut Records<'_>, id: &str, from: bool) -> Result<Vec<Py>, OpError> {
+    let links = if from {
+        rec.from_by("scoped-to", id)?
+    } else {
+        rec.to_by("scoped-to", id)?
+    };
+    let mut seen = Vec::new();
+    let mut out = Vec::new();
+    for link in links {
+        if !rec.stands(&link.id)?.superseded_by.is_empty() {
+            continue;
+        }
+        let other = if from { link.target() } else { link.source() };
+        if seen.contains(&other.to_owned()) {
+            continue;
+        }
+        let Some(held) = rec.entry(other)? else { continue };
+        seen.push(other.to_owned());
+        if from {
+            out.push(dict([
+                ("where", Py::str(other)),
+                ("name", held.get("name")?.cloned().unwrap_or(Py::None)),
+                ("whole_brain", Py::Bool(held.kind.as_deref() == Some("whole-brain"))),
+                ("persona", Py::Bool(held.kind.as_deref() == Some("persona"))),
+                ("link", Py::str(&link.id)),
+                ("reason", link.field("reason")?),
+                ("at", link.at.clone()),
+            ]));
+        } else {
+            let name = held
+                .get("name")?
+                .filter(|v| v.truthy())
+                .cloned()
+                .or_else(|| {
+                    held.get("text")
+                        .ok()
+                        .flatten()
+                        .and_then(Py::as_str)
+                        .map(|text| Py::str(text.chars().take(80).collect::<String>()))
+                })
+                .unwrap_or(Py::str(""));
+            out.push(dict([
+                ("entry", Py::str(other)),
+                ("kind", Py::opt_str(held.kind.as_deref())),
+                ("name", name),
+                ("stands", Py::Bool(rec.stands(other)?.stands)),
+                ("link", Py::str(&link.id)),
+                ("at", link.at.clone()),
+            ]));
+        }
+    }
+    Ok(out)
+}
+
+fn governance_actions(
+    rec: &mut Records<'_>,
+    entry: &Entry,
+    may: &Py,
+    deleted: bool,
+) -> Result<Py, OpError> {
+    let standing = rec.stands(&entry.id)?;
+    let live = standing.superseded_by.is_empty() && !deleted && !super::facts::is_deletion(entry);
+    let kinds = rec.kinds()?;
+    let definition = entry.kind.as_deref().and_then(|kind| kinds.get(kind));
+    let standing_apt = definition.is_some_and(|definition| definition.standing_apt.is_true());
+    let directs = definition
+        .and_then(|definition| definition.knowing.string().ok().flatten())
+        .as_deref()
+        == Some("how");
+    let placeable = entry
+        .kind
+        .as_deref()
+        .is_some_and(|kind| authoring_placeable(kind, definition));
+    let placements = placement_rows(rec, &entry.id, true)?;
+    let carries = placement_rows(rec, &entry.id, false)?;
+    Ok(dict([
+        ("edit", Py::Bool(live && may.get("edit").is_some_and(Py::truthy))),
+        ("edit_mode", may.get("edit_mode").cloned().unwrap_or(Py::None)),
+        ("delete", Py::Bool(live && may.get("delete").is_some_and(Py::truthy))),
+        ("establish", Py::Bool(live && !standing.stands && standing_apt)),
+        ("dispute", Py::Bool(live)),
+        ("supersede", Py::Bool(live && standing_apt)),
+        ("set_aside", Py::Bool(live && standing.stands)),
+        ("place", Py::Bool(live && placeable)),
+        ("place_whole_brain", Py::Bool(live && placeable && standing.stands && directs)),
+        (
+            "whole_brain_why_not",
+            if live && standing.stands && directs {
+                Py::None
+            } else {
+                Py::str("only standing material whose Kind directs how work is done can be placed on the whole Brain")
+            },
+        ),
+        ("unplace", Py::Bool(live && !placements.is_empty())),
+        ("placements", Py::List(placements)),
+        ("carries", Py::List(carries)),
+    ]))
+}
+
+fn entry_detail(rec: &mut Records<'_>, id: &str) -> Result<Py, OpError> {
+    let Some(entry) = rec.entry(id)? else {
+        return Ok(dict([("id", Py::str(id)), ("missing", Py::Bool(true))]));
+    };
+    let standing = rec.stands(id)?;
+    let description = describe(rec, id)?;
+    let mut standing_apt = Py::None;
+    let mut standing_version = Py::None;
+    if let Some(kind) = entry.kind.as_deref() {
+        rec.scope
+            .query(CURRENT_DEFINITION, &[Param::Text(kind)], &mut |row| {
+                if let Some(body) = text(row, 0)?.as_deref().and_then(loads) {
+                    standing_apt = body.get("standing_apt").cloned().unwrap_or(Py::None);
+                }
+                if let mentis_record::Value::Integer(version) = row.value(1)? {
+                    standing_version = Py::int(version);
+                }
+                Ok(Flow::Stop)
+            })?;
+    }
+    let proposed = proposed_supersessions(rec, id)?;
+    let (versions, line_deleted) = versions_view(rec, &entry)?;
+    let deleted = if super::facts::is_deletion(&entry) {
+        Py::None
+    } else {
+        line_deleted
+    };
+    let is_deleted = deleted.truthy();
+    let may = offers(rec, &entry, is_deleted)?;
+    let actions = governance_actions(rec, &entry, &may, is_deleted)?;
+    let provenance = provenance(rec, Some(id))?;
+    Ok(dict([
+        ("id", Py::str(id)),
+        ("kind", Py::opt_str(entry.kind.as_deref())),
+        ("version", entry.version.map_or(Py::None, Py::int)),
+        ("family", Py::str(&entry.family)),
+        ("body", entry.body.clone()),
+        ("attributed_to", Py::opt_str(entry.attributed_to.as_deref())),
+        ("author_alias", rec.alias_or_none(entry.attributed_to.as_deref())?),
+        ("written_by", Py::opt_str(entry.written_by.as_deref())),
+        ("origin", Py::opt_str(entry.origin.as_deref())),
+        ("at", entry.at.clone()),
+        ("stands", Py::Bool(standing.stands)),
+        ("standing_apt", standing_apt),
+        ("standing_apt_from", Py::str("current-kind-definition")),
+        ("standing_apt_kind_version", standing_version),
+        ("established_by", strings(standing.established_by.into_iter().map(|id| id.0))),
+        ("superseded_by", strings(standing.superseded_by.into_iter().map(|id| id.0))),
+        (
+            "incoming",
+            Py::Dict(
+                standing
+                    .incoming
+                    .into_iter()
+                    .map(|(relation, ids)| (relation, strings(ids.into_iter().map(|id| id.0))))
+                    .collect(),
+            ),
+        ),
+        ("proposed", proposed),
+        ("versions", versions),
+        ("deleted", deleted),
+        ("is_deletion", Py::Bool(super::facts::is_deletion(&entry))),
+        ("may", may),
+        ("governance_actions", actions),
+        (
+            "fields",
+            description.get("fields").cloned().unwrap_or_else(|| Py::List(Vec::new())),
+        ),
+        (
+            "properties",
+            description.get("properties").cloned().unwrap_or_else(|| Py::Dict(Vec::new())),
+        ),
+        ("meaning", description.get("meaning").cloned().unwrap_or(Py::None)),
+        ("provenance", provenance),
+    ]))
 }
 
 fn operational(scope: &mut dyn ReadScope, args: &OperationalArgs) -> Result<Py, OpError> {

@@ -124,6 +124,7 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
         "/api/neighborhood?entry=ent-000000000000",
         "/api/who/ent-000000000000",
         "/api/operational?limit=1",
+        "/api/entries/ent-000000000000",
         "/api/governed",
         "/fluid/api/governed",
         "/api/governance/authoring",

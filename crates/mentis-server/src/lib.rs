@@ -201,5 +201,6 @@ pub const HANDLERS: &[&str] = &[
     "record-neighborhood",
     "record-who",
     "record-operational",
+    "record-entry",
     "brain-identity",
 ];
