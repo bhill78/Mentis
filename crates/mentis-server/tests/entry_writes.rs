@@ -733,6 +733,25 @@ fn entry_act_refusals_persona_carry_forward_and_topic_edits_are_equal_to_python(
     for (path, body) in more {
         script.push(numbered(script.len(), path, body));
     }
+    // And a proposal the owner adopts, which ends its predecessor the same way.
+    let adopted = minted(script.len(), 0);
+    for (path, body) in [
+        (
+            format!("/api/entries/{latest}/propose-supersession"),
+            json!({"attributed_to":owner,"because":"calmer",
+                   "body":{"name":"Carer","behaviour":"Care calmly."}}),
+        ),
+        (
+            format!("/api/entries/{adopted}/request-adoption"),
+            json!({"attributed_to":owner,"because":"ready"}),
+        ),
+        (
+            format!("/api/entries/{adopted}/adopt"),
+            json!({"attributed_to":owner,"because":"yes"}),
+        ),
+    ] {
+        script.push(numbered(script.len(), path, body));
+    }
     let answers = compared(&dir, &base, &script);
     let wrote = |path: &str, field: &str| {
         script.iter().zip(&answers).any(|(step, answer)| {
@@ -747,6 +766,7 @@ fn entry_act_refusals_persona_carry_forward_and_topic_edits_are_equal_to_python(
         ("/unplace", "ended"),
         ("/establish-replacement", "replacement_standing"),
         ("/supersede", "replacement_standing"),
+        ("/adopt", "standing"),
     ] {
         assert!(wrote(path, field), "no {path} wrote {field}: {answers:#?}");
     }
