@@ -2279,9 +2279,13 @@ fn predecessors(entry: &str, body: &Py) -> Vec<String> {
 
 fn standing_state(standing: &Py) -> &'static str {
     if standing.get("stands") == Some(&Py::Bool(true)) {
-        "standing"
+        "stands"
     } else if matches!(standing.get("superseded_by"), Some(Py::List(ids)) if !ids.is_empty()) {
-        "superseded"
+        if matches!(standing.get("established_by"), Some(Py::List(ids)) if !ids.is_empty()) {
+            "ended"
+        } else {
+            "replaced"
+        }
     } else {
         "candidate"
     }
