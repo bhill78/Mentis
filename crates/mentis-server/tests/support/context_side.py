@@ -107,7 +107,9 @@ def seed_more(root: str) -> dict:
         erased_c, owner, [{"type": "text", "text": "ERASED SECRET CONTEXT TEXT"}]
     )
     cv.change_conversation_state(erased_c, "trash", by=owner)
-    erasure.delete(corpus, erased_c, by=owner, reason="erased for context test")
+    erasure.delete(
+        cv, erased_c, by=owner, token=erasure.impact(cv, erased_c)["token"]
+    )
 
     return {
         "conv": conv,

@@ -32,15 +32,27 @@ def seed_more(root: str) -> dict:
     t_edit = cv.say(
         conv, owner, [{"type": "text", "text": "original words before edit"}]
     )
-    versions.edit(corpus, t_edit, {"parts": [{"type": "text", "text": "edited words now"}], "addressed_to": []}, by=owner)
+    versions.edit(cv, t_edit, by=owner, text="edited words now")
     t_del = cv.say(
         conv, owner, [{"type": "text", "text": "words about to be deleted"}]
     )
-    versions.delete(corpus, t_del, by=owner, reason="cleanup")
+    versions.delete(cv, t_del, by=owner, because="cleanup")
 
     # 3. Anchor + reaction (nested region resolution).
-    anc = anchors.anchor(corpus, t_edit, exact="edited", by=owner)["id"]
-    react = anchors.react(corpus, anc, reaction="agree", by=owner)["id"]
+    anc = anchors.create_anchor(
+        cv,
+        {
+            "version": t_edit,
+            "type": "text-range",
+            "part": 0,
+            "start": 0,
+            "end": 6,
+            "unit": "codepoint",
+            "expected_excerpt": "edited",
+        },
+        by=owner,
+    )["anchor"]
+    react = anchors.react(cv, anc, {"token": "agree"}, by=owner)["reaction"]
 
     # 4. Undeclared `other` Kind (knowing: None), plus replaced and deleted non-ROOT_IDENTITY entries.
     corpus.define(
@@ -62,7 +74,7 @@ def seed_more(root: str) -> dict:
     rule_del = corpus.create_and_establish(
         kind="rule", body={"text": "rule to delete"}, attributed_to=owner, written_by="human"
     )["id"]
-    versions.delete(corpus, rule_del, by=owner, reason="obsolete")
+    versions.delete(cv, rule_del, by=owner, because="obsolete")
 
     # 5. Finding produced by an operational act in `conv`.
     finding_id = corpus.record(kind="finding", body={"text": "produced finding"}, attributed_to=owner)["id"]
@@ -82,7 +94,7 @@ def seed_more(root: str) -> dict:
         c2, owner, [{"type": "text", "text": "TOP SECRET NEVER RE-MATERIALISE"}]
     )
     cv.change_conversation_state(c2, "trash", by=owner)
-    erasure.delete(corpus, c2, by=owner, reason="permanent erasure test")
+    erasure.delete(cv, c2, by=owner, token=erasure.impact(cv, c2)["token"])
 
     # 8. Superseded link (ended filing): topic + link superseded by another link.
     top = cv.open_topic(conv, "Initial Topic", about="topic about", by=owner)["id"]

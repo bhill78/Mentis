@@ -41,7 +41,7 @@ def seed_more(root: str, mode: str) -> dict:
     c_del = cv.open_conversation("Erased room", about="gone", attributed_to=owner)
     cv.say(c_del, owner, [{"type": "text", "text": "NEVER SHOW THIS ERASED POST"}])
     cv.change_conversation_state(c_del, "trash", by=owner)
-    erasure.delete(corpus, c_del, by=owner, reason="overview erasure test")
+    erasure.delete(cv, c_del, by=owner, token=erasure.impact(cv, c_del)["token"])
 
     # 2. Knowledge & governing records across statuses: adopted, adoption_requested, recorded,
     #    declined, superseded, deleted.
@@ -64,7 +64,7 @@ def seed_more(root: str, mode: str) -> dict:
     corpus.link(frm=lesson_sup2, to=lesson_sup1, relation=corpus.superseding_relation(), attributed_to=owner)
 
     lesson_del = corpus.record(kind="lesson", body={"text": "deleted lesson"}, attributed_to=owner)["id"]
-    versions.delete(corpus, lesson_del, by=owner, reason="obsolete")
+    versions.delete(cv, lesson_del, by=owner, because="obsolete")
 
     rule_adopted = corpus.create_and_establish(
         kind="rule", body={"text": "governing rule"}, attributed_to=owner, written_by="human"
