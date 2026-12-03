@@ -109,7 +109,11 @@ fn live_digests(scope: &mut dyn ReadScope, wanted: &BTreeSet<String>) -> R<BTree
             held.push((text_col(r, 0)?.unwrap_or_default(), text_col(r, 1)?));
             Ok(Flow::Continue)
         })
-        .map_err(|e| Stop::Write(WriteError::Refused { detail: e.to_string() }))?;
+        .map_err(|e| {
+            Stop::Write(WriteError::Refused {
+                detail: e.to_string(),
+            })
+        })?;
     let mut live = BTreeSet::new();
     for (aid, locator) in held {
         let Some(d) = reads::digest_of(locator.map(Py::str).as_ref()) else {
@@ -124,7 +128,11 @@ fn live_digests(scope: &mut dyn ReadScope, wanted: &BTreeSet<String>) -> R<BTree
                 purged = true;
                 Ok(Flow::Stop)
             })
-            .map_err(|e| Stop::Write(WriteError::Refused { detail: e.to_string() }))?;
+            .map_err(|e| {
+                Stop::Write(WriteError::Refused {
+                    detail: e.to_string(),
+                })
+            })?;
         if !purged {
             live.insert(d);
         }
@@ -247,7 +255,9 @@ fn clean_database(writer: &Writer, root: &Path) -> Py {
         Ok(ck) if ck.truncated => (ck.result, None, ck.wal_bytes),
         Ok(ck) => (
             ck.result,
-            Some("readers kept a snapshot open; the WAL still holds pages until the next checkpoint"),
+            Some(
+                "readers kept a snapshot open; the WAL still holds pages until the next checkpoint",
+            ),
             ck.wal_bytes,
         ),
         Err(e) => {
@@ -259,7 +269,10 @@ fn clean_database(writer: &Writer, root: &Path) -> Py {
     };
     let ok = result.len() == 3 && result[0] == 0 && result[1] == result[2] && size == 0;
     let mut out = dict([
-        ("checkpoint", Py::List(result.into_iter().map(Py::int).collect())),
+        (
+            "checkpoint",
+            Py::List(result.into_iter().map(Py::int).collect()),
+        ),
         ("wal_bytes", Py::int(size)),
         ("verified", Py::Bool(ok)),
     ]);
@@ -318,7 +331,10 @@ fn ledger_repaired(writer: &Writer, root: &Path, cid: &str, d: &Deletion) -> Py 
             return dict([
                 ("written", Py::Bool(false)),
                 ("path", path),
-                ("why", Py::str(format!("the deletion ledger could not be written: {why}"))),
+                (
+                    "why",
+                    Py::str(format!("the deletion ledger could not be written: {why}")),
+                ),
             ]);
         }
     };
@@ -342,12 +358,22 @@ fn ledger_repaired(writer: &Writer, root: &Path, cid: &str, d: &Deletion) -> Py 
             return dict([
                 ("written", Py::Bool(false)),
                 ("path", path),
-                ("why", Py::str(format!("the deletion ledger could not be written: {e}"))),
+                (
+                    "why",
+                    Py::str(format!("the deletion ledger could not be written: {e}")),
+                ),
             ]);
         }
     };
-    let digest = erasure_digest(rows.iter().map(|(t, i, h, r)| (t.as_str(), i.as_str(), h.as_str(), r.as_str())));
-    let at = if d.at.truthy() { mentis_ops::window::reads::as_f64(&d.at) } else { 0.0 };
+    let digest = erasure_digest(
+        rows.iter()
+            .map(|(t, i, h, r)| (t.as_str(), i.as_str(), h.as_str(), r.as_str())),
+    );
+    let at = if d.at.truthy() {
+        mentis_ops::window::reads::as_f64(&d.at)
+    } else {
+        0.0
+    };
     let entry = dict([
         ("corpus_id", Py::str(writer.corpus_id())),
         ("conversation", Py::str(cid)),
@@ -362,11 +388,18 @@ fn ledger_repaired(writer: &Writer, root: &Path, cid: &str, d: &Deletion) -> Py 
     let pairs: Vec<(String, String)> = rows.into_iter().map(|(t, i, _, _)| (t, i)).collect();
     let files = erased_files(&d.detail);
     match ledger::ledger_record(root, &entry, &pairs, &files, append) {
-        Ok(_) => dict([("written", Py::Bool(true)), ("path", path), ("repaired", Py::Bool(true))]),
+        Ok(_) => dict([
+            ("written", Py::Bool(true)),
+            ("path", path),
+            ("repaired", Py::Bool(true)),
+        ]),
         Err(e) => dict([
             ("written", Py::Bool(false)),
             ("path", path),
-            ("why", Py::str(format!("the deletion ledger could not be written: {e}"))),
+            (
+                "why",
+                Py::str(format!("the deletion ledger could not be written: {e}")),
+            ),
         ]),
     }
 }
@@ -406,12 +439,19 @@ impl Clock {
     }
 
     pub fn id(&self, prefix: &str) -> String {
-        (self.new_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner))(prefix)
+        (self
+            .new_id
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner))(prefix)
     }
 }
 
 /// `erasure.deleted(cv).get(cid)` with its act's detail, and the owner, read once.
-fn deletion_and_owner(writer: &Writer, root: &Path, cid: &str) -> Result<(Option<Deletion>, Option<String>), WriteError> {
+fn deletion_and_owner(
+    writer: &Writer,
+    root: &Path,
+    cid: &str,
+) -> Result<(Option<Deletion>, Option<String>), WriteError> {
     let (root, cid) = (root.to_path_buf(), cid.to_owned());
     writer.run(move |tx| {
         let mut rec = Rec::new(tx, &root);
@@ -420,7 +460,12 @@ fn deletion_and_owner(writer: &Writer, root: &Path, cid: &str) -> Result<(Option
             let d = match found {
                 Some((at, by, act)) => {
                     let detail = reads::act_detail(&mut rec.scope(), &act).map_err(op)?;
-                    Some(Deletion { at, by, act, detail })
+                    Some(Deletion {
+                        at,
+                        by,
+                        act,
+                        detail,
+                    })
                 }
                 None => None,
             };
@@ -447,7 +492,12 @@ pub fn cleanup(
     let Some(d) = d else {
         return Ok(None);
     };
-    let files: Vec<Py> = d.detail.get("files").and_then(Py::as_list).unwrap_or(&[]).to_vec();
+    let files: Vec<Py> = d
+        .detail
+        .get("files")
+        .and_then(Py::as_list)
+        .unwrap_or(&[])
+        .to_vec();
     let fs = clean_files(writer, root, &files);
     let db = clean_database(writer, root);
     let ledger_said = ledger_repaired(writer, root, cid, &d);
@@ -455,7 +505,10 @@ pub fn cleanup(
     let done = yes(&fs, "verified") && yes(&db, "verified") && yes(&ledger_said, "written");
     let mut reasons: Vec<String> = Vec::new();
     if !yes(&fs, "verified") {
-        let n = fs.get("remaining").and_then(Py::as_list).map_or(0, <[Py]>::len);
+        let n = fs
+            .get("remaining")
+            .and_then(Py::as_list)
+            .map_or(0, <[Py]>::len);
         reasons.push(format!("{n} file(s) still on disk"));
     }
     if !yes(&db, "verified")
@@ -464,7 +517,10 @@ pub fn cleanup(
         reasons.push(why.to_owned());
     }
     if !yes(&ledger_said, "written")
-        && let Some(why) = ledger_said.get("why").and_then(Py::as_str).filter(|w| !w.is_empty())
+        && let Some(why) = ledger_said
+            .get("why")
+            .and_then(Py::as_str)
+            .filter(|w| !w.is_empty())
     {
         reasons.push(why.to_owned());
     }
@@ -473,7 +529,14 @@ pub fn cleanup(
         ("database", db),
         ("files", fs),
         ("ledger", ledger_said),
-        ("reason", if done { Py::None } else { Py::str(reasons.join("; ")) }),
+        (
+            "reason",
+            if done {
+                Py::None
+            } else {
+                Py::str(reasons.join("; "))
+            },
+        ),
     ]);
     let actor = by
         .filter(|b| !b.is_empty())
@@ -483,29 +546,30 @@ pub fn cleanup(
     let now = (clock.now)();
     let id = clock.id("opr");
     let (job_cid, job_act, job_status) = (cid.to_owned(), d.act.clone(), status.clone());
-    writer.run(move |tx| {
-        tx.append_act(&ActRecord {
-            id: id.clone(),
-            at: now,
-            actor,
-            act: reads::CLEANUP_ACT.into(),
-            conversation: Some(job_cid.clone()),
-            turn: None,
-            execution: None,
-            runtime: None,
-            because: None,
-            caused_by: None,
-            about: Some(Py::List(vec![Py::str(&job_cid), Py::str(&job_act)])),
-            detail: Some(job_status),
-        })?;
-        Ok(id)
-    })
-    .map(|aid| {
-        let mut out = status;
-        out.set("act", Py::str(aid));
-        out.set("at", Py::Float((clock.now)()));
-        Some(out)
-    })
+    writer
+        .run(move |tx| {
+            tx.append_act(&ActRecord {
+                id: id.clone(),
+                at: now,
+                actor,
+                act: reads::CLEANUP_ACT.into(),
+                conversation: Some(job_cid.clone()),
+                turn: None,
+                execution: None,
+                runtime: None,
+                because: None,
+                caused_by: None,
+                about: Some(Py::List(vec![Py::str(&job_cid), Py::str(&job_act)])),
+                detail: Some(job_status),
+            })?;
+            Ok(id)
+        })
+        .map(|aid| {
+            let mut out = status;
+            out.set("act", Py::str(aid));
+            out.set("at", Py::Float((clock.now)()));
+            Some(out)
+        })
 }
 
 /// `erasure.retry_pending(cv, by=by, besides=...)`: cleanup again for every deleted Conversation
@@ -521,11 +585,14 @@ pub fn retry_pending(
     let pending = writer.run(move |tx| {
         let mut rec = Rec::new(tx, &job_root);
         let mut scope = rec.scope();
-        let all = reads::deleted_all(&mut scope).map_err(|e| WriteError::Refused { detail: e.to_string() })?;
+        let all = reads::deleted_all(&mut scope).map_err(|e| WriteError::Refused {
+            detail: e.to_string(),
+        })?;
         let mut out = Vec::new();
         for cid in all {
-            let st = reads::cleanup_status(&mut scope, &cid)
-                .map_err(|e| WriteError::Refused { detail: e.to_string() })?;
+            let st = reads::cleanup_status(&mut scope, &cid).map_err(|e| WriteError::Refused {
+                detail: e.to_string(),
+            })?;
             if st.get("status").and_then(Py::as_str) != Some("completed") {
                 out.push(cid);
             }
@@ -574,7 +641,10 @@ pub fn cleanup_command(
                 return Ok(Err(refused(
                     403,
                     dict([
-                        ("error", Py::str("only the owner can finish a deletion's cleanup")),
+                        (
+                            "error",
+                            Py::str("only the owner can finish a deletion's cleanup"),
+                        ),
                         ("code", Py::str("owner-only")),
                         ("conversation", Py::str(&job_cid)),
                     ]),
@@ -585,7 +655,10 @@ pub fn cleanup_command(
                 return Ok(Err(refused(
                     409,
                     dict([
-                        ("error", Py::str("this conversation has not been permanently deleted")),
+                        (
+                            "error",
+                            Py::str("this conversation has not been permanently deleted"),
+                        ),
                         ("code", Py::str("not-deleted")),
                         ("conversation", Py::str(&job_cid)),
                     ]),
@@ -600,7 +673,9 @@ pub fn cleanup_command(
         Ok(Ok(by)) => by,
     };
     let Some(got) = cleanup(writer, root, cid, Some(&by), clock)? else {
-        return Ok(Outcome::Unowned("a deletion that went while it was cleaned"));
+        return Ok(Outcome::Unowned(
+            "a deletion that went while it was cleaned",
+        ));
     };
     Ok(Outcome::Answer(
         200,
@@ -614,24 +689,9 @@ pub fn cleanup_command(
 
 // -- the deletion (`erasure.delete`) --------------------------------------------------------------
 
-/// Trash's work check, read OUTSIDE the deletion's write (`Conversations.trash_check`), and what
-/// the deletion asks again inside it (`_flight_unchanged`). Supplied by the Conversation state
-/// commands, whose Trash asks the same.
-pub trait WorkCheck: Send {
-    /// `(running, waiting, pending)` now, and whatever the re-check needs.
-    fn read(&mut self, writer: &Writer, root: &Path, cid: &str) -> Result<Result<Flight, &'static str>, WriteError>;
-}
-
-/// What Trash's check read, and what the deletion's re-check inside the write compares against.
-pub struct Flight {
-    pub running: u64,
-    pub waiting: u64,
-    pub pending: u64,
-    /// `trash_refusal_words(running, waiting, pending)`: what a refusal says.
-    pub words: String,
-    /// Inside the write: nothing the check depends on moved since it was read.
-    pub unchanged: Box<dyn FnMut(&mut dyn ReadScope) -> Result<bool, mentis_record::RecordError> + Send>,
-}
+/// What only the door observes of the work in the Conversation (`in_flight`, `dispatching_now`):
+/// the same as the Conversation state commands' Trash ([`crate::conversation_commands::Here`]).
+pub use crate::conversation_commands::Here;
 
 /// Why the deletion's transaction did not write.
 enum Inside {
@@ -687,13 +747,16 @@ fn delete_now(
     cid: &str,
     by: &str,
     token: &str,
-    flight: &mut Flight,
+    here: &Here,
     now: f64,
     clock: &Clock,
     undo: &mut LedgerUndo,
 ) -> Result<Result<Committed, Inside>, WriteError> {
     let t0 = Instant::now();
-    let mut ids = clock.new_id.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut ids = clock
+        .new_id
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let new_id: &mut dyn FnMut(&str) -> String = &mut **ids;
     let mut rec = Rec::new(tx, root);
     let inside = (|| -> R<Result<(), Inside>> {
@@ -701,24 +764,27 @@ fn delete_now(
         if state != "trashed" {
             return Ok(Err(Inside::Refused(reads::not_in_trash(cid, state).0)));
         }
-        let same = (flight.unchanged)(&mut rec.scope())
-            .map_err(|e| Stop::Write(WriteError::Refused { detail: e.to_string() }))?;
-        if !same {
+        // Trash's work check (`Conversations._flight`), read INSIDE this write: Python reads it
+        // before the write and re-checks `_flight_unchanged` inside, retrying when the record
+        // moved; read under the write lock nothing can move, so the answer is the one Python
+        // gives when nothing did.
+        let flight =
+            crate::conversation_commands::work_in_flight(&mut rec, cid, &here.dispatching, now)?;
+        let running = flight.running.max(here.running);
+        let (waiting, pending) = (flight.waiting, flight.pending);
+        if running > 0 || waiting > 0 || pending > 0 {
             return Ok(Err(Inside::Refused(dict([
-                ("error", Py::str("the record kept changing while the deletion was being checked; try again")),
-                ("code", Py::str("record-moved")),
-                ("retry", Py::Bool(true)),
-                ("conversation", Py::str(cid)),
-            ]))));
-        }
-        if flight.running > 0 || flight.waiting > 0 || flight.pending > 0 {
-            return Ok(Err(Inside::Refused(dict([
-                ("error", Py::str(&flight.words)),
+                (
+                    "error",
+                    Py::str(crate::conversation_commands::trash_refusal_words(
+                        running, waiting, pending,
+                    )),
+                ),
                 ("code", Py::str("work-in-flight")),
                 ("conversation", Py::str(cid)),
-                ("running", Py::int(flight.running)),
-                ("waiting", Py::int(flight.waiting)),
-                ("pending", Py::int(flight.pending)),
+                ("running", Py::int(running as i64)),
+                ("waiting", Py::int(waiting as i64)),
+                ("pending", Py::int(pending as i64)),
             ]))));
         }
         if let Some(refusal) = reads::index_refusal(&mut rec.scope(), root, cid).map_err(op)? {
@@ -740,20 +806,31 @@ fn delete_now(
             Err(mentis_ops::OpError::NotOwned { .. }) => {
                 return Ok(Err(Inside::Unowned("an inventory Python has to read")));
             }
-            Err(e) => return Err(WriteError::Refused { detail: e.to_string() }),
+            Err(e) => {
+                return Err(WriteError::Refused {
+                    detail: e.to_string(),
+                });
+            }
         };
         let imp = match reads::impact_of(&mut scope, &inv) {
             Ok(imp) => imp,
             Err(mentis_ops::OpError::NotOwned { .. }) => {
                 return Ok(Err(Inside::Unowned("an impact Python has to read")));
             }
-            Err(e) => return Err(WriteError::Refused { detail: e.to_string() }),
+            Err(e) => {
+                return Err(WriteError::Refused {
+                    detail: e.to_string(),
+                });
+            }
         };
         (inv, imp)
     };
     if imp.get("token").and_then(Py::as_str) != Some(token) {
         return Ok(Err(Inside::Refused(dict([
-            ("error", Py::str("what this deletion would do has changed since it was shown; look again")),
+            (
+                "error",
+                Py::str("what this deletion would do has changed since it was shown; look again"),
+            ),
             ("code", Py::str("impact-changed")),
             ("conversation", Py::str(cid)),
             ("impact", imp),
@@ -785,7 +862,9 @@ fn delete_now(
             Err(Stop::Forward(why)) => return Ok(Err(Inside::Unowned(why))),
             Err(Stop::Write(e)) => return Err(e),
         };
-        match link_at(&mut rec, now, new_id, &aid, &f.id, "purged", PURGE_WHY, by, &None) {
+        match link_at(
+            &mut rec, now, new_id, &aid, &f.id, "purged", PURGE_WHY, by, &None,
+        ) {
             Ok(_) => {}
             Err(Stop::Forward(why)) => return Ok(Err(Inside::Unowned(why))),
             Err(Stop::Write(e)) => return Err(e),
@@ -800,10 +879,14 @@ fn delete_now(
     let mut targets: Vec<(Table, String)> = Vec::new();
     for (t, r) in inv.targets() {
         let mut done = false;
-        rec.tx.query(ALREADY_ERASED, &[Param::Text(t), Param::Text(&r)], &mut |_| {
-            done = true;
-            Ok(Flow::Stop)
-        })?;
+        rec.tx.query(
+            ALREADY_ERASED,
+            &[Param::Text(t), Param::Text(&r)],
+            &mut |_| {
+                done = true;
+                Ok(Flow::Stop)
+            },
+        )?;
         if !done {
             let table = match t {
                 "entry" => Table::Entry,
@@ -853,7 +936,9 @@ fn delete_now(
     rec.tx.set_erasing(false);
     let erased = erased?;
     // THE LEDGER BEFORE IT CHANGES, so a deletion that does not commit can be taken back out
-    undo.previous = ledger::ledger_snapshot(root).map_err(|e| WriteError::Refused { detail: e.to_string() })?;
+    undo.previous = ledger::ledger_snapshot(root).map_err(|e| WriteError::Refused {
+        detail: e.to_string(),
+    })?;
     undo.armed = true;
     let at = now;
     let entry = dict([
@@ -871,7 +956,13 @@ fn delete_now(
         .iter()
         .map(|(t, r, _, _)| (t.name().to_owned(), r.clone()))
         .collect();
-    if let Err(exc) = ledger::ledger_record(root, &entry, &pairs, &erased_files(&dict([("files", Py::List(files))])), true) {
+    if let Err(exc) = ledger::ledger_record(
+        root,
+        &entry,
+        &pairs,
+        &erased_files(&dict([("files", Py::List(files))])),
+        true,
+    ) {
         undo.undo();
         return Ok(Err(Inside::Refused(dict([
             (
@@ -906,7 +997,7 @@ pub fn delete_command(
     root: &Path,
     cid: &str,
     body: &Json,
-    work: &mut dyn WorkCheck,
+    here: &Here,
     clock: &mut Clock,
 ) -> Result<(Outcome, bool), WriteError> {
     let started = Instant::now();
@@ -925,7 +1016,10 @@ pub fn delete_command(
                     return Ok(Err(Outcome::Answer(
                         400,
                         dict([
-                            ("error", Py::str("\"token\" is the impact token from deletion-impact")),
+                            (
+                                "error",
+                                Py::str("\"token\" is the impact token from deletion-impact"),
+                            ),
                             ("kind", Py::str("BadRequest")),
                         ]),
                     )));
@@ -944,8 +1038,9 @@ pub fn delete_command(
         let (job_root, job_cid) = (root.to_path_buf(), cid.to_owned());
         writer.run(move |tx| {
             let mut rec = Rec::new(tx, &job_root);
-            reads::conversation_state(&mut rec.scope(), &job_cid)
-                .map_err(|e| WriteError::Refused { detail: e.to_string() })
+            reads::conversation_state(&mut rec.scope(), &job_cid).map_err(|e| WriteError::Refused {
+                detail: e.to_string(),
+            })
         })?
     };
     if state == "deleted" {
@@ -983,7 +1078,10 @@ pub fn delete_command(
             refused(
                 409,
                 dict([
-                    ("error", Py::str("This conversation was already permanently deleted.")),
+                    (
+                        "error",
+                        Py::str("This conversation was already permanently deleted."),
+                    ),
                     ("code", Py::str("conversation-deleted")),
                     ("conversation", Py::str(cid)),
                 ]),
@@ -997,7 +1095,10 @@ pub fn delete_command(
             refused(
                 403,
                 dict([
-                    ("error", Py::str("only the owner can permanently delete a conversation")),
+                    (
+                        "error",
+                        Py::str("only the owner can permanently delete a conversation"),
+                    ),
                     ("code", Py::str("owner-only")),
                     ("conversation", Py::str(cid)),
                 ]),
@@ -1005,114 +1106,120 @@ pub fn delete_command(
             false,
         ));
     }
-    for _attempt in 0..3 {
-        // Trash's work check, read before the write
-        let mut flight = match work.read(writer, root, cid)? {
-            Ok(flight) => flight,
-            Err(why) => return Ok((Outcome::Unowned(why), false)),
-        };
-        let now = (clock.now)();
-        let (job_root, job_cid, job_by, job_token, corpus_id, job_clock) = (
-            root.to_path_buf(),
-            job_cid.clone(),
-            by.clone(),
-            token.clone(),
-            writer.corpus_id().to_owned(),
-            clock.clone(),
+    let now = (clock.now)();
+    let (job_root, job_cid, job_by, job_token, corpus_id, job_clock, job_here) = (
+        root.to_path_buf(),
+        job_cid.clone(),
+        by.clone(),
+        token.clone(),
+        writer.corpus_id().to_owned(),
+        clock.clone(),
+        here.clone(),
+    );
+    let mut undo = LedgerUndo {
+        root: root.to_path_buf(),
+        previous: None,
+        sidecar: PathBuf::new(),
+        armed: false,
+    };
+    let undo_cell = std::sync::Arc::new(std::sync::Mutex::new(None::<LedgerUndo>));
+    let undo_back = undo_cell.clone();
+    let decided = std::sync::Arc::new(std::sync::Mutex::new(None::<Inside>));
+    let decided_back = decided.clone();
+    let ran = writer.run(move |tx| {
+        let got = delete_now(
+            tx, &job_root, &corpus_id, &job_cid, &job_by, &job_token, &job_here, now, &job_clock,
+            &mut undo,
         );
-        let mut undo = LedgerUndo {
-            root: root.to_path_buf(),
-            previous: None,
-            sidecar: PathBuf::new(),
-            armed: false,
-        };
-        let undo_cell = std::sync::Arc::new(std::sync::Mutex::new(None::<LedgerUndo>));
-        let undo_back = undo_cell.clone();
-        let decided = std::sync::Arc::new(std::sync::Mutex::new(None::<Inside>));
-        let decided_back = decided.clone();
-        let ran = writer.run(move |tx| {
-            let got = delete_now(
-                tx, &job_root, &corpus_id, &job_cid, &job_by, &job_token, &mut flight, now,
-                &job_clock, &mut undo,
-            );
-            *undo_back.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(undo);
-            match got {
-                Ok(Ok(done)) => Ok(done),
-                Ok(Err(inside)) => {
-                    *decided_back.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(inside);
-                    Err(WriteError::Refused { detail: "the deletion was refused".into() })
-                }
-                Err(e) => Err(e),
-            }
-        });
-        let mut undo = undo_cell
+        *undo_back
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        let done = match ran {
-            Ok(done) => done,
-            Err(e) => {
-                // the commit did not happen: the ledger is put back as it was
-                if let Some(u) = undo.as_mut() {
-                    u.undo();
-                }
-                match decided.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
-                    Some(Inside::Unowned(why)) => return Ok((Outcome::Unowned(why), false)),
-                    Some(Inside::Refused(refusal)) => {
-                        let code = refusal.get("code").and_then(Py::as_str).unwrap_or_default().to_owned();
-                        if code == "record-moved" {
-                            continue;
-                        }
-                        let status = match code.as_str() {
-                            "impact-changed" | "not-in-trash" => 409,
-                            "owner-only" => 403,
-                            _ => 422,
-                        };
-                        return Ok((refused(status, refusal), false));
-                    }
-                    None => return Err(e),
-                }
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(undo);
+        match got {
+            Ok(Ok(done)) => Ok(done),
+            Ok(Err(inside)) => {
+                *decided_back
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(inside);
+                Err(WriteError::Refused {
+                    detail: "the deletion was refused".into(),
+                })
             }
-        };
-        // COMMITTED: from here nothing undoes the ledger
-        let body = dict([
-            ("conversation", Py::str(cid)),
-            ("deleted", Py::Bool(true)),
-            ("act", Py::str(&done.aid)),
-            ("erased_rows", Py::int(done.rows)),
-            ("digest", Py::str(&done.digest)),
-            ("counts", done.counts.clone()),
-            ("purged", Py::List(done.purged.iter().map(Py::str).collect())),
-            ("files_kept", done.imp.get("files_kept").cloned().unwrap_or(Py::List(Vec::new()))),
-            ("surviving_records", Py::List(done.inv.surviving.clone())),
-            (
-                "physical_cleanup",
-                dict([
-                    ("status", Py::str("pending")),
-                    ("act", Py::None),
-                    ("at", Py::None),
-                    ("reason", Py::str("cleanup runs after this answer, once")),
-                ]),
-            ),
-            ("earlier_cleanups_retried", Py::List(Vec::new())),
-            ("ledger", Py::str(mentis_record::ledger_path(root).display().to_string())),
-            ("writer_held_ms", Py::Float(done.held_ms)),
-            ("total_ms", Py::Float(ms(started))),
-            ("cannot_erase", reads::cannot_erase()),
-        ]);
-        return Ok((Outcome::Answer(200, body), true));
-    }
-    Ok((
-        refused(
-            409,
+            Err(e) => Err(e),
+        }
+    });
+    let mut undo = undo_cell
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    let done = match ran {
+        Ok(done) => done,
+        Err(e) => {
+            // the commit did not happen: the ledger is put back as it was
+            if let Some(u) = undo.as_mut() {
+                u.undo();
+            }
+            match decided
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+            {
+                Some(Inside::Unowned(why)) => return Ok((Outcome::Unowned(why), false)),
+                Some(Inside::Refused(refusal)) => {
+                    let code = refusal
+                        .get("code")
+                        .and_then(Py::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    let status = match code.as_str() {
+                        "impact-changed" | "not-in-trash" => 409,
+                        "owner-only" => 403,
+                        _ => 422,
+                    };
+                    return Ok((refused(status, refusal), false));
+                }
+                None => return Err(e),
+            }
+        }
+    };
+    // COMMITTED: from here nothing undoes the ledger
+    let body = dict([
+        ("conversation", Py::str(cid)),
+        ("deleted", Py::Bool(true)),
+        ("act", Py::str(&done.aid)),
+        ("erased_rows", Py::int(done.rows)),
+        ("digest", Py::str(&done.digest)),
+        ("counts", done.counts.clone()),
+        (
+            "purged",
+            Py::List(done.purged.iter().map(Py::str).collect()),
+        ),
+        (
+            "files_kept",
+            done.imp
+                .get("files_kept")
+                .cloned()
+                .unwrap_or(Py::List(Vec::new())),
+        ),
+        ("surviving_records", Py::List(done.inv.surviving.clone())),
+        (
+            "physical_cleanup",
             dict([
-                ("error", Py::str("the record kept changing while the deletion was being checked; try again")),
-                ("code", Py::str("record-moved")),
-                ("conversation", Py::str(cid)),
+                ("status", Py::str("pending")),
+                ("act", Py::None),
+                ("at", Py::None),
+                ("reason", Py::str("cleanup runs after this answer, once")),
             ]),
         ),
-        false,
-    ))
+        ("earlier_cleanups_retried", Py::List(Vec::new())),
+        (
+            "ledger",
+            Py::str(mentis_record::ledger_path(root).display().to_string()),
+        ),
+        ("writer_held_ms", Py::Float(done.held_ms)),
+        ("total_ms", Py::Float(ms(started))),
+        ("cannot_erase", reads::cannot_erase()),
+    ]);
+    Ok((Outcome::Answer(200, body), true))
 }
 
 /// After a deletion's answer: one cleanup attempt, then the retry of earlier ones (`_cleanup_soon`,
@@ -1126,7 +1233,9 @@ fn replay_status(writer: &Writer, root: &Path, cid: &str) -> Result<Py, WriteErr
     let (root, cid) = (root.to_path_buf(), cid.to_owned());
     writer.run(move |tx| {
         let mut rec = Rec::new(tx, &root);
-        reads::cleanup_status(&mut rec.scope(), &cid).map_err(|e| WriteError::Refused { detail: e.to_string() })
+        reads::cleanup_status(&mut rec.scope(), &cid).map_err(|e| WriteError::Refused {
+            detail: e.to_string(),
+        })
     })
 }
 
@@ -1136,6 +1245,8 @@ fn tombstone_now(writer: &Writer, root: &Path, cid: &str) -> Result<Py, WriteErr
         let mut rec = Rec::new(tx, &root);
         reads::tombstone(&mut rec.scope(), &cid)
             .map(|t| t.unwrap_or(Py::None))
-            .map_err(|e| WriteError::Refused { detail: e.to_string() })
+            .map_err(|e| WriteError::Refused {
+                detail: e.to_string(),
+            })
     })
 }

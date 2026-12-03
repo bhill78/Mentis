@@ -446,26 +446,7 @@ async fn fluid_command(
         here,
     ) = &mut cmd
     {
-        // What only this door observes of the work there (`in_flight`, `dispatching_now`):
-        // the runs MARS holds there, as the Conversation's row counts them, and the requests
-        // being handed to dispatch now.
-        let context = shared.context.clone();
-        let asked = cid.clone();
-        let row = tokio::task::spawn_blocking(move || {
-            crate::handlers::conversation_projection(&context, &asked)
-        })
-        .await
-        .ok()
-        .flatten();
-        here.running = row
-            .as_ref()
-            .and_then(|row| row.get("working"))
-            .and_then(|working| match working {
-                Py::Int(n) => n.parse::<u64>().ok(),
-                _ => None,
-            })
-            .unwrap_or(0);
-        here.dispatching = super::dispatch::dispatching_now().into_iter().collect();
+        *here = here_of(shared, cid).await;
     }
     let ended = record_fluid_command(cmd, body, writer, shared, client_closes).await;
     if !matches!(ended, Ended::NotOwned) {
@@ -646,4 +627,29 @@ async fn api_conversation(
     buffer.drain(..length);
     *still_unread = false;
     ended
+}
+
+/// What only this door observes of the work in one Conversation (`fluid.commands.in_flight`,
+/// `dispatching_now`): the runs MARS holds there, as the Conversation's row counts them, and the
+/// requests being handed to dispatch now. Trash and the permanent deletion both add it to the
+/// record's own work check.
+pub(super) async fn here_of(shared: &Shared, cid: &str) -> crate::conversation_commands::Here {
+    let context = shared.context.clone();
+    let asked = cid.to_owned();
+    let row = tokio::task::spawn_blocking(move || crate::handlers::conversation_projection(&context, &asked))
+        .await
+        .ok()
+        .flatten();
+    let running = row
+        .as_ref()
+        .and_then(|row| row.get("working"))
+        .and_then(|working| match working {
+            Py::Int(n) => n.parse::<u64>().ok(),
+            _ => None,
+        })
+        .unwrap_or(0);
+    crate::conversation_commands::Here {
+        running,
+        dispatching: super::dispatch::dispatching_now().into_iter().collect(),
+    }
 }

@@ -115,10 +115,46 @@ def seed(root):
     cv.say(active, me, text("an active post"))
     empty = cv.open_conversation("Nothing in it", attributed_to=me)
     cv.change_conversation_state(empty, "trash", by=me)
+    worked, busy = _worked(cv, me, nadia)
     corpus.close()
     print(json.dumps({"owner": me, "vera": vera, "c": c, "other": other, "gone": gone,
                       "active": active, "empty": empty, "p1": p1, "adm_x": adm_x,
-                      "dig_x": dig_x, "lesson": lesson}))
+                      "dig_x": dig_x, "lesson": lesson, "worked": worked, "busy": busy}))
+
+
+def _worked(cv, me, coach):
+    """Two Conversations in Trash with work recorded in them (Trash's work check walks it): in
+    `worked` the work is settled (a request, its run started and ended, answered); in `busy` it
+    was settled when it was trashed, and then a child of it, asked of the owner, was recorded in
+    another Conversation -- the walk follows work by cause wherever it lives (W1: waiting)."""
+    def conv(name):
+        c = cv.open_conversation(name, attributed_to=me)
+        for p in (me, coach):
+            cv.join(p, c, attributed_to=me)
+        return c
+
+    def settled(c, words):
+        t = cv.say(c, me, text(words), addressed_to=[coach])
+        e = cv.expect(t, of=coach, kind="result", by=me)
+        run = cv.record_act(actor=coach, act="execution-started", conversation=c,
+                            execution=f"E-{e}", runtime="claude", caused_by=e)
+        cv.record_act(actor=coach, act="result-returned", conversation=c, execution=f"E-{e}",
+                      runtime="claude", caused_by=run,
+                      detail={"terminal": "reported_done", "said": "WORKDETAIL-u5 done"})
+        cv.say(c, coach, text("WORKREPLY-v6 done"), replies_to=t)
+        return e
+
+    worked = conv("Worked in")
+    settled(worked, "WORKASK-t4 please")
+    cv.change_conversation_state(worked, "trash", by=me)
+    busy = conv("Busy after Trash")
+    parent = settled(busy, "BUSYASK-x7 please")
+    cv.change_conversation_state(busy, "trash", by=me)
+    away = conv("Away")
+    ct = cv.say(away, coach, text("a question under it"), addressed_to=[me])
+    cv.expect(ct, of=me, kind="result", by=coach, caused_by=parent,
+              detail={"returns_to": coach})
+    return worked, busy
 
 
 def read(root, path):

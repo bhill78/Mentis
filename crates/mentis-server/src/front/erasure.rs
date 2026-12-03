@@ -8,11 +8,9 @@
 //! After a deletion's answer, one cleanup attempt and then the retry of earlier ones run once on a
 //! thread this request starts (`erasure._cleanup_soon`): bounded, never a poller.
 
-use std::path::Path;
 
 use mentis_ops::window::reads::change_cursor;
-use mentis_record::write::{WriteError, Writer};
-use mentis_record::{Flow, Param};
+use mentis_record::write::WriteError;
 use serde_json::Value as Json;
 use tokio::net::TcpStream;
 
@@ -20,65 +18,11 @@ use super::Shared;
 use super::door::{self, read_body};
 use super::grants::BODY_LOOK;
 use super::head::Head;
-use super::post::{Ended, another_brain, brain_changed, position, response, write_refused};
-use crate::artifacts::{R, Rec};
-use crate::conversation_erasure::{self as erasure, Clock, Flight, Outcome, WorkCheck};
+use super::post::{Ended, another_brain, brain_changed, here_of, position, response, write_refused};
+use crate::conversation_erasure::{self as erasure, Clock, Outcome};
 
 /// The `MENTIS_RUST_WRITES` family that opts a front with Python attached into these commands.
 const FAMILY: &str = "erasure";
-
-/// Whether any work was ever recorded in the Conversation (`conversation_commands`' Trash rule):
-/// a request, a run started or a session started there.
-const WORK_HERE: &str = "SELECT 1 FROM operational WHERE conversation = ?1 AND act IN ('expectation-recorded','execution-started','manual-session-started') LIMIT 1";
-
-pub const STATEMENTS: [&str; 1] = [WORK_HERE];
-
-fn work_here(rec: &mut Rec<'_, '_>, cid: &str) -> R<bool> {
-    let mut any = false;
-    rec.tx.query(WORK_HERE, &[Param::Text(cid)], &mut |_| {
-        any = true;
-        Ok(Flow::Stop)
-    })?;
-    Ok(any)
-}
-
-/// Trash's work check as the native Trash decides it: a Conversation with no request, run or
-/// session ever recorded in it has nothing in flight by every predicate of Python's walk
-/// (`Conversations._flight`); one with work recorded is not answered here.
-struct NoWorkRecorded;
-
-impl WorkCheck for NoWorkRecorded {
-    fn read(&mut self, writer: &Writer, root: &Path, cid: &str) -> Result<Result<Flight, &'static str>, WriteError> {
-        let (job_root, job_cid) = (root.to_path_buf(), cid.to_owned());
-        let worked = writer.run(move |tx| {
-            let mut rec = Rec::new(tx, &job_root);
-            match work_here(&mut rec, &job_cid) {
-                Ok(any) => Ok(any),
-                Err(crate::artifacts::Stop::Write(e)) => Err(e),
-                Err(crate::artifacts::Stop::Forward(why)) => Err(WriteError::Refused { detail: why.into() }),
-            }
-        })?;
-        if worked {
-            return Ok(Err("Trash's work check for a Conversation with work recorded in it"));
-        }
-        let cid = cid.to_owned();
-        Ok(Ok(Flight {
-            running: 0,
-            waiting: 0,
-            pending: 0,
-            words: String::new(),
-            // inside the write: still nothing recorded (else the check is read again, outside)
-            unchanged: Box::new(move |scope| {
-                let mut any = false;
-                scope.query(WORK_HERE, &[Param::Text(&cid)], &mut |_| {
-                    any = true;
-                    Ok(Flow::Stop)
-                })?;
-                Ok(!any)
-            }),
-        }))
-    }
-}
 
 fn now() -> f64 {
     std::time::SystemTime::now()
@@ -135,12 +79,15 @@ pub(super) async fn command(
         return response(409, &brain_changed(), client_closes);
     }
     let root = shared.mirror.brain().to_path_buf();
+    // What only this door observes of the work there, as Trash adds it (`in_flight`,
+    // `dispatching_now`); a cleanup asks none of it.
+    let here = if verb == erasure::CLEANUP { Default::default() } else { here_of(shared, &cid).await };
     let ran = tokio::task::spawn_blocking(move || {
         let mut clock = Clock::new(now, door::new_id);
         let (outcome, committed) = if verb == erasure::CLEANUP {
             (erasure::cleanup_command(&writer, &root, &cid, &body, &mut clock)?, false)
         } else {
-            erasure::delete_command(&writer, &root, &cid, &body, &mut NoWorkRecorded, &mut clock)?
+            erasure::delete_command(&writer, &root, &cid, &body, &here, &mut clock)?
         };
         let at = writer.run(position)?;
         if committed {

@@ -10,7 +10,7 @@ use std::process::Command;
 use mentis_ops::erasure;
 use mentis_record::write::{Writer, WriterConfig};
 use mentis_record::{Brain, BrainOpener, ReadClass, RecordReader};
-use mentis_server::conversation_erasure::{self as native, Clock, Flight, Outcome, WorkCheck};
+use mentis_server::conversation_erasure::{self as native, Clock, Here, Outcome};
 use serde_json::{Value, json};
 
 fn repo_root() -> PathBuf {
@@ -46,8 +46,10 @@ fn side(args: &[&str]) -> String {
 }
 
 fn seeded(name: &str) -> (PathBuf, Value) {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("conversation-erasure-{name}-{}", std::process::id()));
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "conversation-erasure-{name}-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let root = dir.join("base");
@@ -114,7 +116,9 @@ fn same_reads(root: &Path, paths: &[String]) {
 
 fn read_paths(ids: &Value) -> Vec<String> {
     let mut out = vec!["conversation-deletion".to_owned()];
-    for key in ["c", "active", "gone", "empty", "p1", "lesson"] {
+    for key in [
+        "c", "active", "gone", "empty", "p1", "lesson", "worked", "busy",
+    ] {
         for what in ["deletion-impact", "tombstone"] {
             out.push(format!("conversations/{}/{what}", s(ids, key)));
         }
@@ -129,11 +133,20 @@ fn every_read_answers_as_python_does() {
     let paths = read_paths(&ids);
     same_reads(&root, &paths);
     // the impact is what the deletion presents: a token, an erase set of the seeded content
-    let (_, impact) = rust_read(&root, &format!("conversations/{}/deletion-impact", s(&ids, "c")));
+    let (_, impact) = rust_read(
+        &root,
+        &format!("conversations/{}/deletion-impact", s(&ids, "c")),
+    );
     let impact: Value = serde_json::from_str(&impact).unwrap();
     assert_eq!(impact["token"].as_str().unwrap().len(), 64, "{impact}");
-    assert!(impact["counts"]["entries"].as_u64().unwrap() > 5, "{impact}");
-    assert!(!impact["surviving_records"].as_array().unwrap().is_empty(), "{impact}");
+    assert!(
+        impact["counts"]["entries"].as_u64().unwrap() > 5,
+        "{impact}"
+    );
+    assert!(
+        !impact["surviving_records"].as_array().unwrap().is_empty(),
+        "{impact}"
+    );
 }
 
 #[test]
@@ -199,7 +212,11 @@ fn fresh(base: &Path, work: &Path) {
     let _ = std::fs::remove_file(sibling(work, ".erasures.jsonl"));
     copy(base, work);
     copy(&sibling(base, ".erasures"), &sibling(work, ".erasures"));
-    std::fs::copy(sibling(base, ".erasures.jsonl"), sibling(work, ".erasures.jsonl")).unwrap();
+    std::fs::copy(
+        sibling(base, ".erasures.jsonl"),
+        sibling(work, ".erasures.jsonl"),
+    )
+    .unwrap();
 }
 
 /// Everything a deletion leaves: every row of every table, the ledger, each erase set, and the
@@ -264,16 +281,45 @@ fn steps(ids: &Value) -> Vec<Step> {
         step("cleanup", "gone", json!({"author": "  "})),
         step("delete", "c", json!({})),
         step("delete", "c", json!({"author": owner})),
-        step("delete", "c", json!({"author": "ent-000000000000", "token": "x"})),
+        step(
+            "delete",
+            "c",
+            json!({"author": "ent-000000000000", "token": "x"}),
+        ),
         step("delete", "active", json!({"author": owner, "token": "x"})),
         step("delete", "c", json!({"author": vera, "token": "@impact"})),
-        step("delete", "c", json!({"author": owner, "token": "not the impact"})),
+        step(
+            "delete",
+            "c",
+            json!({"author": owner, "token": "not the impact"}),
+        ),
         step("delete", "c", json!({"author": owner, "token": "@impact"})),
         step("delete", "c", json!({"author": owner, "token": "@same"})),
         step("delete", "c", json!({"author": owner, "token": "another"})),
         step("cleanup", "c", json!({"author": owner})),
-        step("delete", "empty", json!({"author": owner, "token": "@impact"})),
+        step(
+            "delete",
+            "empty",
+            json!({"author": owner, "token": "@impact"}),
+        ),
         step("cleanup", "gone", json!({"author": owner})),
+        // Trash's work check walks the work recorded there (`Conversations._flight`)
+        step(
+            "delete",
+            "busy",
+            json!({"author": owner, "token": "@impact"}),
+        ),
+        step(
+            "delete",
+            "worked",
+            json!({"author": owner, "token": "@impact"}),
+        ),
+        step(
+            "delete",
+            "worked",
+            json!({"author": owner, "token": "@same"}),
+        ),
+        step("cleanup", "worked", json!({"author": owner})),
     ]
 }
 
@@ -294,26 +340,6 @@ fn token_of(body: &mut Value, root: &Path, cid: &str, last: &mut String) {
         }
         Some("@same") => body["token"] = json!(last.clone()),
         _ => {}
-    }
-}
-
-/// The native side's work check, as the front's is for these: nothing recorded in them.
-struct Nothing;
-
-impl WorkCheck for Nothing {
-    fn read(
-        &mut self,
-        _: &Writer,
-        _: &Path,
-        _: &str,
-    ) -> Result<Result<Flight, &'static str>, mentis_record::write::WriteError> {
-        Ok(Ok(Flight {
-            running: 0,
-            waiting: 0,
-            pending: 0,
-            words: String::new(),
-            unchanged: Box::new(|_| Ok(true)),
-        }))
     }
 }
 
@@ -363,13 +389,16 @@ fn deletion_and_cleanup_write_what_python_writes() {
     fresh(&base, &work);
     let (writer, task) = Writer::open(&work, WriterConfig::default()).unwrap();
     for (i, st) in all.iter().enumerate() {
-        let mut clock = pinned(0xe7a5_0000_0000_u64 + (i as u64) * 0x100, T0 + i as f64 * 1.25);
+        let mut clock = pinned(
+            0xe7a5_0000_0000_u64 + (i as u64) * 0x100,
+            T0 + i as f64 * 1.25,
+        );
         let body = &bodies[i];
         let outcome = if st.verb == "cleanup" {
             native::cleanup_command(&writer, &work, &st.cid, body, &mut clock).unwrap()
         } else {
             let (outcome, committed) =
-                native::delete_command(&writer, &work, &st.cid, body, &mut Nothing, &mut clock)
+                native::delete_command(&writer, &work, &st.cid, body, &Here::default(), &mut clock)
                     .unwrap();
             if committed {
                 let by = body["author"].as_str().unwrap();
@@ -399,7 +428,11 @@ fn deletion_and_cleanup_write_what_python_writes() {
     // The ledger, line for line. Python's `at_iso` is `time.gmtime()` of the real clock, which
     // the pinned `time.time` does not reach; the native one is its line's own `at`.
     let lines = |v: &Value| -> Vec<Value> {
-        v.as_str().unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+        v.as_str()
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
     };
     let (pl, nl) = (lines(&python_left["ledger"]), lines(&native_left["ledger"]));
     assert_eq!(pl.len(), nl.len(), "ledger lines");
