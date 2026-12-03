@@ -9,7 +9,7 @@ mod support;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use mentis_record::{Brain, BrainOpener, Flow, Param, ReadClass, RecordReader, migrate};
+use mentis_record::{Brain, BrainOpener, Flow, Param, ReadClass, RecordReader, brain_verify, migrate};
 use rusqlite::{Connection, params};
 use support::{run_python, scratch_dir};
 
@@ -162,6 +162,33 @@ fn a_release_that_knows_only_0009_still_opens_and_writes_it() {
     );
     assert_eq!(out.trim(), "OK");
     python_verifies(&root, 10);
+}
+
+/// `brain verify` (Python-free) declares the index as Python's does: gone, the Brain is not sound
+/// and the index is named.
+#[test]
+fn brain_verify_names_the_index_when_it_is_gone() {
+    let root = scratch_dir("delivery-index-verify").join("brain");
+    Brain::create(&root).unwrap();
+    assert!(brain_verify(&root).unwrap().1);
+    Connection::open(root.join("corpus.db"))
+        .unwrap()
+        .execute_batch(&format!("DROP INDEX {INDEX};"))
+        .unwrap();
+    let (answer, sound) = brain_verify(&root).unwrap();
+    assert!(!sound);
+    let theirs = run_python(
+        "import sys
+from mentis.spine.migrations import verify
+r = verify(sys.argv[1])
+         print(r['ok'], ','.join(r['missing_indexes']))",
+        &[root.to_str().unwrap()],
+    );
+    assert_eq!(theirs.trim(), format!("False {INDEX}"));
+    assert_eq!(
+        answer.get("missing_indexes").map(|lacking| lacking.dumps()),
+        Some(format!("[\"{INDEX}\"]"))
+    );
 }
 
 /// TEST's Brain (2026-12-03) holds 5,297 deliveries in 96 Conversations beside 72,747 entries and

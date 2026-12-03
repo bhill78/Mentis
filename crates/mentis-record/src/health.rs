@@ -61,6 +61,7 @@ const INDEXES: [(&str, &[&str], &[&str]); 9] = [
     ("0007-recall-index", &["idx_recall_entry_unmeasured"], &[]),
     ("0008-find-grams", &["idx_entry_gram_seq"], &[]),
     ("0009-find-grams-split", &[], &[]),
+    ("0010-delivery-conversation-index", &["idx_delivery_conversation"], &[]),
 ];
 
 /// Why there is no answer, and with which of `mentis.brain`'s exit statuses.
