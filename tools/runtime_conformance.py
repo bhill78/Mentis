@@ -126,7 +126,7 @@ def main(argv=None) -> int:
             report["mars"] = mars
             report["server"] = rig.base
             report["backends"] = [{k: b.get(k) for k in ("id", "available", "reason", "contract")}
-                                  for b in rig.state.agents._backends() if b.get("id") == args.runtime]
+                                  for b in rig.backends() if b.get("id") == args.runtime]
         for name in [s.strip() for s in args.scenarios.split(",") if s.strip()]:
             t0 = time.time()
             try:

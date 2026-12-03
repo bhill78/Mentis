@@ -1,19 +1,21 @@
-"""The runtime-conformance rig: one fixture Mentis server, one runtime, the real dispatch.
+"""The runtime-conformance rig: one fixture Mentis server, one runtime, the native Rust dispatch.
 
-TWO MODES, ONE SET OF BEHAVIOURAL TESTS (round 2, O9 / program §12):
+TWO MODES, ONE SET OF BEHAVIOURAL TESTS (round 2, O9 / program §12; post-migration native rig):
 
-  * OFFLINE (default; pytest and CI): the execution is `ScriptedExecution`, a stand-in for
-    MARS that serves one runtime PROFILE (`profiles.py`): its `_mars/backends` entry with the
-    capability contract, and how that runtime resumes, cancels and reports. Its agent
-    follows the task's STEP lines the way a model is asked to: it calls each Mentis
-    operation over the same wire the bridge uses (`worker._over`, `/api/worker`, the run's
-    own grant), writes the step report and ends with the outcome block the task gives.
+  * OFFLINE (default; pytest and CI): launches the real native Rust `mentis-server`
+    (`MENTIS_DISPATCH=rust`, `route-table.no-python.json`) with `--mars` pointing at
+    `mars_standin.py`, a separate-process ACP stand-in for MARS serving one runtime PROFILE
+    (`profiles.py`): its `_mars/backends` entry with the capability contract, and how that
+    runtime resumes, cancels and reports. Its agent follows the task's STEP lines by calling
+    each Mentis operation over the real HTTP `/api/worker` door with the native grant token
+    `mentis-server` passed in `session/new` `mcpServers`.
   * LIVE (`MENTIS_RUNTIME_CONFORMANCE=<runtime>[:<model>]`, with `MENTIS_CONFORMANCE_MARS`
-    the MARS command): the execution is the real `MarsExecution` over a MARS build, and the
-    agent is the real runtime, given the Mentis bridge that points at THIS fixture server.
+    the MARS command): launches the same native Rust `mentis-server` with `--mars` pointing at
+    the real MARS binary, and the agent is the real runtime through MARS + `mentis-mcp`.
 
-Everything else is real in both: the HTTP server, the owner's turn, dispatch, selection,
-grants, the worker door, acts, completion reconciliation, leases and continuity.
+Everything else is real in both: the Rust HTTP server, owner auth, posting, native dispatch,
+selection, native grants, the Rust worker door, acts, completion reconciliation, leases,
+consent narrowing and continuity.
 """
 
 from __future__ import annotations
@@ -21,24 +23,54 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
+import shutil
+import subprocess
+import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from mentis.execution import RunEvent, RunResult
 
 LIVE_ENV = "MENTIS_RUNTIME_CONFORMANCE"
 MARS_ENV = "MENTIS_CONFORMANCE_MARS"
+FRONT_ENV = "MENTIS_CONFORMANCE_FRONT"
 ROOT_ENV = "MENTIS_CONFORMANCE_ROOT"
 PORT_ENV = "MENTIS_CONFORMANCE_PORT"
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+NO_PYTHON_TABLE = REPO_ROOT / "crates" / "mentis-server" / "route-table.no-python.json"
+STANDIN_SCRIPT = Path(__file__).resolve().parent / "mars_standin.py"
+
+#: Complete native write set matching `crates/mentis-install/src/runtime.rs::CORE_WRITES`.
+CORE_WRITES = (
+    "leases,artifacts,discovered_work,respond,decisions,contribute,"
+    "record_request,take_up,request_input,record_outcome,session_grant,ladder_writes,"
+    "conversation_writes,review_evidence,summon_participant,follow_ups,workflow_writes,"
+    "conversation_interactions,detached,posting,waits,delegation,resume_intake,detached_report,"
+    "participants,governance,fills,write_source"
+)
+
+#: Minimal stub `render-check.js` (same as `crates/mentis-server/tests/new_brain_agent.rs`) so
+#: the server's reply render check works even in a fresh checkout without `apps/fluid-web/dist`.
+_STUB_RENDER_CHECK = (
+    "var MentisRenderCheck = {"
+    "extractPost: function () { return {objects: []} },"
+    "checkRendering: function () { return {blocks: 0, errors: 0, warnings: 0, "
+    "problems: [], types: [], about: []} }};"
+)
 
 STEP = re.compile(r"^STEP (\d+): call the Mentis tool `([a-z_]+)` with (\{.*\})\s*$", re.M)
 FINISH = "FINISH: end your final reply with exactly this block:"
 CODEWORD = re.compile(r"CODEWORD:\s*([A-Z]{6})")
+_ANSWERING_RE = re.compile(r"answering on ([^,\s]+),")
 
 
 def live_selection() -> tuple[str, str | None] | None:
@@ -50,7 +82,126 @@ def live_selection() -> tuple[str, str | None] | None:
     return runtime.strip(), (model.strip() or None)
 
 
-# -- the scripted runtime ------------------------------------------------------------------
+def _exe_name(stem: str) -> str:
+    return f"{stem}.exe" if os.name == "nt" else stem
+
+
+def find_front() -> Path:
+    """Locate the native `mentis-server` binary to drive conformance against."""
+    exe = _exe_name("mentis-server")
+    candidates: list[Path] = []
+    for var in (FRONT_ENV, "MENTIS_R3_FRONT"):
+        val = os.environ.get(var, "").strip()
+        if val:
+            p = Path(val)
+            candidates.append(p / exe if p.is_dir() else p)
+    launch = os.environ.get("MENTIS_LAUNCH_EXE", "").strip()
+    if launch:
+        candidates.append(Path(launch).with_name(exe))
+    cargo_target = os.environ.get("CARGO_TARGET_DIR", "").strip()
+    if cargo_target:
+        for profile in ("release", "debug"):
+            candidates.append(Path(cargo_target) / profile / exe)
+    for profile in ("release", "debug"):
+        candidates.append(REPO_ROOT / "target" / profile / exe)
+    # Devbox / R11 shared build locations (never preferred over an explicit env var or local build).
+    if os.name == "nt":
+        bins = Path(r"C:\Work\Mentis-env\binaries")
+        if bins.is_dir():
+            try:
+                head = subprocess.check_output(
+                    ["git", "-C", str(REPO_ROOT), "rev-parse", "--short=12", "HEAD"],
+                    text=True,
+                    stderr=subprocess.DEVNULL,
+                ).strip()
+                candidates.append(bins / f"front-{head}" / exe)
+            except Exception:  # noqa: BLE001
+                pass
+            # Also try the base commit on origin/test/integration if HEAD is a post-migration commit.
+            try:
+                base = subprocess.check_output(
+                    ["git", "-C", str(REPO_ROOT), "merge-base", "HEAD", "origin/test/integration"],
+                    text=True,
+                    stderr=subprocess.DEVNULL,
+                ).strip()[:12]
+                if base:
+                    candidates.append(bins / f"front-{base}" / exe)
+            except Exception:  # noqa: BLE001
+                pass
+    else:
+        for profile in ("release", "debug"):
+            candidates.append(Path("/build/targets/coord") / profile / exe)
+    on_path = shutil.which(exe)
+    if on_path:
+        candidates.append(Path(on_path))
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    raise RuntimeError(
+        f"cannot find native {exe}; set {FRONT_ENV} or build with "
+        "`cargo build -p mentis-server --bin mentis-server`"
+    )
+
+
+def _quote_mars_words(argv: list[str]) -> str:
+    """Format an argv list for `mentis-server --mars` (`mars::command_words`)."""
+    out = []
+    for word in argv:
+        if any(ch.isspace() for ch in word) or not word:
+            out.append(f'"{word}"')
+        else:
+            out.append(word)
+    return " ".join(out)
+
+
+# -- the scripted stand-in log observer -----------------------------------------------------
+
+class StandInLog:
+    """Read-only view of what `mentis-server` actually sent to `mars_standin.py` over ACP."""
+
+    def __init__(self, log_path: Path) -> None:
+        self.log_path = log_path
+
+    def _events(self) -> list[dict[str, Any]]:
+        if not self.log_path.is_file():
+            return []
+        events: list[dict[str, Any]] = []
+        for line in self.log_path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                events.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+        return events
+
+    @property
+    def performed(self) -> list[SimpleNamespace]:
+        return [
+            SimpleNamespace(
+                run_id=ev.get("run_id"),
+                backend=ev.get("backend"),
+                options=ev.get("options") or {},
+                limits=ev.get("limits") or {},
+                resume=ev.get("resume"),
+                consent=ev.get("consent"),
+                cwd=ev.get("cwd"),
+            )
+            for ev in self._events()
+            if ev.get("event") == "new_session"
+        ]
+
+    @property
+    def sent(self) -> list[tuple[str, str]]:
+        return [
+            (str(ev.get("run_id") or ""), str(ev.get("sent") or ""))
+            for ev in self._events()
+            if ev.get("event") == "prompt"
+        ]
+
+
+# -- the in-process scripted execution (retained for direct Python oracle unit tests) --------
 
 @dataclass
 class _Session:
@@ -59,17 +210,7 @@ class _Session:
 
 
 class ScriptedExecution:
-    """A stand-in for MARS serving one runtime profile. It runs the agent described above
-    and answers as that runtime does through MARS:
-
-      * resume `on-new` (an ACP runtime with a verified resume: claude) gives a token at
-        session/new and loads a session it gave; `per-prompt` (agy) gives a token per turn
-        that it says cannot be resumed; `none` gives nothing resumable;
-      * cancel ends the turn `cancelled` (cooperative, or by killing it: the client sees
-        the same stopReason);
-      * a model the profile does not offer fails at session/new (`backend_unavailable`,
-        option `model`), as MARS does.
-    """
+    """In-process stand-in for `Execution` (retained for direct unit tests like `test_contract.py`)."""
 
     generation = 1
 
@@ -80,10 +221,9 @@ class ScriptedExecution:
         self._cancel: dict[str, threading.Event] = {}
         self._running: set[str] = set()
         self._lock = threading.Lock()
-        self.sent: list[tuple[str, str]] = []   # (run id, what the agent was sent)
+        self.sent: list[tuple[str, str]] = []
         self.performed: list = []
 
-    # Execution protocol --------------------------------------------------------------
     def backends(self) -> list[dict]:
         return [dict(self.profile["backend"])]
 
@@ -147,7 +287,6 @@ class ScriptedExecution:
             with self._lock:
                 self._running.discard(spec.run_id)
 
-    # the runtime's session handling ----------------------------------------------------
     def _open(self, spec):
         mode = self.profile["resume"]
         asked = (spec.resume or {}).get("token")
@@ -175,18 +314,13 @@ class ScriptedExecution:
                                            "supported": False}, resumed
         return _Session(), None, resumed
 
-    # the agent ------------------------------------------------------------------------
     def _agent(self, spec, sent: str, session: _Session, cancelled: threading.Event,
                remembered: str = "") -> str:
-        """Follow the task as a model is asked to. A resumed session remembers what it said
-        (`session.said`); a fresh one knows only what it was sent."""
         from mentis.worker import NotPermitted, _over
         svc = self._svc["svc"]
         token = svc.authority.grant_of(spec.run_id)
         lines = []
         if "[[reply-exactly]]" in sent:
-            # THE REPLY IS GIVEN, character for character (`scenarios.malformed_outcome`):
-            # what a runtime that follows the instruction returns, with no tool called.
             given = re.search(r"^BEGIN REPLY\n(.*?)\nEND REPLY$", sent, re.S | re.M)
             if given:
                 return given.group(1)
@@ -213,14 +347,13 @@ class ScriptedExecution:
         if "[[invent-codeword]]" in sent and not resuming:
             lines.append(f"CODEWORD: {self.profile['codeword']}")
         if resuming:
-            # THE PRIOR CONTEXT: remembered by a resumed session, else only what was sent.
             memory = remembered + "\n" + sent
             found = CODEWORD.findall(memory)
             chose = re.findall(r"chose '([^']+)'", sent)
             lines.append(f"REMEMBERED: {found[-1] if found else 'NONE'}"
                          f" CHOSEN: {chose[-1] if chose else 'NONE'}")
         if "[[invent-codeword]]" in sent and not resuming:
-            return "\n".join(lines)        # the work waits on the owner: no claim yet
+            return "\n".join(lines)
         told = remembered + "\n" + sent
         block = told.rsplit(FINISH, 1)[1] if FINISH in told else ""
         fence = re.search(r"```outcome.*?```", block, re.S)
@@ -230,71 +363,223 @@ class ScriptedExecution:
         return "\n".join(lines) or "done"
 
 
-# -- the rig -------------------------------------------------------------------------------
+# -- the native rig -------------------------------------------------------------------------
 
 class Rig:
-    """One fixture Brain, one Mentis HTTP server over it, one runtime."""
+    """One fixture Brain, one native Rust `mentis-server` over it (`MENTIS_DISPATCH=rust`),
+    one runtime (via scripted ACP MARS stand-in offline, or real MARS live)."""
 
     def __init__(self, runtime: str, *, root: Path, model: str | None = None,
                  profile: dict | None = None, mars: list[str] | None = None,
                  port: int = 0) -> None:
-        from http.server import ThreadingHTTPServer
+        from mentis import owner_auth
+        from mentis.api import open_corpus
+        from mentis.conversation import Conversations
+        from mentis.web import fixture
 
-        from mentis.web import _Handler, _State, fixture
         self.runtime, self.model, self.profile = runtime, model, profile
         self.live = mars is not None
         self.root = Path(root)
         corpus = self.root / "corpus"
+        self.corpus_path = corpus
         self.workspace = self.root / "workspace"
         self.workspace.mkdir(parents=True, exist_ok=True)
         built = fixture.build(str(corpus))
         self.who = built["who"]
-        svc_ref: dict = {}
-        if self.live:
-            from mentis.execution.mars import MarsExecution
-            execution = MarsExecution(list(mars))
-        else:
-            execution = ScriptedExecution(profile, svc_ref)
-        self.execution = execution
-        # The port is chosen first, so agents are told where to call.
-        handler = type("ConformanceHandler", (_Handler,), {})
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", port), handler)
-        self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
-        self.state = _State(str(corpus), str(self.workspace), answers_at=self.base,
-                            execution=execution)
-        handler.state = self.state
-        svc_ref["svc"] = self.state.agents
-        self.cv = self.state.cv
         self.owner = self.who["@brian"]
-        # THE OWNER LOGS IN (round 3 final, B3): owner operations need an owner session. This
-        # rig's Brain gets a credential of its own beside it (or the suite's, under pytest), with
-        # a random passphrase held only in this process's memory, and the rig logs in with it.
-        from mentis import owner_auth
-        import secrets as _secrets
+        # Expose `.state.path` for read-only helpers like `scenarios._entries_with_text`.
+        self.state = SimpleNamespace(path=str(corpus))
+
+        # Minimal static dist so `mentis-server` starts and runs its reply render check cleanly.
+        dist = self.root / "dist"
+        dist.mkdir(parents=True, exist_ok=True)
+        (dist / "index.html").write_text("<index>", encoding="utf-8")
+        (dist / "render-check.js").write_text(_STUB_RENDER_CHECK, encoding="utf-8")
+
+        # Owner credential beside the Brain (or the suite's credential when under pytest).
+        # Under pytest-xdist, reuse the suite's already-issued bearer token read-only rather
+        # than mutating the shared credential file concurrently from parallel workers.
         self.credential = owner_auth.for_brain(str(corpus))
         self.owner_passphrase = None
         if not self.credential.configured():
-            self.owner_passphrase = _secrets.token_urlsafe(24)
+            self.owner_passphrase = secrets.token_urlsafe(24)
             self.credential.set_passphrase(self.owner_passphrase)
             self.owner_token = None
-        else:   # the suite's credential: a session from it, as conftest does
+        elif os.environ.get("MENTIS_TEST_OWNER_TOKEN") and os.environ.get(
+            owner_auth.CREDENTIAL_ENV
+        ):
+            self.owner_token = os.environ["MENTIS_TEST_OWNER_TOKEN"]
+        else:
             self.owner_token, _ = self.credential.issue(kind="bearer", label="conformance rig")
-        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
-        if self.owner_token is None:
-            self.owner_token = self.owner_login()
-        keep = getattr(self.state.agents, "keep_current", None)
-        if callable(keep) and self.live:
-            keep()
+
+        # MARS command: real MARS in live mode, or our ACP stand-in serving `profile` offline.
+        self._standin_log = self.root / "mars-standin.jsonl"
+        if self.live:
+            mars_cmd = _quote_mars_words(list(mars))
+            self.execution: Any = None
+        else:
+            if profile is None:
+                raise ValueError("offline Rig requires a runtime profile")
+            mars_argv = [
+                sys.executable,
+                str(STANDIN_SCRIPT),
+                "--profile",
+                runtime,
+                "--log",
+                str(self._standin_log),
+            ]
+            mars_cmd = _quote_mars_words(mars_argv)
+            self.execution = StandInLog(self._standin_log)
+
+        self._front_exe = find_front()
+        self._secret = secrets.token_urlsafe(24)
+        self._stderr_lines: list[str] = []
+        self._bound_event = threading.Event()
+        self._bound_addr: str | None = None
+        self._setup_grant: str | None = None
+        self._holder_grants: list[str] = []
+        self._corpus = None
+
+        env = dict(os.environ)
+        env["MENTIS_BOOT_SECRET"] = self._secret
+        env["MENTIS_DISPATCH"] = "rust"
+        env["MENTIS_RUST_WRITES"] = CORE_WRITES
+        env["MENTIS_OWNER_AUTH_FILE"] = str(self.credential.path)
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        existing_pp = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = (
+            f"{REPO_ROOT}{os.pathsep}{existing_pp}" if existing_pp else str(REPO_ROOT)
+        )
+
+        cmd = [
+            str(self._front_exe),
+            str(corpus),
+            "--workspace", str(self.workspace),
+            "--host", "127.0.0.1",
+            "--port", str(port),
+            "--upstream", "http://127.0.0.1:9",
+            "--dist", str(dist),
+            "--route-table", str(NO_PYTHON_TABLE),
+            "--mars", mars_cmd,
+        ]
+        self._proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+        )
+        self._stderr_thread = threading.Thread(target=self._drain_stderr, daemon=True)
+        self._stderr_thread.start()
+
+        try:
+            self.base = self._wait_ready(timeout=30.0)
+            if self.owner_token is None:
+                self.owner_token = self.owner_login()
+            # Read-only Python observer over the SQLite WAL Brain that `mentis-server` writes.
+            self._corpus = open_corpus(str(corpus), access="read")
+            self.cv = Conversations(self._corpus)
+        except BaseException:
+            self.close()
+            raise
+
+    def _drain_stderr(self) -> None:
+        assert self._proc.stderr is not None
+        for line in self._proc.stderr:
+            text = line.rstrip("\r\n")
+            self._stderr_lines.append(text)
+            if self._bound_addr is None:
+                m = _ANSWERING_RE.search(text)
+                if m:
+                    self._bound_addr = m.group(1)
+                    self._bound_event.set()
+        self._bound_event.set()
+
+    def _wait_ready(self, timeout: float = 30.0) -> str:
+        deadline = time.time() + timeout
+        if not self._bound_event.wait(timeout=timeout):
+            raise RuntimeError(
+                f"mentis-server did not bind within {timeout}s:\n" + self.server_log()
+            )
+        if self._bound_addr is None:
+            rc = self._proc.poll()
+            raise RuntimeError(
+                f"mentis-server exited ({rc}) before binding:\n" + self.server_log()
+            )
+        base = f"http://{self._bound_addr}"
+        while time.time() < deadline:
+            if self._proc.poll() is not None:
+                raise RuntimeError(
+                    f"mentis-server exited ({self._proc.returncode}) during startup:\n"
+                    + self.server_log()
+                )
+            try:
+                req = urllib.request.Request(
+                    base + "/api/pulse",
+                    headers={"X-Mentis-Client": "1"},
+                    method="GET",
+                )
+                with urllib.request.urlopen(req, timeout=2) as r:
+                    if r.status == 200:
+                        return base
+            except Exception:  # noqa: BLE001
+                time.sleep(0.05)
+        raise RuntimeError(
+            f"mentis-server on {base} did not answer /api/pulse within {timeout}s:\n"
+            + self.server_log()
+        )
+
+    def server_log(self) -> str:
+        return "\n".join(self._stderr_lines[-80:])
 
     def close(self) -> None:
         try:
-            self.httpd.shutdown()
-            self.httpd.server_close()
+            for grant in list(self._holder_grants):
+                try:
+                    self.post("/api/worker/session/end", {"grant": grant})
+                except Exception:  # noqa: BLE001
+                    pass
+            self._holder_grants.clear()
+            if self._setup_grant:
+                try:
+                    self.post("/api/worker/session/end", {"grant": self._setup_grant})
+                except Exception:  # noqa: BLE001
+                    pass
+                self._setup_grant = None
         finally:
             try:
-                self.state.agents.close()
+                if getattr(self, "_proc", None) is not None and self._proc.poll() is None:
+                    if getattr(self, "base", None):
+                        try:
+                            req = urllib.request.Request(
+                                self.base + "/private/stop",
+                                data=b"",
+                                headers={"X-Mentis-Boot-Secret": self._secret},
+                                method="POST",
+                            )
+                            with urllib.request.urlopen(req, timeout=5):
+                                pass
+                        except Exception:  # noqa: BLE001
+                            pass
+                    try:
+                        self._proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        self._proc.terminate()
+                        try:
+                            self._proc.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            self._proc.kill()
+                            self._proc.wait(timeout=5)
             finally:
-                self.state.corpus.close()
+                if self._corpus is not None:
+                    try:
+                        self._corpus.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+                    self._corpus = None
 
     # HTTP -------------------------------------------------------------------------------
     def owner_login(self) -> str:
@@ -303,30 +588,96 @@ class Rig:
                                               "token": True, "label": "conformance rig"},
                          owner=False)["token"]
 
-    def post(self, path: str, payload: dict, *, owner: bool = True) -> dict:
+    def get(self, path: str, *, owner: bool = True) -> dict:
+        headers = {"X-Mentis-Client": "1"}
+        if owner and self.owner_token:
+            headers["Authorization"] = f"Bearer {self.owner_token}"
+        req = urllib.request.Request(self.base + path, headers=headers, method="GET")
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.loads(r.read())
+
+    def post(self, path: str, payload: dict, *, owner: bool = True,
+             grant: str | None = None) -> dict:
         headers = {"Content-Type": "application/json",
                    # the owner's interface (mentis/web CLIENT_HEADER)
                    "X-Mentis-Client": "1"}
-        if owner:
+        if grant is not None:
+            headers["X-Mentis-Worker"] = grant
+        elif owner and self.owner_token:
             headers["Authorization"] = f"Bearer {self.owner_token}"
         req = urllib.request.Request(self.base + path, data=json.dumps(payload).encode(),
                                      headers=headers, method="POST")
         with urllib.request.urlopen(req, timeout=60) as r:
             return json.loads(r.read())
 
+    def backends(self) -> list[dict]:
+        """The runtimes the server knows (profile offline; capacity/working live)."""
+        if not self.live and self.profile is not None:
+            return [dict(self.profile["backend"])]
+        try:
+            got = self.get("/api/capacity")
+            if isinstance(got.get("backends"), list):
+                return got["backends"]
+        except Exception:  # noqa: BLE001
+            pass
+        return []
+
+    def _ensure_setup_grant(self) -> str:
+        if self._setup_grant is None:
+            session = self.post(
+                "/api/worker/session",
+                {"runtime": "codex", "host": "conformance-setup"},
+            )
+            self._setup_grant = session["grant"]
+        return self._setup_grant
+
     # the owner ------------------------------------------------------------------------------
     def conversation(self, name: str) -> str:
-        return self.post("/api/conversations", {"name": name})["conversation"]
+        grant = self._ensure_setup_grant()
+        opened = self.post(
+            "/api/worker",
+            {"op": "open_conversation",
+             "args": {"name": name, "op_key": f"conv-{secrets.token_hex(8)}"}},
+            owner=False,
+            grant=grant,
+        )
+        cid = opened["conversation"]
+        # Join the owner (`@brian`) natively so owner posts/decisions belong here.
+        self.post(
+            f"/api/conversations/{cid}/participants",
+            {"alias": "@brian", "author": self.owner},
+        )
+        return cid
 
     def participant(self, cid: str, alias: str) -> str:
-        pid = self.cv.create_participant(alias)
-        self.cv.join(pid, cid, attributed_to=self.owner)
-        return pid
+        out = self.post(
+            f"/api/conversations/{cid}/participants",
+            {"alias": alias, "author": self.owner},
+        )
+        return out["participant"]
+
+    def claim_lease(self, *, kind: str, name: str, purpose: str,
+                    host_tag: str = "holder") -> dict:
+        """Claim a resource lease natively as a separate live session participant."""
+        session = self.post(
+            "/api/worker/session",
+            {"runtime": "codex", "host": host_tag},
+        )
+        grant = session["grant"]
+        self._holder_grants.append(grant)
+        return self.post(
+            "/api/worker",
+            {"op": "claim_resource",
+             "args": {"kind": kind, "name": name, "purpose": purpose,
+                      "op_key": f"lease-{secrets.token_hex(8)}"}},
+            owner=False,
+            grant=grant,
+        )
 
     def ask(self, cid: str, who: str, work: str, *, model: str | None = ...) -> str:
-        """The owner asks `who` for `work`, bound to this rig's runtime (and model); the real
-        dispatch runs it. Returns the request (expectation)."""
-        spec = {"participant": who, "work": work, "runtime": self.runtime}
+        """The owner asks `who` for `work`, bound to this rig's runtime (and model); the native
+        Rust dispatcher runs it. Returns the request (expectation)."""
+        spec: dict[str, Any] = {"participant": who, "runtime": self.runtime}
         m = self.model if model is ... else model
         if m:
             spec["model"] = m
@@ -350,6 +701,31 @@ class Rig:
                 if a["act"] in ("execution-failed", "dispatch-failed", "run-failed")
                 or a["act"].endswith("-failed")]
 
+    def _claim_settled(self, expectation: str, start: dict) -> bool:
+        """Native dispatch commits `result-returned` first, then `claim_after_end` (`outcome-claimed`
+        + reconciliation) in the immediately following writer transaction (~5 ms later). When a run's
+        reply carries a valid outcome block, wait for that second transaction to land before
+        returning from `wait_runs_ended` so callers never observe the mid-transaction gap."""
+        end = self.end_of(start)
+        if not end:
+            return False
+        if end.get("act") != "result-returned":
+            return True
+        detail = end.get("detail") or {}
+        if detail.get("outcome_unclaimed"):
+            return True
+        reply = self.reply_of(start)
+        if "```outcome" not in (reply or ""):
+            return True
+        from mentis.operational import completion as C
+        if C.inspect(reply).get("claim") is None:
+            return True
+        exe = start.get("execution")
+        return any(
+            (c.get("detail") or {}).get("claimed_by") == exe
+            for c in C.claims_of(self.cv, expectation)
+        )
+
     def wait_runs_ended(self, expectation: str, n: int = 1, timeout: float = 600,
                         allow_failed: bool = True) -> list[dict]:
         """The first `n` runs of `expectation`, once each has ended (or the work failed before
@@ -357,13 +733,14 @@ class Rig:
         deadline = time.time() + timeout
         while time.time() < deadline:
             runs = self.runs(expectation)
-            if len(runs) >= n and all(self.end_of(r) for r in runs[:n]):
+            if len(runs) >= n and all(self._claim_settled(expectation, r) for r in runs[:n]):
                 return runs[:n]
             if not runs and allow_failed and self.failures(expectation):
                 return []
-            time.sleep(0.2 if not self.live else 1.0)
+            time.sleep(0.05 if not self.live else 1.0)
         raise TimeoutError(f"{expectation}: {n} run(s) did not end within {timeout:g} s "
-                           f"({len(self.runs(expectation))} started)")
+                           f"({len(self.runs(expectation))} started)\n"
+                           f"server stderr:\n{self.server_log()}")
 
     def wait_live(self, expectation: str, timeout: float = 300) -> dict:
         """The run of `expectation` while it is live. Raises `EndedBeforeLive` AT ONCE
@@ -380,7 +757,8 @@ class Rig:
             if failed:
                 raise EndedBeforeLive(None, failed[-1])
             time.sleep(0.1 if not self.live else 0.5)
-        raise TimeoutError(f"{expectation}: no live run within {timeout:g} s")
+        raise TimeoutError(f"{expectation}: no live run within {timeout:g} s\n"
+                           f"server stderr:\n{self.server_log()}")
 
     def reply_of(self, start: dict) -> str:
         """The text the run said, as its end act records it, else the posted reply."""
@@ -388,6 +766,8 @@ class Rig:
         d = end.get("detail") or {}
         if isinstance(d.get("final_text"), str) and d["final_text"]:
             return d["final_text"]
+        if isinstance(d.get("collected_text"), str) and d["collected_text"]:
+            return d["collected_text"]
         return self.turn_text(end.get("turn"))
 
     def turn_text(self, turn: str | None) -> str:

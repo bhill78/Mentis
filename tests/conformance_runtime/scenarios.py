@@ -106,10 +106,10 @@ def main(rig: Rig, *, held_port: str = "8858", free_port: str = "8859",
     n = _nonce()
     cid = rig.conversation(f"Conformance {rig.runtime} main {n}")
     agent = rig.participant(cid, f"@Conformer-{n}")
-    other = rig.participant(cid, f"@Holder-{n}")
     from mentis.operational import leases as L
-    L.claim(cv, participant=other, execution=f"holder-{n}", kind="port", name=held_port,
-            purpose="held by another participant for the conformance conflict check")
+    rig.claim_lease(kind="port", name=held_port,
+                    purpose="held by another participant for the conformance conflict check",
+                    host_tag=f"holder-{n}")
     finding = f"conformance finding {n}"
     key = f"conf-{n}-material"
     steps = [
