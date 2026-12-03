@@ -387,13 +387,14 @@ async fn fluid_command(
     if !body.is_object() {
         return Ended::NotOwned;
     }
+    // A run's grant is `X-Mentis-Worker`, which the door has already refused (`_door_refused`);
+    // `Authorization` is the owner's own session, which the gate has admitted.
     let asks = crate::fluid_commands::addresses_an_agent(&cmd, &body);
-    let owned = head.get("Authorization").is_none()
-        && if asks {
-            shared.native_dispatch() && (core || shared.writes(FAMILY))
-        } else {
-            core || shared.writes(FAMILY)
-        };
+    let owned = if asks {
+        shared.native_dispatch() && (core || shared.writes(FAMILY))
+    } else {
+        core || shared.writes(FAMILY)
+    };
     if !owned {
         return Ended::NotOwned;
     }
