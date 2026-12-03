@@ -308,7 +308,7 @@ async fn a_fresh_no_python_brain_can_mark_its_owners_timer() {
     let about_path = format!("/api/timers/about/{}", seed["post"].as_str().unwrap());
     let (status, spent) = get(address, &about_path, &brain).await;
     assert_eq!(status, 200, "{spent}");
-    assert_eq!(spent["about"], seed["post"]);
+    assert_eq!(spent["about"]["ref"], seed["post"]);
     assert_eq!(spent["holder"], seed["owner"]);
     assert_eq!(spent["you"], seed["owner"]);
 }
