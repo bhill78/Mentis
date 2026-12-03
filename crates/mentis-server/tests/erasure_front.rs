@@ -281,6 +281,19 @@ async fn a_brain_made_without_python_permanently_deletes_a_conversation() {
             })
         })
         .collect();
+    // and so is the Conversation's work, which Quiet reads for it
+    let works: Vec<_> = (0..2)
+        .map(|_| {
+            let (done, path) = (done.clone(), format!("/api/work?conversation={cid}"));
+            tokio::spawn(async move {
+                while !done.load(Ordering::SeqCst) {
+                    let (status, work) = send(address, "GET", &path, None).await;
+                    assert_eq!(status, 200, "work during the deletion: {work}");
+                    assert!(!work.to_string().contains("ERASEMEq8zz"), "{work}");
+                }
+            })
+        })
+        .collect();
     let (status, deleted) = send(
         address,
         "POST",
@@ -289,6 +302,12 @@ async fn a_brain_made_without_python_permanently_deletes_a_conversation() {
     )
     .await;
     done.store(true, Ordering::SeqCst);
+    let (status_after, work) =
+        send(address, "GET", &format!("/api/work?conversation={cid}"), None).await;
+    assert_eq!(status_after, 200, "work after the deletion: {work}");
+    for work in works {
+        work.await.unwrap();
+    }
     for pulse in pulses {
         pulse.await.unwrap();
     }
