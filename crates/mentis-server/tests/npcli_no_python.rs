@@ -116,12 +116,19 @@ async fn a_brain_set_up_without_python_is_served_and_says_what_serves_it() {
         body.contains(&tour),
         "the welcome tour is not listed: {body}"
     );
-    let (status, body) = get(
-        address,
-        &format!("/fluid/api/collections/conversation?id={tour}"),
-        &token,
-    )
-    .await;
+    let window = format!("/fluid/api/collections/conversation?id={tour}");
+    let (status, body) = get(address, &window, &token).await;
+    assert_eq!(status, 200, "{body}");
+    let window: Value = serde_json::from_str(&body).unwrap();
+    let ids: Vec<&str> = window["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["id"].as_str())
+        .collect();
+    assert!(ids.len() > 10, "{body}");
+    let posts = format!("/fluid/api/posts?ids={}", ids.join(","));
+    let (status, body) = get(address, &posts, &token).await;
     assert_eq!(status, 200, "{body}");
     assert!(
         body.contains("image/png"),
