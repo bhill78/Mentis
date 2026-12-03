@@ -604,7 +604,7 @@ fn row_to_op_act(row: &dyn mentis_record::Row) -> Result<OpAct, OpError> {
     })
 }
 
-fn query_acts(scope: &mut dyn ReadScope, sql: &'static str, params: &[Param<'_>]) -> Result<Vec<OpAct>, OpError> {
+pub(crate) fn query_acts(scope: &mut dyn ReadScope, sql: &'static str, params: &[Param<'_>]) -> Result<Vec<OpAct>, OpError> {
     let mut acts = Vec::new();
     let mut err = None;
     scope.query(sql, params, &mut |row| {
@@ -1120,7 +1120,7 @@ fn own_acts(scope: &mut dyn ReadScope, expectation: &str) -> Result<Vec<OpAct>, 
     Ok(out)
 }
 
-fn naming_in_ref_index(
+pub(crate) fn naming_in_ref_index(
     scope: &mut dyn ReadScope,
     target: &str,
     kinds: &[&str],
