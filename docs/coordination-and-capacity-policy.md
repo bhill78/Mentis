@@ -67,10 +67,13 @@ build:rust --capability repo:mentis` (repeatable; plain names of letters, digits
 most 50), and the server's own node through `MENTIS_NODE_CAPABILITIES` (comma-separated). Its hello
 carries them; selection counts them among each of that node's runtimes' capabilities, so a request
 whose recorded requirements `requires` one is placed only on a node that declares it, and refused
-in the selector's words where none does. Which runtimes a node can run is still MARS's report
+in the selector's words where none does. Node capabilities are their own namespace: a runtime
+capability (`chooser::KNOWN_CAPABILITIES`, e.g. `isolate_from_machine_config`, `write_unattended`)
+is refused as a node's `--capability` and ignored in a node's hello, so a node never makes a
+runtime that does not declare one eligible for work requiring it. Which runtimes a node can run is still MARS's report
 (available and signed in). Code: `mars/node.rs` (`capabilities`, the hello), `mars/selection.rs`
 (`place_of`), `mars/mod.rs` (`local_facts`); tests `selection::tests::a_node_at_its_cap_*`,
-`a_requirement_a_node_declares_*`.
+`a_requirement_a_node_declares_*`, `a_node_cannot_declare_a_runtime_capability`.
 
 ## Kimi capacity
 

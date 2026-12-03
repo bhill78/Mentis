@@ -147,7 +147,8 @@ fn epoch() -> f64 {
 }
 
 /// What a node declares it offers beyond its runtimes (its hello's `capabilities`: a repository, a
-/// build toolchain, Brain data...).
+/// build toolchain, Brain data...). A runtime capability (`chooser::KNOWN_CAPABILITIES`) is never
+/// taken from a node, whatever its hello says: only the runtime itself declares one.
 pub fn node_capabilities(offer: &NodeOffer) -> Vec<String> {
     offer
         .facts
@@ -157,6 +158,7 @@ pub fn node_capabilities(offer: &NodeOffer) -> Vec<String> {
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
+        .filter(|name| !chooser::KNOWN_CAPABILITIES.contains(name))
         .map(str::to_owned)
         .collect()
 }
@@ -1486,6 +1488,40 @@ mod tests {
             vec!["build:rust".to_owned()]
         );
         assert!(super::super::node::capabilities(vec!["has space".into()]).is_err());
+        for name in chooser::KNOWN_CAPABILITIES {
+            assert!(
+                super::super::node::capabilities(vec![name.into()]).is_err(),
+                "{name}: a node declared a runtime capability"
+            );
+        }
+    }
+
+    /// rev2's probe (F1 on 5c4b6082): a node's declaration never stands in for what a RUNTIME
+    /// declares, even when its hello carries one (a node of another build).
+    #[test]
+    fn a_node_cannot_declare_a_runtime_capability() {
+        for name in ["isolate_from_machine_config", "write_unattended"] {
+            let mut node = offer(
+                "node-x",
+                2,
+                json!([{"id": "claude", "available": true, "capabilities": ["call_mentis_tools"]}]),
+                json!({"claude": {"state": "available"}}),
+            );
+            node.facts = Some(json!({"capabilities": [name, "build:rust"]}));
+            assert_eq!(node_capabilities(&node), vec!["build:rust".to_owned()]);
+            let got = select(
+                &[node],
+                &Request {
+                    requires: vec![name.into()],
+                    ..Request::default()
+                },
+            );
+            assert!(
+                got.is_err(),
+                "{name}: a runtime that does not declare it was placed because its node said so: {:?}",
+                got.map(|g| g.placement.node)
+            );
+        }
     }
 
     #[test]

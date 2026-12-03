@@ -321,7 +321,7 @@ pub const CAPABILITIES_MOST: usize = 50;
 const CAPABILITY_LONGEST: usize = 64;
 
 /// A node's declared capabilities, each a plain name (`repo:mentis`, `build:rust`), refused when
-/// it is not one; repeated names once.
+/// it is not one or is a runtime capability (`chooser::KNOWN_CAPABILITIES`); repeated names once.
 pub fn capabilities(given: Vec<String>) -> Result<Vec<String>, String> {
     let mut out: Vec<String> = Vec::new();
     for name in given {
@@ -335,6 +335,14 @@ pub fn capabilities(given: Vec<String>) -> Result<Vec<String>, String> {
             return Err(format!(
                 "--capability {name:?} is not a capability name (letters, digits, `:_-.`, at most \
                  {CAPABILITY_LONGEST})"
+            ));
+        }
+        // A runtime capability (`isolate_from_machine_config`, `write_unattended`...) is what a
+        // runtime itself declares; a node saying so must never make a runtime that does not
+        // eligible for work requiring it.
+        if super::chooser::KNOWN_CAPABILITIES.contains(&name.as_str()) {
+            return Err(format!(
+                "--capability {name:?} is a runtime capability: only a runtime declares it, not a node"
             ));
         }
         if !out.contains(&name) {
