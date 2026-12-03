@@ -97,6 +97,8 @@
     {"id": "ladder-summaries", "method": "POST", "path": "/api/ladder/summaries", "owner": "rust", "python_handler": false},
     {"id": "ladder-summary", "method": "POST", "path": "/api/ladder/summaries/{}", "owner": "rust", "python_handler": false},
     {"id": "brain-identity", "method": "GET", "path": "/api/brain", "owner": "rust"},
+    {"id": "presentation", "method": "GET", "path": "/api/presentation", "owner": "rust"},
+    {"id": "presentation-picture", "method": "GET", "path": "/api/presentation/pictures/{}", "owner": "rust"},
     {"id": "record-only-post", "method": "POST", "path": "/fluid/api/posts", "owner": "rust", "python_handler": false},
     {"id": "fluid-post-command", "method": "POST", "path": "/fluid/api/posts/{}/{}", "owner": "rust", "python_handler": false},
     {"id": "fluid-reaction-withdraw", "method": "POST", "path": "/fluid/api/reactions/{}/withdraw", "owner": "rust", "python_handler": false},

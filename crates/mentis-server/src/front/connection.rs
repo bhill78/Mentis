@@ -1037,10 +1037,10 @@ async fn request(
             if head.expects_continue() {
                 let _ = client.write_all(CONTINUE).await;
             }
-            let send = if route.door == handlers::Door::Document {
-                answers::send_artifact
-            } else {
-                answers::send
+            let send = match route.door {
+                handlers::Door::Document => answers::send_artifact,
+                handlers::Door::PresentationPicture => answers::send_presentation_picture,
+                _ => answers::send,
             };
             let answer = send(status, content_type, &body, body_unread, client_closes);
             if answer.closes && !head.has_value("Transfer-Encoding") {
@@ -1352,7 +1352,7 @@ fn door_refuses(
     if let Some(wording) = door.grant_wording()
         && head.has_value(checks::GRANT_HEADER)
     {
-        return Some(if door == handlers::Door::Document {
+        return Some(if matches!(door, handlers::Door::Document | handlers::Door::PresentationPicture) {
             answers::grant_refused_as_artifact(wording, path, body_unread)
         } else {
             answers::grant_refused(wording, path, body_unread)

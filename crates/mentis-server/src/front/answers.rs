@@ -190,6 +190,34 @@ pub fn send_artifact(
     }
 }
 
+/// A presentation picture has the artifact protections. Its verified bytes are immutable and
+/// privately cacheable; refusals keep Python's artifact-route `no-store` answer.
+pub fn send_presentation_picture(
+    code: u16,
+    content_type: &str,
+    body: &[u8],
+    body_unread: bool,
+    client_closes: bool,
+) -> Written {
+    if code != 200 {
+        return send_artifact(code, content_type, body, body_unread, client_closes);
+    }
+    let closing = body_unread;
+    let mut head = status_block(code, phrase(code), closing);
+    head.push_str(&format!(
+        "Content-Type: {content_type}\r\nContent-Length: {}\r\n\
+         X-Content-Type-Options: nosniff\r\n\
+         Content-Security-Policy: sandbox; default-src 'none'; img-src data:; \
+         style-src 'unsafe-inline'\r\n\
+         Cross-Origin-Resource-Policy: same-origin\r\nReferrer-Policy: no-referrer\r\n\
+         Cache-Control: private, max-age=31536000, immutable\r\n\r\n",
+        body.len()
+    ));
+    let mut bytes = head.into_bytes();
+    bytes.extend_from_slice(body);
+    Written { bytes, closes: closing || client_closes }
+}
+
 /// `_send` with a JSON payload.
 pub fn send_json(code: u16, json: &str, body_unread: bool, client_closes: bool) -> Written {
     send(
