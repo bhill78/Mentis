@@ -777,6 +777,44 @@ def test_adopted_knowledge_and_prior_experience_reach_a_brief(server):
     assert lesson["entry"] not in [r["id"] for r in known["adopted"]]
 
 
+def test_a_brief_for_a_request_asks_with_the_requests_own_words(server):
+    """CLI participation (cliconv): `brief(expectation=X)` composes with X's
+    own words as the question, as a dispatched run of X is composed
+    (`dispatch.request_words`), so a hand-started session working X is told
+    what the Brain knows about X without restating the work."""
+    grant, op = server.session()
+    words = "Run the margin browser checks for the Quiet round 8 candidate"
+    cid, trunk = a_request(op, words)
+    done = close(op, trunk, result="failed",
+                 outcome="a background test died with the run")
+    status, lesson = op(
+        "record_material", kind="lesson", basis=[done["turn"]],
+        body={"text": "Margin browser checks for a Quiet candidate die when a "
+                      "background test is left running at the end of a run.",
+              "limits": "One runtime, one timed instance."})
+    assert status == 200, lesson
+    _, again = op("record_request", conversation=cid, text=words)
+    exp = again["expectation"]
+
+    status, implied = op("brief", conversation=cid, expectation=exp, detail=True)
+    assert status == 200, implied
+    status, said = op("brief", conversation=cid, expectation=exp, detail=True,
+                      work=words)
+    assert status == 200, said
+    assert implied["work"] == words
+    assert lesson["entry"] in [r["id"] for r in implied["knowledge"]["experience"]]
+    assert implied["prepared"]["ids"] == said["prepared"]["ids"]
+    # The compact form a session reads first carries the same ids.
+    status, compact = op("brief", conversation=cid, expectation=exp)
+    assert status == 200, compact
+    assert compact["prepared"]["ids"] == said["prepared"]["ids"]
+    # Work named in the call still wins over the request's words.
+    status, other = op("brief", conversation=cid, expectation=exp, detail=True,
+                       work="Rename a conversation from its header")
+    assert status == 200, other
+    assert other["work"] == "Rename a conversation from its header"
+
+
 def test_a_brief_without_work_asks_the_knowledge_channel_nothing(server):
     """`work` absent means nobody asked: no tier, no question, as before."""
     grant, op = server.session()

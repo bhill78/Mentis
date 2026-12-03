@@ -2630,6 +2630,18 @@ class Surface:
                     str(expectation).strip()))
                 workflow = now[-1] if now else detail_of.get("workflow")
             workflow = workflow or detail_of.get("workflow")
+        # AND THE REQUEST'S OWN WORDS AS THE QUESTION when no work is named
+        # (CLI participation, cliconv): a dispatched run of it is composed
+        # with them (`dispatch.request_words`), so a session working the same
+        # request is told what the Brain knows about it without restating it.
+        # Work named here still wins. Words that cannot be read leave the
+        # brief as it was without them.
+        if expectation and not str(work or "").strip():
+            from mentis.web.dispatch import request_words
+            try:
+                work = request_words(self.cv, str(expectation).strip())
+            except Exception:                             # noqa: BLE001
+                work = None
         effective_scope = scope or getattr(self, "read_scope", "brain")
         cid = str(conversation or "").strip()
         work = str(work or "").strip() or None
