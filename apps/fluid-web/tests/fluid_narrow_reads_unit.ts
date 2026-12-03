@@ -73,7 +73,8 @@ ok(hook.includes('return () => clearTimeout(t)'), 'and asks nothing if it closed
 ok(!composer.includes('function UsePanel('), 'no second copy of the panel left in the composer')
 const use = read('fluid/composer/WorkflowSelector.tsx')
 ok(use.includes("getJson<{ kinds: KindRow[] }>('/fluid/api/governance/authoring')"), 'the Kind declarations are read once per opening')
-ok(use.includes("getJson<{ groups: Record<string, GovernedRow[]> }>('/fluid/api/governed?state=standing&limit=200')"), 'the standing register is read once per opening')
+ok(use.includes('getJson<{ groups: Record<string, GovernedRow[]> }>(workflowsPath(kind))'), 'the standing register is read once per opening, per Workflow Kind')
+ok(use.includes("'/fluid/api/governed?state=standing&limit=200&kind='"), 'standing rows of that Kind only')
 ok(!use.includes('useDebounced') && !use.includes('&q='), 'typing filters the held Workflow catalogue locally')
 
 // 5. dead code
