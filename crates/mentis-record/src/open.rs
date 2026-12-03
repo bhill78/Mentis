@@ -346,6 +346,8 @@ struct Gate {
     refused: Option<String>,
     /// When the signature was last taken: at most once per [`LEDGER_WATCH`] while ungated.
     looked: Option<Instant>,
+    /// The ledger epoch seen then: a later one is looked at without waiting.
+    epoch: u64,
 }
 
 /// Python's `store.WATCH_S`: a stat of the ledger costs up to a millisecond on Windows, so an
@@ -382,9 +384,14 @@ impl Reader {
     /// deletion this Brain does not hold.
     fn ledger_gate(&self) -> Result<(), RecordError> {
         let mut gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
-        if gate.refused.is_none() && gate.looked.is_some_and(|at| at.elapsed() < LEDGER_WATCH) {
+        let epoch = crate::deletions::epoch();
+        if gate.refused.is_none()
+            && gate.epoch == epoch
+            && gate.looked.is_some_and(|at| at.elapsed() < LEDGER_WATCH)
+        {
             return Ok(());
         }
+        gate.epoch = epoch;
         gate.looked = Some(Instant::now());
         let now = crate::deletions::signature(&self.root);
         // Gated, it checks again at every scope, as Python's `Store._watch` does.
@@ -477,6 +484,7 @@ fn reader(root: &Path, ledger_checked: bool) -> Result<Reader, OpenRefused> {
             seen: Some(seen),
             refused: None,
             looked: None,
+            epoch: crate::deletions::epoch(),
         }),
     })
 }

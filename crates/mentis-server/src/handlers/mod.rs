@@ -402,7 +402,7 @@ pub enum Reply {
     Busy,
 }
 
-pub(crate) use lists::conversation_projection;
+pub(crate) use lists::{conversation_projection, conversation_row};
 pub(crate) use window::posts_projection;
 
 /// The route with this name, if this build has it.

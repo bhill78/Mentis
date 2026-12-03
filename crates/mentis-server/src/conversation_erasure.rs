@@ -449,16 +449,20 @@ impl Clock {
     }
 }
 
-/// `erasure.deleted(cv).get(cid)` with its act's detail, and the owner, read once.
-fn deletion_and_owner(
-    writer: &Writer,
-    root: &Path,
-    cid: &str,
-) -> Result<(Option<Deletion>, Option<String>), WriteError> {
+/// A Conversation's state, its deletion (`erasure.deleted(cv).get(cid)` with its act's detail)
+/// and the owner, as one snapshot holds them.
+struct Standing {
+    state: &'static str,
+    deletion: Option<Deletion>,
+    owner: Option<String>,
+}
+
+fn standing(writer: &Writer, root: &Path, cid: &str) -> Result<Standing, WriteError> {
     let (root, cid) = (root.to_path_buf(), cid.to_owned());
     writer.run(move |tx| {
         let mut rec = Rec::new(tx, &root);
-        let got = (|| -> R<(Option<Deletion>, Option<String>)> {
+        let got = (|| -> R<Standing> {
+            let state = reads::conversation_state(&mut rec.scope(), &cid).map_err(op)?;
             let found = reads::deletion_of(&mut rec.scope(), &cid).map_err(op)?;
             let d = match found {
                 Some((at, by, act)) => {
@@ -472,7 +476,11 @@ fn deletion_and_owner(
                 }
                 None => None,
             };
-            Ok((d, owner(&mut rec)?))
+            Ok(Standing {
+                state,
+                deletion: d,
+                owner: owner(&mut rec)?,
+            })
         })();
         match got {
             Ok(v) => Ok(v),
@@ -491,8 +499,12 @@ pub fn cleanup(
     by: Option<&str>,
     clock: &mut Clock,
 ) -> Result<Option<Py>, WriteError> {
-    let (d, owner_id) = deletion_and_owner(writer, root, cid)?;
-    let Some(d) = d else {
+    let Standing {
+        deletion,
+        owner: owner_id,
+        ..
+    } = standing(writer, root, cid)?;
+    let Some(d) = deletion else {
         return Ok(None);
     };
     let files: Vec<Py> = d
@@ -728,16 +740,32 @@ struct LedgerUndo {
 }
 
 impl LedgerUndo {
-    /// `_undo_ledger`: the deletion did not happen.
+    /// `_undo_ledger`: the deletion did not happen. Where the ledger can't be put back, it lists
+    /// a deletion the Brain does not hold, and the gate refuses every read and write until a
+    /// reapply or repair; `touched` makes this process look at once, as Python's does.
     fn undo(&mut self) {
         if !self.armed {
             return;
         }
         self.armed = false;
-        let _ = std::fs::remove_file(&self.sidecar);
-        if ledger::ledger_snapshot(&self.root).ok().flatten() != self.previous {
-            let _ = ledger::ledger_restore(&self.root, self.previous.as_deref());
+        // the erase set first: without it no intent of this deletion stays
+        let removed = match std::fs::remove_file(&self.sidecar) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+        let restored = removed.and_then(|()| {
+            if ledger::ledger_snapshot(&self.root)? != self.previous {
+                ledger::ledger_restore(&self.root, self.previous.as_deref())?;
+            }
+            Ok(())
+        });
+        if let Err(why) = restored {
+            eprintln!(
+                "mentis: a deletion did not commit and the deletion ledger could not be put back \
+                 ({why}); this Brain is not served until the owner reapplies the deletion"
+            );
         }
+        mentis_record::ledger_touched();
     }
 }
 
@@ -1036,18 +1064,15 @@ pub fn delete_command(
         Ok(Err(answer)) => return Ok((answer, false)),
         Ok(Ok(got)) => got,
     };
-    let (d, owner_id) = deletion_and_owner(writer, root, cid)?;
-    let state = {
-        let (job_root, job_cid) = (root.to_path_buf(), cid.to_owned());
-        writer.run(move |tx| {
-            let mut rec = Rec::new(tx, &job_root);
-            reads::conversation_state(&mut rec.scope(), &job_cid).map_err(|e| WriteError::Refused {
-                detail: e.to_string(),
-            })
-        })?
-    };
+    let Standing {
+        state,
+        deletion,
+        owner: owner_id,
+    } = standing(writer, root, cid)?;
     if state == "deleted" {
-        let d = d.expect("a deleted Conversation has its deletion act");
+        let Some(d) = deletion else {
+            return Ok((Outcome::Unowned("a deleted Conversation with no deletion act"), false));
+        };
         let same = d
             .detail
             .get("authorized")
@@ -1109,7 +1134,6 @@ pub fn delete_command(
             false,
         ));
     }
-    let now = (clock.now)();
     let (job_root, job_cid, job_by, job_token, corpus_id, job_clock, job_here) = (
         root.to_path_buf(),
         job_cid.clone(),
@@ -1130,6 +1154,8 @@ pub fn delete_command(
     let decided = std::sync::Arc::new(std::sync::Mutex::new(None::<Inside>));
     let decided_back = decided.clone();
     let ran = writer.run(move |tx| {
+        // the deletion's moment, taken under the writer lock, as Python takes it
+        let now = (job_clock.now)();
         let got = delete_now(
             tx, &job_root, &corpus_id, &job_cid, &job_by, &job_token, &job_here, now, &job_clock,
             &mut undo,
@@ -1252,4 +1278,55 @@ fn tombstone_now(writer: &Writer, root: &Path, cid: &str) -> Result<Py, WriteErr
                 detail: e.to_string(),
             })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mentis_record::write::WriterConfig;
+    use mentis_record::{BrainOpener, ReadClass, RecordReader};
+
+    /// A deletion that did not commit, whose ledger can't be put back, gates the open writer and
+    /// reader at their very next job and scope.
+    #[test]
+    fn a_ledger_that_cannot_be_put_back_gates_the_running_brain_at_once() {
+        let dir = std::env::temp_dir().join(format!("mentis-erasure-undo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.join("brain");
+        mentis_record::Brain::create(&root).unwrap();
+        let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+        let reader = mentis_record::Brain::open(&root).unwrap();
+        let line = format!(
+            "{{\"corpus_id\": \"{}\", \"conversation\": \"ent-000000000001\", \
+             \"deletion\": \"opr-000000000001\", \"erase_set\": \"opr-000000000001.json\"}}\n",
+            writer.corpus_id()
+        );
+        // the ledger can't be written: where it would be written beside is taken by a folder
+        let mut beside = mentis_record::ledger_path(&root).into_os_string();
+        beside.push(".partial");
+        std::fs::create_dir_all(&beside).unwrap();
+        // both look just now, with no ledger; then a deletion's line is there, which this process
+        // would not look at again for the watch's interval
+        writer.run(|_| Ok(())).unwrap();
+        drop(reader.read_scope(ReadClass::Agent).unwrap());
+        std::fs::write(mentis_record::ledger_path(&root), line).unwrap();
+        let mut undo = LedgerUndo {
+            root: root.clone(),
+            previous: Some(Vec::new()),
+            sidecar: mentis_record::erase_set_dir(&root).join("opr-000000000001.json"),
+            armed: true,
+        };
+        undo.undo();
+        assert!(matches!(
+            writer.run(|_| Ok(())),
+            Err(WriteError::DeletionsNotHeld { .. })
+        ));
+        assert!(matches!(
+            reader.read_scope(ReadClass::Agent).map(drop),
+            Err(mentis_record::RecordError::DeletionsNotHeld { .. })
+        ));
+        drop((writer, reader, task));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

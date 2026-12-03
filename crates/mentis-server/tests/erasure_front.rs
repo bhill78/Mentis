@@ -67,6 +67,34 @@ async fn send(
     )
 }
 
+/// A POST with its body and declared type as given.
+async fn raw(
+    address: std::net::SocketAddr,
+    path: &str,
+    content_type: &str,
+    body: &str,
+) -> (u16, Value) {
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    stream
+        .write_all(
+            format!(
+                "POST {path} HTTP/1.1\r\nHost: {address}\r\nX-Mentis-Client: 1\r\n\
+                 Authorization: Bearer {TOKEN}\r\nContent-Type: {content_type}\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.unwrap();
+    let text = String::from_utf8_lossy(&response).into_owned();
+    let (head, body) = text.split_once("\r\n\r\n").unwrap();
+    let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+    (status, serde_json::from_str(body).unwrap_or(Value::Null))
+}
+
 /// Every file of the Brain and its siblings that holds these words (`erasure_files.rs`'s scan).
 fn holds(root: &Path, words: &str) -> Vec<PathBuf> {
     fn walk(at: &Path, out: &mut Vec<PathBuf>) {
@@ -183,6 +211,19 @@ async fn a_brain_made_without_python_permanently_deletes_a_conversation() {
     assert_eq!(impact["counts"]["posts"], 2, "{impact}");
     assert_eq!(impact["counts"]["topics"], 1, "{impact}");
     let token = impact["token"].as_str().unwrap().to_owned();
+
+    // A body Python's door refuses is refused in its words, never forwarded (no Python here).
+    for verb in ["delete", "cleanup"] {
+        let path = format!("/fluid/api/conversations/{cid}/{verb}");
+        for (content_type, body, status, said) in [
+            ("text/plain", "{}", 415, "a JSON route takes Content-Type: application/json"),
+            ("application/json", "{not json", 400, "the body is not JSON"),
+            ("application/json", "[1]", 400, "the body is a JSON object"),
+        ] {
+            let (got, answer) = raw(address, &path, content_type, body).await;
+            assert_eq!((got, &answer["error"]), (status, &json!(said)), "{verb} {body}: {answer}");
+        }
+    }
 
     // A deletion presenting another impact is refused; the impact read now deletes.
     let delete = format!("/fluid/api/conversations/{cid}/delete");

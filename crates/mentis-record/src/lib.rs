@@ -36,7 +36,7 @@ pub use chain::{
     Chains, CodecRefused, DELETION_ACT, canonical, erasure_digest, erasure_marker,
     is_erasure_marker, python_float, row_hash, sha256_hex,
 };
-pub use deletions::{LEDGER_SUFFIX, Signature, erase_set_dir, ledger_path};
+pub use deletions::{LEDGER_SUFFIX, Signature, erase_set_dir, ledger_path, ledger_touched};
 pub use health::{Inspection, NoAnswer, abspath, brain_inspect, brain_status, brain_verify};
 pub use inspect::{EVIDENCE_SQL, SchemaState, SchemaStatus, required_triggers};
 pub use migration::{MigratedBrain, MigrationRefused, migrate};

@@ -39,6 +39,19 @@ pub struct Signature {
     erase_sets: Option<Option<std::time::SystemTime>>,
 }
 
+/// `erasure.LEDGER_EPOCH`: raised when this process must look at the ledger again at once (a
+/// failed deletion's undo), whatever the watch's interval.
+static EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `erasure.touched`.
+pub fn ledger_touched() {
+    EPOCH.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub(crate) fn epoch() -> u64 {
+    EPOCH.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// The ledger's signature now.
 pub fn signature(root: &Path) -> Signature {
     let ledger = std::fs::metadata(ledger_path(root))

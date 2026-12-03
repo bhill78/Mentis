@@ -8,17 +8,18 @@
 //! After a deletion's answer, one cleanup attempt and then the retry of earlier ones run once on a
 //! thread this request starts (`erasure._cleanup_soon`): bounded, never a poller.
 
-
 use mentis_ops::window::reads::change_cursor;
 use mentis_record::write::WriteError;
 use serde_json::Value as Json;
 use tokio::net::TcpStream;
 
 use super::Shared;
-use super::door::{self, read_body};
-use super::grants::BODY_LOOK;
+use super::door;
 use super::head::Head;
-use super::post::{Ended, another_brain, brain_changed, here_of, position, response, write_refused};
+use super::post::{
+    BodyRead, Ended, NotAnObject, here_of, position, read_json_object_body, response, serde_body,
+    write_refused,
+};
 use crate::conversation_erasure::{self as erasure, Clock, Outcome};
 
 /// The `MENTIS_RUST_WRITES` family that opts a front with Python attached into these commands.
@@ -43,45 +44,44 @@ pub(super) async fn command(
     client_closes: bool,
     core: bool,
 ) -> Ended {
-    if head.get("Expect").is_some()
-        || head.has_value("Transfer-Encoding")
-        || !head.has_value("Content-Length")
-        || head.content_length() > BODY_LOOK
-        || (head.content_length() > 0
-            && head
-                .get("Content-Type")
-                .and_then(|value| value.split(';').next())
-                .is_none_or(|value| !value.trim().eq_ignore_ascii_case("application/json")))
+    // the framing, wrong-Brain, 415 and JSON object checks every Fluid command answers
+    let length = match read_json_object_body(
+        client,
+        head,
+        buffer,
+        still_unread,
+        shared,
+        client_closes,
+        core,
+        FAMILY,
+        NotAnObject::Refused,
+    )
+    .await
     {
-        return Ended::NotOwned;
-    }
-    let length = head.content_length() as usize;
-    if !read_body(client, buffer, length).await {
-        return Ended::ClientGone;
-    }
-    let body: Json = if length == 0 {
-        Json::Object(serde_json::Map::new())
-    } else {
-        match serde_json::from_slice(&buffer[..length]) {
-            Ok(value) => value,
-            Err(_) => return Ended::NotOwned,
-        }
+        BodyRead::Ready { length, .. } => length,
+        BodyRead::Done(ended) => return ended,
     };
-    if !body.is_object() || !(core || shared.writes(FAMILY)) {
+    let Some(body) = serde_body(&buffer[..length]) else {
         return Ended::NotOwned;
-    }
+    };
     let Some(writer) = shared.writer() else {
         return Ended::NotOwned;
     };
-    if another_brain(head, shared) {
-        buffer.drain(..length);
-        *still_unread = false;
-        return response(409, &brain_changed(), client_closes);
-    }
     let root = shared.mirror.brain().to_path_buf();
     // What only this door observes of the work there, as Trash adds it (`in_flight`,
     // `dispatching_now`); a cleanup asks none of it.
-    let here = if verb == erasure::CLEANUP { Default::default() } else { here_of(shared, &cid).await };
+    let here = if verb == erasure::CLEANUP {
+        Default::default()
+    } else {
+        match here_of(shared, &cid).await {
+            Ok(here) => here,
+            Err(why) => {
+                buffer.drain(..length);
+                *still_unread = false;
+                return write_refused(why, client_closes);
+            }
+        }
+    };
     let ran = tokio::task::spawn_blocking(move || {
         let mut clock = Clock::new(now, door::new_id);
         let (outcome, committed) = if verb == erasure::CLEANUP {
