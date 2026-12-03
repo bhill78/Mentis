@@ -136,6 +136,30 @@ impl Entry {
     }
 }
 
+/// `store._erased_body`: a permanently deleted entry's body as every reader is handed it -- the
+/// shape its Kind's readers expect, empty, naming the deletion. Any other body is itself.
+fn as_handed(kind: Option<&str>, body_json: String) -> String {
+    if !body_json.starts_with("{\"erased\":\"") {
+        return body_json;
+    }
+    let Some(act) = serde_json::from_str::<serde_json::Value>(&body_json)
+        .ok()
+        .and_then(|held| Some(held.get("erased")?.as_str()?.to_owned()))
+    else {
+        return body_json;
+    };
+    let act = serde_json::Value::String(act);
+    match kind {
+        Some("conversation") => {
+            format!("{{\"name\":\"Deleted conversation\",\"about\":\"\",\"erased\":{act}}}")
+        }
+        Some("contribution") => format!("{{\"parts\":[],\"addressed_to\":[],\"erased\":{act}}}"),
+        Some("topic") => format!("{{\"name\":\"Deleted topic\",\"about\":\"\",\"erased\":{act}}}"),
+        Some("admission") => format!("{{\"content\":\"erased\",\"erased\":{act}}}"),
+        _ => body_json,
+    }
+}
+
 /// Entries, by id.
 #[derive(Debug, Default)]
 pub struct Held(pub HashMap<String, Entry>);
@@ -151,13 +175,15 @@ impl Held {
                 _ => 0.0,
             };
             let id = owned_text(row, 0)?.unwrap_or_default();
+            let kind = owned_text(row, 2)?;
+            let body_json = as_handed(kind.as_deref(), owned_text(row, 3)?.unwrap_or_default());
             held.insert(
                 id.clone(),
                 Entry {
                     id,
                     family: owned_text(row, 1)?.unwrap_or_default(),
-                    kind: owned_text(row, 2)?,
-                    body_json: owned_text(row, 3)?.unwrap_or_default(),
+                    kind,
+                    body_json,
                     attributed_to: owned_text(row, 4)?,
                     recorded_at,
                     is_link: !matches!(row.value(6)?, Value::Null),

@@ -162,6 +162,7 @@ pub struct ConversationFieldsArgs {
 pub struct ConversationFields;
 
 impl ReadOp for ConversationFields {
+    const READS_ERASED: bool = true;
     type Args = ConversationFieldsArgs;
     type Row = ViewRow;
     const NAME: &'static str = "conversation-fields";

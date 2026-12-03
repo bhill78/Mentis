@@ -1944,6 +1944,7 @@ fn is_reference(text: &str) -> bool {
 pub struct LadderRead;
 
 impl ReadOp for LadderRead {
+    const READS_ERASED: bool = true;
     type Args = LadderArgs;
     type Row = PyRow;
     const NAME: &'static str = "ladder";
