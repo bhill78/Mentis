@@ -71,6 +71,12 @@ pub const LEDGER: &[(&str, &str)] = &[
         "0009-find-grams-split",
         "597ff086f4417c1297839d3c1a5ed8f9a48052cd2f87804cc8f9fd4edabea253",
     ),
+    // An index on `delivery(conversation)`, additive, min_reader 2: a Conversation's deliveries (what
+    // its permanent deletion erases) are a SEARCH, not a whole-table scan. No row or rule changes.
+    (
+        "0010-delivery-conversation-index",
+        "9a17f45d756c75162e280531752a7b83f664fbe33815078f4f101717e273903f",
+    ),
 ];
 
 /// The schema version this build reads to: the last of [`LEDGER`]. A Brain at a later version is
