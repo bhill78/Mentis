@@ -943,8 +943,14 @@ def interrupted_restore(f: Flow, w: World) -> None:
     f.page.wait_for_timeout(1500)
     if not picture.evaluate("i => i.complete && i.naturalWidth > 0"):
         f.notes.append("goal: the restored file is a broken image")
+    f.page.goto("about:blank")
+    f.step("discard what the restore set aside")
+    stop_server()
     mentis(w, f, "backup", "discard-quarantine", "--config", config, "--id", restore,
            "--confirm", restore)
+    start_server()
+    f.open()
+    expect(f.article(words)).to_be_visible()
 
 
 #: In the order they run. The flows share one Brain: the attachment comes late, because a picture
