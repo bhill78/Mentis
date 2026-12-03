@@ -1698,7 +1698,7 @@ struct PlainRevision {
     include: Vec<String>,
     exclude: Vec<String>,
     /// `None` keeps the options in force (`record_revision(options=None)`).
-    options: Option<(Map<String, Json>, mentis_record::pyjson::Py)>,
+    options: Option<Map<String, Json>>,
 }
 
 fn revision_checked(
@@ -1749,7 +1749,7 @@ fn revision_checked(
                         .ok()
                         .and_then(|value| value.as_object().cloned())
                         .ok_or("checked options that are not an object")?;
-                    Some((json, checked))
+                    Some(json)
                 }
                 Err(why) => return Ok(Err(why)),
             }
@@ -1792,8 +1792,11 @@ fn revise_plain(
         .ok_or_else(|| format!("{collection:?} is not a collection declared in this corpus"))?;
     drop(read);
     // `dict(was["options"] if options is None else options)`.
-    let (options, options_py) =
-        options.unwrap_or_else(|| (previous.options.clone(), previous.options_py.clone()));
+    let options = options.unwrap_or_else(|| previous.options.clone());
+    // The scope as `effective_scope` reads it back: the record keeps an act's detail with its
+    // keys sorted, as this map has them.
+    let options_py = mentis_record::pyjson::loads(&Json::Object(options.clone()).to_string())
+        .ok_or("the options are not JSON")?;
     // `because or None`, as the act records it.
     let because = because.filter(|because| !because.is_empty()).map(str::to_owned);
     let at = now();
@@ -1806,11 +1809,10 @@ fn revise_plain(
         declaration,
         previous.clone(),
         options,
-        options_py.clone(),
     );
     let act = writer
         .run(move |tx| {
-            let (collection, actor, include, exclude, because, declaration, previous, options, options_py) =
+            let (collection, actor, include, exclude, because, declaration, previous, options) =
                 &written;
             let was = &previous.act;
             let current = crate::source_records::current_scope_act(tx, collection)?;
@@ -1821,7 +1823,7 @@ fn revise_plain(
                         .into(),
                 });
             }
-            crate::source_records::append_revision_ordered(
+            crate::source_records::append_revision(
                 tx,
                 at,
                 declaration,
@@ -1831,9 +1833,7 @@ fn revise_plain(
                 include,
                 exclude,
                 options,
-                options_py.clone(),
                 because.as_deref(),
-                &crate::source_records::unstamped,
             )
         })
         .map_err(|error| match error {
