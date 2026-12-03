@@ -1,11 +1,12 @@
 """Python's side of lane npcompose's tests: `tests/artifact_serve.rs` (`GET /api/artifacts/<ref>`)
-and `tests/result_ref.rs` (`GET /fluid/api/result-ref`).
+and `tests/compose_reads.rs` (`GET /fluid/api/result-ref`, `GET /api/continuation`).
 
     python compose_side.py seed <brain dir>             artifacts_side's seed, plus a corrupt
                                                                 blob; prints the ids
     python compose_side.py serve <brain dir> <cases>    each case's whole HTTP answer, as
                                                                 Python's own handler writes it
     python compose_side.py fluid <brain dir> <cases>    `fluid.route`'s answer to each [rest, query]
+    python compose_side.py routes <brain dir> <cases>   `web._routes`' answer to each [path, query]
 
 `serve` runs the real `_Handler._artifact` (the method `do_GET` hands `/api/artifacts/<ref>` to after
 its Host, private-surface and owner-read checks, which the front shares with every route) on a handler
@@ -47,8 +48,23 @@ def seed(root):
     os.chmod(path, 0o644)
     with open(path, "wb") as f:
         f.write(b"other bytes entirely")
+    # Work a reply may continue: the owner's request of @Coach with organising authority, one of
+    # @Stranger's, and a reply from @Coach to it.
+    from mentis import worker
+    from mentis.conversation import text
+    cv = worker.Surface(root, corpus=corpus).cv
+    coach, c1 = ids["coach"], ids["c1"]
+    # The Brain's owner (`conversation.owner._owner`: the Participant the baseline says is).
+    owner = cv.create_participant("@owner", about="the owner")
+    cv.join(owner, c1, attributed_to=owner)
+    asked = cv.say(c1, owner, [text("@Coach organise the release")])
+    organised = cv.expect(asked, of=coach, kind="result", by=owner)
+    cv.grant_authority(organised, ["coordinate", "respond"], by=owner, source="granted",
+                       because="the owner said it may organise")
+    answered = cv.say(c1, coach, [text("on it: the plan follows")], replies_to=asked)
     corpus.close()
-    ids["corrupt"] = ids["elsewhere"]
+    ids.update({"corrupt": ids["elsewhere"], "organised": organised, "organised_turn": asked,
+                "coach_reply": answered, "the_owner": owner})
     print(json.dumps(ids))
 
 
@@ -117,6 +133,27 @@ def fluid(root, cases_file):
     print(json.dumps(out))
 
 
+def routes(root, cases_file):
+    """`web._routes`' answer to each [path, query] GET case: `{"status": 200, "body"}`, or
+    `{"raises"}`."""
+    from mentis import worker
+    with open(cases_file, encoding="utf-8") as f:
+        cases = json.load(f)
+    corpus = open_corpus(root, access="read")
+    cv = worker.Surface(root, corpus=corpus).cv
+    st = types.SimpleNamespace(corpus=corpus, cv=cv, brain=None, agents=None)
+    out = []
+    for path, query in cases:
+        try:
+            value = web._routes(st, path, urllib.parse.parse_qs(query), None, "GET")
+        except Exception as exc:                          # noqa: BLE001
+            out.append({"raises": f"{type(exc).__name__}: {exc}"})
+            continue
+        out.append({"status": 200, "body": json.dumps(value, default=str)})
+    corpus.close()
+    print(json.dumps(out))
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "seed":
         seed(sys.argv[2])
@@ -124,5 +161,7 @@ if __name__ == "__main__":
         serve(sys.argv[2], sys.argv[3])
     elif sys.argv[1] == "fluid":
         fluid(sys.argv[2], sys.argv[3])
+    elif sys.argv[1] == "routes":
+        routes(sys.argv[2], sys.argv[3])
     else:
         raise SystemExit(f"unknown command {sys.argv[1]!r}")

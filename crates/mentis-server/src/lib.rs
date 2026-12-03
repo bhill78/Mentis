@@ -108,6 +108,7 @@ pub const HANDLERS: &[&str] = &[
     "artifact-stage-compat",
     "artifact-serve",
     "result-ref",
+    "continuation",
     "static",
     "posts",
     "conversation-collection",

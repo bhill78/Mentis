@@ -100,6 +100,7 @@
     {"id": "artifact-stage", "method": "POST", "path": "/api/artifacts", "owner": "rust", "python_handler": false},
     {"id": "artifact-serve", "method": "GET", "path": "/api/artifacts/*", "owner": "rust"},
     {"id": "result-ref", "method": "GET", "path": "/fluid/api/result-ref", "owner": "rust"},
+    {"id": "continuation", "method": "GET", "path": "/api/continuation", "owner": "rust"},
     {"id": "python-capability-host-api", "method": "*", "path": "/api/*", "owner": "unavailable"},
     {"id": "python-capability-host-fluid", "method": "*", "path": "/fluid/api/*", "owner": "unavailable"},
     {"id": "static", "method": "GET", "path": "*", "owner": "rust"}

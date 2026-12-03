@@ -62,6 +62,7 @@ pub const ROUTES: &[Route] = &[
     record_post::ARTIFACT_STAGE_COMPAT,
     record_post::ARTIFACT_SERVE,
     compose::RESULT_REF,
+    compose::CONTINUATION,
     static_files::ROUTE,
     window::POSTS,
     window::CONVERSATION,

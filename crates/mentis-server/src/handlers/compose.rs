@@ -1,5 +1,13 @@
 //! The composer's reads (lane npcompose).
 //!
+//! `GET /api/continuation?replies_to=<turn>&participant=<id>` (`web/__init__.py`, "WHAT A REPLY
+//! WOULD CONTINUE"): the same read `posting.continuation` decides by
+//! ([`crate::agent_post_reply::candidates`], `ordinary=False`; for Ask Mentis,
+//! [`crate::agent_post_intake::follow_up_target`] over `in_reply_to`), with what each candidate's work
+//! may do now: `authority_in_force` ([`crate::turns`]), `consent.of_request`
+//! (`mentis_ops::asked::request_consent`), `follow_up_for` and its label ([`crate::learning`]) and
+//! whether a run of it is live ([`crate::resumption::live_runs`] over `outcomes::own_acts`).
+//!
 //! `GET /fluid/api/result-ref?ref=<id>` (`fluid/__init__.py`, `rest == "result-ref"`): one exact
 //! launch reference, through the owner's read door and the same resolver as Work and Needs You
 //! (`inspect._Resolver(st).of`), with the Brain that answered and the change cursor it was read
@@ -18,6 +26,12 @@ use super::query::{Query, bad_request};
 use super::window::ids_named;
 use super::{Ask, Context, Door, Reply, Route};
 use crate::artifacts::Rec;
+
+pub const CONTINUATION: Route = Route {
+    name: "continuation",
+    door: Door::Api,
+    answer: continuation,
+};
 
 pub const RESULT_REF: Route = Route {
     name: "result-ref",
@@ -85,6 +99,100 @@ fn answer(context: &Context, reference: &str) -> Option<String> {
         ])
         .dumps(),
     )
+}
+
+fn continuation(context: &Context, ask: &Ask) -> Reply {
+    if ask.path != "/api/continuation" {
+        return Reply::NotOwned;
+    }
+    let Some(query) = Query::parse(&ask.query) else {
+        return Reply::NotOwned;
+    };
+    let replying_to = query.first("replies_to").filter(|v| !v.is_empty());
+    let who = query.first("participant").filter(|v| !v.is_empty());
+    let record = &*context.record;
+    let Ok(mut scope) = record.read_scope(ReadClass::Foreground) else {
+        return Reply::Unavailable;
+    };
+    let mut rec = Rec::reading(scope.as_mut(), &context.brain);
+    match candidates_of(&mut rec, replying_to, who) {
+        Ok(found) => Reply::Answer {
+            status: 200,
+            content_type: "application/json",
+            body: dict([("candidates", Py::List(found))]).dumps().into_bytes(),
+        },
+        Err(_) => Reply::NotOwned,
+    }
+}
+
+const CONSENT_KEYS: [&str; 6] = ["mode", "workspaces", "categories", "source", "granted_at", "label"];
+
+fn candidates_of(
+    rec: &mut Rec<'_, '_>,
+    replying_to: Option<&str>,
+    who: Option<&str>,
+) -> crate::artifacts::R<Vec<Py>> {
+    let owner = crate::turns::owner(rec)?;
+    let (Some(replying_to), Some(who), Some(owner)) = (replying_to, who, owner) else {
+        return Ok(Vec::new());
+    };
+    let found: Vec<(String, Option<i64>)> = if who == "ask-mentis" {
+        // AN ASK MENTIS REPLY is handed to the one open request it follows up, where there is
+        // exactly one (`posting.follow_up_target`).
+        let requests = match crate::agent_post_reply::in_reply_to(rec, replying_to)? {
+            Some(replied) => match replied.get("requests") {
+                Some(Py::List(requests)) => requests.clone(),
+                _ => Vec::new(),
+            },
+            None => Vec::new(),
+        };
+        let conversation = crate::thread_placement::conversation_of(rec, replying_to)?;
+        let Some(conversation) = conversation else {
+            return crate::artifacts::fwd("a reply to a post in no Conversation");
+        };
+        match crate::agent_post_intake::follow_up_target(rec, &requests, &conversation, &owner)? {
+            Some((target, _)) => {
+                let turn = rec.act(Some(&target))?.and_then(|a| a.turn);
+                let number = match turn {
+                    Some(turn) => crate::agent_post_reply::turn_number(rec, &turn)?,
+                    None => return crate::artifacts::fwd("a request on no Turn"),
+                };
+                vec![(target, number)]
+            }
+            None => Vec::new(),
+        }
+    } else {
+        crate::agent_post_reply::candidates(rec, replying_to, (&owner, who, false))?
+            .into_iter()
+            .map(|c| (c.expectation, c.number))
+            .collect()
+    };
+    let mut out = Vec::with_capacity(found.len());
+    for (exp, number) in found {
+        let operations = crate::turns::authority_in_force(rec, &exp)?;
+        let consent = {
+            let mut scope = rec.scope();
+            mentis_ops::asked::request_consent(&mut scope, &exp)
+                .map_err(|_| crate::artifacts::Stop::Forward("a consent Python reads"))?
+        };
+        let follow = crate::turns::follow_up_for(rec, &exp)?;
+        let own = crate::outcomes::own_acts(rec, &exp)?;
+        let live = !crate::resumption::live_runs(&own).is_empty();
+        out.push(dict([
+            ("expectation", Py::str(&exp)),
+            ("number", number.map_or(Py::None, Py::int)),
+            ("coordinate", Py::Bool(operations.iter().any(|op| op == "coordinate"))),
+            ("authority", Py::List(operations.iter().map(Py::str).collect())),
+            (
+                "consent",
+                dict(CONSENT_KEYS.map(|k| (k, consent.get(k).cloned().unwrap_or(Py::None)))),
+            ),
+            ("follow_up", follow.to_py()),
+            ("follow_up_label", Py::str(crate::learning::follow_up_label(follow))),
+            ("live", Py::Bool(live)),
+        ]));
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
