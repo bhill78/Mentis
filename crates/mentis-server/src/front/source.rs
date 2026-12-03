@@ -1023,6 +1023,48 @@ pub async fn post(
     if !read_body(client, buffer, length).await {
         return Ended::ClientGone;
     }
+    // What Python's bind and unbind refuse before any binding is touched is said here, in its
+    // words, whatever shape the rest of the body has.
+    if matches!(path, "/api/sources/bind" | "/api/sources/unbind")
+        && let Some(fields) = serde_json::from_slice::<Json>(&buffer[..length])
+            .ok()
+            .and_then(|value| value.as_object().cloned())
+    {
+        let connector_of = |collection: &str| -> Result<Option<String>, ()> {
+            let mut read = shared
+                .context
+                .record
+                .read_scope(ReadClass::Connector)
+                .map_err(|_| ())?;
+            match crate::source_records::declaration(&mut *read, collection).map_err(|_| ())? {
+                None => Ok(None),
+                Some(declaration) => match declaration.detail.get("connector") {
+                    Some(Json::String(connector)) if !connector.is_empty() => {
+                        Ok(Some(connector.clone()))
+                    }
+                    _ => Err(()),
+                },
+            }
+        };
+        match crate::source_declare::binding_refusal(
+            path == "/api/sources/unbind",
+            &fields,
+            &connector_of,
+        ) {
+            Ok(Some(said)) => {
+                buffer.drain(..length);
+                *still_unread = false;
+                return Ended::Answered(answers::send_json(
+                    200,
+                    &said.dumps(),
+                    false,
+                    client_closes,
+                ));
+            }
+            Ok(None) => {}
+            Err(_) => return Ended::NotOwned,
+        }
+    }
     let asked = asked(path, &buffer[..length]);
     let corpus = shared.context.record.corpus_id().to_owned();
     let mut declared = None;

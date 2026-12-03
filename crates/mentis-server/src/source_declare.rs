@@ -446,10 +446,136 @@ pub fn answer(
     out
 }
 
+/// What Python's `bind` and `unbind` refuse before any machine-local binding is touched, in its
+/// words: a malformed body, a collection no declaration names (`connector_of`), a connector that
+/// isn't known or built (`_module`), an address for a connector that takes only a folder
+/// (`_address`, bind only), and the public-web kinds, which are never bound. `None` where the
+/// connector's own bind or unbind answers. `connector_of(c)` is the first declaration's connector
+/// (`Ok(None)` for none; `Err` where the record couldn't be read).
+pub fn binding_refusal(
+    unbind: bool,
+    body: &Map<String, Json>,
+    connector_of: &dyn Fn(&str) -> Result<Option<String>, ()>,
+) -> Result<Option<Py>, &'static str> {
+    if let Some(why) = malformed(body)? {
+        return Ok(Some(refusal(&why)));
+    }
+    let given = match body.get("collection") {
+        None | Some(Json::Null) => None,
+        Some(Json::String(text)) => Some(text.as_str()),
+        // `_malformed` refused anything else.
+        Some(_) => return Err("a collection that isn't text"),
+    };
+    let not_declared = |shown: String| {
+        Ok(Some(refusal(&format!(
+            "{shown} is not a collection declared in this corpus"
+        ))))
+    };
+    let Some(collection) = given else {
+        return not_declared("None".to_owned());
+    };
+    let Some(connector) = connector_of(collection).map_err(|()| "the record couldn't be read")?
+    else {
+        return not_declared(repr(collection).ok_or("an unprintable collection")?);
+    };
+    let Some(described) = descriptor(&connector) else {
+        let shown = repr(&connector).ok_or("an unprintable connector")?;
+        return Ok(Some(refusal(&format!("{shown} is not a connector Mentis knows"))));
+    };
+    let label = described.get("label").and_then(Json::as_str).unwrap_or_default();
+    if described.get("available").and_then(Json::as_bool) != Some(true) {
+        return Ok(Some(refusal(&format!("the {label} connector is not available yet"))));
+    }
+    if !unbind
+        && body.get("remote").is_some_and(|remote| !remote.is_null())
+        && !described
+            .get("locations")
+            .and_then(Json::as_array)
+            .is_some_and(|at| at.iter().any(|where_| where_ == "address"))
+    {
+        return Ok(Some(refusal(&format!(
+            "the {label} connector takes a folder on this machine, not an address"
+        ))));
+    }
+    let kind = match connector.as_str() {
+        "rss-atom" | "web-search" => format!("a {label} collection"),
+        "web" => "a web page collection".to_owned(),
+        _ => return Ok(None),
+    };
+    Ok(Some(refusal(&if unbind {
+        format!("{kind} has no binding on this machine")
+    } else {
+        format!(
+            "{kind} is not bound: its addresses are declared in its scope, which is in the \
+             record, and there is no credential anywhere in this connector to keep on this \
+             machine. Revise the scope instead."
+        )
+    })))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn bind_said(unbind: bool, body: Json) -> Option<String> {
+        let of = |collection: &str| -> Result<Option<String>, ()> {
+            Ok(match collection {
+                "col-folder" => Some("filesystem".into()),
+                "col-feed" => Some("rss-atom".into()),
+                "col-search" => Some("web-search".into()),
+                "col-web" => Some("web".into()),
+                "col-chat" => Some("slack".into()),
+                "col-odd" => Some("odd".into()),
+                "col-git" => Some("git".into()),
+                _ => None,
+            })
+        };
+        binding_refusal(unbind, body.as_object().unwrap(), &of)
+            .unwrap()
+            .map(|said| said.dumps())
+    }
+
+    #[test]
+    fn bind_and_unbind_refuse_in_python_s_words() {
+        let error = |unbind, body| {
+            let said: Json = serde_json::from_str(&bind_said(unbind, body).unwrap()).unwrap();
+            said["error"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(error(false, json!({})), "None is not a collection declared in this corpus");
+        assert_eq!(
+            error(true, json!({"collection": "col-x"})),
+            "'col-x' is not a collection declared in this corpus"
+        );
+        assert_eq!(error(false, json!({"collection": 5})), "`collection` must be text");
+        assert_eq!(
+            error(false, json!({"collection": "col-chat"})),
+            "the Slack connector is not available yet"
+        );
+        assert_eq!(
+            error(true, json!({"collection": "col-odd"})),
+            "'odd' is not a connector Mentis knows"
+        );
+        assert_eq!(
+            error(false, json!({"collection": "col-folder", "remote": "https://x/y.git"})),
+            "the Folder on this machine connector takes a folder on this machine, not an address"
+        );
+        assert!(error(false, json!({"collection": "col-feed"}))
+            .starts_with("a RSS / Atom feeds collection is not bound: its addresses"));
+        assert!(error(false, json!({"collection": "col-web", "root": "/x"}))
+            .starts_with("a web page collection is not bound: "));
+        assert_eq!(
+            error(false, json!({"collection": "col-web", "remote": "https://x"})),
+            "the Web pages connector takes a folder on this machine, not an address"
+        );
+        assert_eq!(
+            error(true, json!({"collection": "col-search"})),
+            "a Web search collection has no binding on this machine"
+        );
+        assert_eq!(bind_said(false, json!({"collection": "col-folder", "root": "/x"})), None);
+        assert_eq!(bind_said(false, json!({"collection": "col-git", "remote": "https://x"})), None);
+        assert_eq!(bind_said(true, json!({"collection": "col-git"})), None);
+    }
 
     fn said(body: Json) -> String {
         match check(&body, &|who| Some(who == "ent-owner")) {

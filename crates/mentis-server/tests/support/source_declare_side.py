@@ -5,6 +5,7 @@
                                                           answers (`json.dumps`) or what raised
     source_declare_side.py revise <brain> <cases.json>    each body revised (`COLLECTION`: the first
                                                           collection declared there)
+    source_declare_side.py post <brain> <path> <cases.json>  the same, to any Sources route
     source_declare_side.py acts <brain> [act]             every act of that name (a declaration by
                                                           default), its columns raw
 """
@@ -35,8 +36,9 @@ def declare(brain, cases):
     print(json.dumps(out))
 
 
-def revise(brain, cases):
-    """Each body revised in order, `COLLECTION` naming the first collection declared here."""
+def revise(brain, cases, path="/api/sources/revise-scope"):
+    """Each body posted to `path` in order, `COLLECTION` naming the first collection declared
+    here."""
     from mentis.web import sources as web_sources
     corpus, _ = python_side._open(brain)
     st = types.SimpleNamespace(corpus=corpus, answers_at="http://127.0.0.1:1")
@@ -46,7 +48,7 @@ def revise(brain, cases):
     for body in json.loads(pathlib.Path(cases).read_text(encoding="utf-8")):
         body = {k: (first if v == "COLLECTION" else v) for k, v in body.items()}
         try:
-            value = web_sources.routes(st, "/api/sources/revise-scope", {}, body, "POST", None)
+            value = web_sources.routes(st, path, {}, body, "POST", None)
             out.append({"body": json.dumps(value, default=str)})
         except Exception as failure:  # noqa: BLE001
             out.append({"raises": type(failure).__name__})
@@ -67,6 +69,8 @@ if __name__ == "__main__":
         declare(sys.argv[2], sys.argv[3])
     elif what == "revise":
         revise(sys.argv[2], sys.argv[3])
+    elif what == "post":
+        revise(sys.argv[2], sys.argv[4], sys.argv[3])
     elif what == "acts":
         acts(sys.argv[2], *sys.argv[3:])
     else:

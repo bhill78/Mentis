@@ -289,6 +289,48 @@ async fn declare_answers_and_records_as_python_does() {
         }
     }
 
+    // What bind and unbind refuse before any binding is touched (nothing here is bound: each
+    // case is a refusal on both sides).
+    for (path, bodies) in [
+        (
+            "/api/sources/bind",
+            vec![
+                json!({}),
+                json!({"collection": "col-000000000000", "root": "/nowhere"}),
+                json!({"collection": 5}),
+                json!({"collection": "COLLECTION", "remote": "https://example.org/r.git"}),
+                json!({"collection": "COLLECTION", "root": 7}),
+            ],
+        ),
+        (
+            "/api/sources/unbind",
+            vec![json!({}), json!({"collection": "col-000000000000"}), json!({"collection": []})],
+        ),
+    ] {
+        let file = dir.join("binding.json");
+        std::fs::write(&file, serde_json::to_string(&bodies).unwrap()).unwrap();
+        let said = side(&[
+            "post",
+            python_brain.to_str().unwrap(),
+            path,
+            file.to_str().unwrap(),
+        ]);
+        for (case, said) in bodies.iter().zip(said.as_array().unwrap()) {
+            let mut body = case.clone();
+            if body["collection"] == "COLLECTION" {
+                body["collection"] = Value::String(ours.clone());
+            }
+            let (status, got) = send(address, path, &body).await;
+            let Some(expected) = said["body"].as_str() else {
+                failures.push(format!("{path} {case}: Python raised {}", said["raises"]));
+                continue;
+            };
+            if status != 200 || named(&got) != named(expected) {
+                failures.push(format!("{path} {case}:\n  python {expected}\n  rust   {status} {got}"));
+            }
+        }
+    }
+
     // The new collections are the overview's.
     serving.abort();
     drop(reader);
