@@ -381,6 +381,34 @@ async fn needs_you_decisions_python_free_fresh_brain_e2e() {
         "a worker grant authorises /api/worker and nothing else"
     );
 
+    let (status, _) = http_send(
+        addr,
+        "GET",
+        "/fluid/api/needs-you/about?items=1",
+        &[("X-Mentis-Client", "1")],
+        None,
+    )
+    .await;
+    assert_eq!(status, 401, "unauthenticated Needs You about read");
+
+    let (status, body) = http_send(
+        addr,
+        "GET",
+        "/fluid/api/needs-you/about?items=1",
+        &[
+            ("X-Mentis-Client", "1"),
+            ("Authorization", auth.as_str()),
+            ("X-Mentis-Worker", "some-grant"),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(status, 403, "worker grant on Needs You about: {body}");
+    assert_eq!(
+        body["error"],
+        "a worker grant authorises /api/worker and nothing else"
+    );
+
     // Manual worker sessions are deliberately unavailable on an exposed server.  The refusal
     // checks above therefore use the exposed front, then the actual local owner workflow uses
     // the same fresh Brain through the trusted-local front Quiet runs against.
@@ -487,8 +515,28 @@ async fn needs_you_decisions_python_free_fresh_brain_e2e() {
     )
     .await;
     assert_eq!(status, 200, "decisions by ids: {by_ids}");
-    assert_eq!(by_ids["questions"][0]["expectation"], exp_id);
-    let decision_post = by_ids["questions"][0]["turn"].as_str().unwrap();
+    assert_eq!(by_ids["expectations"][0]["id"], exp_id);
+    assert_eq!(by_ids["expectations"][0]["response_present"], false);
+    let corpus_id = by_ids["brain"]["corpus_id"].as_str().unwrap();
+    let instance = by_ids["brain"]["instance"].as_str().unwrap();
+    assert!(!corpus_id.is_empty());
+    assert_eq!(instance.len(), 16);
+    assert!(by_ids["cursor"].is_string());
+
+    // Owner reads `/fluid/api/needs-you/about?items=1` and `?ids=<exp_id>` Python-free.
+    let (status, about_items) = http_send(
+        addr,
+        "GET",
+        "/fluid/api/needs-you/about?items=1",
+        &owner_hdrs,
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "needs-you/about?items=1: {about_items}");
+    assert_eq!(about_items["brain"], by_ids["brain"]);
+    assert_eq!(about_items["about"][0]["id"], exp_id);
+    assert_eq!(about_items["about"][0]["kind"], "adoption");
+    let decision_post = about_items["items"][0]["post"].as_str().unwrap();
 
     let (status, by_post) = http_send(
         addr,
@@ -499,57 +547,10 @@ async fn needs_you_decisions_python_free_fresh_brain_e2e() {
     )
     .await;
     assert_eq!(status, 200, "decisions by post: {by_post}");
-    let corpus_id = by_post["brain"]["corpus_id"].as_str().unwrap();
-    let instance = by_post["brain"]["instance"].as_str().unwrap();
-    assert!(!corpus_id.is_empty());
-    assert_eq!(instance.len(), 16);
+    assert_eq!(by_post["brain"], by_ids["brain"]);
     assert!(by_post["cursor"].is_string());
-    assert_eq!(by_post["questions"][0]["expectation"], exp_id);
-    assert_eq!(by_post["questions"][0]["response_present"], false);
-
-    assert_eq!(by_ids["brain"], by_post["brain"]);
-
-    // Owner reads `/fluid/api/needs-you/about?items=1` and `?ids=<exp_id>` Python-free.
-    let (status, about_auth) = http_send(
-        addr,
-        "GET",
-        "/fluid/api/needs-you/about?items=1",
-        &[("X-Mentis-Client", "1")],
-        None,
-    )
-    .await;
-    assert_eq!(status, 401, "{about_auth}");
-
-    let (status, about_grant) = http_send(
-        addr,
-        "GET",
-        "/fluid/api/needs-you/about?items=1",
-        &[
-            ("X-Mentis-Client", "1"),
-            ("Authorization", auth.as_str()),
-            ("X-Mentis-Worker", "some-grant"),
-        ],
-        None,
-    )
-    .await;
-    assert_eq!(status, 403, "{about_grant}");
-    assert_eq!(
-        about_grant["error"],
-        "a worker grant authorises /api/worker and nothing else"
-    );
-
-    let (status, about_items) = http_send(
-        addr,
-        "GET",
-        "/fluid/api/needs-you/about?items=1",
-        &owner_hdrs,
-        None,
-    )
-    .await;
-    assert_eq!(status, 200, "needs-you/about?items=1: {about_items}");
-    assert_eq!(about_items["brain"], by_post["brain"]);
-    assert_eq!(about_items["about"][0]["id"], exp_id);
-    assert_eq!(about_items["about"][0]["kind"], "adoption");
+    assert_eq!(by_post["expectations"][0]["id"], exp_id);
+    assert_eq!(by_post["expectations"][0]["response_present"], false);
 
     let (status, about_ids) = http_send(
         addr,
@@ -560,7 +561,7 @@ async fn needs_you_decisions_python_free_fresh_brain_e2e() {
     )
     .await;
     assert_eq!(status, 200, "needs-you/about?ids=: {about_ids}");
-    assert_eq!(about_ids["brain"], by_post["brain"]);
+    assert_eq!(about_ids["brain"], by_ids["brain"]);
     assert_eq!(about_ids["about"][0]["id"], exp_id);
     assert_eq!(
         about_ids["about"][1]["error"],
@@ -592,14 +593,14 @@ async fn needs_you_decisions_python_free_fresh_brain_e2e() {
     let (status, after) = http_send(
         addr,
         "GET",
-        &format!("/fluid/api/needs-you/decisions?post={decision_post}"),
+        &format!("/fluid/api/needs-you/decisions?ids={exp_id}"),
         &owner_hdrs,
         None,
     )
     .await;
     assert_eq!(status, 200, "decisions after answer: {after}");
     assert_eq!(after["brain"], by_post["brain"]);
-    assert_eq!(after["questions"][0]["response_present"], true);
+    assert_eq!(after["expectations"][0]["response_present"], true);
 
     serving.abort();
     let _ = std::fs::remove_dir_all(&dir);
