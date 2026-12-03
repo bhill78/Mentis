@@ -22,11 +22,14 @@ const CONVERSATIONS_CAP: usize = 12;
 const PARTICIPANTS_CAP: usize = 20;
 const ATTENTION_CAP: usize = 10;
 
-/// Root contributions in one Conversation, oldest first.
-const CONV_TURNS: &str = "SELECT DISTINCT e.id, e.recorded_at, e.seq \
-    FROM entry l JOIN entry e ON e.id = l.link_from \
-    WHERE l.link_relation = 'in-conversation' AND l.link_to = ?1 \
-      AND +e.family = 'entry' AND +e.def_name = 'contribution' AND e.link_relation IS NULL \
+/// Root contributions in every requested Conversation, oldest first within each Conversation.
+/// `json_each` drives `idx_entry_link_to`, so the cost is the requested Conversations' links,
+/// never unrelated history, and statement count is independent of Conversation count.
+const CONV_TURNS: &str = "SELECT DISTINCT c.value, e.id, e.recorded_at, e.seq \
+    FROM json_each(?1) c JOIN entry l INDEXED BY idx_entry_link_to \
+      ON l.link_to = c.value AND l.link_relation = 'in-conversation' \
+    JOIN entry e ON e.id = l.link_from \
+    WHERE +e.family = 'entry' AND +e.def_name = 'contribution' AND e.link_relation IS NULL \
     ORDER BY e.recorded_at, e.seq";
 
 /// Statements added to the door-wide plan guard.
@@ -77,6 +80,41 @@ pub(crate) fn render_brain_orientation(
         conversation_topics(scope, &conv_list)?
     };
 
+    // Python asks these per Conversation. Read the same rows in sets so Brain-scope composition's
+    // statement count is fixed rather than growing until the read scope refuses a large Brain.
+    let mut turns_by_conversation: HashMap<String, Vec<(String, Option<f64>)>> = HashMap::new();
+    if !roots.is_empty() {
+        scope.query(CONV_TURNS, &[Param::Text(&conv_list)], &mut |row| {
+            let conversation = reads::text(row, 0)?.unwrap_or_default();
+            let id = reads::text(row, 1)?.unwrap_or_default();
+            let at = match row.value(2)? {
+                Value::Real(v) => Some(v),
+                Value::Integer(v) => Some(v as f64),
+                _ => None,
+            };
+            turns_by_conversation
+                .entry(conversation)
+                .or_default()
+                .push((id, at));
+            Ok(Flow::Continue)
+        })?;
+    }
+    let all_turn_ids: Vec<String> = turns_by_conversation
+        .values()
+        .flat_map(|turns| turns.iter().map(|(id, _)| id.clone()))
+        .collect();
+    let mut statuses =
+        crate::conversation_secondary::original_addressee_status(scope, &all_turn_ids)?;
+    let recent_ids: Vec<Id> = turns_by_conversation
+        .values()
+        .flat_map(|turns| py_tail(turns, recent).iter().map(|(id, _)| Id(id.clone())))
+        .collect();
+    let recent_now = if recent_ids.is_empty() {
+        HashMap::new()
+    } else {
+        mentis_rules::now_reads(scope, &recent_ids)?
+    };
+
     struct ConvRow {
         id: String,
         name: String,
@@ -97,6 +135,7 @@ pub(crate) fn render_brain_orientation(
             .filter(|r| !r.python_says)
             .ok_or_else(|| not_owned("a Conversation Python has to present"))?;
         let body = loads(&reading.body_json)
+            .map(|body| crate::erased_shape(Some("conversation"), &reading.body_json, body))
             .ok_or_else(|| not_owned("a Conversation body Python has to read"))?;
         let name = body
             .get("name")
@@ -104,38 +143,24 @@ pub(crate) fn render_brain_orientation(
             .ok_or_else(|| not_owned("a Conversation with no text name"))?
             .to_owned();
 
-        let mut turns: Vec<(String, Option<f64>)> = Vec::new();
-        scope.query(CONV_TURNS, &[Param::Text(cid)], &mut |row| {
-            let id = reads::text(row, 0)?.unwrap_or_default();
-            let at = match row.value(1)? {
-                Value::Real(v) => Some(v),
-                Value::Integer(v) => Some(v as f64),
-                _ => None,
-            };
-            turns.push((id, at));
-            Ok(Flow::Continue)
-        })?;
-
-        let [awaiting, failures] = conversation_live::response_rows(scope, cid)?;
+        let turns = turns_by_conversation.remove(cid).unwrap_or_default();
+        let turn_ids: Vec<String> = turns.iter().map(|(id, _)| id.clone()).collect();
+        let [awaiting, failures] =
+            conversation_live::response_rows_from_status(cid, &turn_ids, &mut statuses);
         let awaiting_count = awaiting.len();
         found.extend(awaiting);
         found.extend(failures);
 
         let tail = py_tail(&turns, recent);
-        let tail_ids: Vec<Id> = tail.iter().map(|(id, _)| Id(id.clone())).collect();
-        let tail_now = if tail_ids.is_empty() {
-            HashMap::new()
-        } else {
-            mentis_rules::now_reads(scope, &tail_ids)?
-        };
         let mut media: BTreeSet<String> = BTreeSet::new();
         for (tid, _) in tail {
-            let r = tail_now
+            let r = recent_now
                 .get(&Id(tid.clone()))
                 .filter(|r| !r.python_says)
                 .ok_or_else(|| not_owned("a Turn Python has to present"))?;
-            let tbody =
-                loads(&r.body_json).ok_or_else(|| not_owned("a Turn body Python has to read"))?;
+            let tbody = loads(&r.body_json)
+                .map(|body| crate::erased_shape(Some("contribution"), &r.body_json, body))
+                .ok_or_else(|| not_owned("a Turn body Python has to read"))?;
             let Some(parts) = tbody.get("parts").and_then(Py::as_list) else {
                 return Err(not_owned("a Turn without parts list"));
             };

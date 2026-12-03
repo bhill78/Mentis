@@ -21,7 +21,7 @@ use crate::{OpError, ReadOp, ReadRequest, act_columns, python};
 
 use super::reader::{Reader, not_owned, text_of};
 
-const TURNS: &str = "SELECT DISTINCT e.id, json_extract(e.body,'$.addressed_to'), e.recorded_at, e.seq \
+const TURNS: &str = "SELECT DISTINCT e.id, json_extract(e.body,'$.addressed_to'), e.body, e.recorded_at, e.seq \
      FROM entry l JOIN entry e ON e.id = l.link_from \
      WHERE l.link_relation = 'in-conversation' AND l.link_to = ?1 AND e.family = 'entry' \
        AND e.def_name = 'contribution' AND e.link_relation IS NULL \
@@ -48,6 +48,21 @@ const ON_TURN: &str = concat!(
 );
 
 pub const STATEMENTS: &[&str] = &[TURNS, TOUCHED, REPLIED, ACTS, CAUSED, ON_TURN];
+
+fn turn_and_addressees(
+    row: &dyn mentis_record::Row,
+) -> Result<(String, Option<String>), mentis_record::RecordError> {
+    let id = text(row, 0)?.unwrap_or_default();
+    let raw = text(row, 2)?;
+    let addressed = match raw.as_deref() {
+        Some(raw) if raw.starts_with("{\"erased\":\"") => loads(raw)
+            .map(|body| crate::erased_shape(Some("contribution"), raw, body))
+            .and_then(|body| body.get("addressed_to").cloned())
+            .map(|addressed| addressed.dumps()),
+        _ => text(row, 1)?,
+    };
+    Ok((id, addressed))
+}
 
 /// `ORIENTATION_LINE`.
 const LINE: usize = 120;
@@ -288,15 +303,16 @@ fn replied_since(
             continue;
         };
         if let Some(Later { turn, request, .. }) = owner_replied_later(r, &cause, &owner)?
-            && request != cause {
-                out.insert(
-                    asked.id.clone(),
-                    format!(
-                        " [owner replied since: {turn} → {request}; it was asked about an \
+            && request != cause
+        {
+            out.insert(
+                asked.id.clone(),
+                format!(
+                    " [owner replied since: {turn} → {request}; it was asked about an \
                          earlier round of this work]"
-                    ),
-                );
-            }
+                ),
+            );
+        }
     }
     Ok(out)
 }
@@ -518,7 +534,9 @@ pub(crate) fn orientation_with(
     if reading.python_says {
         return Err(not_owned("a Conversation Python has to read"));
     }
-    let body = loads(&reading.body_json).ok_or_else(|| not_owned("a Conversation's body"))?;
+    let body = loads(&reading.body_json)
+        .map(|body| crate::erased_shape(Some("conversation"), &reading.body_json, body))
+        .ok_or_else(|| not_owned("a Conversation's body"))?;
     let name = text_of(&body, "name")?.ok_or_else(|| not_owned("a Conversation with no name"))?;
     let about = text_of(&body, "about")?.unwrap_or_default();
 
@@ -527,7 +545,7 @@ pub(crate) fn orientation_with(
     let mut turns: Vec<(String, Option<String>)> = Vec::new();
     r.scope
         .query(TURNS, &[Param::Text(conversation)], &mut |row| {
-            turns.push((text(row, 0)?.unwrap_or_default(), text(row, 1)?));
+            turns.push(turn_and_addressees(row)?);
             Ok(Flow::Continue)
         })?;
     let ids: Vec<&str> = turns.iter().map(|(id, _)| id.as_str()).collect();
@@ -559,7 +577,9 @@ pub(crate) fn orientation_with(
             .get(&Id(topic_id.to_owned()))
             .filter(|t| !t.python_says)
             .ok_or_else(|| not_owned("a Topic Python has to present"))?;
-        let tbody = loads(&treading.body_json).ok_or_else(|| not_owned("a Topic's body"))?;
+        let tbody = loads(&treading.body_json)
+            .map(|body| crate::erased_shape(Some("topic"), &treading.body_json, body))
+            .ok_or_else(|| not_owned("a Topic's body"))?;
         let tname = text_of(&tbody, "name")?.ok_or_else(|| not_owned("a Topic with no name"))?;
         focus_name = Some(tname);
 
@@ -606,9 +626,10 @@ pub(crate) fn orientation_with(
     // THE POST BEING CARRIED AND WHAT IT REPLIES TO.
     let mut carried: Option<(String, String)> = None;
     if let Some(carrying) = carrying.filter(|post| !post.is_empty())
-        && let Some(link) = r.links_from("replies-to", &[carrying])?.into_iter().next() {
-            carried = Some((carrying.to_owned(), link.to));
-        }
+        && let Some(link) = r.links_from("replies-to", &[carrying])?.into_iter().next()
+    {
+        carried = Some((carrying.to_owned(), link.to));
+    }
 
     // As each of these now reads: the posts shown, and every post that was edited or deleted.
     let mut wanted: Vec<Id> = touched.iter().cloned().map(Id).collect();
@@ -619,9 +640,10 @@ pub(crate) fn orientation_with(
         }
     }
     if let Some((_, target)) = &carried
-        && wanted_set.insert(target.clone()) {
-            wanted.push(Id(target.clone()));
-        }
+        && wanted_set.insert(target.clone())
+    {
+        wanted.push(Id(target.clone()));
+    }
     let readings = mentis_rules::now_reads(r.scope, &wanted)?;
     let here: HashSet<&str> = turns.iter().map(|(id, _)| id.as_str()).collect();
     let shown = |r: &mut Reader<'_>, id: &str| -> Result<Option<Shown>, OpError> {
@@ -638,7 +660,9 @@ pub(crate) fn orientation_with(
                 .get(&Id(id.to_owned()))
                 .filter(|reading| !reading.python_says)
                 .ok_or_else(|| not_owned("a post Python has to read"))?;
-            loads(&reading.body_json).ok_or_else(|| not_owned("a post's body"))?
+            loads(&reading.body_json)
+                .map(|body| crate::erased_shape(Some("contribution"), &reading.body_json, body))
+                .ok_or_else(|| not_owned("a post's body"))?
         } else {
             entry.body.clone()
         };
@@ -827,7 +851,9 @@ fn included(r: &mut Reader<'_>, conversation: &str) -> Result<Vec<Included>, OpE
         let first_line = if reading.deleted.is_some() {
             None
         } else {
-            let body = loads(&reading.body_json).ok_or_else(|| not_owned("a post's body"))?;
+            let body = loads(&reading.body_json)
+                .map(|body| crate::erased_shape(Some("contribution"), &reading.body_json, body))
+                .ok_or_else(|| not_owned("a post's body"))?;
             let mut flow = String::new();
             for part in body.get("parts").and_then(Py::as_list).unwrap_or(&[]) {
                 if matches!(
@@ -872,6 +898,7 @@ fn unresolved(
                 .filter(|reading| !reading.python_says)
                 .ok_or_else(|| not_owned("a post Python has to read"))?;
             loads(&reading.body_json)
+                .map(|body| crate::erased_shape(Some("contribution"), &reading.body_json, body))
                 .and_then(|body| body.get("addressed_to").cloned())
                 .ok_or_else(|| not_owned("a post with nobody addressed"))?
         } else {
@@ -933,7 +960,9 @@ pub(crate) fn structured(
         .get(&Id(conversation.to_owned()))
         .filter(|reading| !reading.python_says)
         .ok_or_else(|| not_owned("a Conversation Python has to read"))?;
-    let body = loads(&reading.body_json).ok_or_else(|| not_owned("a Conversation's body"))?;
+    let body = loads(&reading.body_json)
+        .map(|body| crate::erased_shape(Some("conversation"), &reading.body_json, body))
+        .ok_or_else(|| not_owned("a Conversation's body"))?;
     let named = |field: &str| {
         body.get(field)
             .cloned()
@@ -951,7 +980,7 @@ pub(crate) fn structured(
     let mut turns: Vec<(String, Option<String>)> = Vec::new();
     r.scope
         .query(TURNS, &[Param::Text(conversation)], &mut |row| {
-            turns.push((text(row, 0)?.unwrap_or_default(), text(row, 1)?));
+            turns.push(turn_and_addressees(row)?);
             Ok(Flow::Continue)
         })?;
     let list = mentis_rules::id_list(turns.iter().map(|(id, _)| id.as_str()));
@@ -1007,7 +1036,9 @@ pub(crate) fn structured(
             .get(&Id(id.clone()))
             .filter(|reading| !reading.python_says)
             .ok_or_else(|| not_owned("a post Python has to read"))?;
-        let body = loads(&reading.body_json).ok_or_else(|| not_owned("a post's body"))?;
+        let body = loads(&reading.body_json)
+            .map(|body| crate::erased_shape(Some("contribution"), &reading.body_json, body))
+            .ok_or_else(|| not_owned("a post's body"))?;
         let (kinds, said) = parts_of(&body)?;
         let entry = r
             .entry(id)?
@@ -1084,24 +1115,25 @@ pub(crate) fn structured(
                     .filter(|cause| !cause.is_empty());
                 if let (Some(cause), Some(owner)) = (cause, owner.as_deref())
                     && let Some(later) = owner_replied_later(r, &cause, owner)?
-                        && later.request != cause {
-                            shown.set(
-                                "owner_replied",
-                                dict([
-                                    ("turn", Py::str(&later.turn)),
-                                    ("request", Py::str(&later.request)),
-                                    (
-                                        "at",
-                                        if later.at == 0.0 || later.at.is_nan() {
-                                            Py::int(0)
-                                        } else {
-                                            Py::Float(later.at)
-                                        },
-                                    ),
-                                    ("via", Py::str(&later.via)),
-                                ]),
-                            );
-                        }
+                    && later.request != cause
+                {
+                    shown.set(
+                        "owner_replied",
+                        dict([
+                            ("turn", Py::str(&later.turn)),
+                            ("request", Py::str(&later.request)),
+                            (
+                                "at",
+                                if later.at == 0.0 || later.at.is_nan() {
+                                    Py::int(0)
+                                } else {
+                                    Py::Float(later.at)
+                                },
+                            ),
+                            ("via", Py::str(&later.via)),
+                        ]),
+                    );
+                }
                 out.push(shown);
             }
             Ok(Py::List(out))

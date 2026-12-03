@@ -27,6 +27,20 @@ pub(super) const STATEMENTS: [&str; 2] = [SWEEPS, REVISED];
 /// `json.dumps(registry.descriptors())`.
 pub const DESCRIPTORS: &str = include_str!("descriptors.json");
 
+/// Connector ids and labels from the one registry snapshot held to Python by the Sources oracle.
+pub fn connector_names() -> Vec<(String, String)> {
+    static ALL: std::sync::OnceLock<Vec<Json>> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| serde_json::from_str(DESCRIPTORS).unwrap_or_default())
+        .iter()
+        .filter_map(|one| {
+            Some((
+                one.get("id")?.as_str()?.to_owned(),
+                one.get("label")?.as_str()?.to_owned(),
+            ))
+        })
+        .collect()
+}
+
 /// `fetch.NET_BINDING`.
 const NET_BINDING: &str = "net-public-web";
 

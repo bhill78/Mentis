@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use mentis_ops::brain_overview::{BrainOverview, BrainOverviewArgs};
 use mentis_ops::window::Window;
-use mentis_ops::{ReadClass, ReadRequest};
+use mentis_ops::{ReadClass, ReadOp, ReadRequest};
 use mentis_record::{Brain, BrainOpener, RecordReader};
 use mentis_server::front::snapshot::Snapshots;
 use mentis_server::front::{self, Config};
@@ -86,6 +86,7 @@ fn direct_overview(ctx: &Context, brain: &Path) -> String {
             &ReadRequest {
                 args: BrainOverviewArgs {
                     brain_root: brain.to_path_buf(),
+                    bindings: mentis_server::source_bindings::store_path(brain),
                 },
                 cursor: None,
                 limit: None,
@@ -193,6 +194,7 @@ fn assert_parity(case_name: &str, mode: &str) {
 
 #[test]
 fn brain_overview_matches_python_byte_for_byte() {
+    assert!(BrainOverview::READS_ERASED);
     assert_parity("clean-sources", "clean");
     assert_parity("unavailable-source", "with-unavailable");
 }

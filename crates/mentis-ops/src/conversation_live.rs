@@ -379,10 +379,20 @@ pub(crate) fn response_rows(
         },
     )?;
     let mut statuses = crate::conversation_secondary::original_addressee_status(scope, &ids)?;
+    Ok(response_rows_from_status(conversation, &ids, &mut statuses))
+}
+
+/// Render Python's two response lists from a set-based status read. Brain orientation uses this
+/// for every Conversation at once, while the public one-Conversation route uses the same shaping.
+pub(crate) fn response_rows_from_status(
+    conversation: &str,
+    ids: &[String],
+    statuses: &mut HashMap<String, Py>,
+) -> [Vec<Py>; 2] {
     let mut awaiting = Vec::new();
     let mut failures = Vec::new();
     for id in ids {
-        let Some(Py::List(people)) = statuses.remove(&id) else {
+        let Some(Py::List(people)) = statuses.remove(id) else {
             continue;
         };
         for person in people {
@@ -398,7 +408,7 @@ pub(crate) fn response_rows(
                 awaiting.push(dict([
                     ("what", Py::str("awaiting response")),
                     ("conversation", Py::str(conversation)),
-                    ("contribution", Py::str(&id)),
+                    ("contribution", Py::str(id)),
                     ("participant", Py::str(who)),
                     (
                         "detail",
@@ -414,7 +424,7 @@ pub(crate) fn response_rows(
                 failures.push(dict([
                     ("what", Py::str("delivery failed")),
                     ("conversation", Py::str(conversation)),
-                    ("contribution", Py::str(&id)),
+                    ("contribution", Py::str(id)),
                     ("participant", Py::str(who)),
                     (
                         "detail",
@@ -424,7 +434,7 @@ pub(crate) fn response_rows(
             }
         }
     }
-    Ok([awaiting, failures])
+    [awaiting, failures]
 }
 
 #[derive(Clone, Debug)]
@@ -546,7 +556,10 @@ impl ConversationLinked<'_> {
                 self.window,
                 Some(&flow),
             )?;
-            view.set("linked", linked_from(link, home, &home_names, &linker_names));
+            view.set(
+                "linked",
+                linked_from(link, home, &home_names, &linker_names),
+            );
             shown.push(view);
         }
         Ok(ReadAnswer {
@@ -809,7 +822,10 @@ impl ConversationLinked<'_> {
                 ("revision", Py::None),
                 ("deleted", Py::None),
             ]);
-            view.set("linked", linked_from(&link, home, &home_names, &linker_names));
+            view.set(
+                "linked",
+                linked_from(&link, home, &home_names, &linker_names),
+            );
             shown.push(view);
         }
         Ok(ReadAnswer {

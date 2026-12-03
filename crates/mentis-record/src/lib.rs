@@ -28,8 +28,8 @@ pub mod write;
 
 pub use backup::{
     BackupCheck, BackupCreated, BackupKind, BackupListed, BackupListing, BackupPruned,
-    BackupRefused, BackupReleased, RetainedBackup, create_backup, list_backups, prune_backups,
-    release_backup, verify_backup,
+    BackupRefused, BackupReleased, PORTABLE_AUX, RetainedBackup, backup_skips_name, create_backup,
+    list_backups, prune_backups, release_backup, verify_backup,
 };
 pub use chain::{
     Chains, CodecRefused, DELETION_ACT, canonical, erasure_digest, erasure_marker,

@@ -507,6 +507,7 @@ impl crate::ReadOp for ContextPreview {
     type Row = ContextPreviewRow;
     const NAME: &'static str = "context-preview";
     const BUDGET: crate::Budget = crate::Budget { statements: 256 };
+    const READS_ERASED: bool = true;
 
     fn read(
         &self,

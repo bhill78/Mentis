@@ -37,12 +37,23 @@ fn answer(context: &Context, ask: &Ask) -> Reply {
     let measure = query.first("measure") == Some("1");
     let args = BrainOverviewArgs {
         brain_root: context.brain.clone(),
+        bindings: crate::source_bindings::store_path(&context.brain),
     };
     match read(context, &BrainOverview, &args, None) {
         Ok(mut ans) => match ans.rows.pop() {
             Some(snap) => {
-                let body =
-                    assemble(&context.brain, context.record.corpus_id(), &snap, measure).dumps();
+                let (corpus_name, corpus_role) = super::brain::overview_name_role(&context.brain);
+                let body = assemble(
+                    &context.brain,
+                    context.record.corpus_id(),
+                    corpus_name,
+                    corpus_role,
+                    &args.bindings,
+                    &crate::source_reads::connector_names(),
+                    &snap,
+                    measure,
+                )
+                .dumps();
                 Reply::Answer {
                     status: 200,
                     content_type: "application/json",
