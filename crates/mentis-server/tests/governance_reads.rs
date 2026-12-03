@@ -16,6 +16,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use mentis_ops::conversation_live::ConversationGoverns;
+use mentis_ops::governance::record::{EntryArgs, EntryDetail};
 use mentis_ops::window::Window;
 use mentis_ops::{ReadOp, ReadRequest};
 use mentis_record::{Brain, BrainOpener, ReadClass, RecordReader};
@@ -241,6 +242,21 @@ fn permanently_erased_governing_content_never_re_materialises() {
     assert!(!body.contains("ERASED-GOVERNS-SECRET"));
 
     let record = &case["record"];
+    let opened = Brain::open(&brain).unwrap();
+    let mut scope = opened.read_scope(ReadClass::Foreground).unwrap();
+    EntryDetail
+        .read(
+            scope.as_mut(),
+            &ReadRequest {
+                args: EntryArgs {
+                    entry: seeded["instruction"].as_str().unwrap().to_owned(),
+                },
+                cursor: None,
+                limit: None,
+                deadline: Instant::now() + Duration::from_secs(60),
+            },
+        )
+        .expect("native erased entry detail");
     let got = answered(
         "record-entry",
         &context(&brain),
