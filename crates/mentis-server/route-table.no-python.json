@@ -104,6 +104,8 @@
     {"id": "fluid-conversation-unarchive", "method": "POST", "path": "/fluid/api/conversations/{}/unarchive", "owner": "rust", "python_handler": false},
     {"id": "fluid-conversation-trash", "method": "POST", "path": "/fluid/api/conversations/{}/trash", "owner": "rust", "python_handler": false},
     {"id": "fluid-conversation-restore", "method": "POST", "path": "/fluid/api/conversations/{}/restore", "owner": "rust", "python_handler": false},
+    {"id": "fluid-conversation-members", "method": "POST", "path": "/fluid/api/conversations/{}/members", "owner": "rust", "python_handler": false},
+    {"id": "fluid-conversation-group", "method": "POST", "path": "/fluid/api/conversations/group", "owner": "rust", "python_handler": false},
     {"id": "fluid-reaction-withdraw", "method": "POST", "path": "/fluid/api/reactions/{}/withdraw", "owner": "rust", "python_handler": false},
     {"id": "artifact-stage", "method": "POST", "path": "/api/artifacts", "owner": "rust", "python_handler": false},
     {"id": "python-capability-host-api", "method": "*", "path": "/api/*", "owner": "unavailable"},

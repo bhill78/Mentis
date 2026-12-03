@@ -15,6 +15,8 @@
     {"id": "fluid-conversation-unarchive-compat", "method": "POST", "path": "/fluid/api/conversations/{}/unarchive", "owner": "rust"},
     {"id": "fluid-conversation-trash-compat", "method": "POST", "path": "/fluid/api/conversations/{}/trash", "owner": "rust"},
     {"id": "fluid-conversation-restore-compat", "method": "POST", "path": "/fluid/api/conversations/{}/restore", "owner": "rust"},
+    {"id": "fluid-conversation-members-compat", "method": "POST", "path": "/fluid/api/conversations/{}/members", "owner": "rust"},
+    {"id": "fluid-conversation-group-compat", "method": "POST", "path": "/fluid/api/conversations/group", "owner": "rust"},
     {"id": "fluid-reaction-withdraw-compat", "method": "POST", "path": "/fluid/api/reactions/{}/withdraw", "owner": "rust"},
     {"id": "artifact-stage-compat", "method": "POST", "path": "/api/artifacts", "owner": "rust"},
     {"id": "conversation-collection", "method": "GET", "path": "/fluid/api/collections/conversation", "owner": "rust"},
