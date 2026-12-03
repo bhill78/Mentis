@@ -546,6 +546,7 @@ fn restart(
     now: f64,
     new_id: &mut dyn FnMut(&str) -> String,
 ) -> R<Result<Py, (&'static str, String)>> {
+    let own = rec.children(&request.id)?;
     if !live_starts(rec, &request.id)?.is_empty() {
         return Ok(Err((
             "state",
