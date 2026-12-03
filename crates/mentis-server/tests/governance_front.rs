@@ -99,7 +99,12 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
     .unwrap();
     let reader = front::brain::open::<front::brain::Opener>(&root).unwrap();
     // This integration-test binary has one test, so its native-write selection cannot race.
-    unsafe { std::env::set_var("MENTIS_RUST_WRITES", "session_grant,ladder_writes") };
+    unsafe {
+        std::env::set_var(
+            "MENTIS_RUST_WRITES",
+            "session_grant,ladder_writes,entry_writes,entry_governance_writes",
+        )
+    };
     let running = front::start_with(
         Config {
             brain: root.clone(),
@@ -191,13 +196,19 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
     assert_eq!(status, 401, "{refused}");
     let (status, made_candidate) = post("/api/entries", Some(&candidate)).await;
     assert_eq!(status, 200, "{made_candidate}");
-    assert_eq!(made_candidate["standing"]["stands"], false, "{made_candidate}");
+    assert_eq!(
+        made_candidate["standing"]["stands"], false,
+        "{made_candidate}"
+    );
     let candidate_id = made_candidate["entry"].as_str().unwrap().to_owned();
     let established = json!({"kind": "rule", "body": {"text": "Stand now."},
         "attributed_to": owner, "establish": true, "links": []});
     let (status, made_established) = post("/api/entries", Some(&established)).await;
     assert_eq!(status, 200, "{made_established}");
-    assert_eq!(made_established["standing"]["stands"], true, "{made_established}");
+    assert_eq!(
+        made_established["standing"]["stands"], true,
+        "{made_established}"
+    );
     assert_eq!(
         made_established["standing"]["established_by"]
             .as_array()
@@ -206,40 +217,44 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
         1,
         "{made_established}"
     );
+    let established_id = made_established["entry"].as_str().unwrap().to_owned();
     let lesson = json!({"kind": "lesson", "body": {"text": "Measurement matters."},
         "attributed_to": owner, "establish": false, "falsifier": "", "links": [],
         "basis": [candidate_id]});
     let (status, made_lesson) = post("/api/entries", Some(&lesson)).await;
     assert_eq!(status, 200, "{made_lesson}");
     assert_eq!(made_lesson["standing"]["stands"], false, "{made_lesson}");
-    assert_eq!(made_lesson["basis"].as_array().unwrap().len(), 1, "{made_lesson}");
+    assert_eq!(
+        made_lesson["basis"].as_array().unwrap().len(),
+        1,
+        "{made_lesson}"
+    );
     let lesson_id = made_lesson["entry"].as_str().unwrap().to_owned();
     let derive = json!({"attributed_to": owner, "from": candidate_id,
                         "because": "the measured rule supports the lesson"});
     let (status, derived) = post(
         &format!("/api/entries/{lesson_id}/derive-from"),
         Some(&derive),
-    ).await;
+    )
+    .await;
     assert_eq!(status, 200, "{derived}");
     assert_eq!(derived["entry"], lesson_id, "{derived}");
     assert_eq!(derived["from"], json!([candidate_id]), "{derived}");
-    assert!(derived["act"].as_str().unwrap().starts_with("opr-"), "{derived}");
+    assert!(
+        derived["act"].as_str().unwrap().starts_with("opr-"),
+        "{derived}"
+    );
     let draw = json!({"attributed_to": owner, "draws_on": lesson_id,
                       "role": "reference", "label": "The lesson",
                       "because": "the rule uses the lesson as a reference"});
-    let (status, drawn) = post(
-        &format!("/api/entries/{candidate_id}/draw-on"),
-        Some(&draw),
-    ).await;
+    let (status, drawn) = post(&format!("/api/entries/{candidate_id}/draw-on"), Some(&draw)).await;
     assert_eq!(status, 200, "{drawn}");
     assert_eq!(drawn["draws_on"], lesson_id, "{drawn}");
     assert_eq!(drawn["role"], "reference", "{drawn}");
     let support = json!({"attributed_to": owner, "supports": candidate_id,
                          "because": "the lesson supports the rule"});
-    let (status, supported) = post(
-        &format!("/api/entries/{lesson_id}/support"),
-        Some(&support),
-    ).await;
+    let (status, supported) =
+        post(&format!("/api/entries/{lesson_id}/support"), Some(&support)).await;
     assert_eq!(status, 200, "{supported}");
     assert_eq!(supported["supports"], candidate_id, "{supported}");
     assert_eq!(supported["sets_aside"], Value::Null, "{supported}");
@@ -249,12 +264,19 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
     let (status, disputed) = post(
         &format!("/api/entries/{candidate_id}/dispute"),
         Some(&dispute),
-    ).await;
+    )
+    .await;
     assert_eq!(status, 200, "{disputed}");
     let dispute_id = disputed["disputed"].as_str().unwrap().to_owned();
     assert_eq!(disputed["entry"], candidate_id, "{disputed}");
-    assert!(disputed["standing"]["incoming"]["disputes"]
-        .as_array().unwrap().iter().any(|id| id == &dispute_id), "{disputed}");
+    assert!(
+        disputed["standing"]["incoming"]["disputes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|id| id == &dispute_id),
+        "{disputed}"
+    );
     let (status, disputes) = get(&format!("/api/governance/disputes?entry={candidate_id}")).await;
     assert_eq!(status, 200, "{disputes}");
     assert!(disputes.to_string().contains(&dispute_id), "{disputes}");
@@ -263,16 +285,21 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
     let (status, withdrawn) = post(
         &format!("/api/entries/{candidate_id}/withdraw-challenge"),
         Some(&withdrawal),
-    ).await;
+    )
+    .await;
     assert_eq!(status, 200, "{withdrawn}");
     assert_eq!(withdrawn["entry"], candidate_id, "{withdrawn}");
-    assert!(withdrawn["withdrawn"].as_str().unwrap().starts_with("ent-"), "{withdrawn}");
+    assert!(
+        withdrawn["withdrawn"].as_str().unwrap().starts_with("ent-"),
+        "{withdrawn}"
+    );
     let request = json!({"attributed_to": owner,
                          "because": "the measurements now support adoption"});
     let (status, requested) = post(
         &format!("/api/entries/{candidate_id}/request-adoption"),
         Some(&request),
-    ).await;
+    )
+    .await;
     assert_eq!(status, 200, "{requested}");
     assert_eq!(requested["entry"], candidate_id, "{requested}");
     assert_eq!(requested["status"], "adoption_requested", "{requested}");
@@ -282,7 +309,8 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
     let (status, placed) = post(
         &format!("/api/entries/{candidate_id}/place"),
         Some(&placement),
-    ).await;
+    )
+    .await;
     assert_eq!(status, 200, "{placed}");
     assert_eq!(placed["where"], owner, "{placed}");
     assert_eq!(placed["already"], false, "{placed}");
@@ -291,15 +319,55 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
     let (status, unplaced) = post(
         &format!("/api/entries/{candidate_id}/unplace"),
         Some(&unplacement),
-    ).await;
+    )
+    .await;
     assert_eq!(status, 200, "{unplaced}");
     assert_eq!(unplaced["where"], owner, "{unplaced}");
     assert_eq!(unplaced["ended"].as_array().unwrap().len(), 1, "{unplaced}");
-    let (status, read_back) = get(&format!("/api/ladder/items/{}",
-        lesson_id)).await;
+    let (status, read_back) = get(&format!("/api/ladder/items/{}", lesson_id)).await;
     assert_eq!(status, 200, "{read_back}");
     assert_eq!(read_back["id"], lesson_id, "{read_back}");
     assert_eq!(read_back["kind"], "lesson", "{read_back}");
+
+    // The complete material-version workflow used by the editor: a standing edit is proposed,
+    // the owner revises and establishes that proposal, another candidate is proposed directly,
+    // and an unestablished candidate can be edited in place without conferring standing.
+    let edit = json!({"attributed_to": owner, "body": {"text": "Stand after measuring."},
+                      "because": "the wording needed its condition"});
+    let (status, edited) = post(&format!("/api/entries/{established_id}/edit"), Some(&edit)).await;
+    assert_eq!(status, 200, "{edited}");
+    assert_eq!(edited["mode"], "proposed", "{edited}");
+    let proposed_id = edited["version"].as_str().unwrap().to_owned();
+    let revise = json!({"attributed_to": owner,
+                        "body": {"text": "Stand after measuring twice."},
+                        "because": "the owner accepted a stronger revision"});
+    let (status, revised) =
+        post(&format!("/api/entries/{proposed_id}/revise"), Some(&revise)).await;
+    assert_eq!(status, 200, "{revised}");
+    assert_eq!(revised["revision_standing"]["stands"], true, "{revised}");
+    let proposal = json!({"attributed_to": owner,
+                          "body": {"text": "Stand only after checking."},
+                          "because": "an alternative should remain arguable"});
+    let (status, proposed) = post(
+        &format!("/api/entries/{established_id}/propose-supersession"),
+        Some(&proposal),
+    )
+    .await;
+    assert_eq!(status, 200, "{proposed}");
+    assert_eq!(proposed["answers_a_request"], false, "{proposed}");
+    let candidate_edit = json!({"attributed_to": owner,
+                                "body": {"text": "Measurement matters twice."},
+                                "because": "clarified before adoption"});
+    let (status, candidate_edited) = post(
+        &format!("/api/entries/{lesson_id}/edit"),
+        Some(&candidate_edit),
+    )
+    .await;
+    assert_eq!(status, 200, "{candidate_edited}");
+    assert_eq!(
+        candidate_edited["mode"], "replaced-candidate",
+        "{candidate_edited}"
+    );
 
     let (status, made) = post("/api/suitability", Some(&statement)).await;
     assert_eq!(status, 200, "{made}");
@@ -343,7 +411,11 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
     let (status, refused) = post(&keep, Some(&json!({"summary": "no one says who"}))).await;
     assert_eq!(status, 200, "{refused}");
     assert_eq!(refused["field"], "attributed_to", "{refused}");
-    let (status, gone) = post(&keep, Some(&json!({"attributed_to": owner, "remove": true}))).await;
+    let (status, gone) = post(
+        &keep,
+        Some(&json!({"attributed_to": owner, "remove": true})),
+    )
+    .await;
     assert_eq!(status, 200, "{gone}");
     assert_eq!(gone["summary"]["source"], "derived", "{gone}");
     let (status, unavailable) = post("/api/ladder/summaries", Some(&json!([1]))).await;
@@ -386,7 +458,10 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
     }
     let (_, needs_you) = get("/api/ladder/browse?view=needs-you&limit=100").await;
     for entry in &proposed {
-        assert!(needs_you.to_string().contains(entry), "{entry}: {needs_you}");
+        assert!(
+            needs_you.to_string().contains(entry),
+            "{entry}: {needs_you}"
+        );
     }
 
     let owner_act = |entry: &str, act: &str, more: Value| {
@@ -404,7 +479,12 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
     let (path, body) = owner_act(&proposed[1], "decline", json!({}));
     let (status, declined) = post(&path, Some(&body)).await;
     assert_eq!(status, 200, "{declined}");
-    assert!(declined["declined"].as_array().is_some_and(|rows| !rows.is_empty()), "{declined}");
+    assert!(
+        declined["declined"]
+            .as_array()
+            .is_some_and(|rows| !rows.is_empty()),
+        "{declined}"
+    );
     for entry in &proposed[2..] {
         let (path, body) = owner_act(entry, "establish", json!({}));
         let (status, established) = post(&path, Some(&body)).await;
@@ -420,9 +500,7 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
     assert_eq!(superseded["standing"]["stands"], false, "{superseded}");
 
     let (path, body) = owner_act(&proposed[0], "adopt", json!({}));
-    let (status, refused) = send(
-        address, "POST", &path, Some(&body), &worker_headers,
-    ).await;
+    let (status, refused) = send(address, "POST", &path, Some(&body), &worker_headers).await;
     assert_eq!(status, 403, "{refused}");
 
     serving.abort();

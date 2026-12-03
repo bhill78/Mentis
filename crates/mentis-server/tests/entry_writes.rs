@@ -161,6 +161,35 @@ fn steps(ids: &Value) -> Vec<Value> {
     let first = "ent-7e9000000000";
     steps.extend([
         json!({
+            "path":format!("/api/entries/{established_rule}/edit"),
+            "body":{"attributed_to":owner,"body":{"text":"Measure everywhere, twice."},
+                    "because":"the repeated check matters"},
+            "at":T0+17.0,
+            "ids":["ent-7e9matedit001","ent-7e9matedit002","opr-7e9matedit003"]
+        }),
+        json!({
+            "path":"/api/entries/ent-7e9matedit001/revise",
+            "body":{"attributed_to":owner,"body":{"text":"Measure everywhere, three times."},
+                    "because":"the owner chose the stronger revision"},
+            "at":T0+17.1,
+            "ids":["ent-7e9revise0001","ent-7e9revise0002",
+                   "ent-7e9revise0003","opr-7e9revise0004"]
+        }),
+        json!({
+            "path":format!("/api/entries/{established_rule}/propose-supersession"),
+            "body":{"attributed_to":owner,"body":{"text":"Measure before changing."},
+                    "because":"a narrower replacement"},
+            "at":T0+17.2,
+            "ids":["ent-7e9propose001","ent-7e9propose002","opr-7e9propose003"]
+        }),
+        json!({
+            "path":"/api/entries/ent-7e9proposal001/edit",
+            "body":{"attributed_to":owner,"body":{"text":"A clearer proposal."},
+                    "because":"clarified before approval"},
+            "at":T0+17.3,
+            "ids":["ent-7e9candedit01","ent-7e9candedit02","opr-7e9candedit03"]
+        }),
+        json!({
             "path":format!("/api/entries/{first}/derive-from"),
             "body":{"attributed_to":owner,"from":[note,home,note],"because":"  both observations support it  "},
             "at":T0+18.0,
@@ -342,8 +371,14 @@ fn candidate_creation_relations_dispute_turn_edit_and_deletion_are_byte_and_row_
     for (table, expected) in python {
         let actual = &rust[&table];
         if actual != &expected {
-            let only_rust = actual.iter().filter(|row| !expected.contains(row)).collect::<Vec<_>>();
-            let only_python = expected.iter().filter(|row| !actual.contains(row)).collect::<Vec<_>>();
+            let only_rust = actual
+                .iter()
+                .filter(|row| !expected.contains(row))
+                .collect::<Vec<_>>();
+            let only_python = expected
+                .iter()
+                .filter(|row| !actual.contains(row))
+                .collect::<Vec<_>>();
             panic!("{table}\nonly Rust: {only_rust:#?}\nonly Python: {only_python:#?}");
         }
     }
