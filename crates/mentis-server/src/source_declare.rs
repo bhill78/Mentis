@@ -93,7 +93,7 @@ fn whole(value: &Json) -> bool {
 
 /// `_malformed(["declare"], body)`: why this body can't be acted on. `Err` where the answer turns
 /// on a size this can't measure exactly as Python would.
-fn malformed(body: &Map<String, Json>) -> Result<Option<String>, &'static str> {
+pub(crate) fn malformed(body: &Map<String, Json>) -> Result<Option<String>, &'static str> {
     for key in TEXT {
         if let Some(value) = body.get(key)
             && !value.is_null()

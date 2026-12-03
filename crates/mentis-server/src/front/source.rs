@@ -1709,6 +1709,13 @@ fn revision_checked(
     exclude: &[String],
     options: Option<&Json>,
 ) -> Result<Revising, &'static str> {
+    // `_malformed`: the rest of the body's shape is what `asked` already took as one.
+    if let Some(options) = options {
+        let shape = Map::from_iter([("options".to_owned(), options.clone())]);
+        if let Some(why) = crate::source_declare::malformed(&shape)? {
+            return Ok(Err(why));
+        }
+    }
     let include = match crate::source_records::patterns(Some(include), &["*"]) {
         Ok(include) => include,
         Err(why) => return Ok(Err(why)),

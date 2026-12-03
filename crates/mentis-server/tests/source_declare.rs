@@ -214,12 +214,17 @@ async fn declare_answers_and_records_as_python_does() {
     let mut failures = Vec::new();
     let mut declared = 0;
     let mut first_collection: Option<String> = None;
+    let mut first_git: Option<String> = None;
     for (case, said) in cases.iter().zip(python.as_array().unwrap()) {
         let (status, got) = send(address, "/api/sources/declare", case).await;
+        let made = serde_json::from_str::<Value>(&got)
+            .ok()
+            .and_then(|got| got["collection"].as_str().map(str::to_owned));
         if first_collection.is_none() {
-            first_collection = serde_json::from_str::<Value>(&got)
-                .ok()
-                .and_then(|got| got["collection"].as_str().map(str::to_owned));
+            first_collection = made.clone();
+        }
+        if first_git.is_none() && case["connector"] == "git" {
+            first_git = made;
         }
         let Some(body) = said["body"].as_str() else {
             failures.push(format!("{case}: Python raised {}", said["raises"]));
@@ -265,6 +270,26 @@ async fn declare_answers_and_records_as_python_does() {
         by(json!({"collection": "COLLECTION", "options": {"a": 1}})),
         by(json!({"collection": "COLLECTION", "include": [" "]})),
         by(json!({"collection": "COLLECTION", "include": ["docs\\*"], "options": {}})),
+        // A Git collection's (`GIT`, declared following `main`, 10 commits): its options checked
+        // over the ones in force, after the patterns, and kept in Python's order.
+        by(json!({"collection": "GIT", "include": ["src/*"]})),
+        by(json!({"collection": "GIT", "options": {"commits": 5}})),
+        by(json!({"collection": "GIT", "options": {"ref": " dev ", "commits": null}})),
+        by(json!({"collection": "GIT", "options": {}})),
+        by(json!({"collection": "GIT", "options": {"depth": 1}})),
+        by(json!({"collection": "GIT", "options": {"ref": ["x"]}})),
+        by(json!({"collection": "GIT", "options": {"ref": "a b"}})),
+        by(json!({"collection": "GIT", "options": {"commits": 2000}})),
+        by(json!({"collection": "GIT", "options": {"commits": -1}})),
+        by(json!({"collection": "GIT", "options": {"ref": ""}})),
+        by(json!({"collection": "GIT", "options": {"ref": false}})),
+        by(json!({"collection": "GIT", "options": {"commits": 1.5}})),
+        by(json!({"collection": "GIT", "include": ["*"], "options": {"commits": "7"},
+                  "because": "fewer"})),
+        by(json!({"collection": "GIT", "include": ["*"], "options": {"commits": 7}})),
+        by(json!({"collection": "GIT", "include": [" "]})),
+        by(json!({"collection": "GIT", "include": [" "], "options": {"depth": 1}})),
+        by(json!({"collection": "GIT", "exclude": ["vendor"], "because": "no vendored code"})),
     ];
     let revisions_file = dir.join("revisions.json");
     std::fs::write(&revisions_file, serde_json::to_string(&revisions).unwrap()).unwrap();
@@ -274,10 +299,15 @@ async fn declare_answers_and_records_as_python_does() {
         revisions_file.to_str().unwrap(),
     ]);
     let ours = first_collection.expect("the first case declares a folder");
+    let git = first_git.expect("a case declares a Git collection");
     let mut revised = 0;
     for (case, said) in revisions.iter().zip(python_revised.as_array().unwrap()) {
         let mut body = case.clone();
-        body["collection"] = Value::String(ours.clone());
+        body["collection"] = Value::String(if case["collection"] == "GIT" {
+            git.clone()
+        } else {
+            ours.clone()
+        });
         let (status, got) = send(address, "/api/sources/revise-scope", &body).await;
         let Some(body) = said["body"].as_str() else {
             failures.push(format!("{case}: Python raised {}", said["raises"]));
@@ -359,7 +389,7 @@ async fn declare_answers_and_records_as_python_does() {
             .collect()
     };
     assert_eq!(columns(&rust_acts), columns(&python_acts));
-    assert!(revised >= 3, "too few revisions compared: {revised}");
+    assert!(revised >= 8, "too few revisions compared: {revised}");
     let rust_revisions = side(&["acts", root.to_str().unwrap(), "source-scope-revised"]);
     let python_revisions = side(&["acts", python_brain.to_str().unwrap(), "source-scope-revised"]);
     assert_eq!(rust_revisions.as_array().unwrap().len(), revised);

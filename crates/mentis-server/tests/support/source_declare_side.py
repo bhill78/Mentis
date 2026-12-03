@@ -4,7 +4,8 @@
     source_declare_side.py declare <brain> <cases.json>   each body declared in order; prints the
                                                           answers (`json.dumps`) or what raised
     source_declare_side.py revise <brain> <cases.json>    each body revised (`COLLECTION`: the first
-                                                          collection declared there)
+                                                          collection declared there; `GIT`: the
+                                                          first Git one)
     source_declare_side.py post <brain> <path> <cases.json>  the same, to any Sources route
     source_declare_side.py acts <brain> [act]             every act of that name (a declaration by
                                                           default), its columns raw
@@ -43,10 +44,13 @@ def revise(brain, cases, path="/api/sources/revise-scope"):
     corpus, _ = python_side._open(brain)
     st = types.SimpleNamespace(corpus=corpus, answers_at="http://127.0.0.1:1")
     from mentis.sources import declarations
-    first = declarations(corpus)[0]["collection"]
+    named = {"COLLECTION": declarations(corpus)[0]["collection"]}
+    gits = [d["collection"] for d in declarations(corpus) if d.get("connector") == "git"]
+    if gits:
+        named["GIT"] = gits[0]
     out = []
     for body in json.loads(pathlib.Path(cases).read_text(encoding="utf-8")):
-        body = {k: (first if v == "COLLECTION" else v) for k, v in body.items()}
+        body = {k: (named.get(v, v) if isinstance(v, str) else v) for k, v in body.items()}
         try:
             value = web_sources.routes(st, path, {}, body, "POST", None)
             out.append({"body": json.dumps(value, default=str)})
