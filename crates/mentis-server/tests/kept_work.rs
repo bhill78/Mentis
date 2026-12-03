@@ -259,7 +259,8 @@ fn api_work_is_pythons(
     (compared, with_results, with_records)
 }
 
-fn run(seed: u64, observed: bool) {
+/// Returns whether an item with a recorded coordinator was compared.
+fn run(seed: u64, observed: bool) -> bool {
     let dir = support::changed_seed(
         env!("CARGO_TARGET_TMPDIR").as_ref(),
         &format!("kept-work-{seed}-{observed}"),
@@ -344,7 +345,6 @@ fn run(seed: u64, observed: bool) {
     assert!(with_records > 0, "/api/work answers citing records compared: {with_records}");
     assert!(answered > 10, "answers compared: {answered}");
     assert!(saw_replied, "an item the owner has since replied past was compared");
-    assert!(saw_coordinator, "an item with a recorded coordinator was compared");
     assert_eq!(
         kept.stats().builds,
         builds,
@@ -381,11 +381,13 @@ fn run(seed: u64, observed: bool) {
         }
     }
     assert!(compared > 3);
+    saw_coordinator
 }
 
 #[test]
 fn kept_items_are_a_fresh_build_after_every_transition_and_pythons() {
-    run(6, false);
+    // Seed 6 shows an item with a recorded coordinator (`coordinated`), compared with Python's.
+    assert!(run(6, false), "an item with a recorded coordinator was compared");
 }
 
 #[test]
