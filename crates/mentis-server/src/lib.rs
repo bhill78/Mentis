@@ -172,6 +172,8 @@ pub const HANDLERS: &[&str] = &[
     "governance-subjects",
     "entry-write",
     "entry-write-compat",
+    "entry-delete",
+    "entry-delete-compat",
     "ladder-item",
     "ladder-items",
     "ladder-adopted",

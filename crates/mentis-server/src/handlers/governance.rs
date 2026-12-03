@@ -54,6 +54,16 @@ pub const ENTRY_WRITE_COMPAT: Route = Route {
     door: Door::Api,
     answer: front_owned,
 };
+pub const ENTRY_DELETE: Route = Route {
+    name: "entry-delete",
+    door: Door::Api,
+    answer: front_owned,
+};
+pub const ENTRY_DELETE_COMPAT: Route = Route {
+    name: "entry-delete-compat",
+    door: Door::Api,
+    answer: front_owned,
+};
 
 pub const LADDER_ITEM: Route = Route {
     name: "ladder-item",
