@@ -29,6 +29,7 @@ pub async fn post(
     still_unread: &mut bool,
     shared: &Shared,
     client_closes: bool,
+    core: bool,
 ) -> Ended {
     let path = target.split('?').next().unwrap_or(target);
     let timer = path.strip_prefix("/api/timers/").and_then(|rest| {
@@ -76,7 +77,19 @@ pub async fn post(
     }
     let body: Json = match serde_json::from_slice(&buffer[..length]) {
         Ok(Json::Object(values)) => Json::Object(values),
-        _ => return Ended::NotOwned,
+        _ if !core => return Ended::NotOwned,
+        _ => {
+            buffer.drain(..length);
+            *still_unread = false;
+            return response(
+                400,
+                &dict([
+                    ("error", Py::str("the body is not JSON")),
+                    ("kind", Py::str("BadRequest")),
+                ]),
+                client_closes,
+            );
+        }
     };
     let Some(writer) = shared.writer() else {
         return Ended::NotOwned;
@@ -86,6 +99,16 @@ pub async fn post(
     } else {
         let root = shared.mirror.brain().to_path_buf();
         if let Some((post, block)) = timer {
+            if post == "about" {
+                return response(
+                    400,
+                    &dict([
+                        ("error", Py::str("time spent is GET /api/timers/about/<ref>")),
+                        ("kind", Py::str("_BadRequest")),
+                    ]),
+                    client_closes,
+                );
+            }
             let bundle = match shared.context.window.bundle() {
                 Ok(bundle) => Arc::new(bundle),
                 Err(_) => return Ended::NotOwned,

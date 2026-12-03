@@ -187,6 +187,7 @@ fn owner_timer_marks_match_python() {
     ran(create);
     let seed: Value = serde_json::from_str(&side(&["seed", base.to_str().unwrap()])).unwrap();
     let post = seed["post"].as_str().unwrap();
+    let version = seed["version"].as_str().unwrap();
     let bodies = vec![
         json!({"action":"start","op":"start"}),
         json!({"action":"start","op":"start"}),
@@ -201,7 +202,8 @@ fn owner_timer_marks_match_python() {
         .into_iter()
         .enumerate()
         .map(|(n, body)| {
-            json!({"post":post,"block":"focus","body":body,"at":T0+n as f64,"ids":ids(n)})
+            let asked = if n == 1 { version } else { post };
+            json!({"post":asked,"block":"focus","body":body,"at":T0+n as f64,"ids":ids(n)})
         })
         .collect();
     let theirs = dir.join("python");

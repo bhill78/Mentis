@@ -1160,7 +1160,7 @@ fn start_new(
     let home = take!(fill::conversation_of(&mut scope(rec), &root));
     keyed(rec, world, by, body, request, None, |rec, world| {
         take!(fill::inert(&mut scope(rec), &root));
-        let where_ = conversation.or(home.as_deref());
+        let where_ = conversation.filter(|value| !value.is_empty()).or(home.as_deref());
         let shown = take!(fill::shown_in(&mut scope(rec), sid))
             .iter()
             .any(|v| Some(v.as_str()) == where_);
@@ -1871,9 +1871,9 @@ fn interpretation_reply(
                         )])));
                     };
                     if row.is_empty()
-                        || row.iter().any(|(k, v)| {
-                            k.is_empty() || !v.as_str().is_some_and(|s| !s.is_empty())
-                        })
+                        || row
+                            .iter()
+                            .any(|(k, v)| k.is_empty() || v.as_str().is_none())
                     {
                         return Ok(refused_dict(dict([(
                             "error",

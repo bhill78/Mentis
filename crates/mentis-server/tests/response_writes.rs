@@ -187,14 +187,17 @@ fn owner_form_writes_match_python() {
     let main = s("main");
     let move_set = s("move");
     let post = s("post");
+    let version = s("version");
     let shown = s("shown");
     let interp = s("interpretation");
     let change_interp = s("change_interpretation");
     let decline_interp = s("decline_interpretation");
     let deleted_set = s("deleted_set");
-    let answer_id = ids(3)[0].as_str().unwrap().to_owned();
+    let answer_id = ids(5)[0].as_str().unwrap().to_owned();
     let steps=vec![
         json!({"path":"/fluid/api/response-sets","body":{"block":"plan","op":"bad-open"}}),
+        json!({"path":"/fluid/api/response-sets","body":{"post":version,"block":"plan","op":"seed-main"}}),
+        json!({"path":"/fluid/api/response-sets","body":{"post":post,"block":"plan","mode":null,"op":"bad-mode"}}),
         json!({"path":"/fluid/api/response-sets","body":{"post":post,"block":"plan","op":"open-again"}}),
         json!({"path":format!("/fluid/api/response-sets/{main}/answers"),"body":{"value":"no field","op":"bad-answer"}}),
         json!({"path":format!("/fluid/api/response-sets/{main}/answers"),"body":{"field":"choice","value":"yes","op":"answer-choice"}}),
@@ -202,6 +205,8 @@ fn owner_form_writes_match_python() {
         json!({"path":format!("/fluid/api/response-sets/{main}/own-words"),"body":{"text":"The owner's exact words.","op":"words"}}),
         json!({"path":format!("/fluid/api/response-sets/{main}/show"),"body":{"conversation":shown,"op":"show-there"}}),
         json!({"path":format!("/fluid/api/response-sets/{main}/ready"),"body":{"seen":[answer_id],"op":"ready"}}),
+        json!({"path":format!("/fluid/api/response-sets/{main}/ready"),"body":{"seen":answer_id}}),
+        json!({"path":format!("/fluid/api/response-sets/{main}/ready"),"body":{"seen":[answer_id]}}),
         json!({"path":format!("/fluid/api/response-sets/{main}/start-new"),"body":{"copy":"not a list","op":"bad-start"}}),
         json!({"path":format!("/fluid/api/response-sets/{main}/start-new"),"body":{"copy":true,"conversation":shown,"op":"start"}}),
         json!({"path":format!("/fluid/api/response-sets/{move_set}/move"),"body":{"confirm":"yes","op":"bad-move"}}),

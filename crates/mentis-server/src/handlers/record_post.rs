@@ -232,6 +232,28 @@ pub const TIMER_MARK: Route = Route {
     answer,
 };
 
+macro_rules! compat_route {
+    ($constant:ident, $name:literal, $door:expr) => {
+        pub const $constant: Route = Route {
+            name: $name,
+            door: $door,
+            answer,
+        };
+    };
+}
+
+compat_route!(RESPONSE_SET_OPEN_COMPAT, "response-set-open-compat", Door::FluidPost);
+compat_route!(RESPONSE_SET_READY_COMPAT, "response-set-ready-compat", Door::FluidPost);
+compat_route!(RESPONSE_SET_ANSWERS_COMPAT, "response-set-answers-compat", Door::FluidPost);
+compat_route!(RESPONSE_SET_OWN_WORDS_COMPAT, "response-set-own-words-compat", Door::FluidPost);
+compat_route!(RESPONSE_SET_SHOW_COMPAT, "response-set-show-compat", Door::FluidPost);
+compat_route!(RESPONSE_SET_START_NEW_COMPAT, "response-set-start-new-compat", Door::FluidPost);
+compat_route!(RESPONSE_SET_MOVE_COMPAT, "response-set-move-compat", Door::FluidPost);
+compat_route!(INTERPRETATION_CONFIRM_COMPAT, "interpretation-confirm-compat", Door::FluidPost);
+compat_route!(INTERPRETATION_CHANGE_COMPAT, "interpretation-change-compat", Door::FluidPost);
+compat_route!(INTERPRETATION_DECLINE_COMPAT, "interpretation-decline-compat", Door::FluidPost);
+compat_route!(TIMER_MARK_COMPAT, "timer-mark-compat", Door::Api);
+
 /// The owner's decision-submission safety valve (`POST /api/operations/void`).
 pub const OPERATION_VOID: Route = Route {
     name: "operation-void",

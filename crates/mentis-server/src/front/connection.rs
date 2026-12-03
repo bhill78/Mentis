@@ -849,16 +849,27 @@ async fn request(
                 | "fluid-reaction-withdraw"
                 | "fluid-reaction-withdraw-compat"
                 | "response-set-open"
+                | "response-set-open-compat"
                 | "response-set-ready"
+                | "response-set-ready-compat"
                 | "response-set-answers"
+                | "response-set-answers-compat"
                 | "response-set-own-words"
+                | "response-set-own-words-compat"
                 | "response-set-show"
+                | "response-set-show-compat"
                 | "response-set-start-new"
+                | "response-set-start-new-compat"
                 | "response-set-move"
+                | "response-set-move-compat"
                 | "interpretation-confirm"
+                | "interpretation-confirm-compat"
                 | "interpretation-change"
+                | "interpretation-change-compat"
                 | "interpretation-decline"
+                | "interpretation-decline-compat"
                 | "timer-mark"
+                | "timer-mark-compat"
                 | "operation-void"
                 | "api-anchors-create"
                 | "api-anchors-create-compat"
@@ -898,7 +909,7 @@ async fn request(
             || handler.starts_with("fluid-")
             || handler.starts_with("response-set-")
             || handler.starts_with("interpretation-")
-            || handler == "timer-mark"
+            || handler.starts_with("timer-mark")
             || handler == "operation-void"
             || handler.starts_with("api-anchors-create"))
     {
@@ -916,7 +927,8 @@ async fn request(
             || handler.starts_with("participant-")
             || handler.starts_with("personas-create")
             || governance
-            || matches!(handler, "operation-void" | "timer-mark")
+            || handler == "operation-void"
+            || handler.starts_with("timer-mark")
             || anchors_create
         {
             handlers::Door::Api
@@ -970,9 +982,9 @@ async fn request(
                 | "fluid-conversation-members"
                 | "fluid-conversation-group"
         ) || ((governance || persona_write) && !handler.ends_with("-compat"));
-        let ended = if matches!(handler, "operation-void" | "timer-mark") {
+        let ended = if handler == "operation-void" || handler.starts_with("timer-mark") {
             super::owner_operations::post(client, &head, &target, buffer, still_unread, shared,
-                                          client_closes).await
+                                          client_closes, core).await
         } else if persona_write {
             let family = if handler.starts_with("participant-") {
                 "participants"

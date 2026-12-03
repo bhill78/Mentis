@@ -7,7 +7,7 @@ import sys
 
 from mentis import worker
 from mentis.api import open_corpus
-from mentis.conversation import text, timers
+from mentis.conversation import responses, text, timers, versions
 from mentis.conversation.owner import _owner
 from mentis.conversation.versions import Refused
 from mentis.spine import seam
@@ -24,8 +24,11 @@ def seed(root):
     conversation = cv.open_conversation("Timers", attributed_to=owner)
     cv.join(owner, conversation, attributed_to=owner)
     post = cv.say(conversation, owner, [text(TIMER)])
+    versions.edit(cv, post, text=TIMER, by=owner)
+    version = responses.current_version(corpus, post)["id"]
     corpus.close()
-    print(json.dumps({"owner": owner, "conversation": conversation, "post": post}))
+    print(json.dumps({"owner": owner, "conversation": conversation,
+                      "post": post, "version": version}))
 
 
 def run(root, steps_file):

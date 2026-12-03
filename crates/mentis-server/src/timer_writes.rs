@@ -40,10 +40,22 @@ fn whole(body: &Json, key: &str, default: i64) -> Result<i64, Decision> {
     let Some(value) = body.get(key).filter(|value| !value.is_null()) else {
         return Ok(default);
     };
+    if value.as_str().is_some_and(|value| value.is_empty()) {
+        return Ok(default);
+    }
+    if let Some(value) = value.as_bool() {
+        return Ok(i64::from(value));
+    }
     if let Some(value) = value.as_i64() {
         return Ok(value);
     }
-    if let Some(value) = value.as_str().and_then(|value| value.parse::<i64>().ok()) {
+    if let Some(value) = value.as_f64().map(|value| value as i64) {
+        return Ok(value);
+    }
+    if let Some(value) = value
+        .as_str()
+        .and_then(|value| value.trim().parse::<i64>().ok())
+    {
         return Ok(value);
     }
     Err(bad(format!(
@@ -55,12 +67,21 @@ fn whole(body: &Json, key: &str, default: i64) -> Result<i64, Decision> {
 fn ids(body: &Json) -> Result<Vec<String>, Decision> {
     match body.get("replaces") {
         None | Some(Json::Null) => Ok(Vec::new()),
+        Some(Json::String(value)) if value.is_empty() => Ok(Vec::new()),
         Some(Json::String(value)) => Ok(vec![value.clone()]),
         Some(Json::Array(values)) if values.iter().all(Json::is_string) => Ok(values
             .iter()
             .map(|value| value.as_str().unwrap().to_owned())
             .collect()),
         _ => Err(bad("replaces is a mark id or a list of them")),
+    }
+}
+
+fn given(body: &Json, key: &str) -> Py {
+    match body.get(key) {
+        None | Some(Json::Null) => Py::None,
+        Some(Json::String(value)) if value.is_empty() => Py::None,
+        value => py(value),
     }
 }
 
@@ -90,8 +111,8 @@ fn decide(
     let mut args = pyjson::loads(&body.to_string()).unwrap_or_else(|| dict([]));
     args.set("replaces", Py::List(replaces.iter().map(Py::str).collect()));
     let zone = Zone {
-        tz: py(body.get("tz")),
-        midnight: py(body.get("midnight")),
+        tz: given(body, "tz"),
+        midnight: given(body, "midnight"),
         utc_offset,
     };
     let Some(by) = owner(rec)? else {
