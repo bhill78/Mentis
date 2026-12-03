@@ -361,71 +361,35 @@ async fn fluid_command(
     client_closes: bool,
     core: bool,
 ) -> Ended {
-    if head.get("Expect").is_some()
-        || head.has_value("Transfer-Encoding")
-        || !head.has_value("Content-Length")
-        || head.content_length() > BODY_LOOK
-        || (head.content_length() > 0
-            && head
-                .get("Content-Type")
-                .and_then(|value| value.split(';').next())
-                .is_none_or(|value| !value.trim().eq_ignore_ascii_case("application/json")))
+    let length = match read_json_object_body(
+        client,
+        head,
+        buffer,
+        still_unread,
+        shared,
+        client_closes,
+        core,
+        FAMILY,
+        NotAnObject::Refused,
+    )
+    .await
     {
-        return Ended::NotOwned;
-    }
-    let length = head.content_length() as usize;
-    if !read_body(client, buffer, length).await {
-        return Ended::ClientGone;
-    }
-    let body: Json = if length == 0 {
-        Json::Object(serde_json::Map::new())
-    } else {
-        match serde_json::from_slice(&buffer[..length]) {
-            Ok(value) => value,
-            Err(_) => return Ended::NotOwned,
-        }
+        BodyRead::Ready { length, .. } => length,
+        BodyRead::Done(ended) => return ended,
     };
-    if !body.is_object() {
-        return Ended::NotOwned;
-    }
+    let body = match serde_body(&buffer[..length]) {
+        Some(body) => body,
+        None => return Ended::NotOwned,
+    };
     // A run's grant is `X-Mentis-Worker`, which the door has already refused (`_door_refused`);
     // `Authorization` is the owner's own session, which the gate has admitted.
     let asks = crate::fluid_commands::addresses_an_agent(&cmd, &body);
-    let owned = if asks {
-        shared.native_dispatch() && (core || shared.writes(FAMILY))
-    } else {
-        core || shared.writes(FAMILY)
-    };
-    if !owned {
+    if asks && !shared.native_dispatch() {
         return Ended::NotOwned;
     }
     let Some(writer) = shared.writer() else {
         return Ended::NotOwned;
     };
-    if let Some(named) = head.get("X-Mentis-Brain") {
-        let here = shared
-            .brain_key
-            .as_ref()
-            .ok()
-            .and_then(|value| value.as_deref());
-        if here != Some(named.trim()) {
-            buffer.drain(..length);
-            *still_unread = false;
-            return response(
-                409,
-                &dict([
-                    (
-                        "error",
-                        Py::str(
-                            "Nothing was recorded: this page was opened on another Brain than the one this server serves now. Reload the page to see this Brain's own requests; what you typed is still on the page.",
-                        ),
-                    ),
-                    ("kind", Py::str("BrainChanged")),
-                ]),
-                client_closes,
-            );
-        }
-    }
     let mut cmd = cmd;
     if let crate::fluid_commands::Command::ConversationState(
         cid,
@@ -602,35 +566,31 @@ async fn api_conversation(
     client_closes: bool,
     core: bool,
 ) -> Ended {
-    if !(core || shared.writes(CONVERSATIONS_FAMILY))
-        || head.get("Expect").is_some()
-        || head.has_value("Transfer-Encoding")
-        || !head.has_value("Content-Length")
-        || head.content_length() == 0
-        || head.content_length() > BODY_LOOK
-        || head
-            .get("Content-Type")
-            .and_then(|value| value.split(';').next())
-            .is_none_or(|value| !value.trim().eq_ignore_ascii_case("application/json"))
+    let length = match read_json_object_body(
+        client,
+        head,
+        buffer,
+        still_unread,
+        shared,
+        client_closes,
+        core,
+        CONVERSATIONS_FAMILY,
+        // Production answers a non-object by what its route then raises, which this door doesn't
+        // reproduce.
+        NotAnObject::NotOwned,
+    )
+    .await
     {
-        return Ended::NotOwned;
-    }
-    let length = head.content_length() as usize;
-    if !read_body(client, buffer, length).await {
-        return Ended::ClientGone;
-    }
-    let body: Json = match serde_json::from_slice(&buffer[..length]) {
-        Ok(value @ Json::Object(_)) => value,
-        _ => return Ended::NotOwned,
+        BodyRead::Ready { length, .. } => length,
+        BodyRead::Done(ended) => return ended,
+    };
+    let body = match serde_body(&buffer[..length]) {
+        Some(body) => body,
+        None => return Ended::NotOwned,
     };
     let Some(writer) = shared.writer() else {
         return Ended::NotOwned;
     };
-    if another_brain(head, shared) {
-        buffer.drain(..length);
-        *still_unread = false;
-        return response(409, &brain_changed(), client_closes);
-    }
     let root = shared.mirror.brain().to_path_buf();
     let ran = tokio::task::spawn_blocking(move || {
         crate::conversation_commands::run_api(
@@ -663,10 +623,29 @@ async fn api_conversation(
 }
 
 /// Shared framing, wrong-Brain, 415 Content-Type and JSON object body reading for native owner
-/// write doors (`POST /api/anchors`, `POST /fluid/api/work/<id>/workflow`).
+/// write doors (`POST /api/anchors`, `POST /fluid/api/work/<id>/workflow`, the Fluid commands and
+/// production's Conversation commands).
 enum BodyRead {
     Ready { body: Py, length: usize },
     Done(Ended),
+}
+
+/// What a door answers, with no Python attached, to a body that is not a JSON object.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NotAnObject {
+    /// Fluid's own 400.
+    Refused,
+    /// Nothing: the door doesn't own it.
+    NotOwned,
+}
+
+/// The body the shared reader accepted, as the command writers take it; `None` where this JSON
+/// reader can't hold what Python's can.
+fn serde_body(read: &[u8]) -> Option<Json> {
+    if read.is_empty() {
+        return Some(Json::Object(serde_json::Map::new()));
+    }
+    serde_json::from_slice(read).ok().filter(Json::is_object)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -679,6 +658,7 @@ async fn read_json_object_body(
     client_closes: bool,
     core: bool,
     family: &str,
+    not_an_object: NotAnObject,
 ) -> BodyRead {
     if !(core || shared.writes(family))
         || (!core && head.get("Expect").is_some())
@@ -729,7 +709,7 @@ async fn read_json_object_body(
         {
             Some(value) if value.is_dict() => value,
             Some(_) => {
-                if !core {
+                if !core || not_an_object == NotAnObject::NotOwned {
                     return BodyRead::Done(Ended::NotOwned);
                 }
                 buffer.drain(..length);
@@ -744,7 +724,7 @@ async fn read_json_object_body(
                 ));
             }
             None => {
-                if !core {
+                if !core || not_an_object == NotAnObject::NotOwned {
                     return BodyRead::Done(Ended::NotOwned);
                 }
                 buffer.drain(..length);
@@ -787,6 +767,7 @@ pub async fn create_anchor(
         client_closes,
         core,
         FAMILY,
+        NotAnObject::Refused,
     )
     .await
     {
@@ -857,6 +838,7 @@ pub async fn work_workflow(
         client_closes,
         core,
         "workflow_writes",
+        NotAnObject::Refused,
     )
     .await
     {
