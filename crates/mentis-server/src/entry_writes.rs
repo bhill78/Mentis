@@ -1097,7 +1097,10 @@ fn whole_brain_refusal(rec: &mut Rec<'_, '_>, entry: &str) -> R<Option<Py>> {
     Ok(None)
 }
 
-fn validate_delivery(delivery: Option<&Py>, when: Option<&Py>) -> Result<(Option<&str>, Option<&str>), String> {
+fn validate_delivery<'a>(
+    delivery: Option<&'a Py>,
+    when: Option<&'a Py>,
+) -> Result<(Option<&'a str>, Option<&'a str>), String> {
     let delivery = delivery.filter(|value| value.truthy());
     let when = when.filter(|value| value.truthy());
     if delivery.is_none() && when.is_none() { return Ok((None, None)); }
