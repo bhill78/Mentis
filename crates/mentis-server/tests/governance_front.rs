@@ -201,9 +201,10 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
     assert_eq!(derived["entry"], lesson_id, "{derived}");
     assert_eq!(derived["from"], json!([candidate_id]), "{derived}");
     assert!(derived["act"].as_str().unwrap().starts_with("opr-"), "{derived}");
-    let (status, read_back) = get(&format!("/api/entries/{}",
+    let (status, read_back) = get(&format!("/api/ladder/items/{}",
         lesson_id)).await;
     assert_eq!(status, 200, "{read_back}");
+    assert_eq!(read_back["id"], lesson_id, "{read_back}");
     assert_eq!(read_back["kind"], "lesson", "{read_back}");
 
     let (status, made) = post("/api/suitability", Some(&statement)).await;
