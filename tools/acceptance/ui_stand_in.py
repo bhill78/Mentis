@@ -11,6 +11,11 @@ words, each acted on once (a continued run carries the same words):
                 $UI_STAND_IN_STATE/form-post
   UIA-RECORD    records a lesson resting on the post named in
                 $UI_STAND_IN_STATE/lesson-basis, then answers
+  UIA-OVERVIEW  reads the work overview (whole, and of the Conversation named in
+                $UI_STAND_IN_STATE/conversation) and the time spent on the post named in
+                $UI_STAND_IN_STATE/timed-post, then answers
+  UIA-ORGANISE  asks for what a dispatched run is not admitted to do (open a Conversation or a
+                Topic, propose a rule, respond), then answers
   (none)        answers that the work is done
 
 Everything the door answered is appended to $UI_STAND_IN_STATE/door.jsonl. It is a test double:
@@ -63,8 +68,10 @@ class Door:
         self.record, self.via = value("--record"), value("--via").rstrip("/")
         self.capability, self.execution = value("--capability"), value("--execution")
 
-    def call(self, op: str, **args: Any) -> dict[str, Any]:
-        args.setdefault("op_key", f"{op}-{self.execution}")
+    def call(self, op: str, *, read: str | None = None, **args: Any) -> dict[str, Any]:
+        """One operation. A read carries no write key, and is logged under the name `read`."""
+        if read is None:
+            args.setdefault("op_key", f"{op}-{self.execution}")
         request = urllib.request.Request(
             self.via + "/api/worker", method="POST",
             data=json.dumps({"corpus": self.record, "op": op, "args": args}).encode("utf-8"),
@@ -77,7 +84,7 @@ class Door:
         except Exception as failed:  # noqa: BLE001 -- recorded, never hidden
             said = {"status": 0, "body": f"{type(failed).__name__}: {failed}"}
         with open(_state() / "door.jsonl", "a", encoding="utf-8") as log:
-            log.write(json.dumps({"op": op, **said}) + "\n")
+            log.write(json.dumps({"op": read or op, **said}) + "\n")
         return said
 
 
@@ -120,6 +127,21 @@ def _act(door: Door, prompt: str) -> str:
             door.call("request_adoption", entry=entry,
                       because="quoting an undated table misled the last survey")
         return "I proposed a rule for you to adopt.\n\n" + DONE
+    if "UIA-OVERVIEW" in prompt and _first("UIA-OVERVIEW"):
+        here = (_state() / "conversation").read_text(encoding="utf-8").strip()
+        timed = (_state() / "timed-post").read_text(encoding="utf-8").strip()
+        door.call("work_overview", read="work_overview")
+        door.call("work_overview", read="work_overview here", conversation=here)
+        # `timer` is not one of the bridge's reads: a run's bridge sends it with a key.
+        door.call("timer", about=timed)
+        return "I read what is going on.\n\n" + DONE
+    if "UIA-ORGANISE" in prompt and _first("UIA-ORGANISE"):
+        here = (_state() / "conversation").read_text(encoding="utf-8").strip()
+        door.call("open_conversation", name="Waders")
+        door.call("open_topic", name="Waders", conversation=here)
+        door.call("propose_material", kind="rule", body={"text": "Count waders at low water."})
+        door.call("respond", text="an answer a dispatched run may not post this way")
+        return "I tried to reorganise.\n\n" + DONE
     return "Done by the stand-in runtime.\n\n" + DONE
 
 
