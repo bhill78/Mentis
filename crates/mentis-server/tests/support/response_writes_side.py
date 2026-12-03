@@ -19,7 +19,7 @@ FORM = ("Fill this in.\n\n```form version=1 name=plan\n"
         "when: text \"When?\" required\n"
         "choice: text \"Choose\"\n```")
 FORM2 = ("Fill this in.\n\n```form version=1 name=plan\n"
-         "when: text \"When?\" required\n"
+         "when: text \"When exactly?\" required\n"
          "choice: text \"Choose\"\n"
          "note: text \"Note\"\n```")
 
