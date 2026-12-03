@@ -486,11 +486,6 @@ pub(crate) fn attributed_field(
     ])))
 }
 
-/// `_attributed(body, "author")`: who the key is by, or the refusal.
-fn attributed(rec: &mut Rec<'_, '_>, author: Option<&Py>) -> R<Result<String, Py>> {
-    attributed_field(rec, author, "author")
-}
-
 /// What an earlier operation under this key came to (`anchors.prior_outcome`).
 fn prior(rec: &mut Rec<'_, '_>, by: &str, op: &str, digest: &str) -> R<Option<Py>> {
     let mut found = None;
