@@ -355,6 +355,7 @@ def wire(brain):
     api("governed", "/api/governed", "garbled", "q=%ff", "limit=%C2%B9")
     fluid("fluid-governed", "governed", "register", *register)
     fluid("fluid-governed", "governed", "refused", *refused)
+    api("kinds", "/api/kinds", "definitions", "")
     api("governance-authoring", "/api/governance/authoring", "listing", "", "kind=rule")
     fluid("fluid-governance-authoring", "governance/authoring", "listing", "")
     api("governance-subjects", "/api/governance/subjects", "subjects", "", "x=1")
@@ -537,6 +538,7 @@ def real(brain):
         "ORDER BY count(*) DESC LIMIT 3")]
     db.close()
     api("governed", "/api/governed", "register", "", "limit=1000", "q=the", "state=standing")
+    api("kinds", "/api/kinds", "definitions", "")
     api("governance-authoring", "/api/governance/authoring", "listing", "")
     api("governance-subjects", "/api/governance/subjects", "subjects", "")
     api("ladder-browse", "/api/ladder/browse", "browse", "", "limit=200", "limit=200&offset=200",

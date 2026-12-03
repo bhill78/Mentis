@@ -7,6 +7,7 @@
 //! optional `produced` edge share the op-key transaction.
 
 use mentis_ops::rules;
+use mentis_ops::window::objects::artifact_citation as citation;
 use mentis_record::Id;
 use mentis_record::pyjson::{self, Py};
 use mentis_record::write::EntryRecord;
@@ -54,10 +55,6 @@ fn plain_basis(value: Option<&Py>) -> R<Vec<String>> {
     }
     Ok(out)
 }
-
-/// `re.fullmatch(r"(adm-[0-9a-f]{12})(?:@([0-9a-f]{12,64})\[(\d+):(\d+)\])?", ref)`: the base
-/// reference, and a byte-range citation's digest prefix and range where it carries one.
-use mentis_ops::window::objects::artifact_citation as citation;
 
 /// A checked basis reference (`ladder_writes.basis_reference`): the base id to link to, whether
 /// the link relation is `extracted-from` (vs `derived-from`), and the full byte-range citation

@@ -196,5 +196,6 @@ pub const HANDLERS: &[&str] = &[
     "ladder-summaries-compat",
     "ladder-summary",
     "ladder-summary-compat",
+    "kinds",
     "brain-identity",
 ];

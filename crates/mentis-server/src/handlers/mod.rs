@@ -23,6 +23,7 @@ mod object_reads;
 mod pulse;
 mod query;
 mod r41;
+mod record;
 mod source;
 mod static_files;
 mod topics;
@@ -148,6 +149,7 @@ pub const ROUTES: &[Route] = &[
     governance::SUMMARIES_COMPAT,
     governance::SUMMARY,
     governance::SUMMARY_COMPAT,
+    record::KINDS,
     brain::ROUTE,
 ];
 

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use mentis_record::{Flow, Param, ReadScope};
+use mentis_record::{Flow, ReadScope};
 
 use crate::compose::reader::Reader;
 use crate::needs_you::OwnerAsks;
