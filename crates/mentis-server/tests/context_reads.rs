@@ -264,6 +264,20 @@ fn brain_context_statement_count_is_independent_of_conversation_count() {
     assert_eq!(got, want[0]["body"].as_str().unwrap());
 }
 
+#[test]
+fn plan_brain_context_stays_within_statement_budget() {
+    let Some(brain) = std::env::var_os("MENTIS_PLAN_BRAIN").map(PathBuf::from) else {
+        return;
+    };
+    let statements = brain_context_statement_count(&brain);
+    eprintln!("plan Brain /api/context statements: {statements}");
+    assert!(
+        statements <= ContextPreview::BUDGET.statements,
+        "{statements} > {}",
+        ContextPreview::BUDGET.statements
+    );
+}
+
 async fn send(address: SocketAddr, path: &str, headers: &str) -> (u16, Value) {
     let mut stream = TcpStream::connect(address).await.unwrap();
     stream
