@@ -139,6 +139,8 @@ const MUST_ANSWER: &[(&str, &str)] = &[
     ("record-operational", "operational"),
     ("record-entry", "entry"),
     ("record-entry", "missing"),
+    ("record-entry-activities", "activities"),
+    ("record-entry-activities", "missing"),
     ("governed", "register"),
     ("governed", "refused"),
     ("fluid-governed", "register"),

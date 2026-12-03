@@ -143,6 +143,24 @@ def _ladder(corpus, cv, owner):
     cv.place(wide, whole_brain=True, by=owner, because="everywhere")
     carried = corpus.create_and_establish(kind="discipline", attributed_to=owner,
                                           body={"name": "Carried", "about": "ladder", "text": "c " * 300})
+    required = corpus.create_and_establish(
+        kind="discipline", attributed_to=owner,
+        body={"name": "Required", "about": "workflow", "text": "do it",
+              "requires": ["call_mentis_tools"]})
+    corpus.create_and_establish(
+        kind="workflow", attributed_to=owner,
+        body={"name": "Release workflow", "about": "shipping", "text": "coordinate it",
+              "carrier": agent, "persona": persona,
+              "activities": [
+                  {"key": "build", "what": "Build the release",
+                   "who": {"participant": agent, "persona": persona, "role": "builder"},
+                   "disciplines": [required], "done_when": "the build passes",
+                   "coordinates": True, "default_tier": "high",
+                   "authority_sensitive": True},
+                  {"key": "check", "what": "Check it", "who": {},
+                   "disciplines": [], "done_when": "checked"}],
+              "decisions": ["whether to ship", 7], "done_when": "released",
+              "requires": ["write_workspace"]})
     cv.place(carried, persona, by=owner, because="carried")
     cv.place(carried, known, by=owner, because="and here")
     old = corpus.create_and_establish(kind="decision", attributed_to=owner,
@@ -461,7 +479,9 @@ def _ladder_cases(st, api):
         api("record-provenance", "/api/provenance", "provenance", f"entry={eid}")
     for eid in dict.fromkeys(material + others + turns + admissions):
         api("record-entry", f"/api/entries/{eid}", "entry", "")
+        api("record-entry-activities", f"/api/entries/{eid}/activities", "activities", "")
     api("record-entry", "/api/entries/ent-000000000000", "missing", "")
+    api("record-entry-activities", "/api/entries/ent-000000000000/activities", "missing", "")
     for admission in admissions:
         api("ladder-resolve", "/api/ladder/resolve", "artifact", f"ref={admission}",
             f"ref={admission}%40000000000000%5B0%3A1%5D")
@@ -600,6 +620,7 @@ def real(brain):
         api("record-provenance", "/api/provenance", "provenance", f"entry={eid}")
         api("record-neighborhood", "/api/neighborhood", "neighborhood", f"entry={eid}")
         api("record-entry", f"/api/entries/{eid}", "entry", "")
+        api("record-entry-activities", f"/api/entries/{eid}/activities", "activities", "")
     api("governance-applies", "/api/governance/applies", "applies", "",
         "&".join(f"entry={e}" for e in delivered))
     api("governance-conditions", "/api/governance/conditions", "conditions",

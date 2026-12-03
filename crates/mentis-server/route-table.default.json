@@ -100,6 +100,7 @@
     {"id": "record-neighborhood", "method": "GET", "path": "/api/neighborhood", "owner": "rust"},
     {"id": "record-who", "method": "GET", "path": "/api/who/{}", "owner": "rust"},
     {"id": "record-operational", "method": "GET", "path": "/api/operational", "owner": "rust"},
+    {"id": "record-entry-activities", "method": "GET", "path": "/api/entries/{}/activities", "owner": "rust"},
     {"id": "record-entry", "method": "GET", "path": "/api/entries/{}", "owner": "rust"},
     {"id": "brain-identity", "method": "GET", "path": "/api/brain", "owner": "rust"},
     {"id": "api", "method": "GET", "path": "/api/*", "owner": "python"},

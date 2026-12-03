@@ -106,6 +106,9 @@ pub struct EntryArgs {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EntryDetail;
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EntryActivities;
+
 impl ReadOp for Provenance {
     type Args = ProvenanceArgs;
     type Row = PyRow;
@@ -206,6 +209,26 @@ impl ReadOp for EntryDetail {
         let as_of = scope.position();
         let mut rec = Records::new(scope);
         let value = entry_detail(&mut rec, &request.args.entry)?;
+        Ok(answer(as_of, value))
+    }
+}
+
+impl ReadOp for EntryActivities {
+    type Args = EntryArgs;
+    type Row = PyRow;
+
+    const NAME: &'static str = "record-entry-activities";
+    const BUDGET: Budget = Budget {
+        statements: u32::MAX,
+    };
+
+    fn read(
+        &self,
+        scope: &mut dyn ReadScope,
+        request: &ReadRequest<EntryArgs>,
+    ) -> Result<ReadAnswer<PyRow>, OpError> {
+        let as_of = scope.position();
+        let value = entry_activities(scope, &request.args.entry)?;
         Ok(answer(as_of, value))
     }
 }
@@ -1168,6 +1191,299 @@ fn governance_actions(
         ("unplace", Py::Bool(live && !placements.is_empty())),
         ("placements", Py::List(placements)),
         ("carries", Py::List(carries)),
+    ]))
+}
+
+fn form_fields(form: &Py, input: &str) -> Vec<String> {
+    let Py::Dict(items) = form else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|(name, declaration)| {
+            (declaration.is_dict()
+                && declaration.get("input").and_then(Py::as_str) == Some(input))
+            .then(|| name.clone())
+        })
+        .collect()
+}
+
+fn named_activity_ref(
+    reader: &mut crate::compose::reader::Reader<'_>,
+    reference: &str,
+) -> Result<Py, OpError> {
+    let Some(entry) = reader.entry(reference)? else {
+        return Ok(dict([
+            ("entry", Py::str(reference)),
+            ("name", Py::None),
+            ("held", Py::Bool(false)),
+            ("stands", Py::Bool(false)),
+        ]));
+    };
+    if entry.kind.as_deref() == Some("participant") {
+        let current = reader.current_of(reference)?;
+        let head = current.entry.as_deref().unwrap_or(reference);
+        let alias = reader.alias(reference)?;
+        let stands = reader.stands(head)?.0;
+        return Ok(dict([
+            ("entry", Py::str(reference)),
+            ("name", Py::str(alias)),
+            ("held", Py::Bool(true)),
+            ("stands", Py::Bool(stands)),
+        ]));
+    }
+    let name = entry
+        .body
+        .get("alias")
+        .filter(|value| value.truthy())
+        .or_else(|| entry.body.get("name"))
+        .cloned()
+        .unwrap_or(Py::None);
+    Ok(dict([
+        ("entry", Py::str(reference)),
+        ("name", name),
+        ("held", Py::Bool(true)),
+        ("stands", Py::Bool(reader.stands(reference)?.0)),
+    ]))
+}
+
+fn discipline_activity_ref(
+    reader: &mut crate::compose::reader::Reader<'_>,
+    pinned: &str,
+) -> Result<Py, OpError> {
+    let current = reader.current_of(pinned)?;
+    let reference = current.entry.as_deref().unwrap_or(pinned);
+    let mut named = named_activity_ref(reader, reference)?;
+    let mut requires = Vec::new();
+    if let Some(id) = current.entry.as_deref()
+        && let Some(entry) = reader.entry(id)?
+    {
+        let (_, form) = reader.rendering(entry.kind_of())?;
+        for field in form_fields(&form, "capabilities") {
+            if let Some(Py::List(values)) = entry.body.get(&field) {
+                for value in values.iter().filter_map(Py::as_str) {
+                    if !requires.iter().any(|held| held == value) {
+                        requires.push(value.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    named.set("pinned", Py::str(pinned));
+    named.set("stands", Py::Bool(current.stands));
+    named.set("why", current.why.map_or(Py::None, Py::str));
+    named.set(
+        "requires",
+        Py::List(requires.into_iter().map(Py::Str).collect()),
+    );
+    Ok(named)
+}
+
+fn requirements_of(
+    reader: &mut crate::compose::reader::Reader<'_>,
+    entry: &crate::compose::reader::Entry,
+    activities: &[Py],
+) -> Result<Py, OpError> {
+    let mut entries = vec![entry.clone()];
+    let mut named = Vec::new();
+    for row in activities {
+        if let Some(Py::List(disciplines)) = row.get("disciplines") {
+            for pinned in disciplines.iter().filter_map(Py::as_str) {
+                let current = reader.current_of(pinned)?;
+                if let Some(id) = current.entry.filter(|_| current.stands)
+                    && id != entry.id
+                    && !named.contains(&id)
+                {
+                    named.push(id);
+                }
+            }
+        }
+    }
+    for id in named {
+        if let Some(entry) = reader.entry(&id)? {
+            entries.push(entry);
+        }
+    }
+    let mut out: Vec<(String, Py)> = Vec::new();
+    for entry in entries {
+        let (_, form) = reader.rendering(entry.kind_of())?;
+        for field in form_fields(&form, "capabilities") {
+            let Some(Py::List(values)) = entry.body.get(&field) else {
+                continue;
+            };
+            for capability in values.iter().filter_map(Py::as_str) {
+                match out.iter_mut().find(|(name, _)| name == capability) {
+                    Some((_, Py::List(ids))) => {
+                        if !ids.iter().any(|id| id.as_str() == Some(&entry.id)) {
+                            ids.push(Py::str(&entry.id));
+                        }
+                    }
+                    Some(_) => unreachable!("requirements are lists"),
+                    None => out.push((capability.to_owned(), Py::List(vec![Py::str(&entry.id)]))),
+                }
+            }
+        }
+    }
+    Ok(Py::Dict(out))
+}
+
+fn entry_activities(scope: &mut dyn ReadScope, id: &str) -> Result<Py, OpError> {
+    let mut reader = crate::compose::reader::Reader::new(scope);
+    let Some(entry) = reader.entry(id)? else {
+        return Ok(dict([
+            ("entry", Py::str(id)),
+            ("missing", Py::Bool(true)),
+        ]));
+    };
+    let kind = entry.kind.clone();
+    let (_, form) = reader.rendering(entry.kind_of())?;
+    let activity_fields = form_fields(&form, "activities");
+    if activity_fields.is_empty() {
+        return Ok(dict([
+            ("entry", Py::str(id)),
+            ("kind", Py::opt_str(kind.as_deref())),
+            ("activities", Py::None),
+            ("why", Py::str("this Kind declares no activities")),
+        ]));
+    }
+    let activities = reader.activities_of(&entry)?;
+    let first = |input: &str,
+                 reader: &mut crate::compose::reader::Reader<'_>|
+     -> Result<Py, OpError> {
+        let fields = form_fields(&form, input);
+        let value = fields
+            .first()
+            .and_then(|field| entry.body.get(field))
+            .and_then(Py::as_str);
+        match value.filter(|value| !value.is_empty()) {
+            Some(value) => named_activity_ref(reader, value),
+            None => Ok(Py::None),
+        }
+    };
+    let carrier = first("participant", &mut reader)?;
+    let persona = first("persona", &mut reader)?;
+    let mut rows = Vec::new();
+    for row in &activities {
+        let who = row.get("who").filter(|value| value.is_dict());
+        let persona_ref = who
+            .and_then(|who| who.get("persona"))
+            .and_then(Py::as_str)
+            .filter(|value| !value.is_empty());
+        let participant_ref = who
+            .and_then(|who| who.get("participant"))
+            .and_then(Py::as_str)
+            .filter(|value| !value.is_empty());
+        let role = who
+            .and_then(|who| who.get("role"))
+            .and_then(Py::as_str)
+            .unwrap_or_default();
+        let mut disciplines = Vec::new();
+        if let Some(Py::List(values)) = row.get("disciplines") {
+            for pinned in values.iter().filter_map(Py::as_str) {
+                disciplines.push(discipline_activity_ref(&mut reader, pinned)?);
+            }
+        }
+        rows.push(dict([
+            ("key", row.get("key").cloned().unwrap_or(Py::None)),
+            (
+                "what",
+                Py::str(row.get("what").and_then(Py::as_str).unwrap_or_default()),
+            ),
+            (
+                "who",
+                dict([
+                    ("role", Py::str(role)),
+                    (
+                        "persona",
+                        match persona_ref {
+                            Some(reference) => named_activity_ref(&mut reader, reference)?,
+                            None => Py::None,
+                        },
+                    ),
+                    (
+                        "participant",
+                        match participant_ref {
+                            Some(reference) => named_activity_ref(&mut reader, reference)?,
+                            None => Py::None,
+                        },
+                    ),
+                ]),
+            ),
+            ("disciplines", Py::List(disciplines)),
+            (
+                "done_when",
+                Py::str(
+                    row.get("done_when")
+                        .and_then(Py::as_str)
+                        .unwrap_or_default(),
+                ),
+            ),
+            (
+                "coordinates",
+                Py::Bool(row.get("coordinates").is_some_and(Py::truthy)),
+            ),
+            (
+                "default_tier",
+                row.get("default_tier")
+                    .filter(|value| value.truthy())
+                    .cloned()
+                    .unwrap_or(Py::None),
+            ),
+            (
+                "authority_sensitive",
+                Py::Bool(row.get("authority_sensitive").is_some_and(Py::truthy)),
+            ),
+        ]));
+    }
+    let requires = requirements_of(&mut reader, &entry, &activities)?;
+    let decisions = match entry.body.get("decisions") {
+        Some(Py::List(values)) => Py::List(
+            values
+                .iter()
+                .filter_map(Py::as_str)
+                .map(Py::str)
+                .collect(),
+        ),
+        _ => Py::List(Vec::new()),
+    };
+    let coordinates = rows.iter().any(|row| {
+        row.get("coordinates")
+            .is_some_and(Py::truthy)
+    });
+    Ok(dict([
+        ("entry", Py::str(id)),
+        ("kind", Py::opt_str(kind.as_deref())),
+        (
+            "name",
+            Py::str(entry.body.get("name").and_then(Py::as_str).unwrap_or_default()),
+        ),
+        (
+            "about",
+            Py::str(entry.body.get("about").and_then(Py::as_str).unwrap_or_default()),
+        ),
+        ("stands", Py::Bool(reader.stands(id)?.0)),
+        ("carrier", carrier),
+        ("persona", persona),
+        ("activities", Py::List(rows)),
+        ("decisions", decisions),
+        (
+            "done_when",
+            Py::str(
+                entry
+                    .body
+                    .get("done_when")
+                    .and_then(Py::as_str)
+                    .unwrap_or_default(),
+            ),
+        ),
+        ("requires", requires),
+        ("coordinates", Py::Bool(coordinates)),
+        (
+            "note",
+            Py::str(
+                "read from the record; naming this for a request grants nothing and starts nothing by itself",
+            ),
+        ),
     ]))
 }
 

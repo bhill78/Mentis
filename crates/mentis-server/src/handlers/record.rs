@@ -1,8 +1,8 @@
 //! The owner's durable record reads: thin HTTP adapters over `mentis-ops`.
 
 use mentis_ops::governance::record::{
-    EntryArgs, EntryDetail, Neighborhood, NeighborhoodArgs, Operational, OperationalArgs,
-    Provenance, ProvenanceArgs, Who, WhoArgs,
+    EntryActivities, EntryArgs, EntryDetail, Neighborhood, NeighborhoodArgs, Operational,
+    OperationalArgs, Provenance, ProvenanceArgs, Who, WhoArgs,
 };
 use mentis_ops::kinds::Definitions;
 use std::sync::Arc;
@@ -41,6 +41,11 @@ pub const ENTRY: Route = Route {
     name: "record-entry",
     door: Door::Api,
     answer: entry,
+};
+pub const ENTRY_ACTIVITIES: Route = Route {
+    name: "record-entry-activities",
+    door: Door::Api,
+    answer: entry_activities,
 };
 
 fn kinds(context: &Context, ask: &Ask) -> Reply {
@@ -188,6 +193,26 @@ fn entry(context: &Context, ask: &Ask) -> Reply {
     run(
         context,
         &EntryDetail,
+        EntryArgs {
+            entry: id.to_owned(),
+        },
+        None,
+        false,
+    )
+}
+
+fn entry_activities(context: &Context, ask: &Ask) -> Reply {
+    let Some(id) = ask
+        .path
+        .strip_prefix("/api/entries/")
+        .and_then(|rest| rest.strip_suffix("/activities"))
+        .filter(|id| !id.is_empty() && !id.contains('/'))
+    else {
+        return Reply::NotOwned;
+    };
+    run(
+        context,
+        &EntryActivities,
         EntryArgs {
             entry: id.to_owned(),
         },

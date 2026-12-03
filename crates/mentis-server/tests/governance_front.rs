@@ -125,6 +125,7 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
         "/api/who/ent-000000000000",
         "/api/operational?limit=1",
         "/api/entries/ent-000000000000",
+        "/api/entries/ent-000000000000/activities",
         "/api/governed",
         "/fluid/api/governed",
         "/api/governance/authoring",
@@ -146,11 +147,35 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
         assert!(body.is_object(), "{path}: {body}");
     }
 
+    // `brain create` itself records the owner.  Follow the same concrete entry through the
+    // detail, activity and admission-reference doors that Quiet uses; this is not merely the
+    // handlers' synthetic missing-entry case.
+    let (status, detail) = get(&format!("/api/entries/{owner}")).await;
+    assert_eq!(status, 200, "{detail}");
+    assert_eq!(detail["entry"], owner, "{detail}");
+    let admission = detail["origin"].as_str().expect("the owner's admission");
+    assert!(admission.starts_with("adm-"), "{detail}");
+    let (status, activities) = get(&format!("/api/entries/{owner}/activities")).await;
+    assert_eq!(status, 200, "{activities}");
+    assert_eq!(activities["entry"], owner, "{activities}");
+    assert!(activities["activities"].is_array(), "{activities}");
+    let (status, resolved) = get(&format!("/api/ladder/resolve?ref={admission}")).await;
+    assert_eq!(status, 200, "{resolved}");
+    assert!(resolved.is_object(), "{resolved}");
+
     let statement = json!({"pattern": "claude-*", "reasoning_max": "deep",
                            "basis": "the owner says"});
     // The owner's door, before anything is read or written.
     let (status, _) = send(address, "GET", "/api/suitability", None, unsigned).await;
     assert_eq!(status, 401);
+    for path in [
+        format!("/api/entries/{owner}"),
+        format!("/api/entries/{owner}/activities"),
+        format!("/api/ladder/resolve?ref={admission}"),
+    ] {
+        let (status, _) = send(address, "GET", &path, None, unsigned).await;
+        assert_eq!(status, 401, "{path}");
+    }
     let (status, _) = send(
         address,
         "POST",
