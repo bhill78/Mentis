@@ -1068,6 +1068,7 @@ pub async fn post(
     let asked = asked(path, &buffer[..length]);
     let corpus = shared.context.record.corpus_id().to_owned();
     let mut declared = None;
+    let mut revising = None;
     match &asked {
         Asked::Declare(body) => {
             let checked =
@@ -1155,16 +1156,36 @@ pub async fn post(
             }
         }
         Asked::Revise {
-            collection, actor, ..
+            collection,
+            actor,
+            include,
+            exclude,
+            options,
+            ..
         } => {
-            // A folder's revision records patterns only; a public-web scope is checked by its host.
-            if !collection_connector(shared, collection).as_deref().is_some_and(|value| {
-                matches!(value, "web" | "rss-atom" | "web-search" | "filesystem")
+            // A folder's or a repository's revision is checked here (patterns, then options); a
+            // public-web scope is checked by its host.
+            let connector = collection_connector(shared, collection);
+            if !connector.as_deref().is_some_and(|value| {
+                matches!(value, "web" | "rss-atom" | "web-search" | "filesystem" | "git")
             }) {
                 return handoff(shared, Some(collection), client_closes);
             }
             if actor_exists(shared, actor) != Some(true) {
                 return Ended::NotOwned;
+            }
+            if let Some(connector @ ("filesystem" | "git")) = connector.as_deref() {
+                match revision_checked(
+                    shared.context.record.as_ref(),
+                    connector,
+                    collection,
+                    include,
+                    exclude,
+                    options.as_ref(),
+                ) {
+                    Ok(checked) => revising = Some(checked),
+                    Err(_) => return Ended::NotOwned,
+                }
             }
         }
         Asked::NewSweep { actor, .. } if actor_exists(shared, actor) != Some(true) => {
@@ -1370,17 +1391,19 @@ pub async fn post(
             let connector = collection_connector(shared, &collection)
                 .expect("an owned Source revision has a declared connector");
             let writer = writer.expect("a revision acquired its writer before taking the body");
-            if connector == "filesystem" {
+            if let Some(checked) = revising {
+                let checked = match checked {
+                    Ok(checked) => checked,
+                    Err(detail) => return Ended::Answered(refusal(&detail, client_closes)),
+                };
                 let record = shared.context.record.clone();
                 let revised = tokio::task::spawn_blocking(move || {
-                    revise_folder(
+                    revise_plain(
                         record.as_ref(),
                         &writer,
                         &collection,
                         &actor,
-                        &include,
-                        &exclude,
-                        options.as_ref(),
+                        checked,
                         because.as_deref(),
                     )
                 })
@@ -1666,30 +1689,91 @@ pub async fn post(
     }
 }
 
-/// `Sources.revise_scope` of a folder collection (no plan: the revision is recorded, nothing is
-/// swept): its patterns, `registry._options` (a folder has none), then `record_revision` over the
-/// scope in force, refused where nothing would change. Answers `{collection, revision, scope}`,
-/// the scope as `effective_scope` reads it after.
-#[allow(clippy::too_many_arguments)]
-fn revise_folder(
+/// What `Sources.revise_scope` checks of a folder or a Git collection before it records, in its
+/// order: the patterns, `registry._options`, then the connector's own `checked_options` over the
+/// options in force (Git's). `Ok(Err)` is its refusal; `Err` a value only Python would word.
+type Revising = Result<PlainRevision, String>;
+
+struct PlainRevision {
+    include: Vec<String>,
+    exclude: Vec<String>,
+    /// `None` keeps the options in force (`record_revision(options=None)`).
+    options: Option<(Map<String, Json>, mentis_record::pyjson::Py)>,
+}
+
+fn revision_checked(
+    record: &dyn mentis_record::RecordReader,
+    connector: &str,
+    collection: &str,
+    include: &[String],
+    exclude: &[String],
+    options: Option<&Json>,
+) -> Result<Revising, &'static str> {
+    let include = match crate::source_records::patterns(Some(include), &["*"]) {
+        Ok(include) => include,
+        Err(why) => return Ok(Err(why)),
+    };
+    let exclude = match crate::source_records::patterns(Some(exclude), &[]) {
+        Ok(exclude) => exclude,
+        Err(why) => return Ok(Err(why)),
+    };
+    let described = crate::source_declare::descriptor(connector).ok_or("an undescribed connector")?;
+    let given = match crate::source_declare::registry_options(
+        &described,
+        options.and_then(Json::as_object),
+    )? {
+        Ok(given) => given,
+        Err(why) => return Ok(Err(why)),
+    };
+    let options = match (connector, given) {
+        (_, None) => None,
+        ("git", Some(given)) => {
+            let mut read = record
+                .read_scope(ReadClass::Connector)
+                .map_err(|_| "the record could not be read")?;
+            let base = crate::source_records::effective_scope(&mut *read, collection)
+                .map_err(|_| "the record could not be read")?
+                .ok_or("an undeclared collection")?
+                .options;
+            drop(read);
+            match crate::source_declare::git_options(Some(given), Some(&base))? {
+                Ok(checked) => {
+                    let json = serde_json::from_str::<Json>(&checked.dumps())
+                        .ok()
+                        .and_then(|value| value.as_object().cloned())
+                        .ok_or("checked options that are not an object")?;
+                    Some((json, checked))
+                }
+                Err(why) => return Ok(Err(why)),
+            }
+        }
+        _ => return Err("options only Python checks"),
+    };
+    Ok(Ok(PlainRevision {
+        include,
+        exclude,
+        options,
+    }))
+}
+
+/// `Sources.revise_scope` of a folder or a Git collection (no plan: the revision is recorded,
+/// nothing is swept), checked by [`revision_checked`]: `record_revision` over the scope in force,
+/// refused where nothing would change. Answers `{collection, revision, scope}`, the scope as
+/// `effective_scope` reads it after.
+fn revise_plain(
     record: &dyn mentis_record::RecordReader,
     writer: &mentis_record::write::Writer,
     collection: &str,
     actor: &str,
-    include: &[String],
-    exclude: &[String],
-    options: Option<&Json>,
+    checked: PlainRevision,
     because: Option<&str>,
 ) -> Result<mentis_record::pyjson::Py, String> {
     use mentis_record::pyjson::{Py, dict};
-    let include = crate::source_records::patterns(Some(include), &["*"])?;
-    let exclude = crate::source_records::patterns(Some(exclude), &[])?;
-    if options
-        .and_then(Json::as_object)
-        .is_some_and(|options| !options.is_empty())
-    {
-        return Err("the Folder on this machine connector has no scope options".into());
-    }
+    let PlainRevision {
+        include,
+        exclude,
+        options,
+    } = checked;
     let mut read = record
         .read_scope(ReadClass::Connector)
         .map_err(|error| error.to_string())?;
@@ -1700,6 +1784,9 @@ fn revise_folder(
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("{collection:?} is not a collection declared in this corpus"))?;
     drop(read);
+    // `dict(was["options"] if options is None else options)`.
+    let (options, options_py) =
+        options.unwrap_or_else(|| (previous.options.clone(), previous.options_py.clone()));
     // `because or None`, as the act records it.
     let because = because.filter(|because| !because.is_empty()).map(str::to_owned);
     let at = now();
@@ -1711,10 +1798,13 @@ fn revise_folder(
         because,
         declaration,
         previous.clone(),
+        options,
+        options_py.clone(),
     );
     let act = writer
         .run(move |tx| {
-            let (collection, actor, include, exclude, because, declaration, previous) = &written;
+            let (collection, actor, include, exclude, because, declaration, previous, options, options_py) =
+                &written;
             let was = &previous.act;
             let current = crate::source_records::current_scope_act(tx, collection)?;
             if current.as_ref().map(|(act, _)| act.as_str()) != Some(was.as_str()) {
@@ -1724,7 +1814,7 @@ fn revise_folder(
                         .into(),
                 });
             }
-            crate::source_records::append_revision(
+            crate::source_records::append_revision_ordered(
                 tx,
                 at,
                 declaration,
@@ -1733,8 +1823,10 @@ fn revise_folder(
                 Some("unattributed-local-request"),
                 include,
                 exclude,
-                &Map::new(),
+                options,
+                options_py.clone(),
                 because.as_deref(),
+                &crate::source_records::unstamped,
             )
         })
         .map_err(|error| match error {
@@ -1750,7 +1842,7 @@ fn revise_folder(
             dict([
                 ("include", strings(&include)),
                 ("exclude", strings(&exclude)),
-                ("options", dict([])),
+                ("options", options_py),
                 ("act", Py::str(&act)),
                 ("declaration", Py::str(&previous.declaration)),
                 ("revision", Py::str(&act)),

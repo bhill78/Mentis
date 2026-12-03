@@ -33,6 +33,8 @@ pub struct EffectiveScope {
     pub include: Vec<String>,
     pub exclude: Vec<String>,
     pub options: Map<String, Json>,
+    /// `options` in the order the act stored them (Python's dict order), as Python carries them.
+    pub options_py: Py,
     pub act: String,
     pub declaration: String,
     pub revision: Option<String>,
@@ -127,6 +129,19 @@ fn object(value: Option<&Json>) -> Map<String, Json> {
     value.and_then(Json::as_object).cloned().unwrap_or_default()
 }
 
+/// The stored `options` of a detail's `scope` (a revision) or of the detail itself (a
+/// declaration), in the order they were written: `{}` where there are none.
+fn stored_options(detail: Option<&str>, scoped: bool) -> Py {
+    let options = detail.and_then(mentis_ops::pyjson::loads).and_then(|detail| {
+        let holder = if scoped { detail.get("scope")?.clone() } else { detail };
+        holder.get("options").cloned()
+    });
+    match options {
+        Some(options @ Py::Dict(_)) => options,
+        _ => Py::Dict(Vec::new()),
+    }
+}
+
 /// The latest revision, or the declaration itself, with the act that established the scope.
 pub fn effective_scope(
     scope: &mut dyn ReadScope,
@@ -135,7 +150,7 @@ pub fn effective_scope(
     let Some(decl) = declaration(scope, collection)? else {
         return Ok(None);
     };
-    let mut latest: Option<(String, f64, Map<String, Json>)> = None;
+    let mut latest: Option<(String, f64, Map<String, Json>, String)> = None;
     scope.query(REVISIONS, &[Param::Text(collection)], &mut |row| {
         let Some(id) = text(row, 0)? else {
             return Ok(Flow::Continue);
@@ -143,21 +158,25 @@ pub fn effective_scope(
         let Some(at) = number(row, 1)? else {
             return Ok(Flow::Continue);
         };
-        let Some(detail) = text(row, 2)?
-            .and_then(|value| serde_json::from_str::<Json>(&value).ok())
+        let Some(raw) = text(row, 2)? else {
+            return Ok(Flow::Continue);
+        };
+        let Some(detail) = serde_json::from_str::<Json>(&raw)
+            .ok()
             .and_then(|value| value.as_object().cloned())
         else {
             return Ok(Flow::Continue);
         };
-        latest = Some((id, at, detail));
+        latest = Some((id, at, detail, raw));
         Ok(Flow::Continue)
     })?;
-    let answer = if let Some((id, at, detail)) = latest {
+    let answer = if let Some((id, at, detail, raw)) = latest {
         let revised = object(detail.get("scope"));
         EffectiveScope {
             include: strings(revised.get("include")),
             exclude: strings(revised.get("exclude")),
             options: object(revised.get("options")),
+            options_py: stored_options(Some(&raw), true),
             act: id.clone(),
             declaration: decl.id,
             revision: Some(id),
@@ -168,10 +187,17 @@ pub fn effective_scope(
             at,
         }
     } else {
+        // Only a collection with options needs their stored order read again.
+        let options_py = if object(decl.detail.get("options")).is_empty() {
+            Py::Dict(Vec::new())
+        } else {
+            stored_options(first_declaration_detail(scope, collection)?.flatten().as_deref(), false)
+        };
         EffectiveScope {
             include: strings(decl.detail.get("include")),
             exclude: strings(decl.detail.get("exclude")),
             options: object(decl.detail.get("options")),
+            options_py,
             act: decl.id.clone(),
             declaration: decl.id,
             revision: None,
@@ -408,6 +434,39 @@ pub fn append_revision_stamped(
     because: Option<&str>,
     stamp: Stamp<'_>,
 ) -> Result<String, WriteError> {
+    append_revision_ordered(
+        tx,
+        now,
+        declaration,
+        previous,
+        actor,
+        written_by,
+        include,
+        exclude,
+        options,
+        json_py(&Json::Object(options.clone())),
+        because,
+        stamp,
+    )
+}
+
+/// [`append_revision_stamped`] with the new `options` as Python orders them (`options_py`, the
+/// same value as `options`); the previous ones are carried as they were stored.
+#[allow(clippy::too_many_arguments)]
+pub fn append_revision_ordered(
+    tx: &mut Txn<'_>,
+    now: f64,
+    declaration: &Declaration,
+    previous: &EffectiveScope,
+    actor: &str,
+    written_by: Option<&str>,
+    include: &[String],
+    exclude: &[String],
+    options: &Map<String, Json>,
+    options_py: Py,
+    because: Option<&str>,
+    stamp: Stamp<'_>,
+) -> Result<String, WriteError> {
     if !revision_changes(previous, include, exclude, options) {
         return Err(WriteError::Refused {
             detail: "that is already this collection's scope; nothing was recorded".into(),
@@ -445,11 +504,8 @@ pub fn append_revision_stamped(
         ("act".into(), Py::str(&previous.act)),
     ];
     if carry_options {
-        scope.push(("options".into(), json_py(&Json::Object(options.clone()))));
-        prior.push((
-            "options".into(),
-            json_py(&Json::Object(previous.options.clone())),
-        ));
+        scope.push(("options".into(), options_py));
+        prior.push(("options".into(), previous.options_py.clone()));
     }
     let mut record = ActRecord {
         id: id.clone(),
@@ -508,6 +564,7 @@ mod tests {
             include: vec!["*".into()],
             exclude: vec![],
             options: options.clone(),
+            options_py: Py::Dict(Vec::new()),
             act: "opr-a".into(),
             declaration: "opr-a".into(),
             revision: None,

@@ -183,7 +183,7 @@ fn attributed(body: &Map<String, Json>, exists: &dyn Fn(&str) -> Option<bool>) -
 }
 
 /// One connector's descriptor (`registry.descriptor`).
-fn descriptor(connector: &str) -> Option<Json> {
+pub(crate) fn descriptor(connector: &str) -> Option<Json> {
     static ALL: std::sync::OnceLock<Vec<Json>> = std::sync::OnceLock::new();
     ALL.get_or_init(|| serde_json::from_str(DESCRIPTORS).unwrap_or_default())
         .iter()
@@ -229,14 +229,21 @@ fn git_ref(text: &str) -> bool {
         })
 }
 
-/// `git.checked_options(options)` of a declaration (no base, no bound root): `{ref, commits}`, or
-/// its refusal. `Err` where Python's `str()`/`repr()` of a value would say what this doesn't.
-pub fn git_options(options: Option<&Map<String, Json>>) -> Result<Result<Py, String>, &'static str> {
-    let got: Vec<(&String, &Json)> = options
-        .into_iter()
-        .flatten()
-        .filter(|(_, value)| !value.is_null())
-        .collect();
+/// `git.checked_options(options, base=base)` with no bound root (a declaration has no base; a
+/// revision's is the options in force): `{ref, commits}`, or its refusal. `Err` where Python's
+/// `str()`/`repr()` of a value would say what this doesn't.
+pub fn git_options(
+    options: Option<&Map<String, Json>>,
+    base: Option<&Map<String, Json>>,
+) -> Result<Result<Py, String>, &'static str> {
+    // `got = dict(base or {}); got.update({k: v for k, v in options.items() if v is not None})`.
+    let mut got: Vec<(&String, &Json)> = base.into_iter().flatten().collect();
+    for (key, value) in options.into_iter().flatten().filter(|(_, value)| !value.is_null()) {
+        match got.iter_mut().find(|(name, _)| *name == key) {
+            Some(slot) => slot.1 = value,
+            None => got.push((key, value)),
+        }
+    }
     let mut unknown: Vec<&String> = got
         .iter()
         .map(|(key, _)| *key)
@@ -301,6 +308,56 @@ pub fn git_options(options: Option<&Map<String, Json>>) -> Result<Result<Py, Str
     ])))
 }
 
+/// `registry._options(connector, options)` over the connector's descriptor, for an `options`
+/// object or none: the options to pass on (`None` where nothing is), or its refusal. `Err` where
+/// Python's `repr()` of a name would say what this doesn't.
+pub(crate) fn registry_options<'a>(
+    described: &Json,
+    given: Option<&'a Map<String, Json>>,
+) -> Result<Result<Option<&'a Map<String, Json>>, String>, &'static str> {
+    let label = described.get("label").and_then(Json::as_str).unwrap_or_default();
+    let fields: Vec<&Json> = described
+        .get("scope_fields")
+        .and_then(Json::as_array)
+        .map(|fields| fields.iter().collect())
+        .unwrap_or_default();
+    let named: Vec<&str> = fields
+        .iter()
+        .filter(|field| field.get("option").and_then(Json::as_bool) == Some(true))
+        .filter_map(|field| field.get("name").and_then(Json::as_str))
+        .collect();
+    let Some(options) = given else {
+        return Ok(Ok(None));
+    };
+    if named.is_empty() {
+        if !options.is_empty() {
+            return Ok(Err(format!("the {label} connector has no scope options")));
+        }
+        return Ok(Ok(None));
+    }
+    let mut unknown: Vec<&String> =
+        options.keys().filter(|key| !named.contains(&key.as_str())).collect();
+    unknown.sort();
+    if let Some(first) = unknown.first() {
+        let shown = repr(first).ok_or("an unprintable option name")?;
+        return Ok(Err(format!(
+            "{shown} is not one of the {label} connector's scope options"
+        )));
+    }
+    for field in &fields {
+        let Some(name) = field.get("name").and_then(Json::as_str) else {
+            continue;
+        };
+        if field.get("option").and_then(Json::as_bool) == Some(true)
+            && matches!(field.get("type").and_then(Json::as_str), Some("text" | "number"))
+            && options.get(name).is_some_and(|value| value.is_object() || value.is_array())
+        {
+            return Ok(Err(format!("options.{name} must be text or a whole number")));
+        }
+    }
+    Ok(Ok(Some(options)))
+}
+
 /// Everything `declare` checks before it writes, in Python's order. `exists(id)` asks the record
 /// whether it holds an entry by that id (`corpus.read([id])`).
 pub fn check(body: &Json, exists: &dyn Fn(&str) -> Option<bool>) -> Checked {
@@ -335,52 +392,10 @@ pub fn check(body: &Json, exists: &dyn Fn(&str) -> Option<bool>) -> Checked {
     if described.get("available").and_then(Json::as_bool) != Some(true) {
         return Checked::Said(refusal(&format!("the {label} connector is not available yet")));
     }
-    let fields: Vec<&Json> = described
-        .get("scope_fields")
-        .and_then(Json::as_array)
-        .map(|fields| fields.iter().collect())
-        .unwrap_or_default();
-    let named: Vec<&str> = fields
-        .iter()
-        .filter(|field| field.get("option").and_then(Json::as_bool) == Some(true))
-        .filter_map(|field| field.get("name").and_then(Json::as_str))
-        .collect();
-    let given = body.get("options").and_then(Json::as_object);
-    let options: Option<&Map<String, Json>> = match given {
-        None => None,
-        Some(options) if named.is_empty() => {
-            if !options.is_empty() {
-                return Checked::Said(refusal(&format!("the {label} connector has no scope options")));
-            }
-            None
-        }
-        Some(options) => {
-            let mut unknown: Vec<&String> =
-                options.keys().filter(|key| !named.contains(&key.as_str())).collect();
-            unknown.sort();
-            if let Some(first) = unknown.first() {
-                let Some(shown) = repr(first) else {
-                    return Checked::Forward("an unprintable option name");
-                };
-                return Checked::Said(refusal(&format!(
-                    "{shown} is not one of the {label} connector's scope options"
-                )));
-            }
-            for field in &fields {
-                let Some(name) = field.get("name").and_then(Json::as_str) else {
-                    continue;
-                };
-                if field.get("option").and_then(Json::as_bool) == Some(true)
-                    && matches!(field.get("type").and_then(Json::as_str), Some("text" | "number"))
-                    && options.get(name).is_some_and(|value| value.is_object() || value.is_array())
-                {
-                    return Checked::Said(refusal(&format!(
-                        "options.{name} must be text or a whole number"
-                    )));
-                }
-            }
-            Some(options)
-        }
+    let options = match registry_options(&described, body.get("options").and_then(Json::as_object)) {
+        Ok(Ok(options)) => options,
+        Ok(Err(why)) => return Checked::Said(refusal(&why)),
+        Err(why) => return Checked::Forward(why),
     };
     // `lifecycle.declare`.
     let name = python::strip(body.get("name").and_then(Json::as_str).unwrap_or_default());
@@ -397,7 +412,7 @@ pub fn check(body: &Json, exists: &dyn Fn(&str) -> Option<bool>) -> Checked {
     };
     let (options, host) = match connector.as_str() {
         "filesystem" => (None, None),
-        "git" => match git_options(options) {
+        "git" => match git_options(options, None) {
             Ok(Ok(options)) => (Some(options), None),
             Ok(Err(why)) => return Checked::Said(refusal(&why)),
             Err(why) => return Checked::Forward(why),
