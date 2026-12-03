@@ -121,7 +121,17 @@ fn decide(writer: &Writer, root: &Path, step: &Value) -> Decision {
         let cmd = fluid_commands::parse_path(path)
             .unwrap_or_else(|| panic!("a command path the module owns: {path}"));
         assert!(cmd.projected().is_some());
-        fluid_commands::run(writer, cmd, body, root.to_path_buf(), at, new_id, None)
+        fluid_commands::run(
+            writer,
+            cmd,
+            body,
+            root.to_path_buf(),
+            at,
+            new_id,
+            None,
+            None,
+            None,
+        )
     } else {
         let topic_in = path
             .strip_prefix("/api/conversations/")

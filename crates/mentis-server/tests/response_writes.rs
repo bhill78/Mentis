@@ -1,0 +1,366 @@
+//! Owner response-set writes, byte-for-byte and row-for-row against Python.
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::Duration;
+
+use mentis_ops::window::Window;
+use mentis_record::write::{Writer, WriterConfig};
+use mentis_record::{Brain, BrainOpener};
+use mentis_server::fluid_commands::{self, Decision};
+use mentis_server::front::{self, Config};
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+const T0: f64 = 1_900_002_000.5;
+const FORM: &str = "Fill this in.\n\n```form version=1 name=plan\nwhen: text \"When?\" required\nchoice: text \"Choose\"\n```";
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
+}
+fn fixtures() -> PathBuf {
+    PathBuf::from(std::env::var_os("MENTIS_R1_FIXTURES").expect("fixtures"))
+}
+fn python() -> Command {
+    let mut c = Command::new(std::env::var_os("MENTIS_PARITY_PYTHON").expect("oracle"));
+    c.current_dir(root())
+        .env("PYTHONPATH", root())
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env("PYTHONIOENCODING", "utf-8")
+        .env(
+            "MENTIS_FLUID_DIST",
+            fixtures().join("py-b8e324c/apps/fluid-web/dist"),
+        );
+    c
+}
+fn ran(mut c: Command) -> String {
+    let out = c.output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+fn side(args: &[&str]) -> String {
+    let mut c = python();
+    c.arg(root().join("crates/mentis-server/tests/support/response_writes_side.py"))
+        .args(args);
+    ran(c)
+}
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let target = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy(&e.path(), &target)
+        } else {
+            std::fs::copy(e.path(), target).unwrap();
+        }
+    }
+}
+fn rows(brain: &Path) -> BTreeMap<String, Vec<String>> {
+    let mut c = python();
+    c.arg("-c").arg("import sqlite3,sys,json\nc=sqlite3.connect(sys.argv[1])\nout={}\ndef enc(x): return {'$bytes':x.hex()} if isinstance(x,bytes) else str(x)\nfor (t,) in c.execute(\"SELECT name FROM sqlite_master WHERE type='table'\"):\n out[t]=sorted(json.dumps(list(r),default=enc) for r in c.execute(f'SELECT * FROM \"{t}\"'))\nprint(json.dumps(out))").arg(brain.join("corpus.db"));
+    serde_json::from_str(&ran(c)).unwrap()
+}
+fn ids(n: usize) -> Vec<Value> {
+    (0..20)
+        .map(|i| Value::String(format!("ent-rsp{n:03}{i:05}")))
+        .collect()
+}
+
+async fn front(brain_root: &Path) -> (SocketAddr, String) {
+    let credential = brain_root.parent().unwrap().join(format!(
+        "{}.owner-auth.json",
+        brain_root.file_name().unwrap().to_string_lossy()
+    ));
+    std::fs::write(
+        credential,
+        r#"{"format":1,"install":"native","mode":"trusted-local","sessions":[]}"#,
+    )
+    .unwrap();
+    let reader = Brain::open(brain_root).unwrap();
+    let brain = front::brain::key(brain_root, &reader).unwrap().unwrap();
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let config = Config {
+        brain: brain_root.to_path_buf(),
+        workspace: brain_root.to_path_buf(),
+        host: "127.0.0.1".into(),
+        port: 0,
+        upstream: upstream.local_addr().unwrap(),
+        dist: fixtures().join("py-b8e324c/apps/fluid-web/dist"),
+        route_table: Some(root().join("crates/mentis-server/route-table.no-python.json")),
+        secret: "response-writes-test".into(),
+        drain_limit: Duration::from_secs(2),
+        mars: vec!["no-mars-here".into()],
+        lanes: None,
+        public_origin: None,
+    };
+    let running = front::start_with(config, Arc::new(reader)).await.unwrap();
+    let address = running.address;
+    tokio::spawn(running.serve());
+    let (mirror, _) = tokio::time::timeout(Duration::from_secs(1), upstream.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    drop(mirror);
+    (address, brain)
+}
+
+async fn post(address: SocketAddr, path: &str, body: &Value, brain: &str) -> (u16, Value) {
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    let body = body.to_string();
+    let request = format!(
+        "POST {path} HTTP/1.1\r\nHost: {address}\r\nX-Mentis-Client: 1\r\nX-Mentis-Brain: {brain}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    stream.shutdown().await.unwrap();
+    let mut answer = Vec::new();
+    stream.read_to_end(&mut answer).await.unwrap();
+    let split = answer
+        .windows(4)
+        .position(|part| part == b"\r\n\r\n")
+        .unwrap()
+        + 4;
+    let (head, body) = answer.split_at(split);
+    let status = std::str::from_utf8(head)
+        .unwrap()
+        .lines()
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    (status, serde_json::from_slice(body).unwrap())
+}
+
+async fn get(address: SocketAddr, path: &str, brain: &str) -> (u16, Value) {
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    let request = format!(
+        "GET {path} HTTP/1.1\r\nHost: {address}\r\nX-Mentis-Client: 1\r\nX-Mentis-Brain: {brain}\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    stream.shutdown().await.unwrap();
+    let mut answer = Vec::new();
+    stream.read_to_end(&mut answer).await.unwrap();
+    let split = answer
+        .windows(4)
+        .position(|part| part == b"\r\n\r\n")
+        .unwrap()
+        + 4;
+    let (head, body) = answer.split_at(split);
+    let status = std::str::from_utf8(head)
+        .unwrap()
+        .lines()
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    (status, serde_json::from_slice(body).unwrap())
+}
+
+#[test]
+fn owner_form_writes_match_python() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("response-writes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let base = dir.join("base");
+    let mut c = python();
+    c.arg("-c")
+        .arg("import sys\nfrom mentis.api import create_corpus\ncreate_corpus(sys.argv[1]).close()")
+        .arg(&base);
+    ran(c);
+    let seed: Value = serde_json::from_str(&side(&["seed", base.to_str().unwrap()])).unwrap();
+    let s = |k: &str| seed[k].as_str().unwrap().to_owned();
+    let main = s("main");
+    let move_set = s("move");
+    let post = s("post");
+    let version = s("version");
+    let shown = s("shown");
+    let interp = s("interpretation");
+    let change_interp = s("change_interpretation");
+    let decline_interp = s("decline_interpretation");
+    let deleted_set = s("deleted_set");
+    let wait = s("wait");
+    let answer_id = ids(5)[0].as_str().unwrap().to_owned();
+    let steps=vec![
+        json!({"path":"/fluid/api/response-sets","body":{"block":"plan","op":"bad-open"}}),
+        json!({"path":"/fluid/api/response-sets","body":{"post":version,"block":"plan","op":"seed-main"}}),
+        json!({"path":"/fluid/api/response-sets","body":{"post":post,"block":"plan","mode":null,"op":"bad-mode"}}),
+        json!({"path":"/fluid/api/response-sets","body":{"post":post,"block":"plan","op":"open-again"}}),
+        json!({"path":format!("/fluid/api/response-sets/{main}/answers"),"body":{"value":"no field","op":"bad-answer"}}),
+        json!({"path":format!("/fluid/api/response-sets/{main}/answers"),"body":{"field":"choice","value":"yes","op":"answer-choice"}}),
+        json!({"path":format!("/fluid/api/response-sets/{main}/answers"),"body":{"field":"choice","value":"yes","op":"answer-choice"}}),
+        json!({"path":format!("/fluid/api/response-sets/{main}/own-words"),"body":{"text":"The owner's exact words.","op":"words"}}),
+        json!({"path":format!("/fluid/api/response-sets/{main}/show"),"body":{"conversation":shown,"op":"show-there"}}),
+        json!({"path":format!("/fluid/api/response-sets/{main}/ready"),"body":{"seen":[answer_id],"op":"ready"}}),
+        json!({"path":format!("/fluid/api/response-sets/{main}/ready"),"body":{"seen":answer_id}}),
+        json!({"path":format!("/fluid/api/response-sets/{main}/ready"),"body":{"seen":[answer_id]}}),
+        json!({"path":format!("/fluid/api/response-sets/{main}/start-new"),"body":{"copy":"not a list","op":"bad-start"}}),
+        json!({"path":format!("/fluid/api/response-sets/{main}/start-new"),"body":{"copy":true,"conversation":shown,"op":"start"}}),
+        json!({"path":format!("/fluid/api/response-sets/{move_set}/move"),"body":{"confirm":"yes","op":"bad-move"}}),
+        json!({"path":format!("/fluid/api/response-sets/{move_set}/move"),"body":{"op":"move"}}),
+        json!({"path":format!("/fluid/api/interpretations/{interp}/confirm"),"body":{"replaces":[],"op":"confirm"}}),
+        json!({"path":format!("/fluid/api/interpretations/{change_interp}/change"),"body":{"value":"maybe","op":"change"}}),
+        json!({"path":format!("/fluid/api/interpretations/{decline_interp}/decline"),"body":{"reason":"not what I meant","op":"decline"}}),
+        json!({"path":format!("/fluid/api/interpretations/{decline_interp}/decline"),"body":{"reason":"not what I meant","op":"decline"}}),
+        json!({"path":format!("/fluid/api/response-sets/{deleted_set}/answers"),"body":{"field":"choice","value":"never rematerialise","op":"deleted-answer"}}),
+        json!({"path":format!("/fluid/api/response-sets/{main}/send-back"),"body":{"op":"send-back"}}),
+    ].into_iter().enumerate().map(|(n,mut step)| { step["at"]=json!(T0+n as f64); step["ids"]=Value::Array(ids(n)); step }).collect::<Vec<_>>();
+    let theirs = dir.join("python");
+    let ours = dir.join("rust");
+    copy(&base, &theirs);
+    copy(&base, &ours);
+    let file = dir.join("steps.json");
+    std::fs::write(&file, serde_json::to_vec(&steps).unwrap()).unwrap();
+    let expected: Vec<Value> = serde_json::from_str(&side(&[
+        "run",
+        theirs.to_str().unwrap(),
+        file.to_str().unwrap(),
+    ]))
+    .unwrap();
+    let window = Arc::new(Window::new(
+        &ours,
+        &fixtures().join("py-b8e324c/apps/fluid-web/dist"),
+    ));
+    let bundle = Arc::new(window.bundle().unwrap());
+    let (writer, task) = Writer::open(&ours, WriterConfig::default()).unwrap();
+    for (step, want) in steps.iter().zip(expected.iter()) {
+        let mut fresh = step["ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+            .into_iter();
+        let cmd = fluid_commands::parse_path(step["path"].as_str().unwrap()).unwrap();
+        let got = fluid_commands::run(
+            &writer,
+            cmd,
+            step["body"].clone(),
+            ours.clone(),
+            step["at"].as_f64().unwrap(),
+            Box::new(move |_| fresh.next().unwrap()),
+            None,
+            Some(window.clone()),
+            Some(bundle.clone()),
+        )
+        .unwrap();
+        let got = match got {
+            Decision::Done(done) => {
+                if step["path"].as_str().unwrap().ends_with("/ready") {
+                    assert_eq!(done.reconcile, vec![wait.clone()], "{step}");
+                }
+                json!({"status":200,"answer":serde_json::from_str::<Value>(&done.body.dumps()).unwrap(),"dispatch":done.dispatch.iter().map(|(e,s)|json!([e,s.because,s.work])).collect::<Vec<_>>()})
+            }
+            Decision::Refused { status, body } | Decision::Audited { status, body } => {
+                json!({"status":status,"answer":serde_json::from_str::<Value>(&body.dumps()).unwrap(),"dispatch":[]})
+            }
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(&got, want, "{step}");
+    }
+    drop(writer);
+    task.join();
+    let (expected_rows, got_rows) = (rows(&theirs), rows(&ours));
+    assert_eq!(
+        expected_rows.keys().collect::<Vec<_>>(),
+        got_rows.keys().collect::<Vec<_>>()
+    );
+    for (table, expected) in expected_rows {
+        let got = &got_rows[&table];
+        if expected != *got {
+            let first = expected
+                .iter()
+                .zip(got)
+                .position(|(a, b)| a != b)
+                .unwrap_or(expected.len().min(got.len()));
+            panic!(
+                "table {table}, row {first}:\npython={}\nrust={}\nlengths {} != {}",
+                expected.get(first).map_or("<none>", String::as_str),
+                got.get(first).map_or("<none>", String::as_str),
+                expected.len(),
+                got.len()
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fresh_no_python_brain_can_fill_and_finish_an_agents_form() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("response-writes-front-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let brain_root = dir.join("brain");
+    Brain::create(&brain_root).unwrap();
+    let (owner, conversation) = mentis_install::initialize_new_brain(&brain_root).unwrap();
+    let (address, brain) = front(&brain_root).await;
+
+    let (status, posted) = post(
+        address,
+        "/fluid/api/posts",
+        &json!({"conversation":conversation,"author":owner,"text":FORM,
+                "parts":[{"type":"text","text":FORM}],"addressed_to":[],"topics":[],
+                "because":null,"action":"record-only","op":"quiet-form-post"}),
+        &brain,
+    )
+    .await;
+    assert_eq!(status, 200, "{posted}");
+    let source = posted["post"].as_str().unwrap();
+
+    let (status, opened) = post(
+        address,
+        "/fluid/api/response-sets",
+        &json!({"post":source,"block":"plan","op":"quiet-open"}),
+        &brain,
+    )
+    .await;
+    assert_eq!(status, 200, "{opened}");
+    let main = opened["set"].as_str().unwrap();
+
+    for path in [
+        format!("/fluid/api/response-sets?post={source}"),
+        format!("/fluid/api/response-sets/{main}"),
+        format!("/fluid/api/response-sets/{main}/accounting"),
+    ] {
+        let (status, got) = get(address, &path, &brain).await;
+        assert_eq!(status, 200, "{path}: {got}");
+        assert_eq!(got["set"].as_str().or_else(|| got["sets"][0]["set"].as_str()), Some(main));
+    }
+
+    let (status, answered) = post(
+        address,
+        &format!("/fluid/api/response-sets/{main}/answers"),
+        &json!({"field":"choice","value":"yes","op":"quiet-answer"}),
+        &brain,
+    )
+    .await;
+    assert_eq!(status, 200, "{answered}");
+    assert_eq!(answered["set"], main);
+    let answer = answered["answer"].as_str().unwrap();
+
+    let (status, ready) = post(
+        address,
+        &format!("/fluid/api/response-sets/{main}/ready"),
+        &json!({"seen":[answer],"op":"quiet-ready"}),
+        &brain,
+    )
+    .await;
+    assert_eq!(status, 200, "{ready}");
+    assert_eq!(ready["set"], main);
+    assert!(ready["marked_ready"].as_str().is_some(), "{ready}");
+}

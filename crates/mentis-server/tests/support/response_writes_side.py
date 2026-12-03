@@ -1,0 +1,129 @@
+"""Python oracle for the owner's response-set and interpretation commands."""
+
+from __future__ import annotations
+
+import json
+import sys
+import urllib.parse
+from types import SimpleNamespace
+
+from mentis.api import open_corpus
+from mentis.conversation import responses, text, versions
+from mentis.fluid import commands
+from mentis import fluid
+from mentis.spine import seam
+from mentis import worker
+
+
+FORM = ("Fill this in.\n\n```form version=1 name=plan\n"
+        "when: text \"When?\" required\n"
+        "choice: text \"Choose\"\n```")
+FORM2 = ("Fill this in.\n\n```form version=1 name=plan\n"
+         "when: text \"When exactly?\" required\n"
+         "choice: text \"Choose\"\n"
+         "note: text \"Note\"\n```")
+
+
+def seed(root):
+    corpus = open_corpus(root)
+    cv = worker.Surface(root, corpus=corpus).cv
+    owner = cv.create_participant("@Owner", about="the owner")
+    agent = cv.create_participant("@Agent")
+    home = cv.open_conversation("Forms", attributed_to=owner)
+    shown = cv.open_conversation("Shown", attributed_to=owner)
+    for participant in (owner, agent):
+        cv.join(participant, home, attributed_to=owner)
+        cv.join(participant, shown, attributed_to=owner)
+    post = cv.say(home, agent, [text(FORM)], addressed_to=[owner])
+    cv.link_into(post, shown, by=owner)
+    deleted_post = cv.say(home, agent, [text(FORM)], addressed_to=[owner])
+    deleted_set = responses.open_set(
+        cv, deleted_post, block="plan", by=owner, op="seed-deleted-set")["set"]
+    versions.delete(cv, deleted_post, by=agent)
+
+    main = responses.open_set(cv, post, block="plan", by=owner, op="seed-main")["set"]
+    move = responses.open_set(cv, post, block="plan", mode="each", by=owner,
+                              op="seed-move")["set"]
+    old = responses.answer(cv, move, field="when", value="tomorrow", by=owner,
+                           owner=owner, op="seed-old")["answer"]
+    def interpretation(label, proposal, mode="each"):
+        sid = responses.open_set(cv, post, block="plan", mode=mode, by=owner,
+                                 op=f"seed-{label}-set")["set"]
+        words = responses.write_words(cv, sid, text="Tomorrow morning", by=owner,
+                                      owner=owner, op=f"seed-{label}-words")["words"]
+        iid = responses.interpret(
+            cv, sid, words=words,
+            passage={"start": 0, "end": 8, "unit": "codepoint",
+                     "expected_excerpt": "Tomorrow"},
+            proposes=proposal, by=agent,
+            op=f"seed-{label}-interpretation")["interpretation"]
+        return sid, words, iid
+
+    main, words, interp = interpretation(
+        "confirm", {"type": "set-field", "field": "when", "value": "tomorrow"},
+        mode="shared")
+    change_set, change_words, change_interp = interpretation(
+        "change", {"type": "set-field", "field": "choice", "value": "yes"})
+    decline_set, decline_words, decline_interp = interpretation(
+        "decline", {"type": "set-field", "field": "when", "value": "later"})
+    wait = cv.expect(post, of=owner, kind="input", by=agent,
+                     detail={"response_set": main})
+    versions.edit(cv, post, text=FORM2, by=agent)
+    version = responses.current_version(corpus, post)["id"]
+    corpus.close()
+    print(json.dumps({"owner": owner, "agent": agent, "home": home, "shown": shown,
+                      "post": post, "version": version,
+                      "main": main, "move": move, "old": old, "wait": wait,
+                      "deleted_set": deleted_set,
+                      "words": words, "interpretation": interp,
+                      "change_set": change_set, "change_words": change_words,
+                      "change_interpretation": change_interp,
+                      "decline_set": decline_set, "decline_words": decline_words,
+                      "decline_interpretation": decline_interp}))
+
+
+def command(st, path, body):
+    cmd, identity = commands.command_of(path[len("/fluid/api/"):])
+    return commands._ACTS[cmd](st, identity, body,
+                                written_by=lambda: "unattributed-local-request")
+
+
+def run(root, steps_file):
+    steps = json.load(open(steps_file, encoding="utf-8"))
+    corpus = open_corpus(root)
+    surface = worker.Surface(root, corpus=corpus)
+    out = []
+    for step in steps:
+        ids = iter(step["ids"])
+        seam._new_id = lambda _prefix, ids=ids: next(ids)
+        seam._now = lambda at=step["at"]: at
+        st = SimpleNamespace(cv=surface.cv, corpus=corpus, brain=surface.brain,
+                             path=root, agents=None)
+        status, answer, later = command(st, step["path"], step["body"])
+        answer.pop("cursor", None)
+        out.append({"status": status, "answer": answer,
+                    "dispatch": [[x["expectation"], x.get("because"), x.get("work")]
+                                 for x in later]})
+    corpus.close()
+    print(json.dumps(out))
+
+
+def read(root, paths_file):
+    paths = json.load(open(paths_file, encoding="utf-8"))
+    corpus = open_corpus(root)
+    surface = worker.Surface(root, corpus=corpus)
+    st = SimpleNamespace(cv=surface.cv, corpus=corpus, brain=surface.brain,
+                         path=root, agents=None)
+    out = []
+    for target in paths:
+        parsed = urllib.parse.urlsplit(target)
+        query = urllib.parse.parse_qs(parsed.query)
+        out.append(fluid.route(st, parsed.path, query))
+    corpus.close()
+    print(json.dumps(out))
+
+
+if __name__ == "__main__":
+    {"seed": lambda: seed(sys.argv[2]),
+     "run": lambda: run(sys.argv[2], sys.argv[3]),
+     "read": lambda: read(sys.argv[2], sys.argv[3])}[sys.argv[1]]()

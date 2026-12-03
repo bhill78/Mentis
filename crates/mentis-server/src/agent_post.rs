@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex};
 use mentis_record::pyjson::{self, Py, dict};
 use mentis_record::write::opkeys;
 use mentis_record::write::{ActRecord, EntryRecord, Txn, WriteError, Writer};
-use mentis_record::{Flow, Param};
+use mentis_record::{Flow, Param, RecordError, Row, Value};
 use serde_json::{Map, Value as Json};
 
 use crate::agent_post_chose::{self as choosing, Choice};
@@ -51,8 +51,30 @@ const DESIGNATED_AS: &str = "designated-as";
 const REPLIES_TO: &str = "replies-to";
 const NO_PERSONA: &str = "none";
 
-pub(crate) const PRIOR_KEY: &str = "SELECT id, detail FROM operational INDEXED BY idx_operational_actor \
+pub(crate) const PRIOR_KEY: &str = "SELECT id, at, detail FROM operational INDEXED BY idx_operational_actor \
     WHERE actor = ?1 AND act = 'operation-keyed' AND json_extract(detail, '$.op') = ?2 ORDER BY seq";
+
+/// The one shared interpretation of a [`PRIOR_KEY`] row. Keeping the selected columns and their
+/// Python-shaped values here prevents keyed-write callers from silently disagreeing when the query
+/// grows a column.
+pub(crate) struct PriorKeyRow {
+    pub id: String,
+    pub at: Py,
+    pub detail: Py,
+}
+
+pub(crate) fn prior_key_row(row: &dyn Row) -> Result<Option<PriorKeyRow>, RecordError> {
+    let id = text_col(row, 0)?.unwrap_or_default();
+    let at = match row.value(1)? {
+        Value::Real(value) => Py::Float(value),
+        Value::Integer(value) => Py::Float(value as f64),
+        _ => return Ok(None),
+    };
+    let Some(detail) = text_col(row, 2)?.and_then(|raw| pyjson::loads(&raw)) else {
+        return Ok(None);
+    };
+    Ok(Some(PriorKeyRow { id, at, detail }))
+}
 const CONVERSATION_ENTRY: &str = "SELECT 1 FROM entry WHERE id = ?1 AND family = 'entry' \
     AND def_name = 'conversation' AND link_relation IS NULL LIMIT 1";
 const LATER_VERSION: &str = "SELECT 1 FROM entry WHERE link_from = ?1 \
@@ -596,6 +618,31 @@ pub fn asked(body: &Json) -> Option<Asked> {
         request: json_py(&Json::Object(keyed))?,
         exact: None,
     })
+}
+
+/// The server-built Send back adapter is the one posting caller allowed to supply dispatch
+/// `work`: Python keys the post over those exact words, while public post bodies remain unable
+/// to override dispatch words.
+pub(crate) fn asked_with_dispatch_work(body: &Json) -> Option<Asked> {
+    let mut accepted = body.clone();
+    let dispatch = accepted.get_mut("dispatch")?.as_array_mut()?;
+    for spec in dispatch {
+        let object = spec.as_object_mut()?;
+        object.remove("work")?.as_str()?;
+    }
+    let mut asked = asked(&accepted)?;
+    let object = body.as_object()?;
+    let mut keyed = Map::new();
+    keyed.insert("route".into(), Json::String("turn".into()));
+    keyed.insert("conversation".into(), Json::String(asked.conversation.clone()));
+    for key in [
+        "parts", "text", "replies_to", "addressed_to", "action", "dispatch", "chose",
+        "topics", "because", "requires", "ask_mentis", "governed",
+    ] {
+        keyed.insert(key.into(), object.get(key).cloned().unwrap_or(Json::Null));
+    }
+    asked.request = json_py(&Json::Object(keyed))?;
+    Some(asked)
 }
 
 // -- the record ----------------------------------------------------------------------------------
@@ -1160,8 +1207,8 @@ fn replay(rec: &mut Rec<'_, '_>, asked: &Asked, digest: &str) -> R<Option<Result
         PRIOR_KEY,
         &[Param::Text(&asked.author), Param::Text(op)],
         &mut |row| {
-            match text_col(row, 1)?.and_then(|raw| pyjson::loads(&raw)) {
-                Some(detail) => prior = Some((text_col(row, 0)?.unwrap_or_default(), detail)),
+            match prior_key_row(row)? {
+                Some(row) => prior = Some((row.id, row.detail)),
                 None => odd = true,
             }
             Ok(Flow::Stop)

@@ -18,7 +18,9 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use mentis_ops::fill::Checker;
 use mentis_ops::rules;
+use mentis_ops::window::Window;
 use mentis_record::pyjson::{self, Py, dict};
 use mentis_record::write::{Txn, WriteError, Writer};
 use mentis_record::{Flow, Id, Param, Value};
@@ -57,6 +59,9 @@ pub const STATEMENTS: [&str; 2] = [FILING_LINKS, MANAGED_ON_TURN];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
+    ResponseSets,
+    ResponseSet(String, String),
+    Interpretation(String, String),
     Edit(String),
     Delete(String),
     Topics(String),
@@ -105,6 +110,22 @@ impl Command {
 }
 
 pub fn parse_path(path: &str) -> Option<Command> {
+    if path == "/fluid/api/response-sets" {
+        return Some(Command::ResponseSets);
+    }
+    if let Some(rest) = path.strip_prefix("/fluid/api/response-sets/") {
+        let (sid, verb) = rest.split_once('/')?;
+        if !sid.is_empty() && !sid.contains('/') && !verb.is_empty() && !verb.contains('/') {
+            return Some(Command::ResponseSet(sid.to_owned(), verb.to_owned()));
+        }
+    }
+    if let Some(rest) = path.strip_prefix("/fluid/api/interpretations/") {
+        let (iid, verb) = rest.split_once('/')?;
+        if !iid.is_empty() && !iid.contains('/') && matches!(verb, "confirm" | "change" | "decline")
+        {
+            return Some(Command::Interpretation(iid.to_owned(), verb.to_owned()));
+        }
+    }
     if path == "/fluid/api/conversations" {
         return Some(Command::OpenConversation);
     }
@@ -157,6 +178,13 @@ pub fn addresses_an_agent(cmd: &Command, body: &Json) -> bool {
         && body.get("action").and_then(Json::as_str) == Some(ASK_PARTICIPANT)
 }
 
+pub fn needs_render_bundle(cmd: &Command) -> bool {
+    matches!(
+        cmd,
+        Command::ResponseSets | Command::ResponseSet(_, _) | Command::Interpretation(_, _)
+    )
+}
+
 #[derive(Clone, Debug)]
 pub struct Done {
     /// 200, or 201 where Python's door answers a new Conversation created.
@@ -164,14 +192,22 @@ pub struct Done {
     pub body: Py,
     /// The requests recorded now, each to be handed to dispatch once with what the door says of it.
     pub dispatch: Vec<(String, CallerSaid)>,
+    /// Completed expectations whose held completion claims are reconciled after this transaction.
+    pub reconcile: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
 pub enum Decision {
     Done(Done),
-    Refused { status: u16, body: Py },
+    Refused {
+        status: u16,
+        body: Py,
+    },
     /// A refusal that is answered after its writes COMMIT (a managed request's audit act is kept).
-    Audited { status: u16, body: Py },
+    Audited {
+        status: u16,
+        body: Py,
+    },
     NeedsOffers,
     Forward(&'static str),
 }
@@ -235,6 +271,7 @@ pub(crate) fn done(body: Py) -> Decision {
         status: 200,
         body,
         dispatch: Vec::new(),
+        reconcile: Vec::new(),
     })
 }
 
@@ -564,9 +601,10 @@ fn topics_of_in(rec: &mut Rec<'_, '_>, tid: &str, conversation: Option<&str>) ->
             continue;
         }
         if let Some(wanted) = conversation
-            && conversation_of_topic(rec, &topic)?.as_deref() != Some(wanted) {
-                continue;
-            }
+            && conversation_of_topic(rec, &topic)?.as_deref() != Some(wanted)
+        {
+            continue;
+        }
         out.push(topic);
     }
     Ok(out)
@@ -945,6 +983,7 @@ fn file_topics(
             ("post", Py::str(tid)),
         ]),
         dispatch: Vec::new(),
+        reconcile: Vec::new(),
     }))
 }
 
@@ -995,6 +1034,7 @@ fn unfile_topic(
             ("post", Py::str(tid)),
         ]),
         dispatch: Vec::new(),
+        reconcile: Vec::new(),
     }))
 }
 
@@ -1065,6 +1105,7 @@ fn move_topic(rec: &mut Rec<'_, '_>, world: &mut World<'_>, tid: &str, body: &Js
             ("post", Py::str(tid)),
         ]),
         dispatch: Vec::new(),
+        reconcile: Vec::new(),
     }))
 }
 
@@ -1490,6 +1531,7 @@ fn address_post(
                     status: 200,
                     body: replayed,
                     dispatch: Vec::new(),
+                    reconcile: Vec::new(),
                 }));
             }
             Some(Err(refusal)) => return Ok(refused_dict(refusal)),
@@ -1639,14 +1681,24 @@ fn address_post(
         status: 200,
         body: out,
         dispatch,
+        reconcile: Vec::new(),
     }))
 }
 
-fn decide(rec: &mut Rec<'_, '_>, cmd: &Command, body: &Json, world: &mut World<'_>) -> R<Decision> {
+fn decide(
+    rec: &mut Rec<'_, '_>,
+    cmd: &Command,
+    body: &Json,
+    world: &mut World<'_>,
+    checker: Option<Checker<'_>>,
+) -> R<Decision> {
     if !body.is_object() {
         return Ok(bad_request("the body is a JSON object"));
     }
     match cmd {
+        Command::ResponseSets | Command::ResponseSet(_, _) | Command::Interpretation(_, _) => {
+            crate::response_writes::decide(rec, cmd, body, world, checker)
+        }
         Command::Edit(tid) => edit_post(rec, world, tid, body),
         Command::Delete(tid) => delete_post(rec, world, tid, body),
         Command::Topics(tid) => file_topics(rec, world, tid, body),
@@ -1690,9 +1742,10 @@ pub fn job(
     cmd: &Command,
     body: &Json,
     world: &mut World<'_>,
+    checker: Option<Checker<'_>>,
 ) -> Result<Decision, WriteError> {
     let mut rec = Rec::new(tx, world.root);
-    match decide(&mut rec, cmd, body, world) {
+    match decide(&mut rec, cmd, body, world, checker) {
         Ok(decision) => Ok(decision),
         Err(Stop::Forward(why)) => Ok(Decision::Forward(why)),
         Err(Stop::Write(error)) => Err(error),
@@ -1707,6 +1760,8 @@ pub fn run(
     now: f64,
     mut new_id: Box<dyn FnMut(&str) -> String + Send>,
     offers: Option<Vec<NodeOffer>>,
+    window: Option<Arc<Window>>,
+    bundle: Option<Arc<mentis_extract::Bundle>>,
 ) -> Result<Decision, WriteError> {
     let rolled_back: Arc<Mutex<Option<Decision>>> = Arc::default();
     let said = rolled_back.clone();
@@ -1717,7 +1772,15 @@ pub fn run(
             new_id: &mut *new_id,
             offers: offers.as_deref(),
         };
-        match job(tx, &cmd, &body, &mut world)? {
+        let checker = window
+            .as_deref()
+            .zip(bundle.as_deref())
+            .map(|(window, bundle)| Checker {
+                engines: window.engines(),
+                bundle,
+                path: bundle.path.to_str().unwrap_or(""),
+            });
+        match job(tx, &cmd, &body, &mut world, checker)? {
             done @ (Decision::Done(_) | Decision::Audited { .. }) => Ok(done),
             other => {
                 *said

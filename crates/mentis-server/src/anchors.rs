@@ -10,19 +10,19 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use mentis_record::pyjson::{self, Py, dict};
+use mentis_record::pyjson::{Py, dict};
 use mentis_record::write::{EntryRecord, Txn, WriteError, Writer, opkeys};
 use mentis_record::{Flow, Param};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::agent_post::{PRIOR_KEY, World};
-use crate::artifacts::{InTxn, R, Rec, Stop, fwd, json_col, repr, text_col};
+use crate::artifacts::{InTxn, R, Rec, Stop, fwd, json_col, repr};
 use crate::leases::{Answer, is_py_space};
 use crate::turns::{
     CONTRIBUTION, CONVERSATION, IN_CONVERSATION, SUPERSEDES, act_at, definition, link_at,
     links_from,
 };
-use crate::versions::{self, Row, UNATTRIBUTED, append_act};
+use crate::versions::{self, Row, UNATTRIBUTED};
 
 const ANCHOR: &str = "anchor";
 const REACTION: &str = "reaction";
@@ -629,7 +629,7 @@ pub(crate) fn check_parts(
 }
 
 /// `included_in(corpus, turn, conversation)`: a `linked-into` link there that nothing has ended.
-fn included_in(rec: &mut Rec<'_, '_>, turn: &str, conversation: &str) -> R<bool> {
+pub(crate) fn included_in(rec: &mut Rec<'_, '_>, turn: &str, conversation: &str) -> R<bool> {
     for (link, to) in links_from(rec, turn, LINKED_INTO)? {
         if to == conversation && versions::standing_of(rec, &link)?.superseded_by.is_empty() {
             return Ok(true);
@@ -1044,8 +1044,8 @@ pub(crate) fn prior_outcome_py(
         PRIOR_KEY,
         &[Param::Text(actor), Param::Text(op)],
         &mut |row| {
-            match text_col(row, 1)?.and_then(|raw| pyjson::loads(&raw)) {
-                Some(detail) => prior = Some((text_col(row, 0)?.unwrap_or_default(), detail)),
+            match crate::agent_post::prior_key_row(row)? {
+                Some(row) => prior = Some((row.id, row.detail)),
                 None => odd = true,
             }
             Ok(Flow::Stop)
@@ -1086,6 +1086,30 @@ pub(crate) fn record_keyed_outcome(
     result: &Py,
     conversation: Option<&str>,
 ) -> R<String> {
+    record_keyed_outcome_at(
+        rec,
+        world.now,
+        world.new_id,
+        actor,
+        op,
+        request,
+        result,
+        conversation,
+    )
+}
+
+/// [`record_keyed_outcome`] for a writer with the same clock/id seam but another world type.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_keyed_outcome_at(
+    rec: &mut Rec<'_, '_>,
+    now: f64,
+    new_id: &mut dyn FnMut(&str) -> String,
+    actor: &str,
+    op: &str,
+    request: &Py,
+    result: &Py,
+    conversation: Option<&str>,
+) -> R<String> {
     let digest = opkeys::digest(request);
     let about = match result {
         Py::Dict(items) => items
@@ -1096,21 +1120,23 @@ pub(crate) fn record_keyed_outcome(
             .collect(),
         _ => Vec::new(),
     };
-    append_act(
+    crate::turns::act_at(
         rec,
-        world,
+        now,
+        new_id,
         actor,
         KEYED,
         conversation,
         None,
         None,
+        Py::None,
         None,
         about,
-        Some(dict([
+        dict([
             ("op", Py::str(op)),
             ("digest", Py::str(&digest)),
             ("result", result.clone()),
-        ])),
+        ]),
     )
 }
 

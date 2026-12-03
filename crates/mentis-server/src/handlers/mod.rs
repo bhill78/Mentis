@@ -18,6 +18,7 @@ mod compose;
 pub mod export;
 mod context;
 pub mod evidence;
+pub mod form_reads;
 mod governance;
 mod lists;
 pub(crate) mod magnet;
@@ -75,6 +76,28 @@ pub const ROUTES: &[Route] = &[
     record_post::FLUID_POST_COMMAND_COMPAT,
     record_post::FLUID_REACTION_WITHDRAW,
     record_post::FLUID_REACTION_WITHDRAW_COMPAT,
+    record_post::RESPONSE_SET_OPEN,
+    record_post::RESPONSE_SET_READY,
+    record_post::RESPONSE_SET_ANSWERS,
+    record_post::RESPONSE_SET_OWN_WORDS,
+    record_post::RESPONSE_SET_SHOW,
+    record_post::RESPONSE_SET_START_NEW,
+    record_post::RESPONSE_SET_MOVE,
+    record_post::INTERPRETATION_CONFIRM,
+    record_post::INTERPRETATION_CHANGE,
+    record_post::INTERPRETATION_DECLINE,
+    record_post::TIMER_MARK,
+    record_post::RESPONSE_SET_OPEN_COMPAT,
+    record_post::RESPONSE_SET_READY_COMPAT,
+    record_post::RESPONSE_SET_ANSWERS_COMPAT,
+    record_post::RESPONSE_SET_OWN_WORDS_COMPAT,
+    record_post::RESPONSE_SET_SHOW_COMPAT,
+    record_post::RESPONSE_SET_START_NEW_COMPAT,
+    record_post::RESPONSE_SET_MOVE_COMPAT,
+    record_post::INTERPRETATION_CONFIRM_COMPAT,
+    record_post::INTERPRETATION_CHANGE_COMPAT,
+    record_post::INTERPRETATION_DECLINE_COMPAT,
+    record_post::TIMER_MARK_COMPAT,
     record_post::OPERATION_VOID,
     record_post::API_ANCHORS_CREATE,
     record_post::API_ANCHORS_CREATE_COMPAT,
@@ -144,6 +167,11 @@ pub const ROUTES: &[Route] = &[
     r41::CHANGES,
     r41::RESPONSE_HISTORY,
     r41::RESPONSE_ACCOUNTING,
+    form_reads::RESPONSE_SETS,
+    form_reads::RESPONSE_SET,
+    form_reads::OPERATIONS,
+    form_reads::TIMER_ABOUT,
+    form_reads::TIMER,
     views::PERSONAS,
     views::CONVERSATION_GOVERNS,
     views::CONVERSATION_FIELDS,
