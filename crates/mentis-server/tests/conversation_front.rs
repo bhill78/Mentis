@@ -118,7 +118,7 @@ fn entries(reader: &dyn RecordReader) -> i64 {
     let mut last = 0;
     scope
         .query("SELECT max(rowid) FROM entry", &[], &mut |row| {
-            last = row.get_i64(0)?;
+            last = row.value(0)?.integer().unwrap_or(0);
             Ok(Flow::Stop)
         })
         .unwrap();
