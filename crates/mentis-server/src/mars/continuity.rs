@@ -64,6 +64,10 @@ pub struct Decision {
     pub decided: String,
 }
 
+/// The holds written on a request after its newest run started (`dependency::hold`).
+pub const INVALIDATING_HOLDS: &str = "SELECT id, detail FROM operational WHERE caused_by = ?1 \
+     AND act = 'work-awaited' AND seq > ?2 ORDER BY seq";
+
 pub fn previous(
     writer: &Writer,
     expectation: &str,
@@ -74,9 +78,9 @@ pub fn previous(
     let participant = participant.to_owned();
     let mut previous = writer
         .run(move |tx| {
-            let mut start: Option<(String, String, String, Py)> = None;
+            let mut start: Option<(String, String, String, Py, i64)> = None;
             tx.query(
-                "SELECT id, actor, runtime, detail FROM operational WHERE caused_by = ?1 \
+                "SELECT id, actor, runtime, detail, seq FROM operational WHERE caused_by = ?1 \
                  AND act = 'execution-started' ORDER BY at DESC, seq DESC LIMIT 1",
                 &[Param::Text(&expectation)],
                 &mut |row| {
@@ -90,13 +94,43 @@ pub fn previous(
                         row.value(1)?.text().unwrap_or_default().to_owned(),
                         row.value(2)?.text().unwrap_or_default().to_owned(),
                         detail,
+                        row.value(4)?.integer().unwrap_or(0),
                     ));
                     Ok(Flow::Stop)
                 },
             )?;
-            let Some((run, actor, runtime, detail)) = start else {
+            let Some((run, actor, runtime, detail, started_seq)) = start else {
                 return Ok((None, None, String::from("no earlier run of this work")));
             };
+            // A HOLD SAYING ITS EXECUTION CONTEXT WAS INVALIDATED since that run
+            // (`dependency::hold`, context invalidated): the work goes on in a fresh session,
+            // composed from the record as it is now, never in the session that held the invalid
+            // context.
+            let mut invalidated: Option<String> = None;
+            tx.query(
+                INVALIDATING_HOLDS,
+                &[Param::Text(&expectation), Param::Int(started_seq)],
+                &mut |row| {
+                    let detail = row.value(1)?.text().and_then(pyjson::loads);
+                    if detail
+                        .as_ref()
+                        .and_then(|d| d.get("context"))
+                        .and_then(Py::as_str)
+                        == Some("invalidated")
+                    {
+                        invalidated = Some(row.value(0)?.text().unwrap_or_default().to_owned());
+                        return Ok(Flow::Stop);
+                    }
+                    Ok(Flow::Continue)
+                },
+            )?;
+            if let Some(hold) = invalidated {
+                return Ok((
+                    None,
+                    None,
+                    format!("its execution context was invalidated ({hold})"),
+                ));
+            }
             if actor != participant {
                 return Ok((
                     None,

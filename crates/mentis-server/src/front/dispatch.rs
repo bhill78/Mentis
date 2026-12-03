@@ -64,6 +64,13 @@ impl ReleaseLaunch {
 /// The owner's capacity policy (`mars::capacity_policy`): POST records it, GET reads it.
 pub const POLICY_PATH: &str = "/api/capacity/policy";
 
+/// The request `/api/work/<request>/coordinate` names (one segment, percent-decoded).
+pub(super) fn coordinate_work_path(path: &str) -> Option<String> {
+    let raw = path.strip_prefix("/api/work/")?.strip_suffix("/coordinate")?;
+    let id = percent_decode(raw)?;
+    (!raw.contains('/') && !id.is_empty()).then_some(id)
+}
+
 /// The Work `/api/work/<request>/coordinator` names (one segment, percent-decoded).
 pub(super) fn coordinator_work(path: &str) -> Option<String> {
     let raw = path.strip_prefix("/api/work/")?.strip_suffix("/coordinator")?;
@@ -75,6 +82,7 @@ pub(super) fn control_path(path: &str) -> bool {
     path == DRAIN_PATH
         || path == POLICY_PATH
         || coordinator_work(path).is_some()
+        || coordinate_work_path(path).is_some()
         || (path.starts_with("/api/work/") && path.ends_with("/stop"))
         || (path.starts_with("/api/runs/") && path.ends_with("/stop"))
         || consent_run(path).is_some()
@@ -242,6 +250,46 @@ pub(super) async fn answer_control(
         })
         .await;
         return owner_write_answer(result, "coordinator transfer");
+    }
+    if let Some(request) = coordinate_work_path(path) {
+        let root = shared.mirror.brain().to_path_buf();
+        let at = epoch();
+        let result = tokio::task::spawn_blocking(move || {
+            crate::dependency::owner_coordinate(&writer, &root, request, &body, at, Box::new(fresh))
+        })
+        .await;
+        return match result {
+            Ok(Ok(Ok(done))) => {
+                for run in &done.cancel {
+                    if shared.native_control.cancel_run(run).is_none() {
+                        say(&format!("the held run {run} is not one this server holds"));
+                    }
+                }
+                if let Some(writer) = shared.writer() {
+                    for (request, because) in done.dispatch {
+                        hand_off(
+                            shared,
+                            writer.clone(),
+                            request,
+                            CallerSaid {
+                                because: Some(because),
+                                work: None,
+                                question: None,
+                            },
+                        );
+                    }
+                }
+                answers::send_json(200, &done.body.to_string(), false, true)
+            }
+            Ok(Ok(Err((status, refusal)))) => {
+                answers::send_json(status, &refusal.to_string(), false, true)
+            }
+            Ok(Err(error)) => refuse(500, &error),
+            Err(error) => {
+                say(&format!("native coordinate task panicked: {error}"));
+                refuse(500, "the native coordinate task failed")
+            }
+        };
     }
     if let Some(run) = consent_run(path) {
         let root = shared.mirror.brain().to_path_buf();
@@ -1028,14 +1076,69 @@ async fn perform(
         ),
         Ok(Ran::Ended(Restart::Ordinary, started)) => {
             resume_waiting(writer.clone(), launch.clone(), expectation.clone()).await;
+            coordinate_after(writer.clone(), launch.clone(), expectation.clone()).await;
             learn(writer, launch, expectation.clone(), started.clone()).await;
         }
         Err(_) => {
             resume_waiting(writer.clone(), launch.clone(), expectation.clone()).await;
+            coordinate_after(writer.clone(), launch.clone(), expectation.clone()).await;
             learn(writer, launch, expectation.clone(), None).await;
         }
     }
     ended.map(|_| ())
+}
+
+/// WHAT A RUN'S END ASKS OF COORDINATION (`dependency::after_end`): a dependency it newly waits
+/// on is put to its coordinator once, and a continuation contract continues it once (after the
+/// contract's pause, held by this task alone) or ends. Nothing here repeats or polls.
+async fn coordinate_after(
+    writer: mentis_record::write::Writer,
+    launch: ReleaseLaunch,
+    expectation: String,
+) {
+    let (asked_writer, root, ended) = (writer.clone(), launch.root.clone(), expectation.clone());
+    let asked = tokio::task::spawn_blocking(move || {
+        crate::dependency::after_end(&asked_writer, &root, &ended, epoch(), Box::new(fresh))
+    })
+    .await;
+    let after = match asked {
+        Ok(Ok(after)) => after,
+        Ok(Err(error)) => return say(&format!("after {expectation} ended: {error}")),
+        Err(error) => return say(&format!("the coordination reading after {expectation} panicked: {error}")),
+    };
+    for (request, because) in after.dispatch {
+        spawn(
+            writer.clone(),
+            request.clone(),
+            launch.clone(),
+            Vec::new(),
+            None,
+            CallerSaid {
+                because: Some(because.clone()),
+                work: None,
+                question: None,
+            },
+            format!("{request} ({because})"),
+        );
+    }
+    if let Some((request, pause, because)) = after.continue_after {
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs_f64(pause)).await;
+            spawn(
+                writer,
+                request.clone(),
+                launch,
+                Vec::new(),
+                None,
+                CallerSaid {
+                    because: Some(because.clone()),
+                    work: None,
+                    question: None,
+                },
+                format!("{request} ({because})"),
+            );
+        });
+    }
 }
 
 /// A resumed run that could not be started says so under the work, so its `work-resumed` is not

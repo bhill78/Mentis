@@ -390,6 +390,16 @@ pub(crate) fn is_waiting(rec: &mut Rec<'_, '_>, id: &str) -> R<bool> {
     Ok(!Reading::new(rec).waiting(id)?.outstanding.is_empty())
 }
 
+/// What one request still waits on that it declared (`waiting_on`'s `outstanding`), in order.
+pub(crate) fn outstanding(rec: &mut Rec<'_, '_>, id: &str) -> R<Vec<String>> {
+    Ok(Reading::new(rec).waiting(id)?.outstanding)
+}
+
+/// The work that declared it waits on `id` (`work-awaited` naming it), by the reference index.
+pub(crate) fn awaiting(rec: &mut Rec<'_, '_>, id: &str) -> R<Vec<String>> {
+    Reading::new(rec).awaited_by(id)
+}
+
 /// Where one request stands, as far as running it again asks.
 pub(crate) struct Standing {
     pub(crate) met: bool,
