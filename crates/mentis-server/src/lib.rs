@@ -26,6 +26,7 @@ pub mod operation_void;
 pub mod timer_writes;
 mod ladder_writes;
 mod response_writes;
+pub use response_writes::STATEMENTS as RESPONSE_WRITE_STATEMENTS;
 pub mod message_context;
 pub mod objectref;
 pub mod launch;
@@ -127,6 +128,7 @@ pub const HANDLERS: &[&str] = &[
     "fluid-reaction-withdraw-compat",
     "response-set-open",
     "response-set-ready",
+    "response-set-send-back",
     "response-set-answers",
     "response-set-own-words",
     "response-set-show",
@@ -138,6 +140,7 @@ pub const HANDLERS: &[&str] = &[
     "timer-mark",
     "response-set-open-compat",
     "response-set-ready-compat",
+    "response-set-send-back-compat",
     "response-set-answers-compat",
     "response-set-own-words-compat",
     "response-set-show-compat",

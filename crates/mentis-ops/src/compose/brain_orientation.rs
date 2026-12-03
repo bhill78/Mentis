@@ -10,8 +10,8 @@ use mentis_record::{Flow, Id, Param, ReadScope, Value};
 use crate::OpError;
 use crate::conversation_live;
 use crate::lists::{
-    self, ALL_CONVERSATIONS, PARTICIPANT_CONVERSATIONS, conversation_facts, conversation_topics,
-    deleted, participants_now, read_conversations,
+    self, ALL_CONVERSATIONS, PARTICIPANT_CONVERSATIONS, conversation_topics, deleted,
+    participants_now, read_conversations,
 };
 use crate::overlay::{Overlay, read_token};
 use crate::window::reads;
@@ -25,15 +25,18 @@ const ATTENTION_CAP: usize = 10;
 /// Root contributions in every requested Conversation, oldest first within each Conversation.
 /// `json_each` drives `idx_entry_link_to`, so the cost is the requested Conversations' links,
 /// never unrelated history, and statement count is independent of Conversation count.
-const CONV_TURNS: &str = "SELECT DISTINCT c.value, e.id, e.recorded_at, e.seq \
-    FROM json_each(?1) c JOIN entry l INDEXED BY idx_entry_link_to \
-      ON l.link_to = c.value AND l.link_relation = 'in-conversation' \
-    JOIN entry e ON e.id = l.link_from \
-    WHERE +e.family = 'entry' AND +e.def_name = 'contribution' AND e.link_relation IS NULL \
-    ORDER BY e.recorded_at, e.seq";
+///
+/// The last column is 0 only for a Turn that plainly addresses nobody (lists of parts and of
+/// addressees, the latter empty): it has no addressee status, so it is not read again for one.
+/// Anything else, a body SQLite can't parse included, is left for the status read to judge.
+const CONV_TURNS: &str = "SELECT DISTINCT c.value, e.id, e.recorded_at, e.seq,     CASE WHEN NOT json_valid(e.body) THEN 1     WHEN json_type(e.body, '$.parts') IS 'array'     AND json_type(e.body, '$.addressed_to') IS 'array'     AND json_array_length(e.body, '$.addressed_to') = 0 THEN 0 ELSE 1 END     FROM json_each(?1) c JOIN entry l INDEXED BY idx_entry_link_to       ON l.link_to = c.value AND l.link_relation = 'in-conversation'     JOIN entry e ON e.id = l.link_from     WHERE +e.family = 'entry' AND +e.def_name = 'contribution' AND e.link_relation IS NULL     ORDER BY e.recorded_at, e.seq";
+
+/// How many take part in each requested Conversation: all the orientation needs of the list
+/// surface's Conversation facts, so their other history is not read here.
+const CONV_PEOPLE: &str = "SELECT l.link_to, COUNT(DISTINCT l.link_from)     FROM json_each(?1) c JOIN entry l INDEXED BY idx_entry_link_to       ON l.link_to = c.value AND l.link_relation = 'participates-in'     GROUP BY l.link_to";
 
 /// Statements added to the door-wide plan guard.
-pub const STATEMENTS: &[&str] = &[CONV_TURNS];
+pub const STATEMENTS: &[&str] = &[CONV_TURNS, CONV_PEOPLE];
 
 /// Slice `items[-recent:]` with exact Python negative/zero/positive semantics.
 pub(crate) fn py_tail<T>(items: &[T], recent: i64) -> &[T] {
@@ -69,11 +72,16 @@ pub(crate) fn render_brain_orientation(
     } else {
         mentis_rules::now_reads(scope, &conv_ids)?
     };
-    let facts = if roots.is_empty() {
-        HashMap::new()
-    } else {
-        conversation_facts(scope, &conv_list)?
-    };
+    let mut people: HashMap<String, i64> = HashMap::new();
+    if !roots.is_empty() {
+        scope.query(CONV_PEOPLE, &[Param::Text(&conv_list)], &mut |row| {
+            people.insert(
+                reads::text(row, 0)?.unwrap_or_default(),
+                row.value(1)?.integer().unwrap_or_default(),
+            );
+            Ok(Flow::Continue)
+        })?;
+    }
     let topics = if roots.is_empty() {
         HashMap::new()
     } else {
@@ -83,6 +91,7 @@ pub(crate) fn render_brain_orientation(
     // Python asks these per Conversation. Read the same rows in sets so Brain-scope composition's
     // statement count is fixed rather than growing until the read scope refuses a large Brain.
     let mut turns_by_conversation: HashMap<String, Vec<(String, Option<f64>)>> = HashMap::new();
+    let mut maybe_addressed: HashSet<String> = HashSet::new();
     if !roots.is_empty() {
         scope.query(CONV_TURNS, &[Param::Text(&conv_list)], &mut |row| {
             let conversation = reads::text(row, 0)?.unwrap_or_default();
@@ -92,6 +101,9 @@ pub(crate) fn render_brain_orientation(
                 Value::Integer(v) => Some(v as f64),
                 _ => None,
             };
+            if row.value(4)?.integer() != Some(0) {
+                maybe_addressed.insert(id.clone());
+            }
             turns_by_conversation
                 .entry(conversation)
                 .or_default()
@@ -99,12 +111,14 @@ pub(crate) fn render_brain_orientation(
             Ok(Flow::Continue)
         })?;
     }
-    let all_turn_ids: Vec<String> = turns_by_conversation
+    let addressed_ids: Vec<String> = turns_by_conversation
         .values()
-        .flat_map(|turns| turns.iter().map(|(id, _)| id.clone()))
+        .flat_map(|turns| turns.iter().map(|(id, _)| id))
+        .filter(|id| maybe_addressed.contains(*id))
+        .cloned()
         .collect();
     let mut statuses =
-        crate::conversation_secondary::original_addressee_status(scope, &all_turn_ids)?;
+        crate::conversation_secondary::original_addressee_status(scope, &addressed_ids)?;
     let recent_ids: Vec<Id> = turns_by_conversation
         .values()
         .flat_map(|turns| py_tail(turns, recent).iter().map(|(id, _)| Id(id.clone())))
@@ -183,11 +197,10 @@ pub(crate) fn render_brain_orientation(
         }
 
         let last_activity = turns.last().and_then(|(_, at)| *at);
-        let f = facts.get(cid);
         conv_rows.push(ConvRow {
             id: cid.clone(),
             name,
-            participants: usize::try_from(f.map_or(0, |f| f.participants)).unwrap_or(0),
+            participants: usize::try_from(people.get(cid).copied().unwrap_or(0)).unwrap_or(0),
             contributions: turns.len(),
             topics: topics.get(cid).map_or(0, Vec::len),
             last_activity,

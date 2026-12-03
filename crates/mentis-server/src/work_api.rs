@@ -850,6 +850,31 @@ fn fluid_place(id: &str, item: &Py) -> R<&'static str> {
     }
 }
 
+/// The exception Python's `wo.project` raises on the asked request where the projector forwards
+/// for `why`, as `home._project` says it; `None` where `why` stands for no exception known here.
+/// `_name` looks a proposal's addressee up: SQLite binds no list or object, and a number that
+/// names nobody has no `lstrip`.
+fn python_raises(why: &str, act: &crate::artifacts::Act) -> Option<String> {
+    if why != "a proposed-work addressee that isn't text"
+        || !act.detail.get("proposed_work").is_some_and(Py::truthy)
+    {
+        return None;
+    }
+    let unbound = |kind: &str| {
+        format!("ProgrammingError: Error binding parameter 1: type '{kind}' is not supported")
+    };
+    let unnamed = |kind: &str| format!("AttributeError: '{kind}' object has no attribute 'lstrip'");
+    match act.detail.get("addressed_to").filter(|v| v.truthy())? {
+        Py::List(_) => Some(unbound("list")),
+        Py::Dict(_) => Some(unbound("dict")),
+        Py::Bool(_) => Some(unnamed("bool")),
+        Py::Float(_) => Some(unnamed("float")),
+        // a number SQLite cannot hold raises something else
+        Py::Int(digits) => digits.parse::<i64>().ok().map(|_| unnamed("int")),
+        Py::None | Py::Str(_) => None,
+    }
+}
+
 /// `GET /fluid/api/work?ids=` (`mentis.fluid.home.work`): each requested expectation projected
 /// through [`crate::work_items::Ctx::project`] and placed through [`scoped_group`], reusing
 /// `homes_of`, `numbers_of`, `names_of`, `descendants`, and live run observations.
@@ -949,46 +974,31 @@ pub(crate) fn fluid_work_by_ids(
         }
         let projected =
             ctx.project(&mut rec, &mut motion, act, viewer.as_deref(), &observed, 0, now);
-        // Python's `_project` contains a malformed request in that row, and `is_trunk` defaults
-        // conservatively. Neither failure turns the batch into a no-Python 503.
+        // Python's `_project` contains a request it raises on in that row. A forward that stands
+        // for no exception of Python's is a shape this projector doesn't word: Python answers it,
+        // so the batch stays forwarded. (`_place` reads only `met_at` and `last_activity_at`,
+        // which `project` writes as ISO text or nothing, so Python raises on neither.)
         let (item, state) = match projected {
             Ok(projected) => {
                 let state = fluid_place(id, &projected.py)?;
                 (projected.py, state)
             }
-            Err(crate::artifacts::Stop::Forward(why)) => (
-                pyjson::dict([
+            Err(crate::artifacts::Stop::Forward(why)) => {
+                let Some(raised) = python_raises(why, act) else {
+                    return fwd(why);
+                };
+                let row = pyjson::dict([
                     ("state", Py::str("unreadable")),
                     ("group", Py::str("unknown")),
                     ("status_words", Py::str("Unknown \u{2014} could not be read")),
                     ("last_activity_at", Py::str(crate::work_items::iso(act.at))),
-                    ("why_unknown", Py::Str(
-                        if why == "a request detail that isn't an object" {
-                            "AttributeError: 'list' object has no attribute 'get'".to_owned()
-                        } else if why == "a proposed-work addressee that isn't text" {
-                            "ProgrammingError: Error binding parameter 1: type 'list' is not supported"
-                                .to_owned()
-                        } else {
-                            format!("RuntimeError: {why}")
-                        },
-                    )),
+                    ("why_unknown", Py::Str(raised)),
                     ("title", Py::None),
                     ("met_at", Py::None),
-                ]),
-                "unknown",
-            ),
-            Err(crate::artifacts::Stop::Write(error)) => (
-                pyjson::dict([
-                    ("state", Py::str("unreadable")),
-                    ("group", Py::str("unknown")),
-                    ("status_words", Py::str("Unknown \u{2014} could not be read")),
-                    ("last_activity_at", Py::str(crate::work_items::iso(act.at))),
-                    ("why_unknown", Py::Str(format!("RuntimeError: {error:?}"))),
-                    ("title", Py::None),
-                    ("met_at", Py::None),
-                ]),
-                "unknown",
-            ),
+                ]);
+                (row, "unknown")
+            }
+            Err(error) => return Err(error),
         };
         let trunk = is_trunk(&mut rec, act).unwrap_or(true);
         let below = crate::resumption::status::descendants(&mut rec, id)?;

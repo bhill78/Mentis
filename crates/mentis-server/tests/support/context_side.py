@@ -9,7 +9,7 @@ import types
 import urllib.parse
 
 from mentis import api, web
-from mentis.conversation import erasure
+from mentis.conversation import erasure, versions
 
 
 def seed_more(root: str) -> dict:
@@ -103,6 +103,22 @@ def seed_more(root: str) -> dict:
         [{"type": "text", "text": "Unresolved post for participant"}],
         addressed_to=[other_part],
     )
+
+    # Addressees as they now read, in a second room with its own participants: one ask
+    # answered, one edited, one deleted, one outstanding, and an edited post to nobody.
+    cv.join(owner, other_conv, attributed_to=owner)
+    cv.join(other_part, other_conv, attributed_to=owner)
+    said = [{"type": "text", "text": "Please look at this"}]
+    answered = cv.say(other_conv, owner, said, addressed_to=[other_part])
+    cv.say(other_conv, other_part, [{"type": "text", "text": "Looked"}],
+           replies_to=answered)
+    edited = cv.say(other_conv, owner, said, addressed_to=[other_part])
+    versions.edit(cv, edited, by=owner, text="Please look at this again")
+    removed = cv.say(other_conv, owner, said, addressed_to=[other_part])
+    versions.delete(cv, removed, by=owner)
+    cv.say(other_conv, owner, said, addressed_to=[other_part])
+    unaddressed = cv.say(other_conv, owner, [{"type": "text", "text": "A note"}])
+    versions.edit(cv, unaddressed, by=owner, text="A corrected note")
 
     # Permanently erased Conversation (must not appear in Brain orientation).
     erased_c = cv.open_conversation("Secret erased room", about="erased", attributed_to=owner)

@@ -654,6 +654,49 @@ pub(crate) fn asked_with_dispatch_work(body: &Json) -> Option<Asked> {
     Some(asked)
 }
 
+/// The server-built managed request adapter. Public post bodies still cannot carry managed
+/// context; this preserves Python posting's operation-key identity after the managed door has
+/// prepared and admitted that exact selector.
+pub(crate) fn asked_managed(body: &Json) -> Option<Asked> {
+    let object = body.as_object()?;
+    let context = object.get("magnet_context")?.clone();
+    let mut accepted = body.clone();
+    let accepted_object = accepted.as_object_mut()?;
+    accepted_object.remove("magnet_context");
+    if let Some(Json::Array(parts)) = accepted_object.get_mut("parts") {
+        for part in parts {
+            let part = part.as_object_mut()?;
+            if part.get("type").and_then(Json::as_str) == Some("turn")
+                && !part.contains_key("text")
+            {
+                part.insert("text".into(), Json::String(String::new()));
+            }
+        }
+    }
+    let mut asked = asked(&accepted)?;
+    for part in &mut asked.parts {
+        if part.get("type").and_then(Py::as_str) == Some("turn")
+            && part.get("text").and_then(Py::as_str) == Some("")
+            && let Py::Dict(members) = part
+        {
+            members.retain(|(key, _)| key != "text");
+        }
+    }
+    let mut keyed = match &asked.request {
+        Py::Dict(items) => items
+            .iter()
+            .map(|(key, value)| (key.clone(), serde_json::from_str(&value.dumps()).ok()))
+            .map(|(key, value)| Some((key, value?)))
+            .collect::<Option<Map<String, Json>>>()?,
+        _ => return None,
+    };
+    keyed.insert("parts".into(), object.get("parts")?.clone());
+    keyed.insert("magnet_context".into(), context);
+    keyed.insert("magnet_context_present".into(), Json::Bool(true));
+    asked.request = json_py(&Json::Object(keyed))?;
+    Some(asked)
+}
+
 // -- the record ----------------------------------------------------------------------------------
 
 fn found(rec: &mut Rec<'_, '_>, sql: &'static str, params: &[Param<'_>]) -> R<bool> {
@@ -672,6 +715,14 @@ fn stands(rec: &mut Rec<'_, '_>, id: &str) -> R<bool> {
 /// Whether a Magnet claims this Conversation, so a request in it is a managed one.
 pub(crate) fn claimed_by_a_magnet(rec: &mut Rec<'_, '_>, conversation: &str) -> R<bool> {
     Ok(magnet_of(rec, conversation)?.is_some())
+}
+
+/// The Magnet whose durable claim makes this Conversation managed.
+pub(crate) fn claimed_magnet(
+    rec: &mut Rec<'_, '_>,
+    conversation: &str,
+) -> R<Option<String>> {
+    magnet_of(rec, conversation)
 }
 
 /// `message_context.post_refusal`, in a Conversation a Magnet claims: whether this post must go
@@ -2327,6 +2378,17 @@ pub(crate) fn decide(
     world: &mut World<'_>,
 ) -> R<Decision> {
     decide_post(rec, asked, world, false)
+}
+
+/// A request already admitted by the managed request door.  The caller must build and bind the
+/// frozen context in the same transaction; this only avoids applying the ordinary-post refusal a
+/// second time while retaining every posting, authority and dispatch check.
+pub(crate) fn decide_managed(
+    rec: &mut Rec<'_, '_>,
+    asked: &Asked,
+    world: &mut World<'_>,
+) -> R<Decision> {
+    decide_post(rec, asked, world, true)
 }
 
 /// [`decide`] for a Fluid comment: an anchored record-only reply, which `post_refusal` lets

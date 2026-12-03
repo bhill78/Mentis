@@ -431,13 +431,25 @@ async fn a_brain_made_without_python_takes_an_agent_and_runs_what_it_is_asked() 
     }});
     let malformed = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {
         "name": "propose_material", "arguments": {
-            "kind": "note", "body": {"text": "bad contextual note"}, "in_context": welcome
+            "kind": "note", "body": {"text": "bad basis shape"}, "basis": 123
         }
     }});
-    let orient = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
+    let missing_context = json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {
+        "name": "propose_material", "arguments": {
+            "kind": "rule", "body": {"text": "Count waders at high water."},
+            "in_context": "ent-000000000000"
+        }
+    }});
+    let contextual_rule = json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {
+        "name": "propose_material", "arguments": {
+            "kind": "rule", "body": {"text": "Count waders at low water."},
+            "in_context": welcome
+        }
+    }});
+    let orient = json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {
         "name": "orient", "arguments": {}
     }});
-    let input = format!("{initialize}\n{malformed}\n{orient}\n");
+    let input = format!("{initialize}\n{malformed}\n{missing_context}\n{contextual_rule}\n{orient}\n");
     let first = tokio::task::spawn_blocking({
         let root = root.clone();
         let outbox = outbox.clone();
@@ -447,12 +459,27 @@ async fn a_brain_made_without_python_takes_an_agent_and_runs_what_it_is_asked() 
     .unwrap();
     assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
     let first_out = String::from_utf8_lossy(&first.stdout);
-    assert!(first_out.contains("not supported in this installation"), "{first_out}");
-    assert!(first_out.contains("nothing was done"), "{first_out}");
+    let replies: Vec<Value> = first_out
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .collect();
+    let reply = |id: i64| -> &Value {
+        replies
+            .iter()
+            .find(|v| v["id"].as_i64() == Some(id))
+            .unwrap_or_else(|| panic!("missing reply {id} in {first_out}"))
+    };
+    let r2 = reply(2).to_string();
+    assert!(r2.contains("not supported in this installation"), "{r2}");
+    assert!(r2.contains("nothing was done"), "{r2}");
+    let r3 = reply(3);
+    assert_eq!(r3["result"]["isError"], Value::Bool(true), "{r3}");
+    assert!(r3.to_string().contains("the record holds no such reference: 'ent-000000000000'"), "{r3}");
+    let r4 = reply(4);
+    assert_ne!(r4["result"]["isError"], Value::Bool(true), "{r4}");
+    assert!(r4.to_string().contains("adoption_requested"), "{r4}");
+    let _ = reply(5);
     assert!(!first_out.contains("KEPT IN THIS SESSION'S OUTBOX"), "{first_out}");
-    assert!(first_out.lines().any(|line| {
-        serde_json::from_str::<Value>(line).ok().and_then(|v| v["id"].as_i64()) == Some(3)
-    }), "{first_out}");
     assert!(!String::from_utf8_lossy(&first.stderr).contains("resent"));
     assert!(outbox_is_empty(&outbox), "outbox retained a terminal refusal");
 

@@ -3,6 +3,8 @@
 
 use mentis_ops::fill::{self, IN_RESPONSE_SET, OWN_WORDS, SHOWN_IN};
 use mentis_record::pyjson::{Py, dict};
+use mentis_record::write::opkeys;
+use mentis_record::{Flow, Param};
 use serde_json::Value as Json;
 use std::collections::HashMap;
 
@@ -15,6 +17,12 @@ use crate::leases::is_py_space;
 use crate::mars::handoff::CallerSaid;
 use crate::turns::owner;
 use crate::versions::{UNATTRIBUTED, append_act, append_entry, append_link};
+
+const ROUTED_BY_OP: &str = "SELECT id, detail FROM operational INDEXED BY idx_operational_actor \
+    WHERE actor = ?1 AND act = 'agent-request-routed' \
+    AND json_extract(detail, '$.op') = ?2 ORDER BY seq LIMIT 1";
+
+pub const STATEMENTS: [&str; 1] = [ROUTED_BY_OP];
 
 fn scope<'a, 'b>(rec: &'a mut Rec<'_, 'b>) -> InTxn<'a, 'b> {
     InTxn {
@@ -85,6 +93,30 @@ fn owner_or_refusal(rec: &mut Rec<'_, '_>) -> R<Result<String, Decision>> {
     })
 }
 
+/// `commands._saving`, after a command's own field checks: its required operation key, and then
+/// the owner it acts as.
+fn saving_owner(rec: &mut Rec<'_, '_>, body: &Json) -> R<Result<String, Decision>> {
+    if body
+        .get("op")
+        .and_then(Json::as_str)
+        .is_none_or(|op| op.trim_matches(is_py_space).is_empty())
+    {
+        return Ok(Err(bad(
+            "name this write's operation key in \"op\": a save the screen may send again is one occurrence however often it arrives",
+        )));
+    }
+    owner_or_refusal(rec)
+}
+
+macro_rules! saving {
+    ($rec:expr, $body:expr) => {
+        match saving_owner($rec, $body)? {
+            Ok(by) => by,
+            Err(decision) => return Ok(decision),
+        }
+    };
+}
+
 fn keyed<F>(
     rec: &mut Rec<'_, '_>,
     world: &mut World<'_>,
@@ -97,14 +129,8 @@ fn keyed<F>(
 where
     F: FnOnce(&mut Rec<'_, '_>, &mut World<'_>) -> R<Decision>,
 {
-    let Some(op) = body
-        .get("op")
-        .and_then(Json::as_str)
-        .filter(|op| !op.trim().is_empty())
-    else {
-        return Ok(bad(
-            "name this write's operation key in \"op\": a save the screen may send again is one occurrence however often it arrives",
-        ));
+    let Some(op) = body.get("op").and_then(Json::as_str) else {
+        return fwd("a keyed form write without its operation key");
     };
     match prior_outcome(rec, actor, body.get("op"), &request)? {
         Some(Ok(replayed)) => return Ok(done(replayed)),
@@ -159,13 +185,7 @@ fn given_in(
     ]))))
 }
 
-fn own_words(
-    rec: &mut Rec<'_, '_>,
-    world: &mut World<'_>,
-    sid: &str,
-    body: &Json,
-    by: &str,
-) -> R<Decision> {
+fn own_words(rec: &mut Rec<'_, '_>, world: &mut World<'_>, sid: &str, body: &Json) -> R<Decision> {
     let Some(text) = body.get("text").and_then(Json::as_str) else {
         return Ok(bad("\"text\" is the words, as written"));
     };
@@ -178,6 +198,8 @@ fn own_words(
         Some(Json::String(value)) => Some(value.as_str()),
         _ => return Ok(bad("\"conversation\" is text")),
     };
+    let by = saving!(rec, body);
+    let by = by.as_str();
     let set = take!(fill::read_set(&mut scope(rec), sid));
     let root = set.root.clone();
     let request = dict([
@@ -550,6 +572,381 @@ fn handover_snapshot(state: &Py) -> R<Py> {
     ]))
 }
 
+fn routed_by_op(rec: &mut Rec<'_, '_>, actor: &str, op: &str) -> R<Option<(String, Py)>> {
+    let mut found = None;
+    rec.tx.query(
+        ROUTED_BY_OP,
+        &[Param::Text(actor), Param::Text(op)],
+        &mut |row| {
+            let id = row.value(0)?.text().unwrap_or("").to_owned();
+            let detail = row.value(1)?.text().and_then(mentis_record::pyjson::loads);
+            if let Some(detail) = detail {
+                found = Some((id, detail));
+            }
+            Ok(Flow::Stop)
+        },
+    )?;
+    Ok(found)
+}
+
+fn managed_answer(answer: crate::message_context::Answer) -> Decision {
+    let mut body = answer.1;
+    if body.get("code").and_then(Py::as_str) == Some("wrong-brain") {
+        if let Py::Dict(members) = &mut body {
+            members.retain(|(key, _)| key != "code");
+        }
+    }
+    Decision::Refused {
+        status: answer.0,
+        body,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn managed_send_back(
+    rec: &mut Rec<'_, '_>,
+    world: &mut World<'_>,
+    sid: &str,
+    intent: &Json,
+    by: &str,
+    brain: Option<&str>,
+    state: &Py,
+    root: &str,
+    block: &str,
+    author: &str,
+    answers: &[String],
+    handed: &Py,
+    handover_words: &str,
+    conversation: &str,
+    mid: &str,
+) -> R<Decision> {
+    let intent = crate::fluid_commands::json_py(intent).ok_or(Stop::Forward(
+        "a Send back intent this can't read as Python",
+    ))?;
+    if let Err(answer) = crate::message_context::gate_intent(&intent)? {
+        return Ok(managed_answer(answer));
+    }
+    let Some(op) = intent
+        .get("op")
+        .and_then(Py::as_str)
+        .filter(|op| !op.trim().is_empty())
+    else {
+        return Ok(bad(
+            "a request needs an operation key, \"op\": it is what makes a retry the same request",
+        ));
+    };
+    let definition = match crate::message_context::snapshot(&rec.root, mid)? {
+        Ok(definition) => definition,
+        Err(answer) => return Ok(managed_answer(answer)),
+    };
+    let version = state
+        .get("version")
+        .and_then(Py::as_str)
+        .ok_or(Stop::Forward("a response state without its source version"))?;
+    let source_parts = rec
+        .entry(version)?
+        .and_then(|entry| entry.body.get("parts").cloned())
+        .unwrap_or_else(|| Py::List(Vec::new()));
+    let source_digest = match crate::message_context::submitted_digest(&source_parts, None)? {
+        Ok(digest) => digest,
+        Err(answer) => return Ok(managed_answer(answer)),
+    };
+    let own = state
+        .get("own_words")
+        .and_then(Py::as_list)
+        .ok_or(Stop::Forward("a response state without its own words"))?;
+    let mut parts = vec![dict([("type", Py::str("turn")), ("ref", Py::str(root))])];
+    for word in own {
+        if word.get("by").and_then(Py::as_str) == Some(by) {
+            let text = word
+                .get("text")
+                .and_then(Py::as_str)
+                .ok_or(Stop::Forward("own words without their text"))?;
+            parts.push(dict([("type", Py::str("text")), ("text", Py::str(text))]));
+        }
+    }
+    let text = parts
+        .iter()
+        .filter_map(|part| part.get("text").and_then(Py::as_str))
+        .collect::<String>();
+    let selector = dict([
+        ("version", Py::int(1)),
+        ("mode", Py::str("ordinary")),
+        ("configuration_digest", Py::str(&definition.digest)),
+        ("perspective", Py::None),
+        (
+            "references",
+            Py::List(vec![dict([
+                ("kind", Py::str("post")),
+                ("ref", Py::str(root)),
+                ("version", Py::str(version)),
+                ("digest", Py::str(source_digest)),
+            ])]),
+        ),
+    ]);
+    let request = dict([
+        ("from", dict([("conversation", Py::str(conversation))])),
+        ("author", Py::str(by)),
+        ("parts", Py::List(parts.clone())),
+        ("text", Py::str(&text)),
+        ("replies_to", Py::str(root)),
+        ("action", Py::str(crate::agent_post::ACTION)),
+        (
+            "dispatch",
+            Py::List(vec![dict([("participant", Py::str(author))])]),
+        ),
+        ("op", Py::str(op)),
+        ("magnet_context", selector),
+    ]);
+    let handover = dict([
+        ("set", Py::str(sid)),
+        ("post", Py::str(root)),
+        ("answers", Py::List(answers.iter().map(Py::str).collect())),
+        (
+            "words",
+            handed
+                .get("words")
+                .cloned()
+                .unwrap_or_else(|| Py::List(Vec::new())),
+        ),
+        (
+            "proposals",
+            handed
+                .get("proposals")
+                .cloned()
+                .unwrap_or_else(|| Py::List(Vec::new())),
+        ),
+        ("handover", Py::str(handover_words)),
+    ]);
+    let submitted = match crate::message_context::submitted_digest(&request, Some(&handover))? {
+        Ok(digest) => digest,
+        Err(answer) => return Ok(managed_answer(answer)),
+    };
+    if let Err(answer) = crate::message_context::confirm_brain(rec, brain)? {
+        return Ok(managed_answer(answer));
+    }
+    let prior = routed_by_op(rec, by, op)?;
+    if let Some((_, detail)) = &prior
+        && detail.get("submitted_digest").and_then(Py::as_str) != Some(&submitted)
+    {
+        return Ok(Decision::Refused {
+            status: 409,
+            body: dict([
+                (
+                    "error",
+                    Py::str("this operation key was used for different managed intent"),
+                ),
+                ("refused", Py::Bool(true)),
+                ("code", Py::str("conflicting-replay")),
+            ]),
+        });
+    }
+    let mut post: Json = serde_json::from_str(&request.dumps())
+        .map_err(|_| Stop::Forward("a managed Send back request this can't parse"))?;
+    let post_object = post.as_object_mut().expect("built as an object");
+    post_object.remove("from");
+    post_object.insert("conversation".into(), Json::String(conversation.to_owned()));
+    let Some(asked) = crate::agent_post::asked_managed(&post) else {
+        return fwd("a managed Send back post the native post door does not own");
+    };
+    let prepared = if prior.is_none() {
+        match crate::message_context::prepare(
+            rec,
+            &definition,
+            &request,
+            brain,
+            Some(conversation),
+            Some(&handover),
+        )? {
+            Ok(context) => Some(context),
+            Err(answer) => return Ok(managed_answer(answer)),
+        }
+    } else {
+        None
+    };
+    let fence = if prepared.is_some() {
+        Some(crate::message_context::activate(rec, world, by)?)
+    } else {
+        None
+    };
+    let posted = match crate::agent_post::decide_managed(rec, &asked, world)? {
+        crate::agent_post::Decision::Posted(posted) => posted,
+        crate::agent_post::Decision::Refused { status, body } => {
+            return Ok(Decision::Refused { status, body });
+        }
+        crate::agent_post::Decision::NeedsOffers => return Ok(Decision::NeedsOffers),
+        crate::agent_post::Decision::Forward(why) => return Ok(Decision::Forward(why)),
+    };
+    if let (Some(context), Some(fence)) = (prepared, fence) {
+        let turn = posted
+            .operation
+            .get("turn")
+            .and_then(Py::as_str)
+            .ok_or(Stop::Forward("a managed post answer without its Turn"))?;
+        let authored_parts = Py::List(parts);
+        let bound = match crate::message_context::bind(
+            &context,
+            &crate::message_context::Binding {
+                turn,
+                conversation,
+                writer: Some(UNATTRIBUTED),
+                op,
+                origin: ("conversation", conversation),
+                destination: None,
+                fence: &fence,
+                authored_parts: &authored_parts,
+            },
+        )? {
+            Ok(bound) => bound,
+            Err(answer) => return Ok(managed_answer(answer)),
+        };
+        let route_digest = opkeys::digest(&dict([
+            (
+                "from",
+                Py::List(vec![Py::str("conversation"), Py::str(conversation)]),
+            ),
+            ("destination", Py::None),
+        ]));
+        let starts = posted
+            .dispatch
+            .iter()
+            .map(|(expectation, said)| {
+                dict([
+                    ("conversation", Py::str(conversation)),
+                    ("turn", Py::str(turn)),
+                    ("participant", Py::str(author)),
+                    ("work", Py::opt_str(said.work.as_deref())),
+                    ("runtime", Py::None),
+                    ("model", Py::None),
+                    ("effort", Py::None),
+                    ("persona", Py::None),
+                    ("new_instance", Py::Bool(false)),
+                    ("difficulty", Py::str("ordinary")),
+                    ("requires", Py::List(Vec::new())),
+                    ("expectation", Py::str(expectation)),
+                    ("because", Py::opt_str(said.because.as_deref())),
+                ])
+            })
+            .collect();
+        append_act(
+            rec,
+            world,
+            by,
+            "agent-request-routed",
+            Some(conversation),
+            Some(turn),
+            None,
+            None,
+            Vec::new(),
+            Some(dict([
+                ("op", Py::str(op)),
+                ("digest", Py::str(route_digest)),
+                ("rule", Py::str("conversation")),
+                ("own", Py::None),
+                ("starts", Py::List(starts)),
+                ("submitted_digest", Py::str(submitted)),
+                ("managed_context_version", Py::int(1)),
+                ("managed_context", bound),
+            ])),
+        )?;
+    }
+    let replayed = posted.operation.get("replayed").is_some_and(Py::truthy);
+    let mut operation = posted.operation.clone();
+    if !replayed {
+        let caused_by = operation
+            .get("expectations")
+            .and_then(Py::as_list)
+            .and_then(|items| items.first())
+            .and_then(Py::as_str);
+        let marked_ready = state
+            .get("marked_ready")
+            .filter(|v| v.truthy())
+            .and_then(|v| v.get("entry"))
+            .cloned()
+            .unwrap_or(Py::None);
+        let detail = dict([
+            ("set", Py::str(sid)),
+            ("post", Py::str(root)),
+            ("block", Py::str(block)),
+            ("to", Py::str(author)),
+            ("answers", Py::List(answers.iter().map(Py::str).collect())),
+            ("marked_ready", marked_ready),
+            (
+                "ready",
+                state.get("ready").cloned().unwrap_or(Py::Bool(false)),
+            ),
+            (
+                "conflicts",
+                state
+                    .get("conflicts")
+                    .cloned()
+                    .unwrap_or_else(|| Py::List(Vec::new())),
+            ),
+            (
+                "words",
+                handed
+                    .get("words")
+                    .cloned()
+                    .unwrap_or_else(|| Py::List(Vec::new())),
+            ),
+            (
+                "proposals",
+                handed
+                    .get("proposals")
+                    .cloned()
+                    .unwrap_or_else(|| Py::List(Vec::new())),
+            ),
+            ("expectation", Py::opt_str(caused_by)),
+        ]);
+        let sent = append_act(
+            rec,
+            world,
+            by,
+            "answers-sent-back",
+            Some(conversation),
+            operation.get("turn").and_then(Py::as_str),
+            Some("sent back to the post's author, to act on now"),
+            caused_by,
+            std::iter::once(Py::str(sid))
+                .chain(answers.iter().map(Py::str))
+                .chain(
+                    handed
+                        .get("words")
+                        .and_then(Py::as_list)
+                        .unwrap_or(&[])
+                        .iter()
+                        .cloned(),
+                )
+                .collect(),
+            Some(detail),
+        )?;
+        operation.set("sent_back", Py::str(sent));
+    }
+    operation.set("set", Py::str(sid));
+    operation.set("to", Py::str(author));
+    operation.set("answers", Py::List(answers.iter().map(Py::str).collect()));
+    operation.set(
+        "words",
+        handed
+            .get("words")
+            .cloned()
+            .unwrap_or_else(|| Py::List(Vec::new())),
+    );
+    operation.set(
+        "proposals",
+        handed
+            .get("proposals")
+            .cloned()
+            .unwrap_or_else(|| Py::List(Vec::new())),
+    );
+    Ok(Decision::Done(crate::fluid_commands::Done {
+        status: 200,
+        body: operation,
+        dispatch: posted.dispatch.clone(),
+        reconcile: Vec::new(),
+    }))
+}
+
 fn send_back(
     rec: &mut Rec<'_, '_>,
     world: &mut World<'_>,
@@ -557,6 +954,7 @@ fn send_back(
     body: &Json,
     by: &str,
     checker: fill::Checker<'_>,
+    brain: Option<&str>,
 ) -> R<Decision> {
     let state = take!(fill::state(&mut scope(rec), checker, sid));
     let root = state
@@ -646,12 +1044,24 @@ fn send_back(
     let conversation = take!(fill::conversation_of(&mut scope(rec), &root))
         .ok_or(Stop::Forward("a response post outside a Conversation"))?;
 
-    // Managed Send back uses the managed request door, whose frozen context is not a plain post.
-    // Keep this command off the native route table until that same native door is available here.
-    if crate::agent_post::claimed_by_a_magnet(rec, &conversation)? {
-        return Ok(Decision::Forward(
-            "managed response send-back needs the native managed request door",
-        ));
+    if let Some(mid) = crate::agent_post::claimed_magnet(rec, &conversation)? {
+        return managed_send_back(
+            rec,
+            world,
+            sid,
+            body,
+            by,
+            brain,
+            &state,
+            &root,
+            block,
+            &author,
+            &answers,
+            &handed,
+            &words,
+            &conversation,
+            &mid,
+        );
     }
 
     let mut post = serde_json::json!({
@@ -774,13 +1184,7 @@ fn send_back(
     }))
 }
 
-fn show(
-    rec: &mut Rec<'_, '_>,
-    world: &mut World<'_>,
-    sid: &str,
-    body: &Json,
-    by: &str,
-) -> R<Decision> {
+fn show(rec: &mut Rec<'_, '_>, world: &mut World<'_>, sid: &str, body: &Json) -> R<Decision> {
     let Some(conversation) = body
         .get("conversation")
         .and_then(Json::as_str)
@@ -789,6 +1193,8 @@ fn show(
     else {
         return Ok(bad("name the \"conversation\" to show these answers in"));
     };
+    let by = saving!(rec, body);
+    let by = by.as_str();
     let set = take!(fill::read_set(&mut scope(rec), sid));
     let root = set.root.clone();
     let request = dict([
@@ -871,7 +1277,6 @@ fn open_set(
     rec: &mut Rec<'_, '_>,
     world: &mut World<'_>,
     body: &Json,
-    by: &str,
     checker: fill::Checker<'_>,
 ) -> R<Decision> {
     let (Some(post), Some(block)) = (
@@ -893,6 +1298,8 @@ fn open_set(
         Some(Json::Number(n)) if n.as_i64().is_some() => Py::int(n.as_i64().expect("checked")),
         _ => return Ok(bad("\"part\" is the text part's index")),
     };
+    let by = saving!(rec, body);
+    let by = by.as_str();
     let mode = match body.get("mode") {
         None => Some("shared"),
         Some(Json::String(mode)) => Some(mode.as_str()),
@@ -904,6 +1311,15 @@ fn open_set(
         .unwrap_or_else(|| Py::str("shared"));
     // `_one` precedes the keyed transaction in Python.
     take!(fill::one(&mut scope(rec), by, "participant", "participant"));
+    let Some(mode) = mode.filter(|mode| matches!(*mode, "shared" | "each")) else {
+        return Ok(refused_dict(dict([
+            (
+                "error",
+                Py::str("a response set's mode is 'shared' or 'each'"),
+            ),
+            ("mode", mode_value),
+        ])));
+    };
     take!(fill::one(&mut scope(rec), post, fill::CONTRIBUTION, "Turn"));
     let root = take!(fill::post_root(&mut scope(rec), post));
     let request = dict([
@@ -916,15 +1332,6 @@ fn open_set(
     let conversation = take!(fill::conversation_of(&mut scope(rec), &root));
     keyed(rec, world, by, body, request, None, |rec, world| {
         take!(fill::inert(&mut scope(rec), &root));
-        let Some(mode) = mode.filter(|mode| matches!(*mode, "shared" | "each")) else {
-            return Ok(refused_dict(dict([
-                (
-                    "error",
-                    Py::str("a response set's mode is 'shared' or 'each'"),
-                ),
-                ("mode", mode_value.clone()),
-            ])));
-        };
         let holder = (mode == "each").then_some(by);
         for set in take!(fill::sets_on(&mut scope(rec), &root)) {
             if set.body.get("part") == Some(&part)
@@ -1005,7 +1412,6 @@ fn answer(
     world: &mut World<'_>,
     sid: &str,
     body: &Json,
-    by: &str,
     checker: fill::Checker<'_>,
 ) -> R<Decision> {
     let Some(field) = body
@@ -1034,6 +1440,8 @@ fn answer(
         Some(Json::String(v)) => Some(v.as_str()),
         _ => return Ok(bad("\"conversation\" is text")),
     };
+    let by = saving!(rec, body);
+    let by = by.as_str();
     let set = take!(fill::read_set(&mut scope(rec), sid));
     let request = dict([
         ("route", Py::str("answer")),
@@ -1116,7 +1524,6 @@ fn start_new(
     world: &mut World<'_>,
     sid: &str,
     body: &Json,
-    by: &str,
     checker: fill::Checker<'_>,
 ) -> R<Decision> {
     let (copy_all, copy) = match body.get("copy") {
@@ -1143,6 +1550,8 @@ fn start_new(
         Some(Json::String(value)) => Some(value.as_str()),
         _ => return Ok(bad("\"conversation\" is text")),
     };
+    let by = saving!(rec, body);
+    let by = by.as_str();
     let set = take!(fill::read_set(&mut scope(rec), sid));
     let root = set.root.clone();
     let copy_value = if copy_all {
@@ -1161,7 +1570,9 @@ fn start_new(
     let home = take!(fill::conversation_of(&mut scope(rec), &root));
     keyed(rec, world, by, body, request, None, |rec, world| {
         take!(fill::inert(&mut scope(rec), &root));
-        let where_ = conversation.filter(|value| !value.is_empty()).or(home.as_deref());
+        let where_ = conversation
+            .filter(|value| !value.is_empty())
+            .or(home.as_deref());
         let shown = take!(fill::shown_in(&mut scope(rec), sid))
             .iter()
             .any(|v| Some(v.as_str()) == where_);
@@ -1352,7 +1763,6 @@ fn move_answers(
     world: &mut World<'_>,
     sid: &str,
     body: &Json,
-    by: &str,
     checker: fill::Checker<'_>,
 ) -> R<Decision> {
     let confirm = match body.get("confirm") {
@@ -1360,6 +1770,8 @@ fn move_answers(
         Some(Json::Bool(value)) => *value,
         _ => return Ok(bad("\"confirm\" is true or false")),
     };
+    let by = saving!(rec, body);
+    let by = by.as_str();
     let set = take!(fill::read_set(&mut scope(rec), sid));
     let root = set.root.clone();
     let request = dict([
@@ -1652,7 +2064,6 @@ fn interpretation_reply(
     iid: &str,
     outcome: &str,
     body: &Json,
-    by: &str,
     checker: fill::Checker<'_>,
 ) -> R<Decision> {
     let replaces_named = body.get("replaces").is_some_and(|v| !v.is_null());
@@ -1671,6 +2082,8 @@ fn interpretation_reply(
     {
         return Ok(bad("\"changed_to\" is the changed proposal, an object"));
     }
+    let by = saving!(rec, body);
+    let by = by.as_str();
     let interpretation = take!(fill::one(
         &mut scope(rec),
         iid,
@@ -2019,46 +2432,52 @@ pub(crate) fn decide(
     body: &Json,
     world: &mut World<'_>,
     checker: Option<fill::Checker<'_>>,
+    brain: Option<&str>,
 ) -> R<Decision> {
     if !body.is_object() {
         return Ok(bad("the body is a JSON object"));
     }
-    let by = match owner_or_refusal(rec)? {
-        Ok(by) => by,
-        Err(decision) => return Ok(decision),
+    // `set_ready` and `set_send_back` name the owner first; the saving commands after their
+    // own checks (`saving_owner`).
+    let first = match cmd {
+        Command::ResponseSet(_, verb) if verb == "ready" || verb == "send-back" => {
+            match owner_or_refusal(rec)? {
+                Ok(by) => by,
+                Err(decision) => return Ok(decision),
+            }
+        }
+        _ => String::new(),
     };
     match cmd {
-        Command::ResponseSet(sid, verb) if verb == "own-words" => {
-            own_words(rec, world, sid, body, &by)
-        }
-        Command::ResponseSet(sid, verb) if verb == "ready" => ready(rec, world, sid, body, &by),
+        Command::ResponseSet(sid, verb) if verb == "own-words" => own_words(rec, world, sid, body),
+        Command::ResponseSet(sid, verb) if verb == "ready" => ready(rec, world, sid, body, &first),
         Command::ResponseSet(sid, verb) if verb == "send-back" => match checker {
-            Some(checker) => send_back(rec, world, sid, body, &by, checker),
+            Some(checker) => send_back(rec, world, sid, body, &first, checker, brain),
             None => Ok(Decision::Forward(
                 "response-set send-back needs the render bundle",
             )),
         },
-        Command::ResponseSet(sid, verb) if verb == "show" => show(rec, world, sid, body, &by),
+        Command::ResponseSet(sid, verb) if verb == "show" => show(rec, world, sid, body),
         Command::ResponseSets => match checker {
-            Some(checker) => open_set(rec, world, body, &by, checker),
+            Some(checker) => open_set(rec, world, body, checker),
             None => Ok(Decision::Forward(
                 "response-set open needs the render bundle",
             )),
         },
         Command::ResponseSet(sid, verb) if verb == "answers" => match checker {
-            Some(checker) => answer(rec, world, sid, body, &by, checker),
+            Some(checker) => answer(rec, world, sid, body, checker),
             None => Ok(Decision::Forward(
                 "response-set answer needs the render bundle",
             )),
         },
         Command::ResponseSet(sid, verb) if verb == "start-new" => match checker {
-            Some(checker) => start_new(rec, world, sid, body, &by, checker),
+            Some(checker) => start_new(rec, world, sid, body, checker),
             None => Ok(Decision::Forward(
                 "response-set start needs the render bundle",
             )),
         },
         Command::ResponseSet(sid, verb) if verb == "move" => match checker {
-            Some(checker) => move_answers(rec, world, sid, body, &by, checker),
+            Some(checker) => move_answers(rec, world, sid, body, checker),
             None => Ok(Decision::Forward(
                 "response-set move needs the render bundle",
             )),
@@ -2074,7 +2493,6 @@ pub(crate) fn decide(
                     _ => "declined",
                 },
                 body,
-                &by,
                 checker,
             ),
             None => Ok(Decision::Forward(

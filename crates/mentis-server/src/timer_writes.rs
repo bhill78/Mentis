@@ -3,13 +3,14 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use mentis_ops::python::PythonInt;
 use mentis_ops::timers::Zone;
 use mentis_ops::window::Window;
 use mentis_record::pyjson::{self, Py, dict};
 use mentis_record::write::{Txn, WriteError, Writer};
 use serde_json::Value as Json;
 
-use crate::artifacts::{InTxn, R, Rec, Stop};
+use crate::artifacts::{InTxn, R, Rec, Stop, fwd};
 use crate::fluid_commands;
 use crate::leases::Answer;
 use crate::turns::{World, owner};
@@ -36,45 +37,58 @@ fn bad(error: impl Into<String>) -> Decision {
     })
 }
 
-fn whole(body: &Json, key: &str, default: i64) -> Result<i64, Decision> {
-    let Some(value) = body.get(key).filter(|value| !value.is_null()) else {
-        return Ok(default);
-    };
-    if value.as_str().is_some_and(|value| value.is_empty()) {
-        return Ok(default);
-    }
-    if let Some(value) = value.as_bool() {
-        return Ok(i64::from(value));
-    }
-    if let Some(value) = value.as_i64() {
-        return Ok(value);
-    }
-    if let Some(value) = value.as_f64().map(|value| value as i64) {
-        return Ok(value);
-    }
-    if let Some(value) = value
-        .as_str()
-        .and_then(|value| value.trim().parse::<i64>().ok())
-    {
-        return Ok(value);
-    }
-    Err(bad(format!(
+fn not_whole(key: &str, got: &Py) -> R<Decision> {
+    Ok(bad(format!(
         "{key} is a whole number, not {}",
-        py(Some(value)).dumps()
+        mentis_ops::governance::repr_of(got)
     )))
 }
 
+/// `number(key, default)`: `int(got)` of what was given, absent and "" being the default.
+fn whole(body: &Json, key: &str, default: i64) -> R<Result<Py, Decision>> {
+    let got = given(body, key);
+    Ok(Ok(match &got {
+        Py::None => Py::int(default),
+        Py::Bool(value) => Py::int(i64::from(*value)),
+        Py::Int(digits) => Py::Int(digits.clone()),
+        Py::Float(value) if value.abs() < 1e18 => Py::int(value.trunc() as i64),
+        Py::Float(_) => return fwd("a number beyond what Rust counts"),
+        Py::Str(text) => match mentis_ops::python::int(text) {
+            PythonInt::Value(value) if value != i128::MAX && value != i128::MIN => {
+                Py::Int(value.to_string())
+            }
+            PythonInt::NotInt => return not_whole(key, &got).map(Err),
+            _ => return fwd("a number Python has to read"),
+        },
+        Py::List(_) | Py::Dict(_) => return not_whole(key, &got).map(Err),
+    }))
+}
+
+/// `src.get("replaces") or []`, one id or a list of them.
 fn ids(body: &Json) -> Result<Vec<String>, Decision> {
     match body.get("replaces") {
-        None | Some(Json::Null) => Ok(Vec::new()),
-        Some(Json::String(value)) if value.is_empty() => Ok(Vec::new()),
-        Some(Json::String(value)) => Ok(vec![value.clone()]),
+        Some(Json::String(value)) if !value.is_empty() => Ok(vec![value.clone()]),
         Some(Json::Array(values)) if values.iter().all(Json::is_string) => Ok(values
             .iter()
-            .map(|value| value.as_str().unwrap().to_owned())
+            .filter_map(Json::as_str)
+            .map(str::to_owned)
             .collect()),
+        _ if !py(body.get("replaces")).truthy() => Ok(Vec::new()),
         _ => Err(bad("replaces is a mark id or a list of them")),
     }
+}
+
+/// `{**refused.refusal, "refused": True}`.
+fn refusal_of(mut refusal: Py) -> Py {
+    refusal.set("refused", Py::Bool(true));
+    refusal
+}
+
+fn raised(body: &Json) -> Decision {
+    Decision::Answered(Answer {
+        status: 400,
+        body: crate::operation_void::no_get(body),
+    })
 }
 
 fn given(body: &Json, key: &str) -> Py {
@@ -92,17 +106,31 @@ fn decide(
     block: &str,
     body: &Json,
 ) -> R<(Decision, bool)> {
-    if !body.is_object() {
-        return Ok((bad("the body is a JSON object"), false));
+    // Production reads the body first for the zone, as `(src or {}).get`.
+    if !body.is_object() && py(Some(body)).truthy() {
+        return Ok((raised(body), false));
     }
-    let part = match whole(body, "part", 0) {
-        Ok(part) => Py::int(part),
+    let utc_offset = match whole(body, "utc_offset", 0)? {
+        Ok(offset) => offset,
         Err(decision) => return Ok((decision, false)),
     };
-    let utc_offset = match whole(body, "utc_offset", 0) {
-        Ok(offset) => Py::int(offset),
+    let by = owner(rec)?;
+    if post == "about" {
+        return Ok((bad("time spent is GET /api/timers/about/<ref>"), false));
+    }
+    let part = match whole(body, "part", 0)? {
+        Ok(part) => part,
         Err(decision) => return Ok((decision, false)),
     };
+    let Some(by) = by else {
+        return Ok((
+            bad("this record names no owner, so whose timer this is cannot be told"),
+            false,
+        ));
+    };
+    if !body.is_object() {
+        return Ok((raised(body), false));
+    }
     let replaces = match ids(body) {
         Ok(replaces) => replaces,
         Err(decision) => return Ok((decision, false)),
@@ -115,23 +143,21 @@ fn decide(
         midnight: given(body, "midnight"),
         utc_offset,
     };
-    let Some(by) = owner(rec)? else {
-        return Ok((
-            Decision::Answered(Answer {
-                status: 400,
-                body: dict([
-                    (
-                        "error",
-                        Py::str(
-                            "this record names no owner, so whose timer this is cannot be told",
-                        ),
-                    ),
-                    ("kind", Py::str("_BadRequest")),
-                ]),
-            }),
-            false,
-        ));
-    };
+    // `responses._one(corpus, post, ...)`: what is no post is refused in the reader's words.
+    {
+        let mut scope = InTxn {
+            tx: &mut rec.tx,
+            n: 0,
+        };
+        match mentis_ops::fill::one(&mut scope, post, mentis_ops::fill::CONTRIBUTION, "Turn") {
+            Ok(_) => {}
+            Err(mentis_ops::fill::Stop::Refused(mut body)) => {
+                body.set("refused", Py::Bool(true));
+                return Ok((Decision::Answered(Answer { status: 200, body }), false));
+            }
+            Err(_) => return Err(Stop::Forward("a timer post Python has to read")),
+        }
+    }
     let rooted = {
         let mut scope = InTxn {
             tx: &mut rec.tx,
@@ -169,7 +195,7 @@ fn decide(
                 ));
             }
         };
-        let state = crate::fills::owner_timer_state(
+        match crate::fills::owner_timer_state(
             rec,
             world,
             post,
@@ -178,9 +204,13 @@ fn decide(
             &part,
             &zone,
             &world.window.bundle_text(),
-        )?;
-        result.set("you", Py::str(&by));
-        result.set("state", state);
+        )? {
+            Ok(state) => {
+                result.set("you", Py::str(&by));
+                result.set("state", state);
+            }
+            Err(refusal) => result = refusal_of(refusal),
+        }
         return Ok((
             Decision::Answered(Answer {
                 status: 200,
@@ -213,10 +243,16 @@ fn decide(
             None,
         )?;
     }
-    let state = crate::fills::owner_timer_state(rec, world, post, block, &by, &part, &zone, &path)?;
+    // The mark is committed before the state is read: a refused reading is the answer, and the
+    // mark stays.
     let mut result = base;
-    result.set("you", Py::str(&by));
-    result.set("state", state);
+    match crate::fills::owner_timer_state(rec, world, post, block, &by, &part, &zone, &path)? {
+        Ok(state) => {
+            result.set("you", Py::str(&by));
+            result.set("state", state);
+        }
+        Err(refusal) => result = refusal_of(refusal),
+    }
     Ok((
         Decision::Answered(Answer {
             status: 200,

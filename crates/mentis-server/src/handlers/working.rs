@@ -86,7 +86,7 @@ pub(crate) fn held(context: &Context) -> Option<WorkingArgs> {
 /// Why [`held`] gave nothing: no dispatcher has said yet (availability: the live half isn't here),
 /// or a drain is in progress, which Python words (compatibility, until M4 makes the drain the
 /// front's).
-fn unheld(context: &Context) -> Reply {
+pub(super) fn unheld(context: &Context) -> Reply {
     if context.snapshots.runs().drain().is_none() {
         Reply::Unavailable
     } else {
@@ -161,6 +161,10 @@ fn run_feed(context: &Context, ask: &Ask) -> Reply {
     let Some(q) = Query::parse(&ask.query) else {
         return Reply::NotOwned;
     };
+    // a front that holds no run state cannot say a run is not held: the rule of `/api/working`
+    if held(context).is_none() {
+        return unheld(context);
+    }
     let after = match q.first("after") {
         None => 0i128,
         Some(raw) => match python::int(raw) {
@@ -219,15 +223,16 @@ fn fluid_runs(context: &Context, ask: &Ask) -> Reply {
         Ok(v) => v,
         Err(reply) => return reply,
     };
-    let (_, observed) = context.snapshots.runs().observed();
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0.0, |since| since.as_secs_f64());
+    // before anything has said what is running, an empty observation is not "nothing runs":
+    // the rule of `/api/working`
+    let Some(working) = held(context) else {
+        return unheld(context);
+    };
     let args = FluidRunsArgs {
         ids,
-        observed,
-        now,
-        zone: Arc::new(HostZone),
+        observed: working.observed,
+        now: working.now,
+        zone: working.zone,
     };
     let done = read(context, &FluidRuns, &args, None);
     if let Err(error) = &done {
