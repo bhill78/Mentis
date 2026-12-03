@@ -22,7 +22,7 @@ use crate::turns::{
     CONTRIBUTION, CONVERSATION, IN_CONVERSATION, SUPERSEDES, act_at, definition, link_at,
     links_from,
 };
-use crate::versions::{self, Row, UNATTRIBUTED, append_act};
+use crate::versions::{self, Row, UNATTRIBUTED};
 
 const ANCHOR: &str = "anchor";
 const REACTION: &str = "reaction";
@@ -1086,6 +1086,30 @@ pub(crate) fn record_keyed_outcome(
     result: &Py,
     conversation: Option<&str>,
 ) -> R<String> {
+    record_keyed_outcome_at(
+        rec,
+        world.now,
+        world.new_id,
+        actor,
+        op,
+        request,
+        result,
+        conversation,
+    )
+}
+
+/// [`record_keyed_outcome`] for a writer with the same clock/id seam but another world type.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_keyed_outcome_at(
+    rec: &mut Rec<'_, '_>,
+    now: f64,
+    new_id: &mut dyn FnMut(&str) -> String,
+    actor: &str,
+    op: &str,
+    request: &Py,
+    result: &Py,
+    conversation: Option<&str>,
+) -> R<String> {
     let digest = opkeys::digest(request);
     let about = match result {
         Py::Dict(items) => items
@@ -1096,21 +1120,23 @@ pub(crate) fn record_keyed_outcome(
             .collect(),
         _ => Vec::new(),
     };
-    append_act(
+    crate::turns::act_at(
         rec,
-        world,
+        now,
+        new_id,
         actor,
         KEYED,
         conversation,
         None,
         None,
+        Py::None,
         None,
         about,
-        Some(dict([
+        dict([
             ("op", Py::str(op)),
             ("digest", Py::str(&digest)),
             ("result", result.clone()),
-        ])),
+        ]),
     )
 }
 

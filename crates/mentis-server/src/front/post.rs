@@ -529,6 +529,14 @@ async fn record_fluid_command(
             }
             CmdDecision::Done(mut done) => {
                 done.body.set("cursor", change_cursor(at));
+                for expectation in &done.reconcile {
+                    let writer = writer.clone();
+                    let expectation = expectation.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        crate::mars::completion::reconcile_held_by(&writer, &expectation)
+                    })
+                    .await;
+                }
                 // A Conversation command answers with the Conversation as Fluid's entity read
                 // projects it after the commit (`_project_conversation`).
                 if let Some(named) = cmd.projected() {

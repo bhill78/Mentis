@@ -296,9 +296,10 @@ fn resume_ready(
     world: &mut World<'_>,
     root: &str,
     sid: &str,
-) -> R<(Vec<String>, Vec<(String, CallerSaid)>)> {
+) -> R<(Vec<String>, Vec<(String, CallerSaid)>, Vec<String>)> {
     let mut resumed = Vec::new();
     let mut dispatch = Vec::new();
+    let mut reconcile = Vec::new();
     for wait in rec.on_turn(root)? {
         if !wait.is("expectation-recorded")
             || wait.detail_get("expects")?.and_then(Py::as_str) != Some("input")
@@ -306,6 +307,7 @@ fn resume_ready(
         {
             continue;
         }
+        reconcile.push(wait.id.clone());
         let Some(parent) = wait.caused_by.as_deref().filter(|v| !v.is_empty()) else {
             continue;
         };
@@ -328,7 +330,7 @@ fn resume_ready(
             ));
         }
     }
-    Ok((resumed, dispatch))
+    Ok((resumed, dispatch, reconcile))
 }
 
 fn ready(
@@ -339,9 +341,20 @@ fn ready(
     by: &str,
 ) -> R<Decision> {
     let seen_named = body.get("seen").is_some_and(|v| !v.is_null());
-    let seen = match ids(body, "seen") {
-        Ok(v) => v,
-        Err(d) => return Ok(d),
+    let seen = match body.get("seen") {
+        None | Some(Json::Null) => Vec::new(),
+        Some(Json::Array(values))
+            if values
+                .iter()
+                .all(|v| v.as_str().is_some_and(|id| !id.trim().is_empty())) =>
+        {
+            values
+                .iter()
+                .filter_map(Json::as_str)
+                .map(|id| id.trim().to_owned())
+                .collect()
+        }
+        _ => return Ok(bad("\"seen\" is a list of post ids")),
     };
     let set = take!(fill::read_set(&mut scope(rec), sid));
     let root = set.root.clone();
@@ -362,25 +375,21 @@ fn ready(
         ),
     ]);
     let conversation = take!(fill::conversation_of(&mut scope(rec), &root));
-    let Some(op) = body
+    let op = body
         .get("op")
         .and_then(Json::as_str)
-        .filter(|op| !op.trim().is_empty())
-    else {
-        return Ok(bad(
-            "name this write's operation key in \"op\": a save the screen may send again is one occurrence however often it arrives",
-        ));
-    };
+        .filter(|op| !op.trim().is_empty());
     if let Some(prior) = prior_outcome(rec, by, body.get("op"), &request)? {
         return match prior {
             Err(refusal) => Ok(refused_dict(refusal)),
             Ok(mut result) => {
-                let (resumed, dispatch) = resume_ready(rec, world, &root, sid)?;
+                let (resumed, dispatch, reconcile) = resume_ready(rec, world, &root, sid)?;
                 result.set("resumed", Py::List(resumed.iter().map(Py::str).collect()));
                 Ok(Decision::Done(crate::fluid_commands::Done {
                     status: 200,
                     body: result,
                     dispatch,
+                    reconcile,
                 }))
             }
         };
@@ -469,14 +478,17 @@ fn ready(
             ("set", Py::str(sid)),
             ("answers", Py::List(covers.iter().map(Py::str).collect())),
         ]);
-        record_keyed_outcome(rec, world, by, op, &request, &base, None)?;
-        let (resumed, dispatch) = resume_ready(rec, world, &root, sid)?;
+        if let Some(op) = op {
+            record_keyed_outcome(rec, world, by, op, &request, &base, None)?;
+        }
+        let (resumed, dispatch, reconcile) = resume_ready(rec, world, &root, sid)?;
         let mut result = base;
         result.set("resumed", Py::List(resumed.iter().map(Py::str).collect()));
         Ok(Decision::Done(crate::fluid_commands::Done {
             status: 200,
             body: result,
             dispatch,
+            reconcile,
         }))
     })()
 }
@@ -757,6 +769,7 @@ fn send_back(
         status: 200,
         body: operation,
         dispatch: posted.dispatch.clone(),
+        reconcile: Vec::new(),
     }))
 }
 
@@ -879,30 +892,38 @@ fn open_set(
         Some(Json::Number(n)) if n.as_i64().is_some() => Py::int(n.as_i64().expect("checked")),
         _ => return Ok(bad("\"part\" is the text part's index")),
     };
-    let mode = body.get("mode").and_then(Json::as_str).unwrap_or("shared");
-    let request = dict([
-        ("route", Py::str("response-set")),
-        ("post", Py::str(post)),
-        ("part", part.clone()),
-        ("block", Py::str(block)),
-        ("mode", Py::str(mode)),
-    ]);
+    let mode = match body.get("mode") {
+        None => Some("shared"),
+        Some(Json::String(mode)) => Some(mode.as_str()),
+        _ => None,
+    };
+    let mode_value = body
+        .get("mode")
+        .and_then(|value| mentis_record::pyjson::loads(&value.to_string()))
+        .unwrap_or_else(|| Py::str("shared"));
     // `_one` precedes the keyed transaction in Python.
     take!(fill::one(&mut scope(rec), by, "participant", "participant"));
     take!(fill::one(&mut scope(rec), post, fill::CONTRIBUTION, "Turn"));
     let root = take!(fill::post_root(&mut scope(rec), post));
+    let request = dict([
+        ("route", Py::str("response-set")),
+        ("post", Py::str(&root)),
+        ("part", part.clone()),
+        ("block", Py::str(block)),
+        ("mode", mode_value.clone()),
+    ]);
     let conversation = take!(fill::conversation_of(&mut scope(rec), &root));
     keyed(rec, world, by, body, request, None, |rec, world| {
         take!(fill::inert(&mut scope(rec), &root));
-        if !matches!(mode, "shared" | "each") {
+        let Some(mode) = mode.filter(|mode| matches!(*mode, "shared" | "each")) else {
             return Ok(refused_dict(dict([
                 (
                     "error",
                     Py::str("a response set's mode is 'shared' or 'each'"),
                 ),
-                ("mode", Py::str(mode)),
+                ("mode", mode_value.clone()),
             ])));
-        }
+        };
         let holder = (mode == "each").then_some(by);
         for set in take!(fill::sets_on(&mut scope(rec), &root)) {
             if set.body.get("part") == Some(&part)
@@ -1044,29 +1065,41 @@ fn fields_at_version(
     version: &str,
     part: &Py,
     block: &str,
-) -> R<Vec<(String, Py)>> {
+) -> R<Option<Vec<(String, Py)>>> {
     let entry = match got(fill::entry(&mut scope(rec), version))? {
         Ok(entry) => entry,
         Err(_) => return fwd("a version refusal inside move"),
     };
     let Some(entry) = entry else {
-        return Ok(Vec::new());
+        return Ok(Some(Vec::new()));
     };
     let Some(text) = strict(
         fill::part_text(&entry.body, part),
         "a version's text part Python reads another way",
     )?
     else {
-        return Ok(Vec::new());
+        return Ok(Some(Vec::new()));
     };
     let check = strict(
         checker.answers(&text, block, Py::Dict(Vec::new())),
         "a version's block Python checks another way",
     )?;
-    strict(
+    if !check.get("checked").is_some_and(Py::truthy) {
+        return Ok(None);
+    }
+    let fields = strict(
         fill::declared(&check),
         "a version's fields Python reads another way",
-    )
+    )?;
+    Ok(Some(
+        fields
+            .into_iter()
+            .map(|(id, declaration)| {
+                let kind = declaration.get("kind").cloned().unwrap_or(Py::None);
+                (id, kind)
+            })
+            .collect(),
+    ))
 }
 
 fn same_fields(a: &[(String, Py)], b: &[(String, Py)]) -> bool {
@@ -1337,13 +1370,14 @@ fn move_answers(
         take!(fill::inert(&mut scope(rec), &root));
         let (version, _) = take!(fill::current_version(&mut scope(rec), &root));
         let block = take!(set.block()).to_owned();
-        let current = take!(fill::fields_now(
-            &mut scope(rec),
-            checker,
-            &root,
-            &set.part(),
-            &block
-        ));
+        let Some(current) = fields_at_version(rec, checker, &version, &set.part(), &block)? else {
+            return Ok(refused_dict(dict([(
+                "error",
+                Py::str(
+                    "the fields could not be read here (the render engine is not installed), so nothing is moved",
+                ),
+            )])));
+        };
         let answers = take!(fill::members(&mut scope(rec), sid, fill::ANSWER));
         let refs: Vec<_> = answers.iter().collect();
         let heads = take!(fill::heads(&refs));
@@ -1355,7 +1389,7 @@ fn move_answers(
             })
             .map(|(_, xs)| xs[0])
             .collect();
-        let mut earlier: HashMap<String, Vec<(String, Py)>> = HashMap::new();
+        let mut earlier: HashMap<String, Option<Vec<(String, Py)>>> = HashMap::new();
         let mut plan = Vec::new();
         for answer in &old {
             let held_version = answer
@@ -1375,7 +1409,11 @@ fn move_answers(
                 .get("field")
                 .and_then(Py::as_str)
                 .ok_or(Stop::Forward("an answer naming no field"))?;
-            let was = earlier.get(&held_version).expect("inserted");
+            let was = earlier
+                .get(&held_version)
+                .expect("inserted")
+                .as_deref()
+                .unwrap_or(&[]);
             let matches = current
                 .iter()
                 .find(|(id, _)| id == field)
@@ -1387,7 +1425,9 @@ fn move_answers(
                 ("matches", Py::Bool(matches)),
             ]));
         }
-        let clean = earlier.values().all(|was| same_fields(was, &current))
+        let clean = earlier
+            .values()
+            .all(|was| was.as_deref().is_some_and(|was| same_fields(was, &current)))
             && plan
                 .iter()
                 .all(|p| p.get("matches") == Some(&Py::Bool(true)));
@@ -1583,13 +1623,18 @@ fn answer_inner(
             "checked",
             kept.get("checked").cloned().unwrap_or(Py::Bool(true)),
         ),
-        (
+    ]);
+    if kept.get("checked").is_some_and(Py::truthy) {
+        out.set(
             "problems",
             kept.get("problems")
                 .cloned()
                 .unwrap_or(Py::List(Vec::new())),
-        ),
-    ]);
+        );
+    } else {
+        out.set("says", Py::str(fill::NOT_CHECKED_HERE));
+        out.set("why_not", kept.get("why_not").cloned().unwrap_or(Py::None));
+    }
     if let Some((_, xs)) = heads.iter().find(|(name, _)| name == field)
         && xs.len() > 1
     {
@@ -1734,7 +1779,7 @@ fn interpretation_reply(
                 &set.part(),
                 take!(set.block())
             ));
-            let (stale, why) = take!(fill::out_of_date(&interpretation.body, Some(&fields)));
+            let (stale, why) = take!(fill::out_of_date(&interpretation.body, fields.as_deref()));
             if stale == Py::Bool(true) {
                 return Ok(refused_dict(dict([
                     (
@@ -1878,7 +1923,10 @@ fn interpretation_reply(
                         )])));
                     }
                     let id = spec.get("id").and_then(Json::as_str).expect("validated");
-                    if fields.iter().any(|(held, _)| held == id) {
+                    if fields
+                        .as_ref()
+                        .is_some_and(|fields| fields.iter().any(|(held, _)| held == id))
+                    {
                         return Ok(refused_dict(dict([
                             (
                                 "error",

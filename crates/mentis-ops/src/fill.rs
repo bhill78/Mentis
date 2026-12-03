@@ -610,6 +610,13 @@ pub fn refuse_unsaveable(check: &Py, block: &str) -> Got<()> {
 
 /// `_recorded_check(check, field)`: the field's own problems, as an answer keeps them.
 pub fn recorded_check(check: &Py, field: &str) -> Got<Py> {
+    if !check.get("checked").is_some_and(Py::truthy) {
+        return Ok(dict([
+            ("checked", Py::Bool(false)),
+            ("says", Py::str(NOT_CHECKED_HERE)),
+            ("why_not", check.get("why_not").cloned().unwrap_or(Py::None)),
+        ]));
+    }
     let Some(problems) = check.get("problems").and_then(Py::as_list) else {
         return unowned("a fill check without its problems");
     };
@@ -858,9 +865,12 @@ pub fn fields_now(
     root: &str,
     part: &Py,
     block: &str,
-) -> Got<Vec<(String, Py)>> {
+) -> Got<Option<Vec<(String, Py)>>> {
     let (check, _) = block_check(scope, checker, root, part, block, Py::Dict(Vec::new()))?;
-    declared(&check)
+    if !check.get("checked").is_some_and(Py::truthy) {
+        return Ok(None);
+    }
+    declared(&check).map(Some)
 }
 
 /// `replies_in`: each interpretation's first reply.
@@ -1252,13 +1262,7 @@ pub fn accounting(scope: &mut dyn ReadScope, checker: Checker<'_>, sid: &str) ->
     let set = read_set(scope, sid)?;
     let now = match deletion_of(scope, &set.root)? {
         Some(_) => None,
-        None => Some(fields_now(
-            scope,
-            checker,
-            &set.root,
-            &set.part(),
-            set.block()?,
-        )?),
+        None => fields_now(scope, checker, &set.root, &set.part(), set.block()?)?,
     };
     let all = all_members(scope, sid)?;
     let names = Names::of(scope, all.iter().map(|m| m.by.as_deref()))?;

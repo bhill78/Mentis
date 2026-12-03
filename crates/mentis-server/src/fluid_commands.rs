@@ -192,6 +192,8 @@ pub struct Done {
     pub body: Py,
     /// The requests recorded now, each to be handed to dispatch once with what the door says of it.
     pub dispatch: Vec<(String, CallerSaid)>,
+    /// Completed expectations whose held completion claims are reconciled after this transaction.
+    pub reconcile: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -269,6 +271,7 @@ pub(crate) fn done(body: Py) -> Decision {
         status: 200,
         body,
         dispatch: Vec::new(),
+        reconcile: Vec::new(),
     })
 }
 
@@ -977,6 +980,7 @@ fn file_topics(
             ("post", Py::str(tid)),
         ]),
         dispatch: Vec::new(),
+        reconcile: Vec::new(),
     }))
 }
 
@@ -1027,6 +1031,7 @@ fn unfile_topic(
             ("post", Py::str(tid)),
         ]),
         dispatch: Vec::new(),
+        reconcile: Vec::new(),
     }))
 }
 
@@ -1097,6 +1102,7 @@ fn move_topic(rec: &mut Rec<'_, '_>, world: &mut World<'_>, tid: &str, body: &Js
             ("post", Py::str(tid)),
         ]),
         dispatch: Vec::new(),
+        reconcile: Vec::new(),
     }))
 }
 
@@ -1522,6 +1528,7 @@ fn address_post(
                     status: 200,
                     body: replayed,
                     dispatch: Vec::new(),
+                    reconcile: Vec::new(),
                 }));
             }
             Some(Err(refusal)) => return Ok(refused_dict(refusal)),
@@ -1671,6 +1678,7 @@ fn address_post(
         status: 200,
         body: out,
         dispatch,
+        reconcile: Vec::new(),
     }))
 }
 

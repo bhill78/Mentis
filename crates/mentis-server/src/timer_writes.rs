@@ -6,11 +6,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use mentis_ops::timers::Zone;
 use mentis_ops::window::Window;
 use mentis_record::pyjson::{self, Py, dict};
-use mentis_record::write::opkeys;
 use mentis_record::write::{Txn, WriteError, Writer};
 use serde_json::Value as Json;
 
-use crate::artifacts::{R, Rec, Stop};
+use crate::artifacts::{InTxn, R, Rec, Stop};
 use crate::fluid_commands;
 use crate::leases::Answer;
 use crate::turns::{World, owner};
@@ -65,42 +64,6 @@ fn ids(body: &Json) -> Result<Vec<String>, Decision> {
     }
 }
 
-fn record_keyed_outcome(
-    rec: &mut Rec<'_, '_>,
-    world: &mut World<'_>,
-    actor: &str,
-    op: &str,
-    request: &Py,
-    result: &Py,
-) -> R<String> {
-    let about = match result {
-        Py::Dict(items) => items
-            .iter()
-            .filter(|(_, value)| value.as_str().is_some_and(|id| id.starts_with("ent-")))
-            .map(|(_, value)| value.clone())
-            .take(8)
-            .collect(),
-        _ => Vec::new(),
-    };
-    crate::turns::act(
-        rec,
-        world,
-        actor,
-        "operation-keyed",
-        None,
-        None,
-        None,
-        Py::None,
-        None,
-        about,
-        dict([
-            ("op", Py::str(op)),
-            ("digest", Py::str(opkeys::digest(request))),
-            ("result", result.clone()),
-        ]),
-    )
-}
-
 fn decide(
     rec: &mut Rec<'_, '_>,
     world: &mut World<'_>,
@@ -148,9 +111,19 @@ fn decide(
             false,
         ));
     };
+    let rooted = {
+        let mut scope = InTxn {
+            tx: &mut rec.tx,
+            n: 0,
+        };
+        match mentis_ops::fill::post_root(&mut scope, post) {
+            Ok(root) => root,
+            Err(_) => return Err(Stop::Forward("a timer post root Python has to read")),
+        }
+    };
     let request = dict([
         ("route", Py::str("timer-mark")),
-        ("post", Py::str(post)),
+        ("post", Py::str(&rooted)),
         ("part", part.clone()),
         ("block", Py::str(block)),
         ("action", action.clone()),
@@ -208,7 +181,16 @@ fn decide(
         .and_then(Json::as_str)
         .filter(|op| !op.trim().is_empty())
     {
-        record_keyed_outcome(rec, world, &by, op, &request, &base)?;
+        crate::anchors::record_keyed_outcome_at(
+            rec,
+            world.now,
+            world.new_id,
+            &by,
+            op,
+            &request,
+            &base,
+            None,
+        )?;
     }
     let state = crate::fills::owner_timer_state(rec, world, post, block, &by, &part, &zone, &path)?;
     let mut result = base;

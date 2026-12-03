@@ -1608,7 +1608,10 @@ fn proposal(
                 &part,
                 &block
             ));
-            if now.iter().any(|(f, _)| *f == id) {
+            if now
+                .as_ref()
+                .is_some_and(|fields| fields.iter().any(|(f, _)| *f == id))
+            {
                 return Ok(Err(plain_refusal("the form already has a field with that id".into())));
             }
             Ok(Ok((
