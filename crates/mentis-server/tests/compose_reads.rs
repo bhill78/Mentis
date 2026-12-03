@@ -15,7 +15,7 @@ use std::sync::atomic::AtomicBool;
 
 use mentis_ops::window::Window;
 use mentis_record::{Brain, BrainOpener, RecordReader};
-use mentis_server::front::snapshot::Snapshots;
+use mentis_server::front::{brain as bound, snapshot::Snapshots};
 use mentis_server::handlers::{self, Ask, Context, Reply};
 use mentis_server::mars::runs::Runs;
 use serde_json::{Value, json};
@@ -36,7 +36,9 @@ fn python(args: &[&str]) -> Vec<u8> {
 
 fn context(brain: &Path) -> Context {
     let record: Arc<dyn RecordReader> = Arc::new(Brain::open(brain).unwrap());
+    let brain_key = bound::key(brain, record.as_ref());
     Context {
+        brain_key,
         dist: brain.with_file_name("no-dist"),
         brain: brain.to_path_buf(),
         record,
@@ -196,7 +198,7 @@ fn a_launch_reference_reads_as_python_reads_it() {
                 );
                 answered += 1;
             }
-            Reply::NotOwned | Reply::Unavailable | Reply::Busy => {
+            Reply::NotOwned | Reply::Unavailable | Reply::Busy | Reply::Download { .. } => {
                 panic!("{query}: not answered; Python says {theirs}")
             }
         }
