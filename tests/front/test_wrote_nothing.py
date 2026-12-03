@@ -99,6 +99,13 @@ FILE_DOORS = {
         2, "exchange export reads digest-validated held blobs under the Brain's "
            "`artifacts/sha256/<2>/<digest>` and writes one newly reserved ZIP in the system "
            "temporary directory for bounded response streaming; neither path can name the database"),
+    "mentis-server/src/front/connection.rs": (
+        2, "the export handler's newly reserved system-temporary ZIP is opened read-only for "
+           "bounded socket streaming and removed after the response or a failed send; it is never "
+           "a caller path or inside the Brain"),
+    "mentis-server/build.rs": (
+        5, "build-time only: the checkout's `.git` indirection, HEAD, loose ref and packed refs "
+           "are read to embed the exact build commit; build scripts cannot receive a Brain path"),
     "mentis-server/src/bin/mentis-launch.rs": (
         19, "`launch.json`, its temporary, `launch.starting.json` and the logs, all in `--run-dir`; "
             "`/dev/urandom` and `/proc/<pid>/stat`; the `extern` block of Win32 process calls; and "

@@ -341,7 +341,7 @@ fn is_node(e: &Entry) -> bool {
 }
 
 struct Closure<'a> {
-    db: Db<'a>,
+    records: Db<'a>,
     sup: String,
     establishes: String,
     never: BTreeSet<String>,
@@ -365,7 +365,7 @@ impl<'a> Closure<'a> {
         .into_iter()
         .collect();
         Ok(Self {
-            db,
+            records: db,
             sup,
             establishes,
             never,
@@ -398,8 +398,8 @@ impl<'a> Closure<'a> {
         let mut frontier: BTreeSet<String> = self.rows.keys().cloned().collect();
         while !frontier.is_empty() {
             let rel = [self.sup.as_str()];
-            let mut found = self.db.links(Some(&rel), Some(&frontier), None)?;
-            found.extend(self.db.links(Some(&rel), None, Some(&frontier))?);
+            let mut found = self.records.links(Some(&rel), Some(&frontier), None)?;
+            found.extend(self.records.links(Some(&rel), None, Some(&frontier))?);
             let mut ends = BTreeSet::new();
             for l in &found {
                 if !self.rows.contains_key(&l.id) {
@@ -414,7 +414,7 @@ impl<'a> Closure<'a> {
             for k in self.rows.keys() {
                 ends.remove(k);
             }
-            let got = self.db.entries(&ends)?;
+            let got = self.records.entries(&ends)?;
             let before: BTreeSet<String> = self.rows.keys().cloned().collect();
             let mut fresh = Vec::new();
             for l in found {
@@ -466,9 +466,9 @@ impl<'a> Closure<'a> {
         to: &BTreeSet<String>,
         kinds: &[&str],
     ) -> Result<Vec<Entry>, RecordError> {
-        let links = self.db.links(Some(&[relation]), Some(to), None)?;
+        let links = self.records.links(Some(&[relation]), Some(to), None)?;
         let got = self
-            .db
+            .records
             .entries(links.iter().filter_map(|l| l.link_from.as_ref()))?;
         let mut pulled = Vec::new();
         for l in links {
@@ -496,7 +496,7 @@ impl<'a> Closure<'a> {
                 .map(|n| n.id)
                 .collect()
         });
-        for l in self.db.links(relations, None, Some(&ids))? {
+        for l in self.records.links(relations, None, Some(&ids))? {
             if l.link_relation
                 .as_ref()
                 .is_some_and(|r| self.never.contains(r) || r == &self.sup)
@@ -530,7 +530,7 @@ impl<'a> Closure<'a> {
         let mut rows = Vec::new();
         if !conversations.is_empty() {
             rows.extend(
-                self.db
+                self.records
                     .acts_json(ACT_CONVERSATIONS, &conversations)?
                     .into_iter()
                     .filter(|a| CONVERSATION_ACTS.contains(&a.act.as_str())),
@@ -538,7 +538,7 @@ impl<'a> Closure<'a> {
         }
         if !turns.is_empty() {
             rows.extend(
-                self.db
+                self.records
                     .acts_json(ACT_TURNS, &turns)?
                     .into_iter()
                     .filter(|a| {
@@ -549,7 +549,7 @@ impl<'a> Closure<'a> {
         }
         if pending && !conversations.is_empty() {
             rows.extend(
-                self.db
+                self.records
                     .acts_json(ACT_CONVERSATIONS, &conversations)?
                     .into_iter()
                     .filter(|a| a.act == DECISION_FORM && a.turn.is_none()),
@@ -562,7 +562,7 @@ impl<'a> Closure<'a> {
             .collect();
         if !attached.is_empty() {
             rows.extend(
-                self.db
+                self.records
                     .acts_json(ACT_IDS, &attached)?
                     .into_iter()
                     .filter(|a| a.act == DECISION_FORM),
@@ -575,7 +575,7 @@ impl<'a> Closure<'a> {
             .collect();
         if !forms.is_empty() {
             rows.extend(
-                self.db
+                self.records
                     .acts_named(EXPECTATION_RECORDED)?
                     .into_iter()
                     .filter(|a| {
@@ -593,7 +593,7 @@ impl<'a> Closure<'a> {
             .collect();
         if !qids.is_empty() {
             rows.extend(
-                self.db
+                self.records
                     .acts_json(ACT_CAUSED, &qids)?
                     .into_iter()
                     .filter(|a| [DECISION_ANSWERED, EXPECTATION_MET].contains(&a.act.as_str())),
@@ -620,7 +620,7 @@ impl<'a> Closure<'a> {
                 named.extend(about(a).iter().filter_map(Value::as_str).map(str::to_owned));
             }
         }
-        let got = self.db.entries(&named)?;
+        let got = self.records.entries(&named)?;
         self.add(
             got.into_values()
                 .filter(|e| is_node(e) && e.def_name.as_deref() == Some(PARTICIPANT)),
@@ -636,7 +636,7 @@ impl<'a> Closure<'a> {
         if people.is_empty() {
             return Ok(());
         }
-        for a in self.db.acts_named(PARTICIPANT_RENAMED)? {
+        for a in self.records.acts_named(PARTICIPANT_RENAMED)? {
             if detail(&a)
                 .get("participant")
                 .and_then(Value::as_str)
@@ -667,14 +667,14 @@ impl<'a> Closure<'a> {
             .difference(&self.rows.keys().cloned().collect())
             .cloned()
             .collect();
-        let got = self.db.entries(&wanted)?;
+        let got = self.records.entries(&wanted)?;
         let adms: Vec<Entry> = got
             .into_values()
             .filter(|e| e.family == ADMISSION)
             .collect();
         let aids = adms.iter().map(|e| e.id.clone()).collect();
         let purged: BTreeSet<String> = self
-            .db
+            .records
             .links(Some(&[PURGED]), Some(&aids), None)?
             .into_iter()
             .filter_map(|e| e.link_to)
@@ -727,7 +727,7 @@ impl<'a> Closure<'a> {
 }
 
 fn root(cl: &mut Closure<'_>, id: &str, kind: &str, flag: &str) -> Result<Entry, String> {
-    let got = cl.db.entries([id]).map_err(|e| e.to_string())?;
+    let got = cl.records.entries([id]).map_err(|e| e.to_string())?;
     let Some(e) = got.get(id).cloned() else {
         return Err(format!("{id} is not in this Brain"));
     };
@@ -739,7 +739,7 @@ fn root(cl: &mut Closure<'_>, id: &str, kind: &str, flag: &str) -> Result<Entry,
     }
     let from = [id.to_owned()].into_iter().collect();
     if !cl
-        .db
+        .records
         .links(Some(&[cl.sup.as_str()]), None, Some(&from))
         .map_err(|e| e.to_string())?
         .is_empty()
@@ -791,7 +791,7 @@ fn turn_closure<'a>(mut cl: Closure<'a>, id: &str) -> Result<Closure<'a>, String
         .map(|n| n.id)
         .collect();
     let homes = cl
-        .db
+        .records
         .links(
             Some(&[IN_CONVERSATION]),
             None,
@@ -799,7 +799,7 @@ fn turn_closure<'a>(mut cl: Closure<'a>, id: &str) -> Result<Closure<'a>, String
         )
         .map_err(|e| e.to_string())?;
     let convs = cl
-        .db
+        .records
         .entries(homes.iter().filter_map(|h| h.link_to.as_ref()))
         .map_err(|e| e.to_string())?;
     for h in homes {
@@ -809,11 +809,11 @@ fn turn_closure<'a>(mut cl: Closure<'a>, id: &str) -> Result<Closure<'a>, String
         }
     }
     let filings = cl
-        .db
+        .records
         .links(Some(&[ABOUT_TOPIC]), None, Some(&turns))
         .map_err(|e| e.to_string())?;
     let topics: BTreeMap<String, Entry> = cl
-        .db
+        .records
         .entries(filings.iter().filter_map(|f| f.link_to.as_ref()))
         .map_err(|e| e.to_string())?
         .into_iter()
@@ -823,7 +823,7 @@ fn turn_closure<'a>(mut cl: Closure<'a>, id: &str) -> Result<Closure<'a>, String
     let topic_ids = topics.keys().cloned().collect();
     let conv_ids = convs.keys().cloned().collect::<BTreeSet<_>>();
     for t in cl
-        .db
+        .records
         .links(Some(&[TOPIC_OF]), None, Some(&topic_ids))
         .map_err(|e| e.to_string())?
     {
@@ -915,7 +915,7 @@ impl Closure<'_> {
             .collect();
         let mut out = Vec::new();
         for (name, version) in named {
-            let rows = self.db.definitions(&name).map_err(|e| e.to_string())?;
+            let rows = self.records.definitions(&name).map_err(|e| e.to_string())?;
             let found = rows.into_iter().find(|e| e.def_version == Some(version));
             if found.is_none() && name == ADMISSION {
                 out.push(json!({"name":name,"version":version,"body":null,"body_sha256":null,"fixed":true}));
@@ -944,11 +944,11 @@ impl Closure<'_> {
             .map(|e| e.id.clone())
             .collect();
         let standing = self
-            .db
+            .records
             .links(Some(&[self.establishes.as_str()]), Some(&ids), None)
             .map_err(|e| e.to_string())?;
         let mut placed = self
-            .db
+            .records
             .links(Some(&[SCOPED_TO, CARRIES_INTAKE]), None, Some(&ids))
             .map_err(|e| e.to_string())?;
         let linked: BTreeSet<String> = standing
@@ -957,7 +957,7 @@ impl Closure<'_> {
             .map(|e| e.id.clone())
             .collect();
         let ended_links = self
-            .db
+            .records
             .links(Some(&[self.sup.as_str()]), Some(&linked), None)
             .map_err(|e| e.to_string())?;
         let mut ended: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -967,7 +967,7 @@ impl Closure<'_> {
             }
         }
         let supers = self
-            .db
+            .records
             .links(Some(&[self.sup.as_str()]), Some(&ids), None)
             .map_err(|e| e.to_string())?;
         let mut superseded: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -1016,13 +1016,13 @@ impl Closure<'_> {
             .filter(|x| !x.is_empty() && !self.rows.contains_key(*x) && !self.acts.contains_key(*x))
             .cloned()
             .collect();
-        let entries = self.db.entries(&wanted).map_err(|e| e.to_string())?;
+        let entries = self.records.entries(&wanted).map_err(|e| e.to_string())?;
         let rest: BTreeSet<String> = wanted
             .difference(&entries.keys().cloned().collect())
             .cloned()
             .collect();
         let acts = self
-            .db
+            .records
             .acts_json(ACT_IDS, &rest)
             .map_err(|e| e.to_string())?
             .into_iter()
@@ -1242,8 +1242,8 @@ fn material(context: &Context, id: &str, kind: &str) -> Result<Built, String> {
     let stubs = cl.stubs_json(&fork)?;
     let entry_ids = raw_entries.iter().map(|e| e.id.clone()).collect();
     let act_ids = raw_acts.iter().map(|a| a.id.clone()).collect();
-    let erasures = erasures(cl.db.scope, &entry_ids, &act_ids)?;
-    let heads = json!({"entry":head(cl.db.scope,ENTRY_HEAD)?,"operational":head(cl.db.scope,OP_HEAD)?,"delivery":head(cl.db.scope,DELIVERY_HEAD)?});
+    let erasures = erasures(cl.records.scope, &entry_ids, &act_ids)?;
+    let heads = json!({"entry":head(cl.records.scope,ENTRY_HEAD)?,"operational":head(cl.records.scope,OP_HEAD)?,"delivery":head(cl.records.scope,DELIVERY_HEAD)?});
     let carried_blobs = cl.blobs.clone();
     let mut purged = cl.purged.clone();
     purged.sort();
