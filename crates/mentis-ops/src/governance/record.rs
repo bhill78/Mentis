@@ -5,15 +5,22 @@ use mentis_record::{Flow, Param, ReadScope};
 use crate::pyjson::{Py, dict, loads};
 use crate::window::collections::PyRow;
 use crate::window::reads::text;
-use crate::{Budget, OpError, ReadAnswer, ReadOp, ReadRequest};
+use crate::{Budget, OpError, ReadAnswer, ReadOp, ReadRequest, act_columns};
 
 use super::answer;
 use super::records::{Entry, Records};
 
 const DEFINITION: &str = "SELECT body FROM entry WHERE family='definition' AND def_name=?1 \
     AND def_version=?2 ORDER BY seq LIMIT 1";
+const CURRENT_DEFINITION: &str = "SELECT body FROM entry WHERE family='definition' AND def_name=?1 \
+    ORDER BY def_version DESC, seq DESC LIMIT 1";
+const WHO_ACTS: &str = concat!(
+    "SELECT ",
+    act_columns!(),
+    " FROM operational WHERE actor=?1 ORDER BY seq DESC LIMIT 60"
+);
 
-pub const STATEMENTS: &[&str] = &[DEFINITION];
+pub const STATEMENTS: &[&str] = &[DEFINITION, CURRENT_DEFINITION, WHO_ACTS];
 
 #[derive(Clone, Debug, Default)]
 pub struct ProvenanceArgs {
@@ -22,6 +29,26 @@ pub struct ProvenanceArgs {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Provenance;
+
+#[derive(Clone, Debug, Default)]
+pub struct NeighborhoodArgs {
+    pub entry: Option<String>,
+    pub closure: bool,
+    pub bound: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Neighborhood;
+
+#[derive(Clone)]
+pub struct WhoArgs {
+    pub participant: String,
+    pub window: std::sync::Arc<crate::window::Window>,
+    pub working: Option<crate::working::WorkingArgs>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Who;
 
 impl ReadOp for Provenance {
     type Args = ProvenanceArgs;
@@ -38,6 +65,50 @@ impl ReadOp for Provenance {
         let as_of = scope.position();
         let mut rec = Records::new(scope);
         let value = provenance(&mut rec, request.args.entry.as_deref())?;
+        Ok(answer(as_of, value))
+    }
+}
+
+impl ReadOp for Neighborhood {
+    type Args = NeighborhoodArgs;
+    type Row = PyRow;
+
+    const NAME: &'static str = "record-neighborhood";
+    const BUDGET: Budget = Budget { statements: 10_000 };
+
+    fn read(
+        &self,
+        scope: &mut dyn ReadScope,
+        request: &ReadRequest<NeighborhoodArgs>,
+    ) -> Result<ReadAnswer<PyRow>, OpError> {
+        let as_of = scope.position();
+        let mut rec = Records::new(scope);
+        let entry = request.args.entry.as_deref();
+        let value = if request.args.closure {
+            closure(&mut rec, entry, request.args.bound)?
+        } else {
+            neighborhood(&mut rec, entry, request.args.bound)?
+        };
+        Ok(answer(as_of, value))
+    }
+}
+
+impl ReadOp for Who {
+    type Args = WhoArgs;
+    type Row = PyRow;
+
+    const NAME: &'static str = "record-who";
+    const BUDGET: Budget = Budget {
+        statements: u32::MAX,
+    };
+
+    fn read(
+        &self,
+        scope: &mut dyn ReadScope,
+        request: &ReadRequest<WhoArgs>,
+    ) -> Result<ReadAnswer<PyRow>, OpError> {
+        let as_of = scope.position();
+        let value = who(scope, &request.args)?;
         Ok(answer(as_of, value))
     }
 }
@@ -85,11 +156,14 @@ pub(crate) fn describe(rec: &mut Records<'_>, id: &str) -> Result<Py, OpError> {
         names.sort();
         names.into_iter().map(Py::Str).collect()
     };
-    let summary = fields.iter().find_map(|field| {
-        let name = field.as_str()?;
-        let value = body.get(name)?.as_str()?;
-        (!value.trim().is_empty()).then(|| Py::str(value))
-    }).unwrap_or(Py::None);
+    let summary = fields
+        .iter()
+        .find_map(|field| {
+            let name = field.as_str()?;
+            let value = body.get(name)?.as_str()?;
+            (!value.trim().is_empty()).then(|| Py::str(value))
+        })
+        .unwrap_or(Py::None);
     let meaning = properties
         .iter()
         .find(|(key, _)| key == "meaning")
@@ -125,7 +199,10 @@ pub(crate) fn provenance(rec: &mut Records<'_>, id: Option<&str>) -> Result<Py, 
             ("entry", shown_id),
             ("product", product),
             ("produced_by", Py::List(Vec::new())),
-            ("why_not", Py::str("no act claims to have produced this, so nothing here says anything did")),
+            (
+                "why_not",
+                Py::str("no act claims to have produced this, so nothing here says anything did"),
+            ),
         ]));
     }
     let mut rows = Vec::with_capacity(made_by.len());
@@ -146,7 +223,10 @@ pub(crate) fn provenance(rec: &mut Records<'_>, id: Option<&str>) -> Result<Py, 
         }
         let turn = act.turn.clone().or_else(|| {
             chain.iter().find_map(|cause| {
-                rec.act(cause).ok().flatten().and_then(|held| held.act.turn.clone())
+                rec.act(cause)
+                    .ok()
+                    .flatten()
+                    .and_then(|held| held.act.turn.clone())
             })
         });
         chain.reverse();
@@ -167,7 +247,10 @@ pub(crate) fn provenance(rec: &mut Records<'_>, id: Option<&str>) -> Result<Py, 
             ("conversation", Py::opt_str(act.conversation.as_deref())),
             ("turn", turn.map_or(Py::None, Py::Str)),
             ("turn_number", turn_number),
-            ("caused_by", Py::List(chain.into_iter().map(Py::Str).collect())),
+            (
+                "caused_by",
+                Py::List(chain.into_iter().map(Py::Str).collect()),
+            ),
         ]));
     }
     Ok(dict([
@@ -175,4 +258,389 @@ pub(crate) fn provenance(rec: &mut Records<'_>, id: Option<&str>) -> Result<Py, 
         ("product", product),
         ("produced_by", Py::List(rows)),
     ]))
+}
+
+fn current_inverse(rec: &mut Records<'_>, relation: Option<&str>) -> Result<Py, OpError> {
+    let Some(relation) = relation.filter(|value| !value.is_empty()) else {
+        return Ok(Py::None);
+    };
+    let mut inverse = Py::None;
+    rec.scope
+        .query(CURRENT_DEFINITION, &[Param::Text(relation)], &mut |row| {
+            if let Some(body) = text(row, 0)?.as_deref().and_then(loads) {
+                inverse = body.get("inverse").cloned().unwrap_or(Py::None);
+            }
+            Ok(Flow::Stop)
+        })?;
+    Ok(inverse)
+}
+
+fn edge(rec: &mut Records<'_>, link: &Entry, direction: &str, other: &str) -> Result<Py, OpError> {
+    let mut meaning = Py::None;
+    if let (Some(relation), Some(version)) = (link.kind.as_deref(), link.version) {
+        rec.scope.query(
+            DEFINITION,
+            &[Param::Text(relation), Param::Integer(version)],
+            &mut |row| {
+                if let Some(body) = text(row, 0)?.as_deref().and_then(loads) {
+                    meaning = body.get("meaning").cloned().unwrap_or(Py::None);
+                }
+                Ok(Flow::Stop)
+            },
+        )?;
+    }
+    let reason = link.field("reason")?;
+    let inverse = current_inverse(rec, link.kind.as_deref())?;
+    Ok(dict([
+        ("link", Py::str(&link.id)),
+        (
+            "relation",
+            Py::opt_str(link.kind.as_deref().or(link.relation.as_deref())),
+        ),
+        ("inverse", inverse),
+        ("meaning", meaning),
+        ("direction", Py::str(direction)),
+        ("reason", reason),
+        ("asserted_by", Py::opt_str(link.attributed_to.as_deref())),
+        ("at", link.at.clone()),
+        ("other", Py::str(other)),
+        ("relation_version", link.version.map_or(Py::None, Py::int)),
+    ]))
+}
+
+fn unreadable(id: &str) -> Py {
+    dict([
+        ("entry", Py::str(id)),
+        ("kind", Py::None),
+        ("family", Py::None),
+        ("summary", Py::None),
+        ("meaning", Py::None),
+        ("fields", Py::List(Vec::new())),
+        ("body", Py::Dict(Vec::new())),
+        ("unreadable", Py::Bool(true)),
+    ])
+}
+
+fn neighborhood(rec: &mut Records<'_>, id: Option<&str>, limit: usize) -> Result<Py, OpError> {
+    let id = id.unwrap_or_default();
+    let focus = describe(rec, id)?;
+    if focus == Py::None {
+        return Ok(dict([
+            ("entry", Py::str(id)),
+            ("focus", Py::None),
+            ("semantic", Py::List(Vec::new())),
+            ("produced_by", Py::List(Vec::new())),
+            ("produced", Py::List(Vec::new())),
+            ("neighbours", Py::Dict(Vec::new())),
+            ("omitted", Py::int(0)),
+            ("why_not", Py::str("this brain cannot read that entry")),
+        ]));
+    }
+    let incoming = rec.links_to(id)?;
+    let outgoing = rec.links_from(id)?;
+    let total = incoming.len() + outgoing.len();
+    let mut semantic = Vec::new();
+    let mut made_by = Vec::new();
+    let mut made = Vec::new();
+    let mut omitted = 0usize;
+    for (links, direction) in [(incoming, "in"), (outgoing, "out")] {
+        for link in links.iter() {
+            if link.source() == link.target() {
+                continue;
+            }
+            let other = if direction == "in" {
+                link.source()
+            } else {
+                link.target()
+            };
+            let row = edge(rec, link, direction, other)?;
+            if link.relation.as_deref() == Some("produced") {
+                if direction == "in" {
+                    made_by.push(row);
+                } else {
+                    made.push(row);
+                }
+            } else if semantic.len() >= limit {
+                omitted += 1;
+            } else {
+                semantic.push(row);
+            }
+        }
+    }
+    let mut wanted: Vec<String> = semantic
+        .iter()
+        .filter_map(|row| {
+            row.get("other")
+                .and_then(Py::as_str)
+                .filter(|id| id.starts_with("ent-"))
+                .map(str::to_owned)
+        })
+        .collect();
+    wanted.sort();
+    wanted.dedup();
+    let mut neighbours = Vec::new();
+    for other in wanted {
+        let seen = describe(rec, &other)?;
+        neighbours.push((
+            other.clone(),
+            if seen == Py::None {
+                unreadable(&other)
+            } else {
+                seen
+            },
+        ));
+    }
+    let semantic_count = semantic.len();
+    let provenance_count = made_by.len();
+    Ok(dict([
+        ("entry", Py::str(id)),
+        ("focus", focus),
+        ("semantic", Py::List(semantic)),
+        ("produced_by", Py::List(made_by)),
+        ("produced", Py::List(made)),
+        ("neighbours", Py::Dict(neighbours)),
+        ("omitted", Py::int(omitted as i64)),
+        (
+            "counts",
+            dict([
+                ("semantic", Py::int(semantic_count as i64)),
+                ("provenance", Py::int(provenance_count as i64)),
+                ("total_links", Py::int(total as i64)),
+            ]),
+        ),
+    ]))
+}
+
+fn with_distance(value: Py, distance: usize) -> Py {
+    match value {
+        Py::Dict(mut fields) => {
+            fields.push(("distance".to_owned(), Py::int(distance as i64)));
+            Py::Dict(fields)
+        }
+        other => other,
+    }
+}
+
+fn closure(rec: &mut Records<'_>, id: Option<&str>, cap: usize) -> Result<Py, OpError> {
+    use std::collections::HashSet;
+    let id = id.unwrap_or_default();
+    let focus = describe(rec, id)?;
+    if focus == Py::None {
+        return Ok(dict([
+            ("entry", Py::str(id)),
+            ("focus", Py::None),
+            ("nodes", Py::Dict(Vec::new())),
+            ("edges", Py::List(Vec::new())),
+            ("exhausted", Py::Bool(true)),
+            ("omitted", Py::int(0)),
+            ("why_not", Py::str("this brain cannot read that entry")),
+        ]));
+    }
+    let mut nodes = vec![(id.to_owned(), with_distance(focus.clone(), 0))];
+    let mut known: HashSet<String> = [id.to_owned()].into_iter().collect();
+    let mut seen_links = HashSet::new();
+    let mut frontier = vec![id.to_owned()];
+    let mut edges = Vec::new();
+    let mut distance = 0usize;
+    let mut omitted = 0usize;
+    while !frontier.is_empty() {
+        distance += 1;
+        let mut next = Vec::new();
+        for here in frontier {
+            let incoming = rec.links_to(&here)?;
+            let outgoing = rec.links_from(&here)?;
+            for (links, direction) in [(incoming, "in"), (outgoing, "out")] {
+                for link in links.iter() {
+                    if link.source() == link.target()
+                        || link.relation.as_deref() == Some("produced")
+                    {
+                        continue;
+                    }
+                    let other = if direction == "in" {
+                        link.source()
+                    } else {
+                        link.target()
+                    };
+                    if !other.starts_with("ent-") || !seen_links.insert(link.id.clone()) {
+                        continue;
+                    }
+                    let mut row = edge(rec, link, direction, other)?;
+                    if let Py::Dict(fields) = &mut row {
+                        fields.push(("from".to_owned(), Py::str(&here)));
+                    }
+                    edges.push(row);
+                    if known.contains(other) {
+                        continue;
+                    }
+                    if nodes.len() >= cap {
+                        omitted += 1;
+                        continue;
+                    }
+                    let seen = describe(rec, other)?;
+                    let shown = if seen == Py::None {
+                        unreadable(other)
+                    } else {
+                        seen
+                    };
+                    known.insert(other.to_owned());
+                    nodes.push((other.to_owned(), with_distance(shown, distance)));
+                    next.push(other.to_owned());
+                }
+            }
+        }
+        frontier = next;
+    }
+    let reach = nodes
+        .iter()
+        .filter_map(|(_, node)| match node.get("distance") {
+            Some(Py::Int(value)) => value.parse::<i64>().ok(),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
+    Ok(dict([
+        ("entry", Py::str(id)),
+        ("focus", focus),
+        ("nodes", Py::Dict(nodes)),
+        ("edges", Py::List(edges)),
+        ("exhausted", Py::Bool(omitted == 0)),
+        ("omitted", Py::int(omitted as i64)),
+        ("reach", Py::int(reach)),
+    ]))
+}
+
+fn who(scope: &mut dyn ReadScope, args: &WhoArgs) -> Result<Py, OpError> {
+    let id = args.participant.as_str();
+    let resolved = match crate::resolve::read_one(scope, id) {
+        Ok(row) => row,
+        Err(OpError::NotFound { .. }) => {
+            return Ok(dict([
+                ("ref", Py::str(id)),
+                ("known", Py::Bool(false)),
+                (
+                    "why_not",
+                    Py::str("this corpus holds no entry with that reference"),
+                ),
+            ]));
+        }
+        Err(error) => return Err(error),
+    };
+    let encoded = serde_json::to_string(&resolved)
+        .map_err(|_| crate::stored::python_says("a resolved name this cannot encode"))?;
+    let Py::Dict(base) = loads(&encoded)
+        .ok_or_else(|| crate::stored::python_says("a resolved name this cannot read"))?
+    else {
+        unreachable!("a resolved value is an object")
+    };
+    let mut out = Vec::with_capacity(base.len() + 10);
+    for (at, (key, value)) in base.into_iter().enumerate() {
+        out.push((key, value));
+        if at == 0 {
+            out.push(("known".to_owned(), Py::Bool(true)));
+        }
+    }
+
+    let mut runtimes = Vec::new();
+    let mut models = Vec::new();
+    scope.query(WHO_ACTS, &[Param::Text(id)], &mut |row| {
+        let execution = text(row, 6)?;
+        if execution.as_deref().is_none_or(str::is_empty) {
+            return Ok(Flow::Continue);
+        }
+        if let Some(runtime) = text(row, 7)?
+            && !runtime.is_empty()
+            && !runtimes.contains(&runtime)
+        {
+            runtimes.push(runtime);
+        }
+        if let Some(detail) = text(row, 11)?.as_deref().and_then(loads)
+            && let Some(model) = detail.get("observed_model").and_then(Py::as_str)
+            && !model.is_empty()
+            && !models.iter().any(|held| held == model)
+        {
+            models.push(model.to_owned());
+        }
+        Ok(Flow::Continue)
+    })?;
+
+    let mut open_runs = Vec::new();
+    if let Some(working) = &args.working
+        && let Ok(view) = crate::working::working(scope, working, 0)
+        && let Some(rows) = view.get("open").and_then(Py::as_list)
+    {
+        for row in rows {
+            if row.get("actor").and_then(Py::as_str) != Some(id) {
+                continue;
+            }
+            let mut shown = Vec::new();
+            for key in [
+                "run",
+                "instance",
+                "runtime",
+                "state",
+                "words",
+                "at",
+                "source",
+                "held_here",
+                "conversation",
+                "turn",
+            ] {
+                shown.push((key.to_owned(), row.get(key).cloned().unwrap_or(Py::None)));
+            }
+            open_runs.push(Py::Dict(shown));
+        }
+    }
+    let live = open_runs
+        .iter()
+        .filter_map(|row| {
+            row.get("held_here").filter(|value| value.truthy())?;
+            row.get("instance").cloned()
+        })
+        .collect();
+    out.push(("working_now".to_owned(), Py::List(live)));
+    out.push(("open_runs".to_owned(), Py::List(open_runs)));
+    out.push((
+        "runtimes_observed".to_owned(),
+        Py::List(runtimes.into_iter().map(Py::Str).collect()),
+    ));
+    out.push((
+        "models_observed".to_owned(),
+        Py::List(models.into_iter().map(Py::Str).collect()),
+    ));
+
+    let now = crate::lists::participants_now(scope)?;
+    let rows = now
+        .into_iter()
+        .filter_map(|(participant, body)| {
+            (participant == id).then(|| {
+                (
+                    participant,
+                    body.get("alias").cloned().unwrap_or(Py::None),
+                    body.get("about").cloned().unwrap_or(Py::None),
+                )
+            })
+        })
+        .collect::<Vec<_>>();
+    if !rows.is_empty() {
+        let profile = crate::lists::api_participants(scope, Some(&args.window), rows, 1)?;
+        if let Some(row) = profile
+            .get("participants")
+            .and_then(Py::as_list)
+            .and_then(|rows| rows.first())
+        {
+            for key in [
+                "avatar",
+                "runtime",
+                "default_runtime",
+                "runtime_mode",
+                "runtime_declaration",
+                "designated_persona",
+            ] {
+                if let Some(value) = row.get(key) {
+                    out.push((key.to_owned(), value.clone()));
+                }
+            }
+        }
+    }
+    Ok(Py::Dict(out))
 }

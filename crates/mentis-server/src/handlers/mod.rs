@@ -151,6 +151,8 @@ pub const ROUTES: &[Route] = &[
     governance::SUMMARY_COMPAT,
     record::KINDS,
     record::PROVENANCE,
+    record::NEIGHBORHOOD,
+    record::WHO,
     brain::ROUTE,
 ];
 
