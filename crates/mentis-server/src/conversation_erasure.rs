@@ -717,7 +717,6 @@ fn delete_now(
     flight: &mut Flight,
     now: f64,
     clock: &Clock,
-    deletion_id: &str,
     undo: &mut LedgerUndo,
 ) -> Result<Result<Committed, Inside>, WriteError> {
     let t0 = Instant::now();
@@ -818,6 +817,10 @@ fn delete_now(
         }
         purged.push(aid);
     }
+    // the deletion act's own id (`uuid4`), drawn after the purge records' as Python draws it
+    let deletion_id = new_id("opr");
+    let deletion_id = deletion_id.as_str();
+    undo.sidecar = mentis_record::erase_set_dir(root).join(format!("{deletion_id}.json"));
     // rows already erased are not erased twice
     let mut targets: Vec<(Table, String)> = Vec::new();
     for (t, r) in inv.targets() {
@@ -1034,7 +1037,6 @@ pub fn delete_command(
             Err(why) => return Ok((Outcome::Unowned(why), false)),
         };
         let now = (clock.now)();
-        let deletion_id = clock.id("opr");
         let (job_root, job_cid, job_by, job_token, corpus_id, job_clock) = (
             root.to_path_buf(),
             job_cid.clone(),
@@ -1046,7 +1048,7 @@ pub fn delete_command(
         let mut undo = LedgerUndo {
             root: root.to_path_buf(),
             previous: None,
-            sidecar: mentis_record::erase_set_dir(root).join(format!("{deletion_id}.json")),
+            sidecar: PathBuf::new(),
             armed: false,
         };
         let undo_cell = std::sync::Arc::new(std::sync::Mutex::new(None::<LedgerUndo>));
@@ -1056,7 +1058,7 @@ pub fn delete_command(
         let ran = writer.run(move |tx| {
             let got = delete_now(
                 tx, &job_root, &corpus_id, &job_cid, &job_by, &job_token, &mut flight, now,
-                &job_clock, &deletion_id, &mut undo,
+                &job_clock, &mut undo,
             );
             *undo_back.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(undo);
             match got {

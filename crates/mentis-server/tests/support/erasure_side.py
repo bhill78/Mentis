@@ -2,7 +2,7 @@
 
     python erasure_side.py seed <brain dir>
     python erasure_side.py read <brain dir> <fluid path after /fluid/api/>
-    python erasure_side.py command <brain dir> <delete|cleanup> <cid> <body json> <ids json> <at>
+    python erasure_side.py command <brain dir> <delete|cleanup> <cid> <body json> <first id hex> <at>
     python erasure_side.py trash <brain dir> <cid> <by>
     python erasure_side.py rows <brain dir>
 
@@ -137,18 +137,26 @@ def read(root, path):
     print(json.dumps({"status": status, "body": json.dumps(body)}))
 
 
-def _pin(ids, at):
-    ids = list(ids)
-    seam._new_id = lambda prefix: ids.pop(0)  # noqa: E731
+def _pin(first, at):
+    """Ids `<prefix>-<12 hex>` counted up from `first`, the deletion act's `uuid4` among them,
+    and the clock stopped at `at`: as the native side is given them."""
+    n = [int(first, 16)]
+
+    def hexed():
+        got = f"{n[0]:012x}"
+        n[0] += 1
+        return got
+    seam._new_id = lambda prefix: f"{prefix}-{hexed()}"  # noqa: E731
+    ER.uuid = SimpleNamespace(uuid4=lambda: SimpleNamespace(hex=hexed()))
     seam._now = lambda: at  # noqa: E731
     time.time = lambda: at  # noqa: E731
 
 
-def command(root, verb, cid, body, ids, at):
+def command(root, verb, cid, body, first, at):
     from mentis.fluid import commands
     corpus, cv = _world(root)
     st = SimpleNamespace(corpus=corpus, cv=cv, agents=None)
-    _pin(json.loads(ids), float(at))
+    _pin(first, float(at))
     ER._cleanup_soon = lambda cv, cid, by: (ER.cleanup(cv, cid, by=by),  # noqa: E731
                                             ER.retry_pending(cv, by=by, besides={cid}))
     fn = commands.delete_conversation if verb == "delete" else commands.cleanup_conversation

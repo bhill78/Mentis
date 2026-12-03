@@ -8,8 +8,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use mentis_ops::erasure;
+use mentis_record::write::{Writer, WriterConfig};
 use mentis_record::{Brain, BrainOpener, ReadClass, RecordReader};
-use serde_json::Value;
+use mentis_server::conversation_erasure::{self as native, Clock, Flight, Outcome, WorkCheck};
+use serde_json::{Value, json};
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
@@ -154,7 +156,6 @@ fn an_index_built_under_other_rules_is_refused_as_python_refuses_it() {
     same_reads(&root, &[path]);
 }
 
-#[allow(dead_code)]
 fn rows(root: &Path) -> BTreeMap<String, Vec<String>> {
     let mut c = python();
     c.arg("-c")
@@ -167,4 +168,256 @@ fn rows(root: &Path) -> BTreeMap<String, Vec<String>> {
         )
         .arg(root.join(mentis_record::CORPUS_DB));
     serde_json::from_str(&ran(c)).unwrap()
+}
+
+const T0: f64 = 1_900_000_500.25;
+
+/// Copies a directory tree.
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let t = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy(&e.path(), &t);
+        } else {
+            std::fs::copy(e.path(), t).unwrap();
+        }
+    }
+}
+
+fn sibling(root: &Path, suffix: &str) -> PathBuf {
+    let mut text = root.as_os_str().to_owned();
+    text.push(suffix);
+    PathBuf::from(text)
+}
+
+/// The seeded Brain and its ledger siblings, at `work` (replacing what was there).
+fn fresh(base: &Path, work: &Path) {
+    let _ = std::fs::remove_dir_all(work);
+    let _ = std::fs::remove_dir_all(sibling(work, ".erasures"));
+    let _ = std::fs::remove_file(sibling(work, ".erasures.jsonl"));
+    copy(base, work);
+    copy(&sibling(base, ".erasures"), &sibling(work, ".erasures"));
+    std::fs::copy(sibling(base, ".erasures.jsonl"), sibling(work, ".erasures.jsonl")).unwrap();
+}
+
+/// Everything a deletion leaves: every row of every table, the ledger, each erase set, and the
+/// held bytes on disk.
+fn left(root: &Path) -> Value {
+    let mut sets = BTreeMap::new();
+    for e in std::fs::read_dir(sibling(root, ".erasures")).unwrap() {
+        let e = e.unwrap();
+        sets.insert(
+            e.file_name().to_string_lossy().into_owned(),
+            std::fs::read_to_string(e.path()).unwrap(),
+        );
+    }
+    let mut held = Vec::new();
+    let store = root.join("artifacts").join("sha256");
+    if let Ok(dirs) = std::fs::read_dir(&store) {
+        for d in dirs {
+            for f in std::fs::read_dir(d.unwrap().path()).unwrap() {
+                held.push(f.unwrap().file_name().to_string_lossy().into_owned());
+            }
+        }
+    }
+    held.sort();
+    json!({
+        "rows": rows(root),
+        "ledger": std::fs::read_to_string(sibling(root, ".erasures.jsonl")).unwrap(),
+        "erase_sets": sets,
+        "held": held,
+    })
+}
+
+/// A step's answer as compared: timings zeroed and the door's cursor left out.
+fn compared(mut body: Value) -> Value {
+    if let Some(o) = body.as_object_mut() {
+        o.remove("cursor");
+        for k in ["writer_held_ms", "total_ms"] {
+            if o.contains_key(k) {
+                o.insert(k.into(), json!(0));
+            }
+        }
+    }
+    body
+}
+
+struct Step {
+    verb: &'static str,
+    cid: String,
+    body: Value,
+}
+
+fn steps(ids: &Value) -> Vec<Step> {
+    let owner = s(ids, "owner");
+    let vera = s(ids, "vera");
+    let step = |verb, key: &str, body: Value| Step {
+        verb,
+        cid: s(ids, key).to_owned(),
+        body,
+    };
+    vec![
+        step("cleanup", "c", json!({"author": owner})),
+        step("cleanup", "gone", json!({"author": vera})),
+        step("cleanup", "gone", json!({"author": "  "})),
+        step("delete", "c", json!({})),
+        step("delete", "c", json!({"author": owner})),
+        step("delete", "c", json!({"author": "ent-000000000000", "token": "x"})),
+        step("delete", "active", json!({"author": owner, "token": "x"})),
+        step("delete", "c", json!({"author": vera, "token": "@impact"})),
+        step("delete", "c", json!({"author": owner, "token": "not the impact"})),
+        step("delete", "c", json!({"author": owner, "token": "@impact"})),
+        step("delete", "c", json!({"author": owner, "token": "@same"})),
+        step("delete", "c", json!({"author": owner, "token": "another"})),
+        step("cleanup", "c", json!({"author": owner})),
+        step("delete", "empty", json!({"author": owner, "token": "@impact"})),
+        step("cleanup", "gone", json!({"author": owner})),
+    ]
+}
+
+/// The token a step presents: the impact read now (Python's, which the native read must equal),
+/// or the one the last read gave.
+fn token_of(body: &mut Value, root: &Path, cid: &str, last: &mut String) {
+    let wanted = body.get("token").and_then(Value::as_str).map(str::to_owned);
+    match wanted.as_deref() {
+        Some("@impact") => {
+            let path = format!("conversations/{cid}/deletion-impact");
+            let (_, got) = python_read(root, &path);
+            let got: Value = serde_json::from_str(&got).unwrap();
+            let (_, mine) = rust_read(root, &path);
+            let mine: Value = serde_json::from_str(&mine).unwrap();
+            assert_eq!(mine["token"], got["token"], "the impact token of {cid}");
+            *last = got["token"].as_str().unwrap().to_owned();
+            body["token"] = json!(last.clone());
+        }
+        Some("@same") => body["token"] = json!(last.clone()),
+        _ => {}
+    }
+}
+
+/// The native side's work check, as the front's is for these: nothing recorded in them.
+struct Nothing;
+
+impl WorkCheck for Nothing {
+    fn read(
+        &mut self,
+        _: &Writer,
+        _: &Path,
+        _: &str,
+    ) -> Result<Result<Flight, &'static str>, mentis_record::write::WriteError> {
+        Ok(Ok(Flight {
+            running: 0,
+            waiting: 0,
+            pending: 0,
+            words: String::new(),
+            unchanged: Box::new(|_| Ok(true)),
+        }))
+    }
+}
+
+fn pinned(first: u64, at: f64) -> Clock {
+    let mut n = first;
+    Clock::new(
+        move || at,
+        move |prefix: &str| {
+            let id = format!("{prefix}-{n:012x}");
+            n += 1;
+            id
+        },
+    )
+}
+
+#[test]
+fn deletion_and_cleanup_write_what_python_writes() {
+    let (base, ids) = seeded("writes");
+    let work = base.parent().unwrap().join("work");
+    let all = steps(&ids);
+    // PYTHON, on a fresh copy
+    fresh(&base, &work);
+    let mut last = String::new();
+    let mut bodies = Vec::new();
+    let mut python = Vec::new();
+    for (i, st) in all.iter().enumerate() {
+        let mut body = st.body.clone();
+        token_of(&mut body, &work, &st.cid, &mut last);
+        let first = format!("{:x}", 0xe7a5_0000_0000_u64 + (i as u64) * 0x100);
+        let at = T0 + i as f64 * 1.25;
+        let got: Value = serde_json::from_str(&side(&[
+            "command",
+            work.to_str().unwrap(),
+            st.verb,
+            &st.cid,
+            &body.to_string(),
+            &first,
+            &at.to_string(),
+        ]))
+        .unwrap();
+        let answer: Value = serde_json::from_str(got["body"].as_str().unwrap()).unwrap();
+        python.push((got["status"].as_u64().unwrap() as u16, compared(answer)));
+        bodies.push(body);
+    }
+    let python_left = left(&work);
+    // NATIVE, on a fresh copy at the same path
+    fresh(&base, &work);
+    let (writer, task) = Writer::open(&work, WriterConfig::default()).unwrap();
+    for (i, st) in all.iter().enumerate() {
+        let mut clock = pinned(0xe7a5_0000_0000_u64 + (i as u64) * 0x100, T0 + i as f64 * 1.25);
+        let body = &bodies[i];
+        let outcome = if st.verb == "cleanup" {
+            native::cleanup_command(&writer, &work, &st.cid, body, &mut clock).unwrap()
+        } else {
+            let (outcome, committed) =
+                native::delete_command(&writer, &work, &st.cid, body, &mut Nothing, &mut clock)
+                    .unwrap();
+            if committed {
+                let by = body["author"].as_str().unwrap();
+                native::after(&writer, &work, &st.cid, by, &mut clock);
+            }
+            outcome
+        };
+        let Outcome::Answer(status, answer) = outcome else {
+            panic!("step {i} was not answered natively: {outcome:?}");
+        };
+        let answer: Value = serde_json::from_str(&answer.dumps()).unwrap();
+        assert_eq!(
+            (status, compared(answer)),
+            python[i].clone(),
+            "step {i}: {} {} {}",
+            st.verb,
+            st.cid,
+            bodies[i]
+        );
+    }
+    drop(writer);
+    task.join();
+    let native_left = left(&work);
+    for key in ["ledger", "erase_sets", "held"] {
+        assert_eq!(native_left[key], python_left[key], "{key}");
+    }
+    let (p, r) = (&python_left["rows"], &native_left["rows"]);
+    for (table, prow) in p.as_object().unwrap() {
+        assert_eq!(&r[table], prow, "every {table} row");
+    }
+    // erased content is in no row, and the file only it held is gone
+    let text = serde_json::to_string(&native_left["rows"]).unwrap();
+    for seed in [
+        "SEEDPOST-a1Bx4",
+        "SEEDREPLY-c9Dy5",
+        "SEEDEDITED-e2Fz6",
+        "SEEDTOPIC-g4Hv7",
+        "SEEDMATERIAL-o1Pq2",
+        "SEEDDETAIL-s3Rt4",
+        "SEEDFILENAME-i6Ju8",
+    ] {
+        assert!(!text.contains(seed), "{seed} is still in the record");
+    }
+    assert!(
+        !native_left["held"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d == s(&ids, "dig_x"))
+    );
 }
