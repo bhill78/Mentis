@@ -456,7 +456,7 @@ fn hold(
     // its own work ends itself (respond); it is not cancelled under itself.
     let own = rec.children(&request.id)?;
     let own_run = match by {
-        By::Run { execution, .. } => execution.clone(),
+        By::Run { execution, .. } => (*execution).clone(),
         By::Owner(_) => None,
     };
     let mut cancels = Vec::new();
@@ -650,7 +650,7 @@ fn bound(
         vec![Py::str(&request.id)],
         pyjson::dict([
             ("deadline_at", Py::Float(now + deadline_s)),
-            ("runs_most", Py::Int(runs_most)),
+            ("runs_most", Py::int(runs_most)),
             ("pause_s", Py::Float(pause_s)),
             ("by", Py::str(&actor)),
             ("role", Py::str(role)),
@@ -697,7 +697,7 @@ fn text<'a>(args: &'a Py, key: &str) -> R<&'a str> {
 fn number(args: &Py, key: &str) -> Result<Option<f64>, String> {
     match args.get(key) {
         None | Some(Py::None) => Ok(None),
-        Some(Py::Int(n)) => Ok(Some(*n as f64)),
+        Some(Py::int(n)) => Ok(Some(*n as f64)),
         Some(Py::Float(f)) => Ok(Some(*f)),
         Some(_) => Err(format!("`{key}` is a number")),
     }
@@ -1118,7 +1118,7 @@ pub(crate) fn continue_bounded(
     }
     let num = |key: &str| -> Option<f64> {
         match contract.detail_get(key).ok().flatten() {
-            Some(Py::Int(n)) => Some(*n as f64),
+            Some(Py::int(n)) => Some(*n as f64),
             Some(Py::Float(f)) => Some(*f),
             _ => None,
         }
@@ -1179,7 +1179,7 @@ pub(crate) fn continue_bounded(
             pyjson::dict([
                 ("contract", Py::str(&contract.id)),
                 ("reason", Py::str(reason)),
-                ("continued", Py::Int(continued)),
+                ("continued", Py::int(continued)),
             ]),
         )?;
         if matches!(reason, "met" | "withdrawn" | "owner-stopped") {
@@ -1240,8 +1240,8 @@ pub(crate) fn continue_bounded(
         vec![Py::str(&contract.id)],
         pyjson::dict([
             ("contract", Py::str(&contract.id)),
-            ("n", Py::Int(n)),
-            ("runs_most", Py::Int(runs_most)),
+            ("n", Py::int(n)),
+            ("runs_most", Py::int(runs_most)),
             ("deadline_at", Py::Float(deadline_at)),
             ("pause_s", Py::Float(pause_s)),
         ]),

@@ -32,7 +32,7 @@ use crate::artifacts::{
 use crate::leases::{Answer, Forward, is_py_space, plain_refusal, structured};
 
 /// The ops this module answers.
-pub const MOVED: [&str; 31] = [
+pub const MOVED: [&str; 32] = [
     "record_discovered_work",
     "respond",
     "request_decision",
