@@ -24,13 +24,14 @@ import json
 import os
 import re
 import secrets
-import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -87,59 +88,49 @@ def _exe_name(stem: str) -> str:
 
 
 def find_front() -> Path:
-    """Locate the native `mentis-server` binary to drive conformance against."""
+    """Locate the native `mentis-server` binary built for this checkout.
+
+    Explicit env vars (`MENTIS_CONFORMANCE_FRONT`, `MENTIS_R3_FRONT`) must name an existing
+    binary; we never silently fall back to another build's binary (e.g. `/build/targets/coord`
+    or `front-<merge-base>`), which could test stale code instead of HEAD.
+    """
     exe = _exe_name("mentis-server")
-    candidates: list[Path] = []
     for var in (FRONT_ENV, "MENTIS_R3_FRONT"):
         val = os.environ.get(var, "").strip()
         if val:
             p = Path(val)
-            candidates.append(p / exe if p.is_dir() else p)
+            cand = p / exe if p.is_dir() else p
+            if cand.is_file():
+                return cand
+            raise RuntimeError(
+                f"{var}={val!r} does not name an existing {exe} binary ({cand})"
+            )
+
     launch = os.environ.get("MENTIS_LAUNCH_EXE", "").strip()
     if launch:
-        candidates.append(Path(launch).with_name(exe))
-    cargo_target = os.environ.get("CARGO_TARGET_DIR", "").strip()
-    if cargo_target:
-        for profile in ("release", "debug"):
-            candidates.append(Path(cargo_target) / profile / exe)
-    for profile in ("release", "debug"):
-        candidates.append(REPO_ROOT / "target" / profile / exe)
-    # Devbox / R11 shared build locations (never preferred over an explicit env var or local build).
-    if os.name == "nt":
-        bins = Path(r"C:\Work\Mentis-env\binaries")
-        if bins.is_dir():
-            try:
-                head = subprocess.check_output(
-                    ["git", "-C", str(REPO_ROOT), "rev-parse", "--short=12", "HEAD"],
-                    text=True,
-                    stderr=subprocess.DEVNULL,
-                ).strip()
-                candidates.append(bins / f"front-{head}" / exe)
-            except Exception:  # noqa: BLE001
-                pass
-            # Also try the base commit on origin/test/integration if HEAD is a post-migration commit.
-            try:
-                base = subprocess.check_output(
-                    ["git", "-C", str(REPO_ROOT), "merge-base", "HEAD", "origin/test/integration"],
-                    text=True,
-                    stderr=subprocess.DEVNULL,
-                ).strip()[:12]
-                if base:
-                    candidates.append(bins / f"front-{base}" / exe)
-            except Exception:  # noqa: BLE001
-                pass
-    else:
-        for profile in ("release", "debug"):
-            candidates.append(Path("/build/targets/coord") / profile / exe)
-    on_path = shutil.which(exe)
-    if on_path:
-        candidates.append(Path(on_path))
-    for cand in candidates:
+        cand = Path(launch).with_name(exe)
         if cand.is_file():
             return cand
+
+    roots: list[Path] = []
+    cargo_target = os.environ.get("CARGO_TARGET_DIR", "").strip()
+    if cargo_target:
+        roots.append(Path(cargo_target))
+    roots.append(REPO_ROOT / "target")
+    for target_root in roots:
+        found = [
+            target_root / profile / exe
+            for profile in ("release", "debug")
+            if (target_root / profile / exe).is_file()
+        ]
+        if found:
+            return max(found, key=lambda p: p.stat().st_mtime)
+
     raise RuntimeError(
-        f"cannot find native {exe}; set {FRONT_ENV} or build with "
-        "`cargo build -p mentis-server --bin mentis-server`"
+        f"cannot find native {exe} for this checkout (checked {FRONT_ENV}, MENTIS_R3_FRONT, "
+        f"MENTIS_LAUNCH_EXE, CARGO_TARGET_DIR, {REPO_ROOT / 'target' / '{release,debug}'}); "
+        "build with `cargo build --release -p mentis-server --bin mentis-server` "
+        f"or set {FRONT_ENV}"
     )
 
 
@@ -431,7 +422,8 @@ class Rig:
             mars_cmd = _quote_mars_words(mars_argv)
             self.execution = StandInLog(self._standin_log)
 
-        self._front_exe = find_front()
+        self.front_exe = find_front()
+        self._front_exe = self.front_exe
         self._secret = secrets.token_urlsafe(24)
         self._stderr_lines: list[str] = []
         self._bound_event = threading.Event()
@@ -610,17 +602,90 @@ class Rig:
         with urllib.request.urlopen(req, timeout=60) as r:
             return json.loads(r.read())
 
-    def backends(self) -> list[dict]:
-        """The runtimes the server knows (profile offline; capacity/working live)."""
-        if not self.live and self.profile is not None:
-            return [dict(self.profile["backend"])]
+    def backends(self, *, timeout: float = 15.0) -> list[dict]:
+        """The runtimes the native server's MARS knows (`_mars/backends` over `POST /private/mars`).
+
+        Queries the live `mentis-server` MARS relay directly in both offline (ACP stand-in) and
+        live (real MARS) modes, and fails visibly (`RuntimeError`) if the relay refuses, errors,
+        or returns an unexpected shape.
+        """
+        where = urllib.parse.urlsplit(self.base)
+        host = where.hostname or "127.0.0.1"
+        port = where.port or 80
+        sock = socket.create_connection((host, port), timeout=timeout)
         try:
-            got = self.get("/api/capacity")
-            if isinstance(got.get("backends"), list):
-                return got["backends"]
-        except Exception:  # noqa: BLE001
-            pass
-        return []
+            sock.settimeout(timeout)
+            head_req = (
+                f"POST /private/mars HTTP/1.1\r\n"
+                f"Host: {host}:{port}\r\n"
+                f"X-Mentis-Boot-Secret: {self._secret}\r\n"
+                "Upgrade: mentis-acp\r\n"
+                "Connection: Upgrade\r\n"
+                "Content-Length: 0\r\n"
+                "\r\n"
+            ).encode("latin-1")
+            sock.sendall(head_req)
+
+            buf = bytearray()
+            while b"\r\n\r\n" not in buf:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    raise RuntimeError(
+                        f"MARS relay /private/mars closed before response headers ({buf!r})"
+                    )
+                buf.extend(chunk)
+            sep = buf.index(b"\r\n\r\n")
+            raw_head = bytes(buf[:sep])
+            del buf[:sep + 4]
+            status_line = raw_head.split(b"\r\n", 1)[0].decode("latin-1", "replace")
+            if status_line.split(" ")[1:2] != ["101"]:
+                tail = bytes(buf[:2000]).decode("utf-8", "replace")
+                if not tail:
+                    sock.settimeout(1.0)
+                    try:
+                        tail = sock.recv(2000).decode("utf-8", "replace")
+                    except OSError:
+                        tail = ""
+                raise RuntimeError(
+                    f"MARS relay /private/mars refused: {status_line} {tail}".rstrip()
+                )
+
+            def rpc(req_id: int, method: str, params: dict[str, Any]) -> Any:
+                line = json.dumps(
+                    {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params}
+                ) + "\n"
+                sock.sendall(line.encode("utf-8"))
+                while True:
+                    while b"\n" not in buf:
+                        chunk = sock.recv(65536)
+                        if not chunk:
+                            raise RuntimeError(
+                                f"MARS relay /private/mars closed before answering {method}"
+                            )
+                        buf.extend(chunk)
+                    nl = buf.index(b"\n")
+                    raw_line = bytes(buf[:nl]).strip()
+                    del buf[:nl + 1]
+                    if not raw_line:
+                        continue
+                    msg = json.loads(raw_line.decode("utf-8"))
+                    if msg.get("id") != req_id:
+                        continue
+                    if "error" in msg:
+                        raise RuntimeError(
+                            f"MARS relay {method} failed: {msg['error']!r}"
+                        )
+                    return msg.get("result")
+
+            rpc(1, "initialize", {"protocolVersion": 1})
+            result = rpc(2, "_mars/backends", {})
+            if not isinstance(result, dict) or not isinstance(result.get("backends"), list):
+                raise RuntimeError(
+                    f"MARS relay _mars/backends returned unexpected result: {result!r}"
+                )
+            return result["backends"]
+        finally:
+            sock.close()
 
     def _ensure_setup_grant(self) -> str:
         if self._setup_grant is None:
@@ -633,6 +698,14 @@ class Rig:
 
     # the owner ------------------------------------------------------------------------------
     def conversation(self, name: str) -> str:
+        """Open a fresh Conversation and join `@brian`.
+
+        Workaround for Python-free core (`route-table.no-python.json`): both owner doors
+        `POST /api/conversations` and `POST /fluid/api/conversations` currently answer
+        `503 CapabilityUnavailable` in no-Python core, so the rig opens the Conversation
+        through a native worker session (`POST /api/worker` `open_conversation`) and joins
+        the owner (`@brian`) via native `POST /api/conversations/{cid}/participants`.
+        """
         grant = self._ensure_setup_grant()
         opened = self.post(
             "/api/worker",

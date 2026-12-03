@@ -211,8 +211,15 @@ MARS_LIMIT_KEYS = {"startup_s", "idle_s", "hard_s", "permission_s", "cancel_grac
 
 
 def test_a_deadline_reaches_mars_as_a_limit_it_accepts(tmp_path):
-    """A request's deadline is MARS's `hard_s`; `timeout_s` was refused by Rust MARS
-    ("unknown limit 'timeout_s'"), so every run with a deadline failed to open."""
+    """Python-oracle unit test (retired Python `D.dispatch` + in-process `ScriptedExecution`):
+    a request's deadline is MARS's `hard_s`; `timeout_s` was refused by Rust MARS
+    ("unknown limit 'timeout_s'"), so every run with a deadline failed to open.
+
+    NOTE (native gap, recorded as MIGRATION DEFECT): this test exercises the Python oracle
+    only, NOT native Rust dispatch. Native `mentis-server` (`crates/mentis-server/src/agent_post.rs`)
+    does not yet accept `dispatch[].deadline_s` (answering `503 CapabilityUnavailable` /
+    `record-only-post-shape` in Python-free core) or translate it to `mars/limits.hard_s`.
+    Once native dispatch supports `deadline_s`, re-bind this test onto `Rig`."""
     from mentis.web import _State, dispatch as D, fixture
     from tests.conformance_runtime.rig import ScriptedExecution
     corpus = tmp_path / "corpus"

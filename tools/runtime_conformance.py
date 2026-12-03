@@ -125,8 +125,10 @@ def main(argv=None) -> int:
             rig = Rig(args.runtime, root=work, model=args.model, mars=mars, port=args.port)
             report["mars"] = mars
             report["server"] = rig.base
-            report["backends"] = [{k: b.get(k) for k in ("id", "available", "reason", "contract")}
-                                  for b in rig.backends() if b.get("id") == args.runtime]
+        report["front"] = str(rig.front_exe)
+        report["backends"] = [{k: b.get(k) for k in ("id", "available", "reason", "contract")}
+                              for b in rig.backends() if b.get("id") == args.runtime]
+        print(f"[{args.runtime}] front: {rig.front_exe}", flush=True)
         for name in [s.strip() for s in args.scenarios.split(",") if s.strip()]:
             t0 = time.time()
             try:
@@ -153,6 +155,7 @@ def main(argv=None) -> int:
         out = evidence / f"{args.runtime}-{stamp}.json"
         out.write_text(json.dumps(report, indent=1, default=str), encoding="utf-8")
         lines = [f"# {args.runtime} ({report['mode']}, model {args.model}) {stamp}",
+                 f"front: {report.get('front') or 'unknown'}",
                  f"live Brain unchanged: {report['live_brain_unchanged']} "
                  f"({report['live_brain_before']} -> {report['live_brain_after']})", ""]
         for name, sc in report["scenarios"].items():

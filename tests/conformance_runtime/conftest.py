@@ -8,8 +8,15 @@ import os
 import pytest
 
 from tests.conformance_runtime.profiles import PROFILES, RUNTIMES
-from tests.conformance_runtime.rig import (MARS_ENV, ROOT_ENV, Rig, fresh_root,
-                                          live_selection)
+from tests.conformance_runtime.rig import (MARS_ENV, ROOT_ENV, Rig, find_front,
+                                          fresh_root, live_selection)
+
+
+def pytest_report_header(config):
+    try:
+        return f"conformance front: {find_front()}"
+    except RuntimeError as exc:
+        return f"conformance front: UNRESOLVED ({exc})"
 
 
 def _runtimes():
