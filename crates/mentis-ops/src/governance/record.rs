@@ -14,11 +14,6 @@ const DEFINITION: &str = "SELECT body FROM entry WHERE family='definition' AND d
     AND def_version=?2 ORDER BY seq LIMIT 1";
 const CURRENT_DEFINITION: &str = "SELECT body FROM entry WHERE family='definition' AND def_name=?1 \
     ORDER BY def_version DESC, seq DESC LIMIT 1";
-const WHO_ACTS: &str = concat!(
-    "SELECT ",
-    act_columns!(),
-    " FROM operational WHERE actor=?1 ORDER BY seq DESC LIMIT 60"
-);
 macro_rules! operational_sql {
     ($where:literal, $order:literal) => {
         concat!(
@@ -47,7 +42,6 @@ const TOPICS_IN: &str =
 pub const STATEMENTS: &[&str] = &[
     DEFINITION,
     CURRENT_DEFINITION,
-    WHO_ACTS,
     OP_ALL_ASC,
     OP_ALL_DESC,
     OP_CONVERSATION_ASC,
@@ -83,7 +77,9 @@ pub struct Neighborhood;
 pub struct WhoArgs {
     pub participant: String,
     pub window: std::sync::Arc<crate::window::Window>,
-    pub working: Option<crate::working::WorkingArgs>,
+    pub working: crate::working::WorkingArgs,
+    pub working_unavailable: bool,
+    pub runtimes_known: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -614,32 +610,55 @@ fn who(scope: &mut dyn ReadScope, args: &WhoArgs) -> Result<Py, OpError> {
         }
     }
 
+    // Surface.history(participant=pid, limit=60): use the native history reader itself so alias,
+    // erasure marking, ordering and the indexed actor scope cannot drift from that surface.
+    let history = crate::history::History.read(
+        scope,
+        &ReadRequest {
+            args: crate::history::HistoryArgs {
+                participant: Some(id.to_owned()),
+                ..Default::default()
+            },
+            cursor: None,
+            limit: Some(60),
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(30),
+        },
+    )?;
+    let page = history
+        .rows
+        .into_iter()
+        .next()
+        .ok_or_else(|| crate::stored::python_says("history returned no page"))?;
     let mut runtimes = Vec::new();
     let mut models = Vec::new();
-    scope.query(WHO_ACTS, &[Param::Text(id)], &mut |row| {
-        let execution = text(row, 6)?;
-        if execution.as_deref().is_none_or(str::is_empty) {
-            return Ok(Flow::Continue);
-        }
-        if let Some(runtime) = text(row, 7)?
-            && !runtime.is_empty()
-            && !runtimes.contains(&runtime)
+    let mut recent = Vec::new();
+    for act in page.acts.iter().filter(|act| {
+        act.execution.as_deref().is_some_and(|execution| !execution.is_empty())
+    }) {
+        if let Some(runtime) = act.runtime.as_ref().filter(|runtime| !runtime.is_empty())
+            && !runtimes.contains(runtime)
         {
-            runtimes.push(runtime);
+            runtimes.push(runtime.clone());
         }
-        if let Some(detail) = text(row, 11)?.as_deref().and_then(loads)
+        if let Some(detail) = loads(act.detail.text())
             && let Some(model) = detail.get("observed_model").and_then(Py::as_str)
             && !model.is_empty()
             && !models.iter().any(|held| held == model)
         {
             models.push(model.to_owned());
         }
-        Ok(Flow::Continue)
-    })?;
+        if recent.len() < 6 {
+            let encoded = serde_json::to_string(act)
+                .map_err(|_| crate::stored::python_says("a history row this cannot encode"))?;
+            recent.push(
+                loads(&encoded)
+                    .ok_or_else(|| crate::stored::python_says("a history row this cannot read"))?,
+            );
+        }
+    }
 
     let mut open_runs = Vec::new();
-    if let Some(working) = &args.working
-        && let Ok(view) = crate::working::working(scope, working, 0)
+    if let Ok(view) = crate::working::working(scope, &args.working, 0)
         && let Some(rows) = view.get("open").and_then(Py::as_list)
     {
         for row in rows {
@@ -661,7 +680,17 @@ fn who(scope: &mut dyn ReadScope, args: &WhoArgs) -> Result<Py, OpError> {
             ] {
                 shown.push((key.to_owned(), row.get(key).cloned().unwrap_or(Py::None)));
             }
-            open_runs.push(Py::Dict(shown));
+            let mut shown = Py::Dict(shown);
+            if args.working_unavailable {
+                shown.set("state", Py::str("unknown"));
+                shown.set(
+                    "words",
+                    Py::str("execution open; what this process holds could not be asked (AttributeError: 'NoneType' object has no attribute 'agents_runs')"),
+                );
+                shown.set("source", Py::str("unknown"));
+                shown.set("held_here", Py::Bool(false));
+            }
+            open_runs.push(shown);
         }
     }
     let live = open_runs
@@ -716,6 +745,12 @@ fn who(scope: &mut dyn ReadScope, args: &WhoArgs) -> Result<Py, OpError> {
             }
         }
     }
+    out.push((
+        "runtimes_known".to_owned(),
+        Py::List(args.runtimes_known.iter().cloned().map(Py::Str).collect()),
+    ));
+    out.push(("recent".to_owned(), Py::List(recent)));
+    out.push(("acts_seen".to_owned(), Py::int(page.acts.len() as i64)));
     Ok(Py::Dict(out))
 }
 
@@ -819,6 +854,9 @@ fn operational(scope: &mut dyn ReadScope, args: &OperationalArgs) -> Result<Py, 
         rec.stand(&links)?;
         topic_order.retain(|(link, _)| rec.stands(link).is_ok_and(|s| s.superseded_by.is_empty()));
     }
+    let has_named_turn = acts
+        .iter()
+        .any(|act| act.get("turn").and_then(Py::as_str).is_some_and(|turn| !turn.is_empty()));
     for act in &mut acts {
         let id = act
             .get("id")
@@ -843,7 +881,15 @@ fn operational(scope: &mut dyn ReadScope, args: &OperationalArgs) -> Result<Py, 
             })
         });
         act.set("produced", Py::List(produced));
+        if !has_named_turn {
+            continue;
+        }
         let Some(turn) = act.get("turn").and_then(Py::as_str).map(str::to_owned) else {
+            act.set("turn_number", Py::None);
+            act.set("turn_root", Py::None);
+            if args.conversation.is_some() {
+                act.set("turn_topics", Py::List(Vec::new()));
+            }
             continue;
         };
         let home = rec.conversation_of(&turn)?;

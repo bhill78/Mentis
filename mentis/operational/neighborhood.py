@@ -130,7 +130,10 @@ def neighborhood(brain, entry_id, *, limit=40) -> dict:
 
     # Describe each neighbour once, in its own declared terms, so an unknown
     # Kind is representable here for the same reason it is everywhere else.
-    wanted = {e["other"] for e in semantic if str(e["other"]).startswith("ent-")}
+    # Response order is part of the HTTP contract.  A set made this vary with
+    # each process's hash seed; keep the semantic edge's first-seen order.
+    wanted = dict.fromkeys(e["other"] for e in semantic
+                           if str(e["other"]).startswith("ent-"))
     neighbours = {}
     for nid in wanted:
         seen = describe_entry(corpus, nid)

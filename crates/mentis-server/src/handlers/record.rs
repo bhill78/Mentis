@@ -5,6 +5,8 @@ use mentis_ops::governance::record::{
     WhoArgs,
 };
 use mentis_ops::kinds::Definitions;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::query::Query;
 use super::r41::run;
@@ -109,13 +111,34 @@ fn who(context: &Context, ask: &Ask) -> Reply {
     else {
         return Reply::NotOwned;
     };
+    let held = super::working::held(context);
+    let working_unavailable = held.is_none();
+    let working = held.unwrap_or_else(|| {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0.0, |since| since.as_secs_f64());
+        mentis_ops::working::WorkingArgs {
+            runs: context.runs.clone(),
+            observed: Arc::new(mentis_ops::overlay::RunObservations::default()),
+            active: Arc::new(Vec::new()),
+            now,
+            zone: Arc::new(crate::zone::HostZone),
+            draining: mentis_ops::pyjson::Py::None,
+            dispatches_held: 0,
+        }
+    });
     run(
         context,
         &Who,
         WhoArgs {
             participant: participant.to_owned(),
             window: context.window.clone(),
-            working: super::working::held(context),
+            working,
+            working_unavailable,
+            // A Python-less front has no separate `agents.runtime_names()` registry. Runtime
+            // observations remain reported above; capability inventory is empty until MARS owns
+            // that compatibility member.
+            runtimes_known: Vec::new(),
         },
         None,
         false,
