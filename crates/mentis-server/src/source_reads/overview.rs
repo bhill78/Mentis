@@ -78,7 +78,7 @@ pub fn collection_list(
             "descriptors",
             Stored::parse(DESCRIPTORS.trim_end()).ok_or(Forward::Case)?,
         );
-        out.put("picker", picker);
+        out.put("picker", picker.clone());
         out.say(
             "note",
             "acquired material held in this Brain: past observations, usable from every \
@@ -147,7 +147,7 @@ struct Act {
 
 /// Every act `statement` finds for `collection`, in append order. A detail Python can't read as an
 /// object, or an `at` that isn't a number, is Python's to fail on.
-fn acts(scope: &mut dyn ReadScope, statement: &str, collection: &str, actor: bool) -> Result<Vec<Act>, Forward> {
+fn acts(scope: &mut dyn ReadScope, statement: &'static str, collection: &str, actor: bool) -> Result<Vec<Act>, Forward> {
     let mut out = Vec::new();
     let mut case = false;
     let detail_at = if actor { 3 } else { 2 };
