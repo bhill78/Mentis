@@ -298,7 +298,7 @@ async fn a_brain_made_without_python_shows_the_composer_what_mars_can_run() {
     let (status, body) = get(address, "/api/execution", "X-Mentis-Client: 1\r\n").await;
     assert_eq!(status, 200, "{body}");
     let expected = mentis_server::mars::runtime_catalogue::execution(
-        &[codex.clone()],
+        std::slice::from_ref(&codex),
         None,
         &workspace_text,
         epoch(),

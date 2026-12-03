@@ -325,10 +325,11 @@ fn models_list(backends: &[Value], runtime: &str) -> Result<Vec<Py>, String> {
             ("catalogue", get("catalogue")),
             (
                 "state",
-                Py::str(match presence {
-                    Some(p @ ("loaded" | "installed" | "unavailable")) => p,
-                    _ => "unknown",
-                }),
+                Py::str(
+                    presence
+                        .filter(|p| matches!(*p, "loaded" | "installed" | "unavailable"))
+                        .unwrap_or("unknown"),
+                ),
             ),
             ("status", get("status")),
             ("status_why", get("statusWhy")),
