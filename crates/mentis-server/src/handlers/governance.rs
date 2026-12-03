@@ -183,6 +183,16 @@ pub const ARRIVE_COMPAT: Route = Route {
     door: Door::Api,
     answer: front_owned,
 };
+pub const ENTRY_WRITE: Route = Route {
+    name: "entry-governance",
+    door: Door::Api,
+    answer: front_owned,
+};
+pub const ENTRY_WRITE_COMPAT: Route = Route {
+    name: "entry-governance-compat",
+    door: Door::Api,
+    answer: front_owned,
+};
 
 /// `register.MAX_LIMIT`.
 const GOVERNED_MOST: i128 = 1000;

@@ -240,6 +240,7 @@ mod tests {
             dist: root.join("no-dist"),
             brain: root.join("brain"),
             record: Arc::new(Full),
+            brain_key: Ok(None),
             snapshots: Arc::new(
                 crate::front::snapshot::Snapshots::held_without_record_for_server_test(Arc::new(
                     crate::mars::runs::Runs::new(),

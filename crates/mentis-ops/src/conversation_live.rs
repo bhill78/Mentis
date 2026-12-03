@@ -2,16 +2,22 @@
 //! pays only for the piece it asks for; none folds the Conversation's Turns or unrelated history.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use mentis_record::{Flow, Id, Param, ReadScope};
+use mentis_rules::{STANDING_STATEMENTS, STATEMENTS};
 
 use crate::conversation_secondary::{TurnFields, TurnFieldsArgs};
 use crate::expectation_states::{ExpectationState, ExpectationStates, ExpectationStatesArgs};
+use crate::governance::{
+    facts,
+    records::{Entry, Records},
+};
 use crate::overlay::{Overlay, execution_refs};
 use crate::pyjson::{Py, dict, loads};
 use crate::stored::python_says;
 use crate::views::ViewRow;
-use crate::vocabulary::{Ground, KindDefinition, Vocabulary};
+use crate::vocabulary::{Ground, KindDefinition, Vocabulary, standing_state};
 use crate::window::Window;
 use crate::window::reads::{self, CONVERSATION};
 use crate::{Budget, OpError, ReadAnswer, ReadOp, ReadRequest};
@@ -302,6 +308,11 @@ fn ancestry<'a>(
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ConversationInstructions;
+
+/// `GET /api/conversations/<id>/governs`: everything that directs work here, including
+/// whole-Brain placement, its current standing, and proposed successors.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ConversationGoverns;
 
 #[derive(Clone, Copy, Debug)]
 pub enum ResponseField {
@@ -808,6 +819,297 @@ impl ConversationLinked<'_> {
                 ("linked_total", Py::int(linked_total)),
             ]))],
             as_of: scope.position(),
+            more: None,
+            not_searched: vec![],
+        })
+    }
+}
+
+const PROPOSALS_READ_LIMIT: usize = 50;
+const PROPOSAL_CONFERS: &str = "nothing. Every predecessor named here stands exactly as it stood; only an \
+     owner establishing a successor replaces anything, and that writes its own link.";
+
+fn proposal_side(
+    rec: &mut Records<'_>,
+    mut links: Vec<Rc<Entry>>,
+    other_is_source: bool,
+) -> Result<Py, OpError> {
+    let mut withdrawn = 0u64;
+    let mut active = Vec::with_capacity(links.len());
+    for link in links {
+        if rec.stands(&link.id)?.superseded_by.is_empty() {
+            active.push(link);
+        } else {
+            withdrawn += 1;
+        }
+    }
+    links = active;
+    // Python's sort is stable: links arrive in append order and equal moments keep that order.
+    links.sort_by(|a, b| b.recorded_at.total_cmp(&a.recorded_at));
+    let total = links.len();
+    let mut items = Vec::new();
+    for link in links.into_iter().take(PROPOSALS_READ_LIMIT) {
+        let other = if other_is_source {
+            link.source()
+        } else {
+            link.target()
+        };
+        let (kind, summary) = facts::kind_and_words(rec, other)?;
+        let standing = rec.stands(other)?;
+        items.push(dict([
+            ("entry", Py::str(other)),
+            ("link", Py::str(&link.id)),
+            ("reason", link.field("reason")?),
+            ("attributed_to", Py::opt_str(link.attributed_to.as_deref())),
+            ("written_by", Py::opt_str(link.written_by.as_deref())),
+            ("at", link.at.clone()),
+            ("kind", Py::opt_str(kind.as_deref())),
+            ("summary", Py::opt_str(summary.as_deref())),
+            ("by_alias", rec.shown_alias(link.attributed_to.as_deref())?),
+            ("stands", Py::Bool(standing.stands)),
+            ("state", Py::str(standing_state(&standing))),
+        ]));
+    }
+    Ok(dict([
+        ("items", Py::List(items)),
+        ("total", Py::int(total)),
+        (
+            "omitted",
+            Py::int(total.saturating_sub(PROPOSALS_READ_LIMIT)),
+        ),
+        ("withdrawn", Py::int(withdrawn)),
+    ]))
+}
+
+fn proposed(rec: &mut Records<'_>, relation: Option<&str>, entry: &str) -> Result<Py, OpError> {
+    let Some(relation) = relation else {
+        return Ok(Py::None);
+    };
+    let to = rec.to_by(relation, entry)?;
+    let successors = proposal_side(rec, to, true)?;
+    let from = rec.from_by(relation, entry)?;
+    let predecessors = proposal_side(rec, from, false)?;
+    Ok(dict([
+        ("entry", Py::str(entry)),
+        ("relation", Py::str(relation)),
+        ("successors", successors),
+        ("predecessors", predecessors),
+        ("confers", Py::str(PROPOSAL_CONFERS)),
+    ]))
+}
+
+impl ReadOp for ConversationGoverns {
+    type Args = String;
+    type Row = ViewRow;
+    const NAME: &'static str = "conversation-governs";
+    // Whole-Brain destinations; active placements; material and vocabulary; standing of the
+    // placements, material, proposal links and proposed material; both proposal directions; and
+    // current aliases for proposal authors. Every set is read in one statement group.
+    const BUDGET: Budget = Budget {
+        statements: 8 + 4 * STANDING_STATEMENTS + STATEMENTS,
+    };
+    // Governance keeps residual placement metadata, while Records applies the native
+    // `erased_shape` before this operation renders material, so removed bytes cannot return.
+    const READS_ERASED: bool = true;
+
+    fn read(
+        &self,
+        scope: &mut dyn ReadScope,
+        request: &ReadRequest<Self::Args>,
+    ) -> Result<ReadAnswer<Self::Row>, OpError> {
+        let conversation = request.args.as_str();
+        let mut rec = Records::new(scope);
+
+        let whole_brain: Vec<String> = rec
+            .of_kind("whole-brain")?
+            .into_iter()
+            .map(|entry| entry.id.clone())
+            .collect();
+        let mut destinations = whole_brain.clone();
+        destinations.push(conversation.to_owned());
+        rec.load_to(&destinations)?;
+
+        let mut placements = Vec::new();
+        for destination in &destinations {
+            placements.extend(rec.to_by(SCOPED_TO, destination)?);
+        }
+        let placement_ids: Vec<String> = placements.iter().map(|link| link.id.clone()).collect();
+        rec.stand(&placement_ids)?;
+        let whole: HashSet<&str> = whole_brain.iter().map(String::as_str).collect();
+        let mut here = HashSet::new();
+        let mut everywhere = HashSet::new();
+        let mut entry_ids = Vec::new();
+        for link in placements {
+            if !rec.stands(&link.id)?.superseded_by.is_empty() {
+                continue;
+            }
+            let id = link.source().to_owned();
+            if link.target() == conversation {
+                here.insert(id.clone());
+            }
+            if whole.contains(link.target()) {
+                everywhere.insert(id.clone());
+            }
+            if !entry_ids.contains(&id) {
+                entry_ids.push(id);
+            }
+        }
+        rec.load(&entry_ids)?;
+        let kinds = rec.kinds()?;
+        let mut entries = Vec::new();
+        for id in entry_ids {
+            let Some(entry) = rec.entry(&id)? else {
+                continue;
+            };
+            if !entry.is_node() {
+                continue;
+            }
+            let Some(definition) = entry.kind.as_deref().and_then(|kind| kinds.get(kind)) else {
+                continue;
+            };
+            if definition.ground()? == Ground::DirectsWork {
+                entries.push(entry);
+            }
+        }
+        entries.sort_by(|a, b| {
+            a.recorded_at
+                .total_cmp(&b.recorded_at)
+                .then_with(|| a.seq.cmp(&b.seq))
+        });
+        let ids: Vec<String> = entries.iter().map(|entry| entry.id.clone()).collect();
+        rec.stand(&ids)?;
+
+        let relation = rec.vocabulary()?.proposal_relation()?;
+        rec.load_to(&ids)?;
+        rec.load_from(&ids)?;
+        let mut proposal_links = Vec::new();
+        let mut seen_links = HashSet::new();
+        if let Some(relation) = relation.as_deref() {
+            for id in &ids {
+                let mut links = rec.to_by(relation, id)?;
+                links.extend(rec.from_by(relation, id)?);
+                for link in links {
+                    if seen_links.insert(link.id.clone()) {
+                        proposal_links.push(link);
+                    }
+                }
+            }
+        }
+        let proposal_ids: Vec<String> = proposal_links.iter().map(|link| link.id.clone()).collect();
+        rec.stand(&proposal_ids)?;
+        let mut active = Vec::with_capacity(proposal_links.len());
+        for link in proposal_links {
+            if rec.stands(&link.id)?.superseded_by.is_empty() {
+                active.push(link);
+            }
+        }
+        let mut other_ids = Vec::new();
+        let mut authors = Vec::new();
+        for link in &active {
+            for other in [link.source(), link.target()] {
+                if !ids.iter().any(|id| id == other) && !other_ids.iter().any(|id| id == other) {
+                    other_ids.push(other.to_owned());
+                }
+            }
+            if let Some(author) = link
+                .attributed_to
+                .as_ref()
+                .filter(|author| !author.is_empty())
+                && !authors.contains(author)
+            {
+                authors.push(author.clone());
+            }
+        }
+        rec.load(&other_ids)?;
+        rec.stand(&other_ids)?;
+        rec.load_shown_aliases(&authors)?;
+
+        let mut governing = Vec::new();
+        let mut candidates = Vec::new();
+        let mut ended = Vec::new();
+        let mut replaced = Vec::new();
+        for entry in entries {
+            if !entry.body.is_dict() {
+                return Err(python_says(
+                    "procedural material whose body this cannot read",
+                ));
+            }
+            let kind = entry.kind.as_deref().unwrap_or_default();
+            let definition = &kinds[kind];
+            let standing = rec.stands(&entry.id)?;
+            let mut placed = Vec::new();
+            if here.contains(&entry.id) {
+                placed.push(Py::str("conversation"));
+            }
+            if everywhere.contains(&entry.id) {
+                placed.push(Py::str("whole-brain"));
+            }
+            let disputed_by = standing
+                .incoming
+                .iter()
+                .find(|(name, _)| name == "disputes")
+                .map_or_else(Vec::new, |(_, ids)| {
+                    ids.iter().map(|id| Py::str(&id.0)).collect()
+                });
+            let row = dict([
+                ("entry", Py::str(&entry.id)),
+                ("kind", Py::str(kind)),
+                ("placed", Py::List(placed)),
+                ("text", Py::str(content_of(&entry.body, definition)?)),
+                (
+                    "about",
+                    entry
+                        .body
+                        .get("about")
+                        .cloned()
+                        .unwrap_or_else(|| Py::str("")),
+                ),
+                ("attributed_to", Py::opt_str(entry.attributed_to.as_deref())),
+                ("written_by", Py::opt_str(entry.written_by.as_deref())),
+                ("at", entry.at.clone()),
+                (
+                    "established_by",
+                    Py::List(
+                        standing
+                            .established_by
+                            .iter()
+                            .map(|id| Py::str(&id.0))
+                            .collect(),
+                    ),
+                ),
+                (
+                    "superseded_by",
+                    Py::List(
+                        standing
+                            .superseded_by
+                            .iter()
+                            .map(|id| Py::str(&id.0))
+                            .collect(),
+                    ),
+                ),
+                ("disputed_by", Py::List(disputed_by)),
+                (
+                    "proposed",
+                    proposed(&mut rec, relation.as_deref(), &entry.id)?,
+                ),
+            ]);
+            match standing_state(&standing) {
+                "stands" => governing.push(row),
+                "candidate" => candidates.push(row),
+                "ended" => ended.push(row),
+                "replaced" => replaced.push(row),
+                _ => unreachable!("standing_state has four values"),
+            }
+        }
+        Ok(ReadAnswer {
+            rows: vec![ViewRow(dict([
+                ("conversation", Py::str(conversation)),
+                ("governing", Py::List(governing)),
+                ("candidates", Py::List(candidates)),
+                ("ended", Py::List(ended)),
+                ("replaced", Py::List(replaced)),
+            ]))],
+            as_of: rec.scope.position(),
             more: None,
             not_searched: vec![],
         })

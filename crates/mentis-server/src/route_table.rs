@@ -477,6 +477,12 @@ mod tests {
             Decision::Rust { handler: "pulse" }
         );
         assert_eq!(
+            t.decide("GET", "/fluid/api/needs-you/brain"),
+            Decision::Rust {
+                handler: "needs-you-brain"
+            }
+        );
+        assert_eq!(
             t.decide("GET", "/api/server"),
             Decision::Unavailable {
                 capability: "python-capability-host-api"
@@ -493,8 +499,22 @@ mod tests {
             ("/api/worker/session", "worker-session"),
             ("/api/worker/session/end", "worker-session-end"),
             ("/api/detached/resume/report", "detached-report"),
+            ("/api/personas", "personas-create"),
+            ("/api/conversations/c-1/instructions", "conversation-instructions"),
+            ("/api/participants/p-1/rename", "participant-rename"),
+            ("/api/participants/p-1/runtime-default", "participant-runtime-default"),
+            ("/api/participants/p-1/designated-persona", "participant-designated-persona"),
         ] {
             assert_eq!(t.decide("POST", path), Decision::Rust { handler }, "{path}");
+        }
+        for table in [NO_PYTHON_TABLE, DEFAULT_TABLE] {
+            let table = RouteTable::parse(table, crate::HANDLERS).unwrap();
+            assert_eq!(
+                table.decide("GET", "/api/conversations/c-1/governs"),
+                Decision::Rust {
+                    handler: "conversation-governs"
+                }
+            );
         }
         for (method, path, handler) in [
             ("POST", "/api/sources/plan", "source-plan"),
@@ -549,6 +569,7 @@ mod tests {
             ("/fluid/api/latest", "latest"),
             ("/fluid/api/changes", "changes"),
             ("/fluid/api/home/needs-you", "home-needs-you"),
+            ("/fluid/api/needs-you/brain", "needs-you-brain"),
             ("/fluid/api/needs-you/items", "needs-you-items"),
             ("/api/working", "working"),
             ("/api/work/opr-1", "work-detail"),
