@@ -190,8 +190,19 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
     assert_eq!(status, 200, "{made_lesson}");
     assert_eq!(made_lesson["standing"]["stands"], false, "{made_lesson}");
     assert_eq!(made_lesson["basis"].as_array().unwrap().len(), 1, "{made_lesson}");
+    let lesson_id = made_lesson["entry"].as_str().unwrap().to_owned();
+    let derive = json!({"attributed_to": owner, "from": candidate_id,
+                        "because": "the measured rule supports the lesson"});
+    let (status, derived) = post(
+        &format!("/api/entries/{lesson_id}/derive-from"),
+        Some(&derive),
+    ).await;
+    assert_eq!(status, 200, "{derived}");
+    assert_eq!(derived["entry"], lesson_id, "{derived}");
+    assert_eq!(derived["from"], json!([candidate_id]), "{derived}");
+    assert!(derived["act"].as_str().unwrap().starts_with("opr-"), "{derived}");
     let (status, read_back) = get(&format!("/api/entries/{}",
-        made_lesson["entry"].as_str().unwrap())).await;
+        lesson_id)).await;
     assert_eq!(status, 200, "{read_back}");
     assert_eq!(read_back["kind"], "lesson", "{read_back}");
 

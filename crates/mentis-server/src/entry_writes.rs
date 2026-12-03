@@ -565,6 +565,8 @@ const BASIS_REACH: &str = "WITH RECURSIVE reach(id) AS (\
     WHERE e.link_relation IN ('derived-from','extracted-from')) \
     SELECT 1 FROM reach WHERE id = ?2 LIMIT 1";
 
+pub const STATEMENTS: [&str; 1] = [BASIS_REACH];
+
 fn closes_basis_cycle(rec: &mut Rec<'_, '_>, source: &str, target: &str) -> R<bool> {
     let mut closes = false;
     rec.tx.query(
