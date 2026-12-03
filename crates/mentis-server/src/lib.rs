@@ -20,6 +20,7 @@ pub mod handlers;
 mod inspect;
 mod inputs;
 pub mod operation_void;
+pub mod timer_writes;
 mod ladder_writes;
 mod response_writes;
 pub mod message_context;
@@ -116,6 +117,7 @@ pub const HANDLERS: &[&str] = &[
     "interpretation-confirm",
     "interpretation-change",
     "interpretation-decline",
+    "timer-mark",
     "operation-void",
     "artifact-stage",
     "artifact-stage-compat",

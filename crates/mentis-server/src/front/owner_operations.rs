@@ -1,6 +1,7 @@
 //! Streaming owner API writes that are neither posts nor governance.
 
 use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
 
 use mentis_record::write::WriteError;
 use serde_json::Value as Json;
@@ -29,7 +30,20 @@ pub async fn post(
     client_closes: bool,
 ) -> Ended {
     let path = target.split('?').next().unwrap_or(target);
-    if path != "/api/operations/void"
+    let timer = path
+        .strip_prefix("/api/timers/")
+        .and_then(|rest| {
+            let mut bits = rest.split('/');
+            match (bits.next(), bits.next(), bits.next(), bits.next()) {
+                (Some(post), Some(block), Some("marks"), None)
+                    if !post.is_empty() && !block.is_empty() =>
+                {
+                    Some((post.to_owned(), block.to_owned()))
+                }
+                _ => None,
+            }
+        });
+    if (path != "/api/operations/void" && timer.is_none())
         || head.get("Expect").is_some()
         || head.has_value("Transfer-Encoding")
         || !head.has_value("Content-Length")
@@ -57,22 +71,57 @@ pub async fn post(
         response(409, &brain_changed(), client_closes)
     } else {
         let root = shared.mirror.brain().to_path_buf();
-        let ran = tokio::task::spawn_blocking(move || {
-            crate::operation_void::run(&writer, body, root, now(), Box::new(door::new_id))
-        })
-        .await;
-        match ran {
-            Ok(Ok(crate::operation_void::Decision::Answered(body))) => {
-                response(200, &body, client_closes)
+        if let Some((post, block)) = timer {
+            let bundle = match shared.context.window.bundle() {
+                Ok(bundle) => Arc::new(bundle),
+                Err(_) => return Ended::NotOwned,
+            };
+            let window = shared.context.window.clone();
+            let ran = tokio::task::spawn_blocking(move || {
+                crate::timer_writes::run(
+                    &writer,
+                    post,
+                    block,
+                    body,
+                    root,
+                    now(),
+                    Box::new(door::new_id),
+                    window,
+                    bundle,
+                )
+            })
+            .await;
+            match ran {
+                Ok(Ok(crate::timer_writes::Decision::Answered(answer))) => {
+                    response(answer.status, &answer.body, client_closes)
+                }
+                Ok(Ok(crate::timer_writes::Decision::Forward(_))) => Ended::NotOwned,
+                Ok(Err(error)) => write_refused(error, client_closes),
+                Err(error) => write_refused(
+                    WriteError::Refused {
+                        detail: format!("the operation failed: {error}"),
+                    },
+                    client_closes,
+                ),
             }
-            Ok(Ok(crate::operation_void::Decision::Forward(_))) => Ended::NotOwned,
-            Ok(Err(error)) => write_refused(error, client_closes),
-            Err(error) => write_refused(
-                WriteError::Refused {
-                    detail: format!("the operation failed: {error}"),
-                },
-                client_closes,
-            ),
+        } else {
+            let ran = tokio::task::spawn_blocking(move || {
+                crate::operation_void::run(&writer, body, root, now(), Box::new(door::new_id))
+            })
+            .await;
+            match ran {
+                Ok(Ok(crate::operation_void::Decision::Answered(body))) => {
+                    response(200, &body, client_closes)
+                }
+                Ok(Ok(crate::operation_void::Decision::Forward(_))) => Ended::NotOwned,
+                Ok(Err(error)) => write_refused(error, client_closes),
+                Err(error) => write_refused(
+                    WriteError::Refused {
+                        detail: format!("the operation failed: {error}"),
+                    },
+                    client_closes,
+                ),
+            }
         }
     };
     if !matches!(ended, Ended::NotOwned) {

@@ -20,6 +20,7 @@
     {"id": "interpretation-decline", "method": "POST", "path": "/fluid/api/interpretations/{}/decline", "owner": "rust"},
     {"id": "artifact-stage-compat", "method": "POST", "path": "/api/artifacts", "owner": "rust"},
     {"id": "operation-void", "method": "POST", "path": "/api/operations/void", "owner": "rust"},
+    {"id": "timer-mark", "method": "POST", "path": "/api/timers/{}/{}/marks", "owner": "rust"},
     {"id": "conversation-collection", "method": "GET", "path": "/fluid/api/collections/conversation", "owner": "rust"},
     {"id": "thread-collection", "method": "GET", "path": "/fluid/api/collections/thread", "owner": "rust"},
     {"id": "objects", "method": "GET", "path": "/fluid/api/objects", "owner": "rust"},

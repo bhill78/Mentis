@@ -109,6 +109,7 @@
     {"id": "interpretation-decline", "method": "POST", "path": "/fluid/api/interpretations/{}/decline", "owner": "rust", "python_handler": false},
     {"id": "artifact-stage", "method": "POST", "path": "/api/artifacts", "owner": "rust", "python_handler": false},
     {"id": "operation-void", "method": "POST", "path": "/api/operations/void", "owner": "rust", "python_handler": false},
+    {"id": "timer-mark", "method": "POST", "path": "/api/timers/{}/{}/marks", "owner": "rust", "python_handler": false},
     {"id": "python-capability-host-api", "method": "*", "path": "/api/*", "owner": "unavailable"},
     {"id": "python-capability-host-fluid", "method": "*", "path": "/fluid/api/*", "owner": "unavailable"},
     {"id": "static", "method": "GET", "path": "*", "owner": "rust"}

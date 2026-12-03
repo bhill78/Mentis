@@ -793,6 +793,7 @@ async fn request(
                 | "interpretation-confirm"
                 | "interpretation-change"
                 | "interpretation-decline"
+                | "timer-mark"
                 | "operation-void"
         )
         && method == "POST"
@@ -804,13 +805,17 @@ async fn request(
             || handler.starts_with("fluid-")
             || handler.starts_with("response-set-")
             || handler.starts_with("interpretation-")
+            || handler == "timer-mark"
             || handler == "operation-void")
     {
         let participants = handler.starts_with("conversation-participants");
         let governance = handler.starts_with("suitability-")
             || handler.starts_with("governance-arrive")
             || handler.starts_with("ladder-summar");
-        let door = if handler.starts_with("conversation-") || governance || handler == "operation-void" {
+        let door = if handler.starts_with("conversation-")
+            || governance
+            || matches!(handler, "operation-void" | "timer-mark")
+        {
             handlers::Door::Api
         } else {
             handlers::Door::FluidPost
@@ -846,9 +851,10 @@ async fn request(
                 | "interpretation-confirm"
                 | "interpretation-change"
                 | "interpretation-decline"
+                | "timer-mark"
                 | "operation-void"
         ) || (governance && !handler.ends_with("-compat"));
-        let ended = if handler == "operation-void" {
+        let ended = if matches!(handler, "operation-void" | "timer-mark") {
             super::owner_operations::post(client, &head, &target, buffer, still_unread, shared,
                                           client_closes).await
         } else if governance {
@@ -869,6 +875,8 @@ async fn request(
                 discard(client, buffer, &head, still_unread).await;
                 let capability = if handler == "operation-void" {
                     "operation-void-shape"
+                } else if handler == "timer-mark" {
+                    "timer-mark-shape"
                 } else if governance {
                     "governance-write-shape"
                 } else if participants {
