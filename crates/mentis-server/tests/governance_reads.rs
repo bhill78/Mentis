@@ -68,11 +68,12 @@ fn world() -> &'static (PathBuf, Value) {
 
 fn context(brain: &Path) -> Context {
     let record: Arc<dyn RecordReader> = Arc::new(Brain::open(brain).unwrap());
+    let brain_key = mentis_server::front::brain::key(brain, record.as_ref());
     Context {
         dist: dist(),
         brain: brain.to_path_buf(),
         record,
-        brain_key: Ok(None),
+        brain_key,
         snapshots: Arc::new(Snapshots::held_without_record_for_server_test(Arc::new(
             Runs::new(),
         ))),
