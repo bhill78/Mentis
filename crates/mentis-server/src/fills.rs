@@ -66,6 +66,49 @@ fn says(refusal: &Py) -> Answer {
     plain_refusal(error)
 }
 
+/// A refused mark: what the agent's op answers (its words), and Python's `Refused` dictionary,
+/// which the owner's door answers whole.
+struct Denied {
+    op: Answer,
+    refusal: Py,
+}
+
+fn denied(refusal: Py) -> Denied {
+    Denied {
+        op: says(&refusal),
+        refusal,
+    }
+}
+
+/// `Refused({"error": error, ...})`.
+fn deny<const N: usize>(error: String, more: [(&str, Py); N]) -> Denied {
+    let mut refusal = pyjson::dict([("error", Py::Str(error))]);
+    for (key, value) in more {
+        refusal.set(key, value);
+    }
+    denied(refusal)
+}
+
+/// [`got`] for a step of a mark, keeping the refusal whole.
+fn got_whole<T>(g: fill::Got<T>) -> R<Result<T, Denied>> {
+    match g {
+        Err(fill::Stop::Refused(d)) => Ok(Err(denied(d))),
+        other => Ok(got(other)?.map_err(|op| Denied {
+            refusal: op.body.clone(),
+            op,
+        })),
+    }
+}
+
+macro_rules! held {
+    ($e:expr) => {
+        match got_whole($e)? {
+            Ok(v) => v,
+            Err(refused) => return Ok(Err(refused)),
+        }
+    };
+}
+
 /// What a refusal is answered as, by an op ([`Answer`]) or by a step of one (`Err`).
 trait Refusal {
     fn of(refused: Answer) -> Self;
@@ -678,7 +721,7 @@ pub(crate) fn timer(
         return Ok(refused);
     }
     if let Some(action) = action {
-        return mark(
+        let marked = mark(
             rec,
             Some(grant),
             &w,
@@ -690,7 +733,8 @@ pub(crate) fn timer(
             &action,
             owner,
             &path,
-        );
+        )?;
+        return Ok(marked.unwrap_or_else(|refused| refused.op));
     }
     let Some(holder) = holder_of(args)? else {
         return Ok(plain_refusal(
@@ -885,8 +929,8 @@ fn the_timer(
     part: &Py,
     block: &str,
     path: &str,
-) -> R<Result<(), Answer>> {
-    let (check, _) = take!(fill::block_check(
+) -> R<Result<(), Denied>> {
+    let (check, _) = held!(fill::block_check(
         &mut scope(rec),
         checker(world, path),
         root,
@@ -894,13 +938,17 @@ fn the_timer(
         block,
         Py::Dict(Vec::new()),
     ));
-    take!(fill::refuse_unsaveable(&check, block));
+    held!(fill::refuse_unsaveable(&check, block));
+    let wrong = |said: &str, kind: Py| {
+        Ok(Err(deny(
+            format!("name={block} is a {said}, not a timer"),
+            [("block", Py::str(block)), ("type", kind)],
+        )))
+    };
     match check.get("type") {
         Some(Py::Str(t)) if t == "timer" => Ok(Ok(())),
-        Some(Py::Str(t)) => Ok(Err(plain_refusal(format!("name={block} is a {t}, not a timer")))),
-        None | Some(Py::None) => {
-            Ok(Err(plain_refusal(format!("name={block} is a None, not a timer"))))
-        }
+        Some(Py::Str(t)) => wrong(t, Py::str(t)),
+        None | Some(Py::None) => wrong("None", Py::None),
         Some(_) => fwd("a block type Python spells its own way"),
     }
 }
@@ -917,14 +965,14 @@ fn open_ledger(
     part: &Py,
     holder: &str,
     path: &str,
-) -> R<Result<String, Answer>> {
-    take!(fill::one(&mut scope(rec), &run.actor, "participant", "participant"));
-    take!(fill::one(&mut scope(rec), root, fill::CONTRIBUTION, "Turn"));
+) -> R<Result<String, Denied>> {
+    held!(fill::one(&mut scope(rec), &run.actor, "participant", "participant"));
+    held!(fill::one(&mut scope(rec), root, fill::CONTRIBUTION, "Turn"));
     if holder != run.actor {
-        take!(fill::one(&mut scope(rec), holder, "participant", "participant"));
+        held!(fill::one(&mut scope(rec), holder, "participant", "participant"));
     }
-    take!(fill::inert(&mut scope(rec), root));
-    let (check, version) = take!(fill::block_check(
+    held!(fill::inert(&mut scope(rec), root));
+    let (check, version) = held!(fill::block_check(
         &mut scope(rec),
         checker(world, path),
         root,
@@ -932,8 +980,8 @@ fn open_ledger(
         block,
         Py::Dict(Vec::new()),
     ));
-    take!(fill::refuse_unsaveable(&check, block));
-    let conv = take!(fill::conversation_of(&mut scope(rec), root));
+    held!(fill::refuse_unsaveable(&check, block));
+    let conv = held!(fill::conversation_of(&mut scope(rec), root));
     let sid = run.entry(
         rec,
         world,
@@ -986,8 +1034,7 @@ fn stop_of(
     replaces: &[String],
     at: &Py,
     now: f64,
-) -> R<Result<(String, f64), Answer>> {
-    let refuse = |e: String| -> R<Result<(String, f64), Answer>> { Ok(Err(plain_refusal(e))) };
+) -> R<Result<(String, f64), Denied>> {
     let mark_of = |id: &str| marks.iter().find(|m| m.id == id);
     let run: Py = if matches!(run, Py::None) {
         if let Some(first) = replaces.first() {
@@ -995,13 +1042,19 @@ fn stop_of(
         } else if let Some(g) = going {
             Py::str(&g.run)
         } else {
-            return refuse("nothing is running, so there is nothing to stop".into());
+            return Ok(Err(deny(
+                "nothing is running, so there is nothing to stop".into(),
+                [],
+            )));
         }
     } else {
         run.clone()
     };
     let Some(i) = runs.iter().position(|r| run.as_str() == Some(r.run.as_str())) else {
-        return refuse("no run of this timer started with that mark".into());
+        return Ok(Err(deny(
+            "no run of this timer started with that mark".into(),
+            [("run", run)],
+        )));
     };
     let found = &runs[i];
     for r in replaces {
@@ -1009,44 +1062,64 @@ fn stop_of(
             old.body.get("action").and_then(Py::as_str) == Some("stop") && old.get("run") == run
         });
         if !ok {
-            return refuse("a stop replaces only a stop of the same run, in the same timer".into());
+            return Ok(Err(deny(
+                "a stop replaces only a stop of the same run, in the same timer".into(),
+                [("replaces", Py::str(r))],
+            )));
         }
     }
     if !found.stops.is_empty() && replaces.is_empty() {
-        return refuse(
+        let mut stops = found.stops.clone();
+        stops.sort();
+        stops.dedup();
+        return Ok(Err(deny(
             "this run is already stopped; to correct when it ended, name its stop in `replaces` \
              and give the real time in `at`"
                 .into(),
-        );
+            [
+                ("stops", Py::List(stops.iter().map(Py::str).collect())),
+                ("run", run),
+            ],
+        )));
     }
     let later = runs.get(i + 1);
     if matches!(at, Py::None) {
         if !replaces.is_empty() || later.is_some() {
-            return refuse(
+            return Ok(Err(deny(
                 "say when this run really ended (`at`): it is not the run going now".into(),
-            );
+                [("run", run)],
+            )));
         }
         if found.state == timers::State::Forgotten {
             return Ok(Ok((found.run.clone(), found.check_in)));
         }
         return Ok(Ok((found.run.clone(), now)));
     }
-    let when = take!(timers::epoch(at));
+    let when = held!(timers::epoch(at));
     if when <= found.start || when > now {
-        return refuse(format!(
-            "when a run ended lies between its start ({}) and now ({}): after the start, and no \
-             later than now",
-            start_said(found)?,
-            iso_of(now)?
-        ));
+        let (start, said_now) = (start_said(found)?, iso_of(now)?);
+        return Ok(Err(deny(
+            format!(
+                "when a run ended lies between its start ({start}) and now ({said_now}): after \
+                 the start, and no later than now"
+            ),
+            [
+                ("at", at.clone()),
+                ("start", found.start_text.clone()),
+                ("now", Py::Str(said_now)),
+            ],
+        )));
     }
     if let Some(next) = later
         && when > next.start
     {
-        return refuse(format!(
-            "this run cannot end after the next run started ({})",
-            start_said(next)?
-        ));
+        return Ok(Err(deny(
+            format!(
+                "this run cannot end after the next run started ({})",
+                start_said(next)?
+            ),
+            [("at", at.clone()), ("next_start", next.start_text.clone())],
+        )));
     }
     Ok(Ok((found.run.clone(), when)))
 }
@@ -1066,13 +1139,13 @@ fn mark(
     action: &Py,
     owner: Option<String>,
     path: &str,
-) -> R<Answer> {
+) -> R<Result<Answer, Denied>> {
     let agent = grant.is_some();
     let (parent, execution) = match grant {
         Some(grant) => {
             let execution = grant.execution.clone().filter(|e| !e.is_empty());
             let (Some(parent), Some(execution)) = (w.parent.clone(), execution) else {
-                return Ok(structured(
+                return Ok(Ok(structured(
                     "timer",
                     "lineage",
                     "this execution carries no request, so there is no owner's direction to mark a \
@@ -1083,7 +1156,7 @@ fn mark(
                         "say in your answer that it should be marked".into(),
                     ],
                     Some("the owner, who marks their own timers".into()),
-                ));
+                )));
             };
             (Some(parent), Some(execution))
         }
@@ -1101,9 +1174,9 @@ fn mark(
     let asked_run = args.get("run").cloned().unwrap_or(Py::None);
     let reason = args.get("reason").cloned().unwrap_or(Py::None);
     let by = w.actor.clone();
-    take!(fill::one(&mut scope(rec), &by, "participant", "participant"));
+    held!(fill::one(&mut scope(rec), &by, "participant", "participant"));
     let Some(owner) = owner else {
-        return Ok(plain_refusal(
+        return Ok(Err(deny(
             if agent {
                 "this record names no owner, so no owner's direction can be checked; nothing was \
                  marked"
@@ -1111,11 +1184,12 @@ fn mark(
                 "this record names no owner, so whose timer this is cannot be told"
             }
             .into(),
-        ));
+            [],
+        )));
     };
-    take!(fill::one(&mut scope(rec), root, fill::CONTRIBUTION, "Turn"));
-    let root = take!(fill::post_root(&mut scope(rec), root));
-    take!(fill::inert_saying(
+    held!(fill::one(&mut scope(rec), root, fill::CONTRIBUTION, "Turn"));
+    let root = held!(fill::post_root(&mut scope(rec), root));
+    held!(fill::inert_saying(
         &mut scope(rec),
         &root,
         "the post this timer is in was deleted, so it takes no new marks; what was already \
@@ -1124,41 +1198,47 @@ fn mark(
     let action = match action {
         Py::Str(a) if timers::ACTIONS.contains(&a.as_str()) => a.clone(),
         _ => {
-            return Ok(plain_refusal(format!(
-                "a timer mark is one of: {}",
-                timers::ACTIONS.join(", ")
+            return Ok(Err(deny(
+                format!("a timer mark is one of: {}", timers::ACTIONS.join(", ")),
+                [("action", action.clone())],
             )));
         }
     };
     if let Err(refused) = the_timer(rec, world, &root, part, block, path)? {
-        return Ok(refused);
+        return Ok(Err(refused));
     }
     let direction = match (&parent, &execution) {
         (Some(parent), Some(execution)) => {
             match directed(rec, parent, &by, &owner, &root, block, execution)? {
                 Ok(d) => d,
-                Err(refused) => return Ok(refused),
+                Err(refused) => return Ok(Ok(refused)),
             }
         }
         _ => Py::None,
     };
     let holder = if agent { owner.clone() } else { by.clone() };
     let now = world.now;
-    let mut sid = take!(timers::ledger(&mut scope(rec), &root, block, &holder, part));
+    let mut sid = held!(timers::ledger(&mut scope(rec), &root, block, &holder, part));
     let marks = match &sid {
-        Some(s) => take!(timers::marks_in(&mut scope(rec), s)),
+        Some(s) => held!(timers::marks_in(&mut scope(rec), s)),
         None => Vec::new(),
     };
-    let (runs, _) = take!(timers::runs_of(&marks, now));
+    let (runs, _) = held!(timers::runs_of(&marks, now));
     let going = runs.last().filter(|r| r.state != timers::State::Stopped);
     if !matches!(at, Py::None) && action != "stop" {
-        return Ok(plain_refusal(format!(
-            "a {action} is marked when it happens; only a stop says another time (when a run \
-             really ended)"
+        return Ok(Err(deny(
+            format!(
+                "a {action} is marked when it happens; only a stop says another time (when a run \
+                 really ended)"
+            ),
+            [("action", Py::str(&action))],
         )));
     }
     if !replaces.is_empty() && action != "stop" {
-        return Ok(plain_refusal("only a stop replaces a mark: a corrected stop".into()));
+        return Ok(Err(deny(
+            "only a stop replaces a mark: a corrected stop".into(),
+            [("action", Py::str(&action))],
+        )));
     }
     let mut problems: Vec<Py> = Vec::new();
     let mut target: Option<String> = None;
@@ -1169,7 +1249,7 @@ fn mark(
     match action.as_str() {
         "start" => {
             if !matches!(asked_run, Py::None) {
-                return Ok(plain_refusal("a start begins a run of its own".into()));
+                return Ok(Err(deny("a start begins a run of its own".into(), [])));
             }
             if let Some(g) = going.filter(|g| g.state == timers::State::Running) {
                 target = Some(g.run.clone());
@@ -1183,7 +1263,7 @@ fn mark(
         "stop" => {
             let (run, at) = match stop_of(&marks, &runs, going, &asked_run, &replaces, &at, now)? {
                 Ok(got) => got,
-                Err(refused) => return Ok(refused),
+                Err(refused) => return Ok(Err(refused)),
             };
             target = Some(run);
             when = at;
@@ -1192,18 +1272,23 @@ fn mark(
             if !matches!(asked_run, Py::None)
                 && going.is_none_or(|g| asked_run.as_str() != Some(g.run.as_str()))
             {
-                return Ok(plain_refusal(format!("a {action} belongs to the run going now")));
+                return Ok(Err(deny(
+                    format!("a {action} belongs to the run going now"),
+                    [("run", asked_run.clone())],
+                )));
             }
             let Some(g) = going else {
-                return Ok(plain_refusal(format!(
-                    "nothing is running, so there is nothing to {action}"
+                return Ok(Err(deny(
+                    format!("nothing is running, so there is nothing to {action}"),
+                    [("action", Py::str(&action))],
                 )));
             };
             if g.state == timers::State::Forgotten {
                 if action != "continue" {
-                    return Ok(plain_refusal(
+                    return Ok(Err(deny(
                         "this run was forgotten at its check-in, so it has no box going".into(),
-                    ));
+                        [("action", Py::str(&action))],
+                    )));
                 }
                 fresh = Some(g.run.clone());
                 written = "start".into();
@@ -1226,7 +1311,7 @@ fn mark(
         Some(s) => s,
         None => match open_ledger(rec, world, &run, &root, block, part, &holder, path)? {
             Ok(s) => s,
-            Err(refused) => return Ok(refused),
+            Err(refused) => return Ok(Err(refused)),
         },
     };
     let at_text = iso_of(when)?;
@@ -1253,7 +1338,7 @@ fn mark(
     for r in &replaces {
         link(rec, world, &mid, r, SUPERSEDES, "a corrected stop", &run.actor, &run.wrote)?;
     }
-    let conv = take!(fill::conversation_of(&mut scope(rec), &root));
+    let conv = held!(fill::conversation_of(&mut scope(rec), &root));
     let mut about = vec![Py::str(&mid), Py::str(&sid)];
     about.extend(replaces.iter().map(Py::str));
     let mut detail = pyjson::dict([
@@ -1285,8 +1370,8 @@ fn mark(
         out.set("forgotten", Py::str(&forgotten));
     }
     if action == "stop" {
-        let now_marks = take!(timers::marks_in(&mut scope(rec), &sid));
-        let heads = take!(timers::mark_heads(&now_marks));
+        let now_marks = held!(timers::marks_in(&mut scope(rec), &sid));
+        let heads = held!(timers::mark_heads(&now_marks));
         let mut torn: Vec<String> = heads
             .into_iter()
             .filter(|m| {
@@ -1305,10 +1390,10 @@ fn mark(
     if agent {
         out.set("note", Py::str(MARKED_NOTE));
     }
-    Ok(Answer {
+    Ok(Ok(Answer {
         status: 200,
         body: out,
-    })
+    }))
 }
 
 /// The owner's HTTP timer door, over the same mark writer as the agent tool.  The caller has
@@ -1342,7 +1427,7 @@ pub(crate) fn owner_mark(
         here: None,
         wrote: Some(crate::versions::UNATTRIBUTED.into()),
     };
-    let mut answer = mark(
+    let marked = mark(
         rec,
         None,
         &who,
@@ -1355,29 +1440,16 @@ pub(crate) fn owner_mark(
         Some(by.clone()),
         path,
     )?;
-    if answer.status != 200 {
-        answer.status = 422;
-        if let Py::Dict(items) = &mut answer.body {
-            items.retain(|(key, _)| key != "kind");
+    let mut answer = match marked {
+        Ok(answer) => answer,
+        Err(Denied { mut refusal, .. }) => {
+            refusal.set("refused", Py::Bool(true));
+            return Ok(Answer {
+                status: 422,
+                body: refusal,
+            });
         }
-        let error = answer
-            .body
-            .get("error")
-            .and_then(Py::as_str)
-            .unwrap_or_default();
-        if error.starts_with("a timer mark is one of:")
-            || error.contains(" is marked when it happens;")
-            || error == "only a stop replaces a mark: a corrected stop"
-            || error.starts_with("nothing is running, so there is nothing to ")
-            || error.contains("was forgotten at its check-in")
-        {
-            answer.body.set("action", action.clone());
-        } else if error.contains(" belongs to the run going now") {
-            answer.body.set("run", args.get("run").cloned().unwrap_or(Py::None));
-        }
-        answer.body.set("refused", Py::Bool(true));
-        return Ok(answer);
-    }
+    };
     if let Py::Dict(items) = &mut answer.body {
         items.retain(|(key, _)| key != "ok" && key != "note");
     }
@@ -1393,12 +1465,12 @@ pub(crate) fn owner_timer_state(
     part: &Py,
     zone: &Zone,
     path: &str,
-) -> R<Py> {
-    let root = match got(fill::post_root(&mut scope(rec), root))? {
+) -> R<Result<Py, Py>> {
+    let root = match got_whole(fill::post_root(&mut scope(rec), root))? {
         Ok(root) => root,
-        Err(_) => return fwd("an owner timer post the shared reader refused after its mark"),
+        Err(refused) => return Ok(Err(refused.refusal)),
     };
-    match got(timers::timer_state(
+    Ok(got_whole(timers::timer_state(
         &mut scope(rec),
         checker(world, path),
         &Asked {
@@ -1409,10 +1481,8 @@ pub(crate) fn owner_timer_state(
         },
         world.now,
         zone,
-    ))? {
-        Ok(state) => Ok(state),
-        Err(_) => fwd("an owner timer state the shared reader refused after its mark"),
-    }
+    ))?
+    .map_err(|refused| refused.refusal))
 }
 
 // -- a proposal (P2b's interpretation) -------------------------------------------------------------

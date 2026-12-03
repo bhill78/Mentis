@@ -201,6 +201,17 @@ fn owner_timer_marks_match_python() {
         json!({"action":"start","at":"2030-01-01T00:00:00Z","op":"start-at"}),
         json!({"action":"start","replaces":{},"op":"start-replacing-nothing"}),
         json!({"action":"stop","replaces":0,"reason":"done","op":"stop-replacing-nothing"}),
+        json!({"action":"stop","op":"stop-when-stopped"}),
+        json!({"action":"stop","run":"ent-nothing","op":"stop-no-run"}),
+        json!({"action":"stop","replaces":"ent-nothing","at":"2030-03-18T00:00:00Z","op":"stop-wrong-replaces"}),
+        json!({"action":"start","run":"ent-nothing","op":"start-naming-a-run"}),
+        json!({"action":"continue","run":"ent-nothing","op":"continue-another"}),
+        json!({"action":"start","replaces":["ent-nothing"],"op":"start-replacing"}),
+        json!({"action":"start","op":"start-to-end"}),
+        json!({"action":"stop","at":"2001-01-01T00:00:00Z","op":"stop-too-early"}),
+        json!({"action":"start","part":4,"op":"start-no-part"}),
+        json!({"action":"stop","midnight":"not a time","op":"stop-unread-state"}),
+        json!({"action":"stop","midnight":"not a time","op":"stop-unread-state"}),
     ];
     let steps: Vec<Value> = bodies
         .into_iter()

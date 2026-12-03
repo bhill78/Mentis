@@ -109,7 +109,8 @@ def seed(root):
 
 def held(cv, owner, agent, home):
     """Work whose claim of met is held by the input it asked for (`completion`,
-    rule 2), already resumed once with no run yet, so Ready only reconciles."""
+    rule 2), a second run of it still going, so Ready resumes nothing and only
+    reconciles."""
     post = cv.say(home, agent, [text(FORM)], addressed_to=[owner])
     sid = responses.open_set(cv, post, block="plan", by=owner, op="seed-held-set")["set"]
     answer = responses.answer(cv, sid, field="choice", value="yes", by=owner,
@@ -121,8 +122,8 @@ def held(cv, owner, agent, home):
     wait = cv.expect(post, of=owner, kind="input", by=agent, caused_by=work,
                      detail={"response_set": sid, "block": "plan", "part": 0,
                              "ready_before": []})
-    cv.record_act(actor="mentis", act="work-resumed", conversation=home,
-                  caused_by=work, detail={})
+    cv.record_act(actor=agent, act="execution-started", conversation=home,
+                  turn=turn, execution="E-held-live", runtime="codex", caused_by=work)
     reply = cv.say(home, agent, [text("claimed")], replies_to=turn)
     claim = cv.record_act(
         actor=agent, act="outcome-claimed", conversation=home, turn=reply,

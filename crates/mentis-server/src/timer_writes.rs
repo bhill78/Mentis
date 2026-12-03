@@ -78,6 +78,12 @@ fn ids(body: &Json) -> Result<Vec<String>, Decision> {
     }
 }
 
+/// `{**refused.refusal, "refused": True}`.
+fn refusal_of(mut refusal: Py) -> Py {
+    refusal.set("refused", Py::Bool(true));
+    refusal
+}
+
 fn raised(body: &Json) -> Decision {
     Decision::Answered(Answer {
         status: 400,
@@ -189,7 +195,7 @@ fn decide(
                 ));
             }
         };
-        let state = crate::fills::owner_timer_state(
+        match crate::fills::owner_timer_state(
             rec,
             world,
             post,
@@ -198,9 +204,13 @@ fn decide(
             &part,
             &zone,
             &world.window.bundle_text(),
-        )?;
-        result.set("you", Py::str(&by));
-        result.set("state", state);
+        )? {
+            Ok(state) => {
+                result.set("you", Py::str(&by));
+                result.set("state", state);
+            }
+            Err(refusal) => result = refusal_of(refusal),
+        }
         return Ok((
             Decision::Answered(Answer {
                 status: 200,
@@ -233,10 +243,16 @@ fn decide(
             None,
         )?;
     }
-    let state = crate::fills::owner_timer_state(rec, world, post, block, &by, &part, &zone, &path)?;
+    // The mark is committed before the state is read: a refused reading is the answer, and the
+    // mark stays.
     let mut result = base;
-    result.set("you", Py::str(&by));
-    result.set("state", state);
+    match crate::fills::owner_timer_state(rec, world, post, block, &by, &part, &zone, &path)? {
+        Ok(state) => {
+            result.set("you", Py::str(&by));
+            result.set("state", state);
+        }
+        Err(refusal) => result = refusal_of(refusal),
+    }
     Ok((
         Decision::Answered(Answer {
             status: 200,
