@@ -189,7 +189,12 @@ fn standing_over(
         } => (*actor, *coordinates, *carries),
     };
     if own_allowed && carries == Some(request) {
-        return Ok(Ok("carrier"));
+        // Its carrier, from a run carrying it (as `coordination` names a first coordinator).
+        if let Some(exp) = rec.expectation(Some(request))?
+            && crate::session_work::assigned_carrier(rec, &exp)?.0.as_deref() == Some(actor)
+        {
+            return Ok(Ok("carrier"));
+        }
     }
     let Some(trunk) = trunk_of(rec, request)? else {
         return Ok(Err(format!("{} is not a request in this record", repr(request)?)));

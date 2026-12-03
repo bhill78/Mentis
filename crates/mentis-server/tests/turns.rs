@@ -5521,7 +5521,8 @@ fn coordinate_work_holds_restarts_and_routes_only_as_the_record_allows() {
         "because": "the schema it builds on changed", "op_key": "h3"}));
     assert_eq!(got["status"], 200, "{got}");
     assert_eq!(got["body"]["context"], "invalidated");
-    assert!(got["body"].get("cancel").is_none(), "the door takes `cancel` out: {got}");
+    // The runs it asked to stop, which the door cancels once the act is durable.
+    assert!(got["body"]["cancel"].is_array(), "{got}");
     let got = ask(&builder, "coordinate_work", json!({"action": "affected", "expectation": dep, "op_key": "a2"}));
     let awaiting = got["body"]["awaiting"].as_array().unwrap();
     assert!(awaiting.iter().any(|a| a["expectation"] == json!(work)), "{got}");
