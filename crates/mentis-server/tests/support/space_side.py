@@ -22,16 +22,20 @@ def seed_more(root: str) -> dict:
 
     # 1. A Turn with long text (>600 chars) testing sentence cut, word cut, and hard cut.
     sentence_long = ("A" * 450) + " First sentence ends here. " + ("B" * 260)
-    t_sent = cv.say(conv, owner, sentence_long)["id"]
+    t_sent = cv.say(conv, owner, [{"type": "text", "text": sentence_long}])
     word_long = ("W" * 420) + ", " + ("Z" * 300)
-    t_word = cv.say(conv, owner, word_long)["id"]
+    t_word = cv.say(conv, owner, [{"type": "text", "text": word_long}])
     unbroken_long = "X" * 700
-    t_hard = cv.say(conv, owner, unbroken_long)["id"]
+    t_hard = cv.say(conv, owner, [{"type": "text", "text": unbroken_long}])
 
     # 2. Edited Turn and deleted Turn (ROOT_IDENTITY).
-    t_edit = cv.say(conv, owner, "original words before edit")["id"]
+    t_edit = cv.say(
+        conv, owner, [{"type": "text", "text": "original words before edit"}]
+    )
     versions.edit(corpus, t_edit, {"parts": [{"type": "text", "text": "edited words now"}], "addressed_to": []}, by=owner)
-    t_del = cv.say(conv, owner, "words about to be deleted")["id"]
+    t_del = cv.say(
+        conv, owner, [{"type": "text", "text": "words about to be deleted"}]
+    )
     versions.delete(corpus, t_del, by=owner, reason="cleanup")
 
     # 3. Anchor + reaction (nested region resolution).
@@ -74,8 +78,10 @@ def seed_more(root: str) -> dict:
 
     # 7. A second Conversation that is trashed and permanently erased (erasure attestation).
     c2 = cv.open_conversation("Ephemeral secret room", about="secret topic", attributed_to=owner)
-    t_erased = cv.say(c2, owner, "TOP SECRET NEVER RE-MATERIALISE")["id"]
-    cv.set_conversation_state(c2, "trashed", by=owner)
+    t_erased = cv.say(
+        c2, owner, [{"type": "text", "text": "TOP SECRET NEVER RE-MATERIALISE"}]
+    )
+    cv.change_conversation_state(c2, "trash", by=owner)
     erasure.delete(corpus, c2, by=owner, reason="permanent erasure test")
 
     # 8. Superseded link (ended filing): topic + link superseded by another link.

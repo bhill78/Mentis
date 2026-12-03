@@ -245,13 +245,13 @@ async fn fresh_brain_no_python_serves_manage_brain_overview_with_doors() {
     // Door checks
     let (status, body) = send(address, "/api/brain/overview", "X-Mentis-Client: 1\r\n").await;
     assert_eq!(status, 401, "owner gate refuses unsigned /api/brain/overview: {body}");
-    let (status, _) = send(
+    let (status, body) = send(
         address,
         "/api/brain/overview",
         &format!("Authorization: Bearer {token}\r\n"),
     )
     .await;
-    assert_eq!(status, 403);
+    assert_eq!(status, 403, "missing client header refusal: {body}");
     let (status, body) = send(
         address,
         "/api/brain/overview",

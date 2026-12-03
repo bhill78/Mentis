@@ -245,13 +245,13 @@ async fn fresh_brain_no_python_serves_context_preview_flow_with_doors() {
     // Door checks
     let (status, body) = send(address, "/api/context", "X-Mentis-Client: 1\r\n").await;
     assert_eq!(status, 401, "owner gate refuses unsigned /api/context: {body}");
-    let (status, _) = send(
+    let (status, body) = send(
         address,
         "/api/context",
         &format!("Authorization: Bearer {token}\r\n"),
     )
     .await;
-    assert_eq!(status, 403);
+    assert_eq!(status, 403, "missing client header refusal: {body}");
     let (status, body) = send(
         address,
         "/api/context",

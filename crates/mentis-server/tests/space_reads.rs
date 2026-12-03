@@ -230,13 +230,13 @@ async fn fresh_brain_no_python_serves_3d_brain_flow_with_doors() {
     // 1. Unauthenticated / missing client / worker grant refusals.
     let (status, body) = send(address, "/api/space", "X-Mentis-Client: 1\r\n").await;
     assert_eq!(status, 401, "owner gate refuses unsigned /api/space: {body}");
-    let (status, _) = send(
+    let (status, body) = send(
         address,
         "/api/space",
         &format!("Authorization: Bearer {token}\r\n"),
     )
     .await;
-    assert_eq!(status, 403, "missing X-Mentis-Client refused");
+    assert_eq!(status, 403, "missing X-Mentis-Client refused: {body}");
     let (status, body) = send(
         address,
         "/api/space",

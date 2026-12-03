@@ -74,18 +74,39 @@ def seed_more(root: str) -> dict:
     )
 
     # Topic with filed posts and a cross-topic reply context.
-    top = cv.open_topic(conv, "Garnet focus", about="sintering discussion", by=owner)["id"]
-    other_top = cv.open_topic(other_conv, "Wrong room topic", about="other", by=owner)["id"]
-    t_outside = cv.say(conv, owner, "Outside question before topic")["id"]
-    t_inside = cv.say(conv, owner, "Inside topic reply", replies_to=t_outside)["id"]
-    cv.file_under(t_inside, top, by=owner)
-    cv.say(conv, owner, "Another post in topic", topics=[top])
-    cv.say(conv, owner, "Unresolved post for participant", addressed_to=[other_part])
+    top = cv.open_topic(
+        conv, "Garnet focus", about="sintering discussion", attributed_to=owner
+    )
+    other_top = cv.open_topic(
+        other_conv, "Wrong room topic", about="other", attributed_to=owner
+    )
+    t_outside = cv.say(
+        conv, owner, [{"type": "text", "text": "Outside question before topic"}]
+    )
+    t_inside = cv.say(
+        conv,
+        owner,
+        [{"type": "text", "text": "Inside topic reply"}],
+        replies_to=t_outside,
+    )
+    cv.assign_topic(t_inside, top, attributed_to=owner)
+    another = cv.say(
+        conv, owner, [{"type": "text", "text": "Another post in topic"}]
+    )
+    cv.assign_topic(another, top, attributed_to=owner)
+    cv.say(
+        conv,
+        owner,
+        [{"type": "text", "text": "Unresolved post for participant"}],
+        addressed_to=[other_part],
+    )
 
     # Permanently erased Conversation (must not appear in Brain orientation).
     erased_c = cv.open_conversation("Secret erased room", about="erased", attributed_to=owner)
-    cv.say(erased_c, owner, "ERASED SECRET CONTEXT TEXT")
-    cv.set_conversation_state(erased_c, "trashed", by=owner)
+    cv.say(
+        erased_c, owner, [{"type": "text", "text": "ERASED SECRET CONTEXT TEXT"}]
+    )
+    cv.change_conversation_state(erased_c, "trash", by=owner)
     erasure.delete(corpus, erased_c, by=owner, reason="erased for context test")
 
     return {
