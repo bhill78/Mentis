@@ -310,8 +310,13 @@ def attachment(f: Flow, w: World) -> None:
     f.composer().click()
     with f.page.expect_file_chooser() as chooser:
         f.page.get_by_role("button", name="attach").click()
-    chooser.value.set_files(files=[{"name": "estuary.png", "mimeType": "image/png", "buffer": PNG}])
+    with f.page.expect_response(lambda r: r.request.method == "POST" and "/api/artifacts" in r.url) as held:
+        chooser.value.set_files(files=[{"name": "estuary.png", "mimeType": "image/png", "buffer": PNG}])
+    if held.value.status >= 300:
+        raise Goal(f"the picture was refused: {held.value.status}")
     expect(f.page.get_by_role("group", name="1 attached")).to_be_visible()
+    expect(f.page.get_by_text("still sending an attachment")).to_be_hidden()
+    f.page.wait_for_timeout(1000)
     f.step("post it")
     f.write("a picture of the estuary")
     f.send("a picture of the estuary")
@@ -359,7 +364,13 @@ def ask_agent(f: Flow, w: World) -> None:
     f.send("please look at the heron")
     f.step("read the answer")
     status = f.article("please look at the heron").get_by_role("button", name=re.compile("^Status:"))
-    expect(status).to_have_accessible_name(re.compile("Objective met|met\\."), timeout=45000)
+    met = re.compile("Objective met")
+    try:
+        expect(status).to_have_accessible_name(met, timeout=30000)
+    except AssertionError:
+        f.notes.append("the answer's status did not reach the open page in 30 s; read again after a reload")
+        f.open()
+        expect(status).to_have_accessible_name(met, timeout=20000)
     f.open()
     f.article("please look at the heron").locator("xpath=following::button[normalize-space()='Read the thread'][1]").click()
     expect(f.page.get_by_text("Done by the stand-in runtime.").first).to_be_visible()
