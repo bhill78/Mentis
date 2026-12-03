@@ -59,6 +59,8 @@
     {"id": "response-set-history", "method": "GET", "path": "/fluid/api/response-sets/{}/history", "owner": "rust"},
     {"id": "response-set-accounting", "method": "GET", "path": "/fluid/api/response-sets/{}/accounting", "owner": "rust"},
     {"id": "operations", "method": "GET", "path": "/api/operations", "owner": "rust"},
+    {"id": "timer-about", "method": "GET", "path": "/api/timers/about/{}", "owner": "rust"},
+    {"id": "timer", "method": "GET", "path": "/api/timers/{}/{}", "owner": "rust"},
     {"id": "personas", "method": "GET", "path": "/api/personas", "owner": "rust"},
     {"id": "conversation-fields", "method": "GET", "path": "/api/conversations/{}", "owner": "rust"},
     {"id": "conversation-turns-compat", "method": "POST", "path": "/api/conversations/{}/turns", "owner": "rust"},

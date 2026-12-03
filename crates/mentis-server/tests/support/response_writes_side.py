@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import sys
+import urllib.parse
 from types import SimpleNamespace
 
 from mentis.api import open_corpus
 from mentis.conversation import responses, text, versions
 from mentis.fluid import commands
+from mentis import fluid
 from mentis.spine import seam
 from mentis import worker
 
@@ -102,6 +104,22 @@ def run(root, steps_file):
     print(json.dumps(out))
 
 
+def read(root, paths_file):
+    paths = json.load(open(paths_file, encoding="utf-8"))
+    corpus = open_corpus(root)
+    surface = worker.Surface(root, corpus=corpus)
+    st = SimpleNamespace(cv=surface.cv, corpus=corpus, brain=surface.brain,
+                         path=root, agents=None)
+    out = []
+    for target in paths:
+        parsed = urllib.parse.urlsplit(target)
+        query = urllib.parse.parse_qs(parsed.query)
+        out.append(fluid.route(st, parsed.path, query))
+    corpus.close()
+    print(json.dumps(out))
+
+
 if __name__ == "__main__":
     {"seed": lambda: seed(sys.argv[2]),
-     "run": lambda: run(sys.argv[2], sys.argv[3])}[sys.argv[1]]()
+     "run": lambda: run(sys.argv[2], sys.argv[3]),
+     "read": lambda: read(sys.argv[2], sys.argv[3])}[sys.argv[1]]()

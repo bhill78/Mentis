@@ -142,6 +142,34 @@ async fn post(address: SocketAddr, path: &str, body: &Value, brain: &str) -> (u1
     (status, serde_json::from_slice(body).unwrap())
 }
 
+async fn get(address: SocketAddr, path: &str, brain: &str) -> (u16, Value) {
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    let request = format!(
+        "GET {path} HTTP/1.1\r\nHost: {address}\r\nX-Mentis-Client: 1\r\nX-Mentis-Brain: {brain}\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    stream.shutdown().await.unwrap();
+    let mut answer = Vec::new();
+    stream.read_to_end(&mut answer).await.unwrap();
+    let split = answer
+        .windows(4)
+        .position(|part| part == b"\r\n\r\n")
+        .unwrap()
+        + 4;
+    let (head, body) = answer.split_at(split);
+    let status = std::str::from_utf8(head)
+        .unwrap()
+        .lines()
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    (status, serde_json::from_slice(body).unwrap())
+}
+
 #[test]
 fn owner_form_writes_match_python() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
@@ -277,7 +305,24 @@ async fn a_fresh_no_python_brain_can_fill_and_finish_an_agents_form() {
     let seed: Value =
         serde_json::from_str(&side(&["seed", brain_root.to_str().unwrap()])).unwrap();
     let main = seed["main"].as_str().unwrap();
+    let paths = vec![
+        format!("/fluid/api/response-sets?post={}", seed["post"].as_str().unwrap()),
+        format!("/fluid/api/response-sets/{main}"),
+    ];
+    let paths_file = dir.join("read-paths.json");
+    std::fs::write(&paths_file, serde_json::to_vec(&paths).unwrap()).unwrap();
+    let expected: Vec<Value> = serde_json::from_str(&side(&[
+        "read",
+        brain_root.to_str().unwrap(),
+        paths_file.to_str().unwrap(),
+    ]))
+    .unwrap();
     let (address, brain) = front(&brain_root).await;
+    for (path, expected) in paths.iter().zip(expected) {
+        let (status, got) = get(address, path, &brain).await;
+        assert_eq!(status, 200, "{got}");
+        assert_eq!(got, expected, "{path}");
+    }
 
     let (status, opened) = post(
         address,

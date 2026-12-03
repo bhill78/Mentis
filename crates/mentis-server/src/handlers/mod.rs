@@ -100,6 +100,8 @@ pub const ROUTES: &[Route] = &[
     form_reads::RESPONSE_SETS,
     form_reads::RESPONSE_SET,
     form_reads::OPERATIONS,
+    form_reads::TIMER_ABOUT,
+    form_reads::TIMER,
     views::PERSONAS,
     views::CONVERSATION_FIELDS,
     views::TURN_VIEW,

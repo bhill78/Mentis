@@ -154,6 +154,34 @@ async fn post(address: SocketAddr, body: &Value, brain: &str) -> (u16, Value) {
     post_as(address, body, brain, "application/json").await
 }
 
+async fn get(address: SocketAddr, path: &str, brain: &str) -> (u16, Value) {
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    let request = format!(
+        "GET {path} HTTP/1.1\r\nHost: {address}\r\nX-Mentis-Client: 1\r\nX-Mentis-Brain: {brain}\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    stream.shutdown().await.unwrap();
+    let mut answer = Vec::new();
+    stream.read_to_end(&mut answer).await.unwrap();
+    let split = answer
+        .windows(4)
+        .position(|part| part == b"\r\n\r\n")
+        .unwrap()
+        + 4;
+    let (head, body) = answer.split_at(split);
+    let status = std::str::from_utf8(head)
+        .unwrap()
+        .lines()
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    (status, serde_json::from_slice(body).unwrap())
+}
+
 #[test]
 fn an_owner_can_finally_void_only_their_unanswered_decision_as_python_does() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
@@ -250,6 +278,18 @@ async fn a_fresh_no_python_brain_can_void_an_unanswered_quiet_decision_submissio
     assert_eq!(status, 200, "{first}");
     assert_eq!(first["recorded"], false);
     assert_eq!(first["voided"], true);
+    let path = format!("/api/operations?op=decision%3Aquiet-unsent%3A1&author={owner}");
+    let (status, read) = get(address, &path, &brain).await;
+    assert_eq!(status, 200, "{read}");
+    assert_eq!(
+        read,
+        json!({
+            "op":"decision:quiet-unsent:1",
+            "author":owner,
+            "recorded":false,
+            "voided":true
+        })
+    );
     let (status, replay) = post(address, &body, &brain).await;
     assert_eq!(status, 200, "{replay}");
     assert_eq!(replay, first);
