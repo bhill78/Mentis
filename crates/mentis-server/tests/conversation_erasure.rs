@@ -393,8 +393,28 @@ fn deletion_and_cleanup_write_what_python_writes() {
     drop(writer);
     task.join();
     let native_left = left(&work);
-    for key in ["ledger", "erase_sets", "held"] {
+    for key in ["erase_sets", "held"] {
         assert_eq!(native_left[key], python_left[key], "{key}");
+    }
+    // The ledger, line for line. Python's `at_iso` is `time.gmtime()` of the real clock, which
+    // the pinned `time.time` does not reach; the native one is its line's own `at`.
+    let lines = |v: &Value| -> Vec<Value> {
+        v.as_str().unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    };
+    let (pl, nl) = (lines(&python_left["ledger"]), lines(&native_left["ledger"]));
+    assert_eq!(pl.len(), nl.len(), "ledger lines");
+    for (p, n) in pl.iter().zip(&nl) {
+        let (mut p, mut n) = (p.clone(), n.clone());
+        if p["at"].as_f64().unwrap() >= T0 {
+            assert_eq!(
+                n["at_iso"],
+                json!(native::iso_utc(n["at"].as_f64().unwrap())),
+                "{n}"
+            );
+            p["at_iso"] = json!(null);
+            n["at_iso"] = json!(null);
+        }
+        assert_eq!(n, p, "a ledger line");
     }
     let (p, r) = (&python_left["rows"], &native_left["rows"]);
     for (table, prow) in p.as_object().unwrap() {

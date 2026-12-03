@@ -302,7 +302,7 @@ fn clean_database(writer: &Writer, root: &Path) -> Py {
 }
 
 /// `time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))`.
-pub(crate) fn iso_utc(at: f64) -> String {
+pub fn iso_utc(at: f64) -> String {
     let secs = at.floor() as i64;
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
     // civil from days (Howard Hinnant)
