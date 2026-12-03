@@ -1608,7 +1608,7 @@ mod watching {
         assert!(!sending.is_finished(), "the whole 16 MiB was buffered instead of streamed");
         let mut rest = Vec::new();
         client.read_to_end(&mut rest).await.unwrap();
-        assert_eq!(sending.await.unwrap(), Next::End);
+        assert!(matches!(sending.await.unwrap(), Next::End));
         std::fs::remove_file(path).unwrap();
     }
 
