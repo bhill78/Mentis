@@ -1341,6 +1341,9 @@ PEER_HEADER = "X-Mentis-Peer"
 #: `_adopt_session_privately`), and with `/drop` gives one back.
 SESSION_ADOPT_PATH = "/private/grants/session"
 BOOT_SECRET_HEADER = "X-Mentis-Boot-Secret"
+#: The launcher's status-only `GET /api/server`. It says only that this process can answer; the
+#: ordinary identity response remains an observed, per-request diagnostic.
+READINESS_HEADER = "X-Mentis-Readiness"
 BOOT_SECRET_ENV = "MENTIS_BOOT_SECRET"
 
 
@@ -3575,6 +3578,12 @@ def _routes(st, path, query, body, method, presented=None, *, _enqueue_dispatch=
         # ONE PROBE AT A TIME, AND ITS READING SHARED FOR A MINUTE: three
         # runtimes' rate-limit files take 7-20 s to read, and every Fluid
         # page that opened asked again (the owner's slowdown).
+        # AND NEVER WAITED FOR (marsresp; m3walks finding A): a MARS slow or
+        # hung since start held this read 30 s on the first probe and each
+        # minute after. The last reading is given whatever its age, or none
+        # (`{"capacity": {}}`, what an unreachable MARS reads as) before the
+        # first, while one probe runs in the background (`get_soon`); the
+        # front's own route (`front/capacity.rs`) does the same.
         from mentis.conversation.shared_answer import answers_of
 
         def _observe():
@@ -3620,9 +3629,9 @@ def _routes(st, path, query, body, method, presented=None, *, _enqueue_dispatch=
                     out[rt.kind] = {"established": False, "windows": [],
                                     "why_not": f"{type(exc).__name__}: {exc}"}
             return {"capacity": out}
-        return answers_of(st).get("api/capacity", _observe,
-                                  version=lambda: 0,
-                                  fresh_for=CAPACITY_FRESH_S)
+        return answers_of(st).get_soon("api/capacity", _observe,
+                                       empty={"capacity": {}},
+                                       fresh_for=CAPACITY_FRESH_S)
 
     if path == "/api/references":
         """What a `#` could mean, and what one turns out to be.
@@ -4132,7 +4141,11 @@ def _routes(st, path, query, body, method, presented=None, *, _enqueue_dispatch=
         # before choosing unrestricted host execution.
         from mentis.execution import mode as _mode
         out = []
-        for rt in st.agents.runtimes_discover():
+        # A READ NEVER WAITS FOR MARS (marsresp; m3walks finding A): with no
+        # catalogue held yet (MARS slow or hung since this server started) the
+        # runtimes are listed as an unreachable MARS lists them, none, at once,
+        # and one catalogue read starts in the background for the next read.
+        for rt in st.agents.runtimes_discover(wait=False):
             row = {"kind": rt.kind, "present": rt.present,
                    "version": rt.version.value,
                    "capabilities": sorted(c.value if hasattr(c, "value") else str(c)
@@ -7990,6 +8003,9 @@ class _Handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         if self._refused_private(parsed.path, "GET"):
             return
+        if (parsed.path == "/api/server"
+                and self.headers.get(READINESS_HEADER) == "1"):
+            return self._send(200, {"ready": True})
         # AN EXPOSED SERVER'S READS ARE THE OWNER'S, before any route reads.
         if self._owner_read_refused(parsed.path):
             return
