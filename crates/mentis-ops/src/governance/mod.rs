@@ -7,6 +7,7 @@ pub mod delivered;
 mod facts;
 pub mod history;
 pub mod ladder;
+pub mod record;
 pub(crate) mod records;
 
 /// `ladder.adoption_status(corpus, eid)`: where this entry is on the ladder, read now.
@@ -54,6 +55,7 @@ pub fn statements() -> Vec<&'static str> {
     all.extend_from_slice(suitability::STATEMENTS);
     all.extend_from_slice(history::STATEMENTS);
     all.extend_from_slice(ladder::STATEMENTS);
+    all.extend_from_slice(record::STATEMENTS);
     all
 }
 

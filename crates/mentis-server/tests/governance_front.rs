@@ -120,6 +120,7 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
 
     for path in [
         "/api/kinds",
+        "/api/provenance",
         "/api/governed",
         "/fluid/api/governed",
         "/api/governance/authoring",

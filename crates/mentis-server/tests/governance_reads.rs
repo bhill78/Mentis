@@ -133,6 +133,7 @@ struct Count {
 /// Every `(route, sort)` that must be answered at least once, so a read that always forwards fails.
 const MUST_ANSWER: &[(&str, &str)] = &[
     ("kinds", "definitions"),
+    ("record-provenance", "provenance"),
     ("governed", "register"),
     ("governed", "refused"),
     ("fluid-governed", "register"),

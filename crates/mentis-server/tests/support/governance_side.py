@@ -431,6 +431,7 @@ def _ladder_cases(st, api):
     api("ladder-adoption", "/api/ladder/adoption", "cards", "")
     for eid in material[-30:] + others + turns:
         api("ladder-resolve", "/api/ladder/resolve", "id", f"ref={eid}")
+        api("record-provenance", "/api/provenance", "provenance", f"entry={eid}")
     for admission in admissions:
         api("ladder-resolve", "/api/ladder/resolve", "artifact", f"ref={admission}",
             f"ref={admission}%40000000000000%5B0%3A1%5D")
@@ -441,6 +442,7 @@ def _ladder_cases(st, api):
         "conversation=ent-000000000000&number=1")
     api("ladder-resolve", "/api/ladder/resolve", "refused", "", "ref=nothing", "ref=ent-12",
         "ref=ent-000000000000", "ref=+ent-000000000000+", "ref=ENT-000000000000")
+    api("record-provenance", "/api/provenance", "provenance", "", "entry=ent-000000000000")
 
 
 def _history_cases(st, api):
@@ -555,6 +557,7 @@ def real(brain):
     for eid in material[::3]:
         api("governance-history", "/api/governance/history", "history", f"entry={eid}")
         api("ladder-resolve", "/api/ladder/resolve", "id", f"ref={eid}")
+        api("record-provenance", "/api/provenance", "provenance", f"entry={eid}")
     api("governance-applies", "/api/governance/applies", "applies", "",
         "&".join(f"entry={e}" for e in delivered))
     api("governance-conditions", "/api/governance/conditions", "conditions",
