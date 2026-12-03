@@ -240,7 +240,7 @@ async fn fresh_brain_no_python_serves_3d_brain_flow_with_doors() {
     let (status, body) = send(
         address,
         "/api/space",
-        &format!("{signed}X-Mentis-Capability: fake-grant\r\n"),
+        &format!("{signed}X-Mentis-Worker: fake-grant\r\n"),
     )
     .await;
     assert_eq!(status, 403, "worker grant refused on /api/space");

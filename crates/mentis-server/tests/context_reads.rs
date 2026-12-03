@@ -255,7 +255,7 @@ async fn fresh_brain_no_python_serves_context_preview_flow_with_doors() {
     let (status, body) = send(
         address,
         "/api/context",
-        &format!("{signed}X-Mentis-Capability: fake-grant\r\n"),
+        &format!("{signed}X-Mentis-Worker: fake-grant\r\n"),
     )
     .await;
     assert_eq!(status, 403);

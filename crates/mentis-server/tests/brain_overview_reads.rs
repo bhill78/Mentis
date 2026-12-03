@@ -255,7 +255,7 @@ async fn fresh_brain_no_python_serves_manage_brain_overview_with_doors() {
     let (status, body) = send(
         address,
         "/api/brain/overview",
-        &format!("{signed}X-Mentis-Capability: fake-grant\r\n"),
+        &format!("{signed}X-Mentis-Worker: fake-grant\r\n"),
     )
     .await;
     assert_eq!(status, 403);

@@ -30,32 +30,35 @@ def seed_more(root: str) -> dict:
         kind="persona",
         body={"name": "Careful Reviewer", "behaviour": "Check every claim against the record.", "about": "review"},
         attributed_to=owner, written_by="human",
-    )["id"]
+    )
     carried_rule = corpus.create_and_establish(
         kind="rule",
         body={"text": "Always verify edge cases.", "about": "testing"},
         attributed_to=owner, written_by="human",
-    )["id"]
-    corpus.link(frm=carried_rule, to=persona, relation="scoped-to", attributed_to=owner)
+    )
+    corpus.write(body={}, attributed_to=owner,
+                 link={"from": carried_rule, "to": persona, "relation": "scoped-to"})
 
     # Named rule with a conflicting `about: testing` + a superseded named rule + a candidate rule.
     conflict_rule = corpus.create_and_establish(
         kind="rule",
         body={"text": "Ship quickly without checking edge cases.", "about": "testing"},
         attributed_to=owner, written_by="human",
-    )["id"]
+    )
     sup_v1 = corpus.create_and_establish(
         kind="rule",
         body={"text": "Old naming rule v1", "about": "naming"},
         attributed_to=owner, written_by="human",
-    )["id"]
+    )
     sup_v2 = corpus.create_and_establish(
         kind="rule",
         body={"text": "New naming rule v2", "about": "naming"},
         attributed_to=owner, written_by="human",
-    )["id"]
-    corpus.link(frm=sup_v2, to=sup_v1, relation=corpus.superseding_relation(), attributed_to=owner)
-    candidate_rule = corpus.record(
+    )
+    corpus.write(body={"reason": "replacement"}, attributed_to=owner,
+                 link={"from": sup_v2, "to": sup_v1,
+                       "relation": corpus.superseding_relation()})
+    candidate_rule = corpus.write(
         kind="rule",
         body={"text": "Unestablished candidate rule", "about": "draft"},
         attributed_to=owner,
@@ -67,7 +70,7 @@ def seed_more(root: str) -> dict:
         body={"text": "Electrolyte conductivity depends strongly on lithium garnet sintering temperature."},
         attributed_to=owner, written_by="human",
     )
-    corpus.record(
+    corpus.write(
         kind="finding",
         body={"text": "Measured garnet sintering at 1150C yielded higher conductivity in solid electrolyte pellets."},
         attributed_to=owner,

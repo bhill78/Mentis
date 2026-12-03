@@ -47,61 +47,93 @@ def seed_more(root: str, mode: str) -> dict:
     #    declined, superseded, deleted.
     lesson_adopted = corpus.create_and_establish(
         kind="lesson", body={"text": "adopted lesson"}, attributed_to=owner, written_by="human"
-    )["id"]
-    lesson_req = corpus.record(kind="lesson", body={"text": "requested lesson"}, attributed_to=owner)["id"]
-    corpus.link(frm=owner, to=lesson_req, relation="proposes", attributed_to=owner)
+    )
+    lesson_req = corpus.write(
+        kind="lesson", body={"text": "requested lesson"}, attributed_to=owner
+    )
+    corpus.write(
+        body={}, attributed_to=owner,
+        link={"from": owner, "to": lesson_req, "relation": "proposes"},
+    )
 
-    lesson_dec = corpus.record(kind="lesson", body={"text": "declined lesson"}, attributed_to=owner)["id"]
-    prop = corpus.link(frm=owner, to=lesson_dec, relation="proposes", attributed_to=owner)["id"]
-    corpus.link(frm=owner, to=lesson_dec, relation="declines", body={"request": prop}, attributed_to=owner)
+    lesson_dec = corpus.write(
+        kind="lesson", body={"text": "declined lesson"}, attributed_to=owner
+    )
+    prop = corpus.write(
+        body={}, attributed_to=owner,
+        link={"from": owner, "to": lesson_dec, "relation": "proposes"},
+    )
+    corpus.write(
+        body={"request": prop}, attributed_to=owner,
+        link={"from": owner, "to": lesson_dec, "relation": "declines"},
+    )
 
     lesson_sup1 = corpus.create_and_establish(
         kind="lesson", body={"text": "superseded lesson"}, attributed_to=owner, written_by="human"
-    )["id"]
+    )
     lesson_sup2 = corpus.create_and_establish(
         kind="lesson", body={"text": "replacement lesson"}, attributed_to=owner, written_by="human"
-    )["id"]
-    corpus.link(frm=lesson_sup2, to=lesson_sup1, relation=corpus.superseding_relation(), attributed_to=owner)
+    )
+    corpus.write(
+        body={"reason": "replacement"}, attributed_to=owner,
+        link={"from": lesson_sup2, "to": lesson_sup1,
+              "relation": corpus.superseding_relation()},
+    )
 
-    lesson_del = corpus.record(kind="lesson", body={"text": "deleted lesson"}, attributed_to=owner)["id"]
+    lesson_del = corpus.write(
+        kind="lesson", body={"text": "deleted lesson"}, attributed_to=owner
+    )
     versions.delete(cv, lesson_del, by=owner, because="obsolete")
 
     rule_adopted = corpus.create_and_establish(
         kind="rule", body={"text": "governing rule"}, attributed_to=owner, written_by="human"
-    )["id"]
-    rule_prop = corpus.record(kind="rule", body={"text": "proposed rule"}, attributed_to=owner)["id"]
-    corpus.link(frm=owner, to=rule_prop, relation="proposes", attributed_to=owner)
+    )
+    rule_prop = corpus.write(
+        kind="rule", body={"text": "proposed rule"}, attributed_to=owner
+    )
+    corpus.write(
+        body={}, attributed_to=owner,
+        link={"from": owner, "to": rule_prop, "relation": "proposes"},
+    )
 
     # 3. Held files: attached (2 refs to 1 blob), returned, source (filesystem), other,
     #    unsized, missing on disk, purged-only on disk, unnamed on disk, stray file.
     d_att, sz_att = _put_blob(root, b"attached file payload bytes")
-    corpus.admit(source="submission:ui", locator=f"sha256:{d_att}",
-                 envelope={"size": sz_att, "media_type": "text/plain"}, content="held", attributed_to=owner)
-    corpus.admit(source="submission:ui", locator=f"sha256:{d_att}",
-                 envelope={"size": sz_att, "media_type": "text/plain"}, content="held", attributed_to=owner)
+    corpus.admit(source="submission:ui", locator=f"sha256:{d_att}", observed_at=1.0,
+                 payload=None, envelope={"size": sz_att, "media_type": "text/plain"},
+                 content="held", attributed_to=owner)
+    corpus.admit(source="submission:ui", locator=f"sha256:{d_att}", observed_at=1.0,
+                 payload=None, envelope={"size": sz_att, "media_type": "text/plain"},
+                 content="held", attributed_to=owner)
 
     d_ret, sz_ret = _put_blob(root, b"returned artifact bytes from agent")
-    corpus.admit(source="execution:run-1", locator=f"sha256:{d_ret}",
-                 envelope={"size": sz_ret, "media_type": "text/plain"}, content="held", attributed_to=owner)
+    corpus.admit(source="execution:run-1", locator=f"sha256:{d_ret}", observed_at=1.0,
+                 payload=None, envelope={"size": sz_ret, "media_type": "text/plain"},
+                 content="held", attributed_to=owner)
 
     d_src, sz_src = _put_blob(root, b"source filesystem acquired bytes")
-    corpus.admit(source="filesystem:col-docs", locator=f"sha256:{d_src}",
-                 envelope={"size": sz_src, "media_type": "text/plain"}, content="held", attributed_to=owner)
+    corpus.admit(source="filesystem:col-docs", locator=f"sha256:{d_src}", observed_at=1.0,
+                 payload=None, envelope={"size": sz_src, "media_type": "text/plain"},
+                 content="held", attributed_to=owner)
 
     d_oth, sz_oth = _put_blob(root, b"custom origin bytes")
-    corpus.admit(source="custom-tool:x", locator=f"sha256:{d_oth}",
-                 envelope={"size": sz_oth, "media_type": "text/plain"}, content="held", attributed_to=owner)
+    corpus.admit(source="custom-tool:x", locator=f"sha256:{d_oth}", observed_at=1.0,
+                 payload=None, envelope={"size": sz_oth, "media_type": "text/plain"},
+                 content="held", attributed_to=owner)
 
     # Unsized + missing on disk
     d_miss = hashlib.sha256(b"never written to disk").hexdigest()
-    corpus.admit(source="submission:missing", locator=f"sha256:{d_miss}",
-                 envelope={"media_type": "text/plain"}, content="held", attributed_to=owner)
+    corpus.admit(source="submission:missing", locator=f"sha256:{d_miss}", observed_at=1.0,
+                 payload=None, envelope={"media_type": "text/plain"}, content="absent",
+                 attributed_to=owner)
 
     # Purged-only file present on disk
     d_purged, sz_purged = _put_blob(root, b"purged blob still on disk")
     adm_purged = corpus.admit(source="submission:old", locator=f"sha256:{d_purged}",
-                              envelope={"size": sz_purged}, content="held", attributed_to=owner)["id"]
-    corpus.link(frm=owner, to=adm_purged, relation="purged", attributed_to=owner)
+                              observed_at=1.0, payload=None,
+                              envelope={"size": sz_purged}, content="held", attributed_to=owner)
+    corpus.write(body={}, attributed_to=owner,
+                 link={"from": owner, "to": adm_purged, "relation": "purged"})
 
     # Unnamed blob on disk (not referenced by any admission)
     _put_blob(root, b"orphan blob on disk")
@@ -126,17 +158,17 @@ def seed_more(root: str, mode: str) -> dict:
     (pathlib.Path(root) / "__pycache__" / "ignored.pyc").write_bytes(b"pyc")
 
     # 5. Declared sources + machine-local bindings file.
-    corpus.act(act="source-collection-declared", actor=owner, about=[], detail={
+    cv.record_act(act="source-collection-declared", actor=owner, about=[], detail={
         "collection": "col-docs", "name": "Local Docs", "connector": "filesystem",
     })
-    corpus.act(act="source-collection-declared", actor=owner, about=[], detail={
+    cv.record_act(act="source-collection-declared", actor=owner, about=[], detail={
         "collection": "col-unbound", "name": "Unbound Repo", "connector": "git",
     })
-    corpus.act(act="source-collection-declared", actor=owner, about=[], detail={
+    cv.record_act(act="source-collection-declared", actor=owner, about=[], detail={
         "collection": "col-web", "name": "Docs Site", "connector": "web",
     })
     if mode == "with-unavailable":
-        corpus.act(act="source-collection-declared", actor=owner, about=[], detail={
+        cv.record_act(act="source-collection-declared", actor=owner, about=[], detail={
             "collection": "col-slack", "name": "Team Slack", "connector": "slack",
         })
 

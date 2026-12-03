@@ -55,38 +55,48 @@ def seed_more(root: str) -> dict:
     react = anchors.react(cv, anc, {"token": "agree"}, by=owner)["reaction"]
 
     # 4. Undeclared `other` Kind (knowing: None), plus replaced and deleted non-ROOT_IDENTITY entries.
-    corpus.define(
-        name="custom-tag",
-        version=1,
-        body={"kind": "custom-tag", "fields": ["label"], "meaning": "test other layer"},
+    corpus.define_kind(
+        "custom-tag", fields=["label"], properties={"meaning": "test other layer"},
         attributed_to=owner,
     )
-    other_id = corpus.record(kind="custom-tag", body={"label": "my custom tag"}, attributed_to=owner)["id"]
+    other_id = corpus.write(
+        kind="custom-tag", body={"label": "my custom tag"}, attributed_to=owner
+    )
     rule_v1 = corpus.create_and_establish(
         kind="rule", body={"text": "rule version one"}, attributed_to=owner, written_by="human"
-    )["id"]
+    )
     rule_v2 = corpus.create_and_establish(
         kind="rule", body={"text": "rule version two"}, attributed_to=owner, written_by="human"
-    )["id"]
-    corpus.link(frm=rule_v2, to=rule_v1, relation=corpus.superseding_relation(), attributed_to=owner)
-    corpus.link(frm=rule_v2, to=conv, relation="scoped-to", attributed_to=owner)
+    )
+    corpus.write(body={"reason": "replacement"}, attributed_to=owner,
+                 link={"from": rule_v2, "to": rule_v1,
+                       "relation": corpus.superseding_relation()})
+    corpus.write(body={}, attributed_to=owner,
+                 link={"from": rule_v2, "to": conv, "relation": "scoped-to"})
 
     rule_del = corpus.create_and_establish(
         kind="rule", body={"text": "rule to delete"}, attributed_to=owner, written_by="human"
-    )["id"]
+    )
     versions.delete(cv, rule_del, by=owner, because="obsolete")
 
     # 5. Finding produced by an operational act in `conv`.
-    finding_id = corpus.record(kind="finding", body={"text": "produced finding"}, attributed_to=owner)["id"]
-    act = corpus.act(act="material-recorded", actor=owner, conversation=conv, about=[finding_id], detail={})
-    corpus.link(frm=act["id"], to=finding_id, relation="produced", attributed_to=owner)
+    finding_id = corpus.write(
+        kind="finding", body={"text": "produced finding"}, attributed_to=owner
+    )
+    act = cv.record_act(
+        act="material-recorded", actor=owner, conversation=conv,
+        about=[finding_id], detail={},
+    )
+    corpus.write(body={}, attributed_to=owner,
+                 link={"from": act, "to": finding_id, "relation": "produced"})
 
     # 6. An Admission so `material=1` exercises admissions.
     adm_id = corpus.admit(
         source="submission:test", locator="sha256:" + "ab" * 32,
-        envelope={"size": 12, "media_type": "text/plain"}, content="held",
+        observed_at=1.0, payload=None,
+        envelope={"size": 12, "media_type": "text/plain"}, content="absent",
         attributed_to=owner,
-    )["id"]
+    )
 
     # 7. A second Conversation that is trashed and permanently erased (erasure attestation).
     c2 = cv.open_conversation("Ephemeral secret room", about="secret topic", attributed_to=owner)
@@ -97,10 +107,11 @@ def seed_more(root: str) -> dict:
     erasure.delete(cv, c2, by=owner, token=erasure.impact(cv, c2)["token"])
 
     # 8. Superseded link (ended filing): topic + link superseded by another link.
-    top = cv.open_topic(conv, "Initial Topic", about="topic about", by=owner)["id"]
-    link_ended = corpus.link(frm=t_sent, to=top, relation="filed-under", attributed_to=owner)["id"]
-    unfile_rec = corpus.record(kind="custom-tag", body={"label": "end link"}, attributed_to=owner)["id"]
-    corpus.link(frm=unfile_rec, to=link_ended, relation=corpus.superseding_relation(), attributed_to=owner)
+    top = cv.open_topic(
+        conv, "Initial Topic", about="topic about", attributed_to=owner
+    )
+    cv.assign_topic(t_sent, top, attributed_to=owner)
+    cv.end_filing(t_sent, top, by=owner, because="test ended filing")
 
     return {
         "conv": conv,
