@@ -13,6 +13,7 @@ use crate::front::snapshot::Snapshots;
 pub mod brain;
 mod capacity;
 pub mod evidence;
+mod form_reads;
 mod governance;
 mod lists;
 pub(crate) mod magnet;
@@ -96,6 +97,9 @@ pub const ROUTES: &[Route] = &[
     r41::CHANGES,
     r41::RESPONSE_HISTORY,
     r41::RESPONSE_ACCOUNTING,
+    form_reads::RESPONSE_SETS,
+    form_reads::RESPONSE_SET,
+    form_reads::OPERATIONS,
     views::PERSONAS,
     views::CONVERSATION_FIELDS,
     views::TURN_VIEW,
