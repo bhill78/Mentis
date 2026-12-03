@@ -50,7 +50,7 @@ const STATE_NOW: &str = "SELECT act FROM operational WHERE conversation = ?1 AND
     'conversation-restored','conversation-deleted') ORDER BY seq DESC LIMIT 1";
 /// Whether the Conversation was opened under a provisional name (`provisional`'s first read).
 const NAMED_PROVISIONALLY: &str = "SELECT 1 FROM operational WHERE conversation = ?1 \
-    AND act = 'conversation-named-provisionally' LIMIT 1";
+    AND +act = 'conversation-named-provisionally' LIMIT 1";
 /// Whether any work was ever recorded in the Conversation: a request (Trash's walk's seeds), a
 /// run started or a session started there (what a live handle in it comes from).
 const WORK_HERE: &str = "SELECT 1 FROM operational WHERE conversation = ?1 \
