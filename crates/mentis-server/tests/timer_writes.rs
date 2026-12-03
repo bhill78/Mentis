@@ -17,6 +17,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 const T0: f64 = 1_900_003_000.5;
+const TIMER: &str =
+    "Track this.\n\n```timer version=1 name=focus title=\"Focus\" box=25m break=5m\n```";
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
@@ -279,15 +281,21 @@ async fn a_fresh_no_python_brain_can_mark_its_owners_timer() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let brain_root = dir.join("brain");
-    let mut create = python();
-    create
-        .arg("-c")
-        .arg("import sys\nfrom mentis.api import create_corpus\ncreate_corpus(sys.argv[1]).close()")
-        .arg(&brain_root);
-    ran(create);
-    let seed: Value = serde_json::from_str(&side(&["seed", brain_root.to_str().unwrap()])).unwrap();
+    Brain::create(&brain_root).unwrap();
+    let (owner, conversation) = mentis_install::initialize_new_brain(&brain_root).unwrap();
     let (address, brain) = front(&brain_root).await;
-    let path = format!("/api/timers/{}/focus/marks", seed["post"].as_str().unwrap());
+    let (status, posted) = post(
+        address,
+        "/fluid/api/posts",
+        &json!({"conversation":conversation,"author":owner,"text":TIMER,
+                "parts":[{"type":"text","text":TIMER}],"addressed_to":[],"topics":[],
+                "because":null,"action":"record-only","op":"quiet-timer-post"}),
+        &brain,
+    )
+    .await;
+    assert_eq!(status, 200, "{posted}");
+    let timer_post = posted["post"].as_str().unwrap();
+    let path = format!("/api/timers/{timer_post}/focus/marks");
     let (status, started) = post(
         address,
         &path,
@@ -297,18 +305,18 @@ async fn a_fresh_no_python_brain_can_mark_its_owners_timer() {
     .await;
     assert_eq!(status, 200, "{started}");
     assert_eq!(started["action"], "start");
-    assert_eq!(started["holder"], seed["owner"]);
+    assert_eq!(started["holder"], owner);
     assert_eq!(started["state"]["state"], "running");
-    let state_path = format!("/api/timers/{}/focus", seed["post"].as_str().unwrap());
+    let state_path = format!("/api/timers/{timer_post}/focus");
     let (status, state) = get(address, &state_path, &brain).await;
     assert_eq!(status, 200, "{state}");
-    assert_eq!(state["holder"], seed["owner"]);
+    assert_eq!(state["holder"], owner);
     assert_eq!(state["state"], "running");
-    assert_eq!(state["you"], seed["owner"]);
-    let about_path = format!("/api/timers/about/{}", seed["post"].as_str().unwrap());
+    assert_eq!(state["you"], owner);
+    let about_path = format!("/api/timers/about/{timer_post}");
     let (status, spent) = get(address, &about_path, &brain).await;
     assert_eq!(status, 200, "{spent}");
-    assert_eq!(spent["about"]["ref"], seed["post"]);
-    assert_eq!(spent["holder"], seed["owner"]);
-    assert_eq!(spent["you"], seed["owner"]);
+    assert_eq!(spent["about"]["ref"], timer_post);
+    assert_eq!(spent["holder"], owner);
+    assert_eq!(spent["you"], owner);
 }

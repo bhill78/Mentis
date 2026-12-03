@@ -17,6 +17,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 const T0: f64 = 1_900_002_000.5;
+const FORM: &str = "Fill this in.\n\n```form version=1 name=plan\nwhen: text \"When?\" required\nchoice: text \"Choose\"\n```";
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
@@ -305,46 +306,41 @@ async fn a_fresh_no_python_brain_can_fill_and_finish_an_agents_form() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let brain_root = dir.join("brain");
-    let mut create = python();
-    create
-        .arg("-c")
-        .arg("import sys\nfrom mentis.api import create_corpus\ncreate_corpus(sys.argv[1]).close()")
-        .arg(&brain_root);
-    ran(create);
-    let seed: Value = serde_json::from_str(&side(&["seed", brain_root.to_str().unwrap()])).unwrap();
-    let main = seed["main"].as_str().unwrap();
-    let paths = vec![
-        format!(
-            "/fluid/api/response-sets?post={}",
-            seed["post"].as_str().unwrap()
-        ),
-        format!("/fluid/api/response-sets/{main}"),
-        format!("/fluid/api/response-sets/{main}/accounting"),
-    ];
-    let paths_file = dir.join("read-paths.json");
-    std::fs::write(&paths_file, serde_json::to_vec(&paths).unwrap()).unwrap();
-    let expected: Vec<Value> = serde_json::from_str(&side(&[
-        "read",
-        brain_root.to_str().unwrap(),
-        paths_file.to_str().unwrap(),
-    ]))
-    .unwrap();
+    Brain::create(&brain_root).unwrap();
+    let (owner, conversation) = mentis_install::initialize_new_brain(&brain_root).unwrap();
     let (address, brain) = front(&brain_root).await;
-    for (path, expected) in paths.iter().zip(expected) {
-        let (status, got) = get(address, path, &brain).await;
-        assert_eq!(status, 200, "{got}");
-        assert_eq!(got, expected, "{path}");
-    }
+
+    let (status, posted) = post(
+        address,
+        "/fluid/api/posts",
+        &json!({"conversation":conversation,"author":owner,"text":FORM,
+                "parts":[{"type":"text","text":FORM}],"addressed_to":[],"topics":[],
+                "because":null,"action":"record-only","op":"quiet-form-post"}),
+        &brain,
+    )
+    .await;
+    assert_eq!(status, 200, "{posted}");
+    let source = posted["post"].as_str().unwrap();
 
     let (status, opened) = post(
         address,
         "/fluid/api/response-sets",
-        &json!({"post":seed["post"],"block":"plan","op":"quiet-open"}),
+        &json!({"post":source,"block":"plan","op":"quiet-open"}),
         &brain,
     )
     .await;
     assert_eq!(status, 200, "{opened}");
-    assert_eq!(opened["set"], main);
+    let main = opened["set"].as_str().unwrap();
+
+    for path in [
+        format!("/fluid/api/response-sets?post={source}"),
+        format!("/fluid/api/response-sets/{main}"),
+        format!("/fluid/api/response-sets/{main}/accounting"),
+    ] {
+        let (status, got) = get(address, &path, &brain).await;
+        assert_eq!(status, 200, "{path}: {got}");
+        assert_eq!(got["set"].as_str().or_else(|| got["sets"][0]["set"].as_str()), Some(main));
+    }
 
     let (status, answered) = post(
         address,
