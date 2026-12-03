@@ -19,8 +19,10 @@ def seed(root):
     turn = cv.say(home, owner, [{"type": "text", "text": "Original words."}])
     note = corpus.create_and_establish(
         kind="note", body={"text": "measured"}, attributed_to=owner)
+    rule = corpus.create_and_establish(
+        kind="rule", body={"text": "Measure everywhere."}, attributed_to=owner)
     print(json.dumps({"owner": owner, "home": home, "note": note,
-                      "turn": turn}))
+                      "rule": rule, "turn": turn}))
     corpus.close()
 
 

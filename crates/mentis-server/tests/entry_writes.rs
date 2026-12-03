@@ -76,6 +76,7 @@ fn steps(ids: &Value) -> Vec<Value> {
     let note = ids["note"].as_str().unwrap();
     let home = ids["home"].as_str().unwrap();
     let turn = ids["turn"].as_str().unwrap();
+    let established_rule = ids["rule"].as_str().unwrap();
     let bodies = vec![
         json!({"kind":"rule","body":{"text":"Measure first."},"attributed_to":owner,
                "establish":false,"falsifier":"","links":[]}),
@@ -141,6 +142,35 @@ fn steps(ids: &Value) -> Vec<Value> {
             "body":{"attributed_to":owner,"where":home,"because":"  no longer applies here  "},
             "at":T0+18.94,
             "ids":["ent-7e9unplace001","ent-7e9unplace002","opr-7e9unplace003"]
+        }),
+        json!({
+            "path":format!("/api/entries/{established_rule}/place"),
+            "body":{"attributed_to":owner,"whole_brain":true,"delivery":"reference",
+                    "because":"applies everywhere"},
+            "at":T0+18.95,
+            "ids":["ent-7e9brain00001","ent-7e9brain00002",
+                   "ent-7e9brain00003","opr-7e9brain00004"]
+        }),
+        json!({
+            "path":format!("/api/entries/{established_rule}/place"),
+            "body":{"attributed_to":owner,"whole_brain":true,"delivery":"reference",
+                    "because":"same placement"},
+            "at":T0+18.96,
+            "ids":[]
+        }),
+        json!({
+            "path":format!("/api/entries/{established_rule}/place"),
+            "body":{"attributed_to":owner,"whole_brain":true,"delivery":"conditional",
+                    "when":"when measurement applies","because":"narrow delivery"},
+            "at":T0+18.97,
+            "ids":["ent-7e9brain00005","opr-7e9brain00006"]
+        }),
+        json!({
+            "path":format!("/api/entries/{established_rule}/unplace"),
+            "body":{"attributed_to":owner,"whole_brain":true,"because":"end every placement"},
+            "at":T0+18.98,
+            "ids":["ent-7e9brain00007","ent-7e9brain00008",
+                   "ent-7e9brain00009","ent-7e9brain00010","opr-7e9brain00011"]
         }),
         json!({
             "path":format!("/api/entries/{turn}/edit"),
