@@ -111,7 +111,7 @@ impl Change {
 
 // -- reading -------------------------------------------------------------------------------------
 
-fn first_text(rec: &mut Rec<'_, '_>, sql: &str, cid: &str) -> R<Option<String>> {
+fn first_text(rec: &mut Rec<'_, '_>, sql: &'static str, cid: &str) -> R<Option<String>> {
     let mut got = None;
     rec.tx.query(sql, &[Param::Text(cid)], &mut |row| {
         got = Some(crate::artifacts::text_col(row, 0)?.unwrap_or_default());
@@ -120,7 +120,7 @@ fn first_text(rec: &mut Rec<'_, '_>, sql: &str, cid: &str) -> R<Option<String>> 
     Ok(got)
 }
 
-fn any_row(rec: &mut Rec<'_, '_>, sql: &str, cid: &str) -> R<bool> {
+fn any_row(rec: &mut Rec<'_, '_>, sql: &'static str, cid: &str) -> R<bool> {
     let mut any = false;
     rec.tx.query(sql, &[Param::Text(cid)], &mut |_| {
         any = true;
