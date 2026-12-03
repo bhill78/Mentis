@@ -895,6 +895,60 @@ def owner_wire(brain):
     ask("record", "/api/sources/record", enc({"ref": some}))
     ask("record", "/api/sources/record")
     ask("record", "/api/sources/record", enc({"ref": "adm-nope"}))
+    # `/cite` (`verify(make=False)`): citations the reads wrote, then each way one stops holding.
+    # A missing key of the registered identity is left out: Python would start making it.
+    from mentis.sources import reading as R
+    config.load()
+    xid = X.current("pdf-text").id
+    two = of("filesystem", "col-pdf", "two.pdf")
+    old = of("filesystem", "col-pdf", "old.pdf")
+    note = of("filesystem", "col-docs", "notes/a.md")
+    def own(col, key):
+        """A direct citation of an object by its own recorded digest, whatever its bytes are."""
+        e = latest(corpus, source_id("filesystem", col))[key]
+        d = held.digest_of(e["body"].get("locator")) or "0" * 64
+        return f"{e['id']}@{d[:12]}[0:1]"
+
+    cites = []
+    for offset, length in ((0, 4), (3, 20), (18, 4), (0, 100)):
+        cites.append(R.read(corpus, ref=two, extraction=xid, offset=offset,
+                            length=length)["cite"])
+    cites.append(R.read(corpus, ref=old, extraction=OLD_ID)["cite"])
+    direct = R.read(corpus, ref=note)["cite"]
+    cites.append(direct)
+    whole = cites[3]
+    stem, _, tail = whole.partition("[")
+    span_part, _, location = tail.partition("]")
+    cites += [
+        stem[:-12] + "0" * 12 + "[" + span_part + "]" + location,      # another representation
+        stem + "[0:9999]" + location,                                    # past the text
+        stem + "[0:3]" + location,                                       # the map says elsewhere
+        stem + "[0:3]{pdf-page/1:p9:0-3}",
+        stem.replace(two, old) + "[0:3]" + location,                     # another source's digest
+        stem.replace(xid, OLD_ID) + "[0:3]" + location,                  # not stored, unregistered
+        stem.replace(xid, "other@1+0123456789ab") + "[0:3]" + location,
+        direct.split("[")[0] + "[0:99999]",
+        direct.split("[")[0] + "[2:4]",
+        direct.replace(direct.split("@")[1][:12], "f" * 12),
+        own("col-pages", "lost.txt"), own("col-pages", "spoiled.txt"),
+        own("col-pages", "purged.txt"), own("col-docs", "old/c.md"),
+        direct.replace(note, "adm-00000000"),
+        "", " " + direct, direct + "\n", "nope", "adm-123", "adm-0123456789",
+        "adm-0123456789@abc", "adm-0123456789@0123456789ab", "adm-0123456789@0123456789ab[1:1]",
+        "adm-0123456789@0123456789ab[3:1]", "adm-0123456789@0123456789ab[01:2]",
+        "adm-0123456789@0123456789ab[0:2]x", "adm-0123456789@0123456789ab~X@1+0123456789ab",
+        "adm-0123456789@0123456789ab~a@1+0123456789ab/0123",
+        "adm-0123456789@0123456789ab~a@1+0123456789ab/0123456789ab[0:2]",
+        "adm-0123456789@0123456789ab~a@1+0123456789ab/0123456789ab[0:x]",
+        "adm-0123456789@0123456789ab~a@1+0123456789ab/0123456789ab[0:2]{P/1:t}",
+        "adm-0123456789@0123456789ab~a@1+0123456789ab/0123456789ab[0:2]{s/1:a b}",
+        "adm-0123456789@0123456789ab~a@1+0123456789ab/0123456789ab[0:2]{s/1:a:b}",
+        "adm-0123456789@0123456789ab~a.b-c@V.1-x+0123456789ab/0123456789ab[0:2]{s.x-1/12:t}",
+    ]
+    for one in cites:
+        ask("cite", "/api/sources/cite", enc({"cite": one}) if one else "")
+        if one:
+            ask("cite", "/api/sources/cite", enc({"cite": one, "quote": "as quoted, café"}))
     # `/folders`: the places to start from, a folder beside the Brain with a link (and on
     # Windows a junction), a file, nothing there, a relative path, and the Brain's own folders.
     tree = os.path.join(os.path.dirname(os.path.abspath(brain)), "chooser")

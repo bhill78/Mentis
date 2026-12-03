@@ -215,6 +215,7 @@ pub const HANDLERS: &[&str] = &[
     "source-rendered",
     "source-record",
     "source-folders",
+    "source-cite",
     "model-evidence",
     "governed",
     "fluid-governed",

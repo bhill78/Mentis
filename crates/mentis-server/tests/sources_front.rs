@@ -359,6 +359,35 @@ async fn a_brain_made_without_python_reads_a_folder_it_acquired() {
     assert_eq!(drawn["text"], "The orchard plan.\nPrune in April.\n", "{drawn}");
     let nothing = get(address, "/api/sources/rendered").await;
     assert_eq!(nothing["error"], "'' is not an Admission in this corpus", "{nothing}");
+    // The chip on a cite in a Turn: the first version's page cite still holds, after the file
+    // changed; a span past its bytes doesn't; an identity nobody registers can't be reproduced.
+    let cited = page["cite"].as_str().unwrap().to_owned();
+    let enc = |cite: &str| -> String {
+        url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("cite", cite)
+            .append_pair("quote", "Prune in March")
+            .finish()
+    };
+    let chip = get(address, &format!("/api/sources/cite?{}", enc(&cited))).await;
+    assert_eq!(chip["status"], "verified", "{chip}");
+    assert_eq!(chip["form"], "direct");
+    assert_eq!(chip["key"], "plan.md");
+    assert_eq!(chip["quote"], "Prune in March");
+    let stem = cited.split('[').next().unwrap();
+    let past = get(address, &format!("/api/sources/cite?{}", enc(&format!("{stem}[0:999]"))))
+        .await;
+    assert_eq!(past["status"], "mismatch", "{past}");
+    assert_eq!(past["why"], "[0:999] is past the end (34 bytes)");
+    let elsewhere = format!("{stem}~other@1+0123456789ab/0123456789ab[0:2]{{pdf-page/1:p1:0-2}}");
+    let gone = get(address, &format!("/api/sources/cite?{}", enc(&elsewhere))).await;
+    assert_eq!(gone["status"], "not reproducible here", "{gone}");
+    assert_eq!(gone["shows"]["quote"], "Prune in March");
+    let malformed = get(address, "/api/sources/cite?cite=nope").await;
+    assert_eq!(
+        malformed,
+        json!({"cite": "nope", "status": "malformed",
+               "why": "a citation starts with the source's adm- reference"})
+    );
     // The structured record view is a database's (acquired only by the optional SQLite
     // capability); a folder's observation is told so, here, without Python.
     let fields = get(address, &format!("/api/sources/record?ref={newer}")).await;

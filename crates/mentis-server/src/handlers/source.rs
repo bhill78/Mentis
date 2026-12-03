@@ -140,6 +140,12 @@ pub const FOLDERS: Route = Route {
     answer: folders,
 };
 
+pub const CITE: Route = Route {
+    name: "source-cite",
+    door: Door::Api,
+    answer: cite,
+};
+
 const PREFIX: &str = "/api/sources/";
 
 /// The collection segment of `/api/sources/<c>/<what>`, as sent (`_routes` splits the path and
@@ -224,4 +230,8 @@ fn record(context: &Context, ask: &Ask) -> Reply {
 
 fn folders(context: &Context, ask: &Ask) -> Reply {
     owned(context, ask, OwnerRead::Folders)
+}
+
+fn cite(context: &Context, ask: &Ask) -> Reply {
+    owned(context, ask, OwnerRead::Cite)
 }

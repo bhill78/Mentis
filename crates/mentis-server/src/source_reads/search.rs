@@ -786,8 +786,20 @@ fn reading_now(root: &Path, digest: &str, data: &[u8]) -> Result<Reading, Forwar
         }
         _ => {}
     }
+    start_making(&mut making, key, root, digest, data);
+    Ok(Reading::Not("extraction_pending".into(), id, "not made yet".into()))
+}
+
+/// `engine.schedule` of one key: marked pending, then made in one background thread, which records
+/// in this process's memory only what came of it.
+fn start_making(
+    making: &mut BTreeMap<(PathBuf, String, String), Making>,
+    key: (PathBuf, String, String),
+    root: &Path,
+    digest: &str,
+    data: &[u8],
+) {
     making.insert(key.clone(), Making::Pending);
-    drop(making);
     let (root, digest, data) = (root.to_path_buf(), digest.to_owned(), data.to_vec());
     std::thread::spawn(move || {
         let outcome = source_extraction::extract_pdf(&root, &digest, &data);
@@ -809,7 +821,28 @@ fn reading_now(root: &Path, digest: &str, data: &[u8]) -> Result<Reading, Forwar
             }
         }
     });
-    Ok(Reading::Not("extraction_pending".into(), id, "not made yet".into()))
+}
+
+/// For a citation's missing key of the current identity (`verify`, `make=False`): `None` where the
+/// host has said it can't make it (`runnable` is not `None`); else `engine.schedule` of the key
+/// (left alone while pending or cooling) and then `engine.state`'s `(state, why)` of it.
+pub(super) fn schedule_cited(root: &Path, digest: &str, data: &[u8]) -> Option<(String, String)> {
+    let key = (root.to_path_buf(), digest.to_owned(), current_pdf());
+    let mut making = MAKING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match making.get(&key) {
+        Some(Making::Unavailable(_)) => return None,
+        Some(Making::Pending) => {}
+        Some(Making::Failed(why, at)) if at.elapsed() < RETRY => {
+            return Some((
+                "transient".into(),
+                format!("{why}; not stored, tried again within {}s", RETRY.as_secs()),
+            ));
+        }
+        _ => start_making(&mut making, key, root, digest, data),
+    }
+    Some(("pending".into(), "being made".into()))
 }
 
 /// `engine.state(root, digest, current pdf-text)[0]`, read without starting anything: the stored
