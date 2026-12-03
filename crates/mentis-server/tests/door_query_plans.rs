@@ -77,6 +77,10 @@ const ALLOWED: &[(&str, &str)] = &[
         "SELECT link_relation, COUNT(*) FROM entry WHERE family = 'entry' AND link_relation IS NOT NULL",
         "kinds, links per Relation",
     ),
+    (
+        mentis_ops::space::ALL_LINKS,
+        "space, whole-Brain edges (3D Brain reads every standing link by definition)",
+    ),
 ];
 
 fn brain() -> PathBuf {
@@ -1302,6 +1306,14 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     }
     // Model evidence report's indexed operational reads.
     for sql in mentis_ops::evidence::STATEMENTS {
+        statements.entry((*sql).to_owned()).or_default();
+    }
+    // 3D Brain reads (`/api/space` and `/api/space/said`).
+    for sql in mentis_ops::space::STATEMENTS {
+        statements.entry((*sql).to_owned()).or_default();
+    }
+    // Manage Brain overview (`/api/brain/overview`).
+    for sql in mentis_ops::brain_overview::STATEMENTS {
         statements.entry((*sql).to_owned()).or_default();
     }
     // CurrentWork's kept substrate refreshes one Conversation's expectation tail by its scoped

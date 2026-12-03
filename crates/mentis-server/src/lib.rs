@@ -307,4 +307,8 @@ pub const HANDLERS: &[&str] = &[
     "record-entry-activities",
     "record-entry",
     "brain-identity",
+    "brain-overview",
+    "context",
+    "space",
+    "space-said",
 ];
