@@ -100,6 +100,55 @@ def test_a_stated_revision_regards_what_it_revises(world, cat_real):
     assert roles[again["expectation"]] == "correction"
 
 
+def test_a_revision_naming_the_returned_result_regards_the_request(
+        world, cat_real):
+    """`relation_ref` may name the returned RESULT act (`_exists` accepts
+    it); `regarding` names requests, so the request the result was for is
+    linked -- never the result act, which `check_regarding` refuses (rev2
+    F1: `delegate` raised here)."""
+    cv = world["cv"]
+    _, builder, _, grant, child = _original(world, cat_real)
+    returned = [a["id"] for a in cv.history(conversation=cv.conversation_of(
+                    cv._act(child["expectation"])["turn"]))
+                if a["act"] == "result-returned"]
+    assert returned
+    again = delegate(world, grant, participant=builder, work="fix it",
+                     relation="revises", relation_ref=[returned[-1]],
+                     solution="specified", reasoning="substantial")
+    assert "error" not in again, again
+    assert again.get("regarding") == [child["expectation"]]
+    assert again["expectation"] in {
+        f["id"] for f in C.later_findings(cv, child["expectation"])}
+
+
+def test_revision_refs_are_read_as_the_requests_they_name(world, cat_real):
+    """`corrective_regards` reads each `revises` ref with `requests_of_ref`
+    and keeps only what `check_regarding` accepts."""
+    from mentis.web.dispatch import corrective_regards
+    cv = world["cv"]
+    _, _, _, _, child = _original(world, cat_real)
+    exp = child["expectation"]
+    acts = cv.history(conversation=cv.conversation_of(cv._act(exp)["turn"]))
+    started = [a["id"] for a in acts if a["act"] == "execution-started"
+               and a.get("caused_by") == exp]
+    returned = [a["id"] for a in acts if a["act"] == "result-returned"]
+    for ref in started[-1:] + returned[-1:]:
+        got = corrective_regards(
+            cv, {"relation": {"value": "revises", "ref": [ref]}})
+        assert got == [exp], (ref, got)
+        C.check_regarding(cv, got)
+    # the same request named twice is linked once
+    assert corrective_regards(cv, {"relation": {
+        "value": "revises", "ref": returned[-1:] + [exp]}}) == [exp]
+    # an act that names no request and is not regardable is dropped
+    other = [a["id"] for a in acts if a["act"] not in (
+        "expectation-recorded", "outcome-claimed", "execution-started",
+        "result-returned")]
+    assert other
+    assert corrective_regards(cv, {"relation": {
+        "value": "revises", "ref": other[:1]}}) == []
+
+
 def test_a_reference_within_the_conversation_continues_and_links_nothing(
         world, cat_real):
     cv = world["cv"]

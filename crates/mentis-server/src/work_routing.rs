@@ -239,7 +239,7 @@ fn continuation_found(
 }
 
 /// `dispatch.corrective_regards`: the earlier work a new request is recorded as regarding when it
-/// is made. What a recorded `revises` names, and the work an explicitly referenced Turn names when
+/// is made. The requests a recorded `revises` names ([`requests_of_ref`]), and the work an explicitly referenced Turn names when
 /// it belongs to another Conversation (what [`continuation_found`] leaves a reference): linked,
 /// never continued. Never the parent; at most `MAX_REGARDING` (20).
 pub(crate) fn corrective_regards(
@@ -256,7 +256,19 @@ pub(crate) fn corrective_regards(
     }) && rel.get("value").and_then(Py::as_str) == Some("revises")
         && let Some(Py::List(refs)) = rel.get("ref")
     {
-        out.extend(refs.iter().filter_map(Py::as_str).filter(|r| !r.is_empty()).map(str::to_owned));
+        // Read by `requests_of_ref`; a ref naming no request is kept only when `regarding` may
+        // name it itself (`check_regarding`), so every link written is one Python accepts.
+        for reference in refs.iter().filter_map(Py::as_str).filter(|r| !r.is_empty()) {
+            let named = requests_of_ref(rec, reference)?;
+            if !named.is_empty() {
+                out.extend(named);
+                continue;
+            }
+            let one = Py::List(vec![Py::str(reference)]);
+            if let Ok(ids) = crate::regarding::check_regarding(rec, Some(&one))? {
+                out.extend(ids);
+            }
+        }
     }
     let parent = parent.filter(|p| !p.is_empty());
     let here = match conversation.filter(|c| !c.is_empty()) {
