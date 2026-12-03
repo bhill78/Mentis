@@ -434,17 +434,25 @@ fn open_requests(rec: &mut Rec<'_, '_>, entry: &str) -> R<Vec<(String, Py)>> {
     Ok(out)
 }
 
-fn decision_context(rec: &mut Rec<'_, '_>, asked: &Asked) -> R<Option<String>> {
-    if let Some(conversation) = asked.body.get("conversation").and_then(Py::as_str) {
+pub(crate) fn decision_context_for(
+    rec: &mut Rec<'_, '_>,
+    entry: &str,
+    body: &Py,
+) -> R<Option<String>> {
+    if let Some(conversation) = body.get("conversation").and_then(Py::as_str) {
         return Ok(Some(conversation.to_owned()));
     }
     let mut context = None;
     rec.tx
-        .query(DECISION_CONTEXT, &[Param::Text(&asked.entry)], &mut |row| {
+        .query(DECISION_CONTEXT, &[Param::Text(entry)], &mut |row| {
             context = text_col(row, 0)?;
             Ok(Flow::Stop)
         })?;
     Ok(context)
+}
+
+fn decision_context(rec: &mut Rec<'_, '_>, asked: &Asked) -> R<Option<String>> {
+    decision_context_for(rec, &asked.entry, &asked.body)
 }
 
 fn whole_brain(rec: &mut Rec<'_, '_>, world: &mut World<'_>, actor: &str) -> R<String> {

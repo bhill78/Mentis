@@ -258,6 +258,24 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
     let (status, disputes) = get(&format!("/api/governance/disputes?entry={candidate_id}")).await;
     assert_eq!(status, 200, "{disputes}");
     assert!(disputes.to_string().contains(&dispute_id), "{disputes}");
+    let withdrawal = json!({"attributed_to": owner, "dispute": dispute_id,
+                            "because": "the later measurements resolved it"});
+    let (status, withdrawn) = post(
+        &format!("/api/entries/{candidate_id}/withdraw-challenge"),
+        Some(&withdrawal),
+    ).await;
+    assert_eq!(status, 200, "{withdrawn}");
+    assert_eq!(withdrawn["entry"], candidate_id, "{withdrawn}");
+    assert!(withdrawn["withdrawn"].as_str().unwrap().starts_with("ent-"), "{withdrawn}");
+    let request = json!({"attributed_to": owner,
+                         "because": "the measurements now support adoption"});
+    let (status, requested) = post(
+        &format!("/api/entries/{candidate_id}/request-adoption"),
+        Some(&request),
+    ).await;
+    assert_eq!(status, 200, "{requested}");
+    assert_eq!(requested["entry"], candidate_id, "{requested}");
+    assert_eq!(requested["status"], "adoption_requested", "{requested}");
     let placement = json!({"attributed_to": owner, "where": owner,
                            "delivery": "conditional", "when": "when this owner works",
                            "because": "applies to the owner"});

@@ -413,6 +413,42 @@ pub(crate) fn challenge(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py,
 /// dispute and withdrawal remain readable; no standing is changed.
 pub(crate) fn withdraw(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py,
                        world: &mut World<'_>) -> R<Answer> {
+    withdraw_as(rec, grant, args, world, None, None)
+}
+
+/// The same challenge-withdrawal writer for the owner-authenticated entry route.
+pub(crate) fn withdraw_owner(
+    rec: &mut Rec<'_, '_>,
+    target: &str,
+    actor: &str,
+    args: &Py,
+    conversation: Option<String>,
+    world: &mut World<'_>,
+) -> R<Answer> {
+    let grant = Grant {
+        scope: "manual-session".into(),
+        participant: Some(actor.to_owned()),
+        conversation,
+        ..Grant::default()
+    };
+    withdraw_as(
+        rec,
+        &grant,
+        args,
+        world,
+        Some(Some(crate::versions::UNATTRIBUTED.to_owned())),
+        Some(target),
+    )
+}
+
+fn withdraw_as(
+    rec: &mut Rec<'_, '_>,
+    grant: &Grant,
+    args: &Py,
+    world: &mut World<'_>,
+    wrote: Option<Option<String>>,
+    expected_target: Option<&str>,
+) -> R<Answer> {
     let Some(dispute) = args.get("dispute").and_then(Py::as_str).filter(|d| !d.is_empty()) else {
         return Ok(ladder_value_error("withdraw_challenge", NAME_THE_DISPUTE.into()));
     };
@@ -441,6 +477,9 @@ pub(crate) fn withdraw(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py,
     if odd {
         return Ok(ladder_value_error("withdraw_challenge", NAME_THE_LINK.into()));
     }
+    if expected_target.is_some_and(|expected| expected != target) {
+        return Ok(ladder_value_error("withdraw_challenge", NAME_THE_LINK.into()));
+    }
     // `reason(because)` is said before the challenger is compared.
     let Some(because) = args.get("because").and_then(Py::as_str) else {
         return Ok(ladder_value_error("withdraw_challenge", BLANK_REASON.into()));
@@ -449,7 +488,10 @@ pub(crate) fn withdraw(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py,
     if because.is_empty() {
         return Ok(ladder_value_error("withdraw_challenge", BLANK_REASON.into()));
     }
-    let w = who(grant)?;
+    let mut w = who(grant)?;
+    if let Some(wrote) = wrote {
+        w.wrote = wrote;
+    }
     if challenger != w.actor {
         let Some(shown) = pyjson::repr(&challenger) else {
             return fwd("a challenger whose repr Python words");
@@ -1170,7 +1212,7 @@ pub(crate) fn propose_material(
         let entry = answer.body.get("entry").and_then(Py::as_str)
             .ok_or(Stop::Forward("a recorded material answer without its entry"))?
             .to_owned();
-        let asked = adoption(rec, grant, args, world, &entry)?;
+        let asked = adoption(rec, grant, args, world, &entry, None)?;
         if let Py::Dict(fields) = asked.body {
             for (key, value) in fields {
                 if key != "entry" {
@@ -1197,8 +1239,45 @@ pub(crate) fn request_adoption(
     args: &Py,
     world: &mut World<'_>,
 ) -> R<Answer> {
+    request_adoption_as(rec, grant, args, world, None)
+}
+
+/// The same adoption writer for the owner-authenticated entry route. Its attribution is supplied
+/// by the request and its observed writer is the owner door, not a worker runtime.
+pub(crate) fn request_adoption_owner(
+    rec: &mut Rec<'_, '_>,
+    entry: &str,
+    actor: &str,
+    args: &Py,
+    conversation: Option<String>,
+    world: &mut World<'_>,
+) -> R<Answer> {
+    let mut args = args.clone();
+    args.set("entry", Py::str(entry));
+    let grant = Grant {
+        scope: "manual-session".into(),
+        participant: Some(actor.to_owned()),
+        conversation,
+        ..Grant::default()
+    };
+    request_adoption_as(
+        rec,
+        &grant,
+        &args,
+        world,
+        Some(Some(crate::versions::UNATTRIBUTED.to_owned())),
+    )
+}
+
+fn request_adoption_as(
+    rec: &mut Rec<'_, '_>,
+    grant: &Grant,
+    args: &Py,
+    world: &mut World<'_>,
+    wrote: Option<Option<String>>,
+) -> R<Answer> {
     if args.get("of").is_some_and(Py::truthy) || args.get("body").is_some_and(Py::truthy) {
-        return revision_adoption(rec, grant, args, world);
+        return revision_adoption(rec, grant, args, world, wrote);
     }
     let Some(entry) = args.get("entry").and_then(Py::as_str).filter(|s| !s.is_empty()) else {
         return fwd("an adoption target Python diagnoses");
@@ -1206,7 +1285,7 @@ pub(crate) fn request_adoption(
     if let Some(answer) = adoption_diagnosed(rec, grant, args, entry)? {
         return Ok(answer);
     }
-    let mut answer = adoption(rec, grant, args, world, entry)?;
+    let mut answer = adoption(rec, grant, args, world, entry, wrote)?;
     answer.body.set("evidence", Py::List(Vec::new()));
     Ok(answer)
 }
@@ -1324,6 +1403,7 @@ fn revision_adoption(
     grant: &Grant,
     args: &Py,
     world: &mut World<'_>,
+    wrote: Option<Option<String>>,
 ) -> R<Answer> {
     if args.get("entry").is_some_and(Py::truthy)
         || args.get("supports_with").is_some_and(Py::truthy)
@@ -1383,7 +1463,7 @@ fn revision_adoption(
         ("replaces", replacements),
         ("wording", body.clone()),
     ]);
-    let mut answer = adoption(rec, grant, &adoption_args, world, &candidate)?;
+    let mut answer = adoption(rec, grant, &adoption_args, world, &candidate, wrote)?;
     answer.body.set("revision_of", Py::str(predecessor));
     answer.body.set("of_stands", Py::Bool(of_stands));
     answer.body.set("evidence", Py::List(Vec::new()));
@@ -1466,6 +1546,7 @@ fn adoption(
     args: &Py,
     world: &mut World<'_>,
     entry: &str,
+    wrote: Option<Option<String>>,
 ) -> R<Answer> {
     let Some(because) = args.get("because").and_then(Py::as_str) else {
         return fwd("an adoption reason Python diagnoses");
@@ -1556,7 +1637,10 @@ fn adoption(
     if !is_relation(rec, PROPOSES)? || !is_relation(rec, DECLINES)? {
         return fwd("a Brain whose adoption vocabulary Python diagnoses");
     }
-    let w = who(grant)?;
+    let mut w = who(grant)?;
+    if let Some(wrote) = wrote {
+        w.wrote = wrote;
+    }
     for predecessor in &replacements {
         if !proposed.iter().any(|(_, target)| target == predecessor) {
             ladder_link(rec, world, entry, predecessor, "proposes-to-supersede",

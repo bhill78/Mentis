@@ -249,6 +249,21 @@ fn steps(ids: &Value) -> Vec<Value> {
             "ids":["ent-7e9dispute005","opr-7e9dispute006"]
         }),
         json!({
+            "path":format!("/api/entries/{first}/withdraw-challenge"),
+            "body":{"attributed_to":owner,"dispute":"ent-7e9dispute003",
+                    "because":"the later measurements resolved it"},
+            "at":T0+19.75,
+            "ids":["ent-7e9withdraw001","ent-7e9withdraw002",
+                   "ent-7e9withdraw003","opr-7e9withdraw004"]
+        }),
+        json!({
+            "path":format!("/api/entries/{first}/request-adoption"),
+            "body":{"attributed_to":owner,"because":"the measurements now support it"},
+            "at":T0+19.8,
+            "ids":(0..20).map(|i| format!("ent-7e9adopt{i:04}"))
+                    .collect::<Vec<_>>()
+        }),
+        json!({
             "path":format!("/api/entries/{first}/delete"),
             "body":{"attributed_to":owner,"because":"withdrawn after review"},
             "at":T0+20.0,

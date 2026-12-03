@@ -215,12 +215,12 @@ pub const ARRIVE_COMPAT: Route = Route {
     door: Door::Api,
     answer: front_owned,
 };
-pub const ENTRY_WRITE: Route = Route {
+pub const ENTRY_GOVERNANCE: Route = Route {
     name: "entry-governance",
     door: Door::Api,
     answer: front_owned,
 };
-pub const ENTRY_WRITE_COMPAT: Route = Route {
+pub const ENTRY_GOVERNANCE_COMPAT: Route = Route {
     name: "entry-governance-compat",
     door: Door::Api,
     answer: front_owned,

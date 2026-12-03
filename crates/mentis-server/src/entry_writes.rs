@@ -90,6 +90,16 @@ pub enum Asked {
         whole_brain: Option<Py>,
         because: Option<Py>,
     },
+    WithdrawChallenge {
+        entry: String,
+        attributed_to: Py,
+        body: Py,
+    },
+    RequestAdoption {
+        entry: String,
+        attributed_to: Py,
+        body: Py,
+    },
 }
 
 /// Parse the generic authoring route and this module's independently owned entry acts.
@@ -197,6 +207,28 @@ pub fn asked(path: &str, body: &Py) -> Option<Asked> {
             where_: body.get("where").cloned(),
             whole_brain: body.get("whole_brain").cloned(),
             because: body.get("because").cloned(),
+        });
+    }
+    if let Some(entry) = path
+        .strip_prefix("/api/entries/")
+        .and_then(|rest| rest.strip_suffix("/withdraw-challenge"))
+        .filter(|entry| !entry.is_empty() && !entry.contains('/'))
+    {
+        return Some(Asked::WithdrawChallenge {
+            entry: entry.to_owned(),
+            attributed_to: body.get("attributed_to").cloned().unwrap_or(Py::None),
+            body: body.clone(),
+        });
+    }
+    if let Some(entry) = path
+        .strip_prefix("/api/entries/")
+        .and_then(|rest| rest.strip_suffix("/request-adoption"))
+        .filter(|entry| !entry.is_empty() && !entry.contains('/'))
+    {
+        return Some(Asked::RequestAdoption {
+            entry: entry.to_owned(),
+            attributed_to: body.get("attributed_to").cloned().unwrap_or(Py::None),
+            body: body.clone(),
         });
     }
     if path != "/api/entries" {
@@ -774,6 +806,74 @@ fn job(
         answer.set("falsifier", Py::Str(falsifier));
     }
     Ok(Ok(Decision::Answered(answer)))
+}
+
+#[derive(Clone, Copy)]
+enum OwnerLadderAct {
+    WithdrawChallenge,
+    RequestAdoption,
+}
+
+fn owner_ladder_job(
+    tx: &mut Txn<'_>,
+    root: &std::path::Path,
+    entry: &str,
+    attributed_to: &Py,
+    body: &Py,
+    action: OwnerLadderAct,
+    now: f64,
+    new_id: &mut dyn FnMut(&str) -> String,
+) -> R<Result<Decision, Decision>> {
+    let rec = &mut Rec::new(tx, root);
+    if crate::versions::entry_row(rec, entry)?.is_none() {
+        return Ok(Err(Decision::Answered(dict([
+            ("error", Py::str("the record holds no such entry")),
+            ("entry", Py::str(entry)),
+        ]))));
+    }
+    let by = match attributed(rec, attributed_to)? {
+        Ok(by) => by,
+        Err(refusal) => return Ok(Err(Decision::Answered(refusal))),
+    };
+    let context = crate::entry_governance_writes::decision_context_for(rec, entry, body)?;
+    let mut world = crate::artifacts::World {
+        now,
+        root,
+        new_id,
+    };
+    let answer = match action {
+        OwnerLadderAct::WithdrawChallenge => {
+            crate::ladder_writes::withdraw_owner(rec, entry, &by, body, context, &mut world)?
+        }
+        OwnerLadderAct::RequestAdoption => crate::ladder_writes::request_adoption_owner(
+            rec,
+            entry,
+            &by,
+            body,
+            context,
+            &mut world,
+        )?,
+    };
+    if answer.status == 200 {
+        Ok(Ok(Decision::Answered(answer.body)))
+    } else {
+        let act = match action {
+            OwnerLadderAct::WithdrawChallenge => "withdraw-challenge",
+            OwnerLadderAct::RequestAdoption => "request-adoption",
+        };
+        Ok(Err(Decision::Answered(dict([
+            (
+                "error",
+                answer
+                    .body
+                    .get("error")
+                    .cloned()
+                    .unwrap_or_else(|| Py::str("the ladder act was refused")),
+            ),
+            ("entry", Py::str(entry)),
+            ("act", Py::str(act)),
+        ]))))
+    }
 }
 
 fn delete_job(
@@ -1646,6 +1746,26 @@ pub fn run(
             Asked::Unplace { entry, attributed_to, where_, whole_brain, because } =>
                 unplace_job(tx, &root, entry, attributed_to, where_.as_ref(), whole_brain.as_ref(),
                     because.as_ref(), now, &mut *new_id),
+            Asked::WithdrawChallenge { entry, attributed_to, body } => owner_ladder_job(
+                tx,
+                &root,
+                entry,
+                attributed_to,
+                body,
+                OwnerLadderAct::WithdrawChallenge,
+                now,
+                &mut *new_id,
+            ),
+            Asked::RequestAdoption { entry, attributed_to, body } => owner_ladder_job(
+                tx,
+                &root,
+                entry,
+                attributed_to,
+                body,
+                OwnerLadderAct::RequestAdoption,
+                now,
+                &mut *new_id,
+            ),
         };
         let undone = match result {
             Ok(Ok(done)) => return Ok(done),
