@@ -3,7 +3,7 @@ import type { Use } from '../../composer/draft'
 import { carriesActivities, usable } from '../../composer/Use'
 import { getJson } from '../conversation/facts'
 import { useDebounced } from './useDebounced'
-import { chosenWorkflow, grouped, toggled, withWorkflow, type Row } from './selection'
+import { chosenWorkflow, grouped, narrowed, toggled, withWorkflow, type Row } from './selection'
 
 /* THE ONE SELECTOR FOR WHAT THIS WORK IS DONE UNDER, opened by the "Use…"
  * button and by typing `/workflow` -- one component, one code path, one read.
@@ -30,6 +30,8 @@ export default function UseSelector({ use, onChange, onDone }: {
 }) {
   const [q, setQ] = useState('')
   const [rows, setRows] = useState<GovernedRow[] | null>(null)
+  /** the search the rows held answer ('' for none) */
+  const [answered, setAnswered] = useState<string | null>(null)
   const [procedural, setProcedural] = useState<Set<string>>(new Set())
   const [why, setWhy] = useState<string | null>(null)
   /* ONE ASK PER TYPING PAUSE (stage 1c): the search goes out once the words
@@ -49,12 +51,18 @@ export default function UseSelector({ use, onChange, onDone }: {
         if (!live) return
         setProcedural(carriesActivities(k.kinds))
         setRows(usable(g.groups.standing ?? [], k.kinds) as GovernedRow[])
+        setAnswered(asked)
       })
       .catch((e: Error) => live && setWhy(e.message))
     return () => { live = false }
   }, [asked, kinds])
 
-  const { workflows, other } = useMemo(() => grouped(rows ?? [], procedural), [rows, procedural])
+  /* WHAT IS SHOWN MATCHES WHAT IS TYPED, AT ONCE. The register is asked
+     only once typing pauses, so until it answers for these words the rows
+     held are narrowed here (`narrowed`) -- otherwise Enter straight after
+     typing chose from the list before the words (found by the browser check). */
+  const shown = useMemo(() => narrowed(rows ?? [], q.trim(), answered), [rows, q, answered])
+  const { workflows, other } = useMemo(() => grouped(shown, procedural), [shown, procedural])
   const chosen = use?.governed ?? []
   const workflow = chosenWorkflow(use)
   const pickWorkflow = (r: GovernedRow | null) => {
@@ -83,7 +91,7 @@ export default function UseSelector({ use, onChange, onDone }: {
     else list[next].focus()
   }
 
-  const matched = !rows || workflows.length + other.length > 0
+  const matched = !rows || shown.length > 0
   return (
     <div className="fc-use" onKeyDown={keys} data-selector="use">
       <input autoFocus placeholder="Use… a Workflow or other material" aria-label="Find a Workflow or record to work under"

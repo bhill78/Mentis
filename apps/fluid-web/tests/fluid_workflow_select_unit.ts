@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { chosenWorkflow, grouped, toggled, withWorkflow, without } from '../src/fluid/composer/selection'
+import { chosenWorkflow, grouped, narrowed, toggled, withWorkflow, without } from '../src/fluid/composer/selection'
 import { attachWorkflow } from '../src/fluid/composer/workflows'
 import { slashItems, type SlashItem } from '../src/fluid/composer/SlashPalette'
 import { triggerAt } from '../src/composer/trigger'
@@ -36,6 +36,12 @@ const rows = [
 const g = grouped(rows, procedural)
 eq(g.workflows.map((r) => r.entry), ['ent-sw', 'ent-rel'], 'Workflows first, in register order')
 eq(g.other.map((r) => r.entry), ['ent-care'], 'the rest below, as Use… listed them')
+
+// 1b. what is typed narrows at once, before the register answers for it
+eq(narrowed(rows, 'soft', '').map((r) => r.entry), ['ent-sw'], 'typed but not yet asked: narrowed here')
+eq(narrowed(rows, 'DISCIP', null).map((r) => r.entry), ['ent-care'], 'by Kind too, any case')
+eq(narrowed(rows, 'soft', 'soft').length, 3, "once the register answered for these words, its answer stands")
+eq(narrowed(rows, '', 'soft').length, 3, 'nothing typed: everything held')
 
 // 2. one Workflow at a time
 const sw = { entry: 'ent-sw', name: 'Software change' }

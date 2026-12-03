@@ -30,6 +30,15 @@ export function grouped(rows: Row[], procedural: Set<string>): { workflows: Row[
   }
 }
 
+/** The rows to show for what is typed: the register's own answer once it
+ *  has answered for these words, else the rows held, narrowed to those whose
+ *  words or Kind contain them (any case). */
+export function narrowed(rows: Row[], typed: string, answeredFor: string | null): Row[] {
+  if (answeredFor === typed) return rows
+  const q = typed.toLowerCase()
+  return q ? rows.filter((r) => r.summary.toLowerCase().includes(q) || r.kind.toLowerCase().includes(q)) : rows
+}
+
 /** The Workflow chosen for this work, if any (the last one remembered). */
 export function chosenWorkflow(use: Use | undefined): Id | null {
   const ids = (use?.workflows ?? []).filter((w) => use?.governed.includes(w))
