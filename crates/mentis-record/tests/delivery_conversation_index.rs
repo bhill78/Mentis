@@ -178,9 +178,7 @@ fn brain_verify_names_the_index_when_it_is_gone() {
     let (answer, sound) = brain_verify(&root).unwrap();
     assert!(!sound);
     let theirs = run_python(
-        "import sys
-from mentis.spine.migrations import verify
-r = verify(sys.argv[1])
+        "import sys\nfrom mentis.spine.migrations import verify\nr = verify(sys.argv[1])\n\
          print(r['ok'], ','.join(r['missing_indexes']))",
         &[root.to_str().unwrap()],
     );
