@@ -783,6 +783,16 @@ async fn request(
                 | "fluid-post-command-compat"
                 | "fluid-reaction-withdraw"
                 | "fluid-reaction-withdraw-compat"
+                | "response-set-open"
+                | "response-set-ready"
+                | "response-set-answers"
+                | "response-set-own-words"
+                | "response-set-show"
+                | "response-set-start-new"
+                | "response-set-move"
+                | "interpretation-confirm"
+                | "interpretation-change"
+                | "interpretation-decline"
                 | "operation-void"
         )
         && method == "POST"
@@ -792,6 +802,8 @@ async fn request(
             || handler.starts_with("governance-arrive")
             || handler.starts_with("ladder-summar")
             || handler.starts_with("fluid-")
+            || handler.starts_with("response-set-")
+            || handler.starts_with("interpretation-")
             || handler == "operation-void")
     {
         let participants = handler.starts_with("conversation-participants");
@@ -824,6 +836,16 @@ async fn request(
                 | "conversation-participants"
                 | "fluid-post-command"
                 | "fluid-reaction-withdraw"
+                | "response-set-open"
+                | "response-set-ready"
+                | "response-set-answers"
+                | "response-set-own-words"
+                | "response-set-show"
+                | "response-set-start-new"
+                | "response-set-move"
+                | "interpretation-confirm"
+                | "interpretation-change"
+                | "interpretation-decline"
                 | "operation-void"
         ) || (governance && !handler.ends_with("-compat"));
         let ended = if handler == "operation-void" {
