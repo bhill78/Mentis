@@ -119,7 +119,11 @@ pub const SQL_PAGE_FAILURES: &str = "SELECT seq, id, at, actor, act, conversatio
 pub const SQL_NEWEST_STARTS: &str = "SELECT seq, id, at, actor, act, conversation, turn, execution, runtime, because, caused_by, about, detail \
     FROM operational WHERE act = 'execution-started' ORDER BY seq DESC LIMIT ?1";
 
+/// The newest run ends that reported, by the act index: what `draws` measures.
+pub const SQL_NEWEST_ENDS: &str = "SELECT seq, id, at, actor, act, conversation, turn, execution, runtime, because, caused_by, about, detail     FROM operational WHERE act = 'result-returned' ORDER BY seq DESC LIMIT ?1";
+
 pub const STATEMENTS: &[&str] = &[
+    SQL_NEWEST_ENDS,
     SQL_NEWEST_STARTS,
     SQL_PAGE_STARTS,
     SQL_PAGE_FAILURES,
@@ -1987,6 +1991,111 @@ fn cost_of(
     Ok(None)
 }
 
+/// Whether a run start of this request is work comparable to `profile`: the same Persona (the run's,
+/// else its request's), Workflow, required capabilities, solution and reasoning, and not exploratory.
+fn comparable_start(start: &OpAct, request: &OpAct, profile: &WorkProfile) -> bool {
+    let prof = requirement_profile(Some(request), Some(start));
+    let persona = start
+        .detail
+        .get("persona")
+        .filter(|p| p.truthy())
+        .or_else(|| request.detail.get("persona"));
+    !prof.exploratory
+        && same(persona, profile.persona.as_deref())
+        && same(request.detail.get("workflow"), profile.workflow.as_deref())
+        && prof.requires == profile.requires
+        && prof.solution == profile.solution
+        && prof.reasoning == profile.reasoning
+}
+
+/// The newest run ends `draws` measures, and how many runs make a measure.
+pub const DRAW_SCAN: i64 = 100;
+pub const MIN_DRAWS: usize = 5;
+
+/// What one recorded run drew, as its end reported it: never estimated, `None` where not reported.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Draw {
+    pub runtime: String,
+    /// The model its start selected (`effective_model`), where known.
+    pub model: Option<String>,
+    /// `cost.amount` as reported.
+    pub cost: Option<f64>,
+    /// `tokens` as reported: input, output and reasoning together (cached reads are not drawn
+    /// alike by every runtime, so they are left out).
+    pub tokens: Option<f64>,
+    /// Whether it was work comparable to the profile asked about.
+    pub comparable: bool,
+}
+
+fn number(value: Option<&Py>) -> Option<f64> {
+    match value {
+        Some(Py::Int(n)) => n.parse::<f64>().ok(),
+        Some(Py::Float(f)) => Some(*f),
+        _ => None,
+    }
+}
+
+/// `draws`: what the newest `DRAW_SCAN` reported run ends drew, by runtime and selected model,
+/// each marked comparable to `profile` or not. One read by the act index and, per run, its start
+/// and its request by id: its cost follows `DRAW_SCAN`, never the record's history.
+pub fn draws(
+    scope: &mut dyn ReadScope,
+    profile: Option<&WorkProfile>,
+) -> Result<Vec<Draw>, OpError> {
+    let ends = query_acts(scope, SQL_NEWEST_ENDS, &[Param::Integer(DRAW_SCAN)])?;
+    let mut requests: HashMap<String, Option<OpAct>> = HashMap::new();
+    let mut out = Vec::new();
+    for end in ends.iter().rev() {
+        let Some(runtime) = end.runtime.clone().filter(|r| !r.is_empty()) else {
+            continue;
+        };
+        let start = match end.caused_by.as_deref() {
+            Some(s) if !s.is_empty() => {
+                load_act_by_id(scope, s)?.filter(|a| a.act == "execution-started")
+            }
+            _ => None,
+        };
+        let Some(start) = start else {
+            continue;
+        };
+        let cost = end
+            .detail
+            .get("cost")
+            .filter(|c| matches!(c, Py::Dict(_)))
+            .and_then(|c| number(c.get("amount")));
+        let tokens = end.detail.get("tokens").and_then(|t| {
+            let parts: Vec<f64> = ["input", "output", "reasoning"]
+                .iter()
+                .filter_map(|k| number(t.get(k)))
+                .collect();
+            (!parts.is_empty()).then(|| parts.iter().sum())
+        });
+        if cost.is_none() && tokens.is_none() {
+            continue;
+        }
+        let comparable = match (profile, start.caused_by.as_deref()) {
+            (Some(profile), Some(r)) if !r.is_empty() => {
+                if !requests.contains_key(r) {
+                    let got = load_act_by_id(scope, r)?.filter(|a| a.act == "expectation-recorded");
+                    requests.insert(r.to_owned(), got);
+                }
+                requests[r]
+                    .as_ref()
+                    .is_some_and(|request| comparable_start(&start, request, profile))
+            }
+            _ => false,
+        };
+        out.push(Draw {
+            runtime,
+            model: text_of(&start.detail, "effective_model"),
+            cost,
+            tokens,
+            comparable,
+        });
+    }
+    Ok(out)
+}
+
 /// `comparable`: tallies of comparable recorded attempts per (runtime, model), from the newest
 /// `COMPARABLE_SCAN` starts and at most `COMPARABLE_MOST` of their requests.
 pub fn comparable(
@@ -2033,19 +2142,7 @@ pub fn comparable(
         if exclude == Some(ra.id.as_str()) {
             continue;
         }
-        let prof = requirement_profile(Some(&ra), Some(a));
-        let persona = a
-            .detail
-            .get("persona")
-            .filter(|p| p.truthy())
-            .or_else(|| ra.detail.get("persona"));
-        if prof.exploratory
-            || !same(persona, profile.persona.as_deref())
-            || !same(ra.detail.get("workflow"), profile.workflow.as_deref())
-            || prof.requires != profile.requires
-            || prof.solution != profile.solution
-            || prof.reasoning != profile.reasoning
-        {
+        if !comparable_start(a, &ra, profile) {
             continue;
         }
         if !picked.contains_key(&ra.id) {
