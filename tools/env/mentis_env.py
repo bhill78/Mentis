@@ -408,7 +408,11 @@ class Config:
         for name, e in self.envs.items():
             paths = {k: e.get(k) for k in ("brain", "workspace", "run_dir", "mars_data", "backends",
                                            "start_script")}
-            paths.update({f"env.{k}": v for k, v in (e.get("env") or {}).items()})
+            # an env value is a place only when it is one absolute path; flags ("rust"), lists and
+            # command lines are settings two environments may share (owner-approved 2026-12-03:
+            # DAY-TO-DAY needs the same cutover flags TEST accepted the release with)
+            paths.update({f"env.{k}": v for k, v in (e.get("env") or {}).items()
+                          if isinstance(v, str) and os.path.isabs(v) and not any(c.isspace() for c in v)})
             paths["its state folder"] = str(self.state(name))
             for key, value in paths.items():
                 if value and UNSAFE_IN_PATH & set(str(value)):

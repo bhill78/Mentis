@@ -316,9 +316,50 @@ fn scope_json(
     })
 }
 
+/// A Git or SQLite scope proposed by a preview or a revise-and-sweep, already checked as the
+/// connector's `_proposed` checks it: the patterns and options it would put in force.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LocalScope {
+    pub include: Vec<String>,
+    pub exclude: Vec<String>,
+    pub options: Map<String, Json>,
+}
+
+impl LocalScope {
+    fn view(&self) -> Json {
+        serde_json::json!({
+            "include": self.include, "exclude": self.exclude, "options": self.options
+        })
+    }
+
+    fn of(view: &Json) -> Option<LocalScope> {
+        let texts = |key: &str| -> Option<Vec<String>> {
+            view.get(key)?
+                .as_array()?
+                .iter()
+                .map(|value| value.as_str().map(str::to_owned))
+                .collect()
+        };
+        Some(LocalScope {
+            include: texts("include")?,
+            exclude: texts("exclude")?,
+            options: view.get("options")?.as_object()?.clone(),
+        })
+    }
+}
+
+/// A Git or SQLite revise-and-sweep: the scope its preview proposed, and why.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LocalRevision {
+    pub scope: LocalScope,
+    pub because: Option<String>,
+}
+
 /// Preview an existing Git or SQLite collection through the same isolated,
 /// Brain-less optional capability boundary. Rust owns binding selection,
-/// prior comparison, plan retention and every write.
+/// prior comparison, plan retention and every write. With `proposed`, the
+/// preview is of that scope (`lifecycle.plan(scope=...)`): what a revise-and-sweep
+/// would record, said as `revising`.
 #[allow(clippy::too_many_arguments)]
 pub fn plan_existing_local(
     record: &dyn RecordReader,
@@ -329,6 +370,7 @@ pub fn plan_existing_local(
     sensitive: BTreeMap<String, String>,
     categories: BTreeMap<String, String>,
     progress: Option<&dyn source_filesystem::SurveyProgress>,
+    proposed: Option<LocalScope>,
 ) -> Result<Json, String> {
     let progress = progress.unwrap_or(&source_filesystem::NoProgress);
     progress.check()?;
@@ -358,10 +400,13 @@ pub fn plan_existing_local(
     let root_text = root
         .to_str()
         .ok_or_else(|| "the machine-local Source path is not Unicode".to_string())?;
-    let scope = serde_json::json!({
-        "include": effective.include, "exclude": effective.exclude,
-        "options": effective.options
-    });
+    let in_force = LocalScope {
+        include: effective.include.clone(),
+        exclude: effective.exclude.clone(),
+        options: effective.options.clone(),
+    };
+    let under = proposed.clone().unwrap_or_else(|| in_force.clone());
+    let scope = under.view();
     let consent = serde_json::json!({
         "sensitive": sensitive,
         "partial_confirmed": categories.get("partial").map(String::as_str) == Some("include")
@@ -399,9 +444,15 @@ pub fn plan_existing_local(
         binding: binding.clone(),
         scope_act: effective.act.clone(),
         scope: serde_json::json!({
-            "include": effective.include, "exclude": effective.exclude,
-            "options": effective.options, "act": effective.act,
-            "declaration": effective.declaration, "revision": effective.revision,
+            "include": under.include, "exclude": under.exclude,
+            "options": under.options, "act": effective.act,
+            "declaration": effective.declaration,
+            "revision": if proposed.is_some() {
+                Json::String("proposed".into())
+            } else {
+                effective.revision.clone().map_or(Json::Null, Json::String)
+            },
+            "requested": proposed.as_ref().map_or(Json::Null, LocalScope::view),
             "capability_at": at, "capability_metadata": metadata,
             "capability_requirements": requirements
         }),
@@ -432,11 +483,23 @@ pub fn plan_existing_local(
     answer.insert(
         "scope".into(),
         serde_json::json!({
-            "include": effective.include, "exclude": effective.exclude,
-            "options": effective.options, "act": effective.act,
-            "revision": effective.revision
+            "include": under.include, "exclude": under.exclude,
+            "options": under.options, "act": effective.act,
+            "revision": if proposed.is_some() {
+                Json::String("proposed".into())
+            } else {
+                effective.revision.clone().map_or(Json::Null, Json::String)
+            }
         }),
     );
+    if proposed.is_some() {
+        let mut from = in_force.view();
+        from["act"] = Json::String(effective.act.clone());
+        answer.insert(
+            "revising".into(),
+            serde_json::json!({"from": from, "to": under.view()}),
+        );
+    }
     let metadata = plan
         .basis
         .scope
@@ -467,12 +530,13 @@ pub fn plan_existing_local(
         "partial_required".into(),
         Json::Bool(!plan.survey.unexamined.is_empty()),
     );
-    answer.insert(
-        "confirm".into(),
-        serde_json::json!({
-            "plan": plan.id, "acknowledge_binding_change": binding_changed
-        }),
-    );
+    let mut confirm = serde_json::json!({
+        "plan": plan.id, "acknowledge_binding_change": binding_changed
+    });
+    if proposed.is_some() {
+        confirm["scope"] = under.view();
+    }
+    answer.insert("confirm".into(), confirm);
     if binding_changed {
         answer.insert(
             "binding_note".into(),
@@ -500,6 +564,7 @@ pub fn sweep_existing_local_because(
     acknowledge_binding_change: bool,
     progress: Option<&crate::source_runs::Progress>,
     because: &str,
+    revision: Option<LocalRevision>,
 ) -> Result<Json, String> {
     let corpus = record.corpus_id();
     let mut read = record
@@ -545,6 +610,11 @@ pub fn sweep_existing_local_because(
         }
         plans.checked(now, corpus, plan_id, &candidate.basis, &consent, &prior)?
     };
+    // A revise-and-sweep confirms the scope its preview proposed, and only that one.
+    let requested = plan.basis.scope.get("requested").and_then(LocalScope::of);
+    if requested.as_ref() != revision.as_ref().map(|value| &value.scope) {
+        return Err("scope does not match the previewed revision; preview again".into());
+    }
     if plan
         .basis
         .scope
@@ -627,6 +697,7 @@ pub fn sweep_existing_local_because(
     let plan_for_job = plan.clone();
     let because = because.to_owned();
     let binding_for_job = binding.clone();
+    let revising = revision.map(|revision| (declaration, effective, revision));
     let applied = writer
         .run(move |tx| {
             let current_binding = source_bindings::binding(&root, &corpus_owned, &collection_owned)
@@ -657,6 +728,22 @@ pub fn sweep_existing_local_because(
                     detail: "the Source record changed since the preview; Plan again.".into(),
                 });
             }
+            // The revision and the sweep under it, in one transaction.
+            let revision = match &revising {
+                Some((declaration, effective, revision)) => Some(source_records::append_revision(
+                    tx,
+                    now,
+                    declaration,
+                    effective,
+                    &actor,
+                    written_by.as_deref(),
+                    &revision.scope.include,
+                    &revision.scope.exclude,
+                    &revision.scope.options,
+                    revision.because.as_deref(),
+                )?),
+                None => current_scope.and_then(|(_, revision)| revision),
+            };
             crate::source_acquisition::apply_connector_because(
                 tx,
                 &root,
@@ -667,7 +754,7 @@ pub fn sweep_existing_local_because(
                 &plan_for_job.survey,
                 &serde_json::json!({
                     "declaration": plan_for_job.basis.declaration,
-                    "revision": current_scope.and_then(|(_, revision)| revision),
+                    "revision": revision,
                     "within": null
                 }),
                 detail,

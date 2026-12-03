@@ -16,11 +16,15 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use mentis_ops::activity::{Activity, ActivityArgs};
-use mentis_ops::pyjson::loads;
-use mentis_ops::working::{Working, WorkingArgs, WorkingCount};
+use mentis_ops::pyjson::{Py, loads};
+use mentis_ops::python::{self, PythonInt};
+use mentis_ops::working::{
+    FluidRuns, FluidRunsArgs, HomeActivity, HomeActivityArgs, RecordedEnd, Working, WorkingArgs,
+    WorkingCount,
+};
 
 use super::query::Query;
-use super::r41::run;
+use super::r41::{read, reply_live, run};
 use super::{Ask, Context, Door, Reply, Route};
 use crate::zone::HostZone;
 
@@ -34,6 +38,24 @@ pub const ACTIVITY: Route = Route {
     name: "activity",
     door: Door::Api,
     answer: activity,
+};
+
+pub const RUN_FEED: Route = Route {
+    name: "run-feed",
+    door: Door::Api,
+    answer: run_feed,
+};
+
+pub const FLUID_RUNS: Route = Route {
+    name: "fluid-runs",
+    door: Door::FluidGet,
+    answer: fluid_runs,
+};
+
+pub const HOME_ACTIVITY: Route = Route {
+    name: "home-activity",
+    door: Door::FluidGet,
+    answer: home_activity,
 };
 
 /// What the full form is answered from, where this front may answer it; `None` is Python's.
@@ -94,6 +116,147 @@ fn activity(context: &Context, ask: &Ask) -> Reply {
         Some(working) => run(context, &Activity, ActivityArgs { working }, None, false),
         None => unheld(context),
     }
+}
+
+/// Percent-decode a single path segment (`urllib.parse.unquote`), without `+` -> space.
+fn unquote_segment(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'%'
+            && at + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (
+                char::from(bytes[at + 1]).to_digit(16),
+                char::from(bytes[at + 2]).to_digit(16),
+            )
+        {
+            out.push((hi * 16 + lo) as u8);
+            at += 3;
+        } else {
+            out.push(bytes[at]);
+            at += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// `GET /api/runs/<run>/feed?after=<seq>`: what this process holds of the run's live feed since
+/// `after`, plus its durable `recorded` end (`mentis.operational.runs.recorded_end`) whenever the
+/// record holds one, whether the run is still in memory or evicted.
+fn run_feed(context: &Context, ask: &Ask) -> Reply {
+    let Some(raw_run) = ask
+        .path
+        .strip_prefix("/api/runs/")
+        .and_then(|rest| rest.strip_suffix("/feed"))
+    else {
+        return Reply::NotOwned;
+    };
+    if raw_run.is_empty() || raw_run.contains('/') {
+        return Reply::NotOwned;
+    }
+    let Some(run) = unquote_segment(raw_run) else {
+        return Reply::NotOwned;
+    };
+    let Some(q) = Query::parse(&ask.query) else {
+        return Reply::NotOwned;
+    };
+    let after = match q.first("after") {
+        None => 0i128,
+        Some(raw) => match python::int(raw) {
+            PythonInt::Value(n) => n.max(0),
+            PythonInt::NotInt => 0,
+            PythonInt::Unsure => return Reply::NotOwned,
+        },
+    };
+    let recorded = match super::r41::read(context, &RecordedEnd, &run, None) {
+        Ok(mut read) => read.rows.pop().map(|row| row.0),
+        Err(error) => return super::r41::failed(error),
+    };
+    let out = match context.snapshots.runs().feed(&run, after) {
+        Some(mut held) => {
+            if let Some(rec) = recorded {
+                held.set("recorded", rec);
+            }
+            held
+        }
+        None => {
+            let mut fields = vec![
+                ("run".into(), Py::str(&run)),
+                ("held_here".into(), Py::Bool(false)),
+                ("events".into(), Py::List(Vec::new())),
+                ("next".into(), Py::int(after)),
+            ];
+            if let Some(rec) = recorded {
+                fields.push(("recorded".into(), rec));
+            }
+            fields.push((
+                "note".into(),
+                Py::str(
+                    "this server does not hold that run: a run's live feed is kept only by the \
+                     process running it",
+                ),
+            ));
+            Py::Dict(fields)
+        }
+    };
+    Reply::Answer {
+        status: 200,
+        content_type: "application/json",
+        body: out.dumps().into_bytes(),
+    }
+}
+
+/// `GET /fluid/api/runs?ids=`: each requested run as it now reads, in the order asked.
+fn fluid_runs(context: &Context, ask: &Ask) -> Reply {
+    if ask.path != "/fluid/api/runs" {
+        return Reply::NotOwned;
+    }
+    let Some(q) = Query::parse(&ask.query) else {
+        return Reply::NotOwned;
+    };
+    let ids = match super::window::ids_named(q.first("ids"), "ids") {
+        Ok(v) => v,
+        Err(reply) => return reply,
+    };
+    let (_, observed) = context.snapshots.runs().observed();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |since| since.as_secs_f64());
+    let args = FluidRunsArgs {
+        ids,
+        observed,
+        now,
+        zone: Arc::new(HostZone),
+    };
+    let done = read(context, &FluidRuns, &args, None);
+    if let Err(error) = &done {
+        eprintln!("fluid-runs native projection declined: {error:?}");
+    }
+    reply_live(done, false, None)
+}
+
+/// `GET /fluid/api/home/activity`: the collection Quiet's Activity > Recent reads.
+fn home_activity(context: &Context, ask: &Ask) -> Reply {
+    if ask.path != "/fluid/api/home/activity" {
+        return Reply::NotOwned;
+    }
+    let Some(q) = Query::parse(&ask.query) else {
+        return Reply::NotOwned;
+    };
+    let limit = match super::query::limit(q.first("limit"), 30, 200) {
+        Ok(limit) => limit,
+        Err(reply) => return reply,
+    };
+    run(
+        context,
+        &HomeActivity,
+        HomeActivityArgs {
+            runs: context.runs.clone(),
+        },
+        Some(limit),
+        true,
+    )
 }
 
 #[cfg(test)]
