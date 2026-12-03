@@ -39,7 +39,8 @@ def seed(root):
         cv.join(p, c, attributed_to=owner)
     chosen = workflow(corpus, owner, "Chosen flow", "Follow the chosen flow.")
     placed = workflow(corpus, owner, "Placed flow", "Follow the placed flow.")
-    cv.place(placed, c, by=owner, because="the conversation's default Workflow")
+    cv.place(placed, c, by=owner, because="the conversation's default Workflow",
+             delivery="reference")
     corpus.close()
     print(json.dumps({"owner": owner, "plain": plain, "intake": intake, "c": c,
                       "chosen": chosen, "placed": placed}))
