@@ -955,6 +955,10 @@ impl ReadOp for RecordedEnd {
     type Row = PyRow;
     const NAME: &'static str = "recorded-end";
     const BUDGET: Budget = Budget { statements: 2 };
+    // An erased end is still a recorded end in Python, but contributes none of its removed
+    // detail fields. `recorded_end` only copies the fixed allow-list above, so the marker itself
+    // cannot be returned and erased bytes cannot be reconstructed.
+    const READS_ERASED: bool = true;
 
     fn read(
         &self,
@@ -1016,6 +1020,9 @@ impl ReadOp for FluidRuns {
     const BUDGET: Budget = Budget {
         statements: u32::MAX,
     };
+    // Python keeps an erased run's structural row. Erased details are an object with none of the
+    // projected keys, and every optional relation is presented only from the remaining indexes.
+    const READS_ERASED: bool = true;
 
     fn read(
         &self,

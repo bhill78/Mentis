@@ -985,6 +985,10 @@ impl ReadOp for NeedsYou {
     const BUDGET: Budget = Budget {
         statements: 32 + ExpectationStates::BUDGET.statements * 2 + mentis_rules::STATEMENTS * 5,
     };
+    // Permanent deletion leaves request skeletons in the indexed work set. All content fields
+    // below are decoded from the erased empty object, so the listing matches Python without
+    // returning the marker or re-materialising removed values.
+    const READS_ERASED: bool = true;
     fn read(
         &self,
         scope: &mut dyn ReadScope,

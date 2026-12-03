@@ -227,7 +227,10 @@ fn fluid_work(context: &Context, ask: &Ask) -> Reply {
             content_type: "application/json",
             body: body.dumps().into_bytes(),
         },
-        Err(crate::artifacts::Stop::Forward(_)) => Reply::NotOwned,
+        Err(crate::artifacts::Stop::Forward(why)) => {
+            eprintln!("fluid-work native projection declined: {why}");
+            Reply::NotOwned
+        }
         Err(crate::artifacts::Stop::Write(_)) => Reply::Unavailable,
     }
 }

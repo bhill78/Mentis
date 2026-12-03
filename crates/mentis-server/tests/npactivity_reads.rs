@@ -265,7 +265,7 @@ async fn needs_you_decisions_python_free_fresh_brain_e2e() {
     std::fs::create_dir_all(&dir).unwrap();
     let root = dir.join("brain");
     mentis_record::Brain::create(&root).unwrap();
-    let (_owner, welcome) = mentis_install::initialize_new_brain(&root).unwrap();
+    let (owner, welcome) = mentis_install::initialize_new_brain(&root).unwrap();
 
     let dist = dir.join("dist");
     std::fs::create_dir_all(&dist).unwrap();
@@ -422,13 +422,15 @@ async fn needs_you_decisions_python_free_fresh_brain_e2e() {
         &owner_hdrs,
         Some(&json!({
             "conversation": welcome,
+            "author": owner,
+            "text": "Kickoff note in Welcome",
             "action": "record-only",
-            "parts": [{"type": "text", "text": "Kickoff note in Welcome"}],
+            "op": "npactivity-kickoff-1",
         })),
     )
     .await;
     assert_eq!(status, 200, "post in welcome: {posted}");
-    let post_id = posted["post"]["id"].as_str().unwrap();
+    let post_id = posted["post"].as_str().unwrap();
 
     // Agent records a decision form via native `/api/worker` (`request_decision`).
     let (status, req_dec) = http_send(
@@ -862,7 +864,7 @@ async fn run_feed_python_free_fresh_brain_e2e() {
     std::fs::create_dir_all(&dir).unwrap();
     let root = dir.join("brain");
     mentis_record::Brain::create(&root).unwrap();
-    let (_owner, welcome) = mentis_install::initialize_new_brain(&root).unwrap();
+    let (owner, welcome) = mentis_install::initialize_new_brain(&root).unwrap();
 
     let dist = dir.join("dist");
     std::fs::create_dir_all(&dist).unwrap();
@@ -983,9 +985,23 @@ async fn run_feed_python_free_fresh_brain_e2e() {
         &owner_hdrs,
         Some(&json!({
             "conversation": welcome,
+            "author": owner,
+            "text": "@Helper say hello",
             "action": "ask-participant",
             "parts": [{"type": "text", "text": "@Helper say hello"}],
-            "dispatch": [{"participant": helper, "runtime": "codex"}],
+            "addressed_to": [helper],
+            "topics": [],
+            "because": null,
+            "op": "npactivity-ask-helper-1",
+            "dispatch": [{
+                "participant": helper,
+                "runtime": "codex",
+                "model": null,
+                "effort": null,
+                "persona": null,
+                "new_instance": false,
+                "coordinate": false
+            }],
         })),
     )
     .await;
