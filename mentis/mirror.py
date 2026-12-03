@@ -56,7 +56,7 @@ def mirrored(grant: dict[str, Any]) -> dict[str, Any] | None:
     the door (`worker._magnet_confined`). The front's moved reads -- `resolve`,
     `history`, `find` -- would answer one from the ordinary worker set and so
     serve a record outside that Magnet. A grant Rust doesn't hold is forwarded,
-    never refused or served (AGENTS.md), and that is what this makes true of
+    never refused or served (docs/rust/README.md), and that is what this makes true of
     it: nothing is duplicated in Rust and no Rust check is carried into a
     Python write.
     """

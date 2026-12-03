@@ -5,7 +5,7 @@
     python tools/reclaim.py install-hook --repo <repo>           record who makes each worktree
 
 A standalone tool, run by whoever is tidying up. It is NOT part of Mentis or MARS, it is not a
-service, a timer or a watchdog, and nothing runs it on its own (AGENTS.md, "Workspace hygiene").
+service, a timer or a watchdog, and nothing runs it on its own (the Brain's Git rule, `ent-10d3837420aa`).
 It replaces "remember what you made and look at the end" with one deterministic reading.
 
 WHAT IT READS (all read-only: `git status` runs with GIT_OPTIONAL_LOCKS=0, nothing is fetched)

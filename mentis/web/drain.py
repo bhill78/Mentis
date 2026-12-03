@@ -57,7 +57,7 @@ owner's Stop and every other closure respected):
 Nothing here stops, pauses or retries a run, and nothing is queued in memory:
 the record is the queue, and a held start is what the record says it is.
 
-THE BOUND (AGENTS.md "Background work"). The flag ends by itself BOUND_S
+THE BOUND (docs/background-work.md). The flag ends by itself BOUND_S
 after the last call that set or extended it, and with the process. There is
 NO timer and no thread: expiry is evaluated when the flag is next read
 (`_current`), by a dispatch's check or by a read. A deployment that died or

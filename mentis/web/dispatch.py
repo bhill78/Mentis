@@ -4658,7 +4658,7 @@ DELEGATION_RECOVERED = "delegation-recovered"
 DELEGATION_NOT_RECOVERED = "delegation-not-recovered"
 #: THE BOUND (owner decision, round 4: "a committed delegation is durably
 #: represented as pending execution until it is started or explicitly
-#: resolved"; AGENTS.md "Background work"). What starts it: a server starting
+#: resolved"; docs/background-work.md). What starts it: a server starting
 #: to serve a Brain, once, before it answers any request (`web.serve`). It
 #: reads only delegations recorded in the RECOVERY_WINDOW_S before that start;
 #: older ones are not read and stay shown as delegated and not started. It
@@ -4951,7 +4951,7 @@ DISPATCH_RELEASED = "dispatch-released"
 #: A release that will NOT start a held dispatch, with why (`detail.reason`):
 #: the hold is ended, and no later pass asks about it again.
 DISPATCH_HOLD_ENDED = "dispatch-hold-ended"
-#: THE BOUND, as delegation recovery's (AGENTS.md "Background work"). What
+#: THE BOUND, as delegation recovery's (docs/background-work.md). What
 #: starts a pass: a drain ending in this process (cleared, or past its bound;
 #: `drain._release_after`, in the call that saw it end) or a server starting to
 #: serve the Brain, before it serves a request (`web.serve`). It reads holds

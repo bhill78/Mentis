@@ -7,7 +7,7 @@ and the pair on the other: the same record, so the same ids, positions and curso
 Every read is asked of each side twice and the second answers compared, byte for byte but for `Date`,
 because `cached` says what that process has already read. A cold answer is compared with `cached`
 taken out. A difference fails: a known difference is a defect here, not an entry on a list
-(`AGENTS.md`).
+(`docs/rust/README.md`).
 """
 
 from __future__ import annotations

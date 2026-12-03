@@ -1,4 +1,4 @@
-"""Scheduled collection: one bounded due pass, and nothing else (AGENTS.md, "Background work").
+"""Scheduled collection: one bounded due pass, and nothing else (docs/background-work.md).
 
 `collection.mode = "scheduled"` and its cadence have been stored since M1 (`schema.py`,
 `_schedule`/`_when`) and activation refused to run one. This module is what reads that cadence and
