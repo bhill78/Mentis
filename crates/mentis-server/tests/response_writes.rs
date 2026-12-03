@@ -307,5 +307,5 @@ async fn a_fresh_no_python_brain_can_fill_and_finish_an_agents_form() {
     .await;
     assert_eq!(status, 200, "{ready}");
     assert_eq!(ready["set"], main);
-    assert_eq!(ready["ready"], true);
+    assert!(ready["marked_ready"].as_str().is_some(), "{ready}");
 }
