@@ -972,3 +972,57 @@ fn resumption_cost_is_independent_of_tenfold_unrelated_history() {
         "tenfold unrelated-history guard: {small:?} -> {large:?}"
     );
 }
+
+/// A DEPENDENCY CHANGING WITHOUT A RUN ENDING (native only: `resumption::after_change`): work
+/// that awaited a request claimed met outside any run resumes once, said as a change; asked again
+/// it writes nothing (the act is the guard, never a poll); work whose awaited request still has a
+/// run going stays suspended and nothing is written for it.
+#[test]
+fn a_dependency_changing_outside_a_run_resumes_what_waited_once() {
+    let (base, ids) = seeded("changed");
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let id = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let mut n = 0;
+    let mut fresh = |_: &str| {
+        n += 1;
+        format!("opr-changed{n:04}")
+    };
+    let change = resumption::Change::ClaimReconciled;
+    let first = resumption::after_change(&writer, &base, &id("aw_met_o"), change, &mut || T0, &mut fresh)
+        .expect("read");
+    assert!(first.unread.is_empty(), "{:?}", first.unread);
+    let woke: Vec<&String> = first.resumed.iter().map(|(w, _)| w).collect();
+    assert!(woke.contains(&&id("aw_met")), "the waiter resumes: {first:?}");
+    let again = resumption::after_change(&writer, &base, &id("aw_met_o"), change, &mut || T0 + 1.0, &mut fresh)
+        .expect("read");
+    assert!(
+        !again.resumed.iter().any(|(w, _)| *w == id("aw_met")),
+        "asked again, nothing more is written for it: {again:?}"
+    );
+    let still = resumption::after_change(&writer, &base, &id("aw_run_o"), resumption::Change::OwnerStopped, &mut || T0 + 2.0, &mut fresh)
+        .expect("read");
+    assert!(
+        !still.resumed.iter().any(|(w, _)| *w == id("aw_run")),
+        "what still has a run going keeps its waiter suspended: {still:?}"
+    );
+    drop(writer);
+    task.join();
+    // The resumption names the change, so the record says why it woke without a run's end.
+    let act = &first.resumed.iter().find(|(w, _)| *w == id("aw_met")).unwrap().1;
+    let conn = rusqlite_free_read(&base, act);
+    assert!(conn.contains("awaited-changed") && conn.contains("claim-reconciled"), "{conn}");
+}
+
+/// The detail of one act, read with the oracle (as [`rows`] reads the corpus).
+fn rusqlite_free_read(root: &Path, act: &str) -> String {
+    let done = python()
+        .arg("-c")
+        .arg("import sys,sqlite3
+r=sqlite3.connect(sys.argv[1]).execute('select detail from operational where id=?',(sys.argv[2],)).fetchone()
+print(r[0] if r else '')")
+        .arg(root.join("corpus.db"))
+        .arg(act)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&done.stdout).into_owned()
+}
