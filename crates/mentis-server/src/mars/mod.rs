@@ -32,6 +32,7 @@ pub mod admission;
 pub mod auth;
 pub mod authority;
 pub mod capacity;
+pub mod capacity_policy;
 pub mod capacity_view;
 pub mod chooser;
 pub mod completion;

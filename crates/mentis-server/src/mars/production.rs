@@ -108,6 +108,8 @@ pub struct PreparedDispatch {
     node_denies: bool,
     /// The caller's words for the task, which a held start keeps for its release.
     said_work: Option<String>,
+    /// What the run counts against the owner's capacity policy when it is registered.
+    charge: super::control::Charge,
 }
 
 /// Everything the production caller may open and perform. Its prompt has the concrete permission
@@ -125,6 +127,7 @@ pub struct PreparedLifecycle {
     /// The server's Window, whose render engine checks the reply the run's end writes.
     window: Option<std::sync::Arc<mentis_ops::window::Window>>,
     said_work: Option<String>,
+    charge: super::control::Charge,
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -276,7 +279,12 @@ impl PreparedLifecycle {
                     }
                 };
                 let halt = cancellation.clone();
-                let controlled = match control.register(&run, &request, cancellation) {
+                let controlled = match control.register_charged(
+                    &run,
+                    &request,
+                    cancellation,
+                    Some(self.charge),
+                ) {
                     Ok(controlled) => controlled,
                     Err(error) => {
                         let outcome = session.refuse(error.clone(), None).await;
@@ -703,6 +711,7 @@ impl PreparedDispatch {
             on_delivery,
         };
         Ok(PreparedLifecycle {
+            charge: self.charge,
             said_work: self.said_work,
             run: self.run,
             start,
@@ -906,6 +915,23 @@ pub fn compose_decided(
     request.context.node = Some(selected.placement.node.clone());
     request.context.selection = Some(selection_record(&selected)?);
     request.context.execution_mode = Some(to_py(&mode.record)?);
+    // WHAT THE RUN COUNTS against the owner's capacity policy: its runtime and the names of the
+    // model it runs (the selected one, else the runtime's default).
+    let running = request
+        .decision
+        .selected_model
+        .clone()
+        .or_else(|| request.decision.effective_model.clone())
+        .or_else(|| super::model::default_model(backend).map(str::to_owned));
+    let charge = super::control::Charge {
+        live: super::capacity_policy::Live {
+            runtime: selected.placement.runtime.clone(),
+            names: running
+                .map(|model| super::capacity_policy::names_on(backend, &model))
+                .unwrap_or_default(),
+        },
+        policy: request.selection.capacity_policy.clone(),
+    };
     let start = start::record(request.identity, request.decision, request.context)?;
 
     let (grant_record, admission) = match request.grant {
@@ -1002,6 +1028,7 @@ pub fn compose_decided(
         .and_then(Value::as_bool)
         == Some(true);
     Ok(PreparedDispatch {
+        charge,
         said_work: None,
         node_denies,
         tooling,

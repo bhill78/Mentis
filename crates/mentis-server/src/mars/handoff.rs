@@ -36,6 +36,8 @@ pub struct Environment<'a> {
     pub cleanup_timeout: Duration,
     /// True only for the record's explicit resume path, never an inferred retry.
     pub resumed_from: Option<&'a str>,
+    /// The runs this process holds live, as the owner's capacity policy counts them.
+    pub live: Vec<super::capacity_policy::Live>,
 }
 
 /// What the caller of a dispatch says beside the request it names (`dispatch_soon`'s
@@ -282,6 +284,8 @@ pub fn compose_with_objects(
             standing: authored.standing.clone(),
             holds: authored.quota_holds.clone(),
             auth_holds: authored.auth_holds.clone(),
+            capacity_policy: authored.capacity_policy.clone(),
+            live: environment.live.clone(),
             exploratory: authored.exploratory,
             prefer: previous.placement.clone(),
             review: authored.review.then(|| selection::Review {

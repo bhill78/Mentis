@@ -112,6 +112,8 @@ pub struct Authored {
     pub standing: Vec<Value>,
     pub quota_holds: Vec<quota::Hold>,
     pub auth_holds: Vec<super::auth::Hold>,
+    /// The owner's capacity policy in force (`capacity-policy-set`), if one is recorded.
+    pub capacity_policy: Option<super::capacity_policy::Policy>,
     pub authority: Py,
     /// The follow-up permission in force for this work, as the run is told it.
     pub follow_up_note: Option<String>,
@@ -379,6 +381,7 @@ fn read_in(
     let standing = model::standing(&mut rec.tx)?;
     let quota_holds = quota::read(&mut rec.tx, now())?;
     let auth_holds = super::auth::read(&mut rec.tx, now())?;
+    let capacity_policy = super::capacity_policy::read(&mut rec.tx, owner.as_deref())?;
     let mut projection = projection(
         expectation,
         &conversation,
@@ -508,6 +511,7 @@ fn read_in(
         standing,
         quota_holds,
         auth_holds,
+        capacity_policy,
         authority,
         follow_up_note,
         workflow_widened,
