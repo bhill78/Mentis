@@ -228,6 +228,16 @@ fn says_text(value: Option<&Py>) -> R<Option<String>> {
 }
 
 impl Ctx {
+    /// Fluid's compact work projection: omit Turn numbering and retain the owner identity used by
+    /// the shared projector's `changeable` field.
+    pub(crate) fn fluid(owner: Option<String>) -> Self {
+        Self {
+            unnumbered_links: true,
+            owner,
+            ..Self::default()
+        }
+    }
+
     fn places(
         &mut self,
         rec: &mut Rec<'_, '_>,

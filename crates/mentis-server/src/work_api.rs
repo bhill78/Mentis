@@ -923,11 +923,7 @@ pub(crate) fn fluid_work_by_ids(
         .map_err(|_| crate::artifacts::Stop::Forward("names_of failed"))?;
 
     let mut rec = Rec::reading(scope, brain_root);
-    let mut ctx = crate::work_items::Ctx {
-        unnumbered_links: true,
-        owner: viewer.clone(),
-        ..crate::work_items::Ctx::default()
-    };
+    let mut ctx = crate::work_items::Ctx::fluid(viewer.clone());
     let mut motion = crate::work_items::project::Motion::default();
     let mut out: Vec<Py> = Vec::with_capacity(ids.len());
 
