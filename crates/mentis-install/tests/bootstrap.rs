@@ -134,7 +134,15 @@ fn every_setup_writes_what_python_writes() {
             );
             if !python.status.success() {
                 assert_eq!(
-                    String::from_utf8_lossy(&rust.stderr).trim_end(),
+                    String::from_utf8_lossy(&rust.stderr)
+                        .lines()
+                        // The writer's own line on closing, as every native writing command says it.
+                        .filter(|line| !line.starts_with("mentis-writer:"))
+                        .collect::<Vec<_>>()
+                        .join(
+                            "
+"
+                        ),
                     String::from_utf8_lossy(&python.stderr).trim_end(),
                     "{name} {args:?}"
                 );
