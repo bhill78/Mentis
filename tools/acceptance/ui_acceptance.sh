@@ -111,7 +111,10 @@ printf 'Tide tables for the estuary.\n' >"$run/source/notes/tide.txt"
 stand_in="$toolchain/pwvenv/bin/python $kit/ui_stand_in.py"
 brain="$install/data/brain"
 if [ -z "$oracle" ]; then
-    setsid env -i HOME="$run/home" PATH="$run/empty" MENTIS_DISPATCH=rust         MENTIS_MARS_COMMAND="$stand_in" UI_STAND_IN_STATE="$run/stand-in"         "$install/app/bin/mentis" start --config "$install/config/mentis.json"         >"$out/server.log" 2>&1 </dev/null &
+    setsid env -i HOME="$run/home" PATH="$run/empty" MENTIS_DISPATCH=rust \
+        MENTIS_MARS_COMMAND="$stand_in" UI_STAND_IN_STATE="$run/stand-in" \
+        "$install/app/bin/mentis" start --config "$install/config/mentis.json" \
+        >"$out/server.log" 2>&1 </dev/null &
 else
     private=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
     mkdir -p "$run/workspace" "$run/launch"
@@ -119,7 +122,14 @@ else
     # configuration directory: the reference run holds the same one.
     cp "$install/config/owner-auth.json" "$brain.owner-auth.json"
     rm -f "$brain.owner-auth.json.setup"
-    setsid env -i HOME="$run/home" PATH=/usr/bin:/bin UI_STAND_IN_STATE="$run/stand-in"         "$target/mentis-launch" "$brain" --port "$port" --private-port "$private"         --workspace "$run/workspace" --python "${UI_PYTHON:-$HOME/src/oracle-venv-312/bin/python}"         --code "$tree" --front "$target/mentis-server" --dist "$web"         --route-table "$tree/crates/mentis-server/route-table.default.json"         --run-dir "$run/launch" --mars "$stand_in" --foreground         >"$out/server.log" 2>&1 </dev/null &
+    setsid env -i HOME="$run/home" PATH=/usr/bin:/bin MENTIS_DISPATCH=rust \
+        UI_STAND_IN_STATE="$run/stand-in" \
+        "$target/mentis-launch" "$brain" --port "$port" --private-port "$private" \
+        --workspace "$run/workspace" --python "${UI_PYTHON:-$HOME/src/oracle-venv-312/bin/python}" \
+        --code "$tree" --front "$target/mentis-server" --dist "$web" \
+        --route-table "$tree/crates/mentis-server/route-table.default.json" \
+        --run-dir "$run/launch" --mars "$stand_in" --foreground \
+        >"$out/server.log" 2>&1 </dev/null &
 fi
 echo $! >"$out/server.pid"
 base="http://127.0.0.1:$port"
