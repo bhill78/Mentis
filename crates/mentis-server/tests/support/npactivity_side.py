@@ -234,8 +234,17 @@ def seed_decisions(root: str) -> dict:
         because="SECRET-ERASED-BECAUSE",
         detail={"question": "SECRET-ERASED-QUESTION"},
     )
-    cv.trash_conversation(c_erased, actor=owner, because="clean up")
-    _erasure.delete(cv, c_erased, actor=owner, because="remove secret")
+    cv.record_act(
+        actor=owner,
+        act="expectation-met",
+        conversation=c_erased,
+        turn=p_erased,
+        caused_by=exp_erased,
+        because="close before deletion",
+    )
+    cv.change_conversation_state(c_erased, "trash", by=owner, because="clean up")
+    impact = _erasure.impact(cv, c_erased)
+    _erasure.delete(cv, c_erased, by=owner, token=impact["token"])
 
     return {
         "owner": owner,
@@ -436,8 +445,9 @@ def seed_runs(root: str) -> dict:
         because="SECRET-RUN-END-BECAUSE",
         detail={"collected_text": "SECRET-RUN-COLLECTED", "terminal": "end_turn"},
     )
-    cv.trash_conversation(c_erased, actor=owner, because="trash it")
-    _erasure.delete(cv, c_erased, actor=owner, because="erase secret run")
+    cv.change_conversation_state(c_erased, "trash", by=owner, because="trash it")
+    impact = _erasure.impact(cv, c_erased)
+    _erasure.delete(cv, c_erased, by=owner, token=impact["token"])
 
     return {
         "owner": owner,
@@ -556,8 +566,17 @@ def seed_work(root: str) -> dict:
     cv.join(coach, c_erased, attributed_to=owner)
     p_erased = cv.say(c_erased, owner, [text("SECRET-WORK-TEXT never shown")])
     exp_erased = cv.expect(p_erased, of=coach, kind="result", by=owner, because="SECRET-WORK-WHY")
-    cv.trash_conversation(c_erased, actor=owner, because="trash")
-    _erasure.delete(cv, c_erased, actor=owner, because="erase secret work")
+    cv.record_act(
+        actor=owner,
+        act="expectation-met",
+        conversation=c_erased,
+        turn=p_erased,
+        caused_by=exp_erased,
+        because="close before deletion",
+    )
+    cv.change_conversation_state(c_erased, "trash", by=owner, because="trash")
+    impact = _erasure.impact(cv, c_erased)
+    _erasure.delete(cv, c_erased, by=owner, token=impact["token"])
 
     return {
         "owner": owner,
@@ -639,37 +658,26 @@ def seed_about(root: str) -> dict:
     )
 
     # 2. Adoption request on a proposed rule with basis + replaces.
-    from mentis.conversation import ladder
-    old_rule = corpus.append_entry(
-        "rule",
-        {"name": "Old caching rule", "text": "Always cache responses forever."},
+    from mentis.conversation import ladder_writes
+    old_rule = corpus.create_and_establish(
+        kind="rule",
+        body={"about": "caching", "text": "Always cache responses forever."},
         attributed_to=owner,
     )
-    new_rule = corpus.append_entry(
-        "rule",
-        {"name": "Bounded caching rule", "text": "Bound cache TTL to 60 seconds."},
+    new_rule = corpus.write(
+        kind="rule",
+        body={"about": "caching", "text": "Bound cache TTL to 60 seconds."},
         attributed_to=coach,
     )
-    corpus.append_link("derived-from", new_rule, p_ref, attributed_to=coach)
-    adopt_link = corpus.append_link(
-        "adoption-requested",
-        new_rule,
-        owner,
-        attributed_to=coach,
-        body={"replaces": [old_rule]},
-    )
-    p_adopt = cv.say(c1, coach, [text("Proposing a bounded caching rule.")])
-    exp_adopt = cv.expect(
-        p_adopt,
-        of=owner,
-        kind="decision",
+    adoption = ladder_writes.request(
+        cv,
         by=coach,
         because="adopt bounded rule",
-        detail={
-            "adoption_request": adopt_link,
-            "material": [new_rule],
-        },
+        entry=new_rule,
+        replaces=[old_rule],
+        context={"conversation": c1, "caused_by": req},
     )
+    exp_adopt = adoption["ask"]
 
     # 3. Reconsideration of findings.
     p_find = cv.say(c1, coach, [text("Found a flaky timeout in CI.")])
@@ -728,9 +736,10 @@ def seed_about(root: str) -> dict:
 
     # 5. Input request waiting on a response set.
     p_input = cv.say(c1, coach, [text("Please fill in the checklist form.")])
-    rset = corpus.append_entry(
-        "response-set",
-        {"post": p_input, "block": "checklist", "part": 0},
+    rset = corpus.write(
+        kind="response-set",
+        body={"post": p_input, "block": "checklist", "part": 0,
+              "mode": "shared", "holder": None},
         attributed_to=coach,
     )
     exp_input = cv.expect(
@@ -759,8 +768,17 @@ def seed_about(root: str) -> dict:
         because="SECRET-ABOUT-BECAUSE",
         detail={"question": "SECRET-ABOUT-QUESTION"},
     )
-    cv.trash_conversation(c_erased, actor=owner, because="trash")
-    _erasure.delete(cv, c_erased, actor=owner, because="erase secret about")
+    cv.record_act(
+        actor=owner,
+        act="expectation-met",
+        conversation=c_erased,
+        turn=p_erased,
+        caused_by=exp_erased,
+        because="close before deletion",
+    )
+    cv.change_conversation_state(c_erased, "trash", by=owner, because="trash")
+    impact = _erasure.impact(cv, c_erased)
+    _erasure.delete(cv, c_erased, by=owner, token=impact["token"])
 
     return {
         "owner": owner,
