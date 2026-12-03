@@ -23,6 +23,8 @@ mod checkpoint;
 mod guard;
 pub mod opkeys;
 pub(crate) mod refs;
+mod lag;
+pub use lag::{LAG_STATEMENTS, LagRow, lagging};
 mod txn;
 
 use std::fmt;
