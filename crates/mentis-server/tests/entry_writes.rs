@@ -123,6 +123,13 @@ fn steps(ids: &Value) -> Vec<Value> {
             "ids":["ent-7e9drawon00001","opr-7e9drawon00002"]
         }),
         json!({
+            "path":format!("/api/entries/{first}/support"),
+            "body":{"attributed_to":owner,"supports":note,
+                    "because":"  it independently supports the note  "},
+            "at":T0+18.9,
+            "ids":["ent-7e9support0001","opr-7e9support0002"]
+        }),
+        json!({
             "path":format!("/api/entries/{turn}/edit"),
             "body":{"attributed_to":owner,"text":"Revised words.","because":"clarified"},
             "at":T0+19.0,

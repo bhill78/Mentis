@@ -59,6 +59,12 @@ pub enum Asked {
         label: Option<Py>,
         because: Option<Py>,
     },
+    Support {
+        entry: String,
+        attributed_to: Py,
+        supports: Option<Py>,
+        because: Option<Py>,
+    },
 }
 
 /// Parse only the independent proposal form for now. Leaving `establish` out can establish
@@ -114,6 +120,18 @@ pub fn asked(path: &str, body: &Py) -> Option<Asked> {
             draws_on: body.get("draws_on").cloned(),
             role: body.get("role").cloned(),
             label: body.get("label").cloned(),
+            because: body.get("because").cloned(),
+        });
+    }
+    if let Some(entry) = path
+        .strip_prefix("/api/entries/")
+        .and_then(|rest| rest.strip_suffix("/support"))
+        .filter(|entry| !entry.is_empty() && !entry.contains('/'))
+    {
+        return Some(Asked::Support {
+            entry: entry.to_owned(),
+            attributed_to: body.get("attributed_to").cloned().unwrap_or(Py::None),
+            supports: body.get("supports").cloned(),
             because: body.get("because").cloned(),
         });
     }
@@ -867,6 +885,83 @@ fn draw_on_job(
     ]))))
 }
 
+fn support_job(
+    tx: &mut Txn<'_>, root: &std::path::Path, entry: &str,
+    attributed_to: &Py, supports: Option<&Py>, because: Option<&Py>, now: f64,
+    new_id: &mut dyn FnMut(&str) -> String,
+) -> R<Result<Decision, Decision>> {
+    let rec = &mut Rec::new(tx, root);
+    if crate::versions::entry_row(rec, entry)?.is_none() {
+        return Ok(Err(Decision::Answered(dict([
+            ("error", Py::str("the record holds no such entry")),
+            ("entry", Py::str(entry)),
+        ]))));
+    }
+    let by = match attributed(rec, attributed_to)? {
+        Ok(by) => by,
+        Err(refusal) => return Ok(Err(Decision::Answered(refusal))),
+    };
+    let supported = supports.and_then(Py::as_str)
+        .map(|value| value.trim_matches(is_py_space));
+    let inert_supported = supported.filter(|value| !value.is_empty());
+    if let Some(mut refusal) = crate::versions::inert_refusal(rec, &[Some(entry), inert_supported])? {
+        refusal.set("act", Py::str("support"));
+        return Ok(Err(Decision::Answered(refusal)));
+    }
+    let because_given = because.cloned().unwrap_or(Py::None);
+    let Some(reason) = because.and_then(Py::as_str)
+        .map(|said| said.trim_matches(is_py_space)).filter(|said| !said.is_empty())
+    else {
+        return Ok(Err(Decision::Answered(dict([
+            ("error", Py::str("support changes what this brain durably knows, so it records why. A change to what this brain durably knows, with no recorded reason, is a change nobody can weigh or overturn later. Say it in `because`.")),
+            ("field", Py::str("because")), ("given", because_given),
+            ("act", Py::str("support")),
+        ]))));
+    };
+    let Some(supported) = inert_supported else {
+        return Ok(Err(Decision::Answered(dict([
+            ("error", Py::str("a support names what it supports, in `supports`")),
+            ("entry", Py::str(entry)), ("needs", Py::str("supports")),
+        ]))));
+    };
+    if crate::versions::entry_row(rec, supported)?.is_none() {
+        return Ok(Err(Decision::Answered(dict([
+            ("error", Py::str("the record holds no such entry, so nothing can be supported")),
+            ("entry", Py::str(entry)), ("supports", Py::str(supported)),
+        ]))));
+    }
+    if supported == entry {
+        return Ok(Err(Decision::Answered(dict([
+            ("error", Py::str("nothing supports itself")),
+            ("entry", Py::str(entry)), ("supports", Py::str(entry)),
+        ]))));
+    }
+    let written_by = Some(UNATTRIBUTED.to_owned());
+    let link = ladder_link_at(rec, now, new_id, entry, supported, "supports",
+        dict([("reason", Py::str(reason))]), &by, &written_by)?;
+    let mut world = crate::agent_post::World { root, now, new_id, offers: None };
+    let act = crate::versions::append_act(rec, &mut world, &by, "material-supported",
+        None, None, Some(reason), None, vec![Py::str(entry), Py::str(supported)], Some(dict([
+            ("supporter", Py::str(entry)), ("supported", Py::str(supported)),
+            ("link", Py::str(&link)),
+        ])))?;
+    rec.forget();
+    let standing = crate::versions::standing_py(rec, supported)?;
+    let disputes = {
+        let mut scope = rec.scope();
+        match mentis_ops::governance::disputes_of(&mut scope, supported) {
+            Ok(rows) => rows,
+            Err(_) => return fwd("a dispute view Python words"),
+        }
+    };
+    Ok(Ok(Decision::Answered(dict([
+        ("entry", Py::str(entry)), ("supports", Py::str(supported)),
+        ("link", Py::Str(link)), ("act", Py::Str(act)), ("standing", standing),
+        ("sets_aside", Py::None), ("disputes", Py::List(disputes)),
+        ("changes", Py::str("nothing about standing, and no dispute. A support is an argument, not an adjudication of one.")),
+    ]))))
+}
+
 fn edit_job(
     tx: &mut Txn<'_>,
     root: &std::path::Path,
@@ -983,6 +1078,9 @@ pub fn run(
                 entry, attributed_to, draws_on, role, label, because,
             } => draw_on_job(tx, &root, entry, attributed_to, draws_on.as_ref(),
                 role.as_ref(), label.as_ref(), because.as_ref(), now, &mut *new_id),
+            Asked::Support { entry, attributed_to, supports, because } => support_job(
+                tx, &root, entry, attributed_to, supports.as_ref(), because.as_ref(),
+                now, &mut *new_id),
         };
         let undone = match result {
             Ok(Ok(done)) => return Ok(done),

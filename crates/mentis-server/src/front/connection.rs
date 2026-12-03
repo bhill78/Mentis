@@ -787,6 +787,8 @@ async fn request(
                 | "entry-derive-from-compat"
                 | "entry-draw-on"
                 | "entry-draw-on-compat"
+                | "entry-support"
+                | "entry-support-compat"
                 | "fluid-post-command"
                 | "fluid-post-command-compat"
                 | "fluid-reaction-withdraw"

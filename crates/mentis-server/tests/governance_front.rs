@@ -211,6 +211,15 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
     assert_eq!(status, 200, "{drawn}");
     assert_eq!(drawn["draws_on"], lesson_id, "{drawn}");
     assert_eq!(drawn["role"], "reference", "{drawn}");
+    let support = json!({"attributed_to": owner, "supports": candidate_id,
+                         "because": "the lesson supports the rule"});
+    let (status, supported) = post(
+        &format!("/api/entries/{lesson_id}/support"),
+        Some(&support),
+    ).await;
+    assert_eq!(status, 200, "{supported}");
+    assert_eq!(supported["supports"], candidate_id, "{supported}");
+    assert_eq!(supported["sets_aside"], Value::Null, "{supported}");
     let (status, read_back) = get(&format!("/api/ladder/items/{}",
         lesson_id)).await;
     assert_eq!(status, 200, "{read_back}");
