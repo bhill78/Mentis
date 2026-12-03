@@ -171,6 +171,7 @@ mod tests {
             dist: root.join("no-dist"),
             brain: root.join("brain"),
             record,
+            brain_key: Ok(None),
             snapshots: Arc::new(snapshots),
             window: Arc::new(Window::new(&root, &root.join("no-dist"))),
             runs: Arc::new(mentis_ops::working_views::Registry::new(1)),

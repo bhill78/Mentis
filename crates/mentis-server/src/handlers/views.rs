@@ -2,8 +2,8 @@
 
 use mentis_ops::annotations::ConversationOrigin;
 use mentis_ops::conversation_live::{
-    ConversationInstructions, ConversationLinked, ConversationLinkedArgs, ConversationResponses,
-    ConversationResponsesArgs, ResponseField,
+    ConversationGoverns, ConversationInstructions, ConversationLinked, ConversationLinkedArgs,
+    ConversationResponses, ConversationResponsesArgs, ResponseField,
 };
 use mentis_ops::conversation_secondary::{self, ConversationSecondary, ConversationSecondaryArgs};
 use mentis_ops::conversation_secondary::{TurnFields, TurnFieldsArgs};
@@ -32,6 +32,11 @@ pub const CONVERSATION_FIELDS: Route = Route {
     name: "conversation-fields",
     door: Door::Api,
     answer: conversation_fields,
+};
+pub const CONVERSATION_GOVERNS: Route = Route {
+    name: "conversation-governs",
+    door: Door::Api,
+    answer: conversation_governs,
 };
 pub const TURN_VIEW: Route = Route {
     name: "turn-view",
@@ -309,6 +314,24 @@ fn personas(context: &Context, ask: &Ask) -> Reply {
     }
     match read(context, &Personas, &(), None) {
         Ok(mut read) => answer(read.rows.pop().expect("personas answers one row").0),
+        Err(error) => failed(error),
+    }
+}
+
+fn conversation_governs(context: &Context, ask: &Ask) -> Reply {
+    if Query::parse(&ask.query).is_none() {
+        return Reply::NotOwned;
+    }
+    let Some(conversation) = ask
+        .path
+        .strip_prefix("/api/conversations/")
+        .and_then(|rest| rest.strip_suffix("/governs"))
+        .filter(|conversation| plain_id(conversation))
+    else {
+        return Reply::NotOwned;
+    };
+    match read(context, &ConversationGoverns, &conversation.to_owned(), None) {
+        Ok(mut result) => answer(result.rows.pop().expect("governs answers one row").0),
         Err(error) => failed(error),
     }
 }
