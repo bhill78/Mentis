@@ -1339,11 +1339,9 @@ def seed_context(root, missing_rel=None):
     # A deleted Turn and a deleted two-version note + an anchor into the deleted Turn.
     del_turn = cv.say(c1, owner, [text("retracted sighting")])
     dead_anchor = anchors.create_anchor(
-        cv, {"kind": "text-span", "turn": del_turn, "start": 0, "end": 9,
-             "quote": "retracted"}, by=owner)["anchor"]
+        cv, {"type": "version", "version": del_turn}, by=owner)["anchor"]
     live_anchor = anchors.create_anchor(
-        cv, {"kind": "text-span", "turn": turn, "start": 0, "end": 5,
-             "quote": "count"}, by=owner)["anchor"]
+        cv, {"type": "version", "version": turn}, by=owner)["anchor"]
     del_turn_res = versions.delete(cv, del_turn, by=owner, because="withdrawn")
 
     v1 = corpus.write(kind="note", body={"text": "first draft"}, attributed_to=owner)
