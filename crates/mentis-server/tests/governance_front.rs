@@ -220,6 +220,25 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
     assert_eq!(status, 200, "{supported}");
     assert_eq!(supported["supports"], candidate_id, "{supported}");
     assert_eq!(supported["sets_aside"], Value::Null, "{supported}");
+    let placement = json!({"attributed_to": owner, "where": owner,
+                           "delivery": "conditional", "when": "when this owner works",
+                           "because": "applies to the owner"});
+    let (status, placed) = post(
+        &format!("/api/entries/{candidate_id}/place"),
+        Some(&placement),
+    ).await;
+    assert_eq!(status, 200, "{placed}");
+    assert_eq!(placed["where"], owner, "{placed}");
+    assert_eq!(placed["already"], false, "{placed}");
+    let unplacement = json!({"attributed_to": owner, "where": owner,
+                             "because": "no longer applies to the owner"});
+    let (status, unplaced) = post(
+        &format!("/api/entries/{candidate_id}/unplace"),
+        Some(&unplacement),
+    ).await;
+    assert_eq!(status, 200, "{unplaced}");
+    assert_eq!(unplaced["where"], owner, "{unplaced}");
+    assert_eq!(unplaced["ended"].as_array().unwrap().len(), 1, "{unplaced}");
     let (status, read_back) = get(&format!("/api/ladder/items/{}",
         lesson_id)).await;
     assert_eq!(status, 200, "{read_back}");
