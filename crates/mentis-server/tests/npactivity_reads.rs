@@ -786,10 +786,12 @@ fn run_feed_matches_python_byte_for_byte_for_recorded_erased_and_held_runs() {
     .to_string();
 
     let record: Arc<dyn RecordReader> = Arc::new(Brain::open(&root).unwrap());
+    let brain_key = front::brain::key(&root, &*record).map_err(|error| error.to_string());
     let held_ctx = Context {
         dist: root.with_file_name("no-dist"),
         brain: root.clone(),
         record,
+        brain_key,
         snapshots: Arc::new(Snapshots::held_without_record_for_server_test(runs)),
         window: Arc::new(Window::new(&root, &root.with_file_name("no-dist"))),
         runs: Arc::new(mentis_ops::working_views::Registry::new(1)),
@@ -1292,10 +1294,12 @@ fn fluid_runs_matches_python_byte_for_byte() {
         102.0,
     );
     let record: Arc<dyn RecordReader> = Arc::new(Brain::open(&root).unwrap());
+    let brain_key = front::brain::key(&root, &*record).map_err(|error| error.to_string());
     let held_ctx = Context {
         dist: root.with_file_name("no-dist"),
         brain: root.clone(),
         record,
+        brain_key,
         snapshots: Arc::new(Snapshots::held_without_record_for_server_test(runs)),
         window: Arc::new(Window::new(&root, &root.with_file_name("no-dist"))),
         runs: Arc::new(mentis_ops::working_views::Registry::new(1)),
