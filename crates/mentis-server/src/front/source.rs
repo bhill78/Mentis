@@ -850,6 +850,12 @@ pub fn get_run(shared: &Shared, path: &str, client_closes: bool) -> Ended {
 
 /// Whether Python's Source host stands behind this front: the table hands it the picker (and every
 /// Source shape this front doesn't own). The no-Python table declares that capability unavailable.
+/// A Git repository bound by its address without the optional Sources service: its mirror is
+/// made, fetched and released only there.
+const GIT_BY_ADDRESS_UNAVAILABLE: &str = "the optional git capability is unavailable: a \
+    repository bound by its address is mirrored by the optional Sources service, which is not \
+    running here";
+
 fn python_sources(shared: &Shared) -> bool {
     matches!(
         shared.table.current().decide("POST", "/api/sources/pick"),
@@ -1063,6 +1069,45 @@ pub async fn post(
             }
             Ok(None) => {}
             Err(_) => return Ended::NotOwned,
+        }
+    }
+    // A Git repository by its address (`git.Connector.bind`/`unbind` with a `remote`): `_either`
+    // is Python's to say first; the mirror itself is the optional Sources service's, so without
+    // it the capability's absence is said rather than forwarded to nobody.
+    if matches!(path, "/api/sources/bind" | "/api/sources/unbind")
+        && let Some(fields) = serde_json::from_slice::<Json>(&buffer[..length])
+            .ok()
+            .and_then(|value| value.as_object().cloned())
+        && let Some(collection) = fields.get("collection").and_then(Json::as_str)
+        && collection_connector(shared, collection).as_deref() == Some("git")
+    {
+        let given = |key: &str| fields.get(key).is_some_and(|value| !value.is_null());
+        let by_address = if path == "/api/sources/bind" {
+            given("remote")
+        } else {
+            crate::source_bindings::binding(
+                shared.mirror.brain(),
+                shared.context.record.corpus_id(),
+                collection,
+            )
+            .ok()
+            .flatten()
+            .is_some_and(|value| value.get("remote").is_some_and(|value| !value.is_null()))
+        };
+        let said = if path == "/api/sources/bind" && given("root") && given("remote") {
+            Some(
+                "a repository is bound by a folder on this machine or by its address, not both"
+                    .to_owned(),
+            )
+        } else if by_address && !python_sources(shared) {
+            Some(GIT_BY_ADDRESS_UNAVAILABLE.to_owned())
+        } else {
+            None
+        };
+        if let Some(said) = said {
+            buffer.drain(..length);
+            *still_unread = false;
+            return Ended::Answered(refusal(&said, client_closes));
         }
     }
     let asked = asked(path, &buffer[..length]);

@@ -579,6 +579,21 @@ async fn a_source_declared_first_is_revised_bound_and_acquired_without_python() 
     );
     let row = get(address, &format!("/api/sources/{repo}")).await;
     assert_eq!(row["scope"]["options"], json!({"commits": 3, "ref": "main"}), "{row}");
+    // By its address: the mirror is the optional Sources service's, absent here, and said so.
+    let (status, remote) = send(
+        address,
+        "POST",
+        "/api/sources/bind",
+        Some(&json!({"collection": repo, "remote": "https://example.org/r.git"})),
+        true,
+    )
+    .await;
+    assert_eq!(status, 200, "{remote}");
+    assert_eq!(remote["refused"], true, "{remote}");
+    assert!(
+        remote["error"].as_str().unwrap().starts_with("the optional git capability is unavailable"),
+        "{remote}"
+    );
 
     serving.abort();
 }

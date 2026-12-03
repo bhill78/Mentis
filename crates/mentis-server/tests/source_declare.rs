@@ -332,6 +332,8 @@ async fn declare_answers_and_records_as_python_does() {
                 json!({"collection": 5}),
                 json!({"collection": "COLLECTION", "remote": "https://example.org/r.git"}),
                 json!({"collection": "COLLECTION", "root": 7}),
+                json!({"collection": "GIT", "root": "/nowhere",
+                       "remote": "https://example.org/r.git"}),
             ],
         ),
         (
@@ -351,6 +353,8 @@ async fn declare_answers_and_records_as_python_does() {
             let mut body = case.clone();
             if body["collection"] == "COLLECTION" {
                 body["collection"] = Value::String(ours.clone());
+            } else if body["collection"] == "GIT" {
+                body["collection"] = Value::String(git.clone());
             }
             let (status, got) = send(address, path, &body).await;
             let Some(expected) = said["body"].as_str() else {
