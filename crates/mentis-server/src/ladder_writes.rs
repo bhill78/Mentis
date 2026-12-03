@@ -248,6 +248,13 @@ fn stands(rec: &mut Rec<'_, '_>, entry: &str) -> R<bool> {
 /// whose establishing substrate relation has another name remains Python's compatibility case.
 fn established_note(rec: &mut Rec<'_, '_>, world: &mut World<'_>, text: &str,
                     actor: &str, written_by: &Option<String>) -> R<String> {
+    established_note_at(rec, world.now, world.new_id, text, actor, written_by)
+}
+
+/// [`established_note`] without a worker Turn world, for owner-side ladder decisions.
+pub(crate) fn established_note_at(rec: &mut Rec<'_, '_>, now: f64,
+                                  new_id: &mut dyn FnMut(&str) -> String, text: &str,
+                                  actor: &str, written_by: &Option<String>) -> R<String> {
     let Some((note_version, _)) = definition(rec, "note")? else {
         return fwd("a Brain without the note Kind");
     };
@@ -258,15 +265,15 @@ fn established_note(rec: &mut Rec<'_, '_>, world: &mut World<'_>, text: &str,
             || role.get("substrate_role").and_then(Py::as_str) != Some(ESTABLISHES) {
         return fwd("a Brain whose establishing relation is Python's");
     }
-    let note = (world.new_id)("ent");
+    let note = new_id("ent");
     rec.tx.append_entry(&EntryRecord {
         id: note.clone(), family: "entry".into(), def_name: Some("note".into()),
         def_version: Some(note_version), body: pyjson::dict([("text", Py::str(text))]),
-        attributed_to: actor.into(), written_by: written_by.clone(), recorded_at: world.now,
+        attributed_to: actor.into(), written_by: written_by.clone(), recorded_at: now,
         origin: Some("human".into()), link_from: None, link_to: None, link_relation: None,
         link_relation_version: None,
     })?;
-    ladder_link(rec, world, &note, &note, ESTABLISHES,
+    crate::contribute::ladder_link_at(rec, now, new_id, &note, &note, ESTABLISHES,
         pyjson::dict([("reason", Py::str("created directly"))]), actor, written_by)?;
     Ok(note)
 }

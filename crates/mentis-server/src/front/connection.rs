@@ -775,6 +775,8 @@ async fn request(
                 | "suitability-decide-compat"
                 | "governance-arrive"
                 | "governance-arrive-compat"
+                | "entry-governance"
+                | "entry-governance-compat"
                 | "ladder-summaries"
                 | "ladder-summaries-compat"
                 | "ladder-summary"
@@ -801,6 +803,7 @@ async fn request(
             || handler.starts_with("conversation-")
             || handler.starts_with("suitability-")
             || handler.starts_with("governance-arrive")
+            || handler.starts_with("entry-governance")
             || handler.starts_with("ladder-summar")
             || handler.starts_with("fluid-")
             || handler.starts_with("response-set-")
@@ -811,6 +814,7 @@ async fn request(
         let participants = handler.starts_with("conversation-participants");
         let governance = handler.starts_with("suitability-")
             || handler.starts_with("governance-arrive")
+            || handler.starts_with("entry-governance")
             || handler.starts_with("ladder-summar");
         let door = if handler.starts_with("conversation-")
             || governance
@@ -853,6 +857,7 @@ async fn request(
                 | "interpretation-decline"
                 | "timer-mark"
                 | "operation-void"
+                | "entry-governance"
         ) || (governance && !handler.ends_with("-compat"));
         let ended = if matches!(handler, "operation-void" | "timer-mark") {
             super::owner_operations::post(client, &head, &target, buffer, still_unread, shared,
