@@ -197,9 +197,9 @@ fn basis_refs(
     declared: &Py,
     said: Option<&Py>,
 ) -> R<Result<Vec<crate::ladder_writes::CheckedBasis>, String>> {
-    let items = match said {
-        None | Some(Py::None) => Vec::new(),
-        Some(Py::List(items)) => items,
+    let items: &[Py] = match said {
+        None | Some(Py::None) => &[],
+        Some(Py::List(items)) => items.as_slice(),
         Some(_) => return Ok(Err("basis must be a list of references".to_owned())),
     };
     let mut refs = Vec::new();
@@ -393,13 +393,13 @@ fn job(
         Err(refusal) => return Ok(Err(Decision::Answered(refusal))),
     };
     let entry = new_id("ent");
-    tx.append_entry(&EntryRecord {
+    rec.tx.append_entry(&EntryRecord {
         id: entry.clone(),
         family: "entry".into(),
         def_name: Some(kind.to_owned()),
         def_version: Some(version),
         body: asked.body.clone(),
-        attributed_to: by,
+        attributed_to: by.clone(),
         written_by: Some(UNATTRIBUTED.into()),
         recorded_at: now,
         origin: None,
