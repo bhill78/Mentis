@@ -198,6 +198,20 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
         assert_eq!(status, 200, "{path}: {body}");
         assert!(body.is_object(), "{path}: {body}");
     }
+    // Whatever follows `/api/entries/` is the id asked about: Python says nothing holds it, and
+    // so does the front, with Python nowhere.
+    for (path, field, id) in [
+        ("/api/entries/", "id", ""),
+        ("/api/entries/a/b", "id", "a/b"),
+        ("/api/entries//activities", "entry", ""),
+        ("/api/entries/a/b/activities", "entry", "a/b"),
+        ("/api/entries/activities", "entry", ""),
+    ] {
+        let (status, body) = get(path).await;
+        assert_eq!(status, 200, "{path}: {body}");
+        assert_eq!(body[field], json!(id), "{path}: {body}");
+        assert_eq!(body["missing"], json!(true), "{path}: {body}");
+    }
 
     // `brain create` itself records the owner. Follow that concrete entry through the detail and
     // activity doors that Quiet uses; this is not merely the handlers' synthetic missing case.

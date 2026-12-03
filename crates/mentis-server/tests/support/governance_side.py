@@ -27,8 +27,8 @@ sys.path.insert(0, str(HERE.parent))
 import agent_reads_side  # noqa: E402
 import object_reads_side  # noqa: E402
 import python_side  # noqa: E402
-from mentis import web, worker  # noqa: E402
-from mentis.conversation import erasure, ladder_writes, register, versions  # noqa: E402
+from mentis import artifacts, web, worker  # noqa: E402
+from mentis.conversation import erasure, ladder_writes, posting, register, versions  # noqa: E402
 
 
 _text = agent_reads_side._text
@@ -377,6 +377,19 @@ def _state(brain):
                                  path=brain)
 
 
+class _Runtimes:
+    """`MentisService.runtime_names()` of a MARS that lists three; asked for the runs it holds,
+    it fails in the words a server with no agents does, so nothing else of the answer moves."""
+
+    NAMES = ["antigravity", "claude", "codex"]
+
+    def runtime_names(self):
+        return list(self.NAMES)
+
+    def agents_runs(self):
+        raise AttributeError("'NoneType' object has no attribute 'agents_runs'")
+
+
 def _api(st, path, query):
     try:
         value = web._routes(st, path, urllib.parse.parse_qs(query), {}, "GET")
@@ -550,6 +563,19 @@ def _ladder_cases(st, api):
     agent = st.cv.resolve_participant("@r1-agent-renamed")
     for participant in (owner, agent, "ent-000000000000"):
         api("record-who", f"/api/who/{participant}", "who", "")
+    # A server that holds MARS says which runtimes it knows how to run (`runtime_names`).
+    knowing = types.SimpleNamespace(**{**vars(st), "agents": _Runtimes()})
+    for participant in (owner, agent, "ent-000000000000"):
+        answer = _api(knowing, f"/api/who/{participant}", "")
+        cases.append({"route": "record-who", "path": f"/api/who/{participant}", "query": "",
+                      "sort": "who runtimes", "runtimes": _Runtimes.NAMES, **answer})
+    assert '"runtimes_known": ["antigravity", "claude", "codex"]' in cases[-3]["body"]
+    # Whatever follows the prefix is the id asked about, as Python reads it.
+    for rest in ("", "a/b", "ent-000000000000/", "ent-000000000000/history", "%20"):
+        api("record-entry-rest", f"/api/entries/{rest}", "rest", "")
+    for path in ("/api/entries//activities", "/api/entries/a/b/activities",
+                 "/api/entries/activities"):
+        api("record-entry-rest", path, "rest", "")
 
 
 def _history_cases(st, api):
@@ -704,13 +730,22 @@ def seed_erasure(brain):
                  link={"from": instruction, "to": conversation,
                        "relation": "in-conversation"})
     cv.change_conversation_state(conversation, "trash", by=owner)
+    staged = artifacts.stage(corpus.root, b"ERASED-GOVERNS-SECRET in a file", "text/plain")
+    posted, _ = posting.post(cv, corpus, conversation, {"author": owner, "parts": [
+        {"type": "text", "text": "ERASED-GOVERNS-SECRET said with a file"},
+        {"type": "file", "ref": staged["staged"], "alt": "ERASED-GOVERNS-SECRET.txt",
+         "media_type": "text/plain"}]}, written_by=lambda: None)
+    post = posted.get("turn") or posted.get("id")
+    admission = next(p["ref"] for p in corpus.read([post])[0]["body"]["parts"]
+                     if p.get("type") == "file")
     impact = erasure.impact(cv, conversation)
     erasure.delete(cv, conversation, by=owner, token=impact["token"])
     print(json.dumps({"conversation": conversation, "instruction": instruction,
-                      "owner": owner}))
+                      "owner": owner, "post": post, "admission": admission,
+                      "digest": staged["digest"]}))
 
 
-def wire_erasure(brain, conversation, instruction, owner):
+def wire_erasure(brain, conversation, instruction, owner, post, admission, digest):
     path = f"/api/conversations/{conversation}/governs"
     state = _state(brain)
     answer = _api(state, path, "")
@@ -724,6 +759,14 @@ def wire_erasure(brain, conversation, instruction, owner):
          f"conversation={urllib.parse.quote(conversation)}"),
         ("record-who", f"/api/who/{owner}", ""),
     ]
+    for gone in (admission, post):
+        cases += [("record-entry", f"/api/entries/{gone}", ""),
+                  ("record-entry-activities", f"/api/entries/{gone}/activities", ""),
+                  ("record-provenance", "/api/provenance", f"entry={gone}"),
+                  ("record-neighborhood", "/api/neighborhood", f"entry={gone}")]
+    cases += [("ladder-resolve", "/api/ladder/resolve", query) for query in (
+        f"ref={admission}", f"ref={admission}%40{digest[:12]}%5B0%3A1%5D", f"ref={post}",
+        f"ref={instruction}", f"ref={conversation}", f"conversation={conversation}&number=1")]
     erased = []
     for route, case_path, query in cases:
         case = {"route": route, "path": case_path, "query": query,
@@ -746,6 +789,6 @@ if __name__ == "__main__":
     elif command == "seed-erasure":
         seed_erasure(brain)
     elif command == "wire-erasure":
-        wire_erasure(brain, sys.argv[3], sys.argv[4], sys.argv[5])
+        wire_erasure(brain, *sys.argv[3:9])
     else:
         raise SystemExit(f"no command {command}")

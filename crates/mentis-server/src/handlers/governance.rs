@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use mentis_ops::governance::authoring::{AuthoringListing, Subjects};
 use mentis_ops::governance::history::{Ask as GovernanceAsk, GovernanceArgs, GovernanceRead};
-use mentis_ops::governance::ladder::{Ask as LadderAsk, LadderArgs, LadderRead};
+use mentis_ops::governance::ladder::{Ask as LadderAsk, LadderArgs, LadderRead, LadderResolve};
 use mentis_ops::governance::suitability::Suitability;
 use mentis_ops::governed::{Governed, GovernedArgs};
 use mentis_ops::python::{self, PythonInt};
@@ -386,6 +386,9 @@ fn ladder(context: &Context, ask: &Ask) -> Reply {
         window: context.window.clone(),
         needs_you: context.needs_you.clone(),
     };
+    if rest == "resolve" {
+        return run(context, &LadderResolve, args, None, false);
+    }
     run(context, &LadderRead, args, None, false)
 }
 
