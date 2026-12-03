@@ -13,6 +13,7 @@ use super::door::{self, read_body};
 use super::grants::BODY_LOOK;
 use super::head::Head;
 use super::post::{Ended, another_brain, brain_changed, response, write_refused};
+use crate::entry_governance_writes;
 use crate::governance_writes::{self, Decision};
 use crate::summary_writes;
 
@@ -22,6 +23,7 @@ const FAMILY: &str = "governance";
 /// Which of the owner's writes the request is.
 enum Write {
     Governance(governance_writes::Asked),
+    Entry(entry_governance_writes::Asked),
     Summary(summary_writes::Asked),
 }
 
@@ -70,11 +72,14 @@ pub async fn post(
     let Some(body) = body else {
         return Ended::NotOwned;
     };
-    let asked = match summary_writes::asked(path, &body) {
-        Some(summary) => Write::Summary(summary),
-        None => match governance_writes::asked(path, &body) {
-            Some(decision) => Write::Governance(decision),
-            None => return Ended::NotOwned,
+    let asked = match entry_governance_writes::asked(path, &body) {
+        Some(entry) => Write::Entry(entry),
+        None => match summary_writes::asked(path, &body) {
+            Some(summary) => Write::Summary(summary),
+            None => match governance_writes::asked(path, &body) {
+                Some(decision) => Write::Governance(decision),
+                None => return Ended::NotOwned,
+            },
         },
     };
     let Some(writer) = shared.writer() else {
@@ -88,21 +93,26 @@ pub async fn post(
             .duration_since(UNIX_EPOCH)
             .map_or(0.0, |elapsed| elapsed.as_secs_f64());
         let ran = tokio::task::spawn_blocking(move || match asked {
-            Write::Governance(asked) => {
-                governance_writes::run(&writer, asked, root, now, Box::new(door::new_id))
-            }
+            Write::Governance(asked) => governance_writes::run(
+                &writer, asked, root, now, Box::new(door::new_id)
+            ).map(|decision| (decision, false)),
+            Write::Entry(asked) => entry_governance_writes::run(
+                &writer, asked, root, now, Box::new(door::new_id)
+            ).map(|decision| (decision, true)),
             Write::Summary(asked) => {
                 summary_writes::run(&writer, asked, root, now).map(|ended| match ended {
-                    summary_writes::Decision::Answered(answer) => Decision::Answered(answer),
-                    summary_writes::Decision::Forward(why) => Decision::Forward(why),
+                    summary_writes::Decision::Answered(answer) => (Decision::Answered(answer), false),
+                    summary_writes::Decision::Forward(why) => (Decision::Forward(why), false),
                 })
             }
         })
         .await;
         match ran {
-            Ok(Ok(Decision::Answered(answer))) => response(200, &answer, client_closes),
-            Ok(Ok(Decision::Refused(refused))) => response(400, &refused, client_closes),
-            Ok(Ok(Decision::Forward(_))) => return Ended::NotOwned,
+            Ok(Ok((Decision::Answered(answer), _))) => response(200, &answer, client_closes),
+            // Python's generic entry route returns diagnostics normally (HTTP 200).
+            Ok(Ok((Decision::Refused(refused), entry))) =>
+                response(if entry { 200 } else { 400 }, &refused, client_closes),
+            Ok(Ok((Decision::Forward(_), _))) => return Ended::NotOwned,
             Ok(Err(error)) => write_refused(error, client_closes),
             Err(_) => return Ended::NotOwned,
         }

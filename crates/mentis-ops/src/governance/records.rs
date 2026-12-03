@@ -173,7 +173,8 @@ fn read_entries(
         .map(|(mut entry, body)| {
             entry.recorded_at = crate::window::reads::as_f64(&entry.at);
             if let Some(body) = body {
-                entry.body = loads(&body).ok_or_else(|| python_says("a body that is not JSON"))?;
+                let parsed = loads(&body).ok_or_else(|| python_says("a body that is not JSON"))?;
+                entry.body = crate::erased_shape(entry.kind.as_deref(), &body, parsed);
             }
             Ok(Rc::new(entry))
         })
@@ -538,33 +539,46 @@ impl<'a> Records<'a> {
         }
     }
 
+    /// Preload `governance._alias` for a set of proposal authors in one versioned read.
+    pub fn load_shown_aliases(&mut self, ids: &[String]) -> Result<(), OpError> {
+        let missing: Vec<String> = missing(&self.shown, ids)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let asked: Vec<Id> = missing.iter().cloned().map(Id).collect();
+        let seen = mentis_rules::reads(self.scope, &asked, Versioned::All)?;
+        for who in missing {
+            let alias = match seen.get(&Id(who.clone())) {
+                None => Py::str(&who),
+                Some(one) => {
+                    if one.reading.python_says {
+                        return Err(python_says("somebody this can't read"));
+                    }
+                    let body = loads(&one.reading.body_json).unwrap_or(Py::None);
+                    if body.truthy() && !body.is_dict() {
+                        return Err(python_says("a body that is not an object"));
+                    }
+                    match body.get("alias") {
+                        Some(alias) if alias.truthy() => alias.clone(),
+                        _ => Py::str(&who),
+                    }
+                }
+            };
+            self.shown.insert(who, alias);
+        }
+        Ok(())
+    }
+
     /// `governance._alias`: whoever it is as they now read, or their own id; `None` for nobody.
     pub fn shown_alias(&mut self, who: Option<&str>) -> Result<Py, OpError> {
         let Some(who) = who.filter(|who| !who.is_empty()) else {
             return Ok(Py::None);
         };
-        if let Some(held) = self.shown.get(who) {
-            return Ok(held.clone());
-        }
-        let seen = mentis_rules::reads(self.scope, &[Id(who.to_owned())], Versioned::All)?;
-        let alias = match seen.get(&Id(who.to_owned())) {
-            None => Py::str(who),
-            Some(one) => {
-                if one.reading.python_says {
-                    return Err(python_says("somebody this can't read"));
-                }
-                let body = loads(&one.reading.body_json).unwrap_or(Py::None);
-                if body.truthy() && !body.is_dict() {
-                    return Err(python_says("a body that is not an object"));
-                }
-                match body.get("alias") {
-                    Some(alias) if alias.truthy() => alias.clone(),
-                    _ => Py::str(who),
-                }
-            }
-        };
-        self.shown.insert(who.to_owned(), alias.clone());
-        Ok(alias)
+        self.load_shown_aliases(&[who.to_owned()])?;
+        Ok(self.shown.get(who).cloned().unwrap_or_else(|| Py::str(who)))
     }
 
     /// `Conversations.conversation_name`: a Conversation's current name, or `None`.
