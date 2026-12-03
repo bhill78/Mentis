@@ -300,6 +300,38 @@ fn conversation_commands_are_recorded_as_python_s_doors_record_them() {
     drop(writer);
     task.join();
     same_rows(&theirs, &ours);
+    // The Trash steps exercised what they are named for (both sides answered alike above).
+    let trashed: Vec<(&str, u64, &Value)> = said[said.len() - 17..]
+        .iter()
+        .zip([
+            "running", "settled", "ended", "owner", "owner_answered", "delegated",
+            "not_recovered", "recovered", "decision", "decision_owner", "resumed", "continued",
+            "detached", "several", "archive", "trash-archived", "trash-replay",
+        ])
+        .map(|(answer, name)| (name, answer["status"].as_u64().unwrap(), &answer["body"]))
+        .collect();
+    for (name, status, body) in &trashed {
+        eprintln!("{name}: {status} {body}");
+    }
+    let refused = |name: &str, field: &str| {
+        let (_, status, body) = trashed.iter().find(|(n, _, _)| *n == name).unwrap();
+        assert_eq!(*status, 422, "{name}: {body}");
+        assert_eq!(body["code"], "work-in-flight", "{name}: {body}");
+        assert!(body[field].as_u64().unwrap() > 0, "{name}: {body}");
+    };
+    for (name, field) in [
+        ("running", "running"), ("owner", "waiting"), ("delegated", "running"),
+        ("recovered", "running"), ("decision", "pending"), ("decision_owner", "waiting"),
+        ("resumed", "running"), ("continued", "running"), ("detached", "pending"),
+        ("several", "running"), ("several", "waiting"), ("several", "pending"),
+        ("trash-archived", "running"),
+    ] {
+        refused(name, field);
+    }
+    for name in ["settled", "ended", "owner_answered"] {
+        let (_, status, body) = trashed.iter().find(|(n, _, _)| *n == name).unwrap();
+        assert_eq!(*status, 200, "{name}: {body}");
+    }
 }
 
 #[test]
