@@ -83,7 +83,7 @@ fn plain(body: &Json) -> bool {
     })
 }
 
-fn position(tx: &mut Txn<'_>) -> Result<Position, WriteError> {
+pub(super) fn position(tx: &mut Txn<'_>) -> Result<Position, WriteError> {
     let mut values = [0_u64; 3];
     for (at, sql) in [ENTRY_POSITION, OPERATIONAL_POSITION, DELIVERY_POSITION]
         .into_iter()
@@ -122,6 +122,20 @@ pub async fn post(
     core: bool,
 ) -> Ended {
     let path = target.split('?').next().unwrap_or(target);
+    if let Some((verb, cid)) = crate::conversation_erasure::parse_path(path) {
+        return super::erasure::command(
+            client,
+            head,
+            verb,
+            cid,
+            buffer,
+            still_unread,
+            shared,
+            client_closes,
+            core,
+        )
+        .await;
+    }
     if let Some(cmd) = crate::fluid_commands::parse_path(path) {
         return fluid_command(
             client,

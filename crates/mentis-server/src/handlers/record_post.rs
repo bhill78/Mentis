@@ -201,6 +201,34 @@ pub const FLUID_CONVERSATION_RESTORE_COMPAT: Route = Route {
     answer,
 };
 
+/// `POST /fluid/api/conversations/{}/delete`: the owner's permanent deletion (`front::erasure`).
+pub const FLUID_CONVERSATION_DELETE: Route = Route {
+    name: "fluid-conversation-delete",
+    door: Door::FluidPost,
+    answer,
+};
+
+/// `POST /fluid/api/conversations/{}/delete` with Python attached: Python's unless opted in.
+pub const FLUID_CONVERSATION_DELETE_COMPAT: Route = Route {
+    name: "fluid-conversation-delete-compat",
+    door: Door::FluidPost,
+    answer,
+};
+
+/// `POST /fluid/api/conversations/{}/cleanup`: the owner's Finish cleanup (`front::erasure`).
+pub const FLUID_CONVERSATION_CLEANUP: Route = Route {
+    name: "fluid-conversation-cleanup",
+    door: Door::FluidPost,
+    answer,
+};
+
+/// `POST /fluid/api/conversations/{}/cleanup` with Python attached: Python's unless opted in.
+pub const FLUID_CONVERSATION_CLEANUP_COMPAT: Route = Route {
+    name: "fluid-conversation-cleanup-compat",
+    door: Door::FluidPost,
+    answer,
+};
+
 fn answer(_context: &Context, _ask: &Ask) -> Reply {
     Reply::NotOwned
 }

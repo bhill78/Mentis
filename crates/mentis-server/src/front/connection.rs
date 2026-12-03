@@ -799,6 +799,10 @@ async fn request(
                 | "fluid-conversation-trash-compat"
                 | "fluid-conversation-restore"
                 | "fluid-conversation-restore-compat"
+                | "fluid-conversation-delete"
+                | "fluid-conversation-delete-compat"
+                | "fluid-conversation-cleanup"
+                | "fluid-conversation-cleanup-compat"
         )
         && method == "POST"
         && (path == "/fluid/api/posts"
@@ -846,6 +850,8 @@ async fn request(
                 | "fluid-conversation-unarchive"
                 | "fluid-conversation-trash"
                 | "fluid-conversation-restore"
+                | "fluid-conversation-delete"
+                | "fluid-conversation-cleanup"
         ) || (governance && !handler.ends_with("-compat"));
         let ended = if governance {
             super::governance::post(client, &head, &target, buffer, still_unread, shared,
