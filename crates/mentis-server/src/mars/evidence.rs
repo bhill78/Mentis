@@ -2216,6 +2216,13 @@ mod tests {
             Some(&Py::Float(120.0)),
             "resets_at is the absolute time Python's `_resets_at` computes"
         );
+        let causes = get(detail, "causes").and_then(Py::as_list).unwrap();
+        assert_eq!(causes.len(), 1);
+        assert_eq!(causes[0].get("kind").and_then(Py::as_str), Some("runtime"));
+        assert_eq!(
+            causes[0].get("recorded_by").and_then(Py::as_str),
+            Some("mentis")
+        );
 
         let quiet = identity
             .failed(
