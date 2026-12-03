@@ -792,7 +792,6 @@ pub(super) fn hand_off_asked(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
 /// The requests this process is dispatching now: handed on and not yet finished
 /// (`fluid.commands.dispatching_now`, what Trash's check reads as R6). One entry per hand-off.
 static DISPATCHING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
@@ -831,6 +830,7 @@ pub(crate) fn dispatching_now() -> std::collections::HashSet<String> {
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn(
     writer: mentis_record::write::Writer,
     expectation: String,
