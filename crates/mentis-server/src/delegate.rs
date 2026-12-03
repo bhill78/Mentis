@@ -2117,6 +2117,18 @@ pub(crate) fn delegate(
         vec![Py::str(&child)],
         delegated,
     )?;
+    // What it corrects, linked when it is made (`dispatch.corrective_regards`): what a `revises`
+    // names, and work in another Conversation a referenced post names: linked, never continued.
+    let regarding = crate::work_routing::corrective_regards(
+        rec,
+        required.requirements.as_ref(),
+        &references,
+        Some(&parent),
+        None,
+    )?;
+    if !regarding.is_empty() {
+        crate::regarding::link_regarding(rec, world, &child, &regarding, &w.actor, &w.wrote)?;
+    }
     let mut body = pyjson::dict([
         ("ok", Py::Bool(true)),
         ("turn", Py::str(&turn)),
@@ -2125,6 +2137,9 @@ pub(crate) fn delegate(
         ("conversation", Py::str(&conversation)),
         ("parent_expectation", Py::str(&parent)),
     ]);
+    if !regarding.is_empty() {
+        body.set("regarding", strs(&regarding));
+    }
     for (key, value) in provenance {
         body.set(key, value);
     }

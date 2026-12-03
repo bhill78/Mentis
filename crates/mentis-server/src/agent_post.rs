@@ -1734,6 +1734,19 @@ fn owe(
             ]),
         )?;
     }
+    // What it corrects, linked when it is made (`dispatch.corrective_regards`): a revision names
+    // what it revises, and a reply to a post of work in another Conversation regards that work.
+    let references: Vec<String> = asked.replies_to.iter().filter(|r| !r.is_empty()).cloned().collect();
+    let regarding = crate::work_routing::corrective_regards(
+        rec,
+        planned.requirements.as_ref(),
+        &references,
+        None,
+        Some(&asked.conversation),
+    )?;
+    if !regarding.is_empty() {
+        crate::regarding::link_regarding(rec, world, &expectation, &regarding, &asked.author, &None)?;
+    }
     Ok(Ok(expectation))
 }
 

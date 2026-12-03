@@ -1635,6 +1635,17 @@ def owe(cv, *, turn, spec, plan, body, svc=None, work_req=None) -> str:
                            by=body["author"], source=plan["source"],
                            origin=plan["continues"],
                            because=plan["because"])
+    # WHAT IT CORRECTS, LINKED WHEN IT IS MADE (`dispatch.corrective_regards`):
+    # a revision names what it revises, and a reply to a post of work in
+    # another Conversation regards that work -- linked, never continued.
+    from mentis.web.dispatch import corrective_regards
+    from mentis.operational.completion import link_regarding
+    regards = corrective_regards(
+        cv, (work_req or {}).get("requirements"),
+        references=[body["replies_to"]] if body.get("replies_to") else (),
+        conversation=cv.conversation_of(turn))
+    if regards:
+        link_regarding(cv, exp, regards, body["author"])
     return exp
 
 

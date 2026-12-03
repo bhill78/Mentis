@@ -238,6 +238,56 @@ fn continuation_found(
     Ok(out)
 }
 
+/// `dispatch.corrective_regards`: the earlier work a new request is recorded as regarding when it
+/// is made. What a recorded `revises` names, and the work an explicitly referenced Turn names when
+/// it belongs to another Conversation (what [`continuation_found`] leaves a reference): linked,
+/// never continued. Never the parent; at most `MAX_REGARDING` (20).
+pub(crate) fn corrective_regards(
+    rec: &mut Rec<'_, '_>,
+    requirements: Option<&Py>,
+    references: &[String],
+    parent: Option<&str>,
+    conversation: Option<&str>,
+) -> R<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    if let Some(rel @ Py::Dict(_)) = requirements.and_then(|r| match r {
+        Py::Dict(_) => r.get("relation"),
+        _ => None,
+    }) && rel.get("value").and_then(Py::as_str) == Some("revises")
+        && let Some(Py::List(refs)) = rel.get("ref")
+    {
+        out.extend(refs.iter().filter_map(Py::as_str).filter(|r| !r.is_empty()).map(str::to_owned));
+    }
+    let parent = parent.filter(|p| !p.is_empty());
+    let here = match conversation.filter(|c| !c.is_empty()) {
+        Some(conv) => Some(conv.to_owned()),
+        None => match parent {
+            Some(parent) => conversation_of_request(rec, parent)?,
+            None => None,
+        },
+    };
+    if let Some(here) = here {
+        for reference in references {
+            for (exp, _) in work_on_turn(rec, reference)? {
+                if exp.is_empty() || Some(exp.as_str()) == parent {
+                    continue;
+                }
+                if conversation_of_request(rec, &exp)?.is_some_and(|c| c != here) {
+                    out.push(exp);
+                }
+            }
+        }
+    }
+    let mut once: Vec<String> = Vec::new();
+    for exp in out {
+        if Some(exp.as_str()) != parent && !once.contains(&exp) {
+            once.push(exp);
+        }
+    }
+    once.truncate(20);
+    Ok(once)
+}
+
 /// `requests_of_ref(cv, ref)`: the requests a `relation_ref` names.
 fn requests_of_ref(rec: &mut Rec<'_, '_>, reference: &str) -> R<Vec<String>> {
     if let Some(act) = rec.act(Some(reference))? {

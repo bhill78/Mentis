@@ -1128,6 +1128,36 @@ def continuation_found(cv, *, parent=None, participant=None, activity=None,
     return list(out.items())
 
 
+def corrective_regards(cv, requirements, *, references=(), parent=None,
+                       conversation=None) -> list[str]:
+    """The earlier work a new request is recorded as REGARDING when it is
+    made (`completion.link_regarding`), so a correction is linked to what it
+    corrects and `later_findings`, evidence and lineage see the chain.
+
+    Only what the record names, never words or similarity:
+    * the requests a recorded `revises` relation names (`relation.ref`);
+    * the work an EXPLICITLY referenced Turn names (`_work_on_turn`: a result
+      returned on it, a request it answers or was recorded on) when that work
+      belongs to ANOTHER Conversation -- exactly what `continuation_found`
+      leaves a reference. Linked, not continued: no Conversation is merged,
+      nothing is inherited, no authority moves.
+    The parent is never one; at most `completion.MAX_REGARDING`."""
+    from mentis.operational.completion import MAX_REGARDING
+    out: list[str] = []
+    rel = (requirements or {}).get("relation")
+    if isinstance(rel, dict) and rel.get("value") == "revises":
+        out += [r for r in rel.get("ref") or () if isinstance(r, str) and r]
+    where = conversation or (_conversation_of_request(cv, parent)
+                             if parent else None)
+    if where:
+        for ref in references or ():
+            for exp, _ in _work_on_turn(cv, ref):
+                if (exp and exp != parent and _conversation_of_request(
+                        cv, exp) not in (None, where)):
+                    out.append(exp)
+    return [e for e in dict.fromkeys(out) if e != parent][:MAX_REGARDING]
+
+
 def continued_requests(cv, *, parent=None, participant=None, activity=None,
                        references=(), conversation=None) -> list[str]:
     """The requests a piece of work CONTINUES (`continuation_found`), ids

@@ -8125,9 +8125,19 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
                                                        or args.get("resume_on_return")),
                                **({"resume_on_return": True}
                                   if args.get("resume_on_return") else {})})
+            # WHAT IT CORRECTS, LINKED WHEN IT IS MADE (`dispatch.
+            # corrective_regards`): what a `revises` names, and work in another
+            # Conversation a referenced post names -- linked, never continued.
+            from mentis.web.dispatch import corrective_regards
+            from mentis.operational.completion import link_regarding
+            regarding = corrective_regards(cv, work_req, references=references,
+                                           parent=parent)
+            if regarding:
+                link_regarding(cv, child, regarding, actor, written_by=wrote)
             return w.done({"ok": True, "turn": turn, "expectation": child,
                            "delegation": act, "conversation": conversation,
                            "parent_expectation": parent,
+                           **({"regarding": regarding} if regarding else {}),
                            **provenance,
                            **({"warnings": warnings} if warnings else {}),
                            "dispatch": {"participant": who, "persona": persona,
