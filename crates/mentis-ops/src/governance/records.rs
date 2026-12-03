@@ -694,7 +694,7 @@ pub(crate) fn str_of(value: &Py) -> String {
 }
 
 /// `repr(value)` of a value `json.loads` gives.
-pub(crate) fn repr_of(value: &Py) -> String {
+pub fn repr_of(value: &Py) -> String {
     match value {
         Py::None => "None".to_owned(),
         Py::Bool(true) => "True".to_owned(),

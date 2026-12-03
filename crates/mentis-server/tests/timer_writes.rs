@@ -199,6 +199,8 @@ fn owner_timer_marks_match_python() {
         json!({"action":"continue","op":"continue-stopped"}),
         json!({"action":"wrong","op":"wrong"}),
         json!({"action":"start","at":"2030-01-01T00:00:00Z","op":"start-at"}),
+        json!({"action":"start","replaces":{},"op":"start-replacing-nothing"}),
+        json!({"action":"stop","replaces":0,"reason":"done","op":"stop-replacing-nothing"}),
     ];
     let steps: Vec<Value> = bodies
         .into_iter()

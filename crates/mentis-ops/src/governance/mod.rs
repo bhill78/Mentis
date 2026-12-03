@@ -10,6 +10,9 @@ pub mod ladder;
 pub mod record;
 pub(crate) mod records;
 
+/// `repr(value)` of a value `json.loads` gives, for the refusals that quote one.
+pub use records::repr_of;
+
 /// `ladder.adoption_status(corpus, eid)`: where this entry is on the ladder, read now.
 pub fn adoption_status_of(
     scope: &mut dyn mentis_record::ReadScope,

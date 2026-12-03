@@ -23,6 +23,8 @@ pub const STATEMENTS: [&str; 1] = [crate::agent_post::PRIOR_KEY];
 #[derive(Clone, Debug, PartialEq)]
 pub enum Decision {
     Answered(Py),
+    /// What production's route raised, answered 400.
+    Raised(Py),
     Forward(&'static str),
 }
 
@@ -61,12 +63,29 @@ fn prior(rec: &mut Rec<'_, '_>, actor: &str, op: &str) -> R<Option<Prior>> {
     Ok(found)
 }
 
+/// The `AttributeError` a JSON body that is no object raises where the route first reads it.
+pub(crate) fn no_get(body: &serde_json::Value) -> Py {
+    dict([
+        (
+            "error",
+            Py::str(format!(
+                "'{}' object has no attribute 'get'",
+                crate::conversation_commands::py_type(body)
+            )),
+        ),
+        ("kind", Py::str("AttributeError")),
+    ])
+}
+
 fn decide(
     rec: &mut Rec<'_, '_>,
     body: &serde_json::Value,
     now: f64,
     new_id: &mut dyn FnMut(&str) -> String,
 ) -> R<(Decision, bool)> {
+    if !body.is_object() {
+        return Ok((Decision::Raised(no_get(body)), false));
+    }
     let author = body.get("author").and_then(json_py);
     let by = match crate::add_participant::attributed_field(rec, author.as_ref(), "author")? {
         Ok(by) => by,

@@ -69,6 +69,7 @@ def seed(root):
         "decline", {"type": "set-field", "field": "when", "value": "later"})
     wait = cv.expect(post, of=owner, kind="input", by=agent,
                      detail={"response_set": main})
+    held_wait, held_set, held_answer, held_claim = held(cv, owner, agent, home)
     versions.edit(cv, post, text=FORM2, by=agent)
     version = responses.current_version(corpus, post)["id"]
     from mentis.fluid.inspect import brain_key
@@ -95,6 +96,8 @@ def seed(root):
     print(json.dumps({"owner": owner, "agent": agent, "home": home, "shown": shown,
                       "post": post, "version": version,
                       "main": main, "move": move, "old": old, "wait": wait,
+                      "held_wait": held_wait, "held_set": held_set,
+                      "held_answer": held_answer, "held_claim": held_claim,
                       "deleted_set": deleted_set,
                       "words": words, "interpretation": interp,
                       "change_set": change_set, "change_words": change_words,
@@ -102,6 +105,40 @@ def seed(root):
                       "decline_set": decline_set, "decline_words": decline_words,
                       "decline_interpretation": decline_interp,
                       "managed_set": managed_set, "brain": serving_brain}))
+
+
+def held(cv, owner, agent, home):
+    """Work whose claim of met is held by the input it asked for (`completion`,
+    rule 2), already resumed once with no run yet, so Ready only reconciles."""
+    post = cv.say(home, agent, [text(FORM)], addressed_to=[owner])
+    sid = responses.open_set(cv, post, block="plan", by=owner, op="seed-held-set")["set"]
+    answer = responses.answer(cv, sid, field="choice", value="yes", by=owner,
+                              owner=owner, op="seed-held-answer")["answer"]
+    turn = cv.say(home, owner, [text("@Agent plan it")], addressed_to=[agent])
+    work = cv.expect(turn, of=agent, kind="result", by=owner)
+    run = cv.record_act(actor=agent, act="execution-started", conversation=home,
+                        turn=turn, execution="E-held", runtime="codex", caused_by=work)
+    wait = cv.expect(post, of=owner, kind="input", by=agent, caused_by=work,
+                     detail={"response_set": sid, "block": "plan", "part": 0,
+                             "ready_before": []})
+    cv.record_act(actor="mentis", act="work-resumed", conversation=home,
+                  caused_by=work, detail={})
+    reply = cv.say(home, agent, [text("claimed")], replies_to=turn)
+    claim = cv.record_act(
+        actor=agent, act="outcome-claimed", conversation=home, turn=reply,
+        execution="E-held", runtime="codex", caused_by=work, about=[work],
+        because="done",
+        detail={"result": "met", "summary": "done", "evidence": [],
+                "claimed_by": "E-held", "runtime": "codex", "participant": agent,
+                "via": "respond", "reply_turn": reply, "because": "done",
+                "result_kind": "done"})
+    cv.record_act(actor=agent, act="result-returned", conversation=home, turn=reply,
+                  execution="E-held", runtime="codex", caused_by=run)
+    cv.record_act(actor="mentis", act="outcome-pending", conversation=home, turn=reply,
+                  caused_by=work, about=[work, claim],
+                  because="claimed met; pending: input is awaited",
+                  detail={"claim": claim, "reasons": [f"input {wait} is awaited"]})
+    return wait, sid, answer, claim
 
 
 def command(st, path, body, brain=None):
