@@ -329,7 +329,7 @@ fn index_rules(scope: &mut dyn ReadScope) -> Result<i64, OpError> {
     let got = strings(scope, INDEX_RULES, &[Param::Text("~rules"), Param::Text("~rules")])?;
     Ok(match got.into_iter().next() {
         Some(Some(t)) => match python::int(&t) {
-            python::PythonInt::Small(n) => n,
+            python::PythonInt::Value(n) => i64::try_from(n).unwrap_or(0),
             _ => 0,
         },
         _ => 0,
