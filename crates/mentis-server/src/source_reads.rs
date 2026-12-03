@@ -1047,6 +1047,124 @@ fn sources(args: &Map<String, Value>, record: &dyn RecordReader) -> Answered {
     }
 }
 
+/// What `find` adds after its record hits once a Source is declared (`worker.find`): the acquired
+/// objects whose key or label holds the needle, then where the phrase occurs inside acquired text,
+/// each a row as Python's JSON, and the content scan's `not_searched` (`None` where no scan ran).
+#[derive(Debug)]
+pub enum Acquired {
+    Rows {
+        named: Vec<Vec<u8>>,
+        content: Vec<Vec<u8>>,
+        not_searched: Option<Vec<u8>>,
+    },
+    NotOwned,
+    Unavailable,
+    Busy,
+}
+
+/// `find`'s acquired hits for `needle` (lowered, without its `@`/`#`) and content hits for `raw`
+/// (the question stripped). Blocking.
+pub fn find_acquired(record: &dyn RecordReader, window: &Window, needle: &str, raw: &str) -> Acquired {
+    let answered = crate::pressure::patiently_while(
+        crate::pressure::patience(),
+        || reading_as(ReadClass::Foreground, || acquired_and_content(record, window.root(), needle, raw)),
+        |answered| matches!(answered, Err(Forward::Pressure)),
+    );
+    match answered {
+        Ok((named, content, not_searched)) => Acquired::Rows { named, content, not_searched },
+        Err(Forward::Pressure) => Acquired::Busy,
+        Err(Forward::Unreadable) => Acquired::Unavailable,
+        Err(Forward::Case | Forward::Refused(_)) => Acquired::NotOwned,
+    }
+}
+
+type Found = (Vec<Vec<u8>>, Vec<Vec<u8>>, Option<Vec<u8>>);
+
+fn acquired_and_content(record: &dyn RecordReader, root: &Path, needle: &str, raw: &str) -> Result<Found, Forward> {
+    let named = {
+        let mut scope = record.read_scope(class())?;
+        acquired_hits(&mut *scope, needle)?
+    };
+    let refs: std::collections::BTreeSet<String> = named.iter().map(|(id, _)| id.clone()).collect();
+    let named: Vec<Vec<u8>> = named.into_iter().map(|(_, row)| row).collect();
+    // `_content_hits`: a `Refused` scan is no hits and no `not_searched`.
+    let (hits, not_searched) = match search::first_in_each(record, root, raw.trim_start_matches(['@', '#']))? {
+        Ok((hits, not_searched)) => (hits, Some(Dict(not_searched).finish()?)),
+        Err(_) => (Vec::new(), None),
+    };
+    let mut content = Vec::new();
+    for h in hits {
+        let reference = h.get("ref").and_then(|r| r.string().ok().flatten()).ok_or(Forward::Case)?;
+        if refs.contains(&reference) {
+            continue;
+        }
+        let field = |key: &str| h.get(key).cloned().ok_or(Forward::Case);
+        let of = Object::parse(field("match")?.text())
+            .and_then(|m| m.get("of").cloned())
+            .ok_or(Forward::Case)?;
+        let mut row = Dict::new();
+        row.say("what", "acquired");
+        row.put("ref", field("ref")?);
+        row.put("name", field("label")?);
+        row.put("key", field("key")?);
+        row.put("collection", field("collection")?);
+        row.put("collection_name", field("collection_name")?);
+        row.say("matched", "content");
+        row.put("snippet", field("snippet")?);
+        row.put("line", field("line")?);
+        row.put("offset", field("offset")?);
+        row.put("end", field("end")?);
+        row.put("unit", field("unit")?);
+        row.put("extraction", field("extraction")?);
+        row.put("display", h.get_or_null("display"));
+        row.put("excerpt", field("excerpt")?);
+        row.put("cite", field("cite")?);
+        row.put("matches_in_file", of);
+        content.push(row.finish()?);
+    }
+    Ok((named, content, not_searched))
+}
+
+/// `Surface._acquired_hits`: the latest present observation of each object whose key or label
+/// holds `needle`, collection by collection in declaration order, keys sorted. A connector
+/// `registry` doesn't know is passed over. Each with its Admission id.
+fn acquired_hits(scope: &mut dyn ReadScope, needle: &str) -> Result<Vec<(String, Vec<u8>)>, Forward> {
+    let mut out = Vec::new();
+    for declaration in declarations(scope)? {
+        let connector = declaration.text("connector")?;
+        let Some((_, connector_label, _)) = provenance::CONNECTORS.iter().find(|(id, _, _)| *id == connector) else {
+            continue;
+        };
+        let source = source_of(&declaration)?;
+        for (key, observed) in latest(scope, &source)? {
+            if !observed.obs.says("state", "present").map_err(|_| Forward::Case)? {
+                continue;
+            }
+            let shown = label(declaration.detail.get("connector"), &key, &observed.obs)?;
+            let Ok(Some(shown_text)) = shown.string() else {
+                return Err(Forward::Case);
+            };
+            let lower = |text: &str| python::lower(text).ok_or(Forward::Case);
+            if !(lower(&key)?.contains(needle) || lower(&shown_text)?.contains(needle)) {
+                continue;
+            }
+            let mut row = Dict::new();
+            row.say("what", "acquired");
+            row.say("ref", &observed.id);
+            row.put("name", shown);
+            row.say("key", &key);
+            row.put("collection", declaration.held("collection")?.clone());
+            row.put("collection_name", declaration.held("name")?.clone());
+            row.put("connector", declaration.held("connector")?.clone());
+            row.say("connector_label", connector_label);
+            row.put("admitted_at", observed.body.get_or_null("admitted_at"));
+            row.say("matched", "name");
+            out.push((observed.id.clone(), row.finish()?));
+        }
+    }
+    Ok(out)
+}
+
 /// `source_id(d["connector"], d["collection"])`: where a collection's Admissions are recorded.
 fn source_of(declaration: &Declaration) -> Result<String, Forward> {
     Ok(format!(
