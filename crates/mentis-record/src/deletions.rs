@@ -12,6 +12,7 @@ use rusqlite::Connection;
 use serde_json::Value as Json;
 
 use crate::chain::{erasure_digest, erasure_marker};
+use crate::pyjson::{self, Py};
 
 /// `erasure.LEDGER_SUFFIX`.
 pub const LEDGER_SUFFIX: &str = ".erasures.jsonl";
@@ -57,7 +58,8 @@ pub fn erase_set_dir(root: &Path) -> PathBuf {
 
 /// One ledger line (or an erase set's intent, `from_sidecar`), or what can't be read.
 enum Line {
-    Entry(serde_json::Map<String, Json>),
+    /// What the check reads, and the line as Python holds it.
+    Entry(serde_json::Map<String, Json>, Py),
     Unreadable(String),
 }
 
@@ -95,7 +97,7 @@ fn sidecar_intents(root: &Path, corpus_id: &str, lines: &[Line]) -> Vec<Line> {
     let named: std::collections::HashSet<&str> = lines
         .iter()
         .filter_map(|l| match l {
-            Line::Entry(e) => e.get("erase_set").and_then(Json::as_str),
+            Line::Entry(e, _) => e.get("erase_set").and_then(Json::as_str),
             Line::Unreadable(_) => None,
         })
         .collect();
@@ -129,7 +131,18 @@ fn sidecar_intents(root: &Path, corpus_id: &str, lines: &[Line]) -> Vec<Line> {
         intent.insert("erase_set".into(), Json::String(name));
         intent.insert("erase_set_digest".into(), Json::String(sha256_of(&data)));
         intent.insert("from_sidecar".into(), Json::Bool(true));
-        out.push(Line::Entry(intent));
+        let text = |name: &str| Py::opt_str(intent.get(name).and_then(Json::as_str));
+        let line = pyjson::dict([
+            ("corpus_id", text("corpus_id")),
+            ("conversation", text("conversation")),
+            ("deletion", text("deletion")),
+            ("digest", Py::None),
+            ("rows", Py::None),
+            ("erase_set", text("erase_set")),
+            ("erase_set_digest", text("erase_set_digest")),
+            ("from_sidecar", Py::Bool(true)),
+        ]);
+        out.push(Line::Entry(intent, line));
     }
     out
 }
@@ -154,7 +167,8 @@ fn ledger_entries(root: &Path, corpus_id: Option<&str>) -> Result<Vec<Line>, Str
                 let theirs = entry.get("corpus_id");
                 let ours = corpus_id.map(|c| Json::String(c.to_owned()));
                 if corpus_id.is_none() || theirs == ours.as_ref() {
-                    out.push(Line::Entry(entry));
+                    let line = pyjson::loads(raw).unwrap_or(Py::Dict(Vec::new()));
+                    out.push(Line::Entry(entry, line));
                 }
             }
             // Python reads a line that isn't an object as a failure to open, not a pass.
@@ -234,19 +248,72 @@ fn deletion_holds(
     Ok(true)
 }
 
-/// `erasure.ledger_check` and `ledger_problems`: `None` when this Brain holds every deletion its
-/// ledger lists for this corpus, otherwise the words a refusal says.
-pub(crate) fn problems(conn: &Connection, root: &Path, corpus_id: &str) -> Option<String> {
+/// A deletion the ledger lists and this Brain does not hold.
+pub(crate) struct Missing {
+    line: Py,
+    why: String,
+}
+
+impl Missing {
+    fn new(line: &Line, why: impl Into<String>) -> Self {
+        let line = match line {
+            Line::Entry(_, raw) => raw.clone(),
+            Line::Unreadable(text) => pyjson::dict([("unreadable", Py::str(text.clone()))]),
+        };
+        Self {
+            line,
+            why: why.into(),
+        }
+    }
+
+    /// `{**entry, "why": why}`, in the ledger line's own order.
+    pub(crate) fn row(self) -> Py {
+        let mut row = self.line;
+        row.set("why", Py::Str(self.why));
+        row
+    }
+
+    /// `ledger_problems_for`'s sentence about this one.
+    fn named(&self) -> String {
+        let said = |value: Option<&Py>| match value {
+            None | Some(Py::None) => "None".to_owned(),
+            Some(Py::Str(text)) => text.clone(),
+            Some(Py::Bool(truth)) => if *truth { "True" } else { "False" }.to_owned(),
+            Some(other) => other.dumps(),
+        };
+        let at = self
+            .line
+            .get("at_iso")
+            .filter(|at| at.truthy())
+            .or_else(|| self.line.get("at"));
+        format!(
+            "conversation {} (deleted {} by {}, act {}: {})",
+            said(self.line.get("conversation")),
+            said(at),
+            said(self.line.get("by")),
+            said(self.line.get("deletion")),
+            self.why
+        )
+    }
+}
+
+/// `erasure.ledger_check`: the ledger's deletions this Brain does not hold. `Err` says why the
+/// ledger can't be read; a database error is the caller's to judge.
+pub(crate) fn missing(
+    conn: &Connection,
+    root: &Path,
+    corpus_id: &str,
+) -> rusqlite::Result<Result<Vec<Missing>, String>> {
     let mut entries = match ledger_entries(root, Some(corpus_id)) {
         Ok(entries) => entries,
-        Err(why) => return Some(format!("the deletion ledger can't be read: {why}")),
+        Err(why) => return Ok(Err(why)),
     };
     let intents = sidecar_intents(root, corpus_id, &entries);
     entries.extend(intents);
     if entries.is_empty() {
-        return None;
+        return Ok(Ok(Vec::new()));
     }
-    let check = || -> rusqlite::Result<Vec<(String, String)>> {
+    let check = || -> rusqlite::Result<Vec<Missing>> {
         let has_erasure: i64 = conn.query_row(
             "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'erasure'",
             [],
@@ -255,28 +322,17 @@ pub(crate) fn problems(conn: &Connection, root: &Path, corpus_id: &str) -> Optio
         let mut missing = Vec::new();
         for line in &entries {
             let entry = match line {
-                Line::Unreadable(text) => {
-                    missing.push((
-                        format!("conversation None ({text})"),
+                Line::Unreadable(_) => {
+                    missing.push(Missing::new(
+                        line,
                         "a ledger line or erase set is damaged; `check --repair` rewrites the \
-                         ledger from the erase sets and the record"
-                            .into(),
+                         ledger from the erase sets and the record",
                     ));
                     continue;
                 }
-                Line::Entry(entry) => entry,
+                Line::Entry(entry, _) => entry,
             };
             let named = |key: &str| entry.get(key).and_then(Json::as_str);
-            let shown = format!(
-                "conversation {} (deleted {} by {}, act {})",
-                named("conversation").unwrap_or("None"),
-                named("at_iso")
-                    .map(str::to_owned)
-                    .or_else(|| entry.get("at").map(|a| a.to_string()))
-                    .unwrap_or_else(|| "None".into()),
-                named("by").unwrap_or("None"),
-                named("deletion").unwrap_or("None"),
-            );
             if has_erasure == 0 {
                 // Before 0002 a line fails only where this record holds its Conversation.
                 let conversation = named("conversation").filter(|c| !c.is_empty());
@@ -289,9 +345,9 @@ pub(crate) fn problems(conn: &Connection, root: &Path, corpus_id: &str) -> Optio
                     None => 0,
                 };
                 if present > 0 {
-                    missing.push((
-                        shown,
-                        "this Brain predates erasure (schema 0002) and holds it".into(),
+                    missing.push(Missing::new(
+                        line,
+                        "this Brain predates erasure (schema 0002) and holds it",
                     ));
                 }
                 continue;
@@ -299,8 +355,8 @@ pub(crate) fn problems(conn: &Connection, root: &Path, corpus_id: &str) -> Optio
             if entry.get("from_sidecar") != Some(&Json::Bool(true))
                 && let Err(why) = read_erase_set(root, entry)
             {
-                missing.push((
-                    shown,
+                missing.push(Missing::new(
+                    line,
                     format!(
                         "its erase set cannot be read ({why}); `check --repair` rebuilds it \
                          from the record"
@@ -349,26 +405,22 @@ pub(crate) fn problems(conn: &Connection, root: &Path, corpus_id: &str) -> Optio
             if present == 0 {
                 continue;
             }
-            missing.push((shown, "its deletion is not in this Brain".into()));
+            missing.push(Missing::new(line, "its deletion is not in this Brain"));
         }
         Ok(missing)
     };
-    // Python's opener lets a database error pass this check; so does this.
-    let missing = check().ok()?;
-    if missing.is_empty() {
-        return None;
-    }
-    let names: Vec<String> = missing
-        .iter()
-        .take(10)
-        .map(|(shown, why)| format!("{shown}: {why}"))
-        .collect();
+    check().map(Ok)
+}
+
+/// `erasure.ledger_problems_for`: the plain words an opener says.
+pub(crate) fn words(root: &Path, missing: &[Missing]) -> String {
+    let names: Vec<String> = missing.iter().take(10).map(Missing::named).collect();
     let more = if missing.len() > 10 {
         format!(" and {} more", missing.len() - 10)
     } else {
         String::new()
     };
-    Some(format!(
+    format!(
         "{} permanently deleted conversation(s) listed in {} are not deleted in this Brain -- \
          it was restored from a backup taken before, or a deletion's commit did not complete. \
          Serving or exporting it would bring deleted content back, so it is not opened: \
@@ -378,5 +430,16 @@ pub(crate) fn problems(conn: &Connection, root: &Path, corpus_id: &str) -> Optio
         ledger_path(root).display(),
         names.join("; "),
         root.display()
-    ))
+    )
+}
+
+/// `erasure.ledger_check` and `ledger_problems`: `None` when this Brain holds every deletion its
+/// ledger lists for this corpus, otherwise the words a refusal says.
+pub(crate) fn problems(conn: &Connection, root: &Path, corpus_id: &str) -> Option<String> {
+    // Python's opener lets a database error pass this check; so does this.
+    match missing(conn, root, corpus_id).ok()? {
+        Err(why) => Some(format!("the deletion ledger can't be read: {why}")),
+        Ok(missing) if missing.is_empty() => None,
+        Ok(missing) => Some(words(root, &missing)),
+    }
 }

@@ -35,6 +35,7 @@ mod perspective_grounded;
 mod perspective_evidence;
 pub mod post;
 mod probe;
+mod server;
 mod session_door;
 pub mod snapshot;
 pub mod source;
@@ -251,6 +252,7 @@ pub struct Shared {
     pub(crate) mars: Arc<crate::mars::Mars>,
     /// What `/api/capacity` last read from it.
     capacity: capacity::Reading,
+    identity: server::Identity,
     stop_requested: watch::Sender<bool>,
     listener_gone: watch::Sender<bool>,
     in_flight: AtomicUsize,
@@ -550,7 +552,7 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         && gate.trusted_local()
     {
         return Err(Refused(format!(
-            "this server is reached over a network ({}) and its owner credential ({}) is in trusted-local mode, which would make every caller the owner: set a passphrase with `python -m mentis.owner_auth set`, or serve on 127.0.0.1 only",
+            "this server is reached over a network ({}) and its owner credential ({}) is in trusted-local mode, which would make every caller the owner: set a passphrase with `mentis owner set --config <configuration file>`, or serve on 127.0.0.1 only",
             gate.why,
             gate.file().display()
         )));
@@ -643,6 +645,7 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         native_drain,
         native_selection: crate::mars::selection::History::default(),
         capacity: capacity::Reading::default(),
+        identity: server::Identity::at_start(),
         native_process: format!(
             "{}-{}",
             std::process::id(),

@@ -1059,6 +1059,49 @@ async fn request(
             }
         }
     }
+    // `/api/server` speaks of this process, so it is answered here, behind the route's own door.
+    // A table that leaves other reads to Python has one attached, whose own identity it is.
+    if let Decision::Rust { handler } = decision
+        && handler == super::server::HANDLER
+        && method == "GET"
+        && !matches!(table.decide("GET", "/api/-"), Decision::Python { .. })
+        && let Some(route) = handlers::find(handler)
+    {
+        if head.expects_continue() {
+            let _ = client.write_all(CONTINUE).await;
+        }
+        let answer = match door_refuses(route.door, &head, &method, &path, body_unread, shared) {
+            Some(refused) => refused,
+            None => {
+                let draining = shared
+                    .native_drain
+                    .read()
+                    .0
+                    .draining
+                    .as_ref()
+                    .map(super::dispatch::public_drain)
+                    .and_then(|drain| mentis_record::pyjson::loads(&drain.to_string()))
+                    .unwrap_or(mentis_record::pyjson::Py::None);
+                // An exposed server says only what a readiness probe needs before a login.
+                let said = if shared.owner.as_ref().is_some_and(|gate| !gate.admits(&head)) {
+                    shared.identity.probe(draining)
+                } else {
+                    shared.identity.answer(super::server::Now {
+                        answers_at: &shared.native_via,
+                        workspace: &shared.workspace,
+                        brain: &shared.context.brain,
+                        corpus_id: shared.context.record.corpus_id(),
+                        draining,
+                    })
+                };
+                answers::send_json(200, &said.dumps(), body_unread, client_closes)
+            }
+        };
+        if answer.closes && !head.has_value("Transfer-Encoding") {
+            discard(client, buffer, &head, still_unread).await;
+        }
+        return (give(client, answer).await, filed);
+    }
     // `/api/capacity` asks MARS, so it is answered here, behind the route's own door.
     if let Decision::Rust { handler } = decision
         && handler == super::capacity::HANDLER

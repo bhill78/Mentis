@@ -5,6 +5,7 @@
 //! are preserved but never admitted as owner sessions.
 
 use crate::Refused;
+use mentis_record::pyjson::{self, Py};
 use hmac::{Hmac, KeyInit, Mac};
 use scrypt::{Params, scrypt};
 use serde_json::{Map, Value, json};
@@ -26,6 +27,9 @@ pub const SESSION_TTL_S: u64 = 14 * 24 * 3600;
 pub const MOST_SESSIONS: usize = 64;
 pub const SESSION_ID_LEN: usize = 16;
 pub const MFA_ENROLL_TTL_S: u64 = 600;
+pub const TRUSTED_LOCAL: &str = "trusted-local";
+/// `owner_auth.TRUSTED_LOCAL_ACCEPTANCE`: what the owner accepts unless told otherwise.
+pub const TRUSTED_LOCAL_ACCEPTANCE: &str = "The owner runs this single-user installation locally and knowingly accepts that processes running under the owner's OS account, agents included, can act as the owner here. This is not a sandbox.";
 
 const DEVICE_KINDS: &[&str] = &["cookie", "bearer"];
 const KEPT: &[&str] = &["scheduled", "bindings", "mfa", "node_pairing"];
@@ -86,6 +90,82 @@ impl Credential {
             "recovery_left": mfa.and_then(|value| value.get("recovery"))
                 .and_then(Value::as_array).map_or(0, Vec::len),
         })
+    }
+
+    /// The credential as `Credential.data` accepts it, with Python's values and key order, for the
+    /// console's answers. `None` where there is no readable, configured credential.
+    pub fn document(&self) -> Option<Py> {
+        self.read().ok()?;
+        pyjson::loads(&fs::read_to_string(&self.path).ok()?)
+    }
+
+    /// `scheduled_state()`: the owner's standing word on scheduled activity. Fails closed.
+    pub fn scheduled_state(&self) -> Py {
+        let state = |allowed: bool, at: Py, why: Py| {
+            pyjson::dict([("allowed", Py::Bool(allowed)), ("at", at), ("why", why)])
+        };
+        let Some(document) = self.document() else {
+            return state(
+                false,
+                Py::None,
+                Py::str("no readable owner credential on this installation"),
+            );
+        };
+        let said = document.get("scheduled").filter(|said| said.is_dict());
+        let at = said.and_then(|said| said.get("at")).cloned();
+        let why = said.and_then(|said| said.get("why"));
+        if said.is_some_and(|said| said.get("allowed") == Some(&Py::Bool(false))) {
+            let why = why.filter(|why| why.truthy()).cloned();
+            return state(false, at.unwrap_or(Py::None), why.unwrap_or(Py::str("")));
+        }
+        state(
+            true,
+            at.unwrap_or(Py::None),
+            why.cloned().unwrap_or(Py::str("")),
+        )
+    }
+
+    /// `set_scheduled()`: record the owner's word. The caller has checked a credential is there.
+    pub fn set_scheduled(&self, allowed: bool, why: &str) -> Result<(), Refused> {
+        let mut document = self.read()?;
+        document["scheduled"] = json!({
+            "allowed": allowed, "at": iso(unix_seconds() as f64),
+            "why": why.chars().take(200).collect::<String>()
+        });
+        self.write(&document)
+    }
+
+    /// `trust_local()`: the installation trusts its local owner. The passphrase and every device
+    /// session end; nodes, the scheduled word, bindings, MFA and pairings are kept.
+    pub fn trust_local(&self, accepted: &str) -> Result<(), Refused> {
+        let accepted = accepted.trim();
+        if accepted.is_empty() {
+            return Err(Refused("say what the owner accepts".into()));
+        }
+        let old = self.read().unwrap_or_default();
+        let install = match old.get("install").and_then(Value::as_str) {
+            Some(install) if !install.is_empty() => install.to_owned(),
+            _ => random_hex::<6>()?,
+        };
+        let mut document = Map::new();
+        document.insert("format".into(), FORMAT.into());
+        document.insert(
+            "about".into(),
+            "Mentis owner credential: this installation trusts its local owner (no passphrase, no login). Not part of the Brain; never copied with it."
+                .into(),
+        );
+        document.insert("install".into(), install.into());
+        document.insert("set_at".into(), iso(unix_seconds() as f64).into());
+        document.insert("mode".into(), TRUSTED_LOCAL.into());
+        document.insert("accepted".into(), accepted.into());
+        document.insert(
+            "trusts".into(),
+            "every owner request this server admits: this machine and the hosts MENTIS_ALLOWED_HOSTS names"
+                .into(),
+        );
+        document.insert("sessions".into(), Value::Array(not_devices(&old)));
+        keep(&old, &mut document);
+        self.write(&Value::Object(document))
     }
 
     /// The live device session matching `token`, without exposing its digest.
@@ -205,7 +285,7 @@ impl Credential {
                 .into(),
         );
         document.insert("install".into(), install.into());
-        document.insert("set_at".into(), unix_seconds().into());
+        document.insert("set_at".into(), iso(unix_seconds() as f64).into());
         document.insert(
             "passphrase".into(),
             json!({
@@ -213,20 +293,8 @@ impl Credential {
                 "salt": hex(&salt), "hash": hex(&hash)
             }),
         );
-        let others = old
-            .get("sessions")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter(|row| !is_device(row))
-            .cloned()
-            .collect();
-        document.insert("sessions".into(), Value::Array(others));
-        for key in KEPT {
-            if let Some(value) = old.get(*key) {
-                document.insert((*key).into(), value.clone());
-            }
-        }
+        document.insert("sessions".into(), Value::Array(not_devices(&old)));
+        keep(&old, &mut document);
         self.write(&Value::Object(document))
     }
 
@@ -360,7 +428,7 @@ impl Credential {
         let others: Vec<Value> = rows.iter().filter(|row| !is_device(row)).cloned().collect();
         devices.push(json!({
             "sha256": digest, "kind": kind, "label": label.chars().take(80).collect::<String>(),
-            "device": "", "created": now, "last_used": now,
+            "device": "", "created": iso(now as f64), "last_used": iso(now as f64),
             "expires": (now + SESSION_TTL_S) as f64, "identity": "owner",
             "provider": provider.chars().take(80).collect::<String>(),
             "subject": subject.chars().take(255).collect::<String>(),
@@ -657,7 +725,7 @@ impl Credential {
         let codes = new_recovery_codes()?;
         document["mfa"] = json!({
             "totp": {"secret": secret, "algorithm": "SHA1", "digits": 6, "period": 30,
-                     "enrolled": now, "last_step": step},
+                     "enrolled": iso(now as f64), "last_step": step},
             "recovery": codes.iter().filter_map(|code| recovery_digest(code)).collect::<Vec<_>>()
         });
         self.write(&document)?;
@@ -768,6 +836,27 @@ impl Credential {
 enum SecondFactor {
     Totp(u64),
     Recovery(String),
+}
+
+/// The rows a change of how the owner signs in carries over: everything that is not a device
+/// session (an execution node's token is not a human's login).
+fn not_devices(old: &Value) -> Vec<Value> {
+    old.get("sessions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|row| row.is_object() && !is_device(row))
+        .cloned()
+        .collect()
+}
+
+/// `KEPT_ACROSS_LOGIN_CHANGES`.
+fn keep(old: &Value, document: &mut Map<String, Value>) {
+    for key in KEPT {
+        if let Some(value) = old.get(*key) {
+            document.insert((*key).into(), value.clone());
+        }
+    }
 }
 
 fn enrolled_mfa(document: &Value) -> Option<&Value> {

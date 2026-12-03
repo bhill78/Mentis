@@ -12,6 +12,8 @@ FROM rust:1.99.1-bookworm AS rust
 WORKDIR /src
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates/ ./crates/
+# `mentis brain bootstrap` holds the welcome tour's screenshots in the program.
+COPY mentis/bootstrap/screenshots/ ./mentis/bootstrap/screenshots/
 RUN cargo build --locked --release -p mentis-server -p mentis-install --bin mentis-server --bin mentis-mcp --bin mentis
 
 FROM debian:bookworm-slim

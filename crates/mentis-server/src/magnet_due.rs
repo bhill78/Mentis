@@ -331,7 +331,7 @@ pub fn one_pass(
                 .iter()
                 .map(|due| serde_json::json!({
                     "magnet": due.magnet,
-                    "why": "the owner has revoked scheduled activity on this installation (`python -m mentis.owner_auth scheduled allow` restores it)"
+                    "why": "the owner has revoked scheduled activity on this installation (`mentis owner scheduled allow --config <configuration file>` restores it)"
                 }))
                 .collect(),
         );

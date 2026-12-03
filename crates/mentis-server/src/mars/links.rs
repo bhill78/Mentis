@@ -197,7 +197,7 @@ impl Links {
     fn data(&self, held: &mut Held) -> Result<Value, String> {
         let unset = || {
             format!(
-                "no owner credential is set at {}: set it first (python -m mentis.owner_auth set)",
+                "no owner credential is set at {}: set it first (mentis owner set --config <configuration file>)",
                 self.credential.display()
             )
         };
