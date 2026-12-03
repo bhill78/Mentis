@@ -70,3 +70,20 @@ def brain_copy(tmp_path) -> pathlib.Path:
     dest = copy_brain.fresh(tmp_path / "brain", common.master_dir(), COPY_MANIFEST)
     common.current_schema(dest)
     return dest
+
+
+@pytest.fixture(scope="module")
+def pristine_brain_copy(tmp_path_factory) -> pathlib.Path:
+    """One full BRAIN-COPY for a module whose cases preserve it or measure later changes."""
+    dest = copy_brain.fresh(
+        tmp_path_factory.mktemp("brain-copy") / "brain", common.master_dir(), COPY_MANIFEST)
+    common.current_schema(dest)
+    return dest
+
+
+@pytest.fixture
+def brain_database_copy(tmp_path) -> pathlib.Path:
+    """BRAIN-COPY's representative database without its 3.2 GB artifact payload."""
+    dest = copy_brain.fresh_database(tmp_path / "brain", common.master_dir(), COPY_MANIFEST)
+    common.current_schema(dest)
+    return dest

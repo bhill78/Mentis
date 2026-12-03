@@ -78,6 +78,15 @@ def test_a_fresh_copy_checks_and_is_writable(small, tmp_path):
     copy_brain.check(copy, small["manifest"], verify_chain=True)
 
 
+def test_a_database_copy_keeps_the_checked_database_without_the_payload(small, tmp_path):
+    copy = copy_brain.fresh_database(tmp_path / "copy", small["master"], small["manifest"])
+    assert common.sha256_file(copy / "corpus.db") == small["doc"]["digests"]["corpus_db"]
+    assert common.sha256_file(copy / "mentis-corpus.json") == \
+        small["doc"]["digests"]["files"]["mentis-corpus.json"]
+    assert all((copy / name).is_dir() and not any((copy / name).iterdir())
+               for name in copy_brain.SIBLING_DIRS)
+
+
 def _change_an_artifact(copy):
     one = next(p for p in sorted((copy / "artifacts").rglob("*")) if p.is_file())
     one.write_bytes(one.read_bytes() + b"x")
