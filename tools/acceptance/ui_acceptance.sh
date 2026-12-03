@@ -48,13 +48,13 @@ out=${out:-$toolchain/run-$short}
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 
+[ -x "$HOME/.cargo/bin/cargo" ] && PATH="$HOME/.cargo/bin:$PATH"
 heavy=""
 [ -x "$HOME/bin/heavy" ] && heavy="$HOME/bin/heavy"
 echo "== build $short (log: $out/build.log)"
 (cd "$tree" && $heavy cargo build --release -p mentis-install -p mentis-server -p mentis-mcp) >"$out/build.log" 2>&1 ||
     { tail -30 "$out/build.log" >&2; exit 2; }
-target=$(cd "$tree" && cargo metadata --format-version 1 --no-deps |
-    python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')/release
+target=${CARGO_TARGET_DIR:-$tree/target}/release
 
 # The web application: built once per content of apps/ and kept in the toolchain directory.
 apps=$(git -C "$tree" rev-parse --short=16 HEAD:apps)
