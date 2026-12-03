@@ -161,6 +161,69 @@ pub const FLUID_REACTION_WITHDRAW_COMPAT: Route = Route {
     answer,
 };
 
+/// Opening a response set (`POST /fluid/api/response-sets`).
+pub const RESPONSE_SET_OPEN: Route = Route {
+    name: "response-set-open",
+    door: Door::FluidPost,
+    answer,
+};
+
+/// Response-set state changes handled by `front::connection` and `response_writes`.
+pub const RESPONSE_SET_READY: Route = Route {
+    name: "response-set-ready",
+    door: Door::FluidPost,
+    answer,
+};
+pub const RESPONSE_SET_ANSWERS: Route = Route {
+    name: "response-set-answers",
+    door: Door::FluidPost,
+    answer,
+};
+pub const RESPONSE_SET_OWN_WORDS: Route = Route {
+    name: "response-set-own-words",
+    door: Door::FluidPost,
+    answer,
+};
+pub const RESPONSE_SET_SHOW: Route = Route {
+    name: "response-set-show",
+    door: Door::FluidPost,
+    answer,
+};
+pub const RESPONSE_SET_START_NEW: Route = Route {
+    name: "response-set-start-new",
+    door: Door::FluidPost,
+    answer,
+};
+pub const RESPONSE_SET_MOVE: Route = Route {
+    name: "response-set-move",
+    door: Door::FluidPost,
+    answer,
+};
+
+/// Interpretation decisions handled by `front::connection` and `response_writes`.
+pub const INTERPRETATION_CONFIRM: Route = Route {
+    name: "interpretation-confirm",
+    door: Door::FluidPost,
+    answer,
+};
+pub const INTERPRETATION_CHANGE: Route = Route {
+    name: "interpretation-change",
+    door: Door::FluidPost,
+    answer,
+};
+pub const INTERPRETATION_DECLINE: Route = Route {
+    name: "interpretation-decline",
+    door: Door::FluidPost,
+    answer,
+};
+
+/// Marking an owner's timer (`POST /api/timers/{post}/{name}/marks`).
+pub const TIMER_MARK: Route = Route {
+    name: "timer-mark",
+    door: Door::Api,
+    answer,
+};
+
 /// The owner's decision-submission safety valve (`POST /api/operations/void`).
 pub const OPERATION_VOID: Route = Route {
     name: "operation-void",
