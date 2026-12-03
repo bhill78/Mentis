@@ -1149,6 +1149,7 @@ class MentisService:
         need: dict | None = None,
         requirements: dict | None = None,
         standing=None,
+        evidence=None,
     ) -> Selection:
         """Resolve a runtime/model/effort, and say what informed the choice.
 
@@ -1812,6 +1813,26 @@ class MentisService:
                 elif prefer:
                     because.append(f"the handle here runs on {prefer}, which "
                                    f"cannot take this work now; not continued")
+                # COMPARABLE RECORDED WORK MAY PASS OVER AN ELIGIBLE PLACE IT
+                # SHOWS TO BE EVIDENTLY WORSE for work like this (owner,
+                # 2026-12-03: operational selection within standing policy),
+                # before capacity paces the rest. Only among what is already
+                # eligible; too little evidence is no preference
+                # (`evidence.prefer`). Never over continuity or D3.
+                if evidence is not None and len(open_) > 1:
+                    from mentis import evidence as _evidence
+                    pref = _evidence.prefer(
+                        [(b["id"], b["id"], (routes.get(b["id"]) or {}).get("model"))
+                         for b in open_], evidence.get("tallies") or [])
+                    inputs["evidence"] = {"basis": pref["basis"],
+                                          "comparable": evidence.get("profile"),
+                                          "places": pref["places"],
+                                          "deferred": pref["deferred"]}
+                    because.append(pref["said"])
+                    if pref["deferred"]:
+                        passed_over.update(pref["deferred"])
+                        open_ = [b for b in open_ if b["id"] not in pref["deferred"]]
+                        dims.append("comparable_evidence")
                 chosen, account, ranking, tied, guarded = self._by_capacity(
                     open_, backends, views)
                 inputs["ranking"] = ranking

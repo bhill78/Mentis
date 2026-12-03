@@ -3234,6 +3234,17 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
                     else _req_from_routing(routed))
         need_now = need_of(routed, work_req)
         standing_now = standing_of(cv)
+        # COMPARABLE RECORDED WORK, read HERE beside the holds and standing
+        # (bounded: `evidence.comparable`), only where selection decides
+        # among runtimes itself: nothing named, no handle to continue.
+        evidence_now = None
+        if not (runtime or model or held.get("would_reuse_runtime")):
+            from mentis import evidence as _evidence
+            profile = _evidence.work_profile(cv, expectation)
+            if profile is not None:
+                evidence_now = {"profile": profile,
+                                "tallies": _evidence.comparable(cv, profile,
+                                                                exclude=expectation)}
         clock.mark("selection_started")
         selection = svc.execution_select(difficulty=difficulty, runtime=runtime,
                                          model=model, effort=effort,
@@ -3247,7 +3258,9 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
                                          **_selection_kwargs(
                                              svc, need=need_now,
                                              requirements=work_req,
-                                             standing=standing_now))
+                                             standing=standing_now,
+                                             **({"evidence": evidence_now}
+                                                if evidence_now is not None else {})))
         # WHAT A FIXED RUNTIME COSTS THE REVIEW, said beside what selection
         # itself discloses, as words a reader of the record finds in one place.
         if disclosed:

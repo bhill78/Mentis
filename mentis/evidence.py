@@ -616,6 +616,186 @@ def report(cv, *, runtime=None, model=None, expectation=None, persona=None,
     return out
 
 
+#: COMPARABLE RECORDED WORK, read for selection (`comparable`): the newest
+#: run starts looked at, and at most this many of their requests answered.
+#: Fixed per dispatch, so its cost never follows the record's history.
+COMPARABLE_SCAN = 120
+COMPARABLE_MOST = 16
+#: When comparable evidence prefers (`prefer`): a place needs this many
+#: comparable attempts, this many of them judged (verified or rejected), and
+#: another place's verified share must lead it by MARGIN with no more
+#: corrective cycles -- or match it with cost per verified outcome at least
+#: COST_RATIO lower. Anything short of that is no preference.
+MIN_ATTEMPTS = 4
+MIN_JUDGED = 3
+MARGIN = 0.25
+COST_RATIO = 1.5
+_GOOD = ("verified", "owner_accepted")
+
+
+def work_profile(cv, expectation) -> dict | None:
+    """What makes recorded work comparable to this request: the Persona and
+    Workflow its request records, and its requirement profile. None for
+    exploratory work, which is tried on what is not yet established (D2) and
+    is never steered by evidence."""
+    request = cv._act(expectation) if expectation else None
+    if not request or request.get("act") != "expectation-recorded":
+        return None
+    prof = requirement_profile(request)
+    if prof["exploratory"]:
+        return None
+    d = request.get("detail") or {}
+    return {"persona": d.get("persona") if isinstance(d.get("persona"), str) else None,
+            "workflow": d.get("workflow") if isinstance(d.get("workflow"), str) else None,
+            "requires": prof["requires"], "solution": prof["solution"],
+            "reasoning": prof["reasoning"]}
+
+
+def _cost_of(cv, row):
+    """The cost a run reported at its end, as (amount, currency), or None."""
+    for e in row["evidence"]:
+        a = cv._act(e) or {}
+        if a.get("act") not in ("result-returned", "delivery-failed", "result-recovered"):
+            continue
+        c = (a.get("detail") or {}).get("cost")
+        if isinstance(c, dict) and type(c.get("amount")) in (int, float):
+            return float(c["amount"]), c.get("currency") if isinstance(c.get("currency"), str) else None
+    return None
+
+
+def comparable(cv, profile, *, exclude=None) -> list[dict]:
+    """Tallies of COMPARABLE recorded attempts per (runtime, model): work of
+    the same Persona, Workflow, required capabilities, solution and reasoning
+    as `profile`, not exploratory, from the newest COMPARABLE_SCAN run starts
+    (by the act index) and at most COMPARABLE_MOST of their requests (each by
+    the scoped read). Counts only -- no score: attempts, verified (an
+    independent pass or owner acceptance), rejected (owner rejection or a
+    substantive failure), corrected (another attempt followed on the same
+    request), and the cost each reported. Non-substantive endings (quota,
+    infrastructure, permission, cancellation) count as attempts and nothing
+    else: they say nothing about the model."""
+    if profile is None:
+        return []
+    starts = cv.history(act=_STARTED, newest_first=True, limit=COMPARABLE_SCAN)
+    requests, picked, chosen = _Requests(cv), {}, []
+    for a in starts:
+        request = a.get("caused_by")
+        if request not in requests:
+            request = next((r for r in a.get("about") or () if r in requests), None)
+        if request is None or request == exclude:
+            continue
+        ra = requests.get(request)
+        rd = ra.get("detail") or {}
+        prof = requirement_profile(ra, a)
+        persona = (a.get("detail") or {}).get("persona") or rd.get("persona")
+        if (prof["exploratory"] or persona != profile["persona"]
+                or rd.get("workflow") != profile["workflow"]
+                or prof["requires"] != profile["requires"]
+                or prof["solution"] != profile["solution"]
+                or prof["reasoning"] != profile["reasoning"]):
+            continue
+        if request not in picked:
+            if len(chosen) >= COMPARABLE_MOST:
+                continue
+            picked[request] = set()
+            chosen.append(request)
+        picked[request].add(a["id"])
+    tallies = {}
+    for request in reversed(chosen):              # oldest first: a stable order
+        rows = [r for r in per_execution(cv, expectation=request) if r["started"]]
+        for i, r in enumerate(rows):
+            if r["started"] not in picked[request]:
+                continue
+            key = (r["runtime"], r["model"])
+            t = tallies.setdefault(key, {"runtime": r["runtime"], "model": r["model"],
+                                         "attempts": 0, "verified": 0, "rejected": 0,
+                                         "corrected": 0, "cost": 0.0, "cost_reported": 0,
+                                         "currency": None, "evidence": []})
+            t["attempts"] += 1
+            t["evidence"].append(r["started"])
+            if r["level"] in _GOOD:
+                t["verified"] += 1
+            elif r["level"] == "owner_rejected" or r["failure_class"] == "substantive":
+                t["rejected"] += 1
+            if i < len(rows) - 1:
+                t["corrected"] += 1
+            cost = _cost_of(cv, r)
+            if cost is not None and t["currency"] in (None, cost[1]):
+                t["cost"] += cost[0]
+                t["cost_reported"] += 1
+                t["currency"] = cost[1]
+    return list(tallies.values())
+
+
+def _tally_words(t) -> str:
+    return (f"{t['verified']} verified and {t['rejected']} rejected of "
+            f"{t['attempts']} comparable attempts, {t['corrected']} corrected")
+
+
+def prefer(places, tallies) -> dict:
+    """Which of these places comparable recorded work shows to be evidently
+    worse for this work, and why. `places` is [(key, runtime, model)]: only
+    places selection already found eligible, within the owner's standing,
+    holds and policy. Evidence never adds a place, never passes over one
+    with too little comparable evidence, never defers every place, and never
+    writes or changes suitability. Conflicting evidence (a better verified
+    share with more corrective cycles) is no preference."""
+    by = {(t["runtime"], t["model"]): t for t in tallies}
+    seen, enough = {}, []
+    for key, runtime, model in places:
+        t = by.get((runtime, model)) if model else None
+        seen[key] = ({k: t[k] for k in ("model", "attempts", "verified", "rejected",
+                                        "corrected", "cost_reported")}
+                     if t else None)
+        judged = (t["verified"] + t["rejected"]) if t else 0
+        if t and t["attempts"] >= MIN_ATTEMPTS and judged >= MIN_JUDGED:
+            enough.append((key, t))
+    deferred, conflicts = {}, []
+
+    def share(t):
+        return t["verified"] / (t["verified"] + t["rejected"])
+
+    def corrected(t):
+        return t["corrected"] / t["attempts"]
+
+    def per_verified(t):
+        if t["verified"] and t["cost_reported"] == t["attempts"]:
+            return t["cost"] / t["verified"]
+        return None
+
+    for key, t in enough:
+        for other, b in enough:
+            if other == key or other in deferred:
+                continue
+            lead = share(b) - share(t)
+            if lead >= MARGIN and corrected(b) <= corrected(t):
+                deferred[key] = (f"comparable recorded work favours {other}: "
+                                 f"{_tally_words(b)}; here {_tally_words(t)}")
+                break
+            if lead >= MARGIN:
+                conflicts.append(f"{other} over {key}: more verified, more corrected")
+                continue
+            cb, ct = per_verified(b), per_verified(t)
+            if (lead >= 0 and corrected(b) <= corrected(t) and cb is not None
+                    and ct is not None and b["currency"] == t["currency"]
+                    and cb * COST_RATIO <= ct):
+                deferred[key] = (f"comparable recorded work favours {other} at less "
+                                 f"cost per verified outcome: {_tally_words(b)}; "
+                                 f"here {_tally_words(t)}")
+                break
+    if len(enough) < 2:
+        said = ("comparable recorded work: too little to prefer any eligible "
+                "runtime over another")
+    elif deferred:
+        said = "comparable recorded work: " + "; ".join(
+            f"{k} deferred" for k in deferred)
+    else:
+        said = ("comparable recorded work: no eligible runtime is evidently "
+                "better for this work" + (f" ({'; '.join(conflicts)})" if conflicts else ""))
+    return {"basis": "comparable recorded work", "places": seen,
+            "deferred": deferred, "said": said}
+
+
 def substantive_failure(cv, expectation) -> dict | None:
     """D4: the latest attempt's substantive negative, never a quota escalation."""
     rows = per_execution(cv, expectation=expectation)
