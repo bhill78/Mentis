@@ -57,13 +57,7 @@ fn side(args: &[&str]) -> Value {
         .env("PYTHONIOENCODING", "utf-8")
         .output()
         .expect("Python oracle starts");
-    assert!(
-        done.status.success(),
-        "npactivity_side.py {:?} failed:\nstdout: {:?}\nstderr: {:?}",
-        args,
-        String::from_utf8_lossy(&done.stdout),
-        String::from_utf8_lossy(&done.stderr),
-    );
+    assert!(done.status.success(), "npactivity_side.py {args:?} failed");
     serde_json::from_slice(&done.stdout).expect("oracle outputs JSON")
 }
 
@@ -1185,11 +1179,8 @@ fn home_activity_matches_python_byte_for_byte() {
                 body,
             } => {
                 assert_eq!(status, py_status, "{label}: status mismatch");
-                assert_eq!(
-                    String::from_utf8(body).unwrap(),
-                    py_body,
-                    "{label}: body mismatch"
-                );
+                let rust_body = String::from_utf8(body).unwrap();
+                assert!(rust_body == py_body, "{label}: body mismatch");
             }
             other => panic!("{label}: expected Answer, got {other:?}"),
         }
