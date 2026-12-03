@@ -779,7 +779,7 @@ export const LONG_REEL: { conversation: string; number: number; why: string }[] 
    stream, no second model of the record: the flow reads exactly what it
    always read, when the pulse says this conversation's material moved.
 
-   WHAT IS NOT DONE HERE. Nothing wakes to look for work (AGENTS.md): the
+   WHAT IS NOT DONE HERE. Nothing wakes to look for work: the
    beat is the one the page already has, it runs only while a flow is on
    screen, and a move that names other conversations is not read at all. */
 
