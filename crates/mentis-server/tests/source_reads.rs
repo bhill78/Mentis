@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 use mentis_ops::window::Window;
 use mentis_record::{Brain, BrainOpener, RecordReader};
 use mentis_server::source_reads::{
-    MOVED, folds_as, pinned_pdf_identity, read, search_within, sign_searches_with,
+    MOVED, OwnerRead, folds_as, owner, pinned_pdf_identity, read, search_within,
+    sign_searches_with,
 };
 use mentis_server::worker_reads::{Read, read_with};
 use serde_json::Value;
@@ -250,6 +251,8 @@ fn sources_is_python_s_bytes_or_forwarded() {
     let reader = Brain::open(&good.brain).unwrap();
     let (answered, _, _) = compare(good, &reader, "clean seed");
     assert!(answered > 20, "too little answered: {answered}");
+    // The owner's routes over the same Brain, after the agent door's cases, under the same key.
+    owner_routes_are_python_s_bytes(good, &reader);
 
     // A record Python's own reads raise on: the door forwards every one, and answers nothing
     // Python raised.
@@ -264,6 +267,84 @@ fn sources_is_python_s_bytes_or_forwarded() {
         bad_raised > 0,
         "the bad seed must hold cases Python raises on"
     );
+}
+
+/// The owner's `GET /api/sources/...` reads (`web/sources.py`'s `routes`): every case Python
+/// answers is answered with its exact bytes, and none it raised on is.
+fn owner_routes_are_python_s_bytes(world: &World, reader: &dyn RecordReader) {
+    let said = side("owner-wire", &world.brain);
+    let said: Value = serde_json::from_str(&said).unwrap();
+    let mut answered = 0u32;
+    let mut forwarded: Vec<String> = Vec::new();
+    let mut failures: Vec<String> = Vec::new();
+    let mut compared: Vec<String> = Vec::new();
+    for case in said["cases"].as_array().unwrap() {
+        let route = case["route"].as_str().unwrap();
+        let path = case["path"].as_str().unwrap();
+        let query = case["query"].as_object().unwrap();
+        let collection = path
+            .strip_prefix("/api/sources/")
+            .and_then(|rest| rest.split_once('/'))
+            .map(|(collection, _)| collection);
+        let read = match route {
+            "objects" => OwnerRead::Objects(collection.unwrap()),
+            "history" => OwnerRead::History(collection.unwrap()),
+            "links" => OwnerRead::Links(collection.unwrap()),
+            "collection-page" => OwnerRead::CollectionPage(collection.unwrap()),
+            "page" => OwnerRead::Page,
+            "search" => OwnerRead::Search,
+            "provenance" => OwnerRead::Provenance,
+            other => panic!("no route {other}"),
+        };
+        let one = |key: &str| query.get(key).and_then(Value::as_str).map(str::to_owned);
+        let asked = format!("{route} {path} {query:?}");
+        match owner(read, &one, reader, &world.window) {
+            Read::Body(got) => {
+                let got = String::from_utf8(got).expect("an answer is UTF-8");
+                match case.get("body").and_then(Value::as_str) {
+                    Some(body) if body == got => {
+                        answered += 1;
+                        compared.push(got);
+                    }
+                    Some(body) => {
+                        failures.push(format!("{asked}:\n  python {body}\n  rust   {got}"))
+                    }
+                    None => failures.push(format!(
+                        "{asked}: Python raised {}, this answered {got}",
+                        case["raises"]
+                    )),
+                }
+            }
+            Read::NotOwned if case.get("raises").is_some() => {}
+            Read::NotOwned => forwarded.push(asked),
+            other => failures.push(format!("{asked}: {other:?}")),
+        }
+    }
+    println!(
+        "owner routes: {answered} answered with Python's bytes, {} forwarded: {forwarded:#?}",
+        forwarded.len()
+    );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(forwarded.is_empty(), "forwarded what Python answers: {forwarded:#?}");
+    assert!(answered > 100, "too little answered: {answered}");
+    let all = compared.join("\n");
+    for needle in [
+        "\"kind\": \"Refused\", \"refused\": true",
+        "`limit` must be a whole number, not 'x'",
+        "`offset` must be a whole number, not '1.5'",
+        "\"prefix\": \"notes\", \"folders\": [",
+        "\"prefix\": \"\", \"folders\": [{",
+        "\"count\": ",
+        "search needs a phrase",
+        "None is not an Admission in this corpus",
+        "\"what\": \"an acquired observation\"",
+        "give an Admission ref, or a collection and a path",
+        "\"known\": false",
+        "\"observations\": [{",
+        "\"next_offset\": 2",
+    ] {
+        assert!(all.contains(needle), "no compared owner answer holds {needle}");
+    }
 }
 
 /// What one collection's reads cost does not follow the record: Turns and another collection's

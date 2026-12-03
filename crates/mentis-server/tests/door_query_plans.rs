@@ -23,6 +23,28 @@ const CHAINED: [&str; 3] = ["entry", "operational", "delivery"];
 /// Statements known to scan, each with why, and the increment that removes it.
 const ALLOWED: &[(&str, &str)] = &[
     (
+        // Adopt/decline preserve Python's exact context fallback: the latest act of any kind
+        // whose JSON `about` array names the material and which has a Conversation. SQLite has
+        // no normalized operational-about index. Removal: normalize/index operational `about`,
+        // then select the latest row for this entry through that index.
+        "SELECT conversation FROM operational WHERE conversation IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(about) WHERE value = ?1) ORDER BY seq DESC LIMIT 1",
+        "entry governance, latest decision context for material",
+    ),
+    (
+        // `_answered_asks` is Python's `asks_about`: every expectation whose JSON `material`
+        // array names the entry is considered, then already-met ones are excluded. The act index
+        // bounds this to expectations, but no normalized material index exists. Removal: normalize
+        // and index expectation material, then point-read the matching expectation ids.
+        concat!(
+            "SELECT e.id, e.actor, e.conversation, e.turn, json_extract(e.about, '$[0]') ",
+            "FROM operational e WHERE e.act = 'expectation-recorded' AND EXISTS ",
+            "(SELECT 1 FROM json_each(e.detail, '$.material') WHERE value = ?1) AND NOT EXISTS ",
+            "(SELECT 1 FROM operational m WHERE m.caused_by = e.id AND m.act = 'expectation-met') ",
+            "ORDER BY e.seq"
+        ),
+        "entry governance, open expectations naming material",
+    ),
+    (
         // `history` with no Conversation, Turn or participant: Python's answer counts every act
         // (`total`), so reading them all is its definition, not an accident. Removal: when
         // `history` gets the working-view cursor (M4/M5), or drops the unfiltered form.
@@ -1034,6 +1056,10 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_server::governance_writes::STATEMENTS {
         statements.entry(sql.to_string()).or_default();
     }
+    // The generic owner entry decisions (`entry_governance_writes::STATEMENTS`).
+    for sql in mentis_server::entry_governance_writes::STATEMENTS {
+        statements.entry(sql.to_string()).or_default();
+    }
     // What a summary write reads of the record (`summary_writes::STATEMENTS`).
     for sql in mentis_server::summary_writes::STATEMENTS {
         statements.entry(sql.to_string()).or_default();
@@ -1157,6 +1183,13 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_server::fluid_commands::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
+    // The owner's Conversation commands: one Conversation's state, provisional-name and work acts.
+    for sql in mentis_server::conversation_commands::STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
+    for sql in mentis_server::operation_void::STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
     for sql in [
         mentis_server::mars::admission::RUNTIME_DEFAULTS_READ,
         mentis_server::mars::admission::ENTRIES_OF_KIND,
@@ -1214,6 +1247,11 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     {
         statements.entry((*sql).to_owned()).or_default();
     }
+    // `work_overview`'s direct Conversation-kind lookup. Its kept model's indexed build and tail
+    // statements are registered below with the rest of `current_work`.
+    for sql in mentis_server::work_overview_op::STATEMENTS {
+        statements.entry((*sql).to_owned()).or_default();
+    }
     // `history`'s posts view.
     for sql in mentis_ops::history_posts::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
@@ -1252,6 +1290,10 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     statements
         .entry(mentis_ops::working_views::CONVERSATION_WORK_SINCE.to_owned())
         .or_default();
+    // Personas, conversation instructions, and participant management reads in the writer job.
+    for sql in mentis_server::persona_writes::STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
     // And the op key's look, which every keyed write asks, and `contribute` asks of the Brain's
     // Contributions Conversation (`opkeys::find`).
     statements

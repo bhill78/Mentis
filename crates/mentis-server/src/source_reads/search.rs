@@ -436,27 +436,40 @@ fn token(mut body: Map<String, Value>) -> Result<String, Forward> {
     Ok(format!("{TOKEN}{}", wire.trim_end_matches('=')))
 }
 
-/// `_untoken`, of a continuation this process signed. Anything else after the prefix may be
-/// Python's, and forwards.
+/// `_untoken`. A continuation Python's own checks refuse is refused here in its words, whoever
+/// might have issued it: its prefix, its base64, its ASCII, its JSON and its shape. One that passes
+/// them with a `sig` that is text but not this process's signature may be Python's, and forwards.
 fn untoken(given: &str) -> Result<Result<Prior, String>, Forward> {
-    let Some(wire) = given.strip_prefix(TOKEN) else {
-        return Ok(Err(
+    let bad = || {
+        Ok(Err(
             "that continuation is not one this search gave: pass the `continuation` of the \
              last answer exactly, or search again from the start"
                 .to_owned(),
-        ));
+        ))
     };
-    let mut bytes = Vec::with_capacity(wire.len() * 3 / 4);
-    let (mut held, mut bits) = (0u32, 0u32);
+    let Some(wire) = given.strip_prefix(TOKEN) else {
+        return bad();
+    };
+    // `base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))`: `-_` read as `+/`, and outside the
+    // alphabet and `=` this door doesn't imitate `binascii`'s leniency.
+    let mut sixes = Vec::with_capacity(wire.len());
     for b in wire.bytes() {
-        let six = match b {
+        sixes.push(match b {
             b'A'..=b'Z' => b - b'A',
             b'a'..=b'z' => b - b'a' + 26,
             b'0'..=b'9' => b - b'0' + 52,
-            b'-' => 62,
-            b'_' => 63,
+            b'-' | b'+' => 62,
+            b'_' | b'/' => 63,
             _ => return Err(Forward::Case),
-        };
+        });
+    }
+    // One character past a whole number of quanta is `binascii.Error`, a `ValueError`.
+    if sixes.len() % 4 == 1 {
+        return bad();
+    }
+    let mut bytes = Vec::with_capacity(sixes.len() * 3 / 4);
+    let (mut held, mut bits) = (0u32, 0u32);
+    for six in sixes {
         held = (held << 6) | u32::from(six);
         bits += 6;
         if bits >= 8 {
@@ -465,11 +478,49 @@ fn untoken(given: &str) -> Result<Result<Prior, String>, Forward> {
             held &= (1 << bits) - 1;
         }
     }
-    let Ok(Value::Object(mut body)) = serde_json::from_slice::<Value>(&bytes) else {
-        return Err(Forward::Case);
+    // `.decode("ascii")`.
+    if !bytes.is_ascii() {
+        return bad();
+    }
+    let body = match serde_json::from_slice::<Value>(&bytes) {
+        Ok(body) => body,
+        Err(_) => {
+            // `json.loads` also reads `NaN`, `Infinity` and lone surrogates, which serde doesn't:
+            // where one may be there, the answer is Python's.
+            let text = String::from_utf8_lossy(&bytes);
+            if text.contains("NaN") || text.contains("Infinity") || text.contains("\\u") {
+                return Err(Forward::Case);
+            }
+            return bad();
+        }
     };
+    let Value::Object(mut body) = body else {
+        return bad();
+    };
+    // `isinstance(x, int)`: a JSON integer or a bool, never a float.
+    let whole = |value: Option<&Value>| match value {
+        Some(Value::Bool(_)) => Some(true),
+        Some(Value::Number(n)) if n.is_i64() || n.is_u64() => Some(n.as_i64().is_none_or(|n| n >= 0)),
+        Some(Value::Number(_)) => Some(false),
+        _ => Some(false),
+    };
+    // `body.get("v") == 1`: 1, 1.0 and True all are.
+    let v_is_one = match body.get("v") {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_f64() == Some(1.0),
+        _ => false,
+    };
+    let at_ok = matches!(body.get("at"), Some(Value::Array(at))
+        if at.len() == 2 && at.iter().all(Value::is_string));
+    let fp_ok = matches!(body.get("fp"), Some(Value::Object(_)));
+    let counts_ok = ["n", "m", "u"]
+        .iter()
+        .all(|k| whole(body.get(*k)) == Some(true));
+    if !(v_is_one && at_ok && fp_ok && counts_ok) {
+        return bad();
+    }
     let Some(Value::String(sig)) = body.remove("sig") else {
-        return Err(Forward::Case);
+        return Ok(Err(UNVERIFIED.to_owned()));
     };
     let body = Value::Object(body);
     if signature(&body)? != sig {
@@ -479,6 +530,10 @@ fn untoken(given: &str) -> Result<Result<Prior, String>, Forward> {
         .map(Ok)
         .map_err(|_| Forward::Case)
 }
+
+/// `_untoken`'s refusal of a continuation whose signature isn't this server's.
+const UNVERIFIED: &str = "that continuation is not one this server can verify: it was issued by \
+    another server process or before a restart, or was altered; search again from the start";
 
 /// `_check`: this search, over this state of the record, else what moved.
 fn check(
@@ -1000,7 +1055,7 @@ fn embeds(
             recorded.push(relation);
         }
     }
-    let mut scope = record.read_scope(ReadClass::Agent)?;
+    let mut scope = record.read_scope(class())?;
     let judged = match judged.entry(row.collection) {
         Entry::Occupied(held) => held.into_mut(),
         Entry::Vacant(free) => free.insert(Judged {
@@ -1208,12 +1263,12 @@ fn order_words() -> String {
 }
 
 /// What a request asked, after the worker's checks.
-struct Asked {
-    q: String,
-    collection: Option<String>,
-    offset: i128,
-    limit: i128,
-    continuation: Option<String>,
+pub(super) struct Asked {
+    pub(super) q: String,
+    pub(super) collection: Option<String>,
+    pub(super) offset: i128,
+    pub(super) limit: i128,
+    pub(super) continuation: Option<String>,
 }
 
 /// `_coverage`: how much of the scope has been examined, from the record.
@@ -1303,12 +1358,10 @@ fn coverage(
     (out.0, complete, n, so_far)
 }
 
-fn search(asked: &Asked, record: &dyn RecordReader, root: &Path, budget: u64) -> Answered {
+pub(super) fn search(asked: &Asked, record: &dyn RecordReader, root: &Path, budget: u64) -> Answered {
     let q = python::strip(&asked.q);
     if q.chars().count() > PHRASE_CHARS {
-        return refused(
-            OP,
-            &format!(
+        return refused(&format!(
                 "a phrase is at most {PHRASE_CHARS} characters; this one is {}",
                 q.chars().count()
             ),
@@ -1323,17 +1376,17 @@ fn search(asked: &Asked, record: &dyn RecordReader, root: &Path, budget: u64) ->
         None => None,
         Some(given) => match untoken(given)? {
             Ok(prior) => Some(prior),
-            Err(why) => return refused(OP, &why),
+            Err(why) => return refused(&why),
         },
     };
     let needle = fold(q);
     let corpus = record.corpus_id().to_owned();
     // The record first, in one scope; the files after it is dropped.
     let (plan, stood) = {
-        let mut scope = record.read_scope(ReadClass::Agent)?;
+        let mut scope = record.read_scope(class())?;
         let plan = match plan(&mut *scope, asked.collection.as_deref())? {
             Ok(plan) => plan,
-            Err(why) => return refused(OP, &why),
+            Err(why) => return refused(&why),
         };
         // Worked out here, and needed only where a continuation is checked or given.
         let stood = states(&mut *scope, &plan, root, &corpus);
@@ -1343,11 +1396,11 @@ fn search(asked: &Asked, record: &dyn RecordReader, root: &Path, budget: u64) ->
     if let Some(prior) = &prior {
         let now = stood.as_ref().map_err(|why| why.clone())?;
         if let Some(why) = check(prior, &needle, &plan, now)? {
-            return refused(OP, &why);
+            return refused(&why);
         }
         start = match start_of(&plan, prior)? {
             Ok(start) => start,
-            Err(why) => return refused(OP, &why),
+            Err(why) => return refused(&why),
         };
     }
     let window = (offset, offset.saturating_add(limit));
@@ -1511,7 +1564,7 @@ pub(super) fn search_sources(
     })();
     let asked = match parsed {
         Ok(asked) => asked,
-        Err(Stop::Say(why)) => return refused(OP, &why),
+        Err(Stop::Say(why)) => return refused(&why),
         Err(Stop::Forward) => return Err(Forward::Case),
     };
     search(&asked, record, root, budget)

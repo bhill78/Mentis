@@ -177,6 +177,16 @@ impl NativeRunStop {
         if self.run.is_empty() || self.id.is_empty() || !self.at.is_finite() {
             return Err("an owner run stop needs its run, evidence id and a finite clock".into());
         }
+        let recorded_run = self.run.clone();
+        let recorded_root = self.root.clone();
+        let recorded = self.writer.run(move |tx| {
+            let mut rec = Rec::new(tx, &recorded_root);
+            rec.act(Some(&recorded_run)).map_err(read_error)
+                .map(|act| act.is_some_and(|act| act.is("execution-started")))
+        }).map_err(|error| format!("the owner run stop could not read the run: {error}"))?;
+        if !recorded {
+            return Err(format!("'{}' is not a recorded run", self.run));
+        }
         let Some(cancelled) = self.control.cancel_run(&self.run) else {
             return Ok(RunStopped {
                 run: self.run,
