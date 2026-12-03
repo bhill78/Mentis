@@ -43,10 +43,12 @@ fn side(args: &[&str]) -> String {
 
 fn context(brain: &Path) -> Context {
     let record: Arc<dyn RecordReader> = Arc::new(Brain::open(brain).unwrap());
+    let brain_key = front::brain::key(brain, record.as_ref());
     Context {
         dist: brain.with_file_name("no-dist"),
         brain: brain.to_path_buf(),
         record,
+        brain_key,
         snapshots: Arc::new(Snapshots::held_without_record_for_server_test(Arc::new(
             Runs::new(),
         ))),
