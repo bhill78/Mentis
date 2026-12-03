@@ -138,20 +138,20 @@ fn held_path(root: &Path, digest: &str) -> PathBuf {
 
 const ERASED_MARK: &str = "SELECT COALESCE(MAX(seq), 0) FROM erasure";
 
-const HELD_FILE_TALLY: &str = "WITH held AS (\
-    SELECT json_extract(e.body, '$.locator') AS loc,\
-     json_extract(e.body, '$.envelope.size') AS size,\
-     json_extract(e.body, '$.source') AS source,\
-     EXISTS (SELECT 1 FROM entry l WHERE l.link_relation = 'purged'\
-             AND l.link_to = e.id) AS purged\
-    FROM entry e WHERE e.def_name = 'admission'\
-     AND +e.family = 'admission'\
-     AND json_extract(e.body, '$.content') = 'held') \
-    SELECT CASE WHEN instr(source, ':') > 0\
-     THEN substr(source, 1, instr(source, ':') - 1)\
-     ELSE COALESCE(source, '') END AS origin,\
-     loc, MAX(size), COUNT(*), SUM(purged) \
-    FROM held WHERE loc IS NOT NULL GROUP BY origin, loc";
+const HELD_FILE_TALLY: &str = r#"WITH held AS (
+    SELECT json_extract(e.body, '$.locator') AS loc,
+     json_extract(e.body, '$.envelope.size') AS size,
+     json_extract(e.body, '$.source') AS source,
+     EXISTS (SELECT 1 FROM entry l WHERE l.link_relation = 'purged'
+             AND l.link_to = e.id) AS purged
+    FROM entry e WHERE e.def_name = 'admission'
+     AND +e.family = 'admission'
+     AND json_extract(e.body, '$.content') = 'held')
+    SELECT CASE WHEN instr(source, ':') > 0
+     THEN substr(source, 1, instr(source, ':') - 1)
+     ELSE COALESCE(source, '') END AS origin,
+     loc, MAX(size), COUNT(*), SUM(purged)
+    FROM held WHERE loc IS NOT NULL GROUP BY origin, loc"#;
 
 const SOURCE_DECLARATIONS: &str = "SELECT detail FROM operational INDEXED BY idx_operational_act \
     WHERE act = 'source-collection-declared' ORDER BY seq";
