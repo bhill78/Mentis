@@ -278,6 +278,13 @@ fn paths(ids: &Value) -> Vec<String> {
         ]);
     }
     out.push(format!("/api/who/{}", s(ids, "owner")));
+    out.push(format!(
+        "/api/turns?ids={},{}&fields=addressees,expectations",
+        s(ids, "p1"),
+        s(ids, "g1")
+    ));
+    out.push("/api/ladder/adopted".to_owned());
+    out.push("/api/ladder/adoption".to_owned());
     for (cid, posts) in [("c", &["p1", "p2"][..]), ("gone", &["g1"][..])] {
         let cid = s(ids, cid);
         let posts: Vec<&str> = posts.iter().map(|post| s(ids, post)).collect();

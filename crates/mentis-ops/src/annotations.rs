@@ -830,7 +830,6 @@ pub(crate) fn origin_of(
 pub struct ConversationOrigin;
 
 impl ReadOp for ConversationOrigin {
-    const READS_ERASED: bool = true;
     type Args = String;
     type Row = PyRow;
     const NAME: &'static str = "conversation-origin";
