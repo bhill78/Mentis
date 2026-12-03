@@ -305,7 +305,8 @@ fn the_owner_console_needs_no_python() {
         "NPCLI_CODE",
     ]);
     assert!(run(&["mfa"]).contains("\"enabled\": false"));
-    assert_eq!(run(&["revoke"]).trim(), "1 session(s) ended");
+    // Both device sessions, the expired one among them; the node is not the owner's login.
+    assert_eq!(run(&["revoke"]).trim(), "2 session(s) ended");
     run(&["trust-local"]);
     assert!(credential.trusted_local());
     // A revocation outlives a change of how the owner signs in.
