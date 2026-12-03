@@ -103,6 +103,17 @@ fn status_block(code: u16, message: &str, closing: bool) -> String {
     out
 }
 
+/// The head `_export` sends before copying its temporary archive.
+pub fn download_head(length: u64, filename: &str) -> Vec<u8> {
+    let mut head = status_block(200, phrase(200), false);
+    head.push_str(&format!(
+        "Content-Type: application/zip\r\nContent-Length: {length}\r\n\
+         Content-Disposition: attachment; filename=\"{filename}\"\r\n\
+         Cache-Control: no-store\r\n\r\n"
+    ));
+    head.into_bytes()
+}
+
 /// `_Handler._send`. A status of 400 or more closes, and so does an answer whose request's body
 /// went unread. `client_closes` is the client's own `Connection: close`, which Python honours
 /// without saying so in a header.

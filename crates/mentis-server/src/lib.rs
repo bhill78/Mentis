@@ -154,6 +154,8 @@ pub const HANDLERS: &[&str] = &[
     "working",
     "activity",
     "capacity",
+    "conversation-export",
+    "turn-export",
     "owed",
     "work",
     "work-detail",

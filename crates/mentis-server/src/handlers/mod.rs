@@ -12,6 +12,7 @@ use crate::front::snapshot::Snapshots;
 
 pub mod brain;
 mod capacity;
+pub mod export;
 pub mod evidence;
 mod governance;
 mod lists;
@@ -106,6 +107,8 @@ pub const ROUTES: &[Route] = &[
     working::ROUTE,
     working::ACTIVITY,
     capacity::ROUTE,
+    export::CONVERSATION,
+    export::TURN,
     owed::ROUTE,
     work::ROUTE,
     work::DETAIL,
@@ -163,6 +166,8 @@ pub enum Door {
     Static,
     /// `_api` (`web/__init__.py:6876`): Host, client header, then a grant is refused.
     Api,
+    /// Exchange exports occur before Python's `_missing_client` check.
+    Export,
     /// Fluid's GET (`fluid/__init__.py:351`): Host, client header, then a grant is refused.
     FluidGet,
     /// Fluid's POST (`_fluid_post`), as far as those same three. What follows them is the route's own:
@@ -180,6 +185,7 @@ impl Door {
     pub const fn grant_wording(self) -> Option<&'static str> {
         match self {
             Door::Static | Door::Worker => None,
+            Door::Export => Some("a worker grant authorises /api/worker and nothing else"),
             Door::Api => {
                 Some("a worker grant authorises the four reads at /api/worker and nothing else")
             }
@@ -190,7 +196,7 @@ impl Door {
     }
 
     pub const fn checks_client(self) -> bool {
-        !matches!(self, Door::Static | Door::Worker)
+        !matches!(self, Door::Static | Door::Worker | Door::Export)
     }
 }
 
@@ -251,6 +257,12 @@ pub enum Reply {
         content_type: &'static str,
         body: Vec<u8>,
     },
+    /// A completed archive streamed and removed by the connection task.
+    Download {
+        path: PathBuf,
+        filename: String,
+        length: u64,
+    },
     /// A case of this route Rust doesn't own (**compatibility**): Rust can't give Python's exact
     /// answer to it yet. The request goes on to Python, unchanged, and the handler has answered
     /// nothing.
@@ -287,5 +299,18 @@ mod tests {
         assert_eq!(route.door, Door::FluidPost);
         assert_eq!(route.door.grant_wording(), Door::FluidGet.grant_wording());
         assert!(route.door.checks_client());
+    }
+
+    #[test]
+    fn exports_keep_python_s_pre_client_header_door() {
+        for name in ["conversation-export", "turn-export"] {
+            let route = find(name).unwrap();
+            assert_eq!(route.door, Door::Export);
+            assert!(!route.door.checks_client());
+            assert_eq!(
+                route.door.grant_wording(),
+                Some("a worker grant authorises /api/worker and nothing else")
+            );
+        }
     }
 }
