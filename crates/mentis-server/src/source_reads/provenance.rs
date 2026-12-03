@@ -54,6 +54,7 @@ pub(crate) fn provenance(record: &dyn RecordReader, root: &Path, reference: &str
         Ok(Ok(fields)) => Provenance::Said(fields),
         Ok(Err(why)) => Provenance::Refused(why),
         Err(Forward::Case) => Provenance::Python,
+        Err(Forward::Refused(why)) => Provenance::Refused(why),
         Err(Forward::Unreadable) => Provenance::Unreadable,
         Err(Forward::Pressure) => Provenance::Pressure,
     }
@@ -136,13 +137,13 @@ fn seen(scope: &mut dyn ReadScope, reference: &str) -> Result<Result<Seen, Strin
     }))
 }
 
-fn said(
+pub(super) fn said(
     record: &dyn RecordReader,
     root: &Path,
     reference: &str,
 ) -> Result<Result<Object, String>, Forward> {
     let seen = {
-        let mut scope = record.read_scope(ReadClass::Agent)?;
+        let mut scope = record.read_scope(class())?;
         match seen(&mut *scope, reference)? {
             Ok(seen) => seen,
             Err(why) => return Ok(Err(why)),
