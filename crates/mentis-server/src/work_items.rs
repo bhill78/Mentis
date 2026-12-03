@@ -68,6 +68,8 @@ pub(crate) struct Ctx {
     pub(crate) result_deps: std::collections::BTreeSet<String>,
     /// Project the drawer too (`full=True`): the owner reading one work.
     pub(crate) full: bool,
+    /// `mentis.fluid.home._Ctx`: omit Turn numbering and reply counts in origin/continuation links.
+    pub(crate) unnumbered_links: bool,
     /// The record's owner, for the drawer's `changeable`.
     pub(crate) owner: Option<String>,
 }
@@ -279,6 +281,17 @@ impl Ctx {
         let Some(turn) = turn.filter(|t| !t.is_empty()) else {
             return Ok(None);
         };
+        if self.unnumbered_links {
+            return Ok(Some(pyjson::dict([
+                ("turn", Py::str(turn)),
+                ("number", Py::None),
+                (
+                    "conversation",
+                    Py::opt_str(conversation.filter(|c| !c.is_empty())),
+                ),
+                ("conversation_name", Py::None),
+            ])));
+        }
         let conversation = match conversation.filter(|c| !c.is_empty()) {
             Some(c) => Some(c.to_owned()),
             None => crate::thread_placement::conversation_of(rec, turn)?,
@@ -303,6 +316,9 @@ impl Ctx {
         turn: Option<&str>,
         conversation: Option<&str>,
     ) -> R<Py> {
+        if self.unnumbered_links {
+            return Ok(Py::None);
+        }
         let (Some(turn), Some(conversation)) = (
             turn.filter(|t| !t.is_empty()),
             conversation.filter(|c| !c.is_empty()),

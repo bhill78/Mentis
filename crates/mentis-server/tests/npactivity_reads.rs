@@ -948,6 +948,51 @@ async fn run_feed_python_free_fresh_brain_e2e() {
     assert_eq!(fr["runs"][0]["runtime"], "codex");
     assert_eq!(fr["runs"][1]["error"], "the record holds no such act");
 
+    // Also verify `GET /fluid/api/work?ids=` on the same Python-free fresh Brain.
+    let exp_id = fr["runs"][0]["expectation"].as_str().unwrap();
+    let (status, fw_auth) = http_send(
+        addr,
+        "GET",
+        &format!("/fluid/api/work?ids={exp_id}"),
+        &[("X-Mentis-Client", "1")],
+        None,
+    )
+    .await;
+    assert_eq!(status, 401, "{fw_auth}");
+
+    let (status, fw_grant) = http_send(
+        addr,
+        "GET",
+        &format!("/fluid/api/work?ids={exp_id}"),
+        &[
+            ("X-Mentis-Client", "1"),
+            ("Authorization", auth.as_str()),
+            ("X-Mentis-Worker", "some-grant"),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(status, 403, "{fw_grant}");
+    assert_eq!(
+        fw_grant["error"],
+        "a worker grant authorises /api/worker and nothing else"
+    );
+
+    let (status, fw) = http_send(
+        addr,
+        "GET",
+        &format!("/fluid/api/work?ids={exp_id},{run_id},opr-missing0000"),
+        &owner_hdrs,
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "fluid work: {fw}");
+    assert_eq!(fw["work"][0]["id"], exp_id);
+    assert_eq!(fw["work"][0]["trunk"], true);
+    assert_eq!(fw["work"][0]["runs"][0], run_id);
+    assert_eq!(fw["work"][1]["error"], "not a request");
+    assert_eq!(fw["work"][2]["error"], "the record holds no such act");
+
     serving.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1088,6 +1133,73 @@ fn fluid_runs_matches_python_byte_for_byte() {
             );
         }
         other => panic!("expected 200 for held open run, got {other:?}"),
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fluid_work_matches_python_byte_for_byte() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("npactivity-fluid-work-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let root = dir.join("brain");
+    std::fs::create_dir_all(&root).unwrap();
+    let ids = side(&["seed-work", root.to_str().unwrap()]);
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+
+    let ctx = context(&root);
+    let all_ids = format!(
+        "{},{},{},{},{},{},{},{},{},opr-missing0000",
+        s("exp_not_started"),
+        s("exp_done"),
+        s("exp_needs"),
+        s("exp_dec"),
+        s("exp_parent"),
+        s("exp_child"),
+        s("exp_grand"),
+        s("exp_erased"),
+        s("run_done"),
+    );
+    let too_many = (0..65)
+        .map(|i| format!("opr-{i:06x}"))
+        .collect::<Vec<_>>()
+        .join(",");
+
+    for (label, query) in [
+        (
+            "mixed batch of trunks/children/decisions/erased/non-request/missing",
+            format!("ids={all_ids}"),
+        ),
+        ("missing ids param", String::new()),
+        ("blank ids param", "ids=".to_owned()),
+        ("over batch limit", format!("ids={too_many}")),
+    ] {
+        let target = if query.is_empty() {
+            "/fluid/api/work".to_owned()
+        } else {
+            format!("/fluid/api/work?{query}")
+        };
+        let py = side(&["fluid-get", root.to_str().unwrap(), &target]);
+        let py_status = py["status"].as_u64().unwrap() as u16;
+        let py_body = py["body"].as_str().unwrap();
+
+        match rust_route(&ctx, "fluid-work", "/fluid/api/work", &query) {
+            Reply::Answer {
+                status,
+                content_type: "application/json",
+                body,
+            } => {
+                let rust_body = String::from_utf8(body).unwrap();
+                assert_eq!(status, py_status, "{label}: status mismatch");
+                assert_eq!(rust_body, py_body, "{label}: body mismatch");
+                assert!(
+                    !rust_body.contains("SECRET-WORK"),
+                    "{label}: erased content leaked: {rust_body}"
+                );
+            }
+            other => panic!("{label}: expected Answer, got {other:?}"),
+        }
     }
 
     let _ = std::fs::remove_dir_all(&dir);

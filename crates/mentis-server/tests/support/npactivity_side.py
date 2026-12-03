@@ -5,6 +5,7 @@ Commands:
     add-restore <brain>                 record a `brain-restored` act to test Brain binding fingerprint
     fluid-get <brain> <target>          run `mentis.fluid.handle_get` on `<path>?<query>`; print {status, body}
     seed-runs <brain>                   seed ended/failed/recovered/open/erased runs; print ids JSON
+    seed-work <brain>                   seed trunk/child/decision/completed/ended/erased work; print ids JSON
     api-get <brain> <target> [live_json] run `mentis.web._routes` on `<path>?<query>`; print {status, body}
 """
 
@@ -440,6 +441,128 @@ def seed_runs(root: str) -> dict:
     }
 
 
+def seed_work(root: str) -> dict:
+    corpus = open_corpus(root)
+    cv = Conversations(corpus)
+    owner = cv.create_participant("@brian", about="the owner")
+    coach = cv.create_participant("@Coach")
+    builder = cv.create_participant("@Builder")
+    c1 = cv.open_conversation("Work Board", attributed_to=owner)
+    for p in (owner, coach, builder):
+        cv.join(p, c1, attributed_to=owner)
+
+    # 1. Not-started trunk.
+    p_not_started = cv.say(c1, owner, [text("@Coach audit the indexes")])
+    exp_not_started = cv.expect(p_not_started, of=coach, kind="result", by=owner)
+
+    # 2. Completed trunk (reassigned to @Builder, run returned, outcome claimed met).
+    p_done = cv.say(c1, owner, [text("@Coach ship the patch")])
+    exp_done = cv.expect(p_done, of=coach, kind="result", by=owner)
+    cv.record_act(
+        actor=owner,
+        act="expectation-assigned",
+        conversation=c1,
+        turn=p_done,
+        caused_by=exp_done,
+        about=[builder],
+        because="hand to builder",
+    )
+    run_done = cv.record_act(
+        actor=builder,
+        act="execution-started",
+        conversation=c1,
+        turn=p_done,
+        execution="inst-done",
+        runtime="codex",
+        caused_by=exp_done,
+    )
+    reply_done = cv.say(c1, builder, [text("Patch shipped.")], replies_to=p_done)
+    cv.record_act(
+        actor=builder,
+        act="result-returned",
+        conversation=c1,
+        turn=reply_done,
+        execution="inst-done",
+        runtime="codex",
+        caused_by=run_done,
+        because="done",
+    )
+    cv.record_act(
+        actor=builder,
+        act="outcome-claimed",
+        conversation=c1,
+        turn=reply_done,
+        caused_by=exp_done,
+        because="objective met",
+        detail={"met": True, "summary": "Shipped cleanly"},
+    )
+
+    # 3. Trunk waiting on owner decision + the decision itself (trunk=False).
+    p_needs = cv.say(c1, owner, [text("@Coach propose deployment order")])
+    exp_needs = cv.expect(p_needs, of=coach, kind="result", by=owner)
+    p_dec = cv.say(c1, coach, [text("Which region first?")], replies_to=p_needs)
+    exp_dec = cv.expect(
+        p_dec,
+        of=owner,
+        kind="decision",
+        by=coach,
+        caused_by=exp_needs,
+        because="region choice",
+        detail={"question": "Which region?", "options": [{"key": "us", "label": "US"}]},
+    )
+
+    # 4. Delegated child (trunk=False) and a delegated child that delegates further (trunk=True).
+    p_parent = cv.say(c1, owner, [text("@Coach coordinate release")])
+    exp_parent = cv.expect(p_parent, of=coach, kind="result", by=owner)
+    p_child = cv.say(c1, coach, [text("@Builder run checks")], replies_to=p_parent)
+    exp_child = cv.expect(p_child, of=builder, kind="result", by=coach, caused_by=exp_parent)
+    cv.record_act(
+        actor=coach,
+        act="work-delegated",
+        conversation=c1,
+        turn=p_child,
+        caused_by=exp_parent,
+        about=[exp_child],
+        because="delegate checks",
+    )
+    p_grand = cv.say(c1, builder, [text("@Coach verify docs")], replies_to=p_child)
+    exp_grand = cv.expect(p_grand, of=coach, kind="result", by=builder, caused_by=exp_child)
+    cv.record_act(
+        actor=builder,
+        act="work-delegated",
+        conversation=c1,
+        turn=p_grand,
+        caused_by=exp_child,
+        about=[exp_grand],
+        because="delegate docs",
+    )
+
+    # 5. Erased conversation + expectation.
+    c_erased = cv.open_conversation("Secret Work", attributed_to=owner)
+    cv.join(owner, c_erased, attributed_to=owner)
+    cv.join(coach, c_erased, attributed_to=owner)
+    p_erased = cv.say(c_erased, owner, [text("SECRET-WORK-TEXT never shown")])
+    exp_erased = cv.expect(p_erased, of=coach, kind="result", by=owner, because="SECRET-WORK-WHY")
+    cv.trash_conversation(c_erased, actor=owner, because="trash")
+    _erasure.delete(cv, c_erased, actor=owner, because="erase secret work")
+
+    return {
+        "owner": owner,
+        "coach": coach,
+        "builder": builder,
+        "c1": c1,
+        "exp_not_started": exp_not_started,
+        "exp_done": exp_done,
+        "run_done": run_done,
+        "exp_needs": exp_needs,
+        "exp_dec": exp_dec,
+        "exp_parent": exp_parent,
+        "exp_child": exp_child,
+        "exp_grand": exp_grand,
+        "exp_erased": exp_erased,
+    }
+
+
 def main() -> None:
     cmd = sys.argv[1]
     if cmd == "seed-decisions":
@@ -450,6 +573,8 @@ def main() -> None:
         out = fluid_get(sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else None)
     elif cmd == "seed-runs":
         out = seed_runs(sys.argv[2])
+    elif cmd == "seed-work":
+        out = seed_work(sys.argv[2])
     elif cmd == "api-get":
         out = api_get(sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else None)
     else:

@@ -159,6 +159,7 @@ pub const HANDLERS: &[&str] = &[
     "owed",
     "work",
     "work-detail",
+    "fluid-work",
     "source-plan",
     "source-sweep",
     "source-revise-sweep",

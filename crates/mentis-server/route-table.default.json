@@ -62,6 +62,7 @@
     {"id": "owed", "method": "GET", "path": "/api/owed", "owner": "rust"},
     {"id": "work", "method": "GET", "path": "/api/work", "owner": "rust"},
     {"id": "work-detail", "method": "GET", "path": "/api/work/{}", "owner": "rust"},
+    {"id": "fluid-work", "method": "GET", "path": "/fluid/api/work", "owner": "rust"},
     {"id": "source-plan", "method": "POST", "path": "/api/sources/plan", "owner": "rust"},
     {"id": "source-sweep", "method": "POST", "path": "/api/sources/sweep", "owner": "rust"},
     {"id": "source-revise-sweep", "method": "POST", "path": "/api/sources/revise-scope", "owner": "rust"},
