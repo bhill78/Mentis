@@ -104,7 +104,11 @@ The foundation at `bcc76e3` was written to `adm-6e15a0d880ba`. The corrections a
 
 ## How the two implementations coexist until Python leaves the core
 
-Moved from `AGENTS.md` on 2026-12-03 (technical documentation, not governance).
+Moved from `AGENTS.md` on 2026-12-03 (technical documentation, not governance). The owner's
+direction for the Rust-first migration (Rust-first and the core without Python, 2026-11-28; the
+Python boundary, 2026-11-29; self-contained installation, 2026-11-28) is carried by the
+migration's plan, `C:\Work\evidence\rust-first-2026-11-28\MIGRATION-PLAN.md`, and its Mentis
+Conversation "Rust-first post-migration programme and retrospective" (`ent-7139d56d2e27`).
 
 - **Rust owns HTTP; Python temporarily keeps what hasn't moved.** A front on the public port
   answers what the route table gives it and forwards everything else to Python on a private

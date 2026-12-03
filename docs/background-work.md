@@ -4,9 +4,13 @@ Technical documentation, moved out of `AGENTS.md` on 2026-12-03 (lane govfiles).
 what each mechanism does, what starts it, when it stops and how it is bounded; the tests named
 under each hold those bounds. It is not governance: what background behaviour Mentis may have
 is the owner's to decide through the Brain (Decision "Authority lives in the Brain",
-`ent-2e7f73340655`). The owner's own words on the subject (O7, 2026-11-10,
-`docs/modernization/ROUND2-PROGRAM.md` section 9) are quoted in `AGENTS.md` until they are
-established in the Brain.
+`ent-2e7f73340655`). The owner approved the first two mechanisms for the round-2 modernization
+program (O7, 2026-11-10, `docs/modernization/ROUND2-PROGRAM.md` section 9, verbatim): "Approved:
+activity-bound backend/capacity refresh and client-side outbox recovery, kept bounded — not
+uncontrolled watchdogs, polling loops, or unnecessary background services. [...] Preserve correct
+quota-aware runtime selection. An exhausted runtime, such as K3 when its quota is unavailable,
+must be represented accurately rather than silently selected as available." That approval was
+given for that program's work; it is quoted here as provenance, not as a standing rule.
 
 Where each mechanism came from is given as provenance only.
 

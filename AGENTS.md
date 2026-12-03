@@ -48,31 +48,12 @@ their bounds: `docs/background-work.md`. The Rust migration: `docs/rust/README.m
 
 ## Owner direction not yet established in the Brain
 
-The owner gave the direction below; it is kept here only until it is established in the Brain
-through Mentis, and then this section is removed.
+The owner made the two release requirements below standing (2026-11-19); they are kept here only
+until they are established in the Brain through Mentis, and then this section is removed.
+Direction the owner gave for one assignment (for example the Rust-first migration's Rust-first,
+Python-boundary and self-contained-installation direction) is not repeated here: it belongs to
+that work's own Conversation and plan (`docs/rust/README.md` points to it).
 
-- **Background work** (owner, O7, 2026-11-10, verbatim, `docs/modernization/ROUND2-PROGRAM.md`
-  section 9): "Approved: activity-bound backend/capacity refresh and client-side outbox recovery,
-  kept bounded — not uncontrolled watchdogs, polling loops, or unnecessary background services.
-  [...] Preserve correct quota-aware runtime selection. An exhausted runtime, such as K3 when its
-  quota is unavailable, must be represented accurately rather than silently selected as
-  available."
-- **Rust-first** (owner, 2026-11-28): Rust is the primary implementation of Mentis; the core must
-  start and run with no Python installed. The sequence is
-  `C:\Work\evidence\rust-first-2026-11-28\MIGRATION-PLAN.md` (M0-M7).
-- **Python boundary** (owner, 2026-11-29): Rust-first means the core runs without Python, not an
-  all-Rust codebase. Never trade away functionality, parsing quality, retrieval accuracy or mature
-  libraries to remove Python. Specialized capabilities that benefit from Python's ecosystem
-  (Sources, document extraction, scientific processing, ML, local AI, future renderers) stay
-  available through isolated, replaceable capability interfaces that declare their dependencies,
-  licensing and installation needs and degrade clearly when absent. Agents remain free to use
-  Python in their work.
-- **Self-contained installation** (owner, 2026-11-28, standing product requirement): Mentis
-  installs and runs without the user installing Python, Rust, Node.js, Git or other development
-  tooling. One core application serves standalone desktop, portable, dedicated-server and
-  container deployments on Windows, Linux and macOS. External agent runtimes are optional
-  capabilities, never prerequisites. Application binaries, configuration and Brain data stay
-  separate.
 - **"Deploy to DAY-TO-DAY" is the whole release lifecycle** (owner, 2026-11-19, standing;
   recorded in the Brain as `ent-5507d6494063`, not yet established): not complete, and never
   reported as done, until all eight hold — changes committed; integrated into main of each
