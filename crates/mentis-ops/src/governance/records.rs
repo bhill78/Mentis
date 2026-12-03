@@ -600,6 +600,8 @@ impl<'a> Records<'a> {
                     return Err(python_says("a Conversation this can't read"));
                 }
                 let body = loads(&one.reading.body_json).unwrap_or(Py::None);
+                // A permanently deleted Conversation is named as every Python reader is handed it.
+                let body = crate::erased_shape(Some("conversation"), &one.reading.body_json, body);
                 if body.truthy() && !body.is_dict() {
                     return Err(python_says("a body that is not an object"));
                 }
