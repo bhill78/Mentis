@@ -425,6 +425,34 @@ async fn fluid_command(
             );
         }
     }
+    let mut cmd = cmd;
+    if let crate::fluid_commands::Command::ConversationState(
+        cid,
+        crate::conversation_commands::Change::Trash,
+        here,
+    ) = &mut cmd
+    {
+        // What only this door observes of the work there (`in_flight`, `dispatching_now`):
+        // the runs MARS holds there, as the Conversation's row counts them, and the requests
+        // being handed to dispatch now.
+        let context = shared.context.clone();
+        let asked = cid.clone();
+        let row = tokio::task::spawn_blocking(move || {
+            crate::handlers::conversation_projection(&context, &asked)
+        })
+        .await
+        .ok()
+        .flatten();
+        here.running = row
+            .as_ref()
+            .and_then(|row| row.get("working"))
+            .and_then(|working| match working {
+                Py::Int(n) => n.parse::<u64>().ok(),
+                _ => None,
+            })
+            .unwrap_or(0);
+        here.dispatching = super::dispatch::dispatching_now().into_iter().collect();
+    }
     let ended = record_fluid_command(cmd, body, writer, shared, client_closes).await;
     if !matches!(ended, Ended::NotOwned) {
         buffer.drain(..length);

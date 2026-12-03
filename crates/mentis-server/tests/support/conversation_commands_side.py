@@ -19,6 +19,7 @@ import sys
 from types import SimpleNamespace
 
 import mentis.conversation as conversation_module
+import mentis.operational.detached as detached_module
 from mentis import web
 from mentis.api import conversations, open_corpus
 from mentis.conversation.erasure import ConversationNotWritable
@@ -27,6 +28,15 @@ from mentis.spine import seam
 
 
 def seed(root):
+    # A pinned clock a little before the steps' (`T0` in the test), so a detached operation armed
+    # here is still before its deadline when a step asks.
+    clock = [1_900_000_000.0]
+
+    def tick():
+        clock[0] += 0.01
+        return clock[0]
+
+    seam._now = tick
     corpus = open_corpus(root)
     cv = conversations(corpus)
     owner = cv.create_participant("@brian", about="the owner")
@@ -40,9 +50,7 @@ def seed(root):
     cv.change_conversation_state(binned, "trash", by=owner)
     old = cv.open_conversation("Old name", attributed_to=owner)
     version = cv.rename_conversation(old, "New name", by=owner)["version"]
-    busy = cv.open_conversation("Busy", attributed_to=owner)
-    cv.record_act(actor=owner, act="expectation-recorded", conversation=busy,
-                  detail={"expected_of": coach})
+    busy = _busy(cv, owner, coach)
     renamed = cv.create_participant("@Grace")
     cv.rename_participant(renamed, "@Hopper", by=owner)
     later = [x["link"]["from"] for x in corpus.links(
@@ -51,6 +59,100 @@ def seed(root):
     print(json.dumps({"owner": owner, "coach": coach, "c1": c1, "c2": c2,
                       "archived": archived, "binned": binned, "old": old,
                       "version": version, "busy": busy, "grace_later": later}))
+
+
+def _busy(cv, owner, coach):
+    """One Conversation per way work can be in flight (`Conversations._flight`), and some whose
+    work is settled: name -> Conversation."""
+    from mentis.conversation import text
+    out = {}
+
+    def conv(name):
+        c = cv.open_conversation(f"Busy {name}", attributed_to=owner)
+        for p in (owner, coach):
+            cv.join(p, c, attributed_to=owner)
+        out[name] = c
+        return c
+
+    def ask(c, of=coach, by=owner, kind="result", caused_by=None, said_by=None, detail=None):
+        t = cv.say(c, said_by or by, [text("please")], addressed_to=[of])
+        return t, cv.expect(t, of=of, kind=kind, by=by, caused_by=caused_by, detail=detail)
+
+    def start(c, exp, who=coach, exe=None):
+        return cv.record_act(actor=who, act="execution-started", conversation=c,
+                             execution=exe or f"E-{exp}", runtime="claude", caused_by=exp)
+
+    def end(c, run, exp, who=coach, act="result-returned", exe=None):
+        return cv.record_act(actor=who, act=act, conversation=c, execution=exe or f"E-{exp}",
+                             runtime="claude", caused_by=run,
+                             detail={"terminal": "reported_done"})
+
+    # R2: a run started, no end.
+    c = conv("running")
+    _, e = ask(c)
+    start(c, e)
+    # settled: a run started and ended, answered.
+    c = conv("settled")
+    t, e = ask(c)
+    end(c, start(c, e), e)
+    cv.say(c, coach, [text("done")], replies_to=t)
+    # an ended run, nothing answered: nothing in flight either.
+    c = conv("ended")
+    _, e = ask(c)
+    end(c, start(c, e), e, act="delivery-failed")
+    # W1: the owner carries it, unanswered; and answered.
+    c = conv("owner")
+    ask(c, of=owner, by=coach, said_by=coach)
+    c = conv("owner_answered")
+    t, e = ask(c, of=owner, by=coach, said_by=coach)
+    cv.say(c, owner, [text("here you are")], replies_to=t)
+    # R4: a delegated child not started; given up by recovery; recovered.
+    for name, mark in (("delegated", None), ("not_recovered", "delegation-not-recovered"),
+                       ("recovered", "delegation-recovered")):
+        c = conv(name)
+        t, parent = ask(c)
+        end(c, start(c, parent), parent)
+        ct, child = ask(c, of=owner, by=coach, said_by=coach, caused_by=parent,
+                        detail={"returns_to": coach})
+        cv.record_act(actor=coach, act="work-delegated", conversation=c, turn=ct,
+                      caused_by=parent, about=[child], detail={"participant": owner})
+        if mark:
+            cv.record_act(actor=owner, act=mark, conversation=c, caused_by=child,
+                          about=[child], detail={"reason": "too old"})
+    # P1: a decision asked of somebody other than the owner, under ended work; and of the owner.
+    for name, of in (("decision", coach), ("decision_owner", owner)):
+        c = conv(name)
+        _, parent = ask(c)
+        end(c, start(c, parent), parent)
+        ask(c, of=of, by=coach, said_by=coach, kind="decision", caused_by=parent)
+    # R5: resumed after its run ended, no run since.
+    c = conv("resumed")
+    _, e = ask(c)
+    end(c, start(c, e), e)
+    cv.record_act(actor=owner, act="work-resumed", conversation=c, caused_by=e)
+    # R3: a continuation recorded by the same requester, not started.
+    c = conv("continued")
+    _, parent = ask(c)
+    end(c, start(c, parent), parent)
+    _, cont = ask(c, caused_by=parent)
+    cv.grant_authority(cont, ["open_topic"], by=owner, source="continued",
+                       because="go on", origin=parent)
+    # P2: a detached operation armed under the work, no report.
+    c = conv("detached")
+    _, e = ask(c)
+    run = start(c, e)
+    end(c, run, e)
+    cv.record_act(actor=coach, act="detached-armed", conversation=c, caused_by=e,
+                  detail={"what": "a long build", "pid": 4242})
+    # several at once: a running run, an owner question and a pending decision.
+    c = conv("several")
+    _, e = ask(c)
+    start(c, e)
+    ask(c, of=owner, by=coach, said_by=coach)
+    _, p2 = ask(c)
+    end(c, start(c, p2), p2)
+    ask(c, of=coach, by=coach, said_by=coach, kind="decision", caused_by=p2)
+    return out
 
 
 def _fluid(st, path, body):
@@ -75,6 +177,7 @@ def run(root, steps_file):
         ids = list(s["ids"])
         seam._new_id = lambda prefix, ids=ids: ids.pop(0)
         seam._now = lambda at=s["at"]: at
+        detached_module.time = SimpleNamespace(time=lambda at=s["at"]: at)
         conversation_module.provisional_name = lambda at=None, now=s["at"]: (
             "Unnamed " + _dt.datetime.fromtimestamp(now, _dt.timezone.utc)
             .strftime("%Y-%m-%dT%H:%M:%SZ"))
