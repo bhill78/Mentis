@@ -1125,6 +1125,18 @@ fn establish_replacement(
             ])));
         }
     }
+    let predecessor_refs: Vec<Option<&str>> = predecessors
+        .iter()
+        .map(|predecessor| Some(predecessor.as_str()))
+        .collect();
+    if let Some(mut refusal) = versions::inert_refusal(rec, &predecessor_refs)? {
+        refusal.set("act", Py::str(asked.act.word()));
+        refusal.set(
+            "predecessors",
+            Py::List(predecessors.iter().map(Py::str).collect()),
+        );
+        return Ok(refused(refusal));
+    }
     let placed_at = {
         let mut out = Vec::new();
         for predecessor in &predecessors {
@@ -1587,30 +1599,24 @@ fn job(
             asked.act,
         )));
     }
-    if asked.act.confers() && brain_owner.as_ref().is_some_and(|owner| owner != &actor) {
-        let owner = brain_owner.unwrap();
-        return Ok(refused(dict([
-            (
-                "error",
-                Py::str(format!(
-                    "only the owner may {}: it confers standing, and this act names {}, who is not the owner. Ask for adoption instead (request-adoption)",
-                    asked.act.word().replace('-', " "),
-                    repr(&actor)?,
-                )),
-            ),
-            ("entry", Py::str(&asked.entry)),
-            ("act", Py::str(asked.act.word())),
-            ("attributed_to", Py::str(&actor)),
-            ("owner", Py::str(owner)),
-        ])));
+    let also = match asked.body.get("also_replaces") {
+        None | Some(Py::None) => Vec::new(),
+        Some(Py::Str(id)) => vec![id.as_str()],
+        Some(Py::List(ids)) => ids.iter().filter_map(Py::as_str).collect(),
+        _ => return fwd("an also_replaces shape Python diagnoses"),
+    };
+    let mut guarded = vec![
+        Some(asked.entry.as_str()),
+        asked.body.get("replacement").and_then(Py::as_str),
+    ];
+    guarded.extend(also.iter().copied().map(Some));
+    if let Some(mut refusal) = versions::inert_refusal(rec, &guarded)? {
+        refusal.set("act", Py::str(asked.act.word()));
+        return Ok(refused(refusal));
     }
-    if let Some(mut refusal) = versions::inert_refusal(
-        rec,
-        &[
-            Some(&asked.entry),
-            asked.body.get("replacement").and_then(Py::as_str),
-        ],
-    )? {
+    if matches!(asked.act, Act::Supersede | Act::EstablishReplacement)
+        && let Some(mut refusal) = versions::conversation_line_refusal(rec, &guarded)?
+    {
         refusal.set("act", Py::str(asked.act.word()));
         return Ok(refused(refusal));
     }
@@ -1641,6 +1647,23 @@ fn job(
             Err(refusal) => return Ok(refused(refusal)),
         },
     };
+    if asked.act.confers() && brain_owner.as_ref().is_some_and(|owner| owner != &actor) {
+        let owner = brain_owner.unwrap();
+        return Ok(refused(dict([
+            (
+                "error",
+                Py::str(format!(
+                    "only the owner may {}: it confers standing, and this act names {}, who is not the owner. Ask for adoption instead (request-adoption)",
+                    asked.act.word().replace('-', " "),
+                    repr(&actor)?,
+                )),
+            ),
+            ("entry", Py::str(&asked.entry)),
+            ("act", Py::str(asked.act.word())),
+            ("attributed_to", Py::str(&actor)),
+            ("owner", Py::str(owner)),
+        ])));
+    }
     let mut world = World { now, root, new_id };
     match asked.act {
         Act::Adopt => adopt(rec, &mut world, asked, &actor, &because),
