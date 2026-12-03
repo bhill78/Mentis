@@ -34,6 +34,10 @@ def seed(root):
         cv.join(participant, shown, attributed_to=owner)
     post = cv.say(home, agent, [text(FORM)], addressed_to=[owner])
     cv.link_into(post, shown, by=owner)
+    deleted_post = cv.say(home, agent, [text(FORM)], addressed_to=[owner])
+    deleted_set = responses.open_set(
+        cv, deleted_post, block="plan", by=owner, op="seed-deleted-set")["set"]
+    versions.delete(cv, deleted_post, by=agent)
 
     main = responses.open_set(cv, post, block="plan", by=owner, op="seed-main")["set"]
     move = responses.open_set(cv, post, block="plan", mode="each", by=owner,
@@ -64,6 +68,7 @@ def seed(root):
     corpus.close()
     print(json.dumps({"owner": owner, "agent": agent, "home": home, "shown": shown,
                       "post": post, "main": main, "move": move, "old": old,
+                      "deleted_set": deleted_set,
                       "words": words, "interpretation": interp,
                       "change_set": change_set, "change_words": change_words,
                       "change_interpretation": change_interp,

@@ -163,6 +163,7 @@ fn owner_form_writes_match_python() {
     let interp = s("interpretation");
     let change_interp = s("change_interpretation");
     let decline_interp = s("decline_interpretation");
+    let deleted_set = s("deleted_set");
     let answer_id = ids(3)[0].as_str().unwrap().to_owned();
     let steps=vec![
         json!({"path":"/fluid/api/response-sets","body":{"block":"plan","op":"bad-open"}}),
@@ -181,6 +182,7 @@ fn owner_form_writes_match_python() {
         json!({"path":format!("/fluid/api/interpretations/{change_interp}/change"),"body":{"value":"maybe","op":"change"}}),
         json!({"path":format!("/fluid/api/interpretations/{decline_interp}/decline"),"body":{"reason":"not what I meant","op":"decline"}}),
         json!({"path":format!("/fluid/api/interpretations/{decline_interp}/decline"),"body":{"reason":"not what I meant","op":"decline"}}),
+        json!({"path":format!("/fluid/api/response-sets/{deleted_set}/answers"),"body":{"field":"choice","value":"never rematerialise","op":"deleted-answer"}}),
         json!({"path":format!("/fluid/api/response-sets/{main}/send-back"),"body":{"op":"send-back"}}),
     ].into_iter().enumerate().map(|(n,mut step)| { step["at"]=json!(T0+n as f64); step["ids"]=Value::Array(ids(n)); step }).collect::<Vec<_>>();
     let theirs = dir.join("python");
