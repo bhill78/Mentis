@@ -314,7 +314,7 @@ async fn needs_you_decisions_python_free_fresh_brain_e2e() {
             drain_limit: Duration::from_secs(2),
             mars: Vec::new(),
             lanes: None,
-            public_origin: None,
+            public_origin: Some("https://npactivity.test".into()),
         },
         reader,
     )
@@ -886,7 +886,7 @@ async fn run_feed_python_free_fresh_brain_e2e() {
                     .into_owned(),
             ],
             lanes: None,
-            public_origin: None,
+            public_origin: Some("https://npactivity.test".into()),
         },
         reader,
     )

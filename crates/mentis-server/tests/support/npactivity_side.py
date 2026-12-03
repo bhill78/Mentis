@@ -18,7 +18,7 @@ import sys
 import types
 import urllib.parse
 
-from mentis.api import open_corpus
+from mentis.api import create_corpus, open_corpus
 from mentis.conversation import Conversations, text
 from mentis.conversation import erasure as _erasure
 from mentis.core.run_feed import RunFeed
@@ -114,7 +114,7 @@ def fluid_get(root: str, target: str, live_json: str | None = None) -> dict:
 
 
 def seed_decisions(root: str) -> dict:
-    corpus = open_corpus(root)
+    corpus = create_corpus(root)
     cv = Conversations(corpus)
     owner = cv.create_participant("@brian", about="the owner")
     coach = cv.create_participant("@Coach")
@@ -276,7 +276,7 @@ def add_unrelated(root: str, count: int) -> dict:
 
 
 def seed_runs(root: str) -> dict:
-    corpus = open_corpus(root)
+    corpus = create_corpus(root)
     cv = Conversations(corpus)
     owner = cv.create_participant("@brian", about="the owner")
     coach = cv.create_participant("@Coach")
@@ -455,7 +455,7 @@ def seed_runs(root: str) -> dict:
 
 
 def seed_work(root: str) -> dict:
-    corpus = open_corpus(root)
+    corpus = create_corpus(root)
     cv = Conversations(corpus)
     owner = cv.create_participant("@brian", about="the owner")
     coach = cv.create_participant("@Coach")
@@ -577,7 +577,7 @@ def seed_work(root: str) -> dict:
 
 
 def seed_about(root: str) -> dict:
-    corpus = open_corpus(root)
+    corpus = create_corpus(root)
     cv = Conversations(corpus)
     owner = cv.create_participant("@brian", about="the owner")
     coach = cv.create_participant("@Coach")
