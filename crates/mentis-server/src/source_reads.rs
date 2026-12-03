@@ -41,6 +41,7 @@ mod overview;
 mod owner;
 mod provenance;
 mod read;
+mod rendered;
 mod search;
 
 pub use overview::{DESCRIPTORS, Live, collection_list, collection_row, run_said};

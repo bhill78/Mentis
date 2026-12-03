@@ -2706,7 +2706,7 @@ pub(crate) fn acquired_reach(rec: &mut Rec<'_, '_>, r: &str) -> R<Option<Result<
     ]))))
 }
 
-fn head_of(path: &Path) -> Option<Vec<u8>> {
+pub(crate) fn head_of(path: &Path) -> Option<Vec<u8>> {
     let mut head = Vec::new();
     std::fs::File::open(path)
         .ok()?

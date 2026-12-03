@@ -76,13 +76,7 @@ fn page(
         return Ok(Stored::null());
     }
     // `not (o.get("encoding") or {}).get("text")`.
-    let encoding = loaded(observed.get("encoding"))?;
-    let text = match &encoding {
-        Py::Dict(_) => encoding.get("text").is_some_and(Py::truthy),
-        other if !other.truthy() => false,
-        _ => return Err(Forward::Case),
-    };
-    if !text {
+    if !rendered::is_text(observed)? {
         return Ok(Stored::null());
     }
     let asked = read::Asked {

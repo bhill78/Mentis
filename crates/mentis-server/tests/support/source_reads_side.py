@@ -867,6 +867,17 @@ def owner_wire(brain):
     ask("compare", "/api/sources/compare", enc({"a": some, "b": "adm-nope"}))
     ask("compare", "/api/sources/compare", enc({"a": "ent-nope", "b": some}))
     ask("compare", "/api/sources/compare", enc({"a": some, "b": pdf}))
+    # `/rendered`: every observation, historical included, of every kind; a missing reference.
+    for connector, col in [("filesystem", "col-docs"), ("filesystem", "col-links"),
+                           ("filesystem", "col-pages"), ("filesystem", "col-words"),
+                           ("git", "col-git"), ("rss-atom", "col-feed"),
+                           ("filesystem", "col-pdf"), ("no-such-connector", "col-odd"),
+                           ("sqlite", "col-db")]:
+        for e in corpus.admissions_from(source_id(connector, col)):
+            ask("rendered", "/api/sources/rendered", enc({"ref": e["id"]}))
+    ask("rendered", "/api/sources/rendered")
+    ask("rendered", "/api/sources/rendered", enc({"ref": "adm-nope"}))
+    ask("rendered", "/api/sources/rendered", enc({"ref": "ent-nope"}))
 
     for query in [enc({"q": "needle"}), enc({"q": "needle", "limit": 2}),
                   enc({"q": "needle", "limit": 2, "offset": 3}), enc({"q": "needle", "offset": -2}),

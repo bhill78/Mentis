@@ -334,6 +334,17 @@ async fn a_brain_made_without_python_reads_a_folder_it_acquired() {
     );
     let missing = get(address, &format!("/api/sources/compare?a={reference}")).await;
     assert_eq!(missing["error"], "None is not an Admission in this corpus", "{missing}");
+    // The Object page's Rendered view of either version, from the held bytes.
+    let drawn = get(address, &format!("/api/sources/rendered?ref={reference}")).await;
+    assert_eq!(drawn["text"], "The orchard plan.\nPrune in March.\n", "{drawn}");
+    assert_eq!(drawn["key"], "plan.md");
+    assert_eq!(drawn["truncated"], false);
+    assert_eq!(drawn["embeds"], json!([]));
+    assert!(drawn["cite"].as_str().unwrap().ends_with("[0:34]"), "{drawn}");
+    let drawn = get(address, &format!("/api/sources/rendered?ref={newer}")).await;
+    assert_eq!(drawn["text"], "The orchard plan.\nPrune in April.\n", "{drawn}");
+    let nothing = get(address, "/api/sources/rendered").await;
+    assert_eq!(nothing["error"], "'' is not an Admission in this corpus", "{nothing}");
 
     // A phrase inside the acquired text.
     let found = get(address, "/api/sources/search?q=prune").await;

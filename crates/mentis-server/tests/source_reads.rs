@@ -437,6 +437,7 @@ fn owner_routes_are_python_s_bytes(world: &World, reader: &dyn RecordReader) {
             "search" => OwnerRead::Search,
             "provenance" => OwnerRead::Provenance,
             "compare" => OwnerRead::Compare,
+            "rendered" => OwnerRead::Rendered,
             other => panic!("no route {other}"),
         };
         let one = |key: &str| query.get(key).and_then(Value::as_str).map(str::to_owned);
@@ -528,6 +529,15 @@ fn owner_routes_are_python_s_bytes(world: &World, reader: &dyn RecordReader) {
         "\"differences\": {\"digest\": {\"a\": ",
         "\"pages\": {\"a\": {",
         "\"pages\": {\"a\": null, \"b\": null}",
+        // `/rendered`.
+        "is not text; there is nothing to render",
+        "\"embeds\": [{\"syntax\": \"inline\", \"authored\": \"img/pin.png\"",
+        "\"target\": \"acquired\", \"target_ref\": \"adm-",
+        "\"state\": \"held\", \"view\": \"image\"}",
+        "\"view\": \"pdf\"}",
+        "\"view\": \"other\"}",
+        "\"target\": \"not acquired \\u00b7 not observed\"",
+        "embeds are resolved from the record, never fetched",
     ] {
         assert!(all.contains(needle), "no compared owner answer holds {needle}");
     }
