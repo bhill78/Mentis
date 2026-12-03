@@ -312,7 +312,8 @@ def _history(corpus, cv, owner):
 def _state(brain):
     corpus, cv = python_side._open(brain)
     surface = worker.Surface(brain, corpus=corpus)
-    return types.SimpleNamespace(corpus=corpus, cv=cv, brain=surface.brain, agents=None)
+    return types.SimpleNamespace(corpus=corpus, cv=cv, brain=surface.brain, agents=None,
+                                 path=brain)
 
 
 def _api(st, path, query):

@@ -264,7 +264,7 @@ pub(crate) fn provenance(rec: &mut Records<'_>, id: Option<&str>) -> Result<Py, 
     };
     let made_by = match id {
         Some(id) => rec.to_by("produced", id)?,
-        None => Vec::new(),
+        None => rec.of_relation("produced")?,
     };
     if made_by.is_empty() {
         return Ok(dict([
@@ -394,11 +394,12 @@ fn unreadable(id: &str) -> Py {
 }
 
 fn neighborhood(rec: &mut Records<'_>, id: Option<&str>, limit: i128) -> Result<Py, OpError> {
+    let shown_id = id.map_or(Py::None, Py::str);
     let id = id.unwrap_or_default();
     let focus = describe(rec, id)?;
     if focus == Py::None {
         return Ok(dict([
-            ("entry", Py::str(id)),
+            ("entry", shown_id),
             ("focus", Py::None),
             ("semantic", Py::List(Vec::new())),
             ("produced_by", Py::List(Vec::new())),
@@ -448,8 +449,8 @@ fn neighborhood(rec: &mut Records<'_>, id: Option<&str>, limit: i128) -> Result<
                 .map(str::to_owned)
         })
         .collect();
-    wanted.sort();
-    wanted.dedup();
+    let mut seen = std::collections::HashSet::new();
+    wanted.retain(|id| seen.insert(id.clone()));
     let mut neighbours = Vec::new();
     for other in wanted {
         let seen = describe(rec, &other)?;
@@ -495,11 +496,12 @@ fn with_distance(value: Py, distance: usize) -> Py {
 
 fn closure(rec: &mut Records<'_>, id: Option<&str>, cap: i128) -> Result<Py, OpError> {
     use std::collections::HashSet;
+    let shown_id = id.map_or(Py::None, Py::str);
     let id = id.unwrap_or_default();
     let focus = describe(rec, id)?;
     if focus == Py::None {
         return Ok(dict([
-            ("entry", Py::str(id)),
+            ("entry", shown_id),
             ("focus", Py::None),
             ("nodes", Py::Dict(Vec::new())),
             ("edges", Py::List(Vec::new())),
@@ -783,9 +785,9 @@ fn operational(scope: &mut dyn ReadScope, args: &OperationalArgs) -> Result<Py, 
         };
         acts.push(dict([
             ("id", Py::opt_str(text(row, 0)?.as_deref())),
-            ("act", Py::opt_str(text(row, 1)?.as_deref())),
             ("at", number(row, 2)?),
             ("actor", Py::opt_str(text(row, 3)?.as_deref())),
+            ("act", Py::opt_str(text(row, 1)?.as_deref())),
             ("conversation", Py::opt_str(text(row, 4)?.as_deref())),
             ("turn", Py::opt_str(text(row, 5)?.as_deref())),
             ("execution", Py::opt_str(text(row, 6)?.as_deref())),
