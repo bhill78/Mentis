@@ -32,6 +32,16 @@ pub enum OwnerRead<'a> {
     Search,
     /// `/provenance`
     Provenance,
+    /// `/compare`
+    Compare,
+    /// `/rendered`
+    Rendered,
+    /// `/record`
+    Record,
+    /// `/folders`
+    Folders,
+    /// `/cite`
+    Cite,
 }
 
 /// Why an argument stopped the request.
@@ -85,6 +95,11 @@ pub fn owner(
         || reading_as(ReadClass::Foreground, || asked(read, one, record, window.root())),
         |answered| matches!(answered, Err(Forward::Pressure)),
     );
+    spoken_to_owner(answered)
+}
+
+/// An owner read's outcome as the route says it: a refusal in `_refusal`'s shape.
+pub(super) fn spoken_to_owner(answered: Answered) -> Read {
     match answered {
         Ok(body) => Read::Body(body),
         Err(Forward::Refused(why)) => match owner_refusal(&why) {
@@ -214,5 +229,17 @@ fn asked(
                 Err(why) => refused(&why),
             },
         },
+        OwnerRead::Compare => {
+            compare::compare(record, root, one("a").as_deref(), one("b").as_deref())
+        }
+        OwnerRead::Rendered => rendered::rendered(record, root, &one("ref").unwrap_or_default()),
+        OwnerRead::Record => {
+            structured::record_view(record, root, &one("ref").unwrap_or_default())
+        }
+        OwnerRead::Folders => folders::folders(root, one("path").as_deref()),
+        OwnerRead::Cite => {
+            let quote = one("quote").filter(|quote| !quote.is_empty());
+            cite::verify(record, root, &one("cite").unwrap_or_default(), quote.as_deref())
+        }
     }
 }

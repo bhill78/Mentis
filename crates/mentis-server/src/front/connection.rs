@@ -687,9 +687,12 @@ async fn request(
                 | "source-sweep"
                 | "source-revise-sweep"
                 | "source-run"
+                | "source-list"
+                | "source-collection"
                 | "source-run-cancel"
                 | "source-bind"
                 | "source-unbind"
+                | "source-declare"
         )
         && let Some(route) = handlers::find(handler)
     {
@@ -704,6 +707,8 @@ async fn request(
         }
         let ended = if method == "GET" && handler == "source-run" {
             source::get_run(shared, &path, client_closes)
+        } else if method == "GET" && matches!(handler, "source-list" | "source-collection") {
+            source::get_overview(shared, &path, client_closes).await
         } else if method == "POST"
             && matches!(
                 handler,
@@ -713,6 +718,7 @@ async fn request(
                     | "source-run-cancel"
                     | "source-bind"
                     | "source-unbind"
+                    | "source-declare"
             )
         {
             if !shared.owner_write.admits_write(&head) {

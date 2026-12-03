@@ -14,6 +14,7 @@ forwarded. Cases in `forward` are ones the door has to hand on whatever Python m
 
 import hashlib
 import json
+import os
 import pathlib
 import sqlite3
 import sys
@@ -189,6 +190,16 @@ def _more_for_links_and_reads(corpus, cv, owner, present, sweep):
         present("people/k-1", b'{"a":1}\n', relations=[
             link("people/k-2"), link("people_secret/k-1"), link("orders/k-1")]),
     ], scope={"include": ["people*"], "exclude": ["people_secret"]})
+    # A second capture with its schema: typed fields Python's `json` says again, a record past
+    # the field-view page, and bytes that aren't text (the structured record view, `/record`).
+    sweep("col-db", "sqlite", [
+        present("people/@schema", b'{"columns":[{"name":"a","type":"REAL"}]}'),
+        present("people/k-3", '{"a":1e5,"b":"café","c":[1.50,null,true],"a":2}'.encode()),
+        present("people/k-big", ('{"a":"' + "x" * 70000 + '"}').encode()),
+        present("people/k-raw", b"\x00\x01", payload_type="application/octet-stream",
+                text=False),
+        present("people/k-bad", b"{not json"),
+    ], scope={"include": ["people*"], "exclude": ["people_secret"]})
 
     # A connector the registry doesn't offer, with a link.
     _declare(cv, owner, "col-slack", "Chat", "slack", ["a"], [])
@@ -278,6 +289,42 @@ def _more_for_links_and_reads(corpus, cv, owner, present, sweep):
     keep(pdfs["old.pdf"], OLD_ID, "ok", ["An older reading.\n"])
     # A stored key of a source no extractor is configured for.
     keep(b"see [index](index.md)\n", OLD_ID, "failed: not a paper", [""])
+
+    _for_overview(corpus, cv, owner, present, sweep)
+
+
+def _for_overview(corpus, cv, owner, present, sweep):
+    """What the owner's overview rows read besides the record: the two web kinds' constant
+    binding, and this machine's binding file -- a bound folder, a repository bound by address and
+    one by folder, a bound database; everything else unbound. And a relational source whose
+    objects say what they are (`kinds`), one of them embedding another."""
+    from mentis.sources import bindings
+    _declare(cv, owner, "col-rows", "Rows", "sqlite", ["*"], [])
+    sweep("col-rows", "sqlite", [
+        present("people/1", b"ada\n", native={"kind": "row", "label": "people #1"}),
+        present("people/2", b"bob\n", native={"kind": "row"}, relations=[
+            {"rel": "embeds", "syntax": "inline", "authored": "people/1",
+             "resolution": "in-collection", "resolved": "people/1"}]),
+        present("people", b"CREATE TABLE people (name)\n", native={"kind": "schema"}),
+        present("settings", b"k=v\n", native={"kind": 7}),
+        present("plain", b"no kind\n", native={}),
+    ])
+    _declare(cv, owner, "col-web", "Pages online", "web", ["*"], [],
+             options={"urls": ["https://example.com/a"]})
+    _declare(cv, owner, "col-search", "News", "web-search", ["*"], [],
+             options={"queries": ["mentis"], "provider": "google-news"})
+    bound = {
+        "col-docs": {"root": "/nowhere/docs", "binding": "bnd-000000000001",
+                     "bound_at": 1700000001.25},
+        "col-repo": {"root": "/nowhere/cache", "binding": "bnd-000000000002",
+                     "bound_at": 1700000002.5, "remote": "https://example.org/repo.git"},
+        "col-git": {"root": "/nowhere/git", "binding": "bnd-000000000003",
+                    "bound_at": 1700000003, "remote": None},
+        "col-db": {"root": "/nowhere/db.sqlite", "binding": "bnd-000000000004",
+                   "bound_at": 1700000004.125},
+    }
+    with open(bindings.store_path(corpus), "w", encoding="utf-8") as fh:
+        json.dump({corpus.corpus_id: bound}, fh)
 
 
 OLD_ID = "pdf-text@0+0123456789ab"
@@ -720,7 +767,7 @@ def owner_wire(brain):
     from mentis.web import sources as web_sources
     corpus, cv = python_side._open(brain)
     search._AUTH_KEY = bytes(range(32))
-    st = types.SimpleNamespace(corpus=corpus)
+    st = types.SimpleNamespace(corpus=corpus, answers_at="http://127.0.0.1:8765")
 
     def of(connector, col, key):
         return latest(corpus, source_id(connector, col))[key]["id"]
@@ -740,6 +787,12 @@ def owner_wire(brain):
         return json.loads(case["body"]) if "body" in case else {}
 
     enc = urllib.parse.urlencode
+    # The overview: the whole list, then each collection's row by id, by name, and refused.
+    ask("list", "/api/sources")
+    from mentis.sources import declarations
+    for col in [d["collection"] for d in declarations(corpus)] + [
+            "Docs", "Twin", "col-empty", "nope", "pick", "Ä words", "col-undeclared"]:
+        ask("row", f"/api/sources/{col}")
     for col in ["col-docs", "Docs", "col-feed", "col-repo", "col-empty", "col-odd", "Twin",
                 "nope", "col-links", "col-git", "col-db"]:
         ask("objects", f"/api/sources/{col}/objects")
@@ -801,6 +854,128 @@ def owner_wire(brain):
     ask("provenance", "/api/sources/provenance")
     ask("provenance", "/api/sources/provenance", enc({"ref": "adm-nope"}))
     ask("provenance", "/api/sources/provenance", enc({"ref": "ent-nope"}))
+    # `/compare`: one object's versions both ways and with itself, two objects, a missing side.
+    from mentis.sources.reading import observation
+    for connector, col in [("filesystem", "col-docs"), ("filesystem", "col-links"),
+                           ("filesystem", "col-pages"), ("git", "col-git"),
+                           ("rss-atom", "col-feed"), ("filesystem", "col-pdf"),
+                           ("no-such-connector", "col-odd")]:
+        versions = {}
+        for e in corpus.admissions_from(source_id(connector, col)):
+            versions.setdefault(observation(e).get("object"), []).append(e["id"])
+        for key, ids in sorted(versions.items(), key=lambda kv: str(kv[0])):
+            for a, b in zip(ids, ids[1:]):
+                ask("compare", "/api/sources/compare", enc({"a": a, "b": b}))
+                ask("compare", "/api/sources/compare", enc({"a": b, "b": a}))
+            ask("compare", "/api/sources/compare", enc({"a": ids[0], "b": ids[0]}))
+        firsts = [ids[0] for _, ids in sorted(versions.items(), key=lambda kv: str(kv[0]))]
+        if len(firsts) > 1:
+            ask("compare", "/api/sources/compare", enc({"a": firsts[0], "b": firsts[1]}))
+    some = of("filesystem", "col-docs", "notes/a.md")
+    ask("compare", "/api/sources/compare")
+    ask("compare", "/api/sources/compare", enc({"a": some}))
+    ask("compare", "/api/sources/compare", enc({"b": some}))
+    ask("compare", "/api/sources/compare", enc({"a": some, "b": "adm-nope"}))
+    ask("compare", "/api/sources/compare", enc({"a": "ent-nope", "b": some}))
+    ask("compare", "/api/sources/compare", enc({"a": some, "b": pdf}))
+    # `/rendered`: every observation, historical included, of every kind; a missing reference.
+    for connector, col in [("filesystem", "col-docs"), ("filesystem", "col-links"),
+                           ("filesystem", "col-pages"), ("filesystem", "col-words"),
+                           ("git", "col-git"), ("rss-atom", "col-feed"),
+                           ("filesystem", "col-pdf"), ("no-such-connector", "col-odd"),
+                           ("sqlite", "col-db")]:
+        for e in corpus.admissions_from(source_id(connector, col)):
+            ask("rendered", "/api/sources/rendered", enc({"ref": e["id"]}))
+    ask("rendered", "/api/sources/rendered")
+    ask("rendered", "/api/sources/rendered", enc({"ref": "adm-nope"}))
+    ask("rendered", "/api/sources/rendered", enc({"ref": "ent-nope"}))
+    # `/record`: every observation of the database (both captures), and others refused.
+    for e in corpus.admissions_from(source_id("sqlite", "col-db")):
+        ask("record", "/api/sources/record", enc({"ref": e["id"]}))
+    ask("record", "/api/sources/record", enc({"ref": some}))
+    ask("record", "/api/sources/record")
+    ask("record", "/api/sources/record", enc({"ref": "adm-nope"}))
+    # `/cite` (`verify(make=False)`): citations the reads wrote, then each way one stops holding.
+    # A missing key of the registered identity is left out: Python would start making it.
+    from mentis.sources import reading as R
+    config.load()
+    xid = X.current("pdf-text").id
+    two = of("filesystem", "col-pdf", "two.pdf")
+    old = of("filesystem", "col-pdf", "old.pdf")
+    note = of("filesystem", "col-docs", "notes/a.md")
+    def own(col, key):
+        """A direct citation of an object by its own recorded digest, whatever its bytes are."""
+        e = latest(corpus, source_id("filesystem", col))[key]
+        d = held.digest_of(e["body"].get("locator")) or "0" * 64
+        return f"{e['id']}@{d[:12]}[0:1]"
+
+    cites = []
+    for offset, length in ((0, 4), (3, 20), (18, 4), (0, 100)):
+        cites.append(R.read(corpus, ref=two, extraction=xid, offset=offset,
+                            length=length)["cite"])
+    cites.append(R.read(corpus, ref=old, extraction=OLD_ID)["cite"])
+    direct = R.read(corpus, ref=note)["cite"]
+    cites.append(direct)
+    whole = cites[3]
+    stem, _, tail = whole.partition("[")
+    span_part, _, location = tail.partition("]")
+    cites += [
+        stem[:-12] + "0" * 12 + "[" + span_part + "]" + location,      # another representation
+        stem + "[0:9999]" + location,                                    # past the text
+        stem + "[0:3]" + location,                                       # the map says elsewhere
+        stem + "[0:3]{pdf-page/1:p9:0-3}",
+        stem.replace(two, old) + "[0:3]" + location,                     # another source's digest
+        stem.replace(xid, OLD_ID) + "[0:3]" + location,                  # not stored, unregistered
+        stem.replace(xid, "other@1+0123456789ab") + "[0:3]" + location,
+        direct.split("[")[0] + "[0:99999]",
+        direct.split("[")[0] + "[2:4]",
+        direct.replace(direct.split("@")[1][:12], "f" * 12),
+        own("col-pages", "lost.txt"), own("col-pages", "spoiled.txt"),
+        own("col-pages", "purged.txt"), own("col-docs", "old/c.md"),
+        direct.replace(note, "adm-00000000"),
+        "", " " + direct, direct + "\n", "nope", "adm-123", "adm-0123456789",
+        "adm-0123456789@abc", "adm-0123456789@0123456789ab", "adm-0123456789@0123456789ab[1:1]",
+        "adm-0123456789@0123456789ab[3:1]", "adm-0123456789@0123456789ab[01:2]",
+        "adm-0123456789@0123456789ab[0:2]x", "adm-0123456789@0123456789ab~X@1+0123456789ab",
+        "adm-0123456789@0123456789ab~a@1+0123456789ab/0123",
+        "adm-0123456789@0123456789ab~a@1+0123456789ab/0123456789ab[0:2]",
+        "adm-0123456789@0123456789ab~a@1+0123456789ab/0123456789ab[0:x]",
+        "adm-0123456789@0123456789ab~a@1+0123456789ab/0123456789ab[0:2]{P/1:t}",
+        "adm-0123456789@0123456789ab~a@1+0123456789ab/0123456789ab[0:2]{s/1:a b}",
+        "adm-0123456789@0123456789ab~a@1+0123456789ab/0123456789ab[0:2]{s/1:a:b}",
+        "adm-0123456789@0123456789ab~a.b-c@V.1-x+0123456789ab/0123456789ab[0:2]{s.x-1/12:t}",
+    ]
+    for one in cites:
+        ask("cite", "/api/sources/cite", enc({"cite": one}) if one else "")
+        if one:
+            ask("cite", "/api/sources/cite", enc({"cite": one, "quote": "as quoted, café"}))
+    # `/folders`: the places to start from, a folder beside the Brain with a link (and on
+    # Windows a junction), a file, nothing there, a relative path, and the Brain's own folders.
+    tree = os.path.join(os.path.dirname(os.path.abspath(brain)), "chooser")
+    for sub in ("Alpha", "beta", "Ärger", "zeta", os.path.join("zeta", "deep")):
+        os.makedirs(os.path.join(tree, sub), exist_ok=True)
+    with open(os.path.join(tree, "gamma.txt"), "w", encoding="utf-8") as fh:
+        fh.write("not a folder\n")
+    try:
+        os.symlink(os.path.join(tree, "Alpha"), os.path.join(tree, "link"),
+                   target_is_directory=True)
+    except OSError:
+        pass
+    if os.name == "nt":
+        import _winapi
+        try:
+            _winapi.CreateJunction(os.path.join(tree, "beta"), os.path.join(tree, "junction"))
+        except OSError:
+            pass
+    root = os.path.dirname(os.path.abspath(brain))
+    for path in [None, "", tree, tree + os.sep, os.path.join(tree, "zeta"),
+                 os.path.join(tree, "zeta", "deep"), os.path.join(tree, "gamma.txt"),
+                 os.path.join(tree, "missing"), os.path.join(tree, "gamma.txt", "x"),
+                 os.path.join(tree, "link"), os.path.join(tree, "junction"),
+                 "relative/path", root, brain, os.path.join(brain, "artifacts"),
+                 tree.replace(os.sep, "/"), os.path.join(tree, ".", "zeta"),
+                 os.path.join(tree, "zeta", "..")]:
+        ask("folders", "/api/sources/folders", enc({"path": path}) if path is not None else "")
 
     for query in [enc({"q": "needle"}), enc({"q": "needle", "limit": 2}),
                   enc({"q": "needle", "limit": 2, "offset": 3}), enc({"q": "needle", "offset": -2}),
@@ -840,25 +1015,6 @@ def owner_wire(brain):
         except Exception as failure:  # noqa: BLE001
             case["raises"] = type(failure).__name__
         cases.append(case)
-    # `/api/references` (`_routes`): `find`, now with acquired material after the record's hits.
-    surface = worker.Surface(brain, corpus=corpus)
-    for query in [enc({"q": "notes"}), enc({"q": "NOTES", "limit": 2}), enc({"q": "#notes"}),
-                  enc({"q": "@café"}), enc({"q": "café"}), enc({"q": "needle"}),
-                  enc({"q": "needle", "limit": 3}), enc({"q": "entry"}), enc({"q": "an entry title"}),
-                  enc({"q": "body"}), enc({"q": "md"}), enc({"q": "a.md"}), enc({"q": "zzz-none"}),
-                  enc({"q": "x" * 501}), enc({"q": "  "}), "", enc({"q": "e", "limit": 50}),
-                  enc({"q": "index"}), enc({"q": "people"}), enc({"q": "thing"}),
-                  enc({"q": "alpha"}), enc({"q": "menü"})]:
-        parsed = urllib.parse.parse_qs(query)
-        one = lambda k, d=None: (parsed.get(k) or [d])[0]  # noqa: E731
-        case = {"route": "references", "path": "/api/references", "query": query}
-        try:
-            value = surface.find(one("q", "") or "", int(one("limit", 12)),
-                                 here=one("conversation"))
-            case["body"] = json.dumps(value, default=str)
-        except Exception as failure:  # noqa: BLE001
-            case["raises"] = type(failure).__name__
-        cases.append(case)
     print(json.dumps({"cases": cases}))
     corpus.close()
 
@@ -877,5 +1033,8 @@ if __name__ == "__main__":
         wire(where, bad=True)
     elif what == "owner-wire":
         owner_wire(where)
+    elif what == "descriptors":
+        from mentis.sources import registry
+        print(json.dumps(registry.descriptors()))
     else:
         raise SystemExit(f"no {what!r}")

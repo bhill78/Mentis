@@ -69,12 +69,14 @@ pub mod conversation_interactions;
 pub mod source_acquisition;
 pub mod source_bindings;
 pub mod source_capability;
+pub mod source_declare;
 pub mod source_extraction;
 pub mod source_filesystem;
 pub mod fillable;
 pub mod set_view;
 pub mod source_reads;
 pub mod source_records;
+pub mod source_relational;
 pub mod source_runs;
 pub mod source_service;
 pub mod source_sweep;
@@ -210,10 +212,13 @@ pub const HANDLERS: &[&str] = &[
     "source-plan",
     "source-sweep",
     "source-revise-sweep",
+    "source-list",
+    "source-collection",
     "source-run",
     "source-run-cancel",
     "source-bind",
     "source-unbind",
+    "source-declare",
     "source-objects",
     "source-history",
     "source-links",
@@ -221,6 +226,11 @@ pub const HANDLERS: &[&str] = &[
     "source-page",
     "source-search",
     "source-provenance",
+    "source-compare",
+    "source-rendered",
+    "source-record",
+    "source-folders",
+    "source-cite",
     "model-evidence",
     "governed",
     "fluid-governed",
