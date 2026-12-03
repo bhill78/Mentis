@@ -58,6 +58,24 @@ pub fn key(root: &Path, record: &dyn RecordReader) -> Result<Option<String>, Str
     Ok(Some(format!("{corpus}@{}", &instance[..16])))
 }
 
+/// `mentis.fluid.inspect.brain_of`: `{"corpus_id", "instance"}` from the same immutable key
+/// [`key`] computes (`X-Mentis-Brain`), so Needs You reads and writes share one Brain identity.
+pub fn of(root: &Path, record: &dyn RecordReader) -> Result<mentis_ops::pyjson::Py, String> {
+    use mentis_ops::pyjson::{Py, dict};
+    match key(root, record)? {
+        Some(bound) => {
+            let (corpus, instance) = bound
+                .rsplit_once('@')
+                .ok_or_else(|| "brain key missing instance separator".to_owned())?;
+            Ok(dict([
+                ("corpus_id", Py::str(corpus)),
+                ("instance", Py::str(instance)),
+            ]))
+        }
+        None => Ok(dict([("corpus_id", Py::None), ("instance", Py::None)])),
+    }
+}
+
 /// The opener this binary uses.
 pub type Opener = Brain;
 

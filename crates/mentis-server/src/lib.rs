@@ -150,6 +150,7 @@ pub const HANDLERS: &[&str] = &[
     "turns",
     "thread-view",
     "decisions",
+    "needs-you-decisions",
     "working",
     "activity",
     "capacity",

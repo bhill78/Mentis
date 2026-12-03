@@ -58,6 +58,11 @@ pub const DECISIONS: Route = Route {
     door: Door::FluidGet,
     answer: decisions,
 };
+pub const NEEDS_YOU_DECISIONS: Route = Route {
+    name: "needs-you-decisions",
+    door: Door::FluidGet,
+    answer: needs_you_decisions,
+};
 
 /// A read that can't finish in its time, or at all just now, even after [`read`]'s patience, is
 /// answered busy (`503`, `Retry-After`) and **never forwarded** (owner, 2026-11-29): Python is slow
@@ -246,6 +251,17 @@ fn thread_view(context: &Context, ask: &Ask) -> Reply {
 }
 
 fn decisions(context: &Context, ask: &Ask) -> Reply {
+    decisions_reply(context, ask, false)
+}
+
+fn needs_you_decisions(context: &Context, ask: &Ask) -> Reply {
+    if ask.path != "/fluid/api/needs-you/decisions" {
+        return Reply::NotOwned;
+    }
+    decisions_reply(context, ask, true)
+}
+
+fn decisions_reply(context: &Context, ask: &Ask, with_brain: bool) -> Reply {
     let Some(query) = Query::parse(&ask.query) else {
         return Reply::NotOwned;
     };
@@ -265,9 +281,23 @@ fn decisions(context: &Context, ask: &Ask) -> Reply {
         ids,
         overlay: live.overlay.clone(),
     };
-    match read(context, &DecisionsView { window: Some(&*context.window) }, &asked, None) {
+    match read(
+        context,
+        &DecisionsView {
+            window: Some(&*context.window),
+        },
+        &asked,
+        None,
+    ) {
         Ok(mut read) => {
             let mut row = read.rows.pop().unwrap().0;
+            if with_brain {
+                let brain = match crate::front::brain::of(&context.brain, &*context.record) {
+                    Ok(brain) => brain,
+                    Err(_) => return Reply::Unavailable,
+                };
+                row.set("brain", brain);
+            }
             row.set(
                 "cursor",
                 mentis_ops::window::reads::change_cursor(read.as_of),

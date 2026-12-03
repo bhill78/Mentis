@@ -102,6 +102,7 @@ pub const ROUTES: &[Route] = &[
     views::TURNS,
     views::THREAD_VIEW,
     views::DECISIONS,
+    views::NEEDS_YOU_DECISIONS,
     working::ROUTE,
     working::ACTIVITY,
     capacity::ROUTE,

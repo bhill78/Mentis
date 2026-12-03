@@ -1,0 +1,464 @@
+//! Parity and Python-free E2E tests for lane `npactivity`:
+//! - `GET /fluid/api/needs-you/decisions`
+//! - `GET /api/runs/<run>/feed`
+//! - `GET /fluid/api/runs?ids=`
+//! - `GET /fluid/api/work?ids=`
+//! - `GET /fluid/api/needs-you/about`
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+use mentis_ops::window::Window;
+use mentis_record::{Brain, BrainOpener, RecordReader};
+use mentis_server::front::{self, Config};
+use mentis_server::front::snapshot::Snapshots;
+use mentis_server::handlers::{self, Ask, Context, Reply};
+use mentis_server::mars::runs::Runs;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+const OWNER_TOKEN: &str = "npactivity-owner-token";
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
+}
+
+fn python() -> PathBuf {
+    if let Some(named) = std::env::var_os("MENTIS_PARITY_PYTHON") {
+        return PathBuf::from(named);
+    }
+    let venv = PathBuf::from(
+        std::env::var("MENTIS_R1_FIXTURES").expect("MENTIS_PARITY_PYTHON or MENTIS_R1_FIXTURES"),
+    )
+    .join("venv");
+    if cfg!(windows) {
+        venv.join("Scripts").join("python.exe")
+    } else {
+        venv.join("bin").join("python")
+    }
+}
+
+fn side(args: &[&str]) -> Value {
+    let root = repo_root();
+    let script = root.join("crates/mentis-server/tests/support/npactivity_side.py");
+    let done = Command::new(python())
+        .arg(&script)
+        .args(args)
+        .current_dir(&root)
+        .env("PYTHONPATH", &root)
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env("PYTHONIOENCODING", "utf-8")
+        .output()
+        .expect("Python oracle starts");
+    assert!(
+        done.status.success(),
+        "npactivity_side.py {:?} failed:\nstdout: {}\nstderr: {}",
+        args,
+        String::from_utf8_lossy(&done.stdout),
+        String::from_utf8_lossy(&done.stderr),
+    );
+    serde_json::from_slice(&done.stdout).expect("oracle outputs JSON")
+}
+
+fn context(brain: &Path) -> Context {
+    let record: Arc<dyn RecordReader> = Arc::new(Brain::open(brain).unwrap());
+    Context {
+        dist: brain.with_file_name("no-dist"),
+        brain: brain.to_path_buf(),
+        record,
+        snapshots: Arc::new(Snapshots::held_without_record_for_server_test(Arc::new(
+            Runs::new(),
+        ))),
+        window: Arc::new(Window::new(brain, &brain.with_file_name("no-dist"))),
+        runs: Arc::new(mentis_ops::working_views::Registry::new(1)),
+        needs_you: Arc::new(mentis_ops::working_views::Registry::new(1)),
+        current_work: mentis_ops::current_work::CurrentWork::new(),
+    }
+}
+
+fn rust_route(ctx: &Context, name: &str, path: &str, query: &str) -> Reply {
+    let route = handlers::find(name).unwrap_or_else(|| panic!("missing route {name}"));
+    (route.answer)(
+        ctx,
+        &Ask {
+            gone: Arc::new(AtomicBool::new(false)),
+            method: "GET".to_owned(),
+            path: path.to_owned(),
+            query: query.to_owned(),
+            headers: Vec::new(),
+        },
+    )
+}
+
+async fn http_send(
+    address: std::net::SocketAddr,
+    method: &str,
+    target: &str,
+    headers: &[(&str, &str)],
+    body: Option<&Value>,
+) -> (u16, Value) {
+    let body = body.map(Value::to_string).unwrap_or_default();
+    let mut raw = format!("{method} {target} HTTP/1.1\r\nHost: {address}\r\n");
+    for (k, v) in headers {
+        raw.push_str(&format!("{k}: {v}\r\n"));
+    }
+    if method != "GET" {
+        raw.push_str(&format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            body.len()
+        ));
+    }
+    raw.push_str("Connection: close\r\n\r\n");
+    raw.push_str(&body);
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    stream.write_all(raw.as_bytes()).await.unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.unwrap();
+    let split = response
+        .windows(4)
+        .position(|bytes| bytes == b"\r\n\r\n")
+        .unwrap();
+    let status = std::str::from_utf8(&response[..split])
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&response[split + 4..]).unwrap_or(Value::Null),
+    )
+}
+
+#[test]
+fn needs_you_decisions_matches_python_byte_for_byte() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("npactivity-ny-decisions-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let root = dir.join("brain");
+    std::fs::create_dir_all(&root).unwrap();
+    let ids = side(&["seed-decisions", root.to_str().unwrap()]);
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+
+    let ctx = context(&root);
+    let too_many = (0..65)
+        .map(|i| format!("opr-{i:06x}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let cases = vec![
+        ("multi-question form by post", format!("post={}", s("p_form"))),
+        ("standalone decision by post", format!("post={}", s("p_single"))),
+        ("plain post with no decisions", format!("post={}", s("p_plain"))),
+        ("missing post", "post=ent-missing0000".to_owned()),
+        ("non-post conversation id", format!("post={}", s("c1"))),
+        ("erased post", format!("post={}", s("p_erased"))),
+        ("form questions by ids", format!("ids={},{}", s("q1"), s("q2"))),
+        ("turnless decision by ids", format!("ids={}", s("exp_turnless"))),
+        ("erased decision by ids", format!("ids={}", s("exp_erased"))),
+        ("mixed valid and missing ids", format!("ids={},opr-missing0000", s("exp_single"))),
+        ("missing both params", String::new()),
+        ("blank ids param", "ids=".to_owned()),
+        ("comma-only ids", "ids=,".to_owned()),
+        ("blank ids falls through to post", format!("ids=&post={}", s("p_single"))),
+        ("over batch limit", format!("ids={too_many}")),
+    ];
+
+    for (label, query) in &cases {
+        let target = if query.is_empty() {
+            "/fluid/api/needs-you/decisions".to_owned()
+        } else {
+            format!("/fluid/api/needs-you/decisions?{query}")
+        };
+        let py = side(&["fluid-get", root.to_str().unwrap(), &target]);
+        let py_status = py["status"].as_u64().unwrap() as u16;
+        let py_body = py["body"].as_str().unwrap();
+
+        match rust_route(&ctx, "needs-you-decisions", "/fluid/api/needs-you/decisions", query) {
+            Reply::Answer {
+                status,
+                content_type: "application/json",
+                body,
+            } => {
+                let rust_body = String::from_utf8(body).unwrap();
+                assert_eq!(status, py_status, "{label}: status mismatch");
+                assert_eq!(rust_body, py_body, "{label}: body mismatch");
+                assert!(
+                    !rust_body.contains("SECRET-ERASED"),
+                    "{label}: erased content leaked: {rust_body}"
+                );
+            }
+            other => panic!("{label}: expected Answer, got {other:?}"),
+        }
+    }
+
+    // Recording a `brain-restored` act changes `brain.instance` identically in Python and Rust.
+    let _ = side(&["add-restore", root.to_str().unwrap()]);
+    let ctx_after = context(&root);
+    let q = format!("post={}", s("p_form"));
+    let target = format!("/fluid/api/needs-you/decisions?{q}");
+    let py = side(&["fluid-get", root.to_str().unwrap(), &target]);
+    let Reply::Answer { status, body, .. } = rust_route(
+        &ctx_after,
+        "needs-you-decisions",
+        "/fluid/api/needs-you/decisions",
+        &q,
+    ) else {
+        panic!("expected 200 after restore");
+    };
+    assert_eq!(status, 200);
+    assert_eq!(String::from_utf8(body).unwrap(), py["body"].as_str().unwrap());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn needs_you_decisions_python_free_fresh_brain_e2e() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("npactivity-ny-decisions-e2e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let root = dir.join("brain");
+    mentis_record::Brain::create(&root).unwrap();
+    let (_owner, welcome) = mentis_install::initialize_new_brain(&root).unwrap();
+
+    let dist = dir.join("dist");
+    std::fs::create_dir_all(&dist).unwrap();
+    std::fs::write(dist.join("index.html"), "<index>").unwrap();
+    std::fs::write(
+        dist.join("render-check.js"),
+        "var MentisRenderCheck = {\
+         extractPost: function () { return {objects: []} },\
+         checkRendering: function () { return {blocks: 0, errors: 0, warnings: 0, \
+                                                problems: [], types: [], about: []} }};",
+    )
+    .unwrap();
+
+    let digest: String = Sha256::digest(OWNER_TOKEN.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    std::fs::write(
+        dir.join("brain.owner-auth.json"),
+        json!({
+            "format": 1,
+            "install": "npactivity-e2e",
+            "passphrase": {},
+            "sessions": [{"sha256": digest, "expires": 4_000_000_000_u64, "kind": "bearer"}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let reader = front::brain::open::<front::brain::Opener>(&root).unwrap();
+    unsafe { std::env::set_var("MENTIS_DISPATCH", "rust") };
+    unsafe { std::env::set_var("MENTIS_RUST_WRITES", mentis_install::runtime::CORE_WRITES) };
+    let running = front::start_with(
+        Config {
+            brain: root.clone(),
+            workspace: dir.clone(),
+            host: "127.0.0.1".into(),
+            port: 0,
+            upstream: "127.0.0.1:9".parse().unwrap(),
+            dist,
+            route_table: Some(repo_root().join("crates/mentis-server/route-table.no-python.json")),
+            secret: "npactivity-e2e".into(),
+            drain_limit: Duration::from_secs(2),
+            mars: Vec::new(),
+            lanes: None,
+            public_origin: None,
+        },
+        reader,
+    )
+    .await
+    .unwrap();
+    let addr = running.address;
+    let serving = tokio::spawn(running.serve());
+
+    let auth = format!("Bearer {OWNER_TOKEN}");
+    let owner_hdrs = [
+        ("X-Mentis-Client", "1"),
+        ("Authorization", auth.as_str()),
+    ];
+
+    // 1. Authority & door refusals on the Python-free front.
+    let (status, _) = http_send(
+        addr,
+        "GET",
+        "/fluid/api/needs-you/decisions?post=ent-1",
+        &[("X-Mentis-Client", "1")],
+        None,
+    )
+    .await;
+    assert_eq!(status, 401, "unauthenticated owner read must be refused");
+
+    let (status, _) = http_send(
+        addr,
+        "GET",
+        "/fluid/api/needs-you/decisions?post=ent-1",
+        &[("Authorization", auth.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(status, 403, "missing X-Mentis-Client must be refused");
+
+    let (status, body) = http_send(
+        addr,
+        "GET",
+        "/fluid/api/needs-you/decisions?post=ent-1",
+        &[
+            ("X-Mentis-Client", "1"),
+            ("Authorization", auth.as_str()),
+            ("X-Mentis-Worker", "some-grant"),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(status, 403, "worker grant must be refused: {body}");
+    assert_eq!(
+        body["error"],
+        "a worker grant authorises /api/worker and nothing else"
+    );
+
+    // 2. Real Python-free flow: owner posts, agent opens session and requests a decision,
+    //    owner reads `/fluid/api/needs-you/decisions`, answers using its `brain` binding,
+    //    and re-reads the answered form.
+    let (status, session) = http_send(
+        addr,
+        "POST",
+        "/api/worker/session",
+        &owner_hdrs,
+        Some(&json!({"runtime": "codex", "host": "e2e-host"})),
+    )
+    .await;
+    assert_eq!(status, 200, "worker session: {session}");
+    let grant = session["grant"].as_str().unwrap();
+
+    // Owner reads a missing post to verify native 404, then posts in Welcome.
+    let (status, missing) = http_send(
+        addr,
+        "GET",
+        "/fluid/api/needs-you/decisions?post=ent-doesnotexist",
+        &owner_hdrs,
+        None,
+    )
+    .await;
+    assert_eq!(status, 404, "{missing}");
+
+    let (status, posted) = http_send(
+        addr,
+        "POST",
+        "/fluid/api/posts",
+        &owner_hdrs,
+        Some(&json!({
+            "conversation": welcome,
+            "action": "record-only",
+            "parts": [{"type": "text", "text": "Kickoff note in Welcome"}],
+        })),
+    )
+    .await;
+    assert_eq!(status, 200, "post in welcome: {posted}");
+    let post_id = posted["post"]["id"].as_str().unwrap();
+
+    // Agent records a decision form via native `/api/worker` (`request_decision`).
+    let (status, req_dec) = http_send(
+        addr,
+        "POST",
+        "/api/worker",
+        &[
+            ("X-Mentis-Client", "1"),
+            ("Authorization", auth.as_str()),
+            ("X-Mentis-Worker", grant),
+        ],
+        Some(&json!({
+            "op": "request_decision",
+            "args": {
+                "conversation": welcome,
+                "on": post_id,
+                "because": "choose release channel",
+                "questions": [{
+                    "question": "Which channel?",
+                    "options": [
+                        {"key": "beta", "label": "Beta"},
+                        {"key": "stable", "label": "Stable"}
+                    ]
+                }],
+                "op_key": "npactivity-dec-1"
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, 200, "request_decision: {req_dec}");
+    let exp_id = req_dec["questions"][0]["expectation"].as_str().unwrap();
+
+    // Owner reads `/fluid/api/needs-you/decisions?post=<post_id>` and `?ids=<exp_id>`.
+    let (status, by_post) = http_send(
+        addr,
+        "GET",
+        &format!("/fluid/api/needs-you/decisions?post={post_id}"),
+        &owner_hdrs,
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "decisions by post: {by_post}");
+    let corpus_id = by_post["brain"]["corpus_id"].as_str().unwrap();
+    let instance = by_post["brain"]["instance"].as_str().unwrap();
+    assert!(!corpus_id.is_empty());
+    assert_eq!(instance.len(), 16);
+    assert!(by_post["cursor"].is_string());
+    assert_eq!(by_post["questions"][0]["expectation"], exp_id);
+    assert_eq!(by_post["questions"][0]["response_present"], false);
+
+    let (status, by_ids) = http_send(
+        addr,
+        "GET",
+        &format!("/fluid/api/needs-you/decisions?ids={exp_id}"),
+        &owner_hdrs,
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "decisions by ids: {by_ids}");
+    assert_eq!(by_ids["brain"], by_post["brain"]);
+    assert_eq!(by_ids["questions"][0]["expectation"], exp_id);
+
+    // Owner answers the decision using `X-Mentis-Brain` derived from the response.
+    let brain_hdr = format!("{corpus_id}@{instance}");
+    let (status, answered) = http_send(
+        addr,
+        "POST",
+        &format!("/api/conversations/{welcome}/turns"),
+        &[
+            ("X-Mentis-Client", "1"),
+            ("Authorization", auth.as_str()),
+            ("X-Mentis-Brain", brain_hdr.as_str()),
+        ],
+        Some(&json!({
+            "parts": [{"type": "text", "text": "Go with Beta"}],
+            "replies_to": post_id,
+            "chose": [{"expectation": exp_id, "key": "beta"}]
+        })),
+    )
+    .await;
+    assert_eq!(status, 200, "answer decision: {answered}");
+
+    // Re-read shows the decision answered, still bound to the exact same Brain.
+    let (status, after) = http_send(
+        addr,
+        "GET",
+        &format!("/fluid/api/needs-you/decisions?post={post_id}"),
+        &owner_hdrs,
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "decisions after answer: {after}");
+    assert_eq!(after["brain"], by_post["brain"]);
+    assert_eq!(after["questions"][0]["response_present"], true);
+
+    serving.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
