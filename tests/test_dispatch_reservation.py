@@ -78,6 +78,21 @@ def test_the_hand_off_carries_why_and_in_what_words_its_caller_dispatches():
         "expectation": "opr-durable", "resumed_from": None, "because": "why"}
 
 
+def test_the_hand_off_carries_the_deadline_the_author_asked_for():
+    # `dispatch[].deadline_s` reaches the native dispatcher as said (it reads
+    # it as MARS `hard_s`); none is carried where none was asked.
+    said = D._handoff_body("opr-durable", None, {
+        "because": "why", "work": None, "question": None, "deadline_s": 120})
+    assert json.loads(said) == {
+        "expectation": "opr-durable", "resumed_from": None, "because": "why",
+        "deadline_s": 120}
+    assert "deadline_s" not in json.loads(D._handoff_body(
+        "opr-durable", None, {"because": "why", "deadline_s": None}))
+    long = D._handoff_body("opr-durable", None, {
+        "because": "why", "work": "x" * D._HANDOFF_MOST, "deadline_s": 30})
+    assert json.loads(long)["deadline_s"] == 30
+
+
 def test_production_dispatch_fails_closed_without_the_native_launch_setting(monkeypatch):
     monkeypatch.delenv("MENTIS_DISPATCH", raising=False)
     with pytest.raises(RuntimeError, match="Python dispatch is retired"):
