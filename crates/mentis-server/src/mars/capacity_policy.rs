@@ -45,9 +45,9 @@ pub const NAMES_MOST: usize = 200;
 
 /// The newest policy act by the owner (index `idx_operational_act`, newest first, the first match).
 pub const READ: &str = "SELECT id, detail FROM operational \
-     WHERE act = 'capacity-policy-set' AND actor = ?1 ORDER BY seq DESC LIMIT 1";
+     WHERE act = 'capacity-policy-set' AND +actor = ?1 ORDER BY seq DESC LIMIT 1";
 pub const READ_AT: &str = "SELECT id, detail, at FROM operational \
-     WHERE act = 'capacity-policy-set' AND actor = ?1 ORDER BY seq DESC LIMIT 1";
+     WHERE act = 'capacity-policy-set' AND +actor = ?1 ORDER BY seq DESC LIMIT 1";
 /// Every statement this module runs (planned by `tests/door_query_plans.rs`).
 pub const STATEMENTS: [&str; 2] = [READ, READ_AT];
 /// The owner the record names (`turns::OWNER`'s statement).

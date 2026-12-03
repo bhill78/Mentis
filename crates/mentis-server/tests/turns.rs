@@ -5388,8 +5388,17 @@ fn coordination_changes_hands_only_by_who_may() {
     assert_eq!(got["status"], 403, "{got}");
     let got = ask(&coach, json!({"because": "b", "op_key": "t5"}));
     assert_eq!(got["status"], 403, "{got}");
+    // `coordinate` held on the request this run carries reaches no other: `plain` permits none.
+    let got = ask(&coach, json!({"expectation": s("plain"), "to": s("builder"), "because": "b", "op_key": "t5a"}));
+    assert_eq!(boundary(&got).as_deref(), Some("coordination"), "{got}");
     // Nobody coordinates it, and the builder does not carry it.
     let got = ask(&builder, json!({"to": s("builder"), "because": "b", "op_key": "t6"}));
+    assert_eq!(boundary(&got).as_deref(), Some("ownership"), "{got}");
+    // Its carrier, but from a run carrying another request, may not name the first coordinator.
+    let mut elsewhere = grant(&s("coach"), "E-elsewhere", Some(&s("plain")), &c1);
+    elsewhere["scope"] = json!("task");
+    elsewhere["operations"] = json!(["coordinate", "transfer_coordination"]);
+    let got = ask(&elsewhere, json!({"expectation": s("coord_req"), "to": s("builder"), "because": "b", "op_key": "t6a"}));
     assert_eq!(boundary(&got).as_deref(), Some("ownership"), "{got}");
     // Its carrier, holding coordinate, names the first coordinator.
     let got = ask(&coach, json!({"to": s("builder"), "because": "the builder integrates", "op_key": "t7"}));

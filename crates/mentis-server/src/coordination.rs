@@ -8,9 +8,12 @@
 //!
 //! WHO MAY RECORD A TRANSFER, and nobody else (each refusal says who may):
 //! - the owner, at any time (`POST /api/work/<request>/coordinator`);
-//! - the current coordinator, handing it on, from a run that holds organising authority
-//!   (`coordinate`) on the request it carries (`transfer_coordination`);
-//! - while nobody coordinates the Work, its current carrier holding `coordinate` may take it up.
+//! - the current coordinator, handing it on (`transfer_coordination`);
+//! - while nobody coordinates the Work, its current carrier, from a run carrying that Work.
+//!
+//! An agent's transfer needs organising authority (`coordinate`) twice: on the request its run
+//! carries, and on the Work it names, as that Work's authority is in force. `coordinate` held on one
+//! request reaches no other.
 //!
 //! The act grants nothing: authority, consent, Task Gravity and reach stay as the record says. It
 //! is shown on the Work in `work_overview` (`coordinator`).
@@ -79,6 +82,8 @@ pub(crate) enum By<'a> {
         actor: &'a str,
         /// The run holds `coordinate` on the request it carries.
         coordinates: bool,
+        /// The request the run carries.
+        carries: Option<&'a str>,
         execution: &'a Option<String>,
         runtime: &'a Option<String>,
     },
@@ -103,7 +108,8 @@ fn refused(kind: &'static str, why: String, who_may: &'static str) -> Result<Che
 }
 
 const WHO_MAY: &str = "the owner; the Work's current coordinator, from a run holding \
-     `coordinate`; while nobody coordinates it, its carrier holding `coordinate`";
+     `coordinate`, where the Work's authority holds it; while nobody coordinates it, its carrier, \
+     from a run carrying it with `coordinate`";
 
 /// Every check a transfer of `expectation` to `to` must pass, read at the writer's position.
 pub(crate) fn check(rec: &mut Rec<'_, '_>, by: &By<'_>, expectation: &str, to: &str) -> R<Result<Checked, Refused>> {
@@ -177,15 +183,35 @@ pub(crate) fn check(rec: &mut Rec<'_, '_>, by: &By<'_>, expectation: &str, to: &
     let role = match by {
         By::Owner(_) => "owner",
         By::Run {
-            actor, coordinates, ..
+            actor,
+            coordinates,
+            carries,
+            ..
         } => {
+            const GRANTING: &str =
+                "the owner, by granting `coordinate` on the request, or by recording the transfer";
             if !coordinates {
                 return Ok(refused(
                     "coordination",
                     "handing on coordination is organising the work, and this run's grant records \
                      no organising authority (coordinate)"
                         .into(),
-                    "the owner, by granting `coordinate` on the request, or by recording the transfer",
+                    GRANTING,
+                ));
+            }
+            // The Work named, which need not be the one the run carries, is judged on its own
+            // authority: `coordinate` held elsewhere does not reach it.
+            if !crate::turns::authority_in_force(rec, expectation)?
+                .iter()
+                .any(|op| op == "coordinate")
+            {
+                return Ok(refused(
+                    "coordination",
+                    format!(
+                        "the authority in force on {expectation} holds no organising authority \
+                         (coordinate); what this run holds on another request does not reach it"
+                    ),
+                    GRANTING,
                 ));
             }
             match &from {
@@ -202,12 +228,12 @@ pub(crate) fn check(rec: &mut Rec<'_, '_>, by: &By<'_>, expectation: &str, to: &
                 }
                 None => {
                     let (carrier, _) = crate::session_work::assigned_carrier(rec, &exp)?;
-                    if carrier.as_deref() != Some(*actor) {
+                    if carrier.as_deref() != Some(*actor) || *carries != Some(expectation) {
                         return Ok(refused(
                             "ownership",
                             format!(
-                                "nobody coordinates {expectation} yet, and only its carrier or the \
-                                 owner may name its first coordinator"
+                                "nobody coordinates {expectation} yet, and only its carrier, from a \
+                                 run carrying it, or the owner may name its first coordinator"
                             ),
                             WHO_MAY,
                         ));
@@ -347,6 +373,7 @@ pub(crate) fn transfer_coordination(
     let by = By::Run {
         actor: &w.actor,
         coordinates,
+        carries: w.parent.as_deref(),
         execution: &grant.execution,
         runtime: &grant.runtime,
     };

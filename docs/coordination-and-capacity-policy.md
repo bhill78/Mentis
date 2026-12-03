@@ -13,11 +13,11 @@ work delegated under it moving, integrates what comes back and routes what needs
   coordinator, detail `{coordinator, from, from_act, role, grants}`. The newest one is in force.
   Nothing expires it; no heartbeat, timer or status read transfers it.
 - **Who may record it.** The owner, at any time: `POST /api/work/<request>/coordinator`
-  `{"to": "ent-...", "because": "..."}`. The current coordinator, handing it on from a run that
-  holds organising authority (`coordinate`) on the request it carries: agent op
+  `{"to": "ent-...", "because": "..."}`. The current coordinator, handing it on: agent op
   `transfer_coordination(to, because, expectation?)`. While nobody coordinates the Work, its current
-  carrier holding `coordinate` may name the first coordinator. Everything else is refused and the
-  refusal says who may.
+  carrier, from a run carrying that Work, may name the first coordinator. An agent needs
+  `coordinate` both on the request its run carries and in the authority in force on the Work it
+  names. Everything else is refused and the refusal says who may.
 - **Where.** Only trunk Work: not a question (`expects` decision/input), not work delegated under
   another (coordinated with its parent), not met or withdrawn Work. The target is a Participant
   that stands.
@@ -31,7 +31,8 @@ work delegated under it moving, integrates what comes back and routes what needs
 
 The owner records it: `POST /api/capacity/policy` `{"policy": {...}, "because": "..."}` writes a
 `capacity-policy-set` act; `GET /api/capacity/policy` reads the one in force. `{"policy": {}}`
-records that none applies. With none recorded selection is exactly what it was.
+records that none applies. With none recorded selection is exactly what it was. It is applied by
+native dispatch only; a server whose runs Python dispatches does not read it.
 
 ```json
 {"weights": {"claude/opus": 2.5, "claude/claude-fable-5-2": 2},
