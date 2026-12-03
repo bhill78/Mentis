@@ -95,10 +95,12 @@ clean RPASS="$passphrase" "$install/app/bin/mentis" owner set --config "$install
 printf 'The heron stands in the shallows.\n' >"$run/source/notes/heron.md"
 printf 'Tide tables for the estuary.\n' >"$run/source/notes/tide.txt"
 
-clean MENTIS_DISPATCH=rust \
+# Not through `clean`: a shell keeps copies of a redirected function's streams while it waits,
+# and a caller reading this script's output through a pipe would wait with it.
+setsid env -i HOME="$run/home" PATH="$run/empty" MENTIS_DISPATCH=rust \
     MENTIS_MARS_COMMAND="$toolchain/pwvenv/bin/python $kit/ui_stand_in.py" \
     UI_STAND_IN_STATE="$run/stand-in" \
-    "$(command -v setsid)" "$install/app/bin/mentis" start --config "$install/config/mentis.json" \
+    "$install/app/bin/mentis" start --config "$install/config/mentis.json" \
     >"$out/server.log" 2>&1 </dev/null &
 echo $! >"$out/server.pid"
 base="http://127.0.0.1:$port"
