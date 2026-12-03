@@ -7,6 +7,7 @@ Commands:
     seed-runs <brain>                   seed ended/failed/recovered/open/erased runs; print ids JSON
     seed-work <brain>                   seed trunk/child/decision/completed/ended/erased work; print ids JSON
     seed-about <brain>                  seed form/adoption/findings/permission/input/clarification/erased; print ids JSON
+    add-unrelated <brain> <count>       append unrelated Turns for the history-independence guard
     api-get <brain> <target> [live_json] run `mentis.web._routes` on `<path>?<query>`; print {status, body}
 """
 
@@ -261,6 +262,17 @@ def add_restore(root: str) -> dict:
     owner = cv.all_participants()[0]["id"]
     act = cv.record_act(actor=owner, act=RESTORED_ACT, because="restored from backup")
     return {"restore_act": act}
+
+
+def add_unrelated(root: str, count: int) -> dict:
+    corpus = open_corpus(root)
+    cv = Conversations(corpus)
+    owner = cv.all_participants()[0]["id"]
+    conversation = cv.open_conversation("Unrelated history", attributed_to=owner)
+    cv.join(owner, conversation, attributed_to=owner)
+    for n in range(count):
+        cv.say(conversation, owner, [text(f"Unrelated history row {n}")])
+    return {"conversation": conversation, "count": count}
 
 
 def seed_runs(root: str) -> dict:
@@ -754,6 +766,8 @@ def seed_about(root: str) -> dict:
         "owner": owner,
         "coach": coach,
         "c1": c1,
+        "p_form": p_form,
+        "req": req,
         "run": run,
         "q1": q1,
         "q2": q2,
@@ -772,6 +786,8 @@ def main() -> None:
         out = seed_decisions(sys.argv[2])
     elif cmd == "add-restore":
         out = add_restore(sys.argv[2])
+    elif cmd == "add-unrelated":
+        out = add_unrelated(sys.argv[2], int(sys.argv[3]))
     elif cmd == "fluid-get":
         out = fluid_get(sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else None)
     elif cmd == "seed-runs":

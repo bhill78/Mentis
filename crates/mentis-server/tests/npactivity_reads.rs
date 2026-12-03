@@ -10,11 +10,12 @@ use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
+use std::time::Instant;
 
 use mentis_ops::window::Window;
 use mentis_record::{Brain, BrainOpener, RecordReader};
-use mentis_server::front::{self, Config};
 use mentis_server::front::snapshot::Snapshots;
+use mentis_server::front::{self, Config};
 use mentis_server::handlers::{self, Ask, Context, Reply};
 use mentis_server::mars::runs::Runs;
 use serde_json::{Value, json};
@@ -95,6 +96,17 @@ fn rust_route(ctx: &Context, name: &str, path: &str, query: &str) -> Reply {
     )
 }
 
+fn rust_json(ctx: &Context, name: &str, path: &str, query: &str) -> Value {
+    match rust_route(ctx, name, path, query) {
+        Reply::Answer {
+            status: 200,
+            content_type: "application/json",
+            body,
+        } => serde_json::from_slice(&body).expect("native route answers JSON"),
+        other => panic!("{name} did not answer natively: {other:?}"),
+    }
+}
+
 async fn http_send(
     address: std::net::SocketAddr,
     method: &str,
@@ -152,20 +164,41 @@ fn needs_you_decisions_matches_python_byte_for_byte() {
         .collect::<Vec<_>>()
         .join(",");
     let cases = vec![
-        ("multi-question form by post", format!("post={}", s("p_form"))),
-        ("standalone decision by post", format!("post={}", s("p_single"))),
-        ("plain post with no decisions", format!("post={}", s("p_plain"))),
+        (
+            "multi-question form by post",
+            format!("post={}", s("p_form")),
+        ),
+        (
+            "standalone decision by post",
+            format!("post={}", s("p_single")),
+        ),
+        (
+            "plain post with no decisions",
+            format!("post={}", s("p_plain")),
+        ),
         ("missing post", "post=ent-missing0000".to_owned()),
         ("non-post conversation id", format!("post={}", s("c1"))),
         ("erased post", format!("post={}", s("p_erased"))),
-        ("form questions by ids", format!("ids={},{}", s("q1"), s("q2"))),
-        ("turnless decision by ids", format!("ids={}", s("exp_turnless"))),
+        (
+            "form questions by ids",
+            format!("ids={},{}", s("q1"), s("q2")),
+        ),
+        (
+            "turnless decision by ids",
+            format!("ids={}", s("exp_turnless")),
+        ),
         ("erased decision by ids", format!("ids={}", s("exp_erased"))),
-        ("mixed valid and missing ids", format!("ids={},opr-missing0000", s("exp_single"))),
+        (
+            "mixed valid and missing ids",
+            format!("ids={},opr-missing0000", s("exp_single")),
+        ),
         ("missing both params", String::new()),
         ("blank ids param", "ids=".to_owned()),
         ("comma-only ids", "ids=,".to_owned()),
-        ("blank ids falls through to post", format!("ids=&post={}", s("p_single"))),
+        (
+            "blank ids falls through to post",
+            format!("ids=&post={}", s("p_single")),
+        ),
         ("over batch limit", format!("ids={too_many}")),
     ];
 
@@ -179,7 +212,12 @@ fn needs_you_decisions_matches_python_byte_for_byte() {
         let py_status = py["status"].as_u64().unwrap() as u16;
         let py_body = py["body"].as_str().unwrap();
 
-        match rust_route(&ctx, "needs-you-decisions", "/fluid/api/needs-you/decisions", query) {
+        match rust_route(
+            &ctx,
+            "needs-you-decisions",
+            "/fluid/api/needs-you/decisions",
+            query,
+        ) {
             Reply::Answer {
                 status,
                 content_type: "application/json",
@@ -212,15 +250,20 @@ fn needs_you_decisions_matches_python_byte_for_byte() {
         panic!("expected 200 after restore");
     };
     assert_eq!(status, 200);
-    assert_eq!(String::from_utf8(body).unwrap(), py["body"].as_str().unwrap());
+    assert_eq!(
+        String::from_utf8(body).unwrap(),
+        py["body"].as_str().unwrap()
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn needs_you_decisions_python_free_fresh_brain_e2e() {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("npactivity-ny-decisions-e2e-{}", std::process::id()));
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "npactivity-ny-decisions-e2e-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let root = dir.join("brain");
@@ -281,10 +324,7 @@ async fn needs_you_decisions_python_free_fresh_brain_e2e() {
     let serving = tokio::spawn(running.serve());
 
     let auth = format!("Bearer {OWNER_TOKEN}");
-    let owner_hdrs = [
-        ("X-Mentis-Client", "1"),
-        ("Authorization", auth.as_str()),
-    ];
+    let owner_hdrs = [("X-Mentis-Client", "1"), ("Authorization", auth.as_str())];
 
     // 1. Authority & door refusals on the Python-free front.
     let (status, _) = http_send(
@@ -479,7 +519,10 @@ async fn needs_you_decisions_python_free_fresh_brain_e2e() {
     assert_eq!(status, 200, "needs-you/about?ids=: {about_ids}");
     assert_eq!(about_ids["brain"], by_post["brain"]);
     assert_eq!(about_ids["about"][0]["id"], exp_id);
-    assert_eq!(about_ids["about"][1]["error"], "the record holds no such act");
+    assert_eq!(
+        about_ids["about"][1]["error"],
+        "the record holds no such act"
+    );
 
     // Owner answers the decision using `X-Mentis-Brain` derived from the response.
     let brain_hdr = format!("{corpus_id}@{instance}");
@@ -538,7 +581,11 @@ fn run_feed_matches_python_byte_for_byte_for_recorded_erased_and_held_runs() {
         ("open unheld run", s("run_open"), "after=3"),
         ("missing run", "opr-doesnotexist".to_owned(), "after=5"),
         ("negative after clamps to 0", s("run_open"), "after=-9"),
-        ("invalid after falls back to 0", s("run_open"), "after=notanumber"),
+        (
+            "invalid after falls back to 0",
+            s("run_open"),
+            "after=notanumber",
+        ),
         ("erased run", s("run_erased"), ""),
     ];
 
@@ -942,7 +989,10 @@ async fn run_feed_python_free_fresh_brain_e2e() {
     .await;
     assert_eq!(status, 200, "run feed: {feed}");
     assert_eq!(feed["run"], run_id);
-    assert_eq!(feed["held_here"], true, "recently ended run is held in memory: {feed}");
+    assert_eq!(
+        feed["held_here"], true,
+        "recently ended run is held in memory: {feed}"
+    );
     assert!(feed["recorded"].is_object(), "recorded end present: {feed}");
     assert_eq!(feed["recorded"]["run"], run_id);
     assert!(feed["events"].is_array());
@@ -1079,7 +1129,10 @@ fn fluid_runs_matches_python_byte_for_byte() {
         .join(",");
 
     for (label, query) in [
-        ("mixed batch of all run states + non-run + missing + erased", format!("ids={all_ids}")),
+        (
+            "mixed batch of all run states + non-run + missing + erased",
+            format!("ids={all_ids}"),
+        ),
         ("missing ids param", String::new()),
         ("blank ids param", "ids=".to_owned()),
         ("over batch limit", format!("ids={too_many}")),
@@ -1180,7 +1233,9 @@ fn fluid_runs_matches_python_byte_for_byte() {
     let target = format!("/fluid/api/runs?{query}");
     let py = side(&["fluid-get", root.to_str().unwrap(), &target, &live_oracle]);
     match rust_route(&held_ctx, "fluid-runs", "/fluid/api/runs", &query) {
-        Reply::Answer { status: 200, body, .. } => {
+        Reply::Answer {
+            status: 200, body, ..
+        } => {
             assert_eq!(
                 String::from_utf8(body).unwrap(),
                 py["body"].as_str().unwrap(),
@@ -1289,7 +1344,10 @@ fn needs_you_about_matches_python_byte_for_byte() {
 
     for (label, query) in [
         ("items=1 list + about + brain", "items=1".to_owned()),
-        ("all about kinds + erased + non-request + missing", format!("ids={all_ids}")),
+        (
+            "all about kinds + erased + non-request + missing",
+            format!("ids={all_ids}"),
+        ),
         ("missing params", String::new()),
         ("blank ids param", "ids=".to_owned()),
         ("over batch limit", format!("ids={too_many}")),
@@ -1303,7 +1361,12 @@ fn needs_you_about_matches_python_byte_for_byte() {
         let py_status = py["status"].as_u64().unwrap() as u16;
         let py_body = py["body"].as_str().unwrap();
 
-        match rust_route(&ctx, "needs-you-about", "/fluid/api/needs-you/about", &query) {
+        match rust_route(
+            &ctx,
+            "needs-you-about",
+            "/fluid/api/needs-you/about",
+            &query,
+        ) {
             Reply::Answer {
                 status,
                 content_type: "application/json",
@@ -1319,6 +1382,78 @@ fn needs_you_about_matches_python_byte_for_byte() {
             }
             other => panic!("{label}: expected Answer, got {other:?}"),
         }
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn activity_reads_are_independent_of_tenfold_unrelated_history() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("npactivity-tenfold-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let root = dir.join("brain");
+    std::fs::create_dir_all(&root).unwrap();
+    let ids = side(&["seed-about", root.to_str().unwrap()]);
+    let s = |key: &str| ids[key].as_str().unwrap();
+
+    let cases = [
+        (
+            "needs-you-decisions",
+            "/fluid/api/needs-you/decisions".to_owned(),
+            format!("ids={}", s("q1")),
+        ),
+        (
+            "needs-you-about",
+            "/fluid/api/needs-you/about".to_owned(),
+            format!("ids={}", s("q1")),
+        ),
+        (
+            "run-feed",
+            format!("/api/runs/{}/feed", s("run")),
+            String::new(),
+        ),
+        (
+            "fluid-runs",
+            "/fluid/api/runs".to_owned(),
+            format!("ids={}", s("run")),
+        ),
+        (
+            "fluid-work",
+            "/fluid/api/work".to_owned(),
+            format!("ids={}", s("req")),
+        ),
+    ];
+
+    let small_ctx = context(&root);
+    let mut small = Vec::new();
+    for (name, path, query) in &cases {
+        let began = Instant::now();
+        let mut answer = rust_json(&small_ctx, name, path, query);
+        let took = began.elapsed();
+        // These two Fluid answers intentionally carry the record cursor. Unrelated appends move
+        // that cursor but must not change the requested decision/about projection.
+        answer.as_object_mut().map(|row| row.remove("cursor"));
+        small.push((answer, took));
+    }
+    drop(small_ctx);
+
+    let added = side(&["add-unrelated", root.to_str().unwrap(), "2000"]);
+    assert_eq!(added["count"], 2000);
+    let large_ctx = context(&root);
+    for ((name, path, query), (expected, quick)) in cases.iter().zip(small) {
+        let began = Instant::now();
+        let mut actual = rust_json(&large_ctx, name, path, query);
+        let slow = began.elapsed();
+        actual.as_object_mut().map(|row| row.remove("cursor"));
+        assert_eq!(
+            actual, expected,
+            "{name}: unrelated history changed the answer"
+        );
+        assert!(
+            slow <= quick.saturating_mul(10) + Duration::from_millis(500),
+            "{name}: tenfold unrelated-history guard: {quick:?} -> {slow:?}"
+        );
     }
 
     let _ = std::fs::remove_dir_all(&dir);
