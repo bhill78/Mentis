@@ -87,7 +87,13 @@ def _act(door: Door, prompt: str) -> str:
     if "UIA-DECIDE" in prompt and _first("UIA-DECIDE"):
         door.call("request_decision", question=DECISION,
                   because="the survey cannot start without it",
-                  options=[{"label": "The spring table"}, {"label": "The neap table"}])
+                  options=[{"label": "The spring table",
+                            "consequence": "the survey follows the larger tides"},
+                           {"label": "The neap table",
+                            "consequence": "the survey follows the smaller tides"}],
+                  presentation={"version": 1, "type": "choice", "scope": "the tide survey",
+                                "stages": [], "primary": None,
+                                "primary_reason": "both tables are named in the choices"})
         return "I need one decision before the survey."
     if "UIA-PROPOSE" in prompt and _first("UIA-PROPOSE"):
         made = door.call("record_material", kind="rule", body={"text": RULE})
