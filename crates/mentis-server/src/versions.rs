@@ -24,6 +24,13 @@ const PARTICIPANT: &str = "participant";
 const REACTS_TO: &str = "reacts-to";
 const ESTABLISHES: &str = "establishes";
 
+/// Kinds whose entries only their form operation may write. This is
+/// `conversation.versions.generic_write_refusal`, shared by generic doors.
+const GENERIC_WRITE_CLOSED: [&str; 7] = [
+    "response-set", "answer", "marked-ready", "own-words", "interpretation",
+    "interpretation-reply", "timer-mark",
+];
+
 const ENTRY_ROW: &str = "SELECT family, def_name, link_from, link_relation, body, \
     attributed_to, written_by, recorded_at FROM entry WHERE id = ?1";
 const SUPERSEDES_REASON: &str = "SELECT body FROM entry WHERE link_from = ?1 AND link_to = ?2 \
@@ -160,6 +167,13 @@ pub(crate) fn keeps_root_identity(kind: Option<&str>) -> bool {
         kind,
         Some(CONTRIBUTION | TOPIC | CONVERSATION | PARTICIPANT)
     )
+}
+
+pub(crate) fn generic_write_refusal(kind: &str) -> Option<Py> {
+    GENERIC_WRITE_CLOSED.contains(&kind).then(|| dict([
+        ("error", Py::str(format!("a {kind} is written only by its own operation (filling in the block it belongs to), never by a generic door"))),
+        ("kind", Py::str(kind)),
+    ]))
 }
 
 /// A deletion record: its id, when it was made and by whom.

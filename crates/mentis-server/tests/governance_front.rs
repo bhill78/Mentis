@@ -161,6 +161,7 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
     // A write from another origin, refused before anything else is looked at.
     let foreign = format!("{signed}Origin: https://elsewhere.example\r\n");
     for path in [
+        "/api/entries",
         "/api/suitability",
         "/api/governance/arrive",
         "/api/ladder/summaries",
@@ -171,6 +172,28 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
     }
     let (_, before) = get("/api/suitability").await;
     assert_eq!(before["history"], json!([]), "{before}");
+
+    // Quiet's real generic-author flow: record a candidate, then record a lesson whose required
+    // basis is written atomically with it. No Python process exists behind this front.
+    let candidate = json!({"kind": "rule", "body": {"text": "Measure first."},
+        "attributed_to": owner, "establish": false, "falsifier": "", "links": []});
+    let (status, refused) = send(address, "POST", "/api/entries", Some(&candidate), unsigned).await;
+    assert_eq!(status, 401, "{refused}");
+    let (status, made_candidate) = post("/api/entries", Some(&candidate)).await;
+    assert_eq!(status, 200, "{made_candidate}");
+    assert_eq!(made_candidate["standing"]["stands"], false, "{made_candidate}");
+    let candidate_id = made_candidate["entry"].as_str().unwrap().to_owned();
+    let lesson = json!({"kind": "lesson", "body": {"text": "Measurement matters."},
+        "attributed_to": owner, "establish": false, "falsifier": "", "links": [],
+        "basis": [candidate_id]});
+    let (status, made_lesson) = post("/api/entries", Some(&lesson)).await;
+    assert_eq!(status, 200, "{made_lesson}");
+    assert_eq!(made_lesson["standing"]["stands"], false, "{made_lesson}");
+    assert_eq!(made_lesson["basis"].as_array().unwrap().len(), 1, "{made_lesson}");
+    let (status, read_back) = get(&format!("/api/entries/{}",
+        made_lesson["entry"].as_str().unwrap())).await;
+    assert_eq!(status, 200, "{read_back}");
+    assert_eq!(read_back["kind"], "lesson", "{read_back}");
 
     let (status, made) = post("/api/suitability", Some(&statement)).await;
     assert_eq!(status, 200, "{made}");

@@ -121,6 +121,8 @@ pub const ROUTES: &[Route] = &[
     governance::AUTHORING,
     governance::FLUID_AUTHORING,
     governance::SUBJECTS,
+    governance::ENTRY_WRITE,
+    governance::ENTRY_WRITE_COMPAT,
     governance::LADDER_ITEM,
     governance::LADDER_ITEMS,
     governance::LADDER_ADOPTED,

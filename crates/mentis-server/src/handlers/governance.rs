@@ -43,6 +43,18 @@ pub const SUBJECTS: Route = Route {
     answer: subjects,
 };
 
+/// The write is the front's own (`front/governance.rs`); the ordinary handler never answers it.
+pub const ENTRY_WRITE: Route = Route {
+    name: "entry-write",
+    door: Door::Api,
+    answer: front_owned,
+};
+pub const ENTRY_WRITE_COMPAT: Route = Route {
+    name: "entry-write-compat",
+    door: Door::Api,
+    answer: front_owned,
+};
+
 pub const LADDER_ITEM: Route = Route {
     name: "ladder-item",
     door: Door::Api,

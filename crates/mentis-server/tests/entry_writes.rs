@@ -1,0 +1,180 @@
+//! Explicitly non-standing owner entry creation against Python's route, response and all rows.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+
+use mentis_record::pyjson;
+use mentis_record::write::{Writer, WriterConfig};
+use mentis_server::entry_writes::{self, Decision};
+use serde_json::{Value, json};
+
+const T0: f64 = 1_900_000_300.5;
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
+}
+
+fn python() -> Command {
+    let mut command = Command::new(
+        std::env::var_os("MENTIS_PARITY_PYTHON").expect("MENTIS_PARITY_PYTHON names the oracle"),
+    );
+    command
+        .current_dir(repo_root())
+        .env("PYTHONPATH", repo_root())
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env("PYTHONIOENCODING", "utf-8");
+    command
+}
+
+fn ran(mut command: Command) -> String {
+    let done = command.output().unwrap();
+    assert!(
+        done.status.success(),
+        "Python: {}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    String::from_utf8(done.stdout).unwrap()
+}
+
+fn side(args: &[&str]) -> String {
+    let mut command = python();
+    command
+        .arg(repo_root().join("crates/mentis-server/tests/support/entry_writes_side.py"))
+        .args(args);
+    ran(command)
+}
+
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+fn rows(root: &Path) -> BTreeMap<String, Vec<String>> {
+    let mut command = python();
+    command.arg("-c").arg(
+        "import sqlite3,sys,json\nc=sqlite3.connect(sys.argv[1])\nout={}\n\
+         def enc(x): return {'$bytes':x.hex()} if isinstance(x,bytes) else str(x)\n\
+         for (t,) in c.execute(\"SELECT name FROM sqlite_master WHERE type='table'\"):\n\
+         \x20 out[t]=sorted(json.dumps(list(r),default=enc) for r in c.execute(f'SELECT * FROM \"{t}\"'))\n\
+         print(json.dumps(out))")
+        .arg(root.join("corpus.db"));
+    serde_json::from_str(&ran(command)).unwrap()
+}
+
+fn steps(ids: &Value) -> Vec<Value> {
+    let owner = ids["owner"].as_str().unwrap();
+    let note = ids["note"].as_str().unwrap();
+    let home = ids["home"].as_str().unwrap();
+    let bodies = vec![
+        json!({"kind":"rule","body":{"text":"Measure first."},"attributed_to":owner,
+               "establish":false,"falsifier":"","links":[]}),
+        json!({"kind":"lesson","body":{"text":"Measurement matters."},"attributed_to":owner,
+               "establish":false,"basis":[note],"links":[]}),
+        json!({"kind":"rule","body":{"text":"Keep context."},"attributed_to":owner,
+               "establish":false,"links":[{"relation":"in-context","to":home}]}),
+        json!({"kind":"lesson","body":{"text":"No evidence."},"attributed_to":owner,
+               "establish":false,"links":[]}),
+        json!({"kind":"rule","body":{"unknown":"x"},"attributed_to":owner,
+               "establish":false,"links":[]}),
+        json!({"kind":"rule","body":{"text":"Nobody."},"establish":false,"links":[]}),
+        json!({"kind":"response-set","body":{},"attributed_to":owner,
+               "establish":false,"links":[]}),
+    ];
+    bodies
+        .into_iter()
+        .enumerate()
+        .map(|(n, body)| {
+            json!({
+                "path":"/api/entries", "body":body, "at":T0+n as f64,
+                "ids":(0..8).map(|i| format!("ent-7e9{n:04}{i:05}")).collect::<Vec<_>>()
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn candidate_entry_creation_is_byte_and_row_equal_to_python() {
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("entry-writes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let base = dir.join("base");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut made = python();
+    made.arg("-c")
+        .arg("import sys\nfrom mentis.api import create_corpus\ncreate_corpus(sys.argv[1]).close()")
+        .arg(&base);
+    ran(made);
+    let ids: Value = serde_json::from_str(&side(&["seed", base.to_str().unwrap()])).unwrap();
+    let script = steps(&ids);
+    let theirs = dir.join("python");
+    let ours = dir.join("rust");
+    copy(&base, &theirs);
+    copy(&base, &ours);
+    let steps_file = dir.join("steps.json");
+    std::fs::write(&steps_file, serde_json::to_vec(&script).unwrap()).unwrap();
+    let expected: Vec<Value> = serde_json::from_str(&side(&[
+        "run",
+        theirs.to_str().unwrap(),
+        steps_file.to_str().unwrap(),
+    ]))
+    .unwrap();
+    let (writer, task) = Writer::open(&ours, WriterConfig::default()).unwrap();
+    let window = Arc::new(mentis_ops::window::Window::new(&ours, &dir.join("dist")));
+    for (step, expected) in script.iter().zip(expected) {
+        let body = pyjson::loads(&step["body"].to_string()).unwrap();
+        let asked = entry_writes::asked("/api/entries", &body).unwrap();
+        let mut ids = step["ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|id| id.as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+            .into_iter();
+        let answer = entry_writes::run(
+            &writer,
+            asked,
+            ours.clone(),
+            window.clone(),
+            step["at"].as_f64().unwrap(),
+            Box::new(move |_| ids.next().unwrap()),
+        )
+        .unwrap();
+        let Decision::Answered(answer) = answer else {
+            panic!("not answered: {answer:?}");
+        };
+        let actual: Value = serde_json::from_str(&answer.dumps()).unwrap();
+        assert_eq!(actual, expected, "{step}");
+    }
+    drop(writer);
+    task.join();
+    let (python, rust) = (rows(&theirs), rows(&ours));
+    assert_eq!(
+        python.keys().collect::<Vec<_>>(),
+        rust.keys().collect::<Vec<_>>()
+    );
+    for (table, expected) in python {
+        assert_eq!(rust[&table], expected, "{table}");
+    }
+}
+
+#[test]
+fn only_the_explicit_candidate_shape_is_claimed_before_governance_is_shared() {
+    for body in [
+        json!({}),
+        json!({"kind":"rule","body":{},"establish":true}),
+        json!({"kind":"rule","body":{}}),
+    ] {
+        let body = pyjson::loads(&body.to_string()).unwrap();
+        assert!(entry_writes::asked("/api/entries", &body).is_none());
+    }
+}

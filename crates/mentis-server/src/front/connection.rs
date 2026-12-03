@@ -779,6 +779,8 @@ async fn request(
                 | "ladder-summaries-compat"
                 | "ladder-summary"
                 | "ladder-summary-compat"
+                | "entry-write"
+                | "entry-write-compat"
                 | "fluid-post-command"
                 | "fluid-post-command-compat"
                 | "fluid-reaction-withdraw"
@@ -790,12 +792,14 @@ async fn request(
             || handler.starts_with("suitability-")
             || handler.starts_with("governance-arrive")
             || handler.starts_with("ladder-summar")
+            || handler.starts_with("entry-write")
             || handler.starts_with("fluid-"))
     {
         let participants = handler.starts_with("conversation-participants");
         let governance = handler.starts_with("suitability-")
             || handler.starts_with("governance-arrive")
-            || handler.starts_with("ladder-summar");
+            || handler.starts_with("ladder-summar")
+            || handler.starts_with("entry-write");
         let door = if handler.starts_with("conversation-") || governance {
             handlers::Door::Api
         } else {

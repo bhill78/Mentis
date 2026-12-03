@@ -1,0 +1,498 @@
+//! Owner-authenticated generic entry authoring.
+//!
+//! This module is the native transaction behind `POST /api/entries`. The HTTP owner door is kept
+//! in front of it. Establishment is deliberately supplied by the governance-owned helper rather
+//! than reimplemented here; until that helper lands, only the independent explicit-proposal shape
+//! is admitted by [`asked`].
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use mentis_ops::window::Window;
+use mentis_record::pyjson::{Py, dict};
+use mentis_record::write::{EntryRecord, Txn, WriteError, Writer};
+
+use crate::artifacts::{R, Rec, Stop, fwd};
+use crate::contribute::ladder_link_at;
+pub use crate::governance_writes::Decision;
+use crate::leases::is_py_space;
+
+pub const FAMILY: &str = "entry_writes";
+pub const UNATTRIBUTED: &str = "unattributed-local-request";
+
+#[derive(Clone, Debug)]
+pub struct Asked {
+    kind: String,
+    body: Py,
+    attributed_to: Py,
+    basis: Option<Py>,
+    links: Option<Py>,
+    report: Option<Py>,
+}
+
+/// Parse only the independent proposal form for now. Leaving `establish` out can establish
+/// evidence Kinds, and `true` always establishes, so both wait for npgov's shared transaction
+/// helper. Extra top-level fields belong to the full route and are not silently ignored here.
+pub fn asked(path: &str, body: &Py) -> Option<Asked> {
+    if path != "/api/entries" {
+        return None;
+    }
+    let Py::Dict(_) = body else {
+        return None;
+    };
+    // The independent checkpoint is an explicitly non-standing write. Omission may establish
+    // evidence Kinds, and `true` always establishes, so both wait for npgov's shared helper.
+    if body.get("establish") != Some(&Py::Bool(false)) {
+        return None;
+    }
+    Some(Asked {
+        kind: body.get("kind").and_then(Py::as_str)?.to_owned(),
+        body: body.get("body")?.clone(),
+        attributed_to: body.get("attributed_to").cloned().unwrap_or(Py::None),
+        basis: body.get("basis").cloned(),
+        links: body.get("links").cloned(),
+        report: body.get("report").cloned(),
+    })
+}
+
+#[derive(Clone, Debug)]
+struct Link {
+    relation: String,
+    to: String,
+    body: Py,
+}
+
+fn entry_links(rec: &mut Rec<'_, '_>, said: Option<&Py>) -> R<Result<Vec<Link>, Py>> {
+    let items = match said {
+        None | Some(Py::None) => return Ok(Ok(Vec::new())),
+        Some(Py::List(items)) => items,
+        Some(given) => {
+            return Ok(Err(dict([
+                ("error", Py::str("`links` is a list of {relation, to}")),
+                ("given", given.clone()),
+            ])));
+        }
+    };
+    let mut links: Vec<Link> = Vec::new();
+    for item in items {
+        let relation = item.get("relation").and_then(Py::as_str);
+        let to = item.get("to").and_then(Py::as_str);
+        if !matches!(relation, Some("in-context" | "outcome-of" | "draws-on")) {
+            return Ok(Err(dict([
+                (
+                    "error",
+                    Py::str(
+                        "this door writes only links that need nothing but two held ends; every other relation has a door of its own",
+                    ),
+                ),
+                ("relation", Py::opt_str(relation)),
+                (
+                    "writes",
+                    Py::List(
+                        ["in-context", "outcome-of", "draws-on"]
+                            .into_iter()
+                            .map(Py::str)
+                            .collect(),
+                    ),
+                ),
+            ])));
+        }
+        let Some(to) = to.map(|value| value.trim_matches(is_py_space)) else {
+            return Ok(Err(dict([
+                (
+                    "error",
+                    Py::str("the record holds no such entry, so nothing can be linked to it"),
+                ),
+                ("relation", Py::opt_str(relation)),
+                ("to", item.get("to").cloned().unwrap_or(Py::None)),
+            ])));
+        };
+        if to.is_empty() || rec.entry(to)?.is_none() {
+            return Ok(Err(dict([
+                (
+                    "error",
+                    Py::str("the record holds no such entry, so nothing can be linked to it"),
+                ),
+                ("relation", Py::opt_str(relation)),
+                ("to", item.get("to").cloned().unwrap_or(Py::None)),
+            ])));
+        }
+        if let Some(mut refusal) = crate::versions::inert_refusal(rec, &[Some(to)])? {
+            refusal.set("relation", Py::str(relation.unwrap_or_default()));
+            return Ok(Err(refusal));
+        }
+        let relation = relation.unwrap_or_default();
+        let link_body = if relation == "draws-on" {
+            let role = item.get("role").and_then(Py::as_str);
+            if !matches!(role, Some("example" | "reference" | "check")) {
+                return Ok(Err(dict([
+                    (
+                        "error",
+                        Py::str("a `draws-on` link says what its target is for, in `role`"),
+                    ),
+                    ("role", item.get("role").cloned().unwrap_or(Py::None)),
+                    (
+                        "roles",
+                        Py::List(
+                            ["example", "reference", "check"]
+                                .into_iter()
+                                .map(Py::str)
+                                .collect(),
+                        ),
+                    ),
+                    ("relation", Py::str(relation)),
+                    ("to", Py::str(to)),
+                ])));
+            }
+            let label = item.get("label");
+            if label.is_some_and(|label| {
+                !matches!(label, Py::None | Py::Str(_))
+                    || label
+                        .as_str()
+                        .is_some_and(|label| label.chars().count() > 200)
+            }) {
+                return Ok(Err(dict([
+                    (
+                        "error",
+                        Py::str("a `draws-on` label is a short name, at most 200 characters"),
+                    ),
+                    ("label", label.cloned().unwrap_or(Py::None)),
+                    ("relation", Py::str(relation)),
+                    ("to", Py::str(to)),
+                ])));
+            }
+            dict([
+                ("role", Py::str(role.unwrap_or_default())),
+                (
+                    "label",
+                    Py::str(
+                        label
+                            .and_then(Py::as_str)
+                            .unwrap_or("")
+                            .trim_matches(is_py_space),
+                    ),
+                ),
+            ])
+        } else {
+            dict([])
+        };
+        if !links
+            .iter()
+            .any(|seen| seen.relation == relation && seen.to == to)
+        {
+            links.push(Link {
+                relation: relation.to_owned(),
+                to: to.to_owned(),
+                body: link_body,
+            });
+        }
+    }
+    Ok(Ok(links))
+}
+
+fn basis_refs(
+    rec: &mut Rec<'_, '_>,
+    window: &Window,
+    kind: &str,
+    declared: &Py,
+    said: Option<&Py>,
+) -> R<Result<Vec<crate::ladder_writes::CheckedBasis>, String>> {
+    let items = match said {
+        None | Some(Py::None) => Vec::new(),
+        Some(Py::List(items)) => items,
+        Some(_) => return Ok(Err("basis must be a list of references".to_owned())),
+    };
+    let mut refs = Vec::new();
+    for item in items {
+        let Some(reference) = item.as_str() else {
+            return Ok(Err("basis must be a list of references".to_owned()));
+        };
+        if refs
+            .iter()
+            .any(|seen: &crate::ladder_writes::CheckedBasis| {
+                seen.cite.as_deref().unwrap_or(&seen.base) == reference
+            })
+        {
+            continue;
+        }
+        match crate::ladder_writes::check_basis_reference(rec, window, reference)? {
+            Ok(checked) => refs.push(checked),
+            Err(refusal) => return Ok(Err(refusal.into_words()?)),
+        }
+    }
+    if declared.get("requires_basis") == Some(&Py::Bool(true)) && refs.is_empty() {
+        return Ok(Err(format!(
+            "{kind:?} declares requires_basis: recording one needs at least one basis reference -- what it was concluded or drawn from (an outcome, a Turn, an entry or an artifact cite) -- given as `basis`, a list of held references"
+        )));
+    }
+    Ok(Ok(refs))
+}
+
+fn contextual_refusal(
+    rec: &mut Rec<'_, '_>,
+    declared: &Py,
+    body: &Py,
+    links: &[Link],
+) -> R<Option<String>> {
+    let fields = match declared.get("fields") {
+        Some(Py::List(fields)) => fields,
+        _ => return Ok(None),
+    };
+    let contextual = ["result", "attempted"].into_iter().all(|name| {
+        fields
+            .iter()
+            .any(|field| field.as_str().is_some_and(|field| field == name))
+    });
+    if !contextual {
+        return Ok(None);
+    }
+    let outcome = links.iter().find(|link| link.relation == "outcome-of");
+    let context = links.iter().find(|link| link.relation == "in-context");
+    if outcome.is_none() || context.is_none() {
+        return Ok(Some("an outcome needs both outcome_of and in_context: what was tried (an `outcome-of` link to a held entry) and where (an `in-context` link to a held Turn or Conversation)".to_owned()));
+    }
+    if !body.get("result").is_some_and(Py::truthy)
+        || !matches!(body.get("attempted"), Some(Py::Bool(_)))
+    {
+        return Ok(Some(
+            "an outcome needs result and a boolean attempted".to_owned(),
+        ));
+    }
+    let in_context = context.map(|link| link.to.as_str()).unwrap_or_default();
+    let context_kind = rec
+        .entry(in_context)?
+        .and_then(|entry| entry.def_name)
+        .unwrap_or_default();
+    if !matches!(context_kind.as_str(), "contribution" | "conversation") {
+        return Ok(Some(
+            "in_context must name a held Turn or Conversation".to_owned(),
+        ));
+    }
+    Ok(None)
+}
+
+fn attributed(rec: &mut Rec<'_, '_>, given: &Py) -> R<Result<String, Py>> {
+    let Some(raw) = given.as_str() else {
+        return Ok(Err(dict([
+            (
+                "error",
+                Py::str(
+                    "this writes to the record, so it needs to say who it is by. Name the Participant in `attributed_to`: there is no honest default for who did something.",
+                ),
+            ),
+            ("field", Py::str("attributed_to")),
+            ("given", given.clone()),
+        ])));
+    };
+    let who = raw.trim_matches(is_py_space);
+    if who.is_empty() {
+        return Ok(Err(dict([
+            (
+                "error",
+                Py::str(
+                    "this writes to the record, so it needs to say who it is by. Name the Participant in `attributed_to`: there is no honest default for who did something.",
+                ),
+            ),
+            ("field", Py::str("attributed_to")),
+            ("given", Py::str(raw)),
+        ])));
+    }
+    if rec.entry(who)?.is_none() {
+        return Ok(Err(dict([
+            (
+                "error",
+                Py::str(
+                    "the record holds nothing by that id, so it cannot say who this act is by. An attribution it cannot resolve is traceable to nobody.",
+                ),
+            ),
+            ("field", Py::str("attributed_to")),
+            ("given", Py::str(who)),
+        ])));
+    }
+    Ok(Ok(who.to_owned()))
+}
+
+fn job(
+    tx: &mut Txn<'_>,
+    root: &std::path::Path,
+    asked: &Asked,
+    window: &Window,
+    now: f64,
+    new_id: &mut dyn FnMut(&str) -> String,
+) -> R<Result<Decision, Decision>> {
+    let rec = &mut Rec::new(tx, root);
+    let kind = asked.kind.trim_matches(is_py_space);
+    let Py::Dict(_) = &asked.body else {
+        return Ok(Err(Decision::Answered(dict([(
+            "error",
+            Py::str("an entry needs a kind and a body"),
+        )]))));
+    };
+    if kind.is_empty() {
+        return Ok(Err(Decision::Answered(dict([(
+            "error",
+            Py::str("an entry needs a kind and a body"),
+        )]))));
+    }
+    if let Some(refusal) = crate::versions::generic_write_refusal(kind) {
+        return Ok(Err(Decision::Answered(refusal)));
+    }
+    let Some(checked) = crate::ladder_writes::validate_kind_body(rec, kind, &asked.body)? else {
+        return Ok(Err(Decision::Answered(dict([
+            ("error", Py::str(format!("no Kind is defined as {kind:?}"))),
+            ("hint", Py::str("ask /api/kinds what this record declares")),
+        ]))));
+    };
+    let (version, declared) = match checked {
+        Ok(checked) => checked,
+        Err(error) => {
+            return Ok(Err(Decision::Answered(dict([
+                ("error", Py::Str(error)),
+                ("kind", Py::str(kind)),
+            ]))));
+        }
+    };
+    let links = match entry_links(rec, asked.links.as_ref())? {
+        Ok(links) => links,
+        Err(refusal) => return Ok(Err(Decision::Answered(refusal))),
+    };
+    if links.iter().any(|link| link.relation == "draws-on")
+        && declared.get("knowing").and_then(Py::as_str) != Some("how")
+    {
+        return Ok(Err(Decision::Answered(dict([
+            (
+                "error",
+                Py::str(
+                    "only material whose Kind directs how work is done draws on examples, references or checks",
+                ),
+            ),
+            ("kind", Py::str(kind)),
+            ("relation", Py::str("draws-on")),
+        ]))));
+    }
+    if let Some(error) = contextual_refusal(rec, &declared, &asked.body, &links)? {
+        return Ok(Err(Decision::Answered(dict([
+            ("error", Py::Str(error)),
+            ("kind", Py::str(kind)),
+        ]))));
+    }
+    let basis = match basis_refs(rec, window, kind, &declared, asked.basis.as_ref())? {
+        Ok(refs) => refs,
+        Err(error) => {
+            return Ok(Err(Decision::Answered(dict([
+                ("error", Py::Str(error)),
+                ("kind", Py::str(kind)),
+            ]))));
+        }
+    };
+    if asked.report.is_some() && asked.report != Some(Py::None) {
+        return fwd("an entry report until its owner act helper is shared");
+    }
+    let by = match attributed(rec, &asked.attributed_to)? {
+        Ok(by) => by,
+        Err(refusal) => return Ok(Err(Decision::Answered(refusal))),
+    };
+    let entry = new_id("ent");
+    tx.append_entry(&EntryRecord {
+        id: entry.clone(),
+        family: "entry".into(),
+        def_name: Some(kind.to_owned()),
+        def_version: Some(version),
+        body: asked.body.clone(),
+        attributed_to: by,
+        written_by: Some(UNATTRIBUTED.into()),
+        recorded_at: now,
+        origin: None,
+        link_from: None,
+        link_to: None,
+        link_relation: None,
+        link_relation_version: None,
+    })?;
+    let written_by = Some(UNATTRIBUTED.to_owned());
+    let mut written_links = Vec::new();
+    for link in links {
+        let id = ladder_link_at(
+            rec,
+            now,
+            new_id,
+            &entry,
+            &link.to,
+            &link.relation,
+            link.body,
+            &by,
+            &written_by,
+        )?;
+        written_links.push(dict([
+            ("relation", Py::Str(link.relation)),
+            ("to", Py::Str(link.to)),
+            ("link", Py::Str(id)),
+        ]));
+    }
+    let mut based = Vec::new();
+    for ground in basis {
+        let relation = if ground.extracted {
+            "extracted-from"
+        } else {
+            "derived-from"
+        };
+        let id = ladder_link_at(
+            rec,
+            now,
+            new_id,
+            &entry,
+            &ground.base,
+            relation,
+            dict([("cite", ground.cite.map_or(Py::None, Py::Str))]),
+            &by,
+            &written_by,
+        )?;
+        based.push(Py::Str(id));
+    }
+    rec.forget();
+    let standing = crate::versions::standing_py(rec, &entry)?;
+    let mut answer = dict([
+        ("entry", Py::Str(entry)),
+        ("kind", Py::str(kind)),
+        ("standing", standing),
+        ("written_by", Py::str(UNATTRIBUTED)),
+    ]);
+    if !written_links.is_empty() {
+        answer.set("links", Py::List(written_links));
+    }
+    if !based.is_empty() {
+        answer.set("basis", Py::List(based));
+    }
+    Ok(Ok(Decision::Answered(answer)))
+}
+
+pub fn run(
+    writer: &Writer,
+    asked: Asked,
+    root: PathBuf,
+    window: Arc<Window>,
+    now: f64,
+    mut new_id: Box<dyn FnMut(&str) -> String + Send>,
+) -> Result<Decision, WriteError> {
+    let rolled_back: Arc<Mutex<Option<Decision>>> = Arc::default();
+    let said = rolled_back.clone();
+    let ran = writer.run(move |tx| {
+        let undone = match job(tx, &root, &asked, &window, now, &mut *new_id) {
+            Ok(Ok(done)) => return Ok(done),
+            Ok(Err(refused)) => refused,
+            Err(Stop::Forward(why)) => Decision::Forward(why),
+            Err(Stop::Write(error)) => return Err(error),
+        };
+        *said.lock().unwrap_or_else(PoisonError::into_inner) = Some(undone);
+        Err(WriteError::Refused {
+            detail: "entry write: nothing to write".into(),
+        })
+    });
+    match rolled_back
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+    {
+        Some(decision) => Ok(decision),
+        None => ran,
+    }
+}

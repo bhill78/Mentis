@@ -590,6 +590,42 @@ fn form_refusal(rec: &mut Rec<'_, '_>, form: &[(String, Py)], body: &Py) -> R<Op
     Ok(None)
 }
 
+/// The Kind-declared half of `conversation.body_refusal`, shared by generic owner writers.
+pub(crate) fn validate_kind_body(
+    rec: &mut Rec<'_, '_>, kind: &str, body: &Py,
+) -> R<Option<Result<(i64, Py), String>>> {
+    let Some((version, declared)) = definition(rec, kind)? else { return Ok(None); };
+    if let Some(FormSaid::Words(words)) = form_refusal(rec, declared_form(&declared), body)? {
+        return Ok(Some(Err(words)));
+    }
+    if let Some(Py::List(allowed)) = declared.get("fields") {
+        let mut names = Vec::new();
+        for name in allowed {
+            let Some(name) = name.as_str() else {
+                return fwd("a Kind whose declared fields aren't all words");
+            };
+            names.push(name.to_owned());
+        }
+        let Py::Dict(fields) = body else {
+            return Ok(Some(Err("an entry body is an object".to_owned())));
+        };
+        if fields.iter().any(|(given, _)| !names.contains(given)) {
+            names.sort();
+            let mut given: Vec<&str> = fields.iter().map(|(name, _)| name.as_str()).collect();
+            given.sort();
+            let spell = |items: &[&str]| -> R<String> {
+                let said: Vec<String> = items.iter()
+                    .map(|item| crate::artifacts::repr(item)).collect::<R<_>>()?;
+                Ok(format!("[{}]", said.join(", ")))
+            };
+            let allowed = names.iter().map(String::as_str).collect::<Vec<_>>();
+            return Ok(Some(Err(format!("{kind} allows {}, got {}",
+                spell(&allowed)?, spell(&given)?))));
+        }
+    }
+    Ok(Some(Ok((version, declared))))
+}
+
 #[derive(Clone, Copy)]
 enum Want {
     Participant,

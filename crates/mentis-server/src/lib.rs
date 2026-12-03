@@ -12,6 +12,7 @@ pub mod brief_op;
 pub mod capability_host;
 mod contribute;
 mod decisions;
+pub mod entry_writes;
 mod fills;
 pub mod fluid_commands;
 pub mod front;
@@ -169,6 +170,8 @@ pub const HANDLERS: &[&str] = &[
     "governance-authoring",
     "fluid-governance-authoring",
     "governance-subjects",
+    "entry-write",
+    "entry-write-compat",
     "ladder-item",
     "ladder-items",
     "ladder-adopted",
