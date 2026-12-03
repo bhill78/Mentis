@@ -114,7 +114,8 @@ class Flow:
         except Exception:  # noqa: BLE001 -- a body that isn't JSON is still recorded
             kind = ""
         row = {"at": self.at, "method": method, "path": path, "status": response.status,
-               "kind": kind, "lane": lane(method, path)}
+               "kind": kind, "lane": lane(method, path),
+               "sent": (response.request.post_data or "")[:600]}
         (self.refused if response.status >= 500 else self.other).append(row)
 
     def step(self, name: str) -> None:
@@ -640,13 +641,16 @@ def danger_zone(f: Flow, w: World) -> None:
     expect(f.page.get_by_role("region", name="What is left of a deleted conversation")).to_be_visible()
 
 
-#: In the order they run: the one that deletes a Conversation is last.
+#: In the order they run. The flows share one Brain: the attachment comes late, because a picture
+#: the core can't serve would be asked for by every later page of that Conversation, and the one
+#: that deletes a Conversation is last.
 FLOWS = [
-    ("page-load", page_load), ("attachment", attachment), ("post", post), ("ask-agent", ask_agent),
+    ("page-load", page_load), ("post", post), ("ask-agent", ask_agent),
     ("needs-you", needs_you), ("adopt-proposal", adopt_proposal), ("form", form),
     ("activity", activity), ("brain-record", brain_record), ("manage-brain", manage_brain),
     ("sources", sources), ("3d-brain", space), ("instructions", instructions),
     ("conversations", conversations), ("topic", topic), ("export", export),
+    ("attachment", attachment),
     ("danger-zone", danger_zone),
 ]
 
@@ -696,6 +700,10 @@ def report(out: pathlib.Path, results: list[dict], python: list[str], seconds: f
         lines += [f"| {k[0]} | `{k[1]}` | {k[2]} | {', '.join(sorted(v))} |" for k, v in sorted(gaps.items())]
     else:
         lines.append("None.")
+    sent = sorted({f"- {row['method']} {row['path']} ({row['kind']}): `{row['sent']}`"
+                   for r in results for row in r["refused"] if row["sent"]})
+    if sent:
+        lines += ["", "## What the refused writes sent", ""] + sent[:40]
     for title, key in (("A page said \"Nothing was sent\"", "said"), ("Notes", "notes"),
                        ("Other refusals (4xx, not judged)", "other"), ("Page errors (not judged)", "page_errors")):
         rows = []
