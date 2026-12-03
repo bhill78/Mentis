@@ -118,7 +118,7 @@ async fn a_brain_set_up_without_python_is_served_and_says_what_serves_it() {
     );
     let (status, body) = get(
         address,
-        &format!("/fluid/api/posts?conversation={tour}"),
+        &format!("/fluid/api/collections/conversation?id={tour}"),
         &token,
     )
     .await;
