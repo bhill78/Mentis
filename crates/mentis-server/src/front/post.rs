@@ -547,6 +547,33 @@ async fn record_fluid_command(
                     };
                     done.body.set("projection", projection.unwrap_or(Py::None));
                 }
+                // `members` also answers with the posts it changed as they now read.
+                if cmd.posts_projected() {
+                    let mut changed: Vec<String> = Vec::new();
+                    for side in ["added", "ended"] {
+                        if let Some(Py::List(items)) = done.body.get(side) {
+                            for post in items.iter().filter_map(|x| x.get("post")) {
+                                if let Some(post) = post.as_str().filter(|p| !p.is_empty())
+                                    && !changed.iter().any(|c| c == post)
+                                {
+                                    changed.push(post.to_owned());
+                                }
+                            }
+                        }
+                    }
+                    let posts = if changed.is_empty() {
+                        Some(Py::List(Vec::new()))
+                    } else {
+                        let context = shared.context.clone();
+                        tokio::task::spawn_blocking(move || {
+                            crate::handlers::posts_projection(&context, changed)
+                        })
+                        .await
+                        .ok()
+                        .flatten()
+                    };
+                    done.body.set("posts", posts.unwrap_or(Py::None));
+                }
                 for (expectation, said) in done.dispatch {
                     super::dispatch::hand_off(shared, writer.clone(), expectation, said);
                 }

@@ -472,7 +472,7 @@ pub(super) fn status(
 // -- links ----------------------------------------------------------------------------------------
 
 /// `observation(e)["object"]` of every Admission through the last one of a capture.
-fn captured_latest(
+pub(super) fn captured_latest(
     scope: &mut dyn ReadScope,
     declaration: &Declaration,
     batch: Option<&Stored>,

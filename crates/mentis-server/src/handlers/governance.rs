@@ -43,6 +43,67 @@ pub const SUBJECTS: Route = Route {
     answer: subjects,
 };
 
+/// The write is the front's own (`front/governance.rs`); the ordinary handler never answers it.
+pub const ENTRY_WRITE: Route = Route {
+    name: "entry-write",
+    door: Door::Api,
+    answer: front_owned,
+};
+pub const ENTRY_WRITE_COMPAT: Route = Route {
+    name: "entry-write-compat",
+    door: Door::Api,
+    answer: front_owned,
+};
+pub const ENTRY_DELETE: Route = Route {
+    name: "entry-delete",
+    door: Door::Api,
+    answer: front_owned,
+};
+pub const ENTRY_DELETE_COMPAT: Route = Route {
+    name: "entry-delete-compat",
+    door: Door::Api,
+    answer: front_owned,
+};
+pub const ENTRY_DISPUTE: Route = Route {
+    name: "entry-dispute",
+    door: Door::Api,
+    answer: front_owned,
+};
+pub const ENTRY_DISPUTE_COMPAT: Route = Route {
+    name: "entry-dispute-compat",
+    door: Door::Api,
+    answer: front_owned,
+};
+macro_rules! entry_front_route {
+    ($constant:ident, $name:literal) => {
+        pub const $constant: Route = Route {
+            name: $name,
+            door: Door::Api,
+            answer: front_owned,
+        };
+    };
+}
+entry_front_route!(ENTRY_DERIVE_FROM, "entry-derive-from");
+entry_front_route!(ENTRY_DERIVE_FROM_COMPAT, "entry-derive-from-compat");
+entry_front_route!(ENTRY_DRAW_ON, "entry-draw-on");
+entry_front_route!(ENTRY_DRAW_ON_COMPAT, "entry-draw-on-compat");
+entry_front_route!(ENTRY_EDIT, "entry-edit");
+entry_front_route!(ENTRY_EDIT_COMPAT, "entry-edit-compat");
+entry_front_route!(ENTRY_PLACE, "entry-place");
+entry_front_route!(ENTRY_PLACE_COMPAT, "entry-place-compat");
+entry_front_route!(ENTRY_PROPOSE_SUPERSESSION, "entry-propose-supersession");
+entry_front_route!(ENTRY_PROPOSE_SUPERSESSION_COMPAT, "entry-propose-supersession-compat");
+entry_front_route!(ENTRY_REQUEST_ADOPTION, "entry-request-adoption");
+entry_front_route!(ENTRY_REQUEST_ADOPTION_COMPAT, "entry-request-adoption-compat");
+entry_front_route!(ENTRY_REVISE, "entry-revise");
+entry_front_route!(ENTRY_REVISE_COMPAT, "entry-revise-compat");
+entry_front_route!(ENTRY_SUPPORT, "entry-support");
+entry_front_route!(ENTRY_SUPPORT_COMPAT, "entry-support-compat");
+entry_front_route!(ENTRY_UNPLACE, "entry-unplace");
+entry_front_route!(ENTRY_UNPLACE_COMPAT, "entry-unplace-compat");
+entry_front_route!(ENTRY_WITHDRAW_CHALLENGE, "entry-withdraw-challenge");
+entry_front_route!(ENTRY_WITHDRAW_CHALLENGE_COMPAT, "entry-withdraw-challenge-compat");
+
 pub const LADDER_ITEM: Route = Route {
     name: "ladder-item",
     door: Door::Api,
@@ -183,12 +244,12 @@ pub const ARRIVE_COMPAT: Route = Route {
     door: Door::Api,
     answer: front_owned,
 };
-pub const ENTRY_WRITE: Route = Route {
+pub const ENTRY_GOVERNANCE: Route = Route {
     name: "entry-governance",
     door: Door::Api,
     answer: front_owned,
 };
-pub const ENTRY_WRITE_COMPAT: Route = Route {
+pub const ENTRY_GOVERNANCE_COMPAT: Route = Route {
     name: "entry-governance-compat",
     door: Door::Api,
     answer: front_owned,

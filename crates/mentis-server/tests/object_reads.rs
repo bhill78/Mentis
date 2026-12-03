@@ -136,6 +136,7 @@ fn every_read_is_python_s_bytes_or_forwarded() {
                     Some((status, String::from_utf8(body).expect("an answer is UTF-8")))
                 }
                 Reply::NotOwned | Reply::Unavailable | Reply::Busy => None,
+                Reply::Download { .. } => panic!("{shown}: an object read returned a download"),
             };
             (route.to_owned(), shown, got)
         } else {
@@ -1261,6 +1262,7 @@ fn a_real_brain_copy_says_the_same() {
             let got = match answered(route, &context, case["path"].as_str().unwrap(), query) {
                 Reply::Answer { body, .. } => Some(String::from_utf8(body).unwrap()),
                 Reply::NotOwned | Reply::Unavailable | Reply::Busy => None,
+                Reply::Download { .. } => panic!("{route}: an object read returned a download"),
             };
             (route.to_owned(), format!("{route}?{query}"), got)
         } else if let Some(question) = case.get("record_hits").and_then(Value::as_str) {

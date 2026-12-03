@@ -12,6 +12,7 @@ pub mod brief_op;
 pub mod capability_host;
 mod contribute;
 mod decisions;
+pub mod entry_writes;
 mod fills;
 pub mod fluid_commands;
 pub mod front;
@@ -70,12 +71,14 @@ pub mod conversation_interactions;
 pub mod source_acquisition;
 pub mod source_bindings;
 pub mod source_capability;
+pub mod source_declare;
 pub mod source_extraction;
 pub mod source_filesystem;
 pub mod fillable;
 pub mod set_view;
 pub mod source_reads;
 pub mod source_records;
+pub mod source_relational;
 pub mod source_runs;
 pub mod source_service;
 pub mod source_sweep;
@@ -152,8 +155,16 @@ pub const HANDLERS: &[&str] = &[
     "fluid-conversation-trash-compat",
     "fluid-conversation-restore",
     "fluid-conversation-restore-compat",
+    "fluid-conversation-members",
+    "fluid-conversation-members-compat",
+    "fluid-conversation-group",
+    "fluid-conversation-group-compat",
     "artifact-stage",
     "artifact-stage-compat",
+    "artifact-serve",
+    "result-ref",
+    "continuation",
+    "execution",
     "static",
     "posts",
     "conversation-collection",
@@ -208,16 +219,24 @@ pub const HANDLERS: &[&str] = &[
     "working",
     "activity",
     "capacity",
+    "server",
+    "presentation",
+    "presentation-picture",
+    "conversation-export",
+    "turn-export",
     "owed",
     "work",
     "work-detail",
     "source-plan",
     "source-sweep",
     "source-revise-sweep",
+    "source-list",
+    "source-collection",
     "source-run",
     "source-run-cancel",
     "source-bind",
     "source-unbind",
+    "source-declare",
     "source-objects",
     "source-history",
     "source-links",
@@ -225,12 +244,43 @@ pub const HANDLERS: &[&str] = &[
     "source-page",
     "source-search",
     "source-provenance",
+    "source-compare",
+    "source-rendered",
+    "source-record",
+    "source-folders",
+    "source-cite",
     "model-evidence",
     "governed",
     "fluid-governed",
     "governance-authoring",
     "fluid-governance-authoring",
     "governance-subjects",
+    "entry-write",
+    "entry-write-compat",
+    "entry-delete",
+    "entry-delete-compat",
+    "entry-dispute",
+    "entry-dispute-compat",
+    "entry-derive-from",
+    "entry-derive-from-compat",
+    "entry-draw-on",
+    "entry-draw-on-compat",
+    "entry-edit",
+    "entry-edit-compat",
+    "entry-place",
+    "entry-place-compat",
+    "entry-propose-supersession",
+    "entry-propose-supersession-compat",
+    "entry-request-adoption",
+    "entry-request-adoption-compat",
+    "entry-revise",
+    "entry-revise-compat",
+    "entry-support",
+    "entry-support-compat",
+    "entry-unplace",
+    "entry-unplace-compat",
+    "entry-withdraw-challenge",
+    "entry-withdraw-challenge-compat",
     "ladder-item",
     "ladder-items",
     "ladder-adopted",
@@ -260,5 +310,12 @@ pub const HANDLERS: &[&str] = &[
     "ladder-summaries-compat",
     "ladder-summary",
     "ladder-summary-compat",
+    "kinds",
+    "record-provenance",
+    "record-neighborhood",
+    "record-who",
+    "record-operational",
+    "record-entry-activities",
+    "record-entry",
     "brain-identity",
 ];

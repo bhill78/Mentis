@@ -37,9 +37,10 @@ FILE_DOORS = {
     "mentis-record/src/write/checkpoint.rs": (1, "no file: the `extern \"C\"` WAL hook SQLite calls after each commit; the log's size is a `metadata` of the path `write/mod.rs` joins"),
     "mentis-record/examples/write_sequence.rs": (1, "the ops file its command line names, read-only, for the parity proof"),
     "mentis-record/src/lock.rs": (3, "`.mentis.lock`, `root.join(OPEN_LOCK)`, through its shared and exclusive lock constructors, and the writer's `.mentis.writer.lock`, `root.join(WRITER_LOCK)`, for locking only"),
+    "mentis-install/src/bootstrap.rs": (2, "`brain bootstrap`'s screenshots, written as held files `artifacts/sha256/<2>/<digest>` under the Brain through a temporary beside them and a rename; the digest is of the built-in bytes"),
     "mentis-install/src/lib.rs": (19, "installer configuration and package manifests, staged application payloads, release activation/rollback paths, node configuration (and, read only, its token, to keep it out of the service log), payload digests and atomic state files; application and configuration roots are separate from every Brain"),
     "mentis-install/src/logs.rs": (3, "the installed Windows service's log, `service.log` and its numbered earlier files in `<data>/logs`, beside the Brain and never in it: written, moved back and removed"),
-    "mentis-install/src/owner_auth.rs": (7, "the owner credential and one-time setup-code files beside the Brain, written through private temporaries and removed only after successful setup or failed replacement"),
+    "mentis-install/src/owner_auth.rs": (8, "the owner credential and one-time setup-code files beside the Brain, written through private temporaries and removed only after successful setup or failed replacement"),
     "mentis-install/src/runtime.rs": (1, "the optional agent runtime's declarations, `etc/runtime.env` and `etc/local-model.env` in the runtime directory the installation's configuration names, read only"),
     "mentis-install/src/service.rs": (
         11,"the generated platform service unit and its atomic temporary, plus the Windows "
@@ -47,6 +48,7 @@ FILE_DOORS = {
             "installer-selected service configuration path"),
     "mentis-install/src/updater.rs": (6, "the updater's recovery-backup directory, update journal/history and exclusive update lock, all under installer configuration rather than inside a Brain"),
     "mentis-record/src/deletions.rs": (3, "the deletion ledger beside the Brain, `<brain dir>.erasures.jsonl`, and its erase sets in `<brain dir>.erasures/` (listed, and each read), read-only"),
+    "mentis-record/src/beside.rs": (2, "`mentis brain status|verify|inspect`, read-only: `.mentis.restoring` and the `mentis-corpus.json` markers under the Brain, by fixed name, never the database"),
     "mentis-record/src/probe.rs": (3, "`ROW_H_PROBE_DIR`'s own files, with `row-h-probe`"),
     "mentis-record/src/trace.rs": (1, "`trace-<pid>.log` in `WORKLOAD_TRACE_DIR`, with `sql-trace`"),
     "mentis-server/src/summary_writes.rs": (5, "`presentation/record-summaries.json` under the Brain, the owner's kept record summaries: read, copied aside when it can't be read, and replaced whole through a new `.incoming-*.json` temporary beside it and a rename; the path is `root.join(\"presentation\")` and a fixed name, never the database"),
@@ -56,6 +58,10 @@ FILE_DOORS = {
     "mentis-server/src/route_table.rs": (2, "`--route-table`'s file"),
     "mentis-server/src/front/mod.rs": (1, "the digest of `--route-table`'s file"),
     "mentis-server/src/handlers/brain.rs": (1, "`mentis-corpus.json`, the manifest beside the record, `root.join(MARKER)`, read-only"),
+    "mentis-server/src/handlers/presentation.rs": (
+        2, "`presentation/looks.json` and a selected look's lowercase SHA-256-named file under "
+           "`presentation/pictures/`, both below the Brain and read-only; the picture's name, "
+           "digest and media signature are all verified before its bytes are served"),
     "mentis-server/src/handlers/magnet.rs": (1, "`presentation/magnets/<id>.json` under the Brain, `<id>` checked against `mag-[A-Za-z0-9_-]`, read-only"),
     "mentis-server/src/magnet_scope.rs": (1, "`presentation/magnets/<id>.json` under the Brain, `<id>` checked against `mag-[A-Za-z0-9_-]{1,60}` (`read_definition`), read-only: the Magnet a confined run's scope is read from, and the definition `message_context` checks a managed request's saved question or collected record against"),
     "mentis-server/src/front/activate.rs": (
@@ -95,6 +101,17 @@ FILE_DOORS = {
         2, "the `.owner` marker read and written only inside a verified private Source preview "
            "staging directory outside the Brain"),
     "mentis-server/src/handlers/static_files.rs": (1, "under `--dist`, from the route's own check"),
+    "mentis-server/src/handlers/export.rs": (
+        2, "exchange export reads digest-validated held blobs under the Brain's "
+           "`artifacts/sha256/<2>/<digest>` and writes one newly reserved ZIP in the system "
+           "temporary directory for bounded response streaming; neither path can name the database"),
+    "mentis-server/src/front/connection.rs": (
+        2, "the export handler's newly reserved system-temporary ZIP is opened read-only for "
+           "bounded socket streaming and removed after the response or a failed send; it is never "
+           "a caller path or inside the Brain"),
+    "mentis-server/build.rs": (
+        5, "build-time only: the checkout's `.git` indirection, HEAD, loose ref and packed refs "
+           "are read to embed the exact build commit; build scripts cannot receive a Brain path"),
     "mentis-server/src/bin/mentis-launch.rs": (
         19, "`launch.json`, its temporary, `launch.starting.json` and the logs, all in `--run-dir`; "
             "`/dev/urandom` and `/proc/<pid>/stat`; the `extern` block of Win32 process calls; and "
@@ -118,6 +135,7 @@ FILE_DOORS = {
            "an acquired file's first 16 bytes read for its signature (`head_of`, `artifacts._head`); "
            "and a returned artifact's bytes written to a temporary there, hard-linked to its digest's name, "
            "the temporary removed"),
+    "mentis-server/src/front/server.rs": (3, "the build stamps beside the program, `BUILD.json` and `MENTIS-PACKAGE.json` under its application root (or `MENTIS_CODE_ROOT`), read only; the third is its own test's"),
     "mentis-server/src/front/deployed.rs": (
         1, "`BUILD.json` in the code root the launcher names (`MENTIS_CODE_ROOT`), read-only, once "
            "at the front's start: an installed build's commit (`identity._installed`)"),
@@ -168,6 +186,7 @@ SQLITE_DOORS = {
     "mentis-record/src/write/backup.rs": (1, 0, "the writer's stepped SQLite online-backup destination, a new file outside the Brain"),
     "mentis-record/src/write/mod.rs": (2, 0, "the one writer connection and its query-only checkpoint connection, both unable to create a Brain"),
     "mentis-record/src/backup.rs": (0, 11, "backup manifests, auxiliary trees and held payloads plus hashing a closed SQLite backup copy; the live Brain uses open.rs's shared recovery reader and the writer's stepped backup"),
+    "mentis-record/src/health.rs": (0, 0, "`mentis brain status|verify|inspect` names the database to find it and say so; every connection is open.rs's reader and it opens no file"),
     "mentis-record/src/migration.rs": (0, 0, "migration calls open.rs's exclusive maintenance door, whose connection cannot outlive `.mentis.lock`"),
     "mentis-record/src/new_brain.rs": (0, 1, "failed-new-Brain cleanup removes only the database and SQLite sidecars created by open.rs's exclusive create door"),
     "mentis-record/src/restore.rs": (0, 18, "restore moves the exclusively locked live database into quarantine and places a verified closed backup copy; recording and verification use open.rs's exclusive maintenance connection"),

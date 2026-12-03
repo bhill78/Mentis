@@ -264,6 +264,62 @@ fn steps(ids: &Value) -> Vec<Value> {
         (topics("ent-nothing"), json!({"name": "Nowhere", "author": owner})),
         (topics(&c1), json!({"name": "By the coach", "author": coach, "about": {"k": [1, 2.5]}})),
     ]);
+    // Members and group (`cv.include`, `cv.group`).
+    let p = |name: &str| ids["posts"][name].as_str().unwrap().to_owned();
+    let members = |cid: &str| at(cid, "members");
+    let group = || "/fluid/api/conversations/group".to_owned();
+    let including = vec![
+        // included, then again (already), then its own home, then mixed with refusals
+        (members(&c1), json!({"author": owner, "add": [p("q1")]})),
+        (members(&c1), json!({"author": owner, "add": [format!(" {} ", p("q1"))]})),
+        (members(&c1), json!({"author": owner, "add": [p("p1")]})),
+        (members(&c1), json!({"author": owner,
+            "add": [p("q2"), "ent-nothing", coach.clone(), p("gone"), p("later_version"), p("q2")]})),
+        // ended: its two filings there end with it; then nothing to end; then mixed
+        (members(&c1), json!({"author": owner, "end": [p("filed")]})),
+        (members(&c1), json!({"author": owner, "end": [p("filed")]})),
+        (members(&c1), json!({"author": owner, "add": [p("q3")], "end": [p("q1"), p("p2")]})),
+        // the door's refusals
+        (members(&c1), json!({"author": owner})),
+        (members(&c1), json!({"author": owner, "add": [], "end": null})),
+        (members(&c1), json!({"author": owner, "add": p("q1")})),
+        (members(&c1), json!({"author": owner, "add": [" "]})),
+        (members(&c1), json!({"author": owner, "add": [1]})),
+        (members(&c1), json!({"author": owner, "add": [p("q2"), p("q1")], "end": [p("q1"), p("q2")]})),
+        (members(&c1), json!({"add": [p("q1")]})),
+        (members(&c1), json!({"author": "ent-nothing", "add": [p("q1")]})),
+        // where it cannot be written, and what is not a Conversation
+        (members(&binned), json!({"author": owner, "add": [p("q1")]})),
+        (members(&c1), json!({"author": owner, "add": [p("binned_post")]})),
+        (members(&c1), json!({"author": owner, "end": [p("binned_post")]})),
+        (members(&version), json!({"author": owner, "add": [p("q1")]})),
+        (members("ent-nothing"), json!({"author": owner, "add": [p("q1")]})),
+        (members(&archived), json!({"author": owner, "add": [p("q1")]})),
+        // keyed: replayed, and the key reused for another request
+        (members(&c2), json!({"author": owner, "add": [p("p2")], "op": "m-1"})),
+        (members(&c2), json!({"author": owner, "add": [p("p2")], "op": "m-1"})),
+        (members(&c2), json!({"author": owner, "add": [p("p1")], "op": "m-1"})),
+        // group: named, keyed, the same post twice; replayed; provisional; refused
+        (group(), json!({"author": owner, "posts": [p("p1"), p("q2"), p("p1")],
+            "name": "  Bundle ", "op": "g-1"})),
+        (group(), json!({"author": owner, "posts": [p("p1"), p("q2"), p("p1")],
+            "name": "  Bundle ", "op": "g-1"})),
+        (group(), json!({"author": coach, "posts": [p("q3")]})),
+        (group(), json!({"author": owner, "posts": [p("q3")], "name": "   "})),
+        (group(), json!({"author": owner, "posts": [p("p1"), "ent-nothing", coach.clone(), p("gone")]})),
+        (group(), json!({"author": owner, "posts": []})),
+        (group(), json!({"author": owner})),
+        (group(), json!({"author": owner, "posts": [p("p1")], "name": 5})),
+        (group(), json!({"posts": [p("p1")]})),
+        (group(), json!({"author": owner, "posts": [p("p1"), p("binned_post")]})),
+        (group(), json!({"author": owner, "posts": [p("later_version")]})),
+    ];
+    let first = script.len();
+    script.extend(including.into_iter().enumerate().map(|(k, (path, body))| {
+        let n = first + k;
+        json!({"path": path, "body": body, "at": T0 + 86_400.0 * n as f64 + 0.25,
+               "ids": (0..40).map(|i| format!("ent-cc{n:03}{i:02}")).collect::<Vec<_>>()})
+    }));
     // Trash while work is in flight (`_flight`), at a time before the detached deadline.
     let busy = |name: &str| ids["busy"][name].as_str().unwrap().to_owned();
     let mut later = Vec::new();
@@ -310,6 +366,40 @@ fn conversation_commands_are_recorded_as_python_s_doors_record_them() {
     drop(writer);
     task.join();
     same_rows(&theirs, &ours);
+    // The members and group steps exercised what they are named for.
+    let including: Vec<u64> = script
+        .iter()
+        .zip(&said)
+        .filter(|(step, _)| {
+            let path = step["path"].as_str().unwrap();
+            path.ends_with("/members") || path.ends_with("/group")
+        })
+        .map(|(_, answer)| answer["status"].as_u64().unwrap())
+        .collect();
+    assert_eq!(
+        including,
+        [
+            // (`binned` was restored and `archived` trashed by the steps above)
+            200, 200, 422, 200, 200, 422, 200, 400, 400, 400, 400, 400, 400, 400, 422, 200, 409,
+            409, 422, 422, 409, 200, 200, 422, 201, 200, 201, 201, 422, 400, 400, 400, 400, 409,
+            422,
+        ],
+        "{:?}",
+        said.iter().filter(|a| a["status"] != 200 || a["body"].get("added").is_some()).collect::<Vec<_>>()
+    );
+    let body_of = |n: usize| {
+        &said[script
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s["path"].as_str().unwrap().ends_with("/members"))
+            .nth(n)
+            .unwrap()
+            .0]["body"]
+    };
+    assert_eq!(body_of(1)["added"][0]["already"], true);
+    assert_eq!(body_of(3)["refused"].as_array().unwrap().len(), 4);
+    assert_eq!(body_of(4)["ended"][0]["unfiled"], 2);
+    assert_eq!(body_of(22)["replayed"], true);
     // The Trash steps exercised what they are named for (both sides answered alike above).
     let trashed: Vec<(&str, u64, &Value)> = said[said.len() - 17..]
         .iter()
@@ -382,6 +472,52 @@ fn trash_s_walk_costs_the_same_over_tenfold_unrelated_history() {
     drop(writer);
     task.join();
     eprintln!("Trash's walk: {small:?} -> {large:?} over 2,000 unrelated requests and runs");
+    assert!(
+        large <= small.saturating_mul(10).max(std::time::Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
+}
+
+/// The best of five: a post included and its inclusion ended (members), and a group opened.
+fn timed_members(writer: &Writer, root: &Path, ids: &Value, phase: &str) -> std::time::Duration {
+    let owner = ids["owner"].as_str().unwrap();
+    let c1 = ids["c1"].as_str().unwrap();
+    let q1 = ids["posts"]["q1"].as_str().unwrap();
+    let mut best = std::time::Duration::MAX;
+    for attempt in 0..5 {
+        let started = std::time::Instant::now();
+        for (k, (path, body, want)) in [
+            (format!("/fluid/api/conversations/{c1}/members"), json!({"author": owner, "add": [q1]}), 200),
+            (format!("/fluid/api/conversations/{c1}/members"), json!({"author": owner, "end": [q1]}), 200),
+            ("/fluid/api/conversations/group".to_owned(), json!({"author": owner, "posts": [q1]}), 201),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let step = json!({"path": path, "body": body, "at": T0 + attempt as f64,
+                "ids": (0..12).map(|i| format!("opr-{phase}-{attempt}-{k}-{i}")).collect::<Vec<_>>()});
+            let got = rust_answer(writer, root, &step);
+            assert_eq!(got["status"], want, "{phase}: {got}");
+        }
+        best = best.min(started.elapsed());
+    }
+    best
+}
+
+#[test]
+fn members_and_group_cost_the_same_over_tenfold_unrelated_history() {
+    let (root, ids) = seeded("members-tenfold");
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let small = timed_members(&writer, &root, &ids, "small");
+    drop(writer);
+    task.join();
+    let grown: Value = serde_json::from_str(&side(&["grow", root.to_str().unwrap(), "2000"])).unwrap();
+    assert_eq!(grown["requests"], 2000);
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let large = timed_members(&writer, &root, &ids, "large");
+    drop(writer);
+    task.join();
+    eprintln!("members and group: {small:?} -> {large:?} over 2,000 unrelated requests and runs");
     assert!(
         large <= small.saturating_mul(10).max(std::time::Duration::from_millis(50)),
         "tenfold unrelated-history guard: {small:?} -> {large:?}"

@@ -26,6 +26,18 @@ pub const REVISE_SWEEP: Route = Route {
     answer: not_a_get,
 };
 
+pub const LIST: Route = Route {
+    name: "source-list",
+    door: Door::Api,
+    answer: not_a_get,
+};
+
+pub const COLLECTION: Route = Route {
+    name: "source-collection",
+    door: Door::Api,
+    answer: not_a_get,
+};
+
 pub const RUN: Route = Route {
     name: "source-run",
     door: Door::Api,
@@ -46,6 +58,12 @@ pub const BIND: Route = Route {
 
 pub const UNBIND: Route = Route {
     name: "source-unbind",
+    door: Door::Api,
+    answer: not_a_get,
+};
+
+pub const DECLARE: Route = Route {
+    name: "source-declare",
     door: Door::Api,
     answer: not_a_get,
 };
@@ -96,6 +114,36 @@ pub const PROVENANCE: Route = Route {
     name: "source-provenance",
     door: Door::Api,
     answer: provenance,
+};
+
+pub const COMPARE: Route = Route {
+    name: "source-compare",
+    door: Door::Api,
+    answer: compare,
+};
+
+pub const RENDERED: Route = Route {
+    name: "source-rendered",
+    door: Door::Api,
+    answer: rendered,
+};
+
+pub const RECORD: Route = Route {
+    name: "source-record",
+    door: Door::Api,
+    answer: record,
+};
+
+pub const FOLDERS: Route = Route {
+    name: "source-folders",
+    door: Door::Api,
+    answer: folders,
+};
+
+pub const CITE: Route = Route {
+    name: "source-cite",
+    door: Door::Api,
+    answer: cite,
 };
 
 const PREFIX: &str = "/api/sources/";
@@ -166,4 +214,24 @@ fn search(context: &Context, ask: &Ask) -> Reply {
 
 fn provenance(context: &Context, ask: &Ask) -> Reply {
     owned(context, ask, OwnerRead::Provenance)
+}
+
+fn compare(context: &Context, ask: &Ask) -> Reply {
+    owned(context, ask, OwnerRead::Compare)
+}
+
+fn rendered(context: &Context, ask: &Ask) -> Reply {
+    owned(context, ask, OwnerRead::Rendered)
+}
+
+fn record(context: &Context, ask: &Ask) -> Reply {
+    owned(context, ask, OwnerRead::Record)
+}
+
+fn folders(context: &Context, ask: &Ask) -> Reply {
+    owned(context, ask, OwnerRead::Folders)
+}
+
+fn cite(context: &Context, ask: &Ask) -> Reply {
+    owned(context, ask, OwnerRead::Cite)
 }

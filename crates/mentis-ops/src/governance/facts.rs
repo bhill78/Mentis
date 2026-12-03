@@ -375,6 +375,26 @@ pub(crate) fn disputes_of(rec: &mut Records<'_>, id: &str) -> Result<Vec<Dispute
         .collect()
 }
 
+/// `disputes_of`'s public rows, shared by the governance read and owner relation writers.
+pub(crate) fn dispute_rows(rec: &mut Records<'_>, id: &str) -> Result<Vec<Py>, OpError> {
+    let mut out = Vec::new();
+    for dispute in disputes_of(rec, id)? {
+        let mut row = link_view(rec, &dispute.link)?;
+        row.set("disputed_by", Py::opt_str(dispute.link.from.as_deref()));
+        row.set("set_aside", match &dispute.aside {
+            Some(link) => link_view(rec, link)?,
+            None => Py::None,
+        });
+        row.set("withdrawn", match &dispute.back {
+            Some(link) => link_view(rec, link)?,
+            None => Py::None,
+        });
+        row.set("open", Py::Bool(dispute.open()));
+        out.push(row);
+    }
+    Ok(out)
+}
+
 /// `is_objection_evidence`.
 fn is_objection_evidence(rec: &mut Records<'_>, link: &Entry) -> Result<bool, OpError> {
     if link.relation.as_deref() != Some(SUPPORTS) {

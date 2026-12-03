@@ -103,6 +103,19 @@ const PLACEMENTS: &str = "SELECT id, link_to, body, recorded_at FROM entry \
     WHERE link_from = ?1 AND link_relation = 'scoped-to' ORDER BY seq";
 const WHOLE_BRAIN: &str = "SELECT id FROM entry WHERE +family = 'entry' \
     AND def_name = 'whole-brain' ORDER BY seq";
+
+/// The deliberate whole-Brain placement destinations, in record order. Placement writers and
+/// dispatch must resolve the same entries; the statement stays registered once in this module.
+pub(crate) fn whole_brain_destinations(rec: &mut Rec<'_, '_>) -> R<Vec<String>> {
+    let mut ids = Vec::new();
+    rec.tx.query(WHOLE_BRAIN, &[], &mut |row| {
+        if let Some(id) = text_col(row, 0)? {
+            ids.push(id);
+        }
+        Ok(Flow::Continue)
+    })?;
+    Ok(ids)
+}
 /// Every read this module runs itself, registered with the door's EXPLAIN-plan guard. The rest are
 /// `artifacts`', `turns`', `mentis-rules`' and the native dispatch reads.
 pub const STATEMENTS: [&str; 10] = [
