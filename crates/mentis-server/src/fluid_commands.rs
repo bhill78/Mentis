@@ -222,7 +222,10 @@ pub(crate) fn done(body: Py) -> Decision {
     })
 }
 
-fn conversation_of_topic(rec: &mut Rec<'_, '_>, topic: &str) -> R<Option<String>> {
+pub(crate) fn conversation_of_topic(
+    rec: &mut Rec<'_, '_>,
+    topic: &str,
+) -> R<Option<String>> {
     Ok(links_from(rec, topic, TOPIC_OF)?
         .into_iter()
         .next()

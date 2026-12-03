@@ -8,7 +8,7 @@
 
 use mentis_ops::rules;
 use mentis_record::Id;
-use mentis_record::pyjson::{self, Py};
+use mentis_record::pyjson::{self, Py, dict};
 use mentis_record::write::EntryRecord;
 use mentis_record::{Flow, Param};
 
@@ -553,13 +553,6 @@ pub(crate) fn record_material(
     record_material_as(Some("record_material"), rec, grant, args, world)
 }
 
-/// `op` names the worker operation whose refusals are said natively; `None` (the revision path's
-/// internal call, whose Python order differs) forwards them instead.
-enum FormSaid {
-    /// `body_refusal`'s own words, said natively.
-    Words(String),
-}
-
 fn declared_form(declared: &Py) -> &[(String, Py)] {
     match declared.get("form") {
         Some(Py::Dict(items)) => items,
@@ -567,9 +560,24 @@ fn declared_form(declared: &Py) -> &[(String, Py)] {
     }
 }
 
-/// `body_refusal` for the inputs a Kind's `form` declares (conversation/__init__.py:572).
-/// A `list` input is checked here; every other special input a body carries is Python's.
-fn form_refusal(rec: &mut Rec<'_, '_>, form: &[(String, Py)], body: &Py) -> R<Option<FormSaid>> {
+/// A `body_refusal` answer: `{error, field}`, as Python's checks begin theirs.
+fn refused_field(error: String, field: &str) -> Py {
+    dict([("error", Py::Str(error)), ("field", Py::str(field))])
+}
+
+fn and(mut refusal: Py, name: &str, value: Py) -> Py {
+    refusal.set(name, value);
+    refusal
+}
+
+/// `conversation.body_refusal` for the inputs a Kind's `form` declares
+/// (conversation/__init__.py:572): the whole refusal, whose `error` is its words.
+fn form_refusal(
+    rec: &mut Rec<'_, '_>,
+    kind: &str,
+    form: &[(String, Py)],
+    body: &Py,
+) -> R<Option<Py>> {
     let carried = |name: &str| match body.get(name) {
         None | Some(Py::None) => None,
         Some(Py::Str(text)) if text.is_empty() => None,
@@ -587,27 +595,36 @@ fn form_refusal(rec: &mut Rec<'_, '_>, form: &[(String, Py)], body: &Py) -> R<Op
             Some(Py::Str(text)) if text.is_empty() => continue,
             Some(value) => value,
         };
+        let mut known = mentis_ops::capabilities::NAMES.to_vec();
+        known.sort_unstable();
+        let known_list = Py::List(known.iter().map(|x| Py::str(*x)).collect());
         let names: Option<Vec<&str>> = match said {
             Py::List(items) => items.iter().map(Py::as_str).collect(),
             _ => None,
         };
+        let refusal = |error: String| {
+            dict([
+                ("error", Py::Str(error)),
+                ("kind", Py::str(kind)),
+                ("field", Py::str(name)),
+            ])
+        };
         let Some(names) = names else {
-            return Ok(Some(FormSaid::Words(format!("`{name}` is a list of capability names"))));
+            let answer = refusal(format!("`{name}` is a list of capability names"));
+            return Ok(Some(and(and(answer, "given", said.clone()), "known", known_list)));
         };
         let unknown: Vec<&str> = names
             .into_iter()
             .filter(|x| !mentis_ops::capabilities::NAMES.contains(x))
             .collect();
         if !unknown.is_empty() {
-            let spell = |items: &[&str]| -> R<String> {
-                let parts = items.iter().map(|x| crate::artifacts::repr(x)).collect::<R<Vec<_>>>()?;
-                Ok(format!("[{}]", parts.join(", ")))
-            };
-            return Ok(Some(FormSaid::Words(format!(
+            let answer = refusal(format!(
                 "{} name no capability any runtime can declare, so nothing could ever satisfy them. Known: {}",
-                spell(&unknown)?,
-                spell(&mentis_ops::capabilities::NAMES)?
-            ))));
+                spell_list(&unknown)?,
+                spell_list(&known)?
+            ));
+            let unknown = Py::List(unknown.into_iter().map(Py::str).collect());
+            return Ok(Some(and(and(answer, "unknown", unknown), "known", known_list)));
         }
     }
     // `reference_refusal`: one loop over the form in order, by input.
@@ -616,22 +633,23 @@ fn form_refusal(rec: &mut Rec<'_, '_>, form: &[(String, Py)], body: &Py) -> R<Op
         match declaration.get("input").and_then(Py::as_str) {
             Some("participant") => {
                 if let Some(said) = entry_of_kind_refusal(rec, value, name, Want::Participant)? {
-                    return Ok(Some(FormSaid::Words(said)));
+                    return Ok(Some(said));
                 }
             }
             Some("persona") => {
                 if let Some(said) = entry_of_kind_refusal(rec, value, name, Want::Persona)? {
-                    return Ok(Some(FormSaid::Words(said)));
+                    return Ok(Some(said));
                 }
             }
             Some("list") => {
                 if !matches!(value, Py::List(items) if items.iter().all(|x| matches!(x, Py::Str(_)))) {
-                    return Ok(Some(FormSaid::Words(format!("`{name}` is a list of lines"))));
+                    let answer = refused_field(format!("`{name}` is a list of lines"), name);
+                    return Ok(Some(and(answer, "given", value.clone())));
                 }
             }
             Some("activities") => {
                 if let Some(said) = rows_refusal(rec, name, value)? {
-                    return Ok(Some(FormSaid::Words(said)));
+                    return Ok(Some(said));
                 }
             }
             _ => {}
@@ -640,14 +658,21 @@ fn form_refusal(rec: &mut Rec<'_, '_>, form: &[(String, Py)], body: &Py) -> R<Op
     Ok(None)
 }
 
-/// The Kind-declared half of `conversation.body_refusal`, shared by generic owner writers.
-pub(crate) fn validate_kind_body(
+/// `conversation.body_refusal(corpus, kind, body, capability_names())`, for the generic owner
+/// writers. A Kind the record doesn't define declares nothing to check.
+pub(crate) fn body_refusal(rec: &mut Rec<'_, '_>, kind: &str, body: &Py) -> R<Option<Py>> {
+    let Some((_, declared)) = definition(rec, kind)? else {
+        return Ok(None);
+    };
+    form_refusal(rec, kind, declared_form(&declared), body)
+}
+
+/// The Kind's own refusal of a body's field names (`spine.seam.write`), with the Kind version the
+/// entry is written against.
+pub(crate) fn validate_kind_fields(
     rec: &mut Rec<'_, '_>, kind: &str, body: &Py,
 ) -> R<Option<Result<(i64, Py), String>>> {
     let Some((version, declared)) = definition(rec, kind)? else { return Ok(None); };
-    if let Some(FormSaid::Words(words)) = form_refusal(rec, declared_form(&declared), body)? {
-        return Ok(Some(Err(words)));
-    }
     if let Some(Py::List(allowed)) = declared.get("fields") {
         let mut names = Vec::new();
         for name in allowed {
@@ -663,14 +688,9 @@ pub(crate) fn validate_kind_body(
             names.sort();
             let mut given: Vec<&str> = fields.iter().map(|(name, _)| name.as_str()).collect();
             given.sort();
-            let spell = |items: &[&str]| -> R<String> {
-                let said: Vec<String> = items.iter()
-                    .map(|item| crate::artifacts::repr(item)).collect::<R<_>>()?;
-                Ok(format!("[{}]", said.join(", ")))
-            };
             let allowed = names.iter().map(String::as_str).collect::<Vec<_>>();
             return Ok(Some(Err(format!("{kind} allows {}, got {}",
-                spell(&allowed)?, spell(&given)?))));
+                spell_list(&allowed)?, spell_list(&given)?))));
         }
     }
     Ok(Some(Ok((version, declared))))
@@ -696,24 +716,27 @@ const ACTIVITY_KEYS: [&str; 8] = [
 const WHO_KEYS: [&str; 3] = ["persona", "participant", "role"];
 const TIERS: [&str; 3] = ["economy", "coding", "frontier"];
 
-/// `_entry_of_kind_refusal`, in the words it says.
+/// `_entry_of_kind_refusal`.
 fn entry_of_kind_refusal(
     rec: &mut Rec<'_, '_>,
     reference: &Py,
     field: &str,
     want: Want,
-) -> R<Option<String>> {
+) -> R<Option<Py>> {
     let Some(id) = reference
         .as_str()
         .filter(|x| !x.trim_matches(is_py_space).is_empty())
     else {
-        return Ok(Some(format!("`{field}` is an entry reference")));
+        let answer = refused_field(format!("`{field}` is an entry reference"), field);
+        return Ok(Some(and(answer, "given", reference.clone())));
     };
     let ref_repr = crate::artifacts::repr(id)?;
     let Some(row) = crate::versions::entry_row(rec, id)? else {
-        return Ok(Some(format!(
-            "{ref_repr} is not something this record holds, so `{field}` cannot name it"
-        )));
+        let answer = refused_field(
+            format!("{ref_repr} is not something this record holds, so `{field}` cannot name it"),
+            field,
+        );
+        return Ok(Some(and(answer, "names", Py::str(id))));
     };
     let kind = row.def_name.clone();
     let ok_kind = match want {
@@ -744,26 +767,32 @@ fn entry_of_kind_refusal(
                 "procedural material a child is given -- a Kind that directs how work is done, not a Persona and not material that carries activities of its own"
             }
         };
-        return Ok(Some(format!("{ref_repr} is {kind_repr} material; `{field}` names {why}")));
+        let answer = refused_field(
+            format!("{ref_repr} is {kind_repr} material; `{field}` names {why}"),
+            field,
+        );
+        return Ok(Some(and(and(answer, "names", Py::str(id)), "kind", Py::opt_str(kind.as_deref()))));
     }
     if let Some(refusal) = crate::versions::inert_refusal(rec, &[Some(id)])? {
         let error = refusal.get("error").and_then(Py::as_str).unwrap_or_default().to_owned();
-        return Ok(Some(format!("{ref_repr} cannot be named in `{field}`: {error}")));
+        let answer = refused_field(format!("{ref_repr} cannot be named in `{field}`: {error}"), field);
+        return Ok(Some(and(answer, "names", Py::str(id))));
     }
     Ok(None)
 }
 
 /// `_rows_refusal` for one `activities` value.
-fn rows_refusal(rec: &mut Rec<'_, '_>, name: &str, value: &Py) -> R<Option<String>> {
+fn rows_refusal(rec: &mut Rec<'_, '_>, name: &str, value: &Py) -> R<Option<Py>> {
     let Py::List(rows) = value else {
-        return Ok(Some(format!("`{name}` is a list of activities")));
+        let answer = refused_field(format!("`{name}` is a list of activities"), name);
+        return Ok(Some(and(answer, "given", value.clone())));
     };
     let keys = spell_list(&ACTIVITY_KEYS)?;
     let mut seen: Vec<&str> = Vec::new();
     for (i, row) in rows.iter().enumerate() {
         let at = format!("{name}[{i}]");
         let Py::Dict(fields) = row else {
-            return Ok(Some(format!("`{at}` is an activity: an object holding {keys}")));
+            return Ok(Some(refused_field(format!("`{at}` is an activity: an object holding {keys}"), &at)));
         };
         let mut extra: Vec<&str> = fields
             .iter()
@@ -772,10 +801,10 @@ fn rows_refusal(rec: &mut Rec<'_, '_>, name: &str, value: &Py) -> R<Option<Strin
             .collect();
         extra.sort_unstable();
         if !extra.is_empty() {
-            return Ok(Some(format!(
+            return Ok(Some(refused_field(format!(
                 "`{at}` says {}, which an activity does not hold; it holds {keys}",
                 spell_list(&extra)?
-            )));
+            ), &at)));
         }
         let key = row.get("key");
         let key_ok = match key {
@@ -789,31 +818,31 @@ fn rows_refusal(rec: &mut Rec<'_, '_>, name: &str, value: &Py) -> R<Option<Strin
             _ => false,
         };
         if !key_ok {
-            return Ok(Some(format!(
+            return Ok(Some(and(refused_field(format!(
                 "`{at}.key` names the activity: letters, digits, `_`, `.` or `-`, up to 40, starting with a letter or digit"
-            )));
+            ), &at), "given", row.get("key").cloned().unwrap_or(Py::None))));
         }
         let key = key.and_then(Py::as_str).unwrap_or_default();
         if seen.contains(&key) {
-            return Ok(Some(format!(
+            return Ok(Some(refused_field(format!(
                 "two activities are keyed {}; a key names one activity",
                 crate::artifacts::repr(key)?
-            )));
+            ), &at)));
         }
         seen.push(key);
         if !matches!(row.get("what"), Some(Py::Str(w)) if !w.trim_matches(is_py_space).is_empty()) {
-            return Ok(Some(format!("`{at}.what` says what the activity is")));
+            return Ok(Some(refused_field(format!("`{at}.what` says what the activity is"), &at)));
         }
         let words = |v: Option<&Py>| match v {
             None => true,
             Some(x) => !x.truthy() || matches!(x, Py::Str(_)),
         };
         if !words(row.get("done_when")) {
-            return Ok(Some(format!("`{at}.done_when` is words")));
+            return Ok(Some(refused_field(format!("`{at}.done_when` is words"), &at)));
         }
         for flag in ["coordinates", "authority_sensitive"] {
             if !matches!(row.get(flag), None | Some(Py::Bool(_))) {
-                return Ok(Some(format!("`{at}.{flag}` is true or false")));
+                return Ok(Some(refused_field(format!("`{at}.{flag}` is true or false"), &at)));
             }
         }
         let tier_ok = match row.get("default_tier") {
@@ -822,7 +851,7 @@ fn rows_refusal(rec: &mut Rec<'_, '_>, name: &str, value: &Py) -> R<Option<Strin
             _ => false,
         };
         if !tier_ok {
-            return Ok(Some(format!("`{at}.default_tier` is one of {}", spell_list(&TIERS)?)));
+            return Ok(Some(and(refused_field(format!("`{at}.default_tier` is one of {}", spell_list(&TIERS)?), &at), "given", row.get("default_tier").cloned().unwrap_or(Py::None))));
         }
         let empty = Py::Dict(Vec::new());
         let who = match row.get("who") {
@@ -831,7 +860,7 @@ fn rows_refusal(rec: &mut Rec<'_, '_>, name: &str, value: &Py) -> R<Option<Strin
         };
         let who_ok = matches!(who, Py::Dict(items) if items.iter().all(|(k, _)| WHO_KEYS.contains(&k.as_str())));
         if !who_ok {
-            return Ok(Some(format!("`{at}.who` holds {}", spell_list(&WHO_KEYS)?)));
+            return Ok(Some(and(refused_field(format!("`{at}.who` holds {}", spell_list(&WHO_KEYS)?), &at), "given", who.clone())));
         }
         for (k, want) in [("persona", Want::Persona), ("participant", Want::Participant)] {
             if let Some(v) = who.get(k).filter(|v| v.truthy())
@@ -841,7 +870,7 @@ fn rows_refusal(rec: &mut Rec<'_, '_>, name: &str, value: &Py) -> R<Option<Strin
             }
         }
         if !words(who.get("role")) {
-            return Ok(Some(format!("`{at}.who.role` is words")));
+            return Ok(Some(refused_field(format!("`{at}.who.role` is words"), &at)));
         }
         let none = Py::List(Vec::new());
         let ds = match row.get("disciplines") {
@@ -849,7 +878,7 @@ fn rows_refusal(rec: &mut Rec<'_, '_>, name: &str, value: &Py) -> R<Option<Strin
             _ => &none,
         };
         let Py::List(ds) = ds else {
-            return Ok(Some(format!("`{at}.disciplines` is a list of references")));
+            return Ok(Some(refused_field(format!("`{at}.disciplines` is a list of references"), &at)));
         };
         for d in ds {
             if let Some(said) =
@@ -927,10 +956,8 @@ fn record_material_as(
             && names.iter().any(|field| field.as_str() == Some("attempted")));
     // THE KIND'S OWN INPUTS (`body_refusal`): capabilities, participant/persona references, line
     // lists, and activity row groups.
-    if let Some(said_list) = form_refusal(rec, declared_form(&declared), body)? {
-        return match said_list {
-            FormSaid::Words(said) => say(said),
-        };
+    if let Some(refusal) = form_refusal(rec, kind, declared_form(&declared), body)? {
+        return say(refusal.get("error").and_then(Py::as_str).unwrap_or_default().to_owned());
     }
     let mut context = Vec::new();
     let mut outcome_unnamed = false;
