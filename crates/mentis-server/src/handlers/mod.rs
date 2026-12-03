@@ -13,7 +13,7 @@ use crate::front::snapshot::Snapshots;
 pub mod brain;
 mod capacity;
 pub mod evidence;
-mod form_reads;
+pub mod form_reads;
 mod governance;
 mod lists;
 pub(crate) mod magnet;

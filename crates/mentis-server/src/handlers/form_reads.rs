@@ -43,6 +43,7 @@ pub const TIMER_ABOUT: Route = Route {
 
 const EXPECTATIONS: &str = "SELECT detail FROM operational WHERE turn=?1 \
     AND +act='expectation-recorded' ORDER BY seq";
+pub const STATEMENTS: [&str; 2] = [EXPECTATIONS, crate::agent_post::PRIOR_KEY];
 
 fn answer(value: &Py) -> Reply {
     Reply::Answer {
