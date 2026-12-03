@@ -107,7 +107,17 @@ pub const SQL_ENTRY_BODY_BY_ID: &str = "SELECT body FROM entry WHERE id = ?1 AND
 pub const SQL_VERDICTS_BY_CAUSED_BY: &str = "SELECT seq, id, at, actor, act, conversation, turn, execution, runtime, because, caused_by, about, detail \
     FROM operational WHERE caused_by = ?1 AND act = 'review-verdict' ORDER BY seq";
 
+/// A page of the unscoped report (`report`): one kind of dispatch act, newest first below a
+/// `seq`, by the act index (`idx_operational_act`, act then seq). Mirrors `cv.history(act=...,
+/// before_seq=..., newest_first=True, limit=...)`.
+pub const SQL_PAGE_STARTS: &str = "SELECT seq, id, at, actor, act, conversation, turn, execution, runtime, because, caused_by, about, detail \
+    FROM operational WHERE act = 'execution-started' AND seq < ?1 ORDER BY seq DESC LIMIT ?2";
+pub const SQL_PAGE_FAILURES: &str = "SELECT seq, id, at, actor, act, conversation, turn, execution, runtime, because, caused_by, about, detail \
+    FROM operational WHERE act = 'delivery-failed' AND seq < ?1 ORDER BY seq DESC LIMIT ?2";
+
 pub const STATEMENTS: &[&str] = &[
+    SQL_PAGE_STARTS,
+    SQL_PAGE_FAILURES,
     SQL_WHOLE_ACTS,
     SQL_ACT_BY_ID,
     SQL_STARTS_BY_CAUSED_BY,
@@ -1475,13 +1485,272 @@ impl ModelGroupCounts {
     }
 }
 
+/// How many dispatch acts one page of the unscoped report reads, by default and at most
+/// (`mentis.evidence.PAGE_DEFAULT`, `PAGE_MOST`).
+pub const PAGE_DEFAULT: u32 = 25;
+pub const PAGE_MOST: u32 = 100;
+
+/// The report's paging and scope words as every door reads them (`mentis.evidence.asked`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Paging {
+    pub limit: Option<u32>,
+    pub cursor: Option<i64>,
+    pub since: Option<f64>,
+    pub until: Option<f64>,
+    pub requires: Option<Vec<String>>,
+}
+
+fn digits(text: &str, point: bool) -> bool {
+    let (head, tail) = match text.split_once('.') {
+        Some((head, tail)) if point => (head, Some(tail)),
+        _ => (text, None),
+    };
+    let all = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+    all(head) && tail.is_none_or(all)
+}
+
+/// `asked`: a `limit` of 1..PAGE_MOST, a `cursor` this report gave, `since`/`until` in seconds
+/// since the epoch (digits, one optional point), `requires` as comma-separated capabilities. The
+/// refusal is in Python's words.
+pub fn asked(
+    limit: Option<&str>,
+    cursor: Option<&str>,
+    since: Option<&str>,
+    until: Option<&str>,
+    requires: Option<&str>,
+) -> Result<Paging, String> {
+    let mut got = Paging::default();
+    if let Some(limit) = limit {
+        match limit.parse::<u64>() {
+            Ok(n) if digits(limit, false) && (1..=u64::from(PAGE_MOST)).contains(&n) => {
+                got.limit = Some(n as u32);
+            }
+            _ => return Err(format!("limit is a whole number from 1 to {PAGE_MOST}")),
+        }
+    }
+    if let Some(cursor) = cursor {
+        match cursor.parse::<i64>() {
+            Ok(n) if digits(cursor, false) => got.cursor = Some(n),
+            _ => return Err("cursor is not one this report gave".into()),
+        }
+    }
+    for (name, value, slot) in [("since", since, &mut got.since), ("until", until, &mut got.until)] {
+        if let Some(value) = value {
+            if !digits(value, true) {
+                return Err(format!("{name} is seconds since the epoch"));
+            }
+            *slot = Some(value.parse::<f64>().map_err(|_| format!("{name} is seconds since the epoch"))?);
+        }
+    }
+    if let Some(requires) = requires {
+        let set: BTreeSet<String> = requires
+            .split(',')
+            .map(|r| r.trim_matches(isspace))
+            .filter(|r| !r.is_empty())
+            .map(str::to_owned)
+            .collect();
+        got.requires = Some(set.into_iter().collect());
+    }
+    Ok(got)
+}
+
+/// What a page read: `{"limit", "read", "more"}`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageAccount {
+    pub limit: u32,
+    pub read: usize,
+    pub more: Option<String>,
+}
+
+/// `_page`: one page of attempts, newest dispatch acts first, and its account. At most `limit`
+/// acts of each dispatch kind are read below `cursor` by the act index, so a page reads the same
+/// few rows however long the record is; each act's request is answered by the scoped
+/// `per_execution`, keeping only the attempts whose own start (or before-start failure) is on
+/// this page, so paging through counts every attempt exactly once.
+pub fn page(
+    scope: &mut dyn ReadScope,
+    paging: &Paging,
+) -> Result<(Vec<AttemptRow>, PageAccount), OpError> {
+    let n = paging.limit.unwrap_or(PAGE_DEFAULT);
+    let below = paging.cursor.unwrap_or(i64::MAX);
+    let take = i64::from(n) + 1;
+    let mut found = query_acts(scope, SQL_PAGE_STARTS, &[Param::Integer(below), Param::Integer(take)])?;
+    found.extend(query_acts(scope, SQL_PAGE_FAILURES, &[Param::Integer(below), Param::Integer(take)])?);
+    found.sort_by(|a, b| b.seq.cmp(&a.seq));
+    let mut more = found.len() > n as usize;
+    found.truncate(n as usize);
+    let mut read = Vec::new();
+    for a in &found {
+        if paging.since.is_some_and(|since| a.at < since) {
+            more = false;
+            break;
+        }
+        read.push(a);
+    }
+    let mut known: HashMap<String, bool> = HashMap::new();
+    let mut is_request = |scope: &mut dyn ReadScope, id: &str| -> Result<bool, OpError> {
+        if let Some(got) = known.get(id) {
+            return Ok(*got);
+        }
+        let got = load_act_by_id(scope, id)?.is_some_and(|a| a.act == "expectation-recorded");
+        known.insert(id.to_owned(), got);
+        Ok(got)
+    };
+    let mut mine: HashMap<String, (HashSet<String>, HashMap<String, i64>)> = HashMap::new();
+    let mut order: Vec<String> = Vec::new();
+    for a in &read {
+        if paging.until.is_some_and(|until| a.at > until) {
+            continue;
+        }
+        let started = a.act == "execution-started";
+        if !started && !a.detail.get("before_execution_started").is_some_and(Py::truthy) {
+            continue;
+        }
+        let mut request = a.caused_by.clone();
+        if started {
+            let cause_is = match request.as_deref() {
+                Some(r) if !r.is_empty() => is_request(scope, r)?,
+                _ => false,
+            };
+            if !cause_is {
+                for r in &a.about {
+                    if !r.is_empty() && is_request(scope, r)? {
+                        request = Some(r.clone());
+                        break;
+                    }
+                }
+            }
+        }
+        let Some(request) = request.filter(|r| !r.is_empty()) else {
+            continue;
+        };
+        if !mine.contains_key(&request) {
+            order.push(request.clone());
+        }
+        let entry = mine.entry(request).or_default();
+        entry.0.insert(a.id.clone());
+        entry.1.insert(a.id.clone(), a.seq);
+    }
+    let mut rows: Vec<(i64, AttemptRow)> = Vec::new();
+    for request in &order {
+        let (ids, seqs) = &mine[request];
+        for r in per_execution(scope, Some(request))? {
+            let key = match &r.started {
+                Some(started) => ids.contains(started).then(|| started.clone()),
+                None => r.evidence.iter().find(|e| ids.contains(*e)).cloned(),
+            };
+            if let Some(key) = key {
+                rows.push((seqs[&key], r));
+            }
+        }
+    }
+    rows.sort_by_key(|(seq, _)| *seq);
+    let account = PageAccount {
+        limit: n,
+        read: read.len(),
+        more: if more { found.last().map(|a| a.seq.to_string()) } else { None },
+    };
+    Ok((rows.into_iter().map(|(_, r)| r).collect(), account))
+}
+
+/// The scopes beyond runtime and model (`_in_scope`).
+#[derive(Clone, Debug, Default)]
+pub struct Scope<'a> {
+    pub persona: Option<&'a str>,
+    pub workflow: Option<&'a str>,
+    pub discipline: Option<&'a str>,
+    pub requires: Option<&'a [String]>,
+}
+
+/// `_in_scope`: the Persona its run acted as (else its request's), the Workflow its request is
+/// governed by, a Discipline its run reported, every capability `requires` names.
+pub fn in_scope(scope: &mut dyn ReadScope, row: &AttemptRow, asked: &Scope<'_>) -> Result<bool, OpError> {
+    if let Some(requires) = asked.requires.filter(|r| !r.is_empty())
+        && !requires.iter().all(|r| row.requirements.requires.contains(r))
+    {
+        return Ok(false);
+    }
+    if asked.persona.is_none() && asked.workflow.is_none() && asked.discipline.is_none() {
+        return Ok(true);
+    }
+    let request = match row.expectation.as_deref() {
+        Some(e) if !e.is_empty() => load_act_by_id(scope, e)?,
+        _ => None,
+    };
+    let rd = request.as_ref().map(|a| &a.detail);
+    if let Some(persona) = asked.persona {
+        let start = match row.started.as_deref() {
+            Some(s) if !s.is_empty() => load_act_by_id(scope, s)?,
+            _ => None,
+        };
+        let theirs = start
+            .as_ref()
+            .and_then(|a| a.detail.get("persona"))
+            .filter(|p| p.truthy())
+            .cloned()
+            .or_else(|| rd.and_then(|d| d.get("persona")).cloned());
+        if theirs.as_ref().and_then(Py::as_str) != Some(persona) {
+            return Ok(false);
+        }
+    }
+    if let Some(workflow) = asked.workflow
+        && rd.and_then(|d| d.get("workflow")).and_then(Py::as_str) != Some(workflow)
+    {
+        return Ok(false);
+    }
+    if let Some(discipline) = asked.discipline {
+        let mut said = false;
+        for e in &row.evidence {
+            let Some(a) = load_act_by_id(scope, e)? else {
+                continue;
+            };
+            let listed = a
+                .detail
+                .get("runtime_evidence")
+                .and_then(|ev| ev.get("disciplines"))
+                .and_then(Py::as_list)
+                .is_some_and(|ds| ds.iter().any(|d| d.as_str() == Some(discipline)));
+            said |= listed;
+        }
+        if !said {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// `report`. About one `expectation`, that request's attempts as always; otherwise one bounded
+/// page (`page`) with `page: {limit, read, more}`. The scopes narrow either.
 pub fn report(
     scope: &mut dyn ReadScope,
     runtime: Option<&str>,
     model: Option<&str>,
     expectation: Option<&str>,
 ) -> Result<Py, OpError> {
-    let rows = per_execution(scope, expectation)?;
+    report_scoped(scope, &ModelEvidenceArgs {
+        runtime: runtime.map(str::to_owned),
+        model: model.map(str::to_owned),
+        expectation: expectation.map(str::to_owned),
+        ..Default::default()
+    })
+}
+
+pub fn report_scoped(scope: &mut dyn ReadScope, args: &ModelEvidenceArgs) -> Result<Py, OpError> {
+    let runtime = args.runtime.as_deref();
+    let model = args.model.as_deref();
+    let (rows, account) = match args.expectation.as_deref() {
+        Some(e) => (per_execution(scope, Some(e))?, None),
+        None => {
+            let (rows, account) = page(scope, &args.paging)?;
+            (rows, Some(account))
+        }
+    };
+    let asked_scope = Scope {
+        persona: args.persona.as_deref(),
+        workflow: args.workflow.as_deref(),
+        discipline: args.discipline.as_deref(),
+        requires: args.paging.requires.as_deref(),
+    };
     let mut order = Vec::new();
     let mut groups: HashMap<(Option<String>, Option<String>, String), ModelGroupCounts> = HashMap::new();
 
@@ -1490,6 +1759,9 @@ pub fn report(
             continue;
         }
         if model.is_some() && row.model.as_deref() != model {
+            continue;
+        }
+        if !in_scope(scope, &row, &asked_scope)? {
             continue;
         }
         let req_json = row.requirements.to_canonical_json_string();
@@ -1551,10 +1823,21 @@ pub fn report(
         }
     }
 
-    Ok(pyjson::dict([
+    let mut out = pyjson::dict([
         ("models", Py::List(models_py)),
         ("attempts", Py::int(total_attempts)),
-    ]))
+    ]);
+    if let Some(account) = account {
+        out.set(
+            "page",
+            pyjson::dict([
+                ("limit", Py::int(account.limit)),
+                ("read", Py::int(account.read)),
+                ("more", Py::opt_str(account.more.as_deref())),
+            ]),
+        );
+    }
+    Ok(out)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1562,6 +1845,10 @@ pub struct ModelEvidenceArgs {
     pub runtime: Option<String>,
     pub model: Option<String>,
     pub expectation: Option<String>,
+    pub persona: Option<String>,
+    pub workflow: Option<String>,
+    pub discipline: Option<String>,
+    pub paging: Paging,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -1571,19 +1858,16 @@ impl ReadOp for ModelEvidence {
     type Args = ModelEvidenceArgs;
     type Row = ViewRow;
     const NAME: &'static str = "model-evidence";
-    const BUDGET: Budget = Budget { statements: 256 };
+    /// One request's scoped read (256), and for the unscoped page that for each of at most
+    /// `PAGE_MOST` dispatch acts, its request lookup and its scope's reads, plus the two page reads.
+    const BUDGET: Budget = Budget { statements: 2 + PAGE_MOST * (256 + 8) };
 
     fn read(
         &self,
         scope: &mut dyn ReadScope,
         request: &ReadRequest<Self::Args>,
     ) -> Result<ReadAnswer<Self::Row>, OpError> {
-        let answer_py = report(
-            scope,
-            request.args.runtime.as_deref(),
-            request.args.model.as_deref(),
-            request.args.expectation.as_deref(),
-        )?;
+        let answer_py = report_scoped(scope, &request.args)?;
         Ok(ReadAnswer {
             as_of: scope.position(),
             rows: vec![ViewRow(answer_py)],

@@ -437,19 +437,162 @@ def classify(cv, execution) -> dict | None:
     return rows[-1] if rows else None
 
 
-def report(cv, *, runtime=None, model=None, expectation=None) -> dict:
+#: A page of the unscoped report: how many dispatch acts it reads, newest
+#: first (`report`). Its cost follows the page, never the record's history.
+PAGE_DEFAULT = 25
+PAGE_MOST = 100
+#: What a page reads, each by the act index (`idx_operational_act`, act then
+#: seq) newest first: every attempt starts with one of these.
+_PAGED = (_STARTED, "delivery-failed")
+
+
+class EvidenceAsk(ValueError):
+    """A question the evidence report cannot take, in the words it answers."""
+
+
+def _digits(text, *, point=False) -> bool:
+    head, dot, tail = text.partition(".") if point else (text, "", "")
+    return (head.isascii() and head.isdigit()
+            and (not dot or (tail.isascii() and tail.isdigit())))
+
+
+def asked(*, limit=None, cursor=None, since=None, until=None, requires=None) -> dict:
+    """The report's paging and scope words, read alike by every door: a
+    `limit` of 1..PAGE_MOST, a `cursor` this report gave, `since`/`until` in
+    seconds since the epoch (digits, one optional point), `requires` as
+    comma-separated capability names."""
+    got = {}
+    if limit is not None:
+        if not _digits(limit) or not 1 <= int(limit) <= PAGE_MOST:
+            raise EvidenceAsk(f"limit is a whole number from 1 to {PAGE_MOST}")
+        got["limit"] = int(limit)
+    if cursor is not None:
+        if not _digits(cursor) or int(cursor) > 2**63 - 1:
+            raise EvidenceAsk("cursor is not one this report gave")
+        got["cursor"] = int(cursor)
+    for name, value in (("since", since), ("until", until)):
+        if value is not None:
+            if not _digits(value, point=True):
+                raise EvidenceAsk(f"{name} is seconds since the epoch")
+            got[name] = float(value)
+    if requires is not None:
+        got["requires"] = sorted({r.strip() for r in requires.split(",") if r.strip()})
+    return got
+
+
+def _page(cv, *, limit=None, cursor=None, since=None, until=None):
+    """One page of attempts, newest dispatch acts first, and its account.
+
+    A page is at most `limit` acts of `_PAGED`, read newest first below
+    `cursor` (a `seq`) by the act index, each kind with its own LIMIT, so it
+    reads the same few rows however long the record is. `since` ends the
+    page at the first act older than it (acts are appended in time); `until`
+    passes over newer ones, which the page still counts as read. Each act's
+    request is answered by `per_execution(expectation=...)`, the scoped read
+    that equals the whole record's answer, and only the attempts whose own
+    start (or before-start failure) is on this page are kept, so paging the
+    record through counts every attempt exactly once."""
+    n = limit or PAGE_DEFAULT
+    cursor = None if cursor is None else int(cursor)     # the opaque text it gave
+    found = []
+    for name in _PAGED:
+        found += cv.history(act=name, before_seq=cursor, newest_first=True, limit=n + 1)
+    seq = cv._write_order([a["id"] for a in found])
+    found.sort(key=lambda a: seq[a["id"]], reverse=True)
+    more = len(found) > n
+    found, read = found[:n], []
+    for a in found:
+        if since is not None and a["at"] < since:
+            more = False
+            break
+        read.append(a)
+    requests, mine, order = _Requests(cv), {}, []
+    for a in read:
+        if until is not None and a["at"] > until:
+            continue
+        d = a.get("detail") or {}
+        if a["act"] != _STARTED and not d.get("before_execution_started"):
+            continue
+        # THE REQUEST `_attempts` NAMES: its cause, else the request it is
+        # about, else its cause whatever that is.
+        request = a.get("caused_by")
+        if a["act"] == _STARTED and request not in requests:
+            request = next((r for r in a.get("about") or () if r in requests), request)
+        if not isinstance(request, str) or not request:
+            continue
+        if request not in mine:
+            mine[request] = set()
+            order.append(request)
+        mine[request].add(a["id"])
+    rows = []
+    for request in order:
+        for r in per_execution(cv, expectation=request):
+            if (r["started"] in mine[request] if r["started"] else
+                    any(e in mine[request] for e in r["evidence"])):
+                key = r["started"] or next(e for e in r["evidence"] if e in mine[request])
+                rows.append((seq[key], r))
+    rows.sort(key=lambda kr: kr[0])
+    account = {"limit": n, "read": len(read),
+               "more": str(seq[found[-1]["id"]]) if more else None}
+    return [r for _, r in rows], account
+
+
+def _in_scope(cv, row, *, persona=None, workflow=None, discipline=None, requires=None) -> bool:
+    """Whether an attempt is of the work asked about: the Persona its run
+    acted as (else its request's), the Workflow its request is governed by,
+    a Discipline its run reported, and every capability `requires` names."""
+    if requires and not set(requires) <= set(row["requirements"]["requires"]):
+        return False
+    if persona is None and workflow is None and discipline is None:
+        return True
+    request = cv._act(row["expectation"]) if row["expectation"] else None
+    rd = (request or {}).get("detail") or {}
+    if persona is not None:
+        start = cv._act(row["started"]) if row["started"] else None
+        if (((start or {}).get("detail") or {}).get("persona") or rd.get("persona")) != persona:
+            return False
+    if workflow is not None and rd.get("workflow") != workflow:
+        return False
+    if discipline is not None:
+        said = set()
+        for e in row["evidence"]:
+            ev = ((cv._act(e) or {}).get("detail") or {}).get("runtime_evidence") or {}
+            said.update(x for x in ev.get("disciplines") or () if isinstance(x, str))
+        if discipline not in said:
+            return False
+    return True
+
+
+def report(cv, *, runtime=None, model=None, expectation=None, persona=None,
+           workflow=None, discipline=None, requires=None, since=None, until=None,
+           limit=None, cursor=None) -> dict:
     """Counts of recorded facts by runtime, effective model and requirements.
 
     Facts overlap (a verified result may also be claimed and recorded).
     Exclusive ladder counts and failure counts are supplied separately.
     No facts are synthesised for a higher rung's missing lower rung.
+
+    BOUNDED (LEARNING-FROM-WORK G6: the whole record answered 503 after 6.4 s
+    on both servers). About one `expectation` it is that request's attempts,
+    as it always was. Otherwise it is one page (`_page`): the attempts of the
+    newest `limit` dispatch acts, with `page.more` the cursor for the next.
+    The scopes narrow either: `runtime`, `model`, `persona`, `workflow`,
+    `discipline`, `requires` (a list, each of which the work required).
+    Nothing records a work type or a Workflow step: Persona, Workflow and
+    requirements are what the record says of the kind of work.
     """
+    if expectation is not None:
+        rows, page = per_execution(cv, expectation=expectation), None
+    else:
+        rows, page = _page(cv, limit=limit, cursor=cursor, since=since, until=until)
     groups = {}
-    rows = per_execution(cv, expectation=expectation)
     for row in rows:
         if runtime is not None and row["runtime"] != runtime:
             continue
         if model is not None and row["model"] != model:
+            continue
+        if not _in_scope(cv, row, persona=persona, workflow=workflow,
+                         discipline=discipline, requires=requires):
             continue
         key = (row["runtime"], row["model"], json.dumps(row["requirements"], sort_keys=True))
         if key not in groups:
@@ -467,7 +610,10 @@ def report(cv, *, runtime=None, model=None, expectation=None) -> dict:
         if row["failure_class"]:
             g["failures"][row["failure_class"]] += 1
     models = list(groups.values())
-    return {"models": models, "attempts": sum(g["attempts"] for g in models)}
+    out = {"models": models, "attempts": sum(g["attempts"] for g in models)}
+    if page is not None:
+        out["page"] = page
+    return out
 
 
 def substantive_failure(cv, expectation) -> dict | None:
