@@ -793,7 +793,8 @@ def seed_about(root: str, *, include_bad: bool = False) -> dict:
 
     exp_bad = None
     if include_bad:
-        # A malformed form id is one row-level TypeError in Python's `_about`, not a failed answer.
+        # A malformed truthy detail is one row-level AttributeError in Python's `_about`,
+        # not a failed answer.
         # It has its own seed because Needs You itself cannot project this legacy shape.
         p_bad = cv.say(c1, coach, [text("Legacy malformed decision")])
         exp_bad = cv.record_act(
@@ -802,7 +803,7 @@ def seed_about(root: str, *, include_bad: bool = False) -> dict:
             conversation=c1,
             turn=p_bad,
             about=[owner],
-            detail={"form": ["not-an-id"], "expects": "decision"},
+            detail=["not-an-object"],
         )
 
     # 7. Erased conversation + expectation.

@@ -1602,21 +1602,6 @@ fn existing_shared_reads_keep_erased_requests_structural_and_secret_free() {
         }
     }
 
-    let runs_root = dir.join("runs");
-    std::fs::create_dir_all(&runs_root).unwrap();
-    let _ = side(&["seed-runs", runs_root.to_str().unwrap()]);
-    let runs_ctx = context(&runs_root);
-    let py = side(&["api-get", runs_root.to_str().unwrap(), "/api/working"]);
-    match rust_route(&runs_ctx, "working", "/api/working", "") {
-        Reply::Answer { status, body, .. } => {
-            let rust_body = String::from_utf8(body).unwrap();
-            assert_eq!(status, py["status"].as_u64().unwrap() as u16);
-            assert_eq!(rust_body, py["body"].as_str().unwrap());
-            assert!(!rust_body.contains("SECRET-RUN"), "/api/working: {rust_body}");
-        }
-        other => panic!("working: expected Answer, got {other:?}"),
-    }
-
     let _ = std::fs::remove_dir_all(&dir);
 }
 

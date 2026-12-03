@@ -352,6 +352,9 @@ fn lower_first(s: &str) -> String {
 
 /// `mentis.fluid.inspect._about(r, act)`.
 fn about_one(resolver: &mut Resolver<'_>, rec: &mut Rec<'_, '_>, act: &Act) -> R<Py> {
+    // Python immediately calls `.get` on a truthy detail. Preserve its row-local
+    // AttributeError for malformed legacy acts instead of treating the value as `{}`.
+    let _ = act.detail_get("form")?;
     let d = &act.detail;
     let kind = kind_of(rec, act)?;
     let by = crate::resumption::status::alias_text(rec, act.actor.as_deref())?
@@ -758,11 +761,23 @@ pub(crate) fn about_rows(
             Some(act) if act.is("expectation-recorded") => {
                 match about_one(&mut resolver, &mut rec, &act) {
                     Ok(row) => out.push(row),
-                    Err(_) => out.push(pyjson::dict([
+                    Err(crate::artifacts::Stop::Forward(why)) => out.push(pyjson::dict([
                         ("id", Py::str(id)),
-                        ("error", Py::str(
-                            "what this request is about could not be read (TypeError)",
-                        )),
+                        (
+                            "error",
+                            Py::str(if why == "an act whose `detail` isn't an object" {
+                                "what this request is about could not be read (AttributeError)"
+                            } else {
+                                "what this request is about could not be read (TypeError)"
+                            }),
+                        ),
+                    ])),
+                    Err(crate::artifacts::Stop::Write(_)) => out.push(pyjson::dict([
+                        ("id", Py::str(id)),
+                        (
+                            "error",
+                            Py::str("what this request is about could not be read (RuntimeError)"),
+                        ),
                     ])),
                 }
             }
