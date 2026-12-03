@@ -51,6 +51,7 @@ mod summon_participant;
 mod follow_ups;
 mod delegate;
 pub mod detached;
+pub mod entry_governance_writes;
 pub mod thread_placement;
 mod regarding;
 pub mod requirements;
@@ -196,6 +197,8 @@ pub const HANDLERS: &[&str] = &[
     "governance-since",
     "governance-arrive",
     "governance-arrive-compat",
+    "entry-governance",
+    "entry-governance-compat",
     "ladder-summaries",
     "ladder-summaries-compat",
     "ladder-summary",

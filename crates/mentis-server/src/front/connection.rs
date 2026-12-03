@@ -775,6 +775,8 @@ async fn request(
                 | "suitability-decide-compat"
                 | "governance-arrive"
                 | "governance-arrive-compat"
+                | "entry-governance"
+                | "entry-governance-compat"
                 | "ladder-summaries"
                 | "ladder-summaries-compat"
                 | "ladder-summary"
@@ -793,6 +795,7 @@ async fn request(
             || handler.starts_with("conversation-")
             || handler.starts_with("suitability-")
             || handler.starts_with("governance-arrive")
+            || handler.starts_with("entry-governance")
             || handler.starts_with("ladder-summar")
             || handler.starts_with("fluid-")
             || handler.starts_with("api-anchors-create"))
@@ -802,6 +805,7 @@ async fn request(
         let work_workflow = handler.starts_with("fluid-work-workflow");
         let governance = handler.starts_with("suitability-")
             || handler.starts_with("governance-arrive")
+            || handler.starts_with("entry-governance")
             || handler.starts_with("ladder-summar");
         let door = if handler.starts_with("conversation-") || governance || anchors_create {
             handlers::Door::Api
@@ -831,6 +835,7 @@ async fn request(
                 | "fluid-reaction-withdraw"
                 | "api-anchors-create"
                 | "fluid-work-workflow"
+                | "entry-governance"
         ) || (governance && !handler.ends_with("-compat"));
         let ended = if governance {
             super::governance::post(client, &head, &target, buffer, still_unread, shared,

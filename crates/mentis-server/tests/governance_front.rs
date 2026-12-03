@@ -78,6 +78,14 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
     let dist = dir.join("dist");
     std::fs::create_dir_all(&dist).unwrap();
     std::fs::write(dist.join("index.html"), "<index>").unwrap();
+    std::fs::write(
+        dist.join("render-check.js"),
+        "var MentisRenderCheck = {\
+         extractPost: function () { return {objects: []} },\
+         checkRendering: function () { return {blocks: 0, errors: 0, warnings: 0, \
+                                                problems: [], types: [], about: []} }};",
+    )
+    .unwrap();
     let digest: String = Sha256::digest(TOKEN.as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -90,6 +98,8 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
     )
     .unwrap();
     let reader = front::brain::open::<front::brain::Opener>(&root).unwrap();
+    // This integration-test binary has one test, so its native-write selection cannot race.
+    unsafe { std::env::set_var("MENTIS_RUST_WRITES", "session_grant,ladder_writes") };
     let running = front::start_with(
         Config {
             brain: root.clone(),
@@ -219,6 +229,82 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
     assert_eq!(gone["summary"]["source"], "derived", "{gone}");
     let (status, unavailable) = post("/api/ladder/summaries", Some(&json!([1]))).await;
     assert_eq!(status, 503, "{unavailable}");
+
+    // A native manual session is an agent, not the owner. Its adoptable proposals reach Needs You;
+    // the owner's six generic entry decisions stay entirely inside this Python-free front.
+    let (status, session) = post(
+        "/api/worker/session",
+        Some(&json!({"runtime": "codex", "host": "npgov-test"})),
+    )
+    .await;
+    assert_eq!(status, 200, "{session}");
+    let grant = session["grant"].as_str().unwrap();
+    let worker_headers = format!("X-Mentis-Client: 1\r\nX-Mentis-Worker: {grant}\r\n");
+    let propose = async |key: &str, text: &str| {
+        send(
+            address,
+            "POST",
+            "/api/worker",
+            Some(&json!({"op": "propose_material", "args": {
+                "kind": "lesson", "body": {"text": text, "limits": "this proof"},
+                "basis": [owner], "because": "the agent found it", "op_key": key
+            }})),
+            &worker_headers,
+        )
+        .await
+    };
+    let mut proposed = Vec::new();
+    for (key, text) in [
+        ("npgov-adopt", "owner should adopt this"),
+        ("npgov-decline", "owner should decline this"),
+        ("npgov-old", "first established lesson"),
+        ("npgov-new", "replacement established lesson"),
+    ] {
+        let (status, answer) = propose(key, text).await;
+        assert_eq!(status, 200, "session={session}; answer={answer}");
+        assert!(answer["request"].is_string(), "{answer}");
+        proposed.push(answer["entry"].as_str().unwrap().to_owned());
+    }
+    let (_, needs_you) = get("/api/ladder/browse?view=needs-you&limit=100").await;
+    for entry in &proposed {
+        assert!(needs_you.to_string().contains(entry), "{entry}: {needs_you}");
+    }
+
+    let owner_act = |entry: &str, act: &str, more: Value| {
+        let path = format!("/api/entries/{entry}/{act}");
+        let mut body = json!({"attributed_to": owner, "because": "the owner decided"});
+        for (name, value) in more.as_object().unwrap() {
+            body[name] = value.clone();
+        }
+        (path, body)
+    };
+    let (path, body) = owner_act(&proposed[0], "adopt", json!({}));
+    let (status, adopted) = post(&path, Some(&body)).await;
+    assert_eq!(status, 200, "{adopted}");
+    assert_eq!(adopted["standing"]["stands"], true, "{adopted}");
+    let (path, body) = owner_act(&proposed[1], "decline", json!({}));
+    let (status, declined) = post(&path, Some(&body)).await;
+    assert_eq!(status, 200, "{declined}");
+    assert!(declined["declined"].as_array().is_some_and(|rows| !rows.is_empty()), "{declined}");
+    for entry in &proposed[2..] {
+        let (path, body) = owner_act(entry, "establish", json!({}));
+        let (status, established) = post(&path, Some(&body)).await;
+        assert_eq!(status, 200, "{established}");
+    }
+    let (path, body) = owner_act(
+        &proposed[2],
+        "supersede",
+        json!({"replacement": proposed[3]}),
+    );
+    let (status, superseded) = post(&path, Some(&body)).await;
+    assert_eq!(status, 200, "{superseded}");
+    assert_eq!(superseded["standing"]["stands"], false, "{superseded}");
+
+    let (path, body) = owner_act(&proposed[0], "adopt", json!({}));
+    let (status, refused) = send(
+        address, "POST", &path, Some(&body), &worker_headers,
+    ).await;
+    assert_eq!(status, 403, "{refused}");
 
     serving.abort();
 }
