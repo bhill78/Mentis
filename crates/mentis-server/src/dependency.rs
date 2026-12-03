@@ -697,7 +697,7 @@ fn text<'a>(args: &'a Py, key: &str) -> R<&'a str> {
 fn number(args: &Py, key: &str) -> Result<Option<f64>, String> {
     match args.get(key) {
         None | Some(Py::None) => Ok(None),
-        Some(Py::int(n)) => Ok(Some(*n as f64)),
+        Some(Py::Int(n)) => n.parse::<f64>().map(Some).map_err(|_| format!("`{key}` is a number")),
         Some(Py::Float(f)) => Ok(Some(*f)),
         Some(_) => Err(format!("`{key}` is a number")),
     }
@@ -1118,7 +1118,7 @@ pub(crate) fn continue_bounded(
     }
     let num = |key: &str| -> Option<f64> {
         match contract.detail_get(key).ok().flatten() {
-            Some(Py::int(n)) => Some(*n as f64),
+            Some(Py::Int(n)) => n.parse::<f64>().ok(),
             Some(Py::Float(f)) => Some(*f),
             _ => None,
         }
