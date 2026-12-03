@@ -75,6 +75,7 @@ pub mod fillable;
 pub mod set_view;
 pub mod source_reads;
 pub mod source_records;
+pub mod source_relational;
 pub mod source_runs;
 pub mod source_service;
 pub mod source_sweep;

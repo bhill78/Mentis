@@ -712,5 +712,53 @@ async fn a_source_declared_first_is_revised_bound_and_acquired_without_python() 
         "{remote}"
     );
 
+    // A database declared with its table rules, then the rules revised, before it is bound: the
+    // columns left out and row rules checked as `relational` checks them, recorded, no Python.
+    let (status, ledger) = send(
+        address,
+        "POST",
+        "/api/sources/declare",
+        Some(&json!({"name": "Ledger", "connector": "sqlite", "by": owner,
+                     "options": {"tables": {"people": {"omit": ["note"], "rows": [
+                         {"column": "age", "op": "after", "value": ["real", "17.5"]}]}}}})),
+        true,
+    )
+    .await;
+    assert_eq!(status, 200, "{ledger}");
+    assert_eq!(
+        ledger["options"],
+        json!({"tables": {"people": {"omit": ["note"], "rows": [
+            {"column": "age", "op": "after", "value": ["real", "0x1.1800000000000p+4"]}]}}}),
+        "{ledger}"
+    );
+    let ledger = ledger["collection"].as_str().unwrap().to_owned();
+    let (status, revised) = send(
+        address,
+        "POST",
+        "/api/sources/revise-scope",
+        Some(&json!({"collection": ledger, "by": owner,
+                     "options": {"tables": {"people": {"omit": ["note", "email"]}}}})),
+        true,
+    )
+    .await;
+    assert_eq!(status, 200, "{revised}");
+    let rules = json!({"tables": {"people": {"omit": ["email", "note"], "rows": []}}});
+    assert_eq!(revised["scope"]["options"], rules, "{revised}");
+    let (_, secret) = send(
+        address,
+        "POST",
+        "/api/sources/revise-scope",
+        Some(&json!({"collection": ledger, "by": owner,
+                     "options": {"tables": {"people": {"omit": ["password"]}}}})),
+        true,
+    )
+    .await;
+    assert_eq!(
+        secret["error"], "secret-looking columns must be decided through column consent",
+        "{secret}"
+    );
+    let row = get(address, &format!("/api/sources/{ledger}")).await;
+    assert_eq!(row["scope"]["options"], rules, "{row}");
+
     serving.abort();
 }

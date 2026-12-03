@@ -37,7 +37,11 @@ fn side(args: &[&str]) -> Value {
 }
 
 async fn send(address: std::net::SocketAddr, path: &str, body: &Value) -> (u16, String) {
-    let body = body.to_string();
+    send_text(address, path, &body.to_string()).await
+}
+
+/// A body sent as written, its keys in that order.
+async fn send_text(address: std::net::SocketAddr, path: &str, body: &str) -> (u16, String) {
     let mut stream = TcpStream::connect(address).await.unwrap();
     stream
         .write_all(
@@ -161,6 +165,74 @@ async fn declare_answers_and_records_as_python_does() {
         by(json!({"name": "Repo", "connector": "git", "options": {"ref": "main", "commits": "x"}})),
         by(json!({"name": "Repo", "connector": "git", "options": {"depth": 1}})),
         by(json!({"name": "Repo", "connector": "git", "options": {"ref": ["main"]}})),
+        // A database's table rules (`relational.checked_options`).
+        by(json!({"name": "Ledger", "connector": "sqlite"})),
+        by(json!({"name": "People", "connector": "sqlite", "options": {"tables": {
+            "people": {"omit": ["b", "a"], "rows": [
+                {"column": "age", "op": "after", "value": ["integer", "+07"]},
+                {"column": "name", "op": "contains", "value": ["text", "caf\u{e9}"]},
+                {"column": "note", "op": "is_empty"},
+                {"column": "w", "op": "before", "value": ["real", "1.5"]},
+                {"column": "x", "op": "equals", "value": ["real", "0x1.8p1"]},
+                {"column": "y", "op": "not_equals", "value": ["real", " 1_0.5e-1 "]},
+                {"column": "z", "op": "starts_with", "value": ["text", ""]},
+                {"column": "n", "op": "equals", "value": ["integer", "-9223372036854775808"]},
+                {"column": "m", "op": "equals", "value": ["real", "-0.0"]},
+                {"column": "t", "op": "equals", "value": ["real", "1e-320"]}]},
+            "empty": {},
+            "kept": {"omit": [], "rows": []}}}})),
+        by(json!({"name": "Rows", "connector": "sqlite", "options": {}})),
+        by(json!({"name": "Rows", "connector": "sqlite", "options": {"sql": "SELECT 1"}})),
+        by(json!({"name": "Rows", "connector": "sqlite", "options": {"tables": null}})),
+        by(json!({"name": "Rows", "connector": "sqlite", "options": {"tables": []}})),
+        by(json!({"name": "Rows", "connector": "sqlite", "options": {"tables": {"t": []}}})),
+        by(json!({"name": "Rows", "connector": "sqlite", "options": {"tables": {"t": {"cols": []}}}})),
+        by(json!({"name": "Rows", "connector": "sqlite", "options": {"tables": {"t": {"omit": "a"}}}})),
+        by(json!({"name": "Rows", "connector": "sqlite", "options": {"tables": {"t": {"omit": null}}}})),
+        by(json!({"name": "Rows", "connector": "sqlite", "options": {"tables": {"t": {"omit": [1]}}}})),
+        by(json!({"name": "Rows", "connector": "sqlite", "options": {"tables": {"t": {"omit": ["a\u{0}"]}}}})),
+        by(json!({"name": "Rows", "connector": "sqlite", "options": {"tables": {"t\u{0}": {"omit": ["a"]}}}})),
+        by(json!({"name": "Rows", "connector": "sqlite", "options": {"tables": {"t": {"omit": ["User_API-Key"]}}}})),
+        by(json!({"name": "Rows", "connector": "sqlite", "options": {"tables": {"t": {"omit": ["Passwd2"]}}}})),
+        by(json!({"name": "Rows", "connector": "sqlite", "options": {"tables": {"t": {"omit": ["a", "a"]}}}})),
+        by(json!({"name": "Rows", "connector": "sqlite", "options": {"tables": {"t": {"rows": {}}}}})),
+        by(json!({"name": "Rows", "connector": "sqlite", "options": {"tables": {"t": {"rows": [1]}}}})),
+        by(json!({"name": "Rows", "connector": "sqlite", "options": {"tables": {"t": {"rows": [
+            {"column": "a", "op": "equals", "value": ["text", "x"], "and": 1}]}}}})),
+        by(json!({"name": "Rows", "connector": "sqlite", "options": {"tables": {"t": {"rows": [
+            {"column": "token_id", "op": "equals", "value": ["text", "x"]}]}}}})),
+        by(json!({"name": "Rows", "connector": "sqlite", "options": {"tables": {"t": {"rows": [
+            {"column": "a", "op": "like", "value": ["text", "x"]}]}}}})),
+        by(json!({"name": "Rows", "connector": "sqlite", "options": {"tables": {"t": {"rows": [
+            {"column": "a", "op": "not_empty", "value": null}]}}}})),
+        by(json!({"name": "Rows", "connector": "sqlite", "options": {"tables": {"t": {"rows": [
+            {"column": "a", "op": "contains", "value": ["integer", "1"]}]}}}})),
+        by(json!({"name": "Rows", "connector": "sqlite", "options": {"tables": {"t": {"rows": [
+            {"column": "a", "op": "equals"}]}}}})),
+        by(json!({"name": "Rows", "connector": "sqlite", "options": {"tables": {"t": {"rows": [
+            {"column": "a", "op": "equals", "value": ["text", 5]}]}}}})),
+        by(json!({"name": "Rows", "connector": "sqlite", "options": {"tables": {"t": {"rows": [
+            {"column": "a", "op": "equals", "value": ["integer", "9223372036854775808"]}]}}}})),
+        by(json!({"name": "Rows", "connector": "sqlite", "options": {"tables": {"t": {"rows": [
+            {"column": "a", "op": "equals", "value": ["integer", "1.0"]}]}}}})),
+        by(json!({"name": "Rows", "connector": "sqlite", "options": {"tables": {"t": {"rows": [
+            {"column": "a", "op": "equals", "value": ["real", "inf"]}]}}}})),
+        by(json!({"name": "Rows", "connector": "sqlite", "options": {"tables": {"t": {"rows": [
+            {"column": "a", "op": "equals", "value": ["real", "1e400"]}]}}}})),
+        by(json!({"name": "Rows", "connector": "sqlite", "options": {"tables": {"t": {"rows": [
+            {"column": "a", "op": "equals", "value": ["real", "1__0"]}]}}}})),
+        by(json!({"name": "Rows", "connector": "sqlite", "options": {"tables": {"t": {"rows": [
+            {"column": "a", "op": "equals", "value": ["real", "0x1p99999"]}]}}}})),
+        by(json!({"name": "Rows", "connector": "sqlite", "options": {"tables": {"t": {"rows": [
+            {"column": "a", "op": "equals", "value": ["real", "0xg"]}]}}}})),
+        by(json!({"name": "Rows", "connector": "sqlite", "options": {"tables": {"t": {"rows": [
+            {"column": "a", "op": "equals", "value": ["blob", "x"]}]}}}})),
+        by(json!({"name": "Rows", "connector": "sqlite", "options": {"tables": {"t": {"rows": [
+            {"column": "a", "op": "equals", "value": ["text", "x".repeat(1001)]}]}}}})),
+        by(json!({"name": "Rows", "connector": "sqlite", "options": {"tables": {"t": {"rows":
+            vec![json!({"column": "a", "op": "is_empty"}); 21]}}}})),
+        by(json!({"name": "Rows", "connector": "sqlite", "include": [" "],
+                  "options": {"tables": {"t": {"omit": 5}}}})),
         by(json!({"name": "Chat", "connector": "slack"})),
         by(json!({"name": "Odd", "connector": "nope"})),
         by(json!({"name": "Notes", "options": {"a": 1}})),
@@ -215,6 +287,7 @@ async fn declare_answers_and_records_as_python_does() {
     let mut declared = 0;
     let mut first_collection: Option<String> = None;
     let mut first_git: Option<String> = None;
+    let mut first_sqlite: Option<String> = None;
     for (case, said) in cases.iter().zip(python.as_array().unwrap()) {
         let (status, got) = send(address, "/api/sources/declare", case).await;
         let made = serde_json::from_str::<Value>(&got)
@@ -225,6 +298,8 @@ async fn declare_answers_and_records_as_python_does() {
         }
         if first_git.is_none() && case["connector"] == "git" {
             first_git = made;
+        } else if first_sqlite.is_none() && case["connector"] == "sqlite" {
+            first_sqlite = made;
         }
         let Some(body) = said["body"].as_str() else {
             failures.push(format!("{case}: Python raised {}", said["raises"]));
@@ -290,6 +365,17 @@ async fn declare_answers_and_records_as_python_does() {
         by(json!({"collection": "GIT", "include": [" "]})),
         by(json!({"collection": "GIT", "include": [" "], "options": {"depth": 1}})),
         by(json!({"collection": "GIT", "exclude": ["vendor"], "because": "no vendored code"})),
+        // A database's (`SQLITE`, declared with no rules): rules checked when given, the base not
+        // read; none given keeps the ones in force.
+        by(json!({"collection": "SQLITE", "include": ["people"]})),
+        by(json!({"collection": "SQLITE", "options": {"tables": {"people": {"omit": ["note"]}}}})),
+        by(json!({"collection": "SQLITE", "include": ["*"], "because": "all tables"})),
+        by(json!({"collection": "SQLITE", "options": {}})),
+        by(json!({"collection": "SQLITE", "options": {"tables": {"t": {"omit": ["secret"]}}}})),
+        by(json!({"collection": "SQLITE", "options": {"depth": 1}})),
+        by(json!({"collection": "SQLITE", "include": [" "], "options": {"tables": 5}})),
+        by(json!({"collection": "SQLITE", "options": {"tables": {"t": {"rows": [
+            {"column": "a", "op": "after", "value": ["real", "2.5"]}]}}}})),
     ];
     let revisions_file = dir.join("revisions.json");
     std::fs::write(&revisions_file, serde_json::to_string(&revisions).unwrap()).unwrap();
@@ -300,11 +386,14 @@ async fn declare_answers_and_records_as_python_does() {
     ]);
     let ours = first_collection.expect("the first case declares a folder");
     let git = first_git.expect("a case declares a Git collection");
+    let sqlite = first_sqlite.expect("a case declares a SQLite collection");
     let mut revised = 0;
     for (case, said) in revisions.iter().zip(python_revised.as_array().unwrap()) {
         let mut body = case.clone();
         body["collection"] = Value::String(if case["collection"] == "GIT" {
             git.clone()
+        } else if case["collection"] == "SQLITE" {
+            sqlite.clone()
         } else {
             ours.clone()
         });
@@ -364,6 +453,30 @@ async fn declare_answers_and_records_as_python_does() {
             if status != 200 || named(&got) != named(expected) {
                 failures.push(format!("{path} {case}:\n  python {expected}\n  rust   {status} {got}"));
             }
+        }
+    }
+
+    // Table rules in the order they were sent (the fixtures above reach both sides key-sorted):
+    // the declaration keeps that order, and the first wrong table is the one said.
+    let raw = [
+        format!(r#"{{"by": "{owner}", "name": "Ordered", "connector": "sqlite", "options": {{"tables": {{"zeta": {{"rows": [{{"op": "is_empty", "column": "q"}}], "omit": ["x"]}}, "alpha": {{"omit": ["y"]}}}}}}}}"#),
+        format!(r#"{{"by": "{owner}", "name": "Ordered", "connector": "sqlite", "options": {{"tables": {{"zeta": {{"bad": 1}}, "alpha": {{"omit": 5}}}}}}}}"#),
+        format!(r#"{{"by": "{owner}", "name": "Twice", "connector": "sqlite", "options": {{"tables": {{"b": {{"omit": ["x"]}}, "a": {{"omit": ["y"]}}, "b": {{"omit": ["z"]}}}}}}}}"#),
+    ];
+    let raw_file = dir.join("raw.json");
+    std::fs::write(&raw_file, format!("[{}]", raw.join(","))).unwrap();
+    let said = side(&["declare", python_brain.to_str().unwrap(), raw_file.to_str().unwrap()]);
+    for (case, said) in raw.iter().zip(said.as_array().unwrap()) {
+        let (status, got) = send_text(address, "/api/sources/declare", case).await;
+        let Some(body) = said["body"].as_str() else {
+            failures.push(format!("{case}: Python raised {}", said["raises"]));
+            continue;
+        };
+        if status != 200 || named(&got) != named(body) {
+            failures.push(format!("{case}:\n  python {body}\n  rust   {status} {got}"));
+        }
+        if body.contains("\"declaration\": \"opr-") {
+            declared += 1;
         }
     }
 

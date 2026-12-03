@@ -1116,8 +1116,12 @@ pub async fn post(
     let mut revising = None;
     match &asked {
         Asked::Declare(body) => {
-            let checked =
-                crate::source_declare::check(body, &|who| actor_exists(shared, who));
+            let ordered = ordered_options(&buffer[..length]);
+            let checked = crate::source_declare::check_ordered(
+                body,
+                ordered.as_ref(),
+                &|who| actor_exists(shared, who),
+            );
             if let crate::source_declare::Checked::Forward(_) = checked {
                 return Ended::NotOwned;
             }
@@ -1212,14 +1216,18 @@ pub async fn post(
             // public-web scope is checked by its host.
             let connector = collection_connector(shared, collection);
             if !connector.as_deref().is_some_and(|value| {
-                matches!(value, "web" | "rss-atom" | "web-search" | "filesystem" | "git")
+                matches!(
+                    value,
+                    "web" | "rss-atom" | "web-search" | "filesystem" | "git" | "sqlite"
+                )
             }) {
                 return handoff(shared, Some(collection), client_closes);
             }
             if actor_exists(shared, actor) != Some(true) {
                 return Ended::NotOwned;
             }
-            if let Some(connector @ ("filesystem" | "git")) = connector.as_deref() {
+            if let Some(connector @ ("filesystem" | "git" | "sqlite")) = connector.as_deref() {
+                let ordered = ordered_options(&buffer[..length]);
                 match revision_checked(
                     shared.context.record.as_ref(),
                     connector,
@@ -1227,6 +1235,7 @@ pub async fn post(
                     include,
                     exclude,
                     options.as_ref(),
+                    ordered.as_ref(),
                 ) {
                     Ok(checked) => revising = Some(checked),
                     Err(_) => return Ended::NotOwned,
@@ -1746,6 +1755,13 @@ struct PlainRevision {
     options: Option<Map<String, Json>>,
 }
 
+/// The body's `options` as `json.loads` made them: keys in the order sent, a repeated key at its
+/// first place with its last value.
+fn ordered_options(body: &[u8]) -> Option<mentis_record::pyjson::Py> {
+    let body = mentis_record::pyjson::loads(std::str::from_utf8(body).ok()?)?;
+    body.get("options").cloned()
+}
+
 fn revision_checked(
     record: &dyn mentis_record::RecordReader,
     connector: &str,
@@ -1753,6 +1769,7 @@ fn revision_checked(
     include: &[String],
     exclude: &[String],
     options: Option<&Json>,
+    ordered: Option<&mentis_record::pyjson::Py>,
 ) -> Result<Revising, &'static str> {
     // `_malformed`: the rest of the body's shape is what `asked` already took as one.
     if let Some(options) = options {
@@ -1789,6 +1806,20 @@ fn revision_checked(
                 .options;
             drop(read);
             match crate::source_declare::git_options(Some(given), Some(&base))? {
+                Ok(checked) => {
+                    let json = serde_json::from_str::<Json>(&checked.dumps())
+                        .ok()
+                        .and_then(|value| value.as_object().cloned())
+                        .ok_or("checked options that are not an object")?;
+                    Some(json)
+                }
+                Err(why) => return Ok(Err(why)),
+            }
+        }
+        // `sqlite_rules.checked_options(opts, base=...)`: given options, so the base is not read.
+        ("sqlite", Some(_)) => {
+            let ordered = ordered.ok_or("options this couldn't read in order")?;
+            match crate::source_relational::checked_options(Some(ordered), None)? {
                 Ok(checked) => {
                     let json = serde_json::from_str::<Json>(&checked.dumps())
                         .ok()

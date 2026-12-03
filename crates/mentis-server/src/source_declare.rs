@@ -6,8 +6,9 @@
 //! who it is by (`_by`, asked of the record), the connector's option names (`registry._options`),
 //! whether the connector is available, the name and patterns (`lifecycle.declare`), and the
 //! connector's own `checked_options` -- Git's here ([`git_options`]); the public-web kinds' through
-//! the optional capability host that checks their scopes for every other native web route. SQLite's
-//! options are its relational rules, which only Python reads: that declaration stays Python's.
+//! the optional capability host that checks their scopes for every other native web route, and
+//! SQLite's table rules by [`crate::source_relational::checked_options`], over the body's options
+//! in the order they were sent.
 //!
 //! The write is [`crate::source_records::append_declaration_detail`], the one every native
 //! declaration uses; the answer is `{**detail, "declaration": act}`.
@@ -363,6 +364,16 @@ pub(crate) fn registry_options<'a>(
 /// Everything `declare` checks before it writes, in Python's order. `exists(id)` asks the record
 /// whether it holds an entry by that id (`corpus.read([id])`).
 pub fn check(body: &Json, exists: &dyn Fn(&str) -> Option<bool>) -> Checked {
+    check_ordered(body, None, exists)
+}
+
+/// [`check`], with the body's `options` as `json.loads` made them (keys in the order sent), which
+/// SQLite's table rules are read in. Without them they are read from `body`.
+pub fn check_ordered(
+    body: &Json,
+    ordered: Option<&Py>,
+    exists: &dyn Fn(&str) -> Option<bool>,
+) -> Checked {
     let Some(body) = body.as_object() else {
         return Checked::Said(refusal("the request body must be a JSON object"));
     };
@@ -423,7 +434,18 @@ pub fn check(body: &Json, exists: &dyn Fn(&str) -> Option<bool>) -> Checked {
             None,
             Some(options.map(|options| Json::Object(options.clone()))),
         ),
-        // `sqlite_rules.checked_options`: relational rules only Python reads.
+        // `sqlite_rules.checked_options(options)`: what `registry._options` passed on, else none.
+        "sqlite" => {
+            let given = options.map(|_| match ordered {
+                Some(ordered) => ordered.clone(),
+                None => json_py(body.get("options").unwrap_or(&Json::Null)),
+            });
+            match crate::source_relational::checked_options(given.as_ref(), None) {
+                Ok(Ok(options)) => (Some(options), None),
+                Ok(Err(why)) => return Checked::Said(refusal(&why)),
+                Err(why) => return Checked::Forward(why),
+            }
+        }
         _ => return Checked::Forward("a connector whose options only Python checks"),
     };
     Checked::Declare(Declaration {

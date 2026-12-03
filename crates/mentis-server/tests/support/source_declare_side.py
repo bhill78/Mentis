@@ -48,6 +48,9 @@ def revise(brain, cases, path="/api/sources/revise-scope"):
     gits = [d["collection"] for d in declarations(corpus) if d.get("connector") == "git"]
     if gits:
         named["GIT"] = gits[0]
+    sqlites = [d["collection"] for d in declarations(corpus) if d.get("connector") == "sqlite"]
+    if sqlites:
+        named["SQLITE"] = sqlites[0]
     out = []
     for body in json.loads(pathlib.Path(cases).read_text(encoding="utf-8")):
         body = {k: (named.get(v, v) if isinstance(v, str) else v) for k, v in body.items()}
