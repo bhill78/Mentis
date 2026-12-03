@@ -1,0 +1,316 @@
+//! The owner's Conversation commands (`mentis_server::conversation_commands` on the M2 writer)
+//! against Python's doors: Fluid's `open_conversation`, `rename_conversation` and
+//! `conversation_state`, and production's `POST /api/conversations` and `/topics`. One script on
+//! two copies of one seeded Brain: the same status and answer for every step, and every row of
+//! every table the same, chain hashes included. Trash of a Conversation with work recorded in it is
+//! not this door's (it writes nothing and is not owned).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use mentis_record::write::{Writer, WriterConfig};
+use mentis_server::conversation_commands;
+use mentis_server::fluid_commands::{self, Decision};
+use serde_json::{Value, json};
+
+const T0: f64 = 1_900_000_200.5;
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
+}
+
+fn python() -> Command {
+    let exe =
+        std::env::var_os("MENTIS_PARITY_PYTHON").expect("MENTIS_PARITY_PYTHON names the oracle");
+    let mut c = Command::new(exe);
+    c.current_dir(repo_root())
+        .env("PYTHONPATH", repo_root())
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .env("PYTHONIOENCODING", "utf-8");
+    c
+}
+
+fn ran(mut command: Command) -> String {
+    let done = command.output().unwrap();
+    assert!(
+        done.status.success(),
+        "Python: {}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    String::from_utf8(done.stdout).unwrap()
+}
+
+fn side(args: &[&str]) -> String {
+    let mut c = python();
+    c.arg(repo_root().join("crates/mentis-server/tests/support/conversation_commands_side.py"))
+        .args(args);
+    ran(c)
+}
+
+fn seeded(name: &str) -> (PathBuf, Value) {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("conversation-commands-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let root = dir.join("base");
+    let mut made = python();
+    made.arg("-c")
+        .arg("import sys\nfrom mentis.api import create_corpus\ncreate_corpus(sys.argv[1]).close()")
+        .arg(&root);
+    ran(made);
+    let ids = serde_json::from_str(&side(&["seed", root.to_str().unwrap()])).unwrap();
+    (root, ids)
+}
+
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let t = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy(&e.path(), &t);
+        } else {
+            std::fs::copy(e.path(), t).unwrap();
+        }
+    }
+}
+
+fn rows(root: &Path) -> BTreeMap<String, Vec<String>> {
+    let mut c = python();
+    c.arg("-c")
+        .arg(
+            "import sqlite3, sys, json\nc = sqlite3.connect(sys.argv[1])\nout = {}\n\
+             def enc(x): return {'$bytes': x.hex()} if isinstance(x, bytes) else str(x)\n\
+             for (t,) in c.execute(\"SELECT name FROM sqlite_master WHERE type='table'\"):\n\
+             \x20   out[t] = sorted(json.dumps(list(r), default=enc) for r in c.execute(f'SELECT * FROM \"{t}\"'))\n\
+             print(json.dumps(out))",
+        )
+        .arg(root.join(mentis_record::CORPUS_DB));
+    serde_json::from_str(&ran(c)).unwrap()
+}
+
+fn same_rows(a: &Path, b: &Path) {
+    let (pr, rr) = (rows(a), rows(b));
+    assert_eq!(pr.keys().collect::<Vec<_>>(), rr.keys().collect::<Vec<_>>());
+    for (t, p) in &pr {
+        let r = &rr[t];
+        for (p, r) in p.iter().zip(r) {
+            assert_eq!(p, r, "one {t} row, column for column");
+        }
+        assert_eq!(p.len(), r.len(), "the same number of {t} rows");
+    }
+}
+
+fn ids_of(step: &Value) -> Vec<String> {
+    step["ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i.as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn decide(writer: &Writer, root: &Path, step: &Value) -> Decision {
+    let path = step["path"].as_str().unwrap();
+    let mut ids = ids_of(step).into_iter();
+    let new_id = Box::new(move |_: &str| ids.next().expect("an id the step gave"));
+    let at = step["at"].as_f64().unwrap();
+    let body = step["body"].clone();
+    if path.starts_with("/fluid/") {
+        let cmd = fluid_commands::parse_path(path)
+            .unwrap_or_else(|| panic!("a command path the module owns: {path}"));
+        assert!(cmd.projected().is_some());
+        fluid_commands::run(writer, cmd, body, root.to_path_buf(), at, new_id, None)
+    } else {
+        let topic_in = path
+            .strip_prefix("/api/conversations/")
+            .and_then(|rest| rest.strip_suffix("/topics"))
+            .map(str::to_owned);
+        conversation_commands::run_api(writer, topic_in, body, root.to_path_buf(), at, new_id)
+    }
+    .unwrap_or_else(|error| match error {
+        mentis_record::write::WriteError::NotWritable { .. } => {
+            panic!("a 409 the door words itself: {error}: {step}")
+        }
+        error => panic!("{error}: {step}"),
+    })
+}
+
+fn rust_answer(writer: &Writer, root: &Path, step: &Value) -> Value {
+    let as_json = |py: &mentis_record::pyjson::Py| serde_json::from_str::<Value>(&py.dumps()).unwrap();
+    match decide(writer, root, step) {
+        Decision::Done(done) => json!({"status": done.status, "body": as_json(&done.body)}),
+        Decision::Refused { status, body } | Decision::Audited { status, body } => {
+            json!({"status": status, "body": as_json(&body)})
+        }
+        other => panic!("a command the module owns was {other:?}: {step}"),
+    }
+}
+
+fn numbered(requests: Vec<(String, Value)>) -> Vec<Value> {
+    requests
+        .into_iter()
+        .enumerate()
+        .map(|(n, (path, body))| {
+            json!({"path": path, "body": body, "at": T0 + 86_400.0 * n as f64 + 0.25,
+                   "ids": (0..12).map(|i| format!("ent-cc{n:03}{i:02}")).collect::<Vec<_>>()})
+        })
+        .collect()
+}
+
+fn steps(ids: &Value) -> Vec<Value> {
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let (owner, coach, c1, c2) = (s("owner"), s("coach"), s("c1"), s("c2"));
+    let (archived, binned, old, version) = (s("archived"), s("binned"), s("old"), s("version"));
+    let open = || "/fluid/api/conversations".to_owned();
+    let at = |cid: &str, verb: &str| format!("/fluid/api/conversations/{cid}/{verb}");
+    let topics = |cid: &str| format!("/api/conversations/{cid}/topics");
+    // The first provisional Conversation the script opens (step 3's first id).
+    let unnamed = "ent-cc00300".to_owned();
+    let long = "k".repeat(201);
+    numbered(vec![
+        // 0..: Fluid's open, named and provisional, keyed and not
+        (open(), json!({"author": owner, "name": "  Plans  ", "op": "open-1"})),
+        (open(), json!({"author": owner, "name": "Plans", "op": "open-1"})),
+        (open(), json!({"author": owner, "name": "Other", "op": "open-1"})),
+        (open(), json!({"author": owner})),
+        (open(), json!({"author": coach, "name": "   "})),
+        (open(), json!({"author": owner, "name": null, "op": "open-2"})),
+        (open(), json!({"author": owner, "name": 5})),
+        (open(), json!({"name": "Nobody's"})),
+        (open(), json!({"author": "  ", "name": "Blank"})),
+        (open(), json!({"author": 7, "name": "Seven"})),
+        (open(), json!({"author": "ent-nothing", "name": "Nothing"})),
+        (open(), json!({"author": c1, "name": "By a Conversation"})),
+        (open(), json!({"author": s("grace_later"), "name": "By a later version"})),
+        (open(), json!({"author": owner, "name": "M", "op": "magnet-conversation:x"})),
+        (open(), json!({"author": owner, "name": "W", "op": "WSP-1"})),
+        (open(), json!({"author": owner, "name": "Five", "op": 5})),
+        (open(), json!({"author": owner, "name": "Zero", "op": 0})),
+        (open(), json!({"author": owner, "name": "Long", "op": long})),
+        (open(), json!({"author": owner, "name": "Unkeyed", "op": ""})),
+        // 19..: rename
+        (at(&unnamed, "name"), json!({"author": owner, "name": " Named now ", "op": "r1"})),
+        (at(&unnamed, "name"), json!({"author": owner, "name": "Named now", "op": "r1"})),
+        (at(&unnamed, "name"), json!({"author": owner, "name": "Named now"})),
+        (at(&unnamed, "name"), json!({"author": owner, "name": "Named again"})),
+        (at(&c1, "name"), json!({"author": owner, "name": "Work"})),
+        (at(&c1, "name"), json!({"author": owner})),
+        (at(&c1, "name"), json!({"author": owner, "name": "   "})),
+        (at(&c1, "name"), json!({"author": owner, "name": ["x"]})),
+        (at(&version, "name"), json!({"author": owner, "name": "Via a version"})),
+        (at(&old, "name"), json!({"author": owner, "name": "Newer name"})),
+        (at("ent-nothing", "name"), json!({"author": owner, "name": "Ghost"})),
+        (at(&binned, "name"), json!({"author": owner, "name": "Out of the bin"})),
+        (at(&binned, "name"), json!({"author": owner, "name": "Binned"})),
+        (at(&c2, "name"), json!({"author": coach, "name": "Coach's name"})),
+        (at(&c2, "name"), json!({"author": "ent-nothing", "name": "x"})),
+        // 34..: where it is listed
+        (at(&c1, "archive"), json!({"author": owner, "op": "a1"})),
+        (at(&c1, "archive"), json!({"author": owner, "op": "a1"})),
+        (at(&c1, "archive"), json!({"author": owner})),
+        (at(&c1, "unarchive"), json!({"author": owner, "because": "back to it"})),
+        (at(&c1, "unarchive"), json!({"author": owner})),
+        (at(&c1, "restore"), json!({"author": owner})),
+        (at(&c1, "trash"), json!({"author": owner, "because": ""})),
+        (at(&c1, "archive"), json!({"author": owner})),
+        (at(&c1, "trash"), json!({"author": owner})),
+        (at(&c1, "restore"), json!({"author": owner, "op": "rs1"})),
+        (at(&c1, "restore"), json!({"author": owner, "op": "rs1"})),
+        (at(&archived, "trash"), json!({"author": owner, "because": "done with it"})),
+        (at(&archived, "unarchive"), json!({"author": owner})),
+        (at(&binned, "restore"), json!({"author": owner})),
+        (at(&c2, "archive"), json!({"author": owner, "because": 3})),
+        (at(&c2, "archive"), json!({"because": "x"})),
+        (at(&version, "archive"), json!({"author": owner})),
+        (at("ent-nothing", "trash"), json!({"author": owner})),
+        (at(&c2, "archive"), json!({"author": owner, "op": "a1"})),
+        // 53..: production's open
+        ("/api/conversations".into(), json!({"name": " Production ", "author": owner})),
+        ("/api/conversations".into(), json!({"name": "Unjoined", "about": "why it exists"})),
+        ("/api/conversations".into(), json!({"name": "About nothing", "about": null, "author": ""})),
+        ("/api/conversations".into(), json!({"name": "   "})),
+        ("/api/conversations".into(), json!({"name": 0})),
+        ("/api/conversations".into(), json!({})),
+        ("/api/conversations".into(), json!({"name": 5})),
+        ("/api/conversations".into(), json!({"name": 2.5})),
+        ("/api/conversations".into(), json!({"name": ["x"]})),
+        ("/api/conversations".into(), json!({"name": {"x": 1}})),
+        ("/api/conversations".into(), json!({"name": true})),
+        // 64..: production's Topic
+        (topics(&c2), json!({"name": " Caching ", "author": owner})),
+        (topics(&c2), json!({"name": "Caching", "author": owner, "about": "a cache", "op": "t1"})),
+        (topics(&c2), json!({"name": "Caching", "author": owner, "about": "a cache", "op": "t1"})),
+        (topics(&c2), json!({"name": "Other", "author": owner, "op": "t1"})),
+        (topics(&c2), json!({"name": "Zero key", "author": owner, "op": 0})),
+        (topics(&c2), json!({"name": "Odd key", "author": owner, "op": 5})),
+        (topics(&c2), json!({"name": "  ", "author": owner})),
+        (topics(&c2), json!({"name": 7, "author": owner})),
+        (topics(&c2), json!({"name": "Nobody's"})),
+        (topics(&c2), json!({"name": "Ghost's", "author": "ent-nothing"})),
+        (topics(&version), json!({"name": "In a version", "author": owner})),
+        (topics(&binned), json!({"name": "In the bin", "author": owner})),
+        (topics("ent-nothing"), json!({"name": "Nowhere", "author": owner})),
+        (topics(&c1), json!({"name": "By the coach", "author": coach, "about": {"k": [1, 2.5]}})),
+    ])
+}
+
+#[test]
+fn conversation_commands_are_recorded_as_python_s_doors_record_them() {
+    let (base, ids) = seeded("parity");
+    let script = steps(&ids);
+    let theirs = base.with_file_name("python");
+    let ours = base.with_file_name("rust");
+    copy(&base, &theirs);
+    copy(&base, &ours);
+    let steps_file = base.with_file_name("steps.json");
+    std::fs::write(&steps_file, serde_json::to_string(&script).unwrap()).unwrap();
+    let said: Vec<Value> = serde_json::from_str(&side(&[
+        "run",
+        theirs.to_str().unwrap(),
+        steps_file.to_str().unwrap(),
+    ]))
+    .unwrap();
+    assert_eq!(script.len(), said.len());
+    let (writer, task) = Writer::open(&ours, WriterConfig::default()).unwrap();
+    for (step, python) in script.iter().zip(&said) {
+        assert_eq!(&rust_answer(&writer, &ours, step), python, "{step}");
+    }
+    drop(writer);
+    task.join();
+    same_rows(&theirs, &ours);
+}
+
+#[test]
+fn trash_with_work_recorded_is_not_this_door_s_and_writes_nothing() {
+    let (base, ids) = seeded("busy");
+    let before = rows(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let busy = ids["busy"].as_str().unwrap();
+    let step = json!({"path": format!("/fluid/api/conversations/{busy}/trash"),
+        "body": {"author": ids["owner"], "op": "busy-1"}, "at": T0,
+        "ids": ["ent-b1", "opr-b2", "opr-b3"]});
+    assert!(matches!(decide(&writer, &base, &step), Decision::Forward(_)));
+    // Archive is no walk of work, and is this door's.
+    let step = json!({"path": format!("/fluid/api/conversations/{busy}/archive"),
+        "body": {"author": ids["owner"]}, "at": T0, "ids": ["opr-b4"]});
+    assert!(matches!(decide(&writer, &base, &step), Decision::Done(_)));
+    drop(writer);
+    task.join();
+    let after = rows(&base);
+    assert_eq!(after["operational"].len(), before["operational"].len() + 1);
+}
+
+#[test]
+fn a_provisional_name_is_the_utc_second() {
+    assert_eq!(
+        conversation_commands::provisional_name(1_900_000_200.99),
+        "Unnamed 2030-03-17T17:50:00Z"
+    );
+    assert_eq!(conversation_commands::provisional_name(0.0), "Unnamed 1970-01-01T00:00:00Z");
+    assert_eq!(
+        conversation_commands::provisional_name(951_782_400.0),
+        "Unnamed 2000-02-29T00:00:00Z"
+    );
+}

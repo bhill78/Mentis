@@ -175,7 +175,7 @@ fn conversation_refusal(rec: &mut Rec<'_, '_>, cid: &str) -> R<Option<Py>> {
 }
 
 /// `provisional_name(at)`: "Unnamed " and the UTC date and time, to the second.
-pub(crate) fn provisional_name(now: f64) -> String {
+pub fn provisional_name(now: f64) -> String {
     let secs = now.floor() as i64;
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
     // Howard Hinnant's civil_from_days.
@@ -479,9 +479,14 @@ fn rename_conversation(
 ) -> R<Result<Py, Decision>> {
     // `ensure_writable` first: a Conversation in Trash or deleted is refused before anything else.
     if let Some(refused) = crate::session_work::not_writable(rec, cid)? {
+        // Fluid's door answers `{**refusal, "refused": True}`; `kind` is production's.
+        let body = match refused.body {
+            Py::Dict(items) => Py::Dict(items.into_iter().filter(|(k, _)| k != "kind").collect()),
+            other => other,
+        };
         return Ok(Err(Decision::Refused {
             status: refused.status,
-            body: refused.body,
+            body,
         }));
     }
     if let Some(refusal) = conversation_refusal(rec, cid)? {
