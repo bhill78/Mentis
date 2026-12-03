@@ -51,7 +51,7 @@ const DESIGNATED_AS: &str = "designated-as";
 const REPLIES_TO: &str = "replies-to";
 const NO_PERSONA: &str = "none";
 
-pub(crate) const PRIOR_KEY: &str = "SELECT id, detail FROM operational INDEXED BY idx_operational_actor \
+pub(crate) const PRIOR_KEY: &str = "SELECT id, at, detail FROM operational INDEXED BY idx_operational_actor \
     WHERE actor = ?1 AND act = 'operation-keyed' AND json_extract(detail, '$.op') = ?2 ORDER BY seq";
 const CONVERSATION_ENTRY: &str = "SELECT 1 FROM entry WHERE id = ?1 AND family = 'entry' \
     AND def_name = 'conversation' AND link_relation IS NULL LIMIT 1";
@@ -1172,7 +1172,7 @@ fn replay(rec: &mut Rec<'_, '_>, asked: &Asked, digest: &str) -> R<Option<Result
         PRIOR_KEY,
         &[Param::Text(&asked.author), Param::Text(op)],
         &mut |row| {
-            match text_col(row, 1)?.and_then(|raw| pyjson::loads(&raw)) {
+            match text_col(row, 2)?.and_then(|raw| pyjson::loads(&raw)) {
                 Some(detail) => prior = Some((text_col(row, 0)?.unwrap_or_default(), detail)),
                 None => odd = true,
             }

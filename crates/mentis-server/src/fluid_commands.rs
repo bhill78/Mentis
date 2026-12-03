@@ -307,7 +307,7 @@ pub(crate) fn prior_outcome(
         PRIOR_KEY,
         &[Param::Text(actor), Param::Text(op)],
         &mut |row| {
-            match text_col(row, 1)?.and_then(|raw| pyjson::loads(&raw)) {
+            match text_col(row, 2)?.and_then(|raw| pyjson::loads(&raw)) {
                 Some(detail) => prior = Some((text_col(row, 0)?.unwrap_or_default(), detail)),
                 None => odd = true,
             }

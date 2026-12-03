@@ -115,11 +115,16 @@ async fn front(root: &Path) -> (SocketAddr, String) {
     (address, brain)
 }
 
-async fn post(address: SocketAddr, body: &Value, brain: &str) -> (u16, Value) {
+async fn post_as(
+    address: SocketAddr,
+    body: &Value,
+    brain: &str,
+    content_type: &str,
+) -> (u16, Value) {
     let mut stream = TcpStream::connect(address).await.unwrap();
     let body = body.to_string();
     let request = format!(
-        "POST /api/operations/void HTTP/1.1\r\nHost: {address}\r\nX-Mentis-Client: 1\r\nX-Mentis-Brain: {brain}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "POST /api/operations/void HTTP/1.1\r\nHost: {address}\r\nX-Mentis-Client: 1\r\nX-Mentis-Brain: {brain}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     stream.write_all(request.as_bytes()).await.unwrap();
@@ -143,6 +148,10 @@ async fn post(address: SocketAddr, body: &Value, brain: &str) -> (u16, Value) {
         .parse()
         .unwrap();
     (status, serde_json::from_slice(body).unwrap())
+}
+
+async fn post(address: SocketAddr, body: &Value, brain: &str) -> (u16, Value) {
+    post_as(address, body, brain, "application/json").await
 }
 
 #[test]
@@ -224,15 +233,19 @@ async fn a_fresh_no_python_brain_can_void_an_unanswered_quiet_decision_submissio
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let root = dir.join("brain");
-    let mut create = python();
-    create
-        .arg("-c")
-        .arg("import sys\nfrom mentis.api import create_corpus\ncreate_corpus(sys.argv[1]).close()")
-        .arg(&root);
-    ran(create);
-    let ids: Value = serde_json::from_str(&side(&["seed", root.to_str().unwrap()])).unwrap();
-    let body = json!({"op":"decision:quiet-unsent:1","author":ids["owner"]});
+    Brain::create(&root).unwrap();
+    let (owner, _) = mentis_install::initialize_new_brain(&root).unwrap();
+    let body = json!({"op":"decision:quiet-unsent:1","author":owner});
     let (address, brain) = front(&root).await;
+    let (status, refusal) = post_as(address, &body, &brain, "text/plain").await;
+    assert_eq!(status, 415, "{refusal}");
+    assert_eq!(
+        refusal,
+        json!({
+            "error":"a JSON route takes Content-Type: application/json",
+            "kind":"PermissionError"
+        })
+    );
     let (status, first) = post(address, &body, &brain).await;
     assert_eq!(status, 200, "{first}");
     assert_eq!(first["recorded"], false);

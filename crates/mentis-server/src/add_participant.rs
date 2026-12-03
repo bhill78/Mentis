@@ -423,7 +423,10 @@ fn bring_in(rec: &mut Rec<'_, '_>, world: &mut World<'_>, asked: &Asked) -> R<Br
 }
 
 /// `_attributed(body, "author")`: who the key is by, or the refusal.
-fn attributed(rec: &mut Rec<'_, '_>, author: Option<&Py>) -> R<Result<String, Py>> {
+pub(crate) fn attributed_field(
+    rec: &mut Rec<'_, '_>,
+    author: Option<&Py>,
+) -> R<Result<String, Py>> {
     let given = author.cloned().unwrap_or(Py::None);
     if let Py::Str(who) = &given {
         let who = who.trim_matches(is_py_space);
@@ -466,7 +469,7 @@ fn prior(rec: &mut Rec<'_, '_>, by: &str, op: &str, digest: &str) -> R<Option<Py
         crate::agent_post::PRIOR_KEY,
         &[Param::Text(by), Param::Text(op)],
         &mut |row| {
-            match text_col(row, 1)?.and_then(|raw| pyjson::loads(&raw)) {
+            match text_col(row, 2)?.and_then(|raw| pyjson::loads(&raw)) {
                 Some(detail) => found = Some((text_col(row, 0)?.unwrap_or_default(), detail)),
                 None => odd = true,
             }
@@ -534,7 +537,7 @@ fn job(
             Brought::NotWritable(refused) => Decision::NotWritable(refused),
         }));
     };
-    let by = match attributed(rec, asked.author.as_ref())? {
+    let by = match attributed_field(rec, asked.author.as_ref())? {
         Ok(by) => by,
         Err(refusal) => return Ok(Err(Decision::Answered(refusal))),
     };

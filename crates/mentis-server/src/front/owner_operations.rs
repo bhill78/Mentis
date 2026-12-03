@@ -3,6 +3,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::sync::Arc;
 
+use mentis_record::pyjson::{Py, dict};
 use mentis_record::write::WriteError;
 use serde_json::Value as Json;
 use tokio::net::TcpStream;
@@ -49,16 +50,31 @@ pub async fn post(
         || !head.has_value("Content-Length")
         || head.content_length() == 0
         || head.content_length() > BODY_LOOK
-        || head
-            .get("Content-Type")
-            .and_then(|v| v.split(';').next())
-            .is_none_or(|v| !v.trim().eq_ignore_ascii_case("application/json"))
     {
         return Ended::NotOwned;
     }
     let length = head.content_length() as usize;
     if !read_body(client, buffer, length).await {
         return Ended::ClientGone;
+    }
+    let is_json = head
+        .get("Content-Type")
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|value| value.trim().eq_ignore_ascii_case("application/json"));
+    if !is_json {
+        buffer.drain(..length);
+        *still_unread = false;
+        return response(
+            415,
+            &dict([
+                (
+                    "error",
+                    Py::str("a JSON route takes Content-Type: application/json"),
+                ),
+                ("kind", Py::str("PermissionError")),
+            ]),
+            client_closes,
+        );
     }
     let body: Json = match serde_json::from_slice(&buffer[..length]) {
         Ok(Json::Object(values)) => Json::Object(values),
