@@ -39,8 +39,8 @@ const ACT_CONVERSATIONS: &str = "SELECT seq,id,at,actor,act,conversation,turn,ex
 const ACT_TURNS: &str = "SELECT seq,id,at,actor,act,conversation,turn,execution,runtime,because,caused_by,about,detail,prev_hash,hash FROM operational WHERE turn IN (SELECT value FROM json_each(?1)) ORDER BY seq";
 const ACT_NAMED: &str = "SELECT seq,id,at,actor,act,conversation,turn,execution,runtime,because,caused_by,about,detail,prev_hash,hash FROM operational WHERE act = ?1 ORDER BY seq";
 const ACT_CAUSED: &str = "SELECT seq,id,at,actor,act,conversation,turn,execution,runtime,because,caused_by,about,detail,prev_hash,hash FROM operational WHERE caused_by IN (SELECT value FROM json_each(?1)) ORDER BY seq";
-const DELETED: &str =
-    "SELECT 1 FROM operational WHERE act = 'conversation-deleted' AND conversation = ?1 LIMIT 1";
+const DELETED: &str = "SELECT 1 FROM operational INDEXED BY idx_operational_conversation \
+    WHERE conversation = ?1 AND act = 'conversation-deleted' LIMIT 1";
 const LEDGER: &str =
     "SELECT seq,id,from_version,to_version,checksum FROM schema_migration ORDER BY seq";
 const ENTRY_HEAD: &str = "SELECT COUNT(*),COALESCE(MAX(seq),0),(SELECT hash FROM entry ORDER BY seq DESC LIMIT 1) FROM entry";
