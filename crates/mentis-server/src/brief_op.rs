@@ -153,6 +153,15 @@ fn from_request(rec: &mut Rec<'_, '_>, asked: &mut Asked<'_>, participant: &str)
     let Some(expectation) = asked.expectation.as_deref() else {
         return Ok(());
     };
+    // THE REQUEST'S OWN WORDS AS THE QUESTION when no work is named (`dispatch.request_words`,
+    // as a dispatched run of it is composed); words that can't be read leave it without them.
+    if asked.work.is_none() {
+        let id = python::strip(expectation).to_owned();
+        asked.work = match crate::message_context::request_words_read(rec, &id)? {
+            Ok(words) => Some(python::strip(&words).to_owned()).filter(|work| !work.is_empty()),
+            Err(_) => None,
+        };
+    }
     if asked.persona.is_some() && asked.workflow.is_some() {
         return Ok(());
     }
