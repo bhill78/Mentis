@@ -641,6 +641,26 @@ pub fn recorded_check(check: &Py, field: &str) -> Got<Py> {
     ]))
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unchecked_field_keeps_the_checkers_explanation() {
+        let check = dict([
+            ("checked", Py::Bool(false)),
+            ("why_not", Py::str("the renderer was unavailable")),
+        ]);
+
+        let recorded = recorded_check(&check, "choice").unwrap();
+
+        assert_eq!(
+            recorded.dumps(),
+            r#"{"checked": false, "says": "not checked here", "why_not": "the renderer was unavailable"}"#
+        );
+    }
+}
+
 // -- sets ----------------------------------------------------------------------------------------
 
 /// `sets_on(cv, root)` for a post's root: every response set responding to it, in link order.

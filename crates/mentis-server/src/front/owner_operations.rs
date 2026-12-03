@@ -100,6 +100,8 @@ pub async fn post(
         let root = shared.mirror.brain().to_path_buf();
         if let Some((post, block)) = timer {
             if post == "about" {
+                buffer.drain(..length);
+                *still_unread = false;
                 return response(
                     400,
                     &dict([

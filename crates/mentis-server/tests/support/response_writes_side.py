@@ -66,12 +66,14 @@ def seed(root):
         "change", {"type": "set-field", "field": "choice", "value": "yes"})
     decline_set, decline_words, decline_interp = interpretation(
         "decline", {"type": "set-field", "field": "when", "value": "later"})
+    wait = cv.expect(post, of=owner, kind="input", by=agent,
+                     detail={"response_set": main})
     versions.edit(cv, post, text=FORM2, by=agent)
     version = responses.current_version(corpus, post)["id"]
     corpus.close()
     print(json.dumps({"owner": owner, "agent": agent, "home": home, "shown": shown,
                       "post": post, "version": version,
-                      "main": main, "move": move, "old": old,
+                      "main": main, "move": move, "old": old, "wait": wait,
                       "deleted_set": deleted_set,
                       "words": words, "interpretation": interp,
                       "change_set": change_set, "change_words": change_words,

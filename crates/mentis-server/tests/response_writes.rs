@@ -193,6 +193,7 @@ fn owner_form_writes_match_python() {
     let change_interp = s("change_interpretation");
     let decline_interp = s("decline_interpretation");
     let deleted_set = s("deleted_set");
+    let wait = s("wait");
     let answer_id = ids(5)[0].as_str().unwrap().to_owned();
     let steps=vec![
         json!({"path":"/fluid/api/response-sets","body":{"block":"plan","op":"bad-open"}}),
@@ -259,6 +260,9 @@ fn owner_form_writes_match_python() {
         .unwrap();
         let got = match got {
             Decision::Done(done) => {
+                if step["path"].as_str().unwrap().ends_with("/ready") {
+                    assert_eq!(done.reconcile, vec![wait.clone()], "{step}");
+                }
                 json!({"status":200,"answer":serde_json::from_str::<Value>(&done.body.dumps()).unwrap(),"dispatch":done.dispatch.iter().map(|(e,s)|json!([e,s.because,s.work])).collect::<Vec<_>>()})
             }
             Decision::Refused { status, body } | Decision::Audited { status, body } => {
