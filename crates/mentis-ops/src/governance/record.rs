@@ -26,8 +26,11 @@ macro_rules! operational_sql {
         )
     };
 }
-const OP_ALL_ASC: &str = operational_sql!("", "ASC");
-const OP_ALL_DESC: &str = operational_sql!("", "DESC");
+// Naming the complete INTEGER PRIMARY KEY range makes SQLite walk the rowid index instead of
+// choosing a whole-table scan. It excludes nothing: every SQLite INTEGER is in this range, and
+// `seq` is the table's non-null INTEGER PRIMARY KEY.
+const OP_ALL_ASC: &str = operational_sql!("WHERE seq>=-9223372036854775808", "ASC");
+const OP_ALL_DESC: &str = operational_sql!("WHERE seq>=-9223372036854775808", "DESC");
 const OP_CONVERSATION_ASC: &str = operational_sql!("WHERE conversation=?1", "ASC");
 const OP_CONVERSATION_DESC: &str = operational_sql!("WHERE conversation=?1", "DESC");
 const OP_TURN_ASC: &str = operational_sql!("WHERE turn=?1", "ASC");
