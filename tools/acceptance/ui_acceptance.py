@@ -453,6 +453,8 @@ def activity(f: Flow, w: World) -> None:
 
 def brain_record(f: Flow, w: World) -> None:
     lesson = "A tide table without its year misleads whoever reads it next."
+    basis = w.post(f, "the last survey quoted a table with no year")
+    (RUN / "stand-in" / "lesson-basis").write_text(basis, encoding="utf-8")
     w.ask(f, "UIA-RECORD what did the last survey teach")
     f.page.wait_for_timeout(7000)
     f.open()
@@ -576,10 +578,10 @@ def topic(f: Flow, w: World) -> None:
     f.open()
     f.step("make a Topic from the composer")
     f.composer().click()
-    f.page.keyboard.type("#tides")
+    f.page.keyboard.type("#quahog")
     expect(f.page.get_by_role("dialog", name="refer to something")).to_be_visible()
     with f.page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/topics")) as made:
-        f.page.keyboard.press("Enter")
+        f.page.get_by_role("button", name=re.compile('^Create topic "Quahog"')).click()
     if made.value.status >= 300:
         raise Goal(f"the Topic was refused: {made.value.status}")
     f.page.wait_for_timeout(1000)
@@ -589,8 +591,8 @@ def topic(f: Flow, w: World) -> None:
     f.step("open the Topic")
     f.open()
     f.page.get_by_role("navigation", name="Topics in this conversation").get_by_role(
-        "button", name=re.compile("^#Tides")).click()
-    expect(f.page.get_by_text(re.compile("Filtered posts under #Tides"))).to_be_visible()
+        "button", name=re.compile("^#Quahog")).click()
+    expect(f.page.get_by_text(re.compile("Filtered posts under #Quahog"))).to_be_visible()
     expect(f.article("the neap tide notes")).to_be_visible()
 
 

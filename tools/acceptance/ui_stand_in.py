@@ -9,7 +9,8 @@ words, each acted on once (a continued run carries the same words):
   UIA-PROPOSE   records a rule and asks the owner to adopt it, then answers
   UIA-FORM      asks the owner to fill in the form of the post named in
                 $UI_STAND_IN_STATE/form-post
-  UIA-RECORD    records a lesson, then answers
+  UIA-RECORD    records a lesson resting on the post named in
+                $UI_STAND_IN_STATE/lesson-basis, then answers
   (none)        answers that the work is done
 
 Everything the door answered is appended to $UI_STAND_IN_STATE/door.jsonl. It is a test double:
@@ -108,7 +109,9 @@ def _act(door: Door, prompt: str) -> str:
                   because="the survey needs its topic")
         return "The form is waiting for you."
     if "UIA-RECORD" in prompt and _first("UIA-RECORD"):
-        door.call("record_material", kind="lesson", body={"text": LESSON})
+        # A lesson rests on something: the post the test put in this Conversation before asking.
+        basis = (_state() / "lesson-basis").read_text(encoding="utf-8").strip()
+        door.call("record_material", kind="lesson", body={"text": LESSON}, basis=[basis])
         return "I recorded a lesson.\n\n" + DONE
     if "UIA-PROPOSE" in prompt and _first("UIA-PROPOSE"):
         made = door.call("record_material", kind="rule", body={"text": RULE})
