@@ -256,7 +256,13 @@ pub struct NativeOutcome {
     pub placement: Placement,
     pub session: Option<String>,
     pub opened: Option<Value>,
+    /// A BOUNDED SAMPLE of the run's session updates ([`NATIVE_EVENT_RETAINED`]), kept as
+    /// evidence. Never the source of what the agent said: that is [`NativeOutcome::folded`].
     pub updates: Vec<TimedUpdate>,
+    /// EVERY session update, folded as it arrived (text, tool calls, first/last instant), so the
+    /// answer a run is recorded as giving does not depend on the sample's bound.
+    #[serde(skip)]
+    pub folded: evidence::Folded,
     pub answer: Option<Value>,
     pub delivery: DeliveryEvidence,
     pub error: Option<NativeError>,
@@ -523,6 +529,7 @@ impl NativeSession {
             &id,
             &mut self.outcome.updates,
             &mut self.outcome.retention_truncated,
+            &mut self.outcome.folded,
             &mut self.outcome.acknowledged,
             deadline,
             "cleanup",
@@ -593,6 +600,7 @@ impl NativeTurn {
             &json!(2),
             &mut self.session.outcome.updates,
             &mut self.session.outcome.retention_truncated,
+            &mut self.session.outcome.folded,
             &mut self.session.outcome.acknowledged,
             deadline,
             "prompt",
@@ -720,7 +728,16 @@ fn error_from_answer(phase: &'static str, answer: Value) -> NativeError {
     native_error(kind, phase, message, Some(answer))
 }
 
-fn retain_event(events: &mut Vec<TimedUpdate>, truncated: &mut u64, event: TimedUpdate) {
+/// Fold one event into what the run said, then keep it as evidence while the sample has room.
+/// The fold comes FIRST and is never bounded: dropping an event from the sample must not drop a
+/// word of the agent's answer ([`evidence::Folded`]).
+fn retain_event(
+    events: &mut Vec<TimedUpdate>,
+    truncated: &mut u64,
+    folded: &mut evidence::Folded,
+    event: TimedUpdate,
+) {
+    folded.observe(&event);
     if events.len() < NATIVE_EVENT_RETAINED {
         events.push(event);
     } else {
@@ -914,6 +931,7 @@ impl Mars {
         link.take(client.id, initialize);
         let mut updates = Vec::new();
         let mut truncated = 0;
+        let mut folded = evidence::Folded::default();
         let mut acknowledged = false;
         let deadline = checked_deadline(std::time::Duration::from_secs(OWN_ASK_S), "initialize")
             .map_err(|error| error.message)?;
@@ -924,6 +942,7 @@ impl Mars {
             &id,
             &mut updates,
             &mut truncated,
+            &mut folded,
             &mut acknowledged,
             deadline,
             "initialize",
@@ -1245,6 +1264,7 @@ impl Mars {
             session: None,
             opened: None,
             updates: Vec::new(),
+            folded: Default::default(),
             answer: None,
             delivery: DeliveryEvidence {
                 state: DeliveryState::Failed,
@@ -1379,6 +1399,7 @@ impl Mars {
             &opened_id,
             &mut outcome.updates,
             &mut outcome.retention_truncated,
+            &mut outcome.folded,
             &mut outcome.acknowledged,
             deadline,
             "open",
@@ -1605,6 +1626,7 @@ async fn native_wait(
     wanted: &Value,
     updates: &mut Vec<TimedUpdate>,
     retention_truncated: &mut u64,
+    folded: &mut evidence::Folded,
     acknowledged: &mut bool,
     deadline: tokio::time::Instant,
     phase: &'static str,
@@ -1621,6 +1643,7 @@ async fn native_wait(
         wanted,
         updates,
         retention_truncated,
+        folded,
         acknowledged,
         Some(deadline),
         phase,
@@ -1639,6 +1662,7 @@ async fn native_wait_optional(
     wanted: &Value,
     updates: &mut Vec<TimedUpdate>,
     retention_truncated: &mut u64,
+    folded: &mut evidence::Folded,
     acknowledged: &mut bool,
     deadline: Option<tokio::time::Instant>,
     phase: &'static str,
@@ -1706,7 +1730,7 @@ async fn native_wait_optional(
             if let Some((_, on_update)) = callbacks.as_mut() {
                 on_update(&update);
             }
-            retain_event(updates, retention_truncated, update);
+            retain_event(updates, retention_truncated, folded, update);
             continue;
         }
         if message.get("method") == Some(&json!("session/request_permission"))
@@ -1744,7 +1768,7 @@ async fn native_wait_optional(
             if let Some((_, on_update)) = callbacks.as_mut() {
                 on_update(&evidence);
             }
-            retain_event(updates, retention_truncated, evidence);
+            retain_event(updates, retention_truncated, folded, evidence);
             continue;
         }
         if message.get("id") == Some(wanted) && message.get("method").is_none() {
@@ -3265,6 +3289,7 @@ mod tests {
         );
         let mut retained = Vec::new();
         let mut truncated = 0;
+        let mut folded = evidence::Folded::default();
         let mut acknowledged = false;
         let seen = Arc::new(AtomicU64::new(0));
         let counted = seen.clone();
@@ -3280,6 +3305,7 @@ mod tests {
             &json!(2),
             &mut retained,
             &mut truncated,
+            &mut folded,
             &mut acknowledged,
             None,
             "prompt",
@@ -3295,6 +3321,11 @@ mod tests {
         );
         assert_eq!(retained.len(), NATIVE_EVENT_RETAINED);
         assert_eq!(truncated, 200 - NATIVE_EVENT_RETAINED as u64);
+        assert_eq!(
+            folded.observed(),
+            200,
+            "the fold takes every update, bounded sample or not"
+        );
         assert!(acknowledged);
 
         let (sender, receiver) = mpsc::unbounded_channel();
@@ -3324,5 +3355,143 @@ mod tests {
         }
         let terminal: Value = serde_json::from_str(&receiver.recv().await.unwrap()).unwrap();
         assert_eq!(terminal["id"], 99);
+    }
+
+    /// A LONG, TOOL-HEAVY TURN KEEPS ALL OF ITS ANSWER.
+    ///
+    /// The shape that lost one: tool calls, then a final answer streamed as token-sized deltas,
+    /// together far past the evidence sample's bound. Before the fold, `collected_text` was
+    /// replayed from the retained sample, so the answer stopped mid-word at the bound and the run
+    /// still ended a clean `reported_done` (the homelab design request, execution 256cefdc,
+    /// 2026-12-03: 555 characters kept of a several-thousand-word answer).
+    #[tokio::test]
+    async fn a_long_tool_heavy_turn_keeps_every_word_past_the_event_bound() {
+        let (link, _sent) = Link::wire(LOCAL, None, Arc::new(Runs::new()));
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let queued_updates = Arc::new(AtomicUsize::new(0));
+        let mut receiver = NativeReceiver {
+            receiver,
+            queued_updates: queued_updates.clone(),
+        };
+        let dropped = Arc::new(AtomicU64::new(0));
+        assert!(link.add_native_client(93, sender, queued_updates, dropped.clone()));
+        let words: Vec<String> = (0..400).map(|n| format!("word{n} ")).collect();
+        // Streamed as a run streams, the reader draining behind the writer, so the native queue
+        // ([`NATIVE_EVENT_CHANNEL`]) never backs up and this is only about the evidence bound.
+        let writing = tokio::spawn({
+            let link = link.clone();
+            let words = words.clone();
+            async move {
+                let send = |update: Value| {
+                    Link::send_client(
+                        &link.lock(),
+                        93,
+                        json!({"jsonrpc": "2.0", "method": "session/update", "params": {
+                            "sessionId": "s", "update": update
+                        }})
+                        .to_string(),
+                    );
+                };
+                // Fourteen tool calls, each with its completion, as the lost run made.
+                for n in 0..14 {
+                    let id = format!("toolu_{n}");
+                    send(json!({"sessionUpdate": "tool_call", "toolCallId": id,
+                                "title": "WebSearch", "kind": "fetch", "status": "in_progress"}));
+                    tokio::task::yield_now().await;
+                    send(json!({"sessionUpdate": "tool_call_update", "toolCallId": id,
+                                "status": "completed"}));
+                    tokio::task::yield_now().await;
+                }
+                // Then the answer, in token-sized deltas: far past NATIVE_EVENT_RETAINED.
+                for word in &words {
+                    send(json!({"sessionUpdate": "agent_message_chunk", "messageId": "m1",
+                                "content": {"type": "text", "text": word}}));
+                    tokio::task::yield_now().await;
+                }
+                Link::send_client(
+                    &link.lock(),
+                    93,
+                    json!({"jsonrpc": "2.0", "id": 2, "result": {"stopReason": "end_turn"}})
+                        .to_string(),
+                );
+            }
+        });
+
+        let mut retained = Vec::new();
+        let mut truncated = 0;
+        let mut folded = evidence::Folded::default();
+        let mut acknowledged = false;
+        native_wait_optional(
+            &link,
+            &mut receiver,
+            93,
+            &json!(2),
+            &mut retained,
+            &mut truncated,
+            &mut folded,
+            &mut acknowledged,
+            None,
+            "prompt",
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        writing.await.unwrap();
+
+        let sent = 14 * 2 + words.len();
+        assert_eq!(
+            dropped.load(Ordering::Relaxed),
+            0,
+            "nothing was lost before the run read it"
+        );
+        assert_eq!(retained.len(), NATIVE_EVENT_RETAINED, "the sample is bounded");
+        assert!(truncated > 0, "the run did pass the sample's bound");
+        assert_eq!(folded.observed(), sent as u64);
+
+        let mut outcome = ended_outcome();
+        outcome.folded = folded;
+        outcome.updates = retained;
+        outcome.retention_truncated = truncated;
+        let text = evidence::collected_text(&outcome);
+        assert_eq!(text, words.concat(), "every word of the answer is kept");
+        assert!(
+            text.ends_with("word399 "),
+            "the answer is not cut off at the bound: {}",
+            &text[text.len().saturating_sub(40)..]
+        );
+    }
+
+    /// An outcome with nothing of its own, for the measurement tests.
+    fn ended_outcome() -> NativeOutcome {
+        NativeOutcome {
+            instance: "instance-a".into(),
+            placement: Placement {
+                node: LOCAL.into(),
+                runtime: "claude".into(),
+                generation: 0,
+            },
+            session: Some("s".into()),
+            opened: None,
+            updates: Vec::new(),
+            folded: Default::default(),
+            answer: Some(json!({"result": {"stopReason": "end_turn"}})),
+            delivery: DeliveryEvidence {
+                state: DeliveryState::Supplied,
+                reservation: None,
+                detail: None,
+                acknowledged: true,
+                sent_at: Some(1.0),
+                acknowledged_at: Some(2.0),
+                acknowledged_by: None,
+            },
+            error: None,
+            cleanup_error: None,
+            acknowledged: true,
+            channel_truncated: 0,
+            retention_truncated: 0,
+            tooling: None,
+            clock: Default::default(),
+        }
     }
 }

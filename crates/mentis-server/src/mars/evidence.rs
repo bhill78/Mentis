@@ -10,7 +10,7 @@ use mentis_record::pyjson::{self, Py, dict};
 use mentis_record::write::ActRecord;
 use serde_json::{Map, Value};
 
-use super::{DeliveryState, NativeOutcome};
+use super::{DeliveryState, NativeOutcome, TimedUpdate};
 
 const WORKER_FACTS: &[&str] = &[
     "description",
@@ -241,6 +241,9 @@ impl EndIdentity {
             detail.set("incomplete", inc);
             detail.set("returned_incomplete", Py::Bool(true));
         }
+        if let Some(dropped) = events_dropped(outcome) {
+            detail.set("events_dropped", dropped);
+        }
         if is_respond && !said.is_empty() {
             detail.set("final_text", collected_py.clone());
             detail.set(
@@ -469,6 +472,9 @@ impl EndIdentity {
         }
         if let Some((term_dict, _)) = &terminated {
             detail.set("terminated_by", term_dict.clone());
+        }
+        if let Some(dropped) = events_dropped(outcome) {
+            detail.set("events_dropped", dropped);
         }
         detail.set("requested_effort", self.requested_effort.clone());
         detail.set("reasoning_items", Py::int(measured.reasoning_items));
@@ -724,6 +730,47 @@ pub(crate) fn is_started(outcome: &NativeOutcome) -> bool {
     outcome.opened.is_some()
         || outcome.session.as_deref().is_some_and(|s| !s.is_empty())
         || outcome.delivery.state == DeliveryState::Supplied
+}
+
+/// WHAT A RUN'S EVENT BOUNDS DROPPED, when either did, so it is never silent again.
+///
+/// `retained` counts updates left out of the evidence sample past [`super::NATIVE_EVENT_RETAINED`];
+/// those were still folded, so the answer is whole and only the raw sample is partial. `channel`
+/// counts updates the front's native queue dropped before the run ever read them
+/// ([`super::NATIVE_EVENT_CHANNEL`]): those ARE lost, text included.
+fn events_dropped(outcome: &NativeOutcome) -> Option<Py> {
+    if outcome.retention_truncated == 0 && outcome.channel_truncated == 0 {
+        return None;
+    }
+    let mut fields = vec![
+        ("kept".into(), Py::int(outcome.updates.len())),
+        ("folded".into(), Py::int(outcome.folded.observed())),
+    ];
+    if outcome.retention_truncated > 0 {
+        fields.push((
+            "retained".into(),
+            Py::int(usize::try_from(outcome.retention_truncated).unwrap_or(usize::MAX)),
+        ));
+        fields.push((
+            "retained_why".into(),
+            Py::str(
+                "past the evidence sample's bound; these updates were folded into what the run said, so only the raw sample is partial",
+            ),
+        ));
+    }
+    if outcome.channel_truncated > 0 {
+        fields.push((
+            "channel".into(),
+            Py::int(usize::try_from(outcome.channel_truncated).unwrap_or(usize::MAX)),
+        ));
+        fields.push((
+            "channel_why".into(),
+            Py::str(
+                "the native event queue was full when they arrived; these updates never reached the run and what they said is lost",
+            ),
+        ));
+    }
+    Some(Py::Dict(fields))
 }
 
 fn build_notes(runtime: &str, session_id: Option<&str>, started: bool) -> Vec<Py> {
@@ -1508,6 +1555,7 @@ fn timing_facts(
     timing
 }
 
+#[derive(Clone, Debug)]
 struct ToolCallItem {
     id: String,
     title: String,
@@ -1519,6 +1567,103 @@ struct ToolCallItem {
     worker: Option<Py>,
     worker_done: bool,
     open_at_end: bool,
+}
+
+/// The fold of a run's session updates, advanced as each one arrives.
+///
+/// WHY IT IS NOT COMPUTED FROM [`NativeOutcome::updates`]: that list is a BOUNDED SAMPLE
+/// ([`super::NATIVE_EVENT_RETAINED`]) kept so one long run cannot grow the dispatcher's memory
+/// without limit. What the agent SAID must never depend on that bound. Until this fold existed it
+/// did: `collected_text`, the tool calls, the reasoning count and `timing.first_event`/`last_event`
+/// were all replayed from the retained sample, so a tool-heavy turn whose stream passed the bound
+/// had the whole rest of its answer dropped -- recorded as a clean `reported_done` ending mid-word,
+/// with `last_event` reading as the moment the bound was reached rather than the run's last chunk
+/// (`Homelab 3d Printing Ideas and Experiments`, execution 256cefdc, 2026-12-03: 555 characters
+/// kept of 14,510 output tokens). Folding each update as it arrives keeps the answer whole however
+/// many updates a run sends; only the raw sample is still bounded, and what it dropped is recorded
+/// (`events_dropped`).
+#[derive(Clone, Debug, Default)]
+pub struct Folded {
+    /// How many updates have been folded. Zero means nothing was folded on the wire, and an
+    /// outcome's retained sample is folded instead (hand-built outcomes, and tests).
+    observed: u64,
+    text: String,
+    said_text: bool,
+    said_message: Option<String>,
+    tool_since_text: bool,
+    reasoning_items: usize,
+    tool_calls: Vec<ToolCallItem>,
+    first_update: Option<f64>,
+    last_update: Option<f64>,
+}
+
+impl Folded {
+    /// How many updates were folded.
+    pub fn observed(&self) -> u64 {
+        self.observed
+    }
+
+    /// One `session/update` as it arrived, retained or not.
+    pub fn observe(&mut self, update: &TimedUpdate) {
+        self.observed += 1;
+        if self.first_update.is_none() {
+            self.first_update = Some(update.at);
+        }
+        self.last_update = Some(update.at);
+        let payload = update
+            .message
+            .pointer("/params/update")
+            .unwrap_or(&update.message);
+        let session_update = payload
+            .get("sessionUpdate")
+            .or_else(|| payload.get("session_update"))
+            .and_then(Value::as_str);
+        match session_update {
+            Some("agent_message_chunk") => {
+                let content = payload.get("content");
+                let is_text = content
+                    .and_then(|c| c.get("type"))
+                    .and_then(Value::as_str)
+                    .is_none_or(|t| t == "text");
+                if is_text
+                    && let Some(chunk) = content.and_then(|c| c.get("text")).and_then(Value::as_str)
+                    && !chunk.is_empty()
+                {
+                    let message_id = payload
+                        .get("messageId")
+                        .or_else(|| payload.get("message_id"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    let should_break = if !self.said_text || self.text.is_empty() {
+                        false
+                    } else if message_id.is_some() || self.said_message.is_some() {
+                        message_id != self.said_message
+                    } else {
+                        self.tool_since_text
+                    };
+                    if should_break
+                        && self.text.chars().last().is_some_and(|c| !c.is_whitespace())
+                        && chunk.chars().next().is_some_and(|c| !c.is_whitespace())
+                    {
+                        self.text.push_str("\n\n");
+                    }
+                    self.text.push_str(chunk);
+                    self.said_text = true;
+                    self.said_message = message_id;
+                    self.tool_since_text = false;
+                }
+            }
+            Some("agent_thought_chunk") => self.reasoning_items += 1,
+            Some("tool_call") => {
+                self.tool_since_text = true;
+                record_tool_update(payload, &mut self.tool_calls);
+            }
+            Some("tool_call_update") => {
+                record_tool_update(payload, &mut self.tool_calls);
+            }
+            _ => {}
+        }
+    }
 }
 
 struct Measured {
@@ -1533,69 +1678,27 @@ struct Measured {
 
 impl Measured {
     fn from(outcome: &NativeOutcome) -> Self {
-        let mut text = String::new();
-        let mut said_text = false;
-        let mut said_message: Option<String> = None;
-        let mut tool_since_text = false;
-        let mut reasoning_items = 0;
-        let mut tool_calls_map: Vec<ToolCallItem> = Vec::new();
-        for update in &outcome.updates {
-            let payload = update
-                .message
-                .pointer("/params/update")
-                .unwrap_or(&update.message);
-            let session_update = payload
-                .get("sessionUpdate")
-                .or_else(|| payload.get("session_update"))
-                .and_then(Value::as_str);
-            match session_update {
-                Some("agent_message_chunk") => {
-                    let content = payload.get("content");
-                    let is_text = content
-                        .and_then(|c| c.get("type"))
-                        .and_then(Value::as_str)
-                        .is_none_or(|t| t == "text");
-                    if is_text
-                        && let Some(chunk) =
-                            content.and_then(|c| c.get("text")).and_then(Value::as_str)
-                        && !chunk.is_empty()
-                    {
-                        let message_id = payload
-                            .get("messageId")
-                            .or_else(|| payload.get("message_id"))
-                            .and_then(Value::as_str)
-                            .map(str::to_owned);
-                        let should_break = if !said_text || text.is_empty() {
-                            false
-                        } else if message_id.is_some() || said_message.is_some() {
-                            message_id != said_message
-                        } else {
-                            tool_since_text
-                        };
-                        if should_break
-                            && text.chars().last().is_some_and(|c| !c.is_whitespace())
-                            && chunk.chars().next().is_some_and(|c| !c.is_whitespace())
-                        {
-                            text.push_str("\n\n");
-                        }
-                        text.push_str(chunk);
-                        said_text = true;
-                        said_message = message_id;
-                        tool_since_text = false;
-                    }
-                }
-                Some("agent_thought_chunk") => reasoning_items += 1,
-                Some("tool_call") => {
-                    tool_since_text = true;
-                    record_tool_update(payload, &mut tool_calls_map);
-                }
-                Some("tool_call_update") => {
-                    record_tool_update(payload, &mut tool_calls_map);
-                }
-                _ => {}
-            }
+        // THE WIRE'S OWN FOLD where the run had one; otherwise the retained sample, which is all
+        // an outcome built by hand (tests, fixtures) has.
+        if outcome.folded.observed > 0 {
+            return Self::finish(outcome.folded.clone());
         }
+        let mut folded = Folded::default();
+        for update in &outcome.updates {
+            folded.observe(update);
+        }
+        Self::finish(folded)
+    }
 
+    fn finish(folded: Folded) -> Self {
+        let Folded {
+            text,
+            reasoning_items,
+            tool_calls: mut tool_calls_map,
+            first_update,
+            last_update,
+            ..
+        } = folded;
         for call in &mut tool_calls_map {
             if matches!(
                 call.status.as_deref(),
@@ -1678,8 +1781,8 @@ impl Measured {
             tool_calls,
             native_workers,
             raw_calls: tool_calls_map,
-            first_update: outcome.updates.first().map(|update| update.at),
-            last_update: outcome.updates.last().map(|update| update.at),
+            first_update,
+            last_update,
         }
     }
 }
@@ -2119,6 +2222,7 @@ mod tests {
                     }}}),
                 },
             ],
+            folded: Default::default(),
             answer: Some(json!({"result": {"stopReason": "end_turn"}})),
             delivery: DeliveryEvidence {
                 state,
@@ -2440,6 +2544,78 @@ mod tests {
             Some("rate_limited")
         );
         assert_eq!(runtime_ev.get("resets_at"), Some(&Py::Float(60.0)));
+    }
+
+    /// WHAT THE RUN SAID COMES FROM THE FOLD, NOT THE SAMPLE, and what the sample dropped is
+    /// recorded. The sample holds only the opening of this answer; the fold holds all of it, and
+    /// `events_dropped` says how many updates were left out and whether any were lost outright.
+    #[test]
+    fn a_runs_answer_comes_from_its_fold_and_what_was_dropped_is_recorded() {
+        let identity = EndIdentity::from_start(&start()).unwrap();
+        let mut truncated = outcome(DeliveryState::Supplied);
+        for (at, text) in [(10.0, "hello "), (11.0, "world"), (12.0, " and the rest.")] {
+            truncated.folded.observe(&TimedUpdate {
+                at,
+                message: json!({"params": {"update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": text}
+                }}}),
+            });
+        }
+        truncated.updates.truncate(1); // the sample stopped at "hello "
+        truncated.retention_truncated = 2;
+        truncated.channel_truncated = 1;
+
+        let returned = identity
+            .returned(
+                Boundary {
+                    id: "opr-returned".into(),
+                    at: 14.0,
+                },
+                "ent-reply-turn",
+                "dispatch-completion",
+                &truncated,
+                None,
+            )
+            .unwrap();
+        let detail = object(returned.detail.as_ref(), "detail").unwrap();
+        assert_eq!(
+            get(detail, "collected_text").and_then(Py::as_str),
+            Some("hello world and the rest."),
+            "the answer is the fold of every update, not of the retained sample"
+        );
+        let timing = object(get(detail, "timing"), "timing").unwrap();
+        assert_eq!(
+            get(timing, "last_event"),
+            Some(&Py::Float(12.0)),
+            "last_event is the run's last update, not the moment the sample filled"
+        );
+        let dropped = object(get(detail, "events_dropped"), "events_dropped").unwrap();
+        assert_eq!(get(dropped, "retained"), Some(&Py::int(2usize)));
+        assert_eq!(get(dropped, "channel"), Some(&Py::int(1usize)));
+        assert_eq!(get(dropped, "folded"), Some(&Py::int(3usize)));
+        assert_eq!(get(dropped, "kept"), Some(&Py::int(1usize)));
+
+        // A run that dropped nothing says nothing about it.
+        let clean = identity
+            .returned(
+                Boundary {
+                    id: "opr-returned".into(),
+                    at: 14.0,
+                },
+                "ent-reply-turn",
+                "dispatch-completion",
+                &outcome(DeliveryState::Supplied),
+                None,
+            )
+            .unwrap();
+        assert!(
+            get(
+                object(clean.detail.as_ref(), "detail").unwrap(),
+                "events_dropped"
+            )
+            .is_none()
+        );
     }
 
     #[test]
