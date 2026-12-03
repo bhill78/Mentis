@@ -8,6 +8,7 @@
 //! suitability, capacity and quota holds, review independence, continuity, the capacity ranking)
 //! and says why. The node is the one the chosen runtime is on.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -59,6 +60,23 @@ pub struct Request {
     pub review: Option<Review>,
     /// Comparable recorded work for this request (`mentis_ops::evidence::comparable`).
     pub evidence: Option<mentis_ops::evidence::Evidence>,
+    /// The owner's capacity policy in force, and the runs this process holds live that it counts:
+    /// what it does not admit now is laid beside `holds` ([`super::capacity_policy::holds`]).
+    pub capacity_policy: Option<super::capacity_policy::Policy>,
+    pub live: Vec<super::capacity_policy::Live>,
+}
+
+/// `request` with the holds the owner's capacity policy lays on what is offered now. With no
+/// policy recorded it is `request` itself, so selection is exactly what it was without one.
+fn with_policy<'a>(offers: &[NodeOffer], request: &'a Request, now: f64) -> Cow<'a, Request> {
+    match request.capacity_policy.as_ref().filter(|policy| !policy.is_empty()) {
+        None => Cow::Borrowed(request),
+        Some(policy) => {
+            let mut held = request.clone();
+            held.holds.extend(super::capacity_policy::holds(policy, offers, &request.live, now));
+            Cow::Owned(held)
+        }
+    }
 }
 
 /// What a dispatcher says of review work before it selects (`dispatch`: `review_said`, a default
@@ -236,6 +254,8 @@ pub fn preference_binds(offers: &[NodeOffer], request: &Request) -> Result<bool,
         return Ok(false);
     };
     let now = epoch();
+    let held = with_policy(offers, request, now);
+    let request = &*held;
     let offered = offered(offers, request, now)?;
     Ok(chooser::usable(
         &offered.places,
@@ -279,6 +299,8 @@ pub fn declines(offers: &[NodeOffer], runtime: &str, request: &Request, now: f64
         }
         Some(_) => {}
     }
+    let held = with_policy(offers, request, now);
+    let request = &*held;
     let offered = offered(offers, request, now).ok()?;
     chooser::usable(&offered.places, runtime, &asking(request, None, None, &[]), now)
         .ok()
@@ -421,6 +443,8 @@ fn select_with(
 ) -> Result<Decision, String> {
     let began = Instant::now();
     let now = epoch();
+    let held = with_policy(offers, request, now);
+    let request = &*held;
     let Offered {
         fixed_node,
         mut considered,

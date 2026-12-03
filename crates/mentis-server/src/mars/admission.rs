@@ -114,6 +114,8 @@ pub struct Authored {
     pub auth_holds: Vec<super::auth::Hold>,
     /// Comparable recorded work, where selection itself decides (`dispatch`'s `evidence_now`).
     pub evidence: Option<mentis_ops::evidence::Evidence>,
+    /// The owner's capacity policy in force (`capacity-policy-set`), if one is recorded.
+    pub capacity_policy: Option<super::capacity_policy::Policy>,
     pub authority: Py,
     /// The follow-up permission in force for this work, as the run is told it.
     pub follow_up_note: Option<String>,
@@ -400,6 +402,7 @@ fn read_in(
     } else {
         None
     };
+    let capacity_policy = super::capacity_policy::read(&mut rec.tx, owner.as_deref())?;
     let mut projection = projection(
         expectation,
         &conversation,
@@ -530,6 +533,7 @@ fn read_in(
         quota_holds,
         auth_holds,
         evidence,
+        capacity_policy,
         authority,
         follow_up_note,
         workflow_widened,

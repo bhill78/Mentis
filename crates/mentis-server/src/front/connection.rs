@@ -396,6 +396,11 @@ async fn request(
         };
     }
 
+    if method == "GET" && shared.native_dispatch() && path == super::dispatch::POLICY_PATH {
+        let answer = super::dispatch::answer_policy_read(shared).await;
+        return (give(client, answer).await, "native-capacity-policy".into());
+    }
+
     if method == "GET"
         && shared.native_dispatch()
         && let Some(run) = super::dispatch::consent_run(&path)

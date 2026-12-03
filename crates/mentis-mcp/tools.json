@@ -82,6 +82,7 @@
   "record_discovered_work",
   "propose_suitability",
   "change_workflow",
+  "transfer_coordination",
   "record_material",
   "request_adoption",
   "challenge",
@@ -2288,6 +2289,58 @@
     },
     "required": [
      "work"
+    ]
+   }
+  },
+  {
+   "name": "transfer_coordination",
+   "description": "Hand on the standing responsibility for coordinating a Work: keeping it and the work delegated under it moving, integrating what comes back and routing what needs a decision. A Work has one coordinating Participant, recorded until somebody with authority records the next one. You may hand it on only if you coordinate it now, from a run holding organising authority (coordinate); while nobody coordinates it, its carrier holding coordinate may take it up. The owner may record a transfer at any time. Say why in `because`. It grants nothing: authority, consent and Task Gravity stay as they were. work_overview shows each Work's coordinator.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "to": {
+      "type": "string",
+      "description": "the Participant (ent- id) who coordinates the Work next"
+     },
+     "because": {
+      "type": "string",
+      "description": "why coordination changes hands"
+     },
+     "expectation": {
+      "type": "string",
+      "description": "the Work (its request id); defaults to the one this run carries"
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     }
+    },
+    "required": [
+     "to",
+     "because"
     ]
    }
   },

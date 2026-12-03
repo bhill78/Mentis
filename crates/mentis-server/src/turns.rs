@@ -32,7 +32,7 @@ use crate::artifacts::{
 use crate::leases::{Answer, Forward, is_py_space, plain_refusal, structured};
 
 /// The ops this module answers.
-pub const MOVED: [&str; 30] = [
+pub const MOVED: [&str; 31] = [
     "record_discovered_work",
     "respond",
     "request_decision",
@@ -54,6 +54,7 @@ pub const MOVED: [&str; 30] = [
     "summon_participant",
     "attach_follow_up",
     "change_workflow",
+    "transfer_coordination",
     "anchor",
     "react",
     "deep_dive",
@@ -134,7 +135,8 @@ pub fn family(op: &str) -> Option<&'static str> {
         "await_work" => Some("waits"),
         "delegate" => Some("delegation"),
         "resume_intake" => Some("resume_intake"),
-        "change_workflow" => Some("workflow_writes"),
+        // Organising writes about a request: the Workflow governing it, and who coordinates it.
+        "change_workflow" | "transfer_coordination" => Some("workflow_writes"),
         "anchor" | "react" | "deep_dive" => Some("conversation_interactions"),
         "record_request" => Some("record_request"),
         "take_up" => Some("take_up"),
@@ -172,7 +174,7 @@ const DEFINITION: &str = "SELECT def_version, body FROM entry WHERE family = 'de
 const LINKS_FROM: &str =
     "SELECT id, link_to FROM entry WHERE link_from = ?1 AND link_relation = ?2 ORDER BY seq";
 /// `_owner(cv)`: the first Participant row the baseline names the owner.
-const OWNER: &str = "SELECT id FROM entry WHERE def_name = 'participant' AND +family = 'entry' \
+pub(crate) const OWNER: &str = "SELECT id FROM entry WHERE def_name = 'participant' AND +family = 'entry' \
      AND json_extract(body, '$.about') = 'the owner' ORDER BY seq LIMIT 1";
 
 /// Every statement this module runs itself (the rest are `artifacts::STATEMENTS`, `mentis-rules`'
@@ -2509,6 +2511,9 @@ fn run(rec: &mut Rec<'_, '_>, op: &str, grant: &Grant, args: &Py, world: &mut Wo
         "summon_participant" => crate::summon_participant::summon_participant(rec, grant, args, world),
         "attach_follow_up" => crate::follow_ups::attach_follow_up(rec, grant, args, world),
         "change_workflow" => crate::change_workflow::change_workflow(rec, grant, args, world),
+        "transfer_coordination" => {
+            crate::coordination::transfer_coordination(rec, grant, args, world)
+        }
         "anchor" => crate::conversation_interactions::anchor(rec, grant, args, world),
         "react" => crate::conversation_interactions::react(rec, grant, args, world),
         "deep_dive" => crate::conversation_interactions::deep_dive(rec, grant, args, world),
