@@ -24,7 +24,7 @@ def seed(root):
     conversation = cv.open_conversation("Timers", attributed_to=owner)
     cv.join(owner, conversation, attributed_to=owner)
     post = cv.say(conversation, owner, [text(TIMER)])
-    versions.edit(cv, post, text=TIMER, by=owner)
+    versions.edit(cv, post, text=TIMER + "\nLater.", by=owner)
     version = responses.current_version(corpus, post)["id"]
     corpus.close()
     print(json.dumps({"owner": owner, "conversation": conversation,
