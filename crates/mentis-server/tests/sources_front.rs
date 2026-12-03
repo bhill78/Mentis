@@ -542,5 +542,43 @@ async fn a_source_declared_first_is_revised_bound_and_acquired_without_python() 
         "'col-000000000000' is not a collection declared in this corpus"
     );
 
+    // A Git repository declared and its scope revised before anything is bound (Quiet's Magnet
+    // panel): the ref and commit window checked over the ones in force, recorded, no Python.
+    let (status, repo) = send(
+        address,
+        "POST",
+        "/api/sources/declare",
+        Some(&json!({"name": "Repo", "connector": "git", "options": {"ref": "main"},
+                     "by": owner})),
+        true,
+    )
+    .await;
+    assert_eq!(status, 200, "{repo}");
+    let repo = repo["collection"].as_str().unwrap().to_owned();
+    let (status, revised) = send(
+        address,
+        "POST",
+        "/api/sources/revise-scope",
+        Some(&json!({"collection": repo, "options": {"commits": "3"}, "by": owner})),
+        true,
+    )
+    .await;
+    assert_eq!(status, 200, "{revised}");
+    assert_eq!(revised["scope"]["options"], json!({"commits": 3, "ref": "main"}), "{revised}");
+    let (_, bad) = send(
+        address,
+        "POST",
+        "/api/sources/revise-scope",
+        Some(&json!({"collection": repo, "options": {"depth": 1}, "by": owner})),
+        true,
+    )
+    .await;
+    assert_eq!(
+        bad["error"], "'depth' is not one of the Git repository connector's scope options",
+        "{bad}"
+    );
+    let row = get(address, &format!("/api/sources/{repo}")).await;
+    assert_eq!(row["scope"]["options"], json!({"commits": 3, "ref": "main"}), "{row}");
+
     serving.abort();
 }
