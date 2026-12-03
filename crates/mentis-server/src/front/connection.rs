@@ -785,6 +785,8 @@ async fn request(
                 | "suitability-decide-compat"
                 | "governance-arrive"
                 | "governance-arrive-compat"
+                | "entry-governance"
+                | "entry-governance-compat"
                 | "ladder-summaries"
                 | "ladder-summaries-compat"
                 | "ladder-summary"
@@ -801,6 +803,7 @@ async fn request(
             || handler.starts_with("personas-create")
             || handler.starts_with("suitability-")
             || handler.starts_with("governance-arrive")
+            || handler.starts_with("entry-governance")
             || handler.starts_with("ladder-summar")
             || handler.starts_with("fluid-"))
     {
@@ -810,6 +813,7 @@ async fn request(
             || handler.starts_with("participant-");
         let governance = handler.starts_with("suitability-")
             || handler.starts_with("governance-arrive")
+            || handler.starts_with("entry-governance")
             || handler.starts_with("ladder-summar");
         let door = if handler.starts_with("conversation-")
             || handler.starts_with("participant-")
@@ -841,6 +845,7 @@ async fn request(
                 | "conversation-participants"
                 | "fluid-post-command"
                 | "fluid-reaction-withdraw"
+                | "entry-governance"
         ) || ((governance || persona_write) && !handler.ends_with("-compat"));
         let ended = if persona_write {
             let family = if handler.starts_with("participant-") {

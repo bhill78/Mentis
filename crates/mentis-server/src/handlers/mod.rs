@@ -154,6 +154,8 @@ pub const ROUTES: &[Route] = &[
     governance::READ_SINCE,
     governance::ARRIVE,
     governance::ARRIVE_COMPAT,
+    governance::ENTRY_WRITE,
+    governance::ENTRY_WRITE_COMPAT,
     governance::SUMMARIES,
     governance::SUMMARIES_COMPAT,
     governance::SUMMARY,

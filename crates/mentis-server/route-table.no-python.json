@@ -96,6 +96,7 @@
     {"id": "governance-questions", "method": "GET", "path": "/api/governance/questions", "owner": "rust"},
     {"id": "governance-since", "method": "GET", "path": "/api/governance/since", "owner": "rust"},
     {"id": "governance-arrive", "method": "POST", "path": "/api/governance/arrive", "owner": "rust", "python_handler": false},
+    {"id": "entry-governance", "method": "POST", "path": "/api/entries/{}/{}", "owner": "rust", "python_handler": false},
     {"id": "ladder-summaries", "method": "POST", "path": "/api/ladder/summaries", "owner": "rust", "python_handler": false},
     {"id": "ladder-summary", "method": "POST", "path": "/api/ladder/summaries/{}", "owner": "rust", "python_handler": false},
     {"id": "brain-identity", "method": "GET", "path": "/api/brain", "owner": "rust"},
