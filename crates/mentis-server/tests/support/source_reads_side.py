@@ -279,14 +279,25 @@ def _more_for_links_and_reads(corpus, cv, owner, present, sweep):
     # A stored key of a source no extractor is configured for.
     keep(b"see [index](index.md)\n", OLD_ID, "failed: not a paper", [""])
 
-    _for_overview(corpus, cv, owner)
+    _for_overview(corpus, cv, owner, present, sweep)
 
 
-def _for_overview(corpus, cv, owner):
+def _for_overview(corpus, cv, owner, present, sweep):
     """What the owner's overview rows read besides the record: the two web kinds' constant
     binding, and this machine's binding file -- a bound folder, a repository bound by address and
-    one by folder, a bound database; everything else unbound."""
+    one by folder, a bound database; everything else unbound. And a relational source whose
+    objects say what they are (`kinds`), one of them embedding another."""
     from mentis.sources import bindings
+    _declare(cv, owner, "col-rows", "Rows", "sqlite", ["*"], [])
+    sweep("col-rows", "sqlite", [
+        present("people/1", b"ada\n", native={"kind": "row", "label": "people #1"}),
+        present("people/2", b"bob\n", native={"kind": "row"}, relations=[
+            {"rel": "embeds", "syntax": "inline", "authored": "people/1",
+             "resolution": "in-collection", "resolved": "people/1"}]),
+        present("people", b"CREATE TABLE people (name)\n", native={"kind": "schema"}),
+        present("settings", b"k=v\n", native={"kind": 7}),
+        present("plain", b"no kind\n", native={}),
+    ])
     _declare(cv, owner, "col-web", "Pages online", "web", ["*"], [],
              options={"urls": ["https://example.com/a"]})
     _declare(cv, owner, "col-search", "News", "web-search", ["*"], [],
