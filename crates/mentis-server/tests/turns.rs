@@ -5350,3 +5350,123 @@ fn describe_artifact_helper_checks_held_missing_corrupt_and_fixed_statements() {
     }
     assert_eq!(rows(&rs_copy), rows(&py_copy), "corrupt database rows differ");
 }
+
+/// `transfer_coordination` and the owner's transfer: one coordinator per Work, recorded; handed on
+/// only by the owner, by the current coordinator holding `coordinate`, or -- while nobody
+/// coordinates -- by the carrier holding `coordinate`; every other attempt refused, writing nothing.
+#[test]
+fn coordination_changes_hands_only_by_who_may() {
+    let (base, ids) = seeded("coordination");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let c1 = s("c1");
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let mut n = 0;
+    let mut ask = |g: &Value, args: Value| {
+        n += 1;
+        rust_answer(
+            &writer,
+            &w,
+            &json!({"grant": g, "op": "transfer_coordination", "args": args, "at": T0 + n as f64,
+                    "ids": (0..8).map(|i| format!("co-{n}-{i}")).collect::<Vec<_>>()}),
+        )
+    };
+    let boundary = |got: &Value| got["body"]["refusal"]["boundary"].as_str().map(str::to_owned);
+    let plain = grant(&s("coach"), "E-plain", Some(&s("plain")), &c1);
+    let coach = grant(&s("coach"), "E-coord", Some(&s("coord_req")), &c1);
+    let builder = grant(&s("builder"), "E-builder", Some(&s("coord_req")), &c1);
+
+    // No organising authority on the request this run carries.
+    let got = ask(&plain, json!({"to": s("builder"), "because": "b", "op_key": "t1"}));
+    assert_eq!(boundary(&got).as_deref(), Some("coordination"), "{got}");
+    // Not a Participant; no reason; nobody named.
+    let got = ask(&coach, json!({"to": s("c1"), "because": "b", "op_key": "t2"}));
+    assert_eq!(boundary(&got).as_deref(), Some("target"), "{got}");
+    let got = ask(&coach, json!({"to": "ent-ffffffffffff", "because": "b", "op_key": "t3"}));
+    assert_eq!(boundary(&got).as_deref(), Some("missing"), "{got}");
+    let got = ask(&coach, json!({"to": s("builder"), "op_key": "t4"}));
+    assert_eq!(got["status"], 403, "{got}");
+    let got = ask(&coach, json!({"because": "b", "op_key": "t5"}));
+    assert_eq!(got["status"], 403, "{got}");
+    // Nobody coordinates it, and the builder does not carry it.
+    let got = ask(&builder, json!({"to": s("builder"), "because": "b", "op_key": "t6"}));
+    assert_eq!(boundary(&got).as_deref(), Some("ownership"), "{got}");
+    // Its carrier, holding coordinate, names the first coordinator.
+    let got = ask(&coach, json!({"to": s("builder"), "because": "the builder integrates", "op_key": "t7"}));
+    assert_eq!(got["status"], 200, "{got}");
+    assert_eq!(got["body"]["coordinator"], json!(s("builder")));
+    assert_eq!(got["body"]["from"], Value::Null);
+    // Now only the coordinator hands it on: the carrier may not take it back.
+    let got = ask(&coach, json!({"to": s("coach"), "because": "mine again", "op_key": "t8"}));
+    assert_eq!(boundary(&got).as_deref(), Some("ownership"), "{got}");
+    let got = ask(&builder, json!({"to": s("builder"), "because": "again", "op_key": "t9"}));
+    assert_eq!(boundary(&got).as_deref(), Some("state"), "{got}");
+    let got = ask(&builder, json!({"to": s("coach"), "because": "handing back", "op_key": "t10"}));
+    assert_eq!(got["status"], 200, "{got}");
+    assert_eq!(got["body"]["from"], json!(s("builder")));
+    // A resend under its key is the first answer, and records nothing more.
+    let again = ask(&builder, json!({"to": s("coach"), "because": "handing back", "op_key": "t10"}));
+    assert_eq!(again["body"]["act"], got["body"]["act"], "{again}");
+
+    // The owner may record a transfer at any time; it names who held it before.
+    let owner = |work: &str, body: Value| {
+        mentis_server::coordination::owner_transfer(
+            &writer,
+            &base,
+            work.to_owned(),
+            &body,
+            T0 + 100.0,
+            Box::new(|p: &str| format!("{p}-owner-{}", rand_suffix())),
+        )
+        .unwrap()
+    };
+    let done = owner(&s("coord_req"), json!({"to": s("builder"), "because": "owner's call"})).unwrap();
+    assert_eq!(done["from"], json!(s("coach")));
+    let (status, said) = owner(&s("coord_req"), json!({"to": s("builder"), "because": "again"})).unwrap_err();
+    assert_eq!((status, said["kind"].as_str()), (409, Some("state")), "{said}");
+    let (status, _) = owner("opr-ffffffffffff", json!({"to": s("builder"), "because": "x"})).unwrap_err();
+    assert_eq!(status, 404);
+    let (status, _) = owner(&s("coord_req"), json!({"to": s("builder")})).unwrap_err();
+    assert_eq!(status, 400);
+    let (status, _) = owner(&s("coord_req"), json!({"to": s("coach"), "because": "x", "extra": 1})).unwrap_err();
+    assert_eq!(status, 400);
+
+    // Exactly three transfers were recorded, each caused by the Work, newest naming the builder.
+    let acts: Vec<(String, String)> = writer
+        .run({
+            let work = s("coord_req");
+            move |tx| {
+                let mut got = Vec::new();
+                tx.query(
+                    "SELECT actor, json_extract(detail, '$.coordinator') FROM operational \
+                     WHERE act = 'coordination-assigned' AND caused_by = ?1 ORDER BY seq",
+                    &[mentis_record::Param::Text(&work)],
+                    &mut |row| {
+                        got.push((
+                            row.value(0)?.text().unwrap_or("").to_owned(),
+                            row.value(1)?.text().unwrap_or("").to_owned(),
+                        ));
+                        Ok(mentis_record::Flow::Continue)
+                    },
+                )?;
+                Ok(got)
+            }
+        })
+        .unwrap();
+    assert_eq!(
+        acts,
+        [
+            (s("coach"), s("builder")),
+            (s("builder"), s("coach")),
+            (s("owner"), s("builder")),
+        ]
+    );
+    drop(writer);
+    task.join();
+}
+
+fn rand_suffix() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    format!("{:012x}", N.fetch_add(1, Ordering::Relaxed))
+}

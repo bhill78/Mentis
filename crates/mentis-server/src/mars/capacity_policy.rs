@@ -46,6 +46,12 @@ pub const NAMES_MOST: usize = 200;
 /// The newest policy act by the owner (index `idx_operational_act`, newest first, the first match).
 pub const READ: &str = "SELECT id, detail FROM operational \
      WHERE act = 'capacity-policy-set' AND actor = ?1 ORDER BY seq DESC LIMIT 1";
+pub const READ_AT: &str = "SELECT id, detail, at FROM operational \
+     WHERE act = 'capacity-policy-set' AND actor = ?1 ORDER BY seq DESC LIMIT 1";
+/// Every statement this module runs (planned by `tests/door_query_plans.rs`).
+pub const STATEMENTS: [&str; 2] = [READ, READ_AT];
+/// The owner the record names (`turns::OWNER`'s statement).
+const OWNER: &str = crate::turns::OWNER;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Policy {
@@ -498,6 +504,105 @@ pub fn holds(policy: &Policy, offers: &[NodeOffer], live: &[Live], now: f64) -> 
         }
     }
     out
+}
+
+/// The newest owner-recorded policy as `GET /api/capacity/policy` says it: `{policy, act, at}`, or
+/// `{policy: null}` when none is recorded (selection then applies none).
+pub fn owner_read(writer: &mentis_record::write::Writer) -> Result<Value, String> {
+    writer
+        .run(|tx| {
+            let mut owner: Option<String> = None;
+            tx.query(OWNER, &[], &mut |row| {
+                owner = row.value(0)?.text().map(str::to_owned);
+                Ok(Flow::Stop)
+            })?;
+            let Some(owner) = owner.filter(|o| !o.is_empty()) else {
+                return Ok(json!({"policy": null, "why": "this Brain has no owner yet"}));
+            };
+            let mut found: Option<(String, Option<String>, Option<f64>)> = None;
+            tx.query(READ_AT, &[Param::Text(&owner)], &mut |row| {
+                let id = row.value(0)?.text().map(str::to_owned).unwrap_or_default();
+                let detail = row.value(1)?.text().map(str::to_owned);
+                let at = match row.value(2)? {
+                    mentis_record::Value::Real(x) => Some(x),
+                    mentis_record::Value::Integer(n) => Some(n as f64),
+                    _ => None,
+                };
+                found = Some((id, detail, at));
+                Ok(Flow::Stop)
+            })?;
+            Ok(match found {
+                None => json!({"policy": null, "why": "no capacity policy is recorded; selection applies none"}),
+                Some((id, detail, at)) => match parse_detail(&id, detail.as_deref()) {
+                    Some(policy) => json!({"policy": policy.to_json(), "act": id, "at": at}),
+                    None => json!({"policy": null, "act": id, "why": "the recorded policy cannot be read; selection applies none"}),
+                },
+            })
+        })
+        .map_err(|error| format!("the capacity policy was not read: {error}"))
+}
+
+/// `POST /api/capacity/policy` (`{policy, because}`): the owner records the policy in force. An
+/// empty policy (`{}`) records that none applies. `Ok(Err((status, refusal)))` writes nothing.
+pub fn owner_set(
+    writer: &mentis_record::write::Writer,
+    body: &Value,
+    at: f64,
+    id: String,
+) -> Result<Result<Value, (u16, Value)>, String> {
+    let refusal = |why: String| Ok(Err((400, json!({"error": why, "kind": "arguments"}))));
+    let Some(fields) = body.as_object() else {
+        return refusal("a capacity policy request is a JSON object".into());
+    };
+    if let Some(other) = fields.keys().find(|k| !matches!(k.as_str(), "policy" | "because")) {
+        return refusal(format!("a capacity policy request says `policy` and `because`; {other:?} is neither"));
+    }
+    let policy = match fields.get("policy").map(Policy::parse) {
+        Some(Ok(policy)) => policy,
+        Some(Err(why)) => return refusal(why),
+        None => return refusal("say the policy (`policy`; `{}` records that none applies)".into()),
+    };
+    let because = fields
+        .get("because")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+        .unwrap_or("the owner set the capacity policy")
+        .to_owned();
+    if because.chars().count() > 2000 {
+        return refusal("the reason is longer than 2000 characters".into());
+    }
+    if id.is_empty() || !at.is_finite() {
+        return Err("a capacity policy needs its act id and a finite clock".into());
+    }
+    let recorded = policy.to_json();
+    writer
+        .run(move |tx| {
+            let mut owner: Option<String> = None;
+            tx.query(OWNER, &[], &mut |row| {
+                owner = row.value(0)?.text().map(str::to_owned);
+                Ok(Flow::Stop)
+            })?;
+            let Some(owner) = owner.filter(|o| !o.is_empty()) else {
+                return Ok(Err((409, json!({"error": "this Brain has no owner yet, so no capacity policy can be recorded", "kind": "owner"}))));
+            };
+            tx.append_act(&mentis_record::write::ActRecord {
+                id: id.clone(),
+                at,
+                actor: owner,
+                act: ACT.into(),
+                because: Some(because),
+                detail: Some(detail(&policy)),
+                ..mentis_record::write::ActRecord::default()
+            })?;
+            Ok(Ok(json!({
+                "ok": true,
+                "act": id,
+                "policy": recorded,
+                "note": "recorded. Every dispatch from now on is selected and admitted under this policy; runs already going are not stopped."
+            })))
+        })
+        .map_err(|error| format!("the capacity policy was not recorded: {error}"))
 }
 
 #[cfg(test)]

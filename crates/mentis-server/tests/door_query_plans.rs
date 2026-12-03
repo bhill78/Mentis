@@ -1158,6 +1158,8 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
         mentis_server::mars::admission::ENTRIES_OF_KIND,
         mentis_server::mars::quota::READ,
         mentis_server::mars::model::STANDING_READ,
+        mentis_server::mars::capacity_policy::READ,
+        mentis_server::mars::capacity_policy::READ_AT,
     ] {
         statements.entry(sql.to_owned()).or_default();
     }

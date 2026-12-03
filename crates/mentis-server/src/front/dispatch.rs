@@ -61,8 +61,20 @@ impl ReleaseLaunch {
     }
 }
 
+/// The owner's capacity policy (`mars::capacity_policy`): POST records it, GET reads it.
+pub const POLICY_PATH: &str = "/api/capacity/policy";
+
+/// The Work `/api/work/<request>/coordinator` names (one segment, percent-decoded).
+pub(super) fn coordinator_work(path: &str) -> Option<String> {
+    let raw = path.strip_prefix("/api/work/")?.strip_suffix("/coordinator")?;
+    let id = percent_decode(raw)?;
+    (!raw.contains('/') && !id.is_empty()).then_some(id)
+}
+
 pub(super) fn control_path(path: &str) -> bool {
     path == DRAIN_PATH
+        || path == POLICY_PATH
+        || coordinator_work(path).is_some()
         || (path.starts_with("/api/work/") && path.ends_with("/stop"))
         || (path.starts_with("/api/runs/") && path.ends_with("/stop"))
         || consent_run(path).is_some()
@@ -89,6 +101,42 @@ pub(super) async fn answer_consent_read(run: String, shared: &Shared) -> Written
     })
     .await;
     consent_answer(result)
+}
+
+/// An owner write's answer: what was recorded (200), why nothing was (its status), or a failure.
+fn owner_write_answer(
+    result: Result<Result<Result<Value, (u16, Value)>, String>, tokio::task::JoinError>,
+    what: &str,
+) -> Written {
+    match result {
+        Ok(Ok(Ok(body))) => answers::send_json(200, &body.to_string(), false, true),
+        Ok(Ok(Err((status, body)))) => answers::send_json(status, &body.to_string(), false, true),
+        Ok(Err(error)) => {
+            say(&format!("native {what} failed: {error}"));
+            refuse(503, &error)
+        }
+        Err(error) => {
+            say(&format!("native {what} task panicked: {error}"));
+            refuse(500, &format!("the native {what} task failed"))
+        }
+    }
+}
+
+/// `GET /api/capacity/policy`: the owner's capacity policy in force.
+pub(super) async fn answer_policy_read(shared: &Shared) -> Written {
+    let Some(writer) = shared.writer() else {
+        return refuse(503, "the native capacity policy reader could not open the Brain writer");
+    };
+    let result =
+        tokio::task::spawn_blocking(move || crate::mars::capacity_policy::owner_read(&writer)).await;
+    match result {
+        Ok(Ok(body)) => answers::send_json(200, &body.to_string(), false, true),
+        Ok(Err(error)) => refuse(503, &error),
+        Err(error) => {
+            say(&format!("native capacity policy read panicked: {error}"));
+            refuse(500, "the native capacity policy read failed")
+        }
+    }
 }
 
 fn consent_answer(result: Result<Result<String, crate::run_consent::Refused>, tokio::task::JoinError>) -> Written {
@@ -173,6 +221,24 @@ pub(super) async fn answer_control(
                 );
             }
         }
+    }
+    if path == POLICY_PATH {
+        let at = epoch();
+        let id = fresh("opr");
+        let result = tokio::task::spawn_blocking(move || {
+            crate::mars::capacity_policy::owner_set(&writer, &body, at, id)
+        })
+        .await;
+        return owner_write_answer(result, "capacity policy");
+    }
+    if let Some(work) = coordinator_work(path) {
+        let root = shared.mirror.brain().to_path_buf();
+        let at = epoch();
+        let result = tokio::task::spawn_blocking(move || {
+            crate::coordination::owner_transfer(&writer, &root, work, &body, at, Box::new(fresh))
+        })
+        .await;
+        return owner_write_answer(result, "coordinator transfer");
     }
     if let Some(run) = consent_run(path) {
         let root = shared.mirror.brain().to_path_buf();

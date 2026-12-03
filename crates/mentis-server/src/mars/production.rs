@@ -915,6 +915,23 @@ pub fn compose_decided(
     request.context.node = Some(selected.placement.node.clone());
     request.context.selection = Some(selection_record(&selected)?);
     request.context.execution_mode = Some(to_py(&mode.record)?);
+    // WHAT THE RUN COUNTS against the owner's capacity policy: its runtime and the names of the
+    // model it runs (the selected one, else the runtime's default).
+    let running = request
+        .decision
+        .selected_model
+        .clone()
+        .or_else(|| request.decision.effective_model.clone())
+        .or_else(|| super::model::default_model(backend).map(str::to_owned));
+    let charge = super::control::Charge {
+        live: super::capacity_policy::Live {
+            runtime: selected.placement.runtime.clone(),
+            names: running
+                .map(|model| super::capacity_policy::names_on(backend, &model))
+                .unwrap_or_default(),
+        },
+        policy: request.selection.capacity_policy.clone(),
+    };
     let start = start::record(request.identity, request.decision, request.context)?;
 
     let (grant_record, admission) = match request.grant {
@@ -1010,23 +1027,6 @@ pub fn compose_decided(
         .and_then(|facts| facts.get(super::tooling::NODE_DENY_FACT))
         .and_then(Value::as_bool)
         == Some(true);
-    // WHAT THE RUN COUNTS against the owner's capacity policy: its runtime and the names of the
-    // model it runs (the selected one, else the runtime's default).
-    let running = request
-        .decision
-        .selected_model
-        .clone()
-        .or_else(|| request.decision.effective_model.clone())
-        .or_else(|| super::model::default_model(backend).map(str::to_owned));
-    let charge = super::control::Charge {
-        live: super::capacity_policy::Live {
-            runtime: selected.placement.runtime.clone(),
-            names: running
-                .map(|model| super::capacity_policy::names_on(backend, &model))
-                .unwrap_or_default(),
-        },
-        policy: request.selection.capacity_policy.clone(),
-    };
     Ok(PreparedDispatch {
         charge,
         said_work: None,
