@@ -193,6 +193,97 @@ pub(crate) fn is_relation(rec: &mut Rec<'_, '_>, name: &str) -> R<bool> {
     Ok(definition(rec, name)?.is_some_and(|(_, body)| body.get("relation").is_some()))
 }
 
+/// `ladder_writes.vocabulary_refusal(corpus, relation)`: exact refusal words when this Brain's
+/// vocabulary predates a ladder relation.
+fn vocabulary_refusal(rec: &mut Rec<'_, '_>, relation: &str) -> R<Option<String>> {
+    if is_relation(rec, relation)? {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "this Brain's vocabulary predates the ladder: it defines no {} relation, so this cannot be recorded. Apply the ladder vocabulary repair first (tools/ladder_vocabulary.py --apply, or the owner's POST /api/ladder/vocabulary); nothing was written",
+        crate::artifacts::repr(relation)?
+    )))
+}
+
+/// `ladder_writes.held(corpus, ref)`: returns the held id and entry, or Python's exact
+/// `ValueError` words when the reference is non-string, missing, or inert.
+fn held_entry(
+    rec: &mut Rec<'_, '_>,
+    reference: &Py,
+) -> R<Result<(String, crate::artifacts::Entry), String>> {
+    let Some(id) = reference.as_str() else {
+        let shown = crate::artifacts::py_repr(reference)?;
+        return Ok(Err(missing_words(&shown)));
+    };
+    let Some(entry) = rec.entry(id)? else {
+        let shown = crate::artifacts::repr(id)?;
+        return Ok(Err(missing_words(&shown)));
+    };
+    if let Some(refusal) = crate::versions::inert_refusal(rec, &[Some(id)])? {
+        let error = refusal
+            .get("error")
+            .and_then(Py::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        return Ok(Err(error));
+    }
+    Ok(Ok((id.to_owned(), entry)))
+}
+
+/// `ladder_writes.outcome_refs(corpus, kind, body, outcome_of, in_context)`:
+/// enforces contextual outcome grounds when `contextual`, and validates any truthy `outcome_of`
+/// and/or `in_context` on any Kind (held entry; `in_context` a held Turn or Conversation with
+/// `in-context` relation vocabulary), returning the `(relation, ref)` pairs in Python's order.
+fn outcome_refs(
+    rec: &mut Rec<'_, '_>,
+    contextual: bool,
+    body: &Py,
+    outcome_of: Option<&Py>,
+    in_context: Option<&Py>,
+) -> R<Result<Vec<(&'static str, String)>, String>> {
+    let outcome_of = outcome_of.filter(|v| v.truthy());
+    let in_context = in_context.filter(|v| v.truthy());
+    if contextual {
+        if outcome_of.is_none() || in_context.is_none() {
+            return Ok(Err(OUTCOME_NEEDS_BOTH.to_owned()));
+        }
+        if !body.get("result").is_some_and(Py::truthy)
+            || !matches!(body.get("attempted"), Some(Py::Bool(_)))
+        {
+            return Ok(Err(
+                "an outcome needs result and a boolean attempted".to_owned(),
+            ));
+        }
+    }
+    let mut pairs = Vec::new();
+    if let Some(target) = outcome_of {
+        match held_entry(rec, target)? {
+            Ok((id, _)) => pairs.push(("outcome-of", id)),
+            Err(said) => return Ok(Err(said)),
+        }
+    }
+    if let Some(place) = in_context {
+        if let Some(refusal) = vocabulary_refusal(rec, "in-context")? {
+            return Ok(Err(refusal));
+        }
+        match held_entry(rec, place)? {
+            Ok((id, entry)) => {
+                if !matches!(
+                    entry.def_name.as_deref(),
+                    Some("contribution" | "conversation")
+                ) {
+                    return Ok(Err(
+                        "in_context must name a held Turn or Conversation".to_owned(),
+                    ));
+                }
+                pairs.push(("in-context", id));
+            }
+            Err(said) => return Ok(Err(said)),
+        }
+    }
+    Ok(Ok(pairs))
+}
+
 /// `Corpus.stands`, read after the challenge is appended in the same transaction.
 pub(crate) fn standing(rec: &mut Rec<'_, '_>, entry: &str) -> R<Py> {
     let id = Id(entry.to_owned());
@@ -937,60 +1028,6 @@ fn record_material_as(
     if let Some(refusal) = form_refusal(rec, kind, declared_form(&declared), body)? {
         return say(refusal.get("error").and_then(Py::as_str).unwrap_or_default().to_owned());
     }
-    let mut context = Vec::new();
-    let mut outcome_unnamed = false;
-    let mut bad_outcome_body = false;
-    let mut ungrounded: Option<(String, String)> = None;
-    if contextual {
-        // `outcome_refs`: after both links are named, "an outcome needs result and a boolean
-        // attempted" -- said before either link is looked at.
-        let valid_body = body.get("result").is_some_and(Py::truthy)
-            && matches!(body.get("attempted"), Some(Py::Bool(_)));
-        let named = (
-            args.get("outcome_of").and_then(Py::as_str).filter(|r| !r.is_empty()),
-            args.get("in_context").and_then(Py::as_str).filter(|r| !r.is_empty()),
-        );
-        let (outcome_of, in_context) = match named {
-            (Some(outcome_of), Some(in_context)) => (outcome_of, in_context),
-            _ => {
-                // BOTH LINKS ARE REQUIRED, said after the basis checks (Python's order:
-                // basis_refs, then outcome_refs). Only a plainly absent link is said here;
-                // anything else truthy is held-checked by Python.
-                let absent = |name: &str| args.get(name).is_none_or(|v| !v.truthy());
-                if op.is_some() && (absent("outcome_of") || absent("in_context")) {
-                    outcome_unnamed = true;
-                } else {
-                    return fwd("a contextual outcome Python diagnoses");
-                }
-                ("", "")
-            }
-        };
-        if !outcome_unnamed && !valid_body {
-            if op.is_none() {
-                return fwd("a contextual outcome Python diagnoses");
-            }
-            bad_outcome_body = true;
-        } else if !outcome_unnamed {
-            let usable = rec.usable_basis(outcome_of)? && rec.usable_basis(in_context)?;
-            let place_kind = match rec.entry(in_context)? {
-                Some(place) if usable => place.def_name,
-                _ => None,
-            };
-            if usable && matches!(place_kind.as_deref(), Some("contribution" | "conversation")) {
-                context.push(("outcome-of", outcome_of.to_owned()));
-                context.push(("in-context", in_context.to_owned()));
-            } else if op.is_some() {
-                // Said after the basis checks, in Python's order (`outcome_refs`).
-                ungrounded = Some((outcome_of.to_owned(), in_context.to_owned()));
-            } else {
-                return fwd("a contextual outcome Python diagnoses");
-            }
-        }
-    } else if args.get("outcome_of").is_some_and(Py::truthy)
-        || args.get("in_context").is_some_and(Py::truthy)
-    {
-        return fwd("context links on non-contextual material");
-    }
     let basis = plain_basis(args.get("basis"))?;
     if declared.get("requires_basis") == Some(&Py::Bool(true)) && basis.is_empty() {
         let Some(op) = op else {
@@ -1013,33 +1050,18 @@ fn record_material_as(
             }
         }
     }
-    if outcome_unnamed {
-        let Some(op) = op else {
-            return fwd("a contextual outcome Python diagnoses");
-        };
-        return Ok(ladder_value_error(op, OUTCOME_NEEDS_BOTH.to_owned()));
-    }
-    if bad_outcome_body {
-        let Some(op) = op else {
-            return fwd("a contextual outcome Python diagnoses");
-        };
-        return Ok(ladder_value_error(
-            op,
-            "an outcome needs result and a boolean attempted".to_owned(),
-        ));
-    }
-    if let (Some((outcome_of, in_context)), Some(op)) = (&ungrounded, op) {
-        if let Some(answer) = held_or_said(rec, op, outcome_of)? {
-            return Ok(answer);
-        }
-        if !is_relation(rec, "in-context")? {
-            return fwd("a Brain whose ladder vocabulary Python diagnoses");
-        }
-        if let Some(answer) = held_or_said(rec, op, in_context)? {
-            return Ok(answer);
-        }
-        return Ok(ladder_value_error(op, "in_context must name a held Turn or Conversation".to_owned()));
-    }
+    // `outcome_refs`: contextual requirements when `contextual`, and `outcome_of` / `in_context`
+    // on any Kind, checked in Python's order after `basis_refs`.
+    let context = match outcome_refs(
+        rec,
+        contextual,
+        body,
+        args.get("outcome_of"),
+        args.get("in_context"),
+    )? {
+        Ok(pairs) => pairs,
+        Err(said) => return say(said),
+    };
     // `corpus.write`: a body may carry only the fields its Kind declares. Written after the
     // basis and outcome checks, before any link is.
     if let Some(Py::List(allowed)) = declared.get("fields") {
@@ -1069,14 +1091,19 @@ fn record_material_as(
             return Ok(ladder_value_error(op, said));
         }
     }
-    for relation in [EXTRACTED_FROM, DERIVED_FROM] {
-        if !is_relation(rec, relation)? {
-            return fwd("a Brain whose ladder vocabulary Python diagnoses");
+    for item in &checked_basis {
+        let relation = if item.extracted {
+            EXTRACTED_FROM
+        } else {
+            DERIVED_FROM
+        };
+        if let Some(refusal) = vocabulary_refusal(rec, relation)? {
+            return say(refusal);
         }
     }
     for (relation, _) in &context {
-        if !is_relation(rec, relation)? {
-            return fwd("a Brain whose ladder vocabulary Python diagnoses");
+        if let Some(refusal) = vocabulary_refusal(rec, relation)? {
+            return say(refusal);
         }
     }
 
@@ -1217,7 +1244,18 @@ pub(crate) fn propose_material(
         let entry = answer.body.get("entry").and_then(Py::as_str)
             .ok_or(Stop::Forward("a recorded material answer without its entry"))?
             .to_owned();
-        let asked = adoption(rec, grant, args, world, &entry, None)?;
+        let mut adoption_args = args.clone();
+        if !adoption_args.get("because").is_some_and(Py::truthy) {
+            adoption_args.set("because", Py::str("proposed for owner adoption"));
+        }
+        match adoption_args.get("because") {
+            Some(Py::Str(because)) if !because.trim_matches(is_py_space).is_empty() => {}
+            _ => {
+                rec.refused = true;
+                return Ok(ladder_value_error("propose_material", BLANK_REASON.into()));
+            }
+        }
+        let asked = adoption(rec, grant, &adoption_args, world, &entry, None)?;
         if let Py::Dict(fields) = asked.body {
             for (key, value) in fields {
                 if key != "entry" {
