@@ -541,10 +541,20 @@ pub(super) async fn answer(
     else {
         return refuse(400, "because, work and question are each absent or text");
     };
+    // `deadline_s` as the caller's `dispatch_soon` was given it; only a positive number becomes
+    // the run's `hard_s`.
+    let deadline_s = match request.as_ref().and_then(|value| value.get("deadline_s")) {
+        None | Some(Value::Null) => None,
+        Some(value) => match mentis_record::pyjson::loads(&value.to_string()) {
+            Some(said) => Some(said),
+            None => return refuse(400, "deadline_s is absent or a JSON value"),
+        },
+    };
     let said = CallerSaid {
         because,
         work,
         question,
+        deadline_s,
     };
     let Some(writer) = shared.writer() else {
         return refuse(503, "the native dispatcher could not open the Brain writer");
@@ -665,6 +675,7 @@ pub(super) fn recover_startup(shared: &std::sync::Arc<Shared>) {
             because: Some(prepared.start.because.clone()),
             work: Some(prepared.start.work.clone()),
             question: None,
+            deadline_s: None,
         };
         spawn_from_shared(
             &shared_for_start,
@@ -984,6 +995,7 @@ async fn learn(
                     because: Some(logged.clone()),
                     work: Some(opened.words),
                     question: None,
+                    deadline_s: None,
                 };
                 spawn(
                     writer,

@@ -475,6 +475,7 @@ pub(crate) fn pursue(
                 because: Some("the owner chose to pursue this finding".into()),
                 work: Some(work.unwrap_or_else(|| "the finding this Turn records".into())),
                 question: None,
+                deadline_s: None,
             },
         ));
         started.push(dict([
@@ -669,6 +670,7 @@ pub(crate) fn retry(
             )),
             // Matched against the request's words, not the retry's preamble.
             question: Some(words).filter(|words| !words.is_empty()),
+            deadline_s: None,
         },
     ))))
 }

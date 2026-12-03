@@ -143,6 +143,9 @@ pub struct Spec {
     execution_mode_ack: Option<Py>,
     repository: Option<Py>,
     reach: Option<Py>,
+    /// `deadline_s` as sent, absent when the spec has no such key (`"deadline_s" in spec`):
+    /// handed to dispatch, which reads it as the run's `hard_s` (`agents_perform`).
+    deadline_s: Option<Py>,
 }
 
 /// The request as the author sent it, in the one shape this module owns.
@@ -275,7 +278,7 @@ fn optional_bool(object: &Map<String, Json>, key: &str) -> Result<bool, ()> {
 }
 
 fn spec(value: &Json) -> Option<Spec> {
-    const ALLOWED: [&str; 28] = [
+    const ALLOWED: [&str; 29] = [
         "participant",
         "node",
         "runtime",
@@ -304,6 +307,7 @@ fn spec(value: &Json) -> Option<Spec> {
         "execution_mode_ack",
         "repository",
         "reach",
+        "deadline_s",
     ];
     let object = value.as_object()?;
     if object.keys().any(|key| !ALLOWED.contains(&key.as_str())) {
@@ -351,6 +355,11 @@ fn spec(value: &Json) -> Option<Spec> {
         execution_mode_ack: said(object.get("execution_mode_ack"))?,
         repository: said(object.get("repository"))?,
         reach: said(object.get("reach"))?,
+        // Any value is carried as said; only a positive number becomes a limit.
+        deadline_s: match object.get("deadline_s") {
+            None => None,
+            Some(value) => Some(json_py(value)?),
+        },
     })
 }
 
@@ -2255,6 +2264,7 @@ fn ask_mentis(
             None,
         )),
         question: None,
+        deadline_s: None,
     };
     Ok(Carried {
         said: out,
@@ -2593,6 +2603,7 @@ fn decide_post(
                 planned.plan.continues.as_deref(),
             )),
             question: None,
+            deadline_s: spec.deadline_s.clone(),
         };
         handed.push((expectation.clone(), said));
         owed.push(expectation);
@@ -2821,5 +2832,34 @@ pub fn run(
     {
         Some(decision) => Ok(decision),
         None => ran,
+    }
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+
+    /// `dispatch[].deadline_s` is part of a spec Python takes (`"deadline_s" in spec`), carried
+    /// as said; the dispatcher alone decides whether it is a limit.
+    #[test]
+    fn a_spec_carries_deadline_s_as_said() {
+        let parsed = |body: Json| spec(&body).map(|spec| spec.deadline_s);
+        assert_eq!(
+            parsed(serde_json::json!({"participant": "ent-a", "deadline_s": 120})),
+            Some(Some(Py::int(120)))
+        );
+        assert_eq!(
+            parsed(serde_json::json!({"participant": "ent-a", "deadline_s": null})),
+            Some(Some(Py::None))
+        );
+        assert_eq!(
+            parsed(serde_json::json!({"participant": "ent-a", "deadline_s": "soon"})),
+            Some(Some(Py::str("soon")))
+        );
+        assert_eq!(parsed(serde_json::json!({"participant": "ent-a"})), Some(None));
+        assert!(
+            parsed(serde_json::json!({"participant": "ent-a", "deadline": 120})).is_none(),
+            "a key Python's dispatch never reads is still not this module's case"
+        );
     }
 }

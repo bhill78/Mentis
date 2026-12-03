@@ -41,7 +41,7 @@ pub struct Environment<'a> {
 /// What the caller of a dispatch says beside the request it names (`dispatch_soon`'s
 /// keywords). None of it can change placement, authority, workspace or mode: those are the
 /// record's.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct CallerSaid {
     /// Why the start says it was dispatched.
     pub because: Option<String>,
@@ -50,9 +50,26 @@ pub struct CallerSaid {
     pub work: Option<String>,
     /// What governing and recorded material is matched against, where it is not those words.
     pub question: Option<String>,
+    /// The ask's `dispatch[].deadline_s`, as sent (`dispatch_soon`'s `deadline_s`): absent when
+    /// the author named none. Only [`CallerSaid::hard_s`] reads it as a limit.
+    pub deadline_s: Option<Py>,
 }
 
 impl CallerSaid {
+    /// The run's `mars/limits.hard_s`, as `agents_perform` reads `deadline_s`: a positive `int`
+    /// or `float` (a `bool` is an `int` there, so `true` is one second); anything else, or none,
+    /// sets no deadline. A value no finite float holds sets none either (Python's `float()` of it
+    /// raised before the session opened).
+    pub fn hard_s(&self) -> Option<f64> {
+        let seconds = match self.deadline_s.as_ref()? {
+            Py::Bool(true) => 1.0,
+            Py::Int(digits) => digits.parse::<f64>().ok()?,
+            Py::Float(value) => *value,
+            _ => return None,
+        };
+        (seconds.is_finite() && seconds > 0.0).then_some(seconds)
+    }
+
     fn said(value: Option<&String>) -> Option<&str> {
         value
             .map(String::as_str)
@@ -433,7 +450,8 @@ pub fn compose_with_objects(
     ) {
         Ok(dispatch) => dispatch
             .with_disciplines(disciplines)
-            .with_said_work(said.work.clone()),
+            .with_said_work(said.work.clone())
+            .with_said_deadline(said),
         Err(error) => {
             let _ = record_before_start_failure(writer, &authored, Some(&bound), "selection-or-summon", &error);
             return Err(error);

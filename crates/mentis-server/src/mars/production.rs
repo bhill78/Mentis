@@ -108,6 +108,8 @@ pub struct PreparedDispatch {
     node_denies: bool,
     /// The caller's words for the task, which a held start keeps for its release.
     said_work: Option<String>,
+    /// The caller's `deadline_s`, as sent, which a held start keeps for its release.
+    said_deadline: Option<Py>,
 }
 
 /// Everything the production caller may open and perform. Its prompt has the concrete permission
@@ -125,6 +127,7 @@ pub struct PreparedLifecycle {
     /// The server's Window, whose render engine checks the reply the run's end writes.
     window: Option<std::sync::Arc<mentis_ops::window::Window>>,
     said_work: Option<String>,
+    said_deadline: Option<Py>,
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -171,7 +174,12 @@ impl PreparedLifecycle {
                 })
             }
             super::drain::Admission::Held { drain, expired } => {
-                let record = hold_record(&self.start.record, &drain, self.said_work.as_deref())?;
+                let record = hold_record(
+                    &self.start.record,
+                    &drain,
+                    self.said_work.as_deref(),
+                    self.said_deadline.as_ref(),
+                )?;
                 let DurableStart {
                     writer,
                     check,
@@ -344,6 +352,7 @@ fn hold_record(
     start: &ActRecord,
     drain: &super::drain::DrainSnapshot,
     said_work: Option<&str>,
+    said_deadline: Option<&Py>,
 ) -> Result<ActRecord, String> {
     let request = start
         .caused_by
@@ -379,15 +388,16 @@ fn hold_record(
                     ("phase", Py::str(phase)),
                 ]),
             ),
-            ("dispatch", held_dispatch(start, said_work)),
+            ("dispatch", held_dispatch(start, said_work, said_deadline)),
         ])),
         ..ActRecord::default()
     })
 }
 
 /// The dispatch a held start would have made, as its release makes it: with why it says it
-/// starts, and the caller's words where it was given any (`_held_dispatch` keeps both).
-fn held_dispatch(start: &ActRecord, said_work: Option<&str>) -> Py {
+/// starts, and the caller's words where it was given any (`_held_dispatch` keeps both), with the
+/// caller's `deadline_s` as it was said (`_held_dispatch` keeps every JSON keyword).
+fn held_dispatch(start: &ActRecord, said_work: Option<&str>, said_deadline: Option<&Py>) -> Py {
     let detail = start.detail.as_ref();
     let resumed_from = detail
         .and_then(|detail| detail.get("dispatch_admission"))
@@ -413,6 +423,9 @@ fn held_dispatch(start: &ActRecord, said_work: Option<&str>) -> Py {
     ]);
     if let Some(work) = said_work {
         held.set("work", Py::str(work));
+    }
+    if let Some(deadline) = said_deadline {
+        held.set("deadline_s", deadline.clone());
     }
     held
 }
@@ -488,6 +501,18 @@ impl PreparedDispatch {
     /// The caller's words for the task, kept on a held start for its release.
     pub fn with_said_work(mut self, work: Option<String>) -> Self {
         self.said_work = work;
+        self
+    }
+
+    /// The caller's `deadline_s`: the session's `mars/limits.hard_s` where it sets one
+    /// (`agents_perform`), and kept as said on a held start for its release.
+    pub fn with_said_deadline(mut self, said: &super::handoff::CallerSaid) -> Self {
+        if let Some(hard_s) = said.hard_s() {
+            self.run
+                .meta
+                .insert("mars/limits".into(), serde_json::json!({"hard_s": hard_s}));
+        }
+        self.said_deadline = said.deadline_s.clone();
         self
     }
 
@@ -704,6 +729,7 @@ impl PreparedDispatch {
         };
         Ok(PreparedLifecycle {
             said_work: self.said_work,
+            said_deadline: self.said_deadline,
             run: self.run,
             start,
             prompt,
@@ -1003,6 +1029,7 @@ pub fn compose_decided(
         == Some(true);
     Ok(PreparedDispatch {
         said_work: None,
+        said_deadline: None,
         node_denies,
         tooling,
         start,
@@ -1314,7 +1341,7 @@ mod tests {
             held_starts: 1,
             children_admitted: 0,
         };
-        let hold = hold_record(&prepared.start, &drain, Some("the words")).unwrap();
+        let hold = hold_record(&prepared.start, &drain, Some("the words"), None).unwrap();
         assert_eq!(hold.act, super::super::holds::HELD);
         assert_eq!(hold.caused_by, prepared.start.caused_by);
         let dispatch = hold.detail.unwrap().get("dispatch").cloned().unwrap();
@@ -1327,5 +1354,59 @@ mod tests {
             !dispatch.dumps().contains("capability"),
             "an inert durable hold never stores its dropped door secret"
         );
+        assert!(dispatch.get("deadline_s").is_none(), "no deadline was said");
+    }
+
+    /// `dispatch[].deadline_s` reaches MARS as `mars/limits.hard_s` (`agents_perform`), only
+    /// where a positive number was said, and a held start keeps it as said for its release.
+    #[test]
+    fn a_said_deadline_is_the_sessions_hard_limit_and_a_hold_keeps_it() {
+        let grants = NativeGrants::default();
+        let said = |deadline: Option<Py>| super::super::handoff::CallerSaid {
+            deadline_s: deadline,
+            ..Default::default()
+        };
+        let prepared = compose(&[offer()], &grants, request(std::env::temp_dir()))
+            .unwrap()
+            .with_said_deadline(&said(Some(Py::int(120))));
+        assert_eq!(prepared.run.meta["mars/limits"], json!({"hard_s": 120.0}));
+        assert_eq!(prepared.said_deadline, Some(Py::int(120)));
+        let drain = super::super::drain::DrainSnapshot {
+            id: "drain-native".into(),
+            since: 1_796_300_300.0,
+            by: "ent-owner".into(),
+            reason: "deployment".into(),
+            phase: super::super::drain::Phase::Draining,
+            expires_at: 1_796_300_900.0,
+            lasts: Duration::from_secs(600),
+            extended: 0,
+            held_starts: 1,
+            children_admitted: 0,
+        };
+        let hold =
+            hold_record(&prepared.start, &drain, None, prepared.said_deadline.as_ref()).unwrap();
+        let dispatch = hold.detail.unwrap().get("dispatch").cloned().unwrap();
+        assert_eq!(dispatch.get("deadline_s"), Some(&Py::int(120)));
+
+        for (deadline, hard_s) in [
+            (None, None),
+            (Some(Py::None), None),
+            (Some(Py::int(0)), None),
+            (Some(Py::int(-5)), None),
+            (Some(Py::str("120")), None),
+            (Some(Py::Bool(false)), None),
+            (Some(Py::Bool(true)), Some(json!({"hard_s": 1.0}))),
+            (Some(Py::Float(2.5)), Some(json!({"hard_s": 2.5}))),
+            (Some(Py::Float(f64::INFINITY)), None),
+        ] {
+            let prepared = compose(&[offer()], &grants, request(std::env::temp_dir()))
+                .unwrap()
+                .with_said_deadline(&said(deadline.clone()));
+            assert_eq!(
+                prepared.run.meta.get("mars/limits").cloned(),
+                hard_s,
+                "deadline_s {deadline:?}"
+            );
+        }
     }
 }
