@@ -302,6 +302,37 @@ pub fn append_declaration_stamped(
     options: Option<&Map<String, Json>>,
     stamp: Stamp<'_>,
 ) -> Result<(String, String), WriteError> {
+    append_declaration_detail(
+        tx,
+        now,
+        actor,
+        written_by,
+        collection,
+        name,
+        connector,
+        include,
+        exclude,
+        options.map(|options| json_py(&Json::Object(options.clone()))),
+        stamp,
+    )
+}
+
+/// [`append_declaration_stamped`] with the connector's options as Python's own dict, in the
+/// order its `checked_options` made them (a Git scope is `{ref, commits}`).
+#[allow(clippy::too_many_arguments)]
+pub fn append_declaration_detail(
+    tx: &mut Txn<'_>,
+    now: f64,
+    actor: &str,
+    written_by: Option<&str>,
+    collection: &str,
+    name: &str,
+    connector: &str,
+    include: &[String],
+    exclude: &[String],
+    options: Option<Py>,
+    stamp: Stamp<'_>,
+) -> Result<(String, String), WriteError> {
     let id = format!(
         "opr-{}",
         crate::mars::links::random_hex(6)
@@ -321,7 +352,7 @@ pub fn append_declaration_stamped(
         ),
     ];
     if let Some(options) = options {
-        fields.push(("options".into(), json_py(&Json::Object(options.clone()))));
+        fields.push(("options".into(), options));
     }
     fields.extend([
         ("declared_by".into(), Py::str(actor)),

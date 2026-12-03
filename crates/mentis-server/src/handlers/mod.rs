@@ -150,6 +150,7 @@ pub const ROUTES: &[Route] = &[
     source::CANCEL,
     source::BIND,
     source::UNBIND,
+    source::DECLARE,
     source::OBJECTS,
     source::HISTORY,
     source::LINKS,

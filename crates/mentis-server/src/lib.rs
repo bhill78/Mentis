@@ -68,6 +68,7 @@ pub mod conversation_interactions;
 pub mod source_acquisition;
 pub mod source_bindings;
 pub mod source_capability;
+pub mod source_declare;
 pub mod source_extraction;
 pub mod source_filesystem;
 pub mod fillable;
@@ -202,6 +203,7 @@ pub const HANDLERS: &[&str] = &[
     "source-run-cancel",
     "source-bind",
     "source-unbind",
+    "source-declare",
     "source-objects",
     "source-history",
     "source-links",

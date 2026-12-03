@@ -62,6 +62,12 @@ pub const UNBIND: Route = Route {
     answer: not_a_get,
 };
 
+pub const DECLARE: Route = Route {
+    name: "source-declare",
+    door: Door::Api,
+    answer: not_a_get,
+};
+
 fn not_a_get(_context: &Context, _ask: &Ask) -> Reply {
     Reply::NotOwned
 }

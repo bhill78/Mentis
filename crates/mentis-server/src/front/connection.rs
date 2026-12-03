@@ -692,6 +692,7 @@ async fn request(
                 | "source-run-cancel"
                 | "source-bind"
                 | "source-unbind"
+                | "source-declare"
         )
         && let Some(route) = handlers::find(handler)
     {
@@ -717,6 +718,7 @@ async fn request(
                     | "source-run-cancel"
                     | "source-bind"
                     | "source-unbind"
+                    | "source-declare"
             )
         {
             if !shared.owner_write.admits_write(&head) {

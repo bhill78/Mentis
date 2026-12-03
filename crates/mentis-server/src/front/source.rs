@@ -88,6 +88,8 @@ enum Asked {
         plan: String,
         actor: String,
     },
+    /// `POST /api/sources/declare`, its body as sent (`crate::source_declare`).
+    Declare(Json),
     Unsupported(Option<String>),
 }
 
@@ -455,6 +457,9 @@ fn asked(path: &str, body: &[u8]) -> Asked {
         .and_then(Json::as_str)
         .filter(|value| !value.is_empty())
         .map(str::to_owned);
+    if path == "/api/sources/declare" {
+        return Asked::Declare(Json::Object(fields));
+    }
     if path == "/api/sources/bind"
         && only(&fields, &["collection", "root", "remote"])
         && fields.get("remote").is_none_or(Json::is_null)
@@ -1020,7 +1025,16 @@ pub async fn post(
     }
     let asked = asked(path, &buffer[..length]);
     let corpus = shared.context.record.corpus_id().to_owned();
+    let mut declared = None;
     match &asked {
+        Asked::Declare(body) => {
+            let checked =
+                crate::source_declare::check(body, &|who| actor_exists(shared, who));
+            if let crate::source_declare::Checked::Forward(_) = checked {
+                return Ended::NotOwned;
+            }
+            declared = Some(checked);
+        }
         Asked::Bind { collection, .. } => {
             if !collection_connector(shared, collection)
                 .as_deref()
@@ -1143,6 +1157,14 @@ pub async fn post(
             Some(writer) => Some(writer),
             None => return Ended::NotOwned,
         },
+        Asked::Declare(_)
+            if matches!(declared, Some(crate::source_declare::Checked::Declare(_))) =>
+        {
+            match shared.writer() {
+                Some(writer) => Some(writer),
+                None => return Ended::NotOwned,
+            }
+        }
         _ => None,
     };
     buffer.drain(..length);
@@ -1540,8 +1562,89 @@ pub async fn post(
                 Err(detail) => Ended::Answered(refusal(&detail, client_closes)),
             }
         }
+        Asked::Declare(_) => {
+            let declaration = match declared {
+                Some(crate::source_declare::Checked::Declare(declaration)) => declaration,
+                Some(crate::source_declare::Checked::Said(said)) => {
+                    return Ended::Answered(answers::send_json(
+                        200,
+                        &said.dumps(),
+                        false,
+                        client_closes,
+                    ));
+                }
+                _ => return Ended::NotOwned,
+            };
+            let writer = writer.expect("a declaration acquired its writer before taking the body");
+            let declared = tokio::task::spawn_blocking(move || declare(writer, declaration)).await;
+            match declared {
+                Ok(Ok(said)) => Ended::Answered(answers::send_json(
+                    200,
+                    &said.dumps(),
+                    false,
+                    client_closes,
+                )),
+                Ok(Err(detail)) => Ended::Answered(refusal(&detail, client_closes)),
+                Err(_) => Ended::Answered(refusal(
+                    "the declaration stopped before it was recorded",
+                    client_closes,
+                )),
+            }
+        }
         Asked::Unsupported(_) => Ended::NotOwned,
     }
+}
+
+/// A checked declaration written: a public-web connector's options checked by its capability host
+/// first (its unavailability said, never a failure), then the act in one writer transaction.
+fn declare(
+    writer: mentis_record::write::Writer,
+    mut declaration: crate::source_declare::Declaration,
+) -> Result<mentis_record::pyjson::Py, String> {
+    if let Some(given) = declaration.host.take() {
+        let options = crate::source_service::declared_options(
+            &declaration.connector,
+            &declaration.include,
+            &declaration.exclude,
+            given.as_ref(),
+        )
+        .map_err(|why| why.words(&declaration.connector))?;
+        declaration.options = Some(
+            mentis_record::pyjson::loads(&Json::Object(options).to_string())
+                .ok_or("the checked options are not JSON")?,
+        );
+    }
+    let at = now();
+    let collection = format!(
+        "col-{}",
+        crate::mars::links::random_hex(6).map_err(|error| error.to_string())?
+    );
+    const WRITTEN_BY: &str = "unattributed-local-request";
+    let written = declaration.clone();
+    let (collection, act) = writer
+        .run(move |tx| {
+            crate::source_records::append_declaration_detail(
+                tx,
+                at,
+                &written.actor,
+                Some(WRITTEN_BY),
+                &collection,
+                &written.name,
+                &written.connector,
+                &written.include,
+                &written.exclude,
+                written.options.clone(),
+                &crate::source_records::unstamped,
+            )
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(crate::source_declare::answer(
+        &declaration,
+        &collection,
+        &act,
+        at,
+        Some(WRITTEN_BY),
+    ))
 }
 
 #[cfg(test)]

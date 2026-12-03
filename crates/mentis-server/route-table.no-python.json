@@ -70,6 +70,7 @@
     {"id": "source-run-cancel", "method": "POST", "path": "/api/sources/{}/run/cancel", "owner": "rust"},
     {"id": "source-bind", "method": "POST", "path": "/api/sources/bind", "owner": "rust"},
     {"id": "source-unbind", "method": "POST", "path": "/api/sources/unbind", "owner": "rust"},
+    {"id": "source-declare", "method": "POST", "path": "/api/sources/declare", "owner": "rust"},
     {"id": "source-objects", "method": "GET", "path": "/api/sources/{}/objects", "owner": "rust"},
     {"id": "source-history", "method": "GET", "path": "/api/sources/{}/history", "owner": "rust"},
     {"id": "source-links", "method": "GET", "path": "/api/sources/{}/links", "owner": "rust"},
