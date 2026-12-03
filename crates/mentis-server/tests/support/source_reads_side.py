@@ -805,7 +805,11 @@ def owner_wire(brain):
                   enc({"q": "needle", "collection": "Ä words"}),
                   enc({"q": "needle", "collection": "nope"}), enc({"q": "café"}),
                   enc({"q": "needle", "limit": "x"}), enc({"q": "", "offset": "y"}),
-                  enc({"q": "needle", "continuation": "srch1.junk"})]:
+                  enc({"q": "needle", "continuation": "srch1.junk"}),
+                  enc({"q": "needle", "continuation": "srch1.A"}),
+                  enc({"q": "needle", "continuation": "srch1.e30"}),
+                  enc({"q": "needle", "continuation": "srch1.WzFd"}),
+                  enc({"q": "needle", "continuation": "elsewhere"})]:
         ask("search", "/api/sources/search", query)
     first = ask("search", "/api/sources/search", enc({"q": "e"}))
     token = (first.get("next") or {}).get("continuation") if isinstance(first.get("next"), dict) else None
