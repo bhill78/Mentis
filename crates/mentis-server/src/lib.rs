@@ -13,6 +13,7 @@ pub mod capability_host;
 mod contribute;
 mod decisions;
 mod fills;
+pub mod conversation_erasure;
 pub mod fluid_commands;
 pub mod front;
 pub mod git_read;

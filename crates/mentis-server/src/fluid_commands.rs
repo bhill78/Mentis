@@ -121,7 +121,7 @@ pub enum Decision {
     Forward(&'static str),
 }
 
-fn py_strip(s: &str) -> &str {
+pub(crate) fn py_strip(s: &str) -> &str {
     s.trim_matches(is_py_space)
 }
 
@@ -207,7 +207,7 @@ fn the_post(rec: &mut Rec<'_, '_>, tid: &str) -> R<Option<Row>> {
 }
 
 /// `mentis.web._attributed(body, key, corpus=corpus)`.
-fn attributed(rec: &mut Rec<'_, '_>, body: &Json, key: &str) -> R<Result<String, Py>> {
+pub(crate) fn attributed(rec: &mut Rec<'_, '_>, body: &Json, key: &str) -> R<Result<String, Py>> {
     let raw = body.get(key);
     if let Some(Json::String(s)) = raw {
         let trimmed = py_strip(s);
