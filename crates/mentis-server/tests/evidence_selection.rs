@@ -105,6 +105,13 @@ fn evidence_pages_and_comparable_work_read_as_python_reads_them() {
         assert_eq!(&got, want.as_str().unwrap(), "report {query:?}");
     }
 
+    // D4 natively: an independent review's block is the latest attempt's substantive failure.
+    let blocked = said["blocked"].as_str().unwrap();
+    let failed = evidence::substantive_failure(scope.as_mut(), blocked)
+        .unwrap()
+        .expect("a review block is a substantive failure");
+    assert_eq!(failed.started.as_deref(), said["blocked_failure"].as_str());
+
     // What a dispatch of `mine` reads of comparable recorded work.
     let mine = said["mine"].as_str().unwrap();
     let profile = evidence::work_profile(scope.as_mut(), mine)
@@ -119,7 +126,11 @@ fn evidence_pages_and_comparable_work_read_as_python_reads_them() {
         .map(tally_of)
         .collect();
     assert_eq!(tallies, want);
-    assert_eq!(tallies.len(), 2, "claude m-a and codex m-b; the rest is not comparable");
+    assert_eq!(
+        tallies.len(),
+        3,
+        "claude m-a, codex m-b and kimi m-c; the rest is not comparable"
+    );
 
     // `prefer`, over generated cases: the same places kept, the same words.
     let cases = said["cases"].as_array().unwrap();

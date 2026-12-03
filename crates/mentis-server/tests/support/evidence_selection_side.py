@@ -51,11 +51,11 @@ def seed(root):
                 detail["cost"] = {"amount": cost, "currency": "USD"}
             cv.record_act(actor=builder, act="result-returned", caused_by=begun,
                           execution=handle, detail=detail)
-        if verdict == "pass":
+        if verdict in ("pass", "block"):
             rv = cv.record_act(actor=owner, act="expectation-recorded",
                                detail={"repository": {"review_of": exp}})
             cv.record_act(actor=reviewer, act="review-verdict", caused_by=rv, about=[rv],
-                          detail={"verdict": "pass"})
+                          detail={"verdict": verdict})
         elif verdict in ("accepted", "rejected"):
             cv.record_act(actor=owner, act=E.RESULT_VERDICT, caused_by=exp, about=[exp],
                           detail={"verdict": verdict, "why": "inspected", "result": None})
@@ -71,6 +71,7 @@ def seed(root):
     attempt(persona="ent-persona00002", verdict="rejected")
     attempt(requires=["build_ui"], verdict="rejected")
     attempt(exploratory=True, verdict="rejected")
+    blocked = attempt(runtime="kimi", model="m-c", verdict="block")
     mine = attempt()
 
     profile = E.work_profile(cv, mine)
@@ -111,7 +112,9 @@ def seed(root):
                            "currency": rng.choice(["USD", "USD", None]) if reported else None,
                            "evidence": []})
         cases.append({"places": places, "tallies": ts, "said": E.prefer(places, ts)})
-    print(json.dumps({"mine": mine, "profile": profile, "tallies": tallies,
+    print(json.dumps({"mine": mine, "blocked": blocked,
+                      "blocked_failure": E.substantive_failure(cv, blocked)["started"],
+                      "profile": profile, "tallies": tallies,
                       "reports": reports, "cases": cases}))
     corpus.close()
 
