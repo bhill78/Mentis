@@ -22,25 +22,9 @@
 import type { Id } from '../../api'
 import type { Use } from '../../composer/draft'
 
-export interface Row { entry: Id; kind: string; summary: string; governs?: boolean }
 export type WorkflowChoice = 'automatic' | 'explicit'
 
-/** The selector's two groups, in the order the register listed them. */
-export function grouped(rows: Row[], procedural: Set<string>): { workflows: Row[]; other: Row[] } {
-  return {
-    workflows: rows.filter((r) => procedural.has(r.kind)),
-    other: rows.filter((r) => !procedural.has(r.kind)),
-  }
-}
 
-/** The rows to show for what is typed: the register's own answer once it
- *  has answered for these words, else the rows held, narrowed to those whose
- *  words or Kind contain them (any case). */
-export function narrowed(rows: Row[], typed: string, answeredFor: string | null): Row[] {
-  if (answeredFor === typed) return rows
-  const q = typed.toLowerCase()
-  return q ? rows.filter((r) => r.summary.toLowerCase().includes(q) || r.kind.toLowerCase().includes(q)) : rows
-}
 
 /** The Workflow chosen for this work, if any (the last one remembered). */
 export function chosenWorkflow(use: Use | undefined): Id | null {
@@ -68,14 +52,6 @@ export function withWorkflow(
   }
 }
 
-/** Other material toggled on or off beside the Workflow, as Use… always did. */
-export function toggled(use: Use | undefined, r: { entry: Id; summary: string }): Use | undefined {
-  const governed = use?.governed ?? []
-  const on = governed.includes(r.entry)
-  const next = on ? governed.filter((g) => g !== r.entry) : [...governed, r.entry]
-  if (!next.length) return undefined
-  return { ...use, governed: next, said: { ...use?.said, [r.entry]: r.summary } }
-}
 
 /** Without one id (a chip's ×). */
 export function without(use: Use | undefined, id: Id): Use | undefined {
