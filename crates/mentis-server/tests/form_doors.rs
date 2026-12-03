@@ -322,6 +322,18 @@ fn managed_cases(seed: &Value) -> Vec<Case> {
             ..case(&path("sent"), r#"{"op":"sent-once"}"#)
         });
     }
+    // The other writes into the Conversation in Trash.
+    let trashed = seed["trashed"].as_str().unwrap();
+    for (verb, body) in [
+        ("answers", r#"{"field":"when","value":"now","op":"t1"}"#),
+        ("own-words", r#"{"text":"words","op":"t2"}"#),
+        ("ready", r#"{"op":"t3"}"#),
+    ] {
+        cases.push(case(
+            &format!("/fluid/api/response-sets/{trashed}/{verb}"),
+            body,
+        ));
+    }
     for body in [
         "{}",
         r#"{"op":"  "}"#,
