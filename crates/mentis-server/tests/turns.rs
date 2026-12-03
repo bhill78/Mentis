@@ -5384,9 +5384,8 @@ fn describe_artifact_helper_checks_held_missing_corrupt_and_fixed_statements() {
 #[test]
 fn outcome_refs_on_any_kind_match_python() {
     let run_pair = |label: &str, missing_rel: Option<&str>, build: &dyn Fn(&Value) -> Vec<Value>| {
-        let dir = fresh(label);
+        let dir = scratch(label);
         let base = dir.join("base");
-        std::fs::create_dir_all(&base).unwrap();
         let mut seed_args = vec!["seed-context", base.to_str().unwrap()];
         if let Some(rel) = missing_rel {
             seed_args.push(rel);

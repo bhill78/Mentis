@@ -1306,6 +1306,7 @@ def rules(root, claims_file):
 def seed_context(root, missing_rel=None):
     """A Brain for testing `outcome_refs` on any Kind, including inert references and
     optional missing ladder relation vocabulary (`in-context` or `outcome-of`)."""
+    from mentis.api import create_corpus
     from mentis.conversation import anchors, versions
     from mentis.spine import seed as _seed
 
@@ -1314,7 +1315,7 @@ def seed_context(root, missing_rel=None):
         saved = _seed.RELATIONS
         _seed.RELATIONS = [r for r in _seed.RELATIONS if r["relation"] != missing_rel]
     try:
-        corpus = open_corpus(root)
+        corpus = create_corpus(root)
     finally:
         if saved is not None:
             _seed.RELATIONS = saved
