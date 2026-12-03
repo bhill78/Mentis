@@ -655,7 +655,7 @@ fn job(
             &current_declared,
             asked.falsifier.as_ref(),
             None,
-        )
+        )?
     {
         return Ok(Err(Decision::Answered(refusal)));
     }
@@ -2425,7 +2425,7 @@ fn revise_job(
         &declared,
         body.get("falsifier"),
         Some(entry),
-    ) {
+    )? {
         refusal.set("act", Py::str("revise"));
         refusal.set(
             "predecessors",

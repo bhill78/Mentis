@@ -267,13 +267,13 @@ fn falsifier_refusal(rec: &mut Rec<'_, '_>, entry: &str, body: &Py) -> R<Option<
     let Some((version, declared)) = definition(rec, &kind)? else {
         return Ok(None);
     };
-    Ok(create_falsifier_refusal(
+    create_falsifier_refusal(
         &kind,
         version,
         &declared,
         body.get("falsifier"),
         Some(entry),
-    ))
+    )
 }
 
 /// The governance-owned falsifier rule for an act which creates and establishes material in one
@@ -284,21 +284,24 @@ pub(crate) fn create_falsifier_refusal(
     declared: &Py,
     given: Option<&Py>,
     entry: Option<&str>,
-) -> Option<Py> {
+) -> R<Option<Py>> {
     if declared.get("expects_falsifier") != Some(&Py::Bool(true)) {
-        return None;
+        return Ok(None);
     }
     let given = given.cloned().unwrap_or(Py::None);
     if given
         .as_str()
         .is_some_and(|s| !s.trim_matches(is_py_space).is_empty())
     {
-        return None;
+        return Ok(None);
     }
+    let Some(shown_kind) = mentis_record::pyjson::repr(kind) else {
+        return fwd("a Kind name whose repr Python words");
+    };
     let mut fields = vec![(
         "error",
         Py::str(format!(
-            "the current definition of {kind:?} declares that its material owes a check that could prove it wrong, so establishing it names one. Something that cannot be wrong is not the sort of thing establishing means anything about. Say it in `falsifier`."
+            "the current definition of {shown_kind} declares that its material owes a check that could prove it wrong, so establishing it names one. Something that cannot be wrong is not the sort of thing establishing means anything about. Say it in `falsifier`."
         )),
     )];
     if let Some(entry) = entry {
@@ -312,12 +315,12 @@ pub(crate) fn create_falsifier_refusal(
         ("expects_falsifier_from", Py::str("current-kind-definition")),
         ("expects_falsifier_kind_version", Py::int(version)),
     ]);
-    Some(Py::Dict(
+    Ok(Some(Py::Dict(
         fields
             .into_iter()
             .map(|(name, value)| (name.to_owned(), value))
             .collect(),
-    ))
+    )))
 }
 
 fn link(
