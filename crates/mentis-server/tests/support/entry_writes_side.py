@@ -16,9 +16,11 @@ def seed(root):
     cv = conversations(corpus)
     owner = cv.create_participant("@brian", about="the owner")
     home = cv.open_conversation("Work", attributed_to=owner)
+    turn = cv.say(home, owner, [{"type": "text", "text": "Original words."}])
     note = corpus.create_and_establish(
         kind="note", body={"text": "measured"}, attributed_to=owner)
-    print(json.dumps({"owner": owner, "home": home, "note": note}))
+    print(json.dumps({"owner": owner, "home": home, "note": note,
+                      "turn": turn}))
     corpus.close()
 
 

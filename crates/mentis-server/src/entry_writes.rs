@@ -33,6 +33,12 @@ pub struct Create {
 #[derive(Clone, Debug)]
 pub enum Asked {
     Create(Create),
+    Edit {
+        entry: String,
+        attributed_to: Py,
+        text: Option<Py>,
+        because: Option<Py>,
+    },
     Delete {
         entry: String,
         attributed_to: Py,
@@ -47,6 +53,18 @@ pub fn asked(path: &str, body: &Py) -> Option<Asked> {
     let Py::Dict(_) = body else {
         return None;
     };
+    if let Some(entry) = path
+        .strip_prefix("/api/entries/")
+        .and_then(|rest| rest.strip_suffix("/edit"))
+        .filter(|entry| !entry.is_empty() && !entry.contains('/'))
+    {
+        return Some(Asked::Edit {
+            entry: entry.to_owned(),
+            attributed_to: body.get("attributed_to").cloned().unwrap_or(Py::None),
+            text: body.get("text").cloned(),
+            because: body.get("because").cloned(),
+        });
+    }
     if let Some(entry) = path
         .strip_prefix("/api/entries/")
         .and_then(|rest| rest.strip_suffix("/delete"))
@@ -523,6 +541,62 @@ fn delete_job(
     }
 }
 
+fn edit_job(
+    tx: &mut Txn<'_>,
+    root: &std::path::Path,
+    entry: &str,
+    attributed_to: &Py,
+    text: Option<&Py>,
+    because: Option<&Py>,
+    now: f64,
+    new_id: &mut dyn FnMut(&str) -> String,
+) -> R<Result<Decision, Decision>> {
+    let rec = &mut Rec::new(tx, root);
+    let Some(row) = crate::versions::entry_row(rec, entry)? else {
+        return Ok(Err(Decision::Answered(dict([
+            ("error", Py::str("the record holds no such entry")),
+            ("entry", Py::str(entry)),
+        ]))));
+    };
+    let by = match attributed(rec, attributed_to)? {
+        Ok(by) => by,
+        Err(refusal) => return Ok(Err(Decision::Answered(refusal))),
+    };
+    if let Some(kind) = row.def_name.as_deref()
+        && let Some(mut refusal) = crate::versions::generic_write_refusal(kind)
+    {
+        refusal.set("entry", Py::str(entry));
+        refusal.set("act", Py::str("edit"));
+        return Ok(Err(Decision::Answered(refusal)));
+    }
+    // The existing shared writer currently owns the Turn form. Other Kinds stay outside this
+    // door until its generic version path (grounds, placement and gated proposals) is shared.
+    if row.def_name.as_deref() != Some("contribution") {
+        return fwd("a non-Turn edit until the shared generic version writer is complete");
+    }
+    let because = because
+        .and_then(Py::as_str)
+        .map(|said| said.trim_matches(is_py_space))
+        .filter(|said| !said.is_empty());
+    let mut world = crate::agent_post::World {
+        root,
+        now,
+        new_id,
+        offers: None,
+    };
+    match crate::versions::edit(
+        rec,
+        &mut world,
+        entry,
+        &by,
+        text.and_then(Py::as_str),
+        because,
+    )? {
+        Ok(answer) => Ok(Ok(Decision::Answered(answer))),
+        Err(refusal) => Ok(Err(Decision::Answered(refusal))),
+    }
+}
+
 pub fn run(
     writer: &Writer,
     asked: Asked,
@@ -536,6 +610,21 @@ pub fn run(
     let ran = writer.run(move |tx| {
         let result = match &asked {
             Asked::Create(create) => job(tx, &root, create, &window, now, &mut *new_id),
+            Asked::Edit {
+                entry,
+                attributed_to,
+                text,
+                because,
+            } => edit_job(
+                tx,
+                &root,
+                entry,
+                attributed_to,
+                text.as_ref(),
+                because.as_ref(),
+                now,
+                &mut *new_id,
+            ),
             Asked::Delete {
                 entry,
                 attributed_to,

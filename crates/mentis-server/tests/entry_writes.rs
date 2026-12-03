@@ -75,6 +75,7 @@ fn steps(ids: &Value) -> Vec<Value> {
     let owner = ids["owner"].as_str().unwrap();
     let note = ids["note"].as_str().unwrap();
     let home = ids["home"].as_str().unwrap();
+    let turn = ids["turn"].as_str().unwrap();
     let bodies = vec![
         json!({"kind":"rule","body":{"text":"Measure first."},"attributed_to":owner,
                "establish":false,"falsifier":"","links":[]}),
@@ -103,6 +104,12 @@ fn steps(ids: &Value) -> Vec<Value> {
     let first = "ent-7e9000000000";
     steps.extend([
         json!({
+            "path":format!("/api/entries/{turn}/edit"),
+            "body":{"attributed_to":owner,"text":"Revised words.","because":"clarified"},
+            "at":T0+19.0,
+            "ids":["ent-7e9edit000001","ent-7e9edit000002","opr-7e9edit000003"]
+        }),
+        json!({
             "path":format!("/api/entries/{first}/delete"),
             "body":{"attributed_to":owner,"because":"withdrawn after review"},
             "at":T0+20.0,
@@ -119,7 +126,7 @@ fn steps(ids: &Value) -> Vec<Value> {
 }
 
 #[test]
-fn candidate_creation_and_deletion_are_byte_and_row_equal_to_python() {
+fn candidate_creation_turn_edit_and_deletion_are_byte_and_row_equal_to_python() {
     let dir =
         Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("entry-writes-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
