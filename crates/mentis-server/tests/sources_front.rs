@@ -205,9 +205,14 @@ async fn a_brain_made_without_python_reads_a_folder_it_acquired() {
     assert_eq!(row["scope"]["revision"], Value::Null);
     assert_eq!(row["run"], Value::Null, "the acquisition ran under its draft: {row}");
     assert_eq!(row["extraction"]["sources_with_extractor"], 0, "{row}");
-    // One row, by id and by name, as the list says it.
+    // One row, by id, as the list says it. (By name is the oracle's: `_routes` decodes nothing,
+    // so a name that needs escaping in a path is refused there as it is here.)
     assert_eq!(&get(address, &format!("/api/sources/{col}")).await, row);
-    assert_eq!(&get(address, "/api/sources/Orchard%20notes").await, row);
+    let escaped = get(address, "/api/sources/Orchard%20notes").await;
+    assert_eq!(
+        escaped["error"],
+        "'Orchard%20notes' names 0 collections; give its id (col-...)"
+    );
     let unknown = get(address, "/api/sources/col-000000000000").await;
     assert_eq!(
         unknown,
