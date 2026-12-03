@@ -325,7 +325,7 @@ pub(super) async fn answer_control(
             }
             .commit()
             .map(|stopped| {
-                json!({
+                (json!({
                     "run": stopped.run,
                     "asked": stopped.asked,
                     "state": if stopped.asked { "stopping" } else { "not-held-here" },
