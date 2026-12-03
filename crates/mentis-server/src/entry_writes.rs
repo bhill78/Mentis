@@ -21,7 +21,7 @@ pub const FAMILY: &str = "entry_writes";
 pub const UNATTRIBUTED: &str = "unattributed-local-request";
 
 #[derive(Clone, Debug)]
-pub struct Asked {
+pub struct Create {
     kind: String,
     body: Py,
     attributed_to: Py,
@@ -30,29 +30,50 @@ pub struct Asked {
     report: Option<Py>,
 }
 
+#[derive(Clone, Debug)]
+pub enum Asked {
+    Create(Create),
+    Delete {
+        entry: String,
+        attributed_to: Py,
+        because: Option<Py>,
+    },
+}
+
 /// Parse only the independent proposal form for now. Leaving `establish` out can establish
 /// evidence Kinds, and `true` always establishes, so both wait for npgov's shared transaction
 /// helper. Extra top-level fields belong to the full route and are not silently ignored here.
 pub fn asked(path: &str, body: &Py) -> Option<Asked> {
-    if path != "/api/entries" {
-        return None;
-    }
     let Py::Dict(_) = body else {
         return None;
     };
+    if let Some(entry) = path
+        .strip_prefix("/api/entries/")
+        .and_then(|rest| rest.strip_suffix("/delete"))
+        .filter(|entry| !entry.is_empty() && !entry.contains('/'))
+    {
+        return Some(Asked::Delete {
+            entry: entry.to_owned(),
+            attributed_to: body.get("attributed_to").cloned().unwrap_or(Py::None),
+            because: body.get("because").cloned(),
+        });
+    }
+    if path != "/api/entries" {
+        return None;
+    }
     // The independent checkpoint is an explicitly non-standing write. Omission may establish
     // evidence Kinds, and `true` always establishes, so both wait for npgov's shared helper.
     if body.get("establish") != Some(&Py::Bool(false)) {
         return None;
     }
-    Some(Asked {
+    Some(Asked::Create(Create {
         kind: body.get("kind").and_then(Py::as_str)?.to_owned(),
         body: body.get("body")?.clone(),
         attributed_to: body.get("attributed_to").cloned().unwrap_or(Py::None),
         basis: body.get("basis").cloned(),
         links: body.get("links").cloned(),
         report: body.get("report").cloned(),
-    })
+    }))
 }
 
 #[derive(Clone, Debug)]
@@ -315,7 +336,7 @@ fn attributed(rec: &mut Rec<'_, '_>, given: &Py) -> R<Result<String, Py>> {
 fn job(
     tx: &mut Txn<'_>,
     root: &std::path::Path,
-    asked: &Asked,
+    asked: &Create,
     window: &Window,
     now: f64,
     new_id: &mut dyn FnMut(&str) -> String,
@@ -465,6 +486,42 @@ fn job(
     Ok(Ok(Decision::Answered(answer)))
 }
 
+fn delete_job(
+    tx: &mut Txn<'_>,
+    root: &std::path::Path,
+    entry: &str,
+    attributed_to: &Py,
+    because: Option<&Py>,
+    now: f64,
+    new_id: &mut dyn FnMut(&str) -> String,
+) -> R<Result<Decision, Decision>> {
+    let rec = &mut Rec::new(tx, root);
+    if crate::versions::entry_row(rec, entry)?.is_none() {
+        return Ok(Err(Decision::Answered(dict([
+            ("error", Py::str("the record holds no such entry")),
+            ("entry", Py::str(entry)),
+        ]))));
+    }
+    let by = match attributed(rec, attributed_to)? {
+        Ok(by) => by,
+        Err(refusal) => return Ok(Err(Decision::Answered(refusal))),
+    };
+    let because = because
+        .and_then(Py::as_str)
+        .map(|said| said.trim_matches(is_py_space))
+        .filter(|said| !said.is_empty());
+    let mut world = crate::agent_post::World {
+        root,
+        now,
+        new_id,
+        offers: None,
+    };
+    match crate::versions::delete(rec, &mut world, entry, &by, because)? {
+        Ok(answer) => Ok(Ok(Decision::Answered(answer))),
+        Err(refusal) => Ok(Err(Decision::Answered(refusal))),
+    }
+}
+
 pub fn run(
     writer: &Writer,
     asked: Asked,
@@ -476,7 +533,23 @@ pub fn run(
     let rolled_back: Arc<Mutex<Option<Decision>>> = Arc::default();
     let said = rolled_back.clone();
     let ran = writer.run(move |tx| {
-        let undone = match job(tx, &root, &asked, &window, now, &mut *new_id) {
+        let result = match &asked {
+            Asked::Create(create) => job(tx, &root, create, &window, now, &mut *new_id),
+            Asked::Delete {
+                entry,
+                attributed_to,
+                because,
+            } => delete_job(
+                tx,
+                &root,
+                entry,
+                attributed_to,
+                because.as_ref(),
+                now,
+                &mut *new_id,
+            ),
+        };
+        let undone = match result {
             Ok(Ok(done)) => return Ok(done),
             Ok(Err(refused)) => refused,
             Err(Stop::Forward(why)) => Decision::Forward(why),

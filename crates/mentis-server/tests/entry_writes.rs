@@ -90,7 +90,7 @@ fn steps(ids: &Value) -> Vec<Value> {
         json!({"kind":"response-set","body":{},"attributed_to":owner,
                "establish":false,"links":[]}),
     ];
-    bodies
+    let mut steps = bodies
         .into_iter()
         .enumerate()
         .map(|(n, body)| {
@@ -99,11 +99,27 @@ fn steps(ids: &Value) -> Vec<Value> {
                 "ids":(0..8).map(|i| format!("ent-7e9{n:04}{i:05}")).collect::<Vec<_>>()
             })
         })
-        .collect()
+        .collect::<Vec<_>>();
+    let first = "ent-7e9000000000";
+    steps.extend([
+        json!({
+            "path":format!("/api/entries/{first}/delete"),
+            "body":{"attributed_to":owner,"because":"withdrawn after review"},
+            "at":T0+20.0,
+            "ids":["ent-7e9delete00001","ent-7e9delete00002","opr-7e9delete00003"]
+        }),
+        json!({
+            "path":format!("/api/entries/{first}/delete"),
+            "body":{"attributed_to":owner,"because":"again"},
+            "at":T0+21.0,
+            "ids":["ent-7e9unused00001"]
+        }),
+    ]);
+    steps
 }
 
 #[test]
-fn candidate_entry_creation_is_byte_and_row_equal_to_python() {
+fn candidate_creation_and_deletion_are_byte_and_row_equal_to_python() {
     let dir =
         Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("entry-writes-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -132,7 +148,7 @@ fn candidate_entry_creation_is_byte_and_row_equal_to_python() {
     let window = Arc::new(mentis_ops::window::Window::new(&ours, &dir.join("dist")));
     for (step, expected) in script.iter().zip(expected) {
         let body = pyjson::loads(&step["body"].to_string()).unwrap();
-        let asked = entry_writes::asked("/api/entries", &body).unwrap();
+        let asked = entry_writes::asked(step["path"].as_str().unwrap(), &body).unwrap();
         let mut ids = step["ids"]
             .as_array()
             .unwrap()

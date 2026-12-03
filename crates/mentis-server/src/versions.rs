@@ -24,6 +24,21 @@ const PARTICIPANT: &str = "participant";
 const REACTS_TO: &str = "reacts-to";
 const ESTABLISHES: &str = "establishes";
 
+const NOT_DELETABLE_HERE: [&str; 12] = [
+    CONVERSATION,
+    PARTICIPANT,
+    TOPIC,
+    DELETION,
+    ANCHOR,
+    "response-set",
+    "answer",
+    "marked-ready",
+    "own-words",
+    "interpretation",
+    "interpretation-reply",
+    "timer-mark",
+];
+
 /// Kinds whose entries only their form operation may write. This is
 /// `conversation.versions.generic_write_refusal`, shared by generic doors.
 const GENERIC_WRITE_CLOSED: [&str; 7] = [
@@ -775,6 +790,34 @@ pub(crate) fn delete(
         ])));
     };
     let kind = root.def_name.clone().unwrap_or_default();
+    if !root.is_node() {
+        return Ok(Err(dict([
+            (
+                "error",
+                Py::str(
+                    "only an entry of a Kind can be deleted; a definition, an admission or a link is not one. Held artifact bytes have their own door, purge.",
+                ),
+            ),
+            ("entry", Py::str(eid)),
+        ])));
+    }
+    if NOT_DELETABLE_HERE.contains(&kind.as_str()) {
+        let tail = if kind == DELETION {
+            "a deletion record is itself the record of an act"
+        } else if kind == ANCHOR {
+            "an anchor is a place other things point at, and asserts nothing to take back"
+        } else {
+            "what should become of everything filed under or taking part in it is undecided"
+        };
+        return Ok(Err(dict([
+            (
+                "error",
+                Py::str(format!("deleting a {kind} is not offered: {tail}")),
+            ),
+            ("entry", Py::str(eid)),
+            ("kind", Py::str(&kind)),
+        ])));
+    }
     let is_reaction_occurrence =
         root.is_kind(REACTION) && !links_from(rec, eid, REACTS_TO)?.is_empty();
     let own = if is_reaction_occurrence {
