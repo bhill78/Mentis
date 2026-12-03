@@ -119,6 +119,39 @@ fn response_set(context: &Context, ask: &Ask) -> Reply {
     }
 }
 
+pub(super) fn response_accounting(context: &Context, ask: &Ask) -> Reply {
+    let Some(sid) = ask
+        .path
+        .strip_prefix("/fluid/api/response-sets/")
+        .and_then(|rest| rest.strip_suffix("/accounting"))
+    else {
+        return Reply::NotOwned;
+    };
+    if sid.is_empty() || sid.contains('/') {
+        return Reply::NotOwned;
+    }
+    let bundle = match context.window.bundle() {
+        Ok(bundle) => bundle,
+        Err(error) => return failed(error),
+    };
+    let bundle_path = context.window.bundle_text();
+    let mut scope = match context.record.read_scope(ReadClass::Foreground) {
+        Ok(scope) => scope,
+        Err(error) => return failed(error.into()),
+    };
+    match fill::accounting(
+        scope.as_mut(),
+        checker(context, &bundle, &bundle_path),
+        sid,
+    ) {
+        Ok(mut accounting) => {
+            accounting.set("cursor", change_cursor(scope.position()));
+            answer(&accounting)
+        }
+        Err(stop) => stopped(stop, sid),
+    }
+}
+
 fn awaited(scope: &mut dyn ReadScope, post: &str) -> Result<Vec<String>, OpError> {
     let mut sets = Vec::new();
     scope.query(EXPECTATIONS, &[Param::Text(post)], &mut |row| {

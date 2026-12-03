@@ -310,6 +310,7 @@ async fn a_fresh_no_python_brain_can_fill_and_finish_an_agents_form() {
             seed["post"].as_str().unwrap()
         ),
         format!("/fluid/api/response-sets/{main}"),
+        format!("/fluid/api/response-sets/{main}/accounting"),
     ];
     let paths_file = dir.join("read-paths.json");
     std::fs::write(&paths_file, serde_json::to_vec(&paths).unwrap()).unwrap();
