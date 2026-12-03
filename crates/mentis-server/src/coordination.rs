@@ -23,7 +23,6 @@ use crate::turns::{World, act_at, admitted, who};
 
 /// The act that records who coordinates a Work.
 pub const ASSIGNED: &str = "coordination-assigned";
-const EXPECTATION: &str = "expectation-recorded";
 const MET: &str = "expectation-met";
 const BECAUSE_MOST: usize = 2000;
 
