@@ -21,7 +21,7 @@ use crate::{OpError, ReadOp, ReadRequest, act_columns, python};
 
 use super::reader::{Reader, not_owned, text_of};
 
-const TURNS: &str = "SELECT DISTINCT e.id, json_extract(e.body,'$.addressed_to'), e.recorded_at, e.seq \
+const TURNS: &str = "SELECT DISTINCT e.id, json_extract(e.body,'$.addressed_to'), e.body, e.recorded_at, e.seq \
      FROM entry l JOIN entry e ON e.id = l.link_from \
      WHERE l.link_relation = 'in-conversation' AND l.link_to = ?1 AND e.family = 'entry' \
        AND e.def_name = 'contribution' AND e.link_relation IS NULL \
@@ -48,6 +48,21 @@ const ON_TURN: &str = concat!(
 );
 
 pub const STATEMENTS: &[&str] = &[TURNS, TOUCHED, REPLIED, ACTS, CAUSED, ON_TURN];
+
+fn turn_and_addressees(
+    row: &dyn mentis_record::Row,
+) -> Result<(String, Option<String>), mentis_record::RecordError> {
+    let id = text(row, 0)?.unwrap_or_default();
+    let raw = text(row, 2)?;
+    let addressed = match raw.as_deref() {
+        Some(raw) if raw.starts_with("{\"erased\":\"") => loads(raw)
+            .map(|body| crate::erased_shape(Some("contribution"), raw, body))
+            .and_then(|body| body.get("addressed_to").cloned())
+            .map(|addressed| addressed.dumps()),
+        _ => text(row, 1)?,
+    };
+    Ok((id, addressed))
+}
 
 /// `ORIENTATION_LINE`.
 const LINE: usize = 120;
@@ -530,7 +545,7 @@ pub(crate) fn orientation_with(
     let mut turns: Vec<(String, Option<String>)> = Vec::new();
     r.scope
         .query(TURNS, &[Param::Text(conversation)], &mut |row| {
-            turns.push((text(row, 0)?.unwrap_or_default(), text(row, 1)?));
+            turns.push(turn_and_addressees(row)?);
             Ok(Flow::Continue)
         })?;
     let ids: Vec<&str> = turns.iter().map(|(id, _)| id.as_str()).collect();
@@ -965,7 +980,7 @@ pub(crate) fn structured(
     let mut turns: Vec<(String, Option<String>)> = Vec::new();
     r.scope
         .query(TURNS, &[Param::Text(conversation)], &mut |row| {
-            turns.push((text(row, 0)?.unwrap_or_default(), text(row, 1)?));
+            turns.push(turn_and_addressees(row)?);
             Ok(Flow::Continue)
         })?;
     let list = mentis_rules::id_list(turns.iter().map(|(id, _)| id.as_str()));

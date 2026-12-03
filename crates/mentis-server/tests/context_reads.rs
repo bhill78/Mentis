@@ -76,6 +76,37 @@ fn ask_context(ctx: &Context, query: &str) -> Reply {
     )
 }
 
+fn direct_context(ctx: &Context, conversation: &str) -> String {
+    let live = ctx.snapshots.for_read();
+    format!(
+        "{:?}",
+        mentis_ops::run(
+            &ContextPreview,
+            &*ctx.record,
+            ReadClass::Foreground,
+            &ReadRequest {
+                args: ContextPreviewArgs {
+                    conversation: Some(conversation.to_owned()),
+                    participant: None,
+                    persona: None,
+                    topic: None,
+                    behavioural: Vec::new(),
+                    material: Vec::new(),
+                    request: String::new(),
+                    work: None,
+                    recent: None,
+                    corpus_id: ctx.record.corpus_id().to_owned(),
+                    brain_root: ctx.brain.clone(),
+                    overlay: live.overlay.clone(),
+                },
+                cursor: None,
+                limit: None,
+                deadline: Instant::now() + Duration::from_secs(20),
+            },
+        )
+    )
+}
+
 #[test]
 fn context_preview_matches_python_byte_for_byte() {
     assert!(ContextPreview::READS_ERASED);
@@ -163,7 +194,10 @@ fn context_preview_matches_python_byte_for_byte() {
                     "erased content leaked in /api/context?{query}"
                 );
             }
-            other => panic!("/api/context?{query}: unexpected {other:?}"),
+            other => panic!(
+                "/api/context?{query}: unexpected {other:?}; direct op: {}",
+                direct_context(&ctx, query.strip_prefix("conversation=").unwrap_or(""))
+            ),
         }
     }
 }
