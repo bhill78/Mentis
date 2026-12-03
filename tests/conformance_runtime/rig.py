@@ -847,6 +847,67 @@ class Rig:
         return " ".join(p.get("text") or "" for p in ((entry.get("body") or {}).get("parts") or ()))
 
 
+class OracleRig(Rig):
+    """The PYTHON ORACLE's rig, for tests that call `mentis.web.dispatch` themselves: a Python
+    server and a writable Brain in this process, with `ScriptedExecution`. It proves nothing
+    about native production dispatch (`Rig` does), and its HTTP door cannot start work:
+    Python dispatch is retired there."""
+
+    def __init__(self, runtime: str, *, root: Path, profile: dict) -> None:
+        from http.server import ThreadingHTTPServer
+
+        from mentis import owner_auth
+        from mentis.web import _Handler, _State, fixture
+
+        self.runtime, self.model, self.profile = runtime, None, profile
+        self.live = False
+        self.root = Path(root)
+        corpus = self.root / "corpus"
+        self.workspace = self.root / "workspace"
+        self.workspace.mkdir(parents=True, exist_ok=True)
+        self.who = fixture.build(str(corpus))["who"]
+        self.owner = self.who["@brian"]
+        svc_ref: dict = {}
+        self.execution = ScriptedExecution(profile, svc_ref)
+        handler = type("OracleHandler", (_Handler,), {})
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        self.state = _State(str(corpus), str(self.workspace), answers_at=self.base,
+                            execution=self.execution)
+        handler.state = self.state
+        svc_ref["svc"] = self.state.agents
+        self.cv = self.state.cv
+        self.credential = owner_auth.for_brain(str(corpus))
+        self.owner_passphrase = None
+        if not self.credential.configured():
+            self.owner_passphrase = secrets.token_urlsafe(24)
+            self.credential.set_passphrase(self.owner_passphrase)
+            self.owner_token = None
+        else:   # the suite's credential: a session from it, as conftest does
+            self.owner_token, _ = self.credential.issue(kind="bearer", label="oracle rig")
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        if self.owner_token is None:
+            self.owner_token = self.owner_login()
+
+    def close(self) -> None:
+        try:
+            self.httpd.shutdown()
+            self.httpd.server_close()
+        finally:
+            try:
+                self.state.agents.close()
+            finally:
+                self.state.corpus.close()
+
+    def conversation(self, name: str) -> str:
+        return self.post("/api/conversations", {"name": name})["conversation"]
+
+    def participant(self, cid: str, alias: str) -> str:
+        pid = self.cv.create_participant(alias)
+        self.cv.join(pid, cid, attributed_to=self.owner)
+        return pid
+
+
 class EndedBeforeLive(RuntimeError):
     """The work's run ended (or the work failed) before it was seen live."""
 

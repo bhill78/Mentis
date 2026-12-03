@@ -327,7 +327,7 @@ def test_the_superseded_policy_route_is_gone(world):
     assert got.value.code == 404
 
 
-# -- the real dispatch, on the offline conformance rig (the native Rust server) -----------
+# -- the real dispatch, on the offline conformance rig -------------------------------------
 
 def _rig_ask(rig, cid, who, **spec):
     """The owner asks `who`: the message is the work (the native door takes no `work` override)."""
@@ -359,7 +359,35 @@ def test_a_dispatched_run_records_and_sends_its_mode(tmp_path):
 
 def test_a_runtime_chosen_later_that_lacks_the_mode_refuses_the_run(tmp_path):
     """No runtime named at the post: the mode is checked on the runtime that would run it,
-    and the run is refused before it starts -- never another mode."""
+    and the run is refused before it starts -- never another mode.
+
+    PYTHON ORACLE: calls `mentis.web.dispatch` itself, on `OracleRig`. The native server's
+    refusal is proved below; it records another `stage` than this one."""
+    from mentis.web import dispatch as D
+    from tests.conformance_runtime.profiles import PROFILES
+    from tests.conformance_runtime.rig import OracleRig
+    rig = OracleRig("claude", root=tmp_path, profile=PROFILES["claude"])
+    try:
+        cid = rig.conversation("refused")
+        who = rig.participant(cid, "@Dev")
+        turn = rig.cv.say(cid, rig.owner, [{"type": "text", "text": "do it"}])
+        exp = rig.cv.expect(turn, of=who, kind="result", by=rig.owner,
+                            detail={"execution_mode": {"mode": "sandboxed", "ack": None,
+                                                       "selected_by": rig.owner}})
+        got = D.dispatch(rig.state, conversation=cid, turn=turn, participant=who, work="do it",
+                         expectation=exp, runtime="claude")
+        assert got["ok"] is False and got["before_execution_started"]
+        assert not rig.runs(exp) and not rig.execution.performed
+        failed = rig.failures(exp)[0]
+        assert failed["detail"]["stage"] == "execution-mode"
+        assert "does not support execution mode sandboxed" in failed["because"]
+    finally:
+        rig.close()
+
+
+def test_the_native_server_refuses_a_mode_the_runtime_chosen_later_lacks(tmp_path):
+    """The same through the native owner door, naming no runtime at the post: nothing starts,
+    nothing reaches MARS, and the record says why."""
     from tests.conformance_runtime.profiles import PROFILES
     from tests.conformance_runtime.rig import Rig
     rig = Rig("claude", root=tmp_path, profile=PROFILES["claude"])
@@ -371,7 +399,6 @@ def test_a_runtime_chosen_later_that_lacks_the_mode_refuses_the_run(tmp_path):
         assert not rig.runs(exp) and not rig.execution.performed
         failed = rig.failures(exp)[0]
         assert failed["detail"]["before_execution_started"] is True
-        assert failed["detail"]["stage"] == "execution-mode"
         assert "does not support execution mode sandboxed" in failed["because"]
     finally:
         rig.close()
