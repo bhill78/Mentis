@@ -221,6 +221,54 @@ struct Link {
     body: Py,
 }
 
+struct Report {
+    name: String,
+    detail: Py,
+}
+
+fn entry_report(said: Option<&Py>) -> Result<Option<Report>, Py> {
+    let Some(said) = said.filter(|said| !matches!(said, Py::None)) else {
+        return Ok(None);
+    };
+    let name = said.get("name").and_then(Py::as_str);
+    if name.is_none_or(|name| name.trim_matches(is_py_space).is_empty() || name.chars().count() > 80)
+    {
+        return Err(dict([
+            (
+                "error",
+                Py::str("a report names what it reports in `name`, in at most 80 characters"),
+            ),
+            ("given", name.map_or(Py::None, Py::str)),
+        ]));
+    }
+    let detail = said.get("detail").cloned().unwrap_or(Py::None);
+    if !detail.is_dict() {
+        return Err(dict([
+            (
+                "error",
+                Py::str("a report carries its record in `detail`, an object"),
+            ),
+            ("given", detail),
+        ]));
+    }
+    let size = detail.dumps().len();
+    if size > 256 * 1024 {
+        return Err(dict([
+            (
+                "error",
+                Py::str(format!(
+                    "a report's detail is {size} bytes, over the 262144 this door holds"
+                )),
+            ),
+            ("bytes", Py::int(size)),
+        ]));
+    }
+    Ok(Some(Report {
+        name: name.unwrap_or_default().trim_matches(is_py_space).to_owned(),
+        detail,
+    }))
+}
+
 fn entry_links(rec: &mut Rec<'_, '_>, said: Option<&Py>) -> R<Result<Vec<Link>, Py>> {
     let items = match said {
         None | Some(Py::None) => return Ok(Ok(Vec::new())),
@@ -578,6 +626,10 @@ fn job(
             ("kind", Py::str(kind)),
         ]))));
     }
+    let report = match entry_report(asked.report.as_ref()) {
+        Ok(report) => report,
+        Err(refusal) => return Ok(Err(Decision::Answered(refusal))),
+    };
     let basis = match basis_refs(rec, window, kind, &declared, asked.basis.as_ref())? {
         Ok(refs) => refs,
         Err(error) => {
@@ -587,9 +639,6 @@ fn job(
             ]))));
         }
     };
-    if asked.report.is_some() && asked.report != Some(Py::None) {
-        return fwd("an entry report until its owner act helper is shared");
-    }
     let falsifier = establish
         .then(|| asked.falsifier.as_ref())
         .flatten()
@@ -644,7 +693,16 @@ fn job(
         based.push(Py::Str(id));
     }
     let mut written_links = Vec::new();
+    let mut link_targets = Vec::new();
+    let mut report_conversation = None;
     for link in links {
+        if link.relation == "in-context"
+            && crate::versions::entry_row(rec, &link.to)?
+                .is_some_and(|row| row.def_name.as_deref() == Some("conversation"))
+        {
+            report_conversation = Some(link.to.clone());
+        }
+        link_targets.push(link.to.clone());
         let id = ladder_link_at(
             rec,
             now,
@@ -662,6 +720,31 @@ fn job(
             ("link", Py::Str(id)),
         ]));
     }
+    let reported = if let Some(report) = report {
+        Some(crate::turns::act_at(
+            rec,
+            now,
+            new_id,
+            &by,
+            "entry-reported",
+            report_conversation.as_deref(),
+            None,
+            None,
+            Py::None,
+            None,
+            std::iter::once(Py::str(&entry))
+                .chain(link_targets.iter().map(Py::str))
+                .collect(),
+            dict([
+                ("reported", Py::Str(report.name)),
+                ("written_by", Py::str(UNATTRIBUTED)),
+                ("links", Py::List(written_links.clone())),
+                ("detail", report.detail),
+            ]),
+        )?)
+    } else {
+        None
+    };
     crate::entry_governance_writes::record_created_falsifier(
         rec,
         now,
@@ -683,6 +766,9 @@ fn job(
     }
     if !based.is_empty() {
         answer.set("basis", Py::List(based));
+    }
+    if let Some(reported) = reported {
+        answer.set("report", Py::Str(reported));
     }
     if let Some(falsifier) = falsifier {
         answer.set("falsifier", Py::Str(falsifier));

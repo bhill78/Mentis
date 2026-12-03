@@ -138,6 +138,25 @@ fn steps(ids: &Value) -> Vec<Value> {
             "at":T0+14.0,
             "ids":[]
         }),
+        json!({
+            "path":"/api/entries",
+            "body":{"kind":"hypothesis","body":{"text":"The cache is cold."},
+                    "attributed_to":owner,"establish":true,
+                    "falsifier":"a warm-cache run is equally slow",
+                    "basis":[note],"links":[]},
+            "at":T0+15.0,
+            "ids":["ent-7e9hypoth0001","ent-7e9hypoth0002",
+                   "ent-7e9hypoth0003","opr-7e9hypoth0004"]
+        }),
+        json!({
+            "path":"/api/entries",
+            "body":{"kind":"note","body":{"text":"A reported observation."},
+                    "attributed_to":owner,
+                    "report":{"name":"measurement","detail":{"run":14,"ok":true}},
+                    "links":[]},
+            "at":T0+16.0,
+            "ids":["ent-7e9report0001","ent-7e9report0002","opr-7e9report0003"]
+        }),
     ]);
     let first = "ent-7e9000000000";
     steps.extend([
