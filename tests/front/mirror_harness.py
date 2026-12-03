@@ -239,9 +239,13 @@ class ServerPython:
 
     def end(self) -> None:
         with contextlib.suppress(OSError, AssertionError):
+            # A Windows venv's python.exe is a launcher.  It can be signalled before the
+            # interpreter it started, leaving mirror_python.py alive and re-parented, so
+            # the launcher's poll result cannot decide whether the recorded server pid
+            # still needs teardown.
+            if self.has("pid"):
+                pair.terminate(self.pid)
             if self.process.poll() is None:
-                if self.has("pid"):
-                    pair.terminate(self.pid)
                 kill_tree(self.process.pid)
         with contextlib.suppress(subprocess.TimeoutExpired):
             self.process.wait(timeout=30)
