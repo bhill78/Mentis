@@ -79,6 +79,15 @@ fn waits_back(
     Ok(None)
 }
 
+/// Whether `awaited` already waits, directly or through other work, on `expectation`.
+pub(crate) fn waits_on_transitively(
+    rec: &mut Rec<'_, '_>,
+    awaited: &str,
+    expectation: &str,
+) -> R<bool> {
+    Ok(waits_back(rec, awaited, expectation)?.is_some())
+}
+
 pub(crate) fn await_work(
     rec: &mut Rec<'_, '_>,
     grant: &Grant,

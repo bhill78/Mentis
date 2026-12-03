@@ -32,7 +32,7 @@ use crate::artifacts::{
 use crate::leases::{Answer, Forward, is_py_space, plain_refusal, structured};
 
 /// The ops this module answers.
-pub const MOVED: [&str; 31] = [
+pub const MOVED: [&str; 32] = [
     "record_discovered_work",
     "respond",
     "request_decision",
@@ -55,6 +55,7 @@ pub const MOVED: [&str; 31] = [
     "attach_follow_up",
     "change_workflow",
     "transfer_coordination",
+    "coordinate_work",
     "anchor",
     "react",
     "deep_dive",
@@ -136,7 +137,9 @@ pub fn family(op: &str) -> Option<&'static str> {
         "delegate" => Some("delegation"),
         "resume_intake" => Some("resume_intake"),
         // Organising writes about a request: the Workflow governing it, and who coordinates it.
-        "change_workflow" | "transfer_coordination" => Some("workflow_writes"),
+        "change_workflow" | "transfer_coordination" | "coordinate_work" => {
+            Some("workflow_writes")
+        }
         "anchor" | "react" | "deep_dive" => Some("conversation_interactions"),
         "record_request" => Some("record_request"),
         "take_up" => Some("take_up"),
@@ -2514,6 +2517,7 @@ fn run(rec: &mut Rec<'_, '_>, op: &str, grant: &Grant, args: &Py, world: &mut Wo
         "transfer_coordination" => {
             crate::coordination::transfer_coordination(rec, grant, args, world)
         }
+        "coordinate_work" => crate::dependency::coordinate_work(rec, grant, args, world),
         "anchor" => crate::conversation_interactions::anchor(rec, grant, args, world),
         "react" => crate::conversation_interactions::react(rec, grant, args, world),
         "deep_dive" => crate::conversation_interactions::deep_dive(rec, grant, args, world),

@@ -64,6 +64,16 @@ impl ReleaseLaunch {
 /// The owner's capacity policy (`mars::capacity_policy`): POST records it, GET reads it.
 pub const POLICY_PATH: &str = "/api/capacity/policy";
 
+/// The owner's liveness supervision (`supervision`): turn it on or off, or ask for one pass now.
+pub const SUPERVISION_PATH: &str = "/api/supervision";
+
+/// The request `/api/work/<request>/coordinate` names (one segment, percent-decoded).
+pub(super) fn coordinate_work_path(path: &str) -> Option<String> {
+    let raw = path.strip_prefix("/api/work/")?.strip_suffix("/coordinate")?;
+    let id = percent_decode(raw)?;
+    (!raw.contains('/') && !id.is_empty()).then_some(id)
+}
+
 /// The Work `/api/work/<request>/coordinator` names (one segment, percent-decoded).
 pub(super) fn coordinator_work(path: &str) -> Option<String> {
     let raw = path.strip_prefix("/api/work/")?.strip_suffix("/coordinator")?;
@@ -75,6 +85,8 @@ pub(super) fn control_path(path: &str) -> bool {
     path == DRAIN_PATH
         || path == POLICY_PATH
         || coordinator_work(path).is_some()
+        || coordinate_work_path(path).is_some()
+        || path == SUPERVISION_PATH
         || (path.starts_with("/api/work/") && path.ends_with("/stop"))
         || (path.starts_with("/api/runs/") && path.ends_with("/stop"))
         || consent_run(path).is_some()
@@ -243,6 +255,58 @@ pub(super) async fn answer_control(
         .await;
         return owner_write_answer(result, "coordinator transfer");
     }
+    if path == SUPERVISION_PATH {
+        let at = epoch();
+        let id = fresh("opr");
+        let set_writer = writer.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            crate::supervision::owner_set(&set_writer, &body, at, id)
+        })
+        .await;
+        let answer = owner_write_answer(result, "supervision");
+        supervise_once(shared, writer).await;
+        return answer;
+    }
+    if let Some(request) = coordinate_work_path(path) {
+        let root = shared.mirror.brain().to_path_buf();
+        let at = epoch();
+        let result = tokio::task::spawn_blocking(move || {
+            crate::dependency::owner_coordinate(&writer, &root, request, &body, at, Box::new(fresh))
+        })
+        .await;
+        return match result {
+            Ok(Ok(Ok(done))) => {
+                for run in &done.cancel {
+                    if shared.native_control.cancel_run(run).is_none() {
+                        say(&format!("the held run {run} is not one this server holds"));
+                    }
+                }
+                if let Some(writer) = shared.writer() {
+                    for (request, because) in done.dispatch {
+                        hand_off(
+                            shared,
+                            writer.clone(),
+                            request,
+                            CallerSaid {
+                                because: Some(because),
+                                work: None,
+                                question: None,
+                            },
+                        );
+                    }
+                }
+                answers::send_json(200, &done.body.to_string(), false, true)
+            }
+            Ok(Ok(Err((status, refusal)))) => {
+                answers::send_json(status, &refusal.to_string(), false, true)
+            }
+            Ok(Err(error)) => refuse(500, &error),
+            Err(error) => {
+                say(&format!("native coordinate task panicked: {error}"));
+                refuse(500, "the native coordinate task failed")
+            }
+        };
+    }
     if let Some(run) = consent_run(path) {
         let root = shared.mirror.brain().to_path_buf();
         let runs = shared.context.snapshots.runs().clone();
@@ -278,6 +342,8 @@ pub(super) async fn answer_control(
         .to_owned();
     let control = shared.native_control.clone();
     let root = shared.mirror.brain().to_path_buf();
+    let (changed_writer, changed_root) = (writer.clone(), root.clone());
+    let resume_writer = writer.clone();
     let result = tokio::task::spawn_blocking(move || {
         if kind == "work" {
             crate::mars::stop::NativeOwnerStop {
@@ -291,7 +357,15 @@ pub(super) async fn answer_control(
             }
             .commit()
             .map(|stopped| {
-                json!({
+                // What waited on the stopped work is asked once whether it resumes: no run of
+                // it may end to ask (`resumption::after_change`).
+                let resumed = release_changed(
+                    &changed_writer,
+                    &changed_root,
+                    std::slice::from_ref(&stopped.request),
+                    crate::resumption::Change::OwnerStopped,
+                );
+                (json!({
                     "ok": true,
                     "request": stopped.request,
                     "parked": stopped.parked,
@@ -301,7 +375,7 @@ pub(super) async fn answer_control(
                     })).collect::<Vec<_>>(),
                     "evidence_error": stopped.evidence_error,
                     "note": "stopped: nothing under this request starts, resumes or is delegated until the owner records a new request continuing it."
-                })
+                }), resumed)
             })
         } else {
             crate::mars::stop::NativeRunStop {
@@ -315,20 +389,28 @@ pub(super) async fn answer_control(
             }
             .commit()
             .map(|stopped| {
-                json!({
+                (json!({
                     "run": stopped.run,
                     "asked": stopped.asked,
                     "state": if stopped.asked { "stopping" } else { "not-held-here" },
                     "asked_act": stopped.asked_act,
                     "evidence_error": stopped.evidence_error,
                     "note": "the session is asked to stop; the work it was doing is not marked done"
-                })
+                }), Vec::new())
             })
         }
     })
     .await;
     match result {
-        Ok(Ok(value)) => answers::send_json(200, &value.to_string(), false, true),
+        Ok(Ok((value, resumed))) => {
+            dispatch_resumed(
+                &resume_writer,
+                &ReleaseLaunch::from_shared(shared),
+                resumed,
+                "owner stopped what it waited on",
+            );
+            answers::send_json(200, &value.to_string(), false, true)
+        }
         Ok(Err(error)) => refuse(400, &error),
         Err(error) => {
             say(&format!("native stop task panicked: {error}"));
@@ -645,6 +727,10 @@ pub(super) async fn answer(
 
 /// Native boot owns the one bounded recovery pass before it begins serving requests.
 pub(super) fn recover_startup(shared: &std::sync::Arc<Shared>) {
+    // When this process began, for the liveness pass's "abandoned": taken BEFORE the release,
+    // recovery and reconciliation below start anything, so a run they start (which registers as
+    // held only once its MARS session opens) is never read as one an earlier process left.
+    let process_started = *PROCESS_STARTED.get_or_init(epoch);
     let Some(writer) = shared.writer() else {
         say("native startup recovery could not open the Brain writer");
         return;
@@ -766,35 +852,218 @@ pub(super) fn recover_startup(shared: &std::sync::Arc<Shared>) {
             "native startup delegation recovery failed: {error}"
         )),
     }
+    let launch = ReleaseLaunch::from_shared(shared);
     match crate::mars::completion::reconcile_pending(&writer) {
-        Ok(result) if !result.met.is_empty() || !result.updated.is_empty() => say(&format!(
-            "native startup completion reconciliation: {} met, {} updated",
-            result.met.len(),
-            result.updated.len()
-        )),
-        Ok(_) => {}
+        Ok(result) => {
+            if !result.met.is_empty() || !result.updated.is_empty() {
+                say(&format!(
+                    "native startup completion reconciliation: {} met, {} updated",
+                    result.met.len(),
+                    result.updated.len()
+                ));
+            }
+            let resumed = release_changed(
+                &writer,
+                &launch.root,
+                &result.met_requests,
+                crate::resumption::Change::ClaimReconciled,
+            );
+            dispatch_resumed(&writer, &launch, resumed, "claim reconciled");
+        }
         Err(error) => say(&error),
     }
     let completion_writer = writer.clone();
+    let runtime = tokio::runtime::Handle::current();
     std::thread::spawn(move || {
+        // Work a reconciled claim resumes is dispatched on the server's runtime.
+        let _entered = runtime.enter();
         let mut position = completion_writer.commit_position();
         loop {
             let _ = completion_writer
                 .wait_for_commit_after(position, std::time::Duration::from_secs(30));
             match crate::mars::completion::reconcile_pending(&completion_writer) {
-                Ok(result) if !result.met.is_empty() || !result.updated.is_empty() => {
-                    say(&format!(
-                        "native completion reconciliation: {} met, {} updated",
-                        result.met.len(),
-                        result.updated.len()
-                    ))
+                Ok(result) => {
+                    if !result.met.is_empty() || !result.updated.is_empty() {
+                        say(&format!(
+                            "native completion reconciliation: {} met, {} updated",
+                            result.met.len(),
+                            result.updated.len()
+                        ));
+                    }
+                    let resumed = release_changed(
+                        &completion_writer,
+                        &launch.root,
+                        &result.met_requests,
+                        crate::resumption::Change::ClaimReconciled,
+                    );
+                    dispatch_resumed(&completion_writer, &launch, resumed, "claim reconciled");
                 }
-                Ok(_) => {}
                 Err(error) => say(&error),
             }
             position = completion_writer.commit_position();
         }
     });
+    // THE LIVENESS PASS (`supervision`): once now, after held starts were released and
+    // delegations recovered, then once every `PASS_EVERY_S` on this one thread, which ends with
+    // the process. Bounds: `docs/background-work.md`.
+    let supervised = shared.clone();
+    let runtime = tokio::runtime::Handle::current();
+    std::thread::spawn(move || {
+        let _entered = runtime.enter();
+        loop {
+            supervise(&supervised, process_started);
+            std::thread::sleep(std::time::Duration::from_secs_f64(
+                crate::supervision::PASS_EVERY_S,
+            ));
+        }
+    });
+}
+
+/// When this process began serving, for the liveness pass's "abandoned" (a run started before it).
+static PROCESS_STARTED: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+
+/// One liveness pass, and what it asks started. Blocking.
+fn supervise(shared: &Shared, process_started: f64) {
+    let Some(writer) = shared.writer() else {
+        return say("the liveness pass could not open the Brain writer");
+    };
+    let started = *PROCESS_STARTED.get_or_init(|| process_started);
+    supervise_with(writer, ReleaseLaunch::from_shared(shared), held_runs(shared), started);
+}
+
+fn held_runs(shared: &Shared) -> Vec<String> {
+    shared
+        .native_control
+        .active()
+        .into_iter()
+        .map(|(run, _)| run)
+        .collect()
+}
+
+fn supervise_with(
+    writer: mentis_record::write::Writer,
+    launch: ReleaseLaunch,
+    held: Vec<String>,
+    started: f64,
+) {
+    match crate::supervision::pass(&writer, &launch.root, epoch(), started, &held, &fresh) {
+        Ok(done) => {
+            if done.acted > 0 {
+                say(&format!(
+                    "liveness pass: read {}, {} act(s), {} continued, {} question(s) to agents",
+                    done.read,
+                    done.acted,
+                    done.relaunch.len(),
+                    done.dispatch.len()
+                ));
+            }
+            for (request, resumed_from, because) in done.relaunch {
+                spawn(
+                    writer.clone(),
+                    request.clone(),
+                    launch.clone(),
+                    Vec::new(),
+                    resumed_from,
+                    CallerSaid {
+                        because: Some(because.clone()),
+                        work: None,
+                        question: None,
+                    },
+                    format!("{request} ({because})"),
+                );
+            }
+            dispatch_asked(&writer, &launch, done.dispatch);
+        }
+        Err(error) => say(&error),
+    }
+}
+
+/// The owner's "one pass now" (`POST /api/supervision`), with every bound of a pass.
+async fn supervise_once(shared: &Shared, writer: mentis_record::write::Writer) {
+    let launch = ReleaseLaunch::from_shared(shared);
+    let held = held_runs(shared);
+    let started = *PROCESS_STARTED.get_or_init(epoch);
+    let _ = tokio::task::spawn_blocking(move || supervise_with(writer, launch, held, started)).await;
+}
+
+/// Start each request put to an agent (a question to a coordinator).
+fn dispatch_asked(
+    writer: &mentis_record::write::Writer,
+    launch: &ReleaseLaunch,
+    asked: Vec<(String, String)>,
+) {
+    for (request, because) in asked {
+        spawn(
+            writer.clone(),
+            request.clone(),
+            launch.clone(),
+            Vec::new(),
+            None,
+            CallerSaid {
+                because: Some(because.clone()),
+                work: None,
+                question: None,
+            },
+            format!("{request} ({because})"),
+        );
+    }
+}
+
+/// A DEPENDENCY CHANGED WITHOUT A RUN ENDING (a claim reconciled to met, the owner's stop): what
+/// waited on each changed request is asked, once, whether it resumes (`resumption::after_change`).
+/// Called by the writer of that change, never on a timer; blocking.
+fn release_changed(
+    writer: &mentis_record::write::Writer,
+    root: &std::path::Path,
+    changed: &[String],
+    change: crate::resumption::Change,
+) -> Vec<(String, String)> {
+    let mut resumed = Vec::new();
+    for request in changed {
+        match crate::resumption::after_change(writer, root, request, change, &mut epoch, &mut |p| {
+            fresh(p)
+        }) {
+            Ok(after) => {
+                for (work, why) in &after.unread {
+                    say(&format!(
+                        "native resumption of {work} after {request} changed was not read: {why}"
+                    ));
+                }
+                if let Some((work, act, why)) = &after.raised {
+                    say(&format!(
+                        "the resumption {act} of {work} after {request} changed is not \
+                         dispatched: its words may not be carried ({why})"
+                    ));
+                }
+                resumed.extend(after.resumed);
+            }
+            Err(error) => say(&format!(
+                "native resumption after {request} changed failed: {error}"
+            )),
+        }
+    }
+    resumed
+}
+
+/// Dispatch each resumed work again, to whoever carries it now, with its `work-resumed` act.
+fn dispatch_resumed(
+    writer: &mentis_record::write::Writer,
+    launch: &ReleaseLaunch,
+    resumed: Vec<(String, String)>,
+    why: &str,
+) {
+    for (work, act) in resumed {
+        let logged = format!("resume {work} ({act}, {why})");
+        spawn(
+            writer.clone(),
+            work,
+            launch.clone(),
+            Vec::new(),
+            Some(act),
+            CallerSaid::default(),
+            logged,
+        );
+    }
 }
 
 fn spawn_from_shared(
@@ -931,14 +1200,69 @@ async fn perform(
         ),
         Ok(Ran::Ended(Restart::Ordinary, started)) => {
             resume_waiting(writer.clone(), launch.clone(), expectation.clone()).await;
+            coordinate_after(writer.clone(), launch.clone(), expectation.clone()).await;
             learn(writer, launch, expectation.clone(), started.clone()).await;
         }
         Err(_) => {
             resume_waiting(writer.clone(), launch.clone(), expectation.clone()).await;
+            coordinate_after(writer.clone(), launch.clone(), expectation.clone()).await;
             learn(writer, launch, expectation.clone(), None).await;
         }
     }
     ended.map(|_| ())
+}
+
+/// WHAT A RUN'S END ASKS OF COORDINATION (`dependency::after_end`): a dependency it newly waits
+/// on is put to its coordinator once, and a continuation contract continues it once (after the
+/// contract's pause, held by this task alone) or ends. Nothing here repeats or polls.
+async fn coordinate_after(
+    writer: mentis_record::write::Writer,
+    launch: ReleaseLaunch,
+    expectation: String,
+) {
+    let (asked_writer, root, ended) = (writer.clone(), launch.root.clone(), expectation.clone());
+    let asked = tokio::task::spawn_blocking(move || {
+        crate::dependency::after_end(&asked_writer, &root, &ended, epoch(), Box::new(fresh))
+    })
+    .await;
+    let after = match asked {
+        Ok(Ok(after)) => after,
+        Ok(Err(error)) => return say(&format!("after {expectation} ended: {error}")),
+        Err(error) => return say(&format!("the coordination reading after {expectation} panicked: {error}")),
+    };
+    for (request, because) in after.dispatch {
+        spawn(
+            writer.clone(),
+            request.clone(),
+            launch.clone(),
+            Vec::new(),
+            None,
+            CallerSaid {
+                because: Some(because.clone()),
+                work: None,
+                question: None,
+            },
+            format!("{request} ({because})"),
+        );
+    }
+    if let Some((request, pause, because)) = after.continue_after {
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs_f64(pause)).await;
+            spawn(
+                writer,
+                request.clone(),
+                launch,
+                Vec::new(),
+                None,
+                CallerSaid {
+                    because: Some(because.clone()),
+                    work: None,
+                    question: None,
+                },
+                format!("{request} ({because})"),
+            );
+        });
+    }
 }
 
 /// A resumed run that could not be started says so under the work, so its `work-resumed` is not
@@ -1040,10 +1364,17 @@ async fn resume_waiting(
     expectation: String,
 ) {
     let (asked_writer, root, ended) = (writer.clone(), launch.root.clone(), expectation.clone());
+    let launch_for_changed = launch.clone();
+    let runtime = tokio::runtime::Handle::current();
     let asked = tokio::task::spawn_blocking(move || {
-        if let Err(error) = crate::mars::completion::reconcile_pending(&asked_writer) {
-            say(&error);
-        }
+        let _entered = runtime.enter();
+        let reconciled = match crate::mars::completion::reconcile_pending(&asked_writer) {
+            Ok(result) => result.met_requests,
+            Err(error) => {
+                say(&error);
+                Vec::new()
+            }
+        };
         match crate::mars::completion::reconcile_held_by(&asked_writer, &ended) {
             Ok(unread) => {
                 for one in unread {
@@ -1054,10 +1385,23 @@ async fn resume_waiting(
             }
             Err(error) => say(&error),
         }
-        let resumed =
+        let mut resumed =
             crate::resumption::after_run(&asked_writer, &root, &ended, &mut epoch, &mut |prefix| {
                 fresh(prefix)
             });
+        // Claims of OTHER work this reconciliation met: what waits on them is asked too.
+        let others: Vec<String> = reconciled.into_iter().filter(|r| *r != ended).collect();
+        let changed = release_changed(
+            &asked_writer,
+            &root,
+            &others,
+            crate::resumption::Change::ClaimReconciled,
+        );
+        if let Ok(after) = &mut resumed {
+            after.resumed.extend(changed);
+        } else {
+            dispatch_resumed(&asked_writer, &launch_for_changed, changed, "claim reconciled");
+        }
         // A RUN ENDING IS ALSO WHEN A TRUNK CAN BECOME FINISHED: the owner is then asked,
         // once, about what was found along the way. Asked after what resumes is claimed.
         if let Err(error) =

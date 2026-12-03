@@ -1093,6 +1093,13 @@ async fn turn_answer(
     // `dispatches` to `dispatch_soon`. A replayed answer carries none.
     let ran = ran.map(|done| {
         done.map(|mut answer| {
+            // Runs a coordination hold asked to stop (`dependency::hold`): cancelled now that
+            // the ask is durable. A run this server does not hold ends by its own process.
+            for run in crate::dependency::take_list(&mut answer.body, "cancel") {
+                if shared.native_control.cancel_run(&run).is_none() {
+                    say(&format!("the held run {run} is not one this server holds"));
+                }
+            }
             for asked in turns::take_dispatches(&mut answer.body) {
                 match shared.writer() {
                     Some(writer) => super::dispatch::hand_off_asked(shared, writer, asked),

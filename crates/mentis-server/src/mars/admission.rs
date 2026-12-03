@@ -1089,6 +1089,21 @@ fn restarted(
             }
         }
     }
+    // A RESTART FOR AN INVALIDATED EXECUTION CONTEXT (`dependency::restart`) says so; every
+    // other `work-restarted` is a consent restart.
+    if text(act, "reason").as_deref() == Some("context-invalidated") {
+        let cause = text(act, "invalidated_by")
+            .map(|by| format!(" by {by}"))
+            .unwrap_or_default();
+        return Ok(Some(Restarted {
+            notice: format!(
+                "This work was restarted ({}) because the context an earlier session of it worked in was invalidated{cause}. You start in a fresh session: work from the record as it is now, check what earlier sessions did before reusing it, and reuse it only once it is shown to be still valid. End your run with a written report.",
+                act.id
+            ),
+            shown,
+            because: format!("restarted fresh: context invalidated ({})", act.id),
+        }));
+    }
     Ok(Some(Restarted {
         notice: super::stale::notice(&act.id),
         shown,

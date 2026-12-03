@@ -214,7 +214,7 @@ ASKS = ("request_decision", "request_input", "answer", "timer",
         "record_discovered_work",
         "return_artifact", "read_artifact", "await_work", "arm_detached",
         "propose_revision", "record_verdict", "propose_suitability", "change_workflow",
-        "transfer_coordination", WORKSPACE_READ) + LADDER_ACTS
+        "transfer_coordination", "coordinate_work", WORKSPACE_READ) + LADDER_ACTS
 
 #: WHAT ORGANISING WORK REQUIRES, AND WHY IT IS A SEPARATE SET. These are
 #: admissible only for an execution dispatched to carry an unaddressed request
@@ -4266,6 +4266,48 @@ ACT_TOOLS = [
         },
     },
     {
+        "name": "coordinate_work",
+        "description": (
+            "Coordinate work around a dependency, on the record. action="
+            "'affected': what depends on a request (work that waits on it, "
+            "work raised under it) and where each stands. action='hold': "
+            "the request (default: the one you carry) waits on `on`; its "
+            "live runs are asked to stop; nothing polls: it is released "
+            "when `on` changes. context='valid' resumes its session then; "
+            "'invalidated' starts it in a fresh session composed from the "
+            "record. action='restart': start a request again now in a fresh "
+            "session because its context was invalidated (`on`: what "
+            "invalidated it); its history and cost stay recorded. "
+            "action='bound'/'unbound': a continuation contract (deadline_s "
+            "<= 259200, runs_most <= 20, pause_s >= 60): at each end of a "
+            "run that leaves it open it is continued once, never while it "
+            "waits on or asks something. Holding your own request needs "
+            "nothing more; anything else needs you to coordinate its Work "
+            "(transfer_coordination) with organising authority "
+            "(coordinate). Say why in `because`."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string",
+                           "enum": ["affected", "hold", "restart", "bound",
+                                    "unbound"]},
+                "expectation": {"type": "string",
+                                "description": "the request; defaults to the "
+                                               "one this run carries"},
+                "on": {"type": "string",
+                       "description": "hold: the request it waits on; "
+                                      "restart: what invalidated it"},
+                "context": {"type": "string",
+                            "enum": ["valid", "invalidated"]},
+                "because": {"type": "string"},
+                "deadline_s": {"type": "number"},
+                "runs_most": {"type": "integer"},
+                "pause_s": {"type": "number"}},
+            "required": ["action"],
+        },
+    },
+    {
         "name": "change_workflow",
         "description": (
             "Change the Workflow that governs a request you carry, when what "
@@ -6515,6 +6557,17 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
                                   "question": None, "options": None}, actor=actor, parent=parent,
                               here=here, wrote=wrote, act=_act, where=_where,
                               execution=execution)
+
+    if name == "coordinate_work":
+        """Answered by the native server (`crates/mentis-server/src/dependency.rs`).
+        A front that forwards it here does not answer it natively, so nothing is
+        recorded."""
+        raise NotPermitted(
+            op=name, boundary="coordination",
+            why="coordinate_work is answered only by the native server, and "
+                "this one did not answer it, so nothing was recorded",
+            recovery=["request_decision: ask the owner, or the Work's "
+                      "coordinator"])
 
     if name == "transfer_coordination":
         """Answered by the native server (`crates/mentis-server/src/coordination.rs`),

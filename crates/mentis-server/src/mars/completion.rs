@@ -21,8 +21,12 @@ const PENDING_PASS_LIMIT: usize = 100;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReconciledPending {
+    /// The `expectation-met` acts written.
     pub met: Vec<String>,
     pub updated: Vec<String>,
+    /// The requests those acts recorded met, in the same order: what waits on each is asked
+    /// whether it resumes (`resumption::after_change`), because no run ended to ask it.
+    pub met_requests: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -620,6 +624,7 @@ pub fn reconcile_pending(writer: &Writer) -> Result<ReconciledPending, String> {
                         )),
                     })?;
                     result.met.push(id);
+                    result.met_requests.push(expectation.clone());
                     rec.forget();
                     continue;
                 }

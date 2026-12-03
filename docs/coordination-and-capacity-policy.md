@@ -59,3 +59,25 @@ native dispatch only; a server whose runs Python dispatches does not read it.
 Not readable over ACP: kimi-code's ACP `/usage` reports session tokens only; plan quota comes from
 its OAuth usage endpoint, reached only by `kimi web` or the TUI. MARS keeps reporting Kimi
 exhaustion from failed turns.
+
+## Coordinating around a dependency (`coordinate_work`)
+
+Agent op `coordinate_work(action, expectation?, on?, context?, because, deadline_s?, runs_most?,
+pause_s?)`; the owner's `POST /api/work/<request>/coordinate` takes the same body. Code:
+`crates/mentis-server/src/dependency.rs`; Python refuses the op (answered natively).
+
+- `affected`: what depends on a request -- work that declared it waits on it, work raised under
+  it -- each with its state (`met`, `live`, `suspended`, `owner-stopped`, `withdrawn`, `open`).
+- `hold`: the request waits on `on` (a `work-awaited` act, as `await_work` writes); its live runs
+  are asked to stop (`execution-stop-asked` by the holder; the door cancels them once durable).
+  `context: valid` resumes its session when released; `invalidated` releases it into a fresh
+  session composed from the record (`mars::continuity`).
+- `restart`: start it again now in a fresh session (`work-restarted`, `reason:
+  context-invalidated`, `invalidated_by`); refused while a run is going, a resumption is pending,
+  or it still waits on something. Its earlier runs, partial work and cost stay in the record.
+- `bound` / `unbound`: the continuation contract, part (d) (`docs/background-work.md`).
+- Who may: the owner; the coordinator of the Work the request belongs to, holding `coordinate`
+  where that Work's authority holds it; for `hold` and `affected`, also the request's assigned
+  carrier from a run carrying it. Met, withdrawn and owner-stopped work is refused.
+- A suspension the carrier declares is routed to the coordinator once at its run's end
+  (`dependency-routed`). Causes are recorded as `coordination` (outcomecause shape).

@@ -1111,6 +1111,16 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_server::resumption::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
+    // The liveness pass (`supervision::STATEMENTS`): the newest requests and the owner's
+    // newest word on supervision, both by the act index, each bounded by its LIMIT.
+    for sql in mentis_server::supervision::STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
+    // A hold that invalidated a request's execution context since its newest run
+    // (`mars::continuity::INVALIDATING_HOLDS`): by `caused_by`, then act and seq.
+    statements
+        .entry(mentis_server::mars::continuity::INVALIDATING_HOLDS.to_owned())
+        .or_default();
     // And what work requires, read against the record (`work_routing::STATEMENTS`): the owner's
     // verdicts naming a request, by the reference index and the acts after its mark.
     for sql in mentis_server::work_routing::STATEMENTS {

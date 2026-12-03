@@ -5481,3 +5481,132 @@ fn rand_suffix() -> String {
     static N: AtomicU64 = AtomicU64::new(0);
     format!("{:012x}", N.fetch_add(1, Ordering::Relaxed))
 }
+
+/// `coordinate_work` (`dependency.rs`): what depends on a request is read by anyone it is admitted
+/// to; a hold or restart of work is the coordinator's (or, for a hold, the carrier's own); a
+/// suspension the carrier declared is routed to the coordinator once; a continuation contract is
+/// bounded and never continues work that waits on something.
+#[test]
+fn coordinate_work_holds_restarts_and_routes_only_as_the_record_allows() {
+    let (base, ids) = seeded("coordwork");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let c1 = s("c1");
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let mut n = 0;
+    let mut ask = |g: &Value, op: &str, args: Value| {
+        n += 1;
+        rust_answer(
+            &writer,
+            &w,
+            &json!({"grant": g, "op": op, "args": args, "at": T0 + n as f64,
+                    "ids": (0..12).map(|i| format!("cw-{n}-{i}")).collect::<Vec<_>>()}),
+        )
+    };
+    let boundary = |got: &Value| got["body"]["refusal"]["boundary"].as_str().map(str::to_owned);
+    let coach = grant(&s("coach"), "E-coord", Some(&s("coord_req")), &c1);
+    let builder = grant(&s("builder"), "E-builder", Some(&s("coord_req")), &c1);
+    let (work, dep, other) = (s("coord_req"), s("plain"), s("coord_other"));
+
+    // Reading what depends on a request needs no standing over it.
+    let got = ask(&builder, "coordinate_work", json!({"action": "affected", "expectation": dep, "op_key": "a1"}));
+    assert_eq!(got["status"], 200, "{got}");
+    // Nobody coordinates the Work yet, and the builder does not carry it: no hold.
+    let got = ask(&builder, "coordinate_work", json!({"action": "hold", "on": dep, "because": "b", "op_key": "h1"}));
+    assert_eq!(boundary(&got).as_deref(), Some("coordination"), "{got}");
+    // The carrier names the builder coordinator; the coordinator holds the Work on a dependency,
+    // its context invalidated.
+    let got = ask(&coach, "transfer_coordination", json!({"to": s("builder"), "because": "integrates", "op_key": "t1"}));
+    assert_eq!(got["status"], 200, "{got}");
+    let got = ask(&builder, "coordinate_work", json!({"action": "hold", "on": work, "because": "b", "op_key": "h2"}));
+    assert_eq!(boundary(&got).as_deref(), Some("dependency"), "a request cannot wait on itself: {got}");
+    let got = ask(&builder, "coordinate_work", json!({"action": "hold", "on": dep, "context": "invalidated",
+        "because": "the schema it builds on changed", "op_key": "h3"}));
+    assert_eq!(got["status"], 200, "{got}");
+    assert_eq!(got["body"]["context"], "invalidated");
+    // The runs it asked to stop, which the door cancels once the act is durable.
+    assert!(got["body"]["cancel"].is_array(), "{got}");
+    let got = ask(&builder, "coordinate_work", json!({"action": "affected", "expectation": dep, "op_key": "a2"}));
+    let awaiting = got["body"]["awaiting"].as_array().unwrap();
+    assert!(awaiting.iter().any(|a| a["expectation"] == json!(work)), "{got}");
+    // It still waits, so it is not restarted now: it is released when the dependency changes.
+    let got = ask(&builder, "coordinate_work", json!({"action": "restart", "on": dep, "because": "b", "op_key": "r1"}));
+    assert_eq!(boundary(&got).as_deref(), Some("state"), "{got}");
+    // A contract past its ceilings is refused; within them it is recorded.
+    let got = ask(&builder, "coordinate_work", json!({"action": "bound", "runs_most": 21, "because": "b", "op_key": "b1"}));
+    assert_eq!(boundary(&got).as_deref(), Some("bound"), "{got}");
+    let got = ask(&builder, "coordinate_work", json!({"action": "bound", "pause_s": 5, "because": "b", "op_key": "b2"}));
+    assert_eq!(boundary(&got).as_deref(), Some("bound"), "{got}");
+    let got = ask(&builder, "coordinate_work", json!({"action": "bound", "runs_most": 2, "deadline_s": 3600,
+        "because": "keep it moving", "op_key": "b3"}));
+    assert_eq!(got["status"], 200, "{got}");
+
+    let mut m = 0;
+    let mut after = |work: &str| {
+        m += 1;
+        let tag = m;
+        mentis_server::dependency::after_end(
+            &writer,
+            &base,
+            work,
+            T0 + 1000.0 + m as f64,
+            Box::new(move |p: &str| format!("{p}-ae{tag}-{}", rand_suffix())),
+        )
+        .unwrap()
+    };
+    // A run of it ends: it waits on the dependency, so the contract does not continue it, and the
+    // coordinator declared the wait itself, so nothing is routed.
+    let ended = after(&work);
+    assert_eq!(ended, mentis_server::dependency::AfterEnd::default(), "{ended:?}");
+    // The carrier finds a second dependency during its run and holds its own work on it: that is
+    // routed to the coordinator (an agent), once.
+    let got = ask(&coach, "coordinate_work", json!({"action": "hold", "on": other, "because": "found it", "op_key": "h4"}));
+    assert_eq!(got["status"], 200, "{got}");
+    let ended = after(&work);
+    assert_eq!(ended.dispatch.len(), 1, "routed once to the coordinator: {ended:?}");
+    assert!(ended.continue_after.is_none());
+    let again = after(&work);
+    assert!(again.dispatch.is_empty(), "never twice for one wait: {again:?}");
+
+    // The owner ends the contract; a second end finds none in force.
+    let owner = |body: Value| {
+        mentis_server::dependency::owner_coordinate(
+            &writer,
+            &base,
+            work.clone(),
+            &body,
+            T0 + 2000.0,
+            Box::new(|p: &str| format!("{p}-own-{}", rand_suffix())),
+        )
+        .unwrap()
+    };
+    assert!(owner(json!({"action": "unbound", "because": "enough"})).is_ok());
+    let (status, said) = owner(json!({"action": "unbound", "because": "again"})).err().unwrap();
+    assert_eq!((status, said["kind"].as_str()), (409, Some("state")), "{said}");
+    let (status, _) = owner(json!({"action": "hold", "on": dep, "because": "x", "extra": 1})).err().unwrap();
+    assert_eq!(status, 400);
+
+    let count = |act: &'static str| -> i64 {
+        let work = work.clone();
+        writer
+            .run(move |tx| {
+                let mut got = 0;
+                tx.query(
+                    "SELECT count(*) FROM operational WHERE act = ?1 AND caused_by = ?2",
+                    &[mentis_record::Param::Text(act), mentis_record::Param::Text(&work)],
+                    &mut |row| {
+                        got = row.value(0)?.integer().unwrap_or(0);
+                        Ok(mentis_record::Flow::Stop)
+                    },
+                )?;
+                Ok(got)
+            })
+            .unwrap()
+    };
+    assert_eq!(count("dependency-routed"), 1);
+    assert_eq!(count("work-continued"), 0);
+    assert_eq!(count("assignment-bounded"), 1);
+    assert_eq!(count("assignment-unbounded"), 1);
+    drop(writer);
+    task.join();
+}
