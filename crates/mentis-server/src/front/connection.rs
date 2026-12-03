@@ -783,6 +783,8 @@ async fn request(
                 | "fluid-post-command-compat"
                 | "fluid-reaction-withdraw"
                 | "fluid-reaction-withdraw-compat"
+                | "api-anchors-create"
+                | "api-anchors-create-compat"
         )
         && method == "POST"
         && (path == "/fluid/api/posts"
@@ -790,13 +792,15 @@ async fn request(
             || handler.starts_with("suitability-")
             || handler.starts_with("governance-arrive")
             || handler.starts_with("ladder-summar")
-            || handler.starts_with("fluid-"))
+            || handler.starts_with("fluid-")
+            || handler.starts_with("api-anchors-create"))
     {
         let participants = handler.starts_with("conversation-participants");
+        let anchors_create = handler.starts_with("api-anchors-create");
         let governance = handler.starts_with("suitability-")
             || handler.starts_with("governance-arrive")
             || handler.starts_with("ladder-summar");
-        let door = if handler.starts_with("conversation-") || governance {
+        let door = if handler.starts_with("conversation-") || governance || anchors_create {
             handlers::Door::Api
         } else {
             handlers::Door::FluidPost
@@ -822,6 +826,7 @@ async fn request(
                 | "conversation-participants"
                 | "fluid-post-command"
                 | "fluid-reaction-withdraw"
+                | "api-anchors-create"
         ) || (governance && !handler.ends_with("-compat"));
         let ended = if governance {
             super::governance::post(client, &head, &target, buffer, still_unread, shared,
@@ -829,6 +834,9 @@ async fn request(
         } else if participants {
             super::participants::post(client, &head, &target, buffer, still_unread, shared,
                                       client_closes, core).await
+        } else if anchors_create {
+            super::post::create_anchor(client, &head, buffer, still_unread, shared,
+                                       client_closes, core).await
         } else {
             super::post::post(client, &head, &target, buffer, still_unread, shared,
                               client_closes, core).await
@@ -843,6 +851,8 @@ async fn request(
                     "governance-write-shape"
                 } else if participants {
                     "participant-shape"
+                } else if anchors_create {
+                    "anchor-shape"
                 } else {
                     "record-only-post-shape"
                 };

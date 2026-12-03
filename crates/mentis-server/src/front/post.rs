@@ -11,10 +11,11 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use mentis_ops::window::reads::change_cursor;
-use mentis_record::pyjson::{Py, dict};
+use mentis_record::pyjson::{self, Py, dict};
 use mentis_record::write::{Txn, WriteError, Writer};
 use mentis_record::{Flow, Position};
 use serde_json::Value as Json;
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 
 use super::Shared;
@@ -486,4 +487,123 @@ async fn record_fluid_command(
             }
         }
     }
+}
+
+/// `POST /api/anchors`: find or create an anchor on a Turn version or text range
+/// (`crate::anchors::run_create_anchor`), matching Python's `/api/anchors` door and answers.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the connection's own state, as the post door takes it"
+)]
+pub async fn create_anchor(
+    client: &mut TcpStream,
+    head: &Head,
+    buffer: &mut Vec<u8>,
+    still_unread: &mut bool,
+    shared: &Shared,
+    client_closes: bool,
+    core: bool,
+) -> Ended {
+    if !(core || shared.writes(FAMILY))
+        || (!core && head.get("Expect").is_some())
+        || head.has_value("Transfer-Encoding")
+        || !head.has_value("Content-Length")
+        || head.content_length() > BODY_LOOK
+    {
+        return Ended::NotOwned;
+    }
+    if core && head.expects_continue() {
+        let _ = client.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await;
+    }
+    let length = head.content_length() as usize;
+    if !read_body(client, buffer, length).await {
+        return Ended::ClientGone;
+    }
+    if another_brain(head, shared) {
+        buffer.drain(..length);
+        *still_unread = false;
+        return response(409, &brain_changed(), client_closes);
+    }
+    let bad_ctype = length > 0
+        && head
+            .get("Content-Type")
+            .and_then(|value| value.split(';').next())
+            .is_none_or(|value| !value.trim().eq_ignore_ascii_case("application/json"));
+    if bad_ctype {
+        buffer.drain(..length);
+        *still_unread = false;
+        return response(
+            415,
+            &dict([
+                (
+                    "error",
+                    Py::str("a JSON route takes Content-Type: application/json"),
+                ),
+                ("kind", Py::str("PermissionError")),
+            ]),
+            client_closes,
+        );
+    }
+    let body = if length == 0 {
+        Py::Dict(Vec::new())
+    } else {
+        match std::str::from_utf8(&buffer[..length])
+            .ok()
+            .and_then(pyjson::loads)
+        {
+            Some(value) if value.is_dict() => value,
+            Some(_) => {
+                if !core {
+                    return Ended::NotOwned;
+                }
+                buffer.drain(..length);
+                *still_unread = false;
+                return response(
+                    400,
+                    &dict([
+                        ("error", Py::str("the body is a JSON object")),
+                        ("kind", Py::str("BadRequest")),
+                    ]),
+                    client_closes,
+                );
+            }
+            None => {
+                if !core {
+                    return Ended::NotOwned;
+                }
+                buffer.drain(..length);
+                *still_unread = false;
+                return response(
+                    400,
+                    &dict([
+                        ("error", Py::str("the body is not JSON")),
+                        ("kind", Py::str("BadRequest")),
+                    ]),
+                    client_closes,
+                );
+            }
+        }
+    };
+    let Some(writer) = shared.writer() else {
+        return Ended::NotOwned;
+    };
+    let root = shared.mirror.brain().to_path_buf();
+    let ran = tokio::task::spawn_blocking(move || {
+        crate::anchors::run_create_anchor(&writer, body, root, now(), Box::new(door::new_id))
+    })
+    .await;
+    let ended = match ran {
+        Ok(Ok(crate::anchors::ApiDecision::Answered { status, body })) => {
+            response(status, &body, client_closes)
+        }
+        Ok(Ok(crate::anchors::ApiDecision::Forward(_))) => return Ended::NotOwned,
+        Ok(Err(error)) => write_refused(error, client_closes),
+        Err(error) => write_refused(
+            refused(format!("the anchor write failed: {error}")),
+            client_closes,
+        ),
+    };
+    buffer.drain(..length);
+    *still_unread = false;
+    ended
 }

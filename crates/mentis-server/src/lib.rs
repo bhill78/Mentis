@@ -104,6 +104,8 @@ pub const HANDLERS: &[&str] = &[
     "fluid-post-command-compat",
     "fluid-reaction-withdraw",
     "fluid-reaction-withdraw-compat",
+    "api-anchors-create",
+    "api-anchors-create-compat",
     "artifact-stage",
     "artifact-stage-compat",
     "static",

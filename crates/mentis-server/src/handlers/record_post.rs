@@ -89,6 +89,20 @@ pub const FLUID_REACTION_WITHDRAW_COMPAT: Route = Route {
     answer,
 };
 
+/// Creating or finding an anchor (`POST /api/anchors`) in the Python-free core.
+pub const API_ANCHORS_CREATE: Route = Route {
+    name: "api-anchors-create",
+    door: Door::Api,
+    answer,
+};
+
+/// Creating or finding an anchor where unowned shapes forward to Python.
+pub const API_ANCHORS_CREATE_COMPAT: Route = Route {
+    name: "api-anchors-create-compat",
+    door: Door::Api,
+    answer,
+};
+
 fn answer(_context: &Context, _ask: &Ask) -> Reply {
     Reply::NotOwned
 }
