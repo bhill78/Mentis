@@ -453,6 +453,7 @@ async fn request(
     } else {
         Decision::Python { rule: None }
     };
+    let python_handler = table.python_upstream() && table.python_handler(&method, &path);
     let filed = match &decision {
         _ if path == "/api/worker" => unnamed_route(&path).to_owned(),
         Decision::Rust { handler } => (*handler).to_owned(),
@@ -508,6 +509,11 @@ async fn request(
             }
             Door::Forward(why) => {
                 let class = forwards::of_door(why);
+                if let Some(next) = terminal_compat(
+                    client, &head, buffer, still_unread, python_handler, class, why,
+                ).await {
+                    return (next, format!("{filed}:unsupported:{why}"));
+                }
                 shared.forwards.forwarded(class);
                 probe::trace(0, &format!("session-forward:{why}"));
                 let next = send_on(
@@ -562,6 +568,11 @@ async fn request(
             }
             Door::Forward(why) => {
                 let class = forwards::of_door(why);
+                if let Some(next) = terminal_compat(
+                    client, &head, buffer, still_unread, python_handler, class, why,
+                ).await {
+                    return (next, format!("{filed}:unsupported:{why}"));
+                }
                 shared.forwards.forwarded(class);
                 probe::trace(0, &format!("detached-report-forward:{why}"));
                 let next = send_on(
@@ -612,6 +623,11 @@ async fn request(
             }
             Door::Forward(why) => {
                 let class = forwards::of_door(why);
+                if let Some(next) = terminal_compat(
+                    client, &head, buffer, still_unread, python_handler, class, why,
+                ).await {
+                    return (next, format!("{filed}:unsupported:{why}"));
+                }
                 shared.forwards.forwarded(class);
                 probe::trace(0, &format!("door-forward:{why}"));
                 // In the agents' lane: a place in Python's hands, or a sure "nothing was done".
@@ -745,6 +761,11 @@ async fn request(
             source::Ended::ClientGone => return (Next::End, format!("{filed}:client gone")),
             source::Ended::NotOwned => {
                 let class = Class::Compat;
+                if let Some(next) = terminal_compat(
+                    client, &head, buffer, still_unread, python_handler, class, "case",
+                ).await {
+                    return (next, format!("{filed}:unsupported:case"));
+                }
                 shared.forwards.forwarded(class);
                 let next = send_on(
                     client,
@@ -850,6 +871,11 @@ async fn request(
                 return (give(client, answer).await, format!("{filed}:unavailable"));
             }
             super::post::Ended::NotOwned => {
+                if let Some(next) = terminal_compat(
+                    client, &head, buffer, still_unread, python_handler, Class::Compat, "case",
+                ).await {
+                    return (next, format!("{filed}:unsupported:case"));
+                }
                 shared.forwards.forwarded(Class::Compat);
                 let next = send_on(client, peer, &head, buffer, shared, client_closes,
                                    still_unread).await;
@@ -875,6 +901,11 @@ async fn request(
                 return (give(client, answer).await, format!("{filed}:unavailable"));
             }
             super::post::Ended::NotOwned => {
+                if let Some(next) = terminal_compat(
+                    client, &head, buffer, still_unread, python_handler, Class::Compat, "case",
+                ).await {
+                    return (next, format!("{filed}:unsupported:case"));
+                }
                 shared.forwards.forwarded(Class::Compat);
                 let next = send_on(client, peer, &head, buffer, shared, client_closes,
                                    still_unread).await;
@@ -915,6 +946,11 @@ async fn request(
             super::perspective::Ended::Answered(answer) => return (give(client, answer).await, filed),
             super::perspective::Ended::ClientGone => return (Next::End, format!("{filed}:client gone")),
             super::perspective::Ended::NotOwned => {
+                if let Some(next) = terminal_compat(
+                    client, &head, buffer, still_unread, python_handler, Class::Compat, "case",
+                ).await {
+                    return (next, format!("{filed}:unsupported:case"));
+                }
                 shared.forwards.forwarded(Class::Compat);
                 let next = send_on(client, peer, &head, buffer, shared, client_closes, still_unread).await;
                 return (next, format!("{filed}:compat:case"));
@@ -1041,6 +1077,12 @@ async fn request(
             Reply::Unavailable => Class::Availability,
             Reply::NotOwned | Reply::Answer { .. } => Class::Compat,
         };
+        if let Some(next) = terminal_compat(
+            client, &head, buffer, still_unread, python_handler, class,
+            if class == Class::Availability { "record" } else { "case" },
+        ).await {
+            return (next, format!("{filed}:unsupported:case"));
+        }
         shared.forwards.forwarded(class);
         let reason = if class == Class::Availability { "record" } else { "case" };
         let (next, how) = send_on_shared(
@@ -1366,6 +1408,29 @@ fn sessions_held(head: &Head, shared: &Shared) -> Option<String> {
         return None;
     }
     shared.native_grants.sessions_said()
+}
+
+/// End a compatibility case at a native route whose Python handler is retired. Availability
+/// classes deliberately fall through to the ordinary retryable forward path.
+async fn terminal_compat(
+    client: &mut TcpStream,
+    head: &Head,
+    buffer: &mut Vec<u8>,
+    still_unread: &mut bool,
+    python_handler: bool,
+    class: Class,
+    reason: &str,
+) -> Option<Next> {
+    if python_handler || class != Class::Compat {
+        return None;
+    }
+    if head.expects_continue() {
+        let _ = client.write_all(CONTINUE).await;
+    }
+    if !head.has_value("Transfer-Encoding") {
+        discard(client, buffer, head, still_unread).await;
+    }
+    Some(give(client, answers::unsupported_shape(reason)).await)
 }
 
 async fn send_on(

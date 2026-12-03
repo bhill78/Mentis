@@ -147,6 +147,8 @@ pub struct Rule {
     pub method: Option<String>,
     pub pattern: Pattern,
     pub owner: Owner,
+    /// Whether a case this native handler does not answer may be sent to Python.
+    pub python_handler: bool,
 }
 
 /// The answer to "who has this request".
@@ -247,6 +249,7 @@ impl RouteTable {
                 method: (rule.method != "*").then_some(rule.method),
                 pattern,
                 owner: rule.owner,
+                python_handler: rule.python_handler,
             });
         }
         // stable: file order settles nothing that matters, because exact duplicates are refused
@@ -275,6 +278,23 @@ impl RouteTable {
             }
         }
         Decision::Python { rule: None }
+    }
+
+    /// Whether the matching rule says a native handler may hand an unanswered case to Python.
+    /// An unmatched request is Python's, as before.
+    pub fn python_handler(&self, method: &str, path: &str) -> bool {
+        self.rules.iter().find(|rule| {
+            rule.method.as_deref().is_none_or(|wanted| wanted == method)
+                && rule.pattern.matches(path)
+        }).is_none_or(|rule| rule.python_handler)
+    }
+
+    /// Whether this installation routes any compatibility surface to a Python capability host.
+    /// The shipped no-Python table declares those catch-alls unavailable instead.
+    pub fn python_upstream(&self) -> bool {
+        !self.rules.iter().any(|rule| {
+            rule.owner == Owner::Unavailable && rule.id.starts_with("python-capability-host-")
+        })
     }
 }
 
@@ -414,6 +434,7 @@ mod tests {
     #[test]
     fn the_shipped_default_owns_r1_s_routes_and_python_keeps_the_rest() {
         let t = RouteTable::parse(DEFAULT_TABLE, crate::HANDLERS).unwrap();
+        assert!(t.python_upstream());
         for (path, handler) in [
             ("/api/pulse", "pulse"),
             ("/fluid/api/topics", "topics"),
@@ -449,6 +470,8 @@ mod tests {
     #[test]
     fn the_no_python_table_keeps_rust_routes_and_declares_compatibility_unavailable() {
         let t = RouteTable::parse(NO_PYTHON_TABLE, crate::HANDLERS).unwrap();
+        assert!(!t.python_upstream());
+        assert!(!t.python_handler("POST", "/api/worker"));
         assert_eq!(
             t.decide("GET", "/api/pulse"),
             Decision::Rust { handler: "pulse" }

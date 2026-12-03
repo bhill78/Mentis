@@ -1210,6 +1210,11 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     {
         statements.entry((*sql).to_owned()).or_default();
     }
+    // `work_overview`'s direct Conversation-kind lookup. Its kept model's indexed build and tail
+    // statements are registered below with the rest of `current_work`.
+    for sql in mentis_server::work_overview_op::STATEMENTS {
+        statements.entry((*sql).to_owned()).or_default();
+    }
     // `history`'s posts view.
     for sql in mentis_ops::history_posts::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();

@@ -260,6 +260,7 @@ pub(super) async fn answer_control(
     .await;
     match result {
         Ok(Ok(value)) => answers::send_json(200, &value.to_string(), false, true),
+        Ok(Err(error)) if error.ends_with(" is not a recorded run") => bad_request(400, &error),
         Ok(Err(error)) => refuse(400, &error),
         Err(error) => {
             say(&format!("native stop task panicked: {error}"));
@@ -1298,4 +1299,12 @@ fn brain_key(
 
 fn refuse(status: u16, error: &str) -> Written {
     answers::send_json(status, &json!({"error": error}).to_string(), false, true)
+}
+
+fn bad_request(status: u16, error: &str) -> Written {
+    let body = mentis_record::pyjson::dict([
+        ("error", mentis_record::pyjson::Py::str(error)),
+        ("kind", mentis_record::pyjson::Py::str("_BadRequest")),
+    ]);
+    answers::send_json(status, &body.dumps(), false, true)
 }

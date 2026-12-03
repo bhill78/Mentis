@@ -4,8 +4,9 @@
 //!
 //! Answered here only when the kept model is current: caught up with the record as it stood when
 //! asked, within [`mentis_ops::current_work::WAIT`], and its last pass succeeded. Python then says
-//! nothing of `standing` either. A model that is behind, failed or not yet built, a participant not
-//! named, a `limit` that is not plain digits, and an obligation this does not word are Python's.
+//! nothing of `standing` either. A model that is behind, failed or not yet built, a `limit` that is
+//! not plain digits, and an obligation this does not word are Python's. A missing participant is
+//! the route's own 200 refusal and is answered here byte for byte.
 
 use mentis_ops::current_work::{WAIT, owed::owed_by};
 use mentis_ops::{OpError, ReadClass};
@@ -38,7 +39,16 @@ fn answer(context: &Context, ask: &Ask) -> Reply {
         return Reply::NotOwned;
     };
     let Some(who) = query.first("participant").filter(|who| !who.is_empty()) else {
-        return Reply::NotOwned;
+        return Reply::Answer {
+            status: 200,
+            content_type: "application/json",
+            body: mentis_record::pyjson::dict([
+                ("error", mentis_record::pyjson::Py::str("whose obligations? name a participant")),
+                ("owed", mentis_record::pyjson::Py::None),
+                ("total", mentis_record::pyjson::Py::None),
+                ("omitted", mentis_record::pyjson::Py::None),
+            ]).dumps().into_bytes(),
+        };
     };
     let Some(limit) = limit_of(query.first("limit")) else {
         return Reply::NotOwned;
