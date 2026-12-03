@@ -143,7 +143,7 @@ def _busy(cv, owner, coach):
     run = start(c, e)
     end(c, run, e)
     cv.record_act(actor=coach, act="detached-armed", conversation=c, caused_by=e,
-                  detail={"what": "a long build", "pid": 4242})
+                  detail={"what": "a long build", "result_location": "build.log", "pid": 4242})
     # several at once: a running run, an owner question and a pending decision.
     c = conv("several")
     _, e = ask(c)

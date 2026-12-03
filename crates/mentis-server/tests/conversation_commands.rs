@@ -308,7 +308,7 @@ fn trash_refusal_words_are_python_s() {
     assert_eq!(words(1, 0, 0), "1 run still working. Stop or finish them first.");
     assert_eq!(
         words(2, 3, 1),
-        "2 runs still working, 1 still waiting on other work or answers and 3 waiting for you.          Stop or finish them first."
+        "2 runs still working, 1 still waiting on other work or answers and 3 waiting for you. Stop or finish them first."
     );
     assert_eq!(words(0, 1, 0), "1 waiting for you. Stop or finish them first.");
 }
