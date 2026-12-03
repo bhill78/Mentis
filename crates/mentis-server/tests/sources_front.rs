@@ -214,6 +214,30 @@ async fn a_brain_made_without_python_reads_a_folder_it_acquired() {
     let empty = get(address, "/api/sources/search?q=%20").await;
     assert_eq!(empty["refused"], true, "{empty}");
 
+    // Quiet's search (`#`, palette, author finder) with the folder declared: the record's hits,
+    // then the files by name, then where the words occur inside them.
+    let named = get(address, "/api/references?q=pears").await;
+    let rows = named["found"].as_array().unwrap();
+    let name_hit = rows.iter().find(|row| row["matched"] == "name").expect("a name hit");
+    assert_eq!(name_hit["key"], "deep/pears.md", "{named}");
+    assert_eq!(name_hit["connector_label"], "Folder on this machine");
+    assert!(
+        rows.iter().all(|row| row["matched"] != "content" || row["key"] != "deep/pears.md"),
+        "a file found by its name is not offered twice: {named}"
+    );
+    let inside = get(address, "/api/references?q=prune").await;
+    let content: Vec<&Value> = inside["found"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["matched"] == "content")
+        .collect();
+    assert_eq!(content.len(), 2, "{inside}");
+    assert_eq!(inside["not_searched"]["unreadable"], 0, "{inside}");
+    assert_eq!(inside["pending"]["extractions"], 0, "{inside}");
+    let nothing = get(address, "/api/references?q=zzz-nowhere").await;
+    assert_eq!(nothing["matched"], 0, "{nothing}");
+
     // Without the owner's session the read is the door's to refuse, never forwarded.
     let (status, _) = send(address, "GET", &format!("/api/sources/{col}/objects"), None, false)
         .await;

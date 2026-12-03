@@ -6,7 +6,7 @@
 //! pressure is busy after the lane's patience (never forwarded), a record Rust can't read and a case
 //! it doesn't own forward. The Fluid routes say what R2's say (`query::from_error`).
 
-use mentis_ops::find::{FindAsk, find_in};
+use mentis_ops::find::{self as finding, FindAsk, Rows, find_in};
 use mentis_ops::object_reads::{Document, RefsAsk, document, object_refs};
 use mentis_ops::post_search::{self, SearchAsk};
 use mentis_ops::pyjson::Py;
@@ -88,14 +88,100 @@ fn references(context: &Context, ask: &Ask) -> Reply {
         limit: most,
         here: query.first("conversation").map(str::to_owned),
     };
-    match pressure::patiently(pressure::patience(), || {
-        find_in(&*context.record, ReadClass::Foreground, &asked, Some(&*context.window))
+    let record = &*context.record;
+    let failed = |error: OpError| match error {
+        error if pressure::under_pressure(&error) => Reply::Busy,
+        OpError::Record(_) => Reply::Unavailable,
+        _ => Reply::NotOwned,
+    };
+    let declared = match pressure::patiently(pressure::patience(), || {
+        finding::any_declared(record, ReadClass::Foreground)
     }) {
-        Ok(value) => sent(200, &value),
-        Err(error) if pressure::under_pressure(&error) => Reply::Busy,
-        Err(OpError::Record(_)) => Reply::Unavailable,
-        Err(_) => Reply::NotOwned,
+        Ok(declared) => declared,
+        Err(error) => return failed(error),
+    };
+    if !declared {
+        return match pressure::patiently(pressure::patience(), || {
+            find_in(record, ReadClass::Foreground, &asked, Some(&*context.window))
+        }) {
+            Ok(value) => sent(200, &value),
+            Err(error) => failed(error),
+        };
     }
+    // A Source is declared: the record's hits, then the acquired ones after every one of them.
+    let rows = match pressure::patiently(pressure::patience(), || {
+        finding::record_rows_in(record, ReadClass::Foreground, &asked, Some(&*context.window))
+    }) {
+        Ok(rows) => rows,
+        Err(error) => return failed(error),
+    };
+    let (mut rows, exact) = match rows {
+        Rows::Nothing(answer) => return sent(200, &answer),
+        Rows::Found { rows, exact } => (rows, exact),
+    };
+    let Some(needle) = finding::needle_of(&asked.q) else {
+        return Reply::NotOwned;
+    };
+    let raw = python::strip(&asked.q);
+    let (named, content, not_searched) =
+        match crate::source_reads::find_acquired(record, &context.window, &needle, raw) {
+            crate::source_reads::Acquired::Rows {
+                named,
+                content,
+                not_searched,
+            } => (named, content, not_searched),
+            crate::source_reads::Acquired::NotOwned => return Reply::NotOwned,
+            crate::source_reads::Acquired::Unavailable => return Reply::Unavailable,
+            crate::source_reads::Acquired::Busy => return Reply::Busy,
+        };
+    for row in named.iter().chain(&content) {
+        let Some(row) = std::str::from_utf8(row).ok().and_then(mentis_ops::pyjson::loads) else {
+            return Reply::NotOwned;
+        };
+        rows.push(row);
+    }
+    let not_searched = match not_searched {
+        None => Py::None,
+        Some(text) => match std::str::from_utf8(&text).ok().and_then(mentis_ops::pyjson::loads) {
+            Some(value) => value,
+            None => return Reply::NotOwned,
+        },
+    };
+    let pending = pending(&not_searched);
+    sent(200, &finding::answered(rows, exact, most, not_searched, pending))
+}
+
+/// `worker._pending`: what the content scan couldn't read yet, by payload type.
+fn pending(not_searched: &Py) -> Py {
+    let by_type = not_searched
+        .get("extraction")
+        .and_then(|extraction| extraction.get("extraction_pending"))
+        .cloned()
+        .unwrap_or(Py::Dict(Vec::new()));
+    let n: u64 = match &by_type {
+        Py::Dict(items) => items
+            .iter()
+            .map(|(_, count)| match count {
+                Py::Int(digits) => digits.parse().unwrap_or(0),
+                _ => 0,
+            })
+            .sum(),
+        _ => 0,
+    };
+    let mut out = mentis_ops::pyjson::dict([
+        ("extractions", Py::int(n)),
+        ("by_type", by_type),
+    ]);
+    if n > 0 {
+        out.set(
+            "note",
+            Py::str(
+                "the text of these files is being extracted now and was not searched; ask \
+                 again shortly, or use search_sources, which waits for it a bounded time",
+            ),
+        );
+    }
+    out
 }
 
 /// `route`'s `rest == "search"`.

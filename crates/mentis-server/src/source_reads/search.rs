@@ -735,6 +735,83 @@ fn reading(root: &Path, digest: &str, data: &[u8], deadline: Instant) -> Result<
     })
 }
 
+/// What a background extraction this process started has come to, by key, in memory only (as
+/// `engine._PENDING` and `engine._TRANSIENT` are).
+enum Making {
+    Pending,
+    Unavailable(String),
+    Failed(String, Instant),
+}
+
+/// `engine.RETRY_SECONDS`.
+const RETRY: Duration = Duration::from_secs(60);
+
+static MAKING: Mutex<BTreeMap<(PathBuf, String, String), Making>> = Mutex::new(BTreeMap::new());
+
+/// `engine.state` with no wait, then `engine.schedule` of a missing key (`first_in_each`): a stored
+/// key is read; a missing one is started in the background and said `extraction_pending`; one
+/// being made says so; one whose last attempt failed for a reason of the environment is
+/// `transient` until `RETRY` has passed; one the host can't make is `unavailable`.
+fn reading_now(root: &Path, digest: &str, data: &[u8]) -> Result<Reading, Forward> {
+    let id = current_pdf();
+    let kept = read::stored(root, digest, &id)?;
+    if let Kept::Held(got) = kept {
+        let kind = got.status.split(':').next().map(python::strip);
+        return Ok(match kind {
+            Some("ok") => Reading::Made(got),
+            Some(kind) => Reading::Not(kind.to_owned(), id, got.status.clone()),
+            None => return Err(Forward::Case),
+        });
+    }
+    if !matches!(kept, Kept::Absent) {
+        return Err(Forward::Case);
+    }
+    let key = (root.to_path_buf(), digest.to_owned(), id.clone());
+    let mut making = MAKING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match making.get(&key) {
+        Some(Making::Pending) => {
+            return Ok(Reading::Not("extraction_pending".into(), id, "being made".into()));
+        }
+        Some(Making::Unavailable(why)) => {
+            return Ok(Reading::Not("unavailable".into(), id, why.clone()));
+        }
+        Some(Making::Failed(why, at)) if at.elapsed() < RETRY => {
+            return Ok(Reading::Not(
+                "transient".into(),
+                id,
+                format!("{why}; not stored, tried again within {}s", RETRY.as_secs()),
+            ));
+        }
+        _ => {}
+    }
+    making.insert(key.clone(), Making::Pending);
+    drop(making);
+    let (root, digest, data) = (root.to_path_buf(), digest.to_owned(), data.to_vec());
+    std::thread::spawn(move || {
+        let outcome = source_extraction::extract_pdf(&root, &digest, &data);
+        let mut making = MAKING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match outcome {
+            Ok(Extracted::Stored { extractor_id, .. }) => {
+                making.remove(&key);
+                *CURRENT
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(extractor_id);
+            }
+            Ok(Extracted::Unavailable(why)) => {
+                making.insert(key, Making::Unavailable(why));
+            }
+            Err(why) => {
+                making.insert(key, Making::Failed(why, Instant::now()));
+            }
+        }
+    });
+    Ok(Reading::Not("extraction_pending".into(), id, "not made yet".into()))
+}
+
 // -- one slice ------------------------------------------------------------------------------------
 
 /// A representation with matches.
@@ -1025,6 +1102,212 @@ fn scan<'a>(
     Ok(out)
 }
 
+/// `_scan(..., is_slice=False)`: the whole held record for `first_in_each`, budgeted by what is
+/// actually scanned, never waiting for an extraction. Returns the scan and how many searchable
+/// objects the budget left unread (`over_budget`).
+fn scan_whole<'a>(root: &Path, plan: &'a Plan, needle: String, budget: u64) -> Result<(Slice<'a>, u64), Forward> {
+    let mut out = Slice {
+        needle,
+        window: (0, i128::MAX),
+        hits: 0,
+        files: Vec::new(),
+        searched: Searched::default(),
+        too_long: Vec::new(),
+        too_long_matches: 0,
+        by_type: BTreeMap::new(),
+        reasons: BTreeMap::new(),
+        listed: Vec::new(),
+        unreadable: Vec::new(),
+        alone: Vec::new(),
+        truncated: None,
+        stop: plan.walk.len(),
+        plan,
+    };
+    let mut over_budget = 0u64;
+    for at in 0..plan.walk.len() {
+        let row = &plan.walk[at];
+        let entry = plan.entry(row)?;
+        let text = row.text;
+        let extracted = row.payload_type == read::PDF_TYPE;
+        if !text && !extracted {
+            *out.by_type.entry(row.payload_type.clone()).or_default() += 1;
+            out.unsearched(row, "no_extractor", None)?;
+            continue;
+        }
+        if out.truncated.is_some() {
+            over_budget += 1;
+            continue;
+        }
+        let spent = |out: &Slice<'_>| out.searched.bytes + out.searched.extraction_bytes;
+        let digest = held_digest(entry)?;
+        let digest = match (&digest, plan.purged.contains(&entry.id)) {
+            (Some(digest), false) => Ok(digest.as_str()),
+            (None, _) => Err("not held"),
+            (Some(_), true) => Err("purged"),
+        };
+        let size = size_of(&entry.obs)?;
+        if digest.is_ok() && text && spent(&out).saturating_add(size) > budget {
+            let mut said = Dict::new();
+            said.put(
+                "collection",
+                plan.collections[row.collection]
+                    .declaration
+                    .held("collection")?
+                    .clone(),
+            );
+            said.say("key", &row.key);
+            said.put("budget_bytes", Stored::of(&budget));
+            out.truncated = Some(said.0);
+            over_budget += 1;
+            continue;
+        }
+        let got = match digest {
+            Ok(digest) => source(root, digest, text)?.map(|got| (digest, got)),
+            Err(why) => Err(why),
+        };
+        let (digest, got) = match got {
+            Ok(got) => got,
+            Err(why) => {
+                let mut said = out.named(row)?;
+                said.say("why", why);
+                out.unreadable.push(said.0);
+                continue;
+            }
+        };
+        let (folded, data) = match got {
+            Source::Text(folded) => (Some(folded), None),
+            Source::Bytes(data) => (None, Some(data)),
+        };
+        let mut any = false;
+        let takes = extracted
+            && folded
+                .as_ref()
+                .map(|f| f.data.as_slice())
+                .or(data.as_deref())
+                .is_some_and(|b| b.starts_with(read::PDF_SIGNATURE));
+        let bytes = if takes {
+            Some(
+                folded
+                    .as_ref()
+                    .map(|f| f.data.clone())
+                    .or(data)
+                    .unwrap_or_default(),
+            )
+        } else {
+            None
+        };
+        if let Some(folded) = folded {
+            any = true;
+            out.searched.files += 1;
+            out.searched.bytes += folded.data.len() as u64;
+            out.search(at, folded, digest, None)?;
+        }
+        if extracted && !takes && !text {
+            out.unsearched(
+                row,
+                "no_extractor",
+                Some((None, Some("no configured extractor accepts these bytes"))),
+            )?;
+        }
+        if let Some(bytes) = bytes {
+            match reading_now(root, digest, &bytes)? {
+                Reading::Not(reason, id, why) => {
+                    out.unsearched(row, &reason, Some((Some(&id), Some(&why))))?;
+                }
+                Reading::Made(rep) => {
+                    let length = rep.text.len() as u64;
+                    if spent(&out).saturating_add(length) > budget {
+                        let mut said = Dict::new();
+                        said.put(
+                            "collection",
+                            plan.collections[row.collection]
+                                .declaration
+                                .held("collection")?
+                                .clone(),
+                        );
+                        said.say("key", &row.key);
+                        said.say("extractor_id", &rep.extractor_id);
+                        said.put("budget_bytes", Stored::of(&budget));
+                        out.truncated = Some(said.0);
+                        over_budget += 1;
+                    } else {
+                        let folded = Folded::new(rep.text.as_bytes().to_vec(), &rep.text)
+                            .ok_or(Forward::Case)?;
+                        any = true;
+                        out.searched.extractions += 1;
+                        out.searched.extraction_bytes += length;
+                        out.search(at, folded, digest, Some(Rc::new(rep)))?;
+                    }
+                }
+            }
+        }
+        if !text && !any {
+            *out.by_type.entry(row.payload_type.clone()).or_default() += 1;
+        }
+    }
+    Ok((out, over_budget))
+}
+
+/// `search.first_in_each`: the first hit of each file that has one, over every collection, and the
+/// scan's `not_searched`. `Ok(Err)` is its `Refused` (an empty or overlong phrase).
+pub(super) fn first_in_each(
+    record: &dyn RecordReader,
+    root: &Path,
+    q: &str,
+) -> Result<Result<(Vec<Object>, Object), String>, Forward> {
+    let q = python::strip(q);
+    if q.is_empty() {
+        return Ok(Err(
+            "search needs a phrase: an empty or whitespace-only query is refused".to_owned(),
+        ));
+    }
+    if q.chars().count() > PHRASE_CHARS {
+        return Ok(Err(format!(
+            "a phrase is at most {PHRASE_CHARS} characters; this one is {}",
+            q.chars().count()
+        )));
+    }
+    if q.chars().any(super::folded::foreign) {
+        return Err(Forward::Case);
+    }
+    let plan = {
+        let mut scope = record.read_scope(class())?;
+        match plan(&mut *scope, None)? {
+            Ok(plan) => plan,
+            Err(why) => return Ok(Err(why)),
+        }
+    };
+    let (slice, over_budget) = scan_whole(root, &plan, fold(q), BUDGET)?;
+    let mut hits = Vec::new();
+    let mut seen = BTreeSet::new();
+    for file in &slice.files {
+        let entry = plan.entry(&plan.walk[file.row])?;
+        if !seen.insert(entry.id.clone()) {
+            continue;
+        }
+        let folded = file.folded.as_deref().ok_or(Forward::Case)?;
+        let span = *folded
+            .first(&slice.needle, 1)
+            .first()
+            .ok_or(Forward::Case)?;
+        hits.push(hit(record, root, &slice, None, file, 0, span)?);
+    }
+    let first_of = |rows: &[Object]| Stored::of(&rows[..rows.len().min(LIMIT_MAX)].to_vec());
+    let mut extraction = Dict::new();
+    for (reason, types) in &slice.reasons {
+        extraction.put(reason, Stored::of(types));
+    }
+    let mut not_searched = Dict::new();
+    not_searched.put("non_text", Stored::of(&slice.by_type.values().sum::<u64>()));
+    not_searched.put("by_type", Stored::of(&slice.by_type));
+    not_searched.put("extraction", Stored::of(&extraction.0));
+    not_searched.put("extraction_files", Stored::of(&slice.listed));
+    not_searched.put("unreadable", Stored::of(&(slice.unreadable.len() as u64)));
+    not_searched.put("unreadable_files", first_of(&slice.unreadable));
+    not_searched.put("over_budget", Stored::of(&over_budget));
+    Ok(Ok((hits, not_searched.0)))
+}
+
 // -- hits -----------------------------------------------------------------------------------------
 
 /// What embeds of one collection are judged against.
@@ -1143,7 +1426,7 @@ fn hit(
     record: &dyn RecordReader,
     root: &Path,
     slice: &Slice<'_>,
-    judged: &mut BTreeMap<usize, Judged>,
+    judged: Option<&mut BTreeMap<usize, Judged>>,
     file: &Matched,
     nth: usize,
     (start, end): (usize, usize),
@@ -1192,8 +1475,11 @@ fn hit(
         out.put("line", Stored::of(&(folded.line_of(start) as u64)));
         out.put("excerpt", excerpt(lo, hi, "byte", &direct(lo, hi)));
         out.say("cite", &direct(start, end));
-        let found = embeds(record, root, plan, judged, row, folded, (lo, hi))?;
-        out.put("embeds_in_excerpt", Stored::of(&found));
+        // `first_in_each` asks with no embeds and pops the key: never put.
+        if let Some(judged) = judged {
+            let found = embeds(record, root, plan, judged, row, folded, (lo, hi))?;
+            out.put("embeds_in_excerpt", Stored::of(&found));
+        }
         return Ok(out.0);
     };
     // An extraction: code points in exactly this representation.
@@ -1417,7 +1703,7 @@ pub(super) fn search(asked: &Asked, record: &dyn RecordReader, root: &Path, budg
                 let at = first + k as i128;
                 if at >= window.0 && at < window.1 {
                     let span = *spans.get(k).ok_or(Forward::Case)?;
-                    hits.push(hit(record, root, &slice, &mut judged, file, k, span)?);
+                    hits.push(hit(record, root, &slice, Some(&mut judged), file, k, span)?);
                 }
             }
         }

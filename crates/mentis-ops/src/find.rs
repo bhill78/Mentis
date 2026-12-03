@@ -44,6 +44,18 @@ const IN_CONVERSATION_SQL: &str = "SELECT e.id, e.recorded_at FROM entry e \
                     WHERE l.link_relation = 'in-conversation' AND l.link_to = ?1) \
        AND +e.family = 'entry' AND +e.def_name = 'contribution' ORDER BY e.seq";
 
+/// Whether any Source is declared: where `find` has acquired material to add (see [`acquired`]).
+pub fn any_declared(record: &dyn RecordReader, class: ReadClass) -> Result<bool, OpError> {
+    step(record, class, |scope| {
+        let mut any = false;
+        scope.query(ANY_DECLARED, &[], &mut |_| {
+            any = true;
+            Ok(Flow::Stop)
+        })?;
+        Ok(any)
+    })
+}
+
 /// `corpus.operational(act=DECLARED)`, `sources/__init__.py:113`: is any source declared at all.
 const ANY_DECLARED: &str =
     "SELECT 1 FROM operational WHERE act = 'source-collection-declared' LIMIT 1";
@@ -901,15 +913,75 @@ pub fn record_hits_in(
     ask: &FindAsk,
     window: Option<&Window>,
 ) -> Result<Py, OpError> {
+    Ok(match record_rows_in(record, class, ask, window)? {
+        Rows::Nothing(answer) => answer,
+        Rows::Found { rows, exact } => answered(
+            rows,
+            exact,
+            ask.limit,
+            nothing_scanned(python::strip(&ask.q)),
+            no_pending(),
+        ),
+    })
+}
+
+/// What `find`'s record work found, before acquired material is added after it.
+pub enum Rows {
+    /// Nothing to search for: the whole answer.
+    Nothing(Py),
+    /// Every record hit in the order Python offers them (exact, block, then the rest), untruncated,
+    /// and how many of them are exact.
+    Found { rows: Vec<Py>, exact: usize },
+}
+
+/// `_pending(None)`: nothing being made.
+pub fn no_pending() -> Py {
+    dict([
+        ("extractions", Py::int(0)),
+        ("by_type", Py::Dict(Vec::new())),
+    ])
+}
+
+/// `find`'s answer over every row, record and acquired, in order: the page of `limit`, the counts,
+/// and what the content scan didn't read (`not_searched`, `pending`).
+pub fn answered(rows: Vec<Py>, exact: usize, limit: usize, not_searched: Py, pending: Py) -> Py {
+    let mut rows = rows;
+    let matched = rows.len();
+    rows.truncate(limit);
+    dict([
+        ("found", Py::List(rows)),
+        ("matched", Py::int(matched)),
+        ("exact", Py::int(exact)),
+        ("ambiguous", Py::Bool(exact > 1)),
+        ("not_returned", Py::int(matched.saturating_sub(limit))),
+        ("not_searched", not_searched),
+        ("pending", pending),
+    ])
+}
+
+/// `find`'s needle: the question stripped, lowered and without its leading `@`/`#`. `None` where
+/// the lowering is Python's to do.
+pub fn needle_of(q: &str) -> Option<String> {
+    let lowered = python::lower(python::strip(q))?;
+    Some(lowered.trim_start_matches(['@', '#']).to_owned())
+}
+
+/// `find`'s record work: exact, block and record hits, all of them, for [`answered`].
+pub fn record_rows_in(
+    record: &dyn RecordReader,
+    class: ReadClass,
+    ask: &FindAsk,
+    window: Option<&Window>,
+) -> Result<Rows, OpError> {
     let raw = python::strip(&ask.q);
     let lowered = python::lower(raw).ok_or_else(|| python_says("a question in newer letters"))?;
     let needle = lowered.trim_start_matches(['@', '#']);
     if needle.is_empty() {
-        return Ok(dict([
+        return Ok(Rows::Nothing(dict([
             ("found", Py::List(Vec::new())),
             ("matched", Py::int(0)),
             ("why_not", Py::str("nothing to search for")),
-        ]));
+        ])));
     }
     // A deleted Turn reads `[deleted]` (`_turn_line`), which Python searches like any words and no
     // index holds: a needle inside it is Python's, at every length.
@@ -1144,23 +1216,10 @@ pub fn record_hits_in(
     let mut rows = exact;
     rows.extend(forms);
     rows.extend(found);
-    let matched = rows.len();
-    rows.truncate(ask.limit);
-    Ok(dict([
-        ("found", Py::List(rows)),
-        ("matched", Py::int(matched)),
-        ("exact", Py::int(exact_count)),
-        ("ambiguous", Py::Bool(exact_count > 1)),
-        ("not_returned", Py::int(matched.saturating_sub(ask.limit))),
-        ("not_searched", nothing_scanned(raw)),
-        (
-            "pending",
-            dict([
-                ("extractions", Py::int(0)),
-                ("by_type", Py::Dict(Vec::new())),
-            ]),
-        ),
-    ]))
+    Ok(Rows::Found {
+        rows,
+        exact: exact_count,
+    })
 }
 
 // -- fillable blocks (forms build, P6) -------------------------------------------------------------
