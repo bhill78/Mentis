@@ -1824,11 +1824,15 @@ class MentisService:
                     pref = _evidence.prefer(
                         [(b["id"], b["id"], (routes.get(b["id"]) or {}).get("model"))
                          for b in open_], evidence.get("tallies") or [])
-                    inputs["evidence"] = {"basis": pref["basis"],
-                                          "comparable": evidence.get("profile"),
-                                          "places": pref["places"],
-                                          "deferred": pref["deferred"]}
-                    because.append(pref["said"])
+                    # NO COMPARABLE ATTEMPT ON ANY PLACE: nothing was
+                    # learned, and selection is recorded exactly as before.
+                    consulted = any(v is not None for v in pref["places"].values())
+                    if consulted:
+                        inputs["evidence"] = {"basis": pref["basis"],
+                                              "comparable": evidence.get("profile"),
+                                              "places": pref["places"],
+                                              "deferred": pref["deferred"]}
+                        because.append(pref["said"])
                     if pref["deferred"]:
                         passed_over.update(pref["deferred"])
                         open_ = [b for b in open_ if b["id"] not in pref["deferred"]]

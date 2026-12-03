@@ -10,7 +10,7 @@ use std::process::Command;
 use mentis_ops::ReadClass;
 use mentis_ops::evidence::{self, ModelEvidenceArgs, Tally};
 use mentis_record::pyjson::Py;
-use mentis_record::{Brain, RecordReader};
+use mentis_record::{Brain, BrainOpener, RecordReader};
 use serde_json::Value;
 
 fn repo_root() -> PathBuf {

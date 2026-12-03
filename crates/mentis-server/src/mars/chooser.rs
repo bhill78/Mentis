@@ -2862,16 +2862,19 @@ pub fn choose(
                     })
                     .collect();
                 let pref = mentis_ops::evidence::prefer(&places, &evidence.tallies);
-                inputs.set(
-                    "evidence",
-                    pyjson::dict([
-                        ("basis", Py::str("comparable recorded work")),
-                        ("comparable", evidence.profile.to_py()),
-                        ("places", pref.places_py()),
-                        ("deferred", pref.deferred_py()),
-                    ]),
-                );
-                because.push(pref.said.clone());
+                // No comparable attempt on any place: nothing learned, recorded as before.
+                if pref.places.iter().any(|(_, seen)| *seen != Py::None) {
+                    inputs.set(
+                        "evidence",
+                        pyjson::dict([
+                            ("basis", Py::str("comparable recorded work")),
+                            ("comparable", evidence.profile.to_py()),
+                            ("places", pref.places_py()),
+                            ("deferred", pref.deferred_py()),
+                        ]),
+                    );
+                    because.push(pref.said.clone());
+                }
                 for (key, why) in &pref.deferred {
                     passed_over.insert(key, why.clone());
                 }

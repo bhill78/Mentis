@@ -173,6 +173,10 @@ def test_selection_without_evidence_is_unchanged(tmp_path):
     svc = _svc(tmp_path)
     sel = _select(svc)
     assert "evidence" not in sel.inputs
+    # Evidence about nothing eligible here is no evidence: recorded exactly as before.
+    other = _select(_svc(tmp_path / "b"), evidence={"profile": {}, "tallies": [
+        tally("kimi", "m-x", 9, 9, 0)]})
+    assert "evidence" not in other.inputs and other.because == sel.because
 
 
 @pytest.mark.parametrize("worse", ["claude", "codex"])
