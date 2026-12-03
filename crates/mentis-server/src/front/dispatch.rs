@@ -103,9 +103,12 @@ pub(super) async fn answer_consent_read(run: String, shared: &Shared) -> Written
     consent_answer(result)
 }
 
+/// What an owner write's task gives back: recorded, refused with a status, or failed.
+type OwnerWritten = Result<Result<Result<Value, (u16, Value)>, String>, tokio::task::JoinError>;
+
 /// An owner write's answer: what was recorded (200), why nothing was (its status), or a failure.
 fn owner_write_answer(
-    result: Result<Result<Result<Value, (u16, Value)>, String>, tokio::task::JoinError>,
+    result: OwnerWritten,
     what: &str,
 ) -> Written {
     match result {
