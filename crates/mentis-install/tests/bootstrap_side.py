@@ -45,8 +45,8 @@ def dump(root: str, answer: str) -> None:
         for row in database.execute(f"SELECT * FROM {table} ORDER BY seq"):
             print(table, json.dumps({k: column(row[k]) for k in row.keys()
                                      if k not in ("recorded_at", "at", "hash", "prev_hash")}))
-    for table in ("ref_index", "recall_entry", "recall_words_content", "entry_fts_content",
-                  "entry_gram"):
+    # Not `entry_gram`: how many grams a text has depends on the random digits of the ids in it.
+    for table in ("ref_index", "recall_entry", "recall_words_content", "entry_fts_content"):
         columns = [r[1] for r in database.execute(f"PRAGMA table_info({table})")]
         rows = [json.dumps([column(v) if not isinstance(v, bytes) else v.hex() for v in row])
                 for row in database.execute(f"SELECT {', '.join(columns)} FROM {table}")]
