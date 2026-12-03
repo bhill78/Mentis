@@ -5570,16 +5570,16 @@ fn outcome_refs_on_any_kind_match_python() {
         vec![
             json!({"grant": session.clone(), "op": "propose_material",
                    "args": {"kind": "rule", "body": {"text": "needs in-context"}, "in_context": c1, "op_key": "vi1"},
-                   "at": T0 + 1.0, "ids": (0..12).map(|n| format!("vi1-{n}")).collect::<Vec<_>>()}),
+                   "at": T0 + 1.0, "ids": (0..24).map(|n| format!("vi1-{n}")).collect::<Vec<_>>()}),
             json!({"grant": session.clone(), "op": "record_material",
                    "args": {"kind": "note", "body": {"text": "vocab before held and extra", "bogus": 1},
                             "in_context": "ent-000000000000", "op_key": "vi2"},
-                   "at": T0 + 2.0, "ids": (0..12).map(|n| format!("vi2-{n}")).collect::<Vec<_>>()}),
+                   "at": T0 + 2.0, "ids": (0..24).map(|n| format!("vi2-{n}")).collect::<Vec<_>>()}),
             // `outcome_of` alone still succeeds when only `in-context` is absent.
             json!({"grant": session, "op": "record_material",
                    "args": {"kind": "note", "body": {"text": "outcome_of still works"},
                             "outcome_of": lesson, "op_key": "vi3"},
-                   "at": T0 + 3.0, "ids": (0..12).map(|n| format!("vi3-{n}")).collect::<Vec<_>>()}),
+                   "at": T0 + 3.0, "ids": (0..24).map(|n| format!("vi3-{n}")).collect::<Vec<_>>()}),
         ]
     });
 
@@ -5593,16 +5593,16 @@ fn outcome_refs_on_any_kind_match_python() {
             json!({"grant": session.clone(), "op": "record_material",
                    "args": {"kind": "note", "body": {"text": "missing outcome-of vocab"},
                             "outcome_of": lesson, "op_key": "vo1"},
-                   "at": T0 + 1.0, "ids": (0..12).map(|n| format!("vo1-{n}")).collect::<Vec<_>>()}),
+                   "at": T0 + 1.0, "ids": (0..24).map(|n| format!("vo1-{n}")).collect::<Vec<_>>()}),
             json!({"grant": session.clone(), "op": "record_material",
                    "args": {"kind": "note", "body": {"text": "extra field before outcome-of vocab", "bogus": 1},
                             "outcome_of": lesson, "op_key": "vo2"},
-                   "at": T0 + 2.0, "ids": (0..12).map(|n| format!("vo2-{n}")).collect::<Vec<_>>()}),
+                   "at": T0 + 2.0, "ids": (0..24).map(|n| format!("vo2-{n}")).collect::<Vec<_>>()}),
             // `in_context` alone still succeeds when only `outcome-of` is absent.
             json!({"grant": session, "op": "propose_material",
                    "args": {"kind": "rule", "body": {"text": "in_context still works"},
                             "in_context": c1, "op_key": "vo3"},
-                   "at": T0 + 3.0, "ids": (0..12).map(|n| format!("vo3-{n}")).collect::<Vec<_>>()}),
+                   "at": T0 + 3.0, "ids": (0..24).map(|n| format!("vo3-{n}")).collect::<Vec<_>>()}),
         ]
     });
 }
