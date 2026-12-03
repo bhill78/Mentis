@@ -257,7 +257,7 @@ async fn a_hung_mars_never_holds_the_capacity_read() {
             mars: vec![
                 python().to_string_lossy().into_owned(),
                 "-c".into(),
-                "import time; time.sleep(90)".into(),
+                "import time; time.sleep(15)".into(),
             ],
             lanes: None,
             public_origin: None,
