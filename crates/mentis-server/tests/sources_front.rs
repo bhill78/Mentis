@@ -762,3 +762,176 @@ async fn a_source_declared_first_is_revised_bound_and_acquired_without_python() 
 
     serving.abort();
 }
+
+/// A repository's and a database's scope changed the way Manage Sources changes it, with no
+/// Python HTTP API behind the front: a preview of the proposed scope (`plan` with `scope`), then
+/// the revision and the sweep under it confirmed together (`revise-scope` with `plan`). Their
+/// surveys are the optional capability host's (the deterministic test host here).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_repository_and_a_database_are_revised_and_swept_without_python() {
+    let Some(python) = std::env::var_os("MENTIS_PARITY_PYTHON") else {
+        return;
+    };
+    let host = format!(
+        "{} {}",
+        PathBuf::from(python).display(),
+        repo_root()
+            .join("crates/mentis-server/tests/support/source_capability_side.py")
+            .display()
+    );
+    // SAFETY: no other test in this binary asks the capability host.
+    unsafe { std::env::set_var("MENTIS_CAPABILITY_HOST", host) };
+    let (address, owner, dir, serving) = owner_front("sources-local-revised").await;
+    let repository = dir.join("repository");
+    std::fs::create_dir_all(&repository).unwrap();
+    let database = dir.join("ledger.db");
+    std::fs::write(&database, b"fixture").unwrap();
+
+    for (connector, name, options, root, proposed) in [
+        (
+            "git",
+            "Repo",
+            json!({"ref": "main"}),
+            repository.clone(),
+            json!({"include": ["src/*"], "options": {"commits": 3}}),
+        ),
+        (
+            "sqlite",
+            "Ledger",
+            json!({}),
+            database.clone(),
+            json!({"include": ["items*"], "exclude": [],
+                   "options": {"tables": {"items": {"omit": ["name"]}}}}),
+        ),
+    ] {
+        let (status, declared) = send(
+            address,
+            "POST",
+            "/api/sources/declare",
+            Some(&json!({"name": name, "connector": connector, "options": options,
+                         "by": owner})),
+            true,
+        )
+        .await;
+        assert_eq!(status, 200, "{declared}");
+        let col = declared["collection"].as_str().unwrap().to_owned();
+        // Bound on this machine as the binding route records it (the route's own repository and
+        // database checks are the host's, which this test host doesn't serve).
+        let brain = dir.join("brain");
+        let corpus = mentis_record::RecordReader::corpus_id(
+            &<mentis_record::Brain as mentis_record::BrainOpener>::open(&brain).unwrap(),
+        )
+        .to_owned();
+        let kind = if connector == "sqlite" {
+            mentis_server::source_bindings::Kind::File
+        } else {
+            mentis_server::source_bindings::Kind::Folder
+        };
+        mentis_server::source_bindings::bind(
+            &brain,
+            &corpus,
+            &col,
+            connector,
+            &root,
+            kind,
+            Some("unattributed-local-request"),
+            None,
+        )
+        .unwrap();
+
+        // An option the connector doesn't declare is refused at once, before any run.
+        let (_, refused) = send(
+            address,
+            "POST",
+            "/api/sources/plan",
+            Some(&json!({"collection": col, "scope": {"options": {"depth": 1}}})),
+            true,
+        )
+        .await;
+        assert_eq!(refused["refused"], true, "{refused}");
+        assert!(
+            refused["error"].as_str().unwrap().starts_with("'depth' is not one of the "),
+            "{refused}"
+        );
+
+        // The proposed scope previewed: said as a revision, and what confirming it records.
+        let (status, started) = send(
+            address,
+            "POST",
+            "/api/sources/plan",
+            Some(&json!({"collection": col, "scope": proposed})),
+            true,
+        )
+        .await;
+        assert_eq!(status, 200, "{started}");
+        let planned = run_to_end(address, &col, started).await;
+        assert_eq!(planned["state"], "done", "{planned}");
+        let result = &planned["result"];
+        assert_eq!(result["scope"]["revision"], "proposed", "{result}");
+        assert_eq!(result["revising"]["to"], result["confirm"]["scope"], "{result}");
+        let to = result["confirm"]["scope"].clone();
+        assert_eq!(to["include"], proposed["include"], "{result}");
+
+        // A different scope than the one previewed is not confirmed.
+        let (status, started) = send(
+            address,
+            "POST",
+            "/api/sources/revise-scope",
+            Some(&json!({"collection": col, "plan": result["confirm"]["plan"], "by": owner,
+                         "include": ["other*"], "exclude": to["exclude"],
+                         "options": to["options"],
+                         "acknowledge_binding_change":
+                             result["confirm"]["acknowledge_binding_change"]})),
+            true,
+        )
+        .await;
+        assert_eq!(status, 200, "{started}");
+        let mismatched = run_to_end(address, &col, started).await;
+        assert_eq!(mismatched["state"], "refused", "{mismatched}");
+        assert_eq!(
+            mismatched["failure"], "scope does not match the previewed revision; preview again",
+            "{mismatched}"
+        );
+
+        // Confirmed as previewed: the revision and the sweep under it, recorded together.
+        let (status, started) = send(
+            address,
+            "POST",
+            "/api/sources/revise-scope",
+            Some(&json!({"collection": col, "plan": result["confirm"]["plan"], "by": owner,
+                         "include": to["include"], "exclude": to["exclude"],
+                         "options": to["options"], "because": "the part that matters",
+                         "acknowledge_binding_change":
+                             result["confirm"]["acknowledge_binding_change"]})),
+            true,
+        )
+        .await;
+        assert_eq!(status, 200, "{started}");
+        let swept = run_to_end(address, &col, started).await;
+        assert_eq!(swept["state"], "done", "{swept}");
+        let row = get(address, &format!("/api/sources/{col}")).await;
+        assert_eq!(row["scope"]["include"], to["include"], "{row}");
+        assert_eq!(row["scope"]["options"], to["options"], "{row}");
+        assert_eq!(row["revisions"].as_array().map(Vec::len), Some(1), "{row}");
+        assert_eq!(row["revisions"][0]["because"], "the part that matters", "{row}");
+        assert_eq!(row["last_sweep"]["act"], row["sweeps"][0]["act"], "{row}");
+        assert_eq!(row["sweeps"].as_array().map(Vec::len), Some(1), "{row}");
+
+        // A repository's scope previewed again as it now is: nothing to revise.
+        if connector == "git" {
+            let (_, started) = send(
+                address,
+                "POST",
+                "/api/sources/plan",
+                Some(&json!({"collection": col, "scope": to})),
+                true,
+            )
+            .await;
+            let same = run_to_end(address, &col, started).await;
+            assert_eq!(same["failure"], "that is already this collection's scope", "{same}");
+        }
+    }
+
+    unsafe { std::env::remove_var("MENTIS_CAPABILITY_HOST") };
+    serving.abort();
+}

@@ -59,6 +59,8 @@ enum Asked {
         proposed: Option<crate::source_filesystem::Scope>,
         /// The proposed scope as said, which a public-web connector reads itself.
         said: Option<Map<String, Json>>,
+        /// The proposed scope's `options` as `json.loads` read them (a Git or SQLite proposal).
+        ordered: Option<mentis_record::pyjson::Py>,
     },
     Sweep {
         collection: String,
@@ -73,6 +75,8 @@ enum Asked {
         /// A revise-and-sweep's scope and reason as said, which a public-web connector reads
         /// itself.
         said: Option<(Map<String, Json>, Option<String>)>,
+        /// The revise-and-sweep's `options` as `json.loads` read them (a Git or SQLite revision).
+        ordered: Option<mentis_record::pyjson::Py>,
     },
     /// A public-web scope revision recorded without a sweep.
     Revise {
@@ -214,6 +218,7 @@ pub(super) fn scheduled_refresh(
             BTreeMap::new(),
             BTreeMap::new(),
             Some(&progress),
+            None,
         ) {
             Ok(planned) => planned,
             Err(why) => return not_refreshed(collection, why),
@@ -261,6 +266,7 @@ pub(super) fn scheduled_refresh(
             false,
             None,
             DUE_SWEEP_BECAUSE,
+            None,
         ) {
             Ok(swept) => swept,
             Err(why) => return not_refreshed(collection, why),
@@ -584,6 +590,8 @@ fn asked(path: &str, body: &[u8]) -> Asked {
             categories,
             proposed: proposed.flatten(),
             said: said_plan.flatten(),
+            ordered: loaded(body)
+                .and_then(|body| body.get("scope").and_then(|scope| scope.get("options")).cloned()),
         };
     }
     let sweep_fields = [
@@ -722,6 +730,7 @@ fn asked(path: &str, body: &[u8]) -> Asked {
             folder_shape: revision.is_some(),
             revision: revision.flatten(),
             said,
+            ordered: loaded(body).and_then(|body| body.get("options").cloned()),
         };
     }
     if path == "/api/sources/sweep"
@@ -1162,12 +1171,24 @@ pub async fn post(
             categories,
             proposed,
             said,
+            ..
         } => {
             // Whether the said scope is one a folder reads: none, or one with no options.
             let folder_shape = said.is_none() || proposed.is_some();
-            let owned = match collection_connector(shared, collection).as_deref() {
+            let connector = collection_connector(shared, collection);
+            // `registry._scope_options`: a proposed scope's options named as the connector
+            // declares them, refused at once, before any run.
+            if let Some(connector @ ("git" | "sqlite")) = connector.as_deref()
+                && let Some(refused) = scope_options_refused(connector, said.as_ref())
+            {
+                buffer.drain(..length);
+                *still_unread = false;
+                return Ended::Answered(refusal(&refused, client_closes));
+            }
+            let owned = match connector.as_deref() {
                 Some("filesystem") => folder_shape,
-                Some("git" | "sqlite") => said.is_none(),
+                // Planned as in force, or under a proposed scope `_proposed` checks in the run.
+                Some("git" | "sqlite") => true,
                 Some("web" | "rss-atom" | "web-search") => {
                     sensitive.is_empty() && categories.is_empty()
                 }
@@ -1187,9 +1208,20 @@ pub async fn post(
             said,
             ..
         } => {
-            let owned = match collection_connector(shared, collection).as_deref() {
+            let connector = collection_connector(shared, collection);
+            if let Some(connector @ ("git" | "sqlite")) = connector.as_deref()
+                && let Some(refused) =
+                    scope_options_refused(connector, said.as_ref().map(|(scope, _)| scope))
+            {
+                buffer.drain(..length);
+                *still_unread = false;
+                return Ended::Answered(refusal(&refused, client_closes));
+            }
+            let owned = match connector.as_deref() {
                 Some("filesystem") => *folder_shape,
-                Some("git" | "sqlite") => *folder_shape && revision.is_none(),
+                Some("git" | "sqlite") => {
+                    (*folder_shape && revision.is_none()) || said.is_some()
+                }
                 Some("web" | "rss-atom" | "web-search") => {
                     sensitive.is_empty()
                         && categories.is_empty()
@@ -1520,6 +1552,7 @@ pub async fn post(
             categories,
             proposed,
             said,
+            ordered,
         } => {
             let connector = collection_connector(shared, &collection)
                 .expect("an owned Source plan has a declared connector");
@@ -1546,16 +1579,33 @@ pub async fn post(
                             proposed,
                         )
                     } else if matches!(connector.as_str(), "git" | "sqlite") {
-                        crate::source_service::plan_existing_local(
-                            record.as_ref(),
-                            &brain,
-                            &plans,
-                            now(),
-                            &collection,
-                            sensitive,
-                            categories,
-                            Some(&progress),
-                        )
+                        // `_proposed`, in the run as Python checks it.
+                        match said
+                            .as_ref()
+                            .map(|said| {
+                                local_proposed(
+                                    record.as_ref(),
+                                    &connector,
+                                    &collection,
+                                    said,
+                                    ordered.as_ref(),
+                                )
+                            })
+                            .transpose()
+                        {
+                            Ok(proposed) => crate::source_service::plan_existing_local(
+                                record.as_ref(),
+                                &brain,
+                                &plans,
+                                now(),
+                                &collection,
+                                sensitive,
+                                categories,
+                                Some(&progress),
+                                proposed,
+                            ),
+                            Err(why) => Err(why),
+                        }
                     } else {
                         crate::source_service::plan_existing_web(
                             record.as_ref(),
@@ -1585,6 +1635,7 @@ pub async fn post(
             revision,
             folder_shape: _,
             said,
+            ordered,
         } => {
             let connector = collection_connector(shared, &collection)
                 .expect("an owned Source sweep has a declared connector");
@@ -1617,22 +1668,43 @@ pub async fn post(
                             revision,
                         )
                     } else if matches!(connector.as_str(), "git" | "sqlite") {
-                        crate::source_service::sweep_existing_local_because(
-                            record.as_ref(),
-                            &writer,
-                            &brain,
-                            &plans,
-                            now(),
-                            &collection,
-                            &plan,
-                            &actor,
-                            Some("unattributed-local-request"),
-                            sensitive,
-                            categories,
-                            acknowledge_binding_change,
-                            Some(&progress),
-                            "a confirmed Bulk Source sweep",
-                        )
+                        // A revise-and-sweep: `_proposed` of the scope said, as its preview had it.
+                        match said
+                            .as_ref()
+                            .map(|(scope, because)| {
+                                local_proposed(
+                                    record.as_ref(),
+                                    &connector,
+                                    &collection,
+                                    scope,
+                                    ordered.as_ref(),
+                                )
+                                .map(|scope| crate::source_service::LocalRevision {
+                                    scope,
+                                    because: because.clone(),
+                                })
+                            })
+                            .transpose()
+                        {
+                            Ok(revision) => crate::source_service::sweep_existing_local_because(
+                                record.as_ref(),
+                                &writer,
+                                &brain,
+                                &plans,
+                                now(),
+                                &collection,
+                                &plan,
+                                &actor,
+                                Some("unattributed-local-request"),
+                                sensitive,
+                                categories,
+                                acknowledge_binding_change,
+                                Some(&progress),
+                                "a confirmed Bulk Source sweep",
+                                revision,
+                            ),
+                            Err(why) => Err(why),
+                        }
                     } else {
                         crate::source_service::sweep_web(
                             record.as_ref(),
@@ -1758,8 +1830,100 @@ struct PlainRevision {
 /// The body's `options` as `json.loads` made them: keys in the order sent, a repeated key at its
 /// first place with its last value.
 fn ordered_options(body: &[u8]) -> Option<mentis_record::pyjson::Py> {
-    let body = mentis_record::pyjson::loads(std::str::from_utf8(body).ok()?)?;
-    body.get("options").cloned()
+    loaded(body)?.get("options").cloned()
+}
+
+/// The body as `json.loads` made it.
+fn loaded(body: &[u8]) -> Option<mentis_record::pyjson::Py> {
+    mentis_record::pyjson::loads(std::str::from_utf8(body).ok()?)
+}
+
+/// `registry._scope_options(collection, scope)`: a proposed scope's `options`, where given, named
+/// as the connector's descriptor declares them. Its refusal, or `None`.
+fn scope_options_refused(connector: &str, said: Option<&Map<String, Json>>) -> Option<String> {
+    let options = said?.get("options").filter(|value| !value.is_null())?;
+    let described = crate::source_declare::descriptor(connector)?;
+    match crate::source_declare::registry_options(&described, options.as_object()) {
+        Ok(Err(why)) => Some(why),
+        _ => None,
+    }
+}
+
+/// `git._proposed` / `relational.proposed` of a scope said for an existing Git or SQLite
+/// collection: its patterns (each defaulting to the one in force) and its options checked over
+/// the ones in force, or the refusal in the connector's words.
+fn local_proposed(
+    record: &dyn mentis_record::RecordReader,
+    connector: &str,
+    collection: &str,
+    said: &Map<String, Json>,
+    ordered: Option<&mentis_record::pyjson::Py>,
+) -> Result<crate::source_service::LocalScope, String> {
+    const UNREAD: &str = "the record could not be read";
+    let mut read = record
+        .read_scope(ReadClass::Connector)
+        .map_err(|_| UNREAD.to_owned())?;
+    let effective = crate::source_records::effective_scope(&mut *read, collection)
+        .map_err(|_| UNREAD.to_owned())?
+        .ok_or_else(|| format!("{collection:?} has no effective scope"))?;
+    drop(read);
+    let given = |key: &str| -> Option<Vec<String>> {
+        said.get(key)
+            .filter(|value| !value.is_null())
+            .and_then(Json::as_array)
+            .map(|items| items.iter().filter_map(Json::as_str).map(str::to_owned).collect())
+    };
+    let include = crate::source_records::patterns(
+        Some(given("include").as_deref().unwrap_or(&effective.include)),
+        &[],
+    )?;
+    let exclude = crate::source_records::patterns(
+        Some(given("exclude").as_deref().unwrap_or(&effective.exclude)),
+        &[],
+    )?;
+    let options_given = said.get("options").filter(|value| !value.is_null());
+    let options = match connector {
+        "git" => match crate::source_declare::git_options(
+            options_given.and_then(Json::as_object),
+            Some(&effective.options),
+        ) {
+            Ok(Ok(checked)) => checked,
+            Ok(Err(why)) => return Err(why),
+            Err(why) => return Err(format!("this scope's options can't be checked here: {why}")),
+        },
+        _ => {
+            let base = mentis_record::pyjson::loads(&Json::Object(effective.options.clone()).to_string());
+            let given = options_given.map(|value| {
+                ordered
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        mentis_record::pyjson::loads(&value.to_string())
+                            .unwrap_or(mentis_record::pyjson::Py::None)
+                    })
+            });
+            match crate::source_relational::checked_options(given.as_ref(), base.as_ref()) {
+                Ok(Ok(checked)) => checked,
+                Ok(Err(why)) => return Err(why),
+                Err(why) => return Err(format!("this scope's options can't be checked here: {why}")),
+            }
+        }
+    };
+    let options = serde_json::from_str::<Json>(&options.dumps())
+        .ok()
+        .and_then(|value| value.as_object().cloned())
+        .ok_or("checked options that are not an object")?;
+    if connector == "git"
+        && include == effective.include
+        && exclude == effective.exclude
+        && options == effective.options
+    {
+        return Err("that is already this collection's scope".into());
+    }
+    Ok(crate::source_service::LocalScope {
+        include,
+        exclude,
+        options,
+    })
 }
 
 fn revision_checked(
