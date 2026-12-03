@@ -88,16 +88,17 @@ fn context(brain: &Path) -> Context {
 /// `query` as a head holds it: anything past printable ASCII as Latin-1 text.
 fn answered(name: &str, context: &Context, path: &str, query: &str) -> Reply {
     let route = handlers::find(name).expect("this build has the route");
-    (route.answer)(
-        context,
-        &Ask {
-            gone: Arc::new(AtomicBool::new(false)),
-            method: "GET".to_owned(),
-            path: path.to_owned(),
-            query: query.to_owned(),
-            headers: Vec::new(),
-        },
-    )
+    (route.answer)(context, &asked(path, query))
+}
+
+fn asked(path: &str, query: &str) -> Ask {
+    Ask {
+        gone: Arc::new(AtomicBool::new(false)),
+        method: "GET".to_owned(),
+        path: path.to_owned(),
+        query: query.to_owned(),
+        headers: Vec::new(),
+    }
 }
 
 fn cut(text: &str) -> String {
@@ -141,6 +142,8 @@ const MUST_ANSWER: &[(&str, &str)] = &[
     ("record-provenance", "provenance"),
     ("record-neighborhood", "neighborhood"),
     ("record-who", "who"),
+    ("record-who", "who runtimes"),
+    ("record-entry-rest", "rest"),
     ("record-operational", "operational"),
     ("record-entry", "entry"),
     ("record-entry", "missing"),
@@ -213,6 +216,9 @@ fn permanently_erased_governing_content_never_re_materialises() {
         seeded["conversation"].as_str().unwrap(),
         seeded["instruction"].as_str().unwrap(),
         seeded["owner"].as_str().unwrap(),
+        seeded["post"].as_str().unwrap(),
+        seeded["admission"].as_str().unwrap(),
+        seeded["digest"].as_str().unwrap(),
     ]))
     .unwrap();
     let record = Brain::open(&brain).unwrap();
@@ -289,7 +295,16 @@ fn compare(context: &Context, cases: &[Value], must_answer: &[(&str, &str)]) {
         let count = counts
             .entry((route.to_owned(), sort.to_owned()))
             .or_default();
-        match answered(route, context, path, query) {
+        // A case that names runtimes is a front holding MARS, which hands the handler its names.
+        let replied = match case["runtimes"].as_array() {
+            Some(names) => handlers::who_knowing(
+                context,
+                &asked(path, query),
+                names.iter().map(|n| n.as_str().unwrap().to_owned()).collect(),
+            ),
+            None => answered(route, context, path, query),
+        };
+        match replied {
             Reply::Answer { status, body, .. } => {
                 count.answered += 1;
                 let body = String::from_utf8(body).expect("an answer is UTF-8");

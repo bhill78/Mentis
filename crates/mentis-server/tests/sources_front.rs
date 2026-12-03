@@ -9,6 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use mentis_record::{Flow, ReadClass};
 use mentis_server::front::{self, Config};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -893,14 +894,16 @@ async fn a_repository_and_a_database_are_revised_and_swept_without_python() {
             "{mismatched}"
         );
 
-        // Confirmed as previewed: the revision and the sweep under it, recorded together.
+        // Confirmed as previewed: the revision and the sweep under it, recorded together. Quiet
+        // sends an empty reason box; Python records null in detail and its default act reason.
+        let because = if connector == "sqlite" { "" } else { "the part that matters" };
         let (status, started) = send(
             address,
             "POST",
             "/api/sources/revise-scope",
             Some(&json!({"collection": col, "plan": result["confirm"]["plan"], "by": owner,
                          "include": to["include"], "exclude": to["exclude"],
-                         "options": to["options"], "because": "the part that matters",
+                         "options": to["options"], "because": because,
                          "acknowledge_binding_change":
                              result["confirm"]["acknowledge_binding_change"]})),
             true,
@@ -913,7 +916,26 @@ async fn a_repository_and_a_database_are_revised_and_swept_without_python() {
         assert_eq!(row["scope"]["include"], to["include"], "{row}");
         assert_eq!(row["scope"]["options"], to["options"], "{row}");
         assert_eq!(row["revisions"].as_array().map(Vec::len), Some(1), "{row}");
-        assert_eq!(row["revisions"][0]["because"], "the part that matters", "{row}");
+        assert_eq!(row["revisions"][0]["because"],
+                   if because.is_empty() { Value::Null } else { json!(because) }, "{row}");
+        if because.is_empty() {
+            let reader = front::brain::open::<front::brain::Opener>(&dir.join("brain")).unwrap();
+            let mut scope = reader.read_scope(ReadClass::Connector).unwrap();
+            let mut recorded = None;
+            scope.query(
+                "SELECT because, detail FROM operational INDEXED BY idx_operational_act \
+                 WHERE act = 'source-scope-revised' ORDER BY seq DESC LIMIT 1", &[],
+                &mut |row| {
+                    recorded = Some((row.value(0)?.text().map(str::to_owned),
+                                     row.value(1)?.text().map(str::to_owned)));
+                    Ok(Flow::Stop)
+                },
+            ).unwrap();
+            let (act_because, detail) = recorded.unwrap();
+            assert_eq!(act_because.as_deref(), Some("a Bulk Source scope revised"));
+            assert_eq!(serde_json::from_str::<Value>(detail.as_deref().unwrap()).unwrap()["because"],
+                       Value::Null);
+        }
         assert_eq!(row["last_sweep"]["act"], row["sweeps"][0]["act"], "{row}");
         assert_eq!(row["sweeps"].as_array().map(Vec::len), Some(1), "{row}");
 

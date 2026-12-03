@@ -95,12 +95,55 @@ fn whole(value: &Json) -> bool {
 /// `_malformed(["declare"], body)`: why this body can't be acted on. `Err` where the answer turns
 /// on a size this can't measure exactly as Python would.
 pub(crate) fn malformed(body: &Map<String, Json>) -> Result<Option<String>, &'static str> {
-    for key in TEXT {
+    malformed_fields(body, "", &TEXT)?
+        .map_or_else(|| malformed_draft_ref(body), |why| Ok(Some(why)))
+}
+
+/// `_malformed(["plan"], body)`: the ordinary fields, then a draft object and a proposed scope.
+pub(crate) fn malformed_plan(body: &Map<String, Json>) -> Result<Option<String>, &'static str> {
+    if let Some(why) = malformed_fields(body, "", &TEXT)? {
+        return Ok(Some(why));
+    }
+    if let Some(draft) = body.get("draft").filter(|value| !value.is_null()) {
+        let Some(draft) = draft.as_object() else {
+            return Ok(Some("`draft` must be an object naming the folder to preview".to_owned()));
+        };
+        if let Some(why) = malformed_fields(
+            draft, "draft.", &["connector", "name", "root", "remote", "decision_plan"],
+        )? {
+            return Ok(Some(why));
+        }
+    }
+    if let Some(scope) = body.get("scope").filter(|value| !value.is_null()) {
+        let Some(scope) = scope.as_object() else {
+            return Ok(Some("`scope` must be an object with `include` and `exclude`".to_owned()));
+        };
+        if let Some(why) = malformed_fields(scope, "scope.", &[])? {
+            return Ok(Some(why));
+        }
+    }
+    Ok(None)
+}
+
+fn malformed_draft_ref(body: &Map<String, Json>) -> Result<Option<String>, &'static str> {
+    if let Some(draft) = body.get("draft")
+        && !draft.is_null()
+        && !draft.is_string()
+    {
+        return Ok(Some("`draft` must be the draft's reference, as text".to_owned()));
+    }
+    Ok(None)
+}
+
+fn malformed_fields(
+    body: &Map<String, Json>, prefix: &str, text: &[&str],
+) -> Result<Option<String>, &'static str> {
+    for &key in text {
         if let Some(value) = body.get(key)
             && !value.is_null()
             && !value.is_string()
         {
-            return Ok(Some(format!("`{key}` must be text")));
+            return Ok(Some(format!("`{prefix}{key}` must be text")));
         }
     }
     for key in ["include", "exclude"] {
@@ -110,13 +153,15 @@ pub(crate) fn malformed(body: &Map<String, Json>) -> Result<Option<String>, &'st
                 .as_array()
                 .is_some_and(|items| items.iter().all(Json::is_string))
         {
-            return Ok(Some(format!("`{key}` must be a list of text patterns")));
+            return Ok(Some(format!("`{prefix}{key}` must be a list of text patterns")));
         }
     }
     if let Some(options) = body.get("options")
         && !options.is_null()
     {
-        let bad = || Ok(Some("`options` must be an object of text or whole numbers".to_owned()));
+        let bad = || Ok(Some(format!(
+            "`{prefix}options` must be an object of text or whole numbers"
+        )));
         let Some(options) = options.as_object() else {
             return bad();
         };
@@ -137,12 +182,6 @@ pub(crate) fn malformed(body: &Map<String, Json>) -> Result<Option<String>, &'st
                 _ => return bad(),
             }
         }
-    }
-    if let Some(draft) = body.get("draft")
-        && !draft.is_null()
-        && !draft.is_string()
-    {
-        return Ok(Some("`draft` must be the draft's reference, as text".to_owned()));
     }
     Ok(None)
 }
@@ -651,6 +690,18 @@ mod tests {
         assert!(said(json!({"name": "x", "by": "ent-owner", "connector": "git",
                             "options": {"ref": "main", "commits": 1001}}))
             .contains("`commits` must be from 0 to 1000"));
+    }
+
+    #[test]
+    fn every_plan_scope_uses_the_common_option_size_bound() {
+        let body = json!({"scope": {"options": {"tables": {"t": {
+            "omit": ["x".repeat(70_000)]
+        }}}}});
+        let body = body.as_object().unwrap();
+        assert_eq!(
+            malformed_plan(body).unwrap(),
+            Some("`scope.options` must be an object of text or whole numbers".to_owned())
+        );
     }
 
     #[test]

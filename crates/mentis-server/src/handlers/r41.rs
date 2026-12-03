@@ -388,18 +388,7 @@ fn response_history(context: &Context, ask: &Ask) -> Reply {
 }
 
 fn response_accounting(context: &Context, ask: &Ask) -> Reply {
-    let Some(set) = sid(ask, "/accounting") else {
-        return Reply::NotOwned;
-    };
-    run(
-        context,
-        &ResponseSets,
-        ResponseRead::Accounting {
-            set: set.to_owned(),
-        },
-        None,
-        true,
-    )
+    super::form_reads::response_accounting(context, ask)
 }
 
 #[cfg(test)]

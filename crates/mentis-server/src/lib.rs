@@ -22,7 +22,9 @@ mod inspect;
 pub use inspect::STATEMENTS as INSPECT_STATEMENTS;
 mod inputs;
 pub mod operation_void;
+pub mod timer_writes;
 mod ladder_writes;
+mod response_writes;
 pub mod message_context;
 pub mod objectref;
 pub mod launch;
@@ -122,6 +124,28 @@ pub const HANDLERS: &[&str] = &[
     "fluid-post-command-compat",
     "fluid-reaction-withdraw",
     "fluid-reaction-withdraw-compat",
+    "response-set-open",
+    "response-set-ready",
+    "response-set-answers",
+    "response-set-own-words",
+    "response-set-show",
+    "response-set-start-new",
+    "response-set-move",
+    "interpretation-confirm",
+    "interpretation-change",
+    "interpretation-decline",
+    "timer-mark",
+    "response-set-open-compat",
+    "response-set-ready-compat",
+    "response-set-answers-compat",
+    "response-set-own-words-compat",
+    "response-set-show-compat",
+    "response-set-start-new-compat",
+    "response-set-move-compat",
+    "interpretation-confirm-compat",
+    "interpretation-change-compat",
+    "interpretation-decline-compat",
+    "timer-mark-compat",
     "operation-void",
     "api-anchors-create",
     "api-anchors-create-compat",
@@ -191,6 +215,11 @@ pub const HANDLERS: &[&str] = &[
     "changes",
     "response-set-history",
     "response-set-accounting",
+    "response-sets",
+    "response-set",
+    "operations",
+    "timer-about",
+    "timer",
     "personas",
     "conversation-governs",
     "conversation-fields",
@@ -306,6 +335,7 @@ pub const HANDLERS: &[&str] = &[
     "record-operational",
     "record-entry-activities",
     "record-entry",
+    "record-entry-rest",
     "brain-identity",
     "brain-overview",
     "context",

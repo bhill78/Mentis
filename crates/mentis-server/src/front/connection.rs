@@ -848,6 +848,28 @@ async fn request(
                 | "fluid-post-command-compat"
                 | "fluid-reaction-withdraw"
                 | "fluid-reaction-withdraw-compat"
+                | "response-set-open"
+                | "response-set-open-compat"
+                | "response-set-ready"
+                | "response-set-ready-compat"
+                | "response-set-answers"
+                | "response-set-answers-compat"
+                | "response-set-own-words"
+                | "response-set-own-words-compat"
+                | "response-set-show"
+                | "response-set-show-compat"
+                | "response-set-start-new"
+                | "response-set-start-new-compat"
+                | "response-set-move"
+                | "response-set-move-compat"
+                | "interpretation-confirm"
+                | "interpretation-confirm-compat"
+                | "interpretation-change"
+                | "interpretation-change-compat"
+                | "interpretation-decline"
+                | "interpretation-decline-compat"
+                | "timer-mark"
+                | "timer-mark-compat"
                 | "operation-void"
                 | "api-anchors-create"
                 | "api-anchors-create-compat"
@@ -885,6 +907,9 @@ async fn request(
             || handler.starts_with("ladder-summar")
             || handler.starts_with("entry-")
             || handler.starts_with("fluid-")
+            || handler.starts_with("response-set-")
+            || handler.starts_with("interpretation-")
+            || handler.starts_with("timer-mark")
             || handler == "operation-void"
             || handler.starts_with("api-anchors-create"))
     {
@@ -903,6 +928,7 @@ async fn request(
             || handler.starts_with("personas-create")
             || governance
             || handler == "operation-void"
+            || handler.starts_with("timer-mark")
             || anchors_create
         {
             handlers::Door::Api
@@ -930,8 +956,19 @@ async fn request(
                 | "conversation-participants"
                 | "fluid-post-command"
                 | "fluid-reaction-withdraw"
-                | "entry-governance"
+                | "response-set-open"
+                | "response-set-ready"
+                | "response-set-answers"
+                | "response-set-own-words"
+                | "response-set-show"
+                | "response-set-start-new"
+                | "response-set-move"
+                | "interpretation-confirm"
+                | "interpretation-change"
+                | "interpretation-decline"
+                | "timer-mark"
                 | "operation-void"
+                | "entry-governance"
                 | "api-anchors-create"
                 | "fluid-work-workflow"
                 | "conversation-open"
@@ -945,9 +982,9 @@ async fn request(
                 | "fluid-conversation-members"
                 | "fluid-conversation-group"
         ) || ((governance || persona_write) && !handler.ends_with("-compat"));
-        let ended = if handler == "operation-void" {
+        let ended = if handler == "operation-void" || handler.starts_with("timer-mark") {
             super::owner_operations::post(client, &head, &target, buffer, still_unread, shared,
-                                          client_closes).await
+                                          client_closes, core).await
         } else if persona_write {
             let family = if handler.starts_with("participant-") {
                 "participants"
@@ -980,6 +1017,8 @@ async fn request(
                 discard(client, buffer, &head, still_unread).await;
                 let capability = if handler == "operation-void" {
                     "operation-void-shape"
+                } else if handler == "timer-mark" {
+                    "timer-mark-shape"
                 } else if persona_write {
                     if handler.starts_with("participant-") {
                         "participant-shape"
@@ -1231,6 +1270,13 @@ async fn request(
         };
         let context = shared.context.clone();
         let answer = route.answer;
+        // `/api/who/<id>` also says which runtimes MARS lists (`svc.runtime_names()`), read from
+        // the held catalogue here, where it can be waited for.
+        let runtimes_known = if handler == "record-who" && shared.mars.configured() {
+            Some(shared.execution.runtime_names(&shared.mars).await)
+        } else {
+            None
+        };
         // A read Rust owns waits on Rust, within its lane's patience, and never on Python.
         let lane = Lane::of(&head, &path);
         let patience = shared.flights.lanes().read_patience(lane);
@@ -1260,7 +1306,10 @@ async fn request(
             }
         } else {
             let task = tokio::task::spawn_blocking(move || {
-                crate::pressure::within(patience, || answer(&context, &ask))
+                crate::pressure::within(patience, || match &runtimes_known {
+                    Some(known) => handlers::who_knowing(&context, &ask, known.clone()),
+                    None => answer(&context, &ask),
+                })
             });
             let joined = if handlers::WATCHES_ITS_CLIENT.contains(&handler) {
                 until_it_leaves(client, task, &gone).await

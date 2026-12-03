@@ -1119,6 +1119,32 @@ pub async fn post(
             return Ended::Answered(refusal(&said, client_closes));
         }
     }
+    // Python runs `_malformed` before dispatching every Sources POST. Keep the body unread if an
+    // exact size-bound case still belongs to Python.
+    if matches!(path, "/api/sources/plan" | "/api/sources/sweep" | "/api/sources/revise-scope")
+    {
+        let malformed = serde_json::from_slice::<Json>(&buffer[..length])
+            .ok()
+            .and_then(|value| value.as_object().cloned())
+            .map(|fields| {
+                if path == "/api/sources/plan" {
+                    crate::source_declare::malformed_plan(&fields)
+                } else {
+                    crate::source_declare::malformed(&fields)
+                }
+            });
+        if let Some(malformed) = malformed {
+            match malformed {
+                Ok(Some(why)) => {
+                    buffer.drain(..length);
+                    *still_unread = false;
+                    return Ended::Answered(refusal(&why, client_closes));
+                }
+                Ok(None) => {}
+                Err(_) => return Ended::NotOwned,
+            }
+        }
+    }
     let asked = asked(path, &buffer[..length]);
     let corpus = shared.context.record.corpus_id().to_owned();
     let mut declared = None;

@@ -166,6 +166,8 @@ fn decide(
         step["at"].as_f64().unwrap(),
         Box::new(move |_| ids.next().expect("an id the step gave")),
         given,
+        None,
+        None,
     )
 }
 
@@ -751,9 +753,7 @@ fn steps(ids: &Value) -> Vec<Value> {
     raw.into_iter()
         .enumerate()
         .map(|(i, (name, path, body, judge))| {
-            let ids: Vec<String> = (0..16)
-                .map(|j| format!("ent-cmd{i:05}{j:04}"))
-                .collect();
+            let ids: Vec<String> = (0..16).map(|j| format!("ent-cmd{i:05}{j:04}")).collect();
             json!({
                 "name": name,
                 "path": path,
@@ -821,9 +821,21 @@ fn a_post_edited_past_the_old_line_cap_matches_python() {
             json!({"attributed_to": owner, "text": format!("version number {n} of the long line")}),
         ));
     }
-    raw.push(("delete-line".into(), format!("/fluid/api/posts/{p1}/delete"), json!({"attributed_to": owner})));
-    raw.push(("delete-again".into(), format!("/fluid/api/posts/{p1}/delete"), json!({"attributed_to": owner})));
-    raw.push(("edit-after-delete".into(), format!("/fluid/api/posts/{p1}/edit"), json!({"attributed_to": owner, "text": "too late"})));
+    raw.push((
+        "delete-line".into(),
+        format!("/fluid/api/posts/{p1}/delete"),
+        json!({"attributed_to": owner}),
+    ));
+    raw.push((
+        "delete-again".into(),
+        format!("/fluid/api/posts/{p1}/delete"),
+        json!({"attributed_to": owner}),
+    ));
+    raw.push((
+        "edit-after-delete".into(),
+        format!("/fluid/api/posts/{p1}/edit"),
+        json!({"attributed_to": owner, "text": "too late"}),
+    ));
     let all_steps: Vec<Value> = raw
         .into_iter()
         .enumerate()

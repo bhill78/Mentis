@@ -410,6 +410,37 @@ async fn declare_answers_and_records_as_python_does() {
         }
     }
 
+    // `_malformed` runs before a plan or revise-and-sweep starts. These used to reach the native
+    // capability run: a non-whole SQLite table rule and a non-whole Git commit count.
+    let malformed_posts = [
+        (
+            "/api/sources/plan",
+            json!({"collection": "SQLITE", "scope": {"include": ["*"], "exclude": [],
+                   "options": {"tables": 1.5}}}),
+        ),
+        (
+            "/api/sources/revise-scope",
+            by(json!({"collection": "GIT", "plan": "plan-never-started",
+                      "options": {"commits": 1.5}})),
+        ),
+    ];
+    for (path, case) in malformed_posts {
+        let file = dir.join("malformed-post.json");
+        std::fs::write(&file, serde_json::to_string(&[&case]).unwrap()).unwrap();
+        let said = side(&["post", python_brain.to_str().unwrap(), path, file.to_str().unwrap()]);
+        let mut body = case;
+        body["collection"] = Value::String(if body["collection"] == "GIT" {
+            git.clone()
+        } else {
+            sqlite.clone()
+        });
+        let (status, got) = send(address, path, &body).await;
+        let expected = said[0]["body"].as_str().expect("Python refuses in the route");
+        if status != 200 || got != expected {
+            failures.push(format!("{path} malformed:\n  python {expected}\n  rust   {status} {got}"));
+        }
+    }
+
     // What bind and unbind refuse before any binding is touched (nothing here is bound: each
     // case is a refusal on both sides).
     for (path, bodies) in [

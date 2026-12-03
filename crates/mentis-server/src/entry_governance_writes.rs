@@ -162,44 +162,7 @@ fn error_at(words: impl Into<String>, entry: &str, act: Act) -> Py {
 
 fn attributed(rec: &mut Rec<'_, '_>, body: &Py) -> R<Result<String, Py>> {
     let given = body.get("attributed_to").cloned().unwrap_or(Py::None);
-    let Some(raw) = given.as_str() else {
-        return Ok(Err(dict([
-            (
-                "error",
-                Py::str(
-                    "this writes to the record, so it needs to say who it is by. Name the Participant in `attributed_to`: there is no honest default for who did something.",
-                ),
-            ),
-            ("field", Py::str("attributed_to")),
-            ("given", given),
-        ])));
-    };
-    let who = raw.trim_matches(is_py_space);
-    if who.is_empty() {
-        return Ok(Err(dict([
-            (
-                "error",
-                Py::str(
-                    "this writes to the record, so it needs to say who it is by. Name the Participant in `attributed_to`: there is no honest default for who did something.",
-                ),
-            ),
-            ("field", Py::str("attributed_to")),
-            ("given", Py::str(raw)),
-        ])));
-    }
-    if rec.entry(who)?.is_none() {
-        return Ok(Err(dict([
-            (
-                "error",
-                Py::str(
-                    "the record holds nothing by that id, so it cannot say who this act is by. An attribution it cannot resolve is traceable to nobody.",
-                ),
-            ),
-            ("field", Py::str("attributed_to")),
-            ("given", Py::str(who)),
-        ])));
-    }
-    Ok(Ok(who.to_owned()))
+    crate::entry_writes::attributed(rec, &given)
 }
 
 fn reason(body: &Py) -> Result<String, Py> {
@@ -213,22 +176,7 @@ fn reason(body: &Py) -> Result<String, Py> {
 }
 
 fn standing_reason(body: &Py, act: Act) -> Result<String, Py> {
-    let given = body.get("because").cloned().unwrap_or(Py::None);
-    match given.as_str().map(|s| s.trim_matches(is_py_space)) {
-        Some(s) if !s.is_empty() => Ok(s.to_owned()),
-        _ => Err(dict([
-            (
-                "error",
-                Py::str(format!(
-                    "{} changes what this brain durably knows, so it records why. A change to what this brain durably knows, with no recorded reason, is a change nobody can weigh or overturn later. Say it in `because`.",
-                    act.word()
-                )),
-            ),
-            ("field", Py::str("because")),
-            ("given", given),
-            ("act", Py::str(act.word())),
-        ])),
-    }
+    crate::entry_writes::stated_reason(body.get("because"), act.word()).map(str::to_owned)
 }
 
 fn current_kind(rec: &mut Rec<'_, '_>, entry: &str) -> R<Option<String>> {
@@ -493,6 +441,32 @@ fn whole_brain(rec: &mut Rec<'_, '_>, world: &mut World<'_>, actor: &str) -> R<S
     })?;
     establish(rec, world, &id, actor, "created directly", true)?;
     Ok(id)
+}
+
+/// [`versions::carry_intake_forward`], where one of these acts ends a predecessor.
+fn carry(
+    rec: &mut Rec<'_, '_>,
+    world: &mut World<'_>,
+    predecessor: &str,
+    replacement: &str,
+    actor: &str,
+    observed: bool,
+) -> R<()> {
+    rec.forget();
+    let mut writing = crate::agent_post::World {
+        root: world.root,
+        now: world.now,
+        new_id: &mut *world.new_id,
+        offers: None,
+    };
+    versions::carry_intake_forward(
+        rec,
+        &mut writing,
+        predecessor,
+        replacement,
+        actor,
+        observed.then_some(versions::UNATTRIBUTED),
+    )
 }
 
 fn live_links(rec: &mut Rec<'_, '_>, sql: &'static str, entry: &str) -> R<Vec<(String, String)>> {
@@ -875,6 +849,9 @@ fn adopt(
             true,
         )?);
     }
+    for predecessor in &replacements {
+        carry(rec, world, predecessor, &asked.entry, actor, true)?;
+    }
     let oid = act_at(
         rec,
         world.now,
@@ -1069,6 +1046,7 @@ fn supersede(
                 false,
             )?,
         ));
+        carry(rec, world, predecessor, replacement, actor, false)?;
     }
     let link_map = Py::Dict(links.iter().map(|(k, v)| (k.clone(), Py::str(v))).collect());
     let oid = act_at(
@@ -1318,6 +1296,7 @@ fn establish_replacement(
                 true,
             )?,
         ));
+        carry(rec, world, predecessor, replacement, actor, true)?;
     }
     let link_map = Py::Dict(links.iter().map(|(k, v)| (k.clone(), Py::str(v))).collect());
     let mut detail = dict([
@@ -1798,12 +1777,16 @@ pub fn run(
             detail: "entry governance: nothing to write".into(),
         })
     });
-    match rolled_back
+    let ran = match rolled_back
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .take()
     {
-        Some(decision) => Ok(decision),
-        None => ran,
+        Some(decision) => return Ok(decision),
+        None => ran?,
+    };
+    if let Decision::Answered(answer) = &ran {
+        crate::entry_writes::reconcile_answered(writer, answer);
     }
+    Ok(ran)
 }

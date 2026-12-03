@@ -72,6 +72,20 @@ impl Catalogue {
         Arc::new(got)
     }
 
+    /// `svc.runtime_names()`: every runtime MARS lists, available or not, from the held catalogue
+    /// the picker reads.
+    pub(super) async fn runtime_names(self: &Arc<Self>, mars: &Arc<Mars>) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .backends(mars)
+            .await
+            .iter()
+            .filter_map(|backend| backend.get("id").and_then(Value::as_str))
+            .map(str::to_owned)
+            .collect();
+        names.sort();
+        names
+    }
+
     /// `_backends_keep`: only an answer that says something is kept.
     fn keep(&self, generation: u64, got: &[Value]) {
         if got.is_empty() {

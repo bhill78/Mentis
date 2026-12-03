@@ -23,6 +23,8 @@ const REACTION: &str = "reaction";
 const PARTICIPANT: &str = "participant";
 const REACTS_TO: &str = "reacts-to";
 const ESTABLISHES: &str = "establishes";
+const PERSONA: &str = "persona";
+const SCOPED_TO: &str = "scoped-to";
 
 const NOT_DELETABLE_HERE: [&str; 12] = [
     CONVERSATION,
@@ -53,7 +55,7 @@ const SUPERSEDES_REASON: &str = "SELECT body FROM entry WHERE link_from = ?1 AND
       WHERE family = 'definition' AND json_extract(body, '$.substrate_role') = 'supersedes' \
       ORDER BY seq LIMIT 1) ORDER BY seq LIMIT 1";
 
-pub const STATEMENTS: [&str; 2] = [ENTRY_ROW, SUPERSEDES_REASON];
+pub const STATEMENTS: [&str; 3] = [ENTRY_ROW, SUPERSEDES_REASON, LINKS_TO];
 
 fn py_strip(s: &str) -> &str {
     s.trim_matches(is_py_space)
@@ -488,6 +490,83 @@ pub(crate) fn append_link(
         link_relation_version: Some(version),
     })?;
     Ok(id)
+}
+
+const LINKS_TO: &str = "SELECT id, link_from FROM entry WHERE link_to = ?1 AND link_relation = ?2 \
+    ORDER BY seq";
+
+fn standing_links_to(rec: &mut Rec<'_, '_>, to: &str, relation: &str) -> R<Vec<(String, String)>> {
+    let mut found = Vec::new();
+    rec.tx
+        .query(LINKS_TO, &[Param::Text(to), Param::Text(relation)], &mut |row| {
+            if let (Some(id), Some(from)) = (text_col(row, 0)?, text_col(row, 1)?) {
+                found.push((id, from));
+            }
+            Ok(Flow::Continue)
+        })?;
+    Ok(found)
+}
+
+/// `Conversations.carry_intake_forward`: a Persona replaced by another Persona takes what was
+/// placed on it (`carry_placements_forward`) and its `carries-intake` and `designated-as` links
+/// with it. Anything else writes nothing. Asked wherever a supersession takes effect, inside
+/// that act's transaction.
+pub(crate) fn carry_intake_forward(
+    rec: &mut Rec<'_, '_>,
+    world: &mut World<'_>,
+    predecessor: &str,
+    replacement: &str,
+    by: &str,
+    written_by: Option<&str>,
+) -> R<()> {
+    if predecessor == replacement {
+        return Ok(());
+    }
+    for end in [predecessor, replacement] {
+        if !entry_row(rec, end)?.is_some_and(|row| row.is_node() && row.is_kind(PERSONA)) {
+            return Ok(());
+        }
+    }
+    const CARRIED: &str = "carried forward to the Persona's new version";
+    let mut placed = Vec::new();
+    for (id, from) in standing_links_to(rec, predecessor, SCOPED_TO)? {
+        if standing_of(rec, &id)?.superseded_by.is_empty() {
+            placed.push((id, from));
+        }
+    }
+    for (old, from) in placed {
+        let link = append_link(
+            rec,
+            world,
+            &from,
+            replacement,
+            SCOPED_TO,
+            "carried by the Persona's new version",
+            by,
+            written_by,
+        )?;
+        append_link(rec, world, &link, &old, SUPERSEDES, CARRIED, by, written_by)?;
+        rec.forget();
+    }
+    let mut designations = Vec::new();
+    for relation in ["carries-intake", "designated-as"] {
+        for (id, from) in standing_links_to(rec, predecessor, relation)? {
+            designations.push((relation, id, from));
+        }
+    }
+    const REPLACED: &str = "the designated Persona was replaced by this version";
+    for (relation, old, from) in designations {
+        if !standing_of(rec, &old)?.stands {
+            continue;
+        }
+        let link = append_link(
+            rec, world, &from, replacement, relation, REPLACED, by, written_by,
+        )?;
+        append_link(rec, world, &link, &link, ESTABLISHES, REPLACED, by, written_by)?;
+        append_link(rec, world, &link, &old, SUPERSEDES, CARRIED, by, written_by)?;
+        rec.forget();
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

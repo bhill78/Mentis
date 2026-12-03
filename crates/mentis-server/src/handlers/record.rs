@@ -42,6 +42,13 @@ pub const ENTRY: Route = Route {
     door: Door::Api,
     answer: entry,
 };
+/// What the two segment rules above don't match under `/api/entries/`: still Python's detail
+/// read, which answers `missing`.
+pub const ENTRY_REST: Route = Route {
+    name: "record-entry-rest",
+    door: Door::Api,
+    answer: entry,
+};
 pub const ENTRY_ACTIVITIES: Route = Route {
     name: "record-entry-activities",
     door: Door::Api,
@@ -113,7 +120,15 @@ fn neighborhood(context: &Context, ask: &Ask) -> Reply {
     )
 }
 
+/// A front that holds no MARS knows no runtime (Python's `st.agents is None`).
 fn who(context: &Context, ask: &Ask) -> Reply {
+    who_knowing(context, ask, Vec::new())
+}
+
+/// `GET /api/who/<id>` with the runtimes this Mentis knows how to run. MARS's catalogue is read
+/// where it can be waited for, so a front that holds MARS reads it at its connection, behind this
+/// route's door, and hands the names here (`front/execution.rs`).
+pub fn who_knowing(context: &Context, ask: &Ask, runtimes_known: Vec<String>) -> Reply {
     let Some(participant) = ask
         .path
         .strip_prefix("/api/who/")
@@ -145,10 +160,7 @@ fn who(context: &Context, ask: &Ask) -> Reply {
             window: context.window.clone(),
             working,
             working_unavailable,
-            // A Python-less front has no separate `agents.runtime_names()` registry. Runtime
-            // observations remain reported above; capability inventory is empty until MARS owns
-            // that compatibility member.
-            runtimes_known: Vec::new(),
+            runtimes_known,
         },
         None,
         false,
@@ -182,14 +194,16 @@ fn operational(context: &Context, ask: &Ask) -> Reply {
     )
 }
 
+/// `GET /api/entries/<anything>`, as Python reads it: whatever follows the prefix is the id
+/// asked about (an empty one, or one with `/`, is simply held by nothing), unless the path ends
+/// `/activities`.
 fn entry(context: &Context, ask: &Ask) -> Reply {
-    let Some(id) = ask
-        .path
-        .strip_prefix("/api/entries/")
-        .filter(|id| !id.is_empty() && !id.contains('/'))
-    else {
+    let Some(id) = ask.path.strip_prefix("/api/entries/") else {
         return Reply::NotOwned;
     };
+    if ask.path.ends_with("/activities") {
+        return entry_activities(context, ask);
+    }
     run(
         context,
         &EntryDetail,
@@ -202,14 +216,16 @@ fn entry(context: &Context, ask: &Ask) -> Reply {
 }
 
 fn entry_activities(context: &Context, ask: &Ask) -> Reply {
-    let Some(id) = ask
-        .path
-        .strip_prefix("/api/entries/")
-        .and_then(|rest| rest.strip_suffix("/activities"))
-        .filter(|id| !id.is_empty() && !id.contains('/'))
-    else {
+    const PREFIX: &str = "/api/entries/";
+    const SUFFIX: &str = "/activities";
+    if !(ask.path.starts_with(PREFIX) && ask.path.ends_with(SUFFIX)) {
         return Reply::NotOwned;
-    };
+    }
+    // Python's `path[len(prefix):-len(suffix)]`: empty where the two overlap.
+    let id = ask
+        .path
+        .get(PREFIX.len()..ask.path.len() - SUFFIX.len())
+        .unwrap_or("");
     run(
         context,
         &EntryActivities,

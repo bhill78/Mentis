@@ -18,7 +18,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use mentis_record::pyjson::{self, Py, dict};
+use mentis_record::pyjson::{Py, dict};
 use mentis_record::write::{EntryRecord, Txn, WriteError, Writer, opkeys};
 use mentis_record::{Flow, Param};
 
@@ -486,11 +486,6 @@ pub(crate) fn attributed_field(
     ])))
 }
 
-/// `_attributed(body, "author")`: who the key is by, or the refusal.
-fn attributed(rec: &mut Rec<'_, '_>, author: Option<&Py>) -> R<Result<String, Py>> {
-    attributed_field(rec, author, "author")
-}
-
 /// What an earlier operation under this key came to (`anchors.prior_outcome`).
 fn prior(rec: &mut Rec<'_, '_>, by: &str, op: &str, digest: &str) -> R<Option<Py>> {
     let mut found = None;
@@ -499,8 +494,8 @@ fn prior(rec: &mut Rec<'_, '_>, by: &str, op: &str, digest: &str) -> R<Option<Py
         crate::agent_post::PRIOR_KEY,
         &[Param::Text(by), Param::Text(op)],
         &mut |row| {
-            match text_col(row, 1)?.and_then(|raw| pyjson::loads(&raw)) {
-                Some(detail) => found = Some((text_col(row, 0)?.unwrap_or_default(), detail)),
+            match crate::agent_post::prior_key_row(row)? {
+                Some(row) => found = Some((row.id, row.detail)),
                 None => odd = true,
             }
             Ok(Flow::Stop)
@@ -567,7 +562,7 @@ fn job(
             Brought::NotWritable(refused) => Decision::NotWritable(refused),
         }));
     };
-    let by = match attributed(rec, asked.author.as_ref())? {
+    let by = match attributed_field(rec, asked.author.as_ref(), "author")? {
         Ok(by) => by,
         Err(refusal) => return Ok(Err(Decision::Answered(refusal))),
     };

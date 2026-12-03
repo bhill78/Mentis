@@ -171,7 +171,8 @@ pub async fn post(
     // Without a native dispatcher nothing here could start what a post asks of an agent, or
     // resume the work a choice answers. A run's grant is `X-Mentis-Worker`, which this door has
     // already refused; `Authorization` is the owner's own session, which the gate has admitted.
-    let asks = agent_post::addresses_an_agent(&body) || body.get("chose").is_some_and(|c| !c.is_null());
+    let asks =
+        agent_post::addresses_an_agent(&body) || body.get("chose").is_some_and(|c| !c.is_null());
     let owned = if asks {
         shared.native_dispatch() && (core || shared.writes(FAMILY))
     } else {
@@ -435,6 +436,17 @@ async fn record_fluid_command(
 ) -> Ended {
     use crate::fluid_commands::Decision as CmdDecision;
     let root = shared.mirror.brain().to_path_buf();
+    let (render_window, render_bundle) = if crate::fluid_commands::needs_render_bundle(&cmd) {
+        match shared.context.window.bundle() {
+            Ok(bundle) => (
+                Some(shared.context.window.clone()),
+                Some(std::sync::Arc::new(bundle)),
+            ),
+            Err(_) => return Ended::NotOwned,
+        }
+    } else {
+        (None, None)
+    };
     let mut offers = None;
     loop {
         let judged = offers.is_some();
@@ -445,6 +457,8 @@ async fn record_fluid_command(
             root.clone(),
             offers.take(),
         );
+        let window_job = render_window.clone();
+        let bundle_job = render_bundle.clone();
         let ran = tokio::task::spawn_blocking(move || {
             let decided = crate::fluid_commands::run(
                 &writer_job,
@@ -454,6 +468,8 @@ async fn record_fluid_command(
                 now(),
                 Box::new(door::new_id),
                 offered,
+                window_job,
+                bundle_job,
             )?;
             let at = writer_job.run(position)?;
             Ok::<_, WriteError>((decided, at))
@@ -477,6 +493,14 @@ async fn record_fluid_command(
             }
             CmdDecision::Done(mut done) => {
                 done.body.set("cursor", change_cursor(at));
+                for expectation in &done.reconcile {
+                    let writer = writer.clone();
+                    let expectation = expectation.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        crate::mars::completion::reconcile_held_by(&writer, &expectation)
+                    })
+                    .await;
+                }
                 // A Conversation command answers with the Conversation as Fluid's entity read
                 // projects it after the commit (`_project_conversation`).
                 if let Some(named) = cmd.projected() {
@@ -622,6 +646,24 @@ async fn api_conversation(
     ended
 }
 
+/// Python's 415: a JSON body is JSON by its declared type. `None` where the request may go on.
+pub(super) fn unsupported_type(head: &Head, length: usize) -> Option<Py> {
+    let bad = length > 0
+        && head
+            .get("Content-Type")
+            .and_then(|value| value.split(';').next())
+            .is_none_or(|value| !value.trim().eq_ignore_ascii_case("application/json"));
+    bad.then(|| {
+        dict([
+            (
+                "error",
+                Py::str("a JSON route takes Content-Type: application/json"),
+            ),
+            ("kind", Py::str("PermissionError")),
+        ])
+    })
+}
+
 /// Shared framing, wrong-Brain, 415 Content-Type and JSON object body reading for native owner
 /// write doors (`POST /api/anchors`, `POST /fluid/api/work/<id>/workflow`, the Fluid commands and
 /// production's Conversation commands).
@@ -680,25 +722,10 @@ async fn read_json_object_body(
         *still_unread = false;
         return BodyRead::Done(response(409, &brain_changed(), client_closes));
     }
-    let bad_ctype = length > 0
-        && head
-            .get("Content-Type")
-            .and_then(|value| value.split(';').next())
-            .is_none_or(|value| !value.trim().eq_ignore_ascii_case("application/json"));
-    if bad_ctype {
+    if let Some(refusal) = unsupported_type(head, length) {
         buffer.drain(..length);
         *still_unread = false;
-        return BodyRead::Done(response(
-            415,
-            &dict([
-                (
-                    "error",
-                    Py::str("a JSON route takes Content-Type: application/json"),
-                ),
-                ("kind", Py::str("PermissionError")),
-            ]),
-            client_closes,
-        ));
+        return BodyRead::Done(response(415, &refusal, client_closes));
     }
     let body = if length == 0 {
         Py::Dict(Vec::new())
