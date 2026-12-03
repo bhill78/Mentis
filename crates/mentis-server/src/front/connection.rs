@@ -453,6 +453,7 @@ async fn request(
     } else {
         Decision::Python { rule: None }
     };
+    let python_handler = table.python_upstream() && table.python_handler(&method, &path);
     let filed = match &decision {
         _ if path == "/api/worker" => unnamed_route(&path).to_owned(),
         Decision::Rust { handler } => (*handler).to_owned(),
@@ -508,6 +509,11 @@ async fn request(
             }
             Door::Forward(why) => {
                 let class = forwards::of_door(why);
+                if let Some(next) = terminal_compat(
+                    client, &head, buffer, still_unread, python_handler, class, why,
+                ).await {
+                    return (next, format!("{filed}:unsupported:{why}"));
+                }
                 shared.forwards.forwarded(class);
                 probe::trace(0, &format!("session-forward:{why}"));
                 let next = send_on(
@@ -562,6 +568,11 @@ async fn request(
             }
             Door::Forward(why) => {
                 let class = forwards::of_door(why);
+                if let Some(next) = terminal_compat(
+                    client, &head, buffer, still_unread, python_handler, class, why,
+                ).await {
+                    return (next, format!("{filed}:unsupported:{why}"));
+                }
                 shared.forwards.forwarded(class);
                 probe::trace(0, &format!("detached-report-forward:{why}"));
                 let next = send_on(
@@ -612,6 +623,11 @@ async fn request(
             }
             Door::Forward(why) => {
                 let class = forwards::of_door(why);
+                if let Some(next) = terminal_compat(
+                    client, &head, buffer, still_unread, python_handler, class, why,
+                ).await {
+                    return (next, format!("{filed}:unsupported:{why}"));
+                }
                 shared.forwards.forwarded(class);
                 probe::trace(0, &format!("door-forward:{why}"));
                 // In the agents' lane: a place in Python's hands, or a sure "nothing was done".
@@ -745,6 +761,11 @@ async fn request(
             source::Ended::ClientGone => return (Next::End, format!("{filed}:client gone")),
             source::Ended::NotOwned => {
                 let class = Class::Compat;
+                if let Some(next) = terminal_compat(
+                    client, &head, buffer, still_unread, python_handler, class, "case",
+                ).await {
+                    return (next, format!("{filed}:unsupported:case"));
+                }
                 shared.forwards.forwarded(class);
                 let next = send_on(
                     client,
@@ -769,12 +790,24 @@ async fn request(
                 | "conversation-turns-compat"
                 | "conversation-participants"
                 | "conversation-participants-compat"
+                | "conversation-instructions"
+                | "conversation-instructions-compat"
+                | "participant-rename"
+                | "participant-rename-compat"
+                | "participant-runtime-default"
+                | "participant-runtime-default-compat"
+                | "participant-designated-persona"
+                | "participant-designated-persona-compat"
+                | "personas-create"
+                | "personas-create-compat"
                 | "suitability-new"
                 | "suitability-new-compat"
                 | "suitability-decide"
                 | "suitability-decide-compat"
                 | "governance-arrive"
                 | "governance-arrive-compat"
+                | "entry-governance"
+                | "entry-governance-compat"
                 | "ladder-summaries"
                 | "ladder-summaries-compat"
                 | "ladder-summary"
@@ -783,6 +816,11 @@ async fn request(
                 | "fluid-post-command-compat"
                 | "fluid-reaction-withdraw"
                 | "fluid-reaction-withdraw-compat"
+                | "operation-void"
+                | "api-anchors-create"
+                | "api-anchors-create-compat"
+                | "fluid-work-workflow"
+                | "fluid-work-workflow-compat"
                 | "conversation-open"
                 | "conversation-open-compat"
                 | "conversation-topics"
@@ -807,16 +845,33 @@ async fn request(
         && method == "POST"
         && (path == "/fluid/api/posts"
             || handler.starts_with("conversation-")
+            || handler.starts_with("participant-")
+            || handler.starts_with("personas-create")
             || handler.starts_with("suitability-")
             || handler.starts_with("governance-arrive")
+            || handler.starts_with("entry-governance")
             || handler.starts_with("ladder-summar")
-            || handler.starts_with("fluid-"))
+            || handler.starts_with("fluid-")
+            || handler == "operation-void"
+            || handler.starts_with("api-anchors-create"))
     {
         let participants = handler.starts_with("conversation-participants");
+        let persona_write = handler.starts_with("personas-create")
+            || handler.starts_with("conversation-instructions")
+            || handler.starts_with("participant-");
+        let anchors_create = handler.starts_with("api-anchors-create");
+        let work_workflow = handler.starts_with("fluid-work-workflow");
         let governance = handler.starts_with("suitability-")
             || handler.starts_with("governance-arrive")
+            || handler.starts_with("entry-governance")
             || handler.starts_with("ladder-summar");
-        let door = if handler.starts_with("conversation-") || governance {
+        let door = if handler.starts_with("conversation-")
+            || handler.starts_with("participant-")
+            || handler.starts_with("personas-create")
+            || governance
+            || handler == "operation-void"
+            || anchors_create
+        {
             handlers::Door::Api
         } else {
             handlers::Door::FluidPost
@@ -842,6 +897,10 @@ async fn request(
                 | "conversation-participants"
                 | "fluid-post-command"
                 | "fluid-reaction-withdraw"
+                | "entry-governance"
+                | "operation-void"
+                | "api-anchors-create"
+                | "fluid-work-workflow"
                 | "conversation-open"
                 | "conversation-topics"
                 | "fluid-conversation-open"
@@ -852,13 +911,30 @@ async fn request(
                 | "fluid-conversation-restore"
                 | "fluid-conversation-delete"
                 | "fluid-conversation-cleanup"
-        ) || (governance && !handler.ends_with("-compat"));
-        let ended = if governance {
+        ) || ((governance || persona_write) && !handler.ends_with("-compat"));
+        let ended = if handler == "operation-void" {
+            super::owner_operations::post(client, &head, &target, buffer, still_unread, shared,
+                                          client_closes).await
+        } else if persona_write {
+            let family = if handler.starts_with("participant-") {
+                "participants"
+            } else {
+                "governance"
+            };
+            super::persona::post(client, &head, &target, buffer, still_unread, shared,
+                                 client_closes, core, family).await
+        } else if governance {
             super::governance::post(client, &head, &target, buffer, still_unread, shared,
                                      client_closes, core).await
         } else if participants {
             super::participants::post(client, &head, &target, buffer, still_unread, shared,
                                       client_closes, core).await
+        } else if anchors_create {
+            super::post::create_anchor(client, &head, buffer, still_unread, shared,
+                                       client_closes, core).await
+        } else if work_workflow {
+            super::post::work_workflow(client, &head, &target, buffer, still_unread, shared,
+                                       client_closes, core).await
         } else {
             super::post::post(client, &head, &target, buffer, still_unread, shared,
                               client_closes, core).await
@@ -869,10 +945,22 @@ async fn request(
                 return (Next::End, format!("{filed}:client gone")),
             super::post::Ended::NotOwned if core => {
                 discard(client, buffer, &head, still_unread).await;
-                let capability = if governance {
+                let capability = if handler == "operation-void" {
+                    "operation-void-shape"
+                } else if persona_write {
+                    if handler.starts_with("participant-") {
+                        "participant-shape"
+                    } else {
+                        "governance-write-shape"
+                    }
+                } else if governance {
                     "governance-write-shape"
                 } else if participants {
                     "participant-shape"
+                } else if anchors_create {
+                    "anchor-shape"
+                } else if work_workflow {
+                    "work-workflow-shape"
                 } else if handler.starts_with("conversation-open")
                     || handler.starts_with("conversation-topics")
                     || handler.starts_with("fluid-conversation-")
@@ -885,6 +973,11 @@ async fn request(
                 return (give(client, answer).await, format!("{filed}:unavailable"));
             }
             super::post::Ended::NotOwned => {
+                if let Some(next) = terminal_compat(
+                    client, &head, buffer, still_unread, python_handler, Class::Compat, "case",
+                ).await {
+                    return (next, format!("{filed}:unsupported:case"));
+                }
                 shared.forwards.forwarded(Class::Compat);
                 let next = send_on(client, peer, &head, buffer, shared, client_closes,
                                    still_unread).await;
@@ -910,6 +1003,11 @@ async fn request(
                 return (give(client, answer).await, format!("{filed}:unavailable"));
             }
             super::post::Ended::NotOwned => {
+                if let Some(next) = terminal_compat(
+                    client, &head, buffer, still_unread, python_handler, Class::Compat, "case",
+                ).await {
+                    return (next, format!("{filed}:unsupported:case"));
+                }
                 shared.forwards.forwarded(Class::Compat);
                 let next = send_on(client, peer, &head, buffer, shared, client_closes,
                                    still_unread).await;
@@ -950,6 +1048,11 @@ async fn request(
             super::perspective::Ended::Answered(answer) => return (give(client, answer).await, filed),
             super::perspective::Ended::ClientGone => return (Next::End, format!("{filed}:client gone")),
             super::perspective::Ended::NotOwned => {
+                if let Some(next) = terminal_compat(
+                    client, &head, buffer, still_unread, python_handler, Class::Compat, "case",
+                ).await {
+                    return (next, format!("{filed}:unsupported:case"));
+                }
                 shared.forwards.forwarded(Class::Compat);
                 let next = send_on(client, peer, &head, buffer, shared, client_closes, still_unread).await;
                 return (next, format!("{filed}:compat:case"));
@@ -1076,6 +1179,12 @@ async fn request(
             Reply::Unavailable => Class::Availability,
             Reply::NotOwned | Reply::Answer { .. } => Class::Compat,
         };
+        if let Some(next) = terminal_compat(
+            client, &head, buffer, still_unread, python_handler, class,
+            if class == Class::Availability { "record" } else { "case" },
+        ).await {
+            return (next, format!("{filed}:unsupported:case"));
+        }
         shared.forwards.forwarded(class);
         let reason = if class == Class::Availability { "record" } else { "case" };
         let (next, how) = send_on_shared(
@@ -1401,6 +1510,29 @@ fn sessions_held(head: &Head, shared: &Shared) -> Option<String> {
         return None;
     }
     shared.native_grants.sessions_said()
+}
+
+/// End a compatibility case at a native route whose Python handler is retired. Availability
+/// classes deliberately fall through to the ordinary retryable forward path.
+async fn terminal_compat(
+    client: &mut TcpStream,
+    head: &Head,
+    buffer: &mut Vec<u8>,
+    still_unread: &mut bool,
+    python_handler: bool,
+    class: Class,
+    reason: &str,
+) -> Option<Next> {
+    if python_handler || class != Class::Compat {
+        return None;
+    }
+    if head.expects_continue() {
+        let _ = client.write_all(CONTINUE).await;
+    }
+    if !head.has_value("Transfer-Encoding") {
+        discard(client, buffer, head, still_unread).await;
+    }
+    Some(give(client, answers::unsupported_shape(reason)).await)
 }
 
 async fn send_on(

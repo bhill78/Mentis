@@ -280,10 +280,20 @@ pub(crate) fn ladder_link(
     actor: &str,
     written_by: &Option<String>,
 ) -> R<String> {
+    ladder_link_at(rec, world.now, world.new_id, from, to, relation, body, actor, written_by)
+}
+
+/// [`ladder_link`] for owner-side writers which have a clock and id source but no worker world.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ladder_link_at(
+    rec: &mut Rec<'_, '_>, now: f64, new_id: &mut dyn FnMut(&str) -> String,
+    from: &str, to: &str, relation: &str, body: Py, actor: &str,
+    written_by: &Option<String>,
+) -> R<String> {
     let Some(version) = rec.relation_version(relation)? else {
         return fwd("a ladder relation the record doesn't define");
     };
-    let id = (world.new_id)("ent");
+    let id = new_id("ent");
     rec.tx.append_entry(&EntryRecord {
         id: id.clone(),
         family: "entry".into(),
@@ -292,7 +302,7 @@ pub(crate) fn ladder_link(
         body,
         attributed_to: actor.into(),
         written_by: written_by.clone(),
-        recorded_at: world.now,
+        recorded_at: now,
         origin: None,
         link_from: Some(from.into()),
         link_to: Some(to.into()),

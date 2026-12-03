@@ -44,6 +44,18 @@
       "owner": "rust"
     },
     {
+      "id": "api-anchors-create-compat",
+      "method": "POST",
+      "path": "/api/anchors",
+      "owner": "rust"
+    },
+    {
+      "id": "fluid-work-workflow-compat",
+      "method": "POST",
+      "path": "/fluid/api/work/{}/workflow",
+      "owner": "rust"
+    },
+    {
       "id": "artifact-stage-compat",
       "method": "POST",
       "path": "/api/artifacts",

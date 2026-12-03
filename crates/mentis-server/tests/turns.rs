@@ -5179,6 +5179,28 @@ fn propose_material_is_held_to_the_authority_in_force_not_the_minted_grant() {
     assert!(turns::admits_in_job("propose_material"));
 }
 
+/// Every R-class authority site reconB named is stopped by the same pre-shape door gate. The
+/// operation modules still repeat this check at the writer's record position; this list prevents
+/// any one of those forwards becoming a compatibility/availability answer at the front again.
+#[test]
+fn every_r_class_authority_site_is_admitted_at_the_native_door() {
+    for op in [
+        "open_conversation",
+        "open_topic",
+        "respond",
+        "summon_participant",
+        "propose_material",
+        "deep_dive",
+        "resume_intake",
+        "change_workflow",
+        "delegate",
+        "attach_follow_up",
+        "workspace_objects",
+    ] {
+        assert!(turns::admits_in_job(op), "R-class site omitted: {op}");
+    }
+}
+
 /// SECVERIFY (area 2, narrowing by what a run was delivered): a dispatched run proposes successors
 /// only to material it was delivered -- by `of` (a revision) or by `replaces` -- so a run can
 /// improve the Discipline it worked under and reach no other (`worker.py`, "ONE GATE FOR BOTH

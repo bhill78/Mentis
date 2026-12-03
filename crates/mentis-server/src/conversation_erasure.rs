@@ -420,11 +420,14 @@ fn erased_files(detail: &Py) -> Vec<ledger::ErasedFile> {
         .collect()
 }
 
+/// Fresh ids: `<prefix>-<12 hex>`.
+pub type NewId = Box<dyn FnMut(&str) -> String + Send>;
+
 /// The clock and fresh ids a command writes with.
 #[derive(Clone)]
 pub struct Clock {
     pub now: std::sync::Arc<dyn Fn() -> f64 + Send + Sync>,
-    pub new_id: std::sync::Arc<std::sync::Mutex<Box<dyn FnMut(&str) -> String + Send>>>,
+    pub new_id: std::sync::Arc<std::sync::Mutex<NewId>>,
 }
 
 impl Clock {

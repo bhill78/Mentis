@@ -133,7 +133,8 @@ const INDEX_RULES: &str = "SELECT target FROM ref_index WHERE src = ? AND kind =
 const DELETIONS: &str =
     "SELECT conversation, at, actor, id FROM operational WHERE act = ? ORDER BY seq";
 const ACT_DETAIL: &str = "SELECT detail FROM operational WHERE id = ?";
-const LATEST_CLEANUP: &str = "SELECT id, at, detail FROM operational WHERE conversation = ? AND act = ? ORDER BY seq DESC LIMIT 1";
+// `+act`: scoped by the Conversation's index, not by every cleanup act in the Brain.
+const LATEST_CLEANUP: &str = "SELECT id, at, detail FROM operational WHERE conversation = ? AND +act = ? ORDER BY seq DESC LIMIT 1";
 const ERASED_HERE: &str = "SELECT x.row_id FROM erasure x JOIN operational o ON o.id = x.deletion WHERE x.tbl = 'entry' AND o.conversation = ?";
 
 /// Every statement of this module's own, for the door's query-plan guard.

@@ -26,7 +26,9 @@ pub mod latency;
 mod oidc;
 pub mod owner;
 mod owner_http;
+mod owner_operations;
 mod participants;
+mod persona;
 mod stage;
 pub mod perspective;
 mod perspective_grounded;
@@ -623,6 +625,7 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         context: Arc::new(Context {
             dist: config.dist,
             brain: config.brain.clone(),
+            brain_key: brain_key.clone(),
             snapshots: Arc::new(snapshots),
             record,
             window,

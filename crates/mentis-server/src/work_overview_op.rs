@@ -2,9 +2,9 @@
 //! bounded to outstanding items, from the kept read model (`mentis_ops::current_work` with
 //! `work_items::KeptItems`), never rebuilt from history.
 //!
-//! Answered here when the kept model is current (caught up with the record as it stood when
-//! asked, its last pass good) and words every item in scope; otherwise the op forwards, and
-//! Python answers from its own model. Where the kept items are projected with no run observation
+//! Answered here from the kept model caught up with the record as it stood when asked. If its
+//! keeper misses the ordinary wait, this read completes one pass through that same model before
+//! answering. Where the kept items are projected with no run observation
 //! (a model nothing observes for), an item with a run in its tree that no end names forwards the
 //! answer: Python words it by what its server observes of runs. The server's own model observes
 //! what the front holding MARS holds (`work_items::kept_front_observed`), so it answers them.
@@ -14,7 +14,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use mentis_ops::current_work::{CurrentWork, WAIT};
+use mentis_ops::current_work::{CurrentWork, Model, WAIT};
 use mentis_ops::python;
 use mentis_record::pyjson::{self, Py};
 use mentis_record::{ReadClass, RecordReader};
@@ -64,6 +64,11 @@ const PROPOSED: [&str; 5] = [
 ];
 /// `threads.MOST_DEPTH`.
 const MOST_DEPTH: usize = 12;
+const KIND: &str = "SELECT family, def_name FROM entry WHERE id = ?1 LIMIT 1";
+
+/// The direct statement this op adds to the kept current-work readers. The model's build and
+/// indexed tail-update statements are registered by `current_work` itself.
+pub const STATEMENTS: &[&str] = &[KIND];
 
 fn refused(why: String) -> Read {
     Read::Body(
@@ -78,7 +83,6 @@ fn refused(why: String) -> Read {
 }
 
 fn is_conversation(record: &dyn RecordReader, id: &str) -> Option<bool> {
-    const KIND: &str = "SELECT family, def_name FROM entry WHERE id = ?1 LIMIT 1";
     let mut scope = record.read_scope(ReadClass::Agent).ok()?;
     let mut got = false;
     scope
@@ -89,6 +93,23 @@ fn is_conversation(record: &dyn RecordReader, id: &str) -> Option<bool> {
         })
         .ok()?;
     Some(got)
+}
+
+fn kept_items(model: &Model, cid: Option<&str>, observes: bool) -> Option<Vec<(usize, Py)>> {
+    let mut items: Vec<(usize, Py)> = Vec::new();
+    for (pos, act) in model.trunks.in_order().enumerate() {
+        if cid.is_some_and(|c| act.conversation.as_deref() != Some(c)) {
+            continue;
+        }
+        match model.items.get(&act.id) {
+            Some(p) if observes || !p.moves => match &p.item {
+                Ok(item) => items.push((pos, item.clone())),
+                Err(_) => return None,
+            },
+            _ => return None,
+        }
+    }
+    Some(items)
 }
 
 /// `Surface.work_overview(conversation, limit)` from the kept model.
@@ -138,27 +159,17 @@ pub fn read(
 
     // -- the kept items in scope, as the overview orders them -------------------------------------
     let observes = kept.observes();
-    let got = kept.current(record, WAIT, |model| {
-        let mut items: Vec<(usize, Py)> = Vec::new();
-        for (pos, act) in model.trunks.in_order().enumerate() {
-            if cid
-                .as_deref()
-                .is_some_and(|c| act.conversation.as_deref() != Some(c))
-            {
-                continue;
-            }
-            // AN ITEM WITH A RUN NO END NAMES is worded by what this process observes of runs,
-            // which the kept items do not read yet: Python's, until they do
-            match model.items.get(&act.id) {
-                Some(p) if observes || !p.moves => match &p.item {
-                    Ok(item) => items.push((pos, item.clone())),
-                    Err(_) => return None,
-                },
-                _ => return None,
-            }
-        }
-        Some(items)
+    let mut got = kept.current(record, WAIT, |model| {
+        kept_items(model, cid.as_deref(), observes)
     });
+    // A busy first build or tail pass used to turn this read into a Python forward. Finish one
+    // pass through the same kept model and its indexed tail updater; this neither creates a
+    // second model nor scans history in the ordinary caught-up case.
+    if !matches!(got, Ok(Some(_))) && kept.is_kept() && kept.refresh(record).is_ok() {
+        got = kept.current(record, std::time::Duration::ZERO, |model| {
+            kept_items(model, cid.as_deref(), observes)
+        });
+    }
     let items = match got {
         Ok(Some(items)) => items,
         _ => return Read::NotOwned,
