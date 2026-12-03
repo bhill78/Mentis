@@ -201,7 +201,10 @@ class ServerPython:
 
     def answering(self) -> bool:
         try:
-            return http(self.port, "GET", "/api/server", timeout=2.0)[0] == 200
+            # This is Python's private port, so its pulse proves this process is answering without
+            # making every readiness retry run the checkout identity's git and content scans.
+            return http(self.port, "GET", "/api/pulse",
+                        headers={"X-Mentis-Client": "1"}, timeout=2.0)[0] == 200
         except (OSError, Short):
             # `Short`: no whole answer within the 2 s. A loaded machine is asked again, to the start limit.
             return False

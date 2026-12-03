@@ -97,11 +97,12 @@ def post(path: str, body: dict, port: int = PORT, timeout: float = 30.0) -> tupl
 
 
 def wait_for_server(port: int, alive=lambda: True) -> None:
+    """Wait for this process's cheap liveness read, without starting an identity scan."""
     deadline = time.monotonic() + START_LIMIT_S
     while True:
         assert alive(), "what was started exited before it answered"
         try:
-            if get("/api/server", port, 2.0)[0] == 200:
+            if get("/api/pulse", port, 2.0)[0] == 200:
                 return
         except OSError:
             pass
@@ -149,10 +150,17 @@ def running_pair(brain: pathlib.Path, *, port: int = PORT, probed: bool = False)
                                    stderr=subprocess.STDOUT)
     pair = Pair(process, run)
     try:
-        wait_for_server(port, lambda: process.poll() is None)
+        # The launcher writes this only after Python answers through the front. Waiting for
+        # `/api/server` here repeated that comparatively expensive identity read with a shorter
+        # timeout than the launcher's own check, so a starved Windows test could abandon and start
+        # overlapping scans forever. Once the state exists, pulse is sufficient to identify the
+        # live public front.
+        deadline = time.monotonic() + START_LIMIT_S
         while not (run / "launch.json").exists():
             assert process.poll() is None, "the launcher exited without saying so"
+            assert time.monotonic() < deadline, "the launcher never recorded the running pair"
             time.sleep(0.1)
+        wait_for_server(port, lambda: process.poll() is None)
         yield pair
     finally:
         with contextlib.suppress(OSError, ValueError, KeyError):

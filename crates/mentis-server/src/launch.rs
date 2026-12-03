@@ -13,6 +13,10 @@ pub const PEER_HEADER: &str = "X-Mentis-Peer";
 /// What holding it proves, and against whom, is the contract's "The secret".
 pub const SECRET_HEADER: &str = "X-Mentis-Boot-Secret";
 
+/// The launcher's status-only form of `GET /api/server`. Python answers this without computing
+/// checkout identity; the ordinary route and its diagnostic answer remain unchanged.
+pub const READINESS_HEADER: &str = "X-Mentis-Readiness";
+
 /// How the launcher hands the secret to both processes. Never a command-line argument.
 pub const SECRET_ENV: &str = "MENTIS_BOOT_SECRET";
 

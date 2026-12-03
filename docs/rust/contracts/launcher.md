@@ -14,6 +14,7 @@ What changes from the order below (`crates/mentis-server/src/mars`, `MIGRATION-P
   Python first asks for MARS; with `MENTIS_WRITE_DOOR=rust` its write door is waited for too, since
   Python's start writes through it. Then Python, with `MENTIS_MARS_RELAY` and, door on,
   `MENTIS_WRITE_DOOR_AT`; then Python is waited for (240 s) and `GET /api/server` through the front
+  in its status-only `X-Mentis-Readiness: 1` form
   (30 s). A failure of either stops both; with the door on, a front that refuses starts no Python.
 - **MARS is started once per relay connection when none is running**, never by a timer. If it exits,
   every relay closes and Python's next call opens a new connection, which starts it once.
@@ -64,8 +65,8 @@ Absolute paths only: nothing is found through `PATH`, because the bench strips `
 
 1. **Look.** Public or private port in use: refuse, exit 3, in words. No state is written.
 2. **Secret.** `secrets.token_urlsafe(32)`'s equivalent, unless `--only`.
-3. **Python:** `<python> -m mentis.web <brain> --host 127.0.0.1 --port <private> --answers-at http://<host>:<port> --workspace ... [--mars ...]`, cwd `<code>`, with `MENTIS_BOOT_SECRET` in its environment. It refuses as it always has, exit 3, and `.mentis.serve.lock` stays Python's to write and to hold for its life; from R3 the front's tail also holds it shared, for moments (below). From R3 it can also refuse because it couldn't claim the Brain (below). Wait for `GET /api/server` on the private port, up to 240 s, the bench's own limit: a large Brain's start is slow.
-4. **Front:** `<front> <brain> --host <host> --port <port> --upstream http://127.0.0.1:<private> --dist <dist> --mars <command> [--route-table <file>]`, with `MENTIS_BOOT_SECRET` and `MENTIS_CODE_ROOT` (`<code>`, from which the front reads once what the server runs: `BUILD.json`'s commit, else the checkout's HEAD) in its environment. Wait for `GET /api/server` through it, up to 30 s.
+3. **Python:** `<python> -m mentis.web <brain> --host 127.0.0.1 --port <private> --answers-at http://<host>:<port> --workspace ... [--mars ...]`, cwd `<code>`, with `MENTIS_BOOT_SECRET` in its environment. It refuses as it always has, exit 3, and `.mentis.serve.lock` stays Python's to write and to hold for its life; from R3 the front's tail also holds it shared, for moments (below). From R3 it can also refuse because it couldn't claim the Brain (below). Wait for `GET /api/server` with `X-Mentis-Readiness: 1` on the private port, up to 240 s, the bench's own limit: a large Brain's start is slow. This status-only form answers `{"ready": true}` without computing checkout identity; an ordinary `/api/server` request keeps the full observed diagnostic.
+4. **Front:** `<front> <brain> --host <host> --port <port> --upstream http://127.0.0.1:<private> --dist <dist> --mars <command> [--route-table <file>]`, with `MENTIS_BOOT_SECRET` and `MENTIS_CODE_ROOT` (`<code>`, from which the front reads once what the server runs: `BUILD.json`'s commit, else the checkout's HEAD) in its environment. Wait for the same status-only `GET /api/server` through it, up to 30 s; because this route is forwarded, that still proves Python answers behind the front.
 5. **Say so.** Write `<run dir>/launch.json` (below), atomically, readable by this user alone (`mentis/readonly.py:259`'s `keep_to_user`, before any secret goes in). If that can't be done: refuse. Print one line, `Mentis on http://<host>:<port>`, and exit 0.
 
 **A start that fails stops what this invocation started,** then exits 3 with the reason. It isn't recovery: nothing has been handed over yet, and no half-server is left behind. After step 5 it touches nothing.
