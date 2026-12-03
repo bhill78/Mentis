@@ -7,8 +7,11 @@
 //! Python runs here at all: the upstream is a closed port, so anything forwarded would fail.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use mentis_server::conversation_erasure::Committing;
 use mentis_server::front::{self, Config};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -145,6 +148,7 @@ async fn a_brain_made_without_python_permanently_deletes_a_conversation() {
     )
     .unwrap();
     let reader = front::brain::open::<front::brain::Opener>(&root).unwrap();
+    let corpus = mentis_record::RecordReader::corpus_id(&*reader).to_owned();
     let running = front::start_with(
         Config {
             brain: root.clone(),
@@ -256,6 +260,27 @@ async fn a_brain_made_without_python_permanently_deletes_a_conversation() {
         (409, &json!("impact-changed")),
         "{refused}"
     );
+    // Quiet keeps asking whether anything moved while the deletion commits (the ledger line is
+    // written first, so reads are refused until the commit): every pulse is answered.
+    let (_, before) = send(address, "GET", "/api/pulse", None).await;
+    let held = before["token"].as_str().unwrap();
+    let held = held.split_once('/').unwrap().0.to_owned();
+    let done = Arc::new(AtomicBool::new(false));
+    let pulses: Vec<_> = (0..2)
+        .map(|_| {
+            let (done, path) = (done.clone(), format!("/api/pulse?since={held}"));
+            tokio::spawn(async move {
+                let mut asked = 0;
+                while !done.load(Ordering::SeqCst) {
+                    let (status, pulse) = send(address, "GET", &path, None).await;
+                    assert_eq!(status, 200, "pulse during the deletion: {pulse}");
+                    assert!(!pulse.to_string().contains("ERASEMEq8zz"), "{pulse}");
+                    asked += 1;
+                }
+                asked
+            })
+        })
+        .collect();
     let (status, deleted) = send(
         address,
         "POST",
@@ -263,6 +288,10 @@ async fn a_brain_made_without_python_permanently_deletes_a_conversation() {
         Some(&json!({"author": owner, "token": token})),
     )
     .await;
+    done.store(true, Ordering::SeqCst);
+    for pulse in pulses {
+        pulse.await.unwrap();
+    }
     assert_eq!(status, 200, "{deleted}");
     assert_eq!(deleted["deleted"], true, "{deleted}");
     assert_eq!(
@@ -435,6 +464,52 @@ async fn a_brain_made_without_python_permanently_deletes_a_conversation() {
             "{held}"
         );
     }
+
+    // THE TWO REFUSALS TOLD APART. The ledger lists a deletion this Brain does not hold: as while
+    // one commits, and as on a Brain restored from before it.
+    let (status, now) = send(address, "GET", "/api/pulse", None).await;
+    assert_eq!(status, 200, "{now}");
+    let durable = now["token"].as_str().unwrap().split_once('/').unwrap().0;
+    let ledger = mentis_record::ledger_path(&root);
+    let committed = std::fs::read_to_string(&ledger).unwrap();
+    let unheld = format!(
+        "{{\"corpus_id\": \"{corpus}\", \"conversation\": \"{welcome}\", \
+         \"deletion\": \"opr-000000000001\", \"erase_set\": \"opr-000000000001.json\"}}\n"
+    );
+    // while a deletion is committing: the pulse answers the caller's own token as unchanged, with
+    // nothing of what moved, and every other read stays refused
+    let committing = Committing::begin(&root);
+    std::fs::write(&ledger, format!("{committed}{unheld}")).unwrap();
+    mentis_record::ledger_touched();
+    let since_now = format!("/api/pulse?since={durable}");
+    for (path, told) in [
+        ("/api/pulse?since=1.0.0", "1.0.0"),
+        (since_now.as_str(), durable),
+        ("/api/pulse", ""),
+    ] {
+        let (status, pulse) = send(address, "GET", path, None).await;
+        assert_eq!(status, 200, "{path}: {pulse}");
+        assert_eq!(
+            pulse["token"].as_str().unwrap().split_once('/').unwrap().0,
+            told,
+            "{path}: {pulse}"
+        );
+        assert!(pulse.get("moved").is_none(), "{path}: {pulse}");
+    }
+    let (status, other) = send(address, "GET", "/fluid/api/topics", None).await;
+    assert!(status >= 500, "{status} {other}");
+    // no deletion committing and the ledger still lists it: refused, the pulse too
+    drop(committing);
+    for path in ["/api/pulse?since=1.0.0", "/api/pulse", "/fluid/api/topics"] {
+        let (status, refused) = send(address, "GET", path, None).await;
+        assert!(status >= 500, "{path}: {status} {refused}");
+    }
+    // the ledger as the Brain holds it: read again
+    std::fs::write(&ledger, committed).unwrap();
+    mentis_record::ledger_touched();
+    let (status, pulse) = send(address, "GET", "/api/pulse?since=1.0.0", None).await;
+    assert_eq!(status, 200, "{pulse}");
+    assert!(pulse.get("moved").is_some(), "{pulse}");
 
     serving.abort();
     // In no file of the Brain or beside it.

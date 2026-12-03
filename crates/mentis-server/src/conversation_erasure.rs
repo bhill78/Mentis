@@ -8,8 +8,9 @@
 //! Nothing else here writes the record but ordinary appends: the files' purge acts and links, and
 //! the cleanup's own act.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use mentis_ops::erasure::{self as reads, Inventory};
@@ -726,6 +727,68 @@ struct Committed {
     held_ms: f64,
 }
 
+/// THE DELETIONS THIS PROCESS IS COMMITTING, per ledger: how many were ever begun, and how many are
+/// open now. Between a deletion's ledger line (written first) and its commit, the ledger lists a
+/// deletion the Brain does not hold yet and every read is refused. That is the one refusal the
+/// pulse answers around ([`CommitMark::overlapped`]); a ledger that lists a deletion nobody here
+/// is committing (a Brain restored from before it, a deletion whose ledger could not be put back)
+/// has no open commit, and stays refused.
+static COMMITS: Mutex<BTreeMap<PathBuf, (u64, u32)>> = Mutex::new(BTreeMap::new());
+
+fn commits(ledger: &Path, change: impl FnOnce(&mut (u64, u32))) -> (u64, u32) {
+    let mut all = COMMITS.lock().unwrap_or_else(PoisonError::into_inner);
+    let entry = all.entry(ledger.to_path_buf()).or_default();
+    change(entry);
+    *entry
+}
+
+/// One deletion, from before its ledger line until it committed or its line was taken back out.
+#[must_use = "the commit is over when this is dropped"]
+pub struct Committing(PathBuf);
+
+impl Committing {
+    pub fn begin(root: &Path) -> Self {
+        let ledger = mentis_record::ledger_path(root);
+        commits(&ledger, |(begun, open)| {
+            *begun += 1;
+            *open += 1;
+        });
+        Self(ledger)
+    }
+}
+
+impl Drop for Committing {
+    fn drop(&mut self) {
+        commits(&self.0, |(_, open)| *open -= 1);
+    }
+}
+
+/// Taken before a read, asked after the ledger gate refused it.
+pub struct CommitMark {
+    ledger: PathBuf,
+    begun: u64,
+    open: u32,
+}
+
+impl CommitMark {
+    pub fn take(root: &Path) -> Self {
+        let ledger = mentis_record::ledger_path(root);
+        let (begun, open) = commits(&ledger, |_| {});
+        Self {
+            ledger,
+            begun,
+            open,
+        }
+    }
+
+    /// Whether a deletion was being committed at any moment since the mark: one open then, one
+    /// open now, or one begun in between (it may already be over by now).
+    pub fn overlapped(&self) -> bool {
+        let (begun, open) = commits(&self.ledger, |_| {});
+        self.open > 0 || open > 0 || begun != self.begun
+    }
+}
+
 fn ms(since: Instant) -> f64 {
     (since.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0
 }
@@ -737,6 +800,8 @@ struct LedgerUndo {
     previous: Option<Vec<u8>>,
     sidecar: PathBuf,
     armed: bool,
+    /// Held as long as this is: past the commit, or past the undo.
+    committing: Option<Committing>,
 }
 
 impl LedgerUndo {
@@ -971,6 +1036,7 @@ fn delete_now(
         detail: e.to_string(),
     })?;
     undo.armed = true;
+    undo.committing = Some(Committing::begin(root));
     let at = now;
     let entry = dict([
         ("corpus_id", Py::str(corpus_id)),
@@ -1148,6 +1214,7 @@ pub fn delete_command(
         previous: None,
         sidecar: PathBuf::new(),
         armed: false,
+        committing: None,
     };
     let undo_cell = std::sync::Arc::new(std::sync::Mutex::new(None::<LedgerUndo>));
     let undo_back = undo_cell.clone();
@@ -1316,6 +1383,7 @@ mod tests {
             previous: Some(Vec::new()),
             sidecar: mentis_record::erase_set_dir(&root).join("opr-000000000001.json"),
             armed: true,
+            committing: None,
         };
         undo.undo();
         assert!(matches!(
