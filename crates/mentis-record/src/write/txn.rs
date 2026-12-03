@@ -338,6 +338,16 @@ impl State {
         self.lock.release();
     }
 
+    /// One `PRAGMA wal_checkpoint(TRUNCATE)` on the writer's connection, between jobs:
+    /// (busy, log frames, frames checkpointed).
+    pub(crate) fn checkpoint_truncate(&mut self) -> Result<(i64, i64, i64), WriteError> {
+        self.conn()
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .map_err(sql)
+    }
+
     pub(crate) fn backup_begin(&mut self, path: PathBuf) -> Result<(), WriteError> {
         if self.backup.is_some() {
             return Err(WriteError::Refused {

@@ -687,6 +687,26 @@ impl Writer {
         }
     }
 
+    /// `Store.checkpoint`: `PRAGMA wal_checkpoint(TRUNCATE)` between jobs, tried again briefly
+    /// (`tries` times, `wait` apart) while readers hold snapshots. `Ok(Ok(result))` when the log
+    /// was truncated; `Ok(Err(last result))` when readers kept it from being.
+    pub fn checkpoint_truncate(
+        &self,
+        tries: u32,
+        wait: Duration,
+    ) -> Result<Result<[i64; 3], Vec<i64>>, WriteError> {
+        let mut last = Vec::new();
+        for _ in 0..tries.max(1) {
+            let (busy, log, done) = self.between(|state| state.checkpoint_truncate())?;
+            if busy == 0 {
+                return Ok(Ok([busy, log, done]));
+            }
+            last = vec![busy, log, done];
+            std::thread::sleep(wait);
+        }
+        Ok(Err(last))
+    }
+
     /// `submit` and wait.
     pub fn run<T, F>(&self, job: F) -> Result<T, WriteError>
     where

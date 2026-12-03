@@ -10,6 +10,7 @@ mod backup;
 mod chain;
 mod deletions;
 mod inspect;
+pub mod ledger;
 mod lock;
 mod migration;
 mod new_brain;

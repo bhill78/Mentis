@@ -56,7 +56,7 @@ pub fn erase_set_dir(root: &Path) -> PathBuf {
 }
 
 /// One ledger line (or an erase set's intent, `from_sidecar`), or what can't be read.
-enum Line {
+pub(crate) enum Line {
     Entry(serde_json::Map<String, Json>),
     Unreadable(String),
 }
@@ -67,7 +67,7 @@ fn sha256_of(bytes: &[u8]) -> String {
 
 /// `erasure.read_erase_set`: the line's erase set, read and checked against the digest the line
 /// holds. `Err` says why it can't be.
-fn read_erase_set(root: &Path, entry: &serde_json::Map<String, Json>) -> Result<(), String> {
+pub(crate) fn read_erase_set(root: &Path, entry: &serde_json::Map<String, Json>) -> Result<(), String> {
     let name = match entry.get("erase_set") {
         Some(Json::String(name)) if !name.is_empty() => name,
         _ => return Err("this ledger line names no erase set".into()),
@@ -135,7 +135,7 @@ fn sidecar_intents(root: &Path, corpus_id: &str, lines: &[Line]) -> Vec<Line> {
 }
 
 /// `erasure.ledger_entries(root, corpus_id)`: this corpus's lines; an unreadable one is kept.
-fn ledger_entries(root: &Path, corpus_id: Option<&str>) -> Result<Vec<Line>, String> {
+pub(crate) fn ledger_entries(root: &Path, corpus_id: Option<&str>) -> Result<Vec<Line>, String> {
     let path = ledger_path(root);
     let text = match std::fs::read(&path) {
         Ok(bytes) => {
