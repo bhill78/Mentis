@@ -296,8 +296,28 @@ fn theme(raw: Option<&Py>) -> Result<Py, ()> {
         }
         normalized_swatch.push(Py::str(colour));
     }
-    let measured = match get("measured") {
-        Some(value) if value.truthy() => fields(value).ok_or(())?,
+    let measured_value = get("measured");
+    let measured = match measured_value {
+        Some(value) if value.truthy() => match value {
+            Py::Dict(items) => items.as_slice(),
+            // Python accepts another container when none of the three names is in it; if one is,
+            // its following string-key subscript raises and `_look_or_none` drops the look.
+            Py::List(items)
+                if !["wide", "tall", "rail"]
+                    .iter()
+                    .any(|key| items.contains(&Py::str(*key))) =>
+            {
+                &[]
+            }
+            Py::Str(text)
+                if !["wide", "tall", "rail"]
+                    .iter()
+                    .any(|key| text.contains(key)) =>
+            {
+                &[]
+            }
+            _ => return Err(()),
+        },
         _ => &[],
     };
     let mut normalized_measured = Vec::new();

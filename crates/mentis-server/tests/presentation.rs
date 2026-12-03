@@ -138,6 +138,19 @@ fn presentation_defaults_validation_and_order_are_python_s_exact_bytes() {
               },
               "pictures": {}
             },
+            {
+              "id": "look-111111111111",
+              "name": "Container quirk",
+              "theme": {
+                "scheme": "light",
+                "backdrop": "plain",
+                "wide": {},
+                "tall": {},
+                "swatch": ["#111111", "#222222", "#333333"],
+                "measured": ["an unrelated value"]
+              },
+              "pictures": null
+            },
             {"id":"look-fedcba654321","name":"unsafe","theme":{"scheme":"light","wide":{"--canvas":"url(evil)"},"tall":{},"swatch":["#000000","#000000","#000000"]}},
             12
           ],
