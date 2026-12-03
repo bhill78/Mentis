@@ -20,7 +20,7 @@ use mentis_server::source_reads::{
     sign_searches_with,
 };
 use mentis_server::worker_reads::{Read, read_with};
-use mentis_server::front::snapshot::Snapshots;
+use mentis_server::front::{brain, snapshot::Snapshots};
 use mentis_server::handlers::{self, Ask, Context, Reply};
 use mentis_server::mars::runs::Runs;
 use serde_json::Value;
@@ -320,10 +320,12 @@ fn url_pairs(query: &str) -> Vec<(String, String)> {
 /// A handler's view of `brain`, as the front builds one.
 fn handler_context(brain: &Path) -> Context {
     let record: Arc<dyn RecordReader> = Arc::new(Brain::open(brain).unwrap());
+    let brain_key = brain::key(brain, record.as_ref());
     Context {
         dist: brain.to_path_buf(),
         brain: brain.to_path_buf(),
         record,
+        brain_key,
         snapshots: Arc::new(Snapshots::held_without_record_for_server_test(Arc::new(
             Runs::new(),
         ))),
