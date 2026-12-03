@@ -821,6 +821,44 @@ def owner_wire(brain):
     if token:
         ask("search", "/api/sources/search", enc({"q": "e", "continuation": token}))
         ask("search", "/api/sources/search", enc({"q": "other", "continuation": token}))
+    # `/api/references` (`_routes`): `find`, now with acquired material after the record's hits.
+    surface = worker.Surface(brain, corpus=corpus)
+    for query in [enc({"q": "notes"}), enc({"q": "NOTES", "limit": 2}), enc({"q": "#notes"}),
+                  enc({"q": "@café"}), enc({"q": "café"}), enc({"q": "needle"}),
+                  enc({"q": "needle", "limit": 3}), enc({"q": "entry"}), enc({"q": "an entry title"}),
+                  enc({"q": "body"}), enc({"q": "md"}), enc({"q": "a.md"}), enc({"q": "zzz-none"}),
+                  enc({"q": "x" * 501}), enc({"q": "  "}), "", enc({"q": "e", "limit": 50}),
+                  enc({"q": "index"}), enc({"q": "people"}), enc({"q": "thing"}),
+                  enc({"q": "alpha"}), enc({"q": "menü"})]:
+        parsed = urllib.parse.parse_qs(query)
+        one = lambda k, d=None: (parsed.get(k) or [d])[0]  # noqa: E731
+        case = {"route": "references", "path": "/api/references", "query": query}
+        try:
+            value = surface.find(one("q", "") or "", int(one("limit", 12)),
+                                 here=one("conversation"))
+            case["body"] = json.dumps(value, default=str)
+        except Exception as failure:  # noqa: BLE001
+            case["raises"] = type(failure).__name__
+        cases.append(case)
+    # `/api/references` (`_routes`): `find`, now with acquired material after the record's hits.
+    surface = worker.Surface(brain, corpus=corpus)
+    for query in [enc({"q": "notes"}), enc({"q": "NOTES", "limit": 2}), enc({"q": "#notes"}),
+                  enc({"q": "@café"}), enc({"q": "café"}), enc({"q": "needle"}),
+                  enc({"q": "needle", "limit": 3}), enc({"q": "entry"}), enc({"q": "an entry title"}),
+                  enc({"q": "body"}), enc({"q": "md"}), enc({"q": "a.md"}), enc({"q": "zzz-none"}),
+                  enc({"q": "x" * 501}), enc({"q": "  "}), "", enc({"q": "e", "limit": 50}),
+                  enc({"q": "index"}), enc({"q": "people"}), enc({"q": "thing"}),
+                  enc({"q": "alpha"}), enc({"q": "menü"})]:
+        parsed = urllib.parse.parse_qs(query)
+        one = lambda k, d=None: (parsed.get(k) or [d])[0]  # noqa: E731
+        case = {"route": "references", "path": "/api/references", "query": query}
+        try:
+            value = surface.find(one("q", "") or "", int(one("limit", 12)),
+                                 here=one("conversation"))
+            case["body"] = json.dumps(value, default=str)
+        except Exception as failure:  # noqa: BLE001
+            case["raises"] = type(failure).__name__
+        cases.append(case)
     print(json.dumps({"cases": cases}))
     corpus.close()
 

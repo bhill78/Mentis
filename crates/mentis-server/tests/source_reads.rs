@@ -20,7 +20,12 @@ use mentis_server::source_reads::{
     sign_searches_with,
 };
 use mentis_server::worker_reads::{Read, read_with};
+use mentis_server::front::snapshot::Snapshots;
+use mentis_server::handlers::{self, Ask, Context, Reply};
+use mentis_server::mars::runs::Runs;
 use serde_json::Value;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 fn side(arg: &str, brain: &Path) -> String {
     let script = support::repo_root()
@@ -269,6 +274,23 @@ fn sources_is_python_s_bytes_or_forwarded() {
     );
 }
 
+/// A handler's view of `brain`, as the front builds one.
+fn handler_context(brain: &Path) -> Context {
+    let record: Arc<dyn RecordReader> = Arc::new(Brain::open(brain).unwrap());
+    Context {
+        dist: brain.to_path_buf(),
+        brain: brain.to_path_buf(),
+        record,
+        snapshots: Arc::new(Snapshots::held_without_record_for_server_test(Arc::new(
+            Runs::new(),
+        ))),
+        window: Arc::new(Window::new(brain, &Path::new(env!("CARGO_TARGET_TMPDIR")).join("source-reads-dist"))),
+        runs: Arc::new(mentis_ops::working_views::Registry::new(1)),
+        needs_you: Arc::new(mentis_ops::working_views::Registry::new(1)),
+        current_work: mentis_ops::current_work::CurrentWork::new(),
+    }
+}
+
 /// The owner's `GET /api/sources/...` reads (`web/sources.py`'s `routes`): every case Python
 /// answers is answered with its exact bytes, and none it raised on is.
 fn owner_routes_are_python_s_bytes(world: &World, reader: &dyn RecordReader) {
@@ -278,9 +300,39 @@ fn owner_routes_are_python_s_bytes(world: &World, reader: &dyn RecordReader) {
     let mut forwarded: Vec<String> = Vec::new();
     let mut failures: Vec<String> = Vec::new();
     let mut compared: Vec<String> = Vec::new();
+    let mut references = 0u32;
+    let context = handler_context(&world.brain);
     for case in said["cases"].as_array().unwrap() {
         let route = case["route"].as_str().unwrap();
         let path = case["path"].as_str().unwrap();
+        if route == "references" {
+            let query = case["query"].as_str().unwrap();
+            let asked = format!("references {query}");
+            let route = handlers::find("references").unwrap();
+            let ask = Ask {
+                gone: Arc::new(AtomicBool::new(false)),
+                method: "GET".to_owned(),
+                path: path.to_owned(),
+                query: query.to_owned(),
+                headers: Vec::new(),
+            };
+            match ((route.answer)(&context, &ask), case.get("body").and_then(Value::as_str)) {
+                (Reply::Answer { status: 200, body: got, .. }, Some(body)) => {
+                    let got = String::from_utf8(got).unwrap();
+                    if got == body {
+                        answered += 1;
+                        references += 1;
+                        compared.push(got);
+                    } else {
+                        failures.push(format!("{asked}:\n  python {body}\n  rust   {got}"));
+                    }
+                }
+                (Reply::NotOwned, None) => {}
+                (Reply::NotOwned, Some(_)) => forwarded.push(asked),
+                (other, _) => failures.push(format!("{asked}: {other:?} / {case}")),
+            }
+            continue;
+        }
         let query = case["query"].as_object().unwrap();
         let collection = path
             .strip_prefix("/api/sources/")
@@ -327,6 +379,7 @@ fn owner_routes_are_python_s_bytes(world: &World, reader: &dyn RecordReader) {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert!(forwarded.is_empty(), "forwarded what Python answers: {forwarded:#?}");
     assert!(answered > 100, "too little answered: {answered}");
+    assert!(references >= 18, "too few references answered: {references}");
     let all = compared.join("\n");
     for needle in [
         "\"kind\": \"Refused\", \"refused\": true",
@@ -342,6 +395,13 @@ fn owner_routes_are_python_s_bytes(world: &World, reader: &dyn RecordReader) {
         "\"known\": false",
         "\"observations\": [{",
         "\"next_offset\": 2",
+        "\"matched\": \"name\"",
+        "\"matched\": \"content\"",
+        "\"connector_label\": \"Folder on this machine\"",
+        "\"matches_in_file\": ",
+        "\"not_searched\": {\"non_text\": ",
+        "\"not_searched\": null",
+        "nothing to search for",
     ] {
         assert!(all.contains(needle), "no compared owner answer holds {needle}");
     }

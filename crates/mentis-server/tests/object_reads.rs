@@ -1048,23 +1048,29 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
-/// `find`'s content hits are R5.2's source scan. Until it is here a Brain with a source declared forwards
-/// the whole request, whichever door it came by, however the question reads.
+/// Once a Source is declared, `/api/references` adds acquired material after the record's hits
+/// (`source_reads::find_acquired`); its answers are Python's bytes. The agent door's `find` is not
+/// this route and still forwards such a Brain.
 #[test]
-fn a_brain_with_a_source_declared_forwards_every_find() {
+fn a_brain_with_a_source_declared_answers_references_with_python_s_bytes() {
     let (brain, world) = world();
     let copy = brain.parent().unwrap().join("declared");
     let _ = std::fs::remove_dir_all(&copy);
     copy_dir(brain, &copy);
     on_brain("declare", &copy);
+    let said: Value = serde_json::from_str(&on_brain("declared-references", &copy)).unwrap();
     let context = self::context(&copy);
     let known = world["world"]["known"].as_str().unwrap();
-    for q in ["needle", "1", "ent-000000000000", "r1", "zzz-no-such"] {
-        assert_eq!(
-            answered("references", &context, "/api/references", &format!("q={q}")),
-            Reply::NotOwned,
-            "{q}"
-        );
+    for q in ["needle", "1", "ent-000000000000", "r1", "zzz-no-such", "%20", "budget"] {
+        let python = &said[q];
+        match answered("references", &context, "/api/references", &format!("q={q}")) {
+            Reply::Answer { status: 200, body, .. } => assert_eq!(
+                Some(String::from_utf8(body).unwrap().as_str()),
+                python["body"].as_str(),
+                "{q}"
+            ),
+            other => panic!("{q}: {other:?}, Python said {python}"),
+        }
         let mut args = Map::new();
         args.insert("q".to_owned(), json!(q));
         assert_eq!(
@@ -1079,11 +1085,6 @@ fn a_brain_with_a_source_declared_forwards_every_find() {
             "{q}"
         );
     }
-    // A blank question reads nothing and is still answered, as is `ref=`: neither is the scan's.
-    assert!(matches!(
-        answered("references", &context, "/api/references", "q=%20"),
-        Reply::Answer { status: 200, .. }
-    ));
     assert!(matches!(
         answered(
             "references",
