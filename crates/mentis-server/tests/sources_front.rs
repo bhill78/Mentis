@@ -1,7 +1,8 @@
 //! The owner's Sources pages on a Brain made without Python, over HTTP (npsources): the Brain
 //! `mentis brain create` makes, served by the Python-free route table with the owner signed in by a
-//! bearer session. The owner adds a folder through the native plan and sweep, then reads it the
-//! way Manage Sources does: its objects (whole and by folder), one object's history, links and
+//! bearer session. Manage Sources opens on its overview (the list, then a collection's row, its
+//! run and its binding as unbinding changes it). The owner adds a folder through the native plan
+//! and sweep, then reads it the way Manage Sources does: its objects (whole and by folder), one object's history, links and
 //! pages, a page by reference, its provenance, and a phrase searched inside it. No Python runs
 //! here at all: the upstream is a closed port, so anything forwarded would fail.
 
@@ -143,6 +144,21 @@ async fn a_brain_made_without_python_reads_a_folder_it_acquired() {
     let address = running.address;
     let serving = tokio::spawn(running.serve());
 
+    // Manage Sources opens on an empty Brain: no collections, every connector described, and no
+    // Windows picker without the capability host that would open it.
+    let listed = get(address, "/api/sources").await;
+    assert_eq!(listed["collections"], json!([]), "{listed}");
+    assert_eq!(listed["descriptors"][0]["id"], "filesystem", "{listed}");
+    assert_eq!(listed["descriptors"].as_array().map(Vec::len), Some(11));
+    assert_eq!(listed["picker"]["available"], false, "{listed}");
+    assert!(
+        listed["picker"]["why_not"]
+            .as_str()
+            .unwrap()
+            .contains("python-capability-host-api"),
+        "{listed}"
+    );
+
     // The owner adds the folder: a preview, then the sweep that declares and acquires it.
     let (status, started) = send(
         address,
@@ -171,6 +187,57 @@ async fn a_brain_made_without_python_reads_a_folder_it_acquired() {
     let acquired = run_to_end(address, &draft, started).await;
     assert_eq!(acquired["state"], "done", "{acquired}");
     let col = acquired["result"]["collection"].as_str().unwrap().to_owned();
+
+    // The overview lists it: bound here, acquired, its counts and its one sweep.
+    let listed = get(address, "/api/sources").await;
+    let rows = listed["collections"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{listed}");
+    let row = &rows[0];
+    assert_eq!(row["collection"], col);
+    assert_eq!(row["name"], "Orchard notes");
+    assert_eq!(row["state"], "acquired \u{b7} not refreshing", "{row}");
+    assert_eq!(row["binding"]["bound"], true, "{row}");
+    assert_eq!(row["binding"]["state"], "bound");
+    assert_eq!(row["counts"]["present"], 2, "{row}");
+    assert_eq!(row["counts"]["absent"], 0);
+    assert_eq!(row["sweeps"].as_array().map(Vec::len), Some(1), "{row}");
+    assert_eq!(row["last_sweep"]["act"], row["sweeps"][0]["act"]);
+    assert_eq!(row["scope"]["revision"], Value::Null);
+    assert_eq!(row["run"], Value::Null, "the acquisition ran under its draft: {row}");
+    assert_eq!(row["extraction"]["sources_with_extractor"], 0, "{row}");
+    // One row, by id and by name, as the list says it.
+    assert_eq!(&get(address, &format!("/api/sources/{col}")).await, row);
+    assert_eq!(&get(address, "/api/sources/Orchard%20notes").await, row);
+    let unknown = get(address, "/api/sources/col-000000000000").await;
+    assert_eq!(
+        unknown,
+        json!({"error": "'col-000000000000' names 0 collections; give its id (col-...)",
+               "kind": "Refused", "refused": true})
+    );
+    // A run nobody started is none here; Python, which might have started one, isn't here.
+    let none = get(address, "/api/sources/col-000000000000/run").await;
+    assert_eq!(none, json!({"run": null}));
+    // Reads that aren't a collection's row stay the optional capability's.
+    let (status, chooser) = send(address, "GET", "/api/sources/folders", None, true).await;
+    assert_eq!(status, 503, "{chooser}");
+    assert_eq!(chooser["kind"], "CapabilityUnavailable", "{chooser}");
+
+    // A preview of the collection runs under its id, and its row says how it went.
+    let (status, started) = send(
+        address,
+        "POST",
+        "/api/sources/plan",
+        Some(&json!({"collection": col})),
+        true,
+    )
+    .await;
+    assert_eq!(status, 200, "{started}");
+    let replanned = run_to_end(address, &col, started).await;
+    assert_eq!(replanned["state"], "done", "{replanned}");
+    let row = get(address, &format!("/api/sources/{col}")).await;
+    assert_eq!(row["run"]["kind"], "plan", "{row}");
+    assert_eq!(row["run"]["state"], "done");
+    assert_eq!(row["run"], replanned, "the row's run is the run's own view");
 
     // Manage Sources: the collection's objects, whole and one folder level at a time.
     let objects = get(address, &format!("/api/sources/{col}/objects")).await;
@@ -238,7 +305,27 @@ async fn a_brain_made_without_python_reads_a_folder_it_acquired() {
     let nothing = get(address, "/api/references?q=zzz-nowhere").await;
     assert_eq!(nothing["matched"], 0, "{nothing}");
 
+    // Unbound on this machine: the record keeps the acquisition, the row says it isn't bound here.
+    let (status, unbound) = send(
+        address,
+        "POST",
+        "/api/sources/unbind",
+        Some(&json!({"collection": col})),
+        true,
+    )
+    .await;
+    assert_eq!(status, 200, "{unbound}");
+    let row = get(address, &format!("/api/sources/{col}")).await;
+    assert_eq!(row["state"], "not bound on this machine", "{row}");
+    assert_eq!(
+        row["binding"],
+        json!({"bound": false, "binding": null, "state": "not bound on this machine"})
+    );
+    assert_eq!(row["counts"]["present"], 2, "{row}");
+
     // Without the owner's session the read is the door's to refuse, never forwarded.
+    let (status, _) = send(address, "GET", "/api/sources", None, false).await;
+    assert_ne!(status, 503, "an unauthenticated list is answered here, never forwarded");
     let (status, _) = send(address, "GET", &format!("/api/sources/{col}/objects"), None, false)
         .await;
     assert_ne!(status, 503, "an unauthenticated read is answered here, never forwarded");
