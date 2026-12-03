@@ -104,6 +104,17 @@ fn status_block(code: u16, message: &str, closing: bool) -> String {
     out
 }
 
+/// The head `_export` sends before copying its temporary archive.
+pub fn download_head(length: u64, filename: &str) -> Vec<u8> {
+    let mut head = status_block(200, phrase(200), false);
+    head.push_str(&format!(
+        "Content-Type: application/zip\r\nContent-Length: {length}\r\n\
+         Content-Disposition: attachment; filename=\"{filename}\"\r\n\
+         Cache-Control: no-store\r\n\r\n"
+    ));
+    head.into_bytes()
+}
+
 /// `_Handler._send`. A status of 400 or more closes, and so does an answer whose request's body
 /// went unread. `client_closes` is the client's own `Connection: close`, which Python honours
 /// without saying so in a header.
@@ -209,6 +220,34 @@ pub fn send_exactly(
         bytes,
         closes: closing || client_closes,
     }
+}
+
+/// A presentation picture has the artifact protections. Its verified bytes are immutable and
+/// privately cacheable; refusals keep Python's artifact-route `no-store` answer.
+pub fn send_presentation_picture(
+    code: u16,
+    content_type: &str,
+    body: &[u8],
+    body_unread: bool,
+    client_closes: bool,
+) -> Written {
+    if code != 200 {
+        return send_artifact(code, content_type, body, body_unread, client_closes);
+    }
+    let closing = body_unread;
+    let mut head = status_block(code, phrase(code), closing);
+    head.push_str(&format!(
+        "Content-Type: {content_type}\r\nContent-Length: {}\r\n\
+         X-Content-Type-Options: nosniff\r\n\
+         Content-Security-Policy: sandbox; default-src 'none'; img-src data:; \
+         style-src 'unsafe-inline'\r\n\
+         Cross-Origin-Resource-Policy: same-origin\r\nReferrer-Policy: no-referrer\r\n\
+         Cache-Control: private, max-age=31536000, immutable\r\n\r\n",
+        body.len()
+    ));
+    let mut bytes = head.into_bytes();
+    bytes.extend_from_slice(body);
+    Written { bytes, closes: closing || client_closes }
 }
 
 /// `_send` with a JSON payload.
@@ -720,6 +759,22 @@ mod tests {
              Referrer-Policy: no-referrer\r\n\r\n{}"
         );
         assert!(send_artifact(404, "application/json", b"{}", false, false).closes);
+    }
+
+    #[test]
+    fn a_verified_presentation_picture_has_python_s_protections_and_cache_rule() {
+        assert_eq!(
+            without_date(&send_presentation_picture(200, "image/png", b"png", false, false)),
+            "HTTP/1.1 200 OK\r\nServer: BaseHTTP/0.6 Python/3.12.10\r\nContent-Type: image/png\r\n\
+             Content-Length: 3\r\nX-Content-Type-Options: nosniff\r\n\
+             Content-Security-Policy: sandbox; default-src 'none'; img-src data:; \
+             style-src 'unsafe-inline'\r\nCross-Origin-Resource-Policy: same-origin\r\n\
+             Referrer-Policy: no-referrer\r\nCache-Control: private, max-age=31536000, immutable\r\n\r\npng"
+        );
+        assert_eq!(
+            without_date(&send_presentation_picture(404, "application/json", b"{}", false, false)),
+            without_date(&send_artifact(404, "application/json", b"{}", false, false))
+        );
     }
 
     #[test]

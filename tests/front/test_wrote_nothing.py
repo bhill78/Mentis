@@ -58,6 +58,10 @@ FILE_DOORS = {
     "mentis-server/src/route_table.rs": (2, "`--route-table`'s file"),
     "mentis-server/src/front/mod.rs": (1, "the digest of `--route-table`'s file"),
     "mentis-server/src/handlers/brain.rs": (1, "`mentis-corpus.json`, the manifest beside the record, `root.join(MARKER)`, read-only"),
+    "mentis-server/src/handlers/presentation.rs": (
+        2, "`presentation/looks.json` and a selected look's lowercase SHA-256-named file under "
+           "`presentation/pictures/`, both below the Brain and read-only; the picture's name, "
+           "digest and media signature are all verified before its bytes are served"),
     "mentis-server/src/handlers/magnet.rs": (1, "`presentation/magnets/<id>.json` under the Brain, `<id>` checked against `mag-[A-Za-z0-9_-]`, read-only"),
     "mentis-server/src/magnet_scope.rs": (1, "`presentation/magnets/<id>.json` under the Brain, `<id>` checked against `mag-[A-Za-z0-9_-]{1,60}` (`read_definition`), read-only: the Magnet a confined run's scope is read from, and the definition `message_context` checks a managed request's saved question or collected record against"),
     "mentis-server/src/front/activate.rs": (
@@ -97,6 +101,17 @@ FILE_DOORS = {
         2, "the `.owner` marker read and written only inside a verified private Source preview "
            "staging directory outside the Brain"),
     "mentis-server/src/handlers/static_files.rs": (1, "under `--dist`, from the route's own check"),
+    "mentis-server/src/handlers/export.rs": (
+        2, "exchange export reads digest-validated held blobs under the Brain's "
+           "`artifacts/sha256/<2>/<digest>` and writes one newly reserved ZIP in the system "
+           "temporary directory for bounded response streaming; neither path can name the database"),
+    "mentis-server/src/front/connection.rs": (
+        2, "the export handler's newly reserved system-temporary ZIP is opened read-only for "
+           "bounded socket streaming and removed after the response or a failed send; it is never "
+           "a caller path or inside the Brain"),
+    "mentis-server/build.rs": (
+        5, "build-time only: the checkout's `.git` indirection, HEAD, loose ref and packed refs "
+           "are read to embed the exact build commit; build scripts cannot receive a Brain path"),
     "mentis-server/src/bin/mentis-launch.rs": (
         19, "`launch.json`, its temporary, `launch.starting.json` and the logs, all in `--run-dir`; "
             "`/dev/urandom` and `/proc/<pid>/stat`; the `extern` block of Win32 process calls; and "

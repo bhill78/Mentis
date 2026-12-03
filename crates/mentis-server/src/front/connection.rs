@@ -1239,6 +1239,32 @@ async fn request(
                 Reply::NotOwned
             })
         };
+        if let Reply::Download {
+            path,
+            filename,
+            length,
+        } = replied
+        {
+            if head.expects_continue() {
+                let _ = client.write_all(CONTINUE).await;
+            }
+            if body_unread && !head.has_value("Transfer-Encoding") {
+                discard(client, buffer, &head, still_unread).await;
+            }
+            let next = stream_download(
+                client,
+                &path,
+                length,
+                &filename,
+                body_unread || client_closes,
+            )
+            .await;
+            let _ = tokio::fs::remove_file(&path).await;
+            if let Some(parent) = path.parent() {
+                let _ = tokio::fs::remove_dir(parent).await;
+            }
+            return (next, filed);
+        }
         if let Reply::Answer {
             status,
             content_type,
@@ -1248,10 +1274,10 @@ async fn request(
             if head.expects_continue() {
                 let _ = client.write_all(CONTINUE).await;
             }
-            let send = if route.door == handlers::Door::Document {
-                answers::send_artifact
-            } else {
-                answers::send
+            let send = match route.door {
+                handlers::Door::Document => answers::send_artifact,
+                handlers::Door::PresentationPicture => answers::send_presentation_picture,
+                _ => answers::send,
             };
             let answer = send(status, content_type, &body, body_unread, client_closes);
             if answer.closes && !head.has_value("Transfer-Encoding") {
@@ -1276,7 +1302,7 @@ async fn request(
                 );
             }
             Reply::Unavailable => Class::Availability,
-            Reply::NotOwned | Reply::Answer { .. } => Class::Compat,
+            Reply::NotOwned | Reply::Answer { .. } | Reply::Download { .. } => Class::Compat,
         };
         if let Some(next) = terminal_compat(
             client, &head, buffer, still_unread, python_handler, class,
@@ -1577,7 +1603,7 @@ fn door_refuses(
                 body_unread,
                 true,
             )
-        } else if door == handlers::Door::Document {
+        } else if matches!(door, handlers::Door::Document | handlers::Door::PresentationPicture) {
             answers::grant_refused_as_artifact(wording, path, body_unread)
         } else {
             answers::grant_refused(wording, path, body_unread)
@@ -1796,8 +1822,36 @@ async fn give(client: &mut TcpStream, answer: Written) -> Next {
     }
 }
 
+async fn stream_download(
+    client: &mut TcpStream,
+    path: &std::path::Path,
+    length: u64,
+    filename: &str,
+    closes: bool,
+) -> Next {
+    use tokio::io::AsyncReadExt;
+
+    if client.write_all(&answers::download_head(length, filename)).await.is_err() {
+        return Next::End;
+    }
+    let Ok(mut file) = tokio::fs::File::open(path).await else {
+        return Next::End;
+    };
+    let mut buf = vec![0_u8; 64 * 1024];
+    loop {
+        let Ok(n) = file.read(&mut buf).await else { return Next::End };
+        if n == 0 {
+            return if closes { Next::End } else { Next::Another };
+        }
+        if client.write_all(&buf[..n]).await.is_err() {
+            return Next::End;
+        }
+    }
+}
+
 #[cfg(test)]
 mod watching {
+    use tokio::io::AsyncReadExt;
     use tokio::net::TcpListener;
 
     use super::*;
@@ -1807,6 +1861,29 @@ mod watching {
         let at = listening.local_addr().unwrap();
         let (accepted, there) = tokio::join!(listening.accept(), TcpStream::connect(at));
         (accepted.unwrap().0, there.unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_download_is_streamed_before_its_whole_file_can_fit_in_the_socket() {
+        let path = std::env::temp_dir().join(format!(
+            "mentis-stream-check-{}.zip",
+            std::process::id()
+        ));
+        let bytes = vec![0x5a; 16 * 1024 * 1024];
+        std::fs::write(&path, &bytes).unwrap();
+        let (mut server, mut client) = pair().await;
+        let sent_path = path.clone();
+        let sending = tokio::spawn(async move {
+            stream_download(&mut server, &sent_path, bytes.len() as u64, "x.zip", true).await
+        });
+        let mut first = vec![0; 128 * 1024];
+        let n = client.read(&mut first).await.unwrap();
+        assert!(first[..n].starts_with(b"HTTP/1.1 200 OK\r\n"));
+        assert!(!sending.is_finished(), "the whole 16 MiB was buffered instead of streamed");
+        let mut rest = Vec::new();
+        client.read_to_end(&mut rest).await.unwrap();
+        assert!(matches!(sending.await.unwrap(), Next::End));
+        std::fs::remove_file(path).unwrap();
     }
 
     /// Runs until told, and says so: as a handler looking at `Ask::gone`.

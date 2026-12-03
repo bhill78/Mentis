@@ -272,6 +272,7 @@ fn compare(context: &Context, cases: &[Value], must_answer: &[(&str, &str)]) {
                 count.forwarded += 1;
                 forwarded.push(shown);
             }
+            Reply::Download { .. } => panic!("{shown}: a governance read returned a download"),
         }
     }
 

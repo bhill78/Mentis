@@ -14,6 +14,7 @@ pub mod brain;
 mod capacity;
 mod server;
 mod compose;
+pub mod export;
 pub mod evidence;
 mod governance;
 mod lists;
@@ -23,6 +24,7 @@ pub mod magnet_perspective;
 mod names;
 mod object_reads;
 mod pulse;
+mod presentation;
 mod query;
 mod r41;
 mod source;
@@ -150,6 +152,10 @@ pub const ROUTES: &[Route] = &[
     working::ACTIVITY,
     capacity::ROUTE,
     server::ROUTE,
+    presentation::PRESENTATION,
+    presentation::PICTURE,
+    export::CONVERSATION,
+    export::TURN,
     owed::ROUTE,
     work::ROUTE,
     work::DETAIL,
@@ -216,6 +222,8 @@ pub enum Door {
     Static,
     /// `_api` (`web/__init__.py:6876`): Host, client header, then a grant is refused.
     Api,
+    /// Exchange exports occur before Python's `_missing_client` check.
+    Export,
     /// Fluid's GET (`fluid/__init__.py:351`): Host, client header, then a grant is refused.
     FluidGet,
     /// Fluid's POST (`_fluid_post`), as far as those same three. What follows them is the route's own:
@@ -224,6 +232,9 @@ pub enum Door {
     /// `/fluid/api/document`: Fluid's GET, whose refusal of a grant and every answer of whose handler
     /// carry the artifact routes' serving protections (`_artifact_send`).
     Document,
+    /// A verified presentation picture. Python serves it before the client-header check and gives
+    /// every answer the artifact protections; successful immutable bytes have their own cache rule.
+    PresentationPicture,
     /// `POST /api/worker`, which has a door of its own: `front/door.rs`.
     Worker,
     /// `GET /api/artifacts/<ref>`: `do_GET` hands it on before any client header is asked for, and
@@ -236,17 +247,18 @@ impl Door {
     pub const fn grant_wording(self) -> Option<&'static str> {
         match self {
             Door::Static | Door::Worker => None,
+            Door::Export => Some("a worker grant authorises /api/worker and nothing else"),
             Door::Api => {
                 Some("a worker grant authorises the four reads at /api/worker and nothing else")
             }
-            Door::FluidGet | Door::FluidPost | Door::Document | Door::Artifact => {
+            Door::FluidGet | Door::FluidPost | Door::Document | Door::Artifact | Door::PresentationPicture => {
                 Some("a worker grant authorises /api/worker and nothing else")
             }
         }
     }
 
     pub const fn checks_client(self) -> bool {
-        !matches!(self, Door::Static | Door::Worker | Door::Artifact)
+        !matches!(self, Door::Static | Door::Worker | Door::Artifact | Door::Export | Door::PresentationPicture)
     }
 }
 
@@ -307,6 +319,12 @@ pub enum Reply {
         content_type: &'static str,
         body: Vec<u8>,
     },
+    /// A completed archive streamed and removed by the connection task.
+    Download {
+        path: PathBuf,
+        filename: String,
+        length: u64,
+    },
     /// A case of this route Rust doesn't own (**compatibility**): Rust can't give Python's exact
     /// answer to it yet. The request goes on to Python, unchanged, and the handler has answered
     /// nothing.
@@ -346,5 +364,33 @@ mod tests {
         assert_eq!(route.door, Door::FluidPost);
         assert_eq!(route.door.grant_wording(), Door::FluidGet.grant_wording());
         assert!(route.door.checks_client());
+    }
+
+    #[test]
+    fn exports_keep_python_s_pre_client_header_door() {
+        for name in ["conversation-export", "turn-export"] {
+            let route = find(name).unwrap();
+            assert_eq!(route.door, Door::Export);
+            assert!(!route.door.checks_client());
+            assert_eq!(
+                route.door.grant_wording(),
+                Some("a worker grant authorises /api/worker and nothing else")
+            );
+        }
+    }
+
+    #[test]
+    fn presentation_reads_keep_their_two_python_doors() {
+        let presentation = find("presentation").unwrap();
+        assert_eq!(presentation.door, Door::Api);
+        assert!(presentation.door.checks_client());
+
+        let picture = find("presentation-picture").unwrap();
+        assert_eq!(picture.door, Door::PresentationPicture);
+        assert!(!picture.door.checks_client());
+        assert_eq!(
+            picture.door.grant_wording(),
+            Some("a worker grant authorises /api/worker and nothing else")
+        );
     }
 }
