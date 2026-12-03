@@ -65,6 +65,50 @@ async fn send(
     )
 }
 
+/// A signed-in owner's POST of `body` under the declared `ctype`, if any.
+async fn declared(
+    address: std::net::SocketAddr,
+    path: &str,
+    ctype: Option<&str>,
+    body: &str,
+) -> (u16, Value) {
+    let ctype = ctype.map_or(String::new(), |c| format!("Content-Type: {c}\r\n"));
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    stream
+        .write_all(
+            format!(
+                "POST {path} HTTP/1.1\r\nHost: {address}\r\nX-Mentis-Client: 1\r\n\
+                 Authorization: Bearer {TOKEN}\r\n{ctype}Content-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.unwrap();
+    let text = String::from_utf8(response).unwrap();
+    let (head, answer) = text.split_once("\r\n\r\n").unwrap();
+    (
+        head.split_whitespace().nth(1).unwrap().parse().unwrap(),
+        serde_json::from_str(answer).unwrap_or(Value::Null),
+    )
+}
+
+/// How many entries the record holds.
+fn entries(reader: &dyn RecordReader) -> i64 {
+    let mut scope = reader.read_scope(ReadClass::Foreground).unwrap();
+    let mut last = 0;
+    scope
+        .query("SELECT max(rowid) FROM entry", &[], &mut |row| {
+            last = row.value(0)?.integer().unwrap_or(0);
+            Ok(Flow::Stop)
+        })
+        .unwrap();
+    last
+}
+
 /// The Conversation as `GET /fluid/api/conversations?ids=` reads it now.
 async fn listed(address: std::net::SocketAddr, cid: &str) -> Value {
     let (status, got) = send(
@@ -151,7 +195,11 @@ async fn a_brain_made_without_python_manages_its_conversations() {
     assert_eq!(opened["provisional"], false, "{opened}");
     assert!(opened["cursor"].is_string(), "{opened}");
     let cid = opened["conversation"].as_str().unwrap().to_owned();
-    assert_eq!(opened["projection"], listed(address, &cid).await, "{opened}");
+    assert_eq!(
+        opened["projection"],
+        listed(address, &cid).await,
+        "{opened}"
+    );
     assert_eq!(opened["projection"]["name"], "Planning", "{opened}");
     let (status, again) = send(address, "POST", "/fluid/api/conversations", Some(&open)).await;
     assert_eq!((status, &again["replayed"]), (200, &json!(true)), "{again}");
@@ -167,7 +215,10 @@ async fn a_brain_made_without_python_manages_its_conversations() {
     .await;
     assert_eq!(status, 201, "{unnamed}");
     assert_eq!(unnamed["provisional"], true, "{unnamed}");
-    assert!(unnamed["name"].as_str().unwrap().starts_with("Unnamed "), "{unnamed}");
+    assert!(
+        unnamed["name"].as_str().unwrap().starts_with("Unnamed "),
+        "{unnamed}"
+    );
 
     // Rename.
     let (status, renamed) = send(
@@ -197,8 +248,14 @@ async fn a_brain_made_without_python_manages_its_conversations() {
         )
         .await;
         assert_eq!(status, 200, "{verb}: {changed}");
-        assert_eq!((&changed["state"], &changed["was"]), (&json!(state), &json!(was)));
-        assert!(changed["act"].as_str().unwrap().starts_with("opr-"), "{changed}");
+        assert_eq!(
+            (&changed["state"], &changed["was"]),
+            (&json!(state), &json!(was))
+        );
+        assert!(
+            changed["act"].as_str().unwrap().starts_with("opr-"),
+            "{changed}"
+        );
         assert_eq!(changed["projection"], listed(address, &cid).await, "{verb}");
     }
     let (status, refused) = send(
@@ -242,7 +299,10 @@ async fn a_brain_made_without_python_manages_its_conversations() {
         .or_else(|| posted["turn"].as_str())
         .unwrap_or_else(|| panic!("the post's id: {posted}"))
         .to_owned();
-    assert!(filed(reader.as_ref(), &turn, &tid), "filed under the Topic: {posted}");
+    assert!(
+        filed(reader.as_ref(), &turn, &tid),
+        "filed under the Topic: {posted}"
+    );
 
     // A Conversation with posts and no work in flight goes to Trash and back natively.
     for verb in ["trash", "restore"] {
@@ -275,8 +335,18 @@ async fn a_brain_made_without_python_manages_its_conversations() {
     .await;
     assert_eq!(status, 200, "{included}");
     assert_eq!(included["added"][0]["already"], false, "{included}");
-    assert_eq!(included["projection"], listed(address, &elsewhere).await, "{included}");
-    let (status, read) = send(address, "GET", &format!("/fluid/api/posts?ids={turn}"), None).await;
+    assert_eq!(
+        included["projection"],
+        listed(address, &elsewhere).await,
+        "{included}"
+    );
+    let (status, read) = send(
+        address,
+        "GET",
+        &format!("/fluid/api/posts?ids={turn}"),
+        None,
+    )
+    .await;
     assert_eq!(status, 200, "{read}");
     assert_eq!(included["posts"], read["posts"], "{included}");
     let (status, ended) = send(
@@ -288,26 +358,112 @@ async fn a_brain_made_without_python_manages_its_conversations() {
     .await;
     assert_eq!(status, 200, "{ended}");
     assert_eq!(ended["ended"][0]["post"], turn.as_str(), "{ended}");
-    let (status, none) =
-        send(address, "POST", &members, Some(&json!({"author": owner, "end": [turn]}))).await;
+    let (status, none) = send(
+        address,
+        "POST",
+        &members,
+        Some(&json!({"author": owner, "end": [turn]})),
+    )
+    .await;
     assert_eq!(status, 422, "{none}");
 
     // Group: a new Conversation holding the post, keyed; then a post in it.
     let grouping = json!({"author": owner, "posts": [turn], "name": "Grouped", "op": "group-1"});
-    let (status, grouped) =
-        send(address, "POST", "/fluid/api/conversations/group", Some(&grouping)).await;
+    let (status, grouped) = send(
+        address,
+        "POST",
+        "/fluid/api/conversations/group",
+        Some(&grouping),
+    )
+    .await;
     assert_eq!(status, 201, "{grouped}");
     let gid = grouped["conversation"].as_str().unwrap().to_owned();
     assert_eq!(grouped["included"][0]["home"], cid.as_str(), "{grouped}");
-    assert_eq!(grouped["projection"], listed(address, &gid).await, "{grouped}");
-    let (status, again) =
-        send(address, "POST", "/fluid/api/conversations/group", Some(&grouping)).await;
-    assert_eq!((status, &again["conversation"]), (200, &json!(gid)), "{again}");
+    assert_eq!(
+        grouped["projection"],
+        listed(address, &gid).await,
+        "{grouped}"
+    );
+    let (status, again) = send(
+        address,
+        "POST",
+        "/fluid/api/conversations/group",
+        Some(&grouping),
+    )
+    .await;
+    assert_eq!(
+        (status, &again["conversation"]),
+        (200, &json!(gid)),
+        "{again}"
+    );
     let note = json!({"conversation": gid, "author": owner, "text": "Grouped for review.",
         "parts": [{"type": "text", "text": "Grouped for review."}], "addressed_to": [],
         "topics": [], "because": null, "action": "record-only", "op": "post-2"});
     let (status, posted) = send(address, "POST", "/fluid/api/posts", Some(&note)).await;
     assert_eq!(status, 200, "{posted}");
+
+    // Python's refusal of a body not declared as JSON, on every Conversation command door; a
+    // Fluid door answers Fluid's 400 to a declared body that is no JSON object. Nothing written.
+    let before = entries(reader.as_ref());
+    let wrong_type = json!({"error": "a JSON route takes Content-Type: application/json",
+        "kind": "PermissionError"});
+    let mut doors = vec![
+        "/fluid/api/conversations".to_owned(),
+        "/fluid/api/conversations/group".to_owned(),
+        "/api/conversations".to_owned(),
+        topics.clone(),
+    ];
+    doors.extend(
+        [
+            "name",
+            "members",
+            "archive",
+            "unarchive",
+            "trash",
+            "restore",
+        ]
+        .map(|verb| format!("/fluid/api/conversations/{cid}/{verb}")),
+    );
+    let body = json!({"author": owner, "name": "Not declared"}).to_string();
+    for door in &doors {
+        for ctype in [Some("text/plain"), None] {
+            let (status, refused) = declared(address, door, ctype, &body).await;
+            assert_eq!((status, &refused), (415, &wrong_type), "{door} {ctype:?}");
+        }
+    }
+    let (status, refused) = declared(
+        address,
+        "/fluid/api/conversations",
+        Some("application/json"),
+        "[1]",
+    )
+    .await;
+    assert_eq!(
+        (status, refused),
+        (
+            400,
+            json!({"error": "the body is a JSON object", "kind": "BadRequest"})
+        )
+    );
+    let (status, refused) = declared(
+        address,
+        "/fluid/api/conversations",
+        Some("application/json"),
+        "{nope",
+    )
+    .await;
+    assert_eq!(
+        (status, &refused["kind"]),
+        (400, &json!("BadRequest")),
+        "{refused}"
+    );
+    // Production's door takes an empty body as `{}`, as Python does.
+    let (status, nameless) = declared(address, "/api/conversations", None, "").await;
+    assert_eq!(
+        (status, nameless),
+        (200, json!({"error": "a conversation needs a name"}))
+    );
+    assert_eq!(entries(reader.as_ref()), before, "a refusal wrote");
 
     // The Welcome Conversation is still there, untouched.
     assert_eq!(listed(address, &welcome).await["id"], welcome.as_str());
