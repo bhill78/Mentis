@@ -990,18 +990,44 @@ async fn request(
         // A read Rust owns waits on Rust, within its lane's patience, and never on Python.
         let lane = Lane::of(&head, &path);
         let patience = shared.flights.lanes().read_patience(lane);
-        let task = tokio::task::spawn_blocking(move || {
-            crate::pressure::within(patience, || answer(&context, &ask))
-        });
-        let joined = if handlers::WATCHES_ITS_CLIENT.contains(&handler) {
-            until_it_leaves(client, task, &gone).await
+        let replied = if handler == super::artifact_serve::HANDLER {
+            // Its headers are its own (`front::artifact_serve`): written here, not as a `Reply`.
+            let task = tokio::task::spawn_blocking(move || {
+                crate::pressure::within(patience, || {
+                    super::artifact_serve::read(&context, &ask.path, &ask.query)
+                })
+            });
+            match task.await {
+                Ok(Ok(ready)) => {
+                    if head.expects_continue() {
+                        let _ = client.write_all(CONTINUE).await;
+                    }
+                    let answer = ready.written(body_unread, client_closes);
+                    if answer.closes && !head.has_value("Transfer-Encoding") {
+                        discard(client, buffer, &head, still_unread).await;
+                    }
+                    return (give(client, answer).await, filed);
+                }
+                Ok(Err(reply)) => reply,
+                Err(panicked) => {
+                    super::say(&format!("handler {handler} panicked: {panicked}"));
+                    Reply::NotOwned
+                }
+            }
         } else {
-            task.await
+            let task = tokio::task::spawn_blocking(move || {
+                crate::pressure::within(patience, || answer(&context, &ask))
+            });
+            let joined = if handlers::WATCHES_ITS_CLIENT.contains(&handler) {
+                until_it_leaves(client, task, &gone).await
+            } else {
+                task.await
+            };
+            joined.unwrap_or_else(|panicked| {
+                super::say(&format!("handler {handler} panicked: {panicked}"));
+                Reply::NotOwned
+            })
         };
-        let replied = joined.unwrap_or_else(|panicked| {
-            super::say(&format!("handler {handler} panicked: {panicked}"));
-            Reply::NotOwned
-        });
         if let Reply::Answer {
             status,
             content_type,
@@ -1326,7 +1352,15 @@ fn door_refuses(
     if let Some(wording) = door.grant_wording()
         && head.has_value(checks::GRANT_HEADER)
     {
-        return Some(if door == handlers::Door::Document {
+        return Some(if door == handlers::Door::Artifact {
+            answers::send_artifact(
+                403,
+                "application/json",
+                answers::json_object(&[("error", wording)]).as_bytes(),
+                body_unread,
+                true,
+            )
+        } else if door == handlers::Door::Document {
             answers::grant_refused_as_artifact(wording, path, body_unread)
         } else {
             answers::grant_refused(wording, path, body_unread)

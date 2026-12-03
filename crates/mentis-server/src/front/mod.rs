@@ -27,6 +27,7 @@ mod oidc;
 pub mod owner;
 mod owner_http;
 mod participants;
+pub mod artifact_serve;
 mod stage;
 pub mod perspective;
 mod perspective_grounded;

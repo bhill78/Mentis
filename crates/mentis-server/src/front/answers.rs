@@ -179,6 +179,41 @@ pub fn send_artifact(
     }
 }
 
+/// An answer whose headers after `Content-Length` are exactly these, in this order: for a route
+/// whose own answer sets them (`front::artifact_serve`). Closes as [`send`] does.
+pub fn send_exactly(
+    code: u16,
+    content_type: &str,
+    body: &[u8],
+    body_unread: bool,
+    client_closes: bool,
+    headers: &[(&str, &str)],
+) -> Written {
+    let closing = code >= 400 || body_unread;
+    let mut head = status_block(code, phrase(code), closing);
+    head.push_str(&format!(
+        "Content-Type: {content_type}
+Content-Length: {}
+",
+        body.len()
+    ));
+    for (name, value) in headers {
+        head.push_str(name);
+        head.push_str(": ");
+        head.push_str(value);
+        head.push_str("
+");
+    }
+    head.push_str("
+");
+    let mut bytes = head.into_bytes();
+    bytes.extend_from_slice(body);
+    Written {
+        bytes,
+        closes: closing || client_closes,
+    }
+}
+
 /// `_send` with a JSON payload.
 pub fn send_json(code: u16, json: &str, body_unread: bool, client_closes: bool) -> Written {
     send(

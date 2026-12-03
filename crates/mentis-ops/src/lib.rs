@@ -51,6 +51,7 @@ pub mod set_changes;
 pub mod stored;
 pub mod timers;
 pub mod topics;
+pub mod treatment;
 pub mod turn_line;
 pub mod turn_parts;
 pub mod views;

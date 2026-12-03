@@ -35,6 +35,7 @@ mod owed;
 pub mod work;
 
 pub use crate::pressure::READ_PATIENCE;
+pub(crate) use window::unquoted;
 
 /// Everything this build can answer.
 #[rustfmt::skip]
@@ -58,6 +59,7 @@ pub const ROUTES: &[Route] = &[
     record_post::FLUID_REACTION_WITHDRAW_COMPAT,
     record_post::ARTIFACT_STAGE,
     record_post::ARTIFACT_STAGE_COMPAT,
+    record_post::ARTIFACT_SERVE,
     static_files::ROUTE,
     window::POSTS,
     window::CONVERSATION,
@@ -172,6 +174,9 @@ pub enum Door {
     Document,
     /// `POST /api/worker`, which has a door of its own: `front/door.rs`.
     Worker,
+    /// `GET /api/artifacts/<ref>`: `do_GET` hands it on before any client header is asked for, and
+    /// `_artifact` refuses a grant as `_artifact_send` does, `{"error": ...}` alone.
+    Artifact,
 }
 
 impl Door {
@@ -182,14 +187,14 @@ impl Door {
             Door::Api => {
                 Some("a worker grant authorises the four reads at /api/worker and nothing else")
             }
-            Door::FluidGet | Door::FluidPost | Door::Document => {
+            Door::FluidGet | Door::FluidPost | Door::Document | Door::Artifact => {
                 Some("a worker grant authorises /api/worker and nothing else")
             }
         }
     }
 
     pub const fn checks_client(self) -> bool {
-        !matches!(self, Door::Static | Door::Worker)
+        !matches!(self, Door::Static | Door::Worker | Door::Artifact)
     }
 }
 
