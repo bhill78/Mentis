@@ -613,7 +613,7 @@ def seed_work(root: str) -> dict:
     }
 
 
-def seed_about(root: str) -> dict:
+def seed_about(root: str, *, include_bad: bool = False) -> dict:
     corpus = create_corpus(root)
     cv = Conversations(corpus)
     owner = cv.create_participant("@brian", about="the owner")
@@ -791,24 +791,19 @@ def seed_about(root: str) -> dict:
     )
     exp_clar = cv.expect(p_clar, of=owner, kind="clarification", by=coach, because="clarify target")
 
-    # A malformed form id is one row-level TypeError in Python's `_about`, not a failed answer.
-    p_bad = cv.say(c1, coach, [text("Legacy malformed decision")])
-    exp_bad = cv.record_act(
-        actor=coach,
-        act="expectation-recorded",
-        conversation=c1,
-        turn=p_bad,
-        about=[owner],
-        detail={"form": ["not-an-id"], "expects": "decision"},
-    )
-    cv.record_act(
-        actor=owner,
-        act="expectation-met",
-        conversation=c1,
-        turn=p_bad,
-        caused_by=exp_bad,
-        because="close malformed legacy request",
-    )
+    exp_bad = None
+    if include_bad:
+        # A malformed form id is one row-level TypeError in Python's `_about`, not a failed answer.
+        # It has its own seed because Needs You itself cannot project this legacy shape.
+        p_bad = cv.say(c1, coach, [text("Legacy malformed decision")])
+        exp_bad = cv.record_act(
+            actor=coach,
+            act="expectation-recorded",
+            conversation=c1,
+            turn=p_bad,
+            about=[owner],
+            detail={"form": ["not-an-id"], "expects": "decision"},
+        )
 
     # 7. Erased conversation + expectation.
     c_erased = cv.open_conversation("Secret About", attributed_to=owner)
@@ -835,7 +830,7 @@ def seed_about(root: str) -> dict:
     impact = _erasure.impact(cv, c_erased)
     _erasure.delete(cv, c_erased, by=owner, token=impact["token"])
 
-    return {
+    out = {
         "owner": owner,
         "coach": coach,
         "c1": c1,
@@ -850,9 +845,11 @@ def seed_about(root: str) -> dict:
         "exp_input": exp_input,
         "exp_clar": exp_clar,
         "exp_named_finding": exp_named_finding,
-        "exp_bad": exp_bad,
         "exp_erased": exp_erased,
     }
+    if exp_bad is not None:
+        out["exp_bad"] = exp_bad
+    return out
 
 
 def main() -> None:
@@ -871,6 +868,8 @@ def main() -> None:
         out = seed_work(sys.argv[2])
     elif cmd == "seed-about":
         out = seed_about(sys.argv[2])
+    elif cmd == "seed-about-bad":
+        out = seed_about(sys.argv[2], include_bad=True)
     elif cmd == "api-get":
         out = api_get(sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else None)
     else:

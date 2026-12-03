@@ -1487,14 +1487,13 @@ fn needs_you_about_matches_python_byte_for_byte() {
 
     let ctx = context(&root);
     let all_ids = format!(
-        "{},{},{},{},{},{},{},{},{},opr-missing0000",
+        "{},{},{},{},{},{},{},{},opr-missing0000",
         s("q1"),
         s("exp_adopt"),
         s("exp_findings"),
         s("exp_perm"),
         s("exp_input"),
         s("exp_clar"),
-        s("exp_bad"),
         s("exp_erased"),
         s("run"),
     );
@@ -1547,6 +1546,24 @@ fn needs_you_about_matches_python_byte_for_byte() {
             }
             other => panic!("{label}: expected Answer, got {other:?}"),
         }
+    }
+
+    // Python contains `_about`'s exception in the one malformed row. Keep this legacy shape out
+    // of `items=1`, whose Needs You projection cannot itself read it.
+    let bad_root = dir.join("bad-brain");
+    std::fs::create_dir_all(&bad_root).unwrap();
+    let bad_ids = side(&["seed-about-bad", bad_root.to_str().unwrap()]);
+    let bad = bad_ids["exp_bad"].as_str().unwrap();
+    let query = format!("ids={bad}");
+    let target = format!("/fluid/api/needs-you/about?{query}");
+    let py = side(&["fluid-get", bad_root.to_str().unwrap(), &target]);
+    let bad_ctx = context(&bad_root);
+    match rust_route(&bad_ctx, "needs-you-about", "/fluid/api/needs-you/about", &query) {
+        Reply::Answer { status, body, .. } => {
+            assert_eq!(status, py["status"].as_u64().unwrap() as u16);
+            assert_eq!(String::from_utf8(body).unwrap(), py["body"].as_str().unwrap());
+        }
+        other => panic!("malformed about row: expected Answer, got {other:?}"),
     }
 
     let _ = std::fs::remove_dir_all(&dir);
