@@ -109,8 +109,8 @@ fn is_post(family: Option<&str>, def: Option<&str>, link: bool) -> bool {
     family == Some("entry") && !link && def == Some("contribution")
 }
 
-/// The resolver for one answer. Whether a request is discovered work is the kept model's
-/// (`work-discovered` acts; the record has no index on `about`).
+/// The resolver for one answer. Whether a request is discovered work is read through the record's
+/// reference index (`act:work-discovered`).
 pub(crate) struct Resolver<'a> {
     got: HashMap<String, Py>,
     found: &'a dyn Fn(&str) -> bool,
@@ -207,9 +207,11 @@ impl<'a> Resolver<'a> {
 const MENTIONS_MAX: usize = 24;
 /// `BASIS_MAX`: at most this many of what a record rests on.
 const BASIS_MAX: usize = 8;
-/// Indexed seek for `work-discovered` acts (`SEARCH operational USING INDEX idx_operational_act`).
-const WORK_DISCOVERED: &str =
-    "SELECT about FROM operational INDEXED BY idx_operational_act WHERE act = 'work-discovered'";
+/// Which of these requests a `work-discovered` act names, through `idx_ref_index_target`.
+pub const WORK_DISCOVERED_NAMING: &str = "SELECT target FROM ref_index \
+     WHERE target IN (SELECT value FROM json_each(?1)) AND kind = 'act:work-discovered'";
+/// This module's added SQL, registered in `door_query_plans`.
+pub const STATEMENTS: &[&str] = &[WORK_DISCOVERED_NAMING];
 
 /// `(?<![0-9A-Za-z_-])((?:ent|opr|adm)-[0-9a-f]{6,})(?![0-9A-Za-z_-])`, once each in order.
 fn mentions(texts: &[Option<&str>]) -> Vec<String> {
@@ -244,19 +246,21 @@ fn mentions(texts: &[Option<&str>]) -> Vec<String> {
     out
 }
 
-/// Load all expectation ids named by `work-discovered` acts, via `idx_operational_act`.
-fn found_ids(scope: &mut dyn mentis_record::ReadScope) -> R<std::collections::HashSet<String>> {
+/// Load which requested expectation ids are named by `work-discovered` acts.
+fn found_ids(
+    scope: &mut dyn mentis_record::ReadScope,
+    ids: &[String],
+) -> R<std::collections::HashSet<String>> {
     let mut out = std::collections::HashSet::new();
+    if ids.is_empty() {
+        return Ok(out);
+    }
+    let asked = serde_json::to_string(ids)
+        .map_err(|_| crate::artifacts::Stop::Forward("work-discovered ids failed to encode"))?;
     scope
-        .query(WORK_DISCOVERED, &[], &mut |row| {
-            if let Some(raw) = text_col(row, 0)?
-                && let Some(Py::List(items)) = pyjson::loads(&raw)
-            {
-                for item in items {
-                    if let Some(id) = item.as_str() {
-                        out.insert(id.to_owned());
-                    }
-                }
+        .query(WORK_DISCOVERED_NAMING, &[Param::Text(&asked)], &mut |row| {
+            if let Some(id) = text_col(row, 0)? {
+                out.insert(id);
             }
             Ok(Flow::Continue)
         })
@@ -730,7 +734,7 @@ pub(crate) fn about_rows(
     brain_root: &std::path::Path,
     ids: &[String],
 ) -> R<Vec<Py>> {
-    let found = found_ids(scope)?;
+    let found = found_ids(scope, ids)?;
     let is_found = |id: &str| found.contains(id);
     let mut resolver = Resolver::new(&is_found);
     let mut rec = Rec::reading(scope, brain_root);
