@@ -69,9 +69,42 @@ pub enum Command {
     DeepDives(String),
     Address(String),
     WithdrawReaction(String),
+    /// `POST /fluid/api/conversations` (`crate::conversation_commands`).
+    OpenConversation,
+    /// `POST /fluid/api/conversations/<id>/name`.
+    NameConversation(String),
+    /// `POST /fluid/api/conversations/<id>/<archive|unarchive|trash|restore>`.
+    ConversationState(String, crate::conversation_commands::Change),
+}
+
+impl Command {
+    /// The Conversation whose Fluid projection the answer carries (`_project_conversation`),
+    /// when the command is one of the Conversation commands; `Some(None)` for one that names it
+    /// only in its answer (`open`).
+    pub fn projected(&self) -> Option<Option<&str>> {
+        match self {
+            Command::OpenConversation => Some(None),
+            Command::NameConversation(cid) | Command::ConversationState(cid, _) => Some(Some(cid)),
+            _ => None,
+        }
+    }
 }
 
 pub fn parse_path(path: &str) -> Option<Command> {
+    if path == "/fluid/api/conversations" {
+        return Some(Command::OpenConversation);
+    }
+    if let Some(rest) = path.strip_prefix("/fluid/api/conversations/") {
+        let (cid, verb) = rest.split_once('/')?;
+        if cid.is_empty() || verb.contains('/') {
+            return None;
+        }
+        if verb == "name" {
+            return Some(Command::NameConversation(cid.to_owned()));
+        }
+        return crate::conversation_commands::Change::named(verb)
+            .map(|change| Command::ConversationState(cid.to_owned(), change));
+    }
     if let Some(rest) = path.strip_prefix("/fluid/api/posts/") {
         let (tid, verb) = rest.split_once('/')?;
         if tid.is_empty() || tid.contains('/') || verb.contains('/') {
@@ -106,6 +139,8 @@ pub fn addresses_an_agent(cmd: &Command, body: &Json) -> bool {
 
 #[derive(Clone, Debug)]
 pub struct Done {
+    /// 200, or 201 where Python's door answers a new Conversation created.
+    pub status: u16,
     pub body: Py,
     /// The requests recorded now, each to be handed to dispatch once with what the door says of it.
     pub dispatch: Vec<(String, CallerSaid)>,
@@ -121,15 +156,15 @@ pub enum Decision {
     Forward(&'static str),
 }
 
-fn py_strip(s: &str) -> &str {
+pub(crate) fn py_strip(s: &str) -> &str {
     s.trim_matches(is_py_space)
 }
 
-fn json_py(value: &Json) -> Option<Py> {
+pub(crate) fn json_py(value: &Json) -> Option<Py> {
     pyjson::loads(&value.to_string())
 }
 
-fn bad_request(error: impl Into<String>) -> Decision {
+pub(crate) fn bad_request(error: impl Into<String>) -> Decision {
     Decision::Refused {
         status: 400,
         body: dict([
@@ -163,7 +198,7 @@ fn not_a_post(tid: &str) -> Decision {
     }
 }
 
-fn refused_dict(mut body: Py) -> Decision {
+pub(crate) fn refused_dict(mut body: Py) -> Decision {
     let status = body
         .get("status")
         .and_then(|v| match v {
@@ -175,8 +210,9 @@ fn refused_dict(mut body: Py) -> Decision {
     Decision::Refused { status, body }
 }
 
-fn done(body: Py) -> Decision {
+pub(crate) fn done(body: Py) -> Decision {
     Decision::Done(Done {
+        status: 200,
         body,
         dispatch: Vec::new(),
     })
@@ -207,7 +243,7 @@ fn the_post(rec: &mut Rec<'_, '_>, tid: &str) -> R<Option<Row>> {
 }
 
 /// `mentis.web._attributed(body, key, corpus=corpus)`.
-fn attributed(rec: &mut Rec<'_, '_>, body: &Json, key: &str) -> R<Result<String, Py>> {
+pub(crate) fn attributed(rec: &mut Rec<'_, '_>, body: &Json, key: &str) -> R<Result<String, Py>> {
     let raw = body.get(key);
     if let Some(Json::String(s)) = raw {
         let trimmed = py_strip(s);
@@ -242,7 +278,7 @@ fn attributed(rec: &mut Rec<'_, '_>, body: &Json, key: &str) -> R<Result<String,
 
 // -- opkeys (`anchors.prior_outcome` and `anchors.record_outcome`) -------------------------------
 
-fn prior_outcome(
+pub(crate) fn prior_outcome(
     rec: &mut Rec<'_, '_>,
     actor: &str,
     op_val: Option<&Json>,
@@ -305,7 +341,7 @@ fn prior_outcome(
     Ok(Some(Ok(result)))
 }
 
-fn record_keyed_outcome(
+pub(crate) fn record_keyed_outcome(
     rec: &mut Rec<'_, '_>,
     world: &mut World<'_>,
     actor: &str,
@@ -819,6 +855,7 @@ fn file_topics(
         .collect();
     let filings = filings_of(rec, tid)?;
     Ok(Decision::Done(Done {
+        status: 200,
         body: dict([
             ("turn", Py::str(tid)),
             ("topic", Py::str(&topic)),
@@ -869,6 +906,7 @@ fn unfile_topic(
     let filings = filings_of(rec, tid)?;
     let was_filed = ended.is_some();
     Ok(Decision::Done(Done {
+        status: 200,
         body: dict([
             ("turn", Py::str(tid)),
             ("topic", Py::str(topic)),
@@ -937,6 +975,7 @@ fn move_topic(rec: &mut Rec<'_, '_>, world: &mut World<'_>, tid: &str, body: &Js
         .collect();
     let filings = filings_of(rec, tid)?;
     Ok(Decision::Done(Done {
+        status: 200,
         body: dict([
             ("turn", Py::str(tid)),
             ("topic", Py::str(topic)),
@@ -1370,6 +1409,7 @@ fn address_post(
             Some(Ok(mut replayed)) => {
                 replayed.set("post", Py::str(tid));
                 return Ok(Decision::Done(Done {
+                    status: 200,
                     body: replayed,
                     dispatch: Vec::new(),
                 }));
@@ -1518,6 +1558,7 @@ fn address_post(
     }
     out.set("post", Py::str(tid));
     Ok(Decision::Done(Done {
+        status: 200,
         body: out,
         dispatch,
     }))
@@ -1554,6 +1595,11 @@ fn decide(rec: &mut Rec<'_, '_>, cmd: &Command, body: &Json, world: &mut World<'
         Command::Comments(tid) => comment_post(rec, world, tid, body),
         Command::Address(tid) => address_post(rec, world, tid, body),
         Command::WithdrawReaction(rid) => withdraw_reaction(rec, world, rid, body),
+        Command::OpenConversation => crate::conversation_commands::open(rec, world, body),
+        Command::NameConversation(cid) => crate::conversation_commands::rename(rec, world, cid, body),
+        Command::ConversationState(cid, change) => {
+            crate::conversation_commands::change_state(rec, world, cid, *change, body)
+        }
     }
 }
 

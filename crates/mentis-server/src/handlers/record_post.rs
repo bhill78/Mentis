@@ -89,6 +89,118 @@ pub const FLUID_REACTION_WITHDRAW_COMPAT: Route = Route {
     answer,
 };
 
+/// `POST /api/conversations`: production opens a Conversation.
+pub const CONVERSATION_OPEN: Route = Route {
+    name: "conversation-open",
+    door: Door::Api,
+    answer,
+};
+
+/// `POST /api/conversations`: production opens a Conversation. Unowned shapes forward to Python.
+pub const CONVERSATION_OPEN_COMPAT: Route = Route {
+    name: "conversation-open-compat",
+    door: Door::Api,
+    answer,
+};
+
+/// `POST /api/conversations/{}/topics`: production opens a Topic.
+pub const CONVERSATION_TOPICS: Route = Route {
+    name: "conversation-topics",
+    door: Door::Api,
+    answer,
+};
+
+/// `POST /api/conversations/{}/topics`: production opens a Topic. Unowned shapes forward to Python.
+pub const CONVERSATION_TOPICS_COMPAT: Route = Route {
+    name: "conversation-topics-compat",
+    door: Door::Api,
+    answer,
+};
+
+/// `POST /fluid/api/conversations`: Fluid opens a Conversation.
+pub const FLUID_CONVERSATION_OPEN: Route = Route {
+    name: "fluid-conversation-open",
+    door: Door::FluidPost,
+    answer,
+};
+
+/// `POST /fluid/api/conversations`: Fluid opens a Conversation. Unowned shapes forward to Python.
+pub const FLUID_CONVERSATION_OPEN_COMPAT: Route = Route {
+    name: "fluid-conversation-open-compat",
+    door: Door::FluidPost,
+    answer,
+};
+
+/// `POST /fluid/api/conversations/{}/name`.
+pub const FLUID_CONVERSATION_NAME: Route = Route {
+    name: "fluid-conversation-name",
+    door: Door::FluidPost,
+    answer,
+};
+
+/// `POST /fluid/api/conversations/{}/name`. Unowned shapes forward to Python.
+pub const FLUID_CONVERSATION_NAME_COMPAT: Route = Route {
+    name: "fluid-conversation-name-compat",
+    door: Door::FluidPost,
+    answer,
+};
+
+/// `POST /fluid/api/conversations/{}/archive`.
+pub const FLUID_CONVERSATION_ARCHIVE: Route = Route {
+    name: "fluid-conversation-archive",
+    door: Door::FluidPost,
+    answer,
+};
+
+/// `POST /fluid/api/conversations/{}/archive`. Unowned shapes forward to Python.
+pub const FLUID_CONVERSATION_ARCHIVE_COMPAT: Route = Route {
+    name: "fluid-conversation-archive-compat",
+    door: Door::FluidPost,
+    answer,
+};
+
+/// `POST /fluid/api/conversations/{}/unarchive`.
+pub const FLUID_CONVERSATION_UNARCHIVE: Route = Route {
+    name: "fluid-conversation-unarchive",
+    door: Door::FluidPost,
+    answer,
+};
+
+/// `POST /fluid/api/conversations/{}/unarchive`. Unowned shapes forward to Python.
+pub const FLUID_CONVERSATION_UNARCHIVE_COMPAT: Route = Route {
+    name: "fluid-conversation-unarchive-compat",
+    door: Door::FluidPost,
+    answer,
+};
+
+/// `POST /fluid/api/conversations/{}/trash`.
+pub const FLUID_CONVERSATION_TRASH: Route = Route {
+    name: "fluid-conversation-trash",
+    door: Door::FluidPost,
+    answer,
+};
+
+/// `POST /fluid/api/conversations/{}/trash`. Unowned shapes forward to Python.
+pub const FLUID_CONVERSATION_TRASH_COMPAT: Route = Route {
+    name: "fluid-conversation-trash-compat",
+    door: Door::FluidPost,
+    answer,
+};
+
+/// `POST /fluid/api/conversations/{}/restore`.
+pub const FLUID_CONVERSATION_RESTORE: Route = Route {
+    name: "fluid-conversation-restore",
+    door: Door::FluidPost,
+    answer,
+};
+
+/// `POST /fluid/api/conversations/{}/restore`. Unowned shapes forward to Python.
+pub const FLUID_CONVERSATION_RESTORE_COMPAT: Route = Route {
+    name: "fluid-conversation-restore-compat",
+    door: Door::FluidPost,
+    answer,
+};
+
 fn answer(_context: &Context, _ask: &Ask) -> Reply {
     Reply::NotOwned
 }

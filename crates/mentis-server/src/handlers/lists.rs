@@ -210,3 +210,19 @@ fn api_participants(context: &Context, ask: &Ask) -> Reply {
     };
     run(context, &op, args, lim, false)
 }
+
+/// `fluid.commands._conversation_projection(st, cid)`: the Conversation exactly as Fluid's entity
+/// read (`?ids=`) projects it now, or `None` where that read answers an error row or nothing. Read
+/// after a command's commit, so the projection includes it.
+pub(crate) fn conversation_projection(context: &Context, cid: &str) -> Option<mentis_ops::pyjson::Py> {
+    let live = context.snapshots.for_read();
+    let args = ConversationsArgs {
+        mode: ConversationMode::Ids(vec![cid.to_owned()]),
+        overlay: live.overlay.clone(),
+        runs: context.runs.clone(),
+        needs_you: context.needs_you.clone(),
+    };
+    let done = read(context, &ConversationsOp, &args, None).ok()?;
+    let PyRow(row) = done.rows.into_iter().next()?;
+    row.get("error").is_none().then_some(row)
+}
