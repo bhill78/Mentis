@@ -7,19 +7,19 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-mod kept;
 mod drawer;
+mod kept;
+pub(crate) mod project;
 mod results;
 mod workflow;
-pub(crate) mod project;
 
+pub(crate) use kept::front_observed as kept_front_observed;
 pub use kept::{KeptItems, Observer, phases_us};
 pub use project::sections_us;
-pub(crate) use kept::front_observed as kept_front_observed;
 
 use mentis_ops::conversation_window::TurnPlaces;
-use mentis_record::{Position, ReadScope};
 use mentis_record::pyjson::{self, Py};
+use mentis_record::{Position, ReadScope};
 
 use crate::artifacts::{Act, R, Rec, Stop, fwd};
 pub use crate::resumption::status::Observed;
@@ -36,11 +36,14 @@ pub fn observed_from_json(runtime: &serde_json::Value) -> Observed {
             })
             .collect()
     });
-    let instances = runtime.get("instances").and_then(|i| i.as_object()).map(|i| {
-        i.iter()
-            .filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_owned())))
-            .collect()
-    });
+    let instances = runtime
+        .get("instances")
+        .and_then(|i| i.as_object())
+        .map(|i| {
+            i.iter()
+                .filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_owned())))
+                .collect()
+        });
     let why_not = runtime
         .get("why_not")
         .and_then(|w| mentis_record::pyjson::loads(&w.to_string()))
@@ -189,11 +192,18 @@ impl Places {
         }
     }
 
-    pub(crate) fn verdicts_at(&self, position: Position) -> Option<Arc<crate::outcomes::VerdictIndex>> {
+    pub(crate) fn verdicts_at(
+        &self,
+        position: Position,
+    ) -> Option<Arc<crate::outcomes::VerdictIndex>> {
         self.held(position).verdicts.clone()
     }
 
-    pub(crate) fn keep_verdicts(&self, position: Position, index: Arc<crate::outcomes::VerdictIndex>) {
+    pub(crate) fn keep_verdicts(
+        &self,
+        position: Position,
+        index: Arc<crate::outcomes::VerdictIndex>,
+    ) {
         self.held(position).verdicts = Some(index);
     }
 
@@ -228,11 +238,17 @@ fn says_text(value: Option<&Py>) -> R<Option<String>> {
 }
 
 impl Ctx {
-    fn places(
-        &mut self,
-        rec: &mut Rec<'_, '_>,
-        conversation: &str,
-    ) -> R<&TurnPlaces> {
+    /// Fluid's compact work projection: omit Turn numbering and retain the owner identity used by
+    /// the shared projector's `changeable` field.
+    pub(crate) fn fluid(owner: Option<String>) -> Self {
+        Self {
+            unnumbered_links: true,
+            owner,
+            ..Self::default()
+        }
+    }
+
+    fn places(&mut self, rec: &mut Rec<'_, '_>, conversation: &str) -> R<&TurnPlaces> {
         if !self.places.contains_key(conversation) {
             let places = match rec.shared_places_of(conversation)? {
                 Some(shared) => shared,
@@ -549,10 +565,21 @@ impl Ctx {
         let own = crate::outcomes::own_acts(rec, &exp.id)?;
         let key = |a: &Act| (a.seq, a.at);
         let mut starts: Vec<&Act> = own.iter().filter(|a| a.is(STARTED)).collect();
-        starts.sort_by(|a, b| key(a).partial_cmp(&key(b)).unwrap_or(std::cmp::Ordering::Equal));
-        let ends: Vec<&Act> = own.iter().filter(|a| ENDS.contains(&a.act.as_str())).collect();
+        starts.sort_by(|a, b| {
+            key(a)
+                .partial_cmp(&key(b))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let ends: Vec<&Act> = own
+            .iter()
+            .filter(|a| ENDS.contains(&a.act.as_str()))
+            .collect();
         let mut by_key = ends.clone();
-        by_key.sort_by(|a, b| key(a).partial_cmp(&key(b)).unwrap_or(std::cmp::Ordering::Equal));
+        by_key.sort_by(|a, b| {
+            key(a)
+                .partial_cmp(&key(b))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         let mut end_of: std::collections::HashMap<&str, &Act> = std::collections::HashMap::new();
         for e in &by_key {
             if let Some(cause) = e.caused_by.as_deref().filter(|c| !c.is_empty()) {
@@ -592,8 +619,14 @@ impl Ctx {
                     &zone,
                 );
                 (
-                    rs.get("state").and_then(Py::as_str).unwrap_or("").to_owned(),
-                    rs.get("words").and_then(Py::as_str).unwrap_or("").to_owned(),
+                    rs.get("state")
+                        .and_then(Py::as_str)
+                        .unwrap_or("")
+                        .to_owned(),
+                    rs.get("words")
+                        .and_then(Py::as_str)
+                        .unwrap_or("")
+                        .to_owned(),
                     runtime_ok(obs),
                 )
             };

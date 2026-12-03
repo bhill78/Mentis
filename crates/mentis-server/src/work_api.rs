@@ -34,11 +34,21 @@ pub(crate) const STAGES: [&str; 10] = [
     "unknown",
 ];
 /// `wo.LEFT_OUT`.
-const LEFT_OUT: [&str; 4] = ["not_started", "inactive", "completed_earlier", "discovered_unassigned"];
+const LEFT_OUT: [&str; 4] = [
+    "not_started",
+    "inactive",
+    "completed_earlier",
+    "discovered_unassigned",
+];
 const NO_VIEWER: &str = "nobody said who is looking and the record names no owner, so what \
      anybody owes cannot be said";
 /// `wo.MOVING`.
-const MOVING: [&str; 4] = ["running", "waiting-on-child", "waiting-on-decision", "continuing"];
+const MOVING: [&str; 4] = [
+    "running",
+    "waiting-on-child",
+    "waiting-on-decision",
+    "continuing",
+];
 const NOT_STARTED: [&str; 3] = ["owed", "unassigned", "resumed-no-run"];
 const ENDS: [&str; 3] = ["result-returned", "delivery-failed", "result-recovered"];
 const STARTED: &str = "execution-started";
@@ -65,7 +75,9 @@ fn digits(s: &str, n: usize) -> Option<i64> {
 /// `datetime.timestamp()` computes them. `Err(())` for anything else, which Python reads (and may
 /// refuse) itself.
 pub(crate) fn parse_since(text: &str) -> Result<f64, ()> {
-    let t = text.trim_matches(|c: char| mentis_record::pyunicode::isspace(c)).replace('Z', "+00:00");
+    let t = text
+        .trim_matches(|c: char| mentis_record::pyunicode::isspace(c))
+        .replace('Z', "+00:00");
     let (date, rest) = match t.find(['T', ' ']) {
         Some(i) => (&t[..i], &t[i + 1..]),
         None => (t.as_str(), ""),
@@ -74,8 +86,29 @@ pub(crate) fn parse_since(text: &str) -> Result<f64, ()> {
     let (Some(y), Some(mo), Some(da), None) = (d.next(), d.next(), d.next(), d.next()) else {
         return Err(());
     };
-    let (y, mo, da) = (digits(y, 4).ok_or(())?, digits(mo, 2).ok_or(())?, digits(da, 2).ok_or(())?);
-    let dim = [31, if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let (y, mo, da) = (
+        digits(y, 4).ok_or(())?,
+        digits(mo, 2).ok_or(())?,
+        digits(da, 2).ok_or(())?,
+    );
+    let dim = [
+        31,
+        if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 {
+            29
+        } else {
+            28
+        },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
     if !(1..=12).contains(&mo) || da < 1 || da > dim[(mo - 1) as usize] || y < 1 {
         return Err(());
     }
@@ -146,7 +179,11 @@ fn now_iso() -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
     let clock = format!("{:02}:{:02}:{:02}", rem / 3600, rem % 3600 / 60, rem % 60);
-    let frac = if micro == 0 { String::new() } else { format!(".{micro:06}") };
+    let frac = if micro == 0 {
+        String::new()
+    } else {
+        format!(".{micro:06}")
+    };
     format!("{y:04}-{m:02}-{d:02}T{clock}{frac}+00:00")
 }
 
@@ -170,7 +207,13 @@ pub(crate) struct Asked<'a> {
 type Open<'m> = HashMap<&'m str, (Option<&'m str>, Option<String>, bool)>;
 
 /// `_in_scope(ctx, act, since, open_now, viewer, met_ids)`.
-fn in_scope(tree: &[Below], since: f64, open: &Open<'_>, viewer: Option<&str>, met: &HashSet<&str>) -> bool {
+fn in_scope(
+    tree: &[Below],
+    since: f64,
+    open: &Open<'_>,
+    viewer: Option<&str>,
+    met: &HashSet<&str>,
+) -> bool {
     let Some(act) = tree.first() else {
         return true;
     };
@@ -185,7 +228,10 @@ fn in_scope(tree: &[Below], since: f64, open: &Open<'_>, viewer: Option<&str>, m
             a.act == "detached-armed"
                 || (a.act == "outcome-claimed"
                     && a.no_continuation
-                    && !a.caused_by.as_deref().is_some_and(|c| returning.contains(c)))
+                    && !a
+                        .caused_by
+                        .as_deref()
+                        .is_some_and(|c| returning.contains(c)))
         })
     {
         return true;
@@ -193,9 +239,10 @@ fn in_scope(tree: &[Below], since: f64, open: &Open<'_>, viewer: Option<&str>, m
     if tree.iter().map(|a| a.at).fold(f64::NEG_INFINITY, f64::max) >= since {
         return true;
     }
-    if tree.iter().any(|a| {
-        a.act == "work-awaited" && a.about0.as_deref().is_some_and(|w| !met.contains(w))
-    }) {
+    if tree
+        .iter()
+        .any(|a| a.act == "work-awaited" && a.about0.as_deref().is_some_and(|w| !met.contains(w)))
+    {
         return true;
     }
     let delegated: HashSet<&str> = below
@@ -208,7 +255,9 @@ fn in_scope(tree: &[Below], since: f64, open: &Open<'_>, viewer: Option<&str>, m
             continue;
         };
         if (viewer.is_some() && *of == viewer)
-            || expects.as_deref().is_some_and(|e| ASKED_UNDER_WORK.contains(&e))
+            || expects
+                .as_deref()
+                .is_some_and(|e| ASKED_UNDER_WORK.contains(&e))
             || delegated.contains(a.id.as_str())
         {
             return true;
@@ -273,7 +322,10 @@ fn scoped_group(
         });
     }
     let v = item.get("state").and_then(Py::as_str).unwrap_or("");
-    if matches!(v, "stopped-no-continuation" | "handoff-failed" | "waiting-detached") {
+    if matches!(
+        v,
+        "stopped-no-continuation" | "handoff-failed" | "waiting-detached"
+    ) {
         return Ok(Ok("in_flight".into()));
     }
     let seen = item.get("_seen").and_then(Py::as_str);
@@ -309,7 +361,9 @@ fn newest(item: &Py) -> String {
     } else {
         None
     };
-    met.or_else(|| text_of(item, "last_activity_at")).unwrap_or("").to_owned()
+    met.or_else(|| text_of(item, "last_activity_at"))
+        .unwrap_or("")
+        .to_owned()
 }
 
 /// `work_overview.overview(cv, viewer=, runtime=, conversation=, completed_since=, limit=,
@@ -336,7 +390,10 @@ pub(crate) fn overview(model: &Model, asked: &Asked<'_>) -> R<Py> {
             };
             if !state.response_present {
                 let expects = state.expects.string().ok().flatten();
-                open.insert(o.id.as_str(), (state.expected_of.as_deref(), expects, state.unassigned));
+                open.insert(
+                    o.id.as_str(),
+                    (state.expected_of.as_deref(), expects, state.unassigned),
+                );
             }
             if !state.satisfied_by.is_empty() {
                 met.insert(o.id.as_str());
@@ -430,7 +487,9 @@ pub(crate) fn overview(model: &Model, asked: &Asked<'_>) -> R<Py> {
         omitted.push((g.to_string(), cut as i64));
         ordered.extend(mine.into_iter().cloned());
     }
-    let ints = |rows: Vec<(String, i64)>| Py::Dict(rows.into_iter().map(|(k, v)| (k, Py::int(v))).collect());
+    let ints = |rows: Vec<(String, i64)>| {
+        Py::Dict(rows.into_iter().map(|(k, v)| (k, Py::int(v))).collect())
+    };
     let mut counts_py = ints(counts);
     counts_py.set("all", Py::int(total));
     let scope = match asked.active_since {
@@ -440,7 +499,12 @@ pub(crate) fn overview(model: &Model, asked: &Asked<'_>) -> R<Py> {
             ("left_out", Py::int(trunks.len() - total)),
             (
                 "left_out_by",
-                Py::Dict(left_out.iter().map(|(k, v)| (k.to_string(), Py::int(*v))).collect()),
+                Py::Dict(
+                    left_out
+                        .iter()
+                        .map(|(k, v)| (k.to_string(), Py::int(*v)))
+                        .collect(),
+                ),
             ),
             (
                 "why",
@@ -458,9 +522,19 @@ pub(crate) fn overview(model: &Model, asked: &Asked<'_>) -> R<Py> {
         ("omitted", ints(omitted)),
         ("stage_counts", ints(stage_counts)),
         ("needs_you_unknown", Py::Bool(asked.viewer.is_none())),
-        ("needs_you_why", if asked.viewer.is_none() { Py::str(NO_VIEWER) } else { Py::None }),
+        (
+            "needs_you_why",
+            if asked.viewer.is_none() {
+                Py::str(NO_VIEWER)
+            } else {
+                Py::None
+            },
+        ),
         ("scope", scope),
-        ("runtime_why_not", Py::opt_str(asked.runtime_why_not.as_deref())),
+        (
+            "runtime_why_not",
+            Py::opt_str(asked.runtime_why_not.as_deref()),
+        ),
     ]))
 }
 
@@ -470,7 +544,10 @@ fn b64url(data: &[u8]) -> String {
     const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut out = String::new();
     for chunk in data.chunks(3) {
-        let n = chunk.iter().enumerate().fold(0u32, |n, (i, b)| n | (u32::from(*b) << (16 - 8 * i)));
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, b)| n | (u32::from(*b) << (16 - 8 * i)));
         let take = chunk.len() + 1;
         for i in 0..take {
             out.push(A[((n >> (18 - 6 * i)) & 63) as usize] as char);
@@ -481,7 +558,10 @@ fn b64url(data: &[u8]) -> String {
 
 /// `_cursor(binding, kind, after)`.
 fn cursor(binding: &Py, kind: &str, after: &Py) -> Py {
-    let raw = pyjson::dumps_compact(&Py::List(vec![binding.clone(), Py::str(kind), after.clone()]), false);
+    let raw = pyjson::dumps_compact(
+        &Py::List(vec![binding.clone(), Py::str(kind), after.clone()]),
+        false,
+    );
     Py::Str(b64url(raw.as_bytes()))
 }
 
@@ -494,7 +574,11 @@ fn page(index: &Py, work: &str, brain: Option<&str>, compact: bool) -> R<Py> {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    let binding = Py::List(vec![Py::str(work), Py::opt_str(brain), Py::Str(fingerprint)]);
+    let binding = Py::List(vec![
+        Py::str(work),
+        Py::opt_str(brain),
+        Py::Str(fingerprint),
+    ]);
     let (group_cap, item_cap) = if compact { (8, 4) } else { (20, 20) };
     let chosen = &groups[..groups.len().min(group_cap)];
     let mut shown = Vec::new();
@@ -505,13 +589,19 @@ fn page(index: &Py, work: &str, brain: Option<&str>, compact: bool) -> R<Py> {
         let mine: Vec<Py> = items.iter().take(item_cap).cloned().collect();
         let remaining = items.len() - mine.len();
         let next = match (remaining > 0, brain, mine.last()) {
-            (true, Some(_), Some(last)) => {
-                cursor(&binding, g.get("id").and_then(Py::as_str).unwrap_or(""), last.get("ref").unwrap_or(&Py::None))
-            }
+            (true, Some(_), Some(last)) => cursor(
+                &binding,
+                g.get("id").and_then(Py::as_str).unwrap_or(""),
+                last.get("ref").unwrap_or(&Py::None),
+            ),
             _ => Py::None,
         };
         let mut out: Vec<(String, Py)> = match g {
-            Py::Dict(fields) => fields.iter().filter(|(k, _)| k != "items").cloned().collect(),
+            Py::Dict(fields) => fields
+                .iter()
+                .filter(|(k, _)| k != "items")
+                .cloned()
+                .collect(),
             _ => return fwd("a result group that isn't an object"),
         };
         out.push(("items".into(), Py::List(mine)));
@@ -527,7 +617,9 @@ fn page(index: &Py, work: &str, brain: Option<&str>, compact: bool) -> R<Py> {
         .map(|g| g.get("items").and_then(Py::as_list).map_or(0, <[Py]>::len))
         .sum();
     let next = match (more, chosen.last(), brain) {
-        (true, Some(last), Some(_)) => cursor(&binding, "groups", last.get("id").unwrap_or(&Py::None)),
+        (true, Some(last), Some(_)) => {
+            cursor(&binding, "groups", last.get("id").unwrap_or(&Py::None))
+        }
         _ => Py::None,
     };
     Ok(pyjson::dict([
@@ -556,7 +648,8 @@ fn why_of(state: &str) -> Option<&'static str> {
 
 /// `artifacts._VERIFIED`: a held file's verified state by `(root, digest, size, mtime)`.
 #[allow(clippy::type_complexity)]
-static VERIFIED: Mutex<Option<HashMap<(String, String, u64, i128), &'static str>>> = Mutex::new(None);
+static VERIFIED: Mutex<Option<HashMap<(String, String, u64, i128), &'static str>>> =
+    Mutex::new(None);
 
 /// `artifacts._state_cached(root, digest)`: `present`, `missing` or `corrupt`, hashed once per
 /// version of the file.
@@ -574,14 +667,27 @@ fn state_cached(path: &Path, root: &Path, digest: &str) -> R<&'static str> {
         .ok()
         .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_nanos() as i128);
-    let key = (root.to_string_lossy().into_owned(), digest.to_owned(), meta.len(), mtime);
-    if let Some(got) = VERIFIED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&key)) {
+    let key = (
+        root.to_string_lossy().into_owned(),
+        digest.to_owned(),
+        meta.len(),
+        mtime,
+    );
+    if let Some(got) = VERIFIED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|m| m.get(&key))
+    {
         return Ok(got);
     }
     let Ok(data) = std::fs::read(path) else {
         return fwd("a held file this can't read");
     };
-    let hex: String = Sha256::digest(&data).iter().map(|b| format!("{b:02x}")).collect();
+    let hex: String = Sha256::digest(&data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     let state = if hex == digest { "present" } else { "corrupt" };
     VERIFIED
         .lock()
@@ -594,10 +700,16 @@ fn state_cached(path: &Path, root: &Path, digest: &str) -> R<&'static str> {
 /// `artifacts.public(artifacts.describe(corpus, ref, verify="cached"))`.
 fn describe_cached(rec: &mut Rec<'_, '_>, r: &str) -> R<Py> {
     let Some(entry) = rec.entry(r)? else {
-        return Ok(pyjson::dict([("ref", Py::str(r)), ("state", Py::str("unknown"))]));
+        return Ok(pyjson::dict([
+            ("ref", Py::str(r)),
+            ("state", Py::str("unknown")),
+        ]));
     };
     if entry.family.as_deref() != Some("admission") {
-        return Ok(pyjson::dict([("ref", Py::str(r)), ("state", Py::str("not-an-artifact"))]));
+        return Ok(pyjson::dict([
+            ("ref", Py::str(r)),
+            ("state", Py::str("not-an-artifact")),
+        ]));
     }
     let body = &entry.body;
     let Py::Dict(_) = body else {
@@ -616,7 +728,11 @@ fn describe_cached(rec: &mut Rec<'_, '_>, r: &str) -> R<Py> {
         Some(e) if e.truthy() => return fwd("an envelope that isn't an object"),
         _ => Py::Dict(Vec::new()),
     };
-    let digest = match body.get("locator").and_then(Py::as_str).and_then(|l| l.strip_prefix("sha256:")) {
+    let digest = match body
+        .get("locator")
+        .and_then(Py::as_str)
+        .and_then(|l| l.strip_prefix("sha256:"))
+    {
         Some(d) if crate::artifacts::is_digest(d) => d.to_owned(),
         _ => return fwd("a held admission whose digest this doesn't read"),
     };
@@ -625,7 +741,10 @@ fn describe_cached(rec: &mut Rec<'_, '_>, r: &str) -> R<Py> {
         ("ref", Py::str(r)),
         ("digest", Py::str(&digest)),
         ("size", get("size")),
-        ("claimed_media_type", body.get("payload_type").cloned().unwrap_or(Py::None)),
+        (
+            "claimed_media_type",
+            body.get("payload_type").cloned().unwrap_or(Py::None),
+        ),
         ("name", get("claimed_name")),
         ("door", get("door")),
         ("source", body.get("source").cloned().unwrap_or(Py::None)),
@@ -691,7 +810,11 @@ fn enrich(
                 memo.insert(r.clone(), d);
             }
             let mut descriptor = memo[&r].clone();
-            let state = descriptor.get("state").and_then(Py::as_str).unwrap_or("").to_owned();
+            let state = descriptor
+                .get("state")
+                .and_then(Py::as_str)
+                .unwrap_or("")
+                .to_owned();
             let available = state == "held";
             if !available && let Py::Dict(fields) = &mut descriptor {
                 fields.retain(|(k, _)| k != "url");
@@ -701,7 +824,10 @@ fn enrich(
             } else {
                 match descriptor.get("reason").filter(|r| r.truthy()) {
                     Some(r) => r.clone(),
-                    None => Py::Str(why_of(&state).map_or_else(|| format!("This result is {state}."), str::to_owned)),
+                    None => Py::Str(
+                        why_of(&state)
+                            .map_or_else(|| format!("This result is {state}."), str::to_owned),
+                    ),
                 }
             };
             item.set("artifact", descriptor);
@@ -742,7 +868,11 @@ pub(crate) fn owner_binding(
             .position(|(k, _)| k == "_result_index")
             .map(|i| fields.remove(i).1);
         if let Some(index) = index {
-            let work = item.get("expectation").and_then(Py::as_str).unwrap_or("").to_owned();
+            let work = item
+                .get("expectation")
+                .and_then(Py::as_str)
+                .unwrap_or("")
+                .to_owned();
             let selected = page(&index, &work, brain, true)?;
             let summary = enrich(rec, &selected, &mut memo, &mut resolver)?;
             item.set("result_summary", summary);
@@ -769,7 +899,11 @@ pub(crate) fn detail_binding(
         return fwd("a detail with no result index");
     };
     let index = fields.remove(at).1;
-    let work = out.get("expectation").and_then(Py::as_str).unwrap_or("").to_owned();
+    let work = out
+        .get("expectation")
+        .and_then(Py::as_str)
+        .unwrap_or("")
+        .to_owned();
     let selected = page(&index, &work, brain, false)?;
     let mut resolver = crate::inspect::Resolver::new(found);
     let groups = enrich(rec, &selected, &mut HashMap::new(), &mut resolver)?;
@@ -837,7 +971,9 @@ fn carrier_of(rec: &mut Rec<'_, '_>, act: &crate::artifacts::Act) -> R<Option<St
 
 /// `mentis.fluid.home._place` over [`scoped_group`] with `since = -inf, completed_since = -inf`.
 fn fluid_place(id: &str, item: &Py) -> R<&'static str> {
-    match scoped_group(id, item, f64::NEG_INFINITY, Some(f64::NEG_INFINITY), |_| false)? {
+    match scoped_group(id, item, f64::NEG_INFINITY, Some(f64::NEG_INFINITY), |_| {
+        false
+    })? {
         Ok(group) => Ok(match group.as_str() {
             "needs_you" => "needs-you",
             "in_flight" => "in-flight",
@@ -923,11 +1059,7 @@ pub(crate) fn fluid_work_by_ids(
         .map_err(|_| crate::artifacts::Stop::Forward("names_of failed"))?;
 
     let mut rec = Rec::reading(scope, brain_root);
-    let mut ctx = crate::work_items::Ctx {
-        unnumbered_links: true,
-        owner: viewer.clone(),
-        ..crate::work_items::Ctx::default()
-    };
+    let mut ctx = crate::work_items::Ctx::fluid(viewer.clone());
     let mut motion = crate::work_items::project::Motion::default();
     let mut out: Vec<Py> = Vec::with_capacity(ids.len());
 
@@ -946,16 +1078,21 @@ pub(crate) fn fluid_work_by_ids(
             ]));
             continue;
         }
-        let projected =
-            ctx.project(&mut rec, &mut motion, act, viewer.as_deref(), &observed, 0, now)?;
+        let projected = ctx.project(
+            &mut rec,
+            &mut motion,
+            act,
+            viewer.as_deref(),
+            &observed,
+            0,
+            now,
+        )?;
         let item = &projected.py;
         let state = fluid_place(id, item)?;
         let trunk = is_trunk(&mut rec, act)?;
         let below = crate::resumption::status::descendants(&mut rec, id)?;
-        let mut run_acts: Vec<&crate::artifacts::Act> = below
-            .iter()
-            .filter(|d| d.act == STARTED)
-            .collect();
+        let mut run_acts: Vec<&crate::artifacts::Act> =
+            below.iter().filter(|d| d.act == STARTED).collect();
         run_acts.sort_by_key(|d| d.seq);
         let run_ids: Vec<Py> = run_acts.iter().map(|r| Py::str(&r.id)).collect();
         let last_at = below
@@ -1019,7 +1156,10 @@ mod tests {
         assert_eq!(parse_since("1970-01-01T00:00:00Z"), Ok(0.0));
         assert_eq!(parse_since("2026-12-01T10:00:00.000Z"), Ok(1796119200.0));
         assert_eq!(parse_since("2026-12-01T10:00:00.25+01:00").ok(), None);
-        assert_eq!(parse_since("2026-12-01T10:00:00.250+01:00"), Ok(1796115600.25));
+        assert_eq!(
+            parse_since("2026-12-01T10:00:00.250+01:00"),
+            Ok(1796115600.25)
+        );
         assert_eq!(parse_since("2026-12-01"), Ok(1796083200.0));
         assert_eq!(parse_since("2026-02-30T00:00:00Z"), Err(()));
         assert_eq!(parse_since("yesterday"), Err(()));
