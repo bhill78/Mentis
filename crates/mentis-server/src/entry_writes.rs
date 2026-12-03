@@ -728,7 +728,7 @@ fn job(
         attributed_to: by.clone(),
         written_by: Some(UNATTRIBUTED.into()),
         recorded_at: now,
-        origin: Some("human".into()),
+        origin: establish.then(|| "human".into()),
         link_from: None,
         link_to: None,
         link_relation: None,
