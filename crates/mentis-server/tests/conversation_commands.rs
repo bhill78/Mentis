@@ -254,6 +254,62 @@ fn steps(ids: &Value) -> Vec<Value> {
         (topics("ent-nothing"), json!({"name": "Nowhere", "author": owner})),
         (topics(&c1), json!({"name": "By the coach", "author": coach, "about": {"k": [1, 2.5]}})),
     ]);
+    // Members and group (`cv.include`, `cv.group`).
+    let p = |name: &str| ids["posts"][name].as_str().unwrap().to_owned();
+    let members = |cid: &str| at(cid, "members");
+    let group = || "/fluid/api/conversations/group".to_owned();
+    let including = vec![
+        // included, then again (already), then its own home, then mixed with refusals
+        (members(&c1), json!({"author": owner, "add": [p("q1")]})),
+        (members(&c1), json!({"author": owner, "add": [format!(" {} ", p("q1"))]})),
+        (members(&c1), json!({"author": owner, "add": [p("p1")]})),
+        (members(&c1), json!({"author": owner,
+            "add": [p("q2"), "ent-nothing", coach.clone(), p("gone"), p("later_version"), p("q2")]})),
+        // ended: its two filings there end with it; then nothing to end; then mixed
+        (members(&c1), json!({"author": owner, "end": [p("filed")]})),
+        (members(&c1), json!({"author": owner, "end": [p("filed")]})),
+        (members(&c1), json!({"author": owner, "add": [p("q3")], "end": [p("q1"), p("p2")]})),
+        // the door's refusals
+        (members(&c1), json!({"author": owner})),
+        (members(&c1), json!({"author": owner, "add": [], "end": null})),
+        (members(&c1), json!({"author": owner, "add": p("q1")})),
+        (members(&c1), json!({"author": owner, "add": [" "]})),
+        (members(&c1), json!({"author": owner, "add": [1]})),
+        (members(&c1), json!({"author": owner, "add": [p("q2"), p("q1")], "end": [p("q1"), p("q2")]})),
+        (members(&c1), json!({"add": [p("q1")]})),
+        (members(&c1), json!({"author": "ent-nothing", "add": [p("q1")]})),
+        // where it cannot be written, and what is not a Conversation
+        (members(&binned), json!({"author": owner, "add": [p("q1")]})),
+        (members(&c1), json!({"author": owner, "add": [p("binned_post")]})),
+        (members(&c1), json!({"author": owner, "end": [p("binned_post")]})),
+        (members(&version), json!({"author": owner, "add": [p("q1")]})),
+        (members("ent-nothing"), json!({"author": owner, "add": [p("q1")]})),
+        (members(&archived), json!({"author": owner, "add": [p("q1")]})),
+        // keyed: replayed, and the key reused for another request
+        (members(&c2), json!({"author": owner, "add": [p("p2")], "op": "m-1"})),
+        (members(&c2), json!({"author": owner, "add": [p("p2")], "op": "m-1"})),
+        (members(&c2), json!({"author": owner, "add": [p("p1")], "op": "m-1"})),
+        // group: named, keyed, the same post twice; replayed; provisional; refused
+        (group(), json!({"author": owner, "posts": [p("p1"), p("q2"), p("p1")],
+            "name": "  Bundle ", "op": "g-1"})),
+        (group(), json!({"author": owner, "posts": [p("p1"), p("q2"), p("p1")],
+            "name": "  Bundle ", "op": "g-1"})),
+        (group(), json!({"author": coach, "posts": [p("q3")]})),
+        (group(), json!({"author": owner, "posts": [p("q3")], "name": "   "})),
+        (group(), json!({"author": owner, "posts": [p("p1"), "ent-nothing", coach.clone(), p("gone")]})),
+        (group(), json!({"author": owner, "posts": []})),
+        (group(), json!({"author": owner})),
+        (group(), json!({"author": owner, "posts": [p("p1")], "name": 5})),
+        (group(), json!({"posts": [p("p1")]})),
+        (group(), json!({"author": owner, "posts": [p("p1"), p("binned_post")]})),
+        (group(), json!({"author": owner, "posts": [p("later_version")]})),
+    ];
+    let first = script.len();
+    script.extend(including.into_iter().enumerate().map(|(k, (path, body))| {
+        let n = first + k;
+        json!({"path": path, "body": body, "at": T0 + 86_400.0 * n as f64 + 0.25,
+               "ids": (0..40).map(|i| format!("ent-cc{n:03}{i:02}")).collect::<Vec<_>>()})
+    }));
     // Trash while work is in flight (`_flight`), at a time before the detached deadline.
     let busy = |name: &str| ids["busy"][name].as_str().unwrap().to_owned();
     let mut later = Vec::new();
