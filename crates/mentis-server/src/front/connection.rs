@@ -769,6 +769,16 @@ async fn request(
                 | "conversation-turns-compat"
                 | "conversation-participants"
                 | "conversation-participants-compat"
+                | "conversation-instructions"
+                | "conversation-instructions-compat"
+                | "participant-rename"
+                | "participant-rename-compat"
+                | "participant-runtime-default"
+                | "participant-runtime-default-compat"
+                | "participant-designated-persona"
+                | "participant-designated-persona-compat"
+                | "personas-create"
+                | "personas-create-compat"
                 | "suitability-new"
                 | "suitability-new-compat"
                 | "suitability-decide"
@@ -797,10 +807,32 @@ async fn request(
                 | "interpretation-decline"
                 | "timer-mark"
                 | "operation-void"
+                | "api-anchors-create"
+                | "api-anchors-create-compat"
+                | "fluid-work-workflow"
+                | "fluid-work-workflow-compat"
+                | "conversation-open"
+                | "conversation-open-compat"
+                | "conversation-topics"
+                | "conversation-topics-compat"
+                | "fluid-conversation-open"
+                | "fluid-conversation-open-compat"
+                | "fluid-conversation-name"
+                | "fluid-conversation-name-compat"
+                | "fluid-conversation-archive"
+                | "fluid-conversation-archive-compat"
+                | "fluid-conversation-unarchive"
+                | "fluid-conversation-unarchive-compat"
+                | "fluid-conversation-trash"
+                | "fluid-conversation-trash-compat"
+                | "fluid-conversation-restore"
+                | "fluid-conversation-restore-compat"
         )
         && method == "POST"
         && (path == "/fluid/api/posts"
             || handler.starts_with("conversation-")
+            || handler.starts_with("participant-")
+            || handler.starts_with("personas-create")
             || handler.starts_with("suitability-")
             || handler.starts_with("governance-arrive")
             || handler.starts_with("entry-governance")
@@ -809,16 +841,25 @@ async fn request(
             || handler.starts_with("response-set-")
             || handler.starts_with("interpretation-")
             || handler == "timer-mark"
-            || handler == "operation-void")
+            || handler == "operation-void"
+            || handler.starts_with("api-anchors-create"))
     {
         let participants = handler.starts_with("conversation-participants");
+        let persona_write = handler.starts_with("personas-create")
+            || handler.starts_with("conversation-instructions")
+            || handler.starts_with("participant-");
+        let anchors_create = handler.starts_with("api-anchors-create");
+        let work_workflow = handler.starts_with("fluid-work-workflow");
         let governance = handler.starts_with("suitability-")
             || handler.starts_with("governance-arrive")
             || handler.starts_with("entry-governance")
             || handler.starts_with("ladder-summar");
         let door = if handler.starts_with("conversation-")
+            || handler.starts_with("participant-")
+            || handler.starts_with("personas-create")
             || governance
             || matches!(handler, "operation-void" | "timer-mark")
+            || anchors_create
         {
             handlers::Door::Api
         } else {
@@ -858,16 +899,40 @@ async fn request(
                 | "timer-mark"
                 | "operation-void"
                 | "entry-governance"
-        ) || (governance && !handler.ends_with("-compat"));
+                | "api-anchors-create"
+                | "fluid-work-workflow"
+                | "conversation-open"
+                | "conversation-topics"
+                | "fluid-conversation-open"
+                | "fluid-conversation-name"
+                | "fluid-conversation-archive"
+                | "fluid-conversation-unarchive"
+                | "fluid-conversation-trash"
+                | "fluid-conversation-restore"
+        ) || ((governance || persona_write) && !handler.ends_with("-compat"));
         let ended = if matches!(handler, "operation-void" | "timer-mark") {
             super::owner_operations::post(client, &head, &target, buffer, still_unread, shared,
                                           client_closes).await
+        } else if persona_write {
+            let family = if handler.starts_with("participant-") {
+                "participants"
+            } else {
+                "governance"
+            };
+            super::persona::post(client, &head, &target, buffer, still_unread, shared,
+                                 client_closes, core, family).await
         } else if governance {
             super::governance::post(client, &head, &target, buffer, still_unread, shared,
                                      client_closes, core).await
         } else if participants {
             super::participants::post(client, &head, &target, buffer, still_unread, shared,
                                       client_closes, core).await
+        } else if anchors_create {
+            super::post::create_anchor(client, &head, buffer, still_unread, shared,
+                                       client_closes, core).await
+        } else if work_workflow {
+            super::post::work_workflow(client, &head, &target, buffer, still_unread, shared,
+                                       client_closes, core).await
         } else {
             super::post::post(client, &head, &target, buffer, still_unread, shared,
                               client_closes, core).await
@@ -882,10 +947,25 @@ async fn request(
                     "operation-void-shape"
                 } else if handler == "timer-mark" {
                     "timer-mark-shape"
+                } else if persona_write {
+                    if handler.starts_with("participant-") {
+                        "participant-shape"
+                    } else {
+                        "governance-write-shape"
+                    }
                 } else if governance {
                     "governance-write-shape"
                 } else if participants {
                     "participant-shape"
+                } else if anchors_create {
+                    "anchor-shape"
+                } else if work_workflow {
+                    "work-workflow-shape"
+                } else if handler.starts_with("conversation-open")
+                    || handler.starts_with("conversation-topics")
+                    || handler.starts_with("fluid-conversation-")
+                {
+                    "conversation-command-shape"
                 } else {
                     "record-only-post-shape"
                 };

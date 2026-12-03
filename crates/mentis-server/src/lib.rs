@@ -48,6 +48,7 @@ pub mod run_consent;
 pub mod session_grant;
 pub mod session_work;
 pub mod governance_writes;
+pub mod persona_writes;
 pub mod suitability_writes;
 pub mod summary_writes;
 mod summon_participant;
@@ -64,6 +65,7 @@ pub mod resumption;
 pub mod versions;
 mod waits;
 pub mod change_workflow;
+pub mod conversation_commands;
 pub mod conversation_interactions;
 pub mod source_acquisition;
 pub mod source_bindings;
@@ -104,6 +106,16 @@ pub const HANDLERS: &[&str] = &[
     "conversation-turns-compat",
     "conversation-participants",
     "conversation-participants-compat",
+    "conversation-instructions",
+    "conversation-instructions-compat",
+    "participant-rename",
+    "participant-rename-compat",
+    "participant-runtime-default",
+    "participant-runtime-default-compat",
+    "participant-designated-persona",
+    "participant-designated-persona-compat",
+    "personas-create",
+    "personas-create-compat",
     "fluid-post-command",
     "fluid-post-command-compat",
     "fluid-reaction-withdraw",
@@ -120,6 +132,26 @@ pub const HANDLERS: &[&str] = &[
     "interpretation-decline",
     "timer-mark",
     "operation-void",
+    "api-anchors-create",
+    "api-anchors-create-compat",
+    "fluid-work-workflow",
+    "fluid-work-workflow-compat",
+    "conversation-open",
+    "conversation-open-compat",
+    "conversation-topics",
+    "conversation-topics-compat",
+    "fluid-conversation-open",
+    "fluid-conversation-open-compat",
+    "fluid-conversation-name",
+    "fluid-conversation-name-compat",
+    "fluid-conversation-archive",
+    "fluid-conversation-archive-compat",
+    "fluid-conversation-unarchive",
+    "fluid-conversation-unarchive-compat",
+    "fluid-conversation-trash",
+    "fluid-conversation-trash-compat",
+    "fluid-conversation-restore",
+    "fluid-conversation-restore-compat",
     "artifact-stage",
     "artifact-stage-compat",
     "static",

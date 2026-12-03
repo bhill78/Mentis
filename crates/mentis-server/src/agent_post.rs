@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex};
 use mentis_record::pyjson::{self, Py, dict};
 use mentis_record::write::opkeys;
 use mentis_record::write::{ActRecord, EntryRecord, Txn, WriteError, Writer};
-use mentis_record::{Flow, Param};
+use mentis_record::{Flow, Param, RecordError, Row, Value};
 use serde_json::{Map, Value as Json};
 
 use crate::agent_post_chose::{self as choosing, Choice};
@@ -53,6 +53,28 @@ const NO_PERSONA: &str = "none";
 
 pub(crate) const PRIOR_KEY: &str = "SELECT id, at, detail FROM operational INDEXED BY idx_operational_actor \
     WHERE actor = ?1 AND act = 'operation-keyed' AND json_extract(detail, '$.op') = ?2 ORDER BY seq";
+
+/// The one shared interpretation of a [`PRIOR_KEY`] row. Keeping the selected columns and their
+/// Python-shaped values here prevents keyed-write callers from silently disagreeing when the query
+/// grows a column.
+pub(crate) struct PriorKeyRow {
+    pub id: String,
+    pub at: Py,
+    pub detail: Py,
+}
+
+pub(crate) fn prior_key_row(row: &dyn Row) -> Result<Option<PriorKeyRow>, RecordError> {
+    let id = text_col(row, 0)?.unwrap_or_default();
+    let at = match row.value(1)? {
+        Value::Real(value) => Py::Float(value),
+        Value::Integer(value) => Py::Float(value as f64),
+        _ => return Ok(None),
+    };
+    let Some(detail) = text_col(row, 2)?.and_then(|raw| pyjson::loads(&raw)) else {
+        return Ok(None);
+    };
+    Ok(Some(PriorKeyRow { id, at, detail }))
+}
 const CONVERSATION_ENTRY: &str = "SELECT 1 FROM entry WHERE id = ?1 AND family = 'entry' \
     AND def_name = 'conversation' AND link_relation IS NULL LIMIT 1";
 const LATER_VERSION: &str = "SELECT 1 FROM entry WHERE link_from = ?1 \
@@ -1172,8 +1194,8 @@ fn replay(rec: &mut Rec<'_, '_>, asked: &Asked, digest: &str) -> R<Option<Result
         PRIOR_KEY,
         &[Param::Text(&asked.author), Param::Text(op)],
         &mut |row| {
-            match text_col(row, 2)?.and_then(|raw| pyjson::loads(&raw)) {
-                Some(detail) => prior = Some((text_col(row, 0)?.unwrap_or_default(), detail)),
+            match prior_key_row(row)? {
+                Some(row) => prior = Some((row.id, row.detail)),
                 None => odd = true,
             }
             Ok(Flow::Stop)

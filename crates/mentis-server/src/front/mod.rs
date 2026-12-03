@@ -28,6 +28,7 @@ pub mod owner;
 mod owner_http;
 mod owner_operations;
 mod participants;
+mod persona;
 mod stage;
 pub mod perspective;
 mod perspective_grounded;

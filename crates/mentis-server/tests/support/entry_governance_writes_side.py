@@ -18,6 +18,7 @@ def seed(root):
     owner = cv.resolve_participant("@brian")
     agent = cv.resolve_participant("@Ada")
     conversation = cv.open_conversation("npgov oracle", attributed_to=owner)
+    other_conversation = cv.open_conversation("npgov other", attributed_to=owner)
 
     def material(kind, body, by=agent):
         return ladder_writes.record(
@@ -45,12 +46,23 @@ def seed(root):
     corpus.establish(old, attributed_to=owner, reason="old stood")
     successor = material("rule", {"text": "new rule"}, by=owner)
     corpus.establish(successor, attributed_to=owner, reason="successor stands")
+    deleted_also = material("rule", {"text": "deleted sibling"}, by=owner)
+    deletion = corpus.write(kind="deletion", body={"reason": "gone"}, attributed_to=owner)
+    corpus.write(
+        body={"reason": "gone"}, attributed_to=owner,
+        link={"from": deletion, "to": deleted_also,
+              "relation": corpus.superseding_relation()},
+    )
     replacement_old = material("rule", {"text": "replace this"}, by=owner)
     corpus.establish(replacement_old, attributed_to=owner, reason="old stood")
     replacement = material("rule", {"text": "proposed successor"}, by=agent)
     corpus.propose_supersession(
         replacement, [replacement_old], attributed_to=agent,
         reason="agent proposed it",
+    )
+    corpus.propose_supersession(
+        other_conversation, [conversation], attributed_to=agent,
+        reason="invalid conversation proposal",
     )
     challenged = material("rule", {"text": "challenged rule"}, by=owner)
     corpus.establish(challenged, attributed_to=owner, reason="it stands")
@@ -60,9 +72,9 @@ def seed(root):
     )["disputed"]
     ids = locals()
     print(json.dumps({name: ids[name] for name in (
-        "owner", "agent", "conversation", "adopt", "adopt_request", "decline", "brain_rule",
+        "owner", "agent", "conversation", "other_conversation", "adopt", "adopt_request", "decline", "brain_rule",
         "decline_request", "establish", "old", "successor", "replacement_old",
-        "replacement", "challenged", "dispute",
+        "replacement", "deleted_also", "challenged", "dispute",
     )}))
     st.corpus.close()
 

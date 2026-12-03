@@ -7,7 +7,7 @@ use mentis_ops::timers::{self, Asked, Zone};
 use mentis_ops::window::classify::owner_of;
 use mentis_ops::window::reads::{change_cursor, text};
 use mentis_ops::{OpError, ReadClass};
-use mentis_record::{Flow, Param, ReadScope, Value};
+use mentis_record::{Flow, Param, ReadScope};
 
 use crate::front::answers::python_repr;
 
@@ -252,17 +252,7 @@ fn operations(context: &Context, ask: &Ask) -> Reply {
         crate::agent_post::PRIOR_KEY,
         &[Param::Text(author), Param::Text(op)],
         &mut |row| {
-            let at = match row.value(1)? {
-                Value::Real(value) => Py::Float(value),
-                Value::Integer(value) => Py::Float(value as f64),
-                _ => {
-                    unreadable = true;
-                    return Ok(Flow::Stop);
-                }
-            };
-            got = text(row, 2)?
-                .and_then(|raw| pyjson::loads(&raw))
-                .map(|detail| (at, detail));
+            got = crate::agent_post::prior_key_row(row)?.map(|row| (row.at, row.detail));
             unreadable = got.is_none();
             Ok(Flow::Stop)
         },

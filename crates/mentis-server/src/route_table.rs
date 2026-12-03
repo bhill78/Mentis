@@ -470,6 +470,11 @@ mod tests {
             ("/api/worker/session", "worker-session"),
             ("/api/worker/session/end", "worker-session-end"),
             ("/api/detached/resume/report", "detached-report"),
+            ("/api/personas", "personas-create"),
+            ("/api/conversations/c-1/instructions", "conversation-instructions"),
+            ("/api/participants/p-1/rename", "participant-rename"),
+            ("/api/participants/p-1/runtime-default", "participant-runtime-default"),
+            ("/api/participants/p-1/designated-persona", "participant-designated-persona"),
         ] {
             assert_eq!(t.decide("POST", path), Decision::Rust { handler }, "{path}");
         }

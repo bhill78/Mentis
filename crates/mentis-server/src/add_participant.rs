@@ -102,7 +102,7 @@ pub struct World<'a> {
 }
 
 /// `_alias_key`, of an ASCII name.
-fn alias_key(alias: &str) -> String {
+pub(crate) fn alias_key(alias: &str) -> String {
     alias
         .trim_matches(is_py_space)
         .trim_start_matches('@')
@@ -160,6 +160,16 @@ pub(crate) fn former(
     all: &[Named],
     alias: &str,
 ) -> R<Option<(String, String)>> {
+    former_for(rec, all, alias, None)
+}
+
+/// [`former`], excluding `for_participant` when it is reclaiming its own former alias.
+pub(crate) fn former_for(
+    rec: &mut Rec<'_, '_>,
+    all: &[Named],
+    alias: &str,
+    for_participant: Option<&str>,
+) -> R<Option<(String, String)>> {
     let ids = Py::List(all.iter().map(|p| Py::str(&p.id)).collect()).dumps();
     let mut renamed = std::collections::HashSet::new();
     rec.tx.query(RENAMED, &[Param::Text(&ids)], &mut |row| {
@@ -170,6 +180,9 @@ pub(crate) fn former(
     })?;
     let key = alias_key(alias);
     for p in all.iter().filter(|p| renamed.contains(&p.id)) {
+        if for_participant == Some(p.id.as_str()) {
+            continue;
+        }
         let (current, before) = names(rec, &p.id)?;
         if !current.is_ascii() || before.iter().any(|a| !a.is_ascii()) {
             return fwd("a renamed Participant whose names Python folds");
@@ -182,7 +195,7 @@ pub(crate) fn former(
 }
 
 /// `repr(text)` of ASCII text, which every name here is: Python's quote and its escapes.
-fn repr(text: &str) -> String {
+pub(crate) fn repr(text: &str) -> String {
     let quote = if text.contains('\'') && !text.contains('"') {
         '"'
     } else {
@@ -248,9 +261,20 @@ fn problem(alias: &str) -> Option<String> {
 
 /// `participant_alias_refusal(alias)`: why no Participant may newly take this alias.
 fn new_name_refusal(rec: &mut Rec<'_, '_>, all: &[Named], alias: &str) -> R<Option<Py>> {
+    new_name_refusal_for(rec, all, alias, None)
+}
+
+/// `participant_alias_refusal(alias, for_participant=...)`: shared by participant creation and
+/// renaming.
+pub(crate) fn new_name_refusal_for(
+    rec: &mut Rec<'_, '_>,
+    all: &[Named],
+    alias: &str,
+    for_participant: Option<&str>,
+) -> R<Option<Py>> {
     let hit = reserved_as(alias);
     let problem = problem(alias);
-    let mut out = if let Some((participant, now)) = former(rec, all, alias)? {
+    let mut out = if let Some((participant, now)) = former_for(rec, all, alias, for_participant)? {
         dict([
             (
                 "error",
@@ -422,12 +446,13 @@ fn bring_in(rec: &mut Rec<'_, '_>, world: &mut World<'_>, asked: &Asked) -> R<Br
     ])))
 }
 
-/// `_attributed(body, "author")`: who the key is by, or the refusal.
+/// `_attributed(body, field, corpus=corpus)`: who the act is by, or the refusal.
 pub(crate) fn attributed_field(
     rec: &mut Rec<'_, '_>,
-    author: Option<&Py>,
+    value: Option<&Py>,
+    field: &str,
 ) -> R<Result<String, Py>> {
-    let given = author.cloned().unwrap_or(Py::None);
+    let given = value.cloned().unwrap_or(Py::None);
     if let Py::Str(who) = &given {
         let who = who.trim_matches(is_py_space);
         if !who.is_empty() {
@@ -442,7 +467,7 @@ pub(crate) fn attributed_field(
                              is by. An attribution it cannot resolve is traceable to nobody.",
                         ),
                     ),
-                    ("field", Py::str("author")),
+                    ("field", Py::str(field)),
                     ("given", Py::str(who)),
                 ]))
             });
@@ -451,14 +476,19 @@ pub(crate) fn attributed_field(
     Ok(Err(dict([
         (
             "error",
-            Py::str(
+            Py::str(format!(
                 "this writes to the record, so it needs to say who it is by. Name the \
-                 Participant in `author`: there is no honest default for who did something.",
-            ),
+                 Participant in `{field}`: there is no honest default for who did something."
+            )),
         ),
-        ("field", Py::str("author")),
+        ("field", Py::str(field)),
         ("given", given),
     ])))
+}
+
+/// `_attributed(body, "author")`: who the key is by, or the refusal.
+fn attributed(rec: &mut Rec<'_, '_>, author: Option<&Py>) -> R<Result<String, Py>> {
+    attributed_field(rec, author, "author")
 }
 
 /// What an earlier operation under this key came to (`anchors.prior_outcome`).
@@ -469,8 +499,8 @@ fn prior(rec: &mut Rec<'_, '_>, by: &str, op: &str, digest: &str) -> R<Option<Py
         crate::agent_post::PRIOR_KEY,
         &[Param::Text(by), Param::Text(op)],
         &mut |row| {
-            match text_col(row, 2)?.and_then(|raw| pyjson::loads(&raw)) {
-                Some(detail) => found = Some((text_col(row, 0)?.unwrap_or_default(), detail)),
+            match crate::agent_post::prior_key_row(row)? {
+                Some(row) => found = Some((row.id, row.detail)),
                 None => odd = true,
             }
             Ok(Flow::Stop)
@@ -537,7 +567,7 @@ fn job(
             Brought::NotWritable(refused) => Decision::NotWritable(refused),
         }));
     };
-    let by = match attributed_field(rec, asked.author.as_ref())? {
+    let by = match attributed_field(rec, asked.author.as_ref(), "author")? {
         Ok(by) => by,
         Err(refusal) => return Ok(Err(Decision::Answered(refusal))),
     };

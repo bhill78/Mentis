@@ -10,9 +10,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use mentis_record::pyjson::{self, Py, dict};
 use mentis_record::write::{Txn, WriteError, Writer};
-use mentis_record::{Flow, Param, Value};
+use mentis_record::{Flow, Param};
 
-use crate::artifacts::{R, Rec, Stop, fwd, text_col};
+use crate::artifacts::{R, Rec, Stop, fwd};
 use crate::turns::{act_at, owner};
 
 const KEYED: &str = "operation-keyed";
@@ -41,24 +41,17 @@ fn prior(rec: &mut Rec<'_, '_>, actor: &str, op: &str) -> R<Option<Prior>> {
     rec.tx.query(
         crate::agent_post::PRIOR_KEY,
         &[Param::Text(actor), Param::Text(op)],
-        &mut |row| {
-            let at = match row.value(1)? {
-                Value::Real(value) => Py::Float(value),
-                Value::Integer(value) => Py::Float(value as f64),
-                _ => {
-                    unreadable = true;
-                    return Ok(Flow::Continue);
-                }
-            };
-            match text_col(row, 2)?.and_then(|raw| pyjson::loads(&raw)) {
-                Some(detail) => {
-                    found = Some(Prior { at, detail });
-                    Ok(Flow::Stop)
-                }
-                None => {
-                    unreadable = true;
-                    Ok(Flow::Continue)
-                }
+        &mut |row| match crate::agent_post::prior_key_row(row)? {
+            Some(row) => {
+                found = Some(Prior {
+                    at: row.at,
+                    detail: row.detail,
+                });
+                Ok(Flow::Stop)
+            }
+            None => {
+                unreadable = true;
+                Ok(Flow::Continue)
             }
         },
     )?;
@@ -75,7 +68,7 @@ fn decide(
     new_id: &mut dyn FnMut(&str) -> String,
 ) -> R<(Decision, bool)> {
     let author = body.get("author").and_then(json_py);
-    let by = match crate::add_participant::attributed_field(rec, author.as_ref())? {
+    let by = match crate::add_participant::attributed_field(rec, author.as_ref(), "author")? {
         Ok(by) => by,
         Err(refusal) => return Ok((Decision::Answered(refusal), false)),
     };

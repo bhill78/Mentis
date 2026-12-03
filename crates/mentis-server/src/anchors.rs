@@ -7,19 +7,22 @@
 //! the agent door with its own call key.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
-use mentis_record::pyjson::{Py, dict};
-use mentis_record::write::EntryRecord;
+use mentis_record::pyjson::{self, Py, dict};
+use mentis_record::write::{EntryRecord, Txn, WriteError, Writer, opkeys};
 use mentis_record::{Flow, Param};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::artifacts::{InTxn, R, Rec, fwd, json_col, repr};
+use crate::agent_post::{PRIOR_KEY, World};
+use crate::artifacts::{InTxn, R, Rec, Stop, fwd, json_col, repr, text_col};
 use crate::leases::{Answer, is_py_space};
 use crate::turns::{
     CONTRIBUTION, CONVERSATION, IN_CONVERSATION, SUPERSEDES, act_at, definition, link_at,
     links_from,
 };
-use crate::versions::{self, Row};
+use crate::versions::{self, Row, UNATTRIBUTED, append_act};
 
 const ANCHOR: &str = "anchor";
 const REACTION: &str = "reaction";
@@ -968,4 +971,299 @@ pub(crate) fn deep_dive(
         ("parent", parent_id),
         ("name", Py::str(name)),
     ])))
+}
+
+// -- shared opkey and attribution helpers (`anchors.keyed`, `web._attributed`) -------------------
+
+const KEYED: &str = "operation-keyed";
+
+/// `mentis.web._attributed(body, key, corpus=corpus)` over a parsed `Py` dict.
+pub(crate) fn attributed_py(rec: &mut Rec<'_, '_>, body: &Py, key: &str) -> R<Result<String, Py>> {
+    let raw = body.get(key);
+    if let Some(Py::Str(s)) = raw {
+        let trimmed = s.trim_matches(is_py_space);
+        if !trimmed.is_empty() {
+            if versions::entry_row(rec, trimmed)?.is_none() {
+                return Ok(Err(dict([
+                    (
+                        "error",
+                        Py::str(
+                            "the record holds nothing by that id, so it cannot say who this act is by. An attribution it cannot resolve is traceable to nobody.",
+                        ),
+                    ),
+                    ("field", Py::str(key)),
+                    ("given", Py::str(trimmed)),
+                ])));
+            }
+            return Ok(Ok(trimmed.to_owned()));
+        }
+    }
+    let given = raw.cloned().unwrap_or(Py::None);
+    Ok(Err(dict([
+        (
+            "error",
+            Py::str(format!(
+                "this writes to the record, so it needs to say who it is by. Name the Participant in `{key}`: there is no honest default for who did something."
+            )),
+        ),
+        ("field", Py::str(key)),
+        ("given", given),
+    ])))
+}
+
+/// `anchors.prior_outcome(cv, actor, op, request)` inside the writer transaction.
+///
+/// Returns `Ok(None)` when no key is given or no prior outcome exists, `Ok(Some(Ok(replayed)))`
+/// when the exact request already succeeded under `op`, or `Ok(Some(Err(refusal)))` when `op` is
+/// malformed or was used for a different request.
+pub(crate) fn prior_outcome_py(
+    rec: &mut Rec<'_, '_>,
+    actor: &str,
+    op_val: Option<&Py>,
+    request: &Py,
+) -> R<Option<Result<Py, Py>>> {
+    let Some(raw) = op_val else {
+        return Ok(None);
+    };
+    if matches!(raw, Py::None) || raw.as_str() == Some("") {
+        return Ok(None);
+    }
+    let Some(op) = raw
+        .as_str()
+        .filter(|s| !s.trim_matches(is_py_space).is_empty() && s.chars().count() <= 200)
+    else {
+        return Ok(Some(Err(dict([(
+            "error",
+            Py::str("an operation key is a non-empty string of at most 200 characters"),
+        )]))));
+    };
+    let wanted = opkeys::digest(request);
+    let mut prior = None;
+    let mut odd = false;
+    rec.tx.query(
+        PRIOR_KEY,
+        &[Param::Text(actor), Param::Text(op)],
+        &mut |row| {
+            match crate::agent_post::prior_key_row(row)? {
+                Some(row) => prior = Some((row.id, row.detail)),
+                None => odd = true,
+            }
+            Ok(Flow::Stop)
+        },
+    )?;
+    if odd {
+        return fwd("an operation key's record this can't read");
+    }
+    let Some((first, detail)) = prior else {
+        return Ok(None);
+    };
+    if detail.get("digest").and_then(Py::as_str) != Some(wanted.as_str()) {
+        return Ok(Some(Err(dict([
+            (
+                "error",
+                Py::str(
+                    "this operation key was already used for a different request; nothing was written. A new occurrence uses a new key",
+                ),
+            ),
+            ("op", Py::str(op)),
+            ("first", Py::str(first)),
+        ]))));
+    }
+    let Some(mut result @ Py::Dict(_)) = detail.get("result").cloned() else {
+        return fwd("an operation key without its result");
+    };
+    result.set("replayed", Py::Bool(true));
+    Ok(Some(Ok(result)))
+}
+
+/// `anchors.record_outcome(cv, actor, op, request, result, conversation=conversation)`.
+pub(crate) fn record_keyed_outcome(
+    rec: &mut Rec<'_, '_>,
+    world: &mut World<'_>,
+    actor: &str,
+    op: &str,
+    request: &Py,
+    result: &Py,
+    conversation: Option<&str>,
+) -> R<String> {
+    let digest = opkeys::digest(request);
+    let about = match result {
+        Py::Dict(items) => items
+            .iter()
+            .filter(|(_, value)| value.as_str().is_some_and(|id| id.starts_with("ent-")))
+            .map(|(_, value)| value.clone())
+            .take(8)
+            .collect(),
+        _ => Vec::new(),
+    };
+    append_act(
+        rec,
+        world,
+        actor,
+        KEYED,
+        conversation,
+        None,
+        None,
+        None,
+        about,
+        Some(dict([
+            ("op", Py::str(op)),
+            ("digest", Py::str(&digest)),
+            ("result", result.clone()),
+        ])),
+    )
+}
+
+// -- `POST /api/anchors` (owner door) ------------------------------------------------------------
+
+/// How `POST /api/anchors` ended.
+#[derive(Clone, Debug)]
+pub enum ApiDecision {
+    /// Answered with `status` and JSON body (200 on created/replayed/refused, 409 on not-writable).
+    Answered { status: u16, body: Py },
+    /// Handed to the compatibility upstream (never happens in the no-Python core for valid shapes).
+    Forward(&'static str),
+}
+
+fn owner_doer(by: &str) -> Doer<'_> {
+    Doer {
+        by,
+        written_by: Some(UNATTRIBUTED.to_owned()),
+        run: None,
+        caused_by: None,
+    }
+}
+
+fn anywhere(_: &mut Rec<'_, '_>, _: Option<&str>) -> R<Result<(), Answer>> {
+    Ok(Ok(()))
+}
+
+fn api_refusal(mut refusal: Py) -> ApiDecision {
+    let not_writable = matches!(
+        refusal.get("code").and_then(Py::as_str),
+        Some("conversation-in-trash" | "conversation-deleted")
+    );
+    if not_writable {
+        refusal.set("refused", Py::Bool(true));
+        ApiDecision::Answered {
+            status: 409,
+            body: refusal,
+        }
+    } else {
+        ApiDecision::Answered {
+            status: 200,
+            body: refusal,
+        }
+    }
+}
+
+/// One `POST /api/anchors` inside the writer transaction (`web._routes` -> `anchors.create_anchor`).
+/// Returns `(decision, should_commit)`.
+fn create_anchor_decide(
+    rec: &mut Rec<'_, '_>,
+    body: &Py,
+    world: &mut World<'_>,
+) -> R<(ApiDecision, bool)> {
+    if !body.is_dict() {
+        return fwd("an anchor body that isn't a JSON object");
+    }
+    let by = match attributed_py(rec, body, "author")? {
+        Ok(by) => by,
+        Err(refusal) => return Ok((api_refusal(refusal), false)),
+    };
+    if let Some(refusal) = participant(rec, &by)? {
+        return Ok((api_refusal(refusal), false));
+    }
+    let mut request = dict([("route", Py::str("anchor"))]);
+    for key in [
+        "version",
+        "type",
+        "part",
+        "start",
+        "end",
+        "unit",
+        "expected_excerpt",
+    ] {
+        request.set(key, body.get(key).cloned().unwrap_or(Py::None));
+    }
+    let op_val = body.get("op");
+    match prior_outcome_py(rec, &by, op_val, &request)? {
+        Some(Ok(replayed)) => {
+            let viewed = with_view(rec, replayed)?;
+            return Ok((
+                ApiDecision::Answered {
+                    status: 200,
+                    body: viewed,
+                },
+                false,
+            ));
+        }
+        Some(Err(refusal)) => return Ok((api_refusal(refusal), false)),
+        None => {}
+    }
+    let mut clock = Clock {
+        now: world.now,
+        new_id: &mut *world.new_id,
+    };
+    let out = match find_or_create(rec, &mut clock, body, &owner_doer(&by), &mut anywhere)? {
+        Held::Done(out) => out,
+        Held::Refused(refusal) => return Ok((api_refusal(refusal), false)),
+        Held::Barred(_) => return fwd("a bar this door doesn't set"),
+    };
+    if let Some(op) = op_val.and_then(Py::as_str).filter(|s| !s.is_empty()) {
+        record_keyed_outcome(rec, world, &by, op, &request, &out, None)?;
+    }
+    let viewed = with_view(rec, out)?;
+    Ok((
+        ApiDecision::Answered {
+            status: 200,
+            body: viewed,
+        },
+        true,
+    ))
+}
+
+/// Run `POST /api/anchors` in one M2 writer transaction; refusals and replays write nothing.
+pub fn run_create_anchor(
+    writer: &Writer,
+    body: Py,
+    root: PathBuf,
+    now: f64,
+    mut new_id: Box<dyn FnMut(&str) -> String + Send>,
+) -> Result<ApiDecision, WriteError> {
+    let rolled_back: Arc<Mutex<Option<ApiDecision>>> = Arc::default();
+    let said = rolled_back.clone();
+    let ran = writer.run(move |tx: &mut Txn<'_>| {
+        let mut world = World {
+            root: &root,
+            now,
+            new_id: &mut *new_id,
+            offers: None,
+        };
+        let mut rec = Rec::new(tx, world.root);
+        let outcome = match create_anchor_decide(&mut rec, &body, &mut world) {
+            Ok(outcome) => outcome,
+            Err(Stop::Forward(why)) => (ApiDecision::Forward(why), false),
+            Err(Stop::Write(error)) => return Err(error),
+        };
+        match outcome {
+            (decision, true) => Ok(decision),
+            (decision, false) => {
+                *said
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(decision);
+                Err(WriteError::Refused {
+                    detail: "create anchor: nothing to write".into(),
+                })
+            }
+        }
+    });
+    match rolled_back
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+    {
+        Some(decision) => Ok(decision),
+        None => ran,
+    }
 }
