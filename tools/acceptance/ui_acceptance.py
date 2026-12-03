@@ -723,7 +723,7 @@ def danger_zone(f: Flow, w: World) -> None:
     f.refuses("a permanent deletion without the impact token the DangerZone confirms",
               f.api.post(BASE + f"/fluid/api/conversations/{conversation}/delete", headers=HEADERS,
                          data={"author": w.owner}))
-    trashed = f.api.get(BASE + "/fluid/api/conversations?state=trashed", headers=HEADERS)
+    trashed = f.api.get(BASE + "/fluid/api/conversations?activity=1&limit=40&state=trashed", headers=HEADERS)
     if not trashed.ok or conversation not in trashed.text():
         f.notes.append(f"goal: the Conversation is not in Trash after the refusals ({trashed.status})")
     f.step("delete permanently")
@@ -809,8 +809,11 @@ def agent_bridge(f: Flow, w: World) -> None:
     calls = [
         ("record_request", {"conversation": w.conversation, "text": "count the waders"}, False),
         ("respond", {"text": "a session cannot answer a dispatched request"}, True),
+        ("propose_material", {"kind": "rule", "body": {"text": "Count waders at high water."},
+                              "in_context": "ent-000000000000"}, True),
+        # A rule that says where it came from: the reference records it.
         ("propose_material", {"kind": "rule", "body": {"text": "Count waders at low water."},
-                              "in_context": w.conversation}, True),
+                              "in_context": w.conversation}, False),
         ("orient", {}, False),
     ]
     lines = [{"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}}]
@@ -922,10 +925,10 @@ def interrupted_restore(f: Flow, w: World) -> None:
         stop_server()
     mentis(w, f, "backup", "discard-quarantine", "--config", config, "--id", restore,
            "--confirm", restore, fails=True)
-    mentis(w, f, "backup", "list", "--config", config)
     f.step("continue the restore")
     obstacle.unlink()
     mentis(w, f, "backup", "resume", "--config", config, "--id", restore)
+    mentis(w, f, "backup", "list", "--config", config)
     if marker.exists():
         raise Goal("the continued restore left the interrupted-restore marker")
     start_server()
