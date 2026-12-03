@@ -47,6 +47,78 @@ pub const CONVERSATION_PARTICIPANTS_COMPAT: Route = Route {
     answer,
 };
 
+/// Placing a Conversation instruction, `POST /api/conversations/{}/instructions` (`front::persona`).
+pub const CONVERSATION_INSTRUCTIONS: Route = Route {
+    name: "conversation-instructions",
+    door: Door::Api,
+    answer,
+};
+
+/// The same where a request Rust does not own forwards to the compatibility backend.
+pub const CONVERSATION_INSTRUCTIONS_COMPAT: Route = Route {
+    name: "conversation-instructions-compat",
+    door: Door::Api,
+    answer,
+};
+
+/// Renaming a Participant, `POST /api/participants/{}/rename` (`front::persona`).
+pub const PARTICIPANT_RENAME: Route = Route {
+    name: "participant-rename",
+    door: Door::Api,
+    answer,
+};
+
+/// The same where a request Rust does not own forwards to the compatibility backend.
+pub const PARTICIPANT_RENAME_COMPAT: Route = Route {
+    name: "participant-rename-compat",
+    door: Door::Api,
+    answer,
+};
+
+/// Declaring a Participant's default runtime, `POST /api/participants/{}/runtime-default`
+/// (`front::persona`).
+pub const PARTICIPANT_RUNTIME_DEFAULT: Route = Route {
+    name: "participant-runtime-default",
+    door: Door::Api,
+    answer,
+};
+
+/// The same where a request Rust does not own forwards to the compatibility backend.
+pub const PARTICIPANT_RUNTIME_DEFAULT_COMPAT: Route = Route {
+    name: "participant-runtime-default-compat",
+    door: Door::Api,
+    answer,
+};
+
+/// Designating a Participant's Persona, `POST /api/participants/{}/designated-persona`
+/// (`front::persona`).
+pub const PARTICIPANT_DESIGNATED_PERSONA: Route = Route {
+    name: "participant-designated-persona",
+    door: Door::Api,
+    answer,
+};
+
+/// The same where a request Rust does not own forwards to the compatibility backend.
+pub const PARTICIPANT_DESIGNATED_PERSONA_COMPAT: Route = Route {
+    name: "participant-designated-persona-compat",
+    door: Door::Api,
+    answer,
+};
+
+/// Defining or proposing a Persona, `POST /api/personas` (`front::persona`).
+pub const PERSONAS_CREATE: Route = Route {
+    name: "personas-create",
+    door: Door::Api,
+    answer,
+};
+
+/// The same where a request Rust does not own forwards to the compatibility backend.
+pub const PERSONAS_CREATE_COMPAT: Route = Route {
+    name: "personas-create-compat",
+    door: Door::Api,
+    answer,
+};
+
 /// Staging a browser's bytes (`POST /api/artifacts`, `front::stage`) in the Python-free core.
 pub const ARTIFACT_STAGE: Route = Route {
     name: "artifact-stage",

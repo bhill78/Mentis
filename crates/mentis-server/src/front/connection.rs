@@ -769,6 +769,16 @@ async fn request(
                 | "conversation-turns-compat"
                 | "conversation-participants"
                 | "conversation-participants-compat"
+                | "conversation-instructions"
+                | "conversation-instructions-compat"
+                | "participant-rename"
+                | "participant-rename-compat"
+                | "participant-runtime-default"
+                | "participant-runtime-default-compat"
+                | "participant-designated-persona"
+                | "participant-designated-persona-compat"
+                | "personas-create"
+                | "personas-create-compat"
                 | "suitability-new"
                 | "suitability-new-compat"
                 | "suitability-decide"
@@ -787,16 +797,25 @@ async fn request(
         && method == "POST"
         && (path == "/fluid/api/posts"
             || handler.starts_with("conversation-")
+            || handler.starts_with("participant-")
+            || handler.starts_with("personas-create")
             || handler.starts_with("suitability-")
             || handler.starts_with("governance-arrive")
             || handler.starts_with("ladder-summar")
             || handler.starts_with("fluid-"))
     {
         let participants = handler.starts_with("conversation-participants");
+        let persona_write = handler.starts_with("personas-create")
+            || handler.starts_with("conversation-instructions")
+            || handler.starts_with("participant-");
         let governance = handler.starts_with("suitability-")
             || handler.starts_with("governance-arrive")
             || handler.starts_with("ladder-summar");
-        let door = if handler.starts_with("conversation-") || governance {
+        let door = if handler.starts_with("conversation-")
+            || handler.starts_with("participant-")
+            || handler.starts_with("personas-create")
+            || governance
+        {
             handlers::Door::Api
         } else {
             handlers::Door::FluidPost
@@ -822,8 +841,16 @@ async fn request(
                 | "conversation-participants"
                 | "fluid-post-command"
                 | "fluid-reaction-withdraw"
-        ) || (governance && !handler.ends_with("-compat"));
-        let ended = if governance {
+        ) || ((governance || persona_write) && !handler.ends_with("-compat"));
+        let ended = if persona_write {
+            let family = if handler.starts_with("participant-") {
+                "participants"
+            } else {
+                "governance"
+            };
+            super::persona::post(client, &head, &target, buffer, still_unread, shared,
+                                 client_closes, core, family).await
+        } else if governance {
             super::governance::post(client, &head, &target, buffer, still_unread, shared,
                                      client_closes, core).await
         } else if participants {
@@ -839,7 +866,13 @@ async fn request(
                 return (Next::End, format!("{filed}:client gone")),
             super::post::Ended::NotOwned if core => {
                 discard(client, buffer, &head, still_unread).await;
-                let capability = if governance {
+                let capability = if persona_write {
+                    if handler.starts_with("participant-") {
+                        "participant-shape"
+                    } else {
+                        "governance-write-shape"
+                    }
+                } else if governance {
                     "governance-write-shape"
                 } else if participants {
                     "participant-shape"

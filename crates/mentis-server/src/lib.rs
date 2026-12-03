@@ -45,6 +45,7 @@ pub mod run_consent;
 pub mod session_grant;
 pub mod session_work;
 pub mod governance_writes;
+pub mod persona_writes;
 pub mod suitability_writes;
 pub mod summary_writes;
 mod summon_participant;
@@ -100,6 +101,16 @@ pub const HANDLERS: &[&str] = &[
     "conversation-turns-compat",
     "conversation-participants",
     "conversation-participants-compat",
+    "conversation-instructions",
+    "conversation-instructions-compat",
+    "participant-rename",
+    "participant-rename-compat",
+    "participant-runtime-default",
+    "participant-runtime-default-compat",
+    "participant-designated-persona",
+    "participant-designated-persona-compat",
+    "personas-create",
+    "personas-create-compat",
     "fluid-post-command",
     "fluid-post-command-compat",
     "fluid-reaction-withdraw",
