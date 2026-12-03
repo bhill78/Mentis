@@ -29,9 +29,12 @@ def dump(root: str, answer: str) -> None:
     def column(value):
         if not isinstance(value, str):
             return value
-        if value[:1] in "{[":
-            # as stored, but for the times in it
-            held = json.loads(value)
+        if value.startswith(("{", "[")):
+            # as stored, but for the times in it; a text of the record's own may start so too
+            try:
+                held = json.loads(value)
+            except ValueError:
+                held = None
             if plain(held) != held:
                 value = json.dumps(plain(held), sort_keys=True, ensure_ascii=False)
         return named(value)
