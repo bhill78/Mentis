@@ -106,12 +106,6 @@ def find_front() -> Path:
                 f"{var}={val!r} does not name an existing {exe} binary ({cand})"
             )
 
-    launch = os.environ.get("MENTIS_LAUNCH_EXE", "").strip()
-    if launch:
-        cand = Path(launch).with_name(exe)
-        if cand.is_file():
-            return cand
-
     roots: list[Path] = []
     cargo_target = os.environ.get("CARGO_TARGET_DIR", "").strip()
     if cargo_target:
@@ -128,7 +122,7 @@ def find_front() -> Path:
 
     raise RuntimeError(
         f"cannot find native {exe} for this checkout (checked {FRONT_ENV}, MENTIS_R3_FRONT, "
-        f"MENTIS_LAUNCH_EXE, CARGO_TARGET_DIR, {REPO_ROOT / 'target' / '{release,debug}'}); "
+        f"CARGO_TARGET_DIR, {REPO_ROOT / 'target' / '{release,debug}'}); "
         "build with `cargo build --release -p mentis-server --bin mentis-server` "
         f"or set {FRONT_ENV}"
     )

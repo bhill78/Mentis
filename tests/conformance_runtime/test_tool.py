@@ -94,6 +94,15 @@ def test_find_front_refuses_missing_explicit_binary_and_stale_fallbacks(tmp_path
     for var in (FRONT_ENV, "MENTIS_R3_FRONT", "MENTIS_LAUNCH_EXE", "CARGO_TARGET_DIR"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(rig_mod, "REPO_ROOT", tmp_path)
+    # Even if MENTIS_LAUNCH_EXE points into another build directory containing a sibling
+    # mentis-server binary, find_front() must not silently fall back to it.
+    other_dir = tmp_path / "other-build"
+    other_dir.mkdir()
+    other_launch = other_dir / rig_mod._exe_name("mentis")
+    other_front = other_dir / rig_mod._exe_name("mentis-server")
+    other_launch.write_bytes(b"stub")
+    other_front.write_bytes(b"stub")
+    monkeypatch.setenv("MENTIS_LAUNCH_EXE", str(other_launch))
     with pytest.raises(RuntimeError, match="cannot find native"):
         find_front()
     missing = tmp_path / "does-not-exist"
