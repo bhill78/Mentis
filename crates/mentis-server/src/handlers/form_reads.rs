@@ -222,6 +222,7 @@ fn operations(context: &Context, ask: &Ask) -> Reply {
         Err(error) => return failed(error.into()),
     };
     let mut got = None;
+    let mut unreadable = false;
     let read = scope.query(
         crate::agent_post::PRIOR_KEY,
         &[Param::Text(author), Param::Text(op)],
@@ -229,16 +230,21 @@ fn operations(context: &Context, ask: &Ask) -> Reply {
             let at = match row.value(1)? {
                 Value::Real(value) => Py::Float(value),
                 Value::Integer(value) => Py::Float(value as f64),
-                _ => Py::None,
+                _ => {
+                    unreadable = true;
+                    return Ok(Flow::Stop);
+                }
             };
-            got = text(row, 2)?
-                .and_then(|raw| pyjson::loads(&raw))
-                .map(|detail| (at, detail));
+            got = text(row, 2)?.and_then(|raw| pyjson::loads(&raw)).map(|detail| (at, detail));
+            unreadable = got.is_none();
             Ok(Flow::Stop)
         },
     );
     if let Err(error) = read {
         return failed(error.into());
+    }
+    if unreadable {
+        return Reply::NotOwned;
     }
     let voided = got
         .as_ref()
