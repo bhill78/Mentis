@@ -215,6 +215,23 @@ A report
 counts recorded facts per runtime × model × requirement profile; no scores.
 Evidence never changes standing by itself (D1).
 
+BOUNDED READ (evidsel, 2026-12-03; LEARNING-FROM-WORK G6: the whole-record
+report answered 503 after 6.4 s on both servers). `GET /api/evidence/models`
+about one `expectation` answers that request's attempts as before. Otherwise it
+is ONE PAGE: at most `limit` (default 25, at most 100) dispatch acts
+(`execution-started`, `delivery-failed`) newest first below `cursor`, read by the
+act index, each request answered by the scoped `per_execution`, keeping only the
+attempts whose own start (or before-start failure) is on the page; `page:
+{limit, read, more}` gives the next cursor. Paging through counts each attempt
+once and adds up to the whole record. `since` ends a page at the first older act
+(acts are appended in time); `until` passes over newer ones. Scopes: `runtime`,
+`model`, `persona` (the run's, else its request's), `workflow` (its request's),
+`discipline` (reported in the run's `runtime_evidence`), `requires` (each named
+capability was required). Nothing records a work type or a Workflow step: the
+Persona, Workflow and requirements are what the record says of the kind of work.
+Bad words answer 400 in `mentis.evidence.asked`'s words, alike in both
+implementations.
+
 ## 4. Mentis: selection — Workstream D (`mentis/core/selection.py` + `execution_select`)
 
 Candidates are (runtime, model, effort) from `modelCatalogue` (falling back to
@@ -301,6 +318,29 @@ model status `refused`, capacity gate and quota holds (per model group);
   candidate and the excluded/deferred counts grouped by kind of reason.
 - Old fields (`routing`, `selected_*`, `selection_because`, `field_binding`) are
   still written, so existing readers and historical records keep working.
+- COMPARABLE RECORDED WORK (owner, 2026-12-03: within the owner's authorized
+  resources, suitability, preferences, budgets and holds, Mentis may use
+  relevant historical evidence to prefer one suitable runtime/model over
+  another; evidsel). Where selection decides among places itself -- nothing
+  named, no handle continued, D3 not applied -- and more than one place
+  remains, the places comparable recorded work shows EVIDENTLY WORSE are passed
+  over before capacity paces the rest. Comparable: the same Persona, Workflow,
+  required capabilities, solution and reasoning, not exploratory, from the
+  newest 120 run starts and at most 16 of their requests (scoped reads; bounded
+  per dispatch), never the request's own attempts (D4). Counted per (runtime,
+  model) the place would send: attempts, verified (independent pass or owner
+  acceptance), rejected (owner rejection or substantive failure), corrected
+  (another attempt followed on the same request), reported cost. A place is
+  deferred only when another with at least 4 comparable attempts and 3 judged
+  leads its verified share by 0.25 with no more corrective cycles, or matches
+  it at 1.5x less reported cost per verified outcome. Absent, insufficient,
+  conflicting (better share, more corrections) or non-comparable evidence is no
+  preference; every place is never deferred; exploratory work is never steered.
+  The deferred candidate's `why` says the counts on both sides, `because` says
+  the conclusion, and `selection.evidence` holds `{basis, comparable, places,
+  deferred}`. Suitability is never written or changed by it (D1).
+  `mentis.evidence.comparable`/`prefer`, `mentis_ops::evidence::comparable`/
+  `prefer`; parity `crates/mentis-server/tests/evidence_selection.rs`.
 
 ## Files and ownership
 

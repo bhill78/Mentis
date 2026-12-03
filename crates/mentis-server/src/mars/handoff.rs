@@ -286,6 +286,7 @@ pub fn compose_with_objects(
             auth_holds: authored.auth_holds.clone(),
             capacity_policy: authored.capacity_policy.clone(),
             live: environment.live.clone(),
+            evidence: authored.evidence.clone(),
             exploratory: authored.exploratory,
             prefer: previous.placement.clone(),
             review: authored.review.then(|| selection::Review {

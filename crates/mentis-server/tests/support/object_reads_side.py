@@ -582,8 +582,16 @@ def _evidence(cv, query):
         return got[0] if got else None
 
     try:
+        try:
+            paging = _evidence.asked(limit=one("limit"), cursor=one("cursor"),
+                                     since=one("since"), until=one("until"),
+                                     requires=one("requires"))
+        except _evidence.EvidenceAsk as exc:
+            return {"status": 400, "body": json.dumps({"error": str(exc), "kind": "_BadRequest"})}
         value = _evidence.report(cv, runtime=one("runtime"), model=one("model"),
-                                expectation=one("expectation"))
+                                expectation=one("expectation"), persona=one("persona"),
+                                workflow=one("workflow"), discipline=one("discipline"),
+                                **paging)
     except Exception as exc:                              # noqa: BLE001
         return {"raises": f"{type(exc).__name__}: {exc}"}
     return {"status": 200, "body": json.dumps(value, default=str)}
@@ -700,7 +708,15 @@ def wire(brain):
                    f"expectation={evidence_exp}&runtime=codex",
                    f"expectation={evidence_exp}&model=model-alpha",
                    f"expectation={evidence_exp}&runtime=no-such",
-                   f"expectation={evidence_exp}&model=no-such")
+                   f"expectation={evidence_exp}&model=no-such",
+                   # BOUNDED PAGES AND SCOPES (evidsel): the unscoped read is a page
+                   "limit=1", "limit=2", "limit=1&cursor=999999", "cursor=0",
+                   "since=0", "since=99999999999", "until=0", "until=99999999999.5",
+                   "requires=build_ui", "requires=build_ui,,no-such",
+                   "persona=ent-000000000000", "workflow=ent-000000000000",
+                   "discipline=ent-000000000000",
+                   f"expectation={evidence_exp}&persona=ent-000000000000",
+                   "limit=0", "limit=101", "limit=x", "cursor=-1", "since=1e9", "until=1.")
 
     # -- /api/conversations/<id>/instructions ------------------------------------------------------
     # The dedicated M5 route is new; its value is Python's exact full-form piece.

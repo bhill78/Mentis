@@ -2486,8 +2486,16 @@ def _routes(st, path, query, body, method, presented=None, *, _enqueue_dispatch=
 
     if path == "/api/evidence/models" and method == "GET":
         from mentis import evidence as _evidence
+        try:
+            paging = _evidence.asked(limit=one("limit"), cursor=one("cursor"),
+                                     since=one("since"), until=one("until"),
+                                     requires=one("requires"))
+        except _evidence.EvidenceAsk as exc:
+            raise _BadRequest(str(exc)) from None
         return _evidence.report(cv, runtime=one("runtime"), model=one("model"),
-                                expectation=one("expectation"))
+                                expectation=one("expectation"), persona=one("persona"),
+                                workflow=one("workflow"), discipline=one("discipline"),
+                                **paging)
 
     if path.startswith("/api/requests/") and path.endswith("/verdict"):
         import re as _re
