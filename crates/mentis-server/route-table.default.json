@@ -22,6 +22,7 @@
     {"id": "fluid-reaction-withdraw-compat", "method": "POST", "path": "/fluid/api/reactions/{}/withdraw", "owner": "rust"},
     {"id": "response-set-open-compat", "method": "POST", "path": "/fluid/api/response-sets", "owner": "rust"},
     {"id": "response-set-ready-compat", "method": "POST", "path": "/fluid/api/response-sets/{}/ready", "owner": "rust"},
+    {"id": "response-set-send-back-compat", "method": "POST", "path": "/fluid/api/response-sets/{}/send-back", "owner": "rust"},
     {"id": "response-set-answers-compat", "method": "POST", "path": "/fluid/api/response-sets/{}/answers", "owner": "rust"},
     {"id": "response-set-own-words-compat", "method": "POST", "path": "/fluid/api/response-sets/{}/own-words", "owner": "rust"},
     {"id": "response-set-show-compat", "method": "POST", "path": "/fluid/api/response-sets/{}/show", "owner": "rust"},

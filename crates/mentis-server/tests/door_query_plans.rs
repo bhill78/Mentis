@@ -1214,6 +1214,9 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_server::fluid_commands::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
+    for sql in mentis_server::RESPONSE_WRITE_STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
     // The owner's Conversation commands: one Conversation's state, provisional-name and work acts.
     for sql in mentis_server::conversation_commands::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();

@@ -219,7 +219,7 @@ fn truthy(value: &Json) -> bool {
 }
 
 /// `type(x).__name__` of a JSON value as `json.loads` gives it.
-fn py_type(value: &Json) -> &'static str {
+pub(crate) fn py_type(value: &Json) -> &'static str {
     match value {
         Json::Null => "NoneType",
         Json::Bool(_) => "bool",

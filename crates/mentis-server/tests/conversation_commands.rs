@@ -131,6 +131,7 @@ fn decide(writer: &Writer, root: &Path, step: &Value) -> Decision {
             None,
             None,
             None,
+            None,
         )
     } else {
         let topic_in = path
