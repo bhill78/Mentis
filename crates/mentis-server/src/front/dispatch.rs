@@ -1101,6 +1101,7 @@ async fn run_once(
             open_timeout: OPEN_TIMEOUT,
             cleanup_timeout: CLEANUP_TIMEOUT,
             resumed_from: resumed_from.as_deref(),
+            live: control.live(),
         },
         asked,
         &said,

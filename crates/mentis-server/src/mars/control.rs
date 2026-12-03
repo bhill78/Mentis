@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::Cancellation;
+use super::capacity_policy::{Live, Policy};
 
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(0);
 
@@ -19,6 +20,16 @@ struct Entry {
     generation: u64,
     expectation: String,
     cancellation: Cancellation,
+    /// What the owner's capacity policy counts of it, where the dispatcher said.
+    live: Option<Live>,
+}
+
+/// What a run registered with [`Control::register_charged`] counts against the owner's capacity
+/// policy, and the policy it is judged by.
+#[derive(Clone, Debug)]
+pub struct Charge {
+    pub live: Live,
+    pub policy: Option<Policy>,
 }
 
 #[derive(Clone, Default)]
@@ -61,6 +72,19 @@ impl Control {
         expectation: impl Into<String>,
         cancellation: Cancellation,
     ) -> Result<Controlled, String> {
+        self.register_charged(run, expectation, cancellation, None)
+    }
+
+    /// [`Control::register`], counting the run against the owner's capacity policy. The cap is
+    /// judged under the same lock that registers, so two dispatches selected at once cannot both
+    /// take the last place under a cap: the later is refused before it starts.
+    pub fn register_charged(
+        &self,
+        run: impl Into<String>,
+        expectation: impl Into<String>,
+        cancellation: Cancellation,
+        charge: Option<Charge>,
+    ) -> Result<Controlled, String> {
         let run = run.into();
         let expectation = expectation.into();
         if run.is_empty() || expectation.is_empty() {
@@ -74,12 +98,24 @@ impl Control {
         if state.contains_key(&run) {
             return Err(format!("native run {run} is already controlled"));
         }
+        if let Some(Charge {
+            live,
+            policy: Some(policy),
+        }) = charge.as_ref()
+        {
+            let running: Vec<Live> = state.values().filter_map(|entry| entry.live.clone()).collect();
+            let names: Vec<&str> = live.names.iter().map(String::as_str).collect();
+            if let Some(why) = policy.judge(&running, &live.runtime, &names, None) {
+                return Err(format!("not started: {why}"));
+            }
+        }
         state.insert(
             run.clone(),
             Entry {
                 generation,
                 expectation,
                 cancellation,
+                live: charge.map(|charge| charge.live),
             },
         );
         Ok(Controlled {
@@ -141,6 +177,16 @@ impl Control {
         } else {
             None
         }
+    }
+
+    /// The runs this process holds live, as the capacity policy counts them.
+    pub fn live(&self) -> Vec<Live> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .filter_map(|entry| entry.live.clone())
+            .collect()
     }
 
     pub fn active(&self) -> Vec<(String, String)> {
@@ -216,5 +262,48 @@ mod tests {
         assert_eq!(control.active(), [("run-b".into(), "work-b".into())]);
         drop(guard_b);
         assert!(control.active().is_empty());
+    }
+
+    fn charge(model: &str, policy: &Policy) -> Option<Charge> {
+        Some(Charge {
+            live: Live {
+                runtime: "claude".into(),
+                names: vec![model.into()],
+            },
+            policy: Some(policy.clone()),
+        })
+    }
+
+    #[test]
+    fn registration_holds_the_cap_atomically_and_a_finished_run_frees_its_place() {
+        let policy = Policy::parse(&serde_json::json!({
+            "weights": {"claude/opus": 2},
+            "concurrency": {"runtimes": {"claude": 3}}
+        }))
+        .unwrap();
+        let control = Control::default();
+        let first = control
+            .register_charged("run-1", "work-1", Cancellation::default(), charge("opus", &policy))
+            .unwrap();
+        let second = control
+            .register_charged("run-2", "work-2", Cancellation::default(), charge("sonnet", &policy))
+            .unwrap();
+        assert_eq!(control.live().len(), 2);
+        let refused = control
+            .register_charged("run-3", "work-3", Cancellation::default(), charge("sonnet", &policy))
+            .err()
+            .unwrap();
+        assert!(refused.starts_with("not started: "), "{refused}");
+        assert!(refused.contains("weigh at most 3"), "{refused}");
+        // A run registered with no charge is not counted and is never refused by the policy.
+        let plain = control.register("run-4", "work-4", Cancellation::default()).unwrap();
+        assert_eq!(control.live().len(), 2);
+        drop(first);
+        let third = control
+            .register_charged("run-3", "work-3", Cancellation::default(), charge("sonnet", &policy))
+            .unwrap();
+        assert_eq!(control.live().len(), 2);
+        drop((second, third, plain));
+        assert!(control.live().is_empty());
     }
 }
