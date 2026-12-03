@@ -260,6 +260,7 @@ pub(super) async fn answer_control(
     .await;
     match result {
         Ok(Ok(value)) => answers::send_json(200, &value.to_string(), false, true),
+        Ok(Err(error)) if error.ends_with(" is not a recorded run") => bad_request(400, &error),
         Ok(Err(error)) => refuse(400, &error),
         Err(error) => {
             say(&format!("native stop task panicked: {error}"));
@@ -792,6 +793,44 @@ pub(super) fn hand_off_asked(
     );
 }
 
+/// The requests this process is dispatching now: handed on and not yet finished
+/// (`fluid.commands.dispatching_now`, what Trash's check reads as R6). One entry per hand-off.
+static DISPATCHING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// One hand-off held in [`DISPATCHING`] until it is dropped.
+struct Handed(String);
+
+impl Handed {
+    fn on(expectation: &str) -> Handed {
+        DISPATCHING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(expectation.to_owned());
+        Handed(expectation.to_owned())
+    }
+}
+
+impl Drop for Handed {
+    fn drop(&mut self) {
+        let mut held = DISPATCHING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(at) = held.iter().position(|e| *e == self.0) {
+            held.swap_remove(at);
+        }
+    }
+}
+
+/// The requests this process is dispatching now.
+pub(crate) fn dispatching_now() -> std::collections::HashSet<String> {
+    DISPATCHING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .cloned()
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn(
     writer: mentis_record::write::Writer,
@@ -803,6 +842,7 @@ fn spawn(
     logged: String,
 ) {
     let triggered_at = epoch();
+    let handed = Handed::on(&expectation);
     tokio::spawn(async move {
         let result = perform(
             writer,
@@ -814,6 +854,7 @@ fn spawn(
             triggered_at,
         )
         .await;
+        drop(handed);
         if let Err(error) = result {
             say(&format!("native dispatch {logged} refused: {error}"));
         }
@@ -1298,4 +1339,12 @@ fn brain_key(
 
 fn refuse(status: u16, error: &str) -> Written {
     answers::send_json(status, &json!({"error": error}).to_string(), false, true)
+}
+
+fn bad_request(status: u16, error: &str) -> Written {
+    let body = mentis_record::pyjson::dict([
+        ("error", mentis_record::pyjson::Py::str(error)),
+        ("kind", mentis_record::pyjson::Py::str("_BadRequest")),
+    ]);
+    answers::send_json(status, &body.dumps(), false, true)
 }
