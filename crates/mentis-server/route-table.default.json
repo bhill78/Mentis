@@ -75,6 +75,7 @@
     {"id": "governance-subjects", "method": "GET", "path": "/api/governance/subjects", "owner": "rust"},
     {"id": "entry-write-compat", "method": "POST", "path": "/api/entries", "owner": "rust"},
     {"id": "entry-delete-compat", "method": "POST", "path": "/api/entries/{}/delete", "owner": "rust"},
+    {"id": "entry-dispute-compat", "method": "POST", "path": "/api/entries/{}/dispute", "owner": "rust"},
     {"id": "entry-derive-from-compat", "method": "POST", "path": "/api/entries/{}/derive-from", "owner": "rust"},
     {"id": "entry-draw-on-compat", "method": "POST", "path": "/api/entries/{}/draw-on", "owner": "rust"},
     {"id": "entry-place-compat", "method": "POST", "path": "/api/entries/{}/place", "owner": "rust"},

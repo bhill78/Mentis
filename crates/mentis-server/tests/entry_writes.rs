@@ -179,6 +179,20 @@ fn steps(ids: &Value) -> Vec<Value> {
             "ids":["ent-7e9edit000001","ent-7e9edit000002","opr-7e9edit000003"]
         }),
         json!({
+            "path":format!("/api/entries/{first}/dispute"),
+            "body":{"attributed_to":owner,"because":"  the measurements disagree  ",
+                    "evidence":[note,note]},
+            "at":T0+19.25,
+            "ids":["ent-7e9dispute001","ent-7e9dispute002",
+                   "ent-7e9dispute003","opr-7e9dispute004"]
+        }),
+        json!({
+            "path":format!("/api/entries/{first}/dispute"),
+            "body":{"attributed_to":owner,"from":note,"because":""},
+            "at":T0+19.5,
+            "ids":["ent-7e9dispute005","opr-7e9dispute006"]
+        }),
+        json!({
             "path":format!("/api/entries/{first}/delete"),
             "body":{"attributed_to":owner,"because":"withdrawn after review"},
             "at":T0+20.0,
@@ -195,7 +209,7 @@ fn steps(ids: &Value) -> Vec<Value> {
 }
 
 #[test]
-fn candidate_creation_relations_turn_edit_and_deletion_are_byte_and_row_equal_to_python() {
+fn candidate_creation_relations_dispute_turn_edit_and_deletion_are_byte_and_row_equal_to_python() {
     let dir =
         Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("entry-writes-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -255,7 +269,12 @@ fn candidate_creation_relations_turn_edit_and_deletion_are_byte_and_row_equal_to
         rust.keys().collect::<Vec<_>>()
     );
     for (table, expected) in python {
-        assert_eq!(rust[&table], expected, "{table}");
+        let actual = &rust[&table];
+        if actual != &expected {
+            let only_rust = actual.iter().filter(|row| !expected.contains(row)).collect::<Vec<_>>();
+            let only_python = expected.iter().filter(|row| !actual.contains(row)).collect::<Vec<_>>();
+            panic!("{table}\nonly Rust: {only_rust:#?}\nonly Python: {only_python:#?}");
+        }
     }
 }
 

@@ -125,6 +125,8 @@ pub const ROUTES: &[Route] = &[
     governance::ENTRY_WRITE_COMPAT,
     governance::ENTRY_DELETE,
     governance::ENTRY_DELETE_COMPAT,
+    governance::ENTRY_DISPUTE,
+    governance::ENTRY_DISPUTE_COMPAT,
     governance::LADDER_ITEM,
     governance::LADDER_ITEMS,
     governance::LADDER_ADOPTED,

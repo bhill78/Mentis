@@ -220,6 +220,21 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
     assert_eq!(status, 200, "{supported}");
     assert_eq!(supported["supports"], candidate_id, "{supported}");
     assert_eq!(supported["sets_aside"], Value::Null, "{supported}");
+    let dispute = json!({"attributed_to": owner,
+                         "because": "the measurements do not support this rule",
+                         "evidence": [lesson_id]});
+    let (status, disputed) = post(
+        &format!("/api/entries/{candidate_id}/dispute"),
+        Some(&dispute),
+    ).await;
+    assert_eq!(status, 200, "{disputed}");
+    let dispute_id = disputed["disputed"].as_str().unwrap().to_owned();
+    assert_eq!(disputed["entry"], candidate_id, "{disputed}");
+    assert!(disputed["standing"]["incoming"]["disputes"]
+        .as_array().unwrap().iter().any(|id| id == &dispute_id), "{disputed}");
+    let (status, disputes) = get(&format!("/api/governance/disputes?entry={candidate_id}")).await;
+    assert_eq!(status, 200, "{disputes}");
+    assert!(disputes.to_string().contains(&dispute_id), "{disputes}");
     let placement = json!({"attributed_to": owner, "where": owner,
                            "delivery": "conditional", "when": "when this owner works",
                            "because": "applies to the owner"});

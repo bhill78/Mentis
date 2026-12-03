@@ -73,6 +73,7 @@
     {"id": "governance-subjects", "method": "GET", "path": "/api/governance/subjects", "owner": "rust"},
     {"id": "entry-write", "method": "POST", "path": "/api/entries", "owner": "rust", "python_handler": false},
     {"id": "entry-delete", "method": "POST", "path": "/api/entries/{}/delete", "owner": "rust", "python_handler": false},
+    {"id": "entry-dispute", "method": "POST", "path": "/api/entries/{}/dispute", "owner": "rust", "python_handler": false},
     {"id": "entry-derive-from", "method": "POST", "path": "/api/entries/{}/derive-from", "owner": "rust", "python_handler": false},
     {"id": "entry-draw-on", "method": "POST", "path": "/api/entries/{}/draw-on", "owner": "rust", "python_handler": false},
     {"id": "entry-place", "method": "POST", "path": "/api/entries/{}/place", "owner": "rust", "python_handler": false},

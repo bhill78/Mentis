@@ -211,12 +211,12 @@ pub(crate) fn check_basis_reference(
     }))
 }
 
-fn is_relation(rec: &mut Rec<'_, '_>, name: &str) -> R<bool> {
+pub(crate) fn is_relation(rec: &mut Rec<'_, '_>, name: &str) -> R<bool> {
     Ok(definition(rec, name)?.is_some_and(|(_, body)| body.get("relation").is_some()))
 }
 
 /// `Corpus.stands`, read after the challenge is appended in the same transaction.
-fn standing(rec: &mut Rec<'_, '_>, entry: &str) -> R<Py> {
+pub(crate) fn standing(rec: &mut Rec<'_, '_>, entry: &str) -> R<Py> {
     let id = Id(entry.to_owned());
     let mut scope = InTxn { tx: &mut rec.tx, n: 0 };
     let got = rules::standing_many(&mut scope, std::slice::from_ref(&id), None)
@@ -246,8 +246,16 @@ fn stands(rec: &mut Rec<'_, '_>, entry: &str) -> R<bool> {
 
 /// `create_and_establish(kind="note", origin="human")`, used by ladder objections. A Brain
 /// whose establishing substrate relation has another name remains Python's compatibility case.
-fn established_note(rec: &mut Rec<'_, '_>, world: &mut World<'_>, text: &str,
+pub(crate) fn established_note(rec: &mut Rec<'_, '_>, world: &mut World<'_>, text: &str,
                     actor: &str, written_by: &Option<String>) -> R<String> {
+    established_note_at(rec, world.now, world.new_id, text, actor, written_by)
+}
+
+/// The shared owner/worker substrate for an established objection note.
+pub(crate) fn established_note_at(
+    rec: &mut Rec<'_, '_>, now: f64, new_id: &mut dyn FnMut(&str) -> String,
+    text: &str, actor: &str, written_by: &Option<String>,
+) -> R<String> {
     let Some((note_version, _)) = definition(rec, "note")? else {
         return fwd("a Brain without the note Kind");
     };
@@ -258,15 +266,15 @@ fn established_note(rec: &mut Rec<'_, '_>, world: &mut World<'_>, text: &str,
             || role.get("substrate_role").and_then(Py::as_str) != Some(ESTABLISHES) {
         return fwd("a Brain whose establishing relation is Python's");
     }
-    let note = (world.new_id)("ent");
+    let note = new_id("ent");
     rec.tx.append_entry(&EntryRecord {
         id: note.clone(), family: "entry".into(), def_name: Some("note".into()),
         def_version: Some(note_version), body: pyjson::dict([("text", Py::str(text))]),
-        attributed_to: actor.into(), written_by: written_by.clone(), recorded_at: world.now,
+        attributed_to: actor.into(), written_by: written_by.clone(), recorded_at: now,
         origin: Some("human".into()), link_from: None, link_to: None, link_relation: None,
         link_relation_version: None,
     })?;
-    ladder_link(rec, world, &note, &note, ESTABLISHES,
+    crate::contribute::ladder_link_at(rec, now, new_id, &note, &note, ESTABLISHES,
         pyjson::dict([("reason", Py::str("created directly"))]), actor, written_by)?;
     Ok(note)
 }

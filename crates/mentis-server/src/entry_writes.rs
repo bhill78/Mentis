@@ -45,6 +45,13 @@ pub enum Asked {
         attributed_to: Py,
         because: Option<Py>,
     },
+    Dispute {
+        entry: String,
+        attributed_to: Py,
+        objection: Option<Py>,
+        evidence: Option<Py>,
+        because: Option<Py>,
+    },
     DeriveFrom {
         entry: String,
         attributed_to: Py,
@@ -110,6 +117,19 @@ pub fn asked(path: &str, body: &Py) -> Option<Asked> {
         return Some(Asked::Delete {
             entry: entry.to_owned(),
             attributed_to: body.get("attributed_to").cloned().unwrap_or(Py::None),
+            because: body.get("because").cloned(),
+        });
+    }
+    if let Some(entry) = path
+        .strip_prefix("/api/entries/")
+        .and_then(|rest| rest.strip_suffix("/dispute"))
+        .filter(|entry| !entry.is_empty() && !entry.contains('/'))
+    {
+        return Some(Asked::Dispute {
+            entry: entry.to_owned(),
+            attributed_to: body.get("attributed_to").cloned().unwrap_or(Py::None),
+            objection: body.get("from").cloned(),
+            evidence: body.get("evidence").cloned(),
             because: body.get("because").cloned(),
         });
     }
@@ -642,6 +662,90 @@ fn delete_job(
         Ok(answer) => Ok(Ok(Decision::Answered(answer))),
         Err(refusal) => Ok(Err(Decision::Answered(refusal))),
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispute_job(
+    tx: &mut Txn<'_>, root: &std::path::Path, entry: &str,
+    attributed_to: &Py, objection: Option<&Py>, evidence: Option<&Py>,
+    because: Option<&Py>, now: f64, new_id: &mut dyn FnMut(&str) -> String,
+) -> R<Result<Decision, Decision>> {
+    let rec = &mut Rec::new(tx, root);
+    if crate::versions::entry_row(rec, entry)?.is_none() {
+        return Ok(Err(Decision::Answered(dict([
+            ("error", Py::str("the record holds no such entry")), ("entry", Py::str(entry)),
+        ]))));
+    }
+    let by = match attributed(rec, attributed_to)? {
+        Ok(by) => by, Err(refusal) => return Ok(Err(Decision::Answered(refusal))),
+    };
+    if let Some(mut refusal) = crate::versions::inert_refusal(rec, &[Some(entry)])? {
+        refusal.set("act", Py::str("dispute"));
+        return Ok(Err(Decision::Answered(refusal)));
+    }
+    let said = because.and_then(Py::as_str).unwrap_or("").trim_matches(is_py_space);
+    let held_objection = match objection.and_then(Py::as_str) {
+        Some(id) if crate::versions::entry_row(rec, id)?.is_some() => Some(id),
+        _ => None,
+    };
+    if said.is_empty() && held_objection.is_none() {
+        return Ok(Err(Decision::Answered(dict([
+            ("error", Py::str("a dispute says why: a challenge carries its evidence, and an empty challenge records that somebody objected while losing what they said")),
+            ("entry", Py::str(entry)), ("needs", Py::str("because")),
+        ]))));
+    }
+    let evidence = match evidence {
+        None | Some(Py::None) => Vec::new(),
+        Some(Py::List(items)) if items.iter().all(|item| item.as_str().is_some()) =>
+            items.iter().filter_map(Py::as_str).collect::<Vec<_>>(),
+        _ => return Ok(Err(Decision::Answered(dict([
+            ("error", Py::str("evidence must be a list of held references")),
+            ("entry", Py::str(entry)),
+        ])))),
+    };
+    let mut missing = Vec::new();
+    for id in &evidence {
+        if crate::versions::entry_row(rec, id)?.is_none() { missing.push(Py::str(*id)); }
+    }
+    if !missing.is_empty() {
+        return Ok(Err(Decision::Answered(dict([
+            ("error", Py::str("the record holds no such evidence")),
+            ("entry", Py::str(entry)), ("evidence", Py::List(missing)),
+        ]))));
+    }
+    if !crate::ladder_writes::is_relation(rec, "disputes")? {
+        return fwd("a Brain whose ladder vocabulary Python diagnoses");
+    }
+    // Python's owner dispute branch deliberately does not call `_observed_writer`:
+    // the objection, establishment and dispute carry no `written_by` value.
+    let written_by = None;
+    let objection = match held_objection {
+        Some(id) => id.to_owned(),
+        None => crate::ladder_writes::established_note_at(
+            rec, now, new_id, said, &by, &written_by,
+        )?,
+    };
+    let mut cited = Vec::<String>::new();
+    for reference in evidence {
+        if !cited.iter().any(|seen| seen == reference) { cited.push(reference.to_owned()); }
+    }
+    let mut link_body = dict([("reason", Py::str(if said.is_empty() { "disputed" } else { said }))]);
+    if !cited.is_empty() { link_body.set("evidence", Py::List(cited.iter().map(Py::str).collect())); }
+    let disputed = ladder_link_at(rec, now, new_id, &objection, entry, "disputes",
+        link_body, &by, &written_by)?;
+    let mut world = crate::agent_post::World { root, now, new_id, offers: None };
+    let act = crate::versions::append_act(rec, &mut world, &by, "material-disputed",
+        None, None, (!said.is_empty()).then_some(said), None, vec![Py::str(entry)], Some(dict([
+            ("link", Py::str(&disputed)), ("objection", Py::str(&objection)),
+        ])))?;
+    rec.forget();
+    Ok(Ok(Decision::Answered(dict([
+        ("entry", Py::str(entry)), ("disputed", Py::Str(disputed)),
+        ("objection", Py::Str(objection)), ("act", Py::Str(act)),
+        ("standing", crate::ladder_writes::standing(rec, entry)?),
+        ("revokes", Py::str("nothing. The material is where it was and says what it said.")),
+        ("answers", Py::List(Vec::new())), ("answers_a_request", Py::Bool(false)),
+    ]))))
 }
 
 const BASIS_REACH: &str = "WITH RECURSIVE reach(id) AS (\
@@ -1361,6 +1465,10 @@ pub fn run(
                 because.as_ref(),
                 now,
                 &mut *new_id,
+            ),
+            Asked::Dispute { entry, attributed_to, objection, evidence, because } => dispute_job(
+                tx, &root, entry, attributed_to, objection.as_ref(), evidence.as_ref(),
+                because.as_ref(), now, &mut *new_id,
             ),
             Asked::DeriveFrom {
                 entry,
