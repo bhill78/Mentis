@@ -8,9 +8,11 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use mentis_ops::space::{Space, SpaceArgs};
 use mentis_ops::window::Window;
+use mentis_ops::{ReadClass, ReadRequest};
 use mentis_record::{Brain, BrainOpener, RecordReader};
 use mentis_server::front::snapshot::Snapshots;
 use mentis_server::front::{self, Config};
@@ -70,6 +72,26 @@ fn ask_route(name: &str, ctx: &Context, path: &str, query: &str) -> Reply {
             query: query.to_owned(),
             headers: Vec::new(),
         },
+    )
+}
+
+fn direct_space(ctx: &Context) -> String {
+    format!(
+        "{:?}",
+        mentis_ops::run(
+            &Space,
+            &*ctx.record,
+            ReadClass::Foreground,
+            &ReadRequest {
+                args: SpaceArgs {
+                    material: false,
+                    cap: 6000,
+                },
+                cursor: None,
+                limit: None,
+                deadline: Instant::now() + Duration::from_secs(20),
+            },
+        )
     )
 }
 
@@ -211,7 +233,10 @@ fn space_and_said_match_python_byte_for_byte() {
                     "erased content leaked in {path}?{query}"
                 );
             }
-            other => panic!("{path}?{query}: unexpected {other:?}"),
+            other => panic!(
+                "{path}?{query}: unexpected {other:?}; default direct op: {}",
+                direct_space(&ctx)
+            ),
         }
     }
 }
