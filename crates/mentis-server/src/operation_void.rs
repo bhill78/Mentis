@@ -38,31 +38,30 @@ struct Prior {
 fn prior(rec: &mut Rec<'_, '_>, actor: &str, op: &str) -> R<Option<Prior>> {
     let mut found = None;
     let mut unreadable = false;
-    rec.tx
-        .query(
-            crate::agent_post::PRIOR_KEY,
-            &[Param::Text(actor), Param::Text(op)],
-            &mut |row| {
-                let at = match row.value(1)? {
-                    Value::Real(value) => Py::Float(value),
-                    Value::Integer(value) => Py::Float(value as f64),
-                    _ => {
-                        unreadable = true;
-                        return Ok(Flow::Continue);
-                    }
-                };
-                match text_col(row, 2)?.and_then(|raw| pyjson::loads(&raw)) {
-                    Some(detail) => {
-                        found = Some(Prior { at, detail });
-                        Ok(Flow::Stop)
-                    }
-                    None => {
-                        unreadable = true;
-                        Ok(Flow::Continue)
-                    }
+    rec.tx.query(
+        crate::agent_post::PRIOR_KEY,
+        &[Param::Text(actor), Param::Text(op)],
+        &mut |row| {
+            let at = match row.value(1)? {
+                Value::Real(value) => Py::Float(value),
+                Value::Integer(value) => Py::Float(value as f64),
+                _ => {
+                    unreadable = true;
+                    return Ok(Flow::Continue);
                 }
-            },
-        )?;
+            };
+            match text_col(row, 2)?.and_then(|raw| pyjson::loads(&raw)) {
+                Some(detail) => {
+                    found = Some(Prior { at, detail });
+                    Ok(Flow::Stop)
+                }
+                None => {
+                    unreadable = true;
+                    Ok(Flow::Continue)
+                }
+            }
+        },
+    )?;
     if found.is_none() && unreadable {
         return fwd("an operation key's record this can't read");
     }

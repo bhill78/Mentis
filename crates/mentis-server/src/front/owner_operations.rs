@@ -1,7 +1,7 @@
 //! Streaming owner API writes that are neither posts nor governance.
 
-use std::time::{SystemTime, UNIX_EPOCH};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use mentis_record::pyjson::{Py, dict};
 use mentis_record::write::WriteError;
@@ -31,19 +31,17 @@ pub async fn post(
     client_closes: bool,
 ) -> Ended {
     let path = target.split('?').next().unwrap_or(target);
-    let timer = path
-        .strip_prefix("/api/timers/")
-        .and_then(|rest| {
-            let mut bits = rest.split('/');
-            match (bits.next(), bits.next(), bits.next(), bits.next()) {
-                (Some(post), Some(block), Some("marks"), None)
-                    if !post.is_empty() && !block.is_empty() =>
-                {
-                    Some((post.to_owned(), block.to_owned()))
-                }
-                _ => None,
+    let timer = path.strip_prefix("/api/timers/").and_then(|rest| {
+        let mut bits = rest.split('/');
+        match (bits.next(), bits.next(), bits.next(), bits.next()) {
+            (Some(post), Some(block), Some("marks"), None)
+                if !post.is_empty() && !block.is_empty() =>
+            {
+                Some((post.to_owned(), block.to_owned()))
             }
-        });
+            _ => None,
+        }
+    });
     if (path != "/api/operations/void" && timer.is_none())
         || head.get("Expect").is_some()
         || head.has_value("Transfer-Encoding")

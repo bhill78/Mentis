@@ -47,7 +47,10 @@ fn whole(body: &Json, key: &str, default: i64) -> Result<i64, Decision> {
     if let Some(value) = value.as_str().and_then(|value| value.parse::<i64>().ok()) {
         return Ok(value);
     }
-    Err(bad(format!("{key} is a whole number, not {}", py(Some(value)).dumps())))
+    Err(bad(format!(
+        "{key} is a whole number, not {}",
+        py(Some(value)).dumps()
+    )))
 }
 
 fn ids(body: &Json) -> Result<Vec<String>, Decision> {
@@ -153,10 +156,7 @@ fn decide(
         ("action", action.clone()),
         ("at", py(body.get("at"))),
         ("run", py(body.get("run"))),
-        (
-            "replaces",
-            Py::List(replaces.iter().map(Py::str).collect()),
-        ),
+        ("replaces", Py::List(replaces.iter().map(Py::str).collect())),
         ("reason", py(body.get("reason"))),
         ("direction", Py::None),
         ("execution", Py::None),
@@ -196,9 +196,7 @@ fn decide(
         ));
     }
     let path = world.window.bundle_text();
-    let answer = crate::fills::owner_mark(
-        rec, &args, world, post, block, &part, &action, &path,
-    )?;
+    let answer = crate::fills::owner_mark(rec, &args, world, post, block, &part, &action, &path)?;
     if answer.status != 200 {
         let mut answer = answer;
         answer.status = 200;
@@ -212,9 +210,7 @@ fn decide(
     {
         record_keyed_outcome(rec, world, &by, op, &request, &base)?;
     }
-    let state = crate::fills::owner_timer_state(
-        rec, world, post, block, &by, &part, &zone, &path,
-    )?;
+    let state = crate::fills::owner_timer_state(rec, world, post, block, &by, &part, &zone, &path)?;
     let mut result = base;
     result.set("you", Py::str(&by));
     result.set("state", state);

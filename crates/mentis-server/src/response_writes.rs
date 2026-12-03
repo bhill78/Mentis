@@ -387,12 +387,10 @@ fn ready(
     (|| -> R<Decision> {
         take!(fill::inert(&mut scope(rec), &root));
         if set.mode() == Some("each") && set.holder() != Some(by) {
-            return Ok(refused_dict(dict([
-                (
-                    "error",
-                    Py::str("this response set is its holder's own; only they mark it ready"),
-                ),
-            ])));
+            return Ok(refused_dict(dict([(
+                "error",
+                Py::str("this response set is its holder's own; only they mark it ready"),
+            )])));
         }
         let answers = take!(fill::members(&mut scope(rec), sid, fill::ANSWER));
         let answer_refs: Vec<_> = answers.iter().collect();

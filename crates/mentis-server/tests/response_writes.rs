@@ -302,11 +302,13 @@ async fn a_fresh_no_python_brain_can_fill_and_finish_an_agents_form() {
         .arg("import sys\nfrom mentis.api import create_corpus\ncreate_corpus(sys.argv[1]).close()")
         .arg(&brain_root);
     ran(create);
-    let seed: Value =
-        serde_json::from_str(&side(&["seed", brain_root.to_str().unwrap()])).unwrap();
+    let seed: Value = serde_json::from_str(&side(&["seed", brain_root.to_str().unwrap()])).unwrap();
     let main = seed["main"].as_str().unwrap();
     let paths = vec![
-        format!("/fluid/api/response-sets?post={}", seed["post"].as_str().unwrap()),
+        format!(
+            "/fluid/api/response-sets?post={}",
+            seed["post"].as_str().unwrap()
+        ),
         format!("/fluid/api/response-sets/{main}"),
     ];
     let paths_file = dir.join("read-paths.json");

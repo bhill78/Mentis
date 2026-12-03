@@ -110,11 +110,7 @@ fn response_set(context: &Context, ask: &Ask) -> Reply {
         Ok(scope) => scope,
         Err(error) => return failed(error.into()),
     };
-    match fill::state(
-        scope.as_mut(),
-        checker(context, &bundle, &bundle_path),
-        sid,
-    ) {
+    match fill::state(scope.as_mut(), checker(context, &bundle, &bundle_path), sid) {
         Ok(mut state) => {
             state.set("cursor", change_cursor(scope.position()));
             answer(&state)
@@ -235,7 +231,9 @@ fn operations(context: &Context, ask: &Ask) -> Reply {
                     return Ok(Flow::Stop);
                 }
             };
-            got = text(row, 2)?.and_then(|raw| pyjson::loads(&raw)).map(|detail| (at, detail));
+            got = text(row, 2)?
+                .and_then(|raw| pyjson::loads(&raw))
+                .map(|detail| (at, detail));
             unreadable = got.is_none();
             Ok(Flow::Stop)
         },
@@ -260,10 +258,7 @@ fn operations(context: &Context, ask: &Ask) -> Reply {
     if let Some((at, detail)) = got.filter(|_| !voided) {
         out.set(
             "result",
-            detail
-                .get("result")
-                .cloned()
-                .unwrap_or_else(|| dict([])),
+            detail.get("result").cloned().unwrap_or_else(|| dict([])),
         );
         out.set("at", at);
     }

@@ -25,8 +25,7 @@ fn fixtures() -> PathBuf {
     PathBuf::from(std::env::var_os("MENTIS_R1_FIXTURES").expect("fixtures"))
 }
 fn python() -> Command {
-    let mut command =
-        Command::new(std::env::var_os("MENTIS_PARITY_PYTHON").expect("oracle"));
+    let mut command = Command::new(std::env::var_os("MENTIS_PARITY_PYTHON").expect("oracle"));
     command
         .current_dir(root())
         .env("PYTHONPATH", root())
@@ -175,8 +174,8 @@ async fn get(address: SocketAddr, path: &str, brain: &str) -> (u16, Value) {
 
 #[test]
 fn owner_timer_marks_match_python() {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("timer-writes-{}", std::process::id()));
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("timer-writes-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let base = dir.join("base");
@@ -284,8 +283,7 @@ async fn a_fresh_no_python_brain_can_mark_its_owners_timer() {
         .arg("import sys\nfrom mentis.api import create_corpus\ncreate_corpus(sys.argv[1]).close()")
         .arg(&brain_root);
     ran(create);
-    let seed: Value =
-        serde_json::from_str(&side(&["seed", brain_root.to_str().unwrap()])).unwrap();
+    let seed: Value = serde_json::from_str(&side(&["seed", brain_root.to_str().unwrap()])).unwrap();
     let (address, brain) = front(&brain_root).await;
     let path = format!("/api/timers/{}/focus/marks", seed["post"].as_str().unwrap());
     let (status, started) = post(
