@@ -1593,7 +1593,7 @@ pub fn page(
     let take = i64::from(n) + 1;
     let mut found = query_acts(scope, SQL_PAGE_STARTS, &[Param::Integer(below), Param::Integer(take)])?;
     found.extend(query_acts(scope, SQL_PAGE_FAILURES, &[Param::Integer(below), Param::Integer(take)])?);
-    found.sort_by(|a, b| b.seq.cmp(&a.seq));
+    found.sort_by_key(|a| std::cmp::Reverse(a.seq));
     let mut more = found.len() > n as usize;
     found.truncate(n as usize);
     let mut read = Vec::new();

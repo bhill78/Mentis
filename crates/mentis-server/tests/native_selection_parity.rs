@@ -494,6 +494,7 @@ fn native(scenario: &Value) -> Vec<Value> {
                 requirements: ask.get("requirements"),
                 exploratory: false,
                 standing: statements,
+                evidence: None,
             };
             if let Some(judged) = text(ask, "judge") {
                 return match chooser::usable(&places, &judged, &asked, NOW) {
