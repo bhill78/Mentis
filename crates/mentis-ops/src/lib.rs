@@ -48,6 +48,7 @@ pub mod python;
 pub mod resolve;
 pub mod response_sets;
 pub mod set_changes;
+pub mod space;
 pub mod stored;
 pub mod timers;
 pub mod topics;

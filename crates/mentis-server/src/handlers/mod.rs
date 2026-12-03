@@ -24,6 +24,7 @@ mod pulse;
 mod query;
 mod r41;
 mod source;
+mod space;
 mod static_files;
 mod topics;
 mod views;
@@ -149,6 +150,8 @@ pub const ROUTES: &[Route] = &[
     governance::SUMMARY,
     governance::SUMMARY_COMPAT,
     brain::ROUTE,
+    space::SPACE,
+    space::SAID,
 ];
 
 /// Routes whose work ends if the client leaves. A short read just finishes, and goes unread.
