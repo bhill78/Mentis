@@ -46,6 +46,7 @@ pub struct ConversationOwedArgs {
 pub struct ConversationOwed;
 
 impl ReadOp for ConversationOwed {
+    const READS_ERASED: bool = true;
     type Args = ConversationOwedArgs;
     type Row = ViewRow;
     const NAME: &'static str = "conversation-owed";
@@ -330,6 +331,7 @@ pub struct ConversationResponsesArgs {
 pub struct ConversationResponses;
 
 impl ReadOp for ConversationResponses {
+    const READS_ERASED: bool = true;
     type Args = ConversationResponsesArgs;
     type Row = ViewRow;
     const NAME: &'static str = "conversation-responses";
@@ -449,6 +451,7 @@ pub struct ConversationLinked<'w> {
 }
 
 impl ReadOp for ConversationLinked<'_> {
+    const READS_ERASED: bool = true;
     type Args = ConversationLinkedArgs;
     type Row = ViewRow;
     const NAME: &'static str = "conversation-linked";
@@ -1133,6 +1136,7 @@ impl ReadOp for ConversationGoverns {
 }
 
 impl ReadOp for ConversationInstructions {
+    const READS_ERASED: bool = true;
     type Args = String;
     type Row = ViewRow;
     const NAME: &'static str = "conversation-instructions";

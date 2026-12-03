@@ -1,9 +1,10 @@
 """Python's side of `tests/conversation_erasure.rs`: permanent deletion (`conversation.erasure`).
 
-    python erasure_side.py seed <brain dir>
+    python erasure_side.py seed <brain dir> [entangled]
     python erasure_side.py read <brain dir> <fluid path after /fluid/api/>
     python erasure_side.py command <brain dir> <delete|cleanup> <cid> <body json> <first id hex> <at>
     python erasure_side.py trash <brain dir> <cid> <by>
+    python erasure_side.py delete <brain dir> <cid> <by>
     python erasure_side.py rows <brain dir>
 
 `read` answers as `fluid.handle_get` does for these paths: (status, json.dumps(body)). `command`
@@ -48,7 +49,7 @@ def _world(root):
     return corpus, surface.cv
 
 
-def seed(root):
+def seed(root, entangled=None):
     corpus, cv = _world(root)
     me = cv.create_participant("@brian", about="the owner")
     vera = cv.create_participant("@Vera", about="an agent")
@@ -101,6 +102,11 @@ def seed(root):
         "behavioural_sources": [], "operation_ok": True})
     cv.record_act(actor=nadia, act="turn-said", conversation=c, turn=p2, about=[p2],
                   detail={"said": "SEEDDETAIL-s3Rt4 in an act"})
+    said_there = None
+    if entangled:
+        # a post of the one to be deleted, placed into a live Conversation and replied to there
+        cv.link_into(p2, other, by=me)
+        said_there = cv.say(other, me, text("a reply to a placed post"), replies_to=p2)
     cv.change_conversation_state(c, "trash", by=me)
     # a second Conversation, deleted here, for its tombstone; and an active one
     gone = cv.open_conversation("GONE-w2", attributed_to=me)
@@ -119,7 +125,9 @@ def seed(root):
     corpus.close()
     print(json.dumps({"owner": me, "vera": vera, "c": c, "other": other, "gone": gone,
                       "active": active, "empty": empty, "p1": p1, "adm_x": adm_x,
-                      "dig_x": dig_x, "lesson": lesson, "worked": worked, "busy": busy}))
+                      "dig_x": dig_x, "lesson": lesson, "worked": worked, "busy": busy,
+                      "p2": p2, "away": away, "t": t, "rule": rule, "outcome": outcome,
+                      "g1": g1, "nadia": nadia, "said_there": said_there}))
 
 
 def _worked(cv, me, coach):
@@ -155,6 +163,14 @@ def _worked(cv, me, coach):
     cv.expect(ct, of=me, kind="result", by=coach, caused_by=parent,
               detail={"returns_to": coach})
     return worked, busy
+
+
+def delete(root, cid, by):
+    """The owner's permanent deletion, its physical cleanup run at once."""
+    corpus, cv = _world(root)
+    ER._cleanup_soon = lambda cv, cid, by: ER.cleanup(cv, cid, by=by)  # noqa: E731
+    ER.delete(cv, cid, by=by, token=ER.impact(cv, cid)["token"])
+    corpus.close()
 
 
 def read(root, path):
@@ -210,10 +226,12 @@ def trash(root, cid, by):
 if __name__ == "__main__":
     what = sys.argv[1]
     if what == "seed":
-        seed(sys.argv[2])
+        seed(*sys.argv[2:4])
     elif what == "read":
         read(sys.argv[2], sys.argv[3])
     elif what == "command":
         command(*sys.argv[2:8])
+    elif what == "delete":
+        delete(*sys.argv[2:5])
     elif what == "trash":
         trash(*sys.argv[2:5])

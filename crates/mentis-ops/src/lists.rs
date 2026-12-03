@@ -796,6 +796,7 @@ fn why(kind: Option<&Py>) -> Py {
 }
 
 impl ReadOp for Latest {
+    const READS_ERASED: bool = true;
     type Args = LatestArgs;
     type Row = PyRow;
     const NAME: &'static str = "latest";

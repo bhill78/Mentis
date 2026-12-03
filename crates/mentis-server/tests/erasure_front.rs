@@ -169,7 +169,11 @@ async fn a_brain_made_without_python_permanently_deletes_a_conversation() {
 
     // Offered here.
     let (status, offered) = send(address, "GET", "/fluid/api/conversation-deletion", None).await;
-    assert_eq!((status, &offered["available"]), (200, &json!(true)), "{offered}");
+    assert_eq!(
+        (status, &offered["available"]),
+        (200, &json!(true)),
+        "{offered}"
+    );
 
     // A Conversation with a Topic and posts in it.
     let open = json!({"author": owner, "name": "Private notes", "op": "open-private"});
@@ -197,7 +201,11 @@ async fn a_brain_made_without_python_permanently_deletes_a_conversation() {
     // The impact is read from Trash only.
     let impact_path = format!("/fluid/api/conversations/{cid}/deletion-impact");
     let (status, refused) = send(address, "GET", &impact_path, None).await;
-    assert_eq!((status, &refused["code"]), (409, &json!("not-in-trash")), "{refused}");
+    assert_eq!(
+        (status, &refused["code"]),
+        (409, &json!("not-in-trash")),
+        "{refused}"
+    );
     let (status, _) = send(
         address,
         "POST",
@@ -216,12 +224,21 @@ async fn a_brain_made_without_python_permanently_deletes_a_conversation() {
     for verb in ["delete", "cleanup"] {
         let path = format!("/fluid/api/conversations/{cid}/{verb}");
         for (content_type, body, status, said) in [
-            ("text/plain", "{}", 415, "a JSON route takes Content-Type: application/json"),
+            (
+                "text/plain",
+                "{}",
+                415,
+                "a JSON route takes Content-Type: application/json",
+            ),
             ("application/json", "{not json", 400, "the body is not JSON"),
             ("application/json", "[1]", 400, "the body is a JSON object"),
         ] {
             let (got, answer) = raw(address, &path, content_type, body).await;
-            assert_eq!((got, &answer["error"]), (status, &json!(said)), "{verb} {body}: {answer}");
+            assert_eq!(
+                (got, &answer["error"]),
+                (status, &json!(said)),
+                "{verb} {body}: {answer}"
+            );
         }
     }
 
@@ -234,7 +251,11 @@ async fn a_brain_made_without_python_permanently_deletes_a_conversation() {
         Some(&json!({"author": owner, "token": "an older impact"})),
     )
     .await;
-    assert_eq!((status, &refused["code"]), (409, &json!("impact-changed")), "{refused}");
+    assert_eq!(
+        (status, &refused["code"]),
+        (409, &json!("impact-changed")),
+        "{refused}"
+    );
     let (status, deleted) = send(
         address,
         "POST",
@@ -244,7 +265,10 @@ async fn a_brain_made_without_python_permanently_deletes_a_conversation() {
     .await;
     assert_eq!(status, 200, "{deleted}");
     assert_eq!(deleted["deleted"], true, "{deleted}");
-    assert_eq!(deleted["physical_cleanup"]["status"], "pending", "{deleted}");
+    assert_eq!(
+        deleted["physical_cleanup"]["status"], "pending",
+        "{deleted}"
+    );
     assert!(deleted["cursor"].is_string(), "{deleted}");
     assert!(deleted["erased_rows"].as_u64().unwrap() > 0, "{deleted}");
 
@@ -254,17 +278,29 @@ async fn a_brain_made_without_python_permanently_deletes_a_conversation() {
     let tomb = loop {
         let (status, tomb) = send(address, "GET", &tomb_path, None).await;
         assert_eq!(status, 200, "{tomb}");
-        if tomb["physical_cleanup"]["status"] != "pending" || began.elapsed() > Duration::from_secs(30) {
+        if tomb["physical_cleanup"]["status"] != "pending"
+            || began.elapsed() > Duration::from_secs(30)
+        {
             break tomb;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
     assert_eq!(tomb["physical_cleanup"]["status"], "completed", "{tomb}");
     assert_eq!(tomb["name"], "Deleted conversation", "{tomb}");
-    let (status, gone) = send(address, "GET", "/fluid/api/conversations?state=deleted", None).await;
+    let (status, gone) = send(
+        address,
+        "GET",
+        "/fluid/api/conversations?state=deleted",
+        None,
+    )
+    .await;
     assert_eq!(status, 200, "{gone}");
     assert!(
-        gone["conversations"].as_array().unwrap().iter().any(|c| c["id"] == cid.as_str()),
+        gone["conversations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"] == cid.as_str()),
         "{gone}"
     );
 
@@ -277,13 +313,36 @@ async fn a_brain_made_without_python_permanently_deletes_a_conversation() {
     )
     .await;
     assert_eq!(status, 200, "{finished}");
-    assert_eq!(finished["physical_cleanup"]["status"], "completed", "{finished}");
+    assert_eq!(
+        finished["physical_cleanup"]["status"], "completed",
+        "{finished}"
+    );
 
     // The same deletion again answers what it did; another is refused.
-    let (status, replay) = send(address, "POST", &delete, Some(&json!({"author": owner, "token": token}))).await;
-    assert_eq!((status, &replay["replayed"]), (200, &json!(true)), "{replay}");
-    let (status, refused) = send(address, "POST", &delete, Some(&json!({"author": owner, "token": "other"}))).await;
-    assert_eq!((status, &refused["code"]), (409, &json!("conversation-deleted")), "{refused}");
+    let (status, replay) = send(
+        address,
+        "POST",
+        &delete,
+        Some(&json!({"author": owner, "token": token})),
+    )
+    .await;
+    assert_eq!(
+        (status, &replay["replayed"]),
+        (200, &json!(true)),
+        "{replay}"
+    );
+    let (status, refused) = send(
+        address,
+        "POST",
+        &delete,
+        Some(&json!({"author": owner, "token": "other"})),
+    )
+    .await;
+    assert_eq!(
+        (status, &refused["code"]),
+        (409, &json!("conversation-deleted")),
+        "{refused}"
+    );
 
     // Nothing comes back: no restore, no post, no read of its words.
     let (status, restored) = send(
@@ -305,9 +364,77 @@ async fn a_brain_made_without_python_permanently_deletes_a_conversation() {
     assert_eq!(status, 200);
     assert_eq!(still["counts"]["posts"], 2, "{still}");
     // The Welcome Conversation is untouched.
-    let (status, listed) = send(address, "GET", &format!("/fluid/api/conversations?ids={welcome}"), None).await;
+    let (status, listed) = send(
+        address,
+        "GET",
+        &format!("/fluid/api/conversations?ids={welcome}"),
+        None,
+    )
+    .await;
     assert_eq!(status, 200);
     assert_eq!(listed["conversations"][0]["id"], welcome.as_str());
+
+    // What Quiet asks of the deleted Conversation once Danger Zone has answered, and the lists
+    // that walk past it: each answers, as a placeholder, without a word of what was there.
+    for path in [
+        format!("/api/conversations/{cid}?fields=name,participants,topics"),
+        format!("/api/conversations/{cid}?window=20&replies=20&batch=30"),
+        format!("/api/conversations/{cid}"),
+        format!("/fluid/api/latest?conversation={cid}&limit=1&agent_work=1"),
+        format!("/api/work?conversation={cid}"),
+        format!("/fluid/api/topics?conversation={cid}"),
+        "/fluid/api/latest?limit=40&agent_work=1".to_owned(),
+        "/fluid/api/topics".to_owned(),
+        "/api/pulse".to_owned(),
+    ] {
+        let (status, read) = send(address, "GET", &path, None).await;
+        assert_eq!(status, 200, "{path}: {read}");
+        for words in [
+            "ERASEMEq8zz",
+            "a second post",
+            "Hidden topic",
+            "Private notes",
+        ] {
+            assert!(!read.to_string().contains(words), "{path}: {read}");
+        }
+    }
+    let (_, named) = send(
+        address,
+        "GET",
+        &format!("/api/conversations/{cid}?fields=name"),
+        None,
+    )
+    .await;
+    assert_eq!(named["name"], "Deleted conversation", "{named}");
+    let (_, latest) = send(
+        address,
+        "GET",
+        &format!("/fluid/api/latest?conversation={cid}&limit=20"),
+        None,
+    )
+    .await;
+    let posts: Vec<&str> = latest["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(posts.len(), 2, "{latest}");
+    let (status, held) = send(
+        address,
+        "GET",
+        &format!("/fluid/api/posts?ids={}", posts.join(",")),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{held}");
+    for post in held["posts"].as_array().unwrap() {
+        assert_eq!(
+            (&post["erased"], &post["parts"]),
+            (&json!(true), &json!([])),
+            "{held}"
+        );
+    }
 
     serving.abort();
     // In no file of the Brain or beside it.
