@@ -1265,7 +1265,9 @@ fn mark(
     if written != action {
         detail.set("asked", Py::str(&action));
     }
-    detail.set("direction", direction);
+    if direction.truthy() {
+        detail.set("direction", direction);
+    }
     run.act(rec, world, "timer-marked", conv.as_deref(), &root, about, detail)?;
     let mut out = pyjson::dict([
         ("ok", Py::Bool(true)),
