@@ -6,16 +6,15 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
 use rusqlite::Connection;
-use rusqlite::types::Value as Sql;
+use rusqlite::types::Value;
 
+use crate::beside::{marker, restoring};
 use crate::inspect::{SchemaState, SchemaStatus};
 use crate::lock::{NotTaken, OpenLock};
 use crate::pyjson::{self, Py};
-use crate::{CORPUS_DB, ChainReport, ChainVerifier, Chains, ErasureBroken, LEDGER, RESTORING};
+use crate::{CORPUS_DB, ChainReport, ChainVerifier, Chains, ErasureBroken, LEDGER};
 
 const MIRROR_BASE: i64 = 1_000_000;
-/// `corpus.store.CORPUS_VERSION`.
-const CORPUS_VERSION: i64 = 1;
 /// `bootstrap.baseline`'s name for the owner Participant.
 const OWNER_ABOUT: &str = "the owner";
 const BACKUP_MANIFEST: &str = "BACKUP.json";
@@ -87,40 +86,19 @@ impl From<rusqlite::Error> for NoAnswer {
     }
 }
 
-/// `brainlock.refuse_if_restoring`'s words, if a restore of `root` is unfinished.
-fn restoring(root: &Path) -> Option<String> {
-    let marker = root.join(RESTORING);
-    if !marker.exists() {
-        return None;
-    }
-    let quarantine = std::fs::read_to_string(marker)
-        .ok()
-        .and_then(|text| pyjson::loads(&text))
-        .and_then(|held| held.get("quarantine_id").cloned())
-        .filter(Py::truthy)
-        .and_then(|id| id.as_str().map(|id| format!(" (quarantine {id})")))
-        .unwrap_or_default();
-    Some(format!(
-        "the Brain at {} is in the middle of an interrupted restore{quarantine}. Nothing may \
-         open or create it until the restore is resumed or reversed: `mentis backup resume \
-         --brain <brain> --id <quarantine id> [--reverse]`",
-        root.display()
-    ))
-}
-
 fn names(conn: &Connection, kind: &str) -> rusqlite::Result<BTreeSet<String>> {
     conn.prepare("SELECT name FROM sqlite_master WHERE type = ?1")?
         .query_map([kind], |row| row.get(0))?
         .collect()
 }
 
-fn py(value: Sql) -> Py {
+fn py(value: Value) -> Py {
     match value {
-        Sql::Null => Py::None,
-        Sql::Integer(n) => Py::int(n),
-        Sql::Real(n) => Py::Float(n),
-        Sql::Text(text) => Py::Str(text),
-        Sql::Blob(bytes) => Py::Str(String::from_utf8_lossy(&bytes).into_owned()),
+        Value::Null => Py::None,
+        Value::Integer(n) => Py::int(n),
+        Value::Real(n) => Py::Float(n),
+        Value::Text(text) => Py::Str(text),
+        Value::Blob(bytes) => Py::Str(String::from_utf8_lossy(&bytes).into_owned()),
     }
 }
 
@@ -151,7 +129,7 @@ fn ledger_rows(conn: &Connection) -> rusqlite::Result<Vec<Py>> {
         .query_map([], |row| {
             let mut fields = Vec::with_capacity(LEDGER_COLUMNS.len());
             for (at, name) in LEDGER_COLUMNS.iter().enumerate() {
-                fields.push(((*name).to_owned(), py(row.get::<_, Sql>(at)?)));
+                fields.push(((*name).to_owned(), py(row.get::<_, Value>(at)?)));
             }
             Ok(Py::Dict(fields))
         })?
@@ -374,29 +352,6 @@ fn chained(conn: &Connection, tables: &BTreeSet<String>) -> rusqlite::Result<boo
     Ok(true)
 }
 
-/// `mentis-corpus.json` under `at`: what its `corpus_version` says, or `None` without one.
-fn marker(at: &Path) -> Py {
-    let text = match std::fs::read_to_string(at.join("mentis-corpus.json")) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Py::None,
-        Err(error) => {
-            return pyjson::dict([("error", Py::str(format!("OSError: {error}")))]);
-        }
-    };
-    let Some(held) = pyjson::loads(&text).filter(Py::is_dict) else {
-        return pyjson::dict([("error", Py::str("ValueError: not a JSON object"))]);
-    };
-    let version = held.get("corpus_version").cloned().unwrap_or(Py::None);
-    let known = match &version {
-        Py::Int(digits) => digits
-            .parse::<i64>()
-            .map_or(digits.starts_with('-'), |v| v <= CORPUS_VERSION),
-        Py::Bool(_) => true,
-        _ => false,
-    };
-    pyjson::dict([("corpus_version", version), ("known", Py::Bool(known))])
-}
-
 /// `mentis brain verify`: the answer, and whether the Brain is sound (exit 0).
 pub fn brain_verify(root: &Path) -> Result<(Py, bool), NoAnswer> {
     if let Some(why) = restoring(root) {
@@ -607,7 +562,7 @@ fn backup_reason(folder: &Path) -> Option<String> {
 /// The owner aliases the Brain records, and its Entry count.
 fn owners_and_records(db: &Path) -> rusqlite::Result<(Vec<Py>, i64)> {
     let conn = crate::open::looking(db)?;
-    let bodies: Vec<Sql> = conn
+    let bodies: Vec<Value> = conn
         .prepare(
             "SELECT body FROM entry WHERE def_name = 'participant' AND family = 'entry' AND \
              link_relation IS NULL ORDER BY seq",
@@ -618,7 +573,7 @@ fn owners_and_records(db: &Path) -> rusqlite::Result<(Vec<Py>, i64)> {
     let owners = bodies
         .into_iter()
         .filter_map(|body| match body {
-            Sql::Text(text) => pyjson::loads(&text),
+            Value::Text(text) => pyjson::loads(&text),
             _ => None,
         })
         .filter(|body| body.get("about").and_then(Py::as_str) == Some(OWNER_ABOUT))

@@ -7,6 +7,7 @@
 //! the workspace opens `corpus.db*` except through SQLite.
 
 mod backup;
+mod beside;
 mod chain;
 mod deletions;
 mod health;

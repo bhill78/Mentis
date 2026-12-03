@@ -12,6 +12,7 @@ use crate::front::snapshot::Snapshots;
 
 pub mod brain;
 mod capacity;
+mod server;
 pub mod evidence;
 mod governance;
 mod lists;
@@ -105,6 +106,7 @@ pub const ROUTES: &[Route] = &[
     working::ROUTE,
     working::ACTIVITY,
     capacity::ROUTE,
+    server::ROUTE,
     owed::ROUTE,
     work::ROUTE,
     work::DETAIL,

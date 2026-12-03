@@ -51,6 +51,7 @@
     {"id": "working", "method": "GET", "path": "/api/working", "owner": "rust"},
     {"id": "activity", "method": "GET", "path": "/api/activity", "owner": "rust"},
     {"id": "capacity", "method": "GET", "path": "/api/capacity", "owner": "rust"},
+    {"id": "server", "method": "GET", "path": "/api/server", "owner": "rust"},
     {"id": "owed", "method": "GET", "path": "/api/owed", "owner": "rust"},
     {"id": "work", "method": "GET", "path": "/api/work", "owner": "rust"},
     {"id": "work-detail", "method": "GET", "path": "/api/work/{}", "owner": "rust"},

@@ -33,6 +33,7 @@ mod perspective_grounded;
 mod perspective_evidence;
 pub mod post;
 mod probe;
+mod server;
 mod session_door;
 pub mod snapshot;
 pub mod source;
@@ -249,6 +250,7 @@ pub struct Shared {
     pub(crate) mars: Arc<crate::mars::Mars>,
     /// What `/api/capacity` last read from it.
     capacity: capacity::Reading,
+    identity: server::Identity,
     stop_requested: watch::Sender<bool>,
     listener_gone: watch::Sender<bool>,
     in_flight: AtomicUsize,
@@ -640,6 +642,7 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         native_drain,
         native_selection: crate::mars::selection::History::default(),
         capacity: capacity::Reading::default(),
+        identity: server::Identity::at_start(),
         native_process: format!(
             "{}-{}",
             std::process::id(),
