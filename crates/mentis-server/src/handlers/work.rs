@@ -207,6 +207,10 @@ fn fluid_work(context: &Context, ask: &Ask) -> Reply {
         Ok(v) => v,
         Err(reply) => return reply,
     };
+    // each item is worded by what is observed running, so only a front that holds that answers
+    if super::working::held(context).is_none() {
+        return super::working::unheld(context);
+    }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0.0, |d| d.as_secs_f64());

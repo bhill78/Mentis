@@ -6,6 +6,7 @@ Commands:
     fluid-get <brain> <target>          run `mentis.fluid.handle_get` on `<path>?<query>`; print {status, body}
     seed-runs <brain>                   seed ended/failed/recovered/open/erased runs; print ids JSON
     seed-work <brain>                   seed trunk/child/decision/completed/ended/erased work; print ids JSON
+    add-unobject <brain>                append a request whose detail is not an object
     seed-about <brain>                  seed form/adoption/findings/permission/input/clarification/erased; print ids JSON
     add-unrelated <brain> <count>       append unrelated Turns for the history-independence guard
     api-get <brain> <target> [live_json] run `mentis.web._routes` on `<path>?<query>`; print {status, body}
@@ -577,6 +578,20 @@ def seed_work(root: str) -> dict:
         detail={"proposed_work": True, "addressed_to": ["legacy-participant"]},
     )
 
+    # 5b. The other malformed addressees Python raises on, each in its own words.
+    bad_addressees = {}
+    for key, value in (("exp_bad_object", {"legacy": 1}), ("exp_bad_number", 5),
+                       ("exp_bad_fraction", 5.5), ("exp_bad_truth", True)):
+        p_more = cv.say(c1, owner, [text("@Coach inspect another legacy request")])
+        bad_addressees[key] = cv.record_act(
+            actor=owner,
+            act="expectation-recorded",
+            conversation=c1,
+            turn=p_more,
+            about=[coach],
+            detail={"proposed_work": True, "addressed_to": value},
+        )
+
     # 6. Erased conversation + expectation.
     c_erased = cv.open_conversation("Secret Work", attributed_to=owner)
     cv.join(owner, c_erased, attributed_to=owner)
@@ -609,8 +624,23 @@ def seed_work(root: str) -> dict:
         "exp_child": exp_child,
         "exp_grand": exp_grand,
         "exp_bad": exp_bad,
+        **bad_addressees,
         "exp_erased": exp_erased,
     }
+
+
+def add_unobject(root: str) -> dict:
+    """A request whose detail is not an object: Python reads `expects` from it outside the row's
+    containment, so the whole `work?ids` answer fails there."""
+    corpus = open_corpus(root, access="write")
+    cv = Conversations(corpus)
+    owner = cv.create_participant("@legacy", about="a legacy writer")
+    c = cv.open_conversation("Legacy", attributed_to=owner)
+    cv.join(owner, c, attributed_to=owner)
+    post = cv.say(c, owner, [text("a legacy request")])
+    exp = cv.record_act(actor=owner, act="expectation-recorded", conversation=c, turn=post,
+                        about=[owner], detail=["legacy"])
+    return {"exp_unobject": exp}
 
 
 def seed_about(root: str, *, include_bad: bool = False) -> dict:
@@ -867,6 +897,8 @@ def main() -> None:
         out = seed_runs(sys.argv[2])
     elif cmd == "seed-work":
         out = seed_work(sys.argv[2])
+    elif cmd == "add-unobject":
+        out = add_unobject(sys.argv[2])
     elif cmd == "seed-about":
         out = seed_about(sys.argv[2])
     elif cmd == "seed-about-bad":
