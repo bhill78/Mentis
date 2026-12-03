@@ -64,6 +64,9 @@ impl ReleaseLaunch {
 /// The owner's capacity policy (`mars::capacity_policy`): POST records it, GET reads it.
 pub const POLICY_PATH: &str = "/api/capacity/policy";
 
+/// The owner's liveness supervision (`supervision`): turn it on or off, or ask for one pass now.
+pub const SUPERVISION_PATH: &str = "/api/supervision";
+
 /// The request `/api/work/<request>/coordinate` names (one segment, percent-decoded).
 pub(super) fn coordinate_work_path(path: &str) -> Option<String> {
     let raw = path.strip_prefix("/api/work/")?.strip_suffix("/coordinate")?;
@@ -83,6 +86,7 @@ pub(super) fn control_path(path: &str) -> bool {
         || path == POLICY_PATH
         || coordinator_work(path).is_some()
         || coordinate_work_path(path).is_some()
+        || path == SUPERVISION_PATH
         || (path.starts_with("/api/work/") && path.ends_with("/stop"))
         || (path.starts_with("/api/runs/") && path.ends_with("/stop"))
         || consent_run(path).is_some()
@@ -250,6 +254,18 @@ pub(super) async fn answer_control(
         })
         .await;
         return owner_write_answer(result, "coordinator transfer");
+    }
+    if path == SUPERVISION_PATH {
+        let at = epoch();
+        let id = fresh("opr");
+        let set_writer = writer.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            crate::supervision::owner_set(&set_writer, &body, at, id)
+        })
+        .await;
+        let answer = owner_write_answer(result, "supervision");
+        supervise_once(shared, writer).await;
+        return answer;
     }
     if let Some(request) = coordinate_work_path(path) {
         let root = shared.mirror.brain().to_path_buf();
@@ -883,6 +899,111 @@ pub(super) fn recover_startup(shared: &std::sync::Arc<Shared>) {
             position = completion_writer.commit_position();
         }
     });
+    // THE LIVENESS PASS (`supervision`): once now, after held starts were released and
+    // delegations recovered, then once every `PASS_EVERY_S` on this one thread, which ends with
+    // the process. Bounds: `docs/background-work.md`.
+    let supervised = shared.clone();
+    let process_started = epoch();
+    let runtime = tokio::runtime::Handle::current();
+    std::thread::spawn(move || {
+        let _entered = runtime.enter();
+        loop {
+            supervise(&supervised, process_started);
+            std::thread::sleep(std::time::Duration::from_secs_f64(
+                crate::supervision::PASS_EVERY_S,
+            ));
+        }
+    });
+}
+
+/// When this process began serving, for the liveness pass's "abandoned" (a run started before it).
+static PROCESS_STARTED: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+
+/// One liveness pass, and what it asks started. Blocking.
+fn supervise(shared: &Shared, process_started: f64) {
+    let Some(writer) = shared.writer() else {
+        return say("the liveness pass could not open the Brain writer");
+    };
+    let started = *PROCESS_STARTED.get_or_init(|| process_started);
+    supervise_with(writer, ReleaseLaunch::from_shared(shared), held_runs(shared), started);
+}
+
+fn held_runs(shared: &Shared) -> Vec<String> {
+    shared
+        .native_control
+        .active()
+        .into_iter()
+        .map(|(run, _)| run)
+        .collect()
+}
+
+fn supervise_with(
+    writer: mentis_record::write::Writer,
+    launch: ReleaseLaunch,
+    held: Vec<String>,
+    started: f64,
+) {
+    match crate::supervision::pass(&writer, &launch.root, epoch(), started, &held, &fresh) {
+        Ok(done) => {
+            if done.acted > 0 {
+                say(&format!(
+                    "liveness pass: read {}, {} act(s), {} continued, {} question(s) to agents",
+                    done.read,
+                    done.acted,
+                    done.relaunch.len(),
+                    done.dispatch.len()
+                ));
+            }
+            for (request, resumed_from, because) in done.relaunch {
+                spawn(
+                    writer.clone(),
+                    request.clone(),
+                    launch.clone(),
+                    Vec::new(),
+                    resumed_from,
+                    CallerSaid {
+                        because: Some(because.clone()),
+                        work: None,
+                        question: None,
+                    },
+                    format!("{request} ({because})"),
+                );
+            }
+            dispatch_asked(&writer, &launch, done.dispatch);
+        }
+        Err(error) => say(&error),
+    }
+}
+
+/// The owner's "one pass now" (`POST /api/supervision`), with every bound of a pass.
+async fn supervise_once(shared: &Shared, writer: mentis_record::write::Writer) {
+    let launch = ReleaseLaunch::from_shared(shared);
+    let held = held_runs(shared);
+    let started = *PROCESS_STARTED.get_or_init(epoch);
+    let _ = tokio::task::spawn_blocking(move || supervise_with(writer, launch, held, started)).await;
+}
+
+/// Start each request put to an agent (a question to a coordinator).
+fn dispatch_asked(
+    writer: &mentis_record::write::Writer,
+    launch: &ReleaseLaunch,
+    asked: Vec<(String, String)>,
+) {
+    for (request, because) in asked {
+        spawn(
+            writer.clone(),
+            request.clone(),
+            launch.clone(),
+            Vec::new(),
+            None,
+            CallerSaid {
+                because: Some(because.clone()),
+                work: None,
+                question: None,
+            },
+            format!("{request} ({because})"),
+        );
+    }
 }
 
 /// A DEPENDENCY CHANGED WITHOUT A RUN ENDING (a claim reconciled to met, the owner's stop): what

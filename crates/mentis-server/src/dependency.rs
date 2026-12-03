@@ -885,7 +885,7 @@ pub fn take_list(body: &mut Py, key: &str) -> Vec<String> {
 /// and one request of them, raised under `work`. A person carries it where Needs You shows what
 /// they carry; an agent's request is returned to be dispatched (`Some(request)`).
 #[allow(clippy::too_many_arguments)]
-fn ask(
+pub(crate) fn ask_about(
     rec: &mut Rec<'_, '_>,
     now: f64,
     new_id: &mut dyn FnMut(&str) -> String,
@@ -1057,7 +1057,7 @@ pub(crate) fn route_suspension(
         ("dependencies", Py::List(deps.iter().map(Py::str).collect())),
         ("causes", coordination_cause(SYSTEM, &evidence)),
     ]);
-    let asked = ask(
+    let asked = ask_about(
         rec,
         now,
         new_id,
@@ -1205,7 +1205,7 @@ pub(crate) fn continue_bounded(
              change it, or stop it.",
             contract.id
         );
-        let asked = ask(
+        let asked = ask_about(
             rec,
             now,
             new_id,

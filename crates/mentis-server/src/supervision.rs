@@ -1,0 +1,499 @@
+//! Part (c) of native coordination: the bounded Work liveness supervisor (owner direction
+//! 2026-12-03 15:00, which authorized it as designed in the lane's `DESIGN-c-d.md`; bounds in
+//! `docs/background-work.md`).
+//!
+//! One PASS reads the record for work that has stopped moving with nobody asked, and for each
+//! either continues it once, where the record already says it may go on without a decision, or
+//! puts one question to whoever can decide -- the Work's coordinator before the owner. It decides
+//! nothing itself and never reasons about the work.
+//!
+//! What starts a pass: the server starting to serve a Brain (once, after held starts are released
+//! and delegations recovered), then one pass every [`PASS_EVERY_S`] on one thread that ends with
+//! the process; or the owner (`POST /api/supervision`, one pass now). The owner turns it off and
+//! on with the same route (`supervision-set`); off, a pass reads that one act and nothing else.
+//!
+//! Per pass: the newest [`READ_MOST`] requests recorded in the last [`WINDOW_S`] are read, at most
+//! [`ACT_MOST`] acts are taken in all, at most one per request. A request is a candidate only when
+//! it is not met, withdrawn, owner-stopped, suspended on a dependency (that is released by the
+//! dependency's own record) or waiting on a question, and one of:
+//! - its run is ABANDONED: the record says it is going, but no run of it is held by this process
+//!   and it started before this process did, so the process that held it has ended;
+//! - its last run ended `interrupted`, or failed on capacity, more than [`QUIET_S`] ago, with
+//!   nothing recorded since;
+//! - it was resumed more than [`QUIET_S`] ago and no run of it started since.
+//!
+//! What it may do: record the abandoned run's end (`delivery-failed`, `terminal: interrupted`), and
+//! continue the work through the one native dispatch door, at most [`RELAUNCH_ATTEMPTS`] times per
+//! request over all passes and server starts (counted from the record: `work-supervised` acts).
+//! After that, or when it may not continue, one question per stall: a request of the coordinator
+//! (an agent's is dispatched; a person's is in what they carry, Needs You) or else the owner.
+//! What it may not: decide scope, change a Workflow, consent, grants or coordination, override an
+//! owner's Stop, touch met, withdrawn, suspended or asking work, or act outside the window.
+
+use std::collections::HashSet;
+
+use mentis_record::pyjson::{self, Py};
+use mentis_record::write::Writer;
+use mentis_record::Flow;
+
+use crate::artifacts::{Act, R, Rec};
+use crate::turns::act_at;
+
+pub const PASS_EVERY_S: f64 = 900.0;
+pub const WINDOW_S: f64 = 72.0 * 3600.0;
+pub const READ_MOST: usize = 200;
+pub const ACT_MOST: usize = 5;
+pub const QUIET_S: f64 = 1800.0;
+pub const RELAUNCH_ATTEMPTS: usize = 2;
+/// Candidates read per writer transaction, so a pass never holds the writer long.
+const CHUNK: usize = 20;
+
+pub const SUPERVISED: &str = "work-supervised";
+pub const SETTING: &str = "supervision-set";
+const SYSTEM: &str = "mentis";
+const STARTED: &str = "execution-started";
+const FAILED: &str = "delivery-failed";
+const RESUMED: &str = "work-resumed";
+const RUN_ENDS: [&str; 3] = ["result-returned", FAILED, "result-recovered"];
+
+/// The newest requests, by the act index (`idx_operational_act`), at most [`READ_MOST`].
+pub const RECENT: &str = "SELECT id, at FROM operational WHERE act = 'expectation-recorded' \
+     ORDER BY seq DESC LIMIT 200";
+/// The owner's newest word on supervision.
+pub const SETTING_NOW: &str = "SELECT detail FROM operational WHERE act = 'supervision-set' \
+     ORDER BY seq DESC LIMIT 1";
+pub const STATEMENTS: [&str; 2] = [RECENT, SETTING_NOW];
+
+/// What one pass did, for the door to start once it is durable.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pass {
+    pub enabled: bool,
+    pub read: usize,
+    /// Acts written (ends recorded, continuations, questions), at most [`ACT_MOST`] decisions.
+    pub acted: usize,
+    /// (request, its `work-resumed` to consume if any, why): continue it.
+    pub relaunch: Vec<(String, Option<String>, String)>,
+    /// (request, why): a question put to an agent coordinator, to dispatch.
+    pub dispatch: Vec<(String, String)>,
+}
+
+/// Whether the owner has turned supervision off.
+fn enabled(tx: &mut mentis_record::write::Txn<'_>) -> Result<bool, mentis_record::write::WriteError> {
+    let mut on = true;
+    tx.query(SETTING_NOW, &[], &mut |row| {
+        let detail = row.value(0)?.text().and_then(pyjson::loads);
+        on = detail
+            .as_ref()
+            .and_then(|d| d.get("enabled"))
+            .is_none_or(|v| !matches!(v, Py::Bool(false)));
+        Ok(Flow::Stop)
+    })?;
+    Ok(on)
+}
+
+/// Whether a pass is due: never sooner than [`PASS_EVERY_S`] after the previous one.
+pub fn due(last: Option<f64>, now: f64) -> bool {
+    last.is_none_or(|last| now - last >= PASS_EVERY_S)
+}
+
+enum Stall {
+    /// The abandoned run's start.
+    Abandoned(Act),
+    /// The end it stopped at.
+    Ended(Act),
+    /// The resumption nobody started.
+    Unstarted(Act),
+}
+
+fn says(a: &Act, key: &str) -> Option<String> {
+    a.detail_get(key).ok().flatten().and_then(Py::as_str).map(str::to_owned)
+}
+
+/// Whether a failed end is one the record lets go on without a decision: interrupted, or capacity.
+fn continuable(end: &Act) -> bool {
+    let terminal = says(end, "terminal").unwrap_or_default();
+    let kind = end
+        .detail_get("error")
+        .ok()
+        .flatten()
+        .and_then(|e| e.get("kind"))
+        .and_then(Py::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    terminal == "interrupted"
+        || matches!(kind.as_str(), "interrupted" | "rate_limited" | "quota" | "capacity")
+}
+
+fn stall_of(
+    rec: &mut Rec<'_, '_>,
+    request: &Act,
+    held: &HashSet<String>,
+    process_started: f64,
+    now: f64,
+) -> R<Option<Stall>> {
+    if matches!(
+        request.detail_get("expects")?.and_then(Py::as_str),
+        Some("decision" | "input")
+    ) {
+        return Ok(None);
+    }
+    let standing = crate::resumption::standing_of_work(rec, &request.id)?;
+    if standing.met || standing.withdrawn {
+        return Ok(None);
+    }
+    if crate::session_work::parked_over(rec, &request.id)?.is_some() {
+        return Ok(None);
+    }
+    if !crate::resumption::outstanding(rec, &request.id)?.is_empty() {
+        return Ok(None);
+    }
+    let (decisions, inputs) = crate::resumption::open_asks(rec, &request.id)?;
+    if !decisions.is_empty() || !inputs.is_empty() {
+        return Ok(None);
+    }
+    let own = rec.children(&request.id)?;
+    if standing.live {
+        // Going, by the record: abandoned only if this process does not hold it and it began
+        // before this process did.
+        let live = crate::resumption::live_runs(&own);
+        for start in own.iter().filter(|a| a.is(STARTED)) {
+            let Some(exe) = &start.execution else { continue };
+            if !live.contains(exe) {
+                continue;
+            }
+            if held.contains(&start.id) || start.at >= process_started {
+                return Ok(None);
+            }
+            return Ok(Some(Stall::Abandoned(start.clone())));
+        }
+        return Ok(None);
+    }
+    let newest = own.iter().max_by_key(|a| a.seq).cloned();
+    let Some(newest) = newest else {
+        return Ok(None);
+    };
+    if now - newest.at < QUIET_S {
+        return Ok(None);
+    }
+    if newest.is(RESUMED) {
+        return Ok(Some(Stall::Unstarted(newest)));
+    }
+    // The newest end of its newest run.
+    let Some(last) = own.iter().filter(|a| a.is(STARTED)).max_by_key(|a| a.seq) else {
+        return Ok(None);
+    };
+    let ends: Vec<Act> = rec
+        .children(&last.id)?
+        .into_iter()
+        .filter(|a| RUN_ENDS.iter().any(|e| a.is(e)))
+        .collect();
+    let Some(end) = ends.into_iter().max_by_key(|a| a.seq) else {
+        return Ok(None);
+    };
+    // Nothing recorded on the request since that end.
+    if own.iter().any(|a| a.seq > end.seq && !a.is(SUPERVISED)) {
+        return Ok(None);
+    }
+    if end.is(FAILED) && continuable(&end) {
+        return Ok(Some(Stall::Ended(end)));
+    }
+    Ok(None)
+}
+
+/// One pass. `held`: the run (`execution-started`) ids this process holds; `process_started`: when
+/// this process began. Blocking; one writer transaction per [`CHUNK`] candidates.
+pub fn pass(
+    writer: &Writer,
+    root: &std::path::Path,
+    now: f64,
+    process_started: f64,
+    held: &[String],
+    new_id: &(dyn Fn(&str) -> String + Sync),
+) -> Result<Pass, String> {
+    let mut out = Pass::default();
+    let read = writer
+        .run(move |tx| {
+            if !enabled(tx)? {
+                return Ok(None);
+            }
+            let mut ids = Vec::new();
+            tx.query(RECENT, &[], &mut |row| {
+                let at = match row.value(1)? {
+                    mentis_record::Value::Real(at) => at,
+                    mentis_record::Value::Integer(at) => at as f64,
+                    _ => 0.0,
+                };
+                if at >= now - WINDOW_S {
+                    ids.push(row.value(0)?.text().unwrap_or_default().to_owned());
+                }
+                Ok(Flow::Continue)
+            })?;
+            Ok(Some(ids))
+        })
+        .map_err(|error| format!("the supervision pass could not read the record: {error}"))?;
+    let Some(ids) = read else {
+        return Ok(out);
+    };
+    out.enabled = true;
+    out.read = ids.len().min(READ_MOST);
+    let held: HashSet<String> = held.iter().cloned().collect();
+    let mut decided = 0usize;
+    for chunk in ids.chunks(CHUNK) {
+        if decided >= ACT_MOST {
+            break;
+        }
+        let (chunk, held, root) = (chunk.to_vec(), held.clone(), root.to_path_buf());
+        let budget = ACT_MOST - decided;
+        let ids_for = |prefix: &str| new_id(prefix);
+        let mut minted: Vec<String> = (0..budget * 8).map(|_| ids_for("opr")).collect();
+        let done = writer
+            .run(move |tx| {
+                let mut rec = Rec::new(tx, &root);
+                let mut take = move |_: &str| minted.pop().unwrap_or_default();
+                let mut part = Pass::default();
+                let mut decided = 0usize;
+                for id in chunk {
+                    if decided >= budget {
+                        break;
+                    }
+                    let Some(request) = rec.expectation(Some(&id)).map_err(stop)? else {
+                        continue;
+                    };
+                    let Some(stall) = stall_of(&mut rec, &request, &held, process_started, now)
+                        .map_err(stop)?
+                    else {
+                        continue;
+                    };
+                    decided += 1;
+                    act_on(&mut rec, &request, stall, now, &mut take, &mut part).map_err(stop)?;
+                }
+                part.read = decided;
+                Ok(part)
+            })
+            .map_err(|error| format!("the supervision pass could not act: {error}"))?;
+        decided += done.read;
+        out.acted += done.acted;
+        out.relaunch.extend(done.relaunch);
+        out.dispatch.extend(done.dispatch);
+    }
+    Ok(out)
+}
+
+fn stop(stop: crate::artifacts::Stop) -> mentis_record::write::WriteError {
+    match stop {
+        crate::artifacts::Stop::Write(error) => error,
+        crate::artifacts::Stop::Forward(detail) => mentis_record::write::WriteError::Refused {
+            detail: format!("supervision could not read {detail}"),
+        },
+    }
+}
+
+fn record(
+    rec: &mut Rec<'_, '_>,
+    request: &Act,
+    now: f64,
+    new_id: &mut dyn FnMut(&str) -> String,
+    action: &str,
+    basis: &str,
+    because: String,
+    extra: Vec<(&str, Py)>,
+) -> R<String> {
+    let mut detail = vec![
+        ("action".to_owned(), Py::str(action)),
+        ("basis".to_owned(), Py::str(basis)),
+        ("supervisor".to_owned(), Py::Bool(true)),
+    ];
+    detail.extend(extra.into_iter().map(|(k, v)| (k.to_owned(), v)));
+    act_at(
+        rec,
+        now,
+        new_id,
+        SYSTEM,
+        SUPERVISED,
+        request.conversation.as_deref(),
+        request.turn.as_deref(),
+        None,
+        Py::str(because),
+        Some(&request.id),
+        vec![Py::str(basis)],
+        Py::Dict(detail),
+    )
+}
+
+fn act_on(
+    rec: &mut Rec<'_, '_>,
+    request: &Act,
+    stall: Stall,
+    now: f64,
+    new_id: &mut dyn FnMut(&str) -> String,
+    out: &mut Pass,
+) -> R<()> {
+    let own = rec.children(&request.id)?;
+    let supervised: Vec<&Act> = own.iter().filter(|a| a.is(SUPERVISED)).collect();
+    let relaunched = supervised
+        .iter()
+        .filter(|a| says(a, "action").as_deref() == Some("relaunch"))
+        .count();
+    let (basis, what, resumed_from) = match &stall {
+        Stall::Abandoned(start) => {
+            // Its end, recorded once: the process that held it has ended.
+            act_at(
+                rec,
+                now,
+                new_id,
+                SYSTEM,
+                FAILED,
+                start.conversation.as_deref(),
+                start.turn.as_deref(),
+                Some((&start.execution, &start.runtime)),
+                Py::str("abandoned: the server process that held this run ended before it did"),
+                Some(&start.id),
+                Vec::new(),
+                pyjson::dict([
+                    ("terminal", Py::str("interrupted")),
+                    ("supervisor", Py::Bool(true)),
+                    (
+                        "causes",
+                        Py::List(vec![pyjson::dict([
+                            ("kind", Py::str("infrastructure")),
+                            ("certainty", Py::str("established")),
+                            ("recorded_by", Py::str(SYSTEM)),
+                            ("evidence", Py::List(vec![Py::str(&start.id)])),
+                        ])]),
+                    ),
+                ]),
+            )?;
+            out.acted += 1;
+            (start.id.clone(), "its run was abandoned", None)
+        }
+        Stall::Ended(end) => (end.id.clone(), "its last run was interrupted", None),
+        Stall::Unstarted(resumed) => (
+            resumed.id.clone(),
+            "it was resumed and no run of it started",
+            Some(resumed.id.clone()),
+        ),
+    };
+    if supervised
+        .iter()
+        .any(|a| says(a, "basis").as_deref() == Some(basis.as_str()))
+    {
+        // This stall was acted on already (a question stays open until answered).
+        return Ok(());
+    }
+    // A Work this server is draining for would only be held; the dispatch door decides that.
+    if relaunched < RELAUNCH_ATTEMPTS {
+        record(
+            rec,
+            request,
+            now,
+            new_id,
+            "relaunch",
+            &basis,
+            format!("liveness pass: continued because {what}"),
+            vec![("attempt", Py::int(relaunched + 1))],
+        )?;
+        out.acted += 1;
+        out.relaunch.push((
+            request.id.clone(),
+            resumed_from,
+            format!("liveness pass: continued because {what} ({basis})"),
+        ));
+        return Ok(());
+    }
+    // Continuing is spent: somebody decides. The coordinator before the owner.
+    let trunk = crate::dependency::trunk_of(rec, &request.id)?;
+    let coordinator = match &trunk {
+        Some(t) => crate::coordination::current(rec, &t.id)?.map(|c| c.participant),
+        None => None,
+    };
+    let Some(to) = coordinator.or(crate::turns::owner(rec)?.filter(|o| !o.is_empty())) else {
+        return Ok(());
+    };
+    let words = format!(
+        "{} has stopped moving: {what} ({basis}). It was continued {relaunched} time(s) by the \
+         liveness pass, which continues nothing more. Decide what happens next: continue it, \
+         change it, or stop it.",
+        request.id
+    );
+    let asked = crate::dependency::ask_about(
+        rec,
+        now,
+        new_id,
+        request,
+        &to,
+        &words,
+        "work stopped moving and the liveness pass may not continue it",
+        pyjson::dict([("stalled", Py::str(&request.id)), ("basis", Py::str(&basis))]),
+    )?;
+    record(
+        rec,
+        request,
+        now,
+        new_id,
+        "asked",
+        &basis,
+        format!("liveness pass: {what}; asked {to}"),
+        vec![
+            ("to", Py::str(&to)),
+            (
+                "request",
+                Py::opt_str(asked.as_ref().map(|(r, _)| r.as_str())),
+            ),
+        ],
+    )?;
+    out.acted += 1;
+    if let Some((request_id, true)) = asked {
+        out.dispatch.push((request_id, format!("liveness question about {}", request.id)));
+    }
+    Ok(())
+}
+
+/// `POST /api/supervision` `{enabled?, because}`: the owner turns supervision on or off
+/// (`supervision-set`), or, with no `enabled`, asks for one pass now (the caller runs it).
+pub fn owner_set(
+    writer: &Writer,
+    body: &serde_json::Value,
+    at: f64,
+    id: String,
+) -> Result<Result<serde_json::Value, (u16, serde_json::Value)>, String> {
+    use serde_json::{Value, json};
+    let Some(enabled) = body.get("enabled").and_then(Value::as_bool) else {
+        return Ok(Ok(json!({"ok": true, "pass": "asked"})));
+    };
+    let because = body
+        .get("because")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    if because.is_empty() {
+        return Ok(Err((400, json!({"error": "say why (`because`)", "kind": "arguments"}))));
+    }
+    writer
+        .run(move |tx| {
+            let mut rec = Rec::new(tx, std::path::Path::new(""));
+            let Some(owner) = crate::turns::owner(&mut rec)
+                .map_err(stop)?
+                .filter(|o| !o.is_empty())
+            else {
+                return Ok(Err((409, json!({"error": "this Brain has no owner yet", "kind": "owner"}))));
+            };
+            let detail = pyjson::dict([("enabled", Py::Bool(enabled))]);
+            rec.tx.append_act(&mentis_record::write::ActRecord {
+                id: id.clone(),
+                at,
+                actor: owner,
+                act: SETTING.into(),
+                because: Some(because),
+                detail: Some(detail),
+                ..mentis_record::write::ActRecord::default()
+            })?;
+            Ok(Ok(json!({"ok": true, "act": id, "enabled": enabled})))
+        })
+        .map_err(|error| format!("the supervision setting was not recorded: {error}"))
+}
+
+/// The statement plans the door checks (`door_query_plans`).
+pub fn statements() -> &'static [&'static str] {
+    &STATEMENTS
+}

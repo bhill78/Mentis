@@ -62,6 +62,7 @@ mod waits;
 pub mod change_workflow;
 pub mod coordination;
 pub mod dependency;
+pub mod supervision;
 pub mod conversation_interactions;
 pub mod source_acquisition;
 pub mod source_bindings;
