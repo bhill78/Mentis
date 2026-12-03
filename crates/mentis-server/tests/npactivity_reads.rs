@@ -59,7 +59,7 @@ fn side(args: &[&str]) -> Value {
         .expect("Python oracle starts");
     assert!(
         done.status.success(),
-        "npactivity_side.py {:?} failed:\nstdout: {}\nstderr: {}",
+        "npactivity_side.py {:?} failed:\nstdout: {:?}\nstderr: {:?}",
         args,
         String::from_utf8_lossy(&done.stdout),
         String::from_utf8_lossy(&done.stderr),
