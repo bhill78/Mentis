@@ -7,6 +7,8 @@ words, each acted on once (a continued run carries the same words):
 
   UIA-DECIDE    asks the owner a decision with two options, then answers
   UIA-PROPOSE   records a rule and asks the owner to adopt it, then answers
+  UIA-FORM      posts a form and asks the owner to fill it in
+  UIA-RECORD    records a lesson, then answers
   (none)        answers that the work is done
 
 Everything the door answered is appended to $UI_STAND_IN_STATE/door.jsonl. It is a test double:
@@ -34,6 +36,9 @@ from mars_native_dispatch_stand_in import NativeDispatchAgent  # noqa: E402
 
 DECISION = "Which tide table should the survey use?"
 RULE = "Always date a tide table before quoting it."
+LESSON = "A tide table without its year misleads whoever reads it next."
+FORM = ("Please fill this in.\n\n```form version=1 name=survey title=\"Survey\"\n"
+        "topic: text \"Topic\" required\nremote: checkbox \"Join remotely\"\n```")
 DONE = ("```outcome\nresult: met\nsummary: the stand-in runtime finished the request\n"
         "evidence:\n- the offline stand-in answered\n```")
 
@@ -95,6 +100,17 @@ def _act(door: Door, prompt: str) -> str:
                                 "stages": [], "primary": None,
                                 "primary_reason": "both tables are named in the choices"})
         return "I need one decision before the survey."
+    if "UIA-FORM" in prompt and _first("UIA-FORM"):
+        said = door.call("respond", text=FORM)
+        body = said.get("body")
+        post = body.get("turn") if isinstance(body, dict) else None
+        if post:
+            door.call("request_input", post=post, block="survey",
+                      because="the survey needs its topic")
+        return "The form is waiting for you."
+    if "UIA-RECORD" in prompt and _first("UIA-RECORD"):
+        door.call("record_material", kind="lesson", body={"text": LESSON})
+        return "I recorded a lesson.\n\n" + DONE
     if "UIA-PROPOSE" in prompt and _first("UIA-PROPOSE"):
         made = door.call("record_material", kind="rule", body={"text": RULE})
         entry = _entry(made)
