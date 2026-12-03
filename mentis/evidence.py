@@ -156,7 +156,10 @@ def causes_on(act) -> list[dict]:
             found.append({k: cause[k] for k in
                           ("kind", "certainty", "recorded_by", "evidence")})
     if (act or {}).get("act") == "delivery-failed":
-        found.extend(terminal_causes(act, evidence=act["id"]))
+        for derived in terminal_causes(act, evidence=act["id"]):
+            if not any(all(cause.get(k) == derived[k] for k in
+                           ("kind", "certainty", "recorded_by")) for cause in found):
+                found.append(derived)
     unique = []
     for cause in found:
         if cause not in unique:

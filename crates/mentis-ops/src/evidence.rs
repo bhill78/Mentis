@@ -491,7 +491,12 @@ fn causes_on(act: &OpAct) -> Vec<Py> {
     }
     if act.act == "delivery-failed" {
         for cause in terminal_causes(act.because.as_deref(), &act.detail, &act.id) {
-            if !found.contains(&cause) {
+            let same_attribution = found.iter().any(|held| {
+                ["kind", "certainty", "recorded_by"]
+                    .iter()
+                    .all(|key| held.get(key) == cause.get(key))
+            });
+            if !same_attribution {
                 found.push(cause);
             }
         }
@@ -1773,12 +1778,20 @@ mod cause_tests {
             ("terminal", Py::str("failed")),
             ("outcome_unclaimed", pyjson::dict([("kind", Py::str("unterminated"))])),
             ("runtime_evidence", pyjson::dict([("error_kind", Py::str("backend_exited"))])),
-            ("causes", Py::List(vec![pyjson::dict([
-                ("kind", Py::str("future-cause")),
-                ("certainty", Py::str("hypothesis")),
-                ("recorded_by", Py::str("reviewer")),
-                ("evidence", Py::str("opr-finding")),
-            ])])),
+            ("causes", Py::List(vec![
+                pyjson::dict([
+                    ("kind", Py::str("future-cause")),
+                    ("certainty", Py::str("hypothesis")),
+                    ("recorded_by", Py::str("reviewer")),
+                    ("evidence", Py::str("opr-finding")),
+                ]),
+                pyjson::dict([
+                    ("kind", Py::str("runtime")),
+                    ("certainty", Py::str("finding")),
+                    ("recorded_by", Py::str("mentis")),
+                    ("evidence", Py::str("opr-start")),
+                ]),
+            ])),
         ]));
         let acts = vec![request.clone(), start, end];
         let positions = acts.iter().enumerate().map(|(i, a)| (a.id.clone(), i)).collect();

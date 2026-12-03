@@ -201,6 +201,14 @@ def test_cause_write_validation_sets_recorder_and_keeps_open_vocabulary():
                             "evidence": "opr-evidence"}], recorded_by="ent-reviewer")
 
 
+def test_recorded_terminal_cause_is_not_duplicated_by_legacy_reading():
+    terminal = {"id": "opr-end", "act": "delivery-failed", "detail": {
+        "terminal": "failed", "runtime_evidence": {"error_kind": "backend_exited"},
+        "causes": [{"kind": "runtime", "certainty": "finding",
+                    "recorded_by": "mentis", "evidence": "opr-start"}]}}
+    assert E.causes_on(terminal) == terminal["detail"]["causes"]
+
+
 @pytest.mark.parametrize("difficulty,solution,reasoning", [
     ("mechanical", "specified", "light"), ("bounded", "unstated", "substantial"),
     ("routine", "specified", "substantial"), ("complex", "open", "deep"),
