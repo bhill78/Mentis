@@ -93,6 +93,7 @@
     {"id": "governance-questions", "method": "GET", "path": "/api/governance/questions", "owner": "rust"},
     {"id": "governance-since", "method": "GET", "path": "/api/governance/since", "owner": "rust"},
     {"id": "governance-arrive-compat", "method": "POST", "path": "/api/governance/arrive", "owner": "rust"},
+    {"id": "entry-governance-compat", "method": "POST", "path": "/api/entries/{}/{}", "owner": "rust"},
     {"id": "ladder-summaries-compat", "method": "POST", "path": "/api/ladder/summaries", "owner": "rust"},
     {"id": "ladder-summary-compat", "method": "POST", "path": "/api/ladder/summaries/{}", "owner": "rust"},
     {"id": "brain-identity", "method": "GET", "path": "/api/brain", "owner": "rust"},

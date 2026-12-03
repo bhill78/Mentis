@@ -1,0 +1,93 @@
+"""Python oracle for the six generic owner-governance entry writes."""
+
+from __future__ import annotations
+
+import json
+import sys
+
+from mentis import web
+from mentis.web import fixture
+from mentis.conversation import ladder_writes
+from mentis.spine import seam
+
+
+def seed(root):
+    fixture.build(root)
+    st = web._State(root, root)
+    cv, corpus = st.cv, st.corpus
+    owner = cv.resolve_participant("@brian")
+    agent = cv.resolve_participant("@Ada")
+    conversation = cv.open_conversation("npgov oracle", attributed_to=owner)
+
+    def material(kind, body, by=agent):
+        return ladder_writes.record(
+            cv, kind=kind, body=body, basis=[conversation], by=by,
+            context={"conversation": conversation},
+        )["entry"]
+
+    def requested(text):
+        entry = material("lesson", {"text": text, "limits": "oracle"})
+        request = ladder_writes.request(
+            cv, by=agent, because="agent asks the owner", entry=entry,
+            context={"conversation": conversation},
+        )
+        return entry, request["request"]
+
+    adopt, adopt_request = requested("adopt this")
+    decline, decline_request = requested("decline this")
+    brain_rule = material("rule", {"text": "governs the whole brain"})
+    ladder_writes.request(
+        cv, by=agent, because="agent asks for a brain rule", entry=brain_rule,
+        context={"conversation": conversation},
+    )
+    establish = material("rule", {"text": "establish directly"}, by=owner)
+    old = material("rule", {"text": "old rule"}, by=owner)
+    corpus.establish(old, attributed_to=owner, reason="old stood")
+    successor = material("rule", {"text": "new rule"}, by=owner)
+    corpus.establish(successor, attributed_to=owner, reason="successor stands")
+    replacement_old = material("rule", {"text": "replace this"}, by=owner)
+    corpus.establish(replacement_old, attributed_to=owner, reason="old stood")
+    replacement = material("rule", {"text": "proposed successor"}, by=agent)
+    corpus.propose_supersession(
+        replacement, [replacement_old], attributed_to=agent,
+        reason="agent proposed it",
+    )
+    challenged = material("rule", {"text": "challenged rule"}, by=owner)
+    corpus.establish(challenged, attributed_to=owner, reason="it stands")
+    dispute = ladder_writes.challenge(
+        cv, target=challenged, because="agent objects", by=agent,
+        context={"conversation": conversation},
+    )["disputed"]
+    ids = locals()
+    print(json.dumps({name: ids[name] for name in (
+        "owner", "agent", "conversation", "adopt", "adopt_request", "decline", "brain_rule",
+        "decline_request", "establish", "old", "successor", "replacement_old",
+        "replacement", "challenged", "dispute",
+    )}))
+    st.corpus.close()
+
+
+def run(root, steps_file):
+    with open(steps_file, encoding="utf-8") as fh:
+        steps = json.load(fh)
+    st = web._State(root, root)
+    out = []
+    for step in steps:
+        ids = list(step["ids"])
+        seam._new_id = lambda prefix, ids=ids: ids.pop(0)
+        seam._now = lambda at=step["at"]: at
+        try:
+            body = web._routes(st, step["path"], {}, step["body"], "POST")
+            status = 200
+        except (web._BadRequest, ValueError) as exc:
+            body = {"error": str(exc), "kind": type(exc).__name__}
+            status = 400
+        out.append({"status": status, "body": body,
+                    "body_raw": json.dumps(body)})
+    print(json.dumps(out))
+    st.corpus.close()
+
+
+if __name__ == "__main__":
+    {"seed": lambda: seed(sys.argv[2]),
+     "run": lambda: run(sys.argv[2], sys.argv[3])}[sys.argv[1]]()
