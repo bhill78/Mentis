@@ -106,6 +106,7 @@ pub const ROUTES: &[Route] = &[
     r41::RESPONSE_HISTORY,
     r41::RESPONSE_ACCOUNTING,
     views::PERSONAS,
+    views::CONVERSATION_GOVERNS,
     views::CONVERSATION_FIELDS,
     views::TURN_VIEW,
     views::INTAKE,
