@@ -316,7 +316,7 @@ pub(crate) fn runtime_mode(declared: Option<&RuntimeDefault>) -> &'static str {
     }
 }
 
-fn api_participants(
+pub(crate) fn api_participants(
     scope: &mut dyn ReadScope,
     window: Option<&crate::window::Window>,
     rows: Vec<(String, Py, Py)>,

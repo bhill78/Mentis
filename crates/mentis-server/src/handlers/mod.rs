@@ -27,6 +27,7 @@ mod pulse;
 mod presentation;
 mod query;
 mod r41;
+mod record;
 mod source;
 mod static_files;
 mod topics;
@@ -208,6 +209,13 @@ pub const ROUTES: &[Route] = &[
     governance::SUMMARIES_COMPAT,
     governance::SUMMARY,
     governance::SUMMARY_COMPAT,
+    record::KINDS,
+    record::PROVENANCE,
+    record::NEIGHBORHOOD,
+    record::WHO,
+    record::OPERATIONAL,
+    record::ENTRY_ACTIVITIES,
+    record::ENTRY,
     brain::ROUTE,
 ];
 

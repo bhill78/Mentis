@@ -255,5 +255,12 @@ pub const HANDLERS: &[&str] = &[
     "ladder-summaries-compat",
     "ladder-summary",
     "ladder-summary-compat",
+    "kinds",
+    "record-provenance",
+    "record-neighborhood",
+    "record-who",
+    "record-operational",
+    "record-entry-activities",
+    "record-entry",
     "brain-identity",
 ];

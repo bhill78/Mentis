@@ -7,6 +7,7 @@
 //! optional `produced` edge share the op-key transaction.
 
 use mentis_ops::rules;
+use mentis_ops::window::objects::artifact_citation as citation;
 use mentis_record::Id;
 use mentis_record::pyjson::{self, Py};
 use mentis_record::write::EntryRecord;
@@ -53,29 +54,6 @@ fn plain_basis(value: Option<&Py>) -> R<Vec<String>> {
         }
     }
     Ok(out)
-}
-
-/// `re.fullmatch(r"(adm-[0-9a-f]{12})(?:@([0-9a-f]{12,64})\[(\d+):(\d+)\])?", ref)`: the base
-/// reference, and a byte-range citation's digest prefix and range where it carries one.
-fn citation(reference: &str) -> Option<(&str, Option<(&str, &str, &str)>)> {
-    let lower_hex = |text: &str| text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-    let base = reference.get(..16)?;
-    if !base.starts_with("adm-") || !lower_hex(&base[4..]) {
-        return None;
-    }
-    let rest = &reference[16..];
-    if rest.is_empty() {
-        return Some((base, None));
-    }
-    let rest = rest.strip_prefix('@')?;
-    let (digest, range) = rest.split_once('[')?;
-    let range = range.strip_suffix(']')?;
-    let (start, end) = range.split_once(':')?;
-    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
-    if !(12..=64).contains(&digest.len()) || !lower_hex(digest) || !digits(start) || !digits(end) {
-        return None;
-    }
-    Some((base, Some((digest, start, end))))
 }
 
 /// A checked basis reference (`ladder_writes.basis_reference`): the base id to link to, whether
