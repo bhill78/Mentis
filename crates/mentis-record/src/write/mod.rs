@@ -162,6 +162,17 @@ pub struct Appended {
     pub hash: String,
 }
 
+/// What [`Writer::checkpoint_truncate`] did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checkpointed {
+    /// The log was truncated (its last result's `busy` was 0).
+    pub truncated: bool,
+    /// The last result: (busy, log frames, frames checkpointed).
+    pub result: Vec<i64>,
+    /// The log file's size afterwards (0 when absent).
+    pub wal_bytes: u64,
+}
+
 /// What [`Txn::erase`] did: `Store.erase`'s answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Erased {
@@ -687,24 +698,27 @@ impl Writer {
         }
     }
 
-    /// `Store.checkpoint`: `PRAGMA wal_checkpoint(TRUNCATE)` between jobs, tried again briefly
-    /// (`tries` times, `wait` apart) while readers hold snapshots. `Ok(Ok(result))` when the log
-    /// was truncated; `Ok(Err(last result))` when readers kept it from being.
-    pub fn checkpoint_truncate(
-        &self,
-        tries: u32,
-        wait: Duration,
-    ) -> Result<Result<[i64; 3], Vec<i64>>, WriteError> {
-        let mut last = Vec::new();
+    /// `Store.checkpoint`: a truncating checkpoint between jobs, tried again briefly (`tries`
+    /// times, `wait` apart) while readers hold snapshots, and the log's size after it.
+    pub fn checkpoint_truncate(&self, tries: u32, wait: Duration) -> Result<Checkpointed, WriteError> {
+        let mut result = Vec::new();
+        let mut truncated = false;
         for _ in 0..tries.max(1) {
             let (busy, log, done) = self.between(|state| state.checkpoint_truncate())?;
+            result = vec![busy, log, done];
             if busy == 0 {
-                return Ok(Ok([busy, log, done]));
+                truncated = true;
+                break;
             }
-            last = vec![busy, log, done];
             std::thread::sleep(wait);
         }
-        Ok(Err(last))
+        let log = self.between(|state| Ok(state.root().join(format!("{CORPUS_DB}-wal"))))?;
+        let wal_bytes = std::fs::metadata(log).map_or(0, |m| m.len());
+        Ok(Checkpointed {
+            truncated,
+            result,
+            wal_bytes,
+        })
     }
 
     /// `submit` and wait.

@@ -67,16 +67,29 @@ async fn send(
     )
 }
 
-fn holds(root: &Path, words: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for name in ["corpus.db", "corpus.db-wal"] {
-        if let Ok(bytes) = std::fs::read(root.join(name))
-            && bytes.windows(words.len()).any(|w| w == words.as_bytes())
-        {
-            out.push(name.to_owned());
+/// Every file of the Brain and its siblings that holds these words (`erasure_files.rs`'s scan).
+fn holds(root: &Path, words: &str) -> Vec<PathBuf> {
+    fn walk(at: &Path, out: &mut Vec<PathBuf>) {
+        if at.is_dir() {
+            for entry in std::fs::read_dir(at).unwrap() {
+                walk(&entry.unwrap().path(), out);
+            }
+        } else {
+            out.push(at.to_path_buf());
         }
     }
-    out
+    let mut files = Vec::new();
+    walk(root.parent().unwrap(), &mut files);
+    let mut found = Vec::new();
+    for file in files {
+        let Ok(bytes) = std::fs::read(&file) else {
+            continue; // a lock another holder keeps
+        };
+        if bytes.windows(words.len()).any(|w| w == words.as_bytes()) {
+            found.push(file);
+        }
+    }
+    found
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -256,6 +269,6 @@ async fn a_brain_made_without_python_permanently_deletes_a_conversation() {
     assert_eq!(listed["conversations"][0]["id"], welcome.as_str());
 
     serving.abort();
-    // In no database file.
-    assert_eq!(holds(&root, "ERASEMEq8zz"), Vec::<String>::new());
+    // In no file of the Brain or beside it.
+    assert_eq!(holds(&root, "ERASEMEq8zz"), Vec::<PathBuf>::new());
 }

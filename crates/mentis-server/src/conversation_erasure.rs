@@ -242,21 +242,21 @@ fn forget(dir: &Path) {
 
 /// `_clean_database`: the log checkpointed with TRUNCATE and verified empty.
 fn clean_database(writer: &Writer, root: &Path) -> Py {
-    let (result, why): (Vec<i64>, Option<&str>) =
-        match writer.checkpoint_truncate(CHECKPOINT_TRIES, CHECKPOINT_WAIT) {
-            Ok(Ok(r)) => (r.to_vec(), None),
-            Ok(Err(last)) => (
-                last,
-                Some("readers kept a snapshot open; the WAL still holds pages until the next checkpoint"),
-            ),
-            Err(e) => {
-                return dict([
-                    ("verified", Py::Bool(false)),
-                    ("why", Py::str(format!("RuntimeError: {e}"))),
-                ]);
-            }
-        };
-    let size = std::fs::metadata(root.join("corpus.db-wal")).map_or(0, |m| m.len());
+    let _ = root;
+    let (result, why, size) = match writer.checkpoint_truncate(CHECKPOINT_TRIES, CHECKPOINT_WAIT) {
+        Ok(ck) if ck.truncated => (ck.result, None, ck.wal_bytes),
+        Ok(ck) => (
+            ck.result,
+            Some("readers kept a snapshot open; the WAL still holds pages until the next checkpoint"),
+            ck.wal_bytes,
+        ),
+        Err(e) => {
+            return dict([
+                ("verified", Py::Bool(false)),
+                ("why", Py::str(format!("RuntimeError: {e}"))),
+            ]);
+        }
+    };
     let ok = result.len() == 3 && result[0] == 0 && result[1] == result[2] && size == 0;
     let mut out = dict([
         ("checkpoint", Py::List(result.into_iter().map(Py::int).collect())),

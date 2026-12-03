@@ -338,14 +338,19 @@ impl State {
         self.lock.release();
     }
 
-    /// One `PRAGMA wal_checkpoint(TRUNCATE)` on the writer's connection, between jobs:
-    /// (busy, log frames, frames checkpointed).
+    /// One truncating checkpoint on the writer's connection, between jobs, by
+    /// `checkpoint.rs`'s own runner: (busy, log frames, frames checkpointed).
     pub(crate) fn checkpoint_truncate(&mut self) -> Result<(i64, i64, i64), WriteError> {
-        self.conn()
-            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-            })
-            .map_err(sql)
+        super::checkpoint::run(self.conn(), true, &self.checkpoint_counts).ok_or_else(|| {
+            WriteError::Refused {
+                detail: "the checkpoint could not be run".into(),
+            }
+        })
+    }
+
+    /// The Brain directory this writer writes.
+    pub(crate) fn root(&self) -> &std::path::Path {
+        &self.root
     }
 
     pub(crate) fn backup_begin(&mut self, path: PathBuf) -> Result<(), WriteError> {
