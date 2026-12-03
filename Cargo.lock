@@ -1042,6 +1042,7 @@ version = "0.1.0"
 dependencies = [
  "getrandom 0.4.3",
  "hmac 0.13.0",
+ "jiff",
  "libc",
  "mentis-record",
  "scrypt",
