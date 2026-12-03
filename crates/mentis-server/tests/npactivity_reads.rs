@@ -4,6 +4,7 @@
 //! - `GET /fluid/api/runs?ids=`
 //! - `GET /fluid/api/work?ids=`
 //! - `GET /fluid/api/needs-you/about`
+//! - `GET /fluid/api/home/activity`
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -68,10 +69,12 @@ fn side(args: &[&str]) -> Value {
 
 fn context(brain: &Path) -> Context {
     let record: Arc<dyn RecordReader> = Arc::new(Brain::open(brain).unwrap());
+    let brain_key = front::brain::key(brain, &*record).map_err(|error| error.to_string());
     Context {
         dist: brain.with_file_name("no-dist"),
         brain: brain.to_path_buf(),
         record,
+        brain_key,
         snapshots: Arc::new(Snapshots::held_without_record_for_server_test(Arc::new(
             Runs::new(),
         ))),
@@ -1053,6 +1056,50 @@ async fn run_feed_python_free_fresh_brain_e2e() {
     assert_eq!(fr["runs"][0]["runtime"], "codex");
     assert_eq!(fr["runs"][1]["error"], "the record holds no such act");
 
+    // Quiet's Activity > Recent flow reads the ended run from Home's activity collection.
+    let (status, recent_auth) = http_send(
+        addr,
+        "GET",
+        "/fluid/api/home/activity",
+        &[("X-Mentis-Client", "1")],
+        None,
+    )
+    .await;
+    assert_eq!(status, 401, "{recent_auth}");
+
+    let (status, recent_grant) = http_send(
+        addr,
+        "GET",
+        "/fluid/api/home/activity",
+        &[
+            ("X-Mentis-Client", "1"),
+            ("Authorization", auth.as_str()),
+            ("X-Mentis-Worker", "some-grant"),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(status, 403, "{recent_grant}");
+    assert_eq!(
+        recent_grant["error"],
+        "a worker grant authorises /api/worker and nothing else"
+    );
+
+    let (status, recent) = http_send(
+        addr,
+        "GET",
+        "/fluid/api/home/activity?limit=1",
+        &owner_hdrs,
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "home activity: {recent}");
+    assert_eq!(recent["key"], "home:activity");
+    assert_eq!(recent["items"][0], run_id);
+    assert_eq!(recent["open"], 0);
+    assert_eq!(recent["ended"], 1);
+    assert!(recent["cursor"].is_string());
+
     // Also verify `GET /fluid/api/work?ids=` on the same Python-free fresh Brain.
     let exp_id = fr["runs"][0]["expectation"].as_str().unwrap();
     let (status, fw_auth) = http_send(
@@ -1099,6 +1146,53 @@ async fn run_feed_python_free_fresh_brain_e2e() {
     assert_eq!(fw["work"][2]["error"], "the record holds no such act");
 
     serving.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn home_activity_matches_python_byte_for_byte() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("npactivity-home-activity-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let root = dir.join("brain");
+    std::fs::create_dir_all(&root).unwrap();
+    let _ = side(&["seed-runs", root.to_str().unwrap()]);
+    let ctx = context(&root);
+
+    for (label, query) in [
+        ("default page", ""),
+        ("one item", "limit=1"),
+        ("maximum page", "limit=200"),
+        ("above maximum", "limit=999"),
+        ("blank limit", "limit="),
+        ("bad limit", "limit=nope"),
+        ("zero limit", "limit=0"),
+    ] {
+        let target = if query.is_empty() {
+            "/fluid/api/home/activity".to_owned()
+        } else {
+            format!("/fluid/api/home/activity?{query}")
+        };
+        let py = side(&["fluid-get", root.to_str().unwrap(), &target]);
+        let py_status = py["status"].as_u64().unwrap() as u16;
+        let py_body = py["body"].as_str().unwrap();
+        match rust_route(&ctx, "home-activity", "/fluid/api/home/activity", query) {
+            Reply::Answer {
+                status,
+                content_type: "application/json",
+                body,
+            } => {
+                assert_eq!(status, py_status, "{label}: status mismatch");
+                assert_eq!(
+                    String::from_utf8(body).unwrap(),
+                    py_body,
+                    "{label}: body mismatch"
+                );
+            }
+            other => panic!("{label}: expected Answer, got {other:?}"),
+        }
+    }
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1422,6 +1516,11 @@ fn activity_reads_are_independent_of_tenfold_unrelated_history() {
             "fluid-work",
             "/fluid/api/work".to_owned(),
             format!("ids={}", s("req")),
+        ),
+        (
+            "home-activity",
+            "/fluid/api/home/activity".to_owned(),
+            String::new(),
         ),
     ];
 

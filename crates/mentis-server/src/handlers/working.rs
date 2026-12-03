@@ -19,7 +19,8 @@ use mentis_ops::activity::{Activity, ActivityArgs};
 use mentis_ops::pyjson::{Py, loads};
 use mentis_ops::python::{self, PythonInt};
 use mentis_ops::working::{
-    FluidRuns, FluidRunsArgs, RecordedEnd, Working, WorkingArgs, WorkingCount,
+    FluidRuns, FluidRunsArgs, HomeActivity, HomeActivityArgs, RecordedEnd, Working, WorkingArgs,
+    WorkingCount,
 };
 
 use super::query::Query;
@@ -49,6 +50,12 @@ pub const FLUID_RUNS: Route = Route {
     name: "fluid-runs",
     door: Door::FluidGet,
     answer: fluid_runs,
+};
+
+pub const HOME_ACTIVITY: Route = Route {
+    name: "home-activity",
+    door: Door::FluidGet,
+    answer: home_activity,
 };
 
 /// What the full form is answered from, where this front may answer it; `None` is Python's.
@@ -223,6 +230,29 @@ fn fluid_runs(context: &Context, ask: &Ask) -> Reply {
         zone: Arc::new(HostZone),
     };
     run(context, &FluidRuns, args, None, false)
+}
+
+/// `GET /fluid/api/home/activity`: the collection Quiet's Activity > Recent reads.
+fn home_activity(context: &Context, ask: &Ask) -> Reply {
+    if ask.path != "/fluid/api/home/activity" {
+        return Reply::NotOwned;
+    }
+    let Some(q) = Query::parse(&ask.query) else {
+        return Reply::NotOwned;
+    };
+    let limit = match super::query::limit(q.first("limit"), 30, 200) {
+        Ok(limit) => limit,
+        Err(reply) => return reply,
+    };
+    run(
+        context,
+        &HomeActivity,
+        HomeActivityArgs {
+            runs: context.runs.clone(),
+        },
+        Some(limit),
+        true,
+    )
 }
 
 #[cfg(test)]

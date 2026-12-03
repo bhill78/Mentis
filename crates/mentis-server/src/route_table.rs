@@ -513,6 +513,12 @@ mod tests {
             }
         );
         assert_eq!(
+            t.decide("GET", "/fluid/api/home/activity"),
+            Decision::Rust {
+                handler: "home-activity"
+            }
+        );
+        assert_eq!(
             t.decide("GET", "/api/server"),
             Decision::Unavailable {
                 capability: "python-capability-host-api"
@@ -599,6 +605,7 @@ mod tests {
             ("/fluid/api/latest", "latest"),
             ("/fluid/api/changes", "changes"),
             ("/fluid/api/home/needs-you", "home-needs-you"),
+            ("/fluid/api/home/activity", "home-activity"),
             ("/fluid/api/needs-you/brain", "needs-you-brain"),
             ("/fluid/api/needs-you/items", "needs-you-items"),
             ("/fluid/api/needs-you/decisions", "needs-you-decisions"),

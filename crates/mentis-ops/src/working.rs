@@ -544,6 +544,92 @@ pub struct WorkingArgs {
     pub dispatches_held: u64,
 }
 
+/// What `GET /fluid/api/home/activity` needs from the kept run view.
+#[derive(Clone)]
+pub struct HomeActivityArgs {
+    pub runs: Arc<Registry<AllOpenRuns>>,
+}
+
+/// `GET /fluid/api/home/activity`: every open run, newest first, followed by the six most
+/// recently ended runs, as ids. This is the same kept open-runs view used by `/api/working` and
+/// `/api/activity`; only the open starts need point reads, to preserve Python's ordering by `at`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HomeActivity;
+
+impl ReadOp for HomeActivity {
+    type Args = HomeActivityArgs;
+    type Row = PyRow;
+    const NAME: &'static str = "home-activity";
+    /// Linear in the open runs returned by Python. The kept view refresh is one indexed tail read,
+    /// and every open start is read through operational's unique id index.
+    const BUDGET: Budget = Budget {
+        statements: u32::MAX,
+    };
+
+    fn read(
+        &self,
+        scope: &mut dyn ReadScope,
+        request: &ReadRequest<Self::Args>,
+    ) -> Result<ReadAnswer<Self::Row>, OpError> {
+        let (open, ended) = request.args.runs.with(&(), scope, |view, _| {
+            let open = view
+                .starts()
+                .map(|start| start.id.clone())
+                .collect::<Vec<_>>();
+            let mut ended = Vec::new();
+            for end in view.newest_ends() {
+                let Some(start) = end.caused_by.as_deref() else {
+                    continue;
+                };
+                if !view.is_start(start) || ended.iter().any(|seen| seen == start) {
+                    continue;
+                }
+                ended.push(start.to_owned());
+                if ended.len() >= RECENT_ENDED {
+                    break;
+                }
+            }
+            (open, ended)
+        })?;
+
+        let mut opened = Vec::with_capacity(open.len());
+        for id in open {
+            let start = act_by_id(scope, &id)?
+                .ok_or_else(|| python_says("an open run's start that isn't there"))?;
+            opened.push((id, start.at));
+        }
+        // Python's sort is stable: equal times keep the view's record order.
+        opened.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let open_ids = opened.into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+        let open_count = open_ids.len();
+        let ended_count = ended.len();
+        let mut items = open_ids;
+        for id in ended {
+            if !items.iter().any(|seen| seen == &id) {
+                items.push(id);
+            }
+        }
+        let total = items.len();
+        let limit = request.limit.unwrap_or(30) as usize;
+        items.truncate(limit);
+        let answer = dict([
+            ("key", Py::str("home:activity")),
+            ("items", Py::List(items.into_iter().map(Py::str).collect())),
+            ("open", Py::int(open_count)),
+            ("ended", Py::int(ended_count)),
+            ("total", Py::int(total)),
+            ("omitted", Py::int(total.saturating_sub(limit))),
+            ("limit", Py::int(limit)),
+        ]);
+        Ok(ReadAnswer {
+            rows: vec![PyRow(answer)],
+            as_of: scope.position(),
+            more: None,
+            not_searched: Vec::new(),
+        })
+    }
+}
+
 /// `GET /api/working` (`runs.working`, with `draining` and `dispatches_held`): every open run,
 /// newest first, and the few most recently ended, each in one sentence with what the record says
 /// of its request.
