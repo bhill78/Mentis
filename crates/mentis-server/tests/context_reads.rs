@@ -8,9 +8,12 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use mentis_ops::compose::{ContextPreview, ContextPreviewArgs};
+use mentis_ops::overlay::{ActiveExecution, Overlay};
 use mentis_ops::window::Window;
+use mentis_ops::{ReadClass, ReadOp, ReadRequest};
 use mentis_record::{Brain, BrainOpener, RecordReader};
 use mentis_server::front::snapshot::Snapshots;
 use mentis_server::front::{self, Config};
@@ -75,6 +78,7 @@ fn ask_context(ctx: &Context, query: &str) -> Reply {
 
 #[test]
 fn context_preview_matches_python_byte_for_byte() {
+    assert!(ContextPreview::READS_ERASED);
     let brain: PathBuf = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("context-reads-{}", std::process::id()))
         .join("brain");
@@ -126,6 +130,7 @@ fn context_preview_matches_python_byte_for_byte() {
             id("sup_v1")
         ),
         format!("conversation={}&recent=0", id("conv")),
+        format!("conversation={}", id("erased_conv")),
         // Error parity (invalid topic, unknown conversation, unknown persona)
         format!("conversation={}&topic={}", id("conv"), id("other_top")),
         "conversation=ent-nosuchconv".into(),
@@ -161,6 +166,68 @@ fn context_preview_matches_python_byte_for_byte() {
             other => panic!("/api/context?{query}: unexpected {other:?}"),
         }
     }
+}
+
+fn brain_context_statement_count(brain: &Path) -> u32 {
+    let record = Brain::open(brain).unwrap();
+    let mut scope = record.read_scope(ReadClass::Foreground).unwrap();
+    let marker = scope.position();
+    let before = scope.statements();
+    let answer = ContextPreview.read(
+        &mut *scope,
+        &ReadRequest {
+            args: ContextPreviewArgs {
+                conversation: None,
+                participant: None,
+                persona: None,
+                topic: None,
+                behavioural: Vec::new(),
+                material: Vec::new(),
+                request: String::new(),
+                work: None,
+                recent: None,
+                corpus_id: record.corpus_id().to_owned(),
+                brain_root: brain.to_path_buf(),
+                overlay: Overlay::from_decoded_poll_for_server(
+                    Some(Arc::new(Vec::<ActiveExecution>::new())),
+                    None,
+                    Some(marker),
+                ),
+            },
+            cursor: None,
+            limit: None,
+            deadline: Instant::now() + Duration::from_secs(20),
+        },
+    );
+    assert!(answer.is_ok(), "large Brain context read: {answer:?}");
+    scope.statements() - before
+}
+
+#[test]
+fn brain_context_statement_count_is_independent_of_conversation_count() {
+    let brain: PathBuf = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("context-scale-{}", std::process::id()))
+        .join("brain");
+    let _ = std::fs::remove_dir_all(brain.parent().unwrap());
+    support::seed(&brain);
+    side(&["seed", brain.to_str().unwrap()]);
+    let small = brain_context_statement_count(&brain);
+
+    side(&["grow", brain.to_str().unwrap(), "100"]);
+    let large = brain_context_statement_count(&brain);
+    assert_eq!(large, small, "statement count grew with Conversations");
+    assert!(large <= ContextPreview::BUDGET.statements, "{large}");
+
+    let want: Vec<Value> =
+        serde_json::from_str(&side(&["ask", brain.to_str().unwrap(), "[\"\"]"])).unwrap();
+    let ctx = context(&brain);
+    let got = match ask_context(&ctx, "") {
+        Reply::Answer {
+            status: 200, body, ..
+        } => String::from_utf8(body).unwrap(),
+        other => panic!("large Brain context route: {other:?}"),
+    };
+    assert_eq!(got, want[0]["body"].as_str().unwrap());
 }
 
 async fn send(address: SocketAddr, path: &str, headers: &str) -> (u16, Value) {

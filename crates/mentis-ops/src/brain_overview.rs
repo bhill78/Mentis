@@ -12,7 +12,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use mentis_record::pyjson::{self, Py, dict};
-use mentis_record::{Flow, RECORD_FILE_NAMES, ReadScope, Value};
+use mentis_record::{Flow, PORTABLE_AUX, RECORD_FILE_NAMES, ReadScope, Value, backup_skips_name};
 
 use crate::governance::{self, TallyRow};
 use crate::lists::{ALL_CONVERSATIONS, conversation_facts, deleted, read_conversations, states_of};
@@ -34,42 +34,10 @@ pub const DATABASE: &str = "the database could not be read";
 pub const NOT_A_FOLDER: &str = "it is not a folder";
 pub const UNREADABLE: &str = "it could not be read";
 
-/// `mentis.sources.registry.REGISTRY` connector ids and labels, matching Python byte-for-byte.
-const CONNECTORS: [(&str, &str); 11] = [
-    ("filesystem", "Folder on this machine"),
-    ("git", "Git repository"),
-    ("sqlite", "SQLite database file"),
-    ("slack", "Slack"),
-    ("jira", "Jira"),
-    ("confluence", "Confluence"),
-    ("gmail", "Gmail"),
-    ("http-api", "HTTP API"),
-    ("web", "Web pages"),
-    ("rss-atom", "RSS / Atom feeds"),
-    ("web-search", "Web search"),
-];
-
 /// Connectors whose binding lives on the public web (`fetch.Network`, always bound).
 const NETWORK_CONNECTORS: [&str; 3] = ["web", "rss-atom", "web-search"];
 /// Connectors whose binding lives in `<brain>.source-bindings.json` / `MENTIS_SOURCE_BINDINGS`.
 const LOCAL_BINDING_CONNECTORS: [&str; 3] = ["filesystem", "git", "sqlite"];
-
-/// `mentis.spine.backup._SKIP` (all 8 `brainlock.LOCK_FILES` plus Python caches).
-const SKIP_NAMES: [&str; 10] = [
-    ".mentis.lock",
-    ".mentis.serve.lock",
-    ".mentis.serve.json",
-    ".mentis.restoring",
-    ".mentis.sole.lock",
-    ".mentis.owner.lock",
-    ".mentis.claim",
-    ".mentis.writer.lock",
-    ".pytest_cache",
-    "__pycache__",
-];
-
-/// `mentis.spine.backup.AUX`: carried by `--portable`.
-const AUX: [&str; 3] = ["instances", "mentis-corpus.json", "presentation"];
 
 fn known_what(name: &str) -> Option<&'static str> {
     match name {
@@ -80,10 +48,6 @@ fn known_what(name: &str) -> Option<&'static str> {
         "mcp-policy.json" => Some("agent-policy"),
         _ => None,
     }
-}
-
-fn backup_skip(name: &str) -> bool {
-    SKIP_NAMES.contains(&name) || mentis_record::is_record_sidecar_name(name)
 }
 
 /// Classify an `std::io::Error` into one of `REASONS` without ever revealing paths or strerror.
@@ -221,6 +185,8 @@ fn now_secs() -> f64 {
 #[derive(Clone, Debug)]
 pub struct BrainOverviewArgs {
     pub brain_root: PathBuf,
+    /// The machine-local binding store selected by the server's shared Source binding helper.
+    pub bindings: PathBuf,
 }
 
 #[derive(Clone, Debug)]
@@ -265,6 +231,7 @@ impl ReadOp for BrainOverview {
     type Row = RecordSnapshot;
     const NAME: &'static str = "brain-overview";
     const BUDGET: Budget = Budget { statements: 64 };
+    const READS_ERASED: bool = true;
 
     fn read(
         &self,
@@ -331,9 +298,10 @@ impl ReadOp for BrainOverview {
             let Some(raw) = text(row, 0)? else {
                 return Ok(Flow::Continue);
             };
-            let Some(det) = pyjson::loads(&raw) else {
+            let Some(parsed) = pyjson::loads(&raw) else {
                 return Ok(Flow::Continue);
             };
+            let det = crate::erased_shape(None, &raw, parsed);
             let col = det
                 .get("collection")
                 .and_then(Py::as_str)
@@ -461,7 +429,7 @@ fn tree_measure(path: &Path) -> (u64, u64, Option<&'static str>) {
             };
             let name = entry.file_name();
             let name_str = name.to_string_lossy();
-            if backup_skip(&name_str) {
+            if backup_skips_name(&name_str) {
                 continue;
             }
             let p = entry.path();
@@ -601,7 +569,7 @@ fn walk_folder(root: &Path) -> FolderMeasurement {
             || name == db_wal
             || name == db_shm
             || name == db_journal
-            || backup_skip(&name)
+            || backup_skips_name(&name)
         {
             continue;
         }
@@ -612,7 +580,7 @@ fn walk_folder(root: &Path) -> FolderMeasurement {
                 files: if why.is_some() { None } else { Some(n) },
                 bytes: if why.is_some() { None } else { Some(size) },
                 why_not: why,
-                portable: AUX.contains(&name.as_str()),
+                portable: PORTABLE_AUX.contains(&name.as_str()),
             });
         } else {
             seen_rest = true;
@@ -694,47 +662,8 @@ fn measure_folder(root: &Path, measure: bool) -> Arc<FolderMeasurement> {
     arc
 }
 
-fn read_manifest_name_role(root: &Path) -> (Py, Py) {
-    let marker = root.join("mentis-corpus.json");
-    let Ok(text) = std::fs::read_to_string(&marker) else {
-        return (Py::None, Py::None);
-    };
-    let Some(doc) = pyjson::loads(&text) else {
-        return (Py::None, Py::None);
-    };
-    if !doc.is_dict() {
-        return (Py::None, Py::None);
-    }
-    if let Some(Py::Int(digits)) = doc.get("corpus_version")
-        && !digits.starts_with('-')
-        && digits != "0"
-        && digits != "1"
-    {
-        return (Py::None, Py::None);
-    }
-    let or_none = |name: &str| match doc.get(name) {
-        Some(v) if v.truthy() => v.clone(),
-        _ => Py::None,
-    };
-    (or_none("name"), or_none("role"))
-}
-
-fn bindings_path(root: &Path) -> PathBuf {
-    if let Some(env) = std::env::var_os("MENTIS_SOURCE_BINDINGS").filter(|v| !v.is_empty()) {
-        return PathBuf::from(env);
-    }
-    let mut s = root.as_os_str().to_os_string();
-    // Strip trailing path separator as Python's `_brain_root(corpus).rstrip("\\/") + SUFFIX` does.
-    let trimmed = s.to_string_lossy();
-    let trimmed = trimmed.trim_end_matches(['\\', '/']);
-    s = std::ffi::OsString::from(trimmed);
-    s.push(".source-bindings.json");
-    PathBuf::from(s)
-}
-
-fn read_local_bindings(root: &Path) -> Result<Py, &'static str> {
-    let path = bindings_path(root);
-    match std::fs::read_to_string(&path) {
+fn read_local_bindings(path: &Path) -> Result<Py, &'static str> {
+    match std::fs::read_to_string(path) {
         Ok(text) => {
             let doc = pyjson::loads(&text).ok_or(UNREADABLE)?;
             if !doc.is_dict() {
@@ -797,19 +726,32 @@ fn item_py(i: &FolderItem) -> Py {
 }
 
 /// Assemble the exact `GET /api/brain/overview` JSON payload from the record snapshot + disk stats.
-pub fn assemble(root: &Path, corpus_id: &str, snap: &RecordSnapshot, measure: bool) -> Py {
+/// The server supplies shared manifest, binding-path and connector-registry readings so this
+/// physical reporter cannot drift from their owner routes.
+pub fn assemble(
+    root: &Path,
+    corpus_id: &str,
+    corpus_name: Py,
+    corpus_role: Py,
+    bindings: &Path,
+    connectors: &[(String, String)],
+    snap: &RecordSnapshot,
+    measure: bool,
+) -> Py {
     let now = now_secs();
-    let (corpus_name, corpus_role) = read_manifest_name_role(root);
 
     // 1. Sources section.
-    let connector_labels: HashMap<&str, &str> = CONNECTORS.iter().copied().collect();
-    let connector_ids: HashSet<&str> = CONNECTORS.iter().map(|(id, _)| *id).collect();
+    let connector_labels: HashMap<&str, &str> = connectors
+        .iter()
+        .map(|(id, label)| (id.as_str(), label.as_str()))
+        .collect();
+    let connector_ids: HashSet<&str> = connectors.iter().map(|(id, _)| id.as_str()).collect();
     let local_bindings = if snap
         .declarations
         .iter()
         .any(|d| LOCAL_BINDING_CONNECTORS.contains(&d.connector.as_str()))
     {
-        Some(read_local_bindings(root))
+        Some(read_local_bindings(bindings))
     } else {
         None
     };

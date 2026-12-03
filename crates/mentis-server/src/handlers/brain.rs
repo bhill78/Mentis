@@ -102,6 +102,16 @@ fn named(root: &str, brain: &Path) -> Option<Result<(Py, Py), String>> {
     Some(Ok((or_none("name"), or_none("role"))))
 }
 
+/// The name and role used by Manage Brain's overview. Its Python route treats every unreadable or
+/// invalid manifest as unnamed, while sharing the identity route's one parser and version rule.
+pub fn overview_name_role(brain: &Path) -> (Py, Py) {
+    let root = brain.to_string_lossy();
+    match named(&root, brain) {
+        Some(Ok(named)) => named,
+        Some(Err(_)) | None => (Py::None, Py::None),
+    }
+}
+
 /// `v > CORPUS_VERSION` for a JSON integer's digits (no leading zeros, `-` for a negative).
 fn newer(digits: &str) -> bool {
     !digits.starts_with('-') && digits != "0" && digits != CORPUS_VERSION

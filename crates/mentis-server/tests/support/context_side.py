@@ -127,6 +127,7 @@ def seed_more(root: str) -> dict:
         "candidate_rule": candidate_rule,
         "top": top,
         "other_top": other_top,
+        "erased_conv": erased_c,
     }
 
 
@@ -149,6 +150,14 @@ def query_routes(root: str, queries: list[str]) -> list[dict]:
     return out
 
 
+def grow(root: str, count: int) -> None:
+    corpus = api.open_corpus(root, access="write")
+    cv = api.conversations(corpus)
+    owner = cv.all_participants()[0]["id"]
+    for n in range(count):
+        cv.open_conversation(f"Scale room {n:03}", about="", attributed_to=owner)
+
+
 def main() -> None:
     cmd = sys.argv[1]
     root = sys.argv[2]
@@ -157,6 +166,8 @@ def main() -> None:
     elif cmd == "ask":
         queries = json.loads(sys.argv[3])
         sys.stdout.write(json.dumps(query_routes(root, queries)))
+    elif cmd == "grow":
+        grow(root, int(sys.argv[3]))
     else:
         raise SystemExit(f"unknown cmd: {cmd}")
 
