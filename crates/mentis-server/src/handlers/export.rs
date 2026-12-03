@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use mentis_record::{Flow, Param, ReadClass, ReadScope, RecordError, Row, Value as DbValue};
@@ -1130,20 +1130,8 @@ fn iso_now() -> String {
     )
 }
 fn exporter() -> Value {
-    let mut at = std::env::current_exe().ok();
-    while let Some(path) = at {
-        let dir = path.parent().map(Path::to_owned);
-        if let Some(root) = dir.as_ref() {
-            if let Ok(raw) = fs::read_to_string(root.join("BUILD.json")) {
-                if let Ok(v) = serde_json::from_str::<Value>(&raw) {
-                    if let Some(c) = v.get("commit") {
-                        return json!({"commit":c,"dirty":false});
-                    }
-                }
-            }
-        }
-        at = dir;
-    }
+    // `build.rs` reads this checkout's exact HEAD once at build time.  An installed BUILD.json
+    // carries the same commit; do not add a second runtime file door beside `front::deployed`.
     match option_env!("MENTIS_BUILD_COMMIT") {
         Some(commit) => json!({"commit":commit,"dirty":false}),
         None => json!({"commit":null,"dirty":null}),

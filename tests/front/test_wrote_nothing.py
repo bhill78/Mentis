@@ -95,6 +95,10 @@ FILE_DOORS = {
         2, "the `.owner` marker read and written only inside a verified private Source preview "
            "staging directory outside the Brain"),
     "mentis-server/src/handlers/static_files.rs": (1, "under `--dist`, from the route's own check"),
+    "mentis-server/src/handlers/export.rs": (
+        2, "exchange export reads digest-validated held blobs under the Brain's "
+           "`artifacts/sha256/<2>/<digest>` and writes one newly reserved ZIP in the system "
+           "temporary directory for bounded response streaming; neither path can name the database"),
     "mentis-server/src/bin/mentis-launch.rs": (
         19, "`launch.json`, its temporary, `launch.starting.json` and the logs, all in `--run-dir`; "
             "`/dev/urandom` and `/proc/<pid>/stat`; the `extern` block of Win32 process calls; and "
