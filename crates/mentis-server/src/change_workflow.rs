@@ -5,13 +5,17 @@
 //! an `expectation-assigned` act carrying the new `governed` and `workflow_change` detail
 //! (with an authority snapshot) in one keyed M2 transaction.
 
-use mentis_record::pyjson::{self, Py};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use mentis_record::pyjson::{self, Py, dict};
+use mentis_record::write::{Txn, WriteError, Writer};
 use mentis_record::{Flow, Param};
 
-use crate::artifacts::{Act, Grant, R, Rec, fwd, json_col, repr, text_col};
+use crate::artifacts::{Act, Grant, R, Rec, Stop, fwd, json_col, repr, text_col};
 use crate::leases::{Answer, is_py_space, plain_refusal, structured};
 use crate::session_work::session_carries;
-use crate::turns::{World, act, admitted, who};
+use crate::turns::{World, act_at, admitted, who};
 
 /// Statements run by `change_workflow` on the M2 writer.
 const WORKFLOWS_BY_NAME: &str =
@@ -88,37 +92,38 @@ fn standing_workflows_named(rec: &mut Rec<'_, '_>, name: &str) -> R<Vec<String>>
 
 /// The standing Workflow `ref` means: an id followed forward along its supersession line,
 /// or an exact standing name. Refused otherwise.
-fn standing_workflow(rec: &mut Rec<'_, '_>, asked: &str) -> R<Result<String, Answer>> {
+fn standing_workflow(rec: &mut Rec<'_, '_>, asked: &str) -> R<Result<String, String>> {
     let trimmed = asked.trim_matches(is_py_space);
     if trimmed.is_empty() {
-        return Ok(Err(plain_refusal("name the Workflow to change to".into())));
+        return Ok(Err("name the Workflow to change to".into()));
     }
     if trimmed.starts_with("ent-") {
         let Some(_entry) = rec.entry(trimmed)? else {
-            return Ok(Err(plain_refusal(format!(
+            return Ok(Err(format!(
                 "{} is not something this record holds",
                 repr(trimmed)?
-            ))));
+            )));
         };
         if !is_workflow(rec, trimmed)? {
-            return Ok(Err(plain_refusal(format!(
-                "{} is not a Workflow",
-                repr(trimmed)?
-            ))));
+            return Ok(Err(format!("{} is not a Workflow", repr(trimmed)?)));
         }
-        let cur = current_entry(rec, trimmed)?;
-        let standings = crate::artifacts::standings(rec, std::slice::from_ref(&cur))?;
-        let (stands, superseded) = standings.get(&cur).copied().unwrap_or((false, false));
-        if !stands {
-            let why = if superseded {
-                "superseded"
-            } else {
-                "not established"
-            };
-            return Ok(Err(plain_refusal(format!(
-                "{} does not stand ({why}); nothing that does not stand governs work",
+        let line = crate::versions::line_of(rec, trimmed)?;
+        if line.as_ref().is_some_and(|l| l.deletion.is_some()) {
+            return Ok(Err(format!(
+                "{} does not stand (deleted); nothing that does not stand governs work",
                 repr(trimmed)?
-            ))));
+            )));
+        }
+        let cur = line
+            .and_then(|l| l.versions.into_iter().last().map(|e| e.id))
+            .unwrap_or_else(|| trimmed.to_owned());
+        let standings = crate::artifacts::standings(rec, std::slice::from_ref(&cur))?;
+        let (stands, _) = standings.get(&cur).copied().unwrap_or((false, false));
+        if !stands {
+            return Ok(Err(format!(
+                "{} does not stand (not established); nothing that does not stand governs work",
+                repr(trimmed)?
+            )));
         }
         return Ok(Ok(cur));
     }
@@ -135,7 +140,7 @@ fn standing_workflow(rec: &mut Rec<'_, '_>, asked: &str) -> R<Result<String, Ans
                 found.join(", ")
             )
         };
-        return Ok(Err(plain_refusal(msg)));
+        return Ok(Err(msg));
     }
     Ok(Ok(found[0].clone()))
 }
@@ -357,25 +362,123 @@ pub(crate) fn change_workflow(
         }
     }
 
+    // Shared `workflow_change.check` + `workflow_change.record` (role = carrier)
+    let because_arg = match args.get("because") {
+        None | Some(Py::None) => "",
+        Some(Py::Str(s)) => s.as_str(),
+        _ => return fwd("a because argument Python diagnoses"),
+    };
+    let raw_evidence = match args.get("evidence") {
+        Some(Py::List(items)) => items.clone(),
+        _ => Vec::new(),
+    };
+    let wf_arg = match args.get("workflow") {
+        None | Some(Py::None) => "",
+        Some(Py::Str(s)) => s.as_str(),
+        _ => return fwd("a workflow argument Python diagnoses"),
+    };
+    let checked = match check_change(
+        rec,
+        &target,
+        wf_arg,
+        because_arg,
+        &raw_evidence,
+        Role::Carrier,
+    )? {
+        Ok(checked) => checked,
+        Err(why) => return Ok(plain_refusal(why)),
+    };
+    let act_id = record_change(
+        rec,
+        &checked,
+        &w.actor,
+        Some((&grant.execution, &grant.runtime)),
+        world.now,
+        &mut *world.new_id,
+    )?;
+
+    Ok(Answer {
+        status: 200,
+        body: pyjson::dict([
+            ("ok", Py::Bool(true)),
+            ("act", Py::str(&act_id)),
+            ("expectation", Py::str(&checked.expectation)),
+            (
+                "from",
+                Py::List(checked.from.into_iter().map(Py::str).collect()),
+            ),
+            (
+                "to",
+                Py::List(vec![Py::str(&checked.to)]),
+            ),
+            (
+                "note",
+                Py::str("recorded. The request's next run is composed with the new Workflow; the earlier one and this change stay in its history. Nothing about what this work may do has changed."),
+            ),
+        ]),
+    })
+}
+
+/// Who made the Workflow change (`workflow_change.OWNER` / `workflow_change.CARRIER`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Role {
+    Owner,
+    Carrier,
+}
+
+impl Role {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Role::Owner => "owner",
+            Role::Carrier => "carrier",
+        }
+    }
+}
+
+/// A validated Workflow change ready to record (`workflow_change.check`).
+struct CheckedChange {
+    expectation: String,
+    conversation: Option<String>,
+    turn: Option<String>,
+    from: Vec<String>,
+    to: String,
+    governed: Vec<String>,
+    because: String,
+    evidence: Vec<String>,
+    role: Role,
+}
+
+/// `workflow_change.check(cv, expectation, workflow, because=, evidence=, role=)`: shared by both
+/// the agent op (`change_workflow`, `Role::Carrier`) and the owner door
+/// (`POST /fluid/api/work/<id>/workflow`, `Role::Owner`). Writes nothing.
+fn check_change(
+    rec: &mut Rec<'_, '_>,
+    target: &str,
+    workflow: &str,
+    because: &str,
+    raw_evidence: &[Py],
+    role: Role,
+) -> R<Result<CheckedChange, String>> {
     // Check target request
-    let Some(exp_act) = rec.act(Some(&target))? else {
-        return Ok(plain_refusal(format!(
+    let Some(exp_act) = rec.act(Some(target))? else {
+        return Ok(Err(format!(
             "{} is not a request in this record",
-            repr(&target)?
+            repr(target)?
         )));
     };
     if exp_act.act != "expectation-recorded" {
-        return Ok(plain_refusal(format!(
+        return Ok(Err(format!(
             "{} is not a request in this record",
-            repr(&target)?
+            repr(target)?
         )));
     }
 
     // Trunk check: not a decision or input, and not a delegated child without delegated work of its own
-    if matches!(exp_act.detail_get("expects")?, Some(Py::Str(e)) if e == "decision" || e == "input") {
-        return Ok(plain_refusal(format!(
+    if matches!(exp_act.detail_get("expects")?, Some(Py::Str(e)) if e == "decision" || e == "input")
+    {
+        return Ok(Err(format!(
             "{} is not a piece of work in its own right (a decision, an input, or a delegated step); its Workflow is the work it was asked under",
-            repr(&target)?
+            repr(target)?
         )));
     }
     if let Some(parent) = &exp_act.caused_by {
@@ -383,51 +486,50 @@ pub(crate) fn change_workflow(
             .children(parent)?
             .into_iter()
             .filter(|a| a.is("work-delegated"))
-            .filter_map(|a| a.about_first().ok().flatten().and_then(Py::as_str).map(ToOwned::to_owned))
+            .filter_map(|a| {
+                a.about_first()
+                    .ok()
+                    .flatten()
+                    .and_then(Py::as_str)
+                    .map(ToOwned::to_owned)
+            })
             .collect::<Vec<_>>();
-        if parent_delegated.contains(&target) {
+        if parent_delegated.iter().any(|id| id == target) {
             let my_delegated = rec
-                .children(&target)?
+                .children(target)?
                 .into_iter()
                 .any(|a| a.is("work-delegated") && a.about_first().ok().flatten().is_some());
             if !my_delegated {
-                return Ok(plain_refusal(format!(
+                return Ok(Err(format!(
                     "{} is not a piece of work in its own right (a decision, an input, or a delegated step); its Workflow is the work it was asked under",
-                    repr(&target)?
+                    repr(target)?
                 )));
             }
         }
     }
 
-    // Check already met
-    let own_acts = crate::outcomes::own_acts(rec, &target)?;
+    // Check already met (`expectation_state(target)["satisfied_by"]`)
+    let own_acts = crate::outcomes::own_acts(rec, target)?;
     if own_acts.iter().any(|a| a.is("expectation-met")) {
-        return Ok(plain_refusal(format!(
+        return Ok(Err(format!(
             "{} is already met; a Workflow change is for work that is still under way",
-            repr(&target)?
+            repr(target)?
         )));
     }
 
     // Reason
-    let because_arg = match args.get("because") {
-        None | Some(Py::None) => "",
-        Some(Py::Str(s)) => s.trim_matches(is_py_space),
-        _ => return fwd("a because argument Python diagnoses"),
-    };
-    if because_arg.is_empty() {
-        return Ok(plain_refusal("say why the Workflow changes (`because`)".into()));
+    let because_trimmed = because.trim_matches(is_py_space);
+    if because_trimmed.is_empty() {
+        return Ok(Err("say why the Workflow changes (`because`)".into()));
     }
-    if because_arg.len() > 2000 {
-        return Ok(plain_refusal(
-            "the reason is longer than 2000 characters; put the detail in the evidence it cites".into(),
+    if because_trimmed.chars().count() > 2000 {
+        return Ok(Err(
+            "the reason is longer than 2000 characters; put the detail in the evidence it cites"
+                .into(),
         ));
     }
 
     // Evidence
-    let raw_evidence = match args.get("evidence") {
-        Some(Py::List(items)) => items.clone(),
-        _ => Vec::new(),
-    };
     let mut refs: Vec<String> = Vec::new();
     for x in raw_evidence {
         let s = match x {
@@ -439,12 +541,12 @@ pub(crate) fn change_workflow(
         }
     }
     if refs.is_empty() {
-        return Ok(plain_refusal(
+        return Ok(Err(
             "a Workflow change needs evidence: the reference of at least one finding, result, decision or post it rests on".into(),
         ));
     }
     if refs.len() > 20 {
-        return Ok(plain_refusal("at most 20 evidence references".into()));
+        return Ok(Err("at most 20 evidence references".into()));
     }
     for r in &refs {
         let held = if r.starts_with("ent-") {
@@ -455,7 +557,7 @@ pub(crate) fn change_workflow(
             false
         };
         if !held {
-            return Ok(plain_refusal(format!(
+            return Ok(Err(format!(
                 "{} is not something this record holds (evidence is an ent- or opr- reference)",
                 repr(r)?
             )));
@@ -463,53 +565,52 @@ pub(crate) fn change_workflow(
     }
 
     // Standing Workflow
-    let wf_arg = match args.get("workflow") {
-        None | Some(Py::None) => "",
-        Some(Py::Str(s)) => s.trim_matches(is_py_space),
-        _ => return fwd("a workflow argument Python diagnoses"),
-    };
-    let target_wf = match standing_workflow(rec, wf_arg)? {
+    let target_wf = match standing_workflow(rec, workflow)? {
         Ok(wf) => wf,
-        Err(refusal) => return Ok(refusal),
+        Err(why) => return Ok(Err(why)),
     };
 
     // Before and already governed
     let named = governed_named(rec, &exp_act)?;
     let before = workflows_of(rec, &named)?;
     if before == [target_wf.clone()] {
-        return Ok(plain_refusal(format!(
+        return Ok(Err(format!(
             "{} is already governed by {target_wf}",
-            repr(&target)?
+            repr(target)?
         )));
     }
 
-    // Carrier role checks:
-    // 1. Projects scope
-    let target_entry = rec.entry(&target_wf)?.unwrap();
-    let target_projects = target_entry.body.get("projects");
-    let declared_repo = declared_repository(rec, &target)?;
-    if let Some(repo) = &declared_repo
-        && !repository_admitted(target_projects, repo) {
+    // Carrier-only checks (owner decides scope and their word is its own evidence)
+    if role == Role::Carrier {
+        let target_entry = rec.entry(&target_wf)?.unwrap();
+        let target_projects = target_entry.body.get("projects");
+        let declared_repo = declared_repository(rec, target)?;
+        if let Some(repo) = &declared_repo
+            && !repository_admitted(target_projects, repo)
+        {
             let projects_repr = match target_projects {
                 Some(Py::List(items)) => {
-                    let reprs = items.iter().map(|it| it.as_str().map(repr).unwrap_or(Ok("None".into()))).collect::<R<Vec<_>>>()?;
+                    let reprs = items
+                        .iter()
+                        .map(|it| it.as_str().map(repr).unwrap_or(Ok("None".into())))
+                        .collect::<R<Vec<_>>>()?;
                     format!("[{}]", reprs.join(", "))
                 }
                 _ => "None".to_owned(),
             };
-            return Ok(plain_refusal(format!(
+            return Ok(Err(format!(
                 "{target_wf} is written for {projects_repr}, and this request declared {}. Changing to it would take the work outside the scope it was asked in; ask the owner (request_decision)",
                 repr(repo)?
             )));
         }
 
-    // 2. Carrier evidence check
-    let turn_id = exp_act.turn.as_deref().unwrap_or("");
-    let beyond = refs.iter().any(|r| r != &target && r != turn_id);
-    if !beyond {
-        return Ok(plain_refusal(
-            "a carrier's Workflow change cites evidence beyond the request itself: the finding, result or decision that shows the work is now something else".into(),
-        ));
+        let turn_id = exp_act.turn.as_deref().unwrap_or("");
+        let beyond = refs.iter().any(|r| r != target && r != turn_id);
+        if !beyond {
+            return Ok(Err(
+                "a carrier's Workflow change cites evidence beyond the request itself: the finding, result or decision that shows the work is now something else".into(),
+            ));
+        }
     }
 
     // New governed list: non-workflow material stays, new workflow added
@@ -519,73 +620,229 @@ pub(crate) fn change_workflow(
         .collect();
     new_governed.push(target_wf.clone());
 
-    // Authority snapshot
-    let snapshot = crate::mars::workflow::authority_snapshot(rec, &target)?;
+    Ok(Ok(CheckedChange {
+        expectation: target.to_owned(),
+        conversation: exp_act.conversation,
+        turn: exp_act.turn,
+        from: before,
+        to: target_wf,
+        governed: new_governed,
+        because: because_trimmed.to_owned(),
+        evidence: refs,
+        role,
+    }))
+}
 
+/// `workflow_change.record(cv, change, by=, execution=, runtime=)`: writes the one
+/// `expectation-assigned` act carrying `governed` and `workflow_change` (with its authority
+/// snapshot).
+fn record_change(
+    rec: &mut Rec<'_, '_>,
+    change: &CheckedChange,
+    by: &str,
+    run: Option<(&Option<String>, &Option<String>)>,
+    now: f64,
+    new_id: &mut dyn FnMut(&str) -> String,
+) -> R<String> {
+    // Check writability before reading consent/authority off the request so a Trashed or
+    // permanently erased Conversation refuses 409 ConversationNotWritable directly.
+    let targets: Vec<&str> = [change.conversation.as_deref(), change.turn.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect();
+    if !targets.is_empty() {
+        rec.tx.ensure_writable(&targets)?;
+    }
+    let snapshot = crate::mars::workflow::authority_snapshot(rec, &change.expectation)?;
     let change_detail = pyjson::dict([
-        (
-            "authority",
-            snapshot,
-        ),
+        ("authority", snapshot),
         (
             "evidence",
-            Py::List(refs.iter().cloned().map(Py::str).collect()),
+            Py::List(change.evidence.iter().cloned().map(Py::str).collect()),
         ),
         (
             "from",
-            Py::List(before.iter().cloned().map(Py::str).collect()),
+            Py::List(change.from.iter().cloned().map(Py::str).collect()),
         ),
         (
             "grants",
             Py::str("nothing: authority, consent, Task Gravity and reach are unchanged"),
         ),
-        ("role", Py::str("carrier")),
-        (
-            "to",
-            Py::List(vec![Py::str(&target_wf)]),
-        ),
+        ("role", Py::str(change.role.as_str())),
+        ("to", Py::List(vec![Py::str(&change.to)])),
     ]);
-
     let act_detail = pyjson::dict([
         (
             "governed",
-            Py::List(new_governed.into_iter().map(Py::str).collect()),
+            Py::List(change.governed.iter().cloned().map(Py::str).collect()),
         ),
         ("workflow_change", change_detail),
     ]);
-
-    let act_id = act(
+    act_at(
         rec,
-        world,
-        &w.actor,
+        now,
+        new_id,
+        by,
         "expectation-assigned",
-        exp_act.conversation.as_deref(),
-        exp_act.turn.as_deref(),
-        Some((&grant.execution, &grant.runtime)),
-        Py::str(because_arg),
-        Some(&target),
+        change.conversation.as_deref(),
+        change.turn.as_deref(),
+        run,
+        Py::str(&change.because),
+        Some(&change.expectation),
         vec![],
         act_detail,
-    )?;
+    )
+}
 
-    Ok(Answer {
-        status: 200,
-        body: pyjson::dict([
-            ("ok", Py::Bool(true)),
-            ("act", Py::str(&act_id)),
-            ("expectation", Py::str(&target)),
-            (
-                "from",
-                Py::List(before.into_iter().map(Py::str).collect()),
-            ),
-            (
-                "to",
-                Py::List(vec![Py::str(&target_wf)]),
-            ),
-            (
-                "note",
-                Py::str("recorded. The request's next run is composed with the new Workflow; the earlier one and this change stay in its history. Nothing about what this work may do has changed."),
-            ),
-        ]),
-    })
+// -- `POST /fluid/api/work/<id>/workflow` (owner door) -------------------------------------------
+
+/// How `POST /fluid/api/work/<id>/workflow` ended.
+#[derive(Clone, Debug)]
+pub enum OwnerDecision {
+    /// 200 JSON body without `cursor` (added by the front after commit).
+    Done(Py),
+    /// 400 / 422 refusal (nothing written).
+    Refused { status: u16, body: Py },
+    /// Handed to the compatibility upstream (never happens for valid owner shapes).
+    Forward(&'static str),
+}
+
+fn bad_request(error: &str) -> OwnerDecision {
+    OwnerDecision::Refused {
+        status: 400,
+        body: dict([("error", Py::str(error)), ("kind", Py::str("BadRequest"))]),
+    }
+}
+
+fn owner_refused(mut body: Py) -> OwnerDecision {
+    body.set("refused", Py::Bool(true));
+    OwnerDecision::Refused { status: 422, body }
+}
+
+/// `mentis/fluid/commands.py::change_workflow`: returns `(decision, should_commit)`.
+fn owner_change_decide(
+    rec: &mut Rec<'_, '_>,
+    expectation: &str,
+    body: &Py,
+    world: &mut crate::agent_post::World<'_>,
+) -> R<(OwnerDecision, bool)> {
+    if !body.is_dict() {
+        return Ok((bad_request("the body is a JSON object"), false));
+    }
+    // `_as_owner(st)`: acts only as the Brain's owner; body.author is ignored.
+    let Some(by) = crate::turns::owner(rec)? else {
+        return Ok((
+            owner_refused(dict([(
+                "error",
+                Py::str(
+                    "this record names no owner, and these routes act only as the owner, so nothing was written",
+                ),
+            )])),
+            false,
+        ));
+    };
+    let evidence_items = match body.get("evidence") {
+        Some(Py::List(items)) if items.iter().all(|x| matches!(x, Py::Str(_))) => items.clone(),
+        _ => {
+            return Ok((
+                bad_request("evidence is a list of ent-/opr- references"),
+                false,
+            ));
+        }
+    };
+    let (Some(workflow), Some(because)) = (
+        body.get("workflow").and_then(Py::as_str),
+        body.get("because").and_then(Py::as_str),
+    ) else {
+        return Ok((bad_request("workflow and because are strings"), false));
+    };
+
+    let request = dict([
+        ("route", Py::str("fluid-workflow-change")),
+        ("expectation", Py::str(expectation)),
+        ("workflow", Py::str(workflow)),
+        ("because", Py::str(because)),
+        ("evidence", Py::List(evidence_items.clone())),
+    ]);
+    let op_val = body.get("op");
+    match crate::anchors::prior_outcome_py(rec, &by, op_val, &request)? {
+        Some(Ok(replayed)) => return Ok((OwnerDecision::Done(replayed), false)),
+        Some(Err(refusal)) => return Ok((owner_refused(refusal), false)),
+        None => {}
+    }
+
+    let checked = match check_change(
+        rec,
+        expectation,
+        workflow,
+        because,
+        &evidence_items,
+        Role::Owner,
+    )? {
+        Ok(checked) => checked,
+        Err(why) => return Ok((owner_refused(dict([("error", Py::str(why))])), false)),
+    };
+    let act_id = record_change(rec, &checked, &by, None, world.now, &mut *world.new_id)?;
+    let out = dict([
+        ("ok", Py::Bool(true)),
+        ("act", Py::str(&act_id)),
+        ("expectation", Py::str(expectation)),
+        (
+            "from",
+            Py::List(checked.from.into_iter().map(Py::str).collect()),
+        ),
+        ("to", Py::List(vec![Py::str(&checked.to)])),
+    ]);
+    if let Some(op) = op_val.and_then(Py::as_str).filter(|s| !s.is_empty()) {
+        crate::anchors::record_keyed_outcome(rec, world, &by, op, &request, &out, None)?;
+    }
+    Ok((OwnerDecision::Done(out), true))
+}
+
+/// Run `POST /fluid/api/work/<id>/workflow` in one M2 writer transaction; refusals and replays
+/// roll back cleanly and write nothing.
+pub fn run_owner_change_workflow(
+    writer: &Writer,
+    expectation: &str,
+    body: Py,
+    root: PathBuf,
+    now: f64,
+    mut new_id: Box<dyn FnMut(&str) -> String + Send>,
+) -> Result<OwnerDecision, WriteError> {
+    let expectation = expectation.to_owned();
+    let rolled_back: Arc<Mutex<Option<OwnerDecision>>> = Arc::default();
+    let said = rolled_back.clone();
+    let ran = writer.run(move |tx: &mut Txn<'_>| {
+        let mut world = crate::agent_post::World {
+            root: &root,
+            now,
+            new_id: &mut *new_id,
+            offers: None,
+        };
+        let mut rec = Rec::new(tx, world.root);
+        let outcome = match owner_change_decide(&mut rec, &expectation, &body, &mut world) {
+            Ok(outcome) => outcome,
+            Err(Stop::Forward(why)) => (OwnerDecision::Forward(why), false),
+            Err(Stop::Write(error)) => return Err(error),
+        };
+        match outcome {
+            (decision, true) => Ok(decision),
+            (decision, false) => {
+                *said
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(decision);
+                Err(WriteError::Refused {
+                    detail: "owner workflow change: nothing to write".into(),
+                })
+            }
+        }
+    });
+    match rolled_back
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+    {
+        Some(decision) => Ok(decision),
+        None => ran,
+    }
 }

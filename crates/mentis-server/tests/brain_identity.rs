@@ -46,6 +46,7 @@ fn context(brain: &Path) -> Context {
         dist: brain.with_file_name("no-dist"),
         brain: brain.to_path_buf(),
         record,
+        brain_key: Ok(None),
         snapshots: Arc::new(Snapshots::held_without_record_for_server_test(Arc::new(
             Runs::new(),
         ))),
