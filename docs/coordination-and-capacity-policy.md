@@ -51,6 +51,18 @@ native dispatch only; a server whose runs Python dispatches does not read it.
   its account. At registration of the run, atomically under the native control lock: a run
   selected in a race that would exceed a cap ends before it starts with "not started: ...", and its
   work stays open, as after a quota refusal. Live runs are the ones this server holds.
+- **Measured weights** (evidsel, owner 2026-12-03; LEARNING-FROM-WORK recommendation 8). Where the
+  policy is in force but states no weight for a model, the weight is what recorded runs drew instead of
+  the default 1.0: for each runtime, its unit (reported cost where at least 5 of its recent runs report
+  one, else reported input+output+reasoning tokens), the median of its recent runs, and a model's median
+  against it -- of the work being placed (same Persona, Workflow, requirements) where 5 such runs exist,
+  else of any work; fewer runs measure nothing and 1.0 stands. A live run of other work is weighed by
+  model alone. Read at admission only when a policy is in force: the newest 100 `result-returned` acts
+  by the act index plus each run's start and request by id (`mentis_ops::evidence::draws`), so its cost
+  never follows the record's history. The owner's stated weights always win; a measure is never written,
+  never part of `GET /api/capacity/policy`, and a hold that rests on one says so ("weight 2.5 (measured:
+  the median reported cost of 7 recent runs of claude/opus against 31 of claude)"). Capacity only: no
+  quality is read. Tests: `capacity_policy` `measured_weights_*`, `this_kind_of_work_*`.
 - Code: `crates/mentis-server/src/mars/capacity_policy.rs`, `mars/control.rs`
   (`register_charged`), `mars/selection.rs` (`with_policy`). Tests in those modules.
 
