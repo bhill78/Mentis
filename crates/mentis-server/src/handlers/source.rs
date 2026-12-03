@@ -128,6 +128,12 @@ pub const RENDERED: Route = Route {
     answer: rendered,
 };
 
+pub const RECORD: Route = Route {
+    name: "source-record",
+    door: Door::Api,
+    answer: record,
+};
+
 const PREFIX: &str = "/api/sources/";
 
 /// The collection segment of `/api/sources/<c>/<what>`, as sent (`_routes` splits the path and
@@ -204,4 +210,8 @@ fn compare(context: &Context, ask: &Ask) -> Reply {
 
 fn rendered(context: &Context, ask: &Ask) -> Reply {
     owned(context, ask, OwnerRead::Rendered)
+}
+
+fn record(context: &Context, ask: &Ask) -> Reply {
+    owned(context, ask, OwnerRead::Record)
 }

@@ -43,6 +43,7 @@ mod provenance;
 mod read;
 mod rendered;
 mod search;
+mod structured;
 
 pub use overview::{DESCRIPTORS, Live, collection_list, collection_row, run_said};
 pub use owner::{OwnerRead, owner};

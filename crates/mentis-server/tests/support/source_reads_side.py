@@ -189,6 +189,16 @@ def _more_for_links_and_reads(corpus, cv, owner, present, sweep):
         present("people/k-1", b'{"a":1}\n', relations=[
             link("people/k-2"), link("people_secret/k-1"), link("orders/k-1")]),
     ], scope={"include": ["people*"], "exclude": ["people_secret"]})
+    # A second capture with its schema: typed fields Python's `json` says again, a record past
+    # the field-view page, and bytes that aren't text (the structured record view, `/record`).
+    sweep("col-db", "sqlite", [
+        present("people/@schema", b'{"columns":[{"name":"a","type":"REAL"}]}'),
+        present("people/k-3", '{"a":1e5,"b":"café","c":[1.50,null,true],"a":2}'.encode()),
+        present("people/k-big", ('{"a":"' + "x" * 70000 + '"}').encode()),
+        present("people/k-raw", b"\x00\x01", payload_type="application/octet-stream",
+                text=False),
+        present("people/k-bad", b"{not json"),
+    ], scope={"include": ["people*"], "exclude": ["people_secret"]})
 
     # A connector the registry doesn't offer, with a link.
     _declare(cv, owner, "col-slack", "Chat", "slack", ["a"], [])
@@ -878,6 +888,12 @@ def owner_wire(brain):
     ask("rendered", "/api/sources/rendered")
     ask("rendered", "/api/sources/rendered", enc({"ref": "adm-nope"}))
     ask("rendered", "/api/sources/rendered", enc({"ref": "ent-nope"}))
+    # `/record`: every observation of the database (both captures), and others refused.
+    for e in corpus.admissions_from(source_id("sqlite", "col-db")):
+        ask("record", "/api/sources/record", enc({"ref": e["id"]}))
+    ask("record", "/api/sources/record", enc({"ref": some}))
+    ask("record", "/api/sources/record")
+    ask("record", "/api/sources/record", enc({"ref": "adm-nope"}))
 
     for query in [enc({"q": "needle"}), enc({"q": "needle", "limit": 2}),
                   enc({"q": "needle", "limit": 2, "offset": 3}), enc({"q": "needle", "offset": -2}),

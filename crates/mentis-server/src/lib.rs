@@ -213,6 +213,7 @@ pub const HANDLERS: &[&str] = &[
     "source-provenance",
     "source-compare",
     "source-rendered",
+    "source-record",
     "model-evidence",
     "governed",
     "fluid-governed",

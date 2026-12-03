@@ -36,6 +36,8 @@ pub enum OwnerRead<'a> {
     Compare,
     /// `/rendered`
     Rendered,
+    /// `/record`
+    Record,
 }
 
 /// Why an argument stopped the request.
@@ -227,5 +229,8 @@ fn asked(
             compare::compare(record, root, one("a").as_deref(), one("b").as_deref())
         }
         OwnerRead::Rendered => rendered::rendered(record, root, &one("ref").unwrap_or_default()),
+        OwnerRead::Record => {
+            structured::record_view(record, root, &one("ref").unwrap_or_default())
+        }
     }
 }

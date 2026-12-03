@@ -345,6 +345,14 @@ async fn a_brain_made_without_python_reads_a_folder_it_acquired() {
     assert_eq!(drawn["text"], "The orchard plan.\nPrune in April.\n", "{drawn}");
     let nothing = get(address, "/api/sources/rendered").await;
     assert_eq!(nothing["error"], "'' is not an Admission in this corpus", "{nothing}");
+    // The structured record view is a database's (acquired only by the optional SQLite
+    // capability); a folder's observation is told so, here, without Python.
+    let fields = get(address, &format!("/api/sources/record?ref={newer}")).await;
+    assert_eq!(
+        fields,
+        json!({"error": "structured record view is for SQLite observations", "kind": "Refused",
+               "refused": true})
+    );
 
     // A phrase inside the acquired text.
     let found = get(address, "/api/sources/search?q=prune").await;

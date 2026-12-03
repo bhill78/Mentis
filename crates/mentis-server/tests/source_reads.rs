@@ -438,6 +438,7 @@ fn owner_routes_are_python_s_bytes(world: &World, reader: &dyn RecordReader) {
             "provenance" => OwnerRead::Provenance,
             "compare" => OwnerRead::Compare,
             "rendered" => OwnerRead::Rendered,
+            "record" => OwnerRead::Record,
             other => panic!("no route {other}"),
         };
         let one = |key: &str| query.get(key).and_then(Value::as_str).map(str::to_owned);
@@ -538,6 +539,12 @@ fn owner_routes_are_python_s_bytes(world: &World, reader: &dyn RecordReader) {
         "\"view\": \"other\"}",
         "\"target\": \"not acquired \\u00b7 not observed\"",
         "embeds are resolved from the record, never fetched",
+        // `/record`.
+        "structured record view is for SQLite observations",
+        "record exceeds the field-view page; use the exact byte reader",
+        "lossless typed fields; omitted NULLs are described by the captured schema",
+        "\"schema_key\": \"people/@schema\"",
+        "\"payload\": {\"a\": 2, \"b\": ",
     ] {
         assert!(all.contains(needle), "no compared owner answer holds {needle}");
     }
