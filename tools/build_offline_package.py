@@ -13,6 +13,7 @@ import json
 import os
 import pathlib
 import shutil
+import subprocess
 import tarfile
 import tempfile
 
@@ -33,6 +34,16 @@ def copy_tree(source: pathlib.Path, target: pathlib.Path) -> None:
     if not source.is_dir():
         raise ValueError(f"Fluid distribution is missing: {source}")
     shutil.copytree(source, target)
+
+
+def source_commit() -> str | None:
+    """The commit this checkout is at, or None where git cannot say."""
+    try:
+        done = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"],
+                              capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return done.stdout.strip() or None if done.returncode == 0 else None
 
 
 def build(
@@ -65,6 +76,10 @@ def build(
         if not route_table.is_file():
             raise ValueError(f"no-Python route table is missing: {route_table}")
         shutil.copy2(route_table, stage / "share" / "route-table.json")
+        # What the installed server says it runs (`GET /api/server`).
+        stamp = {"version": version, "commit": source_commit()}
+        (stage / "BUILD.json").write_text(json.dumps(stamp, indent=2) + "
+", encoding="utf-8")
 
         description = {
             "format": 1,
@@ -76,6 +91,7 @@ def build(
                 "bin/mentis": "installer, updater, backup, owner-auth and Brain maintenance CLI",
                 "bin/mentis-server": "Rust Mentis core and HTTP application server",
                 "bin/mentis-mcp": "Rust agent tool bridge (usable when a local MARS runtime is installed)",
+                "BUILD.json": "the version and source commit this package was built from",
                 "share/fluid": "pre-built Fluid web application",
                 "share/route-table.json": "no-Python route table; absent optional hosts answer unavailable",
             },
