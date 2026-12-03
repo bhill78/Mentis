@@ -36,13 +36,13 @@ fn side(args: &[&str]) -> Value {
     serde_json::from_slice(&done.stdout).expect("Python prints JSON")
 }
 
-async fn post(address: std::net::SocketAddr, body: &Value) -> (u16, String) {
+async fn send(address: std::net::SocketAddr, path: &str, body: &Value) -> (u16, String) {
     let body = body.to_string();
     let mut stream = TcpStream::connect(address).await.unwrap();
     stream
         .write_all(
             format!(
-                "POST /api/sources/declare HTTP/1.1\r\nHost: {address}\r\nX-Mentis-Client: 1\r\n\
+                "POST {path} HTTP/1.1\r\nHost: {address}\r\nX-Mentis-Client: 1\r\n\
                  Authorization: Bearer {TOKEN}\r\nContent-Type: application/json\r\n\
                  Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
@@ -211,8 +211,14 @@ async fn declare_answers_and_records_as_python_does() {
 
     let mut failures = Vec::new();
     let mut declared = 0;
+    let mut first_collection: Option<String> = None;
     for (case, said) in cases.iter().zip(python.as_array().unwrap()) {
-        let (status, got) = post(address, case).await;
+        let (status, got) = send(address, "/api/sources/declare", case).await;
+        if first_collection.is_none() {
+            first_collection = serde_json::from_str::<Value>(&got)
+                .ok()
+                .and_then(|got| got["collection"].as_str().map(str::to_owned));
+        }
         let Some(body) = said["body"].as_str() else {
             failures.push(format!("{case}: Python raised {}", said["raises"]));
             continue;
@@ -227,8 +233,9 @@ async fn declare_answers_and_records_as_python_does() {
 
     // A public-web declaration needs its capability host, which isn't here: said, and nothing
     // recorded.
-    let (status, web) = post(
+    let (status, web) = send(
         address,
+        "/api/sources/declare",
         &by(json!({"name": "News", "connector": "rss-atom",
                    "options": {"feeds": ["https://example.com/feed.xml"]}})),
     )
@@ -243,6 +250,44 @@ async fn declare_answers_and_records_as_python_does() {
             .starts_with("the optional rss-atom capability is unavailable"),
         "{web}"
     );
+
+    // A folder's scope revised without a sweep (`revise-scope` with no `plan`), each side's first
+    // collection named `COLLECTION`.
+    let revisions = vec![
+        by(json!({"collection": "COLLECTION", "include": ["*.md"], "exclude": ["drafts"],
+                  "because": "only the notes"})),
+        by(json!({"collection": "COLLECTION", "include": ["*.md"], "exclude": ["drafts"]})),
+        by(json!({"collection": "COLLECTION", "include": [" *.md "], "exclude": [],
+                  "because": ""})),
+        by(json!({"collection": "COLLECTION"})),
+        by(json!({"collection": "COLLECTION", "options": {"a": 1}})),
+        by(json!({"collection": "COLLECTION", "include": [" "]})),
+        by(json!({"collection": "COLLECTION", "include": ["docs\\*"], "options": {}})),
+    ];
+    let revisions_file = dir.join("revisions.json");
+    std::fs::write(&revisions_file, serde_json::to_string(&revisions).unwrap()).unwrap();
+    let python_revised = side(&[
+        "revise",
+        python_brain.to_str().unwrap(),
+        revisions_file.to_str().unwrap(),
+    ]);
+    let ours = first_collection.expect("the first case declares a folder");
+    let mut revised = 0;
+    for (case, said) in revisions.iter().zip(python_revised.as_array().unwrap()) {
+        let mut body = case.clone();
+        body["collection"] = Value::String(ours.clone());
+        let (status, got) = send(address, "/api/sources/revise-scope", &body).await;
+        let Some(body) = said["body"].as_str() else {
+            failures.push(format!("{case}: Python raised {}", said["raises"]));
+            continue;
+        };
+        if status != 200 || named(&got) != named(body) {
+            failures.push(format!("{case}:\n  python {body}\n  rust   {status} {got}"));
+        }
+        if body.contains("\"revision\": \"opr-") {
+            revised += 1;
+        }
+    }
 
     // The new collections are the overview's.
     serving.abort();
@@ -270,4 +315,9 @@ async fn declare_answers_and_records_as_python_does() {
             .collect()
     };
     assert_eq!(columns(&rust_acts), columns(&python_acts));
+    assert!(revised >= 3, "too few revisions compared: {revised}");
+    let rust_revisions = side(&["acts", root.to_str().unwrap(), "source-scope-revised"]);
+    let python_revisions = side(&["acts", python_brain.to_str().unwrap(), "source-scope-revised"]);
+    assert_eq!(rust_revisions.as_array().unwrap().len(), revised);
+    assert_eq!(columns(&rust_revisions), columns(&python_revisions));
 }

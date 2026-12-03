@@ -1115,10 +1115,10 @@ pub async fn post(
         Asked::Revise {
             collection, actor, ..
         } => {
-            if !collection_connector(shared, collection)
-                .as_deref()
-                .is_some_and(|value| matches!(value, "web" | "rss-atom" | "web-search"))
-            {
+            // A folder's revision records patterns only; a public-web scope is checked by its host.
+            if !collection_connector(shared, collection).as_deref().is_some_and(|value| {
+                matches!(value, "web" | "rss-atom" | "web-search" | "filesystem")
+            }) {
                 return handoff(shared, Some(collection), client_closes);
             }
             if actor_exists(shared, actor) != Some(true) {
@@ -1328,6 +1328,35 @@ pub async fn post(
             let connector = collection_connector(shared, &collection)
                 .expect("an owned Source revision has a declared connector");
             let writer = writer.expect("a revision acquired its writer before taking the body");
+            if connector == "filesystem" {
+                let record = shared.context.record.clone();
+                let revised = tokio::task::spawn_blocking(move || {
+                    revise_folder(
+                        record.as_ref(),
+                        &writer,
+                        &collection,
+                        &actor,
+                        &include,
+                        &exclude,
+                        options.as_ref(),
+                        because.as_deref(),
+                    )
+                })
+                .await;
+                return match revised {
+                    Ok(Ok(said)) => Ended::Answered(answers::send_json(
+                        200,
+                        &said.dumps(),
+                        false,
+                        client_closes,
+                    )),
+                    Ok(Err(detail)) => Ended::Answered(refusal(&detail, client_closes)),
+                    Err(_) => Ended::Answered(refusal(
+                        "the revision stopped before it was recorded",
+                        client_closes,
+                    )),
+                };
+            }
             let record = shared.context.record.clone();
             let brain = shared.mirror.brain().to_path_buf();
             let revised = tokio::task::spawn_blocking(move || {
@@ -1593,6 +1622,101 @@ pub async fn post(
         }
         Asked::Unsupported(_) => Ended::NotOwned,
     }
+}
+
+/// `Sources.revise_scope` of a folder collection (no plan: the revision is recorded, nothing is
+/// swept): its patterns, `registry._options` (a folder has none), then `record_revision` over the
+/// scope in force, refused where nothing would change. Answers `{collection, revision, scope}`,
+/// the scope as `effective_scope` reads it after.
+#[allow(clippy::too_many_arguments)]
+fn revise_folder(
+    record: &dyn mentis_record::RecordReader,
+    writer: &mentis_record::write::Writer,
+    collection: &str,
+    actor: &str,
+    include: &[String],
+    exclude: &[String],
+    options: Option<&Json>,
+    because: Option<&str>,
+) -> Result<mentis_record::pyjson::Py, String> {
+    use mentis_record::pyjson::{Py, dict};
+    let include = crate::source_records::patterns(Some(include), &["*"])?;
+    let exclude = crate::source_records::patterns(Some(exclude), &[])?;
+    if options
+        .and_then(Json::as_object)
+        .is_some_and(|options| !options.is_empty())
+    {
+        return Err("the Folder on this machine connector has no scope options".into());
+    }
+    let mut read = record
+        .read_scope(ReadClass::Connector)
+        .map_err(|error| error.to_string())?;
+    let declaration = crate::source_records::declaration(&mut *read, collection)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("{collection:?} is not a collection declared in this corpus"))?;
+    let previous = crate::source_records::effective_scope(&mut *read, collection)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("{collection:?} is not a collection declared in this corpus"))?;
+    drop(read);
+    // `because or None`, as the act records it.
+    let because = because.filter(|because| !because.is_empty()).map(str::to_owned);
+    let at = now();
+    let written = (
+        collection.to_owned(),
+        actor.to_owned(),
+        include.clone(),
+        exclude.clone(),
+        because,
+        declaration,
+        previous.clone(),
+    );
+    let act = writer
+        .run(move |tx| {
+            let (collection, actor, include, exclude, because, declaration, previous) = &written;
+            let was = &previous.act;
+            let current = crate::source_records::current_scope_act(tx, collection)?;
+            if current.as_ref().map(|(act, _)| act.as_str()) != Some(was.as_str()) {
+                return Err(mentis_record::write::WriteError::Refused {
+                    detail: "this collection's scope was revised meanwhile; read it and revise \
+                             again."
+                        .into(),
+                });
+            }
+            crate::source_records::append_revision(
+                tx,
+                at,
+                declaration,
+                previous,
+                actor,
+                Some("unattributed-local-request"),
+                include,
+                exclude,
+                &Map::new(),
+                because.as_deref(),
+            )
+        })
+        .map_err(|error| match error {
+            mentis_record::write::WriteError::Refused { detail } => detail,
+            error => error.to_string(),
+        })?;
+    let strings = |items: &[String]| Py::List(items.iter().map(Py::str).collect());
+    Ok(dict([
+        ("collection", Py::str(collection)),
+        ("revision", Py::str(&act)),
+        (
+            "scope",
+            dict([
+                ("include", strings(&include)),
+                ("exclude", strings(&exclude)),
+                ("options", dict([])),
+                ("act", Py::str(&act)),
+                ("declaration", Py::str(&previous.declaration)),
+                ("revision", Py::str(&act)),
+                ("revised_by", Py::str(actor)),
+                ("at", Py::Float(at)),
+            ]),
+        ),
+    ]))
 }
 
 /// A checked declaration written: a public-web connector's options checked by its capability host
