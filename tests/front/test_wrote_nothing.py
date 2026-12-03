@@ -56,6 +56,10 @@ FILE_DOORS = {
     "mentis-server/src/route_table.rs": (2, "`--route-table`'s file"),
     "mentis-server/src/front/mod.rs": (1, "the digest of `--route-table`'s file"),
     "mentis-server/src/handlers/brain.rs": (1, "`mentis-corpus.json`, the manifest beside the record, `root.join(MARKER)`, read-only"),
+    "mentis-server/src/handlers/presentation.rs": (
+        2, "`presentation/looks.json` and a selected look's lowercase SHA-256-named file under "
+           "`presentation/pictures/`, both below the Brain and read-only; the picture's name, "
+           "digest and media signature are all verified before its bytes are served"),
     "mentis-server/src/handlers/magnet.rs": (1, "`presentation/magnets/<id>.json` under the Brain, `<id>` checked against `mag-[A-Za-z0-9_-]`, read-only"),
     "mentis-server/src/magnet_scope.rs": (1, "`presentation/magnets/<id>.json` under the Brain, `<id>` checked against `mag-[A-Za-z0-9_-]{1,60}` (`read_definition`), read-only: the Magnet a confined run's scope is read from, and the definition `message_context` checks a managed request's saved question or collected record against"),
     "mentis-server/src/front/activate.rs": (
