@@ -103,6 +103,20 @@ pub const API_ANCHORS_CREATE_COMPAT: Route = Route {
     answer,
 };
 
+/// Owner changing a Work's Workflow (`POST /fluid/api/work/{}/workflow`) in the Python-free core.
+pub const FLUID_WORK_WORKFLOW: Route = Route {
+    name: "fluid-work-workflow",
+    door: Door::FluidPost,
+    answer,
+};
+
+/// Owner changing a Work's Workflow where unowned shapes forward to Python.
+pub const FLUID_WORK_WORKFLOW_COMPAT: Route = Route {
+    name: "fluid-work-workflow-compat",
+    door: Door::FluidPost,
+    answer,
+};
+
 fn answer(_context: &Context, _ask: &Ask) -> Reply {
     Reply::NotOwned
 }

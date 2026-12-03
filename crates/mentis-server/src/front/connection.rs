@@ -785,6 +785,8 @@ async fn request(
                 | "fluid-reaction-withdraw-compat"
                 | "api-anchors-create"
                 | "api-anchors-create-compat"
+                | "fluid-work-workflow"
+                | "fluid-work-workflow-compat"
         )
         && method == "POST"
         && (path == "/fluid/api/posts"
@@ -797,6 +799,7 @@ async fn request(
     {
         let participants = handler.starts_with("conversation-participants");
         let anchors_create = handler.starts_with("api-anchors-create");
+        let work_workflow = handler.starts_with("fluid-work-workflow");
         let governance = handler.starts_with("suitability-")
             || handler.starts_with("governance-arrive")
             || handler.starts_with("ladder-summar");
@@ -827,6 +830,7 @@ async fn request(
                 | "fluid-post-command"
                 | "fluid-reaction-withdraw"
                 | "api-anchors-create"
+                | "fluid-work-workflow"
         ) || (governance && !handler.ends_with("-compat"));
         let ended = if governance {
             super::governance::post(client, &head, &target, buffer, still_unread, shared,
@@ -836,6 +840,9 @@ async fn request(
                                       client_closes, core).await
         } else if anchors_create {
             super::post::create_anchor(client, &head, buffer, still_unread, shared,
+                                       client_closes, core).await
+        } else if work_workflow {
+            super::post::work_workflow(client, &head, &target, buffer, still_unread, shared,
                                        client_closes, core).await
         } else {
             super::post::post(client, &head, &target, buffer, still_unread, shared,
@@ -853,6 +860,8 @@ async fn request(
                     "participant-shape"
                 } else if anchors_create {
                     "anchor-shape"
+                } else if work_workflow {
+                    "work-workflow-shape"
                 } else {
                     "record-only-post-shape"
                 };

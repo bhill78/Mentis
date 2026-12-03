@@ -58,6 +58,8 @@ pub const ROUTES: &[Route] = &[
     record_post::FLUID_REACTION_WITHDRAW_COMPAT,
     record_post::API_ANCHORS_CREATE,
     record_post::API_ANCHORS_CREATE_COMPAT,
+    record_post::FLUID_WORK_WORKFLOW,
+    record_post::FLUID_WORK_WORKFLOW_COMPAT,
     record_post::ARTIFACT_STAGE,
     record_post::ARTIFACT_STAGE_COMPAT,
     static_files::ROUTE,
