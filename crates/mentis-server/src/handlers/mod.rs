@@ -12,6 +12,7 @@ use crate::front::snapshot::Snapshots;
 
 pub mod brain;
 mod capacity;
+mod erasure;
 pub mod evidence;
 mod governance;
 mod lists;
@@ -87,6 +88,9 @@ pub const ROUTES: &[Route] = &[
     lists::FLUID_CONVERSATIONS,
     lists::API_CONVERSATIONS,
     lists::API_PARTICIPANTS,
+    erasure::CAPABILITY,
+    erasure::IMPACT,
+    erasure::TOMBSTONE,
     r41::HOME_NEEDS_YOU,
     r41::NEEDS_YOU_ITEMS,
     r41::NEEDS_YOU,
