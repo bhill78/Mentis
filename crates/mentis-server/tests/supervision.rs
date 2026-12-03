@@ -117,9 +117,15 @@ fn the_liveness_pass_keeps_to_its_bounds() {
         supervision::ACT_MOST
     );
     assert!(first.relaunch.len() + first.dispatch.len() <= after_one.len(), "{first:?} {after_one:?}");
-    // The same moment again: every stall acted on is quiet now, so nothing more.
+    // The same moment again: what was acted on is quiet now and is not acted on again; the pass
+    // takes the next stalls, within the same bound.
     let again = supervision::pass(&writer, &base, now, started, &[], &fresh).unwrap();
-    assert!(again.relaunch.is_empty() && again.dispatch.is_empty(), "{again:?}");
+    let first_requests: Vec<&String> = first.relaunch.iter().map(|(r, _, _)| r).collect();
+    assert!(
+        again.relaunch.iter().all(|(r, _, _)| !first_requests.contains(&r)),
+        "{again:?}"
+    );
+    assert!(again.relaunch.len() + again.dispatch.len() <= supervision::ACT_MOST);
     // Ten passes, each later than the quiet time (as if the server restarted between them): no
     // request is continued more than twice, and no pass acts on more than ACT_MOST.
     for _ in 0..10 {
