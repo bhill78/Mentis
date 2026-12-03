@@ -527,7 +527,7 @@ def _attempts(acts, positions, requests, verdicts) -> list[dict]:
             row["failure_class"] = "cancelled"
         elif failures:
             row["failure_class"] = failure_class(failures[-1])
-        elif no_claim:
+        elif no_claim and row["level"] == "no_claim":
             row["failure_class"] = "no_claim"
     attempts.sort(key=lambda r: positions[r["started"] or r["evidence"][0]])
     return attempts

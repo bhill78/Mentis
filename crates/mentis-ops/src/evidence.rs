@@ -1182,7 +1182,7 @@ fn _attempts(
         } else if let Some(last_fail) = failures.last() {
             let fc = failure_class(last_fail.because.as_deref(), Some(&last_fail.detail));
             attempt.failure_class = Some(fc.to_owned());
-        } else if no_claim {
+        } else if no_claim && attempt.level.as_deref() == Some("no_claim") {
             attempt.failure_class = Some("no_claim".to_owned());
         }
     }

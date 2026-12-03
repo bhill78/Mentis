@@ -201,6 +201,17 @@ def test_cause_write_validation_sets_recorder_and_keeps_open_vocabulary():
                             "evidence": "opr-evidence"}], recorded_by="ent-reviewer")
 
 
+def test_owner_acceptance_supersedes_no_claim_as_the_exclusive_level(cv):
+    exp = work(cv)
+    begun = start(cv, exp)
+    returned = result(cv, begun, outcome_unclaimed={"kind": "unterminated"})
+    owner_verdict(cv, exp, "accepted", returned)
+    row = E.classify(cv, begun)
+    assert row["level"] == "owner_accepted"
+    assert row["failure_class"] is None
+    assert row["outcome_unclaimed"] == {"kind": "unterminated"}
+
+
 def test_recorded_terminal_cause_is_not_duplicated_by_legacy_reading():
     terminal = {"id": "opr-end", "act": "delivery-failed", "detail": {
         "terminal": "failed", "runtime_evidence": {"error_kind": "backend_exited"},
