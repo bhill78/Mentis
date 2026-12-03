@@ -134,7 +134,13 @@ fi
 echo $! >"$out/server.pid"
 base="http://127.0.0.1:$port"
 tries=0
-until curl -fsS -o /dev/null "$base/" 2>/dev/null; do
+ready() {
+    curl -fsS -o /dev/null "$base/" 2>/dev/null || return 1
+    # The reference run's front answers before the Python behind it does.
+    [ -z "$oracle" ] ||
+        [ "$(curl -s -o /dev/null -w '%{http_code}' -H 'X-Mentis-Client: 1' "$base/api/participants")" != 503 ]
+}
+until ready; do
     tries=$((tries + 1))
     [ $tries -lt 120 ] || { tail -20 "$out/server.log" >&2; exit 2; }
     sleep 0.5
