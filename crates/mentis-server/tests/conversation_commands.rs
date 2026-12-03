@@ -476,13 +476,16 @@ fn timed_members(writer: &Writer, root: &Path, ids: &Value, phase: &str) -> std:
     let mut best = std::time::Duration::MAX;
     for attempt in 0..5 {
         let started = std::time::Instant::now();
-        for (path, body, want) in [
+        for (k, (path, body, want)) in [
             (format!("/fluid/api/conversations/{c1}/members"), json!({"author": owner, "add": [q1]}), 200),
             (format!("/fluid/api/conversations/{c1}/members"), json!({"author": owner, "end": [q1]}), 200),
             ("/fluid/api/conversations/group".to_owned(), json!({"author": owner, "posts": [q1]}), 201),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let step = json!({"path": path, "body": body, "at": T0 + attempt as f64,
-                "ids": (0..12).map(|i| format!("opr-{phase}-{attempt}-{want}-{i}")).collect::<Vec<_>>()});
+                "ids": (0..12).map(|i| format!("opr-{phase}-{attempt}-{k}-{i}")).collect::<Vec<_>>()});
             let got = rust_answer(writer, root, &step);
             assert_eq!(got["status"], want, "{phase}: {got}");
         }
