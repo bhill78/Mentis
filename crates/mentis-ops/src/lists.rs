@@ -970,7 +970,7 @@ impl ReadOp for Latest {
 // -- the Conversation lists -----------------------------------------------------------------------
 
 /// `all_conversations`' ids: not a rename's later version.
-const ALL_CONVERSATIONS: &str = "SELECT e.id,e.recorded_at FROM entry e WHERE +e.family='entry' \
+pub(crate) const ALL_CONVERSATIONS: &str = "SELECT e.id,e.recorded_at FROM entry e WHERE +e.family='entry' \
  AND e.def_name='conversation' AND e.link_relation IS NULL AND NOT EXISTS(SELECT 1 FROM entry v \
  WHERE v.link_from=e.id AND v.link_relation=(SELECT def_name FROM entry WHERE family='definition' \
  AND json_extract(body,'$.substrate_role')='supersedes' ORDER BY seq LIMIT 1)) ORDER BY +e.seq";
@@ -1090,8 +1090,8 @@ impl ListState {
 
 /// One Conversation's latest state act: `_states_of`'s `{state, at, by}`, and its `seq`.
 #[derive(Clone, Debug)]
-struct Away {
-    state: &'static str,
+pub(crate) struct Away {
+    pub(crate) state: &'static str,
     at: Py,
     by: Py,
     /// The act's place in the record's append order (`operational_order`).
@@ -1138,7 +1138,10 @@ fn states(
 }
 
 /// These Conversations' states: one statement, none for none.
-fn states_of(scope: &mut dyn ReadScope, ids: &[String]) -> Result<HashMap<String, Away>, OpError> {
+pub(crate) fn states_of(
+    scope: &mut dyn ReadScope,
+    ids: &[String],
+) -> Result<HashMap<String, Away>, OpError> {
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
@@ -1175,13 +1178,13 @@ pub struct ConversationsArgs {
 pub struct Conversations;
 
 #[derive(Default, Clone)]
-struct Facts {
-    posts: i64,
-    home_last: Option<Py>,
-    included: i64,
-    linked_last: Option<Py>,
-    participants: i64,
-    provisional: bool,
+pub(crate) struct Facts {
+    pub(crate) posts: i64,
+    pub(crate) home_last: Option<Py>,
+    pub(crate) included: i64,
+    pub(crate) linked_last: Option<Py>,
+    pub(crate) participants: i64,
+    pub(crate) provisional: bool,
 }
 
 /// `_conversation_rows`' `max` of what isn't falsy, or `None`.
@@ -1198,7 +1201,7 @@ fn last_activity(f: &Facts) -> Py {
         .unwrap_or(Py::None)
 }
 
-fn conversation_facts(
+pub(crate) fn conversation_facts(
     scope: &mut dyn ReadScope,
     list: &str,
 ) -> Result<HashMap<String, Facts>, OpError> {
@@ -1228,7 +1231,7 @@ fn conversation_facts(
 }
 
 /// Each Conversation's Topics under their current names, each with its Turn count.
-fn conversation_topics(
+pub(crate) fn conversation_topics(
     scope: &mut dyn ReadScope,
     list: &str,
 ) -> Result<HashMap<String, Vec<Py>>, OpError> {
@@ -1522,7 +1525,7 @@ fn conversation_row_of(id: &str, body: &Py, created: &Py, facts: &Facts, workers
     ])
 }
 
-fn read_conversations(
+pub(crate) fn read_conversations(
     scope: &mut dyn ReadScope,
     sql: &'static str,
     params: &[Param<'_>],
@@ -1536,7 +1539,7 @@ fn read_conversations(
 }
 
 /// The Conversations permanently deleted.
-fn deleted(scope: &mut dyn ReadScope) -> Result<HashSet<String>, OpError> {
+pub(crate) fn deleted(scope: &mut dyn ReadScope) -> Result<HashSet<String>, OpError> {
     let mut gone = HashSet::new();
     scope.query(DELETED_ALL, &[], &mut |r| {
         if let Some(id) = reads::text(r, 0)? {

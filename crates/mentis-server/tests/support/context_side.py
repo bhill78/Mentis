@@ -1,0 +1,139 @@
+"""Oracle side for `tests/context_reads.rs`: seeds edge cases for `GET /api/context`
+(Brain scope and Conversation scope, Persona, behavioural, material, topic, work,
+conflicts, superseded named material, erased conversation) and runs Python's `web._routes`."""
+from __future__ import annotations
+
+import json
+import sys
+import types
+import urllib.parse
+
+from mentis import api, web
+from mentis.conversation import erasure
+
+
+def seed_more(root: str) -> dict:
+    corpus = api.open_corpus(root, access="write")
+    cv = api.open_conversations(corpus)
+
+    convs = cv.all_conversations()
+    parts = cv.all_participants()
+    owner = parts[0]["id"]
+    other_part = parts[1]["id"] if len(parts) > 1 else owner
+    conv = convs[0]["id"]
+    other_conv = convs[1]["id"] if len(convs) > 1 else cv.open_conversation(
+        "Second room", about="second", participants=[owner]
+    )["id"]
+
+    # Persona carrying a standing rule + a candidate rule.
+    persona = corpus.create_and_establish(
+        kind="persona",
+        body={"name": "Careful Reviewer", "behaviour": "Check every claim against the record.", "about": "review"},
+        attributed_to=owner, written_by="human",
+    )["id"]
+    carried_rule = corpus.create_and_establish(
+        kind="rule",
+        body={"text": "Always verify edge cases.", "about": "testing"},
+        attributed_to=owner, written_by="human",
+    )["id"]
+    corpus.link(frm=carried_rule, to=persona, relation="scoped-to", attributed_to=owner)
+
+    # Named rule with a conflicting `about: testing` + a superseded named rule + a candidate rule.
+    conflict_rule = corpus.create_and_establish(
+        kind="rule",
+        body={"text": "Ship quickly without checking edge cases.", "about": "testing"},
+        attributed_to=owner, written_by="human",
+    )["id"]
+    sup_v1 = corpus.create_and_establish(
+        kind="rule",
+        body={"text": "Old naming rule v1", "about": "naming"},
+        attributed_to=owner, written_by="human",
+    )["id"]
+    sup_v2 = corpus.create_and_establish(
+        kind="rule",
+        body={"text": "New naming rule v2", "about": "naming"},
+        attributed_to=owner, written_by="human",
+    )["id"]
+    corpus.link(frm=sup_v2, to=sup_v1, relation=corpus.superseding_relation(), attributed_to=owner)
+    candidate_rule = corpus.record(
+        kind="rule",
+        body={"text": "Unestablished candidate rule", "about": "draft"},
+        attributed_to=owner,
+    )["id"]
+
+    # Knowledge material (adopted lesson + recorded finding) for the `work` knowledge channel.
+    corpus.create_and_establish(
+        kind="lesson",
+        body={"text": "Electrolyte conductivity depends strongly on lithium garnet sintering temperature."},
+        attributed_to=owner, written_by="human",
+    )
+    corpus.record(
+        kind="finding",
+        body={"text": "Measured garnet sintering at 1150C yielded higher conductivity in solid electrolyte pellets."},
+        attributed_to=owner,
+    )
+
+    # Topic with filed posts and a cross-topic reply context.
+    top = cv.open_topic(conv, "Garnet focus", about="sintering discussion", by=owner)["id"]
+    other_top = cv.open_topic(other_conv, "Wrong room topic", about="other", by=owner)["id"]
+    t_outside = cv.say(conv, owner, "Outside question before topic")["id"]
+    t_inside = cv.say(conv, owner, "Inside topic reply", replies_to=t_outside)["id"]
+    cv.file_under(t_inside, top, by=owner)
+    cv.say(conv, owner, "Another post in topic", topics=[top])
+    cv.say(conv, owner, "Unresolved post for participant", addressed_to=[other_part])
+
+    # Permanently erased Conversation (must not appear in Brain orientation).
+    erased_c = cv.open_conversation("Secret erased room", about="erased", participants=[owner])["id"]
+    cv.say(erased_c, owner, "ERASED SECRET CONTEXT TEXT")
+    cv.set_conversation_state(erased_c, "trashed", by=owner)
+    erasure.delete(corpus, erased_c, by=owner, reason="erased for context test")
+
+    return {
+        "conv": conv,
+        "other_conv": other_conv,
+        "owner": owner,
+        "other_part": other_part,
+        "persona": persona,
+        "carried_rule": carried_rule,
+        "conflict_rule": conflict_rule,
+        "sup_v1": sup_v1,
+        "sup_v2": sup_v2,
+        "candidate_rule": candidate_rule,
+        "top": top,
+        "other_top": other_top,
+    }
+
+
+def query_routes(root: str, queries: list[str]) -> list[dict]:
+    corpus = api.open_corpus(root, access="read")
+    cv = api.open_conversations(corpus)
+    brain = api.open_brain(corpus, cv)
+    st = types.SimpleNamespace(cv=cv, corpus=corpus, brain=brain)
+    out = []
+    for raw_qs in queries:
+        q = urllib.parse.parse_qs(raw_qs)
+        try:
+            ans = web._routes(st, "/api/context", q, None, "GET")
+            out.append({"status": 200, "body": json.dumps(ans, default=str)})
+        except Exception as exc:
+            out.append({
+                "status": 500,
+                "body": json.dumps({"error": str(exc), "kind": type(exc).__name__}, default=str),
+            })
+    return out
+
+
+def main() -> None:
+    cmd = sys.argv[1]
+    root = sys.argv[2]
+    if cmd == "seed":
+        sys.stdout.write(json.dumps(seed_more(root)))
+    elif cmd == "ask":
+        queries = json.loads(sys.argv[3])
+        sys.stdout.write(json.dumps(query_routes(root, queries)))
+    else:
+        raise SystemExit(f"unknown cmd: {cmd}")
+
+
+if __name__ == "__main__":
+    main()

@@ -12,6 +12,7 @@ use crate::front::snapshot::Snapshots;
 
 pub mod brain;
 mod capacity;
+mod context;
 pub mod evidence;
 mod governance;
 mod lists;
@@ -150,6 +151,7 @@ pub const ROUTES: &[Route] = &[
     governance::SUMMARY,
     governance::SUMMARY_COMPAT,
     brain::ROUTE,
+    context::ROUTE,
     space::SPACE,
     space::SAID,
 ];
