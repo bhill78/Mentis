@@ -212,6 +212,7 @@ fn permanently_erased_governing_content_never_re_materialises() {
         brain.to_str().unwrap(),
         seeded["conversation"].as_str().unwrap(),
         seeded["instruction"].as_str().unwrap(),
+        seeded["owner"].as_str().unwrap(),
     ]))
     .unwrap();
     let record = Brain::open(&brain).unwrap();
