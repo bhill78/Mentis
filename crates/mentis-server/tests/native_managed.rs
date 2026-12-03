@@ -1295,6 +1295,7 @@ fn production_completion_posts_one_fallback_answer_and_owns_the_end() {
                 "content": {"type": "text", "text": "Native answer."}
             }}}),
         }],
+        folded: Default::default(),
         answer: Some(json!({"result": {"stopReason": "end_turn"}})),
         delivery: DeliveryEvidence {
             state: DeliveryState::Supplied,
