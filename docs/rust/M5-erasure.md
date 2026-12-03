@@ -55,6 +55,16 @@ erased words in the index. The writers' `secure_delete` zeroes what the merge fr
 `remediate-erasure` compares the index and its counts with live content (`the recall index is live
 content`); the two derived tables are not compared as records.
 
+## The pulse while a native deletion commits
+
+The ledger line is written before the commit, so in between every read is refused by the ledger
+gate. Python's `/api/pulse` answers 500 there; the native one answers 200 with the caller's own
+`since` as the durable half (empty without one), no `moved`, and reads nothing, so a later pulse
+sees what committed. It does so only for a refusal that overlaps a deletion this process is
+committing (`conversation_erasure::CommitMark`). A ledger listing a deletion nobody is committing
+(a Brain restored from before it, a ledger that could not be put back) is refused, the pulse too.
+Every other read is unchanged.
+
 ## Remediating a Brain that ran 0004 (TEST, the preview)
 
 ```
