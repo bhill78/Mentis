@@ -574,7 +574,7 @@ def seed_work(root: str) -> dict:
         conversation=c1,
         turn=p_bad,
         about=[coach],
-        detail=["legacy-detail"],
+        detail={"proposed_work": True, "addressed_to": ["legacy-participant"]},
     )
 
     # 6. Erased conversation + expectation.
@@ -800,6 +800,14 @@ def seed_about(root: str) -> dict:
         turn=p_bad,
         about=[owner],
         detail={"form": ["not-an-id"], "expects": "decision"},
+    )
+    cv.record_act(
+        actor=owner,
+        act="expectation-met",
+        conversation=c1,
+        turn=p_bad,
+        caused_by=exp_bad,
+        because="close malformed legacy request",
     )
 
     # 7. Erased conversation + expectation.

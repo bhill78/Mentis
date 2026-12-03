@@ -965,6 +965,8 @@ pub(crate) fn fluid_work_by_ids(
                     ("why_unknown", Py::Str(
                         if why == "a request detail that isn't an object" {
                             "AttributeError: 'list' object has no attribute 'get'".to_owned()
+                        } else if why == "a proposed-work addressee that isn't text" {
+                            "TypeError: unhashable type: 'list'".to_owned()
                         } else {
                             format!("RuntimeError: {why}")
                         },

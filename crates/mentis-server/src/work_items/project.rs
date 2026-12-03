@@ -557,6 +557,11 @@ impl Ctx {
         if !matches!(act.detail, Py::Dict(_)) && act.detail.truthy() {
             return fwd("a request detail that isn't an object");
         }
+        if act.detail.get("proposed_work").is_some_and(Py::truthy)
+            && act.detail.get("addressed_to").is_some_and(|v| v.truthy() && v.as_str().is_none())
+        {
+            return fwd("a proposed-work addressee that isn't text");
+        }
         let mut at = std::time::Instant::now();
         let ts = trunk_status(rec, &act.id, viewer, observed, now)?;
         at = section(0, at);
