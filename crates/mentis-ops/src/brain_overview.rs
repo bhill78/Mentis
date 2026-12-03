@@ -156,16 +156,13 @@ const HELD_FILE_TALLY: &str = "WITH held AS (\
 const SOURCE_DECLARATIONS: &str = "SELECT detail FROM operational INDEXED BY idx_operational_act \
     WHERE act = 'source-collection-declared' ORDER BY seq";
 
-const PAGE_COUNT: &str = "SELECT page_count FROM pragma_page_count";
-const PAGE_SIZE: &str = "SELECT page_size FROM pragma_page_size";
+// Use the ordinary read PRAGMAs that `Store.database_pages()` uses.  The equivalent
+// `pragma_page_count` / `pragma_page_size` table-valued functions are an optional SQLite
+// compile-time feature and are absent from some bundled builds.
+const PAGE_COUNT: &str = "PRAGMA page_count";
+const PAGE_SIZE: &str = "PRAGMA page_size";
 
-pub const STATEMENTS: &[&str] = &[
-    ERASED_MARK,
-    HELD_FILE_TALLY,
-    SOURCE_DECLARATIONS,
-    PAGE_COUNT,
-    PAGE_SIZE,
-];
+pub const STATEMENTS: &[&str] = &[ERASED_MARK, HELD_FILE_TALLY, SOURCE_DECLARATIONS];
 
 // -- Process-local caches (mirroring `_tally_kept`, `_measured`, `_measuring` in Python) ---------
 
