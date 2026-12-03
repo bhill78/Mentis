@@ -4,12 +4,19 @@
 # build in headless Chromium (tools/acceptance/ui_acceptance.py). One command, on devbox:
 #
 #   sh tools/acceptance/ui_acceptance.sh [--tree DIR] [--out DIR] [--only a,b] [--serve]
+#                                        [--oracle] [--supply-binding]
 #
 #   --tree DIR   the checkout under test (default: the one this script is in); must be clean
 #   --out DIR    where the build, the installation and the report go
 #                (default ~/tmp/ui-acceptance/run-<short commit>)
 #   --only LIST  only these flows
 #   --serve      build and install, start the server, run no flow, and leave it running
+#   --oracle     the reference run: the same flows against the Python-attached server (default
+#                route table, $UI_PYTHON, default ~/src/oracle-venv-312) on the same fresh Brain.
+#                Every flow must pass there; one that does not is a defect of this kit.
+#   --supply-binding
+#                DIAGNOSIS ONLY, never acceptance: the test client answers the one read Quiet
+#                guards every write on (GET /fluid/api/needs-you/brain), to show what is behind it
 #
 # The build runs inside the shared heavy lock where ~/bin/heavy exists. The toolchain
 # (tools/acceptance/ui_toolchain.sh) is made on first use in $UI_TOOLCHAIN (~/tmp/ui-acceptance).
@@ -26,12 +33,16 @@ tree=$(cd "$kit/../.." && pwd)
 out=""
 only=""
 serve=""
+oracle=""
+supply=""
 while [ $# -gt 0 ]; do
     case $1 in
         --tree) tree=$(cd "$2" && pwd); shift 2 ;;
         --out) out=$2; shift 2 ;;
         --only) only=$2; shift 2 ;;
         --serve) serve=1; shift ;;
+        --oracle) oracle=1; shift ;;
+        --supply-binding) supply=1; shift ;;
         *) echo "unknown option $1" >&2; exit 2 ;;
     esac
 done
@@ -44,7 +55,7 @@ if [ -n "$(git -C "$tree" status --porcelain)" ]; then
 fi
 commit=$(git -C "$tree" rev-parse HEAD)
 short=$(git -C "$tree" rev-parse --short=8 HEAD)
-out=${out:-$toolchain/run-$short}
+out=${out:-$toolchain/run-$short${oracle:+-oracle}${supply:+-supplied}}
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 
@@ -73,7 +84,7 @@ fi
 
 run="$out/run"
 if [ -f "$out/server.pid" ]; then
-    kill "$(cat "$out/server.pid")" 2>/dev/null || true
+    kill -- "-$(cat "$out/server.pid")" 2>/dev/null || true
     rm -f "$out/server.pid"
     sleep 1
 fi
@@ -97,33 +108,38 @@ printf 'Tide tables for the estuary.\n' >"$run/source/notes/tide.txt"
 
 # Not through `clean`: a shell keeps copies of a redirected function's streams while it waits,
 # and a caller reading this script's output through a pipe would wait with it.
-setsid env -i HOME="$run/home" PATH="$run/empty" MENTIS_DISPATCH=rust \
-    MENTIS_MARS_COMMAND="$toolchain/pwvenv/bin/python $kit/ui_stand_in.py" \
-    UI_STAND_IN_STATE="$run/stand-in" \
-    "$install/app/bin/mentis" start --config "$install/config/mentis.json" \
-    >"$out/server.log" 2>&1 </dev/null &
+stand_in="$toolchain/pwvenv/bin/python $kit/ui_stand_in.py"
+brain="$install/data/brain"
+if [ -z "$oracle" ]; then
+    setsid env -i HOME="$run/home" PATH="$run/empty" MENTIS_DISPATCH=rust         MENTIS_MARS_COMMAND="$stand_in" UI_STAND_IN_STATE="$run/stand-in"         "$install/app/bin/mentis" start --config "$install/config/mentis.json"         >"$out/server.log" 2>&1 </dev/null &
+else
+    private=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+    mkdir -p "$run/workspace" "$run/launch"
+    setsid env -i HOME="$run/home" PATH=/usr/bin:/bin UI_STAND_IN_STATE="$run/stand-in"         "$target/mentis-launch" "$brain" --port "$port" --private-port "$private"         --workspace "$run/workspace" --python "${UI_PYTHON:-$HOME/src/oracle-venv-312/bin/python}"         --code "$tree" --front "$target/mentis-server" --dist "$web"         --route-table "$tree/crates/mentis-server/route-table.default.json"         --run-dir "$run/launch" --mars "$stand_in" --foreground         >"$out/server.log" 2>&1 </dev/null &
+fi
 echo $! >"$out/server.pid"
 base="http://127.0.0.1:$port"
 tries=0
 until curl -fsS -o /dev/null "$base/" 2>/dev/null; do
     tries=$((tries + 1))
-    [ $tries -lt 60 ] || { tail -20 "$out/server.log" >&2; exit 2; }
+    [ $tries -lt 120 ] || { tail -20 "$out/server.log" >&2; exit 2; }
     sleep 0.5
 done
 
 cat >"$out/env.sh" <<EOF
-export BASE=$base PASSPHRASE=$passphrase RUN=$run TOOLCHAIN=$toolchain COMMIT=$commit
+export BASE=$base PASSPHRASE=$passphrase RUN=$run TOOLCHAIN=$toolchain COMMIT=$commit BRAIN=$brain
+export ORACLE=$oracle SUPPLY_BINDING=$supply
 export LD_LIBRARY_PATH=$toolchain/root/usr/lib/x86_64-linux-gnu PLAYWRIGHT_BROWSERS_PATH=$toolchain/pwb
 export FONTCONFIG_FILE=$toolchain/fonts.conf
 EOF
 . "$out/env.sh"
 if [ -n "$serve" ]; then
-    echo "serving $base (environment: $out/env.sh; stop: kill $(cat "$out/server.pid"))"
+    echo "serving $base (environment: $out/env.sh; stop: kill -- -$(cat "$out/server.pid"))"
     exit 0
 fi
 
 stop() {
-    kill "$(cat "$out/server.pid")" 2>/dev/null || true
+    kill -- "-$(cat "$out/server.pid")" 2>/dev/null || true
     rm -f "$out/server.pid"
 }
 trap stop EXIT
