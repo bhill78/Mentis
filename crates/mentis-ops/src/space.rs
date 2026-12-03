@@ -286,6 +286,7 @@ impl ReadOp for SpaceSaid {
     type Row = ViewRow;
     const NAME: &'static str = "space-said";
     const BUDGET: Budget = Budget { statements: 6 };
+    const READS_ERASED: bool = true;
 
     fn read(
         &self,
@@ -365,6 +366,7 @@ impl ReadOp for Space {
     type Row = ViewRow;
     const NAME: &'static str = "space";
     const BUDGET: Budget = Budget { statements: 20 };
+    const READS_ERASED: bool = true;
 
     fn read(
         &self,
