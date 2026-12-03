@@ -706,6 +706,117 @@ def wire(brain, bad=False):
     corpus.close()
 
 
+def owner_wire(brain):
+    """The owner's `GET /api/sources/...` reads (`web/sources.py`), each as `routes` answers it:
+    the route, its path, the query as `parse_qs` leaves it (first values), and `json.dumps` of the
+    answer, or what it raised."""
+    import types
+    import urllib.parse
+    from mentis.sources import search
+    from mentis.web import sources as web_sources
+    corpus, cv = python_side._open(brain)
+    search._AUTH_KEY = bytes(range(32))
+    st = types.SimpleNamespace(corpus=corpus)
+
+    def of(connector, col, key):
+        return latest(corpus, source_id(connector, col))[key]["id"]
+
+    cases = []
+
+    def ask(route, path, query=""):
+        q = urllib.parse.parse_qs(query)
+        case = {"route": route, "path": path, "query": {k: v[0] for k, v in q.items()}}
+        try:
+            with cv.reading():
+                value = web_sources.routes(st, path, q, None, "GET")
+            case["body"] = json.dumps(value, default=str)
+        except Exception as failure:  # noqa: BLE001  what is compared is that it failed
+            case["raises"] = type(failure).__name__
+        cases.append(case)
+        return json.loads(case["body"]) if "body" in case else {}
+
+    enc = urllib.parse.urlencode
+    for col in ["col-docs", "Docs", "col-feed", "col-repo", "col-empty", "col-odd", "Twin",
+                "nope", "col-links", "col-git", "col-db"]:
+        ask("objects", f"/api/sources/{col}/objects")
+    for query in [enc({"q": "notes"}), enc({"q": "CAFÉ"}), enc({"q": " notes "}),
+                  enc({"state": "absent"}), enc({"state": "gone"}), enc({"state": " present "}),
+                  "state=", "q=", enc({"limit": 2}), enc({"limit": 2, "offset": 2}),
+                  enc({"limit": 0}), enc({"limit": -3}), enc({"offset": -4}),
+                  enc({"limit": 1000}), enc({"offset": 99}), enc({"limit": " 2 "}),
+                  enc({"limit": "x"}), enc({"offset": "1.5"}), enc({"offset": "x", "limit": "y"}),
+                  enc({"limit": "2_0"}), enc({"prefix": "notes"}),
+                  enc({"prefix": "/notes/"}), enc({"prefix": "notes\\"}),
+                  enc({"prefix": "café"}), enc({"prefix": "nowhere"}), enc({"prefix": "/"}),
+                  enc({"prefix": "notes", "q": "b"}), enc({"prefix": "notes", "limit": 1}),
+                  enc({"prefix": "notes", "state": "absent"})]:
+        ask("objects", "/api/sources/col-docs/objects", query)
+    ask("objects", "/api/sources/col-links/objects", enc({"prefix": "notes", "state": "absent"}))
+    ask("objects", "/api/sources/col-git/objects", enc({"prefix": ".git"}))
+    ask("objects", "/api/sources/nope/objects", enc({"limit": "x"}))
+
+    for col, key in [("col-docs", "notes/a.md"), ("col-docs", " notes/a.md "),
+                     ("col-docs", "old/c.md"), ("col-docs", "never.md"), ("Docs", "notes/b.md"),
+                     ("col-feed", "feedslug/0123456789abcdef"), ("col-repo", "x"),
+                     ("nope", "a"), ("col-docs", None)]:
+        ask("history", f"/api/sources/{col}/history", enc({"key": key}) if key else "")
+        ask("links", f"/api/sources/{col}/links", enc({"key": key}) if key else "")
+    for key in sorted(latest(corpus, source_id("filesystem", "col-links"))):
+        ask("links", "/api/sources/col-links/links", enc({"key": key}))
+        ask("links", "/api/sources/col-links/links",
+            enc({"key": key, "ref": of("filesystem", "col-links", key)}))
+    ask("links", "/api/sources/col-links/links", enc({"key": "notes/b.md", "ref": "adm-nope"}))
+
+    for col, key in [("col-docs", "notes/a.md"), ("col-docs", "old/c.md"),
+                     ("col-docs", "bin/run.exe"), ("col-pages", "big.txt"),
+                     ("col-pages", "purged.txt"), ("col-pages", "lost.txt"),
+                     ("col-pages", "spoiled.txt"), ("col-pages", "empty.txt"),
+                     ("nope", "x")]:
+        ask("collection-page", f"/api/sources/{col}/page", enc({"key": key}))
+    ask("collection-page", "/api/sources/col-docs/page")
+    ask("collection-page", "/api/sources/col-pages/page", enc({"key": "big.txt", "offset": 70000}))
+    ask("collection-page", "/api/sources/col-pages/page", enc({"key": "big.txt", "offset": -9}))
+    ask("collection-page", "/api/sources/col-pages/page", enc({"key": "big.txt", "offset": 9**9}))
+    ask("collection-page", "/api/sources/col-pages/page", enc({"key": "wide.txt", "offset": "x"}))
+    ask("collection-page", "/api/sources/nope/page",
+        enc({"ref": of("filesystem", "col-docs", "notes/a.md"), "key": "zzz"}))
+
+    for e in corpus.admissions_from(source_id("filesystem", "col-docs")):
+        ask("page", "/api/sources/page", enc({"ref": e["id"]}))
+        ask("provenance", "/api/sources/provenance", enc({"ref": e["id"]}))
+    for connector, col in [("filesystem", "col-pages"), ("git", "col-git"), ("rss-atom", "col-feed"),
+                           ("no-such-connector", "col-odd"), ("filesystem", "col-pdf")]:
+        for key, e in sorted(latest(corpus, source_id(connector, col)).items()):
+            ask("provenance", "/api/sources/provenance", enc({"ref": e["id"]}))
+            ask("page", "/api/sources/page", enc({"ref": e["id"], "offset": 3}))
+    ask("page", "/api/sources/page")
+    ask("page", "/api/sources/page", enc({"ref": "adm-nope"}))
+    ask("page", "/api/sources/page", enc({"ref": "nope"}))
+    pdf = of("filesystem", "col-pdf", sorted(latest(corpus, source_id("filesystem", "col-pdf")))[0])
+    ask("page", "/api/sources/page", enc({"ref": pdf, "extraction": "nope"}))
+    ask("provenance", "/api/sources/provenance")
+    ask("provenance", "/api/sources/provenance", enc({"ref": "adm-nope"}))
+    ask("provenance", "/api/sources/provenance", enc({"ref": "ent-nope"}))
+
+    for query in [enc({"q": "needle"}), enc({"q": "needle", "limit": 2}),
+                  enc({"q": "needle", "limit": 2, "offset": 3}), enc({"q": "needle", "offset": -2}),
+                  enc({"q": "needle", "limit": -1}), enc({"q": "  "}), "", "q=",
+                  enc({"q": "x" * 501}), enc({"q": "needle", "collection": "col-words"}),
+                  enc({"q": "needle", "collection": "Ä words"}),
+                  enc({"q": "needle", "collection": "nope"}), enc({"q": "café"}),
+                  enc({"q": "needle", "limit": "x"}), enc({"q": "", "offset": "y"}),
+                  enc({"q": "needle", "continuation": "srch1.junk"})]:
+        ask("search", "/api/sources/search", query)
+    first = ask("search", "/api/sources/search", enc({"q": "e"}))
+    token = (first.get("next") or {}).get("continuation") if isinstance(first.get("next"), dict) else None
+    token = token or (first.get("coverage") or {}).get("continuation") or first.get("continuation")
+    if token:
+        ask("search", "/api/sources/search", enc({"q": "e", "continuation": token}))
+        ask("search", "/api/sources/search", enc({"q": "other", "continuation": token}))
+    print(json.dumps({"cases": cases}))
+    corpus.close()
+
+
 if __name__ == "__main__":
     what, where = sys.argv[1], sys.argv[2]
     if what == "change":
@@ -718,5 +829,7 @@ if __name__ == "__main__":
         wire(where)
     elif what == "wire-bad":
         wire(where, bad=True)
+    elif what == "owner-wire":
+        owner_wire(where)
     else:
         raise SystemExit(f"no {what!r}")
