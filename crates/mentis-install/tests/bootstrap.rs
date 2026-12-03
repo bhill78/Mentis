@@ -141,21 +141,20 @@ fn every_setup_writes_what_python_writes() {
                 continue;
             }
             // The one thing this core says of an applied baseline that Python does not.
-            let mut said: serde_json::Value = serde_json::from_slice(&rust.stdout).unwrap();
-            let mut expected: serde_json::Value = serde_json::from_slice(&python.stdout).unwrap();
-            if said["baseline"]["action"] == "unchanged" {
-                said["baseline"]["notes"] = serde_json::Value::Null;
-                expected["baseline"]["notes"] = serde_json::Value::Null;
-                assert_eq!(said, expected, "{name} {args:?}");
-            } else {
-                let rust_dump = dump(&interpreter, &ours, &rust.stdout);
-                let python_dump = dump(&interpreter, &theirs, &python.stdout);
-                assert!(
-                    rust_dump == python_dump,
-                    "{name} {args:?}: {}",
-                    first_difference(&rust_dump, &python_dump)
-                );
-            }
+            let answer = |output: &Output| {
+                let mut said: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+                if said["baseline"]["action"] == "unchanged" {
+                    said["baseline"]["notes"] = serde_json::Value::Null;
+                }
+                serde_json::to_vec(&said).unwrap()
+            };
+            let rust_dump = dump(&interpreter, &ours, &answer(&rust));
+            let python_dump = dump(&interpreter, &theirs, &answer(&python));
+            assert!(
+                rust_dump == python_dump,
+                "{name} {args:?}: {}",
+                first_difference(&rust_dump, &python_dump)
+            );
         }
         let rust_dump = dump(&interpreter, &ours, b"{}");
         let python_dump = dump(&interpreter, &theirs, b"{}");
