@@ -626,7 +626,7 @@ pub(crate) fn check_parts(
 }
 
 /// `included_in(corpus, turn, conversation)`: a `linked-into` link there that nothing has ended.
-fn included_in(rec: &mut Rec<'_, '_>, turn: &str, conversation: &str) -> R<bool> {
+pub(crate) fn included_in(rec: &mut Rec<'_, '_>, turn: &str, conversation: &str) -> R<bool> {
     for (link, to) in links_from(rec, turn, LINKED_INTO)? {
         if to == conversation && versions::standing_of(rec, &link)?.superseded_by.is_empty() {
             return Ok(true);

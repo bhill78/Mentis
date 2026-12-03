@@ -18,7 +18,9 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use mentis_ops::fill::Checker;
 use mentis_ops::rules;
+use mentis_ops::window::Window;
 use mentis_record::pyjson::{self, Py, dict};
 use mentis_record::write::opkeys;
 use mentis_record::write::{Txn, WriteError, Writer};
@@ -59,6 +61,9 @@ pub const STATEMENTS: [&str; 2] = [FILING_LINKS, MANAGED_ON_TURN];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
+    ResponseSets,
+    ResponseSet(String, String),
+    Interpretation(String, String),
     Edit(String),
     Delete(String),
     Topics(String),
@@ -72,6 +77,22 @@ pub enum Command {
 }
 
 pub fn parse_path(path: &str) -> Option<Command> {
+    if path == "/fluid/api/response-sets" {
+        return Some(Command::ResponseSets);
+    }
+    if let Some(rest) = path.strip_prefix("/fluid/api/response-sets/") {
+        let (sid, verb) = rest.split_once('/')?;
+        if !sid.is_empty() && !sid.contains('/') && !verb.is_empty() && !verb.contains('/') {
+            return Some(Command::ResponseSet(sid.to_owned(), verb.to_owned()));
+        }
+    }
+    if let Some(rest) = path.strip_prefix("/fluid/api/interpretations/") {
+        let (iid, verb) = rest.split_once('/')?;
+        if !iid.is_empty() && !iid.contains('/') && matches!(verb, "confirm" | "change" | "decline")
+        {
+            return Some(Command::Interpretation(iid.to_owned(), verb.to_owned()));
+        }
+    }
     if let Some(rest) = path.strip_prefix("/fluid/api/posts/") {
         let (tid, verb) = rest.split_once('/')?;
         if tid.is_empty() || tid.contains('/') || verb.contains('/') {
@@ -104,6 +125,13 @@ pub fn addresses_an_agent(cmd: &Command, body: &Json) -> bool {
         && body.get("action").and_then(Json::as_str) == Some(ASK_PARTICIPANT)
 }
 
+pub fn needs_render_bundle(cmd: &Command) -> bool {
+    matches!(
+        cmd,
+        Command::ResponseSets | Command::ResponseSet(_, _) | Command::Interpretation(_, _)
+    )
+}
+
 #[derive(Clone, Debug)]
 pub struct Done {
     pub body: Py,
@@ -114,9 +142,15 @@ pub struct Done {
 #[derive(Clone, Debug)]
 pub enum Decision {
     Done(Done),
-    Refused { status: u16, body: Py },
+    Refused {
+        status: u16,
+        body: Py,
+    },
     /// A refusal that is answered after its writes COMMIT (a managed request's audit act is kept).
-    Audited { status: u16, body: Py },
+    Audited {
+        status: u16,
+        body: Py,
+    },
     NeedsOffers,
     Forward(&'static str),
 }
@@ -163,7 +197,7 @@ fn not_a_post(tid: &str) -> Decision {
     }
 }
 
-fn refused_dict(mut body: Py) -> Decision {
+pub(crate) fn refused_dict(mut body: Py) -> Decision {
     let status = body
         .get("status")
         .and_then(|v| match v {
@@ -175,7 +209,7 @@ fn refused_dict(mut body: Py) -> Decision {
     Decision::Refused { status, body }
 }
 
-fn done(body: Py) -> Decision {
+pub(crate) fn done(body: Py) -> Decision {
     Decision::Done(Done {
         body,
         dispatch: Vec::new(),
@@ -242,7 +276,7 @@ fn attributed(rec: &mut Rec<'_, '_>, body: &Json, key: &str) -> R<Result<String,
 
 // -- opkeys (`anchors.prior_outcome` and `anchors.record_outcome`) -------------------------------
 
-fn prior_outcome(
+pub(crate) fn prior_outcome(
     rec: &mut Rec<'_, '_>,
     actor: &str,
     op_val: Option<&Json>,
@@ -305,7 +339,7 @@ fn prior_outcome(
     Ok(Some(Ok(result)))
 }
 
-fn record_keyed_outcome(
+pub(crate) fn record_keyed_outcome(
     rec: &mut Rec<'_, '_>,
     world: &mut World<'_>,
     actor: &str,
@@ -571,9 +605,10 @@ fn topics_of_in(rec: &mut Rec<'_, '_>, tid: &str, conversation: Option<&str>) ->
             continue;
         }
         if let Some(wanted) = conversation
-            && conversation_of_topic(rec, &topic)?.as_deref() != Some(wanted) {
-                continue;
-            }
+            && conversation_of_topic(rec, &topic)?.as_deref() != Some(wanted)
+        {
+            continue;
+        }
         out.push(topic);
     }
     Ok(out)
@@ -1523,11 +1558,20 @@ fn address_post(
     }))
 }
 
-fn decide(rec: &mut Rec<'_, '_>, cmd: &Command, body: &Json, world: &mut World<'_>) -> R<Decision> {
+fn decide(
+    rec: &mut Rec<'_, '_>,
+    cmd: &Command,
+    body: &Json,
+    world: &mut World<'_>,
+    checker: Option<Checker<'_>>,
+) -> R<Decision> {
     if !body.is_object() {
         return Ok(bad_request("the body is a JSON object"));
     }
     match cmd {
+        Command::ResponseSets | Command::ResponseSet(_, _) | Command::Interpretation(_, _) => {
+            crate::response_writes::decide(rec, cmd, body, world, checker)
+        }
         Command::Edit(tid) => edit_post(rec, world, tid, body),
         Command::Delete(tid) => delete_post(rec, world, tid, body),
         Command::Topics(tid) => file_topics(rec, world, tid, body),
@@ -1562,9 +1606,10 @@ pub fn job(
     cmd: &Command,
     body: &Json,
     world: &mut World<'_>,
+    checker: Option<Checker<'_>>,
 ) -> Result<Decision, WriteError> {
     let mut rec = Rec::new(tx, world.root);
-    match decide(&mut rec, cmd, body, world) {
+    match decide(&mut rec, cmd, body, world, checker) {
         Ok(decision) => Ok(decision),
         Err(Stop::Forward(why)) => Ok(Decision::Forward(why)),
         Err(Stop::Write(error)) => Err(error),
@@ -1579,6 +1624,8 @@ pub fn run(
     now: f64,
     mut new_id: Box<dyn FnMut(&str) -> String + Send>,
     offers: Option<Vec<NodeOffer>>,
+    window: Option<Arc<Window>>,
+    bundle: Option<Arc<mentis_extract::Bundle>>,
 ) -> Result<Decision, WriteError> {
     let rolled_back: Arc<Mutex<Option<Decision>>> = Arc::default();
     let said = rolled_back.clone();
@@ -1589,7 +1636,15 @@ pub fn run(
             new_id: &mut *new_id,
             offers: offers.as_deref(),
         };
-        match job(tx, &cmd, &body, &mut world)? {
+        let checker = window
+            .as_deref()
+            .zip(bundle.as_deref())
+            .map(|(window, bundle)| Checker {
+                engines: window.engines(),
+                bundle,
+                path: bundle.path.to_str().unwrap_or(""),
+            });
+        match job(tx, &cmd, &body, &mut world, checker)? {
             done @ (Decision::Done(_) | Decision::Audited { .. }) => Ok(done),
             other => {
                 *said

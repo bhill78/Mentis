@@ -585,6 +585,31 @@ pub fn asked(body: &Json) -> Option<Asked> {
     })
 }
 
+/// The server-built Send back adapter is the one posting caller allowed to supply dispatch
+/// `work`: Python keys the post over those exact words, while public post bodies remain unable
+/// to override dispatch words.
+pub(crate) fn asked_with_dispatch_work(body: &Json) -> Option<Asked> {
+    let mut accepted = body.clone();
+    let dispatch = accepted.get_mut("dispatch")?.as_array_mut()?;
+    for spec in dispatch {
+        let object = spec.as_object_mut()?;
+        object.remove("work")?.as_str()?;
+    }
+    let mut asked = asked(&accepted)?;
+    let object = body.as_object()?;
+    let mut keyed = Map::new();
+    keyed.insert("route".into(), Json::String("turn".into()));
+    keyed.insert("conversation".into(), Json::String(asked.conversation.clone()));
+    for key in [
+        "parts", "text", "replies_to", "addressed_to", "action", "dispatch", "chose",
+        "topics", "because", "requires", "ask_mentis", "governed",
+    ] {
+        keyed.insert(key.into(), object.get(key).cloned().unwrap_or(Json::Null));
+    }
+    asked.request = json_py(&Json::Object(keyed))?;
+    Some(asked)
+}
+
 // -- the record ----------------------------------------------------------------------------------
 
 fn found(rec: &mut Rec<'_, '_>, sql: &'static str, params: &[Param<'_>]) -> R<bool> {
