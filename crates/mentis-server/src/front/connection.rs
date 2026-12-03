@@ -800,6 +800,22 @@ async fn request(
                 | "api-anchors-create-compat"
                 | "fluid-work-workflow"
                 | "fluid-work-workflow-compat"
+                | "conversation-open"
+                | "conversation-open-compat"
+                | "conversation-topics"
+                | "conversation-topics-compat"
+                | "fluid-conversation-open"
+                | "fluid-conversation-open-compat"
+                | "fluid-conversation-name"
+                | "fluid-conversation-name-compat"
+                | "fluid-conversation-archive"
+                | "fluid-conversation-archive-compat"
+                | "fluid-conversation-unarchive"
+                | "fluid-conversation-unarchive-compat"
+                | "fluid-conversation-trash"
+                | "fluid-conversation-trash-compat"
+                | "fluid-conversation-restore"
+                | "fluid-conversation-restore-compat"
         )
         && method == "POST"
         && (path == "/fluid/api/posts"
@@ -860,6 +876,14 @@ async fn request(
                 | "operation-void"
                 | "api-anchors-create"
                 | "fluid-work-workflow"
+                | "conversation-open"
+                | "conversation-topics"
+                | "fluid-conversation-open"
+                | "fluid-conversation-name"
+                | "fluid-conversation-archive"
+                | "fluid-conversation-unarchive"
+                | "fluid-conversation-trash"
+                | "fluid-conversation-restore"
         ) || ((governance || persona_write) && !handler.ends_with("-compat"));
         let ended = if handler == "operation-void" {
             super::owner_operations::post(client, &head, &target, buffer, still_unread, shared,
@@ -910,6 +934,11 @@ async fn request(
                     "anchor-shape"
                 } else if work_workflow {
                     "work-workflow-shape"
+                } else if handler.starts_with("conversation-open")
+                    || handler.starts_with("conversation-topics")
+                    || handler.starts_with("fluid-conversation-")
+                {
+                    "conversation-command-shape"
                 } else {
                     "record-only-post-shape"
                 };

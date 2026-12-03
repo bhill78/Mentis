@@ -136,6 +136,10 @@ pub async fn post(
         )
         .await;
     }
+    if let Some(api) = api_conversation_command(path) {
+        return api_conversation(client, head, api, buffer, still_unread, shared, client_closes, core)
+            .await;
+    }
     let turns_cid = conversation_turns_id(path);
     if (turns_cid.is_none() && path != PATH)
         || head.get("Expect").is_some()
@@ -384,13 +388,14 @@ async fn fluid_command(
     if !body.is_object() {
         return Ended::NotOwned;
     }
+    // A run's grant is `X-Mentis-Worker`, which the door has already refused (`_door_refused`);
+    // `Authorization` is the owner's own session, which the gate has admitted.
     let asks = crate::fluid_commands::addresses_an_agent(&cmd, &body);
-    let owned = head.get("Authorization").is_none()
-        && if asks {
-            shared.native_dispatch() && (core || shared.writes(FAMILY))
-        } else {
-            core || shared.writes(FAMILY)
-        };
+    let owned = if asks {
+        shared.native_dispatch() && (core || shared.writes(FAMILY))
+    } else {
+        core || shared.writes(FAMILY)
+    };
     if !owned {
         return Ended::NotOwned;
     }
@@ -480,13 +485,126 @@ async fn record_fluid_command(
             }
             CmdDecision::Done(mut done) => {
                 done.body.set("cursor", change_cursor(at));
+                // A Conversation command answers with the Conversation as Fluid's entity read
+                // projects it after the commit (`_project_conversation`).
+                if let Some(named) = cmd.projected() {
+                    let cid = named
+                        .map(str::to_owned)
+                        .or_else(|| done.body.get("conversation").and_then(Py::as_str).map(str::to_owned));
+                    let context = shared.context.clone();
+                    let projection = match cid {
+                        Some(cid) => tokio::task::spawn_blocking(move || {
+                            crate::handlers::conversation_projection(&context, &cid)
+                        })
+                        .await
+                        .ok()
+                        .flatten(),
+                        None => None,
+                    };
+                    done.body.set("projection", projection.unwrap_or(Py::None));
+                }
                 for (expectation, said) in done.dispatch {
                     super::dispatch::hand_off(shared, writer.clone(), expectation, said);
                 }
-                return response(200, &done.body, client_closes);
+                return response(done.status, &done.body, client_closes);
             }
         }
     }
+}
+
+/// Production's Conversation commands this door owns (`crate::conversation_commands`).
+#[derive(Clone, Debug)]
+enum ApiCommand {
+    /// `POST /api/conversations`.
+    Open,
+    /// `POST /api/conversations/<id>/topics`.
+    Topic(String),
+}
+
+fn api_conversation_command(path: &str) -> Option<ApiCommand> {
+    if path == "/api/conversations" {
+        return Some(ApiCommand::Open);
+    }
+    let (cid, tail) = path.strip_prefix("/api/conversations/")?.split_once('/')?;
+    (tail == "topics" && !cid.is_empty()).then(|| ApiCommand::Topic(cid.to_owned()))
+}
+
+/// The `MENTIS_RUST_WRITES` family that opts a front with Python attached into production's
+/// Conversation commands.
+const CONVERSATIONS_FAMILY: &str = "conversations";
+
+/// `POST /api/conversations` and `POST /api/conversations/<id>/topics`: the same door checks as
+/// the post door, one writer job, production's answers (200 throughout, 400 for what raised, 409
+/// for a Conversation that can't be written).
+#[allow(clippy::too_many_arguments)]
+async fn api_conversation(
+    client: &mut TcpStream,
+    head: &Head,
+    api: ApiCommand,
+    buffer: &mut Vec<u8>,
+    still_unread: &mut bool,
+    shared: &Shared,
+    client_closes: bool,
+    core: bool,
+) -> Ended {
+    if !(core || shared.writes(CONVERSATIONS_FAMILY))
+        || head.get("Expect").is_some()
+        || head.has_value("Transfer-Encoding")
+        || !head.has_value("Content-Length")
+        || head.content_length() == 0
+        || head.content_length() > BODY_LOOK
+        || head
+            .get("Content-Type")
+            .and_then(|value| value.split(';').next())
+            .is_none_or(|value| !value.trim().eq_ignore_ascii_case("application/json"))
+    {
+        return Ended::NotOwned;
+    }
+    let length = head.content_length() as usize;
+    if !read_body(client, buffer, length).await {
+        return Ended::ClientGone;
+    }
+    let body: Json = match serde_json::from_slice(&buffer[..length]) {
+        Ok(value @ Json::Object(_)) => value,
+        _ => return Ended::NotOwned,
+    };
+    let Some(writer) = shared.writer() else {
+        return Ended::NotOwned;
+    };
+    if another_brain(head, shared) {
+        buffer.drain(..length);
+        *still_unread = false;
+        return response(409, &brain_changed(), client_closes);
+    }
+    let root = shared.mirror.brain().to_path_buf();
+    let ran = tokio::task::spawn_blocking(move || {
+        crate::conversation_commands::run_api(
+            &writer,
+            match api {
+                ApiCommand::Open => None,
+                ApiCommand::Topic(cid) => Some(cid),
+            },
+            body,
+            root,
+            now(),
+            Box::new(door::new_id),
+        )
+    })
+    .await;
+    use crate::fluid_commands::Decision as CmdDecision;
+    let ended = match ran {
+        Ok(Ok(CmdDecision::Done(done))) => response(done.status, &done.body, client_closes),
+        Ok(Ok(CmdDecision::Refused { status, body } | CmdDecision::Audited { status, body })) => {
+            response(status, &body, client_closes)
+        }
+        Ok(Ok(CmdDecision::NeedsOffers | CmdDecision::Forward(_))) | Err(_) => {
+            return Ended::NotOwned;
+        }
+        Ok(Err(error)) => write_refused(error, client_closes),
+    };
+    buffer.drain(..length);
+    *still_unread = false;
+    ended
 }
 
 /// Shared framing, wrong-Brain, 415 Content-Type and JSON object body reading for native owner

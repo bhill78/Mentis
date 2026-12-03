@@ -63,6 +63,7 @@ pub mod resumption;
 pub mod versions;
 mod waits;
 pub mod change_workflow;
+pub mod conversation_commands;
 pub mod conversation_interactions;
 pub mod source_acquisition;
 pub mod source_bindings;
@@ -122,6 +123,22 @@ pub const HANDLERS: &[&str] = &[
     "api-anchors-create-compat",
     "fluid-work-workflow",
     "fluid-work-workflow-compat",
+    "conversation-open",
+    "conversation-open-compat",
+    "conversation-topics",
+    "conversation-topics-compat",
+    "fluid-conversation-open",
+    "fluid-conversation-open-compat",
+    "fluid-conversation-name",
+    "fluid-conversation-name-compat",
+    "fluid-conversation-archive",
+    "fluid-conversation-archive-compat",
+    "fluid-conversation-unarchive",
+    "fluid-conversation-unarchive-compat",
+    "fluid-conversation-trash",
+    "fluid-conversation-trash-compat",
+    "fluid-conversation-restore",
+    "fluid-conversation-restore-compat",
     "artifact-stage",
     "artifact-stage-compat",
     "static",

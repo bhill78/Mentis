@@ -71,6 +71,22 @@ pub const ROUTES: &[Route] = &[
     record_post::API_ANCHORS_CREATE_COMPAT,
     record_post::FLUID_WORK_WORKFLOW,
     record_post::FLUID_WORK_WORKFLOW_COMPAT,
+    record_post::CONVERSATION_OPEN,
+    record_post::CONVERSATION_OPEN_COMPAT,
+    record_post::CONVERSATION_TOPICS,
+    record_post::CONVERSATION_TOPICS_COMPAT,
+    record_post::FLUID_CONVERSATION_OPEN,
+    record_post::FLUID_CONVERSATION_OPEN_COMPAT,
+    record_post::FLUID_CONVERSATION_NAME,
+    record_post::FLUID_CONVERSATION_NAME_COMPAT,
+    record_post::FLUID_CONVERSATION_ARCHIVE,
+    record_post::FLUID_CONVERSATION_ARCHIVE_COMPAT,
+    record_post::FLUID_CONVERSATION_UNARCHIVE,
+    record_post::FLUID_CONVERSATION_UNARCHIVE_COMPAT,
+    record_post::FLUID_CONVERSATION_TRASH,
+    record_post::FLUID_CONVERSATION_TRASH_COMPAT,
+    record_post::FLUID_CONVERSATION_RESTORE,
+    record_post::FLUID_CONVERSATION_RESTORE_COMPAT,
     record_post::ARTIFACT_STAGE,
     record_post::ARTIFACT_STAGE_COMPAT,
     static_files::ROUTE,
@@ -277,6 +293,8 @@ pub enum Reply {
     /// 2026-11-29).
     Busy,
 }
+
+pub(crate) use lists::conversation_projection;
 
 /// The route with this name, if this build has it.
 pub fn find(name: &str) -> Option<&'static Route> {
