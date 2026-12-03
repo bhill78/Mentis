@@ -335,9 +335,17 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
 
     // A native manual session is an agent, not the owner. Its adoptable proposals reach Needs You;
     // the owner's six generic entry decisions stay entirely inside this Python-free front.
-    let (status, session) = post(
+    // Session creation follows Python's separate door rule: it names no Brain in the header (the
+    // optional Brain belongs in the body). The record reads above do name the served Brain.
+    let session_headers = format!(
+        "X-Mentis-Client: 1\r\nAuthorization: Bearer {TOKEN}\r\n"
+    );
+    let (status, session) = send(
+        address,
+        "POST",
         "/api/worker/session",
         Some(&json!({"runtime": "codex", "host": "npgov-test"})),
+        &session_headers,
     )
     .await;
     assert_eq!(status, 200, "{session}");
