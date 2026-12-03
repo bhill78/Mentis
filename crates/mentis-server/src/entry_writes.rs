@@ -728,7 +728,7 @@ fn job(
         attributed_to: by.clone(),
         written_by: Some(UNATTRIBUTED.into()),
         recorded_at: now,
-        origin: None,
+        origin: Some("human".into()),
         link_from: None,
         link_to: None,
         link_relation: None,
@@ -2473,7 +2473,7 @@ fn revise_job(
         fields,
         &by,
         Some(UNATTRIBUTED),
-        None,
+        Some("human"),
     )?;
     crate::versions::append_link(
         rec,
