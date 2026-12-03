@@ -1260,13 +1260,17 @@ pub(crate) fn request_adoption_owner(
         conversation,
         ..Grant::default()
     };
-    request_adoption_as(
+    let mut answer = request_adoption_as(
         rec,
         &grant,
         &args,
         world,
         Some(Some(crate::versions::UNATTRIBUTED.to_owned())),
-    )
+    )?;
+    if let Py::Dict(fields) = &mut answer.body {
+        fields.retain(|(name, _)| name != "evidence");
+    }
+    Ok(answer)
 }
 
 fn request_adoption_as(
