@@ -13,18 +13,20 @@
 //! A refusal writes nothing. The Fluid door's answer is completed after the commit by the front
 //! (the change cursor and the Conversation's projection, `_project_conversation`).
 //!
-//! What this does not answer as Python would, it does not own (`Forward`, nothing written):
-//! Trash of a Conversation that has work recorded in it. Python decides that with its whole
-//! work-in-flight walk (`Conversations._flight`), which is not native yet; a Conversation with no
-//! request, run or session ever recorded in it has nothing in flight by every one of that walk's
-//! predicates, and is trashed here.
+//! Trash is refused while work is in flight there, decided as Python decides it
+//! (`Conversations._flight`, [`work_in_flight`]): the walk over every request recorded in the
+//! Conversation and everything under it, read inside the command's transaction, plus what only
+//! the door observes ([`Here`]: the runs MARS holds there, and the requests this process is
+//! handing to dispatch).
+
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use mentis_record::pyjson::{Py, dict};
 use mentis_record::{Flow, Param};
 use serde_json::Value as Json;
 
 use crate::agent_post::World;
-use crate::artifacts::{R, Rec, fwd};
+use crate::artifacts::{Act, R, Rec, fwd};
 use crate::fluid_commands::{
     Decision, Done, attributed, bad_request, json_py, prior_outcome, py_strip,
     record_keyed_outcome, refused_dict,
@@ -51,13 +53,12 @@ const STATE_NOW: &str = "SELECT act FROM operational WHERE conversation = ?1 AND
 /// Whether the Conversation was opened under a provisional name (`provisional`'s first read).
 const NAMED_PROVISIONALLY: &str = "SELECT 1 FROM operational WHERE conversation = ?1 \
     AND +act = 'conversation-named-provisionally' LIMIT 1";
-/// Whether any work was ever recorded in the Conversation: a request (Trash's walk's seeds), a
-/// run started or a session started there (what a live handle in it comes from).
-const WORK_HERE: &str = "SELECT 1 FROM operational WHERE conversation = ?1 \
-    AND act IN ('expectation-recorded','execution-started','manual-session-started') LIMIT 1";
+/// The requests recorded in the Conversation (Trash's walk's seeds), by the Conversation's index.
+const SEEDS: &str = "SELECT id FROM operational WHERE conversation = ?1 \
+    AND +act = 'expectation-recorded' ORDER BY seq";
 
 /// Every read of this module's own, registered with the door's EXPLAIN-plan guard.
-pub const STATEMENTS: [&str; 3] = [STATE_NOW, NAMED_PROVISIONALLY, WORK_HERE];
+pub const STATEMENTS: [&str; 3] = [STATE_NOW, NAMED_PROVISIONALLY, SEEDS];
 
 /// Where a Conversation is listed: one of `CONVERSATION_STATE_CHANGES`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,6 +108,15 @@ impl Change {
             Change::Restore => "restored",
         }
     }
+}
+
+/// What only the door observes of the work in one Conversation, beside what the record says
+/// (`fluid.commands.in_flight` and `dispatching_now`): the runs this process holds there (the
+/// Conversation row's `working`), and the requests it is handing to dispatch now.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Here {
+    pub running: u64,
+    pub dispatching: Vec<String>,
 }
 
 // -- reading -------------------------------------------------------------------------------------
@@ -576,6 +586,7 @@ pub(crate) fn change_state(
     world: &mut World<'_>,
     cid: &str,
     change: Change,
+    here: &Here,
     body: &Json,
 ) -> R<Decision> {
     let by = match author(rec, body)? {
@@ -595,7 +606,7 @@ pub(crate) fn change_state(
         ("conversation", Py::str(cid)),
     ]);
     let ran = keyed(rec, world, &by, body.get("op"), &request, |rec, world| {
-        change_state_now(rec, world, cid, change, &by, because)
+        change_state_now(rec, world, cid, change, here, &by, because)
     })?;
     Ok(match ran {
         Ok((out, _)) => done_with(200, out),
@@ -609,6 +620,7 @@ fn change_state_now(
     world: &mut World<'_>,
     cid: &str,
     change: Change,
+    here: &Here,
     by: &str,
     because: Option<&str>,
 ) -> R<Result<Py, Decision>> {
@@ -636,9 +648,24 @@ fn change_state_now(
             ("state", Py::str(was)),
         ]))));
     }
-    if change == Change::Trash && any_row(rec, WORK_HERE, cid)? {
-        // Python's work-in-flight walk (`Conversations._flight`) decides this.
-        return fwd("Trash of a Conversation with work recorded in it");
+    if change == Change::Trash {
+        let flight = work_in_flight(rec, cid, &here.dispatching, world.now)?;
+        let running = flight.running.max(here.running);
+        let (waiting, pending) = (flight.waiting, flight.pending);
+        if running > 0 || waiting > 0 || pending > 0 {
+            return Ok(Err(refused_dict(dict([
+                (
+                    "error",
+                    Py::str(trash_refusal_words(running, waiting, pending)),
+                ),
+                ("conversation", Py::str(cid)),
+                ("state", Py::str(was)),
+                ("running", Py::int(running as i64)),
+                ("waiting", Py::int(waiting as i64)),
+                ("pending", Py::int(pending as i64)),
+                ("code", Py::str("work-in-flight")),
+            ]))));
+        }
     }
     let act_id = append_act(
         rec,
@@ -658,6 +685,216 @@ fn change_state_now(
         ("was", Py::str(was)),
         ("act", Py::str(act_id)),
     ])))
+}
+
+// -- Trash's work check (`Conversations._flight`) ------------------------------------------------
+
+const EXPECTATION: &str = "expectation-recorded";
+const STARTED: &str = "execution-started";
+const RESUMED: &str = "work-resumed";
+/// `conversation.RUN_ENDS`.
+const RUN_ENDS: [&str; 3] = ["result-returned", "delivery-failed", "result-recovered"];
+const RECOVERED: &str = "delegation-recovered";
+const NOT_RECOVERED: &str = "delegation-not-recovered";
+
+/// What is in flight in one Conversation, as the record says it (`work_in_flight`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Flight {
+    pub running: u64,
+    pub pending: u64,
+    pub waiting: u64,
+}
+
+/// `trash_refusal_words(running, waiting, pending)`.
+pub fn trash_refusal_words(running: u64, waiting: u64, pending: u64) -> String {
+    let mut parts = Vec::new();
+    if running > 0 {
+        parts.push(format!(
+            "{running} {} still working",
+            if running == 1 { "run" } else { "runs" }
+        ));
+    }
+    if pending > 0 {
+        parts.push(format!("{pending} still waiting on other work or answers"));
+    }
+    if waiting > 0 {
+        parts.push(format!("{waiting} waiting for you"));
+    }
+    let words = match parts.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        Some((last, _)) => last.clone(),
+        None => String::new(),
+    };
+    words + ". Stop or finish them first."
+}
+
+/// `_resumption_pending(acts)`: resumed, with no run of it started or ended since.
+fn resumption_pending(own: &[Act]) -> bool {
+    let Some(last) = own.iter().filter(|a| a.is(RESUMED)).map(|a| a.seq).max() else {
+        return false;
+    };
+    !own
+        .iter()
+        .any(|a| (a.is(STARTED) || RUN_ENDS.contains(&a.act.as_str())) && a.seq > last)
+}
+
+/// `"reason" in _pending_start(own)["pending_start"]`: the latest delegation-recovery mark (by its
+/// time, the first of equals) says the server's start did not recover it.
+fn not_recovered(own: &[Act]) -> bool {
+    own.iter()
+        .filter(|a| a.is(RECOVERED) || a.is(NOT_RECOVERED))
+        .fold(None::<&Act>, |best, a| match best {
+            Some(b) if b.at >= a.at => Some(b),
+            _ => Some(a),
+        })
+        .is_some_and(|last| last.is(NOT_RECOVERED))
+}
+
+/// `Conversations.work_in_flight(cid)` read from the record (`_flight`, with no execution handle
+/// of Python's own): every request recorded in the Conversation and everything recorded under it
+/// by cause, at any depth, asked each predicate Python asks -- R2 a run started with no end since,
+/// R3 a continuation pending, R4 a delegated child not started and not given up by recovery, R5 a
+/// resumption under way, R6 a request this process is handing to dispatch; P1/P2 what it declared
+/// it waits on; W1 the owner's own open obligations, or this Conversation's open questions to the
+/// owner, whichever is more. `dispatching` is what the door observes; `now` dates a detached
+/// operation's deadline.
+pub(crate) fn work_in_flight(
+    rec: &mut Rec<'_, '_>,
+    cid: &str,
+    dispatching: &[String],
+    now: f64,
+) -> R<Flight> {
+    let owner = crate::turns::owner(rec)?;
+    let mut seeds = Vec::new();
+    rec.tx.query(SEEDS, &[Param::Text(cid)], &mut |row| {
+        seeds.push(crate::artifacts::text_col(row, 0)?.unwrap_or_default());
+        Ok(Flow::Continue)
+    })?;
+    // The closure: everything recorded under the seeds by cause, level by level.
+    let mut seen: HashSet<String> = seeds.iter().cloned().collect();
+    let mut acts: Vec<Act> = Vec::new();
+    let mut frontier = seeds.clone();
+    while !frontier.is_empty() {
+        let mut next = Vec::new();
+        for parent in &frontier {
+            for a in rec.children(parent)? {
+                if seen.insert(a.id.clone()) {
+                    next.push(a.id.clone());
+                    acts.push(a);
+                }
+            }
+        }
+        frontier = next;
+    }
+    let work: BTreeSet<String> = seeds
+        .iter()
+        .cloned()
+        .chain(acts.iter().filter(|a| a.is(EXPECTATION)).map(|a| a.id.clone()))
+        .collect();
+    let in_work = |id: &Option<String>| id.as_ref().is_some_and(|i| work.contains(i));
+    // R2: a start of this work with no end, unless a later end of the same work superseded it.
+    let starts: Vec<&Act> = acts
+        .iter()
+        .filter(|a| a.is(STARTED) && in_work(&a.caused_by))
+        .collect();
+    let start_of: HashMap<&str, &Act> = starts.iter().map(|a| (a.id.as_str(), *a)).collect();
+    let mut ended_runs: HashSet<String> = HashSet::new();
+    let mut last_end: HashMap<String, i64> = HashMap::new();
+    for a in acts.iter().filter(|a| RUN_ENDS.contains(&a.act.as_str())) {
+        if let Some(execution) = a.execution.as_ref().filter(|e| !e.is_empty()) {
+            ended_runs.insert(execution.clone());
+        }
+        let of = match a.caused_by.as_deref().and_then(|c| start_of.get(c)) {
+            Some(start) => {
+                ended_runs.insert(start.id.clone());
+                start.caused_by.clone()
+            }
+            None if in_work(&a.caused_by) => a.caused_by.clone(),
+            None => None,
+        };
+        if let Some(e) = of.filter(|e| !e.is_empty()) {
+            let at = last_end.entry(e).or_insert(-1);
+            *at = (*at).max(a.seq);
+        }
+    }
+    let mut running: HashSet<String> = HashSet::new();
+    let mut started: HashSet<String> = HashSet::new();
+    for a in &starts {
+        let Some(e) = a.caused_by.clone() else {
+            continue;
+        };
+        started.insert(e.clone());
+        let ended = ended_runs.contains(&a.id)
+            || a.execution.as_ref().is_some_and(|x| ended_runs.contains(x));
+        if !ended && a.seq > *last_end.get(&e).unwrap_or(&-1) {
+            running.insert(e);
+        }
+    }
+    let states = crate::resumption::status::full_states(rec, work.iter().cloned().collect())?;
+    let (mut waiting, mut pending) = (HashSet::new(), HashSet::new());
+    for e in &work {
+        let Some(st) = states.get(e) else {
+            return fwd("a request in the walk with no state");
+        };
+        let closed = st.response_present || st.withdrawn.is_some() || st.lapsed.is_some();
+        let carrier = st.expected_of.as_deref();
+        if dispatching.iter().any(|d| d == e)
+            && !started.contains(e)
+            && !last_end.contains_key(e)
+            && !closed
+        {
+            running.insert(e.clone()); // R6
+        }
+        if owner.is_some() && carrier == owner.as_deref() && !closed {
+            waiting.insert(e.clone()); // W1
+        }
+        if running.contains(e) {
+            continue;
+        }
+        let mine = crate::outcomes::own_acts(rec, e)?;
+        if resumption_pending(&mine) {
+            running.insert(e.clone()); // R5
+            continue;
+        }
+        let parent = rec
+            .act(Some(e))?
+            .and_then(|a| a.caused_by)
+            .filter(|p| !p.is_empty());
+        if let Some(parent) = parent
+            && crate::resumption::status::continuations_of(rec, &parent)?.contains(e)
+            && crate::resumption::continuation_pending(rec, e)?
+        {
+            running.insert(e.clone()); // R3
+            continue;
+        }
+        if !st.response_present
+            && st.withdrawn.is_none()
+            && !mine.iter().any(|a| a.is(STARTED))
+            && crate::resumption::status::delegated(rec, e, &mine)?
+            && !not_recovered(&mine)
+        {
+            running.insert(e.clone()); // R4
+            continue;
+        }
+        if crate::resumption::pending_for_trash(rec, e, owner.as_deref(), now)? {
+            pending.insert(e.clone()); // P1, P2
+        }
+    }
+    let mut n_waiting = waiting.len() as u64;
+    if let Some(owner) = owner.as_deref() {
+        // `needs_you_in`: this Conversation's own requests the owner carries and has not answered.
+        let asked = seeds
+            .iter()
+            .filter_map(|e| states.get(e))
+            .filter(|s| s.expected_of.as_deref() == Some(owner) && !s.response_present)
+            .count() as u64;
+        n_waiting = n_waiting.max(asked);
+    }
+    Ok(Flight {
+        running: running.len() as u64,
+        pending: pending.iter().filter(|e| !running.contains(*e)).count() as u64,
+        waiting: n_waiting,
+    })
 }
 
 // -- production's door ---------------------------------------------------------------------------

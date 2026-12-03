@@ -72,7 +72,11 @@ pub enum Command {
     /// `POST /fluid/api/conversations/<id>/name`.
     NameConversation(String),
     /// `POST /fluid/api/conversations/<id>/<archive|unarchive|trash|restore>`.
-    ConversationState(String, crate::conversation_commands::Change),
+    ConversationState(
+        String,
+        crate::conversation_commands::Change,
+        crate::conversation_commands::Here,
+    ),
 }
 
 impl Command {
@@ -82,7 +86,9 @@ impl Command {
     pub fn projected(&self) -> Option<Option<&str>> {
         match self {
             Command::OpenConversation => Some(None),
-            Command::NameConversation(cid) | Command::ConversationState(cid, _) => Some(Some(cid)),
+            Command::NameConversation(cid) | Command::ConversationState(cid, _, _) => {
+                Some(Some(cid))
+            }
             _ => None,
         }
     }
@@ -101,7 +107,7 @@ pub fn parse_path(path: &str) -> Option<Command> {
             return Some(Command::NameConversation(cid.to_owned()));
         }
         return crate::conversation_commands::Change::named(verb)
-            .map(|change| Command::ConversationState(cid.to_owned(), change));
+            .map(|change| Command::ConversationState(cid.to_owned(), change, Default::default()));
     }
     if let Some(rest) = path.strip_prefix("/fluid/api/posts/") {
         let (tid, verb) = rest.split_once('/')?;
@@ -1523,8 +1529,8 @@ fn decide(rec: &mut Rec<'_, '_>, cmd: &Command, body: &Json, world: &mut World<'
         Command::WithdrawReaction(rid) => withdraw_reaction(rec, world, rid, body),
         Command::OpenConversation => crate::conversation_commands::open(rec, world, body),
         Command::NameConversation(cid) => crate::conversation_commands::rename(rec, world, cid, body),
-        Command::ConversationState(cid, change) => {
-            crate::conversation_commands::change_state(rec, world, cid, *change, body)
+        Command::ConversationState(cid, change, here) => {
+            crate::conversation_commands::change_state(rec, world, cid, *change, here, body)
         }
     }
 }
