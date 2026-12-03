@@ -62,7 +62,7 @@ def seed_more(root: str) -> dict:
         kind="rule",
         body={"text": "Unestablished candidate rule", "about": "draft"},
         attributed_to=owner,
-    )["id"]
+    )
 
     # Knowledge material (adopted lesson + recorded finding) for the `work` knowledge channel.
     corpus.create_and_establish(
