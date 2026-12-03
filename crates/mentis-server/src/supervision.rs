@@ -54,14 +54,16 @@ const SYSTEM: &str = "mentis";
 const STARTED: &str = "execution-started";
 const FAILED: &str = "delivery-failed";
 const RESUMED: &str = "work-resumed";
+const CONTINUED: &str = crate::dependency::CONTINUED;
 const RUN_ENDS: [&str; 3] = ["result-returned", FAILED, "result-recovered"];
 
 /// The newest requests, by the act index (`idx_operational_act`), at most [`READ_MOST`].
 pub const RECENT: &str = "SELECT id, at FROM operational WHERE act = 'expectation-recorded' \
      ORDER BY seq DESC LIMIT 200";
-/// The owner's newest word on supervision.
-pub const SETTING_NOW: &str = "SELECT detail FROM operational WHERE act = 'supervision-set' \
-     ORDER BY seq DESC LIMIT 1";
+/// The newest words on supervision; the owner's newest of them counts (only the owner route writes
+/// it; an act by anyone else is passed over).
+pub const SETTING_NOW: &str = "SELECT detail, actor FROM operational WHERE act = 'supervision-set' \
+     ORDER BY seq DESC LIMIT 20";
 pub const STATEMENTS: [&str; 2] = [RECENT, SETTING_NOW];
 
 /// What one pass did, for the door to start once it is durable.
@@ -79,16 +81,27 @@ pub struct Pass {
 
 /// Whether the owner has turned supervision off.
 fn enabled(tx: &mut mentis_record::write::Txn<'_>) -> Result<bool, mentis_record::write::WriteError> {
-    let mut on = true;
+    let mut said: Vec<(Option<Py>, String)> = Vec::new();
     tx.query(SETTING_NOW, &[], &mut |row| {
         let detail = row.value(0)?.text().and_then(pyjson::loads);
-        on = detail
-            .as_ref()
-            .and_then(|d| d.get("enabled"))
-            .is_none_or(|v| !matches!(v, Py::Bool(false)));
-        Ok(Flow::Stop)
+        let actor = row.value(1)?.text().unwrap_or_default().to_owned();
+        said.push((detail, actor));
+        Ok(Flow::Continue)
     })?;
-    Ok(on)
+    if said.is_empty() {
+        return Ok(true);
+    }
+    let mut rec = Rec::new(tx, std::path::Path::new(""));
+    let owner = crate::turns::owner(&mut rec).map_err(stop)?.unwrap_or_default();
+    Ok(said
+        .into_iter()
+        .find(|(_, actor)| !owner.is_empty() && *actor == owner)
+        .is_none_or(|(detail, _)| {
+            detail
+                .as_ref()
+                .and_then(|d| d.get("enabled"))
+                .is_none_or(|v| !matches!(v, Py::Bool(false)))
+        }))
 }
 
 /// Whether a pass is due: never sooner than [`PASS_EVERY_S`] after the previous one.
@@ -103,6 +116,17 @@ enum Stall {
     Ended(Act),
     /// The resumption nobody started.
     Unstarted(Act),
+    /// The bounded continuation (`work-continued`) nobody started.
+    Continuation(Act),
+}
+
+impl Stall {
+    /// The act the stall is read from: one decision per basis, ever.
+    fn basis(&self) -> &str {
+        match self {
+            Stall::Abandoned(a) | Stall::Ended(a) | Stall::Unstarted(a) | Stall::Continuation(a) => &a.id,
+        }
+    }
 }
 
 fn says(a: &Act, key: &str) -> Option<String> {
@@ -155,7 +179,10 @@ fn stall_of(
     if standing.live {
         // Going, by the record: abandoned only if this process does not hold it and it began
         // before this process did.
-        let live = crate::resumption::live_runs(&own);
+        // A run's end is recorded under its start: the request's whole own record says which
+        // runs no end has closed (its direct children alone would call every run going).
+        let whole = crate::outcomes::own_acts(rec, &request.id)?;
+        let live = crate::resumption::live_runs(&whole);
         for start in own.iter().filter(|a| a.is(STARTED)) {
             let Some(exe) = &start.execution else { continue };
             if !live.contains(exe) {
@@ -168,7 +195,9 @@ fn stall_of(
         }
         return Ok(None);
     }
-    let newest = own.iter().max_by_key(|a| a.seq).cloned();
+    // The newest act on it other than this pass's own (a relaunch whose start was lost leaves
+    // the stall it acted on newest, and that is passed over as acted on already).
+    let newest = own.iter().filter(|a| !a.is(SUPERVISED)).max_by_key(|a| a.seq).cloned();
     let Some(newest) = newest else {
         return Ok(None);
     };
@@ -177,6 +206,19 @@ fn stall_of(
     }
     if newest.is(RESUMED) {
         return Ok(Some(Stall::Unstarted(newest)));
+    }
+    if newest.is(CONTINUED) {
+        // A bounded continuation whose start was lost (the server restarted during its pause):
+        // stalled once its pause and the quiet time have both passed.
+        let pause = match newest.detail_get("pause_s")? {
+            Some(Py::Float(f)) => *f,
+            Some(Py::Int(n)) => n.parse::<f64>().unwrap_or(0.0),
+            _ => 0.0,
+        };
+        if now - newest.at < pause.max(0.0) + QUIET_S {
+            return Ok(None);
+        }
+        return Ok(Some(Stall::Continuation(newest)));
     }
     // The newest end of its newest run.
     let Some(last) = own.iter().filter(|a| a.is(STARTED)).max_by_key(|a| a.seq) else {
@@ -264,6 +306,11 @@ pub fn pass(
                     else {
                         continue;
                     };
+                    // A stall acted on already (a question stays open until answered) is passed
+                    // over without counting against the pass's bound.
+                    if acted_on(&mut rec, &request.id, stall.basis()).map_err(stop)? {
+                        continue;
+                    }
                     decided += 1;
                     act_on(&mut rec, &request, stall, now, &mut take, &mut part).map_err(stop)?;
                 }
@@ -320,6 +367,14 @@ fn record(
     )
 }
 
+/// Whether this pass already acted on the stall read from `basis`.
+fn acted_on(rec: &mut Rec<'_, '_>, request: &str, basis: &str) -> R<bool> {
+    Ok(rec
+        .children(request)?
+        .iter()
+        .any(|a| a.is(SUPERVISED) && says(a, "basis").as_deref() == Some(basis)))
+}
+
 fn act_on(
     rec: &mut Rec<'_, '_>,
     request: &Act,
@@ -354,12 +409,7 @@ fn act_on(
                     ("supervisor", Py::Bool(true)),
                     (
                         "causes",
-                        Py::List(vec![pyjson::dict([
-                            ("kind", Py::str("infrastructure")),
-                            ("certainty", Py::str("established")),
-                            ("recorded_by", Py::str(SYSTEM)),
-                            ("evidence", Py::List(vec![Py::str(&start.id)])),
-                        ])]),
+                        crate::dependency::causes("environment", SYSTEM, &[&start.id]),
                     ),
                 ]),
             )?;
@@ -372,14 +422,12 @@ fn act_on(
             "it was resumed and no run of it started",
             Some(resumed.id.clone()),
         ),
+        Stall::Continuation(continued) => (
+            continued.id.clone(),
+            "its bounded continuation was recorded and no run of it started",
+            None,
+        ),
     };
-    if supervised
-        .iter()
-        .any(|a| says(a, "basis").as_deref() == Some(basis.as_str()))
-    {
-        // This stall was acted on already (a question stays open until answered).
-        return Ok(());
-    }
     // A Work this server is draining for would only be held; the dispatch door decides that.
     if relaunched < RELAUNCH_ATTEMPTS {
         record(

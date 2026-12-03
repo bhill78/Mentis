@@ -246,3 +246,154 @@ fn a_continuation_contract_keeps_to_its_bound() {
     drop(writer);
     task.join();
 }
+
+/// Append one act as a test's own record of a run (a start, an end under it).
+fn append(writer: &Writer, id: &str, at: f64, act: &str, exe: &str, caused_by: &str, detail: Value) {
+    let (id, act, exe, caused_by) = (id.to_owned(), act.to_owned(), exe.to_owned(), caused_by.to_owned());
+    let detail = mentis_record::pyjson::loads(&detail.to_string());
+    writer
+        .run(move |tx| {
+            tx.append_act(&mentis_record::write::ActRecord {
+                id,
+                at,
+                actor: "mentis".into(),
+                act,
+                execution: Some(exe),
+                runtime: Some("claude".into()),
+                caused_by: Some(caused_by),
+                detail,
+                ..mentis_record::write::ActRecord::default()
+            })
+        })
+        .unwrap();
+}
+
+/// rev2 F2: a bounded continuation whose start was lost (the server restarted during its pause)
+/// is seen by the liveness pass once its pause and the quiet time have passed, and continued once
+/// -- never sooner, and never twice for the same continuation.
+#[test]
+fn a_lost_continuation_is_seen_by_the_pass() {
+    use mentis_server::dependency;
+    let (base, ids) = seeded("lostcont");
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let work = ids["ran_c"].as_str().unwrap().to_owned();
+    let at = 1_700_000_000.0 + 10_000.0;
+    assert!(dependency::owner_coordinate(&writer, &base, work.clone(),
+        &serde_json::json!({"action": "bound", "runs_most": 5, "pause_s": 60,
+            "deadline_s": 72000, "because": "keep it moving"}), at, Box::new(fresh)).unwrap().is_ok());
+    let after = dependency::after_end(&writer, &base, &work, at + 1.0, Box::new(fresh)).unwrap();
+    assert!(after.continue_after.is_some(), "{after:?}");
+    // The pause is lost: nothing is dispatched. Within pause + QUIET_S nothing is done.
+    let early = at + 1.0 + 60.0 + supervision::QUIET_S - 5.0;
+    supervision::pass(&writer, &base, early, early, &[], &fresh).unwrap();
+    assert!(supervised(&writer).iter().all(|(r, _)| *r != work), "too soon");
+    // Twenty later passes, each as if after a restart.
+    let mut now = at + 2.0;
+    let mut relaunched = 0;
+    for _ in 0..20 {
+        now += supervision::QUIET_S * 2.0;
+        let done = supervision::pass(&writer, &base, now, now, &[], &fresh).unwrap();
+        relaunched += done.relaunch.iter().filter(|(r, from, _)| *r == work && from.is_none()).count();
+    }
+    let on_it: Vec<_> = supervised(&writer).into_iter().filter(|(r, _)| *r == work).collect();
+    assert_eq!(on_it, vec![(work.clone(), "relaunch".to_owned())], "continued once, by the record");
+    assert_eq!(relaunched, 1);
+    drop(writer);
+    task.join();
+}
+
+/// rev2 F3: the causes the pass records are in the outcomecause shape (`certainty: finding`, one
+/// evidence record id as a string); the owner's word alone turns it off (n4).
+#[test]
+fn the_pass_records_causes_in_the_outcomecause_shape() {
+    let (base, ids) = seeded("causes");
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let now = 1_700_000_000.0 + 10_000.0;
+    // Somebody other than the owner says "off": passed over.
+    let coach = ids["coach"].as_str().unwrap().to_owned();
+    writer
+        .run(move |tx| {
+            tx.append_act(&mentis_record::write::ActRecord {
+                id: "opr-not-the-owner".into(),
+                at: now,
+                actor: coach,
+                act: "supervision-set".into(),
+                because: Some("not mine to say".into()),
+                detail: mentis_record::pyjson::loads(r#"{"enabled": false}"#),
+                ..mentis_record::write::ActRecord::default()
+            })
+        })
+        .unwrap();
+    let done = supervision::pass(&writer, &base, now, now, &[], &fresh).unwrap();
+    assert!(done.enabled, "only the owner turns it off");
+    let causes = writer
+        .run(|tx| {
+            let mut got = Vec::new();
+            tx.query(
+                "SELECT json_extract(detail, '$.causes') FROM operational \
+                 WHERE act = 'delivery-failed' AND json_extract(detail, '$.supervisor') = 1",
+                &[],
+                &mut |row| {
+                    got.push(row.value(0)?.text().unwrap_or("").to_owned());
+                    Ok(Flow::Continue)
+                },
+            )?;
+            Ok(got)
+        })
+        .unwrap();
+    assert!(!causes.is_empty(), "the seed has abandoned runs");
+    for c in causes {
+        let c: Value = serde_json::from_str(&c).unwrap();
+        let list = c.as_array().unwrap();
+        assert_eq!(list.len(), 1, "{c}");
+        assert_eq!(list[0]["kind"], "environment", "{c}");
+        assert_eq!(list[0]["certainty"], "finding", "{c}");
+        assert!(list[0]["evidence"].is_string(), "{c}");
+    }
+    drop(writer);
+    task.join();
+}
+
+/// A run that ended, before the one this process holds, is never read as abandoned: a run's end
+/// is recorded under its start, and the whole of the request's record says which run is going.
+#[test]
+fn an_ended_earlier_run_is_never_called_abandoned() {
+    let (base, ids) = seeded("earlier");
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let bare = ids["bare"].as_str().unwrap().to_owned();
+    let now = 1_700_000_000.0 + 10_000.0;
+    append(&writer, "opr-bare-second", now - 10.0, "execution-started", "E-bare-2", &bare, serde_json::json!({}));
+    let done = supervision::pass(&writer, &base, now, now + 100.0, &["opr-bare-second".to_owned()], &fresh)
+        .unwrap();
+    assert!(done.relaunch.iter().all(|(r, _, _)| *r != bare), "{done:?}");
+    assert!(supervised(&writer).iter().all(|(r, _)| *r != bare), "the earlier run ended; the second is held");
+    drop(writer);
+    task.join();
+}
+
+/// rev2 n1: two consecutive failed run ends for the same reason end a continuation contract (the
+/// ends are recorded under each run's start).
+#[test]
+fn two_failed_runs_end_a_contract() {
+    use mentis_server::dependency;
+    let (base, ids) = seeded("failing");
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let bare = ids["bare"].as_str().unwrap().to_owned();
+    let at = 1_700_000_000.0 + 10_000.0;
+    assert!(dependency::owner_coordinate(&writer, &base, bare.clone(),
+        &serde_json::json!({"action": "bound", "runs_most": 5, "pause_s": 60,
+            "deadline_s": 72000, "because": "keep it moving"}), at, Box::new(fresh)).unwrap().is_ok());
+    for (n, t) in [(1, at + 10.0), (2, at + 20.0)] {
+        let start = format!("opr-fail-start-{n}");
+        let exe = format!("E-bare-fail-{n}");
+        append(&writer, &start, t, "execution-started", &exe, &bare, serde_json::json!({}));
+        append(&writer, &format!("opr-fail-end-{n}"), t + 1.0, "delivery-failed", &exe, &start,
+            serde_json::json!({"terminal": "interrupted"}));
+    }
+    let after = dependency::after_end(&writer, &base, &bare, at + 30.0, Box::new(fresh)).unwrap();
+    assert!(after.continue_after.is_none(), "{after:?}");
+    assert_eq!(count(&writer, "assignment-ended"), 1);
+    assert_eq!(count(&writer, "work-continued"), 0);
+    drop(writer);
+    task.join();
+}

@@ -129,7 +129,8 @@ Approved by the owner (O7; the third in round 4). Keep each bounded exactly as d
   work's dependency to its coordinator, once per wait; the liveness pass (start, then every 900 s;
   at most 200 requests read and 5 acted on per pass, 2 continuations per request ever; the owner
   turns it off with `POST /api/supervision`); and a bounded continuation contract
-  (`assignment-bounded`: at most 20 runs, 72 h, 60 s apart, acting only at a run's end).
+  (`assignment-bounded`: at most 20 continuations after the first run, 72 h, 60 s apart, acting
+  only at a run's end).
 
 Still prohibited: anything that wakes on its own to look for work or failures. That
 includes watchdogs, wake checks, polling loops over runs or the record, timers that

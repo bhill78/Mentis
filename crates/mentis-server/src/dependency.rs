@@ -62,17 +62,31 @@ pub const PAUSE_LEAST_S: f64 = 60.0;
 /// `resumption`.
 pub const STATEMENTS: [&str; 0] = [];
 
-/// The outcomecause shape of an established coordination cause.
+/// Causes in the outcomecause shape (`detail.causes`: `[{kind, certainty, recorded_by,
+/// evidence}]`, `certainty` finding|hypothesis, `evidence` ONE record id): one finding of `kind`
+/// per evidence record, so `evidence.causes_on` keeps every one of them.
+pub(crate) fn causes(kind: &str, recorded_by: &str, evidence: &[&str]) -> Py {
+    let mut seen: HashSet<&str> = HashSet::new();
+    Py::List(
+        evidence
+            .iter()
+            .copied()
+            .filter(|e| !e.is_empty() && seen.insert(e))
+            .map(|e| {
+                pyjson::dict([
+                    ("kind", Py::str(kind)),
+                    ("certainty", Py::str("finding")),
+                    ("recorded_by", Py::str(recorded_by)),
+                    ("evidence", Py::str(e)),
+                ])
+            })
+            .collect(),
+    )
+}
+
+/// A dependency's cause: `coordination`, a finding (never a model's failure).
 pub(crate) fn coordination_cause(recorded_by: &str, evidence: &[&str]) -> Py {
-    Py::List(vec![pyjson::dict([
-        ("kind", Py::str("coordination")),
-        ("certainty", Py::str("established")),
-        ("recorded_by", Py::str(recorded_by)),
-        (
-            "evidence",
-            Py::List(evidence.iter().filter(|e| !e.is_empty()).map(|e| Py::str(*e)).collect()),
-        ),
-    ])])
+    causes("coordination", recorded_by, evidence)
 }
 
 /// The Work a request belongs to: up through the requests it was raised under (`coordination`'s
@@ -98,13 +112,17 @@ pub(crate) fn trunk_of(rec: &mut Rec<'_, '_>, id: &str) -> R<Option<Act>> {
     }
 }
 
-/// The `execution-started` acts of a request whose run no end has closed.
-fn live_starts(own: &[Act]) -> Vec<String> {
-    let live = crate::resumption::live_runs(own);
-    own.iter()
+/// The `execution-started` acts of a request whose run no end has closed. A run's end is recorded
+/// under its start, so the request's whole own record is read (`outcomes::own_acts`), not only its
+/// direct children.
+fn live_starts(rec: &mut Rec<'_, '_>, request: &str) -> R<Vec<String>> {
+    let own = crate::outcomes::own_acts(rec, request)?;
+    let live = crate::resumption::live_runs(&own);
+    Ok(own
+        .iter()
         .filter(|a| a.is(STARTED) && a.execution.as_ref().is_some_and(|e| live.contains(e)))
         .map(|a| a.id.clone())
-        .collect()
+        .collect())
 }
 
 /// A `work-resumed` written since the request's newest start: it is about to run.
@@ -459,13 +477,12 @@ fn hold(
     )?;
     // Its live runs are asked to stop: going on would be going on on assumptions. A run holding
     // its own work ends itself (respond); it is not cancelled under itself.
-    let own = rec.children(&request.id)?;
     let own_run = match by {
         By::Run { execution, .. } => (*execution).clone(),
         By::Owner(_) => None,
     };
     let mut cancels = Vec::new();
-    for start in live_starts(&own) {
+    for start in live_starts(rec, &request.id)? {
         let Some(begun) = rec.act(Some(&start))? else {
             continue;
         };
@@ -529,8 +546,7 @@ fn restart(
     now: f64,
     new_id: &mut dyn FnMut(&str) -> String,
 ) -> R<Result<Py, (&'static str, String)>> {
-    let own = rec.children(&request.id)?;
-    if !live_starts(&own).is_empty() {
+    if !live_starts(rec, &request.id)?.is_empty() {
         return Ok(Err((
             "state",
             format!(
@@ -1139,8 +1155,23 @@ pub(crate) fn continue_bounded(
                     == Some(contract.id.as_str())
         })
         .count() as i64;
-    // Two consecutive failed ends for the same reason since the contract.
-    let ends: Vec<&Act> = own.iter().filter(|a| a.is(FAILED) && a.seq > contract.seq).collect();
+    // Two consecutive failed ends for the same reason since the contract. A run's end is recorded
+    // under its `execution-started`; a refusal before any start, under the request itself.
+    let mut ends: Vec<Act> = own.iter().filter(|a| a.is(FAILED) && a.seq > contract.seq).cloned().collect();
+    let mut run_ends: Vec<Act> = Vec::new();
+    for start in own.iter().filter(|a| a.is(STARTED) && a.seq > contract.seq) {
+        let closing = rec
+            .children(&start.id)?
+            .into_iter()
+            .filter(|a| a.is(FAILED) || a.is("result-returned") || a.is("result-recovered"))
+            .max_by_key(|a| a.seq);
+        run_ends.extend(closing);
+    }
+    ends.extend(run_ends);
+    ends.sort_by_key(|a| a.seq);
+    // Only the newest two ends count, failed or not: a run that returned breaks the series.
+    let ends: Vec<&Act> = ends.iter().collect();
+    let failed_pair = |a: &&Act| a.is(FAILED);
     let failing = {
         let reason = |a: &Act| {
             a.detail_get("terminal")
@@ -1150,7 +1181,10 @@ pub(crate) fn continue_bounded(
                 .map(str::to_owned)
                 .or_else(|| a.because.clone())
         };
-        ends.len() >= 2 && reason(ends[ends.len() - 1]) == reason(ends[ends.len() - 2])
+        ends.len() >= 2 && {
+            let (last, before) = (ends[ends.len() - 1], ends[ends.len() - 2]);
+            failed_pair(&last) && failed_pair(&before) && reason(last) == reason(before)
+        }
     };
     let parked = crate::session_work::parked_over(rec, ended)?.is_some();
     let stop = if standing.met {

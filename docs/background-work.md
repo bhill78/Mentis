@@ -58,11 +58,16 @@ spent rediscovering that it still waits.
   writer is never held long.
 - **What it acts on**: a request that is not met, withdrawn, owner-stopped, suspended on a
   dependency or waiting on a question, and is stalled: its run is **abandoned** (the record says
-  it is going, this process does not hold it, and it began before this process did); or its last
+  it is going, this process does not hold it, and it began before this process did -- the process
+  start is taken before the startup release, recovery and reconciliation dispatch anything, so a
+  run they start is never called abandoned); or its last
   run ended `interrupted` or on capacity more than `QUIET_S` = **1800 s** ago with nothing since;
-  or it was resumed more than 1800 s ago and nothing started.
+  or it was resumed more than 1800 s ago and nothing started; or a bounded continuation
+  (`work-continued`, part (d)) was recorded more than its pause + 1800 s ago and nothing started
+  (its start was lost to a server restart). A stall already acted on (same basis) is passed over
+  without counting against the pass's bound.
 - **What it may do, per pass at most `ACT_MOST` = 5 requests, one decision each**: record an
-  abandoned run's end (`delivery-failed`, `terminal: interrupted`, cause `infrastructure`), and
+  abandoned run's end (`delivery-failed`, `terminal: interrupted`, cause `environment`), and
   continue the work through the native dispatch door, at most `RELAUNCH_ATTEMPTS` = **2** times per
   request over all passes and restarts (`work-supervised` acts with `action: relaunch`). After
   that, one question per stall (`work-supervised` `action: asked`, never twice for one basis): to
@@ -81,7 +86,7 @@ spent rediscovering that it still waits.
   (`POST /api/work/<request>/coordinate` `{"action": "bound", ...}`) or by its Work's coordinator
   holding `coordinate` (`coordinate_work`). Nothing is inferred from wording.
 - **Bound (stated, refused past it)**: `deadline_s` <= **72 h** after the act, `runs_most` <=
-  **20**, `pause_s` >= **60 s** between runs. It has no timer of its own: it acts only at the end of
+  **20** continuations (so at most 21 runs with the first), `pause_s` >= **60 s** between runs. It has no timer of its own: it acts only at the end of
   a run of that request, at most once per end, and the pause is held by that run end's own task.
 - **When it continues**: the run ended, the work is open, no run of it is going or about to start,
   it waits on nothing and asks nothing, the deadline has not passed and fewer than `runs_most`
@@ -91,7 +96,9 @@ spent rediscovering that it still waits.
   consecutive failed ends for the same reason, or `unbound`/a newer contract. It records one
   `assignment-ended` with the reason and, unless the work is done or stopped, puts one question to
   the coordinator (else the owner). A restart of the server during a pause loses that one start;
-  the work is then stalled and the liveness pass handles it within its own bounds.
+  the `work-continued` act stays in the record unstarted, and the liveness pass continues it once
+  it is older than its pause + `QUIET_S` (within the pass's own bounds:
+  `a_lost_continuation_is_seen_by_the_pass`).
 - **Tests**: `tests/supervision.rs` `a_continuation_contract_keeps_to_its_bound`; `tests/turns.rs`
   (a contract never continues work that waits on something; refused past its ceilings).
 
@@ -99,5 +106,6 @@ spent rediscovering that it still waits.
 
 Acts these mechanisms write carry `detail.causes` in the outcomecause shape
 (`[{kind, certainty, recorded_by, evidence}]`): a dependency hold, restart or routing is
-`coordination` (established, by whoever recorded it), never a model's failure; an abandoned run is
-`infrastructure`.
+`coordination`, never a model's failure; an abandoned run is `environment`. Each cause is a
+`certainty: "finding"` with ONE evidence record id; an act with several evidence records carries one
+cause per record (the shape outcomecause owns and its readers keep).

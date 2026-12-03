@@ -727,6 +727,10 @@ pub(super) async fn answer(
 
 /// Native boot owns the one bounded recovery pass before it begins serving requests.
 pub(super) fn recover_startup(shared: &std::sync::Arc<Shared>) {
+    // When this process began, for the liveness pass's "abandoned": taken BEFORE the release,
+    // recovery and reconciliation below start anything, so a run they start (which registers as
+    // held only once its MARS session opens) is never read as one an earlier process left.
+    let process_started = *PROCESS_STARTED.get_or_init(epoch);
     let Some(writer) = shared.writer() else {
         say("native startup recovery could not open the Brain writer");
         return;
@@ -903,7 +907,6 @@ pub(super) fn recover_startup(shared: &std::sync::Arc<Shared>) {
     // delegations recovered, then once every `PASS_EVERY_S` on this one thread, which ends with
     // the process. Bounds: `docs/background-work.md`.
     let supervised = shared.clone();
-    let process_started = epoch();
     let runtime = tokio::runtime::Handle::current();
     std::thread::spawn(move || {
         let _entered = runtime.enter();
