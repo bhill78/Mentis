@@ -1153,13 +1153,20 @@ fn governance_actions(
     rec: &mut Records<'_>,
     entry: &Entry,
     may: &Py,
-    deleted: bool,
 ) -> Result<Py, OpError> {
     let standing = rec.stands(&entry.id)?;
-    let live = entry.relation.is_none()
-        && standing.superseded_by.is_empty()
-        && !deleted
-        && !super::facts::is_deletion(entry);
+    // Python's surface asks `versions.inert_refusal`, not whether this is a node. Links are
+    // ordinarily disputable too; only a deletion record/link, a deleted lineage, or an anchor
+    // into deleted material is inert. Reuse the composer's native erasure reach and the shared
+    // anchor projection so erased content cannot become actionable through this read.
+    let inert = if entry.is_node() && entry.kind.as_deref() == Some("anchor") {
+        crate::annotations::anchor_view(rec.scope, &entry.id)?
+            .and_then(|view| view.get("deleted").cloned())
+            .is_some_and(|deleted| deleted.truthy())
+    } else {
+        crate::compose::reader::Reader::new(rec.scope).inert(&entry.id)?
+    };
+    let live = standing.superseded_by.is_empty() && !inert;
     let kinds = rec.kinds()?;
     let definition = entry.kind.as_deref().and_then(|kind| kinds.get(kind));
     let standing_apt = definition.is_some_and(|definition| definition.standing_apt.is_true());
@@ -1519,7 +1526,7 @@ fn entry_detail(rec: &mut Records<'_>, id: &str) -> Result<Py, OpError> {
     };
     let is_deleted = deleted.truthy();
     let may = offers(rec, &entry, is_deleted)?;
-    let actions = governance_actions(rec, &entry, &may, is_deleted)?;
+    let actions = governance_actions(rec, &entry, &may)?;
     let provenance = provenance(rec, Some(id))?;
     Ok(dict([
         ("id", Py::str(id)),
