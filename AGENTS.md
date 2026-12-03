@@ -19,10 +19,18 @@ own.
   it automatically. For an agent started directly through MARS, supply that command as the
   `mentis` MCP server in the ACP session's `mcpServers`; keep it session-local rather than
   changing machine-wide configuration.
+  Optional `--brain <corpus id or path>`: the bridge refuses a server holding any other Brain.
 - At the start of a piece of work call `orient` and `recall`, then `record_request` in the
-  Conversation carrying it; `brief(conversation, expectation=...)` gives the Persona, Workflow,
-  governance and context Mentis applies to that request. At the end call `record_outcome`, and
-  `record_material` for a durable finding or lesson.
+  Conversation carrying it (any Conversation id, including one the owner uses from Quiet Chat; or
+  carry the owner's request once the owner grants it to your session). `brief(conversation,
+  expectation=<request>)` gives what a dispatched run of that request is given: Persona, Workflow,
+  governance, Conversation instructions and what the Brain knows about it. Coordinating acts
+  (`delegate`, `summon_participant`, `record_discovered_work`, `take_up`, ...) take
+  `under=<that request>` and act in its Conversation.
+- At the end call `record_outcome`, and `record_material` for a durable finding or lesson; a
+  finding outside your request goes through `contribute`. To ask the owner (Needs You), end with
+  `record_outcome(result=partial|blocked, approval={mode:"create", questions:[...]},
+  owner_wait=...)`; a hand-started session is not offered `request_input`/`request_decision`.
 
 ## Technical controls the code enforces
 
@@ -48,12 +56,20 @@ their bounds: `docs/background-work.md`. The Rust migration: `docs/rust/README.m
 
 ## Owner direction not yet established in the Brain
 
-The owner made the two release requirements below standing (2026-11-19); they are kept here only
+The owner made the requirements below standing for Mentis as a whole; they are kept here only
 until they are established in the Brain through Mentis, and then this section is removed.
-Direction the owner gave for one assignment (for example the Rust-first migration's Rust-first,
-Python-boundary and self-contained-installation direction) is not repeated here: it belongs to
-that work's own Conversation and plan (`docs/rust/README.md` points to it).
 
+- **Rust-first** (owner, 2026-11-28; confirmed standing 2026-12-03): Rust is the primary
+  implementation of Mentis, and the Mentis core starts and runs without Python.
+- **Python boundary** (owner, 2026-11-29; confirmed standing 2026-12-03): Rust-first is not an
+  all-Rust codebase. Never trade away functionality or quality (parsing, retrieval accuracy,
+  mature libraries) to remove Python; specialized capabilities that benefit from Python's
+  ecosystem stay usable through isolated, replaceable capability interfaces that declare their
+  dependencies and degrade clearly ("unavailable", never a failure) when absent.
+- **Self-contained installation** (owner, 2026-11-28; confirmed standing 2026-12-03): Mentis
+  installs and runs without the user installing Python, Rust, Node.js, Git or other development
+  tooling; one core serves desktop, portable, server and container deployments; agent runtimes
+  are optional capabilities, never prerequisites.
 - **"Deploy to DAY-TO-DAY" is the whole release lifecycle** (owner, 2026-11-19, standing;
   recorded in the Brain as `ent-5507d6494063`, not yet established): not complete, and never
   reported as done, until all eight hold — changes committed; integrated into main of each
