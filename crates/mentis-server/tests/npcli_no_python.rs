@@ -110,9 +110,23 @@ async fn a_brain_set_up_without_python_is_served_and_says_what_serves_it() {
     assert_eq!(said["corpus"], root.display().to_string());
     assert_eq!(said["draining"], Value::Null);
 
-    let (status, body) = get(address, "/fluid/api/collections/conversation", &token).await;
+    let (status, body) = get(address, "/fluid/api/conversations", &token).await;
     assert_eq!(status, 200, "{body}");
-    assert!(body.contains(&tour), "the welcome tour is not listed: {body}");
+    assert!(
+        body.contains(&tour),
+        "the welcome tour is not listed: {body}"
+    );
+    let (status, body) = get(
+        address,
+        &format!("/fluid/api/posts?conversation={tour}"),
+        &token,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert!(
+        body.contains("image/png"),
+        "the tour's screenshots are not in its posts: {body}"
+    );
     let (status, body) = get(address, "/api/personas", &token).await;
     assert_eq!(status, 200, "{body}");
     assert!(body.contains("Caretaker"), "{body}");
