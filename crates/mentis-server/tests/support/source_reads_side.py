@@ -279,6 +279,31 @@ def _more_for_links_and_reads(corpus, cv, owner, present, sweep):
     # A stored key of a source no extractor is configured for.
     keep(b"see [index](index.md)\n", OLD_ID, "failed: not a paper", [""])
 
+    _for_overview(corpus, cv, owner)
+
+
+def _for_overview(corpus, cv, owner):
+    """What the owner's overview rows read besides the record: the two web kinds' constant
+    binding, and this machine's binding file -- a bound folder, a repository bound by address and
+    one by folder, a bound database; everything else unbound."""
+    from mentis.sources import bindings
+    _declare(cv, owner, "col-web", "Pages online", "web", ["*"], [],
+             options={"urls": ["https://example.com/a"]})
+    _declare(cv, owner, "col-search", "News", "web-search", ["*"], [],
+             options={"queries": ["mentis"], "provider": "google-news"})
+    bound = {
+        "col-docs": {"root": "/nowhere/docs", "binding": "bnd-000000000001",
+                     "bound_at": 1700000001.25},
+        "col-repo": {"root": "/nowhere/cache", "binding": "bnd-000000000002",
+                     "bound_at": 1700000002.5, "remote": "https://example.org/repo.git"},
+        "col-git": {"root": "/nowhere/git", "binding": "bnd-000000000003",
+                    "bound_at": 1700000003, "remote": None},
+        "col-db": {"root": "/nowhere/db.sqlite", "binding": "bnd-000000000004",
+                   "bound_at": 1700000004.125},
+    }
+    with open(bindings.store_path(corpus), "w", encoding="utf-8") as fh:
+        json.dump({corpus.corpus_id: bound}, fh)
+
 
 OLD_ID = "pdf-text@0+0123456789ab"
 
@@ -720,7 +745,7 @@ def owner_wire(brain):
     from mentis.web import sources as web_sources
     corpus, cv = python_side._open(brain)
     search._AUTH_KEY = bytes(range(32))
-    st = types.SimpleNamespace(corpus=corpus)
+    st = types.SimpleNamespace(corpus=corpus, answers_at="http://127.0.0.1:8765")
 
     def of(connector, col, key):
         return latest(corpus, source_id(connector, col))[key]["id"]
@@ -740,6 +765,12 @@ def owner_wire(brain):
         return json.loads(case["body"]) if "body" in case else {}
 
     enc = urllib.parse.urlencode
+    # The overview: the whole list, then each collection's row by id, by name, and refused.
+    ask("list", "/api/sources")
+    from mentis.sources import declarations
+    for col in [d["collection"] for d in declarations(corpus)] + [
+            "Docs", "Twin", "col-empty", "nope", "pick", "Ä words", "col-undeclared"]:
+        ask("row", f"/api/sources/{col}")
     for col in ["col-docs", "Docs", "col-feed", "col-repo", "col-empty", "col-odd", "Twin",
                 "nope", "col-links", "col-git", "col-db"]:
         ask("objects", f"/api/sources/{col}/objects")
@@ -840,25 +871,6 @@ def owner_wire(brain):
         except Exception as failure:  # noqa: BLE001
             case["raises"] = type(failure).__name__
         cases.append(case)
-    # `/api/references` (`_routes`): `find`, now with acquired material after the record's hits.
-    surface = worker.Surface(brain, corpus=corpus)
-    for query in [enc({"q": "notes"}), enc({"q": "NOTES", "limit": 2}), enc({"q": "#notes"}),
-                  enc({"q": "@café"}), enc({"q": "café"}), enc({"q": "needle"}),
-                  enc({"q": "needle", "limit": 3}), enc({"q": "entry"}), enc({"q": "an entry title"}),
-                  enc({"q": "body"}), enc({"q": "md"}), enc({"q": "a.md"}), enc({"q": "zzz-none"}),
-                  enc({"q": "x" * 501}), enc({"q": "  "}), "", enc({"q": "e", "limit": 50}),
-                  enc({"q": "index"}), enc({"q": "people"}), enc({"q": "thing"}),
-                  enc({"q": "alpha"}), enc({"q": "menü"})]:
-        parsed = urllib.parse.parse_qs(query)
-        one = lambda k, d=None: (parsed.get(k) or [d])[0]  # noqa: E731
-        case = {"route": "references", "path": "/api/references", "query": query}
-        try:
-            value = surface.find(one("q", "") or "", int(one("limit", 12)),
-                                 here=one("conversation"))
-            case["body"] = json.dumps(value, default=str)
-        except Exception as failure:  # noqa: BLE001
-            case["raises"] = type(failure).__name__
-        cases.append(case)
     print(json.dumps({"cases": cases}))
     corpus.close()
 
@@ -877,5 +889,8 @@ if __name__ == "__main__":
         wire(where, bad=True)
     elif what == "owner-wire":
         owner_wire(where)
+    elif what == "descriptors":
+        from mentis.sources import registry
+        print(json.dumps(registry.descriptors()))
     else:
         raise SystemExit(f"no {what!r}")

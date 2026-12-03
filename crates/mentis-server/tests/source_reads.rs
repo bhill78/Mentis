@@ -15,9 +15,10 @@ use std::time::{Duration, Instant};
 
 use mentis_ops::window::Window;
 use mentis_record::{Brain, BrainOpener, RecordReader};
+use mentis_ops::stored::Stored;
 use mentis_server::source_reads::{
-    MOVED, OwnerRead, folds_as, owner, pinned_pdf_identity, read, search_within,
-    sign_searches_with,
+    DESCRIPTORS, Live, MOVED, OwnerRead, collection_list, collection_row, folds_as, owner,
+    pinned_pdf_identity, read, search_within, sign_searches_with,
 };
 use mentis_server::worker_reads::{Read, read_with};
 use mentis_server::front::snapshot::Snapshots;
@@ -344,6 +345,7 @@ fn owner_routes_are_python_s_bytes(world: &World, reader: &dyn RecordReader) {
     let mut failures: Vec<String> = Vec::new();
     let mut compared: Vec<String> = Vec::new();
     let mut references = 0u32;
+    let mut overview = 0u32;
     let context = handler_context(&world.brain);
     for case in said["cases"].as_array().unwrap() {
         let route = case["route"].as_str().unwrap();
@@ -375,6 +377,47 @@ fn owner_routes_are_python_s_bytes(world: &World, reader: &dyn RecordReader) {
                 // acquired material's to answer.
                 (Reply::NotOwned, Some(_)) if record_forwards(&context, query) => {}
                 (Reply::NotOwned, Some(_)) => forwarded.push(asked),
+                (other, _) => failures.push(format!("{asked}: {other:?} / {case}")),
+            }
+            continue;
+        }
+        if route == "list" || route == "row" {
+            let asked = format!("{route} {path}");
+            let corpus = reader.corpus_id().to_owned();
+            // No run was started in either process.
+            let run = |_: &str| Some(None);
+            let live = Live {
+                brain: &world.brain,
+                corpus: &corpus,
+                run: &run,
+            };
+            let got = if route == "list" {
+                // The picker is the serving process's to judge (`picker.available(st, peer)`):
+                // handed Python's, so what is compared is everything the record and this machine say.
+                let said: Value =
+                    serde_json::from_str(case["body"].as_str().expect("Python lists")).unwrap();
+                collection_list(reader, &world.window, &live, Stored::of(&said["picker"]))
+            } else {
+                collection_row(
+                    reader,
+                    &world.window,
+                    &live,
+                    path.strip_prefix("/api/sources/").unwrap(),
+                )
+            };
+            match (got, case.get("body").and_then(Value::as_str)) {
+                (Read::Body(got), Some(body)) => {
+                    let got = String::from_utf8(got).unwrap();
+                    if got == body {
+                        answered += 1;
+                        overview += 1;
+                        compared.push(got);
+                    } else {
+                        failures.push(format!("{asked}:\n  python {body}\n  rust   {got}"));
+                    }
+                }
+                (Read::NotOwned, None) => {}
+                (Read::NotOwned, Some(_)) => forwarded.push(asked),
                 (other, _) => failures.push(format!("{asked}: {other:?} / {case}")),
             }
             continue;
@@ -426,6 +469,7 @@ fn owner_routes_are_python_s_bytes(world: &World, reader: &dyn RecordReader) {
     assert!(forwarded.is_empty(), "forwarded what Python answers: {forwarded:#?}");
     assert!(answered > 100, "too little answered: {answered}");
     assert!(references >= 18, "too few references answered: {references}");
+    assert!(overview >= 25, "too few overview rows answered: {overview}");
     let all = compared.join("\n");
     for needle in [
         "\"kind\": \"Refused\", \"refused\": true",
@@ -448,6 +492,33 @@ fn owner_routes_are_python_s_bytes(world: &World, reader: &dyn RecordReader) {
         "\"not_searched\": {\"non_text\": ",
         "\"not_searched\": null",
         "nothing to search for",
+        // The overview (`_rows_of`, `_row`).
+        "\"collections\": [{",
+        "\"descriptors\": [{\"id\": \"filesystem\"",
+        "\"picker\": {\"available\": false",
+        "\"state\": \"acquired \\u00b7 not refreshing\"",
+        "\"state\": \"declared \\u00b7 nothing acquired yet\"",
+        "\"state\": \"not bound on this machine\"",
+        "\"binding\": \"bnd-000000000001\", \"state\": \"bound\", \"bound_at\": 1700000001.25}",
+        "\"remote\": \"https://example.org/repo.git\"}",
+        "\"bound_at\": 1700000003}",
+        "\"binding\": \"net-public-web\"",
+        "a web page collection is read from its declared addresses",
+        "a feed collection is read from its declared addresses",
+        "the Slack connector is not available yet",
+        "'no-such-connector' is not a connector Mentis knows",
+        "\"revisions\": [{",
+        "\"scope\": {\"include\": [\"*.md\", \"bin/*\"]",
+        "\"revision\": null, \"revised_by\": null",
+        "\"kinds\": {",
+        "\"held_bytes\": ",
+        "\"last_sweep\": {\"act\": \"opr-",
+        "\"last_sweep\": null",
+        "\"run\": null",
+        "\"sources_with_extractor\": 3",
+        "\"by_state\": {",
+        "\"sources_with_extractor\": 0, \"by_state\": {}",
+        "names 2 collections; give its id (col-...)",
     ] {
         assert!(all.contains(needle), "no compared owner answer holds {needle}");
     }
@@ -571,6 +642,15 @@ fn without_the_optional_host_an_extraction_is_unavailable_not_a_failure() {
     assert_eq!(found["coverage"]["complete"], true);
     assert_eq!(found["coverage"]["exhaustive"], false);
     assert!(!brain.join("derived").join("extractions").exists());
+}
+
+/// The overview's `descriptors` are the registry's own: Python's `json.dumps` of
+/// `registry.descriptors()`, byte for byte, as this build carries them.
+#[test]
+fn the_descriptors_are_python_s_registry() {
+    let brain = &world(false).brain;
+    let said = side("descriptors", brain);
+    assert_eq!(DESCRIPTORS.trim_end(), said.trim_end());
 }
 
 /// The door claims only what it answers.
