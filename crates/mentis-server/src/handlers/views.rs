@@ -298,18 +298,16 @@ fn needs_you_about(context: &Context, ask: &Ask) -> Reply {
             .into_iter()
             .flatten()
             .filter_map(|item| {
-                let first_ask = item
-                    .get("asks")
-                    .and_then(Py::as_list)
-                    .and_then(|asks| asks.first())
-                    .and_then(Py::as_str)
-                    .filter(|s| !s.is_empty());
-                first_ask
-                    .or_else(|| {
+                let first_ask = match item.get("asks").and_then(Py::as_list) {
+                    Some(asks) if !asks.is_empty() => asks.first().and_then(Py::as_str),
+                    _ => {
                         item.get("key")
                             .and_then(Py::as_str)
                             .filter(|s| !s.is_empty())
-                    })
+                    }
+                };
+                first_ask
+                    .filter(|s| !s.is_empty())
                     .map(str::to_owned)
             })
             .collect();
