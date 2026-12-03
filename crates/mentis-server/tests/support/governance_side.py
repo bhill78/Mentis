@@ -443,6 +443,16 @@ def _ladder_cases(st, api):
     api("ladder-resolve", "/api/ladder/resolve", "refused", "", "ref=nothing", "ref=ent-12",
         "ref=ent-000000000000", "ref=+ent-000000000000+", "ref=ENT-000000000000")
     api("record-provenance", "/api/provenance", "provenance", "", "entry=ent-000000000000")
+    for eid in material[-12:] + others[-6:]:
+        api("record-neighborhood", "/api/neighborhood", "neighborhood",
+            f"entry={eid}", f"entry={eid}&limit=1", f"entry={eid}&closure=1",
+            f"entry={eid}&closure=1&cap=2")
+    api("record-neighborhood", "/api/neighborhood", "neighborhood",
+        "", "entry=ent-000000000000", "entry=ent-000000000000&closure=1")
+    owner = st.cv.resolve_participant("@r1-owner")
+    agent = st.cv.resolve_participant("@r1-agent-renamed")
+    for participant in (owner, agent, "ent-000000000000"):
+        api("record-who", f"/api/who/{participant}", "who", "")
 
 
 def _history_cases(st, api):
@@ -558,6 +568,7 @@ def real(brain):
         api("governance-history", "/api/governance/history", "history", f"entry={eid}")
         api("ladder-resolve", "/api/ladder/resolve", "id", f"ref={eid}")
         api("record-provenance", "/api/provenance", "provenance", f"entry={eid}")
+        api("record-neighborhood", "/api/neighborhood", "neighborhood", f"entry={eid}")
     api("governance-applies", "/api/governance/applies", "applies", "",
         "&".join(f"entry={e}" for e in delivered))
     api("governance-conditions", "/api/governance/conditions", "conditions",
@@ -572,6 +583,8 @@ def real(brain):
         *[f"question=changed&conversation={c}" for c in conversations])
     api("governance-since", "/api/governance/since", "since",
         *[f"participant={p}" for p in who])
+    for participant in who:
+        api("record-who", f"/api/who/{participant}", "who", "")
     api("suitability", "/api/suitability", "suitability", "")
     print(json.dumps({"cases": cases}))
 

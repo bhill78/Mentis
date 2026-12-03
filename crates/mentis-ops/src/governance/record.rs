@@ -34,7 +34,7 @@ pub struct Provenance;
 pub struct NeighborhoodArgs {
     pub entry: Option<String>,
     pub closure: bool,
-    pub bound: usize,
+    pub bound: i128,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -321,7 +321,7 @@ fn unreadable(id: &str) -> Py {
     ])
 }
 
-fn neighborhood(rec: &mut Records<'_>, id: Option<&str>, limit: usize) -> Result<Py, OpError> {
+fn neighborhood(rec: &mut Records<'_>, id: Option<&str>, limit: i128) -> Result<Py, OpError> {
     let id = id.unwrap_or_default();
     let focus = describe(rec, id)?;
     if focus == Py::None {
@@ -360,7 +360,7 @@ fn neighborhood(rec: &mut Records<'_>, id: Option<&str>, limit: usize) -> Result
                 } else {
                     made.push(row);
                 }
-            } else if semantic.len() >= limit {
+            } else if (semantic.len() as i128) >= limit {
                 omitted += 1;
             } else {
                 semantic.push(row);
@@ -421,7 +421,7 @@ fn with_distance(value: Py, distance: usize) -> Py {
     }
 }
 
-fn closure(rec: &mut Records<'_>, id: Option<&str>, cap: usize) -> Result<Py, OpError> {
+fn closure(rec: &mut Records<'_>, id: Option<&str>, cap: i128) -> Result<Py, OpError> {
     use std::collections::HashSet;
     let id = id.unwrap_or_default();
     let focus = describe(rec, id)?;
@@ -472,7 +472,7 @@ fn closure(rec: &mut Records<'_>, id: Option<&str>, cap: usize) -> Result<Py, Op
                     if known.contains(other) {
                         continue;
                     }
-                    if nodes.len() >= cap {
+                    if (nodes.len() as i128) >= cap {
                         omitted += 1;
                         continue;
                     }

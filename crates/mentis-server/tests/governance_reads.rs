@@ -134,6 +134,8 @@ struct Count {
 const MUST_ANSWER: &[(&str, &str)] = &[
     ("kinds", "definitions"),
     ("record-provenance", "provenance"),
+    ("record-neighborhood", "neighborhood"),
+    ("record-who", "who"),
     ("governed", "register"),
     ("governed", "refused"),
     ("fluid-governed", "register"),

@@ -72,7 +72,7 @@ fn neighborhood(context: &Context, ask: &Ask) -> Reply {
                 40
             }
         }
-        Some(value) => match value.parse::<usize>() {
+        Some(value) => match value.strip_prefix('+').unwrap_or(value).trim().parse::<i128>() {
             Ok(value) => value,
             Err(_) => return Reply::NotOwned,
         },
