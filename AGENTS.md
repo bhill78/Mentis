@@ -123,6 +123,14 @@ Approved by the owner (O7; the third in round 4). Keep each bounded exactly as d
   scheduled Magnet reads the definition catalogue and does nothing else at all. Tests:
   `tests/test_magnet_due_runner.py`, `tests/test_scheduled_activity_authority.py`.
 
+- **Native coordination** (owner, 2026-12-03 14:35 and 15:00; bounds and tests in
+  `docs/background-work.md`): dependency release by events on the dependency's record (a run's
+  end, a claim reconciled met, the owner's stop -- never a poll); routing a newly suspended
+  work's dependency to its coordinator, once per wait; the liveness pass (start, then every 900 s;
+  at most 200 requests read and 5 acted on per pass, 2 continuations per request ever; the owner
+  turns it off with `POST /api/supervision`); and a bounded continuation contract
+  (`assignment-bounded`: at most 20 runs, 72 h, 60 s apart, acting only at a run's end).
+
 Still prohibited: anything that wakes on its own to look for work or failures. That
 includes watchdogs, wake checks, polling loops over runs or the record, timers that
 retry dispatches or restart agents, unbounded resend or retry, and background services
