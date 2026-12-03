@@ -196,6 +196,93 @@ async fn ask(address: std::net::SocketAddr, headers: &str) -> (u16, String) {
     (status, body)
 }
 
+/// What Python's route answers before any reading: a MARS that offers nothing.
+const NOT_YET_READ: &str = r#"{"capacity": {}}"#;
+
+/// Ask until the background probe's reading is given (bounded).
+async fn read_once_probed(address: std::net::SocketAddr) -> String {
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let (status, body) = ask(address, "X-Mentis-Client: 1\r\n").await;
+        assert_eq!(status, 200, "{body}");
+        if body != NOT_YET_READ {
+            return body;
+        }
+        assert!(std::time::Instant::now() < deadline, "the probe never landed");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// m3walks finding A (`probe-hung-32d6e03e.json`): a MARS that started and never answers held
+/// this read 30 s on the first probe and again each minute. It is answered at once, every time,
+/// with the answer before any reading, while one probe waits on MARS in the background.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hung_mars_never_holds_the_capacity_read() {
+    let root = std::fs::canonicalize(env!("CARGO_TARGET_TMPDIR"))
+        .unwrap()
+        .join(format!("hung-capacity-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let made = Command::new(python())
+        .current_dir(repo_root())
+        .env("PYTHONPATH", repo_root())
+        .args([
+            "-c",
+            "import sys; from mentis.api import create_corpus; create_corpus(sys.argv[1]).close()",
+        ])
+        .arg(&root)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let dist = root.join("dist");
+    std::fs::create_dir_all(&dist).unwrap();
+    std::fs::write(dist.join("index.html"), "<index>").unwrap();
+    let credential = root.parent().unwrap().join(format!(
+        "{}.owner-auth.json",
+        root.file_name().unwrap().to_string_lossy()
+    ));
+    std::fs::write(&credential, r#"{"format":1,"mode":"trusted-local"}"#).unwrap();
+    let reader = front::brain::open::<front::brain::Opener>(&root).unwrap();
+    let running = front::start_with(
+        Config {
+            brain: root.clone(),
+            workspace: root.clone(),
+            host: "127.0.0.1".into(),
+            port: 0,
+            upstream: "127.0.0.1:9".parse().unwrap(),
+            dist,
+            route_table: None,
+            secret: "hung-capacity-test".into(),
+            drain_limit: Duration::from_secs(2),
+            // `mars stdio` that starts and never says anything (the m3walks probe used `sleep`).
+            mars: vec![
+                python().to_string_lossy().into_owned(),
+                "-c".into(),
+                "import time; time.sleep(15)".into(),
+            ],
+            lanes: None,
+            public_origin: None,
+        },
+        reader,
+    )
+    .await
+    .unwrap();
+    let address = running.address;
+    let serving = tokio::spawn(running.serve());
+    for _ in 0..3 {
+        let asked = std::time::Instant::now();
+        let (status, body) = ask(address, "X-Mentis-Client: 1\r\n").await;
+        let took = asked.elapsed();
+        assert_eq!(status, 200, "{body}");
+        assert!(
+            took < Duration::from_secs(3),
+            "/api/capacity waited {took:?} on a hung MARS"
+        );
+        assert_eq!(body, NOT_YET_READ);
+    }
+    serving.abort();
+    let _ = std::fs::remove_file(credential);
+}
+
 /// The front answers it from its own MARS with nothing behind it, shares one reading, and keeps
 /// the door Python's route had.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -252,8 +339,12 @@ async fn the_front_answers_capacity_from_its_own_mars_with_python_absent() {
     let address = running.address;
     let serving = tokio::spawn(running.serve());
 
-    let (status, body) = ask(address, "X-Mentis-Client: 1\r\n").await;
-    assert_eq!(status, 200, "{body}");
+    // The first read is answered before any reading (it never waits for MARS); the one probe it
+    // started is what a later read gives.
+    let (status, first) = ask(address, "X-Mentis-Client: 1\r\n").await;
+    assert_eq!(status, 200, "{first}");
+    assert_eq!(first, NOT_YET_READ);
+    let body = read_once_probed(address).await;
     let answered: Value = serde_json::from_str(&body).unwrap();
     let row = &answered["capacity"]["native-stand-in"];
     assert_eq!(row["established"], json!(false), "{body}");

@@ -34,6 +34,7 @@ PRIVATE, PUBLIC = SPARE_PORTS[3:5] if os.environ.get("MENTIS_R1_PORTS") else (88
 SECRET = "the-secret-of-this-boot"
 PEER = "X-Mentis-Peer"
 BOOT_SECRET = "X-Mentis-Boot-Secret"
+READINESS = "X-Mentis-Readiness"
 
 
 @contextlib.contextmanager
@@ -95,6 +96,14 @@ def test_answers_at_is_told_and_python_alone_keeps_its_own_address(brain):
     with python(brain, "--answers-at", f"http://127.0.0.1:{PUBLIC}"):
         server = json.loads(ask("/api/server")[1])
         assert server["process"]["port"] == PUBLIC, "agents and bridges are told the public one"
+
+
+def test_the_launcher_readiness_probe_does_not_compute_or_return_identity(brain):
+    with python(brain):
+        assert ask("/api/server", {READINESS: "1"}) == (200, b'{"ready": true}')
+        full = json.loads(ask("/api/server")[1])
+        assert full["process"]["pid"] and full["checkout_now"], \
+            "the ordinary owner-visible diagnostic stays whole"
 
 
 def test_python_alone_answers_private_paths_as_it_always_did(brain):

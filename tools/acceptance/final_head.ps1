@@ -7,10 +7,14 @@
 #             part way, finished, checked, deleted. -ExpectTo defaults to the release's migration count (0 = auto).
 #   load      the 1/4/8/16 load gate against TEST (quiet machine only: reserves both win-heavy locks and
 #             refuses if integrating.lock or either win-heavy lock is held, or a cargo/rustc/pytest/test-server
-#             job is running); p95 and failures against m0-load-baseline.json, 10 % slack.
+#             job is running); p95 and failures against m0-load-baseline.json, 10 % slack. host_sample.ps1
+#             records the machine's CPU, memory, disk queue and busiest processes beside it (load-host.jsonl),
+#             so a trip can be told apart from a stall of the whole machine.
 #   nopython  the no-Python Windows acceptance (tests\m7_windows_no_python.ps1); builds mentis.exe and the
 #             stand-in runtime first (a release holds neither).
 #   front     the Windows front tier: tests\front\ files that need R1 fixtures (r1-fixtures, brain-copy-master).
+#             This PC serves DAY-TO-DAY from the same disk: it needs 30 GB free to start, keeps only failed
+#             tests' temporary folders, and is stopped if free space falls under 10 GB.
 #   all       upgrade, nopython, front, then load (the one that needs quiet).
 # Offline / air-gapped is devbox: tools\acceptance\final_head_offline.sh.
 param(
@@ -18,7 +22,9 @@ param(
     [string]$Release,
     [string]$Evidence,
     [int]$ExpectFrom = 2,
-    [int]$ExpectTo = 0
+    [int]$ExpectTo = 0,
+    [switch]$ContinueAfterWroteNothing,
+    [switch]$SkipWroteNothing
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -125,9 +131,13 @@ function Load {
     try {
         Assert-QuietProcesses
         Write-Host "R11 quiet window reserved (integrating.lock absent, both win-heavy locks held by load gate, no heavy processes)"
+        $sampler = Start-Process powershell -PassThru -WindowStyle Hidden -ArgumentList @(
+            '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$(Join-Path $repo 'tools\acceptance\host_sample.ps1')`"",
+            '-Out', "`"$(Join-Path $Evidence 'load-host.jsonl')`"", '-Parent', $PID, '-EverySeconds', 5)
         & $py -I -B (Join-Path $repo 'tools\acceptance\load_check.py') run --out (Join-Path $Evidence 'load')
         if ($LASTEXITCODE) { throw "load gate exit $LASTEXITCODE" }
     } finally {
+        if ($sampler) { Stop-Process -Id $sampler.Id -Force -ErrorAction SilentlyContinue }
         foreach ($l in $locks) { try { $l.Close() } catch {} }
     }
 }
@@ -157,7 +167,10 @@ function NoPython {
 
 function Front {
     $fixtures = 'C:\Work\Mentis-workspace\r1-fixtures'
-    $needGb = 20
+    # The floor is DAY-TO-DAY's: a front run once filled C: to 35 MB and the production server's reads failed
+    # with "database or disk is full" (2026-12-03 04:56).
+    $needGb = 30
+    $floorGb = 10
     # Each front test copies brain-copy-master (about 4.5 GB) under the temp folder: fail clearly, early.
     $tempRoot = [System.IO.Path]::GetTempPath()
     $drive = New-Object System.IO.DriveInfo ($tempRoot.Substring(0, 1))
@@ -169,6 +182,9 @@ function Front {
     $tempBase = Join-Path $tempRoot "mentis-front-accept-$head"
     New-Item -ItemType Directory -Force -Path $work | Out-Null
     $prevPrio = [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass
+    $guard = $null
+    $guardMark = Join-Path $Evidence 'front-disk-guard.txt'
+    Remove-Item $guardMark -ErrorAction SilentlyContinue
     Push-Location $repo
     try {
         try { [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'BelowNormal' } catch {}
@@ -200,8 +216,12 @@ function Front {
         $env:MENTIS_UNDER_TEST = ConvertTo-Json -Compress -InputObject $command
         $env:MENTIS_R3_FRONT = $probe
         $env:MENTIS_R1_FIXTURES = $fixtures
-        # Their copies go in one folder this step owns, removed afterwards (a failure too).
-        $base = @('--basetemp', $tempBase)
+        # Their copies go in one folder this step owns, removed afterwards (a failure too). A passed test's
+        # folder (its Brain copy) goes as the test ends; a failed one's stays until the step does.
+        $base = @('--basetemp', $tempBase, '-o', 'tmp_path_retention_policy=failed')
+        $guard = Start-Process powershell -PassThru -WindowStyle Hidden -ArgumentList @(
+            '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$(Join-Path $repo 'tools\acceptance\disk_guard.ps1')`"",
+            '-Root', $PID, '-Drive', $tempRoot.Substring(0, 1), '-FloorGb', $floorGb, '-Mark', "`"$guardMark`"")
         # The broad run checks for the UI build (gitignored, so a fresh tree has none): take dist from the release
         # being verified and install the UI's node modules.
         $ui = Join-Path $repo 'apps\fluid-web'
@@ -213,8 +233,34 @@ function Front {
         # Never tests/parallel_default.py's -n 8: tests/front shares R1's localhost ports and copies
         # brain-copy-master (about 4.5 GB) per test. Row I runs alone; the broad run uses two workers, each
         # on its own ports (tests/front/conftest.py).
-        & $py -B -m pytest tests/front/test_wrote_nothing.py -n 0 -rA --junitxml (Join-Path $Evidence 'front-wrote-nothing.xml') @base
-        if ($LASTEXITCODE) { throw "tests/front/test_wrote_nothing.py exit $LASTEXITCODE" }
+        $rowXml = Join-Path $Evidence 'front-wrote-nothing.xml'
+        $rowFailed = $false
+        if ($ContinueAfterWroteNothing -and $SkipWroteNothing) {
+            throw '-ContinueAfterWroteNothing and -SkipWroteNothing are mutually exclusive'
+        } elseif ($ContinueAfterWroteNothing) {
+            if (-not (Test-Path $rowXml)) { throw "-ContinueAfterWroteNothing needs an existing result: $rowXml" }
+            [xml]$priorRow = Get-Content -Raw $rowXml
+            $cases = @($priorRow.SelectNodes('//testcase')).Count
+            $problems = @($priorRow.SelectNodes('//failure|//error')).Count
+            if ($cases -ne 4 -or $problems -eq 0) {
+                throw "-ContinueAfterWroteNothing needs a completed failing 4-case result (found $cases cases, $problems failures/errors): $rowXml"
+            }
+            Write-Host "preserving failed write-nothing row from $rowXml ($problems/4 failures/errors); continuing broad tier"
+            $rowFailed = $true
+        } elseif ($SkipWroteNothing) {
+            if (-not (Test-Path $rowXml)) { throw "-SkipWroteNothing needs an existing result: $rowXml" }
+            [xml]$priorRow = Get-Content -Raw $rowXml
+            $cases = @($priorRow.SelectNodes('//testcase')).Count
+            $problems = @($priorRow.SelectNodes('//failure|//error')).Count
+            if ($cases -ne 4 -or $problems -ne 0) {
+                throw "-SkipWroteNothing needs a passing 4-case result (found $cases cases, $problems failures/errors): $rowXml"
+            }
+            Write-Host "reusing passing write-nothing row from $rowXml (4/4)"
+        } else {
+            & $py -B -m pytest tests/front/test_wrote_nothing.py -n 0 -rA --junitxml $rowXml @base
+            $rowFailed = [bool]$LASTEXITCODE
+        }
+        if (Test-Path $guardMark) { throw "front tier stopped by the disk guard: $(Get-Content -Raw $guardMark)" }
         if (Test-Path $tempBase) { Remove-Item -Recurse -Force $tempBase -ErrorAction SilentlyContinue }
         # test_fixture_brain_copy.py tests the copy tool, not the product (owner, 2026-12-02); each copy a
         # test takes is still checked against the manifest.
@@ -225,10 +271,15 @@ function Front {
         $load = 'tests/front/test_mirror_ownership.py::test_load_a_suspended_front_a_killed_python_and_a_replacement',
                 'tests/front/test_mirror_ownership.py::test_load_evidence_on_a_real_tail_caught_by_a_suspension'
         & $py -B -m pytest tests/front -n 2 --dist loadfile -rA --junitxml (Join-Path $Evidence 'front-broad.xml') --deselect tests/front/test_kill.py --deselect tests/front/test_wrote_nothing.py --deselect tests/front/test_fixture_brain_copy.py --deselect $load[0] --deselect $load[1] -m "not live" @base
-        if ($LASTEXITCODE) { throw "tests/front exit $LASTEXITCODE" }
+        $broadExit = $LASTEXITCODE
+        if (Test-Path $guardMark) { throw "front tier stopped by the disk guard: $(Get-Content -Raw $guardMark)" }
+        if ($rowFailed -and $broadExit) { throw "front tier failed: write-nothing row and broad tests (broad exit $broadExit)" }
+        if ($rowFailed) { throw "front tier failed: write-nothing row" }
+        if ($broadExit) { throw "tests/front exit $broadExit" }
     } finally {
         try { [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = $prevPrio } catch {}
         Pop-Location
+        if ($guard) { Stop-Process -Id $guard.Id -Force -ErrorAction SilentlyContinue }
         Remove-Item Env:MENTIS_UNDER_TEST, Env:MENTIS_R3_FRONT, Env:MENTIS_R1_FIXTURES, Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
         if (Test-Path $tempBase) { Remove-Item -Recurse -Force $tempBase -ErrorAction SilentlyContinue }
     }

@@ -1,6 +1,6 @@
 """Row H: the read scope and SQLite, beside a real Python writing. `R1-acceptance.md`, "H: SQLite".
 
-PAIR is `$env:MENTIS_UNDER_TEST`, on a fresh BRAIN-COPY. The front names no way to hold a read
+PAIR is `$env:MENTIS_UNDER_TEST`, on a fresh database-only BRAIN-COPY. The front names no way to hold a read
 scope stuck or to run a statement of a test's choosing, so H2 to H4 start PAIR with `--front` naming
 a test build of the same source with `mentis-record`'s `row-h-probe` feature (`src/probe.rs`): the
 front's own reader, in the front's process. H1 runs on PAIR's binary as it stands, and H4 checks
@@ -97,11 +97,12 @@ def post(path: str, body: dict, port: int = PORT, timeout: float = 30.0) -> tupl
 
 
 def wait_for_server(port: int, alive=lambda: True) -> None:
+    """Wait for this process's cheap liveness read, without starting an identity scan."""
     deadline = time.monotonic() + START_LIMIT_S
     while True:
         assert alive(), "what was started exited before it answered"
         try:
-            if get("/api/server", port, 2.0)[0] == 200:
+            if get("/api/pulse", port, 2.0)[0] == 200:
                 return
         except OSError:
             pass
@@ -149,10 +150,17 @@ def running_pair(brain: pathlib.Path, *, port: int = PORT, probed: bool = False)
                                    stderr=subprocess.STDOUT)
     pair = Pair(process, run)
     try:
-        wait_for_server(port, lambda: process.poll() is None)
+        # The launcher writes this only after Python answers through the front. Waiting for
+        # `/api/server` here repeated that comparatively expensive identity read with a shorter
+        # timeout than the launcher's own check, so a starved Windows test could abandon and start
+        # overlapping scans forever. Once the state exists, pulse is sufficient to identify the
+        # live public front.
+        deadline = time.monotonic() + START_LIMIT_S
         while not (run / "launch.json").exists():
             assert process.poll() is None, "the launcher exited without saying so"
+            assert time.monotonic() < deadline, "the launcher never recorded the running pair"
             time.sleep(0.1)
+        wait_for_server(port, lambda: process.poll() is None)
         yield pair
     finally:
         with contextlib.suppress(OSError, ValueError, KeyError):
@@ -336,9 +344,9 @@ def record(key: str, value) -> None:
     path.write_text(json.dumps(held, indent=1, sort_keys=True) + "\n", encoding="utf-8")
 
 
-def test_the_front_reads_committed_rows_during_sustained_python_writes(brain_copy):
-    target = where_to_write(brain_copy)
-    with running_pair(brain_copy):
+def test_the_front_reads_committed_rows_during_sustained_python_writes(brain_database_copy):
+    target = where_to_write(brain_database_copy)
+    with running_pair(brain_database_copy):
         before = pulse_position()
         seen = before
         with Writing(target) as writing:
@@ -353,7 +361,7 @@ def test_the_front_reads_committed_rows_during_sustained_python_writes(brain_cop
         assert seen[0] > before[0], "the durable half never moved under Python's writes"
         settled = pulse_position()
         # Every acknowledged write is a committed row the front's next read holds.
-        conn = sqlite3.connect(f"file:{(brain_copy / 'corpus.db').as_posix()}?mode=ro", uri=True)
+        conn = sqlite3.connect(f"file:{(brain_database_copy / 'corpus.db').as_posix()}?mode=ro", uri=True)
         try:
             want = conn.execute("SELECT COALESCE(MAX(seq), 0) FROM entry").fetchone()[0]
         finally:
@@ -363,11 +371,11 @@ def test_the_front_reads_committed_rows_during_sustained_python_writes(brain_cop
                       "position_before": before, "position_after": settled})
 
 
-def test_a_stuck_reader_is_ended_within_2500_ms_of_its_snapshot(brain_copy):
-    db = brain_copy / "corpus.db"
-    target = where_to_write(brain_copy)
+def test_a_stuck_reader_is_ended_within_2500_ms_of_its_snapshot(brain_database_copy):
+    db = brain_database_copy / "corpus.db"
+    target = where_to_write(brain_database_copy)
     seen = {}
-    with running_pair(brain_copy, probed=True) as running:
+    with running_pair(brain_database_copy, probed=True) as running:
         for mode in ("running", "idle", "callback"):
             since = ask_the_front(running, mode)
             status, answer = post("/fluid/api/posts", {
@@ -388,11 +396,11 @@ def test_a_stuck_reader_is_ended_within_2500_ms_of_its_snapshot(brain_copy):
     record("h2", seen)
 
 
-def test_the_wal_recovers_after_that_reader_ends(brain_copy):
-    db = brain_copy / "corpus.db"
-    target = where_to_write(brain_copy)
+def test_the_wal_recovers_after_that_reader_ends(brain_database_copy):
+    db = brain_database_copy / "corpus.db"
+    target = where_to_write(brain_database_copy)
     largest = 0
-    with running_pair(brain_copy, probed=True) as running:
+    with running_pair(brain_database_copy, probed=True) as running:
         since = ask_the_front(running, "idle")
         with Writing(target):
             while time.monotonic() - since < ENDED_WITHIN_S + 1:
@@ -409,8 +417,8 @@ def test_the_wal_recovers_after_that_reader_ends(brain_copy):
     record("h3", {"largest_wal_bytes": largest, "wal_bytes_after_checkpoint": after})
 
 
-def test_a_write_through_the_fronts_connection_is_refused(brain_copy):
-    db = brain_copy / "corpus.db"
+def test_a_write_through_the_fronts_connection_is_refused(brain_database_copy):
+    db = brain_database_copy / "corpus.db"
     rows = "SELECT COUNT(*) FROM corpus"
     conn = sqlite3.connect(f"file:{db.as_posix()}?mode=ro&immutable=1", uri=True)
     try:
@@ -419,7 +427,7 @@ def test_a_write_through_the_fronts_connection_is_refused(brain_copy):
         conn.close()
     assert PROBE_MARKER not in front_exe().read_bytes(), "PAIR's own front holds row H's probe"
     assert PROBE_MARKER in probed_front().read_bytes(), "this check can't see the probe"
-    with running_pair(brain_copy, probed=True) as running:
+    with running_pair(brain_database_copy, probed=True) as running:
         ask_the_front(running, "write")
         said = fronts_answer(running, "write")
         assert said.startswith("SQLite:"), said

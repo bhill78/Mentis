@@ -284,7 +284,7 @@ class MentisService:
 
     # -- runtimes: MARS backends ---------------------------------------------
 
-    def _backends(self) -> list[dict]:
+    def _backends(self, *, wait: bool = True) -> list[dict]:
         """MARS's catalogue (`mars/backends`), HELD (WS-P). One dispatch asks
         for it several times (binding judge, selection, eligibility, summon,
         provider), and each ask was a round trip to MARS -- which itself
@@ -298,7 +298,14 @@ class MentisService:
         nothing was ever held does the caller wait for MARS. `keep_current`
         primes it at server start and keeps it current while idle. Kept only
         for an execution that says which MARS process answered
-        (`generation`); an empty answer (MARS unreachable) is never kept."""
+        (`generation`); an empty answer (MARS unreachable) is never kept.
+
+        A READ NEVER WAITS (`wait=False`, marsresp; m3walks finding A): with
+        nothing held it is answered as MARS unreachable (`[]`) at once, and
+        one read is started in the background (shared with any already in
+        flight), so a MARS that is slow or hung since this server started
+        cannot hold `/api/execution` for its 30 s timeout. Dispatch paths
+        keep `wait=True`: they need a catalogue to decide on."""
         gen = getattr(self.execution, "generation", None)
         if gen is None:
             return self._backends_read()
@@ -315,6 +322,15 @@ class MentisService:
                 threading.Thread(target=self._backends_refresh,
                                  name="mentis-backends", daemon=True).start()
             return [dict(b) for b in held[2]]
+        if not wait:
+            with self._lock:
+                start = not self._backends_flight
+                if start:
+                    self._backends_flight = True
+            if start:
+                threading.Thread(target=self._backends_refresh,
+                                 name="mentis-backends", daemon=True).start()
+            return []
         got = self._backends_read()
         self._backends_keep(got)
         return got
@@ -395,9 +411,11 @@ class MentisService:
         """Every runtime MARS lists, available or not."""
         return sorted(b["id"] for b in self._backends())
 
-    def runtimes_discover(self) -> list[RuntimeInfo]:
+    def runtimes_discover(self, *, wait: bool = True) -> list[RuntimeInfo]:
+        """The runtimes MARS lists. `wait=False` is a read's (`_backends`):
+        with no catalogue held yet it lists none rather than wait for MARS."""
         out = []
-        for b in self._backends():
+        for b in self._backends(wait=wait):
             catalogue = b.get("modelCatalogue") or {}
             caps = {Capability.DISCOVER, Capability.INVOKE_HEADLESS}
             if "stdio" in ((b.get("supports") or {}).get("mcp") or ()):
