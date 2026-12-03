@@ -68,6 +68,24 @@ import urllib.request
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 GATES = ("review", "tests", "browser", "owner")
+ENVIRONMENT_LOCAL_PATH_SETTINGS = frozenset({
+    # These values must point at each environment's own state, so their literal values
+    # cannot match. Their presence is still part of the accepted launch contract.
+    "MARS_DATA_DIR",
+    "MARS_RESUME_KEY_FILE",
+    "MENTIS_PROTECTED_PATHS",
+    "MENTIS_SOURCE_BINDINGS",
+    "MENTIS_SOURCE_CACHE",
+})
+# These isolation controls are meaningful by their presence as well as their local value. MARS
+# data paths are intentionally explicit in TEST and implicit in the desktop environment, so only
+# their literal values are local; requiring both environments to spell them would be false parity.
+ENVIRONMENT_LOCAL_PRESENCE_SETTINGS = frozenset({
+    "MENTIS_PROTECTED_PATHS",
+    "MENTIS_SOURCE_BINDINGS",
+    "MENTIS_SOURCE_CACHE",
+})
+ENVIRONMENT_LOCAL_PATH = "<environment-local>"
 SCHEMA = ("import json,sys\nsys.path.insert(0, sys.argv[1])\n"
           "from mentis.spine import migrations as m\nms = m.migrations()\n"
           "print(json.dumps({'schema_target': m.target(), 'migrations': [x.id for x in ms],"
@@ -408,11 +426,12 @@ class Config:
         for name, e in self.envs.items():
             paths = {k: e.get(k) for k in ("brain", "workspace", "run_dir", "mars_data", "backends",
                                            "start_script")}
-            # an env value is a place only when it is one absolute path; flags ("rust"), lists and
-            # command lines are settings two environments may share (owner-approved 2026-12-03:
-            # DAY-TO-DAY needs the same cutover flags TEST accepted the release with)
+            # Only named environment-local values are places. A flag, list, command line or bare
+            # executable is a setting two environments may share (owner-approved 2026-12-03:
+            # DAY-TO-DAY needs the same launch settings TEST accepted the release with).
             paths.update({f"env.{k}": v for k, v in (e.get("env") or {}).items()
-                          if isinstance(v, str) and os.path.isabs(v) and not any(c.isspace() for c in v)})
+                          if k in ENVIRONMENT_LOCAL_PATH_SETTINGS and isinstance(v, str)
+                          and os.path.isabs(v) and not any(c.isspace() for c in v)})
             paths["its state folder"] = str(self.state(name))
             for key, value in paths.items():
                 if value and UNSAFE_IN_PATH & set(str(value)):
@@ -568,27 +587,28 @@ def expected_packages(cfg: "Config", rid: str):
 def non_path_launch_settings(cfg: "Config", name: str) -> dict:
     """The configured launch settings that must be identical across acceptance and production.
 
-    Environment-local paths are deliberately different (Brain, workspace, caches and bindings),
-    so a variable is omitted only when every configured value for it is one absolute path. Flags,
-    lists and command lines remain settings; in particular a command such as
-    ``MENTIS_CAPABILITY_HOST`` is compared even though it contains an executable path.
+    Environment-local paths are deliberately different (Brain, workspace, caches and bindings).
+    They are named explicitly above. Isolation controls are represented by a marker so their
+    presence is compared but their local value is not; local MARS state paths are omitted because
+    TEST spells them explicitly while the desktop uses its default. Every other variable is
+    compared literally, even when its value looks like an absolute path; in particular both a bare
+    executable and a command line in ``MENTIS_CAPABILITY_HOST`` are settings, not local state.
 
     The key set comes from every environment, making an omitted flag effective as ``None`` and
     therefore different from an explicitly configured value. ``unset``-only secrets are not
     release settings and are not recorded in acceptance evidence.
     """
     configured = {key for env in cfg.envs.values() for key in (env.get("env") or {})}
-
-    def one_absolute_path(value) -> bool:
-        if not isinstance(value, str) or any(c.isspace() for c in value):
-            return False
-        return os.path.isabs(value) or pathlib.PureWindowsPath(value).is_absolute()
-
-    path_only = {key for key in configured if all(
-        one_absolute_path((env.get("env") or {})[key])
-        for env in cfg.envs.values() if key in (env.get("env") or {}))}
     values = cfg.env(name).get("env") or {}
-    return {key: values.get(key) for key in sorted(configured - path_only)}
+    compared = ((configured - ENVIRONMENT_LOCAL_PATH_SETTINGS)
+                | (configured & ENVIRONMENT_LOCAL_PRESENCE_SETTINGS))
+    settings = {key: values.get(key) for key in sorted(compared)}
+    for key in ENVIRONMENT_LOCAL_PRESENCE_SETTINGS & values.keys():
+        settings[key] = ENVIRONMENT_LOCAL_PATH
+    # Turning agents off replaces MARS with agents_off.py, which is launch behaviour even
+    # though it is not written in the environment's `env` object.
+    settings["$agents"] = bool(cfg.env(name).get("agents", False))
+    return settings
 
 
 def _launch_settings_changes(expected: dict, actual: dict) -> str:

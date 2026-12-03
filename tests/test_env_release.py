@@ -166,9 +166,11 @@ def test_promotion_uses_the_non_path_settings_test_accepted(tmp_path, monkeypatc
 
     accepted = cfg.acceptance(rid)["served_in"][-1]["non_path_launch_settings"]
     assert accepted == {
+        "$agents": False,
         "MENTIS_CAPABILITY_HOST": r"C:\shared\python.exe -m mentis.capability_host",
         "MENTIS_DISPATCH": "rust",
         "MENTIS_RUST_WRITES": "posting,respond",
+        "MENTIS_SOURCE_CACHE": "<environment-local>",
         "MENTIS_WRITE_DOOR": "rust",
     }
     assert me.promotion_blockers(cfg, rid) == []
@@ -183,6 +185,41 @@ def test_promotion_uses_the_non_path_settings_test_accepted(tmp_path, monkeypatc
     blockers = me.promotion_blockers(cfg, rid)
     assert any("test's non-path launch settings changed since it accepted" in b and
                "deploy it there again" in b for b in blockers)
+
+
+def test_path_shaped_commands_are_compared_and_local_paths_must_be_present(tmp_path, monkeypatch):
+    root = tmp_path / "env"
+    doc = _doc(root)
+    for name in ("prod", "test"):
+        doc["environments"][name]["env"] = {
+            "MENTIS_CAPABILITY_HOST": r"C:\tools\capability-host.exe",
+            "MENTIS_PROTECTED_PATHS": str(root / name / "brain"),
+        }
+    cfg = _cfg(tmp_path, monkeypatch, serving_test="r1", doc=doc)
+    rid = _release(cfg)
+    _served_in_test(cfg, rid)
+    _record(cfg, rid, review="pass", tests="pass", browser="pass", owner="pass")
+
+    accepted = cfg.acceptance(rid)["served_in"][-1]["non_path_launch_settings"]
+    assert accepted["MENTIS_CAPABILITY_HOST"] == r"C:\tools\capability-host.exe"
+    assert accepted["MENTIS_PROTECTED_PATHS"] == "<environment-local>"
+
+    cfg.envs["prod"]["env"]["MENTIS_CAPABILITY_HOST"] = r"C:\other\capability-host.exe"
+    assert any("MENTIS_CAPABILITY_HOST" in b for b in me.promotion_blockers(cfg, rid))
+    cfg.envs["prod"]["env"]["MENTIS_CAPABILITY_HOST"] = r"C:\tools\capability-host.exe"
+    del cfg.envs["prod"]["env"]["MENTIS_PROTECTED_PATHS"]
+    assert any("MENTIS_PROTECTED_PATHS" in b for b in me.promotion_blockers(cfg, rid))
+
+
+def test_agents_mode_is_part_of_the_accepted_launch_contract(tmp_path, monkeypatch):
+    cfg = _cfg(tmp_path, monkeypatch, serving_test="r1")
+    rid = _release(cfg)
+    _served_in_test(cfg, rid)
+    _record(cfg, rid, review="pass", tests="pass", browser="pass", owner="pass")
+
+    cfg.envs["prod"]["agents"] = True
+    assert any("$agents: accepted False, configured True" in b
+               for b in me.promotion_blockers(cfg, rid))
 
 
 def test_old_test_verification_without_launch_settings_must_be_repeated(tmp_path, monkeypatch):
