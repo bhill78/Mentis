@@ -1651,18 +1651,32 @@ impl Ladder<'_, '_> {
             ));
         };
         if entry.family == "admission" {
+            // Python first asks `held`, which refuses an inert Admission without touching its
+            // bytes, and builds the public file description with `verify=False`. Only a live
+            // basis reaches the byte-verifying `basis_reference` check.
+            let inert = Reader::new(self.rec.scope).inert(&base)?;
             let described = crate::window::objects::describe_artifact(
                 self.window,
                 self.rec.scope,
                 &base,
-                crate::window::objects::Verify::Full,
+                crate::window::objects::Verify::Exists,
             )?;
-            let inert = Reader::new(self.rec.scope).inert(&base)?;
-            let usable = if inert || !described.is_held() {
+            let verified = if inert {
+                None
+            } else {
+                Some(crate::window::objects::describe_artifact(
+                    self.window,
+                    self.rec.scope,
+                    &base,
+                    crate::window::objects::Verify::Full,
+                )?)
+            };
+            let usable = if inert || verified.as_ref().is_none_or(|file| !file.is_held()) {
                 false
             } else if let Some((digest, start, end)) = passage {
-                described.matches_digest_prefix(digest)
-                    && match (start.parse::<u64>(), end.parse::<u64>(), described.byte_len) {
+                let verified = verified.as_ref().expect("a live held artifact was verified");
+                verified.matches_digest_prefix(digest)
+                    && match (start.parse::<u64>(), end.parse::<u64>(), verified.byte_len) {
                         (Ok(start), Ok(end), Some(size)) => start < end && end <= size,
                         _ => false,
                     }
