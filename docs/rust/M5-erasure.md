@@ -5,6 +5,19 @@ release-blocking M5 regression. This is what closes it. The cause and the first 
 (`0006-entry-fts-upkeep`, `secure_delete`, an index merge in every erasure) are in
 [`M5-find.md`](M5-find.md).
 
+## The one sanctioned exception to the append-only record
+
+Moved from `AGENTS.md` on 2026-12-03. Permanent deletion with epistemic preservation (owner,
+2026-11-13; schema `0002-erasure`): *attested erasure*. Only `mentis.conversation.erasure.delete`
+-- the owner permanently deleting a Conversation that is in Trash -- and its `reapply` (the owner
+re-applying, on a Brain restored from an earlier backup, a deletion the deletion ledger lists)
+may, in one transaction with its `conversation-deleted` act and one `erasure` row per changed
+row, replace exactly these content columns with the marker `{"erased":"<deletion act id>"}`:
+`entry.body`, `operational.detail` (with `operational.because` set to NULL) and
+`delivery.material`. Nothing else: no other column, no other table, no row deleted, no row erased
+twice. The triggers refuse every other UPDATE and every DELETE, and `verify_chain` (Python and
+Rust) accepts an erased row only as attested. There is no other writer of erasure.
+
 ## The guarantee, and the release gates that hold it
 
 After a permanent deletion and its cleanup, the erased content is in no Brain file: the main
