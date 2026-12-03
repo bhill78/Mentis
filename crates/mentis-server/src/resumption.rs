@@ -392,6 +392,37 @@ pub(crate) fn is_waiting(rec: &mut Rec<'_, '_>, id: &str) -> R<bool> {
     Ok(!Reading::new(rec).waiting(id)?.outstanding.is_empty())
 }
 
+/// `continuation_pending(continuation)`, for a reader outside resuming (Trash's check).
+pub(crate) fn continuation_pending(rec: &mut Rec<'_, '_>, id: &str) -> R<bool> {
+    Reading::new(rec).continuation_pending(id)
+}
+
+/// Whether what this work declared it waits on is still outstanding as Trash's check reads
+/// `waiting_on(parent)` (`Conversations._flight`, P1 and P2): a decision or input not answered and
+/// owed by somebody other than the owner, awaited work not ended, or a detached operation with no
+/// report that has not passed its deadline (`detached.expired` at `now`).
+pub(crate) fn pending_for_trash(
+    rec: &mut Rec<'_, '_>,
+    parent: &str,
+    owner: Option<&str>,
+    now: f64,
+) -> R<bool> {
+    let mut r = Reading::new(rec);
+    let w = r.waiting(parent)?;
+    if w.decisions.iter().any(|d| !d.answered && d.owed_by.as_deref() != owner) {
+        return Ok(true);
+    }
+    for i in &w.inputs {
+        if !i.answered && r.state(&i.expectation)?.carrier.as_deref() != owner {
+            return Ok(true);
+        }
+    }
+    if w.awaited.iter().any(|a| !a.ended) {
+        return Ok(true);
+    }
+    Ok(w.detached.iter().any(|d| d.report.is_none() && now <= d.deadline))
+}
+
 /// Where one request stands, as far as running it again asks.
 pub(crate) struct Standing {
     pub(crate) met: bool,

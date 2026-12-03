@@ -19,6 +19,7 @@
 //! `sources` never takes a `prefix`: `_result` does not read one, so `objects`' prefix branch is
 //! unreachable from the agent door and stays Python's only through the facade's other callers.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -35,9 +36,12 @@ use crate::worker_reads::{Read, python_text};
 
 mod folded;
 mod links;
+mod owner;
 mod provenance;
 mod read;
 mod search;
+
+pub use owner::{OwnerRead, owner};
 
 pub(crate) use provenance::{Provenance, provenance};
 
@@ -89,6 +93,9 @@ enum Forward {
     Unreadable,
     /// Too busy or too slow, after the lane's patience.
     Pressure,
+    /// Python's `Refused`, with its words: an answer, said in the voice of whoever asked
+    /// ([`spoken`] for the agent door, [`owner`] for the owner's routes).
+    Refused(String),
 }
 
 impl From<RecordError> for Forward {
@@ -107,6 +114,28 @@ impl From<RecordError> for Forward {
 }
 
 type Answered = Result<Vec<u8>, Forward>;
+
+thread_local! {
+    /// Whose read this is: an agent's through the door, or the owner's page ([`owner`]).
+    static CLASS: Cell<ReadClass> = const { Cell::new(ReadClass::Agent) };
+}
+
+/// The read class every scope this module opens is asked under.
+fn class() -> ReadClass {
+    CLASS.with(Cell::get)
+}
+
+/// Runs `work` with its scopes opened under `asked`, and puts the class back after.
+fn reading_as<T>(asked: ReadClass, work: impl FnOnce() -> T) -> T {
+    struct Back(ReadClass);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            CLASS.with(|class| class.set(self.0));
+        }
+    }
+    let _back = Back(CLASS.with(|class| class.replace(asked)));
+    work()
+}
 
 /// One Source read as the agent door asks it. `args` is `payload["args"]`, or empty. Runs under
 /// [`ReadClass::Agent`], patiently (`crate::pressure`). Blocking.
@@ -128,7 +157,7 @@ pub fn read(
         },
         |answered| matches!(answered, Err(Forward::Pressure)),
     );
-    spoken(answered)
+    spoken(op, answered)
 }
 
 /// `search_sources` over slices of at most `budget` bytes, for the parity test: the agent door
@@ -139,7 +168,7 @@ pub fn search_within(
     window: &Window,
     budget: u64,
 ) -> Read {
-    spoken(search::search_sources(args, record, window.root(), budget))
+    spoken("search_sources", search::search_sources(args, record, window.root(), budget))
 }
 
 /// Signs continuations with a given key, before this process has signed one: for the parity test.
@@ -159,9 +188,13 @@ pub fn pinned_pdf_identity() -> String {
     search::current_pdf()
 }
 
-fn spoken(answered: Answered) -> Read {
+fn spoken(asked: &str, answered: Answered) -> Read {
     match answered {
         Ok(body) => Read::Body(body),
+        Err(Forward::Refused(why)) => match worker_refusal(asked, &why) {
+            Ok(body) => Read::Body(body),
+            Err(_) => Read::NotOwned,
+        },
         Err(Forward::Case) => Read::NotOwned,
         Err(Forward::Unreadable) => Read::Unavailable,
         Err(Forward::Pressure) => Read::Busy,
@@ -361,8 +394,13 @@ fn count_arg(op: &str, args: &Map<String, Value>, key: &str) -> Result<i128, Sto
     Ok(value)
 }
 
+/// A refusal: `raise Refused(why)`, said by whoever asked ([`spoken`], [`owner`]).
+fn refused(why: &str) -> Answered {
+    Err(Forward::Refused(why.to_owned()))
+}
+
 /// A refusal, as `worker.py:5226` answers one.
-fn refused(asked: &str, why: &str) -> Answered {
+fn worker_refusal(asked: &str, why: &str) -> Answered {
     let mut out = Dict::new();
     out.put("refused", Stored::of(&true));
     out.say("why_not", why);
@@ -825,7 +863,7 @@ fn the_collection(
     Ok(Ok(hits.into_iter().next().expect("one hit")))
 }
 
-/// `reading.objects` (never `prefix`: the worker op has no such argument).
+/// `reading.objects`. The worker op has no `prefix`; the owner's `/<c>/objects` does.
 fn objects(
     scope: &mut dyn ReadScope,
     declaration: &Declaration,
@@ -833,6 +871,7 @@ fn objects(
     state: Option<&str>,
     offset: i128,
     limit: i128,
+    prefix: Option<&str>,
 ) -> Answered {
     let limit = limit.clamp(1, LIST);
     let offset = offset.clamp(0, i128::MAX);
@@ -870,6 +909,9 @@ fn objects(
         }
         matched.push((key, observed));
     }
+    if let Some(prefix) = prefix {
+        return folder(declaration, &matched, prefix, offset, limit);
+    }
     let total = matched.len();
     let skipped = usize::try_from(offset).unwrap_or(usize::MAX);
     let page: Vec<&Observed> = matched
@@ -897,6 +939,75 @@ fn objects(
     out.finish()
 }
 
+/// `reading.objects`' `prefix` branch: one folder level of the matched keys -- the folders
+/// directly under `prefix`, with how many matched keys each holds, and a page of the keys that
+/// sit directly in it. `matched` is already in key order, as `sorted` puts it.
+fn folder(
+    declaration: &Declaration,
+    matched: &[(&String, &Observed)],
+    prefix: &str,
+    offset: i128,
+    limit: i128,
+) -> Answered {
+    // `str(prefix or "").replace("\\", "/").strip("/")`.
+    let norm = prefix.replace('\\', "/");
+    let norm = norm.trim_matches('/');
+    let slash = if norm.is_empty() {
+        String::new()
+    } else {
+        format!("{norm}/")
+    };
+    let mut counts: BTreeMap<&str, u64> = BTreeMap::new();
+    let mut children: Vec<&Observed> = Vec::new();
+    for (key, observed) in matched {
+        let rel = match key.strip_prefix(slash.as_str()) {
+            Some(rel) => rel,
+            None => continue,
+        };
+        match rel.find('/') {
+            Some(at) => *counts.entry(&rel[..at]).or_default() += 1,
+            None => children.push(*observed),
+        }
+    }
+    let total = children.len();
+    let skipped = usize::try_from(offset).unwrap_or(usize::MAX);
+    let mut page_objects = Vec::new();
+    for observed in children
+        .iter()
+        .skip(skipped)
+        .take(usize::try_from(limit).unwrap_or(usize::MAX))
+    {
+        page_objects.push(summary(declaration.detail.get("connector"), observed)?);
+    }
+    let next = if offset + limit < total as i128 {
+        Stored::of(&((offset + limit) as u64))
+    } else {
+        Stored::null()
+    };
+    let mut folders = Vec::with_capacity(counts.len());
+    for (name, count) in counts {
+        let mut row = Dict::new();
+        row.say("name", name);
+        if norm.is_empty() {
+            row.say("path", name);
+        } else {
+            row.say("path", &format!("{norm}/{name}"));
+        }
+        row.put("count", Stored::of(&count));
+        folders.push(row.0);
+    }
+    let mut out = Dict::new();
+    out.put("collection", declaration.held("collection")?.clone());
+    out.put("name", declaration.held("name")?.clone());
+    out.put("connector", declaration.held("connector")?.clone());
+    out.say("prefix", norm);
+    out.put("folders", Stored::of(&folders));
+    out.put("objects", Stored::of(&page_objects));
+    out.put("matched", Stored::of(&(total as u64)));
+    out.put("next_offset", next);
+    out.finish()
+}
+
 /// `_result`'s `sources` branch: a listing of collections, or one collection's objects.
 fn sources(args: &Map<String, Value>, record: &dyn RecordReader) -> Answered {
     let parsed = (|| {
@@ -913,16 +1024,16 @@ fn sources(args: &Map<String, Value>, record: &dyn RecordReader) -> Answered {
     })();
     let (collection, q, state, offset, limit) = match parsed {
         Ok(parsed) => parsed,
-        Err(Stop::Say(why)) => return refused("sources", &why),
+        Err(Stop::Say(why)) => return refused(&why),
         Err(Stop::Forward) => return Err(Forward::Case),
     };
     // `_count("limit") or None`, then `limit or reading.LIST`.
     let limit = if limit == 0 { LIST } else { limit };
-    let mut scope = record.read_scope(ReadClass::Agent)?;
+    let mut scope = record.read_scope(class())?;
     match collection {
         None => collections(&mut *scope),
         Some(given) => match the_collection(&mut *scope, &given)? {
-            Err(why) => refused("sources", &why),
+            Err(why) => refused(&why),
             Ok(declaration) => objects(
                 &mut *scope,
                 &declaration,
@@ -930,9 +1041,128 @@ fn sources(args: &Map<String, Value>, record: &dyn RecordReader) -> Answered {
                 state.as_deref(),
                 offset,
                 limit,
+                None,
             ),
         },
     }
+}
+
+/// What `find` adds after its record hits once a Source is declared (`worker.find`): the acquired
+/// objects whose key or label holds the needle, then where the phrase occurs inside acquired text,
+/// each a row as Python's JSON, and the content scan's `not_searched` (`None` where no scan ran).
+#[derive(Debug)]
+pub enum Acquired {
+    Rows {
+        named: Vec<Vec<u8>>,
+        content: Vec<Vec<u8>>,
+        not_searched: Option<Vec<u8>>,
+    },
+    NotOwned,
+    Unavailable,
+    Busy,
+}
+
+/// `find`'s acquired hits for `needle` (lowered, without its `@`/`#`) and content hits for `raw`
+/// (the question stripped). Blocking.
+pub fn find_acquired(record: &dyn RecordReader, window: &Window, needle: &str, raw: &str) -> Acquired {
+    let answered = crate::pressure::patiently_while(
+        crate::pressure::patience(),
+        || reading_as(ReadClass::Foreground, || acquired_and_content(record, window.root(), needle, raw)),
+        |answered| matches!(answered, Err(Forward::Pressure)),
+    );
+    match answered {
+        Ok((named, content, not_searched)) => Acquired::Rows { named, content, not_searched },
+        Err(Forward::Pressure) => Acquired::Busy,
+        Err(Forward::Unreadable) => Acquired::Unavailable,
+        Err(Forward::Case | Forward::Refused(_)) => Acquired::NotOwned,
+    }
+}
+
+type Found = (Vec<Vec<u8>>, Vec<Vec<u8>>, Option<Vec<u8>>);
+
+fn acquired_and_content(record: &dyn RecordReader, root: &Path, needle: &str, raw: &str) -> Result<Found, Forward> {
+    let named = {
+        let mut scope = record.read_scope(class())?;
+        acquired_hits(&mut *scope, needle)?
+    };
+    let refs: std::collections::BTreeSet<String> = named.iter().map(|(id, _)| id.clone()).collect();
+    let named: Vec<Vec<u8>> = named.into_iter().map(|(_, row)| row).collect();
+    // `_content_hits`: a `Refused` scan is no hits and no `not_searched`.
+    let (hits, not_searched) = match search::first_in_each(record, root, raw.trim_start_matches(['@', '#']))? {
+        Ok((hits, not_searched)) => (hits, Some(Dict(not_searched).finish()?)),
+        Err(_) => (Vec::new(), None),
+    };
+    let mut content = Vec::new();
+    for h in hits {
+        let reference = h.get("ref").and_then(|r| r.string().ok().flatten()).ok_or(Forward::Case)?;
+        if refs.contains(&reference) {
+            continue;
+        }
+        let field = |key: &str| h.get(key).cloned().ok_or(Forward::Case);
+        let of = Object::parse(field("match")?.text())
+            .and_then(|m| m.get("of").cloned())
+            .ok_or(Forward::Case)?;
+        let mut row = Dict::new();
+        row.say("what", "acquired");
+        row.put("ref", field("ref")?);
+        row.put("name", field("label")?);
+        row.put("key", field("key")?);
+        row.put("collection", field("collection")?);
+        row.put("collection_name", field("collection_name")?);
+        row.say("matched", "content");
+        row.put("snippet", field("snippet")?);
+        row.put("line", field("line")?);
+        row.put("offset", field("offset")?);
+        row.put("end", field("end")?);
+        row.put("unit", field("unit")?);
+        row.put("extraction", field("extraction")?);
+        row.put("display", h.get_or_null("display"));
+        row.put("excerpt", field("excerpt")?);
+        row.put("cite", field("cite")?);
+        row.put("matches_in_file", of);
+        content.push(row.finish()?);
+    }
+    Ok((named, content, not_searched))
+}
+
+/// `Surface._acquired_hits`: the latest present observation of each object whose key or label
+/// holds `needle`, collection by collection in declaration order, keys sorted. A connector
+/// `registry` doesn't know is passed over. Each with its Admission id.
+fn acquired_hits(scope: &mut dyn ReadScope, needle: &str) -> Result<Vec<(String, Vec<u8>)>, Forward> {
+    let mut out = Vec::new();
+    for declaration in declarations(scope)? {
+        let connector = declaration.text("connector")?;
+        let Some((_, connector_label, _)) = provenance::CONNECTORS.iter().find(|(id, _, _)| *id == connector) else {
+            continue;
+        };
+        let source = source_of(&declaration)?;
+        for (key, observed) in latest(scope, &source)? {
+            if !observed.obs.says("state", "present").map_err(|_| Forward::Case)? {
+                continue;
+            }
+            let shown = label(declaration.detail.get("connector"), &key, &observed.obs)?;
+            let Ok(Some(shown_text)) = shown.string() else {
+                return Err(Forward::Case);
+            };
+            let lower = |text: &str| python::lower(text).ok_or(Forward::Case);
+            if !(lower(&key)?.contains(needle) || lower(&shown_text)?.contains(needle)) {
+                continue;
+            }
+            let mut row = Dict::new();
+            row.say("what", "acquired");
+            row.say("ref", &observed.id);
+            row.put("name", shown);
+            row.say("key", &key);
+            row.put("collection", declaration.held("collection")?.clone());
+            row.put("collection_name", declaration.held("name")?.clone());
+            row.put("connector", declaration.held("connector")?.clone());
+            row.say("connector_label", connector_label);
+            row.put("admitted_at", observed.body.get_or_null("admitted_at"));
+            row.say("matched", "name");
+            out.push((observed.id.clone(), row.finish()?));
+        }
+    }
+    Ok(out)
 }
 
 /// `source_id(d["connector"], d["collection"])`: where a collection's Admissions are recorded.
@@ -1141,15 +1371,20 @@ fn source_history(args: &Map<String, Value>, record: &dyn RecordReader) -> Answe
     })();
     let (Some(collection), Some(path)) = (match parsed {
         Ok(parsed) => parsed,
-        Err(Stop::Say(why)) => return refused("source_history", &why),
+        Err(Stop::Say(why)) => return refused(&why),
         Err(Stop::Forward) => return Err(Forward::Case),
     }) else {
         return Err(Forward::Case);
     };
-    let mut scope = record.read_scope(ReadClass::Agent)?;
-    match the_collection(&mut *scope, &collection)? {
-        Err(why) => refused("source_history", &why),
-        Ok(declaration) => history(&mut *scope, &declaration, &path),
+    history_of(record, &collection, &path)
+}
+
+/// `reading.history(corpus, collection, path)`, its arguments as given.
+fn history_of(record: &dyn RecordReader, collection: &str, path: &str) -> Answered {
+    let mut scope = record.read_scope(class())?;
+    match the_collection(&mut *scope, collection)? {
+        Err(why) => refused(&why),
+        Ok(declaration) => history(&mut *scope, &declaration, path),
     }
 }
 

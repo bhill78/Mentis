@@ -15,8 +15,10 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use mentis_ops::conversation_live::ConversationGoverns;
 use mentis_ops::window::Window;
-use mentis_record::{Brain, BrainOpener, RecordReader};
+use mentis_ops::{ReadOp, ReadRequest};
+use mentis_record::{Brain, BrainOpener, ReadClass, RecordReader};
 use mentis_server::front::snapshot::Snapshots;
 use mentis_server::handlers::{self, Ask, Context, Reply};
 use mentis_server::mars::runs::Runs;
@@ -70,6 +72,7 @@ fn context(brain: &Path) -> Context {
         dist: dist(),
         brain: brain.to_path_buf(),
         record,
+        brain_key: Ok(None),
         snapshots: Arc::new(Snapshots::held_without_record_for_server_test(Arc::new(
             Runs::new(),
         ))),
@@ -139,6 +142,7 @@ const MUST_ANSWER: &[(&str, &str)] = &[
     ("governance-authoring", "listing"),
     ("fluid-governance-authoring", "listing"),
     ("governance-subjects", "subjects"),
+    ("conversation-governs", "governs"),
     ("ladder-item", "item"),
     ("ladder-item", "other entry"),
     ("ladder-item", "limit"),
@@ -183,6 +187,48 @@ fn every_governance_read_is_python_s_bytes_or_forwarded() {
     );
 }
 
+#[test]
+fn permanently_erased_governing_content_never_re_materialises() {
+    let brain = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("governs-erasure-{}", std::process::id()))
+        .join("brain");
+    support::seed(&brain);
+    let seeded: Value =
+        serde_json::from_str(&side(&["seed-erasure", brain.to_str().unwrap()])).unwrap();
+    let case: Value = serde_json::from_str(&side(&[
+        "wire-erasure",
+        brain.to_str().unwrap(),
+        seeded["conversation"].as_str().unwrap(),
+    ]))
+    .unwrap();
+    let record = Brain::open(&brain).unwrap();
+    let mut scope = record.read_scope(ReadClass::Foreground).unwrap();
+    ConversationGoverns
+        .read(
+            scope.as_mut(),
+            &ReadRequest {
+                args: seeded["conversation"].as_str().unwrap().to_owned(),
+                cursor: None,
+                limit: None,
+                deadline: Instant::now() + Duration::from_secs(60),
+            },
+        )
+        .unwrap();
+    let got = answered(
+        "conversation-governs",
+        &context(&brain),
+        case["path"].as_str().unwrap(),
+        "",
+    );
+    let Reply::Answer { status, body, .. } = got else {
+        panic!("the erased Conversation read was not answered: {got:?}");
+    };
+    let body = String::from_utf8(body).unwrap();
+    assert_eq!(status, case["status"].as_u64().unwrap() as u16);
+    assert_eq!(body, case["body"].as_str().unwrap());
+    assert!(!body.contains("ERASED-GOVERNS-SECRET"));
+}
+
 fn compare(context: &Context, cases: &[Value], must_answer: &[(&str, &str)]) {
 
     let mut counts: BTreeMap<(String, String), Count> = BTreeMap::new();
@@ -201,6 +247,12 @@ fn compare(context: &Context, cases: &[Value], must_answer: &[(&str, &str)]) {
             Reply::Answer { status, body, .. } => {
                 count.answered += 1;
                 let body = String::from_utf8(body).expect("an answer is UTF-8");
+                if route == "conversation-governs" {
+                    assert!(
+                        !body.contains("ERASED-GOVERNS-SECRET"),
+                        "erased governing content re-materialised: {body}"
+                    );
+                }
                 let want = case.get("body").and_then(Value::as_str);
                 let want_status = case.get("status").and_then(Value::as_u64);
                 if case.get("raises").is_some() {
@@ -369,7 +421,7 @@ fn steady(body: &[u8]) -> Value {
 
 #[test]
 fn unrelated_history_changes_neither_the_answer_nor_its_cost() {
-    let (brain, _) = world();
+    let (brain, world) = world();
     let small_root = brain.with_file_name("governance-small");
     let large_root = brain.with_file_name("governance-large");
     copy_dir(brain, &small_root);
@@ -414,4 +466,23 @@ fn unrelated_history_changes_neither_the_answer_nor_its_cost() {
             "tenfold unrelated-history guard for {name}: {quick:?} -> {slow:?}"
         );
     }
+    let governs_path = world["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| {
+            case["route"] == "conversation-governs"
+                && case["path"] != "/api/conversations/ent-000000000000/governs"
+        })
+        .unwrap()["path"]
+        .as_str()
+        .unwrap();
+    let (before, quick) = run(&small, "conversation-governs", governs_path, "");
+    let (after, slow) = run(&large, "conversation-governs", governs_path, "");
+    assert_eq!(after, before, "unrelated history cannot change conversation-governs");
+    eprintln!("conversation-governs over +2000 unrelated Turns: {quick:?} -> {slow:?}");
+    assert!(
+        slow <= quick.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard for conversation-governs: {quick:?} -> {slow:?}"
+    );
 }

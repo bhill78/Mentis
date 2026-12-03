@@ -28,7 +28,7 @@ import agent_reads_side  # noqa: E402
 import object_reads_side  # noqa: E402
 import python_side  # noqa: E402
 from mentis import web, worker  # noqa: E402
-from mentis.conversation import ladder_writes, register, versions  # noqa: E402
+from mentis.conversation import erasure, ladder_writes, register, versions  # noqa: E402
 
 
 _text = agent_reads_side._text
@@ -81,8 +81,51 @@ def change(brain):
                  link={"from": later, "to": earlier, "relation": corpus.superseding_relation()})
     corpus.write(kind="gov-no-about", attributed_to=owner, body={"text": "no subject field"})
     _ladder(corpus, cv, owner)
+    _governs(corpus, cv, owner)
     _history(corpus, cv, owner)
 
+
+def _governs(corpus, cv, owner):
+    """Every standing bucket and both placement scopes used by Conversation.governs."""
+    agent = cv.resolve_participant("@r1-agent-renamed")
+    known = python_side._named(corpus, "conversation", "R1 known conversation")
+
+    current = corpus.create_and_establish(
+        kind="conversation-instruction", attributed_to=owner,
+        body={"text": "Current local instruction", "about": "governs fixture"})
+    cv.place(current, known, by=owner, because="local direction")
+    proposal = corpus.write(
+        kind="conversation-instruction", attributed_to=agent,
+        body={"text": "Proposed replacement", "about": "governs fixture"})
+    corpus.propose_supersession(proposal, [current], attributed_to=agent,
+                                reason="make the direction clearer")
+
+    candidate = corpus.write(
+        kind="conversation-instruction", attributed_to=agent,
+        body={"text": "Candidate local instruction"})
+    cv.place(candidate, known, by=agent, because="candidate direction")
+
+    ended = corpus.create_and_establish(
+        kind="conversation-instruction", attributed_to=owner,
+        body={"text": "Ended local instruction"})
+    cv.place(ended, known, by=owner, because="formerly directed work")
+    ended_successor = corpus.write(
+        kind="conversation-instruction", attributed_to=owner,
+        body={"text": "Successor to ended instruction"})
+    corpus.write(body={"reason": "ended"}, attributed_to=owner,
+                 link={"from": ended_successor, "to": ended,
+                       "relation": corpus.superseding_relation()})
+
+    replaced = corpus.write(
+        kind="conversation-instruction", attributed_to=agent,
+        body={"text": "Replaced candidate instruction"})
+    cv.place(replaced, known, by=agent, because="candidate direction")
+    replaced_successor = corpus.write(
+        kind="conversation-instruction", attributed_to=owner,
+        body={"text": "Successor to replaced candidate"})
+    corpus.write(body={"reason": "replaced"}, attributed_to=owner,
+                 link={"from": replaced_successor, "to": replaced,
+                       "relation": corpus.superseding_relation()})
 
 def _ladder(corpus, cv, owner):
     """Material at every place on the Ladder, with everything an item's detail reads: basis,
@@ -358,6 +401,10 @@ def wire(brain):
     api("governance-authoring", "/api/governance/authoring", "listing", "", "kind=rule")
     fluid("fluid-governance-authoring", "governance/authoring", "listing", "")
     api("governance-subjects", "/api/governance/subjects", "subjects", "", "x=1")
+    known = python_side._named(st.corpus, "conversation", "R1 known conversation")
+    api("conversation-governs", f"/api/conversations/{known}/governs", "governs", "", "x=1")
+    api("conversation-governs", "/api/conversations/ent-000000000000/governs",
+        "governs", "")
     _ladder_cases(st, api)
     _history_cases(st, api)
     api("suitability", "/api/suitability", "suitability", "", "x=1")
@@ -569,6 +616,30 @@ def grow_unrelated(brain, count):
     object_reads_side.grow_unrelated(brain, count)
 
 
+def seed_erasure(brain):
+    corpus, cv = python_side._open(brain)
+    owner = cv.resolve_participant("@r1-owner")
+    conversation = cv.open_conversation("Erased governs fixture", attributed_to=owner)
+    instruction = corpus.create_and_establish(
+        kind="conversation-instruction", attributed_to=owner,
+        body={"text": "ERASED-GOVERNS-SECRET"})
+    cv.place(instruction, conversation, by=owner, because="temporary direction")
+    corpus.write(body={"reason": "fixture conversation material"}, attributed_to=owner,
+                 link={"from": instruction, "to": conversation,
+                       "relation": "in-conversation"})
+    cv.change_conversation_state(conversation, "trash", by=owner)
+    impact = erasure.impact(cv, conversation)
+    erasure.delete(cv, conversation, by=owner, token=impact["token"])
+    print(json.dumps({"conversation": conversation}))
+
+
+def wire_erasure(brain, conversation):
+    path = f"/api/conversations/{conversation}/governs"
+    answer = _api(_state(brain), path, "")
+    assert "ERASED-GOVERNS-SECRET" not in answer.get("body", ""), answer
+    print(json.dumps({"path": path, **answer}))
+
+
 if __name__ == "__main__":
     command, brain = sys.argv[1], sys.argv[2]
     if command == "change":
@@ -579,5 +650,9 @@ if __name__ == "__main__":
         real(brain)
     elif command == "grow-unrelated":
         grow_unrelated(brain, int(sys.argv[3]))
+    elif command == "seed-erasure":
+        seed_erasure(brain)
+    elif command == "wire-erasure":
+        wire_erasure(brain, sys.argv[3])
     else:
         raise SystemExit(f"no command {command}")

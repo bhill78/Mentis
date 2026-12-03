@@ -2,8 +2,8 @@
 //! against Python's doors: Fluid's `open_conversation`, `rename_conversation` and
 //! `conversation_state`, and production's `POST /api/conversations` and `/topics`. One script on
 //! two copies of one seeded Brain: the same status and answer for every step, and every row of
-//! every table the same, chain hashes included. Trash of a Conversation with work recorded in it is
-//! not this door's (it writes nothing and is not owned).
+//! every table the same, chain hashes included. Trash is asked of Conversations with work in flight
+//! of each kind Python's walk (`Conversations._flight`) reads, and of some whose work is settled.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -179,7 +179,7 @@ fn steps(ids: &Value) -> Vec<Value> {
     // The first provisional Conversation the script opens (step 3's first id).
     let unnamed = "ent-cc00300".to_owned();
     let long = "k".repeat(201);
-    numbered(vec![
+    let mut script = numbered(vec![
         // 0..: Fluid's open, named and provisional, keyed and not
         (open(), json!({"author": owner, "name": "  Plans  ", "op": "open-1"})),
         (open(), json!({"author": owner, "name": "Plans", "op": "open-1"})),
@@ -263,7 +263,27 @@ fn steps(ids: &Value) -> Vec<Value> {
         (topics(&binned), json!({"name": "In the bin", "author": owner})),
         (topics("ent-nothing"), json!({"name": "Nowhere", "author": owner})),
         (topics(&c1), json!({"name": "By the coach", "author": coach, "about": {"k": [1, 2.5]}})),
-    ])
+    ]);
+    // Trash while work is in flight (`_flight`), at a time before the detached deadline.
+    let busy = |name: &str| ids["busy"][name].as_str().unwrap().to_owned();
+    let mut later = Vec::new();
+    for name in [
+        "running", "settled", "ended", "owner", "owner_answered", "delegated", "not_recovered",
+        "recovered", "decision", "decision_owner", "resumed", "continued", "detached", "several",
+    ] {
+        later.push((at(&busy(name), "trash"), json!({"author": owner})));
+    }
+    later.push((at(&busy("running"), "archive"), json!({"author": owner})));
+    later.push((at(&busy("running"), "trash"), json!({"author": owner, "op": "busy-1"})));
+    later.push((at(&busy("running"), "trash"), json!({"author": owner, "op": "busy-1"})));
+    let first = script.len();
+    script.extend(numbered(later).into_iter().enumerate().map(|(k, mut step)| {
+        step["at"] = json!(T0 + 0.5 * k as f64);
+        let n = first + k;
+        step["ids"] = json!((0..12).map(|i| format!("ent-cc{n:03}{i:02}")).collect::<Vec<_>>());
+        step
+    }));
+    script
 }
 
 #[test]
@@ -290,26 +310,93 @@ fn conversation_commands_are_recorded_as_python_s_doors_record_them() {
     drop(writer);
     task.join();
     same_rows(&theirs, &ours);
+    // The Trash steps exercised what they are named for (both sides answered alike above).
+    let trashed: Vec<(&str, u64, &Value)> = said[said.len() - 17..]
+        .iter()
+        .zip([
+            "running", "settled", "ended", "owner", "owner_answered", "delegated",
+            "not_recovered", "recovered", "decision", "decision_owner", "resumed", "continued",
+            "detached", "several", "archive", "trash-archived", "trash-replay",
+        ])
+        .map(|(answer, name)| (name, answer["status"].as_u64().unwrap(), &answer["body"]))
+        .collect();
+    for (name, status, body) in &trashed {
+        eprintln!("{name}: {status} {body}");
+    }
+    let refused = |name: &str, field: &str| {
+        let (_, status, body) = trashed.iter().find(|(n, _, _)| *n == name).unwrap();
+        assert_eq!(*status, 422, "{name}: {body}");
+        assert_eq!(body["code"], "work-in-flight", "{name}: {body}");
+        assert!(body[field].as_u64().unwrap() > 0, "{name}: {body}");
+    };
+    for (name, field) in [
+        ("running", "running"), ("owner", "waiting"), ("delegated", "running"),
+        ("recovered", "running"), ("decision", "pending"), ("decision_owner", "waiting"),
+        ("resumed", "running"), ("continued", "running"), ("detached", "pending"),
+        ("several", "running"), ("several", "waiting"), ("several", "pending"),
+        ("trash-archived", "running"),
+    ] {
+        refused(name, field);
+    }
+    for name in ["settled", "ended", "owner_answered"] {
+        let (_, status, body) = trashed.iter().find(|(n, _, _)| *n == name).unwrap();
+        assert_eq!(*status, 200, "{name}: {body}");
+    }
+}
+
+/// The best of five: Trash refused in a Conversation with every kind of work in flight (the walk at
+/// its widest, rolled back), and Trash and Restore of one whose work is settled.
+fn timed_trash(writer: &Writer, root: &Path, ids: &Value, phase: &str) -> std::time::Duration {
+    let owner = ids["owner"].as_str().unwrap();
+    let mut best = std::time::Duration::MAX;
+    for attempt in 0..5 {
+        let started = std::time::Instant::now();
+        for (name, verb, want) in [
+            ("several", "trash", 422),
+            ("ended", "trash", 200),
+            ("ended", "restore", 200),
+        ] {
+            let cid = ids["busy"][name].as_str().unwrap();
+            let step = json!({"path": format!("/fluid/api/conversations/{cid}/{verb}"),
+                "body": {"author": owner}, "at": T0 + attempt as f64,
+                "ids": [format!("opr-{phase}-{attempt}-{name}-{verb}")]});
+            let got = rust_answer(writer, root, &step);
+            assert_eq!(got["status"], want, "{phase}: {got}");
+        }
+        best = best.min(started.elapsed());
+    }
+    best
 }
 
 #[test]
-fn trash_with_work_recorded_is_not_this_door_s_and_writes_nothing() {
-    let (base, ids) = seeded("busy");
-    let before = rows(&base);
-    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
-    let busy = ids["busy"].as_str().unwrap();
-    let step = json!({"path": format!("/fluid/api/conversations/{busy}/trash"),
-        "body": {"author": ids["owner"], "op": "busy-1"}, "at": T0,
-        "ids": ["ent-b1", "opr-b2", "opr-b3"]});
-    assert!(matches!(decide(&writer, &base, &step), Decision::Forward(_)));
-    // Archive is no walk of work, and is this door's.
-    let step = json!({"path": format!("/fluid/api/conversations/{busy}/archive"),
-        "body": {"author": ids["owner"]}, "at": T0, "ids": ["opr-b4"]});
-    assert!(matches!(decide(&writer, &base, &step), Decision::Done(_)));
+fn trash_s_walk_costs_the_same_over_tenfold_unrelated_history() {
+    let (root, ids) = seeded("tenfold");
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let small = timed_trash(&writer, &root, &ids, "small");
     drop(writer);
     task.join();
-    let after = rows(&base);
-    assert_eq!(after["operational"].len(), before["operational"].len() + 1);
+    let grown: Value = serde_json::from_str(&side(&["grow", root.to_str().unwrap(), "2000"])).unwrap();
+    assert_eq!(grown["requests"], 2000);
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let large = timed_trash(&writer, &root, &ids, "large");
+    drop(writer);
+    task.join();
+    eprintln!("Trash's walk: {small:?} -> {large:?} over 2,000 unrelated requests and runs");
+    assert!(
+        large <= small.saturating_mul(10).max(std::time::Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
+}
+
+#[test]
+fn trash_refusal_words_are_python_s() {
+    use conversation_commands::trash_refusal_words as words;
+    assert_eq!(words(1, 0, 0), "1 run still working. Stop or finish them first.");
+    assert_eq!(
+        words(2, 3, 1),
+        "2 runs still working, 1 still waiting on other work or answers and 3 waiting for you. Stop or finish them first."
+    );
+    assert_eq!(words(0, 1, 0), "1 waiting for you. Stop or finish them first.");
 }
 
 #[test]
