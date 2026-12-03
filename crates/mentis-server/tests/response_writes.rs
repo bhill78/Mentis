@@ -8,7 +8,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mentis_ops::window::Window;
-use mentis_record::write::{Writer, WriterConfig};
+use mentis_record::pyjson::{Py, dict};
+use mentis_record::write::{ActRecord, Writer, WriterConfig};
 use mentis_record::{Brain, BrainOpener};
 use mentis_server::fluid_commands::{self, Decision};
 use mentis_server::front::{self, Config};
@@ -76,6 +77,8 @@ fn ids(n: usize) -> Vec<Value> {
 }
 
 async fn front(brain_root: &Path) -> (SocketAddr, String) {
+    // This binary has one front test, so its production-dispatch setting cannot race another.
+    unsafe { std::env::set_var("MENTIS_DISPATCH", "rust") };
     let credential = brain_root.parent().unwrap().join(format!(
         "{}.owner-auth.json",
         brain_root.file_name().unwrap().to_string_lossy()
@@ -98,7 +101,15 @@ async fn front(brain_root: &Path) -> (SocketAddr, String) {
         route_table: Some(root().join("crates/mentis-server/route-table.no-python.json")),
         secret: "response-writes-test".into(),
         drain_limit: Duration::from_secs(2),
-        mars: vec!["no-mars-here".into()],
+        mars: vec![
+            std::env::var("MENTIS_PARITY_PYTHON")
+                .expect("the MARS protocol stand-in's interpreter")
+                .into(),
+            root()
+                .join("tests/fakes/mars_native_dispatch_stand_in.py")
+                .to_string_lossy()
+                .into_owned(),
+        ],
         lanes: None,
         public_origin: None,
     };
@@ -195,7 +206,6 @@ fn owner_form_writes_match_python() {
     let decline_interp = s("decline_interpretation");
     let deleted_set = s("deleted_set");
     let wait = s("wait");
-    let managed_set = s("managed_set");
     let answer_id = ids(5)[0].as_str().unwrap().to_owned();
     let steps=vec![
         json!({"path":"/fluid/api/response-sets","body":{"block":"plan","op":"bad-open"}}),
@@ -220,7 +230,6 @@ fn owner_form_writes_match_python() {
         json!({"path":format!("/fluid/api/interpretations/{decline_interp}/decline"),"body":{"reason":"not what I meant","op":"decline"}}),
         json!({"path":format!("/fluid/api/response-sets/{deleted_set}/answers"),"body":{"field":"choice","value":"never rematerialise","op":"deleted-answer"}}),
         json!({"path":format!("/fluid/api/response-sets/{main}/send-back"),"body":{"op":"send-back"}}),
-        json!({"path":format!("/fluid/api/response-sets/{managed_set}/send-back"),"body":{"op":"managed-send-back"},"brain":"$served"}),
     ].into_iter().enumerate().map(|(n,mut step)| { step["at"]=json!(T0+n as f64); step["ids"]=Value::Array(ids(n)); step }).collect::<Vec<_>>();
     let theirs = dir.join("python");
     let ours = dir.join("rust");
@@ -307,6 +316,92 @@ fn owner_form_writes_match_python() {
     }
 }
 
+#[test]
+fn managed_send_back_matches_python_on_the_same_serving_brain() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("managed-response-send-back-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let base = dir.join("base");
+    let mut create = python();
+    create
+        .arg("-c")
+        .arg("import sys\nfrom mentis.api import create_corpus\ncreate_corpus(sys.argv[1]).close()")
+        .arg(&base);
+    ran(create);
+    let seed: Value = serde_json::from_str(&side(&["seed", base.to_str().unwrap()])).unwrap();
+    let managed_set = seed["managed_set"].as_str().unwrap();
+    let steps_body = (0..2)
+        .map(|n| {
+            json!({
+                "path": format!("/fluid/api/response-sets/{managed_set}/send-back"),
+                "body": {"op":"managed-send-back"},
+                "brain":"$served",
+                "at": T0 + f64::from(n),
+                "ids": ids(n as usize),
+            })
+        })
+        .collect::<Vec<_>>();
+    let steps = dir.join("steps.json");
+    std::fs::write(&steps, serde_json::to_vec(&steps_body).unwrap()).unwrap();
+    let serving = dir.join("serving");
+    copy(&base, &serving);
+    let expected: Vec<Value> = serde_json::from_str(&side(&[
+        "run",
+        serving.to_str().unwrap(),
+        steps.to_str().unwrap(),
+    ]))
+    .unwrap();
+    let expected_rows = rows(&serving);
+    std::fs::remove_dir_all(&serving).unwrap();
+    copy(&base, &serving);
+
+    let window = Arc::new(Window::new(
+        &serving,
+        &fixtures().join("py-b8e324c/apps/fluid-web/dist"),
+    ));
+    let bundle = Arc::new(window.bundle().unwrap());
+    let served_brain = front::brain::key(&serving, &Brain::open(&serving).unwrap())
+        .unwrap()
+        .unwrap();
+    let (writer, task) = Writer::open(&serving, WriterConfig::default()).unwrap();
+    let mut got = Vec::new();
+    for step in &steps_body {
+        let mut fresh = step["ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+            .into_iter();
+        let decision = fluid_commands::run(
+            &writer,
+            fluid_commands::parse_path(step["path"].as_str().unwrap()).unwrap(),
+            step["body"].clone(),
+            serving.clone(),
+            step["at"].as_f64().unwrap(),
+            Box::new(move |_| fresh.next().unwrap()),
+            None,
+            Some(window.clone()),
+            Some(bundle.clone()),
+            Some(served_brain.clone()),
+        )
+        .unwrap();
+        got.push(match decision {
+            Decision::Done(done) => json!({
+                "status": 200,
+                "answer": serde_json::from_str::<Value>(&done.body.dumps()).unwrap(),
+                "dispatch": done.dispatch.iter().map(|(e,s)| json!([e,s.because,s.work])).collect::<Vec<_>>()
+            }),
+            other => panic!("{other:?}"),
+        });
+    }
+    assert_eq!(got, expected);
+    drop(writer);
+    task.join();
+    assert_eq!(rows(&serving), expected_rows);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_fresh_no_python_brain_can_fill_and_finish_an_agents_form() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
@@ -316,13 +411,54 @@ async fn a_fresh_no_python_brain_can_fill_and_finish_an_agents_form() {
     let brain_root = dir.join("brain");
     Brain::create(&brain_root).unwrap();
     let (owner, conversation) = mentis_install::initialize_new_brain(&brain_root).unwrap();
+    let magnet = "mag-a1c7e2f09b3d4e68";
+    let fixture: Value = serde_json::from_slice(
+        &std::fs::read(
+            root().join("tests/fixtures/magnet-conformance/activation/artifacts/complete.bin"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let definition = brain_root
+        .join("presentation/magnets")
+        .join(format!("{magnet}.json"));
+    std::fs::create_dir_all(definition.parent().unwrap()).unwrap();
+    std::fs::write(&definition, fixture["definition"]["raw"].as_str().unwrap()).unwrap();
+    let (writer, writer_task) = Writer::open(&brain_root, WriterConfig::default()).unwrap();
+    let owner_for_claim = owner.clone();
+    let conversation_for_claim = conversation.clone();
+    writer
+        .run(move |tx| {
+            tx.append_act(&ActRecord {
+                id: "opr-managedclaim01".into(),
+                at: T0 - 1.0,
+                actor: owner_for_claim,
+                act: "own-conversation-claimed".into(),
+                conversation: Some(conversation_for_claim),
+                detail: Some(dict([("magnet", Py::str(magnet))])),
+                ..ActRecord::default()
+            })
+        })
+        .unwrap();
+    drop(writer);
+    writer_task.join();
     let (address, brain) = front(&brain_root).await;
+
+    let (status, added) = post(
+        address,
+        &format!("/api/conversations/{conversation}/participants"),
+        &json!({"alias":"@Helper","author":owner,"op":"quiet-add-helper"}),
+        &brain,
+    )
+    .await;
+    assert_eq!(status, 200, "{added}");
+    let helper = added["participant"].as_str().unwrap();
 
     let (status, posted) = post(
         address,
         "/fluid/api/posts",
-        &json!({"conversation":conversation,"author":owner,"text":FORM,
-                "parts":[{"type":"text","text":FORM}],"addressed_to":[],"topics":[],
+        &json!({"conversation":conversation,"author":helper,"text":FORM,
+                "parts":[{"type":"text","text":FORM}],"addressed_to":[owner],"topics":[],
                 "because":null,"action":"record-only","op":"quiet-form-post"}),
         &brain,
     )
@@ -361,6 +497,15 @@ async fn a_fresh_no_python_brain_can_fill_and_finish_an_agents_form() {
     assert_eq!(answered["set"], main);
     let answer = answered["answer"].as_str().unwrap();
 
+    let (status, words) = post(
+        address,
+        &format!("/fluid/api/response-sets/{main}/own-words"),
+        &json!({"text":"Please use this.","op":"quiet-own-words"}),
+        &brain,
+    )
+    .await;
+    assert_eq!(status, 200, "{words}");
+
     let (status, ready) = post(
         address,
         &format!("/fluid/api/response-sets/{main}/ready"),
@@ -371,4 +516,16 @@ async fn a_fresh_no_python_brain_can_fill_and_finish_an_agents_form() {
     assert_eq!(status, 200, "{ready}");
     assert_eq!(ready["set"], main);
     assert!(ready["marked_ready"].as_str().is_some(), "{ready}");
+
+    let (status, sent) = post(
+        address,
+        &format!("/fluid/api/response-sets/{main}/send-back"),
+        &json!({"op":"quiet-send-back"}),
+        &brain,
+    )
+    .await;
+    assert_eq!(status, 200, "{sent}");
+    assert_eq!(sent["set"], main);
+    assert_eq!(sent["to"], helper);
+    assert!(sent["sent_back"].as_str().is_some(), "{sent}");
 }

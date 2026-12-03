@@ -581,7 +581,9 @@ fn routed_by_op(rec: &mut Rec<'_, '_>, actor: &str, op: &str) -> R<Option<(Strin
 fn managed_answer(answer: crate::message_context::Answer) -> Decision {
     let mut body = answer.1;
     if body.get("code").and_then(Py::as_str) == Some("wrong-brain") {
-        body.remove("code");
+        if let Py::Dict(members) = &mut body {
+            members.retain(|(key, _)| key != "code");
+        }
     }
     Decision::Refused {
         status: answer.0,
@@ -714,8 +716,10 @@ fn managed_send_back(
     }
     let mut post: Json = serde_json::from_str(&request.dumps())
         .map_err(|_| Stop::Forward("a managed Send back request this can't parse"))?;
-    post.as_object_mut().expect("built as an object").remove("from");
-    let Some(asked) = crate::agent_post::asked_with_dispatch_work(&post) else {
+    let post_object = post.as_object_mut().expect("built as an object");
+    post_object.remove("from");
+    post_object.insert("conversation".into(), Json::String(conversation.to_owned()));
+    let Some(asked) = crate::agent_post::asked_managed(&post) else {
         return fwd("a managed Send back post the native post door does not own");
     };
     let prepared = if prior.is_none() {

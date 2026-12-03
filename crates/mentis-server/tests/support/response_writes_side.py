@@ -115,6 +115,7 @@ def command(st, path, body, brain=None):
 
 
 def run(root, steps_file):
+    from mentis.fluid.inspect import brain_key
     steps = json.load(open(steps_file, encoding="utf-8"))
     corpus = open_corpus(root)
     surface = worker.Surface(root, corpus=corpus)
