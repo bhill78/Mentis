@@ -1358,6 +1358,21 @@ pub(crate) fn owner_mark(
         if let Py::Dict(items) = &mut answer.body {
             items.retain(|(key, _)| key != "kind");
         }
+        let error = answer
+            .body
+            .get("error")
+            .and_then(Py::as_str)
+            .unwrap_or_default();
+        if error.starts_with("a timer mark is one of:")
+            || error.contains(" is marked when it happens;")
+            || error == "only a stop replaces a mark: a corrected stop"
+            || error.starts_with("nothing is running, so there is nothing to ")
+            || error.contains("was forgotten at its check-in")
+        {
+            answer.body.set("action", action.clone());
+        } else if error.contains(" belongs to the run going now") {
+            answer.body.set("run", args.get("run").cloned().unwrap_or(Py::None));
+        }
         answer.body.set("refused", Py::Bool(true));
         return Ok(answer);
     }
