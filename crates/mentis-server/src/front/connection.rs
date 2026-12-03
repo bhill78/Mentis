@@ -1270,6 +1270,13 @@ async fn request(
         };
         let context = shared.context.clone();
         let answer = route.answer;
+        // `/api/who/<id>` also says which runtimes MARS lists (`svc.runtime_names()`), read from
+        // the held catalogue here, where it can be waited for.
+        let runtimes_known = if handler == "record-who" && shared.mars.configured() {
+            Some(shared.execution.runtime_names(&shared.mars).await)
+        } else {
+            None
+        };
         // A read Rust owns waits on Rust, within its lane's patience, and never on Python.
         let lane = Lane::of(&head, &path);
         let patience = shared.flights.lanes().read_patience(lane);
@@ -1299,7 +1306,10 @@ async fn request(
             }
         } else {
             let task = tokio::task::spawn_blocking(move || {
-                crate::pressure::within(patience, || answer(&context, &ask))
+                crate::pressure::within(patience, || match &runtimes_known {
+                    Some(known) => handlers::who_knowing(&context, &ask, known.clone()),
+                    None => answer(&context, &ask),
+                })
             });
             let joined = if handlers::WATCHES_ITS_CLIENT.contains(&handler) {
                 until_it_leaves(client, task, &gone).await

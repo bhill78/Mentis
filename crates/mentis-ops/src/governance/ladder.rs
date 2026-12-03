@@ -1957,24 +1957,53 @@ impl ReadOp for LadderRead {
         scope: &mut dyn ReadScope,
         request: &ReadRequest<LadderArgs>,
     ) -> Result<ReadAnswer<PyRow>, OpError> {
-        let as_of = scope.position();
-        let args = &request.args;
-        let mut ladder = Ladder {
-            rec: Records::new(scope),
-            window: &args.window,
-            delivered: HashMap::new(),
-            summaries: None,
-        };
-        let value = match &args.ask {
-            Ask::Item(id) => ladder.one_item(args, id)?,
-            Ask::Browse => ladder.browse(args)?,
-            Ask::Adoption => ladder.adoption_cards()?,
-            Ask::Items { adopted } => ladder.listing(args, *adopted)?,
-            Ask::Resolve => ladder.resolve(args)?,
-            Ask::Missing => ladder.missing(args)?,
-        };
-        Ok(answer(as_of, value))
+        read_ladder(scope, request)
     }
+}
+
+/// `GET /api/ladder/resolve` alone. What a reference names may since have been erased, and Python
+/// says what it is all the same (`usable: false`, with the record's attested shapes), so this read
+/// presents erased content itself where the Ladder's lists leave it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LadderResolve;
+
+impl ReadOp for LadderResolve {
+    type Args = LadderArgs;
+    type Row = PyRow;
+    const NAME: &'static str = "ladder-resolve";
+    const BUDGET: Budget = LadderRead::BUDGET;
+    const READS_ERASED: bool = true;
+
+    fn read(
+        &self,
+        scope: &mut dyn ReadScope,
+        request: &ReadRequest<LadderArgs>,
+    ) -> Result<ReadAnswer<PyRow>, OpError> {
+        read_ladder(scope, request)
+    }
+}
+
+fn read_ladder(
+    scope: &mut dyn ReadScope,
+    request: &ReadRequest<LadderArgs>,
+) -> Result<ReadAnswer<PyRow>, OpError> {
+    let as_of = scope.position();
+    let args = &request.args;
+    let mut ladder = Ladder {
+        rec: Records::new(scope),
+        window: &args.window,
+        delivered: HashMap::new(),
+        summaries: None,
+    };
+    let value = match &args.ask {
+        Ask::Item(id) => ladder.one_item(args, id)?,
+        Ask::Browse => ladder.browse(args)?,
+        Ask::Adoption => ladder.adoption_cards()?,
+        Ask::Items { adopted } => ladder.listing(args, *adopted)?,
+        Ask::Resolve => ladder.resolve(args)?,
+        Ask::Missing => ladder.missing(args)?,
+    };
+    Ok(answer(as_of, value))
 }
 
 #[cfg(test)]
