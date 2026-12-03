@@ -78,8 +78,7 @@ def build(
         shutil.copy2(route_table, stage / "share" / "route-table.json")
         # What the installed server says it runs (`GET /api/server`).
         stamp = {"version": version, "commit": source_commit()}
-        (stage / "BUILD.json").write_text(json.dumps(stamp, indent=2) + "
-", encoding="utf-8")
+        (stage / "BUILD.json").write_text(json.dumps(stamp, indent=2) + "\n", encoding="utf-8")
 
         description = {
             "format": 1,
