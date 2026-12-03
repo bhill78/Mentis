@@ -195,15 +195,18 @@ fn stall_of(
         }
         return Ok(None);
     }
-    // The newest act on it other than this pass's own (a relaunch whose start was lost leaves
-    // the stall it acted on newest, and that is passed over as acted on already).
-    let newest = own.iter().filter(|a| !a.is(SUPERVISED)).max_by_key(|a| a.seq).cloned();
-    let Some(newest) = newest else {
+    // Quiet: nothing at all recorded on it (this pass's own acts included) within QUIET_S.
+    let Some(latest) = own.iter().max_by_key(|a| a.seq) else {
         return Ok(None);
     };
-    if now - newest.at < QUIET_S {
+    if now - latest.at < QUIET_S {
         return Ok(None);
     }
+    // What it stopped at: the newest act other than this pass's own (a relaunch whose start was
+    // lost leaves the stall it acted on newest, and that is passed over as acted on already).
+    let Some(newest) = own.iter().filter(|a| !a.is(SUPERVISED)).max_by_key(|a| a.seq).cloned() else {
+        return Ok(None);
+    };
     if newest.is(RESUMED) {
         return Ok(Some(Stall::Unstarted(newest)));
     }
