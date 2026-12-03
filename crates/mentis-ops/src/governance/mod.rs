@@ -17,6 +17,21 @@ pub fn adoption_status_of(
     let mut rec = records::Records::new(scope);
     facts::adoption_status(&mut rec, id)
 }
+
+/// First `max` target references of `ladder.basis_of(corpus, eid)`, reusing `facts::grounds`.
+pub fn basis_refs_of(
+    scope: &mut dyn mentis_record::ReadScope,
+    id: &str,
+    max: usize,
+) -> Result<Vec<String>, crate::OpError> {
+    let mut rec = records::Records::new(scope);
+    let links = facts::grounds(&mut rec, id)?;
+    Ok(links
+        .into_iter()
+        .take(max)
+        .map(|link| link.target().to_owned())
+        .collect())
+}
 pub mod suitability;
 mod summaries;
 

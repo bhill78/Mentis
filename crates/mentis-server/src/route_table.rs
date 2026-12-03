@@ -460,6 +460,12 @@ mod tests {
             }
         );
         assert_eq!(
+            t.decide("GET", "/fluid/api/needs-you/about"),
+            Decision::Rust {
+                handler: "needs-you-about"
+            }
+        );
+        assert_eq!(
             t.decide("GET", "/api/runs/opr-1/feed"),
             Decision::Rust {
                 handler: "run-feed"
@@ -552,6 +558,7 @@ mod tests {
             ("/fluid/api/home/needs-you", "home-needs-you"),
             ("/fluid/api/needs-you/items", "needs-you-items"),
             ("/fluid/api/needs-you/decisions", "needs-you-decisions"),
+            ("/fluid/api/needs-you/about", "needs-you-about"),
             ("/api/working", "working"),
             ("/api/runs/opr-1/feed", "run-feed"),
             ("/fluid/api/runs", "fluid-runs"),

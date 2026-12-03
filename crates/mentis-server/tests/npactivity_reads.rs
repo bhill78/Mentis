@@ -426,6 +426,61 @@ async fn needs_you_decisions_python_free_fresh_brain_e2e() {
     assert_eq!(by_ids["brain"], by_post["brain"]);
     assert_eq!(by_ids["questions"][0]["expectation"], exp_id);
 
+    // Owner reads `/fluid/api/needs-you/about?items=1` and `?ids=<exp_id>` Python-free.
+    let (status, about_auth) = http_send(
+        addr,
+        "GET",
+        "/fluid/api/needs-you/about?items=1",
+        &[("X-Mentis-Client", "1")],
+        None,
+    )
+    .await;
+    assert_eq!(status, 401, "{about_auth}");
+
+    let (status, about_grant) = http_send(
+        addr,
+        "GET",
+        "/fluid/api/needs-you/about?items=1",
+        &[
+            ("X-Mentis-Client", "1"),
+            ("Authorization", auth.as_str()),
+            ("X-Mentis-Worker", "some-grant"),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(status, 403, "{about_grant}");
+    assert_eq!(
+        about_grant["error"],
+        "a worker grant authorises /api/worker and nothing else"
+    );
+
+    let (status, about_items) = http_send(
+        addr,
+        "GET",
+        "/fluid/api/needs-you/about?items=1",
+        &owner_hdrs,
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "needs-you/about?items=1: {about_items}");
+    assert_eq!(about_items["brain"], by_post["brain"]);
+    assert_eq!(about_items["about"][0]["id"], exp_id);
+    assert_eq!(about_items["about"][0]["kind"], "form");
+
+    let (status, about_ids) = http_send(
+        addr,
+        "GET",
+        &format!("/fluid/api/needs-you/about?ids={exp_id},opr-missing0000"),
+        &owner_hdrs,
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "needs-you/about?ids=: {about_ids}");
+    assert_eq!(about_ids["brain"], by_post["brain"]);
+    assert_eq!(about_ids["about"][0]["id"], exp_id);
+    assert_eq!(about_ids["about"][1]["error"], "the record holds no such act");
+
     // Owner answers the decision using `X-Mentis-Brain` derived from the response.
     let brain_hdr = format!("{corpus_id}@{instance}");
     let (status, answered) = http_send(
@@ -1195,6 +1250,70 @@ fn fluid_work_matches_python_byte_for_byte() {
                 assert_eq!(rust_body, py_body, "{label}: body mismatch");
                 assert!(
                     !rust_body.contains("SECRET-WORK"),
+                    "{label}: erased content leaked: {rust_body}"
+                );
+            }
+            other => panic!("{label}: expected Answer, got {other:?}"),
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn needs_you_about_matches_python_byte_for_byte() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("npactivity-ny-about-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let root = dir.join("brain");
+    std::fs::create_dir_all(&root).unwrap();
+    let ids = side(&["seed-about", root.to_str().unwrap()]);
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+
+    let ctx = context(&root);
+    let all_ids = format!(
+        "{},{},{},{},{},{},{},{},opr-missing0000",
+        s("q1"),
+        s("exp_adopt"),
+        s("exp_findings"),
+        s("exp_perm"),
+        s("exp_input"),
+        s("exp_clar"),
+        s("exp_erased"),
+        s("run"),
+    );
+    let too_many = (0..65)
+        .map(|i| format!("opr-{i:06x}"))
+        .collect::<Vec<_>>()
+        .join(",");
+
+    for (label, query) in [
+        ("items=1 list + about + brain", "items=1".to_owned()),
+        ("all about kinds + erased + non-request + missing", format!("ids={all_ids}")),
+        ("missing params", String::new()),
+        ("blank ids param", "ids=".to_owned()),
+        ("over batch limit", format!("ids={too_many}")),
+    ] {
+        let target = if query.is_empty() {
+            "/fluid/api/needs-you/about".to_owned()
+        } else {
+            format!("/fluid/api/needs-you/about?{query}")
+        };
+        let py = side(&["fluid-get", root.to_str().unwrap(), &target]);
+        let py_status = py["status"].as_u64().unwrap() as u16;
+        let py_body = py["body"].as_str().unwrap();
+
+        match rust_route(&ctx, "needs-you-about", "/fluid/api/needs-you/about", &query) {
+            Reply::Answer {
+                status,
+                content_type: "application/json",
+                body,
+            } => {
+                let rust_body = String::from_utf8(body).unwrap();
+                assert_eq!(status, py_status, "{label}: status mismatch");
+                assert_eq!(rust_body, py_body, "{label}: body mismatch");
+                assert!(
+                    !rust_body.contains("SECRET-ABOUT"),
                     "{label}: erased content leaked: {rust_body}"
                 );
             }

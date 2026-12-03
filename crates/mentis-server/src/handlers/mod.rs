@@ -103,6 +103,7 @@ pub const ROUTES: &[Route] = &[
     views::THREAD_VIEW,
     views::DECISIONS,
     views::NEEDS_YOU_DECISIONS,
+    views::NEEDS_YOU_ABOUT,
     working::ROUTE,
     working::ACTIVITY,
     working::RUN_FEED,

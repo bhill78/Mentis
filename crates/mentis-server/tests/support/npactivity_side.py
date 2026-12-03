@@ -6,6 +6,7 @@ Commands:
     fluid-get <brain> <target>          run `mentis.fluid.handle_get` on `<path>?<query>`; print {status, body}
     seed-runs <brain>                   seed ended/failed/recovered/open/erased runs; print ids JSON
     seed-work <brain>                   seed trunk/child/decision/completed/ended/erased work; print ids JSON
+    seed-about <brain>                  seed form/adoption/findings/permission/input/clarification/erased; print ids JSON
     api-get <brain> <target> [live_json] run `mentis.web._routes` on `<path>?<query>`; print {status, body}
 """
 
@@ -563,6 +564,208 @@ def seed_work(root: str) -> dict:
     }
 
 
+def seed_about(root: str) -> dict:
+    corpus = open_corpus(root)
+    cv = Conversations(corpus)
+    owner = cv.create_participant("@brian", about="the owner")
+    coach = cv.create_participant("@Coach")
+    c1 = cv.open_conversation("Needs You Inspect", attributed_to=owner)
+    for p in (owner, coach):
+        cv.join(p, c1, attributed_to=owner)
+
+    p_ref = cv.say(c1, owner, [text("Reference post describing the rollout plan.")])
+    p_ask = cv.say(c1, owner, [text("@Coach prepare the deployment")])
+    req = cv.expect(p_ask, of=coach, kind="result", by=owner)
+    run = cv.record_act(
+        actor=coach,
+        act="execution-started",
+        conversation=c1,
+        turn=p_ask,
+        execution="inst-about",
+        runtime="claude",
+        caused_by=req,
+    )
+
+    # 1. Multi-question decision form mentioning p_ref and a missing id in its words.
+    p_form = cv.say(c1, coach, [text(f"Please check {p_ref} and ent-deadbeef00 before choosing.")], replies_to=p_ask)
+    form = cv.record_act(
+        actor=coach,
+        act="decision-form",
+        conversation=c1,
+        turn=p_form,
+        caused_by=req,
+        because="rollout questions",
+    )
+    q1 = cv.expect(
+        p_form,
+        of=owner,
+        kind="decision",
+        by=coach,
+        caused_by=req,
+        because="pick region",
+        detail={
+            "form": form,
+            "index": 0,
+            "question": "Which region first?",
+            "options": [{"key": "us", "label": "US", "consequence": "starts with US"}],
+            "evidence": [p_ref],
+        },
+    )
+    q2 = cv.expect(
+        p_form,
+        of=owner,
+        kind="decision",
+        by=coach,
+        caused_by=req,
+        because="pick time",
+        detail={
+            "form": form,
+            "index": 1,
+            "question": "When to start?",
+            "options": [{"key": "now", "label": "Now"}],
+        },
+    )
+
+    # 2. Adoption request on a proposed rule with basis + replaces.
+    from mentis.conversation import ladder
+    old_rule = corpus.append_entry(
+        "rule",
+        {"name": "Old caching rule", "text": "Always cache responses forever."},
+        attributed_to=owner,
+    )
+    new_rule = corpus.append_entry(
+        "rule",
+        {"name": "Bounded caching rule", "text": "Bound cache TTL to 60 seconds."},
+        attributed_to=coach,
+    )
+    corpus.append_link("derived-from", new_rule, p_ref, attributed_to=coach)
+    adopt_link = corpus.append_link(
+        "adoption-requested",
+        new_rule,
+        owner,
+        attributed_to=coach,
+        body={"replaces": [old_rule]},
+    )
+    p_adopt = cv.say(c1, coach, [text("Proposing a bounded caching rule.")])
+    exp_adopt = cv.expect(
+        p_adopt,
+        of=owner,
+        kind="decision",
+        by=coach,
+        because="adopt bounded rule",
+        detail={
+            "adoption_request": adopt_link,
+            "material": [new_rule],
+        },
+    )
+
+    # 3. Reconsideration of findings.
+    p_find = cv.say(c1, coach, [text("Found a flaky timeout in CI.")])
+    exp_finding = cv.expect(p_find, of=None, kind="result", by=coach, caused_by=req)
+    cv.record_act(
+        actor=coach,
+        act="work-discovered",
+        conversation=c1,
+        turn=p_find,
+        caused_by=req,
+        about=[exp_finding],
+        because="discovered flaky timeout",
+    )
+    p_recon = cv.say(c1, coach, [text("One finding needs your call.")])
+    exp_findings = cv.expect(
+        p_recon,
+        of=owner,
+        kind="decision",
+        by=coach,
+        because="reconsider findings",
+        detail={
+            "reconsideration": {
+                "findings": [exp_finding],
+                "originating_turn": p_ask,
+            }
+        },
+    )
+
+    # 4. Permission form.
+    perm_form = cv.record_act(
+        actor=coach,
+        act="decision-form",
+        conversation=c1,
+        caused_by=req,
+        because="run shell command",
+        detail={
+            "permission": True,
+            "run": run,
+            "operation": {
+                "summary": "Run cargo test",
+                "command": "cargo test",
+                "tool": "bash",
+                "why": "verify build",
+            },
+        },
+    )
+    exp_perm = cv.expect(
+        None,
+        of=owner,
+        kind="decision",
+        by=coach,
+        caused_by=req,
+        because="permission needed",
+        detail={"form": perm_form, "index": 0, "question": "Allow cargo test?"},
+    )
+
+    # 5. Input request waiting on a response set.
+    p_input = cv.say(c1, coach, [text("Please fill in the checklist form.")])
+    rset = corpus.append_entry(
+        "response-set",
+        {"post": p_input, "block": "checklist", "part": 0},
+        attributed_to=coach,
+    )
+    exp_input = cv.expect(
+        p_input,
+        of=owner,
+        kind="input",
+        by=coach,
+        because="fill checklist",
+        detail={"response_set": rset},
+    )
+
+    # 6. Clarification ask.
+    p_clar = cv.say(c1, coach, [text("Should we include macOS in this release?")])
+    exp_clar = cv.expect(p_clar, of=owner, kind="clarification", by=coach, because="clarify target")
+
+    # 7. Erased conversation + expectation.
+    c_erased = cv.open_conversation("Secret About", attributed_to=owner)
+    cv.join(owner, c_erased, attributed_to=owner)
+    cv.join(coach, c_erased, attributed_to=owner)
+    p_erased = cv.say(c_erased, coach, [text("SECRET-ABOUT-POST never shown")])
+    exp_erased = cv.expect(
+        p_erased,
+        of=owner,
+        kind="decision",
+        by=coach,
+        because="SECRET-ABOUT-BECAUSE",
+        detail={"question": "SECRET-ABOUT-QUESTION"},
+    )
+    cv.trash_conversation(c_erased, actor=owner, because="trash")
+    _erasure.delete(cv, c_erased, actor=owner, because="erase secret about")
+
+    return {
+        "owner": owner,
+        "coach": coach,
+        "c1": c1,
+        "run": run,
+        "q1": q1,
+        "q2": q2,
+        "exp_adopt": exp_adopt,
+        "exp_findings": exp_findings,
+        "exp_perm": exp_perm,
+        "exp_input": exp_input,
+        "exp_clar": exp_clar,
+        "exp_erased": exp_erased,
+    }
+
+
 def main() -> None:
     cmd = sys.argv[1]
     if cmd == "seed-decisions":
@@ -575,6 +778,8 @@ def main() -> None:
         out = seed_runs(sys.argv[2])
     elif cmd == "seed-work":
         out = seed_work(sys.argv[2])
+    elif cmd == "seed-about":
+        out = seed_about(sys.argv[2])
     elif cmd == "api-get":
         out = api_get(sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else None)
     else:

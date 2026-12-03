@@ -54,6 +54,30 @@ const FORM_POSTS: &str = "SELECT f.id,f.turn,(SELECT a.turn FROM operational a W
  FROM operational f WHERE f.id IN (SELECT value FROM json_each(?1))";
 const RAW_BODIES: &str = "SELECT id,body FROM entry WHERE id IN (SELECT value FROM json_each(?1))";
 
+/// `expectation_state(q["id"])`'s `("presentation", "presentation_status", "unheld")` fields for
+/// `GET /fluid/api/needs-you/about` (`question_references`), reusing `expectation_states::states`.
+pub fn presentation_fields_of(
+    scope: &mut dyn ReadScope,
+    ids: &[String],
+) -> Result<HashMap<String, Py>, OpError> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let states = expectation_states::states(scope, ids)?;
+    let mut out = HashMap::with_capacity(states.len());
+    for state in states {
+        let Some(fields) = &state.presentation_fields else {
+            continue;
+        };
+        let encoded = serde_json::to_string(fields)
+            .map_err(|_| not_owned("presentation fields failed to serialize"))?;
+        let py = crate::pyjson::loads(&encoded)
+            .ok_or_else(|| not_owned("presentation fields failed to decode"))?;
+        out.insert(state.expectation, py);
+    }
+    Ok(out)
+}
+
 #[derive(Clone, Debug)]
 pub enum NeedsYouMode {
     Page { before: Option<String> },
