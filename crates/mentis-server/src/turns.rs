@@ -2773,7 +2773,7 @@ pub fn job(
 pub use crate::leases::{forwarded, unwritten};
 
 /// One start an op asked the door for once its write is durable.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Dispatch {
     /// The request to run.
     pub expectation: String,
