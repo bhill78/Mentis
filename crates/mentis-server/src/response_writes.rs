@@ -589,17 +589,26 @@ fn routed_by_op(rec: &mut Rec<'_, '_>, actor: &str, op: &str) -> R<Option<(Strin
     Ok(found)
 }
 
+/// A refusal `inputs.send_back` raises itself (the retained gate, a canonical digest of what it
+/// builds from): `set_send_back` answers it as it is.
 fn managed_answer(answer: crate::message_context::Answer) -> Decision {
-    let mut body = answer.1;
-    if body.get("code").and_then(Py::as_str) == Some("wrong-brain") {
-        if let Py::Dict(members) = &mut body {
-            members.retain(|(key, _)| key != "code");
-        }
-    }
     Decision::Refused {
         status: answer.0,
-        body,
+        body: answer.1,
     }
+}
+
+/// An answer of the managed request door (`commands.agent_request`) as Send back gives it on:
+/// `Refused({**answer, "status": status})`, then `_refused` adds `refused`. Members the answer
+/// already has keep their places.
+fn agent_answer(status: u16, mut body: Py) -> Decision {
+    body.set("status", Py::int(i64::from(status)));
+    body.set("refused", Py::Bool(true));
+    Decision::Refused { status, body }
+}
+
+fn managed_refusal(answer: crate::message_context::Answer) -> Decision {
+    agent_answer(answer.0, answer.1)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -626,18 +635,45 @@ fn managed_send_back(
     if let Err(answer) = crate::message_context::gate_intent(&intent)? {
         return Ok(managed_answer(answer));
     }
+    // `_magnet_config`, which Send back reads while it builds the request, so before anything the
+    // request door checks: a missing or unreadable definition is the POST handler's own 400.
+    // (Rust doesn't lift definitions embedded in a Fluid arrangement: MAGNET-FOLLOWUPS F8.)
+    if matches!(
+        crate::magnet_scope::read_definition_bytes(&rec.root, mid).0,
+        crate::magnet_scope::Definition::Missing
+    ) {
+        return Ok(Decision::Refused {
+            status: 400,
+            body: dict([
+                (
+                    "error",
+                    Py::str("This Magnet configuration is missing; use recovery to recreate it."),
+                ),
+                ("kind", Py::str("Declined")),
+            ]),
+        });
+    }
+    let definition = match crate::message_context::snapshot(&rec.root, mid)? {
+        Ok(definition) => definition,
+        Err((_, body)) => return Ok(Decision::Refused { status: 400, body }),
+    };
     let Some(op) = intent
         .get("op")
         .and_then(Py::as_str)
         .filter(|op| !op.trim().is_empty())
     else {
-        return Ok(bad(
-            "a request needs an operation key, \"op\": it is what makes a retry the same request",
+        return Ok(agent_answer(
+            400,
+            dict([
+                (
+                    "error",
+                    Py::str(
+                        "a request needs an operation key, \"op\": it is what makes a retry the same request",
+                    ),
+                ),
+                ("kind", Py::str("BadRequest")),
+            ]),
         ));
-    };
-    let definition = match crate::message_context::snapshot(&rec.root, mid)? {
-        Ok(definition) => definition,
-        Err(answer) => return Ok(managed_answer(answer)),
     };
     let version = state
         .get("version")
@@ -718,20 +754,31 @@ fn managed_send_back(
         ),
         ("handover", Py::str(handover_words)),
     ]);
+    // The door's own words for an unconfirmed or changed Brain, not `message_context`'s.
+    if let Err((status, mut said)) = crate::message_context::confirm_brain(rec, brain)? {
+        if let Py::Dict(members) = &mut said {
+            members.retain(|(key, _)| key == "error");
+        }
+        let kind = if brain.is_none_or(str::is_empty) {
+            "BrainUnconfirmed"
+        } else {
+            "BrainChanged"
+        };
+        said.set("kind", Py::str(kind));
+        said.set("refused", Py::Bool(true));
+        return Ok(agent_answer(status, said));
+    }
     let submitted = match crate::message_context::submitted_digest(&request, Some(&handover))? {
         Ok(digest) => digest,
-        Err(answer) => return Ok(managed_answer(answer)),
+        Err(answer) => return Ok(managed_refusal(answer)),
     };
-    if let Err(answer) = crate::message_context::confirm_brain(rec, brain)? {
-        return Ok(managed_answer(answer));
-    }
     let prior = routed_by_op(rec, by, op)?;
     if let Some((_, detail)) = &prior
         && detail.get("submitted_digest").and_then(Py::as_str) != Some(&submitted)
     {
-        return Ok(Decision::Refused {
-            status: 409,
-            body: dict([
+        return Ok(agent_answer(
+            409,
+            dict([
                 (
                     "error",
                     Py::str("this operation key was used for different managed intent"),
@@ -739,7 +786,7 @@ fn managed_send_back(
                 ("refused", Py::Bool(true)),
                 ("code", Py::str("conflicting-replay")),
             ]),
-        });
+        ));
     }
     let mut post: Json = serde_json::from_str(&request.dumps())
         .map_err(|_| Stop::Forward("a managed Send back request this can't parse"))?;
@@ -759,11 +806,14 @@ fn managed_send_back(
             Some(&handover),
         )? {
             Ok(context) => Some(context),
-            Err(answer) => return Ok(managed_answer(answer)),
+            Err(answer) => return Ok(managed_refusal(answer)),
         }
     } else {
         None
     };
+    // `_first_time` re-runs `_selections` here (409 `stale-selection`) because Python prepared
+    // before its transaction opened. This `prepare` ran inside the one write transaction, so no
+    // selected record can have changed since.
     let fence = if prepared.is_some() {
         Some(crate::message_context::activate(rec, world, by)?)
     } else {
@@ -772,12 +822,24 @@ fn managed_send_back(
     let posted = match crate::agent_post::decide_managed(rec, &asked, world)? {
         crate::agent_post::Decision::Posted(posted) => posted,
         crate::agent_post::Decision::Refused { status, body } => {
-            return Ok(Decision::Refused { status, body });
+            // A Conversation that takes no writes is raised past the request door in Python, to
+            // the POST handler, which answers it as it is.
+            let unwritable = matches!(
+                body.get("code").and_then(Py::as_str),
+                Some("conversation-in-trash" | "conversation-deleted")
+            );
+            return Ok(if unwritable {
+                Decision::Refused { status, body }
+            } else {
+                agent_answer(status, body)
+            });
         }
         crate::agent_post::Decision::NeedsOffers => return Ok(Decision::NeedsOffers),
         crate::agent_post::Decision::Forward(why) => return Ok(Decision::Forward(why)),
     };
-    if let (Some(context), Some(fence)) = (prepared, fence) {
+    // A post its operation key already made is not routed again (`_first_time`).
+    let first_post = !posted.operation.get("replayed").is_some_and(Py::truthy);
+    if let (Some(context), Some(fence), true) = (prepared, fence, first_post) {
         let turn = posted
             .operation
             .get("turn")
@@ -798,7 +860,7 @@ fn managed_send_back(
             },
         )? {
             Ok(bound) => bound,
-            Err(answer) => return Ok(managed_answer(answer)),
+            Err(answer) => return Ok(managed_refusal(answer)),
         };
         let route_digest = opkeys::digest(&dict([
             (
@@ -921,6 +983,26 @@ fn managed_send_back(
             Some(detail),
         )?;
         operation.set("sent_back", Py::str(sent));
+    }
+    // The section 3 boundary's closing check (`snapshot.holding`), made before this transaction
+    // commits on a first send: a definition replaced since it was read refuses, nothing written.
+    if prior.is_none() {
+        let (_, raw) = crate::magnet_scope::read_definition_bytes(&rec.root, mid);
+        if mentis_record::sha256_hex(&raw) != definition.file_sha256 {
+            return Ok(agent_answer(
+                409,
+                dict([
+                    (
+                        "error",
+                        Py::str(format!(
+                            "the Magnet definition {mid} was replaced while this snapshot's boundary was held, so the read and the write were not serialized; nothing of it is published"
+                        )),
+                    ),
+                    ("refused", Py::Bool(true)),
+                    ("code", Py::str("definition-not-serialized")),
+                ]),
+            ));
+        }
     }
     operation.set("set", Py::str(sid));
     operation.set("to", Py::str(author));
