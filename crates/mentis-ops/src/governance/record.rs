@@ -4,7 +4,7 @@ use mentis_record::{Flow, Param, ReadScope};
 
 use crate::pyjson::{Py, dict, loads};
 use crate::window::collections::PyRow;
-use crate::window::reads::text;
+use crate::window::reads::{number, text};
 use crate::{Budget, OpError, ReadAnswer, ReadOp, ReadRequest, act_columns};
 
 use super::answer;
@@ -19,8 +19,47 @@ const WHO_ACTS: &str = concat!(
     act_columns!(),
     " FROM operational WHERE actor=?1 ORDER BY seq DESC LIMIT 60"
 );
+macro_rules! operational_sql {
+    ($where:literal, $order:literal) => {
+        concat!(
+            "SELECT ",
+            act_columns!(),
+            " FROM operational ",
+            $where,
+            " ORDER BY seq ",
+            $order
+        )
+    };
+}
+const OP_ALL_ASC: &str = operational_sql!("", "ASC");
+const OP_ALL_DESC: &str = operational_sql!("", "DESC");
+const OP_CONVERSATION_ASC: &str = operational_sql!("WHERE conversation=?1", "ASC");
+const OP_CONVERSATION_DESC: &str = operational_sql!("WHERE conversation=?1", "DESC");
+const OP_TURN_ASC: &str = operational_sql!("WHERE turn=?1", "ASC");
+const OP_TURN_DESC: &str = operational_sql!("WHERE turn=?1", "DESC");
+const OP_ACTOR_ASC: &str = operational_sql!("WHERE actor=?1", "ASC");
+const OP_ACTOR_DESC: &str = operational_sql!("WHERE actor=?1", "DESC");
+const OP_ACT_ASC: &str = operational_sql!("WHERE act=?1", "ASC");
+const OP_ACT_DESC: &str = operational_sql!("WHERE act=?1", "DESC");
+const TOPICS_IN: &str =
+    "SELECT id, link_from FROM entry WHERE link_relation='topic-of' AND link_to=?1 ORDER BY seq";
 
-pub const STATEMENTS: &[&str] = &[DEFINITION, CURRENT_DEFINITION, WHO_ACTS];
+pub const STATEMENTS: &[&str] = &[
+    DEFINITION,
+    CURRENT_DEFINITION,
+    WHO_ACTS,
+    OP_ALL_ASC,
+    OP_ALL_DESC,
+    OP_CONVERSATION_ASC,
+    OP_CONVERSATION_DESC,
+    OP_TURN_ASC,
+    OP_TURN_DESC,
+    OP_ACTOR_ASC,
+    OP_ACTOR_DESC,
+    OP_ACT_ASC,
+    OP_ACT_DESC,
+    TOPICS_IN,
+];
 
 #[derive(Clone, Debug, Default)]
 pub struct ProvenanceArgs {
@@ -49,6 +88,19 @@ pub struct WhoArgs {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Who;
+
+#[derive(Clone, Debug, Default)]
+pub struct OperationalArgs {
+    pub conversation: Option<String>,
+    pub actor: Option<String>,
+    pub turn: Option<String>,
+    pub act: Option<String>,
+    pub newest: bool,
+    pub limit: i128,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Operational;
 
 impl ReadOp for Provenance {
     type Args = ProvenanceArgs;
@@ -109,6 +161,26 @@ impl ReadOp for Who {
     ) -> Result<ReadAnswer<PyRow>, OpError> {
         let as_of = scope.position();
         let value = who(scope, &request.args)?;
+        Ok(answer(as_of, value))
+    }
+}
+
+impl ReadOp for Operational {
+    type Args = OperationalArgs;
+    type Row = PyRow;
+
+    const NAME: &'static str = "record-operational";
+    const BUDGET: Budget = Budget {
+        statements: u32::MAX,
+    };
+
+    fn read(
+        &self,
+        scope: &mut dyn ReadScope,
+        request: &ReadRequest<OperationalArgs>,
+    ) -> Result<ReadAnswer<PyRow>, OpError> {
+        let as_of = scope.position();
+        let value = operational(scope, &request.args)?;
         Ok(answer(as_of, value))
     }
 }
@@ -643,4 +715,160 @@ fn who(scope: &mut dyn ReadScope, args: &WhoArgs) -> Result<Py, OpError> {
         }
     }
     Ok(Py::Dict(out))
+}
+
+fn operational(scope: &mut dyn ReadScope, args: &OperationalArgs) -> Result<Py, OpError> {
+    let (statement, param) = if let Some(value) = args.conversation.as_deref() {
+        (
+            if args.newest {
+                OP_CONVERSATION_DESC
+            } else {
+                OP_CONVERSATION_ASC
+            },
+            Some(value),
+        )
+    } else if let Some(value) = args.turn.as_deref() {
+        (
+            if args.newest {
+                OP_TURN_DESC
+            } else {
+                OP_TURN_ASC
+            },
+            Some(value),
+        )
+    } else if let Some(value) = args.actor.as_deref() {
+        (
+            if args.newest {
+                OP_ACTOR_DESC
+            } else {
+                OP_ACTOR_ASC
+            },
+            Some(value),
+        )
+    } else if let Some(value) = args.act.as_deref() {
+        (
+            if args.newest { OP_ACT_DESC } else { OP_ACT_ASC },
+            Some(value),
+        )
+    } else {
+        (if args.newest { OP_ALL_DESC } else { OP_ALL_ASC }, None)
+    };
+    let params = param.map_or_else(Vec::new, |value| vec![Param::Text(value)]);
+    let mut acts: Vec<Py> = Vec::new();
+    let mut bad_json = false;
+    scope.query(statement, &params, &mut |row| {
+        let same = |at, wanted: Option<&String>| -> Result<bool, mentis_record::RecordError> {
+            match wanted {
+                Some(wanted) => Ok(text(row, at)?.as_deref() == Some(wanted)),
+                None => Ok(true),
+            }
+        };
+        if !same(4, args.conversation.as_ref())?
+            || !same(3, args.actor.as_ref())?
+            || !same(5, args.turn.as_ref())?
+            || !same(1, args.act.as_ref())?
+        {
+            return Ok(Flow::Continue);
+        }
+        if args.limit > 0 && (acts.len() as i128) >= args.limit {
+            return Ok(Flow::Stop);
+        }
+        let Some(about) = text(row, 10)?.as_deref().and_then(loads) else {
+            bad_json = true;
+            return Ok(Flow::Stop);
+        };
+        let Some(detail) = text(row, 11)?.as_deref().and_then(loads) else {
+            bad_json = true;
+            return Ok(Flow::Stop);
+        };
+        acts.push(dict([
+            ("id", Py::opt_str(text(row, 0)?.as_deref())),
+            ("act", Py::opt_str(text(row, 1)?.as_deref())),
+            ("at", number(row, 2)?),
+            ("actor", Py::opt_str(text(row, 3)?.as_deref())),
+            ("conversation", Py::opt_str(text(row, 4)?.as_deref())),
+            ("turn", Py::opt_str(text(row, 5)?.as_deref())),
+            ("execution", Py::opt_str(text(row, 6)?.as_deref())),
+            ("runtime", Py::opt_str(text(row, 7)?.as_deref())),
+            ("because", Py::opt_str(text(row, 8)?.as_deref())),
+            ("caused_by", Py::opt_str(text(row, 9)?.as_deref())),
+            ("about", about),
+            ("detail", detail),
+        ]));
+        Ok(Flow::Continue)
+    })?;
+    if bad_json {
+        return Err(crate::stored::python_says(
+            "an operational act this cannot read",
+        ));
+    }
+
+    let mut rec = Records::new(scope);
+    let mut topic_order = Vec::new();
+    if let Some(conversation) = args.conversation.as_deref() {
+        rec.scope
+            .query(TOPICS_IN, &[Param::Text(conversation)], &mut |row| {
+                if let (Some(link), Some(topic)) = (text(row, 0)?, text(row, 1)?) {
+                    topic_order.push((link, topic));
+                }
+                Ok(Flow::Continue)
+            })?;
+        let links: Vec<String> = topic_order.iter().map(|(link, _)| link.clone()).collect();
+        rec.stand(&links)?;
+        topic_order.retain(|(link, _)| rec.stands(link).is_ok_and(|s| s.superseded_by.is_empty()));
+    }
+    for act in &mut acts {
+        let id = act
+            .get("id")
+            .and_then(Py::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let mut produced = Vec::new();
+        for link in rec.from_by("produced", &id)? {
+            let mut product = describe(&mut rec, link.target())?;
+            if product == Py::None {
+                product = unreadable(link.target());
+            }
+            product.set("why", link.field("reason")?);
+            produced.push(product);
+        }
+        produced.sort_by(|a, b| {
+            let at = |v: &Py| v.get("at").map(crate::window::reads::as_f64).unwrap_or(0.0);
+            at(a).total_cmp(&at(b)).then_with(|| {
+                a.get("entry")
+                    .and_then(Py::as_str)
+                    .cmp(&b.get("entry").and_then(Py::as_str))
+            })
+        });
+        act.set("produced", Py::List(produced));
+        let Some(turn) = act.get("turn").and_then(Py::as_str).map(str::to_owned) else {
+            continue;
+        };
+        let home = rec.conversation_of(&turn)?;
+        act.set("turn_number", rec.turn_number(&turn)?);
+        let root = match home.as_deref() {
+            Some(home) => Py::str(crate::turn_parts::thread_root_of(rec.scope, &turn, home)?),
+            None => Py::None,
+        };
+        act.set("turn_root", root);
+        if args.conversation.is_some() {
+            let filings = rec.from_by("about-topic", &turn)?;
+            let mut topics = Vec::new();
+            for (_, topic) in &topic_order {
+                for filing in &filings {
+                    if filing.target() == topic
+                        && rec.stands(&filing.id)?.superseded_by.is_empty()
+                        && !topics.contains(topic)
+                    {
+                        topics.push(topic.clone());
+                    }
+                }
+            }
+            act.set(
+                "turn_topics",
+                Py::List(topics.into_iter().map(Py::Str).collect()),
+            );
+        }
+    }
+    Ok(dict([("operational", Py::List(acts))]))
 }

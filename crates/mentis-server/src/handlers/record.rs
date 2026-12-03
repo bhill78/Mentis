@@ -1,7 +1,8 @@
 //! The owner's durable record reads: thin HTTP adapters over `mentis-ops`.
 
 use mentis_ops::governance::record::{
-    Neighborhood, NeighborhoodArgs, Provenance, ProvenanceArgs, Who, WhoArgs,
+    Neighborhood, NeighborhoodArgs, Operational, OperationalArgs, Provenance, ProvenanceArgs, Who,
+    WhoArgs,
 };
 use mentis_ops::kinds::Definitions;
 
@@ -28,6 +29,11 @@ pub const WHO: Route = Route {
     name: "record-who",
     door: Door::Api,
     answer: who,
+};
+pub const OPERATIONAL: Route = Route {
+    name: "record-operational",
+    door: Door::Api,
+    answer: operational,
 };
 
 fn kinds(context: &Context, ask: &Ask) -> Reply {
@@ -72,7 +78,12 @@ fn neighborhood(context: &Context, ask: &Ask) -> Reply {
                 40
             }
         }
-        Some(value) => match value.strip_prefix('+').unwrap_or(value).trim().parse::<i128>() {
+        Some(value) => match value
+            .strip_prefix('+')
+            .unwrap_or(value)
+            .trim()
+            .parse::<i128>()
+        {
             Ok(value) => value,
             Err(_) => return Reply::NotOwned,
         },
@@ -105,6 +116,33 @@ fn who(context: &Context, ask: &Ask) -> Reply {
             participant: participant.to_owned(),
             window: context.window.clone(),
             working: super::working::held(context),
+        },
+        None,
+        false,
+    )
+}
+
+fn operational(context: &Context, ask: &Ask) -> Reply {
+    if ask.path != "/api/operational" {
+        return Reply::NotOwned;
+    }
+    let Some(query) = Query::parse(&ask.query) else {
+        return Reply::NotOwned;
+    };
+    let limit = match query.first("limit").unwrap_or("200").trim().parse::<i128>() {
+        Ok(value) => value,
+        Err(_) => return Reply::NotOwned,
+    };
+    run(
+        context,
+        &Operational,
+        OperationalArgs {
+            conversation: query.first("conversation").map(str::to_owned),
+            actor: query.first("actor").map(str::to_owned),
+            turn: query.first("turn").map(str::to_owned),
+            act: query.first("act").map(str::to_owned),
+            newest: query.first("newest") == Some("1"),
+            limit,
         },
         None,
         false,

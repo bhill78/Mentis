@@ -361,8 +361,34 @@ def wire(brain):
     api("governance-subjects", "/api/governance/subjects", "subjects", "", "x=1")
     _ladder_cases(st, api)
     _history_cases(st, api)
+    _operational_cases(st, api)
     api("suitability", "/api/suitability", "suitability", "", "x=1")
     print(json.dumps({"cases": cases}))
+
+
+def _operational_cases(st, api):
+    db = sqlite3.connect(f"file:{st.corpus.root}/corpus.db?mode=ro", uri=True)
+    conversations = [r[0] for r in db.execute(
+        "SELECT conversation FROM operational WHERE conversation IS NOT NULL "
+        "GROUP BY conversation ORDER BY count(*) DESC LIMIT 3")]
+    actors = [r[0] for r in db.execute(
+        "SELECT actor FROM operational WHERE actor IS NOT NULL GROUP BY actor "
+        "ORDER BY count(*) DESC LIMIT 3")]
+    turns = [r[0] for r in db.execute(
+        "SELECT turn FROM operational WHERE turn IS NOT NULL GROUP BY turn "
+        "ORDER BY count(*) DESC LIMIT 3")]
+    acts = [r[0] for r in db.execute(
+        "SELECT act FROM operational WHERE act IS NOT NULL GROUP BY act "
+        "ORDER BY count(*) DESC LIMIT 3")]
+    db.close()
+    queries = ["", "limit=0", "limit=1", "limit=-1", "newest=1", "limit=3&newest=1"]
+    queries += [f"conversation={urllib.parse.quote(v)}" for v in conversations]
+    queries += [f"actor={urllib.parse.quote(v)}" for v in actors]
+    queries += [f"turn={urllib.parse.quote(v)}" for v in turns]
+    queries += [f"act={urllib.parse.quote(v)}" for v in acts]
+    if conversations and acts:
+        queries.append(f"conversation={urllib.parse.quote(conversations[0])}&act={urllib.parse.quote(acts[0])}")
+    api("record-operational", "/api/operational", "operational", *queries)
 
 
 def _ladder_cases(st, api):

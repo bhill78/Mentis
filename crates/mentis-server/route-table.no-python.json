@@ -97,6 +97,7 @@
     {"id": "record-provenance", "method": "GET", "path": "/api/provenance", "owner": "rust"},
     {"id": "record-neighborhood", "method": "GET", "path": "/api/neighborhood", "owner": "rust"},
     {"id": "record-who", "method": "GET", "path": "/api/who/{}", "owner": "rust"},
+    {"id": "record-operational", "method": "GET", "path": "/api/operational", "owner": "rust"},
     {"id": "brain-identity", "method": "GET", "path": "/api/brain", "owner": "rust"},
     {"id": "record-only-post", "method": "POST", "path": "/fluid/api/posts", "owner": "rust", "python_handler": false},
     {"id": "fluid-post-command", "method": "POST", "path": "/fluid/api/posts/{}/{}", "owner": "rust", "python_handler": false},
