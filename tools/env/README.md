@@ -200,6 +200,17 @@ processes actually run from, and names the release whose components match **by c
 reads a checkout's HEAD. It also shows the candidate under test, its four gates (review, tests, browser,
 owner), whether its checks have passed, and what each environment can roll back to.
 
+## Development and integration resource placement
+
+Keep integration gates, whole test suites and other heavy regression work off the machine serving
+DAY-TO-DAY. Run them in the devbox heavy slots, or in an explicitly stated quiet R11 window when a
+Windows-only gate requires R11. R11 release builds and focused Windows checks go through
+`builders/win-heavy.ps1`: it gives the child BelowNormal CPU priority and refuses to start below its
+stated available-memory floor. Laptop cargo jobs go through `builders/laptop-heavy.sh`; it transports
+only objects newer than that laptop checkout's known commit and constrains Git's pack memory. Neither
+wrapper turns a development check into a release gate; the exact release head still receives the gates
+described above.
+
 ## A release
 
 One folder under `C:\Work\Mentis-env\releases\<id>\`, never changed after it is built:

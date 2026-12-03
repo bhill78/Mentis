@@ -166,9 +166,11 @@ def test_promotion_uses_the_non_path_settings_test_accepted(tmp_path, monkeypatc
 
     accepted = cfg.acceptance(rid)["served_in"][-1]["non_path_launch_settings"]
     assert accepted == {
+        "$agents": False,
         "MENTIS_CAPABILITY_HOST": r"C:\shared\python.exe -m mentis.capability_host",
         "MENTIS_DISPATCH": "rust",
         "MENTIS_RUST_WRITES": "posting,respond",
+        "MENTIS_SOURCE_CACHE": "<environment-local>",
         "MENTIS_WRITE_DOOR": "rust",
     }
     assert me.promotion_blockers(cfg, rid) == []
@@ -183,6 +185,41 @@ def test_promotion_uses_the_non_path_settings_test_accepted(tmp_path, monkeypatc
     blockers = me.promotion_blockers(cfg, rid)
     assert any("test's non-path launch settings changed since it accepted" in b and
                "deploy it there again" in b for b in blockers)
+
+
+def test_path_shaped_commands_are_compared_and_local_paths_must_be_present(tmp_path, monkeypatch):
+    root = tmp_path / "env"
+    doc = _doc(root)
+    for name in ("prod", "test"):
+        doc["environments"][name]["env"] = {
+            "MENTIS_CAPABILITY_HOST": r"C:\tools\capability-host.exe",
+            "MENTIS_PROTECTED_PATHS": str(root / name / "brain"),
+        }
+    cfg = _cfg(tmp_path, monkeypatch, serving_test="r1", doc=doc)
+    rid = _release(cfg)
+    _served_in_test(cfg, rid)
+    _record(cfg, rid, review="pass", tests="pass", browser="pass", owner="pass")
+
+    accepted = cfg.acceptance(rid)["served_in"][-1]["non_path_launch_settings"]
+    assert accepted["MENTIS_CAPABILITY_HOST"] == r"C:\tools\capability-host.exe"
+    assert accepted["MENTIS_PROTECTED_PATHS"] == "<environment-local>"
+
+    cfg.envs["prod"]["env"]["MENTIS_CAPABILITY_HOST"] = r"C:\other\capability-host.exe"
+    assert any("MENTIS_CAPABILITY_HOST" in b for b in me.promotion_blockers(cfg, rid))
+    cfg.envs["prod"]["env"]["MENTIS_CAPABILITY_HOST"] = r"C:\tools\capability-host.exe"
+    del cfg.envs["prod"]["env"]["MENTIS_PROTECTED_PATHS"]
+    assert any("MENTIS_PROTECTED_PATHS" in b for b in me.promotion_blockers(cfg, rid))
+
+
+def test_agents_mode_is_part_of_the_accepted_launch_contract(tmp_path, monkeypatch):
+    cfg = _cfg(tmp_path, monkeypatch, serving_test="r1")
+    rid = _release(cfg)
+    _served_in_test(cfg, rid)
+    _record(cfg, rid, review="pass", tests="pass", browser="pass", owner="pass")
+
+    cfg.envs["prod"]["agents"] = True
+    assert any("$agents: accepted False, configured True" in b
+               for b in me.promotion_blockers(cfg, rid))
 
 
 def test_old_test_verification_without_launch_settings_must_be_repeated(tmp_path, monkeypatch):
@@ -505,6 +542,54 @@ def test_ports_are_integers_and_stateful_paths_are_not_shared(tmp_path, monkeypa
             _cfg(tmp_path, monkeypatch, doc=doc)
     doc = _doc(root)
     doc["environments"]["test"]["env"] = {"MENTIS_SOURCE_CACHE": str(root / "prod" / "ws" / "cache")}
+    with pytest.raises(me.Refused, match="inside one another"):
+        _cfg(tmp_path, monkeypatch, doc=doc)
+
+
+@pytest.mark.parametrize("var", ["LOCALAPPDATA", "USERPROFILE", "MENTIS_STATE_ROOT", "MENTIS_TAIL_DIR",
+                                 "MENTIS_CONTEXT_CACHE", "MENTIS_RUN_DIR", "MENTIS_STANDIN_DIR",
+                                 "MARS_BACKENDS_FILE", "SOME_FUTURE_SETTING"])
+def test_a_path_under_any_setting_name_is_kept_apart(tmp_path, monkeypatch, var):
+    """Isolation does not depend on knowing a variable: an unlisted name fails safe."""
+    root = tmp_path / "env"
+    doc = _doc(root)
+    doc["environments"]["test"]["env"] = {var: str(root / "prod" / "ws" / "x")}
+    with pytest.raises(me.Refused, match="inside one another"):
+        _cfg(tmp_path, monkeypatch, doc=doc)
+    doc = _doc(root)
+    for name in ("prod", "test"):
+        doc["environments"][name]["env"] = {var: str(root / "shared" / "x")}
+    with pytest.raises(me.Refused, match="share"):
+        _cfg(tmp_path, monkeypatch, doc=doc)
+    doc = _doc(root)
+    local = tmp_path / "local"
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    doc["environments"]["test"]["env"] = {var: str(local / "Mentis" / "x")}
+    with pytest.raises(me.Refused, match="production whatever this file calls it"):
+        _cfg(tmp_path, monkeypatch, doc=doc)
+
+
+def test_only_the_same_program_setting_may_name_the_same_path(tmp_path, monkeypatch):
+    root = tmp_path / "env"
+    exe = str(root / "shared" / "capability-host.exe")
+    doc = _doc(root)
+    for name in ("prod", "test"):
+        doc["environments"][name]["env"] = {"MENTIS_CAPABILITY_HOST": exe}
+    _cfg(tmp_path, monkeypatch, doc=doc)
+    # the program one environment runs is not a place the other may keep state in
+    for env in ({"SOME_FUTURE_SETTING": exe}, {"MENTIS_CAPABILITY_HOST": exe, "MENTIS_TAIL_DIR": exe}):
+        doc = _doc(root)
+        doc["environments"]["prod"]["env"] = {"MENTIS_CAPABILITY_HOST": exe}
+        doc["environments"]["test"]["env"] = env
+        with pytest.raises(me.Refused, match="share"):
+            _cfg(tmp_path, monkeypatch, doc=doc)
+        doc = _doc(root)
+        doc["environments"]["prod"]["env"] = env
+        doc["environments"]["test"]["env"] = {"MENTIS_CAPABILITY_HOST": exe}
+        with pytest.raises(me.Refused, match="share"):
+            _cfg(tmp_path, monkeypatch, doc=doc)
+    doc = _doc(root)
+    doc["environments"]["test"]["env"] = {"MENTIS_CAPABILITY_HOST": str(root / "prod" / "ws" / "host.exe")}
     with pytest.raises(me.Refused, match="inside one another"):
         _cfg(tmp_path, monkeypatch, doc=doc)
 
