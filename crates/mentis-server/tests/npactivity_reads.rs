@@ -305,7 +305,7 @@ async fn needs_you_decisions_python_free_fresh_brain_e2e() {
             host: "127.0.0.1".into(),
             port: 0,
             upstream: "127.0.0.1:9".parse().unwrap(),
-            dist,
+            dist: dist.clone(),
             route_table: Some(repo_root().join("crates/mentis-server/route-table.no-python.json")),
             secret: "npactivity-e2e".into(),
             drain_limit: Duration::from_secs(2),
@@ -361,6 +361,34 @@ async fn needs_you_decisions_python_free_fresh_brain_e2e() {
         body["error"],
         "a worker grant authorises /api/worker and nothing else"
     );
+
+    // Manual worker sessions are deliberately unavailable on an exposed server.  The refusal
+    // checks above therefore use the exposed front, then the actual local owner workflow uses
+    // the same fresh Brain through the trusted-local front Quiet runs against.
+    serving.abort();
+    let _ = serving.await;
+    let reader = front::brain::open::<front::brain::Opener>(&root).unwrap();
+    let running = front::start_with(
+        Config {
+            brain: root.clone(),
+            workspace: dir.clone(),
+            host: "127.0.0.1".into(),
+            port: 0,
+            upstream: "127.0.0.1:9".parse().unwrap(),
+            dist,
+            route_table: Some(repo_root().join("crates/mentis-server/route-table.no-python.json")),
+            secret: "npactivity-e2e-local".into(),
+            drain_limit: Duration::from_secs(2),
+            mars: Vec::new(),
+            lanes: None,
+            public_origin: None,
+        },
+        reader,
+    )
+    .await
+    .unwrap();
+    let addr = running.address;
+    let serving = tokio::spawn(running.serve());
 
     // 2. Real Python-free flow: owner posts, agent opens session and requests a decision,
     //    owner reads `/fluid/api/needs-you/decisions`, answers using its `brain` binding,
@@ -946,7 +974,7 @@ async fn run_feed_python_free_fresh_brain_e2e() {
     )
     .await;
     assert_eq!(status, 200, "add participant: {added}");
-    let helper = added["participant"]["id"].as_str().unwrap();
+    let helper = added["participant"].as_str().unwrap();
 
     let (status, asked) = http_send(
         addr,

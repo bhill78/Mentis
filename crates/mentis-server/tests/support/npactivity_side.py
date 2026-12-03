@@ -78,7 +78,9 @@ class _Agents:
 def _state(root: str, live: dict | None = None):
     corpus = open_corpus(root, access="read")
     cv = Conversations(corpus)
-    return types.SimpleNamespace(corpus=corpus, cv=cv, agents=_Agents(live), path=root)
+    return types.SimpleNamespace(
+        brain=None, corpus=corpus, cv=cv, agents=_Agents(live), path=root
+    )
 
 
 def api_get(root: str, target: str, live_json: str | None = None) -> dict:
