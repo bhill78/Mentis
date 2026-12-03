@@ -17,6 +17,8 @@ fn git_dirs(root: &Path) -> Option<(PathBuf, PathBuf)> {
 fn commit(root: &Path) -> Option<String> {
     let (own, common) = git_dirs(root)?;
     let head = std::fs::read_to_string(own.join("HEAD")).ok()?;
+    // A detached checkout moves by rewriting HEAD itself; without this the embedded id goes stale.
+    println!("cargo:rerun-if-changed={}", own.join("HEAD").display());
     let Some(reference) = head.trim().strip_prefix("ref: ") else {
         return Some(head.trim().to_owned());
     };
