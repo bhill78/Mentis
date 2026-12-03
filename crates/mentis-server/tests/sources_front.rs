@@ -337,3 +337,210 @@ async fn a_brain_made_without_python_reads_a_folder_it_acquired() {
 
     serving.abort();
 }
+
+/// A Brain made without Python, served by the Python-free table with the owner signed in:
+/// (address, owner, working folder, the serving task).
+async fn owner_front(
+    name: &str,
+) -> (std::net::SocketAddr, String, PathBuf, tokio::task::JoinHandle<()>) {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let root = dir.join("brain");
+    mentis_record::Brain::create(&root).unwrap();
+    let (owner, _welcome) = mentis_install::initialize_new_brain(&root).unwrap();
+    let dist = dir.join("dist");
+    std::fs::create_dir_all(&dist).unwrap();
+    std::fs::write(dist.join("index.html"), "<index>").unwrap();
+    let digest: String = Sha256::digest(TOKEN.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    std::fs::write(
+        dir.join("brain.owner-auth.json"),
+        json!({"format": 1, "install": "newbrain", "passphrase": {},
+               "sessions": [{"sha256": digest, "expires": 4_000_000_000_u64, "kind": "bearer"}]})
+        .to_string(),
+    )
+    .unwrap();
+    let reader = front::brain::open::<front::brain::Opener>(&root).unwrap();
+    let running = front::start_with(
+        Config {
+            brain: root.clone(),
+            workspace: dir.clone(),
+            host: "127.0.0.1".into(),
+            port: 0,
+            upstream: "127.0.0.1:9".parse().unwrap(),
+            dist,
+            route_table: Some(repo_root().join("crates/mentis-server/route-table.no-python.json")),
+            secret: name.into(),
+            drain_limit: Duration::from_secs(2),
+            mars: vec!["no-mars-here".into()],
+            lanes: None,
+            public_origin: None,
+        },
+        reader,
+    )
+    .await
+    .unwrap();
+    let address = running.address;
+    let serving = tokio::spawn(async move {
+        let _ = running.serve().await;
+    });
+    (address, owner, dir, serving)
+}
+
+/// The owner declares a source before there is anything to read (as Quiet's Magnet panel does),
+/// widens its scope, binds it to a folder on this machine, previews and sweeps it, then unbinds
+/// it: every step through the routes Quiet calls, with no Python behind the front.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_source_declared_first_is_revised_bound_and_acquired_without_python() {
+    let (address, owner, dir, serving) = owner_front("sources-declared").await;
+    let folder = dir.join("field-notes");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("walk.md"), "Saw herons.\n").unwrap();
+    std::fs::write(folder.join("tally.txt"), "herons 3\n").unwrap();
+    std::fs::write(folder.join("photo.raw"), [0u8, 1, 2]).unwrap();
+
+    let (status, declared) = send(
+        address,
+        "POST",
+        "/api/sources/declare",
+        Some(&json!({"name": " Field notes ", "include": ["*.md"], "by": owner})),
+        true,
+    )
+    .await;
+    assert_eq!(status, 200, "{declared}");
+    assert_eq!(declared["name"], "Field notes", "{declared}");
+    assert_eq!(declared["connector"], "filesystem");
+    assert_eq!(declared["declared_by"], owner.as_str());
+    let col = declared["collection"].as_str().unwrap().to_owned();
+    let row = get(address, &format!("/api/sources/{col}")).await;
+    assert_eq!(row["state"], "not bound on this machine", "{row}");
+    assert_eq!(row["declaration"], declared["declaration"]);
+    assert_eq!(row["declared_scope"]["include"], json!(["*.md"]));
+
+    // Attribution is the record's: nobody named is refused in Python's words.
+    let (_, nobody) = send(
+        address,
+        "POST",
+        "/api/sources/declare",
+        Some(&json!({"name": "Field notes"})),
+        true,
+    )
+    .await;
+    assert_eq!(nobody["field"], "by", "{nobody}");
+
+    // The scope widened to the text files, recorded without a sweep.
+    let (status, revised) = send(
+        address,
+        "POST",
+        "/api/sources/revise-scope",
+        Some(&json!({"collection": col, "include": ["*.md", "*.txt"], "exclude": [],
+                     "because": "the tallies too", "by": owner})),
+        true,
+    )
+    .await;
+    assert_eq!(status, 200, "{revised}");
+    assert_eq!(revised["scope"]["include"], json!(["*.md", "*.txt"]), "{revised}");
+    assert_eq!(revised["scope"]["revision"], revised["revision"]);
+    let (_, again) = send(
+        address,
+        "POST",
+        "/api/sources/revise-scope",
+        Some(&json!({"collection": col, "include": ["*.md", "*.txt"], "exclude": [],
+                     "by": owner})),
+        true,
+    )
+    .await;
+    assert_eq!(
+        again["error"], "that is already this collection's scope; nothing was recorded",
+        "{again}"
+    );
+    let row = get(address, &format!("/api/sources/{col}")).await;
+    assert_eq!(row["revisions"].as_array().map(Vec::len), Some(1), "{row}");
+    assert_eq!(row["scope"]["revised_by"], owner.as_str());
+
+    // Bound to the folder on this machine; an address is refused for a folder.
+    let (_, address_refused) = send(
+        address,
+        "POST",
+        "/api/sources/bind",
+        Some(&json!({"collection": col, "remote": "https://example.org/r.git"})),
+        true,
+    )
+    .await;
+    assert_eq!(
+        address_refused["error"],
+        "the Folder on this machine connector takes a folder on this machine, not an address"
+    );
+    let (status, bound) = send(
+        address,
+        "POST",
+        "/api/sources/bind",
+        Some(&json!({"collection": col, "root": folder})),
+        true,
+    )
+    .await;
+    assert_eq!(status, 200, "{bound}");
+    let row = get(address, &format!("/api/sources/{col}")).await;
+    assert_eq!(row["state"], "declared \u{b7} nothing acquired yet", "{row}");
+
+    // Previewed and swept under the revised scope.
+    let (status, started) = send(
+        address,
+        "POST",
+        "/api/sources/plan",
+        Some(&json!({"collection": col})),
+        true,
+    )
+    .await;
+    assert_eq!(status, 200, "{started}");
+    let planned = run_to_end(address, &col, started).await;
+    assert_eq!(planned["state"], "done", "{planned}");
+    let confirm = &planned["result"]["confirm"];
+    let (status, started) = send(
+        address,
+        "POST",
+        "/api/sources/sweep",
+        Some(&json!({"collection": col, "plan": confirm["plan"], "by": owner,
+                     "acknowledge_binding_change": confirm["acknowledge_binding_change"]})),
+        true,
+    )
+    .await;
+    assert_eq!(status, 200, "{started}");
+    let swept = run_to_end(address, &col, started).await;
+    assert_eq!(swept["state"], "done", "{swept}");
+    let row = get(address, &format!("/api/sources/{col}")).await;
+    assert_eq!(row["state"], "acquired \u{b7} not refreshing", "{row}");
+    assert_eq!(row["counts"]["present"], 2, "the .md and the .txt, not the .raw: {row}");
+    assert_eq!(row["run"]["kind"], "sweep", "{row}");
+
+    // Unbound: the record keeps what was acquired.
+    let (status, _) = send(
+        address,
+        "POST",
+        "/api/sources/unbind",
+        Some(&json!({"collection": col})),
+        true,
+    )
+    .await;
+    assert_eq!(status, 200);
+    let row = get(address, &format!("/api/sources/{col}")).await;
+    assert_eq!(row["state"], "not bound on this machine", "{row}");
+    assert_eq!(row["counts"]["present"], 2, "{row}");
+    let (_, undeclared) = send(
+        address,
+        "POST",
+        "/api/sources/unbind",
+        Some(&json!({"collection": "col-000000000000"})),
+        true,
+    )
+    .await;
+    assert_eq!(
+        undeclared["error"],
+        "'col-000000000000' is not a collection declared in this corpus"
+    );
+
+    serving.abort();
+}
