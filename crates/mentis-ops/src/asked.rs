@@ -176,13 +176,19 @@ pub(crate) fn generation(scope: &mut dyn ReadScope, lineage: &[Act]) -> Result<u
     Ok(found)
 }
 
-/// One entry's body, by its id. `None` where there is no such entry.
-pub const ENTRY_BODY: &str = "SELECT body FROM entry WHERE id = ?1 ORDER BY seq LIMIT 1";
+/// One entry's Kind and body, by its id. `None` where there is no such entry.
+pub const ENTRY_BODY: &str =
+    "SELECT def_name, body FROM entry WHERE id = ?1 ORDER BY seq LIMIT 1";
 
-fn entry_body(scope: &mut dyn ReadScope, id: &str) -> Result<Option<String>, OpError> {
+fn entry_body(
+    scope: &mut dyn ReadScope,
+    id: &str,
+) -> Result<Option<(Option<String>, String)>, OpError> {
     let mut out = None;
     scope.query(ENTRY_BODY, &[Param::Text(id)], &mut |row| {
-        out = crate::acts::text(row, 0)?;
+        if let Some(body) = crate::acts::text(row, 1)? {
+            out = Some((crate::acts::text(row, 0)?, body));
+        }
         Ok(Flow::Stop)
     })?;
     Ok(out)
@@ -191,13 +197,14 @@ fn entry_body(scope: &mut dyn ReadScope, id: &str) -> Result<Option<String>, OpE
 /// An entry's body as Python's readers are handed it. An erased body is handed in a shape of its
 /// Kind's, which is Python's to give.
 pub(crate) fn body_of(scope: &mut dyn ReadScope, id: &str) -> Result<Option<Py>, OpError> {
-    let Some(raw) = entry_body(scope, id)? else {
+    let Some((kind, raw)) = entry_body(scope, id)? else {
         return Ok(None);
     };
-    if raw.starts_with("{\"erased\":\"") {
-        return Err(python_says("an erased body"));
-    }
-    Ok(Some(loaded(&raw)?))
+    Ok(Some(crate::erased_shape(
+        kind.as_deref(),
+        &raw,
+        loaded(&raw)?,
+    )))
 }
 
 /// The Persona a run wore, its name, and where the request said it came from.

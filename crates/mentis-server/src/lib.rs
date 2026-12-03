@@ -19,6 +19,7 @@ pub mod front;
 pub mod git_read;
 pub mod handlers;
 mod inspect;
+pub use inspect::STATEMENTS as INSPECT_STATEMENTS;
 mod inputs;
 pub mod operation_void;
 mod ladder_writes;
@@ -198,8 +199,13 @@ pub const HANDLERS: &[&str] = &[
     "turns",
     "thread-view",
     "decisions",
+    "needs-you-decisions",
+    "needs-you-about",
     "working",
     "activity",
+    "run-feed",
+    "fluid-runs",
+    "home-activity",
     "capacity",
     "server",
     "presentation",
@@ -209,6 +215,7 @@ pub const HANDLERS: &[&str] = &[
     "owed",
     "work",
     "work-detail",
+    "fluid-work",
     "source-plan",
     "source-sweep",
     "source-revise-sweep",

@@ -18,7 +18,7 @@ use mentis_record::{Flow, Id, Param, ReadScope};
 
 use crate::acts::{Act, text};
 use crate::conversation_live::expectation_state_py;
-use crate::expectation_states::{ExpectationState, ExpectationStates, ExpectationStatesArgs};
+use crate::expectation_states::{self, ExpectationState, ExpectationStates, ExpectationStatesArgs};
 use crate::lists::{flow_text, loaded, not_owned, refused};
 use crate::overlay::{Overlay, execution_refs};
 use crate::pyjson::{Py, dict};
@@ -53,6 +53,30 @@ const FORM_POSTS: &str = "SELECT f.id,f.turn,(SELECT a.turn FROM operational a W
  a.caused_by=f.id AND a.act='decision-form-attached' AND a.turn IS NOT NULL AND a.turn<>'' ORDER BY a.seq LIMIT 1) \
  FROM operational f WHERE f.id IN (SELECT value FROM json_each(?1))";
 const RAW_BODIES: &str = "SELECT id,body FROM entry WHERE id IN (SELECT value FROM json_each(?1))";
+
+/// `expectation_state(q["id"])`'s `("presentation", "presentation_status", "unheld")` fields for
+/// `GET /fluid/api/needs-you/about` (`question_references`), reusing `expectation_states::states`.
+pub fn presentation_fields_of(
+    scope: &mut dyn ReadScope,
+    ids: &[String],
+) -> Result<HashMap<String, Py>, OpError> {
+    if ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let states = expectation_states::states(scope, ids)?;
+    let mut out = HashMap::with_capacity(states.len());
+    for state in states {
+        let Some(fields) = &state.presentation_fields else {
+            continue;
+        };
+        let encoded = serde_json::to_string(fields)
+            .map_err(|_| not_owned("presentation fields failed to serialize"))?;
+        let py = crate::pyjson::loads(&encoded)
+            .ok_or_else(|| not_owned("presentation fields failed to decode"))?;
+        out.insert(state.expectation, py);
+    }
+    Ok(out)
+}
 
 #[derive(Clone, Debug)]
 pub enum NeedsYouMode {
@@ -961,6 +985,10 @@ impl ReadOp for NeedsYou {
     const BUDGET: Budget = Budget {
         statements: 32 + ExpectationStates::BUDGET.statements * 2 + mentis_rules::STATEMENTS * 5,
     };
+    // Permanent deletion leaves request skeletons in the indexed work set. All content fields
+    // below are decoded from the erased empty object, so the listing matches Python without
+    // returning the marker or re-materialising removed values.
+    const READS_ERASED: bool = true;
     fn read(
         &self,
         scope: &mut dyn ReadScope,
