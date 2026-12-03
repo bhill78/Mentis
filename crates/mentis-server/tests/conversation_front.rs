@@ -72,24 +72,14 @@ async fn declared(
     ctype: Option<&str>,
     body: &str,
 ) -> (u16, Value) {
-    let ctype = ctype.map_or(String::new(), |c| {
-        format!(
-            "Content-Type: {c}
-"
-        )
-    });
+    let ctype = ctype.map_or(String::new(), |c| format!("Content-Type: {c}\r\n"));
     let mut stream = TcpStream::connect(address).await.unwrap();
     stream
         .write_all(
             format!(
-                "POST {path} HTTP/1.1
-Host: {address}
-X-Mentis-Client: 1
-                 Authorization: Bearer {TOKEN}
-{ctype}Content-Length: {}
-                 Connection: close
-
-{body}",
+                "POST {path} HTTP/1.1\r\nHost: {address}\r\nX-Mentis-Client: 1\r\n\
+                 Authorization: Bearer {TOKEN}\r\n{ctype}Content-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
                 body.len()
             )
             .as_bytes(),
@@ -99,13 +89,7 @@ X-Mentis-Client: 1
     let mut response = Vec::new();
     stream.read_to_end(&mut response).await.unwrap();
     let text = String::from_utf8(response).unwrap();
-    let (head, answer) = text
-        .split_once(
-            "
-
-",
-        )
-        .unwrap();
+    let (head, answer) = text.split_once("\r\n\r\n").unwrap();
     (
         head.split_whitespace().nth(1).unwrap().parse().unwrap(),
         serde_json::from_str(answer).unwrap_or(Value::Null),
