@@ -1,9 +1,11 @@
 """Python oracle side for `tests/npactivity_reads.rs`.
 
 Commands:
-    seed-decisions <brain>           seed posts, decision forms, erased post; print ids JSON
-    add-restore <brain>              record a `brain-restored` act to test Brain binding fingerprint
-    fluid-get <brain> <target>       run `mentis.fluid.handle_get` on `<path>?<query>`; print {status, body}
+    seed-decisions <brain>              seed posts, decision forms, erased post; print ids JSON
+    add-restore <brain>                 record a `brain-restored` act to test Brain binding fingerprint
+    fluid-get <brain> <target>          run `mentis.fluid.handle_get` on `<path>?<query>`; print {status, body}
+    seed-runs <brain>                   seed ended/failed/recovered/open/erased runs; print ids JSON
+    api-get <brain> <target> [live_json] run `mentis.web._routes` on `<path>?<query>`; print {status, body}
 """
 
 from __future__ import annotations
@@ -16,18 +18,45 @@ import urllib.parse
 from mentis.api import open_corpus
 from mentis.conversation import Conversations, text
 from mentis.conversation import erasure as _erasure
+from mentis.core.run_feed import RunFeed
 from mentis.fluid import handle_get
 from mentis.spine.backup import RESTORED_ACT
+from mentis import web as _web
 
 
 class _Agents:
-    """Minimal read-only agents stub with no live runs held."""
+    """Minimal read-only agents stub, optionally holding seeded live run feeds."""
+
+    def __init__(self, live: dict | None = None):
+        self._live = live or {}
 
     def agents_runs(self):
         return {}
 
     def agents_run_feed(self, run, after=0):
-        return None
+        spec = self._live.get(run)
+        if spec is None:
+            return None
+        feed = RunFeed()
+        for ev in spec.get("events") or ():
+            feed.add(ev["kind"], ev.get("data"), float(ev["at"]))
+        events, seq, activity, activity_at = feed.read(after)
+        waiting = list(spec.get("permissions") or ())
+        return {
+            "run": run,
+            "held_here": True,
+            "running": bool(spec.get("running", False)),
+            "performing_since": spec.get("performing_since"),
+            "ended_at": spec.get("ended_at"),
+            "activity": activity,
+            "activity_at": activity_at,
+            "stop": spec.get("stop"),
+            "outcome": spec.get("outcome"),
+            "permission": waiting[0] if waiting else None,
+            "permissions": waiting,
+            "events": events,
+            "next": seq,
+        }
 
     def live_now(self):
         return []
@@ -39,10 +68,22 @@ class _Agents:
         return []
 
 
-def _state(root: str):
+def _state(root: str, live: dict | None = None):
     corpus = open_corpus(root, access="read")
     cv = Conversations(corpus)
-    return types.SimpleNamespace(corpus=corpus, cv=cv, agents=_Agents(), path=root)
+    return types.SimpleNamespace(corpus=corpus, cv=cv, agents=_Agents(live), path=root)
+
+
+def api_get(root: str, target: str, live_json: str | None = None) -> dict:
+    live = json.loads(live_json) if live_json else None
+    st = _state(root, live)
+    parsed = urllib.parse.urlsplit(target)
+    query = urllib.parse.parse_qs(parsed.query)
+    try:
+        out = _web._routes(st, parsed.path, query, None, "GET")
+        return {"status": 200, "body": json.dumps(out, default=str)}
+    except _web._BadRequest as exc:
+        return {"status": 400, "body": json.dumps({"error": str(exc), "kind": "_BadRequest"})}
 
 
 def fluid_get(root: str, target: str) -> dict:
@@ -215,6 +256,152 @@ def add_restore(root: str) -> dict:
     return {"restore_act": act}
 
 
+def seed_runs(root: str) -> dict:
+    corpus = open_corpus(root)
+    cv = Conversations(corpus)
+    owner = cv.create_participant("@brian", about="the owner")
+    coach = cv.create_participant("@Coach")
+    c1 = cv.open_conversation("Work", attributed_to=owner)
+    for p in (owner, coach):
+        cv.join(p, c1, attributed_to=owner)
+
+    p1 = cv.say(c1, owner, [text("@Coach check the build")])
+    req1 = cv.expect(p1, of=coach, kind="result", by=owner)
+
+    # 1. Ended run with rich recorded facts.
+    run_ended = cv.record_act(
+        actor=coach,
+        act="execution-started",
+        conversation=c1,
+        turn=p1,
+        execution="inst-ended",
+        runtime="claude",
+        caused_by=req1,
+        detail={"requested_model": "claude-sonnet-5-5"},
+    )
+    reply1 = cv.say(c1, coach, [text("Build is green.")], replies_to=p1)
+    cv.record_act(
+        actor=coach,
+        act="result-returned",
+        conversation=c1,
+        turn=reply1,
+        execution="inst-ended",
+        runtime="claude",
+        caused_by=run_ended,
+        because="done cleanly",
+        detail={
+            "tool_calls": [{"id": "t1", "title": "Read Cargo.toml", "status": "completed"}],
+            "tokens": {"input": 100, "output": 40},
+            "cost": {"amount": 0.01, "currency": "USD"},
+            "context_used": 140,
+            "context_size": 200000,
+            "collected_text": "Build is green.",
+            "collected_text_chars": 15,
+            "reply_turn": reply1,
+            "request": req1,
+            "request_turn": p1,
+            "terminal": "end_turn",
+            "exit_code": 0,
+            "timed_out": False,
+        },
+    )
+
+    # 2. Failed/stopped run.
+    run_failed = cv.record_act(
+        actor=coach,
+        act="execution-started",
+        conversation=c1,
+        turn=p1,
+        execution="inst-failed",
+        runtime="codex",
+        caused_by=req1,
+    )
+    cv.record_act(
+        actor=coach,
+        act="delivery-failed",
+        conversation=c1,
+        turn=p1,
+        execution="inst-failed",
+        runtime="codex",
+        caused_by=run_failed,
+        because="session ended with terminal 'cancelled'",
+        detail={"terminal": "cancelled", "error": "cancelled by owner", "error_kind": "cancelled"},
+    )
+
+    # 3. Recovered run.
+    run_recovered = cv.record_act(
+        actor=coach,
+        act="execution-started",
+        conversation=c1,
+        turn=p1,
+        execution="inst-rec",
+        runtime="claude",
+        caused_by=req1,
+    )
+    cv.record_act(
+        actor=coach,
+        act="result-recovered",
+        conversation=c1,
+        turn=p1,
+        execution="inst-rec",
+        runtime="claude",
+        caused_by=run_recovered,
+        because="recovered after restart",
+        detail={"response_owner": "respond", "terminal": "end_turn"},
+    )
+
+    # 4. Open run (no recorded end).
+    run_open = cv.record_act(
+        actor=coach,
+        act="execution-started",
+        conversation=c1,
+        turn=p1,
+        execution="inst-open",
+        runtime="claude",
+        caused_by=req1,
+    )
+
+    # 5. Erased run in a permanently deleted Conversation.
+    c_erased = cv.open_conversation("Deleted Run Conv", attributed_to=owner)
+    cv.join(owner, c_erased, attributed_to=owner)
+    cv.join(coach, c_erased, attributed_to=owner)
+    p_erased = cv.say(c_erased, owner, [text("SECRET-RUN-ASK")])
+    req_erased = cv.expect(p_erased, of=coach, kind="result", by=owner)
+    run_erased = cv.record_act(
+        actor=coach,
+        act="execution-started",
+        conversation=c_erased,
+        turn=p_erased,
+        execution="inst-erased",
+        runtime="claude",
+        caused_by=req_erased,
+    )
+    cv.record_act(
+        actor=coach,
+        act="result-returned",
+        conversation=c_erased,
+        turn=p_erased,
+        execution="inst-erased",
+        runtime="claude",
+        caused_by=run_erased,
+        because="SECRET-RUN-END-BECAUSE",
+        detail={"collected_text": "SECRET-RUN-COLLECTED", "terminal": "end_turn"},
+    )
+    cv.trash_conversation(c_erased, actor=owner, because="trash it")
+    _erasure.delete(cv, c_erased, actor=owner, because="erase secret run")
+
+    return {
+        "owner": owner,
+        "coach": coach,
+        "c1": c1,
+        "run_ended": run_ended,
+        "run_failed": run_failed,
+        "run_recovered": run_recovered,
+        "run_open": run_open,
+        "run_erased": run_erased,
+    }
+
+
 def main() -> None:
     cmd = sys.argv[1]
     if cmd == "seed-decisions":
@@ -223,6 +410,10 @@ def main() -> None:
         out = add_restore(sys.argv[2])
     elif cmd == "fluid-get":
         out = fluid_get(sys.argv[2], sys.argv[3])
+    elif cmd == "seed-runs":
+        out = seed_runs(sys.argv[2])
+    elif cmd == "api-get":
+        out = api_get(sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else None)
     else:
         raise SystemExit(f"unknown command: {cmd}")
     sys.stdout.write(json.dumps(out))

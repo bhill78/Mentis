@@ -1810,6 +1810,10 @@ struct Ask {
     method: String,
     /// MARS's own id, where the relay gave the client another (a remote node's request).
     original: Option<Value>,
+    /// For `session/request_permission`: the tool call's title and native worker parent, for
+    /// `RunFeed`'s permission entry when answered.
+    title: Option<String>,
+    parent: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -2282,7 +2286,33 @@ impl Link {
                     if ask.method == "session/request_permission"
                         && let Some(session) = &ask.session
                     {
-                        self.runs.permission_answered_on(&self.node, session);
+                        let outcome_obj = message
+                            .get("result")
+                            .and_then(|r| r.get("outcome"));
+                        let outcome = outcome_obj
+                            .and_then(|o| o.get("outcome"))
+                            .and_then(Value::as_str);
+                        let option = outcome_obj
+                            .and_then(|o| o.get("optionId").or_else(|| o.get("option_id")))
+                            .and_then(Value::as_str);
+                        let answered_by = if matches!(
+                            state.clients.get(&ask.client),
+                            Some(ClientSender::Native { .. })
+                        ) {
+                            Some("mentis")
+                        } else {
+                            None
+                        };
+                        self.runs.permission_answered_detail_on(
+                            &self.node,
+                            session,
+                            ask.title.as_deref(),
+                            ask.parent.as_deref(),
+                            outcome,
+                            answered_by,
+                            option,
+                            now(),
+                        );
                     }
                     if let Some(original) = ask.original {
                         message.insert("id".into(), original);
@@ -2382,6 +2412,25 @@ impl Link {
                     } else {
                         (id, None)
                     };
+                    let (title, parent) = if method == "session/request_permission" {
+                        let tool_call = message
+                            .get("params")
+                            .and_then(|p| p.get("toolCall").or_else(|| p.get("tool_call")));
+                        let title = tool_call
+                            .and_then(|tc| tc.get("title"))
+                            .and_then(Value::as_str)
+                            .map(str::to_owned);
+                        let parent = tool_call
+                            .and_then(|tc| tc.get("_meta"))
+                            .and_then(|m| m.get("mars/tool"))
+                            .and_then(|t| t.get("parent"))
+                            .and_then(Value::as_str)
+                            .filter(|p| !p.is_empty())
+                            .map(str::to_owned);
+                        (title, parent)
+                    } else {
+                        (None, None)
+                    };
                     state.asks.insert(
                         given.to_string(),
                         Ask {
@@ -2389,6 +2438,8 @@ impl Link {
                             session,
                             method: method.clone(),
                             original,
+                            title,
+                            parent,
                         },
                     );
                     Self::send_client(&state, owner, Value::Object(message).to_string());

@@ -460,6 +460,12 @@ mod tests {
             }
         );
         assert_eq!(
+            t.decide("GET", "/api/runs/opr-1/feed"),
+            Decision::Rust {
+                handler: "run-feed"
+            }
+        );
+        assert_eq!(
             t.decide("GET", "/api/server"),
             Decision::Unavailable {
                 capability: "python-capability-host-api"
@@ -535,6 +541,7 @@ mod tests {
             ("/fluid/api/needs-you/items", "needs-you-items"),
             ("/fluid/api/needs-you/decisions", "needs-you-decisions"),
             ("/api/working", "working"),
+            ("/api/runs/opr-1/feed", "run-feed"),
             ("/api/work/opr-1", "work-detail"),
             ("/api/activity", "activity"),
             (

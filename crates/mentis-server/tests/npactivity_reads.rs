@@ -462,3 +462,452 @@ async fn needs_you_decisions_python_free_fresh_brain_e2e() {
     serving.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn run_feed_matches_python_byte_for_byte_for_recorded_erased_and_held_runs() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("npactivity-run-feed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let root = dir.join("brain");
+    std::fs::create_dir_all(&root).unwrap();
+    let ids = side(&["seed-runs", root.to_str().unwrap()]);
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+
+    // 1. Unheld runs: ended, failed, recovered, open, missing, erased, plus `after` edge cases.
+    let ctx = context(&root);
+    let unheld_cases = vec![
+        ("ended run", s("run_ended"), ""),
+        ("ended run with after", s("run_ended"), "after=7"),
+        ("failed run", s("run_failed"), ""),
+        ("recovered run", s("run_recovered"), ""),
+        ("open unheld run", s("run_open"), "after=3"),
+        ("missing run", "opr-doesnotexist".to_owned(), "after=5"),
+        ("negative after clamps to 0", s("run_open"), "after=-9"),
+        ("invalid after falls back to 0", s("run_open"), "after=notanumber"),
+        ("erased run", s("run_erased"), ""),
+    ];
+
+    for (label, run_id, query) in &unheld_cases {
+        let path = format!("/api/runs/{run_id}/feed");
+        let target = if query.is_empty() {
+            path.clone()
+        } else {
+            format!("{path}?{query}")
+        };
+        let py = side(&["api-get", root.to_str().unwrap(), &target]);
+        let py_status = py["status"].as_u64().unwrap() as u16;
+        let py_body = py["body"].as_str().unwrap();
+
+        match rust_route(&ctx, "run-feed", &path, query) {
+            Reply::Answer {
+                status,
+                content_type: "application/json",
+                body,
+            } => {
+                let rust_body = String::from_utf8(body).unwrap();
+                assert_eq!(status, py_status, "{label}: status mismatch");
+                assert_eq!(rust_body, py_body, "{label}: body mismatch");
+                assert!(
+                    !rust_body.contains("SECRET-RUN"),
+                    "{label}: erased content leaked: {rust_body}"
+                );
+            }
+            other => panic!("{label}: expected Answer, got {other:?}"),
+        }
+    }
+
+    // 2. Held run with full RunFeed events (messages, thoughts, tool calls + clip + locations +
+    //    native worker, plan, usage_update, permission) AND a held run that also has a recorded end.
+    let runs = Arc::new(Runs::new());
+    let run_open = s("run_open");
+    let run_ended = s("run_ended");
+    runs.dispatch(
+        1,
+        &json!({
+            "runs": [
+                {
+                    "run": run_open,
+                    "instance": "inst-open",
+                    "opened_at": 100.0,
+                    "performing_since": 101.5,
+                    "ended_at": null,
+                    "stop": null,
+                    "outcome": null,
+                    "permissions": [{"form": "opr-p1", "title": "Run tests"}]
+                },
+                {
+                    "run": run_ended,
+                    "instance": "inst-ended",
+                    "opened_at": 50.0,
+                    "performing_since": 51.0,
+                    "ended_at": 60.0,
+                    "stop": null,
+                    "outcome": {"terminal": "end_turn"},
+                    "permissions": []
+                }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    runs.session_asked("inst-open");
+    runs.session_opened("inst-open", "sess-open");
+
+    let big_input = "x".repeat(2_050);
+    runs.update_at(
+        "sess-open",
+        &json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "Checking "}}),
+        102.0,
+    );
+    runs.update_at(
+        "sess-open",
+        &json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "workspace"}}),
+        103.0,
+    );
+    runs.update_at(
+        "sess-open",
+        &json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "c1",
+            "title": "Read Cargo.toml",
+            "kind": "read",
+            "status": "in_progress",
+            "rawInput": {"payload": big_input},
+            "locations": [{"path": "Cargo.toml"}, {"path": "crates/mentis-server/Cargo.toml"}]
+        }),
+        104.0,
+    );
+    runs.update_at(
+        "sess-open",
+        &json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "c1",
+            "status": "completed",
+            "rawOutput": "ok"
+        }),
+        105.0,
+    );
+    runs.update_at(
+        "sess-open",
+        &json!({
+            "sessionUpdate": "plan",
+            "entries": [
+                {"content": "Step 1", "status": "completed", "priority": "high"},
+                {"content": "Step 2", "status": "in_progress", "priority": "medium"}
+            ]
+        }),
+        106.0,
+    );
+    runs.update_at(
+        "sess-open",
+        &json!({
+            "sessionUpdate": "usage_update",
+            "used": 1200,
+            "size": 200000,
+            "cost": {"amount": 0.02, "currency": "USD"}
+        }),
+        107.0,
+    );
+    runs.permission_answered_detail_on(
+        "local",
+        "sess-open",
+        Some("Run tests"),
+        None,
+        Some("selected"),
+        Some("mentis"),
+        Some("allow_once"),
+        108.0,
+    );
+    runs.update_at(
+        "sess-open",
+        &json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "All set."}}),
+        109.0,
+    );
+
+    let live_oracle = json!({
+        run_open.clone(): {
+            "running": true,
+            "performing_since": 101.5,
+            "ended_at": null,
+            "stop": null,
+            "outcome": null,
+            "permissions": [{"form": "opr-p1", "title": "Run tests"}],
+            "events": [
+                {"kind": "agent_thought_chunk", "at": 102.0, "data": {"content": {"type": "text", "text": "Checking "}}},
+                {"kind": "agent_thought_chunk", "at": 103.0, "data": {"content": {"type": "text", "text": "workspace"}}},
+                {"kind": "tool_call", "at": 104.0, "data": {
+                    "tool_call_id": "c1",
+                    "title": "Read Cargo.toml",
+                    "kind": "read",
+                    "status": "in_progress",
+                    "raw_input": {"payload": big_input},
+                    "locations": [{"path": "Cargo.toml"}, {"path": "crates/mentis-server/Cargo.toml"}]
+                }},
+                {"kind": "tool_call_update", "at": 105.0, "data": {
+                    "tool_call_id": "c1",
+                    "status": "completed",
+                    "raw_output": "ok"
+                }},
+                {"kind": "plan", "at": 106.0, "data": {
+                    "entries": [
+                        {"content": "Step 1", "status": "completed", "priority": "high"},
+                        {"content": "Step 2", "status": "in_progress", "priority": "medium"}
+                    ]
+                }},
+                {"kind": "usage_update", "at": 107.0, "data": {
+                    "used": 1200,
+                    "size": 200000,
+                    "cost": {"amount": 0.02, "currency": "USD"}
+                }},
+                {"kind": "permission", "at": 108.0, "data": {
+                    "tool_call": {"title": "Run tests"},
+                    "outcome": "selected",
+                    "answered_by": "mentis",
+                    "selected_option_id": "allow_once"
+                }},
+                {"kind": "agent_message_chunk", "at": 109.0, "data": {"text": "All set."}}
+            ]
+        },
+        run_ended.clone(): {
+            "running": false,
+            "performing_since": 51.0,
+            "ended_at": 60.0,
+            "stop": null,
+            "outcome": {"terminal": "end_turn"},
+            "permissions": [],
+            "events": []
+        }
+    })
+    .to_string();
+
+    let record: Arc<dyn RecordReader> = Arc::new(Brain::open(&root).unwrap());
+    let held_ctx = Context {
+        dist: root.with_file_name("no-dist"),
+        brain: root.clone(),
+        record,
+        snapshots: Arc::new(Snapshots::held_without_record_for_server_test(runs)),
+        window: Arc::new(Window::new(&root, &root.with_file_name("no-dist"))),
+        runs: Arc::new(mentis_ops::working_views::Registry::new(1)),
+        needs_you: Arc::new(mentis_ops::working_views::Registry::new(1)),
+        current_work: mentis_ops::current_work::CurrentWork::new(),
+    };
+
+    for (label, run_id, query) in [
+        ("held full feed", run_open.as_str(), ""),
+        ("held incremental after=4", run_open.as_str(), "after=4"),
+        ("held tail after=99", run_open.as_str(), "after=99"),
+        ("held run with recorded end", run_ended.as_str(), ""),
+    ] {
+        let path = format!("/api/runs/{run_id}/feed");
+        let target = if query.is_empty() {
+            path.clone()
+        } else {
+            format!("{path}?{query}")
+        };
+        let py = side(&["api-get", root.to_str().unwrap(), &target, &live_oracle]);
+        let py_status = py["status"].as_u64().unwrap() as u16;
+        let py_body = py["body"].as_str().unwrap();
+
+        match rust_route(&held_ctx, "run-feed", &path, query) {
+            Reply::Answer {
+                status,
+                content_type: "application/json",
+                body,
+            } => {
+                let rust_body = String::from_utf8(body).unwrap();
+                assert_eq!(status, py_status, "{label}: status mismatch");
+                assert_eq!(rust_body, py_body, "{label}: body mismatch");
+            }
+            other => panic!("{label}: expected Answer, got {other:?}"),
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn run_feed_python_free_fresh_brain_e2e() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("npactivity-run-feed-e2e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let root = dir.join("brain");
+    mentis_record::Brain::create(&root).unwrap();
+    let (_owner, welcome) = mentis_install::initialize_new_brain(&root).unwrap();
+
+    let dist = dir.join("dist");
+    std::fs::create_dir_all(&dist).unwrap();
+    std::fs::write(dist.join("index.html"), "<index>").unwrap();
+    std::fs::write(
+        dist.join("render-check.js"),
+        "var MentisRenderCheck = {\
+         extractPost: function () { return {objects: []} },\
+         checkRendering: function () { return {blocks: 0, errors: 0, warnings: 0, \
+                                                problems: [], types: [], about: []} }};",
+    )
+    .unwrap();
+    let digest: String = Sha256::digest(OWNER_TOKEN.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    std::fs::write(
+        dir.join("brain.owner-auth.json"),
+        json!({
+            "format": 1,
+            "install": "npactivity-feed-e2e",
+            "passphrase": {},
+            "sessions": [{"sha256": digest, "expires": 4_000_000_000_u64, "kind": "bearer"}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let reader = front::brain::open::<front::brain::Opener>(&root).unwrap();
+    unsafe { std::env::set_var("MENTIS_DISPATCH", "rust") };
+    unsafe { std::env::set_var("MENTIS_RUST_WRITES", mentis_install::runtime::CORE_WRITES) };
+    let running = front::start_with(
+        Config {
+            brain: root.clone(),
+            workspace: dir.clone(),
+            host: "127.0.0.1".into(),
+            port: 0,
+            upstream: "127.0.0.1:9".parse().unwrap(),
+            dist,
+            route_table: Some(repo_root().join("crates/mentis-server/route-table.no-python.json")),
+            secret: "npactivity-feed-e2e".into(),
+            drain_limit: Duration::from_secs(2),
+            mars: vec![
+                python().to_string_lossy().into_owned(),
+                repo_root()
+                    .join("tests/fakes/mars_native_dispatch_stand_in.py")
+                    .to_string_lossy()
+                    .into_owned(),
+            ],
+            lanes: None,
+            public_origin: None,
+        },
+        reader,
+    )
+    .await
+    .unwrap();
+    let addr = running.address;
+    let serving = tokio::spawn(running.serve());
+
+    let auth = format!("Bearer {OWNER_TOKEN}");
+    let owner_hdrs = [("X-Mentis-Client", "1"), ("Authorization", auth.as_str())];
+
+    // Door & auth checks for `/api/runs/<run>/feed`.
+    let (status, _) = http_send(
+        addr,
+        "GET",
+        "/api/runs/opr-1/feed",
+        &[("X-Mentis-Client", "1")],
+        None,
+    )
+    .await;
+    assert_eq!(status, 401);
+
+    let (status, _) = http_send(
+        addr,
+        "GET",
+        "/api/runs/opr-1/feed",
+        &[("Authorization", auth.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(status, 403);
+
+    let (status, body) = http_send(
+        addr,
+        "GET",
+        "/api/runs/opr-1/feed",
+        &[
+            ("X-Mentis-Client", "1"),
+            ("Authorization", auth.as_str()),
+            ("X-Mentis-Worker", "some-grant"),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(
+        body["error"],
+        "a worker grant authorises the four reads at /api/worker and nothing else"
+    );
+
+    // Add an agent participant, dispatch a run natively, wait for it to finish, read its feed.
+    let (status, added) = http_send(
+        addr,
+        "POST",
+        &format!("/api/conversations/{welcome}/participants"),
+        &owner_hdrs,
+        Some(&json!({"alias": "@Helper", "kind": "agent", "about": "test agent"})),
+    )
+    .await;
+    assert_eq!(status, 200, "add participant: {added}");
+    let helper = added["participant"]["id"].as_str().unwrap();
+
+    let (status, asked) = http_send(
+        addr,
+        "POST",
+        "/fluid/api/posts",
+        &owner_hdrs,
+        Some(&json!({
+            "conversation": welcome,
+            "action": "ask-participant",
+            "parts": [{"type": "text", "text": "@Helper say hello"}],
+            "dispatch": [{"participant": helper, "runtime": "codex"}],
+        })),
+    )
+    .await;
+    assert_eq!(status, 200, "ask participant: {asked}");
+
+    // Poll `/api/working` until a run appears and finishes, then verify `/api/runs/<run>/feed`.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let mut run_id: Option<String> = None;
+    loop {
+        let (status, working) = http_send(addr, "GET", "/api/working", &owner_hdrs, None).await;
+        assert_eq!(status, 200, "working: {working}");
+        if let Some(ended) = working["ended"].as_array().and_then(|a| a.first()) {
+            run_id = ended["run"].as_str().map(str::to_owned);
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for native run to finish: {working}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let run_id = run_id.unwrap();
+
+    let (status, feed) = http_send(
+        addr,
+        "GET",
+        &format!("/api/runs/{run_id}/feed?after=0"),
+        &owner_hdrs,
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "run feed: {feed}");
+    assert_eq!(feed["run"], run_id);
+    assert_eq!(feed["held_here"], true, "recently ended run is held in memory: {feed}");
+    assert!(feed["recorded"].is_object(), "recorded end present: {feed}");
+    assert_eq!(feed["recorded"]["run"], run_id);
+    assert!(feed["events"].is_array());
+
+    // Unheld unknown run returns clean 200 not-held shape without Python.
+    let (status, unheld) = http_send(
+        addr,
+        "GET",
+        "/api/runs/opr-unknown000/feed?after=4",
+        &owner_hdrs,
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{unheld}");
+    assert_eq!(unheld["held_here"], false);
+    assert_eq!(unheld["next"], 4);
+
+    serving.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}

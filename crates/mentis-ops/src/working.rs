@@ -784,6 +784,110 @@ pub(crate) fn working(
     ]))
 }
 
+/// `runs._RECORDED`: what a run's end act keeps of what it did and used (`recorded_end`).
+pub const RECORDED_KEYS: [&str; 24] = [
+    "tool_calls",
+    "tokens",
+    "tokens_cover",
+    "tokens_by_model",
+    "cost",
+    "context_used",
+    "context_size",
+    "native_workers",
+    "collected_text",
+    "collected_text_chars",
+    "collected_text_format",
+    "error",
+    "error_kind",
+    "notes",
+    "returned_artifacts",
+    "reply_turn",
+    "response_owner",
+    "request",
+    "request_turn",
+    "terminal",
+    "exit_code",
+    "timed_out",
+    "runtime_evidence",
+    "outcome_unclaimed",
+];
+
+/// `runs.recorded_end(cv, run)`: what a run's newest recorded end act holds of what it did and
+/// used, by `ACTS_CAUSED_BY` (`idx_operational_caused_by`). Erased end acts carry
+/// `{"erased": ...}` and `because = NULL`, so none of [`RECORDED_KEYS`] match and erased content
+/// never re-materialises.
+pub fn recorded_end(scope: &mut dyn ReadScope, run: &str) -> Result<Option<Py>, OpError> {
+    let mut kids = children(scope, run)?;
+    // Python's `sorted(..., key=lambda a: a["at"], reverse=True)` is stable, so ties keep the
+    // earlier `seq` from `ORDER BY seq`.
+    kids.sort_by(|a, b| b.at.total_cmp(&a.at));
+    let Some(end) = kids.into_iter().find(|a| {
+        matches!(
+            a.act.as_deref(),
+            Some("result-returned" | "delivery-failed" | "result-recovered")
+        )
+    }) else {
+        return Ok(None);
+    };
+    let detail = crate::asked::detail_of(&end)?;
+    let d = crate::asked::or_dict(&detail)?;
+    let mut fields: Vec<(String, Py)> = Vec::new();
+    for key in RECORDED_KEYS {
+        if let Some(value) = d.get(key) {
+            fields.push((key.to_owned(), value.clone()));
+        }
+    }
+    fields.push(("run".into(), Py::str(run)));
+    fields.push(("end".into(), Py::str(&end.id)));
+    fields.push(("act".into(), Py::opt_str(end.act.as_deref())));
+    fields.push(("ended_at".into(), Py::Float(end.at)));
+    fields.push((
+        "stop_reason".into(),
+        d.get("terminal").cloned().unwrap_or(Py::None),
+    ));
+    fields.push(("because".into(), Py::opt_str(end.because.as_deref())));
+    let availability = RECORDED_KEYS
+        .iter()
+        .map(|key| {
+            let present = d
+                .get(key)
+                .is_some_and(|value| !matches!(value, Py::None));
+            ((*key).to_owned(), Py::Bool(present))
+        })
+        .collect();
+    fields.push(("availability".into(), Py::Dict(availability)));
+    Ok(Some(Py::Dict(fields)))
+}
+
+/// `ReadOp` wrapper for [`recorded_end`], so `GET /api/runs/<run>/feed` reads through the same
+/// foreground pool and retry patience as every other read.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RecordedEnd;
+
+impl ReadOp for RecordedEnd {
+    type Args = String;
+    type Row = PyRow;
+    const NAME: &'static str = "recorded-end";
+    const BUDGET: Budget = Budget { statements: 2 };
+
+    fn read(
+        &self,
+        scope: &mut dyn ReadScope,
+        request: &ReadRequest<Self::Args>,
+    ) -> Result<ReadAnswer<Self::Row>, OpError> {
+        let rows = match recorded_end(scope, &request.args)? {
+            Some(row) => vec![PyRow(row)],
+            None => Vec::new(),
+        };
+        Ok(ReadAnswer {
+            rows,
+            as_of: scope.position(),
+            more: None,
+            not_searched: Vec::new(),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
