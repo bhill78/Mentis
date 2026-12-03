@@ -10,19 +10,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use mentis_record::pyjson::{self, Py, dict};
 use mentis_record::write::{Txn, WriteError, Writer};
-use mentis_record::{Flow, Param, Value};
+use mentis_record::{Flow, Param};
 
-use crate::artifacts::{R, Rec, Stop, fwd, text_col};
+use crate::artifacts::{R, Rec, Stop, fwd};
 use crate::turns::{act_at, owner};
 
 const KEYED: &str = "operation-keyed";
 const VOIDED: &str = "voided-by-its-author";
 
-/// Indexed by `idx_operational_actor`, as the existing Fluid operation-key lookup is.
-const PRIOR: &str = "SELECT id, at, detail FROM operational INDEXED BY idx_operational_actor \
-    WHERE actor = ?1 AND act = 'operation-keyed' AND json_extract(detail, '$.op') = ?2 ORDER BY seq";
-
-pub const STATEMENTS: [&str; 1] = [PRIOR];
+pub const STATEMENTS: [&str; 1] = [crate::agent_post::PRIOR_KEY];
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Decision {
@@ -34,38 +30,6 @@ fn json_py(value: &serde_json::Value) -> Option<Py> {
     pyjson::loads(&value.to_string())
 }
 
-fn attributed(rec: &mut Rec<'_, '_>, body: &serde_json::Value) -> R<Result<String, Py>> {
-    let raw = body.get("author");
-    if let Some(serde_json::Value::String(author)) = raw {
-        let author = author.trim_matches(crate::leases::is_py_space);
-        if !author.is_empty() {
-            if rec.entry(author)?.is_none() {
-                return Ok(Err(dict([
-                    (
-                        "error",
-                        Py::str(
-                            "the record holds nothing by that id, so it cannot say who this act is by. An attribution it cannot resolve is traceable to nobody.",
-                        ),
-                    ),
-                    ("field", Py::str("author")),
-                    ("given", Py::str(author)),
-                ])));
-            }
-            return Ok(Ok(author.to_owned()));
-        }
-    }
-    Ok(Err(dict([
-        (
-            "error",
-            Py::str(
-                "this writes to the record, so it needs to say who it is by. Name the Participant in `author`: there is no honest default for who did something.",
-            ),
-        ),
-        ("field", Py::str("author")),
-        ("given", raw.and_then(json_py).unwrap_or(Py::None)),
-    ])))
-}
-
 struct Prior {
     at: Py,
     detail: Py,
@@ -74,27 +38,23 @@ struct Prior {
 fn prior(rec: &mut Rec<'_, '_>, actor: &str, op: &str) -> R<Option<Prior>> {
     let mut found = None;
     let mut unreadable = false;
-    rec.tx
-        .query(PRIOR, &[Param::Text(actor), Param::Text(op)], &mut |row| {
-            let at = match row.value(1)? {
-                Value::Real(value) => Py::Float(value),
-                Value::Integer(value) => Py::Float(value as f64),
-                _ => {
-                    unreadable = true;
-                    return Ok(Flow::Continue);
-                }
-            };
-            match text_col(row, 2)?.and_then(|raw| pyjson::loads(&raw)) {
-                Some(detail) => {
-                    found = Some(Prior { at, detail });
-                    Ok(Flow::Stop)
-                }
-                None => {
-                    unreadable = true;
-                    Ok(Flow::Continue)
-                }
+    rec.tx.query(
+        crate::agent_post::PRIOR_KEY,
+        &[Param::Text(actor), Param::Text(op)],
+        &mut |row| match crate::agent_post::prior_key_row(row)? {
+            Some(row) => {
+                found = Some(Prior {
+                    at: row.at,
+                    detail: row.detail,
+                });
+                Ok(Flow::Stop)
             }
-        })?;
+            None => {
+                unreadable = true;
+                Ok(Flow::Continue)
+            }
+        },
+    )?;
     if found.is_none() && unreadable {
         return fwd("an operation key's record this can't read");
     }
@@ -107,7 +67,8 @@ fn decide(
     now: f64,
     new_id: &mut dyn FnMut(&str) -> String,
 ) -> R<(Decision, bool)> {
-    let by = match attributed(rec, body)? {
+    let author = body.get("author").and_then(json_py);
+    let by = match crate::add_participant::attributed_field(rec, author.as_ref(), "author")? {
         Ok(by) => by,
         Err(refusal) => return Ok((Decision::Answered(refusal), false)),
     };

@@ -36,243 +36,77 @@ pub struct Create {
 #[derive(Clone, Debug)]
 pub enum Asked {
     Create(Create),
-    Edit {
+    /// `POST /api/entries/<id>/<act>`: every act this module owns, and the unknown ones Python
+    /// answers by naming the acts.
+    Act {
         entry: String,
-        attributed_to: Py,
-        fields: Option<Py>,
-        text: Option<Py>,
-        because: Option<Py>,
-        basis: Option<Py>,
-    },
-    Revise {
-        entry: String,
-        attributed_to: Py,
-        body: Py,
-    },
-    ProposeSupersession {
-        entry: String,
-        attributed_to: Py,
-        body: Py,
-    },
-    Delete {
-        entry: String,
-        attributed_to: Py,
-        because: Option<Py>,
-    },
-    Dispute {
-        entry: String,
-        attributed_to: Py,
-        objection: Option<Py>,
-        evidence: Option<Py>,
-        because: Option<Py>,
-    },
-    DeriveFrom {
-        entry: String,
-        attributed_to: Py,
-        from: Option<Py>,
-        because: Option<Py>,
-    },
-    DrawOn {
-        entry: String,
-        attributed_to: Py,
-        draws_on: Option<Py>,
-        role: Option<Py>,
-        label: Option<Py>,
-        because: Option<Py>,
-    },
-    Support {
-        entry: String,
-        attributed_to: Py,
-        supports: Option<Py>,
-        because: Option<Py>,
-    },
-    Place {
-        entry: String,
-        attributed_to: Py,
-        where_: Option<Py>,
-        whole_brain: Option<Py>,
-        delivery: Option<Py>,
-        when: Option<Py>,
-        because: Option<Py>,
-    },
-    Unplace {
-        entry: String,
-        attributed_to: Py,
-        where_: Option<Py>,
-        whole_brain: Option<Py>,
-        because: Option<Py>,
-    },
-    WithdrawChallenge {
-        entry: String,
-        attributed_to: Py,
-        body: Py,
-    },
-    RequestAdoption {
-        entry: String,
-        attributed_to: Py,
+        act: String,
         body: Py,
     },
 }
 
+/// The standing acts [`crate::entry_governance_writes`] records.
+const GOVERNANCE_ACTS: [&str; 6] = [
+    "establish",
+    "supersede",
+    "establish-replacement",
+    "adopt",
+    "decline",
+    "set-aside",
+];
+
+/// Python's list of acts, in its order.
+const ACTS: [&str; 18] = [
+    "establish",
+    "supersede",
+    "dispute",
+    "set-aside",
+    "withdraw-challenge",
+    "request-adoption",
+    "adopt",
+    "decline",
+    "revise",
+    "propose-supersession",
+    "establish-replacement",
+    "derive-from",
+    "support",
+    "draw-on",
+    "place",
+    "unplace",
+    "edit",
+    "delete",
+];
+
 /// Parse the generic authoring route and this module's independently owned entry acts.
 pub fn asked(path: &str, body: &Py) -> Option<Asked> {
-    let Py::Dict(_) = body else {
-        return None;
+    let empty = Py::Dict(Vec::new());
+    let body = match body {
+        Py::Dict(_) => body,
+        body if !body.truthy() => &empty,
+        _ => return None,
     };
-    if let Some(entry) = path
-        .strip_prefix("/api/entries/")
-        .and_then(|rest| rest.strip_suffix("/edit"))
-        .filter(|entry| !entry.is_empty() && !entry.contains('/'))
-    {
-        return Some(Asked::Edit {
+    if let Some(rest) = path.strip_prefix("/api/entries/") {
+        let (entry, act) = rest.split_once('/').unwrap_or((rest, ""));
+        if entry.is_empty() || GOVERNANCE_ACTS.contains(&act) {
+            return None;
+        }
+        return Some(Asked::Act {
             entry: entry.to_owned(),
-            attributed_to: body.get("attributed_to").cloned().unwrap_or(Py::None),
-            fields: body.get("body").cloned(),
-            text: body.get("text").cloned(),
-            because: body.get("because").cloned(),
-            basis: body.get("basis").cloned(),
-        });
-    }
-    if let Some(entry) = path
-        .strip_prefix("/api/entries/")
-        .and_then(|rest| rest.strip_suffix("/revise"))
-        .filter(|entry| !entry.is_empty() && !entry.contains('/'))
-    {
-        return Some(Asked::Revise {
-            entry: entry.to_owned(),
-            attributed_to: body.get("attributed_to").cloned().unwrap_or(Py::None),
-            body: body.clone(),
-        });
-    }
-    if let Some(entry) = path
-        .strip_prefix("/api/entries/")
-        .and_then(|rest| rest.strip_suffix("/propose-supersession"))
-        .filter(|entry| !entry.is_empty() && !entry.contains('/'))
-    {
-        return Some(Asked::ProposeSupersession {
-            entry: entry.to_owned(),
-            attributed_to: body.get("attributed_to").cloned().unwrap_or(Py::None),
-            body: body.clone(),
-        });
-    }
-    if let Some(entry) = path
-        .strip_prefix("/api/entries/")
-        .and_then(|rest| rest.strip_suffix("/delete"))
-        .filter(|entry| !entry.is_empty() && !entry.contains('/'))
-    {
-        return Some(Asked::Delete {
-            entry: entry.to_owned(),
-            attributed_to: body.get("attributed_to").cloned().unwrap_or(Py::None),
-            because: body.get("because").cloned(),
-        });
-    }
-    if let Some(entry) = path
-        .strip_prefix("/api/entries/")
-        .and_then(|rest| rest.strip_suffix("/dispute"))
-        .filter(|entry| !entry.is_empty() && !entry.contains('/'))
-    {
-        return Some(Asked::Dispute {
-            entry: entry.to_owned(),
-            attributed_to: body.get("attributed_to").cloned().unwrap_or(Py::None),
-            objection: body.get("from").cloned(),
-            evidence: body.get("evidence").cloned(),
-            because: body.get("because").cloned(),
-        });
-    }
-    if let Some(entry) = path
-        .strip_prefix("/api/entries/")
-        .and_then(|rest| rest.strip_suffix("/derive-from"))
-        .filter(|entry| !entry.is_empty() && !entry.contains('/'))
-    {
-        return Some(Asked::DeriveFrom {
-            entry: entry.to_owned(),
-            attributed_to: body.get("attributed_to").cloned().unwrap_or(Py::None),
-            from: body.get("from").cloned(),
-            because: body.get("because").cloned(),
-        });
-    }
-    if let Some(entry) = path
-        .strip_prefix("/api/entries/")
-        .and_then(|rest| rest.strip_suffix("/draw-on"))
-        .filter(|entry| !entry.is_empty() && !entry.contains('/'))
-    {
-        return Some(Asked::DrawOn {
-            entry: entry.to_owned(),
-            attributed_to: body.get("attributed_to").cloned().unwrap_or(Py::None),
-            draws_on: body.get("draws_on").cloned(),
-            role: body.get("role").cloned(),
-            label: body.get("label").cloned(),
-            because: body.get("because").cloned(),
-        });
-    }
-    if let Some(entry) = path
-        .strip_prefix("/api/entries/")
-        .and_then(|rest| rest.strip_suffix("/support"))
-        .filter(|entry| !entry.is_empty() && !entry.contains('/'))
-    {
-        return Some(Asked::Support {
-            entry: entry.to_owned(),
-            attributed_to: body.get("attributed_to").cloned().unwrap_or(Py::None),
-            supports: body.get("supports").cloned(),
-            because: body.get("because").cloned(),
-        });
-    }
-    if let Some(entry) = path
-        .strip_prefix("/api/entries/")
-        .and_then(|rest| rest.strip_suffix("/place"))
-        .filter(|entry| !entry.is_empty() && !entry.contains('/'))
-    {
-        return Some(Asked::Place {
-            entry: entry.to_owned(),
-            attributed_to: body.get("attributed_to").cloned().unwrap_or(Py::None),
-            where_: body.get("where").cloned(),
-            whole_brain: body.get("whole_brain").cloned(),
-            delivery: body.get("delivery").cloned(),
-            when: body.get("when").cloned(),
-            because: body.get("because").cloned(),
-        });
-    }
-    if let Some(entry) = path
-        .strip_prefix("/api/entries/")
-        .and_then(|rest| rest.strip_suffix("/unplace"))
-        .filter(|entry| !entry.is_empty() && !entry.contains('/'))
-    {
-        return Some(Asked::Unplace {
-            entry: entry.to_owned(),
-            attributed_to: body.get("attributed_to").cloned().unwrap_or(Py::None),
-            where_: body.get("where").cloned(),
-            whole_brain: body.get("whole_brain").cloned(),
-            because: body.get("because").cloned(),
-        });
-    }
-    if let Some(entry) = path
-        .strip_prefix("/api/entries/")
-        .and_then(|rest| rest.strip_suffix("/withdraw-challenge"))
-        .filter(|entry| !entry.is_empty() && !entry.contains('/'))
-    {
-        return Some(Asked::WithdrawChallenge {
-            entry: entry.to_owned(),
-            attributed_to: body.get("attributed_to").cloned().unwrap_or(Py::None),
-            body: body.clone(),
-        });
-    }
-    if let Some(entry) = path
-        .strip_prefix("/api/entries/")
-        .and_then(|rest| rest.strip_suffix("/request-adoption"))
-        .filter(|entry| !entry.is_empty() && !entry.contains('/'))
-    {
-        return Some(Asked::RequestAdoption {
-            entry: entry.to_owned(),
-            attributed_to: body.get("attributed_to").cloned().unwrap_or(Py::None),
+            act: act.to_owned(),
             body: body.clone(),
         });
     }
     if path != "/api/entries" {
         return None;
     }
+    let kind = match body.get("kind") {
+        Some(Py::Str(kind)) => kind.clone(),
+        Some(given) if given.truthy() => return None,
+        _ => String::new(),
+    };
     Some(Asked::Create(Create {
-        kind: body.get("kind").and_then(Py::as_str)?.to_owned(),
-        body: body.get("body")?.clone(),
+        kind,
+        body: body.get("body").cloned().unwrap_or(Py::None),
         attributed_to: body.get("attributed_to").cloned().unwrap_or(Py::None),
         basis: body.get("basis").cloned(),
         links: body.get("links").cloned(),
@@ -282,7 +116,6 @@ pub fn asked(path: &str, body: &Py) -> Option<Asked> {
     }))
 }
 
-#[derive(Clone, Debug)]
 struct Link {
     relation: String,
     to: String,
@@ -551,7 +384,8 @@ fn contextual_refusal(
     Ok(None)
 }
 
-fn attributed(rec: &mut Rec<'_, '_>, given: &Py) -> R<Result<String, Py>> {
+/// `web._attributed`: who the record will say did this, or why it can't.
+pub(crate) fn attributed(rec: &mut Rec<'_, '_>, given: &Py) -> R<Result<String, Py>> {
     let Some(raw) = given.as_str() else {
         return Ok(Err(dict([
             (
@@ -618,10 +452,7 @@ fn job(
         return Ok(Err(Decision::Answered(refusal)));
     }
     let Some((current_version, current_declared)) = crate::turns::definition(rec, kind)? else {
-        return Ok(Err(Decision::Answered(dict([
-            ("error", Py::str(format!("no Kind is defined as {kind:?}"))),
-            ("hint", Py::str("ask /api/kinds what this record declares")),
-        ]))));
+        return Ok(Err(Decision::Answered(no_such_kind(kind)?)));
     };
     let by = match attributed(rec, &asked.attributed_to)? {
         Ok(by) => by,
@@ -659,27 +490,15 @@ fn job(
     {
         return Ok(Err(Decision::Answered(refusal)));
     }
-    let Some(checked) = crate::ladder_writes::validate_kind_body(rec, kind, &asked.body)? else {
-        return Ok(Err(Decision::Answered(dict([
-            ("error", Py::str(format!("no Kind is defined as {kind:?}"))),
-            ("hint", Py::str("ask /api/kinds what this record declares")),
-        ]))));
-    };
-    let (version, declared) = match checked {
-        Ok(checked) => checked,
-        Err(error) => {
-            return Ok(Err(Decision::Answered(dict([
-                ("error", Py::Str(error)),
-                ("kind", Py::str(kind)),
-            ]))));
-        }
-    };
+    if let Some(refusal) = crate::ladder_writes::body_refusal(rec, kind, &asked.body)? {
+        return Ok(Err(Decision::Answered(refusal)));
+    }
     let links = match entry_links(rec, asked.links.as_ref())? {
         Ok(links) => links,
         Err(refusal) => return Ok(Err(Decision::Answered(refusal))),
     };
     if links.iter().any(|link| link.relation == "draws-on")
-        && declared.get("knowing").and_then(Py::as_str) != Some("how")
+        && current_declared.get("knowing").and_then(Py::as_str) != Some("how")
     {
         return Ok(Err(Decision::Answered(dict([
             (
@@ -692,24 +511,24 @@ fn job(
             ("relation", Py::str("draws-on")),
         ]))));
     }
-    if let Some(error) = contextual_refusal(rec, &declared, &asked.body, &links)? {
-        return Ok(Err(Decision::Answered(dict([
-            ("error", Py::Str(error)),
-            ("kind", Py::str(kind)),
-        ]))));
-    }
     let report = match entry_report(asked.report.as_ref()) {
         Ok(report) => report,
         Err(refusal) => return Ok(Err(Decision::Answered(refusal))),
     };
-    let basis = match basis_refs(rec, window, kind, &declared, asked.basis.as_ref())? {
+    let refused = |error: String| {
+        Decision::Answered(dict([("error", Py::Str(error)), ("kind", Py::str(kind))]))
+    };
+    let basis = match basis_refs(rec, window, kind, &current_declared, asked.basis.as_ref())? {
         Ok(refs) => refs,
-        Err(error) => {
-            return Ok(Err(Decision::Answered(dict([
-                ("error", Py::Str(error)),
-                ("kind", Py::str(kind)),
-            ]))));
-        }
+        Err(error) => return Ok(Err(refused(error))),
+    };
+    if let Some(error) = contextual_refusal(rec, &current_declared, &asked.body, &links)? {
+        return Ok(Err(refused(error)));
+    }
+    let version = match crate::ladder_writes::validate_kind_fields(rec, kind, &asked.body)? {
+        Some(Ok((version, _))) => version,
+        Some(Err(error)) => return Ok(Err(refused(error))),
+        None => return Ok(Err(Decision::Answered(no_such_kind(kind)?))),
     };
     let falsifier = establish
         .then(|| asked.falsifier.as_ref())
@@ -842,6 +661,237 @@ fn job(
     Ok(Ok(Decision::Answered(answer)))
 }
 
+fn no_such_kind(kind: &str) -> R<Py> {
+    Ok(dict([
+        (
+            "error",
+            Py::str(format!(
+                "no Kind is defined as {}",
+                crate::artifacts::repr(kind)?
+            )),
+        ),
+        ("hint", Py::str("ask /api/kinds what this record declares")),
+    ]))
+}
+
+/// `versions.confers_standing`: does a new, established version of this entry give it standing?
+fn confers_standing(rec: &mut Rec<'_, '_>, kind: Option<&str>) -> R<bool> {
+    let Some(kind) = kind.filter(|kind| !kind.is_empty()) else {
+        return Ok(true);
+    };
+    let declared = crate::turns::definition(rec, kind)?
+        .map_or_else(|| Py::Dict(Vec::new()), |(_, declared)| declared);
+    Ok(gated(&declared, kind))
+}
+
+/// `body.get("also_replaces") or ()`, a string being one of them.
+fn also_replaces(body: &Py) -> R<Vec<&str>> {
+    Ok(
+        match body.get("also_replaces").filter(|also| also.truthy()) {
+            None => Vec::new(),
+            Some(Py::Str(id)) => vec![id.as_str()],
+            Some(Py::List(ids)) => ids.iter().filter_map(Py::as_str).collect(),
+            Some(Py::Dict(ids)) => ids.iter().map(|(id, _)| id.as_str()).collect(),
+            Some(_) => return fwd("an also_replaces shape Python diagnoses"),
+        },
+    )
+}
+
+/// What Python's `/api/entries/<id>/<act>` door asks of every act before the act itself, in its
+/// order: the Kinds only their own operations write, the deleted lines, a Conversation's or a
+/// Participant's line, the stated reason, the owner, and the new words' references.
+fn act_refusal(
+    rec: &mut Rec<'_, '_>,
+    entry: &str,
+    kind: Option<&str>,
+    act: &str,
+    by: &str,
+    body: &Py,
+) -> R<Option<Py>> {
+    if matches!(act, "revise" | "edit")
+        && let Some(mut refusal) = kind.and_then(crate::versions::generic_write_refusal)
+    {
+        refusal.set("entry", Py::str(entry));
+        refusal.set("act", Py::str(act));
+        return Ok(Some(refusal));
+    }
+    let named = |name: &str| body.get(name).and_then(Py::as_str);
+    if matches!(
+        act,
+        "propose-supersession"
+            | "dispute"
+            | "revise"
+            | "derive-from"
+            | "support"
+            | "place"
+            | "draw-on"
+    ) {
+        let mut ids = vec![Some(entry), named("replacement")];
+        match body.get("from") {
+            Some(Py::List(sources)) => ids.extend(sources.iter().map(Py::as_str)),
+            source => ids.push(source.and_then(Py::as_str)),
+        }
+        // Stripped as the acts strip them, so padding an id cannot carry it past.
+        let supported = body
+            .get("supports")
+            .filter(|given| given.truthy())
+            .or_else(|| body.get("draws_on"));
+        for stripped in [supported, body.get("where")] {
+            ids.push(
+                stripped
+                    .and_then(Py::as_str)
+                    .map(|id| id.trim_matches(is_py_space)),
+            );
+        }
+        ids.extend(also_replaces(body)?.into_iter().map(Some));
+        if let Some(mut refusal) = crate::versions::inert_refusal(rec, &ids)? {
+            refusal.set("act", Py::str(act));
+            return Ok(Some(refusal));
+        }
+    }
+    if matches!(act, "propose-supersession" | "revise") {
+        let mut ids = vec![Some(entry), named("replacement")];
+        ids.extend(also_replaces(body)?.into_iter().map(Some));
+        if let Some(mut refusal) = crate::versions::conversation_line_refusal(rec, &ids)? {
+            refusal.set("act", Py::str(act));
+            return Ok(Some(refusal));
+        }
+    }
+    if act == "revise"
+        && let Err(refusal) = stated_reason(body.get("because"), act)
+    {
+        return Ok(Some(refusal));
+    }
+    if (act == "place" || (act == "revise" && confers_standing(rec, kind)?))
+        && let Some(owner) = crate::turns::owner(rec)?.filter(|owner| !owner.is_empty())
+        && by != owner
+    {
+        return Ok(Some(dict([
+            (
+                "error",
+                Py::str(format!(
+                    "only the owner may {act}: it confers standing, and this act names {}, who is not the owner. Ask for adoption instead (request-adoption)",
+                    crate::artifacts::repr(by)?
+                )),
+            ),
+            ("entry", Py::str(entry)),
+            ("act", Py::str(act)),
+            ("attributed_to", Py::str(by)),
+            ("owner", Py::str(owner)),
+        ])));
+    }
+    if matches!(act, "edit" | "propose-supersession" | "revise")
+        && let Some(words @ Py::Dict(_)) = body.get("body")
+        && let Some(kind) = kind
+        && let Some(mut refusal) = crate::ladder_writes::body_refusal(rec, kind, words)?
+    {
+        refusal.set("entry", Py::str(entry));
+        refusal.set("act", Py::str(act));
+        return Ok(Some(refusal));
+    }
+    Ok(None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn act_job(
+    tx: &mut Txn<'_>,
+    root: &std::path::Path,
+    window: &Window,
+    entry: &str,
+    act: &str,
+    body: &Py,
+    now: f64,
+    new_id: &mut dyn FnMut(&str) -> String,
+) -> R<Result<Decision, Decision>> {
+    let rec = &mut Rec::new(tx, root);
+    let Some(row) = crate::versions::entry_row(rec, entry)? else {
+        return Ok(Err(Decision::Answered(dict([
+            ("error", Py::str("the record holds no such entry")),
+            ("entry", Py::str(entry)),
+        ]))));
+    };
+    let given = body.get("attributed_to").cloned().unwrap_or(Py::None);
+    let by = match attributed(rec, &given)? {
+        Ok(by) => by,
+        Err(refusal) => return Ok(Err(Decision::Answered(refusal))),
+    };
+    let kind = row.def_name.as_deref();
+    if let Some(refusal) = act_refusal(rec, entry, kind, act, &by, body)? {
+        return Ok(Err(Decision::Answered(refusal)));
+    }
+    match act {
+        "edit" => edit_job(rec, root, window, entry, &row, &by, body, now, new_id),
+        "revise" => revise_job(rec, root, window, entry, kind, &by, body, now, new_id),
+        "propose-supersession" => {
+            propose_supersession_job(rec, root, window, entry, kind, &by, body, now, new_id)
+        }
+        "delete" => delete_job(rec, root, entry, &by, body.get("because"), now, new_id),
+        "dispute" => dispute_job(rec, root, entry, &by, body, now, new_id),
+        "derive-from" => derive_job(
+            rec,
+            root,
+            entry,
+            &by,
+            body.get("from"),
+            body.get("because"),
+            now,
+            new_id,
+        ),
+        "draw-on" => draw_on_job(
+            rec,
+            root,
+            entry,
+            kind,
+            &by,
+            body.get("draws_on"),
+            body.get("role"),
+            body.get("label"),
+            body.get("because"),
+            now,
+            new_id,
+        ),
+        "support" => support_job(
+            rec,
+            root,
+            entry,
+            &by,
+            body.get("supports"),
+            body.get("because"),
+            now,
+            new_id,
+        ),
+        "place" => place_job(rec, root, entry, &by, body, now, new_id),
+        "unplace" => unplace_job(rec, root, entry, &by, body, now, new_id),
+        "withdraw-challenge" => owner_ladder_job(
+            rec,
+            window,
+            entry,
+            &by,
+            body,
+            OwnerLadderAct::WithdrawChallenge,
+            now,
+            new_id,
+        ),
+        "request-adoption" => owner_ladder_job(
+            rec,
+            window,
+            entry,
+            &by,
+            body,
+            OwnerLadderAct::RequestAdoption,
+            now,
+            new_id,
+        ),
+        unknown => Ok(Err(Decision::Answered(dict([
+            (
+                "error",
+                Py::str(format!("no such act {}", crate::artifacts::repr(unknown)?)),
+            ),
+            ("acts", Py::List(ACTS.into_iter().map(Py::str).collect())),
+        ])))),
+    }
+}
+
 #[derive(Clone, Copy)]
 enum OwnerLadderAct {
     WithdrawChallenge,
@@ -849,27 +899,15 @@ enum OwnerLadderAct {
 }
 
 fn owner_ladder_job(
-    tx: &mut Txn<'_>,
-    root: &std::path::Path,
+    rec: &mut Rec<'_, '_>,
     window: &Window,
     entry: &str,
-    attributed_to: &Py,
+    by: &str,
     body: &Py,
     action: OwnerLadderAct,
     now: f64,
     new_id: &mut dyn FnMut(&str) -> String,
 ) -> R<Result<Decision, Decision>> {
-    let rec = &mut Rec::new(tx, root);
-    if crate::versions::entry_row(rec, entry)?.is_none() {
-        return Ok(Err(Decision::Answered(dict([
-            ("error", Py::str("the record holds no such entry")),
-            ("entry", Py::str(entry)),
-        ]))));
-    }
-    let by = match attributed(rec, attributed_to)? {
-        Ok(by) => by,
-        Err(refusal) => return Ok(Err(Decision::Answered(refusal))),
-    };
     let context = crate::entry_governance_writes::decision_context_for(rec, entry, body)?;
     let bundle = mentis_extract::Bundle::of_source("owner-entry-route", "");
     let token = || None;
@@ -885,11 +923,11 @@ fn owner_ladder_job(
     };
     let answer = match action {
         OwnerLadderAct::WithdrawChallenge => {
-            crate::ladder_writes::withdraw_owner(rec, entry, &by, body, context, &mut world)?
+            crate::ladder_writes::withdraw_owner(rec, entry, by, body, context, &mut world)?
         }
-        OwnerLadderAct::RequestAdoption => crate::ladder_writes::request_adoption_owner(
-            rec, entry, &by, body, context, &mut world,
-        )?,
+        OwnerLadderAct::RequestAdoption => {
+            crate::ladder_writes::request_adoption_owner(rec, entry, by, body, context, &mut world)?
+        }
     };
     if answer.status == 200 {
         Ok(Ok(Decision::Answered(answer.body)))
@@ -914,25 +952,14 @@ fn owner_ladder_job(
 }
 
 fn delete_job(
-    tx: &mut Txn<'_>,
+    rec: &mut Rec<'_, '_>,
     root: &std::path::Path,
     entry: &str,
-    attributed_to: &Py,
+    by: &str,
     because: Option<&Py>,
     now: f64,
     new_id: &mut dyn FnMut(&str) -> String,
 ) -> R<Result<Decision, Decision>> {
-    let rec = &mut Rec::new(tx, root);
-    if crate::versions::entry_row(rec, entry)?.is_none() {
-        return Ok(Err(Decision::Answered(dict([
-            ("error", Py::str("the record holds no such entry")),
-            ("entry", Py::str(entry)),
-        ]))));
-    }
-    let by = match attributed(rec, attributed_to)? {
-        Ok(by) => by,
-        Err(refusal) => return Ok(Err(Decision::Answered(refusal))),
-    };
     let because = because
         .and_then(Py::as_str)
         .map(|said| said.trim_matches(is_py_space))
@@ -943,40 +970,25 @@ fn delete_job(
         new_id,
         offers: None,
     };
-    match crate::versions::delete(rec, &mut world, entry, &by, because)? {
+    match crate::versions::delete(rec, &mut world, entry, by, because)? {
         Ok(answer) => Ok(Ok(Decision::Answered(answer))),
         Err(refusal) => Ok(Err(Decision::Answered(refusal))),
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn dispute_job(
-    tx: &mut Txn<'_>,
+    rec: &mut Rec<'_, '_>,
     root: &std::path::Path,
     entry: &str,
-    attributed_to: &Py,
-    objection: Option<&Py>,
-    evidence: Option<&Py>,
-    because: Option<&Py>,
+    by: &str,
+    body: &Py,
     now: f64,
     new_id: &mut dyn FnMut(&str) -> String,
 ) -> R<Result<Decision, Decision>> {
-    let rec = &mut Rec::new(tx, root);
-    if crate::versions::entry_row(rec, entry)?.is_none() {
-        return Ok(Err(Decision::Answered(dict([
-            ("error", Py::str("the record holds no such entry")),
-            ("entry", Py::str(entry)),
-        ]))));
-    }
-    let by = match attributed(rec, attributed_to)? {
-        Ok(by) => by,
-        Err(refusal) => return Ok(Err(Decision::Answered(refusal))),
-    };
-    if let Some(mut refusal) = crate::versions::inert_refusal(rec, &[Some(entry)])? {
-        refusal.set("act", Py::str("dispute"));
-        return Ok(Err(Decision::Answered(refusal)));
-    }
-    let said = because
+    let objection = body.get("from");
+    let evidence = body.get("evidence").filter(|given| given.truthy());
+    let said = body
+        .get("because")
         .and_then(Py::as_str)
         .unwrap_or("")
         .trim_matches(is_py_space);
@@ -997,7 +1009,7 @@ fn dispute_job(
         ]))));
     }
     let evidence = match evidence {
-        None | Some(Py::None) => Vec::new(),
+        None => Vec::new(),
         Some(Py::List(items)) if items.iter().all(|item| item.as_str().is_some()) => {
             items.iter().filter_map(Py::as_str).collect::<Vec<_>>()
         }
@@ -1032,9 +1044,7 @@ fn dispute_job(
     let written_by = None;
     let objection = match held_objection {
         Some(id) => id.to_owned(),
-        None => {
-            crate::ladder_writes::established_note_at(rec, now, new_id, said, &by, &written_by)?
-        }
+        None => crate::ladder_writes::established_note_at(rec, now, new_id, said, by, &written_by)?,
     };
     let mut cited = Vec::<String>::new();
     for reference in evidence {
@@ -1057,7 +1067,7 @@ fn dispute_job(
         entry,
         "disputes",
         link_body,
-        &by,
+        by,
         &written_by,
     )?;
     let mut world = crate::agent_post::World {
@@ -1069,7 +1079,7 @@ fn dispute_job(
     let act = crate::versions::append_act(
         rec,
         &mut world,
-        &by,
+        by,
         "material-disputed",
         None,
         None,
@@ -1082,7 +1092,7 @@ fn dispute_job(
         ])),
     )?;
     rec.forget();
-    Ok(Ok(Decision::Answered(dict([
+    let answer = dict([
         ("entry", Py::str(entry)),
         ("disputed", Py::Str(disputed)),
         ("objection", Py::Str(objection)),
@@ -1092,9 +1102,11 @@ fn dispute_job(
             "revokes",
             Py::str("nothing. The material is where it was and says what it said."),
         ),
-        ("answers", Py::List(Vec::new())),
-        ("answers_a_request", Py::Bool(false)),
-    ]))))
+    ]);
+    let mut asks = crate::artifacts::World { now, root, new_id };
+    let answered =
+        crate::entry_governance_writes::answered_asks(rec, &mut asks, entry, by, "disputed")?;
+    Ok(Ok(Decision::Answered(merge_answered(answer, answered))))
 }
 
 const BASIS_REACH: &str = "WITH RECURSIVE reach(id) AS (\
@@ -1120,44 +1132,22 @@ fn closes_basis_cycle(rec: &mut Rec<'_, '_>, source: &str, target: &str) -> R<bo
     Ok(closes)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn derive_job(
-    tx: &mut Txn<'_>,
+    rec: &mut Rec<'_, '_>,
     root: &std::path::Path,
     entry: &str,
-    attributed_to: &Py,
+    by: &str,
     from: Option<&Py>,
     because: Option<&Py>,
     now: f64,
     new_id: &mut dyn FnMut(&str) -> String,
 ) -> R<Result<Decision, Decision>> {
-    let rec = &mut Rec::new(tx, root);
-    if crate::versions::entry_row(rec, entry)?.is_none() {
-        return Ok(Err(Decision::Answered(dict([
-            ("error", Py::str("the record holds no such entry")),
-            ("entry", Py::str(entry)),
-        ]))));
-    }
-    let by = match attributed(rec, attributed_to)? {
-        Ok(by) => by,
-        Err(refusal) => return Ok(Err(Decision::Answered(refusal))),
-    };
     let source_values: Vec<&Py> = match from {
         Some(source @ Py::Str(_)) => vec![source],
         Some(Py::List(items)) => items.iter().collect(),
         _ => Vec::new(),
     };
-    let inert_sources = source_values
-        .iter()
-        .filter_map(|source| source.as_str())
-        .map(Some)
-        .collect::<Vec<_>>();
-    let mut inert = Vec::with_capacity(inert_sources.len() + 1);
-    inert.push(Some(entry));
-    inert.extend(inert_sources);
-    if let Some(mut refusal) = crate::versions::inert_refusal(rec, &inert)? {
-        refusal.set("act", Py::str("derive-from"));
-        return Ok(Err(Decision::Answered(refusal)));
-    }
     let because_given = because.cloned().unwrap_or(Py::None);
     let Some(reason) = because
         .and_then(Py::as_str)
@@ -1236,7 +1226,7 @@ fn derive_job(
             source,
             "derived-from",
             dict([("reason", Py::str(reason))]),
-            &by,
+            by,
             &written_by,
         )?;
         links.push((source.clone(), Py::Str(link)));
@@ -1251,7 +1241,7 @@ fn derive_job(
     let act = crate::versions::append_act(
         rec,
         &mut world,
-        &by,
+        by,
         "material-derived",
         None,
         None,
@@ -1282,10 +1272,11 @@ fn derive_job(
 
 #[allow(clippy::too_many_arguments)]
 fn draw_on_job(
-    tx: &mut Txn<'_>,
+    rec: &mut Rec<'_, '_>,
     root: &std::path::Path,
     entry: &str,
-    attributed_to: &Py,
+    kind: Option<&str>,
+    by: &str,
     draws_on: Option<&Py>,
     role: Option<&Py>,
     label: Option<&Py>,
@@ -1293,25 +1284,9 @@ fn draw_on_job(
     now: f64,
     new_id: &mut dyn FnMut(&str) -> String,
 ) -> R<Result<Decision, Decision>> {
-    let rec = &mut Rec::new(tx, root);
-    let Some(source) = crate::versions::entry_row(rec, entry)? else {
-        return Ok(Err(Decision::Answered(dict([
-            ("error", Py::str("the record holds no such entry")),
-            ("entry", Py::str(entry)),
-        ]))));
-    };
-    let by = match attributed(rec, attributed_to)? {
-        Ok(by) => by,
-        Err(refusal) => return Ok(Err(Decision::Answered(refusal))),
-    };
     let target = draws_on
         .and_then(Py::as_str)
         .map(|value| value.trim_matches(is_py_space));
-    let inert_target = target.filter(|value| !value.is_empty());
-    if let Some(mut refusal) = crate::versions::inert_refusal(rec, &[Some(entry), inert_target])? {
-        refusal.set("act", Py::str("draw-on"));
-        return Ok(Err(Decision::Answered(refusal)));
-    }
     let because_given = because.cloned().unwrap_or(Py::None);
     let Some(reason) = because
         .and_then(Py::as_str)
@@ -1330,7 +1305,7 @@ fn draw_on_job(
             ("act", Py::str("draw-on")),
         ]))));
     };
-    let Some(target) = inert_target else {
+    let Some(target) = target.filter(|value| !value.is_empty()) else {
         return Ok(Err(Decision::Answered(dict([
             (
                 "error",
@@ -1395,7 +1370,6 @@ fn draw_on_job(
             ("entry", Py::str(entry)),
         ]))));
     }
-    let kind = source.def_name.as_deref();
     let knowing = match kind {
         Some(kind) => crate::turns::definition(rec, kind)?.and_then(|(_, declared)| {
             declared
@@ -1435,7 +1409,7 @@ fn draw_on_job(
             ("label", Py::str(label)),
             ("reason", Py::str(reason)),
         ]),
-        &by,
+        by,
         &written_by,
     )?;
     let mut world = crate::agent_post::World {
@@ -1447,7 +1421,7 @@ fn draw_on_job(
     let act = crate::versions::append_act(
         rec,
         &mut world,
-        &by,
+        by,
         "material-drawn-on",
         None,
         None,
@@ -1480,36 +1454,20 @@ fn draw_on_job(
     ]))))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn support_job(
-    tx: &mut Txn<'_>,
+    rec: &mut Rec<'_, '_>,
     root: &std::path::Path,
     entry: &str,
-    attributed_to: &Py,
+    by: &str,
     supports: Option<&Py>,
     because: Option<&Py>,
     now: f64,
     new_id: &mut dyn FnMut(&str) -> String,
 ) -> R<Result<Decision, Decision>> {
-    let rec = &mut Rec::new(tx, root);
-    if crate::versions::entry_row(rec, entry)?.is_none() {
-        return Ok(Err(Decision::Answered(dict([
-            ("error", Py::str("the record holds no such entry")),
-            ("entry", Py::str(entry)),
-        ]))));
-    }
-    let by = match attributed(rec, attributed_to)? {
-        Ok(by) => by,
-        Err(refusal) => return Ok(Err(Decision::Answered(refusal))),
-    };
     let supported = supports
         .and_then(Py::as_str)
         .map(|value| value.trim_matches(is_py_space));
-    let inert_supported = supported.filter(|value| !value.is_empty());
-    if let Some(mut refusal) = crate::versions::inert_refusal(rec, &[Some(entry), inert_supported])?
-    {
-        refusal.set("act", Py::str("support"));
-        return Ok(Err(Decision::Answered(refusal)));
-    }
     let because_given = because.cloned().unwrap_or(Py::None);
     let Some(reason) = because
         .and_then(Py::as_str)
@@ -1528,7 +1486,7 @@ fn support_job(
             ("act", Py::str("support")),
         ]))));
     };
-    let Some(supported) = inert_supported else {
+    let Some(supported) = supported.filter(|value| !value.is_empty()) else {
         return Ok(Err(Decision::Answered(dict([
             (
                 "error",
@@ -1564,7 +1522,7 @@ fn support_job(
         supported,
         "supports",
         dict([("reason", Py::str(reason))]),
-        &by,
+        by,
         &written_by,
     )?;
     let mut world = crate::agent_post::World {
@@ -1576,7 +1534,7 @@ fn support_job(
     let act = crate::versions::append_act(
         rec,
         &mut world,
-        &by,
+        by,
         "material-supported",
         None,
         None,
@@ -1615,7 +1573,8 @@ fn support_job(
     ]))))
 }
 
-fn stated_reason<'a>(given: Option<&'a Py>, act: &str) -> Result<&'a str, Py> {
+/// `web._stated_reason`: why the record changed, or a refusal saying nobody said.
+pub(crate) fn stated_reason<'a>(given: Option<&'a Py>, act: &str) -> Result<&'a str, Py> {
     let shown = given.cloned().unwrap_or(Py::None);
     given
         .and_then(Py::as_str)
@@ -1627,6 +1586,12 @@ fn stated_reason<'a>(given: Option<&'a Py>, act: &str) -> Result<&'a str, Py> {
             ("given", shown),
             ("act", Py::str(act)),
         ]))
+}
+
+fn is_whole_brain(rec: &mut Rec<'_, '_>, entry: &str) -> R<bool> {
+    Ok(crate::agent_post::whole_brain_destinations(rec)?
+        .iter()
+        .any(|held| held == entry))
 }
 
 fn live_placements(rec: &mut Rec<'_, '_>, entry: &str, where_: &str) -> R<Vec<String>> {
@@ -1644,8 +1609,9 @@ fn placement_declaration_refusal(
     rec: &mut Rec<'_, '_>,
     entry: &str,
     where_: Option<&str>,
-    delivery: Option<&str>,
+    delivery: Option<&Py>,
 ) -> R<Option<Py>> {
+    let level = delivery.and_then(Py::as_str);
     let Some(row) = crate::versions::entry_row(rec, entry)? else {
         return Ok(None);
     };
@@ -1658,6 +1624,7 @@ fn placement_declaration_refusal(
     let Some(authoring @ Py::Dict(_)) = declared.get("authoring") else {
         return Ok(None);
     };
+    let shown = crate::artifacts::repr(kind)?;
     let target_kind = match where_ {
         Some(where_) => crate::versions::entry_row(rec, where_)?.and_then(|row| row.def_name),
         None => None,
@@ -1668,7 +1635,7 @@ fn placement_declaration_refusal(
                 (
                     "error",
                     Py::str(format!(
-                        "{kind:?} material is not placed on a Persona: its Kind declares persona_placeable false"
+                        "{shown} material is not placed on a Persona: its Kind declares persona_placeable false"
                     )),
                 ),
                 ("entry", Py::str(entry)),
@@ -1683,7 +1650,7 @@ fn placement_declaration_refusal(
             (
                 "error",
                 Py::str(format!(
-                    "{kind:?} material is not placed: its Kind declares placeable false, so it reaches work only by being named for it"
+                    "{shown} material is not placed: its Kind declares placeable false, so it reaches work only by being named for it"
                 )),
             ),
             ("entry", Py::str(entry)),
@@ -1691,19 +1658,19 @@ fn placement_declaration_refusal(
             ("kind", Py::str(kind)),
         ]))),
         Some(Py::Str(value))
-            if value == "reference" && !matches!(delivery, Some("conditional" | "reference")) =>
+            if value == "reference" && !matches!(level, Some("conditional" | "reference")) =>
         {
             Ok(Some(dict([
                 (
                     "error",
                     Py::str(format!(
-                        "{kind:?} material is placed only by reference: its Kind declares placeable \"reference\", so a placement says delivery conditional or reference, and the whole of it reaches work only by being named for it"
+                        "{shown} material is placed only by reference: its Kind declares placeable \"reference\", so a placement says delivery conditional or reference, and the whole of it reaches work only by being named for it"
                     )),
                 ),
                 ("entry", Py::str(entry)),
                 ("where", Py::opt_str(where_)),
                 ("kind", Py::str(kind)),
-                ("delivery", Py::opt_str(delivery)),
+                ("delivery", delivery.cloned().unwrap_or(Py::None)),
             ])))
         }
         _ => Ok(None),
@@ -1797,50 +1764,28 @@ fn validate_delivery<'a>(
 
 #[allow(clippy::too_many_arguments)]
 fn place_job(
-    tx: &mut Txn<'_>,
+    rec: &mut Rec<'_, '_>,
     root: &std::path::Path,
     entry: &str,
-    attributed_to: &Py,
-    where_given: Option<&Py>,
-    whole_brain: Option<&Py>,
-    delivery: Option<&Py>,
-    when: Option<&Py>,
-    because: Option<&Py>,
+    by: &str,
+    body: &Py,
     now: f64,
     new_id: &mut dyn FnMut(&str) -> String,
 ) -> R<Result<Decision, Decision>> {
-    let rec = &mut Rec::new(tx, root);
-    if crate::versions::entry_row(rec, entry)?.is_none() {
-        return Ok(Err(Decision::Answered(dict([
-            ("error", Py::str("the record holds no such entry")),
-            ("entry", Py::str(entry)),
-        ]))));
-    }
-    let by = match attributed(rec, attributed_to)? {
-        Ok(by) => by,
-        Err(answer) => return Ok(Err(Decision::Answered(answer))),
-    };
-    if let Some(mut refusal) = crate::versions::inert_refusal(
-        rec,
-        &[
-            Some(entry),
-            where_given
-                .and_then(Py::as_str)
-                .map(|s| s.trim_matches(is_py_space)),
-        ],
-    )? {
-        refusal.set("act", Py::str("place"));
-        return Ok(Err(Decision::Answered(refusal)));
-    }
+    let because = body.get("because");
+    let where_given = body.get("where");
+    let whole_brain = body.get("whole_brain");
+    let delivery = body.get("delivery").filter(|given| given.truthy());
+    let when = body.get("when").filter(|given| given.truthy());
     let reason = match stated_reason(because, "place") {
         Ok(reason) => reason,
         Err(answer) => return Ok(Err(Decision::Answered(answer))),
     };
-    let brain_wide = whole_brain == Some(&Py::Bool(true));
+    let asked_everywhere = whole_brain == Some(&Py::Bool(true));
     let where_text = where_given
         .and_then(Py::as_str)
         .map(|s| s.trim_matches(is_py_space));
-    if brain_wide && where_given.is_some_and(Py::truthy) {
+    if asked_everywhere && where_given.is_some_and(Py::truthy) {
         return Ok(Err(Decision::Answered(dict([
             (
                 "error",
@@ -1849,7 +1794,7 @@ fn place_job(
             ("entry", Py::str(entry)),
         ]))));
     }
-    if !brain_wide && where_text.is_none_or(str::is_empty) {
+    if !asked_everywhere && where_text.is_none_or(str::is_empty) {
         return Ok(Err(Decision::Answered(dict([
             (
                 "error",
@@ -1861,6 +1806,7 @@ fn place_job(
             ("needs", Py::str("where")),
         ]))));
     }
+    let where_text = where_text.filter(|_| !asked_everywhere);
     if let Some(where_) = where_text
         && crate::versions::entry_row(rec, where_)?.is_none()
     {
@@ -1873,6 +1819,18 @@ fn place_job(
             ("where", Py::str(where_)),
         ]))));
     }
+    // A `where` that names the whole-Brain destination is the whole Brain.
+    let brain_wide = asked_everywhere
+        || match where_text {
+            Some(where_) => is_whole_brain(rec, where_)?,
+            None => false,
+        };
+    if let Some(refusal) = placement_declaration_refusal(rec, entry, where_text, delivery)? {
+        return Ok(Err(Decision::Answered(refusal)));
+    }
+    if brain_wide && let Some(refusal) = whole_brain_refusal(rec, entry)? {
+        return Ok(Err(Decision::Answered(refusal)));
+    }
     let (delivery, when) = match validate_delivery(delivery, when) {
         Ok(values) => values,
         Err(error) => {
@@ -1883,17 +1841,6 @@ fn place_job(
             ]))));
         }
     };
-    if let Some(refusal) = placement_declaration_refusal(
-        rec,
-        entry,
-        if brain_wide { None } else { where_text },
-        delivery,
-    )? {
-        return Ok(Err(Decision::Answered(refusal)));
-    }
-    if brain_wide && let Some(refusal) = whole_brain_refusal(rec, entry)? {
-        return Ok(Err(Decision::Answered(refusal)));
-    }
     let mut world = crate::agent_post::World {
         root,
         now,
@@ -1920,7 +1867,7 @@ fn place_job(
                             ),
                         ),
                     ]),
-                    &by,
+                    by,
                     Some(UNATTRIBUTED),
                     Some("human"),
                 )?;
@@ -1931,7 +1878,7 @@ fn place_job(
                     &destination,
                     "establishes",
                     "created directly",
-                    &by,
+                    by,
                     Some(UNATTRIBUTED),
                 )?;
                 destination
@@ -1981,7 +1928,7 @@ fn place_job(
         &where_,
         "scoped-to",
         link_body,
-        &by,
+        by,
         &Some(UNATTRIBUTED.into()),
     )?;
     let mut detail = dict([("link", Py::str(&placement)), ("where", Py::str(&where_))]);
@@ -1991,7 +1938,7 @@ fn place_job(
     let act = crate::versions::append_act(
         rec,
         &mut world,
-        &by,
+        by,
         "material-placed",
         None,
         None,
@@ -2013,54 +1960,49 @@ fn place_job(
     Ok(Ok(Decision::Answered(answer)))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn unplace_job(
-    tx: &mut Txn<'_>,
+    rec: &mut Rec<'_, '_>,
     root: &std::path::Path,
     entry: &str,
-    attributed_to: &Py,
-    where_given: Option<&Py>,
-    whole_brain: Option<&Py>,
-    because: Option<&Py>,
+    by: &str,
+    body: &Py,
     now: f64,
     new_id: &mut dyn FnMut(&str) -> String,
 ) -> R<Result<Decision, Decision>> {
-    let rec = &mut Rec::new(tx, root);
-    if crate::versions::entry_row(rec, entry)?.is_none() {
-        return Ok(Err(Decision::Answered(dict([
-            ("error", Py::str("the record holds no such entry")),
-            ("entry", Py::str(entry)),
-        ]))));
-    }
-    let by = match attributed(rec, attributed_to)? {
-        Ok(by) => by,
-        Err(answer) => return Ok(Err(Decision::Answered(answer))),
-    };
+    let because = body.get("because");
+    let where_given = body.get("where");
+    let whole_brain = body.get("whole_brain");
     let reason = match stated_reason(because, "unplace") {
         Ok(reason) => reason,
         Err(answer) => return Ok(Err(Decision::Answered(answer))),
     };
-    let brain_wide = whole_brain == Some(&Py::Bool(true));
-    let where_ = if brain_wide {
+    let asked_everywhere = whole_brain == Some(&Py::Bool(true));
+    let where_ = if asked_everywhere {
         crate::agent_post::whole_brain_destinations(rec)?
             .into_iter()
             .next()
     } else {
-        where_given
+        let named = where_given
             .and_then(Py::as_str)
             .map(|s| s.trim_matches(is_py_space).to_owned())
-            .filter(|s| !s.is_empty())
+            .filter(|s| !s.is_empty());
+        if named.is_none() {
+            return Ok(Err(Decision::Answered(dict([
+                (
+                    "error",
+                    Py::str("name the placement to end, in `where`, or `whole_brain: true`"),
+                ),
+                ("entry", Py::str(entry)),
+                ("needs", Py::str("where")),
+            ]))));
+        }
+        named
     };
-    let Some(where_) = where_ else {
-        return Ok(Err(Decision::Answered(dict([
-            (
-                "error",
-                Py::str("name the placement to end, in `where`, or `whole_brain: true`"),
-            ),
-            ("entry", Py::str(entry)),
-            ("needs", Py::str("where")),
-        ]))));
+    let placements = match where_.as_deref() {
+        Some(where_) => live_placements(rec, entry, where_)?,
+        None => Vec::new(),
     };
-    let placements = live_placements(rec, entry, &where_)?;
     if placements.is_empty() {
         return Ok(Err(Decision::Answered(dict([
             (
@@ -2068,9 +2010,13 @@ fn unplace_job(
                 Py::str("this material is not placed there now, so there is no placement to end"),
             ),
             ("entry", Py::str(entry)),
-            ("where", Py::str(&where_)),
+            ("where", Py::opt_str(where_.as_deref())),
         ]))));
     }
+    let Some(where_) = where_ else {
+        return fwd("a placement with no destination");
+    };
+    let brain_wide = is_whole_brain(rec, &where_)?;
     let mut world = crate::agent_post::World {
         root,
         now,
@@ -2084,7 +2030,7 @@ fn unplace_job(
             &mut world,
             "deletion",
             dict([("reason", Py::str(reason))]),
-            &by,
+            by,
             Some(UNATTRIBUTED),
             None,
         )?;
@@ -2095,7 +2041,7 @@ fn unplace_job(
             &placement,
             "supersedes",
             reason,
-            &by,
+            by,
             Some(UNATTRIBUTED),
         )?;
         ended.push(dict([
@@ -2110,7 +2056,7 @@ fn unplace_job(
     let act = crate::versions::append_act(
         rec,
         &mut world,
-        &by,
+        by,
         "placement-ended",
         conversation,
         None,
@@ -2302,32 +2248,47 @@ fn merge_answered(mut answer: Py, answered: Py) -> Py {
 
 #[allow(clippy::too_many_arguments)]
 fn revise_job(
-    tx: &mut Txn<'_>,
+    rec: &mut Rec<'_, '_>,
     root: &std::path::Path,
     window: &Window,
     entry: &str,
-    attributed_to: &Py,
+    kind: Option<&str>,
+    by: &str,
     body: &Py,
     now: f64,
     new_id: &mut dyn FnMut(&str) -> String,
 ) -> R<Result<Decision, Decision>> {
-    let rec = &mut Rec::new(tx, root);
-    let Some(row) = crate::versions::entry_row(rec, entry)? else {
+    let Some(Py::Dict(fields)) = body.get("body") else {
         return Ok(Err(Decision::Answered(dict([
-            ("error", Py::str("the record holds no such entry")),
+            (
+                "error",
+                Py::str(
+                    "a revision needs a body: the revised material, in the fields its Kind declares",
+                ),
+            ),
             ("entry", Py::str(entry)),
         ]))));
     };
-    let by = match attributed(rec, attributed_to)? {
-        Ok(by) => by,
-        Err(refusal) => return Ok(Err(Decision::Answered(refusal))),
-    };
-    let kind = row.def_name.as_deref().unwrap_or_default();
-    if let Some(mut refusal) = crate::versions::generic_write_refusal(kind) {
-        refusal.set("entry", Py::str(entry));
-        refusal.set("act", Py::str("revise"));
-        return Ok(Err(Decision::Answered(refusal)));
+    if fields.is_empty() {
+        return Ok(Err(Decision::Answered(dict([
+            (
+                "error",
+                Py::str(
+                    "a revision needs a body: the revised material, in the fields its Kind declares",
+                ),
+            ),
+            ("entry", Py::str(entry)),
+        ]))));
     }
+    let Some(kind) = kind.filter(|kind| !kind.is_empty()) else {
+        return Ok(Err(Decision::Answered(dict([
+            (
+                "error",
+                Py::str("that is not an entry of any Kind, so there is nothing to revise"),
+            ),
+            ("entry", Py::str(entry)),
+        ]))));
+    };
     let preds = predecessors(entry, body);
     for pred in &preds {
         if crate::versions::entry_row(rec, pred)?.is_none() {
@@ -2354,74 +2315,12 @@ fn revise_job(
         Ok(reason) => reason,
         Err(refusal) => return Ok(Err(Decision::Answered(refusal))),
     };
-    let Some(Py::Dict(fields)) = body.get("body") else {
-        return Ok(Err(Decision::Answered(dict([
-            (
-                "error",
-                Py::str(
-                    "a revision needs a body: the revised material, in the fields its Kind declares",
-                ),
-            ),
-            ("entry", Py::str(entry)),
-        ]))));
-    };
-    if fields.is_empty() {
-        return Ok(Err(Decision::Answered(dict([
-            (
-                "error",
-                Py::str(
-                    "a revision needs a body: the revised material, in the fields its Kind declares",
-                ),
-            ),
-            ("entry", Py::str(entry)),
-        ]))));
-    }
-    if kind.is_empty() {
-        return Ok(Err(Decision::Answered(dict([
-            (
-                "error",
-                Py::str("that is not an entry of any Kind, so there is nothing to revise"),
-            ),
-            ("entry", Py::str(entry)),
-        ]))));
-    }
-    let Some(checked) =
-        crate::ladder_writes::validate_kind_body(rec, kind, body.get("body").unwrap_or(&Py::None))?
-    else {
+    let Some((current, declared)) = crate::turns::definition(rec, kind)? else {
         return fwd("a current Kind disappeared");
     };
-    let (_, declared) = match checked {
-        Ok(value) => value,
-        Err(error) => {
-            return Ok(Err(Decision::Answered(dict([
-                ("error", Py::Str(error)),
-                ("entry", Py::str(entry)),
-                ("kind", Py::str(kind)),
-            ]))));
-        }
-    };
-    if gated(&declared, kind)
-        && let Some(owner) = crate::turns::owner(rec)?
-        && by != owner
-    {
-        return Ok(Err(Decision::Answered(dict([
-            (
-                "error",
-                Py::str(format!(
-                    "only the owner may revise: it confers standing, and this act names {by:?}, who is not the owner. Ask for adoption instead (request-adoption)"
-                )),
-            ),
-            ("entry", Py::str(entry)),
-            ("act", Py::str("revise")),
-            ("attributed_to", Py::str(&by)),
-            ("owner", Py::str(owner)),
-        ]))));
-    }
     if let Some(mut refusal) = crate::entry_governance_writes::create_falsifier_refusal(
         kind,
-        crate::turns::definition(rec, kind)?
-            .map(|x| x.0)
-            .unwrap_or_default(),
+        current,
         &declared,
         body.get("falsifier"),
         Some(entry),
@@ -2460,10 +2359,17 @@ fn revise_job(
             }
         }
     }
+    if let Some(Err(error)) = crate::ladder_writes::validate_kind_fields(rec, kind, &fields)? {
+        return Ok(Err(Decision::Answered(dict([
+            ("error", Py::Str(error)),
+            ("entry", Py::str(entry)),
+            ("kind", Py::str(kind)),
+        ]))));
+    }
     let mut world = crate::agent_post::World {
         root,
         now,
-        new_id,
+        new_id: &mut *new_id,
         offers: None,
     };
     let revision = crate::versions::append_entry(
@@ -2471,7 +2377,7 @@ fn revise_job(
         &mut world,
         kind,
         fields,
-        &by,
+        by,
         Some(UNATTRIBUTED),
         Some("human"),
     )?;
@@ -2482,10 +2388,10 @@ fn revise_job(
         &revision,
         "establishes",
         "created directly",
-        &by,
+        by,
         Some(UNATTRIBUTED),
     )?;
-    write_version_grounds(rec, &mut world, &revision, &by, grounds)?;
+    write_version_grounds(rec, &mut world, &revision, by, grounds)?;
     for place in &placed_at {
         crate::versions::append_link(
             rec,
@@ -2494,7 +2400,7 @@ fn revise_job(
             place,
             "scoped-to",
             "inherited from the material this revises",
-            &by,
+            by,
             Some(UNATTRIBUTED),
         )?;
     }
@@ -2519,10 +2425,18 @@ fn revise_job(
             pred,
             "supersedes",
             reason,
-            &by,
+            by,
             Some(UNATTRIBUTED),
         )?;
         links.push((pred.clone(), link));
+        crate::versions::carry_intake_forward(
+            rec,
+            &mut world,
+            pred,
+            &revision,
+            by,
+            Some(UNATTRIBUTED),
+        )?;
     }
     let link_map = Py::Dict(links.iter().map(|(p, l)| (p.clone(), Py::str(l))).collect());
     let mut detail = dict([
@@ -2549,7 +2463,7 @@ fn revise_job(
     let act = crate::versions::append_act(
         rec,
         &mut world,
-        &by,
+        by,
         "material-revised",
         None,
         None,
@@ -2575,7 +2489,7 @@ fn revise_job(
             rec,
             &mut answer_world,
             pred,
-            &by,
+            by,
             "revised",
         )?;
         if let Some(items) = answered.get("answers").and_then(Py::as_list) {
@@ -2635,27 +2549,16 @@ fn revise_job(
 
 #[allow(clippy::too_many_arguments)]
 fn propose_supersession_job(
-    tx: &mut Txn<'_>,
+    rec: &mut Rec<'_, '_>,
     root: &std::path::Path,
     window: &Window,
     entry: &str,
-    attributed_to: &Py,
+    kind: Option<&str>,
+    by: &str,
     body: &Py,
     now: f64,
     new_id: &mut dyn FnMut(&str) -> String,
 ) -> R<Result<Decision, Decision>> {
-    let rec = &mut Rec::new(tx, root);
-    let Some(row) = crate::versions::entry_row(rec, entry)? else {
-        return Ok(Err(Decision::Answered(dict([
-            ("error", Py::str("the record holds no such entry")),
-            ("entry", Py::str(entry)),
-        ]))));
-    };
-    let by = match attributed(rec, attributed_to)? {
-        Ok(by) => by,
-        Err(refusal) => return Ok(Err(Decision::Answered(refusal))),
-    };
-    let kind = row.def_name.as_deref().unwrap_or_default();
     if crate::turns::definition(rec, "proposes-to-supersede")?.is_none() {
         return Ok(Err(Decision::Answered(dict([
             (
@@ -2672,10 +2575,7 @@ fn propose_supersession_job(
     }
     let preds = predecessors(entry, body);
     let fields = body.get("body");
-    let named = body
-        .get("replacement")
-        .and_then(Py::as_str)
-        .filter(|s| !s.is_empty());
+    let named = body.get("replacement").filter(|given| given.truthy());
     if named.is_some() && matches!(fields, Some(Py::Dict(items)) if !items.is_empty()) {
         return Ok(Err(Decision::Answered(dict([
             (
@@ -2685,7 +2585,7 @@ fn propose_supersession_job(
             ("entry", Py::str(entry)),
         ]))));
     }
-    if kind.is_empty() {
+    let Some(kind) = kind.filter(|kind| !kind.is_empty()) else {
         return Ok(Err(Decision::Answered(dict([
             (
                 "error",
@@ -2695,11 +2595,11 @@ fn propose_supersession_job(
             ),
             ("entry", Py::str(entry)),
         ]))));
-    }
+    };
+    // Recorded as given: this act asks no reason, so it strips none.
     let reason = body
         .get("because")
         .and_then(Py::as_str)
-        .map(|s| s.trim_matches(is_py_space))
         .filter(|s| !s.is_empty());
     let mut world = crate::agent_post::World {
         root,
@@ -2707,13 +2607,18 @@ fn propose_supersession_job(
         new_id,
         offers: None,
     };
-    let replacement = if let Some(replacement) = named {
-        if crate::versions::entry_row(rec, replacement)?.is_none() {
+    let replacement = if let Some(named) = named {
+        let Some(replacement) = named.as_str() else {
             return Ok(Err(Decision::Answered(dict([
                 ("error", Py::str("the record holds no such entry")),
-                ("entry", Py::str(replacement)),
+                ("entry", named.clone()),
+                ("kind", Py::str(kind)),
+                (
+                    "predecessors",
+                    Py::List(preds.iter().map(Py::str).collect()),
+                ),
             ]))));
-        }
+        };
         replacement.to_owned()
     } else {
         let Some(Py::Dict(items)) = fields else {
@@ -2745,20 +2650,8 @@ fn propose_supersession_job(
             refusal.set("act", Py::str("propose-supersession"));
             return Ok(Err(Decision::Answered(refusal)));
         }
-        let Some(checked) =
-            crate::ladder_writes::validate_kind_body(rec, kind, fields.unwrap_or(&Py::None))?
-        else {
+        let Some((_, declared)) = crate::turns::definition(rec, kind)? else {
             return fwd("a current Kind disappeared");
-        };
-        let (_, declared) = match checked {
-            Ok(value) => value,
-            Err(error) => {
-                return Ok(Err(Decision::Answered(dict([
-                    ("error", Py::Str(error)),
-                    ("entry", Py::str(entry)),
-                    ("kind", Py::str(kind)),
-                ]))));
-            }
         };
         let material = fields.cloned().unwrap_or(Py::None);
         let grounds = match version_grounds(
@@ -2779,16 +2672,24 @@ fn propose_supersession_job(
                 ]))));
             }
         };
+        if let Some(Err(error)) = crate::ladder_writes::validate_kind_fields(rec, kind, &material)?
+        {
+            return Ok(Err(Decision::Answered(dict([
+                ("error", Py::Str(error)),
+                ("entry", Py::str(entry)),
+                ("kind", Py::str(kind)),
+            ]))));
+        }
         let made = crate::versions::append_entry(
             rec,
             &mut world,
             kind,
             material,
-            &by,
+            by,
             Some(UNATTRIBUTED),
             None,
         )?;
-        write_version_grounds(rec, &mut world, &made, &by, grounds)?;
+        write_version_grounds(rec, &mut world, &made, by, grounds)?;
         made
     };
     for pred in &preds {
@@ -2812,7 +2713,7 @@ fn propose_supersession_job(
             pred,
             "proposes-to-supersede",
             reason.unwrap_or("proposed as a replacement"),
-            &by,
+            by,
             Some(UNATTRIBUTED),
         )?;
         links.push((pred.clone(), link));
@@ -2821,7 +2722,7 @@ fn propose_supersession_job(
     let act = crate::versions::append_act(
         rec,
         &mut world,
-        &by,
+        by,
         "supersession-proposed",
         None,
         None,
@@ -2894,41 +2795,59 @@ fn propose_supersession_job(
     ]))))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn edit_job(
-    tx: &mut Txn<'_>,
+    rec: &mut Rec<'_, '_>,
     root: &std::path::Path,
     window: &Window,
     entry: &str,
-    attributed_to: &Py,
-    fields: Option<&Py>,
-    text: Option<&Py>,
-    because: Option<&Py>,
-    basis: Option<&Py>,
+    row: &crate::versions::Row,
+    by: &str,
+    body: &Py,
     now: f64,
     new_id: &mut dyn FnMut(&str) -> String,
 ) -> R<Result<Decision, Decision>> {
-    let rec = &mut Rec::new(tx, root);
-    let Some(row) = crate::versions::entry_row(rec, entry)? else {
-        return Ok(Err(Decision::Answered(dict([
-            ("error", Py::str("the record holds no such entry")),
-            ("entry", Py::str(entry)),
-        ]))));
-    };
-    let by = match attributed(rec, attributed_to)? {
-        Ok(by) => by,
-        Err(refusal) => return Ok(Err(Decision::Answered(refusal))),
-    };
-    if let Some(kind) = row.def_name.as_deref()
-        && let Some(mut refusal) = crate::versions::generic_write_refusal(kind)
-    {
-        refusal.set("entry", Py::str(entry));
-        refusal.set("act", Py::str("edit"));
-        return Ok(Err(Decision::Answered(refusal)));
-    }
-    let because = because
+    // Recorded as given: an edit asks no reason, so it strips none.
+    let because = body
+        .get("because")
         .and_then(Py::as_str)
-        .map(|said| said.trim_matches(is_py_space))
         .filter(|said| !said.is_empty());
+    let mut fields = body.get("body").cloned();
+    let mut basis = body.get("basis");
+    if row.def_name.as_deref() == Some("topic") {
+        // `Conversations.edit_topic`: only a Topic's name and what it is about, no basis.
+        if crate::fluid_commands::conversation_of_topic(rec, entry)?.is_none() {
+            return Ok(Err(Decision::Answered(dict([
+                ("error", Py::str("no such topic")),
+                ("entry", Py::str(entry)),
+            ]))));
+        }
+        let said = match fields.take().filter(Py::truthy) {
+            None => Py::Dict(Vec::new()),
+            Some(said @ Py::Dict(_)) => said,
+            Some(_) => return fwd("a topic body Python diagnoses"),
+        };
+        let mut kept = Py::Dict(Vec::new());
+        if let Some(name) = said.get("name").filter(|name| !matches!(name, Py::None)) {
+            let name = match name {
+                Py::Str(name) => name.trim_matches(is_py_space),
+                name if !name.truthy() => "",
+                _ => return fwd("a topic name Python diagnoses"),
+            };
+            if name.is_empty() {
+                return Ok(Err(Decision::Answered(dict([
+                    ("error", Py::str("a topic needs a name")),
+                    ("entry", Py::str(entry)),
+                ]))));
+            }
+            kept.set("name", Py::str(name));
+        }
+        if let Some(about) = said.get("about").filter(|about| !matches!(about, Py::None)) {
+            kept.set("about", about.clone());
+        }
+        fields = Some(kept);
+        basis = None;
+    }
     let mut world = crate::agent_post::World {
         root,
         now,
@@ -2940,8 +2859,8 @@ fn edit_job(
             rec,
             &mut world,
             entry,
-            &by,
-            text.and_then(Py::as_str),
+            by,
+            body.get("text").and_then(Py::as_str),
             because,
         )? {
             Ok(answer) => Ok(Ok(Decision::Answered(answer))),
@@ -3021,7 +2940,7 @@ fn edit_job(
     let Some(head_body) = mentis_record::pyjson::loads(&head.body_json) else {
         return fwd("an unreadable current body");
     };
-    let Some(Py::Dict(changes)) = fields else {
+    let Some(Py::Dict(changes)) = fields.as_ref() else {
         return Ok(Err(Decision::Answered(dict([
             (
                 "error",
@@ -3041,44 +2960,38 @@ fn edit_job(
             ("kind", Py::str(kind)),
         ]))));
     }
-    let mut body = head_body.clone();
+    let mut merged = head_body.clone();
     for (name, value) in changes {
-        body.set(name, value.clone());
+        merged.set(name, value.clone());
     }
-    if body == head_body {
+    if merged == head_body {
         return Ok(Err(Decision::Answered(dict([
             ("error", Py::str("nothing changed")),
             ("entry", Py::str(entry)),
         ]))));
     }
-    let Some(checked) = crate::ladder_writes::validate_kind_body(rec, kind, &body)? else {
+    let refused = |error: String| {
+        Decision::Answered(dict([
+            ("error", Py::Str(error)),
+            ("entry", Py::str(entry)),
+            ("kind", Py::str(kind)),
+        ]))
+    };
+    let Some((_, declared)) = crate::turns::definition(rec, kind)? else {
         return fwd("a current Kind disappeared");
     };
-    let (_, declared) = match checked {
+    let grounds = match version_grounds(rec, window, kind, &declared, &merged, &head_id, basis)? {
         Ok(value) => value,
-        Err(error) => {
-            return Ok(Err(Decision::Answered(dict([
-                ("error", Py::Str(error)),
-                ("entry", Py::str(entry)),
-                ("act", Py::str("edit")),
-            ]))));
-        }
+        Err(error) => return Ok(Err(refused(error))),
     };
-    let grounds = match version_grounds(rec, window, kind, &declared, &body, &head_id, basis)? {
-        Ok(value) => value,
-        Err(error) => {
-            return Ok(Err(Decision::Answered(dict([
-                ("error", Py::Str(error)),
-                ("entry", Py::str(entry)),
-                ("kind", Py::str(kind)),
-            ]))));
-        }
-    };
+    if let Some(Err(error)) = crate::ladder_writes::validate_kind_fields(rec, kind, &merged)? {
+        return Ok(Err(refused(error)));
+    }
     let head_stands = crate::versions::standing_of(rec, &head_id)?.stands;
     let gated = gated(&declared, kind);
     let replacement =
-        crate::versions::append_entry(rec, &mut world, kind, body, &by, Some(UNATTRIBUTED), None)?;
-    write_version_grounds(rec, &mut world, &replacement, &by, grounds)?;
+        crate::versions::append_entry(rec, &mut world, kind, merged, by, Some(UNATTRIBUTED), None)?;
+    write_version_grounds(rec, &mut world, &replacement, by, grounds)?;
     let reason = because.unwrap_or("edited");
     if gated && head_stands {
         let proposal = crate::versions::append_link(
@@ -3088,14 +3001,14 @@ fn edit_job(
             &head_id,
             "proposes-to-supersede",
             reason,
-            &by,
+            by,
             Some(UNATTRIBUTED),
         )?;
         let links = Py::Dict(vec![(head_id.clone(), Py::str(&proposal))]);
         let act = crate::versions::append_act(
             rec,
             &mut world,
-            &by,
+            by,
             "supersession-proposed",
             None,
             None,
@@ -3141,7 +3054,7 @@ fn edit_job(
             &replacement,
             "establishes",
             "the current version of material this Kind does not adjudicate; it records deliberate creation and approves nothing",
-            &by,
+            by,
             Some(UNATTRIBUTED),
         )?)
     } else {
@@ -3156,7 +3069,7 @@ fn edit_job(
                 &place,
                 "scoped-to",
                 "inherited from the version this edits",
-                &by,
+                by,
                 Some(UNATTRIBUTED),
             )?;
         }
@@ -3168,13 +3081,23 @@ fn edit_job(
         &head_id,
         "supersedes",
         reason,
-        &by,
+        by,
+        Some(UNATTRIBUTED),
+    )?;
+    // A Persona's intake designation moves with it; the proposed path above carries nothing,
+    // since the old version still stands.
+    crate::versions::carry_intake_forward(
+        rec,
+        &mut world,
+        &head_id,
+        &replacement,
+        by,
         Some(UNATTRIBUTED),
     )?;
     let act = crate::versions::append_act(
         rec,
         &mut world,
-        &by,
+        by,
         "material-edited",
         None,
         None,
@@ -3235,201 +3158,9 @@ pub fn run(
     let ran = writer.run(move |tx| {
         let result = match &asked {
             Asked::Create(create) => job(tx, &root, create, &window, now, &mut *new_id),
-            Asked::Edit {
-                entry,
-                attributed_to,
-                fields,
-                text,
-                because,
-                basis,
-            } => edit_job(
-                tx,
-                &root,
-                &window,
-                entry,
-                attributed_to,
-                fields.as_ref(),
-                text.as_ref(),
-                because.as_ref(),
-                basis.as_ref(),
-                now,
-                &mut *new_id,
-            ),
-            Asked::Revise {
-                entry,
-                attributed_to,
-                body,
-            } => revise_job(
-                tx,
-                &root,
-                &window,
-                entry,
-                attributed_to,
-                body,
-                now,
-                &mut *new_id,
-            ),
-            Asked::ProposeSupersession {
-                entry,
-                attributed_to,
-                body,
-            } => propose_supersession_job(
-                tx,
-                &root,
-                &window,
-                entry,
-                attributed_to,
-                body,
-                now,
-                &mut *new_id,
-            ),
-            Asked::Delete {
-                entry,
-                attributed_to,
-                because,
-            } => delete_job(
-                tx,
-                &root,
-                entry,
-                attributed_to,
-                because.as_ref(),
-                now,
-                &mut *new_id,
-            ),
-            Asked::Dispute {
-                entry,
-                attributed_to,
-                objection,
-                evidence,
-                because,
-            } => dispute_job(
-                tx,
-                &root,
-                entry,
-                attributed_to,
-                objection.as_ref(),
-                evidence.as_ref(),
-                because.as_ref(),
-                now,
-                &mut *new_id,
-            ),
-            Asked::DeriveFrom {
-                entry,
-                attributed_to,
-                from,
-                because,
-            } => derive_job(
-                tx,
-                &root,
-                entry,
-                attributed_to,
-                from.as_ref(),
-                because.as_ref(),
-                now,
-                &mut *new_id,
-            ),
-            Asked::DrawOn {
-                entry,
-                attributed_to,
-                draws_on,
-                role,
-                label,
-                because,
-            } => draw_on_job(
-                tx,
-                &root,
-                entry,
-                attributed_to,
-                draws_on.as_ref(),
-                role.as_ref(),
-                label.as_ref(),
-                because.as_ref(),
-                now,
-                &mut *new_id,
-            ),
-            Asked::Support {
-                entry,
-                attributed_to,
-                supports,
-                because,
-            } => support_job(
-                tx,
-                &root,
-                entry,
-                attributed_to,
-                supports.as_ref(),
-                because.as_ref(),
-                now,
-                &mut *new_id,
-            ),
-            Asked::Place {
-                entry,
-                attributed_to,
-                where_,
-                whole_brain,
-                delivery,
-                when,
-                because,
-            } => place_job(
-                tx,
-                &root,
-                entry,
-                attributed_to,
-                where_.as_ref(),
-                whole_brain.as_ref(),
-                delivery.as_ref(),
-                when.as_ref(),
-                because.as_ref(),
-                now,
-                &mut *new_id,
-            ),
-            Asked::Unplace {
-                entry,
-                attributed_to,
-                where_,
-                whole_brain,
-                because,
-            } => unplace_job(
-                tx,
-                &root,
-                entry,
-                attributed_to,
-                where_.as_ref(),
-                whole_brain.as_ref(),
-                because.as_ref(),
-                now,
-                &mut *new_id,
-            ),
-            Asked::WithdrawChallenge {
-                entry,
-                attributed_to,
-                body,
-            } => owner_ladder_job(
-                tx,
-                &root,
-                &window,
-                entry,
-                attributed_to,
-                body,
-                OwnerLadderAct::WithdrawChallenge,
-                now,
-                &mut *new_id,
-            ),
-            Asked::RequestAdoption {
-                entry,
-                attributed_to,
-                body,
-            } => owner_ladder_job(
-                tx,
-                &root,
-                &window,
-                entry,
-                attributed_to,
-                body,
-                OwnerLadderAct::RequestAdoption,
-                now,
-                &mut *new_id,
-            ),
+            Asked::Act { entry, act, body } => {
+                act_job(tx, &root, &window, entry, act, body, now, &mut *new_id)
+            }
         };
         let undone = match result {
             Ok(Ok(done)) => return Ok(done),
@@ -3442,12 +3173,35 @@ pub fn run(
             detail: "entry write: nothing to write".into(),
         })
     });
-    match rolled_back
+    let ran = match rolled_back
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .take()
     {
-        Some(decision) => Ok(decision),
-        None => ran,
+        Some(decision) => return Ok(decision),
+        None => ran?,
+    };
+    if let Decision::Answered(answer) = &ran {
+        reconcile_answered(writer, answer);
+    }
+    Ok(ran)
+}
+
+/// `reconcile_held_by_quietly` for every ask an act answered: a claim of met that ask was holding
+/// is reconciled again. The act is already recorded, so a failure here is said and nothing more.
+pub(crate) fn reconcile_answered(writer: &Writer, answer: &Py) {
+    let Some(answers) = answer.get("answers").and_then(Py::as_list) else {
+        return;
+    };
+    for expectation in answers
+        .iter()
+        .filter_map(|met| met.get("expectation").and_then(Py::as_str))
+    {
+        match crate::mars::completion::reconcile_held_by(writer, expectation) {
+            Ok(unread) => unread
+                .iter()
+                .for_each(|why| eprintln!("not reconciled: {why}")),
+            Err(why) => eprintln!("{why}"),
+        }
     }
 }

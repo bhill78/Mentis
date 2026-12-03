@@ -575,6 +575,84 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
         );
     }
 
+    // The entry door's refusals, with no Python: who may confer standing, whose lines only their
+    // own operations write, an act nobody declares, and a body that does not say it is JSON.
+    let (status, joined) = post(
+        &format!("/api/conversations/{conversation}/participants"),
+        Some(&json!({"alias": "@other", "author": owner})),
+    )
+    .await;
+    assert_eq!(status, 200, "{joined}");
+    let other = joined["participant"].as_str().unwrap().to_owned();
+    let refused_acts = [
+        (
+            &proposed[0],
+            "place",
+            json!({"attributed_to": other, "where": owner, "because": "b"}),
+            "only the owner may place",
+        ),
+        (
+            &conversation,
+            "revise",
+            json!({"attributed_to": owner, "body": {"name": "X"}, "because": "b"}),
+            "a conversation's next version is its new name",
+        ),
+        (
+            &conversation,
+            "propose-supersession",
+            json!({"attributed_to": owner, "body": {"name": "X"}, "because": "b"}),
+            "a conversation's next version is its new name",
+        ),
+        (
+            &other,
+            "propose-supersession",
+            json!({"attributed_to": owner, "body": {"alias": "@beta"}, "because": "b"}),
+            "a participant's next version is its new name",
+        ),
+        (
+            &proposed[0],
+            "propose-supersession",
+            json!({"attributed_to": owner, "body": {"text": "t"}, "also_replaces": [other]}),
+            "a participant's next version is its new name",
+        ),
+        (
+            &proposed[0],
+            "frobnicate",
+            json!({"attributed_to": owner}),
+            "no such act 'frobnicate'",
+        ),
+    ];
+    for (entry, act, body, words) in refused_acts {
+        let path = format!("/api/entries/{entry}/{act}");
+        let (status, refused) = post(&path, Some(&body)).await;
+        assert_eq!(status, 200, "{path}: {refused}");
+        assert!(
+            refused["error"]
+                .as_str()
+                .is_some_and(|error| error.starts_with(words)),
+            "{path}: {refused}"
+        );
+        assert!(
+            refused["act"] == act || act == "frobnicate",
+            "{path}: {refused}"
+        );
+    }
+    // `send` names JSON for any body, so the request that does not is written here.
+    let text = format!(
+        "POST /api/entries HTTP/1.1\r\nHost: {address}\r\n{signed}Content-Type: text/plain\r\n\
+         Content-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+    );
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    stream.write_all(text.as_bytes()).await.unwrap();
+    let mut answered = Vec::new();
+    stream.read_to_end(&mut answered).await.unwrap();
+    let answered = String::from_utf8_lossy(&answered);
+    assert!(
+        answered.starts_with("HTTP/1.1 415")
+            && answered.contains("a JSON route takes Content-Type: application/json"),
+        "{answered}"
+    );
+
     let owner_act = |entry: &str, act: &str, more: Value| {
         let path = format!("/api/entries/{entry}/{act}");
         let mut body = json!({"attributed_to": owner, "because": "the owner decided"});

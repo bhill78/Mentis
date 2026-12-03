@@ -137,8 +137,8 @@ fn replaces_arg(args: &Py) -> R<Vec<String>> {
 
 /// The run's act keywords: `execution`, `runtime`, `caused_by` the carried request.
 struct Run<'g> {
-    grant: &'g Grant,
-    parent: String,
+    grant: Option<&'g Grant>,
+    parent: Option<String>,
     actor: String,
     wrote: Option<String>,
 }
@@ -155,6 +155,9 @@ impl Run<'_> {
         about: Vec<Py>,
         detail: Py,
     ) -> R<String> {
+        let execution = self
+            .grant
+            .map(|grant| (&grant.execution, &grant.runtime));
         act(
             rec,
             world,
@@ -162,9 +165,9 @@ impl Run<'_> {
             what,
             conversation,
             Some(turn),
-            Some((&self.grant.execution, &self.grant.runtime)),
+            execution,
             Py::None,
-            Some(&self.parent),
+            self.parent.as_deref(),
             about,
             detail,
         )
@@ -496,8 +499,8 @@ pub(crate) fn answer(
         _ => false,
     };
     let run = Run {
-        grant,
-        parent,
+        grant: Some(grant),
+        parent: Some(parent),
         actor: w.actor.clone(),
         wrote: w.wrote.clone(),
     };
@@ -675,7 +678,19 @@ pub(crate) fn timer(
         return Ok(refused);
     }
     if let Some(action) = action {
-        return mark(rec, grant, &w, args, world, &root, &block, &part, &action, owner, &path);
+        return mark(
+            rec,
+            Some(grant),
+            &w,
+            args,
+            world,
+            &root,
+            &block,
+            &part,
+            &action,
+            owner,
+            &path,
+        );
     }
     let Some(holder) = holder_of(args)? else {
         return Ok(plain_refusal(
@@ -1041,7 +1056,7 @@ fn stop_of(
 #[allow(clippy::too_many_arguments, reason = "the mark's own arguments")]
 fn mark(
     rec: &mut Rec<'_, '_>,
-    grant: &Grant,
+    grant: Option<&Grant>,
     w: &crate::turns::Who,
     args: &Py,
     world: &mut World<'_>,
@@ -1052,23 +1067,34 @@ fn mark(
     owner: Option<String>,
     path: &str,
 ) -> R<Answer> {
-    let execution = grant.execution.clone().filter(|e| !e.is_empty());
-    let (Some(parent), Some(execution)) = (w.parent.clone(), execution) else {
-        return Ok(structured(
-            "timer",
-            "lineage",
-            "this execution carries no request, so there is no owner's direction to mark a \
-             timer on; you start or stop a timer only when the owner asked you to"
-                .into(),
-            vec![
-                "leave the timer to the owner".into(),
-                "say in your answer that it should be marked".into(),
-            ],
-            Some("the owner, who marks their own timers".into()),
-        ));
+    let agent = grant.is_some();
+    let (parent, execution) = match grant {
+        Some(grant) => {
+            let execution = grant.execution.clone().filter(|e| !e.is_empty());
+            let (Some(parent), Some(execution)) = (w.parent.clone(), execution) else {
+                return Ok(structured(
+                    "timer",
+                    "lineage",
+                    "this execution carries no request, so there is no owner's direction to mark a \
+                     timer on; you start or stop a timer only when the owner asked you to"
+                        .into(),
+                    vec![
+                        "leave the timer to the owner".into(),
+                        "say in your answer that it should be marked".into(),
+                    ],
+                    Some("the owner, who marks their own timers".into()),
+                ));
+            };
+            (Some(parent), Some(execution))
+        }
+        None => (None, None),
     };
     let replaces = replaces_arg(args)?;
-    if args.get("op").is_some_and(|op| !matches!(op, Py::None) && op != &Py::str("")) {
+    if agent
+        && args
+            .get("op")
+            .is_some_and(|op| !matches!(op, Py::None) && op != &Py::str(""))
+    {
         return fwd("a mark under its own conversation key (anchors.keyed)");
     }
     let at = args.get("at").cloned().unwrap_or(Py::None);
@@ -1078,9 +1104,13 @@ fn mark(
     take!(fill::one(&mut scope(rec), &by, "participant", "participant"));
     let Some(owner) = owner else {
         return Ok(plain_refusal(
-            "this record names no owner, so no owner's direction can be checked; nothing was \
-             marked"
-                .into(),
+            if agent {
+                "this record names no owner, so no owner's direction can be checked; nothing was \
+                 marked"
+            } else {
+                "this record names no owner, so whose timer this is cannot be told"
+            }
+            .into(),
         ));
     };
     take!(fill::one(&mut scope(rec), root, fill::CONTRIBUTION, "Turn"));
@@ -1103,11 +1133,16 @@ fn mark(
     if let Err(refused) = the_timer(rec, world, &root, part, block, path)? {
         return Ok(refused);
     }
-    let direction = match directed(rec, &parent, &by, &owner, &root, block, &execution)? {
-        Ok(d) => d,
-        Err(refused) => return Ok(refused),
+    let direction = match (&parent, &execution) {
+        (Some(parent), Some(execution)) => {
+            match directed(rec, parent, &by, &owner, &root, block, execution)? {
+                Ok(d) => d,
+                Err(refused) => return Ok(refused),
+            }
+        }
+        _ => Py::None,
     };
-    let holder = owner.clone();
+    let holder = if agent { owner.clone() } else { by.clone() };
     let now = world.now;
     let mut sid = take!(timers::ledger(&mut scope(rec), &root, block, &holder, part));
     let marks = match &sid {
@@ -1230,7 +1265,9 @@ fn mark(
     if written != action {
         detail.set("asked", Py::str(&action));
     }
-    detail.set("direction", direction);
+    if direction.truthy() {
+        detail.set("direction", direction);
+    }
     run.act(rec, world, "timer-marked", conv.as_deref(), &root, about, detail)?;
     let mut out = pyjson::dict([
         ("ok", Py::Bool(true)),
@@ -1265,11 +1302,117 @@ fn mark(
             out.set("conflict", Py::List(torn.iter().map(Py::str).collect()));
         }
     }
-    out.set("note", Py::str(MARKED_NOTE));
+    if agent {
+        out.set("note", Py::str(MARKED_NOTE));
+    }
     Ok(Answer {
         status: 200,
         body: out,
     })
+}
+
+/// The owner's HTTP timer door, over the same mark writer as the agent tool.  The caller has
+/// already checked the route body and operation key; this adds Python's owner-door result shape.
+#[allow(clippy::too_many_arguments, reason = "the timer mark's own arguments")]
+pub(crate) fn owner_mark(
+    rec: &mut Rec<'_, '_>,
+    args: &Py,
+    world: &mut World<'_>,
+    root: &str,
+    block: &str,
+    part: &Py,
+    action: &Py,
+    path: &str,
+) -> R<Answer> {
+    let Some(by) = owner(rec)? else {
+        return Ok(Answer {
+            status: 400,
+            body: pyjson::dict([
+                (
+                    "error",
+                    Py::str("this record names no owner, so whose timer this is cannot be told"),
+                ),
+                ("kind", Py::str("_BadRequest")),
+            ]),
+        });
+    };
+    let who = crate::turns::Who {
+        actor: by.clone(),
+        parent: None,
+        here: None,
+        wrote: Some(crate::versions::UNATTRIBUTED.into()),
+    };
+    let mut answer = mark(
+        rec,
+        None,
+        &who,
+        args,
+        world,
+        root,
+        block,
+        part,
+        action,
+        Some(by.clone()),
+        path,
+    )?;
+    if answer.status != 200 {
+        answer.status = 422;
+        if let Py::Dict(items) = &mut answer.body {
+            items.retain(|(key, _)| key != "kind");
+        }
+        let error = answer
+            .body
+            .get("error")
+            .and_then(Py::as_str)
+            .unwrap_or_default();
+        if error.starts_with("a timer mark is one of:")
+            || error.contains(" is marked when it happens;")
+            || error == "only a stop replaces a mark: a corrected stop"
+            || error.starts_with("nothing is running, so there is nothing to ")
+            || error.contains("was forgotten at its check-in")
+        {
+            answer.body.set("action", action.clone());
+        } else if error.contains(" belongs to the run going now") {
+            answer.body.set("run", args.get("run").cloned().unwrap_or(Py::None));
+        }
+        answer.body.set("refused", Py::Bool(true));
+        return Ok(answer);
+    }
+    if let Py::Dict(items) = &mut answer.body {
+        items.retain(|(key, _)| key != "ok" && key != "note");
+    }
+    Ok(answer)
+}
+
+pub(crate) fn owner_timer_state(
+    rec: &mut Rec<'_, '_>,
+    world: &World<'_>,
+    root: &str,
+    block: &str,
+    holder: &str,
+    part: &Py,
+    zone: &Zone,
+    path: &str,
+) -> R<Py> {
+    let root = match got(fill::post_root(&mut scope(rec), root))? {
+        Ok(root) => root,
+        Err(_) => return fwd("an owner timer post the shared reader refused after its mark"),
+    };
+    match got(timers::timer_state(
+        &mut scope(rec),
+        checker(world, path),
+        &Asked {
+            post: &root,
+            block,
+            holder,
+            part,
+        },
+        world.now,
+        zone,
+    ))? {
+        Ok(state) => Ok(state),
+        Err(_) => fwd("an owner timer state the shared reader refused after its mark"),
+    }
 }
 
 // -- a proposal (P2b's interpretation) -------------------------------------------------------------
@@ -1465,7 +1608,10 @@ fn proposal(
                 &part,
                 &block
             ));
-            if now.iter().any(|(f, _)| *f == id) {
+            if now
+                .as_ref()
+                .is_some_and(|fields| fields.iter().any(|(f, _)| *f == id))
+            {
                 return Ok(Err(plain_refusal("the form already has a field with that id".into())));
             }
             Ok(Ok((
