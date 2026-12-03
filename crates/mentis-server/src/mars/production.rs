@@ -1399,6 +1399,8 @@ mod tests {
             (Some(Py::Float(2.5)), Some(json!({"hard_s": 2.5}))),
             (Some(Py::Float(f64::INFINITY)), None),
         ] {
+            // One grant per execution: each case composes under its own registry.
+            let grants = NativeGrants::default();
             let prepared = compose(&[offer()], &grants, request(std::env::temp_dir()))
                 .unwrap()
                 .with_said_deadline(&said(deadline.clone()));
