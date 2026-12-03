@@ -26,6 +26,7 @@ pub mod latency;
 mod oidc;
 pub mod owner;
 mod owner_http;
+mod owner_operations;
 mod participants;
 mod persona;
 mod stage;

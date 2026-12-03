@@ -66,6 +66,7 @@ pub const ROUTES: &[Route] = &[
     record_post::FLUID_POST_COMMAND_COMPAT,
     record_post::FLUID_REACTION_WITHDRAW,
     record_post::FLUID_REACTION_WITHDRAW_COMPAT,
+    record_post::OPERATION_VOID,
     record_post::ARTIFACT_STAGE,
     record_post::ARTIFACT_STAGE_COMPAT,
     static_files::ROUTE,

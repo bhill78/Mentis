@@ -19,6 +19,7 @@ pub mod git_read;
 pub mod handlers;
 mod inspect;
 mod inputs;
+pub mod operation_void;
 mod ladder_writes;
 pub mod message_context;
 pub mod objectref;
@@ -116,6 +117,7 @@ pub const HANDLERS: &[&str] = &[
     "fluid-post-command-compat",
     "fluid-reaction-withdraw",
     "fluid-reaction-withdraw-compat",
+    "operation-void",
     "artifact-stage",
     "artifact-stage-compat",
     "static",
