@@ -28,7 +28,7 @@ pub const NEW_ROUTE: Route = Route {
     answer,
 };
 
-const CLAIMED: &str = "SELECT conversation FROM operational INDEXED BY idx_operational_act \
+pub(crate) const CLAIMED: &str = "SELECT conversation FROM operational INDEXED BY idx_operational_act \
     WHERE act = 'own-conversation-claimed' AND json_extract(detail, '$.magnet') = ?1 ORDER BY seq LIMIT 1";
 const LATEST: &str = "SELECT actor, turn, at, about, detail, seq FROM operational \
     INDEXED BY idx_operational_conversation WHERE conversation = ?1 AND act = 'magnet-extracted' \
