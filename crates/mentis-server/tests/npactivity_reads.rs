@@ -1419,7 +1419,7 @@ fn fluid_work_matches_python_byte_for_byte() {
 
     let ctx = context(&root);
     let all_ids = format!(
-        "{},{},{},{},{},{},{},{},{},opr-missing0000",
+        "{},{},{},{},{},{},{},{},{},{},opr-missing0000",
         s("exp_not_started"),
         s("exp_done"),
         s("exp_needs"),
@@ -1427,6 +1427,7 @@ fn fluid_work_matches_python_byte_for_byte() {
         s("exp_parent"),
         s("exp_child"),
         s("exp_grand"),
+        s("exp_bad"),
         s("exp_erased"),
         s("run_done"),
     );
@@ -1544,6 +1545,60 @@ fn needs_you_about_matches_python_byte_for_byte() {
                 );
             }
             other => panic!("{label}: expected Answer, got {other:?}"),
+        }
+    }
+
+    // Python contains `_about`'s exception in the one malformed row. Keep this legacy shape out
+    // of `items=1`, whose Needs You projection cannot itself read it.
+    let bad_root = dir.join("bad-brain");
+    std::fs::create_dir_all(&bad_root).unwrap();
+    let bad_ids = side(&["seed-about-bad", bad_root.to_str().unwrap()]);
+    let bad = bad_ids["exp_bad"].as_str().unwrap();
+    let query = format!("ids={bad}");
+    let target = format!("/fluid/api/needs-you/about?{query}");
+    let py = side(&["fluid-get", bad_root.to_str().unwrap(), &target]);
+    let bad_ctx = context(&bad_root);
+    match rust_route(&bad_ctx, "needs-you-about", "/fluid/api/needs-you/about", &query) {
+        Reply::Answer { status, body, .. } => {
+            assert_eq!(status, py["status"].as_u64().unwrap() as u16);
+            assert_eq!(String::from_utf8(body).unwrap(), py["body"].as_str().unwrap());
+        }
+        other => panic!("malformed about row: expected Answer, got {other:?}"),
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn existing_shared_reads_keep_erased_requests_structural_and_secret_free() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("npactivity-shared-erased-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let decision_root = dir.join("decisions");
+    std::fs::create_dir_all(&decision_root).unwrap();
+    let decision_ids = side(&["seed-decisions", decision_root.to_str().unwrap()]);
+    let erased = decision_ids["exp_erased"].as_str().unwrap();
+    let decision_ctx = context(&decision_root);
+    for (name, path, query) in [
+        ("decisions", "/fluid/api/decisions", format!("ids={erased}")),
+        ("needs-you-items", "/fluid/api/needs-you/items", String::new()),
+        ("home-needs-you", "/fluid/api/home/needs-you", String::new()),
+    ] {
+        let target = if query.is_empty() {
+            path.to_owned()
+        } else {
+            format!("{path}?{query}")
+        };
+        let py = side(&["fluid-get", decision_root.to_str().unwrap(), &target]);
+        match rust_route(&decision_ctx, name, path, &query) {
+            Reply::Answer { status, body, .. } => {
+                let rust_body = String::from_utf8(body).unwrap();
+                assert_eq!(status, py["status"].as_u64().unwrap() as u16, "{name}");
+                assert_eq!(rust_body, py["body"].as_str().unwrap(), "{name}");
+                assert!(!rust_body.contains("SECRET-ERASED"), "{name}: {rust_body}");
+            }
+            other => panic!("{name}: expected Answer, got {other:?}"),
         }
     }
 

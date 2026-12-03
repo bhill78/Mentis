@@ -168,7 +168,6 @@ fn status_words(
     c: &Py,
     decisions_open: usize,
     owed_n: usize,
-    own_decision: bool,
     seen: Option<&str>,
     awaits: Option<&str>,
 ) -> String {
@@ -193,9 +192,7 @@ fn status_words(
                 label.unwrap_or("Stopped for a consent change \u{b7} not restarted")
             );
         }
-        let ask = if own_decision {
-            format!("{owed_n} question{}", if owed_n == 1 { "" } else { "s" })
-        } else if decisions_open > 0 && decisions_open == owed_n {
+        let ask = if decisions_open > 0 && decisions_open == owed_n {
             format!(
                 "{decisions_open} decision{}",
                 if decisions_open == 1 { "" } else { "s" }
@@ -555,6 +552,16 @@ impl Ctx {
         depth: usize,
         now: f64,
     ) -> R<Item> {
+        // Python calls `.get` on a truthy detail value. A malformed legacy value is an
+        // unreadable row, not an empty detail object.
+        if !matches!(act.detail, Py::Dict(_)) && act.detail.truthy() {
+            return fwd("a request detail that isn't an object");
+        }
+        if act.detail.get("proposed_work").is_some_and(Py::truthy)
+            && act.detail.get("addressed_to").is_some_and(|v| v.truthy() && v.as_str().is_none())
+        {
+            return fwd("a proposed-work addressee that isn't text");
+        }
         let mut at = std::time::Instant::now();
         let ts = trunk_status(rec, &act.id, viewer, observed, now)?;
         at = section(0, at);
@@ -621,8 +628,9 @@ impl Ctx {
 
         at = section(3, at);
         // -- the work tree ----------------------------------------------------------
-        let mut everything = vec![act.clone()];
-        everything.extend(descendants(rec, &act.id)?);
+        // Python's `_work_tree` walks descendants only. A decision request is not a decision
+        // under itself.
+        let everything = descendants(rec, &act.id)?;
         let mut delegated: HashSet<String> = HashSet::new();
         for a in everything.iter().filter(|a| a.is("work-delegated")) {
             if let Some(Py::Str(child)) = a.about_first()? {
@@ -865,7 +873,6 @@ impl Ctx {
                 &c,
                 decisions_open,
                 owed_ids.len(),
-                act.detail_get("expects")?.and_then(Py::as_str) == Some("decision"),
                 seen,
                 awaits,
             )),
