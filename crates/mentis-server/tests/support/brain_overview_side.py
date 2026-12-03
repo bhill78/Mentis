@@ -122,10 +122,11 @@ def seed_more(root: str, mode: str) -> dict:
                  content="held", attributed_to=owner)
 
     # Unsized + missing on disk
-    d_miss = hashlib.sha256(b"never written to disk").hexdigest()
+    d_miss, _ = _put_blob(root, b"removed after its admission")
     corpus.admit(source="submission:missing", locator=f"sha256:{d_miss}", observed_at=1.0,
-                 payload=None, envelope={"media_type": "text/plain"}, content="absent",
+                 payload=None, envelope={"media_type": "text/plain"}, content="held",
                  attributed_to=owner)
+    held.path(root, d_miss).unlink()
 
     # Purged-only file present on disk
     d_purged, sz_purged = _put_blob(root, b"purged blob still on disk")
