@@ -223,6 +223,10 @@ pub(crate) fn conversation_projection(context: &Context, cid: &str) -> Option<me
         needs_you: context.needs_you.clone(),
     };
     let done = read(context, &ConversationsOp, &args, None).ok()?;
-    let PyRow(row) = done.rows.into_iter().next()?;
+    let PyRow(answer) = done.rows.into_iter().next()?;
+    let mentis_ops::pyjson::Py::List(rows) = answer.get("conversations")? else {
+        return None;
+    };
+    let row = rows.first()?.clone();
     row.get("error").is_none().then_some(row)
 }
