@@ -289,6 +289,7 @@ pub const ROUTES: &[Route] = &[
     record::OPERATIONAL,
     record::ENTRY_ACTIVITIES,
     record::ENTRY,
+    record::ENTRY_REST,
     brain::ROUTE,
     brain_overview::ROUTE,
     context::ROUTE,
@@ -426,6 +427,7 @@ pub enum Reply {
 
 pub(crate) use lists::conversation_projection;
 pub(crate) use window::posts_projection;
+pub use record::who_knowing;
 
 /// The route with this name, if this build has it.
 pub fn find(name: &str) -> Option<&'static Route> {

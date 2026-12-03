@@ -565,7 +565,19 @@ def seed_work(root: str) -> dict:
         because="delegate docs",
     )
 
-    # 5. Erased conversation + expectation.
+    # 5. A malformed legacy request: Python contains the projector's AttributeError in this row
+    # and conservatively calls it a trunk instead of failing the whole batch.
+    p_bad = cv.say(c1, owner, [text("@Coach inspect this legacy request")])
+    exp_bad = cv.record_act(
+        actor=owner,
+        act="expectation-recorded",
+        conversation=c1,
+        turn=p_bad,
+        about=[coach],
+        detail={"proposed_work": True, "addressed_to": ["legacy-participant"]},
+    )
+
+    # 6. Erased conversation + expectation.
     c_erased = cv.open_conversation("Secret Work", attributed_to=owner)
     cv.join(owner, c_erased, attributed_to=owner)
     cv.join(coach, c_erased, attributed_to=owner)
@@ -596,11 +608,12 @@ def seed_work(root: str) -> dict:
         "exp_parent": exp_parent,
         "exp_child": exp_child,
         "exp_grand": exp_grand,
+        "exp_bad": exp_bad,
         "exp_erased": exp_erased,
     }
 
 
-def seed_about(root: str) -> dict:
+def seed_about(root: str, *, include_bad: bool = False) -> dict:
     corpus = create_corpus(root)
     cv = Conversations(corpus)
     owner = cv.create_participant("@brian", about="the owner")
@@ -756,9 +769,42 @@ def seed_about(root: str) -> dict:
         detail={"response_set": rset},
     )
 
-    # 6. Clarification ask.
-    p_clar = cv.say(c1, coach, [text("Should we include macOS in this release?")])
+    # 6. A discovered request mentioned only in another request's words.  The resolver must ask
+    # the index for this id when it encounters it, not classify only ids known before rendering.
+    p_named_finding = cv.say(c1, coach, [text("Found a packaging edge case.")])
+    exp_named_finding = cv.expect(
+        p_named_finding, of=None, kind="result", by=coach, caused_by=req
+    )
+    cv.record_act(
+        actor=coach,
+        act="work-discovered",
+        conversation=c1,
+        turn=p_named_finding,
+        caused_by=req,
+        about=[exp_named_finding],
+        because="discovered packaging edge case",
+    )
+    p_clar = cv.say(
+        c1,
+        coach,
+        [text(f"Should {exp_named_finding} include macOS in this release?")],
+    )
     exp_clar = cv.expect(p_clar, of=owner, kind="clarification", by=coach, because="clarify target")
+
+    exp_bad = None
+    if include_bad:
+        # A malformed truthy detail is one row-level AttributeError in Python's `_about`,
+        # not a failed answer.
+        # It has its own seed because Needs You itself cannot project this legacy shape.
+        p_bad = cv.say(c1, coach, [text("Legacy malformed decision")])
+        exp_bad = cv.record_act(
+            actor=coach,
+            act="expectation-recorded",
+            conversation=c1,
+            turn=p_bad,
+            about=[owner],
+            detail=["not-an-object"],
+        )
 
     # 7. Erased conversation + expectation.
     c_erased = cv.open_conversation("Secret About", attributed_to=owner)
@@ -785,7 +831,7 @@ def seed_about(root: str) -> dict:
     impact = _erasure.impact(cv, c_erased)
     _erasure.delete(cv, c_erased, by=owner, token=impact["token"])
 
-    return {
+    out = {
         "owner": owner,
         "coach": coach,
         "c1": c1,
@@ -799,8 +845,12 @@ def seed_about(root: str) -> dict:
         "exp_perm": exp_perm,
         "exp_input": exp_input,
         "exp_clar": exp_clar,
+        "exp_named_finding": exp_named_finding,
         "exp_erased": exp_erased,
     }
+    if exp_bad is not None:
+        out["exp_bad"] = exp_bad
+    return out
 
 
 def main() -> None:
@@ -819,6 +869,8 @@ def main() -> None:
         out = seed_work(sys.argv[2])
     elif cmd == "seed-about":
         out = seed_about(sys.argv[2])
+    elif cmd == "seed-about-bad":
+        out = seed_about(sys.argv[2], include_bad=True)
     elif cmd == "api-get":
         out = api_get(sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else None)
     else:

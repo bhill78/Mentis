@@ -181,6 +181,7 @@
     {"id": "record-operational", "method": "GET", "path": "/api/operational", "owner": "rust"},
     {"id": "record-entry-activities", "method": "GET", "path": "/api/entries/{}/activities", "owner": "rust"},
     {"id": "record-entry", "method": "GET", "path": "/api/entries/{}", "owner": "rust"},
+    {"id": "record-entry-rest", "method": "GET", "path": "/api/entries/*", "owner": "rust"},
     {"id": "brain-identity", "method": "GET", "path": "/api/brain", "owner": "rust"},
     {"id": "presentation", "method": "GET", "path": "/api/presentation", "owner": "rust"},
     {"id": "presentation-picture", "method": "GET", "path": "/api/presentation/pictures/{}", "owner": "rust"},

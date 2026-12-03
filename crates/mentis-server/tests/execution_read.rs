@@ -239,7 +239,7 @@ async fn a_brain_made_without_python_shows_the_composer_what_mars_can_run() {
     let root = dir.join("brain");
     // what `mentis brain create` does
     Brain::create(&root).unwrap();
-    mentis_install::initialize_new_brain(&root).unwrap();
+    let (owner, _) = mentis_install::initialize_new_brain(&root).unwrap();
     let credential = trusted_local(&root);
     let dist = dir.join("dist");
     std::fs::create_dir_all(&dist).unwrap();
@@ -249,7 +249,8 @@ async fn a_brain_made_without_python_shows_the_composer_what_mars_can_run() {
     let now = epoch();
     let later = (now as i64) + 3 * 3600 + 1800;
     let codex = scenarios_codex_only();
-    let first = json!({"backends": [codex.clone()], "capacity": {
+    let signed_out = json!({"id": "antigravity", "available": false, "reason": "signed out"});
+    let first = json!({"backends": [codex.clone(), signed_out.clone()], "capacity": {
         "codex": {"windows": [{"label": "five_hour", "usedFraction": 1.0, "resetsAt": later}]}}});
     let catalogue = dir.join("catalogue.json");
     std::fs::write(&catalogue, first.to_string()).unwrap();
@@ -298,7 +299,7 @@ async fn a_brain_made_without_python_shows_the_composer_what_mars_can_run() {
     let (status, body) = get(address, "/api/execution", "X-Mentis-Client: 1\r\n").await;
     assert_eq!(status, 200, "{body}");
     let expected = mentis_server::mars::runtime_catalogue::execution(
-        std::slice::from_ref(&codex),
+        &[codex.clone(), signed_out.clone()],
         None,
         &workspace_text,
         epoch(),
@@ -310,8 +311,17 @@ async fn a_brain_made_without_python_shows_the_composer_what_mars_can_run() {
     assert_eq!(shown["runtimes"][0]["models"][0]["slug"], json!("gpt-5"));
     assert_eq!(shown["unrestricted_host_notice"]["id"], json!("unrestricted-host/v1"));
 
+    // The runtime-default chooser's list: every runtime MARS lists, available or not, by name.
+    let who = format!("/api/who/{owner}");
+    let (status, said) = get(address, &who, "X-Mentis-Client: 1\r\n").await;
+    assert_eq!(status, 200, "{said}");
+    let said: Value = serde_json::from_str(&said).unwrap();
+    assert_eq!(said["runtimes_known"], json!(["antigravity", "codex"]), "{said}");
+    let (status, _) = get(address, &who, "").await;
+    assert_eq!(status, 403);
+
     // MARS changes its catalogue; the held one is given at once (not yet 45 s old).
-    let second = json!({"backends": [codex.clone(), {"id": "claude", "available": true}],
+    let second = json!({"backends": [codex.clone(), signed_out, {"id": "claude", "available": true}],
                         "capacity": first["capacity"].clone()});
     std::fs::write(&catalogue, second.to_string()).unwrap();
     let (_, again) = get(address, "/api/execution", "X-Mentis-Client: 1\r\n").await;

@@ -60,9 +60,9 @@ pub fn key(root: &Path, record: &dyn RecordReader) -> Result<Option<String>, Str
 
 /// `mentis.fluid.inspect.brain_of`: `{"corpus_id", "instance"}` from the same immutable key
 /// [`key`] computes (`X-Mentis-Brain`), so Needs You reads and writes share one Brain identity.
-pub fn of(root: &Path, record: &dyn RecordReader) -> Result<mentis_ops::pyjson::Py, String> {
+pub fn of_key(key: &Result<Option<String>, String>) -> Result<mentis_ops::pyjson::Py, String> {
     use mentis_ops::pyjson::{Py, dict};
-    match key(root, record)? {
+    match key.as_ref().map_err(Clone::clone)? {
         Some(bound) => {
             let (corpus, instance) = bound
                 .rsplit_once('@')

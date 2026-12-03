@@ -12,7 +12,9 @@ use super::Shared;
 use super::door::{self, read_body};
 use super::grants::BODY_LOOK;
 use super::head::Head;
-use super::post::{Ended, another_brain, brain_changed, response, write_refused};
+use super::post::{
+    Ended, another_brain, brain_changed, response, unsupported_type, write_refused,
+};
 use crate::entry_governance_writes;
 use crate::governance_writes::{self, Decision};
 use crate::entry_writes;
@@ -52,18 +54,18 @@ pub async fn post(
         || head.has_value("Transfer-Encoding")
         || !head.has_value("Content-Length")
         || head.content_length() > BODY_LOOK
-        // A body is JSON by its declared type; no body is `{}`.
-        || (head.content_length() > 0
-            && head
-                .get("Content-Type")
-                .and_then(|value| value.split(';').next())
-                .is_none_or(|value| !value.trim().eq_ignore_ascii_case("application/json")))
     {
         return Ended::NotOwned;
     }
     let length = head.content_length() as usize;
     if !read_body(client, buffer, length).await {
         return Ended::ClientGone;
+    }
+    // A body is JSON by its declared type; no body is `{}`.
+    if let Some(refusal) = unsupported_type(head, length) {
+        buffer.drain(..length);
+        *still_unread = false;
+        return response(415, &refusal, client_closes);
     }
     let body = if length == 0 {
         Some(Py::Dict(Vec::new()))

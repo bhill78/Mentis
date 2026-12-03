@@ -650,6 +650,24 @@ async fn api_conversation(
     ended
 }
 
+/// Python's 415: a JSON body is JSON by its declared type. `None` where the request may go on.
+pub(super) fn unsupported_type(head: &Head, length: usize) -> Option<Py> {
+    let bad = length > 0
+        && head
+            .get("Content-Type")
+            .and_then(|value| value.split(';').next())
+            .is_none_or(|value| !value.trim().eq_ignore_ascii_case("application/json"));
+    bad.then(|| {
+        dict([
+            (
+                "error",
+                Py::str("a JSON route takes Content-Type: application/json"),
+            ),
+            ("kind", Py::str("PermissionError")),
+        ])
+    })
+}
+
 /// Shared framing, wrong-Brain, 415 Content-Type and JSON object body reading for native owner
 /// write doors (`POST /api/anchors`, `POST /fluid/api/work/<id>/workflow`, the Fluid commands and
 /// production's Conversation commands).
@@ -708,25 +726,10 @@ async fn read_json_object_body(
         *still_unread = false;
         return BodyRead::Done(response(409, &brain_changed(), client_closes));
     }
-    let bad_ctype = length > 0
-        && head
-            .get("Content-Type")
-            .and_then(|value| value.split(';').next())
-            .is_none_or(|value| !value.trim().eq_ignore_ascii_case("application/json"));
-    if bad_ctype {
+    if let Some(refusal) = unsupported_type(head, length) {
         buffer.drain(..length);
         *still_unread = false;
-        return BodyRead::Done(response(
-            415,
-            &dict([
-                (
-                    "error",
-                    Py::str("a JSON route takes Content-Type: application/json"),
-                ),
-                ("kind", Py::str("PermissionError")),
-            ]),
-            client_closes,
-        ));
+        return BodyRead::Done(response(415, &refusal, client_closes));
     }
     let body = if length == 0 {
         Py::Dict(Vec::new())
