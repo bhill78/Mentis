@@ -4257,7 +4257,9 @@ ACT_TOOLS = [
             "runtime cannot do something the review needs -- build the UI, "
             "drive a browser -- name those capabilities in `lacks` "
             "(build_ui, drive_browser, ...), so whoever carries the work on "
-            "can send it where they are. `commit` is the commit you judged. Say what you found in "
+            "can send it where they are. `causes` may record multiple analytical "
+            "findings or hypotheses, each with its evidence reference; they change "
+            "no policy. `commit` is the commit you judged. Say what you found in "
             "your reply as well; this records the outcome, not the review."
         ),
         "inputSchema": {
