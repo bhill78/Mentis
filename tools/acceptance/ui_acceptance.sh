@@ -136,9 +136,8 @@ base="http://127.0.0.1:$port"
 tries=0
 ready() {
     curl -fsS -o /dev/null "$base/" 2>/dev/null || return 1
-    # The reference run's front answers before the Python behind it does.
-    [ -z "$oracle" ] ||
-        [ "$(curl -s -o /dev/null -w '%{http_code}' -H 'X-Mentis-Client: 1' "$base/api/participants")" != 503 ]
+    # The reference run's front answers before the Python behind it does, which says when it is.
+    [ -z "$oracle" ] || grep -q "^Mentis on http://127.0.0.1:$private " "$out/server.log"
 }
 until ready; do
     tries=$((tries + 1))
