@@ -280,6 +280,61 @@ async fn a_brain_made_without_python_reads_a_folder_it_acquired() {
     let unknown = get(address, "/api/sources/provenance?ref=adm-000000000000").await;
     assert_eq!(unknown["refused"], true, "{unknown}");
 
+    // The plan changes on disk and is swept again: two versions of one object, compared as the
+    // Object page does (`/compare`), and the older one now says a newer exists.
+    std::fs::write(folder.join("plan.md"), "The orchard plan.\nPrune in April.\n").unwrap();
+    let (status, started) = send(
+        address,
+        "POST",
+        "/api/sources/plan",
+        Some(&json!({"collection": col})),
+        true,
+    )
+    .await;
+    assert_eq!(status, 200, "{started}");
+    let replanned = run_to_end(address, &col, started).await;
+    assert_eq!(replanned["state"], "done", "{replanned}");
+    let confirm = &replanned["result"]["confirm"];
+    let (status, started) = send(
+        address,
+        "POST",
+        "/api/sources/sweep",
+        Some(&json!({"collection": col, "plan": confirm["plan"], "by": owner,
+                     "acknowledge_binding_change": confirm["acknowledge_binding_change"]})),
+        true,
+    )
+    .await;
+    assert_eq!(status, 200, "{started}");
+    let swept = run_to_end(address, &col, started).await;
+    assert_eq!(swept["state"], "done", "{swept}");
+    let history = get(address, &format!("/api/sources/{col}/history?key=plan.md")).await;
+    let versions: Vec<String> = history["observations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|seen| seen["ref"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(versions.len(), 2, "{history}");
+    let newer = versions.iter().find(|seen| **seen != reference).unwrap().clone();
+    let compared = get(address, &format!("/api/sources/compare?a={reference}&b={newer}")).await;
+    assert_eq!(compared["collection"], col, "{compared}");
+    assert_eq!(compared["object"], "plan.md");
+    assert_eq!(compared["same_bytes"], false);
+    assert_eq!(compared["a"]["newer_exists"], true, "{compared}");
+    assert!(compared["differences"]["digest"]["a"].is_string(), "{compared}");
+    assert_eq!(compared["pages"]["a"]["text"], "The orchard plan.\nPrune in March.\n");
+    assert_eq!(compared["pages"]["b"]["text"], "The orchard plan.\nPrune in April.\n");
+    let pears = get(address, &format!("/api/sources/{col}/history?key=deep/pears.md")).await;
+    let pears = pears["observations"][0]["ref"].as_str().unwrap().to_owned();
+    let apart = get(address, &format!("/api/sources/compare?a={reference}&b={pears}")).await;
+    assert_eq!(
+        apart,
+        json!({"error": "these are observations of two different objects; compare compares \
+                         one object's versions", "kind": "Refused", "refused": true})
+    );
+    let missing = get(address, &format!("/api/sources/compare?a={reference}")).await;
+    assert_eq!(missing["error"], "None is not an Admission in this corpus", "{missing}");
+
     // A phrase inside the acquired text.
     let found = get(address, "/api/sources/search?q=prune").await;
     assert_eq!(found["hits"].as_array().map(Vec::len), Some(2), "{found}");
