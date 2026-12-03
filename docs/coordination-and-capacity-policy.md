@@ -1,0 +1,60 @@
+# Coordination responsibility and the capacity policy
+
+Two native capabilities that carry what the migration runner kept outside Mentis (the
+`COORDINATOR` file; `selection.json` and `models.json`). Both live in the record, both are the
+owner's or derive from the owner's grants, and neither runs anything on its own.
+
+## Who coordinates a Work
+
+A Work (a trunk request) has at most one coordinating Participant: the one who keeps it and the
+work delegated under it moving, integrates what comes back and routes what needs a decision.
+
+- **Record.** `coordination-assigned`, an operational act caused by the Work, `about` the new
+  coordinator, detail `{coordinator, from, from_act, role, grants}`. The newest one is in force.
+  Nothing expires it; no heartbeat, timer or status read transfers it.
+- **Who may record it.** The owner, at any time: `POST /api/work/<request>/coordinator`
+  `{"to": "ent-...", "because": "..."}`. The current coordinator, handing it on from a run that
+  holds organising authority (`coordinate`) on the request it carries: agent op
+  `transfer_coordination(to, because, expectation?)`. While nobody coordinates the Work, its current
+  carrier holding `coordinate` may name the first coordinator. Everything else is refused and the
+  refusal says who may.
+- **Where.** Only trunk Work: not a question (`expects` decision/input), not work delegated under
+  another (coordinated with its parent), not met or withdrawn Work. The target is a Participant
+  that stands.
+- **What it grants.** Nothing. Authority, consent, Task Gravity and reach are unchanged.
+- **Where it shows.** `work_overview` items carry `coordinator: {participant, since, act, by}`.
+- Code: `crates/mentis-server/src/coordination.rs`; Python shows it in `Surface.work_overview` and
+  refuses the op (it is answered natively). Tests: `tests/turns.rs`
+  `coordination_changes_hands_only_by_who_may`, `tests/kept_work.rs` (`coordinated` transition).
+
+## The capacity policy
+
+The owner records it: `POST /api/capacity/policy` `{"policy": {...}, "because": "..."}` writes a
+`capacity-policy-set` act; `GET /api/capacity/policy` reads the one in force. `{"policy": {}}`
+records that none applies. With none recorded selection is exactly what it was.
+
+```json
+{"weights": {"claude/opus": 2.5, "claude/claude-fable-5-2": 2},
+ "reserve": {"claude": 0.10},
+ "concurrency": {"total": 12, "runtimes": {"claude": 8, "codex": 10},
+                 "models": {"claude/claude-fable-5-2": 1}}}
+```
+
+- **Weight** (`runtime/model`, default 1, at most 100): a run counts its weight against its
+  runtime's weighted concurrency cap, and needs `reserve * weight` of the runtime's shared window
+  still unused. A window whose figures are not established is not zero: no reserve is judged on it.
+- **Caps**: `total` live runs across all Work; per runtime the most its live runs may weigh
+  together; per model the most live runs of it (aliases matched through the runtime's catalogue).
+- **Where it is judged.** At selection, as holds beside the record's quota holds (basis
+  `capacity-policy`): the chooser passes over what the policy does not admit now and says why in
+  its account. At registration of the run, atomically under the native control lock: a run
+  selected in a race that would exceed a cap ends before it starts with "not started: ...", and its
+  work stays open, as after a quota refusal. Live runs are the ones this server holds.
+- Code: `crates/mentis-server/src/mars/capacity_policy.rs`, `mars/control.rs`
+  (`register_charged`), `mars/selection.rs` (`with_policy`). Tests in those modules.
+
+## Kimi capacity
+
+Not readable over ACP: kimi-code's ACP `/usage` reports session tokens only; plan quota comes from
+its OAuth usage endpoint, reached only by `kimi web` or the TUI. MARS keeps reporting Kimi
+exhaustion from failed turns.
