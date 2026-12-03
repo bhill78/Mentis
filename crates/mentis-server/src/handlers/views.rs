@@ -313,7 +313,7 @@ fn needs_you_about(context: &Context, ask: &Ask) -> Reply {
                     .map(str::to_owned)
             })
             .collect();
-        let brain = match crate::front::brain::of(&context.brain, &*context.record) {
+        let brain = match crate::front::brain::of_key(&context.brain_key) {
             Ok(brain) => brain,
             Err(_) => return Reply::Unavailable,
         };
@@ -336,7 +336,7 @@ fn needs_you_about(context: &Context, ask: &Ask) -> Reply {
         Ok(ids) => ids,
         Err(reply) => return reply,
     };
-    let brain = match crate::front::brain::of(&context.brain, &*context.record) {
+    let brain = match crate::front::brain::of_key(&context.brain_key) {
         Ok(brain) => brain,
         Err(_) => return Reply::Unavailable,
     };
@@ -391,7 +391,7 @@ fn decisions_reply(context: &Context, ask: &Ask, with_brain: bool) -> Reply {
         Ok(mut read) => {
             let mut row = read.rows.pop().unwrap().0;
             if with_brain {
-                let brain = match crate::front::brain::of(&context.brain, &*context.record) {
+                let brain = match crate::front::brain::of_key(&context.brain_key) {
                     Ok(brain) => brain,
                     Err(_) => return Reply::Unavailable,
                 };

@@ -565,7 +565,19 @@ def seed_work(root: str) -> dict:
         because="delegate docs",
     )
 
-    # 5. Erased conversation + expectation.
+    # 5. A malformed legacy request: Python contains the projector's AttributeError in this row
+    # and conservatively calls it a trunk instead of failing the whole batch.
+    p_bad = cv.say(c1, owner, [text("@Coach inspect this legacy request")])
+    exp_bad = cv.record_act(
+        actor=owner,
+        act="expectation-recorded",
+        conversation=c1,
+        turn=p_bad,
+        about=[coach],
+        detail=["legacy-detail"],
+    )
+
+    # 6. Erased conversation + expectation.
     c_erased = cv.open_conversation("Secret Work", attributed_to=owner)
     cv.join(owner, c_erased, attributed_to=owner)
     cv.join(coach, c_erased, attributed_to=owner)
@@ -596,6 +608,7 @@ def seed_work(root: str) -> dict:
         "exp_parent": exp_parent,
         "exp_child": exp_child,
         "exp_grand": exp_grand,
+        "exp_bad": exp_bad,
         "exp_erased": exp_erased,
     }
 
@@ -756,9 +769,38 @@ def seed_about(root: str) -> dict:
         detail={"response_set": rset},
     )
 
-    # 6. Clarification ask.
-    p_clar = cv.say(c1, coach, [text("Should we include macOS in this release?")])
+    # 6. A discovered request mentioned only in another request's words.  The resolver must ask
+    # the index for this id when it encounters it, not classify only ids known before rendering.
+    p_named_finding = cv.say(c1, coach, [text("Found a packaging edge case.")])
+    exp_named_finding = cv.expect(
+        p_named_finding, of=None, kind="result", by=coach, caused_by=req
+    )
+    cv.record_act(
+        actor=coach,
+        act="work-discovered",
+        conversation=c1,
+        turn=p_named_finding,
+        caused_by=req,
+        about=[exp_named_finding],
+        because="discovered packaging edge case",
+    )
+    p_clar = cv.say(
+        c1,
+        coach,
+        [text(f"Should {exp_named_finding} include macOS in this release?")],
+    )
     exp_clar = cv.expect(p_clar, of=owner, kind="clarification", by=coach, because="clarify target")
+
+    # A malformed form id is one row-level TypeError in Python's `_about`, not a failed answer.
+    p_bad = cv.say(c1, coach, [text("Legacy malformed decision")])
+    exp_bad = cv.record_act(
+        actor=coach,
+        act="expectation-recorded",
+        conversation=c1,
+        turn=p_bad,
+        about=[owner],
+        detail={"form": ["not-an-id"], "expects": "decision"},
+    )
 
     # 7. Erased conversation + expectation.
     c_erased = cv.open_conversation("Secret About", attributed_to=owner)
@@ -799,6 +841,8 @@ def seed_about(root: str) -> dict:
         "exp_perm": exp_perm,
         "exp_input": exp_input,
         "exp_clar": exp_clar,
+        "exp_named_finding": exp_named_finding,
+        "exp_bad": exp_bad,
         "exp_erased": exp_erased,
     }
 

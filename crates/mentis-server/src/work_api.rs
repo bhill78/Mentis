@@ -948,10 +948,46 @@ pub(crate) fn fluid_work_by_ids(
             continue;
         }
         let projected =
-            ctx.project(&mut rec, &mut motion, act, viewer.as_deref(), &observed, 0, now)?;
-        let item = &projected.py;
-        let state = fluid_place(id, item)?;
-        let trunk = is_trunk(&mut rec, act)?;
+            ctx.project(&mut rec, &mut motion, act, viewer.as_deref(), &observed, 0, now);
+        // Python's `_project` contains a malformed request in that row, and `is_trunk` defaults
+        // conservatively. Neither failure turns the batch into a no-Python 503.
+        let (item, state) = match projected {
+            Ok(projected) => {
+                let state = fluid_place(id, &projected.py)?;
+                (projected.py, state)
+            }
+            Err(crate::artifacts::Stop::Forward(why)) => (
+                pyjson::dict([
+                    ("state", Py::str("unreadable")),
+                    ("group", Py::str("unknown")),
+                    ("status_words", Py::str("Unknown \u{2014} could not be read")),
+                    ("last_activity_at", Py::str(crate::work_items::iso(act.at))),
+                    ("why_unknown", Py::Str(
+                        if why == "a request detail that isn't an object" {
+                            "AttributeError: 'list' object has no attribute 'get'".to_owned()
+                        } else {
+                            format!("RuntimeError: {why}")
+                        },
+                    )),
+                    ("title", Py::None),
+                    ("met_at", Py::None),
+                ]),
+                "unknown",
+            ),
+            Err(crate::artifacts::Stop::Write(error)) => (
+                pyjson::dict([
+                    ("state", Py::str("unreadable")),
+                    ("group", Py::str("unknown")),
+                    ("status_words", Py::str("Unknown \u{2014} could not be read")),
+                    ("last_activity_at", Py::str(crate::work_items::iso(act.at))),
+                    ("why_unknown", Py::Str(format!("RuntimeError: {error:?}"))),
+                    ("title", Py::None),
+                    ("met_at", Py::None),
+                ]),
+                "unknown",
+            ),
+        };
+        let trunk = is_trunk(&mut rec, act).unwrap_or(true);
         let below = crate::resumption::status::descendants(&mut rec, id)?;
         let mut run_acts: Vec<&crate::artifacts::Act> = below
             .iter()

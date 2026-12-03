@@ -113,15 +113,20 @@ fn is_post(family: Option<&str>, def: Option<&str>, link: bool) -> bool {
 /// reference index (`act:work-discovered`).
 pub(crate) struct Resolver<'a> {
     got: HashMap<String, Py>,
-    found: &'a dyn Fn(&str) -> bool,
+    found: Option<&'a dyn Fn(&str) -> bool>,
 }
 
 impl<'a> Resolver<'a> {
     pub(crate) fn new(found: &'a dyn Fn(&str) -> bool) -> Self {
         Resolver {
             got: HashMap::new(),
-            found,
+            found: Some(found),
         }
+    }
+
+    /// Resolve finding status from the index for every id encountered while rendering.
+    pub(crate) fn indexed() -> Self {
+        Resolver { got: HashMap::new(), found: None }
     }
 
     /// `of(ref)`.
@@ -129,7 +134,9 @@ impl<'a> Resolver<'a> {
         if let Some(got) = self.got.get(r) {
             return Ok(got.clone());
         }
-        let got = read(rec, r, self.found)?;
+        // Python contains a bad reference as `unreadable`; one reference never hides the rest.
+        let got = read(rec, r, self.found)
+            .unwrap_or_else(|_| gone(r, "unreadable", "unknown", vec![]));
         self.got.insert(r.to_owned(), got.clone());
         Ok(got)
     }
@@ -736,34 +743,28 @@ pub(crate) fn about_rows(
 ) -> R<Vec<Py>> {
     let mut rec = Rec::reading(scope, brain_root);
     let mut acts = Vec::with_capacity(ids.len());
-    let mut finding_candidates = ids.to_vec();
     for id in ids {
         let act = if id.starts_with("opr-") {
             rec.act(Some(id))?
         } else {
             None
         };
-        if let Some(findings) = act
-            .as_ref()
-            .and_then(|act| act.detail.get("reconsideration"))
-            .and_then(|reconsideration| reconsideration.get("findings"))
-            .and_then(Py::as_list)
-        {
-            finding_candidates.extend(findings.iter().filter_map(Py::as_str).map(str::to_owned));
-        }
         acts.push(act);
     }
-    let found = {
-        let mut shared = rec.scope();
-        found_ids(&mut shared, &finding_candidates)?
-    };
-    let is_found = |id: &str| found.contains(id);
-    let mut resolver = Resolver::new(&is_found);
+    let mut resolver = Resolver::indexed();
     let mut out = Vec::with_capacity(ids.len());
     for (id, act) in ids.iter().zip(acts) {
         match act {
             Some(act) if act.is("expectation-recorded") => {
-                out.push(about_one(&mut resolver, &mut rec, &act)?);
+                match about_one(&mut resolver, &mut rec, &act) {
+                    Ok(row) => out.push(row),
+                    Err(_) => out.push(pyjson::dict([
+                        ("id", Py::str(id)),
+                        ("error", Py::str(
+                            "what this request is about could not be read (TypeError)",
+                        )),
+                    ])),
+                }
             }
             Some(_) => {
                 out.push(pyjson::dict([
@@ -902,9 +903,13 @@ fn ok(id: &str, ty: &str, more: Vec<(&str, Py)>, label: Py, opens: Py) -> Py {
 }
 
 /// `_read(ref)`.
-fn read(rec: &mut Rec<'_, '_>, r: &str, found: &dyn Fn(&str) -> bool) -> R<Py> {
+fn read(
+    rec: &mut Rec<'_, '_>,
+    r: &str,
+    preloaded_found: Option<&dyn Fn(&str) -> bool>,
+) -> R<Py> {
     if r.starts_with("opr-") {
-        return act(rec, r, found);
+        return act(rec, r, preloaded_found);
     }
     let Some(e) = rec.entry(r)? else {
         return Ok(gone(r, "missing", "unknown", vec![]));
@@ -1069,7 +1074,11 @@ fn form_post(rec: &mut Rec<'_, '_>, form: &str) -> R<Option<String>> {
 }
 
 /// `_act(ref)`.
-fn act(rec: &mut Rec<'_, '_>, r: &str, found: &dyn Fn(&str) -> bool) -> R<Py> {
+fn act(
+    rec: &mut Rec<'_, '_>,
+    r: &str,
+    preloaded_found: Option<&dyn Fn(&str) -> bool>,
+) -> R<Py> {
     let Some(a) = rec.act(Some(r))? else {
         return Ok(gone(r, "missing", "unknown", vec![]));
     };
@@ -1088,7 +1097,15 @@ fn act(rec: &mut Rec<'_, '_>, r: &str, found: &dyn Fn(&str) -> bool) -> R<Py> {
         a.turn.clone()
     };
     let (ty, words) = if a.is("expectation-recorded") {
-        let found = found(r);
+        // Python asks `operational(about=ref)` for every expectation encountered, including ids
+        // discovered only while walking request words, material, and evidence.
+        let found = match preloaded_found {
+            Some(found) => found(r),
+            None => {
+                let mut scope = rec.scope();
+                found_ids(&mut scope, &[r.to_owned()])?.contains(r)
+            }
+        };
         let words = match a.detail_get("question")? {
             Some(Py::Str(q)) => Some(q.clone()),
             Some(v) if v.truthy() => return fwd("a question that isn't text"),

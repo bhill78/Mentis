@@ -1064,54 +1064,8 @@ impl ReadOp for FluidRuns {
             })?;
         }
 
-        // `closed_starts(around, key)`: write-order seq from `operational.seq`.
-        let mut start_map: std::collections::HashMap<&str, (i64, &str)> =
-            std::collections::HashMap::new();
-        for (seq, a) in &around {
-            if a.is("execution-started")
-                && let Some(exec) = a.execution.as_deref().filter(|x| !x.is_empty())
-            {
-                start_map.insert(a.id.as_str(), (*seq, exec));
-            }
-        }
-        let mut latest: std::collections::HashMap<&str, i64> = std::collections::HashMap::new();
-        let mut named: std::collections::HashSet<&str> = std::collections::HashSet::new();
-        for (seq, e) in &around {
-            if !matches!(
-                e.act.as_deref(),
-                Some("result-returned" | "delivery-failed" | "result-recovered")
-            ) {
-                continue;
-            }
-            let Some(exec) = e.execution.as_deref().filter(|x| !x.is_empty()) else {
-                continue;
-            };
-            let own = e
-                .caused_by
-                .as_deref()
-                .and_then(|c| start_map.get(c).copied());
-            let mark = own.map_or(*seq, |(s_seq, _)| s_seq);
-            latest
-                .entry(exec)
-                .and_modify(|cur| {
-                    if *cur < mark {
-                        *cur = mark;
-                    }
-                })
-                .or_insert(mark);
-            if let (Some(caused_by), Some((_, own_exec))) = (e.caused_by.as_deref(), own)
-                && own_exec == exec
-            {
-                named.insert(caused_by);
-            }
-        }
-        let closed: std::collections::HashSet<String> = start_map
-            .iter()
-            .filter_map(|(&id, &(s_seq, exec))| {
-                let &max_mark = latest.get(exec)?;
-                (named.contains(id) || s_seq < max_mark).then(|| id.to_owned())
-            })
-            .collect();
+        let around_refs: Vec<&(i64, Act)> = around.iter().collect();
+        let closed = crate::changes::closed_starts(&around_refs);
 
         // Earliest end per start (`ORDER BY seq`, keeping the first).
         let mut end_of: std::collections::HashMap<String, Act> = std::collections::HashMap::new();

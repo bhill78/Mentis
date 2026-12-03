@@ -182,7 +182,7 @@ fn acts_read(
 }
 
 /// `closed_starts`, with `key` the seq each act carries.
-fn closed_starts(acts: &[&(i64, Act)]) -> HashSet<String> {
+pub(crate) fn closed_starts(acts: &[&(i64, Act)]) -> HashSet<String> {
     let execution_of = |act: &Act| act.execution.clone().filter(|x| !x.is_empty());
     let starts: HashMap<&str, &(i64, Act)> = acts
         .iter()

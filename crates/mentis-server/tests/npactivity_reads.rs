@@ -1419,7 +1419,7 @@ fn fluid_work_matches_python_byte_for_byte() {
 
     let ctx = context(&root);
     let all_ids = format!(
-        "{},{},{},{},{},{},{},{},{},opr-missing0000",
+        "{},{},{},{},{},{},{},{},{},{},opr-missing0000",
         s("exp_not_started"),
         s("exp_done"),
         s("exp_needs"),
@@ -1427,6 +1427,7 @@ fn fluid_work_matches_python_byte_for_byte() {
         s("exp_parent"),
         s("exp_child"),
         s("exp_grand"),
+        s("exp_bad"),
         s("exp_erased"),
         s("run_done"),
     );
@@ -1486,13 +1487,14 @@ fn needs_you_about_matches_python_byte_for_byte() {
 
     let ctx = context(&root);
     let all_ids = format!(
-        "{},{},{},{},{},{},{},{},opr-missing0000",
+        "{},{},{},{},{},{},{},{},{},opr-missing0000",
         s("q1"),
         s("exp_adopt"),
         s("exp_findings"),
         s("exp_perm"),
         s("exp_input"),
         s("exp_clar"),
+        s("exp_bad"),
         s("exp_erased"),
         s("run"),
     );
