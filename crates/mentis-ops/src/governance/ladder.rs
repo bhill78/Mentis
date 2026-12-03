@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use mentis_record::ReadScope;
+use mentis_record::{Flow, Param, ReadScope};
 
 use crate::compose::reader::Reader;
 use crate::needs_you::OwnerAsks;
@@ -30,6 +30,13 @@ const CITED_SHOWN: usize = 100;
 const MAX_BATCH: i128 = 500;
 /// `BROWSE_VIEWS`.
 const VIEWS: [&str; 4] = ["knowledge", "governing", "needs-you", "all"];
+
+/// `sources.declarations`: collection declarations in append order.  Resolve reads this only for
+/// an Admission whose source names a collection, so the file card can say the collection's name.
+const SOURCE_DECLARATIONS: &str = "SELECT detail FROM operational INDEXED BY idx_operational_act \
+    WHERE act = 'source-collection-declared' ORDER BY seq";
+
+pub const STATEMENTS: &[&str] = &[SOURCE_DECLARATIONS];
 
 /// Which of the Ladder's reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1633,15 +1640,90 @@ impl Ladder<'_, '_> {
         if !is_reference(&reference) {
             return Ok(not_found(sent, "that is not an id this Brain gives out"));
         }
-        if reference.starts_with("adm-") {
-            return Err(python_says("what a held file is"));
-        }
-        let Some(entry) = self.rec.entry(&reference)? else {
+        let (base, passage) = match crate::window::objects::artifact_citation(&reference) {
+            Some((base, range)) => (base.to_owned(), range),
+            None => (reference.clone(), None),
+        };
+        let Some(entry) = self.rec.entry(&base)? else {
             return Ok(not_found(
                 Py::Str(reference),
                 "this Brain holds nothing with that id",
             ));
         };
+        if entry.family == "admission" {
+            let described = crate::window::objects::describe_artifact(
+                self.window,
+                self.rec.scope,
+                &base,
+                crate::window::objects::Verify::Full,
+            )?;
+            let inert = Reader::new(self.rec.scope).inert(&base)?;
+            let usable = if inert || !described.is_held() {
+                false
+            } else if let Some((digest, start, end)) = passage {
+                described.matches_digest_prefix(digest)
+                    && match (start.parse::<u64>(), end.parse::<u64>(), described.byte_len) {
+                        (Ok(start), Ok(end), Some(size)) => start < end && end <= size,
+                        _ => false,
+                    }
+            } else {
+                true
+            };
+            let why = if usable {
+                Py::None
+            } else if described.state != "held" {
+                Py::str("its contents are not held in this Brain now")
+            } else if passage.is_some() {
+                Py::str("the passage it names is not in that file")
+            } else {
+                Py::str("it was deleted or cannot be cited")
+            };
+            let by = match entry.attributed_to.as_deref().filter(|by| !by.is_empty()) {
+                Some(by) => Py::Str(self.rec.alias(by)?),
+                None => Py::None,
+            };
+            let field = |name: &str| described.about.get(name).cloned().unwrap_or(Py::None);
+            let source = field("source");
+            let source_text = source.as_str().unwrap_or_default();
+            let (origin, of) = source_text
+                .split_once(':')
+                .map_or((source_text, ""), |(origin, of)| (origin, of));
+            let collection = if of.starts_with("col-") {
+                self.collection_name(of)?
+            } else {
+                Py::None
+            };
+            return Ok(dict([
+                ("found", Py::Bool(true)),
+                ("ref", Py::str(&reference)),
+                ("usable", Py::Bool(usable)),
+                ("why", why),
+                ("at", entry.at.clone()),
+                ("by", by),
+                ("where", Py::None),
+                ("status", Py::None),
+                ("file", dict([
+                    ("name", field("name")),
+                    ("size", field("size")),
+                    ("media_type", field("claimed_media_type")),
+                    ("state", field("state")),
+                    ("origin", Py::str(if matches!(origin, "submission" | "execution") {
+                        origin
+                    } else if of.starts_with("col-") {
+                        "source"
+                    } else {
+                        "other"
+                    })),
+                    ("collection", collection),
+                ])),
+                ("kind", Py::str("file")),
+                ("label", match field("name") {
+                    value if value.truthy() => value,
+                    _ => Py::str("A file with no name"),
+                }),
+                ("passage", Py::Bool(passage.is_some())),
+            ]));
+        }
         if entry.relation.is_none() && entry.family != "entry" {
             return Err(python_says("a reference that is no entry"));
         }
@@ -1715,6 +1797,24 @@ impl Ladder<'_, '_> {
             }
         }
         Ok(out)
+    }
+
+    fn collection_name(&mut self, collection: &str) -> Result<Py, OpError> {
+        let mut name = Py::None;
+        self.rec.scope.query(SOURCE_DECLARATIONS, &[], &mut |row| {
+            let Some(detail) = crate::window::reads::text(row, 0)?
+                .as_deref()
+                .and_then(loads)
+            else {
+                return Ok(Flow::Continue);
+            };
+            if detail.get("collection").and_then(Py::as_str) == Some(collection) {
+                name = detail.get("name").cloned().unwrap_or(Py::None);
+                return Ok(Flow::Stop);
+            }
+            Ok(Flow::Continue)
+        })?;
+        Ok(name)
     }
 }
 

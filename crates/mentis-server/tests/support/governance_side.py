@@ -377,6 +377,9 @@ def _ladder_cases(st, api):
         "link_relation IS NULL ORDER BY 1")]
     turns = [r[0] for r in db.execute(
         "SELECT link_from FROM entry WHERE link_relation = 'in-conversation' ORDER BY seq LIMIT 8")]
+    admissions = [r[0] for r in db.execute(
+        "SELECT id FROM entry WHERE family = 'admission' AND id GLOB 'adm-[0-9a-f]*' "
+        "AND length(id) = 16 ORDER BY seq LIMIT 4")]
     db.close()
     for eid in material:
         api("ladder-item", f"/api/ladder/items/{eid}", "item", "")
@@ -427,6 +430,9 @@ def _ladder_cases(st, api):
     api("ladder-adoption", "/api/ladder/adoption", "cards", "")
     for eid in material[-30:] + others + turns:
         api("ladder-resolve", "/api/ladder/resolve", "id", f"ref={eid}")
+    for admission in admissions:
+        api("ladder-resolve", "/api/ladder/resolve", "artifact", f"ref={admission}",
+            f"ref={admission}%40000000000000%5B0%3A1%5D")
     api("ladder-resolve", "/api/ladder/resolve", "post", f"conversation={known}&number=1",
         f"conversation={known}&number=3", f"conversation={known}&number=9999",
         f"conversation={known}&number=0", f"conversation={known}&number=x",

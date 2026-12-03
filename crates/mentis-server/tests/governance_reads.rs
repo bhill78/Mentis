@@ -154,6 +154,7 @@ const MUST_ANSWER: &[(&str, &str)] = &[
     ("ladder-adopted", "refused"),
     ("ladder-adoption", "cards"),
     ("ladder-resolve", "id"),
+    ("ladder-resolve", "artifact"),
     ("ladder-resolve", "post"),
     ("ladder-resolve", "refused"),
     ("suitability", "suitability"),

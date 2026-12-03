@@ -53,6 +53,7 @@ pub fn statements() -> Vec<&'static str> {
     all.extend_from_slice(delivered::STATEMENTS);
     all.extend_from_slice(suitability::STATEMENTS);
     all.extend_from_slice(history::STATEMENTS);
+    all.extend_from_slice(ladder::STATEMENTS);
     all
 }
 
