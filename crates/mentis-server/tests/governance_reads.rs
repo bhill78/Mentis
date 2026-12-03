@@ -379,7 +379,7 @@ fn steady(body: &[u8]) -> Value {
 
 #[test]
 fn unrelated_history_changes_neither_the_answer_nor_its_cost() {
-    let (brain, _) = world();
+    let (brain, fixture) = world();
     let small_root = brain.with_file_name("governance-small");
     let large_root = brain.with_file_name("governance-large");
     copy_dir(brain, &small_root);
@@ -410,7 +410,21 @@ fn unrelated_history_changes_neither_the_answer_nor_its_cost() {
     };
     let small = context(&small_root);
     let large = context(&large_root);
-    for (name, path, query) in UNRELATED {
+    let mut reads = UNRELATED.to_vec();
+    for name in ["record-entry", "record-entry-activities"] {
+        let case = fixture["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["route"] == name && case["sort"] != "missing")
+            .unwrap();
+        reads.push((
+            name,
+            case["path"].as_str().unwrap(),
+            case["query"].as_str().unwrap(),
+        ));
+    }
+    for (name, path, query) in reads {
         let (before, quick) = run(&small, name, path, query);
         let (after, slow) = run(&large, name, path, query);
         assert_eq!(

@@ -66,6 +66,40 @@ async fn send(
     )
 }
 
+async fn send_bytes(address: SocketAddr, path: &str, body: &[u8], headers: &str) -> (u16, Value) {
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    stream
+        .write_all(
+            format!(
+                "POST {path} HTTP/1.1\r\nHost: {address}\r\n{headers}Content-Length: {}\r\n\
+                 Connection: close\r\n\r\n",
+                body.len()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    stream.write_all(body).await.unwrap();
+    stream.shutdown().await.unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.unwrap();
+    let split = response
+        .windows(4)
+        .position(|bytes| bytes == b"\r\n\r\n")
+        .unwrap();
+    let status = std::str::from_utf8(&response[..split])
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&response[split + 4..]).unwrap_or(Value::Null),
+    )
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_brain_served_without_python_answers_and_records_governance() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
@@ -74,7 +108,7 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
     std::fs::create_dir_all(&dir).unwrap();
     let root = dir.join("brain");
     mentis_record::Brain::create(&root).unwrap();
-    let (owner, _) = mentis_install::initialize_new_brain(&root).unwrap();
+    let (owner, conversation) = mentis_install::initialize_new_brain(&root).unwrap();
     let dist = dir.join("dist");
     std::fs::create_dir_all(&dist).unwrap();
     std::fs::write(dist.join("index.html"), "<index>").unwrap();
@@ -90,6 +124,7 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
     )
     .unwrap();
     let reader = front::brain::open::<front::brain::Opener>(&root).unwrap();
+    let brain = front::brain::key(&root, reader.as_ref()).unwrap().unwrap();
     let running = front::start_with(
         Config {
             brain: root.clone(),
@@ -112,7 +147,9 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
     .unwrap();
     let address = running.address;
     let serving = tokio::spawn(running.serve());
-    let signed = format!("X-Mentis-Client: 1\r\nAuthorization: Bearer {TOKEN}\r\n");
+    let signed = format!(
+        "X-Mentis-Client: 1\r\nX-Mentis-Brain: {brain}\r\nAuthorization: Bearer {TOKEN}\r\n"
+    );
     let unsigned = "X-Mentis-Client: 1\r\n";
     let get = async |path: &str| send(address, "GET", path, None, &signed).await;
     let post =
@@ -147,34 +184,69 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
         assert!(body.is_object(), "{path}: {body}");
     }
 
-    // `brain create` itself records the owner.  Follow the same concrete entry through the
-    // detail, activity and admission-reference doors that Quiet uses; this is not merely the
-    // handlers' synthetic missing-entry case.
+    // `brain create` itself records the owner. Follow that concrete entry through the detail and
+    // activity doors that Quiet uses; this is not merely the handlers' synthetic missing case.
     let (status, detail) = get(&format!("/api/entries/{owner}")).await;
     assert_eq!(status, 200, "{detail}");
-    assert_eq!(detail["entry"], owner, "{detail}");
-    let admission = detail["origin"].as_str().expect("the owner's admission");
-    assert!(admission.starts_with("adm-"), "{detail}");
+    assert_eq!(detail["id"], owner, "{detail}");
     let (status, activities) = get(&format!("/api/entries/{owner}/activities")).await;
     assert_eq!(status, 200, "{activities}");
     assert_eq!(activities["entry"], owner, "{activities}");
-    assert!(activities["activities"].is_array(), "{activities}");
+    assert_eq!(activities["kind"], "participant", "{activities}");
+    assert!(activities["activities"].is_null(), "{activities}");
+
+    // The real browser flow: stage bytes, attach them to a record-only post, read the Admission
+    // reference that write recorded, then resolve it through the native Ladder door.
+    let upload_headers = format!("{signed}X-Mentis-Upload: 1\r\nContent-Type: text/plain\r\n");
+    let (status, staged) = send_bytes(
+        address,
+        "/api/artifacts",
+        b"native admission evidence",
+        &upload_headers,
+    )
+    .await;
+    assert_eq!(status, 200, "{staged}");
+    let staged_ref = staged["staged"].as_str().expect("the staged bytes");
+    let posted = json!({
+        "author": owner,
+        "conversation": conversation,
+        "action": "record-only",
+        "parts": [{"type": "file", "ref": staged_ref, "media_type": "text/plain",
+                   "alt": "evidence.txt"}],
+        "text": "",
+        "addressed_to": [],
+        "topics": [],
+        "because": null,
+        "dispatch": [],
+        "op": "nprecord-admission"
+    });
+    let (status, posted) = post("/fluid/api/posts", Some(&posted)).await;
+    assert_eq!(status, 200, "{posted}");
+    let post_id = posted["post"].as_str().expect("the recorded post");
+    let (status, post_detail) = get(&format!("/api/entries/{post_id}")).await;
+    assert_eq!(status, 200, "{post_detail}");
+    let admission = post_detail["body"]["parts"][0]["ref"]
+        .as_str()
+        .expect("the admitted attachment");
+    assert!(admission.starts_with("adm-"), "{post_detail}");
     let (status, resolved) = get(&format!("/api/ladder/resolve?ref={admission}")).await;
     assert_eq!(status, 200, "{resolved}");
-    assert!(resolved.is_object(), "{resolved}");
+    assert_eq!(resolved["ref"], admission, "{resolved}");
 
     let statement = json!({"pattern": "claude-*", "reasoning_max": "deep",
                            "basis": "the owner says"});
     // The owner's door, before anything is read or written.
     let (status, _) = send(address, "GET", "/api/suitability", None, unsigned).await;
     assert_eq!(status, 401);
+    // These record reads have Python's read authority: the client/Brain door applies, but they do
+    // not require the owner's bearer session (unlike suitability below).
     for path in [
         format!("/api/entries/{owner}"),
         format!("/api/entries/{owner}/activities"),
         format!("/api/ladder/resolve?ref={admission}"),
     ] {
         let (status, _) = send(address, "GET", &path, None, unsigned).await;
-        assert_eq!(status, 401, "{path}");
+        assert_eq!(status, 200, "{path}");
     }
     let (status, _) = send(
         address,

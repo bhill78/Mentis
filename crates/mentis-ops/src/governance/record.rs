@@ -1156,7 +1156,10 @@ fn governance_actions(
     deleted: bool,
 ) -> Result<Py, OpError> {
     let standing = rec.stands(&entry.id)?;
-    let live = standing.superseded_by.is_empty() && !deleted && !super::facts::is_deletion(entry);
+    let live = entry.relation.is_none()
+        && standing.superseded_by.is_empty()
+        && !deleted
+        && !super::facts::is_deletion(entry);
     let kinds = rec.kinds()?;
     let definition = entry.kind.as_deref().and_then(|kind| kinds.get(kind));
     let standing_apt = definition.is_some_and(|definition| definition.standing_apt.is_true());
