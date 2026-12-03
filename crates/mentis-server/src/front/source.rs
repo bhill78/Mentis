@@ -824,12 +824,118 @@ pub fn get_run(shared: &Shared, path: &str, client_closes: bool) -> Ended {
     let Some(key) = run_key(path, "/run") else {
         return Ended::NotOwned;
     };
-    match shared
+    // A run nobody here started is Python's to say while it stands behind the front, and none
+    // without it.
+    let run = shared
         .source_runs
-        .get(shared.context.record.corpus_id(), key)
-    {
-        Some(run) => answer(serde_json::json!({"run": run}), client_closes),
+        .get(shared.context.record.corpus_id(), key);
+    if run.is_none() && python_sources(shared) {
+        return Ended::NotOwned;
+    }
+    match crate::source_reads::run_said(run.as_ref()) {
+        Some(body) => Ended::Answered(answers::send_json(
+            200,
+            &String::from_utf8_lossy(&body),
+            false,
+            client_closes,
+        )),
         None => Ended::NotOwned,
+    }
+}
+
+/// Whether Python's Source host stands behind this front: the table hands it the picker (and every
+/// Source shape this front doesn't own). The no-Python table declares that capability unavailable.
+fn python_sources(shared: &Shared) -> bool {
+    matches!(
+        shared.table.current().decide("POST", "/api/sources/pick"),
+        crate::route_table::Decision::Python { .. }
+    )
+}
+
+/// `/api/sources/<name>` reads `_routes` answers before a collection's row, none of them a row.
+const NOT_A_COLLECTION: [&str; 8] = [
+    "folders",
+    "compare",
+    "search",
+    "provenance",
+    "page",
+    "cite",
+    "rendered",
+    "record",
+];
+
+/// `GET /api/sources` and `GET /api/sources/<c>` (`_rows_of`, `_row`): the record's overview with
+/// this machine's bindings, the run registry and the extraction memory. With Python behind the
+/// front, a collection with no run here may have one there, and the picker is Python's to judge:
+/// those forward. Without it, the picker is unavailable in the capability's words and a run
+/// nobody here started is none.
+pub async fn get_overview(shared: &Shared, path: &str, client_closes: bool) -> Ended {
+    let python = python_sources(shared);
+    let given = match path.strip_prefix("/api/sources") {
+        Some("") => None,
+        Some(rest) => match rest.strip_prefix('/') {
+            Some(given) if !given.is_empty() && !given.contains('/') => Some(given.to_owned()),
+            _ => return Ended::NotOwned,
+        },
+        None => return Ended::NotOwned,
+    };
+    if let Some(given) = &given
+        && NOT_A_COLLECTION.contains(&given.as_str())
+    {
+        // Not a row: item 5's reads, Python's while it stands behind the front.
+        return if python {
+            Ended::NotOwned
+        } else {
+            Ended::Answered(answers::capability_unavailable(
+                "python-capability-host-api",
+                false,
+            ))
+        };
+    }
+    if python && given.is_none() {
+        return Ended::NotOwned;
+    }
+    let context = shared.context.clone();
+    let runs = shared.source_runs.clone();
+    let brain = shared.mirror.brain().to_path_buf();
+    let read = tokio::task::spawn_blocking(move || {
+        let corpus = context.record.corpus_id().to_owned();
+        let run = |collection: &str| match runs.get(&corpus, collection) {
+            Some(view) => Some(Some(view)),
+            None if python => None,
+            None => Some(None),
+        };
+        let live = crate::source_reads::Live {
+            brain: &brain,
+            corpus: &corpus,
+            run: &run,
+        };
+        match given {
+            Some(given) => {
+                crate::source_reads::collection_row(&*context.record, &context.window, &live, &given)
+            }
+            None => {
+                let picker = mentis_ops::stored::Stored::of(&serde_json::json!({
+                    "available": false,
+                    "why_not": "The Windows picker is unavailable in this installation: the \
+                                python-capability-host-api capability is not packaged.",
+                }));
+                crate::source_reads::collection_list(&*context.record, &context.window, &live, picker)
+            }
+        }
+    })
+    .await;
+    match read {
+        Ok(crate::worker_reads::Read::Body(body)) => Ended::Answered(answers::send_json(
+            200,
+            &String::from_utf8_lossy(&body),
+            false,
+            client_closes,
+        )),
+        Ok(crate::worker_reads::Read::Busy) => {
+            Ended::Answered(answers::busy_reading(super::flights::RETRY_AFTER_S))
+        }
+        _ => Ended::NotOwned,
     }
 }
 

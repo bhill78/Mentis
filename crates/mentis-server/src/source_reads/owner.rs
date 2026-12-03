@@ -85,6 +85,11 @@ pub fn owner(
         || reading_as(ReadClass::Foreground, || asked(read, one, record, window.root())),
         |answered| matches!(answered, Err(Forward::Pressure)),
     );
+    spoken_to_owner(answered)
+}
+
+/// An owner read's outcome as the route says it: a refusal in `_refusal`'s shape.
+pub(super) fn spoken_to_owner(answered: Answered) -> Read {
     match answered {
         Ok(body) => Read::Body(body),
         Err(Forward::Refused(why)) => match owner_refusal(&why) {

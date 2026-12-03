@@ -111,6 +111,8 @@ pub const ROUTES: &[Route] = &[
     source::PLAN,
     source::SWEEP,
     source::REVISE_SWEEP,
+    source::LIST,
+    source::COLLECTION,
     source::RUN,
     source::CANCEL,
     source::BIND,

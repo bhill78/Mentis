@@ -812,6 +812,39 @@ fn reading_now(root: &Path, digest: &str, data: &[u8]) -> Result<Reading, Forwar
     Ok(Reading::Not("extraction_pending".into(), id, "not made yet".into()))
 }
 
+/// `engine.state(root, digest, current pdf-text)[0]`, read without starting anything: the stored
+/// key's kind, `corrupt`, or what this process's memory says of one it is making or tried
+/// (`pending`, `unavailable`, `transient` within `RETRY`), else `missing`. A key nothing here has
+/// tried is `missing`: whether the host can make it is learned by asking it, as [`reading_now`]
+/// does.
+pub(super) fn extraction_state(root: &Path, digest: &str) -> Result<String, Forward> {
+    let id = current_pdf();
+    match read::stored(root, digest, &id)? {
+        Kept::Held(got) => {
+            return got
+                .status
+                .split(':')
+                .next()
+                .map(|kind| python::strip(kind).to_owned())
+                .ok_or(Forward::Case);
+        }
+        Kept::Corrupt => return Ok("corrupt".to_owned()),
+        Kept::Absent => {}
+    }
+    let making = MAKING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    Ok(
+        match making.get(&(root.to_path_buf(), digest.to_owned(), id)) {
+            Some(Making::Pending) => "pending",
+            Some(Making::Unavailable(_)) => "unavailable",
+            Some(Making::Failed(_, at)) if at.elapsed() < RETRY => "transient",
+            _ => "missing",
+        }
+        .to_owned(),
+    )
+}
+
 // -- one slice ------------------------------------------------------------------------------------
 
 /// A representation with matches.

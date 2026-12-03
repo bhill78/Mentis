@@ -36,11 +36,13 @@ use crate::worker_reads::{Read, python_text};
 
 mod folded;
 mod links;
+mod overview;
 mod owner;
 mod provenance;
 mod read;
 mod search;
 
+pub use overview::{DESCRIPTORS, Live, collection_list, collection_row, run_said};
 pub use owner::{OwnerRead, owner};
 
 pub(crate) use provenance::{Provenance, provenance};
@@ -63,7 +65,7 @@ const SOURCE_STATES: [&str; 2] = ["absent", "present"];
 // The record reads. Every one is restricted by an index (`tests/door_query_plans.rs` plans them):
 // the two act families through `idx_operational_act`, one source's Admissions through
 // `idx_entry_admission_source`.
-const DECLARATIONS: &str = "SELECT id, detail FROM operational INDEXED BY idx_operational_act \
+const DECLARATIONS: &str = "SELECT id, detail, at FROM operational INDEXED BY idx_operational_act \
     WHERE act = 'source-collection-declared' ORDER BY seq";
 const REVISIONS: &str = "SELECT id, detail FROM operational INDEXED BY idx_operational_act \
     WHERE act = 'source-scope-revised' AND json_extract(detail, '$.collection') = ?1 ORDER BY seq";
@@ -72,7 +74,7 @@ const ADMISSIONS: &str = "SELECT id, body FROM entry INDEXED BY idx_entry_admiss
     AND json_extract(body, '$.source') = ?1 ORDER BY seq";
 
 /// Every statement this door runs, for `tests/door_query_plans.rs`.
-pub const STATEMENTS: [&str; 9] = [
+pub const STATEMENTS: [&str; 11] = [
     DECLARATIONS,
     REVISIONS,
     ADMISSIONS,
@@ -82,6 +84,8 @@ pub const STATEMENTS: [&str; 9] = [
     search::STATEMENTS[0],
     provenance::STATEMENTS[0],
     provenance::STATEMENTS[1],
+    overview::STATEMENTS[0],
+    overview::STATEMENTS[1],
 ];
 
 /// Why this door doesn't answer: Python answers one, and nothing has been said.
@@ -421,9 +425,11 @@ fn truthy(value: Option<&Stored>) -> Result<bool, Forward> {
 
 /// A declaration act's id and detail, kept raw.
 struct Declaration {
-    #[allow(dead_code)] // the facade's `declaration` field; the door's answers don't show it yet
+    /// The act's id: the facade's `declaration` field.
     id: String,
     detail: Object,
+    /// The act's `at`, as `declarations` puts it on the dict.
+    at: Option<f64>,
 }
 
 impl Declaration {
@@ -460,10 +466,14 @@ fn declarations(scope: &mut dyn ReadScope) -> Result<Vec<Declaration>, Forward> 
         let Some(detail) = text_column(row, 1)?.and_then(|text| Object::parse(&text)) else {
             return Ok(Flow::Continue);
         };
+        let at = match row.value(2)? {
+            mentis_record::Value::Real(at) => Some(at),
+            _ => None,
+        };
         match truthy(detail.get("collection"))
             .and_then(|c| truthy(detail.get("connector")).map(|k| c && k))
         {
-            Ok(true) => out.push(Declaration { id, detail }),
+            Ok(true) => out.push(Declaration { id, detail, at }),
             Ok(false) => {}
             Err(_) => case = true,
         }
@@ -719,6 +729,31 @@ fn summary(connector: Option<&Stored>, observed: &Observed) -> Result<Object, Fo
 
 // -- sources --------------------------------------------------------------------------------------
 
+/// `list(value or [])`: the raw array, `[]` for a falsy one, a forward for `list()`'s Python
+/// on anything else (a string's characters, a dict's keys).
+fn list_of(value: Option<&Stored>) -> Result<Stored, Forward> {
+    match value {
+        None => Ok(Stored::of(&Vec::<Stored>::new())),
+        Some(value) => match value.truthy() {
+            Some(false) => Ok(Stored::of(&Vec::<Stored>::new())),
+            Some(true) if value.text().starts_with('[') => Ok(value.clone()),
+            _ => Err(Forward::Case),
+        },
+    }
+}
+
+/// `dict(value or {})`: the raw object, none for a falsy one, a forward for `dict()`'s Python.
+fn dict_of(value: Option<&Stored>) -> Result<Option<Stored>, Forward> {
+    match value {
+        None => Ok(None),
+        Some(value) => match value.truthy() {
+            Some(false) => Ok(None),
+            Some(true) if value.text().starts_with('{') => Ok(Some(value.clone())),
+            _ => Err(Forward::Case),
+        },
+    }
+}
+
 /// `reading.effective_scope`, only as far as `collections` shows it: the include, exclude and
 /// options in force, and whether a revision put them there.
 fn scope_shown(
@@ -733,29 +768,6 @@ fn scope_shown(
         }
         Ok(Flow::Continue)
     })?;
-    /// `list(value or [])`: the raw array, `[]` for a falsy one, a forward for `list()`'s Python
-    /// on anything else (a string's characters, a dict's keys).
-    fn list_of(value: Option<&Stored>) -> Result<Stored, Forward> {
-        match value {
-            None => Ok(Stored::of(&Vec::<Stored>::new())),
-            Some(value) => match value.truthy() {
-                Some(false) => Ok(Stored::of(&Vec::<Stored>::new())),
-                Some(true) if value.text().starts_with('[') => Ok(value.clone()),
-                _ => Err(Forward::Case),
-            },
-        }
-    }
-    /// `dict(value or {})`: the raw object, none for a falsy one, a forward for `dict()`'s Python.
-    fn dict_of(value: Option<&Stored>) -> Result<Option<Stored>, Forward> {
-        match value {
-            None => Ok(None),
-            Some(value) => match value.truthy() {
-                Some(false) => Ok(None),
-                Some(true) if value.text().starts_with('{') => Ok(Some(value.clone())),
-                _ => Err(Forward::Case),
-            },
-        }
-    }
     match latest {
         Some(revision) => {
             // `r["scope"]["include"]` raises in Python when scope is no object, or absent.

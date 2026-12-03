@@ -159,6 +159,8 @@ pub const HANDLERS: &[&str] = &[
     "source-plan",
     "source-sweep",
     "source-revise-sweep",
+    "source-list",
+    "source-collection",
     "source-run",
     "source-run-cancel",
     "source-bind",

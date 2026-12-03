@@ -26,6 +26,18 @@ pub const REVISE_SWEEP: Route = Route {
     answer: not_a_get,
 };
 
+pub const LIST: Route = Route {
+    name: "source-list",
+    door: Door::Api,
+    answer: not_a_get,
+};
+
+pub const COLLECTION: Route = Route {
+    name: "source-collection",
+    door: Door::Api,
+    answer: not_a_get,
+};
+
 pub const RUN: Route = Route {
     name: "source-run",
     door: Door::Api,
