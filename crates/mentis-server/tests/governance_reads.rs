@@ -16,6 +16,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use mentis_ops::conversation_live::ConversationGoverns;
+use mentis_ops::governance::record::{EntryArgs, EntryDetail};
 use mentis_ops::window::Window;
 use mentis_ops::{ReadOp, ReadRequest};
 use mentis_record::{Brain, BrainOpener, ReadClass, RecordReader};
@@ -68,11 +69,12 @@ fn world() -> &'static (PathBuf, Value) {
 
 fn context(brain: &Path) -> Context {
     let record: Arc<dyn RecordReader> = Arc::new(Brain::open(brain).unwrap());
+    let brain_key = mentis_server::front::brain::key(brain, record.as_ref());
     Context {
         dist: dist(),
         brain: brain.to_path_buf(),
         record,
-        brain_key: Ok(None),
+        brain_key,
         snapshots: Arc::new(Snapshots::held_without_record_for_server_test(Arc::new(
             Runs::new(),
         ))),
@@ -135,6 +137,15 @@ struct Count {
 
 /// Every `(route, sort)` that must be answered at least once, so a read that always forwards fails.
 const MUST_ANSWER: &[(&str, &str)] = &[
+    ("kinds", "definitions"),
+    ("record-provenance", "provenance"),
+    ("record-neighborhood", "neighborhood"),
+    ("record-who", "who"),
+    ("record-operational", "operational"),
+    ("record-entry", "entry"),
+    ("record-entry", "missing"),
+    ("record-entry-activities", "activities"),
+    ("record-entry-activities", "missing"),
     ("governed", "register"),
     ("governed", "refused"),
     ("fluid-governed", "register"),
@@ -158,6 +169,7 @@ const MUST_ANSWER: &[(&str, &str)] = &[
     ("ladder-adopted", "refused"),
     ("ladder-adoption", "cards"),
     ("ladder-resolve", "id"),
+    ("ladder-resolve", "artifact"),
     ("ladder-resolve", "post"),
     ("ladder-resolve", "refused"),
     ("suitability", "suitability"),
@@ -199,6 +211,8 @@ fn permanently_erased_governing_content_never_re_materialises() {
         "wire-erasure",
         brain.to_str().unwrap(),
         seeded["conversation"].as_str().unwrap(),
+        seeded["instruction"].as_str().unwrap(),
+        seeded["owner"].as_str().unwrap(),
     ]))
     .unwrap();
     let record = Brain::open(&brain).unwrap();
@@ -227,6 +241,38 @@ fn permanently_erased_governing_content_never_re_materialises() {
     assert_eq!(status, case["status"].as_u64().unwrap() as u16);
     assert_eq!(body, case["body"].as_str().unwrap());
     assert!(!body.contains("ERASED-GOVERNS-SECRET"));
+
+    let opened = Brain::open(&brain).unwrap();
+    let mut scope = opened.read_scope(ReadClass::Foreground).unwrap();
+    EntryDetail
+        .read(
+            scope.as_mut(),
+            &ReadRequest {
+                args: EntryArgs {
+                    entry: seeded["instruction"].as_str().unwrap().to_owned(),
+                },
+                cursor: None,
+                limit: None,
+                deadline: Instant::now() + Duration::from_secs(60),
+            },
+        )
+        .expect("native erased entry detail");
+    for erased in case["erased"].as_array().unwrap() {
+        let route = erased["route"].as_str().unwrap();
+        let got = answered(
+            route,
+            &context(&brain),
+            erased["path"].as_str().unwrap(),
+            erased["query"].as_str().unwrap(),
+        );
+        let Reply::Answer { status, body, .. } = got else {
+            panic!("the erased {route} read was not answered: {got:?}");
+        };
+        let body = String::from_utf8(body).unwrap();
+        assert_eq!(status, erased["status"].as_u64().unwrap() as u16, "{route}");
+        assert_eq!(body, erased["body"].as_str().unwrap(), "{route}");
+        assert!(!body.contains("ERASED-GOVERNS-SECRET"), "{route}: {body}");
+    }
 }
 
 fn compare(context: &Context, cases: &[Value], must_answer: &[(&str, &str)]) {
@@ -272,6 +318,7 @@ fn compare(context: &Context, cases: &[Value], must_answer: &[(&str, &str)]) {
                 count.forwarded += 1;
                 forwarded.push(shown);
             }
+            Reply::Download { .. } => panic!("{shown}: a governance read returned a download"),
         }
     }
 
@@ -452,7 +499,21 @@ fn unrelated_history_changes_neither_the_answer_nor_its_cost() {
     };
     let small = context(&small_root);
     let large = context(&large_root);
-    for (name, path, query) in UNRELATED {
+    let mut reads = UNRELATED.to_vec();
+    for name in ["record-entry", "record-entry-activities"] {
+        let case = world["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["route"] == name && case["sort"] != "missing")
+            .unwrap();
+        reads.push((
+            name,
+            case["path"].as_str().unwrap(),
+            case["query"].as_str().unwrap(),
+        ));
+    }
+    for (name, path, query) in reads {
         let (before, quick) = run(&small, name, path, query);
         let (after, slow) = run(&large, name, path, query);
         assert_eq!(

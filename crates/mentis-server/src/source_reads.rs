@@ -34,13 +34,20 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::worker_reads::{Read, python_text};
 
+mod cite;
+mod compare;
 mod folded;
+mod folders;
 mod links;
+mod overview;
 mod owner;
 mod provenance;
 mod read;
+mod rendered;
 mod search;
+mod structured;
 
+pub use overview::{DESCRIPTORS, Live, collection_list, collection_row, run_said};
 pub use owner::{OwnerRead, owner};
 
 pub(crate) use provenance::{Provenance, provenance};
@@ -63,7 +70,7 @@ const SOURCE_STATES: [&str; 2] = ["absent", "present"];
 // The record reads. Every one is restricted by an index (`tests/door_query_plans.rs` plans them):
 // the two act families through `idx_operational_act`, one source's Admissions through
 // `idx_entry_admission_source`.
-const DECLARATIONS: &str = "SELECT id, detail FROM operational INDEXED BY idx_operational_act \
+const DECLARATIONS: &str = "SELECT id, detail, at FROM operational INDEXED BY idx_operational_act \
     WHERE act = 'source-collection-declared' ORDER BY seq";
 const REVISIONS: &str = "SELECT id, detail FROM operational INDEXED BY idx_operational_act \
     WHERE act = 'source-scope-revised' AND json_extract(detail, '$.collection') = ?1 ORDER BY seq";
@@ -72,7 +79,7 @@ const ADMISSIONS: &str = "SELECT id, body FROM entry INDEXED BY idx_entry_admiss
     AND json_extract(body, '$.source') = ?1 ORDER BY seq";
 
 /// Every statement this door runs, for `tests/door_query_plans.rs`.
-pub const STATEMENTS: [&str; 9] = [
+pub const STATEMENTS: [&str; 11] = [
     DECLARATIONS,
     REVISIONS,
     ADMISSIONS,
@@ -82,6 +89,8 @@ pub const STATEMENTS: [&str; 9] = [
     search::STATEMENTS[0],
     provenance::STATEMENTS[0],
     provenance::STATEMENTS[1],
+    overview::STATEMENTS[0],
+    overview::STATEMENTS[1],
 ];
 
 /// Why this door doesn't answer: Python answers one, and nothing has been said.
@@ -421,9 +430,11 @@ fn truthy(value: Option<&Stored>) -> Result<bool, Forward> {
 
 /// A declaration act's id and detail, kept raw.
 struct Declaration {
-    #[allow(dead_code)] // the facade's `declaration` field; the door's answers don't show it yet
+    /// The act's id: the facade's `declaration` field.
     id: String,
     detail: Object,
+    /// The act's `at`, as `declarations` puts it on the dict.
+    at: Option<f64>,
 }
 
 impl Declaration {
@@ -460,10 +471,14 @@ fn declarations(scope: &mut dyn ReadScope) -> Result<Vec<Declaration>, Forward> 
         let Some(detail) = text_column(row, 1)?.and_then(|text| Object::parse(&text)) else {
             return Ok(Flow::Continue);
         };
+        let at = match row.value(2)? {
+            mentis_record::Value::Real(at) => Some(at),
+            _ => None,
+        };
         match truthy(detail.get("collection"))
             .and_then(|c| truthy(detail.get("connector")).map(|k| c && k))
         {
-            Ok(true) => out.push(Declaration { id, detail }),
+            Ok(true) => out.push(Declaration { id, detail, at }),
             Ok(false) => {}
             Err(_) => case = true,
         }
@@ -719,6 +734,31 @@ fn summary(connector: Option<&Stored>, observed: &Observed) -> Result<Object, Fo
 
 // -- sources --------------------------------------------------------------------------------------
 
+/// `list(value or [])`: the raw array, `[]` for a falsy one, a forward for `list()`'s Python
+/// on anything else (a string's characters, a dict's keys).
+fn list_of(value: Option<&Stored>) -> Result<Stored, Forward> {
+    match value {
+        None => Ok(Stored::of(&Vec::<Stored>::new())),
+        Some(value) => match value.truthy() {
+            Some(false) => Ok(Stored::of(&Vec::<Stored>::new())),
+            Some(true) if value.text().starts_with('[') => Ok(value.clone()),
+            _ => Err(Forward::Case),
+        },
+    }
+}
+
+/// `dict(value or {})`: the raw object, none for a falsy one, a forward for `dict()`'s Python.
+fn dict_of(value: Option<&Stored>) -> Result<Option<Stored>, Forward> {
+    match value {
+        None => Ok(None),
+        Some(value) => match value.truthy() {
+            Some(false) => Ok(None),
+            Some(true) if value.text().starts_with('{') => Ok(Some(value.clone())),
+            _ => Err(Forward::Case),
+        },
+    }
+}
+
 /// `reading.effective_scope`, only as far as `collections` shows it: the include, exclude and
 /// options in force, and whether a revision put them there.
 fn scope_shown(
@@ -733,29 +773,6 @@ fn scope_shown(
         }
         Ok(Flow::Continue)
     })?;
-    /// `list(value or [])`: the raw array, `[]` for a falsy one, a forward for `list()`'s Python
-    /// on anything else (a string's characters, a dict's keys).
-    fn list_of(value: Option<&Stored>) -> Result<Stored, Forward> {
-        match value {
-            None => Ok(Stored::of(&Vec::<Stored>::new())),
-            Some(value) => match value.truthy() {
-                Some(false) => Ok(Stored::of(&Vec::<Stored>::new())),
-                Some(true) if value.text().starts_with('[') => Ok(value.clone()),
-                _ => Err(Forward::Case),
-            },
-        }
-    }
-    /// `dict(value or {})`: the raw object, none for a falsy one, a forward for `dict()`'s Python.
-    fn dict_of(value: Option<&Stored>) -> Result<Option<Stored>, Forward> {
-        match value {
-            None => Ok(None),
-            Some(value) => match value.truthy() {
-                Some(false) => Ok(None),
-                Some(true) if value.text().starts_with('{') => Ok(Some(value.clone())),
-                _ => Err(Forward::Case),
-            },
-        }
-    }
     match latest {
         Some(revision) => {
             // `r["scope"]["include"]` raises in Python when scope is no object, or absent.
@@ -1045,6 +1062,124 @@ fn sources(args: &Map<String, Value>, record: &dyn RecordReader) -> Answered {
             ),
         },
     }
+}
+
+/// What `find` adds after its record hits once a Source is declared (`worker.find`): the acquired
+/// objects whose key or label holds the needle, then where the phrase occurs inside acquired text,
+/// each a row as Python's JSON, and the content scan's `not_searched` (`None` where no scan ran).
+#[derive(Debug)]
+pub enum Acquired {
+    Rows {
+        named: Vec<Vec<u8>>,
+        content: Vec<Vec<u8>>,
+        not_searched: Option<Vec<u8>>,
+    },
+    NotOwned,
+    Unavailable,
+    Busy,
+}
+
+/// `find`'s acquired hits for `needle` (lowered, without its `@`/`#`) and content hits for `raw`
+/// (the question stripped). Blocking.
+pub fn find_acquired(record: &dyn RecordReader, window: &Window, needle: &str, raw: &str) -> Acquired {
+    let answered = crate::pressure::patiently_while(
+        crate::pressure::patience(),
+        || reading_as(ReadClass::Foreground, || acquired_and_content(record, window.root(), needle, raw)),
+        |answered| matches!(answered, Err(Forward::Pressure)),
+    );
+    match answered {
+        Ok((named, content, not_searched)) => Acquired::Rows { named, content, not_searched },
+        Err(Forward::Pressure) => Acquired::Busy,
+        Err(Forward::Unreadable) => Acquired::Unavailable,
+        Err(Forward::Case | Forward::Refused(_)) => Acquired::NotOwned,
+    }
+}
+
+type Found = (Vec<Vec<u8>>, Vec<Vec<u8>>, Option<Vec<u8>>);
+
+fn acquired_and_content(record: &dyn RecordReader, root: &Path, needle: &str, raw: &str) -> Result<Found, Forward> {
+    let named = {
+        let mut scope = record.read_scope(class())?;
+        acquired_hits(&mut *scope, needle)?
+    };
+    let refs: std::collections::BTreeSet<String> = named.iter().map(|(id, _)| id.clone()).collect();
+    let named: Vec<Vec<u8>> = named.into_iter().map(|(_, row)| row).collect();
+    // `_content_hits`: a `Refused` scan is no hits and no `not_searched`.
+    let (hits, not_searched) = match search::first_in_each(record, root, raw.trim_start_matches(['@', '#']))? {
+        Ok((hits, not_searched)) => (hits, Some(Dict(not_searched).finish()?)),
+        Err(_) => (Vec::new(), None),
+    };
+    let mut content = Vec::new();
+    for h in hits {
+        let reference = h.get("ref").and_then(|r| r.string().ok().flatten()).ok_or(Forward::Case)?;
+        if refs.contains(&reference) {
+            continue;
+        }
+        let field = |key: &str| h.get(key).cloned().ok_or(Forward::Case);
+        let of = Object::parse(field("match")?.text())
+            .and_then(|m| m.get("of").cloned())
+            .ok_or(Forward::Case)?;
+        let mut row = Dict::new();
+        row.say("what", "acquired");
+        row.put("ref", field("ref")?);
+        row.put("name", field("label")?);
+        row.put("key", field("key")?);
+        row.put("collection", field("collection")?);
+        row.put("collection_name", field("collection_name")?);
+        row.say("matched", "content");
+        row.put("snippet", field("snippet")?);
+        row.put("line", field("line")?);
+        row.put("offset", field("offset")?);
+        row.put("end", field("end")?);
+        row.put("unit", field("unit")?);
+        row.put("extraction", field("extraction")?);
+        row.put("display", h.get_or_null("display"));
+        row.put("excerpt", field("excerpt")?);
+        row.put("cite", field("cite")?);
+        row.put("matches_in_file", of);
+        content.push(row.finish()?);
+    }
+    Ok((named, content, not_searched))
+}
+
+/// `Surface._acquired_hits`: the latest present observation of each object whose key or label
+/// holds `needle`, collection by collection in declaration order, keys sorted. A connector
+/// `registry` doesn't know is passed over. Each with its Admission id.
+fn acquired_hits(scope: &mut dyn ReadScope, needle: &str) -> Result<Vec<(String, Vec<u8>)>, Forward> {
+    let mut out = Vec::new();
+    for declaration in declarations(scope)? {
+        let connector = declaration.text("connector")?;
+        let Some((_, connector_label, _)) = provenance::CONNECTORS.iter().find(|(id, _, _)| *id == connector) else {
+            continue;
+        };
+        let source = source_of(&declaration)?;
+        for (key, observed) in latest(scope, &source)? {
+            if !observed.obs.says("state", "present").map_err(|_| Forward::Case)? {
+                continue;
+            }
+            let shown = label(declaration.detail.get("connector"), &key, &observed.obs)?;
+            let Ok(Some(shown_text)) = shown.string() else {
+                return Err(Forward::Case);
+            };
+            let lower = |text: &str| python::lower(text).ok_or(Forward::Case);
+            if !(lower(&key)?.contains(needle) || lower(&shown_text)?.contains(needle)) {
+                continue;
+            }
+            let mut row = Dict::new();
+            row.say("what", "acquired");
+            row.say("ref", &observed.id);
+            row.put("name", shown);
+            row.say("key", &key);
+            row.put("collection", declaration.held("collection")?.clone());
+            row.put("collection_name", declaration.held("name")?.clone());
+            row.put("connector", declaration.held("connector")?.clone());
+            row.say("connector_label", connector_label);
+            row.put("admitted_at", observed.body.get_or_null("admitted_at"));
+            row.say("matched", "name");
+            out.push((observed.id.clone(), row.finish()?));
+        }
+    }
+    Ok(out)
 }
 
 /// `source_id(d["connector"], d["collection"])`: where a collection's Admissions are recorded.

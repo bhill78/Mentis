@@ -445,8 +445,12 @@ mod tests {
         ] {
             assert_eq!(t.decide("GET", path), Decision::Rust { handler }, "{path}");
         }
+        // Claimed, and left to an attached Python by the front itself (`front/server.rs`).
+        assert_eq!(
+            t.decide("GET", "/api/server"),
+            Decision::Rust { handler: "server" }
+        );
         for path in [
-            "/api/server",
             "/api/pulse/",
             "/fluid/api/runs",
             "/fluid/api/topics/",
@@ -484,6 +488,10 @@ mod tests {
         );
         assert_eq!(
             t.decide("GET", "/api/server"),
+            Decision::Rust { handler: "server" }
+        );
+        assert_eq!(
+            t.decide("GET", "/api/kinds-nobody-claims"),
             Decision::Unavailable {
                 capability: "python-capability-host-api"
             }

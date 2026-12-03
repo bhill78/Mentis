@@ -7,6 +7,7 @@ pub mod delivered;
 pub(crate) mod facts;
 pub mod history;
 pub mod ladder;
+pub mod record;
 pub(crate) mod records;
 
 /// `ladder.adoption_status(corpus, eid)`: where this entry is on the ladder, read now.
@@ -16,6 +17,15 @@ pub fn adoption_status_of(
 ) -> Result<&'static str, crate::OpError> {
     let mut rec = records::Records::new(scope);
     facts::adoption_status(&mut rec, id)
+}
+
+/// `governance.disputes_of`'s rows, for a writer returning the same post-write view.
+pub fn disputes_of(
+    scope: &mut dyn mentis_record::ReadScope,
+    id: &str,
+) -> Result<Vec<crate::pyjson::Py>, crate::OpError> {
+    let mut rec = records::Records::new(scope);
+    facts::dispute_rows(&mut rec, id)
 }
 pub mod suitability;
 mod summaries;
@@ -53,6 +63,8 @@ pub fn statements() -> Vec<&'static str> {
     all.extend_from_slice(delivered::STATEMENTS);
     all.extend_from_slice(suitability::STATEMENTS);
     all.extend_from_slice(history::STATEMENTS);
+    all.extend_from_slice(ladder::STATEMENTS);
+    all.extend_from_slice(record::STATEMENTS);
     all
 }
 

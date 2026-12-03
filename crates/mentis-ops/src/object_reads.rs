@@ -487,6 +487,71 @@ pub fn document(
     ])))
 }
 
+/// What `GET /api/artifacts/<ref>` (`_Handler._artifact`) has to say: `describe(corpus, ref)` with
+/// `verify=True`, and the verified bytes where it says `held`.
+#[derive(Debug)]
+pub struct Served {
+    /// `describe`'s dict without `_bytes`: `treatment` added where the bytes were verified, and
+    /// `source` still in it (`?describe=1` drops it, a refusal keeps it).
+    pub about: Py,
+    /// `about["state"]`.
+    pub state: String,
+    /// The verified bytes and how they are served, only for `held`.
+    pub bytes: Option<(Vec<u8>, crate::treatment::Treatment)>,
+}
+
+/// `artifacts.describe(corpus, ref)` (`verify=True`) for the owner's artifact route: the record
+/// read in [`objects::DESCRIBE_STATEMENTS`] indexed queries ([`Describe`], as `document` reads it),
+/// then, with no scope held, the file hashed against its name (`held.state`). What the record says
+/// is purged, missing or not held is never read from disk; erased content is not an Admission
+/// that holds anything, so it is never served.
+pub fn artifact_served(
+    window: &Window,
+    record: &dyn RecordReader,
+    class: ReadClass,
+    reference: &str,
+) -> Result<Served, OpError> {
+    let op = Describe { window };
+    let mut read = crate::run(&op, record, class, &asked(reference.to_owned()))?;
+    let Prepared(mut about) = read
+        .rows
+        .pop()
+        .ok_or_else(|| python_says("no description"))?;
+    let mut state = about
+        .get("state")
+        .and_then(Py::as_str)
+        .ok_or_else(|| python_says("a description with no state"))?
+        .to_owned();
+    let mut bytes = None;
+    if state == "held" {
+        let digest = about
+            .get("digest")
+            .and_then(Py::as_str)
+            .ok_or_else(|| python_says("held with no digest"))?
+            .to_owned();
+        // `held.state`: a file gone since the record was read is missing, not unreadable.
+        let data = if window.held_path(&digest).is_file() {
+            verified_whole(window, &digest)?
+        } else {
+            state = "held-but-missing".to_owned();
+            None
+        };
+        match data {
+            Some(data) => {
+                let (treated, as_dict) =
+                    crate::treatment::treatment(&data, about.get("claimed_media_type").unwrap_or(&Py::None))
+                        .map_err(|undecided| python_says(undecided.0))?;
+                about.set("treatment", as_dict);
+                bytes = Some((data, treated));
+            }
+            None if state == "held" => state = "held-but-corrupt".to_owned(),
+            None => {}
+        }
+        about.set("state", Py::str(state.as_str()));
+    }
+    Ok(Served { about, state, bytes })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

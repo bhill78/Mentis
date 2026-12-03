@@ -267,31 +267,60 @@ fn falsifier_refusal(rec: &mut Rec<'_, '_>, entry: &str, body: &Py) -> R<Option<
     let Some((version, declared)) = definition(rec, &kind)? else {
         return Ok(None);
     };
+    create_falsifier_refusal(
+        &kind,
+        version,
+        &declared,
+        body.get("falsifier"),
+        Some(entry),
+    )
+}
+
+/// The governance-owned falsifier rule for an act which creates and establishes material in one
+/// transaction. The caller has already resolved the current Kind definition.
+pub(crate) fn create_falsifier_refusal(
+    kind: &str,
+    version: i64,
+    declared: &Py,
+    given: Option<&Py>,
+    entry: Option<&str>,
+) -> R<Option<Py>> {
     if declared.get("expects_falsifier") != Some(&Py::Bool(true)) {
         return Ok(None);
     }
-    let given = body.get("falsifier").cloned().unwrap_or(Py::None);
+    let given = given.cloned().unwrap_or(Py::None);
     if given
         .as_str()
         .is_some_and(|s| !s.trim_matches(is_py_space).is_empty())
     {
         return Ok(None);
     }
-    Ok(Some(dict([
-        (
-            "error",
-            Py::str(format!(
-                "the current definition of {kind:?} declares that its material owes a check that could prove it wrong, so establishing it names one. Something that cannot be wrong is not the sort of thing establishing means anything about. Say it in `falsifier`."
-            )),
-        ),
-        ("entry", Py::str(entry)),
-        ("kind", Py::str(&kind)),
+    let Some(shown_kind) = mentis_record::pyjson::repr(kind) else {
+        return fwd("a Kind name whose repr Python words");
+    };
+    let mut fields = vec![(
+        "error",
+        Py::str(format!(
+            "the current definition of {shown_kind} declares that its material owes a check that could prove it wrong, so establishing it names one. Something that cannot be wrong is not the sort of thing establishing means anything about. Say it in `falsifier`."
+        )),
+    )];
+    if let Some(entry) = entry {
+        fields.push(("entry", Py::str(entry)));
+    }
+    fields.extend([
+        ("kind", Py::str(kind)),
         ("field", Py::str("falsifier")),
         ("given", given),
         ("expects_falsifier", Py::Bool(true)),
         ("expects_falsifier_from", Py::str("current-kind-definition")),
         ("expects_falsifier_kind_version", Py::int(version)),
-    ])))
+    ]);
+    Ok(Some(Py::Dict(
+        fields
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), value))
+            .collect(),
+    )))
 }
 
 fn link(
@@ -338,6 +367,58 @@ fn establish(
     )
 }
 
+/// Establish a just-created entry exactly as Python's `create_and_establish` path does. The
+/// establishing relation always records the observed owner writer.
+pub(crate) fn establish_created(
+    rec: &mut Rec<'_, '_>,
+    now: f64,
+    new_id: &mut dyn FnMut(&str) -> String,
+    entry: &str,
+    actor: &str,
+) -> R<()> {
+    let root = rec.root.clone();
+    let mut world = World {
+        now,
+        root: &root,
+        new_id,
+    };
+    establish(rec, &mut world, entry, actor, "created directly", true)?;
+    Ok(())
+}
+
+/// Record the optional falsifier which belongs to a create-time establishing act. Python records
+/// it after the material, grounds, links and report, so this is deliberately separate from the
+/// establishing relation helper above.
+pub(crate) fn record_created_falsifier(
+    rec: &mut Rec<'_, '_>,
+    now: f64,
+    new_id: &mut dyn FnMut(&str) -> String,
+    entry: &str,
+    actor: &str,
+    falsifier: Option<&str>,
+) -> R<()> {
+    if let Some(falsifier) = falsifier {
+        act_at(
+            rec,
+            now,
+            new_id,
+            actor,
+            "material-established",
+            None,
+            None,
+            None,
+            Py::None,
+            None,
+            vec![Py::str(entry)],
+            dict([
+                ("falsifier", Py::str(falsifier)),
+                ("established", Py::str("created directly")),
+            ]),
+        )?;
+    }
+    Ok(())
+}
+
 fn open_requests(rec: &mut Rec<'_, '_>, entry: &str) -> R<Vec<(String, Py)>> {
     let mut out = Vec::new();
     rec.tx
@@ -354,17 +435,25 @@ fn open_requests(rec: &mut Rec<'_, '_>, entry: &str) -> R<Vec<(String, Py)>> {
     Ok(out)
 }
 
-fn decision_context(rec: &mut Rec<'_, '_>, asked: &Asked) -> R<Option<String>> {
-    if let Some(conversation) = asked.body.get("conversation").and_then(Py::as_str) {
+pub(crate) fn decision_context_for(
+    rec: &mut Rec<'_, '_>,
+    entry: &str,
+    body: &Py,
+) -> R<Option<String>> {
+    if let Some(conversation) = body.get("conversation").and_then(Py::as_str) {
         return Ok(Some(conversation.to_owned()));
     }
     let mut context = None;
     rec.tx
-        .query(DECISION_CONTEXT, &[Param::Text(&asked.entry)], &mut |row| {
+        .query(DECISION_CONTEXT, &[Param::Text(entry)], &mut |row| {
             context = text_col(row, 0)?;
             Ok(Flow::Stop)
         })?;
     Ok(context)
+}
+
+fn decision_context(rec: &mut Rec<'_, '_>, asked: &Asked) -> R<Option<String>> {
+    decision_context_for(rec, &asked.entry, &asked.body)
 }
 
 fn whole_brain(rec: &mut Rec<'_, '_>, world: &mut World<'_>, actor: &str) -> R<String> {
@@ -425,7 +514,7 @@ fn live_links(rec: &mut Rec<'_, '_>, sql: &'static str, entry: &str) -> R<Vec<(S
     Ok(out)
 }
 
-fn placements(rec: &mut Rec<'_, '_>, entry: &str) -> R<Vec<String>> {
+pub(crate) fn placements(rec: &mut Rec<'_, '_>, entry: &str) -> R<Vec<String>> {
     Ok(live_links(rec, PLACEMENTS, entry)?
         .into_iter()
         .map(|(_, to)| to)
@@ -439,7 +528,7 @@ fn proposed_predecessors(rec: &mut Rec<'_, '_>, entry: &str) -> R<Vec<String>> {
         .collect())
 }
 
-fn answered_asks(
+pub(crate) fn answered_asks(
     rec: &mut Rec<'_, '_>,
     world: &mut World<'_>,
     entry: &str,
@@ -843,7 +932,7 @@ fn adopt(
     ))))
 }
 
-fn supersession_refusal(
+pub(crate) fn replacement_shape_refusal(
     rec: &mut Rec<'_, '_>,
     predecessor: &str,
     replacement: &str,
@@ -874,6 +963,17 @@ fn supersession_refusal(
             ),
             ("entry", Py::str(predecessor)),
         ])));
+    }
+    Ok(None)
+}
+
+pub(crate) fn supersession_refusal(
+    rec: &mut Rec<'_, '_>,
+    predecessor: &str,
+    replacement: &str,
+) -> R<Option<Py>> {
+    if let Some(refusal) = replacement_shape_refusal(rec, predecessor, replacement)? {
+        return Ok(Some(refusal));
     }
     if !versions::standing_of(rec, replacement)?.stands {
         return Ok(Some(dict([

@@ -19,7 +19,7 @@ pub(super) const STATEMENTS: [&str; 2] = [PRODUCED_BY, ACT];
 
 /// `registry.REGISTRY`: each connector Mentis knows, its label and its `live`
 /// (`tests/worker_reads.rs` holds this to Python's).
-const CONNECTORS: [(&str, &str, Option<&str>); 11] = [
+pub(super) const CONNECTORS: [(&str, &str, Option<&str>); 11] = [
     ("filesystem", "Folder on this machine", Some("local-reveal")),
     ("git", "Git repository", None),
     ("sqlite", "SQLite database file", None),

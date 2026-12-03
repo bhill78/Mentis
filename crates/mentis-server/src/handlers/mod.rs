@@ -13,6 +13,9 @@ use crate::front::snapshot::Snapshots;
 pub mod brain;
 mod capacity;
 mod erasure;
+mod server;
+mod compose;
+pub mod export;
 pub mod evidence;
 mod governance;
 mod lists;
@@ -22,8 +25,10 @@ pub mod magnet_perspective;
 mod names;
 mod object_reads;
 mod pulse;
+mod presentation;
 mod query;
 mod r41;
+mod record;
 mod source;
 mod static_files;
 mod topics;
@@ -36,6 +41,7 @@ mod owed;
 pub mod work;
 
 pub use crate::pressure::READ_PATIENCE;
+pub(crate) use window::unquoted;
 
 /// Everything this build can answer.
 #[rustfmt::skip]
@@ -92,8 +98,16 @@ pub const ROUTES: &[Route] = &[
     record_post::FLUID_CONVERSATION_DELETE_COMPAT,
     record_post::FLUID_CONVERSATION_CLEANUP,
     record_post::FLUID_CONVERSATION_CLEANUP_COMPAT,
+    record_post::FLUID_CONVERSATION_MEMBERS,
+    record_post::FLUID_CONVERSATION_MEMBERS_COMPAT,
+    record_post::FLUID_CONVERSATION_GROUP,
+    record_post::FLUID_CONVERSATION_GROUP_COMPAT,
     record_post::ARTIFACT_STAGE,
     record_post::ARTIFACT_STAGE_COMPAT,
+    record_post::ARTIFACT_SERVE,
+    compose::RESULT_REF,
+    compose::CONTINUATION,
+    compose::EXECUTION,
     static_files::ROUTE,
     window::POSTS,
     window::CONVERSATION,
@@ -146,16 +160,24 @@ pub const ROUTES: &[Route] = &[
     working::ROUTE,
     working::ACTIVITY,
     capacity::ROUTE,
+    server::ROUTE,
+    presentation::PRESENTATION,
+    presentation::PICTURE,
+    export::CONVERSATION,
+    export::TURN,
     owed::ROUTE,
     work::ROUTE,
     work::DETAIL,
     source::PLAN,
     source::SWEEP,
     source::REVISE_SWEEP,
+    source::LIST,
+    source::COLLECTION,
     source::RUN,
     source::CANCEL,
     source::BIND,
     source::UNBIND,
+    source::DECLARE,
     source::OBJECTS,
     source::HISTORY,
     source::LINKS,
@@ -163,12 +185,43 @@ pub const ROUTES: &[Route] = &[
     source::PAGE,
     source::SEARCH,
     source::PROVENANCE,
+    source::COMPARE,
+    source::RENDERED,
+    source::RECORD,
+    source::FOLDERS,
+    source::CITE,
     evidence::ROUTE,
     governance::GOVERNED,
     governance::FLUID_GOVERNED,
     governance::AUTHORING,
     governance::FLUID_AUTHORING,
     governance::SUBJECTS,
+    governance::ENTRY_WRITE,
+    governance::ENTRY_WRITE_COMPAT,
+    governance::ENTRY_DELETE,
+    governance::ENTRY_DELETE_COMPAT,
+    governance::ENTRY_DISPUTE,
+    governance::ENTRY_DISPUTE_COMPAT,
+    governance::ENTRY_DERIVE_FROM,
+    governance::ENTRY_DERIVE_FROM_COMPAT,
+    governance::ENTRY_DRAW_ON,
+    governance::ENTRY_DRAW_ON_COMPAT,
+    governance::ENTRY_EDIT,
+    governance::ENTRY_EDIT_COMPAT,
+    governance::ENTRY_PLACE,
+    governance::ENTRY_PLACE_COMPAT,
+    governance::ENTRY_PROPOSE_SUPERSESSION,
+    governance::ENTRY_PROPOSE_SUPERSESSION_COMPAT,
+    governance::ENTRY_REQUEST_ADOPTION,
+    governance::ENTRY_REQUEST_ADOPTION_COMPAT,
+    governance::ENTRY_REVISE,
+    governance::ENTRY_REVISE_COMPAT,
+    governance::ENTRY_SUPPORT,
+    governance::ENTRY_SUPPORT_COMPAT,
+    governance::ENTRY_UNPLACE,
+    governance::ENTRY_UNPLACE_COMPAT,
+    governance::ENTRY_WITHDRAW_CHALLENGE,
+    governance::ENTRY_WITHDRAW_CHALLENGE_COMPAT,
     governance::LADDER_ITEM,
     governance::LADDER_ITEMS,
     governance::LADDER_ADOPTED,
@@ -192,12 +245,19 @@ pub const ROUTES: &[Route] = &[
     governance::READ_SINCE,
     governance::ARRIVE,
     governance::ARRIVE_COMPAT,
-    governance::ENTRY_WRITE,
-    governance::ENTRY_WRITE_COMPAT,
+    governance::ENTRY_GOVERNANCE,
+    governance::ENTRY_GOVERNANCE_COMPAT,
     governance::SUMMARIES,
     governance::SUMMARIES_COMPAT,
     governance::SUMMARY,
     governance::SUMMARY_COMPAT,
+    record::KINDS,
+    record::PROVENANCE,
+    record::NEIGHBORHOOD,
+    record::WHO,
+    record::OPERATIONAL,
+    record::ENTRY_ACTIVITIES,
+    record::ENTRY,
     brain::ROUTE,
 ];
 
@@ -212,6 +272,8 @@ pub enum Door {
     Static,
     /// `_api` (`web/__init__.py:6876`): Host, client header, then a grant is refused.
     Api,
+    /// Exchange exports occur before Python's `_missing_client` check.
+    Export,
     /// Fluid's GET (`fluid/__init__.py:351`): Host, client header, then a grant is refused.
     FluidGet,
     /// Fluid's POST (`_fluid_post`), as far as those same three. What follows them is the route's own:
@@ -220,8 +282,14 @@ pub enum Door {
     /// `/fluid/api/document`: Fluid's GET, whose refusal of a grant and every answer of whose handler
     /// carry the artifact routes' serving protections (`_artifact_send`).
     Document,
+    /// A verified presentation picture. Python serves it before the client-header check and gives
+    /// every answer the artifact protections; successful immutable bytes have their own cache rule.
+    PresentationPicture,
     /// `POST /api/worker`, which has a door of its own: `front/door.rs`.
     Worker,
+    /// `GET /api/artifacts/<ref>`: `do_GET` hands it on before any client header is asked for, and
+    /// `_artifact` refuses a grant as `_artifact_send` does, `{"error": ...}` alone.
+    Artifact,
 }
 
 impl Door {
@@ -229,17 +297,18 @@ impl Door {
     pub const fn grant_wording(self) -> Option<&'static str> {
         match self {
             Door::Static | Door::Worker => None,
+            Door::Export => Some("a worker grant authorises /api/worker and nothing else"),
             Door::Api => {
                 Some("a worker grant authorises the four reads at /api/worker and nothing else")
             }
-            Door::FluidGet | Door::FluidPost | Door::Document => {
+            Door::FluidGet | Door::FluidPost | Door::Document | Door::Artifact | Door::PresentationPicture => {
                 Some("a worker grant authorises /api/worker and nothing else")
             }
         }
     }
 
     pub const fn checks_client(self) -> bool {
-        !matches!(self, Door::Static | Door::Worker)
+        !matches!(self, Door::Static | Door::Worker | Door::Artifact | Door::Export | Door::PresentationPicture)
     }
 }
 
@@ -300,6 +369,12 @@ pub enum Reply {
         content_type: &'static str,
         body: Vec<u8>,
     },
+    /// A completed archive streamed and removed by the connection task.
+    Download {
+        path: PathBuf,
+        filename: String,
+        length: u64,
+    },
     /// A case of this route Rust doesn't own (**compatibility**): Rust can't give Python's exact
     /// answer to it yet. The request goes on to Python, unchanged, and the handler has answered
     /// nothing.
@@ -315,6 +390,7 @@ pub enum Reply {
 }
 
 pub(crate) use lists::conversation_projection;
+pub(crate) use window::posts_projection;
 
 /// The route with this name, if this build has it.
 pub fn find(name: &str) -> Option<&'static Route> {
@@ -338,5 +414,33 @@ mod tests {
         assert_eq!(route.door, Door::FluidPost);
         assert_eq!(route.door.grant_wording(), Door::FluidGet.grant_wording());
         assert!(route.door.checks_client());
+    }
+
+    #[test]
+    fn exports_keep_python_s_pre_client_header_door() {
+        for name in ["conversation-export", "turn-export"] {
+            let route = find(name).unwrap();
+            assert_eq!(route.door, Door::Export);
+            assert!(!route.door.checks_client());
+            assert_eq!(
+                route.door.grant_wording(),
+                Some("a worker grant authorises /api/worker and nothing else")
+            );
+        }
+    }
+
+    #[test]
+    fn presentation_reads_keep_their_two_python_doors() {
+        let presentation = find("presentation").unwrap();
+        assert_eq!(presentation.door, Door::Api);
+        assert!(presentation.door.checks_client());
+
+        let picture = find("presentation-picture").unwrap();
+        assert_eq!(picture.door, Door::PresentationPicture);
+        assert!(!picture.door.checks_client());
+        assert_eq!(
+            picture.door.grant_wording(),
+            Some("a worker grant authorises /api/worker and nothing else")
+        );
     }
 }

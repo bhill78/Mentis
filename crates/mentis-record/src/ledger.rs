@@ -176,7 +176,7 @@ pub enum Holding {
 /// the ledger itself can't be read.
 pub fn ledger_holds(root: &Path, corpus_id: &str, deletion: &str) -> Result<Holding, String> {
     for line in deletions::ledger_entries(root, Some(corpus_id))? {
-        if let Line::Entry(entry) = line
+        if let Line::Entry(entry, _) = line
             && entry.get("deletion").and_then(serde_json::Value::as_str) == Some(deletion)
         {
             return Ok(if deletions::read_erase_set(root, &entry).is_ok() {

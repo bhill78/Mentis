@@ -45,6 +45,18 @@ const ALLOWED: &[(&str, &str)] = &[
         "entry governance, open expectations naming material",
     ),
     (
+        "SELECT COUNT(*),COALESCE(MAX(seq),0),(SELECT hash FROM entry ORDER BY seq DESC LIMIT 1) FROM entry",
+        "export manifest, entry chain head and exact count",
+    ),
+    (
+        "SELECT COUNT(*),COALESCE(MAX(seq),0),(SELECT hash FROM operational ORDER BY seq DESC LIMIT 1) FROM operational",
+        "export manifest, operational chain head and exact count",
+    ),
+    (
+        "SELECT COUNT(*),COALESCE(MAX(seq),0),(SELECT hash FROM delivery ORDER BY seq DESC LIMIT 1) FROM delivery",
+        "export manifest, delivery chain head and exact count",
+    ),
+    (
         // `history` with no Conversation, Turn or participant: Python's answer counts every act
         // (`total`), so reading them all is its definition, not an accident. Removal: when
         // `history` gets the working-view cursor (M4/M5), or drops the unfiltered form.
@@ -1129,6 +1141,7 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_server::anchors::STATEMENTS
         .into_iter()
         .chain(mentis_server::versions::STATEMENTS)
+        .chain(mentis_server::entry_writes::STATEMENTS)
     {
         statements.entry(sql.to_owned()).or_default();
     }
@@ -1156,6 +1169,11 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     }
     for sql in mentis_server::handlers::magnet_perspective::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
+    }
+    // Exchange closure reads are point-, relation-, act- or conversation-indexed. The three
+    // chain-head counts above are whole-chain because Python's manifest defines them that way.
+    for sql in mentis_server::handlers::export::STATEMENTS {
+        statements.entry((*sql).to_owned()).or_default();
     }
     for sql in mentis_server::front::perspective::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();

@@ -31,7 +31,7 @@ use crate::fluid_commands::{
     Decision, Done, attributed, bad_request, json_py, prior_outcome, py_strip,
     record_keyed_outcome, refused_dict,
 };
-use crate::turns::{CONVERSATION, SUPERSEDES};
+use crate::turns::{CONTRIBUTION, CONVERSATION, SUPERSEDES};
 use crate::versions::{UNATTRIBUTED, append_act, append_entry, append_link, line_of, standing_of};
 
 const PARTICIPANT: &str = "participant";
@@ -490,16 +490,8 @@ fn rename_conversation(
     because: Option<&str>,
 ) -> R<Result<Py, Decision>> {
     // `ensure_writable` first: a Conversation in Trash or deleted is refused before anything else.
-    if let Some(refused) = crate::session_work::not_writable(rec, cid)? {
-        // Fluid's door answers `{**refusal, "refused": True}`; `kind` is production's.
-        let body = match refused.body {
-            Py::Dict(items) => Py::Dict(items.into_iter().filter(|(k, _)| k != "kind").collect()),
-            other => other,
-        };
-        return Ok(Err(Decision::Refused {
-            status: refused.status,
-            body,
-        }));
+    if let Some(refused) = crate::fluid_commands::not_writable(rec, &[cid])? {
+        return Ok(Err(refused));
     }
     if let Some(refusal) = conversation_refusal(rec, cid)? {
         return Ok(Err(refused_dict(refusal)));
@@ -686,6 +678,271 @@ fn change_state_now(
         ("state", Py::str(now)),
         ("was", Py::str(was)),
         ("act", Py::str(act_id)),
+    ])))
+}
+
+// -- including posts: members and group ---------------------------------------------------------
+
+/// `_ids_field(body, key, required)`: the stripped post ids, or the 400.
+fn ids_field(body: &Json, key: &str, required: bool) -> Result<Vec<String>, Decision> {
+    let bad = || bad_request(format!("\"{key}\" is a list of post ids"));
+    let items = match body.get(key) {
+        None | Some(Json::Null) if !required => return Ok(Vec::new()),
+        Some(Json::Array(items)) => items,
+        _ => return Err(bad()),
+    };
+    let mut ids = Vec::with_capacity(items.len());
+    for item in items {
+        match item {
+            Json::String(s) if !py_strip(s).is_empty() => ids.push(py_strip(s).to_owned()),
+            _ => return Err(bad()),
+        }
+    }
+    if required && ids.is_empty() {
+        return Err(bad_request(format!("\"{key}\" names at least one post")));
+    }
+    Ok(ids)
+}
+
+/// `list(dict.fromkeys(ids))`.
+fn once_each(ids: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    ids.iter().filter(|id| seen.insert(id.as_str())).cloned().collect()
+}
+
+fn py_ids(ids: &[String]) -> Py {
+    Py::List(ids.iter().map(Py::str).collect())
+}
+
+/// `cv.inclusion_refusal(post, conversation)`: why this may not be included in that Conversation
+/// (or in a new one, with no `conversation`), or `Ok(home)`, the Conversation it was written in.
+fn inclusion_refusal(
+    rec: &mut Rec<'_, '_>,
+    post: &str,
+    conversation: Option<&str>,
+) -> R<Result<String, Py>> {
+    let refused = |error: &str| dict([("post", Py::str(post)), ("error", Py::str(error))]);
+    if rec.entry(post)?.is_none() {
+        return Ok(Err(refused("the record holds no such entry")));
+    }
+    if !of_kind(rec, post, CONTRIBUTION)? {
+        return Ok(Err(refused(
+            "that is not a post; only a contribution is included in a conversation",
+        )));
+    }
+    let Some(home) = crate::anchors::conversation_of(rec, post)? else {
+        return Ok(Err(refused("that is not a post in any conversation")));
+    };
+    if let Some(Py::Dict(why)) = crate::versions::inert_refusal(rec, &[Some(post)])? {
+        let mut out = vec![("post".to_owned(), Py::str(post))];
+        out.extend(why);
+        return Ok(Err(Py::Dict(out)));
+    }
+    if conversation == Some(home.as_str()) {
+        let mut out = refused("that is the conversation it was written in");
+        out.set("home", Py::str(&home));
+        return Ok(Err(out));
+    }
+    Ok(Ok(home))
+}
+
+/// `POST /fluid/api/conversations/<id>/members` {author, add?, end?, op?}: include posts here and
+/// end inclusions here (`cv.include`), refused per item. The front adds the projection and the
+/// changed posts as they now read.
+pub(crate) fn members(
+    rec: &mut Rec<'_, '_>,
+    world: &mut World<'_>,
+    cid: &str,
+    body: &Json,
+) -> R<Decision> {
+    let by = match author(rec, body)? {
+        Ok(by) => by,
+        Err(answer) => return Ok(answer),
+    };
+    let add = match ids_field(body, "add", false) {
+        Ok(ids) => ids,
+        Err(answer) => return Ok(answer),
+    };
+    let end = match ids_field(body, "end", false) {
+        Ok(ids) => ids,
+        Err(answer) => return Ok(answer),
+    };
+    if add.is_empty() && end.is_empty() {
+        return Ok(bad_request(
+            "name posts to include (\"add\") or to end (\"end\")",
+        ));
+    }
+    let ending: HashSet<&str> = end.iter().map(String::as_str).collect();
+    if let Some(both) = add.iter().filter(|p| ending.contains(p.as_str())).min() {
+        return Ok(bad_request(format!("{both} is named both to add and to end")));
+    }
+    let request = dict([
+        ("route", Py::str("fluid-conversation-members")),
+        ("conversation", Py::str(cid)),
+        ("add", py_ids(&add)),
+        ("end", py_ids(&end)),
+    ]);
+    let ran = keyed(rec, world, &by, body.get("op"), &request, |rec, world| {
+        include(rec, world, cid, &by, &add, &end)
+    })?;
+    Ok(match ran {
+        Ok((out, _)) => done_with(200, out),
+        Err(answer) => answer,
+    })
+}
+
+/// `cv.include(conversation, by, add, end, written_by)`.
+fn include(
+    rec: &mut Rec<'_, '_>,
+    world: &mut World<'_>,
+    cid: &str,
+    by: &str,
+    add: &[String],
+    end: &[String],
+) -> R<Result<Py, Decision>> {
+    let asked: Vec<&str> = std::iter::once(cid)
+        .chain(add.iter().map(String::as_str))
+        .chain(end.iter().map(String::as_str))
+        .collect();
+    if let Some(refused) = crate::fluid_commands::not_writable(rec, &asked)? {
+        return Ok(Err(refused));
+    }
+    let (add, end) = (once_each(add), once_each(end));
+    if let Some(refusal) = conversation_refusal(rec, cid)? {
+        return Ok(Err(refused_dict(refusal)));
+    }
+    let (mut added, mut ended, mut refused) = (Vec::new(), Vec::new(), Vec::new());
+    for p in &add {
+        let home = match inclusion_refusal(rec, p, Some(cid))? {
+            Ok(home) => home,
+            Err(mut why) => {
+                why.set("asked", Py::str("add"));
+                refused.push(why);
+                continue;
+            }
+        };
+        let (lid, wrote) = match crate::fluid_commands::link_into(rec, world, p, cid, &home, by)? {
+            Ok(got) => got,
+            Err(answer) => return Ok(Err(answer)),
+        };
+        added.push(dict([
+            ("post", Py::str(p)),
+            ("link", Py::str(lid)),
+            ("already", Py::Bool(!wrote)),
+        ]));
+    }
+    for p in &end {
+        match crate::fluid_commands::unlink(rec, world, p, cid, by)? {
+            Err(answer) => return Ok(Err(answer)),
+            Ok(None) => refused.push(dict([
+                ("post", Py::str(p)),
+                ("asked", Py::str("end")),
+                (
+                    "error",
+                    Py::str("that post is not included in this conversation now"),
+                ),
+            ])),
+            Ok(Some(got)) => ended.push(dict([
+                ("post", Py::str(p)),
+                ("link", Py::str(got.ends)),
+                ("deletion", Py::str(got.deletion)),
+                ("unfiled", Py::int(got.unfiled as i64)),
+            ])),
+        }
+    }
+    if !refused.is_empty() && added.is_empty() && ended.is_empty() {
+        return Ok(Err(refused_dict(dict([
+            (
+                "error",
+                Py::str("nothing named could be included or ended here; nothing was written"),
+            ),
+            ("conversation", Py::str(cid)),
+            ("items", Py::List(refused)),
+        ]))));
+    }
+    Ok(Ok(dict([
+        ("conversation", Py::str(cid)),
+        ("added", Py::List(added)),
+        ("ended", Py::List(ended)),
+        ("refused", Py::List(refused)),
+    ])))
+}
+
+/// `POST /fluid/api/conversations/group` {author, posts, name?, op?}: open a Conversation holding
+/// these posts, all or nothing (`cv.group`); 201, or the replay's 200.
+pub(crate) fn group(rec: &mut Rec<'_, '_>, world: &mut World<'_>, body: &Json) -> R<Decision> {
+    let by = match author(rec, body)? {
+        Ok(by) => by,
+        Err(answer) => return Ok(answer),
+    };
+    let posts = match ids_field(body, "posts", true) {
+        Ok(ids) => ids,
+        Err(answer) => return Ok(answer),
+    };
+    let name = match name_field(body, false) {
+        Ok(name) => name,
+        Err(answer) => return Ok(answer),
+    };
+    let request = dict([
+        ("route", Py::str("fluid-conversation-group")),
+        ("posts", py_ids(&posts)),
+        ("name", Py::opt_str(name.as_deref())),
+    ]);
+    let ran = keyed(rec, world, &by, body.get("op"), &request, |rec, world| {
+        group_posts(rec, world, &posts, name.as_deref(), &by)
+    })?;
+    Ok(match ran {
+        Ok((out, replayed)) => done_with(if replayed { 200 } else { 201 }, out),
+        Err(answer) => answer,
+    })
+}
+
+/// `cv.group(posts, by, name, written_by)`.
+fn group_posts(
+    rec: &mut Rec<'_, '_>,
+    world: &mut World<'_>,
+    posts: &[String],
+    name: Option<&str>,
+    by: &str,
+) -> R<Result<Py, Decision>> {
+    let posts = once_each(posts);
+    let mut homes = Vec::with_capacity(posts.len());
+    let mut refused = Vec::new();
+    for p in &posts {
+        match inclusion_refusal(rec, p, None)? {
+            Ok(home) => homes.push(home),
+            Err(why) => refused.push(why),
+        }
+    }
+    if !refused.is_empty() {
+        return Ok(Err(refused_dict(dict([
+            (
+                "error",
+                Py::str("these posts cannot be included, so nothing was grouped"),
+            ),
+            ("items", Py::List(refused)),
+        ]))));
+    }
+    let wrote = Some(UNATTRIBUTED);
+    let (cid, named) = open_conversation(rec, world, name, Py::str(""), by, wrote)?;
+    join(rec, world, by, &cid, by, wrote)?;
+    let mut included = Vec::with_capacity(posts.len());
+    for (p, home) in posts.iter().zip(&homes) {
+        let (lid, _) = match crate::fluid_commands::link_into(rec, world, p, &cid, home, by)? {
+            Ok(got) => got,
+            Err(answer) => return Ok(Err(answer)),
+        };
+        included.push(dict([
+            ("post", Py::str(p)),
+            ("link", Py::str(lid)),
+            ("home", Py::str(home)),
+        ]));
+    }
+    Ok(Ok(dict([
+        ("conversation", Py::str(cid)),
+        ("name", Py::str(named)),
+        ("provisional", Py::Bool(name.is_none())),
+        ("included", Py::List(included)),
     ])))
 }
 

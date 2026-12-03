@@ -133,6 +133,14 @@ pub const ARTIFACT_STAGE_COMPAT: Route = Route {
     answer,
 };
 
+/// The bytes behind a held Admission (`GET /api/artifacts/<ref>`, `front::artifact_serve`): the
+/// connection answers it, since its headers are its own.
+pub const ARTIFACT_SERVE: Route = Route {
+    name: crate::front::artifact_serve::HANDLER,
+    door: Door::Artifact,
+    answer,
+};
+
 /// Fluid's post commands (`POST /fluid/api/posts/{}/{}`) in the Python-free core.
 pub const FLUID_POST_COMMAND: Route = Route {
     name: "fluid-post-command",
@@ -253,6 +261,34 @@ pub const FLUID_CONVERSATION_CLEANUP: Route = Route {
 /// `POST /fluid/api/conversations/{}/cleanup` with Python attached: Python's unless opted in.
 pub const FLUID_CONVERSATION_CLEANUP_COMPAT: Route = Route {
     name: "fluid-conversation-cleanup-compat",
+    door: Door::FluidPost,
+    answer,
+};
+
+/// `POST /fluid/api/conversations/{}/members`.
+pub const FLUID_CONVERSATION_MEMBERS: Route = Route {
+    name: "fluid-conversation-members",
+    door: Door::FluidPost,
+    answer,
+};
+
+/// `POST /fluid/api/conversations/{}/members`. Unowned shapes forward to Python.
+pub const FLUID_CONVERSATION_MEMBERS_COMPAT: Route = Route {
+    name: "fluid-conversation-members-compat",
+    door: Door::FluidPost,
+    answer,
+};
+
+/// `POST /fluid/api/conversations/group`.
+pub const FLUID_CONVERSATION_GROUP: Route = Route {
+    name: "fluid-conversation-group",
+    door: Door::FluidPost,
+    answer,
+};
+
+/// `POST /fluid/api/conversations/group`. Unowned shapes forward to Python.
+pub const FLUID_CONVERSATION_GROUP_COMPAT: Route = Route {
+    name: "fluid-conversation-group-compat",
     door: Door::FluidPost,
     answer,
 };

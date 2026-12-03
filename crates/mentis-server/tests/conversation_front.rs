@@ -255,6 +255,60 @@ async fn a_brain_made_without_python_manages_its_conversations() {
         .await;
         assert_eq!(status, 200, "{verb}: {changed}");
     }
+    // Members: the post included in another Conversation, answered with it as it now reads; then
+    // the inclusion ended.
+    let (_, other) = send(
+        address,
+        "POST",
+        "/fluid/api/conversations",
+        Some(&json!({"author": owner, "name": "Elsewhere"})),
+    )
+    .await;
+    let elsewhere = other["conversation"].as_str().unwrap().to_owned();
+    let members = format!("/fluid/api/conversations/{elsewhere}/members");
+    let (status, included) = send(
+        address,
+        "POST",
+        &members,
+        Some(&json!({"author": owner, "add": [turn], "op": "members-1"})),
+    )
+    .await;
+    assert_eq!(status, 200, "{included}");
+    assert_eq!(included["added"][0]["already"], false, "{included}");
+    assert_eq!(included["projection"], listed(address, &elsewhere).await, "{included}");
+    let (status, read) = send(address, "GET", &format!("/fluid/api/posts?ids={turn}"), None).await;
+    assert_eq!(status, 200, "{read}");
+    assert_eq!(included["posts"], read["posts"], "{included}");
+    let (status, ended) = send(
+        address,
+        "POST",
+        &members,
+        Some(&json!({"author": owner, "end": [turn]})),
+    )
+    .await;
+    assert_eq!(status, 200, "{ended}");
+    assert_eq!(ended["ended"][0]["post"], turn.as_str(), "{ended}");
+    let (status, none) =
+        send(address, "POST", &members, Some(&json!({"author": owner, "end": [turn]}))).await;
+    assert_eq!(status, 422, "{none}");
+
+    // Group: a new Conversation holding the post, keyed; then a post in it.
+    let grouping = json!({"author": owner, "posts": [turn], "name": "Grouped", "op": "group-1"});
+    let (status, grouped) =
+        send(address, "POST", "/fluid/api/conversations/group", Some(&grouping)).await;
+    assert_eq!(status, 201, "{grouped}");
+    let gid = grouped["conversation"].as_str().unwrap().to_owned();
+    assert_eq!(grouped["included"][0]["home"], cid.as_str(), "{grouped}");
+    assert_eq!(grouped["projection"], listed(address, &gid).await, "{grouped}");
+    let (status, again) =
+        send(address, "POST", "/fluid/api/conversations/group", Some(&grouping)).await;
+    assert_eq!((status, &again["conversation"]), (200, &json!(gid)), "{again}");
+    let note = json!({"conversation": gid, "author": owner, "text": "Grouped for review.",
+        "parts": [{"type": "text", "text": "Grouped for review."}], "addressed_to": [],
+        "topics": [], "because": null, "action": "record-only", "op": "post-2"});
+    let (status, posted) = send(address, "POST", "/fluid/api/posts", Some(&note)).await;
+    assert_eq!(status, 200, "{posted}");
+
     // The Welcome Conversation is still there, untouched.
     assert_eq!(listed(address, &welcome).await["id"], welcome.as_str());
 

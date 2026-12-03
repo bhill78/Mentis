@@ -283,7 +283,7 @@ pub(crate) fn ladder_link(
     ladder_link_at(rec, world.now, world.new_id, from, to, relation, body, actor, written_by)
 }
 
-/// [`ladder_link`] for owner-side writers which have a clock and id source but no worker world.
+/// The generic ladder-link append path for owner writers which do not need agent-only context.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn ladder_link_at(
     rec: &mut Rec<'_, '_>, now: f64, new_id: &mut dyn FnMut(&str) -> String,

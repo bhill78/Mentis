@@ -346,7 +346,7 @@ fn forward(what: &str) -> OpError {
     python_says(what)
 }
 
-fn read_one(scope: &mut dyn ReadScope, reference: &str) -> Result<Resolved, OpError> {
+pub(crate) fn read_one(scope: &mut dyn ReadScope, reference: &str) -> Result<Resolved, OpError> {
     let id = Id(reference.to_owned());
     let mut head = None;
     scope.query(HEAD, &[Param::Text(reference)], &mut |row| {

@@ -77,6 +77,10 @@ pub enum Command {
         crate::conversation_commands::Change,
         crate::conversation_commands::Here,
     ),
+    /// `POST /fluid/api/conversations/<id>/members`.
+    ConversationMembers(String),
+    /// `POST /fluid/api/conversations/group`.
+    GroupConversation,
 }
 
 impl Command {
@@ -85,18 +89,27 @@ impl Command {
     /// only in its answer (`open`).
     pub fn projected(&self) -> Option<Option<&str>> {
         match self {
-            Command::OpenConversation => Some(None),
-            Command::NameConversation(cid) | Command::ConversationState(cid, _, _) => {
-                Some(Some(cid))
-            }
+            Command::OpenConversation | Command::GroupConversation => Some(None),
+            Command::NameConversation(cid)
+            | Command::ConversationState(cid, _, _)
+            | Command::ConversationMembers(cid) => Some(Some(cid)),
             _ => None,
         }
+    }
+
+    /// Whether the answer also carries the posts it changed as they now read (`members`:
+    /// `out["posts"]`, after the projection).
+    pub fn posts_projected(&self) -> bool {
+        matches!(self, Command::ConversationMembers(_))
     }
 }
 
 pub fn parse_path(path: &str) -> Option<Command> {
     if path == "/fluid/api/conversations" {
         return Some(Command::OpenConversation);
+    }
+    if path == "/fluid/api/conversations/group" {
+        return Some(Command::GroupConversation);
     }
     if let Some(rest) = path.strip_prefix("/fluid/api/conversations/") {
         let (cid, verb) = rest.split_once('/')?;
@@ -105,6 +118,9 @@ pub fn parse_path(path: &str) -> Option<Command> {
         }
         if verb == "name" {
             return Some(Command::NameConversation(cid.to_owned()));
+        }
+        if verb == "members" {
+            return Some(Command::ConversationMembers(cid.to_owned()));
         }
         return crate::conversation_commands::Change::named(verb)
             .map(|change| Command::ConversationState(cid.to_owned(), change, Default::default()));
@@ -473,9 +489,15 @@ fn read_filing_links(rec: &mut Rec<'_, '_>, tid: &str) -> R<Vec<FilingRow>> {
 
 /// `cv.filing(tid, topic)`: the active `about-topic` link id from `tid` to `topic`, or `None`.
 fn current_filing(rec: &mut Rec<'_, '_>, tid: &str, topic: &str) -> R<Option<String>> {
-    let links: Vec<String> = links_from(rec, tid, ABOUT_TOPIC)?
+    link_now(rec, tid, ABOUT_TOPIC, topic)
+}
+
+/// `cv._links_now(relation, frm=tid, to=to)[-1]`: the latest link of this relation from `tid` to
+/// `to` that nothing has ended, or `None`.
+fn link_now(rec: &mut Rec<'_, '_>, tid: &str, relation: &str, to: &str) -> R<Option<String>> {
+    let links: Vec<String> = links_from(rec, tid, relation)?
         .into_iter()
-        .filter(|(_, to)| to == topic)
+        .filter(|(_, there)| there == to)
         .map(|(id, _)| id)
         .collect();
     if links.is_empty() {
@@ -643,26 +665,7 @@ fn end_one_filing(
     let Some(fid) = current_filing(rec, tid, topic)? else {
         return Ok(Ok(None));
     };
-    let reason = because.unwrap_or("un-filed");
-    let record = append_entry(
-        rec,
-        world,
-        DELETION,
-        dict([("reason", Py::str(reason))]),
-        by,
-        Some(UNATTRIBUTED),
-        None,
-    )?;
-    let sup = append_link(
-        rec,
-        world,
-        &record,
-        &fid,
-        SUPERSEDES,
-        reason,
-        by,
-        Some(UNATTRIBUTED),
-    )?;
+    let (record, sup) = end_link(rec, world, &fid, by, because.unwrap_or("un-filed"))?;
     let act_id = append_act(
         rec,
         world,
@@ -686,6 +689,146 @@ fn end_one_filing(
         ("link", Py::str(&sup)),
         ("act", Py::str(&act_id)),
     ]))))
+}
+
+/// `cv._end_link(link_id, by, because, written_by)`: the `deletion` record carrying the reason and
+/// the `supersedes` link from it to the ended link, as (deletion, link).
+fn end_link(
+    rec: &mut Rec<'_, '_>,
+    world: &mut World<'_>,
+    link_id: &str,
+    by: &str,
+    because: &str,
+) -> R<(String, String)> {
+    let record = append_entry(
+        rec,
+        world,
+        DELETION,
+        dict([("reason", Py::str(because))]),
+        by,
+        Some(UNATTRIBUTED),
+        None,
+    )?;
+    let sup = append_link(
+        rec,
+        world,
+        &record,
+        link_id,
+        SUPERSEDES,
+        because,
+        by,
+        Some(UNATTRIBUTED),
+    )?;
+    Ok((record, sup))
+}
+
+/// `cv.ensure_writable(*ids)` asked by a Fluid command: the 409 Fluid's door answers
+/// (`{**refusal, "refused": True}`), or `None`.
+pub(crate) fn not_writable(rec: &mut Rec<'_, '_>, ids: &[&str]) -> R<Option<Decision>> {
+    match rec.tx.ensure_writable(ids) {
+        Ok(()) => Ok(None),
+        Err(WriteError::NotWritable {
+            code,
+            conversation,
+            error,
+            ..
+        }) => Ok(Some(Decision::Refused {
+            status: 409,
+            body: dict([
+                ("error", Py::str(error)),
+                ("code", Py::str(code)),
+                ("conversation", Py::str(conversation)),
+                ("refused", Py::Bool(true)),
+            ]),
+        })),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// `cv.link_into(tid, cid, by, written_by)` of a post `inclusion_refusal` lets in, whose home is
+/// `home`: (the link, whether it was written now). Linked once at a time.
+pub(crate) fn link_into(
+    rec: &mut Rec<'_, '_>,
+    world: &mut World<'_>,
+    tid: &str,
+    cid: &str,
+    home: &str,
+    by: &str,
+) -> R<Result<(String, bool), Decision>> {
+    if let Some(refused) = not_writable(rec, &[tid, cid])? {
+        return Ok(Err(refused));
+    }
+    if let Some(now) = link_now(rec, tid, LINKED_INTO, cid)? {
+        return Ok(Ok((now, false)));
+    }
+    let lid = append_link(rec, world, tid, cid, LINKED_INTO, "linked here", by, Some(UNATTRIBUTED))?;
+    append_act(
+        rec,
+        world,
+        by,
+        "turn-linked",
+        Some(cid),
+        Some(tid),
+        None,
+        None,
+        vec![Py::str(cid), Py::str(&lid)],
+        Some(dict([("link", Py::str(&lid)), ("home", Py::str(home))])),
+    )?;
+    Ok(Ok((lid, true)))
+}
+
+/// What `cv.unlink` ended: the link, its `deletion` record, and how many filings ended with it.
+pub(crate) struct Unlinked {
+    pub(crate) ends: String,
+    pub(crate) deletion: String,
+    pub(crate) unfiled: usize,
+}
+
+/// `cv.unlink(tid, cid, by, written_by)`: end the link that shows this post there, and its filings
+/// there with it, each recorded on its own; `None` when it is not linked there now.
+pub(crate) fn unlink(
+    rec: &mut Rec<'_, '_>,
+    world: &mut World<'_>,
+    tid: &str,
+    cid: &str,
+    by: &str,
+) -> R<Result<Option<Unlinked>, Decision>> {
+    if let Some(refused) = not_writable(rec, &[tid, cid])? {
+        return Ok(Err(refused));
+    }
+    let Some(now) = link_now(rec, tid, LINKED_INTO, cid)? else {
+        return Ok(Ok(None));
+    };
+    let mut unfiled = 0;
+    for topic in topics_of_in(rec, tid, Some(cid))? {
+        match end_one_filing(rec, world, tid, &topic, by, Some("its link was removed"))? {
+            Ok(Some(_)) => unfiled += 1,
+            Ok(None) => {}
+            Err(refused) => return Ok(Err(refused)),
+        }
+    }
+    let (deletion, link) = end_link(rec, world, &now, by, "link removed")?;
+    append_act(
+        rec,
+        world,
+        by,
+        "turn-unlinked",
+        Some(cid),
+        Some(tid),
+        None,
+        None,
+        vec![Py::str(cid), Py::str(&now)],
+        Some(dict([
+            ("ends", Py::str(&now)),
+            ("deletion", Py::str(&deletion)),
+            ("link", Py::str(&link)),
+        ])),
+    )?;
+    Ok(Ok(Some(Unlinked {
+        ends: now,
+        deletion,
+        unfiled,
+    })))
 }
 
 fn optional_str_field<'a>(body: &'a Json, key: &str) -> R<Option<&'a str>> {
@@ -1529,6 +1672,10 @@ fn decide(rec: &mut Rec<'_, '_>, cmd: &Command, body: &Json, world: &mut World<'
         Command::WithdrawReaction(rid) => withdraw_reaction(rec, world, rid, body),
         Command::OpenConversation => crate::conversation_commands::open(rec, world, body),
         Command::NameConversation(cid) => crate::conversation_commands::rename(rec, world, cid, body),
+        Command::ConversationMembers(cid) => {
+            crate::conversation_commands::members(rec, world, cid, body)
+        }
+        Command::GroupConversation => crate::conversation_commands::group(rec, world, body),
         Command::ConversationState(cid, change, here) => {
             crate::conversation_commands::change_state(rec, world, cid, *change, here, body)
         }
