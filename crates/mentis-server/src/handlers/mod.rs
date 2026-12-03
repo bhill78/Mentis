@@ -12,6 +12,7 @@ use crate::front::snapshot::Snapshots;
 
 pub mod brain;
 mod capacity;
+mod compose;
 pub mod evidence;
 mod governance;
 mod lists;
@@ -60,6 +61,7 @@ pub const ROUTES: &[Route] = &[
     record_post::ARTIFACT_STAGE,
     record_post::ARTIFACT_STAGE_COMPAT,
     record_post::ARTIFACT_SERVE,
+    compose::RESULT_REF,
     static_files::ROUTE,
     window::POSTS,
     window::CONVERSATION,

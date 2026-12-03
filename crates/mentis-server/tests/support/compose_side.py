@@ -1,9 +1,11 @@
-"""Python's side of `tests/artifact_serve.rs`: `GET /api/artifacts/<ref>[?describe=1]`.
+"""Python's side of lane npcompose's tests: `tests/artifact_serve.rs` (`GET /api/artifacts/<ref>`)
+and `tests/result_ref.rs` (`GET /fluid/api/result-ref`).
 
-    python artifact_serve_side.py seed <brain dir>             artifacts_side's seed, plus a corrupt
+    python compose_side.py seed <brain dir>             artifacts_side's seed, plus a corrupt
                                                                 blob; prints the ids
-    python artifact_serve_side.py serve <brain dir> <cases>    each case's whole HTTP answer, as
+    python compose_side.py serve <brain dir> <cases>    each case's whole HTTP answer, as
                                                                 Python's own handler writes it
+    python compose_side.py fluid <brain dir> <cases>    `fluid.route`'s answer to each [rest, query]
 
 `serve` runs the real `_Handler._artifact` (the method `do_GET` hands `/api/artifacts/<ref>` to after
 its Host, private-surface and owner-read checks, which the front shares with every route) on a handler
@@ -89,10 +91,38 @@ def serve(root, cases_file):
     print(json.dumps(out))
 
 
+def fluid(root, cases_file):
+    """`handle_get`'s answer to each `/fluid/api/<rest>?<query>` case, as far as `route` says it:
+    `{"status", "body"}`, or `{"raises"}` where Python fails (Rust forwards those)."""
+    from mentis import worker
+    from mentis.fluid import PREFIX, read as fluid_read, route as fluid_route
+    with open(cases_file, encoding="utf-8") as f:
+        cases = json.load(f)
+    corpus = open_corpus(root, access="read")
+    cv = worker.Surface(root, corpus=corpus).cv
+    st = types.SimpleNamespace(corpus=corpus, cv=cv, agents=None)
+    out = []
+    for rest, query in cases:
+        try:
+            value = fluid_route(st, PREFIX + rest, urllib.parse.parse_qs(query))
+        except fluid_read.BadRequest as exc:
+            out.append({"status": 400,
+                        "body": json.dumps({"error": str(exc), "kind": "BadRequest"})})
+            continue
+        except Exception as exc:                          # noqa: BLE001
+            out.append({"raises": f"{type(exc).__name__}: {exc}"})
+            continue
+        out.append({"status": 200, "body": json.dumps(value, default=str)})
+    corpus.close()
+    print(json.dumps(out))
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "seed":
         seed(sys.argv[2])
     elif sys.argv[1] == "serve":
         serve(sys.argv[2], sys.argv[3])
+    elif sys.argv[1] == "fluid":
+        fluid(sys.argv[2], sys.argv[3])
     else:
         raise SystemExit(f"unknown command {sys.argv[1]!r}")

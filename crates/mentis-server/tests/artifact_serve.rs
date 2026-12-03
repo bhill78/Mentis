@@ -1,6 +1,6 @@
 //! `GET /api/artifacts/<ref>[?describe=1]` on the Python-free front.
 //!
-//! 1. Python's answers, byte for byte (`Date` aside): one seeded Brain (`artifact_serve_side.py`:
+//! 1. Python's answers, byte for byte (`Date` aside): one seeded Brain (`compose_side.py`:
 //!    held images, text, markdown, HTML, PDF, binary; purged, missing, corrupt; acquired Source
 //!    material; a deleted Turn's attachment; not an artifact; unknown), each ref asked of Python's
 //!    own `_Handler._artifact` and of the front with the no-Python route table, with and without
@@ -28,7 +28,7 @@ fn repo_root() -> PathBuf {
 }
 
 fn side() -> PathBuf {
-    repo_root().join("crates/mentis-server/tests/support/artifact_serve_side.py")
+    repo_root().join("crates/mentis-server/tests/support/compose_side.py")
 }
 
 fn python(args: &[&str]) -> Vec<u8> {
@@ -344,4 +344,24 @@ async fn a_brain_made_without_python_serves_what_the_owner_attached() {
     assert_eq!(status, 404);
     let (status, _, _) = split(&raw(address, "GET", &format!("/api/artifacts/{turn}"), "", b"").await);
     assert_eq!(status, 409);
+
+    // The result's freshness, by its launch reference (`/fluid/api/result-ref`): the post, and the
+    // file it carries, read through the owner's door of the same Python-free front.
+    for (reference, kind) in [(turn.as_str(), "post"), (admission.as_str(), "file")] {
+        let (status, head, body) = split(
+            &raw(address, "GET", &format!("/fluid/api/result-ref?ref={reference}"), "X-Mentis-Client: 1\r\n", b"")
+                .await,
+        );
+        let read: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(status, 200, "{head}{read}");
+        assert_eq!(read["inspection"]["type"], kind, "{read}");
+        assert_eq!(read["inspection"]["available"], true, "{read}");
+        assert_eq!(
+            format!("{}@{}", read["brain"]["corpus_id"].as_str().unwrap(), read["brain"]["instance"].as_str().unwrap()),
+            brain
+        );
+        assert!(read["cursor"].is_string(), "{read}");
+    }
+    let (status, _, _) = split(&raw(address, "GET", "/fluid/api/result-ref?ref=a,b", "X-Mentis-Client: 1\r\n", b"").await);
+    assert_eq!(status, 400);
 }
