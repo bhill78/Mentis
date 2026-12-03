@@ -162,6 +162,7 @@
     {"id": "fluid-reaction-withdraw", "method": "POST", "path": "/fluid/api/reactions/{}/withdraw", "owner": "rust", "python_handler": false},
     {"id": "response-set-open", "method": "POST", "path": "/fluid/api/response-sets", "owner": "rust", "python_handler": false},
     {"id": "response-set-ready", "method": "POST", "path": "/fluid/api/response-sets/{}/ready", "owner": "rust", "python_handler": false},
+    {"id": "response-set-send-back", "method": "POST", "path": "/fluid/api/response-sets/{}/send-back", "owner": "rust", "python_handler": false},
     {"id": "response-set-answers", "method": "POST", "path": "/fluid/api/response-sets/{}/answers", "owner": "rust", "python_handler": false},
     {"id": "response-set-own-words", "method": "POST", "path": "/fluid/api/response-sets/{}/own-words", "owner": "rust", "python_handler": false},
     {"id": "response-set-show", "method": "POST", "path": "/fluid/api/response-sets/{}/show", "owner": "rust", "python_handler": false},

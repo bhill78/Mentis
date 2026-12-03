@@ -674,6 +674,14 @@ pub(crate) fn claimed_by_a_magnet(rec: &mut Rec<'_, '_>, conversation: &str) -> 
     Ok(magnet_of(rec, conversation)?.is_some())
 }
 
+/// The Magnet whose durable claim makes this Conversation managed.
+pub(crate) fn claimed_magnet(
+    rec: &mut Rec<'_, '_>,
+    conversation: &str,
+) -> R<Option<String>> {
+    magnet_of(rec, conversation)
+}
+
 /// `message_context.post_refusal`, in a Conversation a Magnet claims: whether this post must go
 /// through the managed request door, or an anchor refusal if an anchored comment fails
 /// `anchors.check_parts`. Work asked of anybody must go through the managed door; so must a
@@ -1861,6 +1869,7 @@ pub(crate) fn owe_addressed(
         execution_mode_ack: None,
         repository: None,
         reach: None,
+        deadline_s: None,
     };
     let by_owner = owner(rec)?.as_deref() == Some(author);
     let plan = match reply::plan(
@@ -2326,6 +2335,17 @@ pub(crate) fn decide(
     world: &mut World<'_>,
 ) -> R<Decision> {
     decide_post(rec, asked, world, false)
+}
+
+/// A request already admitted by the managed request door.  The caller must build and bind the
+/// frozen context in the same transaction; this only avoids applying the ordinary-post refusal a
+/// second time while retaining every posting, authority and dispatch check.
+pub(crate) fn decide_managed(
+    rec: &mut Rec<'_, '_>,
+    asked: &Asked,
+    world: &mut World<'_>,
+) -> R<Decision> {
+    decide_post(rec, asked, world, true)
 }
 
 /// [`decide`] for a Fluid comment: an anchored record-only reply, which `post_refusal` lets

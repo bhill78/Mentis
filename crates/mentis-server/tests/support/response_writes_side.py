@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 import urllib.parse
+from pathlib import Path
 from types import SimpleNamespace
 
 from mentis.api import open_corpus
@@ -70,6 +71,26 @@ def seed(root):
                      detail={"response_set": main})
     versions.edit(cv, post, text=FORM2, by=agent)
     version = responses.current_version(corpus, post)["id"]
+    from mentis.fluid.inspect import brain_key
+    fixture = (Path(__file__).parents[4] / "tests" / "fixtures" / "magnet-conformance"
+               / "activation" / "artifacts" / "complete.bin")
+    magnet = "mag-a1c7e2f09b3d4e68"
+    definition = Path(root) / "presentation" / "magnets" / f"{magnet}.json"
+    definition.parent.mkdir(parents=True, exist_ok=True)
+    definition.write_text(json.loads(fixture.read_bytes())["definition"]["raw"], encoding="utf-8")
+    managed_home = cv.open_conversation("Managed forms", attributed_to=owner)
+    for participant in (owner, agent):
+        cv.join(participant, managed_home, attributed_to=owner)
+    cv.record_act(actor=owner, act="own-conversation-claimed", conversation=managed_home,
+                  detail={"magnet": magnet})
+    managed_post = cv.say(managed_home, agent, [text(FORM)], addressed_to=[owner])
+    managed_set = responses.open_set(
+        cv, managed_post, block="plan", by=owner, op="seed-managed-set")["set"]
+    responses.answer(cv, managed_set, field="choice", value="yes", by=owner,
+                     owner=owner, op="seed-managed-answer")
+    responses.write_words(cv, managed_set, text="Please use this.", by=owner,
+                          owner=owner, op="seed-managed-words")
+    serving_brain = brain_key(corpus)
     corpus.close()
     print(json.dumps({"owner": owner, "agent": agent, "home": home, "shown": shown,
                       "post": post, "version": version,
@@ -79,11 +100,16 @@ def seed(root):
                       "change_set": change_set, "change_words": change_words,
                       "change_interpretation": change_interp,
                       "decline_set": decline_set, "decline_words": decline_words,
-                      "decline_interpretation": decline_interp}))
+                      "decline_interpretation": decline_interp,
+                      "managed_set": managed_set, "brain": serving_brain}))
 
 
-def command(st, path, body):
+def command(st, path, body, brain=None):
     cmd, identity = commands.command_of(path[len("/fluid/api/"):])
+    if cmd == "set-send-back":
+        return commands.set_send_back(st, identity, body,
+                                      written_by=lambda: "unattributed-local-request",
+                                      brain=brain)
     return commands._ACTS[cmd](st, identity, body,
                                 written_by=lambda: "unattributed-local-request")
 
@@ -99,7 +125,7 @@ def run(root, steps_file):
         seam._now = lambda at=step["at"]: at
         st = SimpleNamespace(cv=surface.cv, corpus=corpus, brain=surface.brain,
                              path=root, agents=None)
-        status, answer, later = command(st, step["path"], step["body"])
+        status, answer, later = command(st, step["path"], step["body"], step.get("brain"))
         answer.pop("cursor", None)
         out.append({"status": status, "answer": answer,
                     "dispatch": [[x["expectation"], x.get("because"), x.get("work")]

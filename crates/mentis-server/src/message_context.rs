@@ -211,6 +211,12 @@ fn gate(body: &Py) -> Check {
     Ok(())
 }
 
+/// The Send-back adapter applies the managed door's retained intent gate before it builds the
+/// server-authored request body.
+pub(crate) fn gate_intent(body: &Py) -> R<Result<(), Answer>> {
+    answered(gate(body))
+}
+
 /// `inspect.brain_of(corpus)`'s instance, of the id, the folder served and the last restore.
 pub(crate) fn brain_instance(corpus_id: &str, root: &Path, last: &str) -> Result<String, String> {
     let canonical = std::fs::canonicalize(root).map_err(|error| error.to_string())?;
@@ -249,6 +255,27 @@ fn brain_key(rec: &mut Rec<'_, '_>) -> R<String> {
     match brain_instance(&corpus, &rec.root, &last) {
         Ok(key) => Ok(key),
         Err(_) => fwd("a Brain folder this can't resolve"),
+    }
+}
+
+/// The managed door's serving-Brain confirmation, also needed before replay where Python does not
+/// rebuild (and therefore does not revalidate) the frozen selection.
+pub(crate) fn confirm_brain(
+    rec: &mut Rec<'_, '_>,
+    supplied: Option<&str>,
+) -> R<Result<String, Answer>> {
+    let key = brain_key(rec)?;
+    match supplied.filter(|b| !b.is_empty()) {
+        Some(brain) if brain == key => Ok(Ok(key)),
+        said => {
+            let kind = if said.is_none() { "BrainUnconfirmed" } else { "BrainChanged" };
+            answered(Err(refuse(
+                "wrong-brain",
+                "confirm this serving Brain before sending",
+                409,
+                vec![("kind", Py::str(kind))],
+            )))
+        }
     }
 }
 
@@ -1358,18 +1385,9 @@ pub(crate) fn prepare(
     destination_conversation: Option<&str>,
     input_handover: Option<&Py>,
 ) -> R<Result<Py, Answer>> {
-    let key = brain_key(rec)?;
-    let brain = match brain.filter(|b| !b.is_empty()) {
-        Some(brain) if brain == key => brain.to_owned(),
-        said => {
-            let kind = if said.is_none() { "BrainUnconfirmed" } else { "BrainChanged" };
-            return answered(Err(refuse(
-                "wrong-brain",
-                "confirm this serving Brain before sending",
-                409,
-                vec![("kind", Py::str(kind))],
-            )));
-        }
+    let brain = match confirm_brain(rec, brain)? {
+        Ok(brain) => brain,
+        Err(answer) => return Ok(Err(answer)),
     };
     let owner = crate::turns::owner(rec)?;
     if !same(&field(body, "author"), &Py::opt_str(owner.as_deref())) {

@@ -419,7 +419,8 @@ async fn fluid_command(
             .unwrap_or(0);
         here.dispatching = super::dispatch::dispatching_now().into_iter().collect();
     }
-    let ended = record_fluid_command(cmd, body, writer, shared, client_closes).await;
+    let brain = head.get("X-Mentis-Brain").map(|value| value.trim().to_owned());
+    let ended = record_fluid_command(cmd, body, writer, shared, client_closes, brain).await;
     if !matches!(ended, Ended::NotOwned) {
         buffer.drain(..length);
         *still_unread = false;
@@ -433,6 +434,7 @@ async fn record_fluid_command(
     writer: Writer,
     shared: &Shared,
     client_closes: bool,
+    brain: Option<String>,
 ) -> Ended {
     use crate::fluid_commands::Decision as CmdDecision;
     let root = shared.mirror.brain().to_path_buf();
@@ -450,12 +452,13 @@ async fn record_fluid_command(
     let mut offers = None;
     loop {
         let judged = offers.is_some();
-        let (writer_job, cmd_job, body_job, root_job, offered) = (
+        let (writer_job, cmd_job, body_job, root_job, offered, brain_job) = (
             writer.clone(),
             cmd.clone(),
             body.clone(),
             root.clone(),
             offers.take(),
+            brain.clone(),
         );
         let window_job = render_window.clone();
         let bundle_job = render_bundle.clone();
@@ -470,6 +473,7 @@ async fn record_fluid_command(
                 offered,
                 window_job,
                 bundle_job,
+                brain_job,
             )?;
             let at = writer_job.run(position)?;
             Ok::<_, WriteError>((decided, at))

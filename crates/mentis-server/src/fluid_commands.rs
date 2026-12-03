@@ -174,8 +174,9 @@ pub fn parse_path(path: &str) -> Option<Command> {
 }
 
 pub fn addresses_an_agent(cmd: &Command, body: &Json) -> bool {
-    matches!(cmd, Command::Address(_))
-        && body.get("action").and_then(Json::as_str) == Some(ASK_PARTICIPANT)
+    matches!(cmd, Command::ResponseSet(_, verb) if verb == "send-back")
+        || (matches!(cmd, Command::Address(_))
+            && body.get("action").and_then(Json::as_str) == Some(ASK_PARTICIPANT))
 }
 
 pub fn needs_render_bundle(cmd: &Command) -> bool {
@@ -1689,13 +1690,14 @@ fn decide(
     body: &Json,
     world: &mut World<'_>,
     checker: Option<Checker<'_>>,
+    brain: Option<&str>,
 ) -> R<Decision> {
     if !body.is_object() {
         return Ok(bad_request("the body is a JSON object"));
     }
     match cmd {
         Command::ResponseSets | Command::ResponseSet(_, _) | Command::Interpretation(_, _) => {
-            crate::response_writes::decide(rec, cmd, body, world, checker)
+            crate::response_writes::decide(rec, cmd, body, world, checker, brain)
         }
         Command::Edit(tid) => edit_post(rec, world, tid, body),
         Command::Delete(tid) => delete_post(rec, world, tid, body),
@@ -1741,9 +1743,10 @@ pub fn job(
     body: &Json,
     world: &mut World<'_>,
     checker: Option<Checker<'_>>,
+    brain: Option<&str>,
 ) -> Result<Decision, WriteError> {
     let mut rec = Rec::new(tx, world.root);
-    match decide(&mut rec, cmd, body, world, checker) {
+    match decide(&mut rec, cmd, body, world, checker, brain) {
         Ok(decision) => Ok(decision),
         Err(Stop::Forward(why)) => Ok(Decision::Forward(why)),
         Err(Stop::Write(error)) => Err(error),
@@ -1760,6 +1763,7 @@ pub fn run(
     offers: Option<Vec<NodeOffer>>,
     window: Option<Arc<Window>>,
     bundle: Option<Arc<mentis_extract::Bundle>>,
+    brain: Option<String>,
 ) -> Result<Decision, WriteError> {
     let rolled_back: Arc<Mutex<Option<Decision>>> = Arc::default();
     let said = rolled_back.clone();
@@ -1778,7 +1782,7 @@ pub fn run(
                 bundle,
                 path: bundle.path.to_str().unwrap_or(""),
             });
-        match job(tx, &cmd, &body, &mut world, checker)? {
+        match job(tx, &cmd, &body, &mut world, checker, brain.as_deref())? {
             done @ (Decision::Done(_) | Decision::Audited { .. }) => Ok(done),
             other => {
                 *said

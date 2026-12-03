@@ -182,6 +182,11 @@ pub const RESPONSE_SET_READY: Route = Route {
     door: Door::FluidPost,
     answer,
 };
+pub const RESPONSE_SET_SEND_BACK: Route = Route {
+    name: "response-set-send-back",
+    door: Door::FluidPost,
+    answer,
+};
 pub const RESPONSE_SET_ANSWERS: Route = Route {
     name: "response-set-answers",
     door: Door::FluidPost,
@@ -244,6 +249,7 @@ macro_rules! compat_route {
 
 compat_route!(RESPONSE_SET_OPEN_COMPAT, "response-set-open-compat", Door::FluidPost);
 compat_route!(RESPONSE_SET_READY_COMPAT, "response-set-ready-compat", Door::FluidPost);
+compat_route!(RESPONSE_SET_SEND_BACK_COMPAT, "response-set-send-back-compat", Door::FluidPost);
 compat_route!(RESPONSE_SET_ANSWERS_COMPAT, "response-set-answers-compat", Door::FluidPost);
 compat_route!(RESPONSE_SET_OWN_WORDS_COMPAT, "response-set-own-words-compat", Door::FluidPost);
 compat_route!(RESPONSE_SET_SHOW_COMPAT, "response-set-show-compat", Door::FluidPost);
