@@ -117,7 +117,8 @@ def test_totals_cover_children_reviews_and_corrections_once(world):
     assert cov["missing"]["cost"] == 2 and cov["missing"]["reasoning"] == 5
     assert cov["main_loop_only"] == 1
     t = got["time"]
-    assert t["elapsed_s"] >= t["execution_s"] - 1e-9 >= 0
+    assert t["execution_s"] >= 0
+    assert t["elapsed_s"] >= t["execution_s"] - 1e-9
     assert t["waiting_s"] >= 0
     # the correction says what it follows
     assert lineage(cv, fix)["follows"] == [
