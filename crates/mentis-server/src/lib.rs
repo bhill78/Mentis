@@ -179,6 +179,7 @@ pub const HANDLERS: &[&str] = &[
     "response-set-history",
     "response-set-accounting",
     "personas",
+    "conversation-governs",
     "conversation-fields",
     "turn-view",
     "intake",

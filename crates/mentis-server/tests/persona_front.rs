@@ -365,6 +365,25 @@ async fn fresh_brain_without_python_manages_personas_instructions_and_participan
             .any(|row| row["id"] == instr_id && row["text"] == "Keep answers concise and grounded."),
         "GET /api/conversations/{welcome} instructions did not return {instr_id}: {conv_get}"
     );
+    let (st, governs) = send(
+        address,
+        "GET",
+        &format!("/api/conversations/{welcome}/governs"),
+        None,
+        &signed,
+        None,
+    )
+    .await;
+    assert_eq!(st, 200, "{governs}");
+    assert!(
+        governs["governing"].as_array().unwrap().iter().any(|row| {
+            row["entry"] == instr_id
+                && row["kind"] == "conversation-instruction"
+                && row["placed"] == json!(["conversation"])
+                && row["text"] == "Keep answers concise and grounded."
+        }),
+        "GET /api/conversations/{welcome}/governs did not return {instr_id}: {governs}"
+    );
 
     // 5. Rename Participant: @Helper -> @Analyst.
     let (st, renamed) = send(

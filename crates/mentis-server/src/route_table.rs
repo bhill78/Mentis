@@ -478,6 +478,15 @@ mod tests {
         ] {
             assert_eq!(t.decide("POST", path), Decision::Rust { handler }, "{path}");
         }
+        for table in [NO_PYTHON_TABLE, DEFAULT_TABLE] {
+            let table = RouteTable::parse(table, crate::HANDLERS).unwrap();
+            assert_eq!(
+                table.decide("GET", "/api/conversations/c-1/governs"),
+                Decision::Rust {
+                    handler: "conversation-governs"
+                }
+            );
+        }
         for (method, path, handler) in [
             ("POST", "/api/sources/plan", "source-plan"),
             ("POST", "/api/sources/bind", "source-bind"),

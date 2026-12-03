@@ -45,6 +45,7 @@
     {"id": "personas", "method": "GET", "path": "/api/personas", "owner": "rust"},
     {"id": "personas-create", "method": "POST", "path": "/api/personas", "owner": "rust", "python_handler": false},
     {"id": "conversation-fields", "method": "GET", "path": "/api/conversations/{}", "owner": "rust"},
+    {"id": "conversation-governs", "method": "GET", "path": "/api/conversations/{}/governs", "owner": "rust"},
     {"id": "conversation-turns", "method": "POST", "path": "/api/conversations/{}/turns", "owner": "rust", "python_handler": false},
     {"id": "conversation-participants", "method": "POST", "path": "/api/conversations/{}/participants", "owner": "rust", "python_handler": false},
     {"id": "conversation-instructions", "method": "POST", "path": "/api/conversations/{}/instructions", "owner": "rust", "python_handler": false},
