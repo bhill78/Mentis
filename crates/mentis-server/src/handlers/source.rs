@@ -134,6 +134,12 @@ pub const RECORD: Route = Route {
     answer: record,
 };
 
+pub const FOLDERS: Route = Route {
+    name: "source-folders",
+    door: Door::Api,
+    answer: folders,
+};
+
 const PREFIX: &str = "/api/sources/";
 
 /// The collection segment of `/api/sources/<c>/<what>`, as sent (`_routes` splits the path and
@@ -214,4 +220,8 @@ fn rendered(context: &Context, ask: &Ask) -> Reply {
 
 fn record(context: &Context, ask: &Ask) -> Reply {
     owned(context, ask, OwnerRead::Record)
+}
+
+fn folders(context: &Context, ask: &Ask) -> Reply {
+    owned(context, ask, OwnerRead::Folders)
 }

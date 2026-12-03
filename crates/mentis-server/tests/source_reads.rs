@@ -439,6 +439,7 @@ fn owner_routes_are_python_s_bytes(world: &World, reader: &dyn RecordReader) {
             "compare" => OwnerRead::Compare,
             "rendered" => OwnerRead::Rendered,
             "record" => OwnerRead::Record,
+            "folders" => OwnerRead::Folders,
             other => panic!("no route {other}"),
         };
         let one = |key: &str| query.get(key).and_then(Value::as_str).map(str::to_owned);
@@ -543,6 +544,16 @@ fn owner_routes_are_python_s_bytes(world: &World, reader: &dyn RecordReader) {
         "structured record view is for SQLite observations",
         "record exceeds the field-view page; use the exact byte reader",
         "lossless typed fields; omitted NULLs are described by the captured schema",
+        // `/folders`.
+        "\"path\": null, \"parent\": null, \"folders\": [{",
+        "{\"name\": \"Home\", \"path\": ",
+        "{\"name\": \"Alpha\", \"path\": ",
+        "\"refused\": \"a link or junction; not followed\"}",
+        "\"refused\": \"holds this Brain's record\"}",
+        "\"refused\": \"this folder holds or lies inside this Brain's record\"}",
+        "that is a link, junction or not a folder",
+        "cannot open that folder (FileNotFoundError)",
+        "choose a folder by its absolute path",
         "\"schema_key\": \"people/@schema\"",
         "\"payload\": {\"a\": 2, \"b\": ",
     ] {

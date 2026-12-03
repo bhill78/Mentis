@@ -14,6 +14,7 @@ forwarded. Cases in `forward` are ones the door has to hand on whatever Python m
 
 import hashlib
 import json
+import os
 import pathlib
 import sqlite3
 import sys
@@ -894,6 +895,33 @@ def owner_wire(brain):
     ask("record", "/api/sources/record", enc({"ref": some}))
     ask("record", "/api/sources/record")
     ask("record", "/api/sources/record", enc({"ref": "adm-nope"}))
+    # `/folders`: the places to start from, a folder beside the Brain with a link (and on
+    # Windows a junction), a file, nothing there, a relative path, and the Brain's own folders.
+    tree = os.path.join(os.path.dirname(os.path.abspath(brain)), "chooser")
+    for sub in ("Alpha", "beta", "Ärger", "zeta", os.path.join("zeta", "deep")):
+        os.makedirs(os.path.join(tree, sub), exist_ok=True)
+    with open(os.path.join(tree, "gamma.txt"), "w", encoding="utf-8") as fh:
+        fh.write("not a folder\n")
+    try:
+        os.symlink(os.path.join(tree, "Alpha"), os.path.join(tree, "link"),
+                   target_is_directory=True)
+    except OSError:
+        pass
+    if os.name == "nt":
+        import _winapi
+        try:
+            _winapi.CreateJunction(os.path.join(tree, "beta"), os.path.join(tree, "junction"))
+        except OSError:
+            pass
+    root = os.path.dirname(os.path.abspath(brain))
+    for path in [None, "", tree, tree + os.sep, os.path.join(tree, "zeta"),
+                 os.path.join(tree, "zeta", "deep"), os.path.join(tree, "gamma.txt"),
+                 os.path.join(tree, "missing"), os.path.join(tree, "gamma.txt", "x"),
+                 os.path.join(tree, "link"), os.path.join(tree, "junction"),
+                 "relative/path", root, brain, os.path.join(brain, "artifacts"),
+                 tree.replace(os.sep, "/"), os.path.join(tree, ".", "zeta"),
+                 os.path.join(tree, "zeta", "..")]:
+        ask("folders", "/api/sources/folders", enc({"path": path}) if path is not None else "")
 
     for query in [enc({"q": "needle"}), enc({"q": "needle", "limit": 2}),
                   enc({"q": "needle", "limit": 2, "offset": 3}), enc({"q": "needle", "offset": -2}),

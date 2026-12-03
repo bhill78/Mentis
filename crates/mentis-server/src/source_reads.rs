@@ -36,6 +36,7 @@ use crate::worker_reads::{Read, python_text};
 
 mod compare;
 mod folded;
+mod folders;
 mod links;
 mod overview;
 mod owner;

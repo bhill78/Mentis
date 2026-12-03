@@ -38,6 +38,8 @@ pub enum OwnerRead<'a> {
     Rendered,
     /// `/record`
     Record,
+    /// `/folders`
+    Folders,
 }
 
 /// Why an argument stopped the request.
@@ -232,5 +234,6 @@ fn asked(
         OwnerRead::Record => {
             structured::record_view(record, root, &one("ref").unwrap_or_default())
         }
+        OwnerRead::Folders => folders::folders(root, one("path").as_deref()),
     }
 }

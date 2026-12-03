@@ -97,6 +97,7 @@
     {"id": "source-compare", "method": "GET", "path": "/api/sources/compare", "owner": "rust"},
     {"id": "source-rendered", "method": "GET", "path": "/api/sources/rendered", "owner": "rust"},
     {"id": "source-record", "method": "GET", "path": "/api/sources/record", "owner": "rust"},
+    {"id": "source-folders", "method": "GET", "path": "/api/sources/folders", "owner": "rust"},
     {"id": "worker", "method": "POST", "path": "/api/worker", "owner": "rust"},
     {"id": "model-evidence", "method": "GET", "path": "/api/evidence/models", "owner": "rust"},
     {"id": "governed", "method": "GET", "path": "/api/governed", "owner": "rust"},

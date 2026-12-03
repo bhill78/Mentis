@@ -222,10 +222,24 @@ async fn a_brain_made_without_python_reads_a_folder_it_acquired() {
     // A run nobody started is none here; Python, which might have started one, isn't here.
     let none = get(address, "/api/sources/col-000000000000/run").await;
     assert_eq!(none, json!({"run": null}));
-    // Reads that aren't a collection's row stay the optional capability's.
+    // The folder chooser, a local read of this machine: the places to start, then the folder.
     let (status, chooser) = send(address, "GET", "/api/sources/folders", None, true).await;
-    assert_eq!(status, 503, "{chooser}");
-    assert_eq!(chooser["kind"], "CapabilityUnavailable", "{chooser}");
+    assert_eq!(status, 200, "{chooser}");
+    assert_eq!(chooser["path"], Value::Null, "{chooser}");
+    assert!(
+        chooser["folders"].as_array().unwrap().iter().any(|place| place["name"] == "Home"),
+        "{chooser}"
+    );
+    let query: String = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("path", folder.to_str().unwrap())
+        .finish();
+    let listed_here = get(address, &format!("/api/sources/folders?{query}")).await;
+    let deep = &listed_here["folders"][0];
+    assert_eq!(deep["name"], "deep", "{listed_here}");
+    assert!(deep["path"].as_str().unwrap().ends_with("deep"), "{listed_here}");
+    assert_eq!(listed_here["refused"], Value::Null, "{listed_here}");
+    let relative = get(address, "/api/sources/folders?path=notes").await;
+    assert_eq!(relative["error"], "choose a folder by its absolute path", "{relative}");
 
     // A preview of the collection runs under its id, and its row says how it went.
     let (status, started) = send(

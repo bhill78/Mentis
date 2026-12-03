@@ -214,6 +214,7 @@ pub const HANDLERS: &[&str] = &[
     "source-compare",
     "source-rendered",
     "source-record",
+    "source-folders",
     "model-evidence",
     "governed",
     "fluid-governed",
