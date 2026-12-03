@@ -176,6 +176,8 @@ pub const HANDLERS: &[&str] = &[
     "entry-delete-compat",
     "entry-derive-from",
     "entry-derive-from-compat",
+    "entry-draw-on",
+    "entry-draw-on-compat",
     "ladder-item",
     "ladder-items",
     "ladder-adopted",

@@ -51,6 +51,14 @@ pub enum Asked {
         from: Option<Py>,
         because: Option<Py>,
     },
+    DrawOn {
+        entry: String,
+        attributed_to: Py,
+        draws_on: Option<Py>,
+        role: Option<Py>,
+        label: Option<Py>,
+        because: Option<Py>,
+    },
 }
 
 /// Parse only the independent proposal form for now. Leaving `establish` out can establish
@@ -92,6 +100,20 @@ pub fn asked(path: &str, body: &Py) -> Option<Asked> {
             entry: entry.to_owned(),
             attributed_to: body.get("attributed_to").cloned().unwrap_or(Py::None),
             from: body.get("from").cloned(),
+            because: body.get("because").cloned(),
+        });
+    }
+    if let Some(entry) = path
+        .strip_prefix("/api/entries/")
+        .and_then(|rest| rest.strip_suffix("/draw-on"))
+        .filter(|entry| !entry.is_empty() && !entry.contains('/'))
+    {
+        return Some(Asked::DrawOn {
+            entry: entry.to_owned(),
+            attributed_to: body.get("attributed_to").cloned().unwrap_or(Py::None),
+            draws_on: body.get("draws_on").cloned(),
+            role: body.get("role").cloned(),
+            label: body.get("label").cloned(),
             because: body.get("because").cloned(),
         });
     }
@@ -740,6 +762,111 @@ fn derive_job(
     ]))))
 }
 
+#[allow(clippy::too_many_arguments)]
+fn draw_on_job(
+    tx: &mut Txn<'_>, root: &std::path::Path, entry: &str,
+    attributed_to: &Py, draws_on: Option<&Py>, role: Option<&Py>,
+    label: Option<&Py>, because: Option<&Py>, now: f64,
+    new_id: &mut dyn FnMut(&str) -> String,
+) -> R<Result<Decision, Decision>> {
+    let rec = &mut Rec::new(tx, root);
+    let Some(source) = crate::versions::entry_row(rec, entry)? else {
+        return Ok(Err(Decision::Answered(dict([
+            ("error", Py::str("the record holds no such entry")),
+            ("entry", Py::str(entry)),
+        ]))));
+    };
+    let by = match attributed(rec, attributed_to)? {
+        Ok(by) => by,
+        Err(refusal) => return Ok(Err(Decision::Answered(refusal))),
+    };
+    let target = draws_on.and_then(Py::as_str)
+        .map(|value| value.trim_matches(is_py_space));
+    let inert_target = target.filter(|value| !value.is_empty());
+    if let Some(mut refusal) = crate::versions::inert_refusal(rec, &[Some(entry), inert_target])? {
+        refusal.set("act", Py::str("draw-on"));
+        return Ok(Err(Decision::Answered(refusal)));
+    }
+    let because_given = because.cloned().unwrap_or(Py::None);
+    let Some(reason) = because.and_then(Py::as_str)
+        .map(|said| said.trim_matches(is_py_space)).filter(|said| !said.is_empty())
+    else {
+        return Ok(Err(Decision::Answered(dict([
+            ("error", Py::str("draw-on changes what this brain durably knows, so it records why. A change to what this brain durably knows, with no recorded reason, is a change nobody can weigh or overturn later. Say it in `because`.")),
+            ("field", Py::str("because")), ("given", because_given),
+            ("act", Py::str("draw-on")),
+        ]))));
+    };
+    let Some(target) = inert_target else {
+        return Ok(Err(Decision::Answered(dict([
+            ("error", Py::str("a `draw-on` names what it draws on, in `draws_on`")),
+            ("entry", Py::str(entry)), ("needs", Py::str("draws_on")),
+        ]))));
+    };
+    if crate::versions::entry_row(rec, target)?.is_none() {
+        return Ok(Err(Decision::Answered(dict([
+            ("error", Py::str("the record holds no such entry or artifact, so nothing can be drawn on")),
+            ("entry", Py::str(entry)), ("draws_on", Py::str(target)),
+        ]))));
+    }
+    if target == entry {
+        return Ok(Err(Decision::Answered(dict([
+            ("error", Py::str("nothing draws on itself")),
+            ("entry", Py::str(entry)), ("draws_on", Py::str(entry)),
+        ]))));
+    }
+    let role_given = role.cloned().unwrap_or(Py::None);
+    let Some(role) = role.and_then(Py::as_str)
+        .filter(|role| matches!(*role, "example" | "reference" | "check"))
+    else {
+        return Ok(Err(Decision::Answered(dict([
+            ("error", Py::str("a `draws-on` link says what its target is for, in `role`")),
+            ("role", role_given),
+            ("roles", Py::List(["example", "reference", "check"].into_iter().map(Py::str).collect())),
+            ("entry", Py::str(entry)),
+        ]))));
+    };
+    if label.is_some_and(|value| !matches!(value, Py::None | Py::Str(_))
+        || value.as_str().is_some_and(|text| text.chars().count() > 200))
+    {
+        return Ok(Err(Decision::Answered(dict([
+            ("error", Py::str("a `draws-on` label is a short name, at most 200 characters")),
+            ("label", label.cloned().unwrap_or(Py::None)), ("entry", Py::str(entry)),
+        ]))));
+    }
+    let kind = source.def_name.as_deref();
+    let knowing = match kind {
+        Some(kind) => crate::turns::definition(rec, kind)?
+            .and_then(|(_, declared)| declared.get("knowing").and_then(Py::as_str).map(str::to_owned)),
+        None => None,
+    };
+    if knowing.as_deref() != Some("how") {
+        return Ok(Err(Decision::Answered(dict([
+            ("error", Py::str("only material whose Kind directs how work is done draws on examples, references or checks")),
+            ("kind", Py::opt_str(kind)), ("relation", Py::str("draws-on")),
+            ("entry", Py::str(entry)),
+        ]))));
+    }
+    let label = label.and_then(Py::as_str).unwrap_or("").trim_matches(is_py_space);
+    let written_by = Some(UNATTRIBUTED.to_owned());
+    let link = ladder_link_at(rec, now, new_id, entry, target, "draws-on", dict([
+        ("role", Py::str(role)), ("label", Py::str(label)), ("reason", Py::str(reason)),
+    ]), &by, &written_by)?;
+    let mut world = crate::agent_post::World { root, now, new_id, offers: None };
+    let act = crate::versions::append_act(rec, &mut world, &by, "material-drawn-on",
+        None, None, Some(reason), None, vec![Py::str(entry), Py::str(target)], Some(dict([
+            ("entry", Py::str(entry)), ("draws_on", Py::str(target)),
+            ("role", Py::str(role)), ("label", Py::str(label)), ("link", Py::str(&link)),
+        ])))?;
+    rec.forget();
+    Ok(Ok(Decision::Answered(dict([
+        ("entry", Py::str(entry)), ("draws_on", Py::str(target)),
+        ("link", Py::Str(link)), ("act", Py::Str(act)), ("role", Py::str(role)),
+        ("label", Py::str(label)), ("standing", crate::versions::standing_py(rec, entry)?),
+        ("changes", Py::str("nothing about standing. The target is listed by reference where this material is delivered, and read only on demand.")),
+    ]))))
+}
+
 fn edit_job(
     tx: &mut Txn<'_>,
     root: &std::path::Path,
@@ -852,6 +979,10 @@ pub fn run(
                 now,
                 &mut *new_id,
             ),
+            Asked::DrawOn {
+                entry, attributed_to, draws_on, role, label, because,
+            } => draw_on_job(tx, &root, entry, attributed_to, draws_on.as_ref(),
+                role.as_ref(), label.as_ref(), because.as_ref(), now, &mut *new_id),
         };
         let undone = match result {
             Ok(Ok(done)) => return Ok(done),

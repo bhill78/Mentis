@@ -201,6 +201,16 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
     assert_eq!(derived["entry"], lesson_id, "{derived}");
     assert_eq!(derived["from"], json!([candidate_id]), "{derived}");
     assert!(derived["act"].as_str().unwrap().starts_with("opr-"), "{derived}");
+    let draw = json!({"attributed_to": owner, "draws_on": lesson_id,
+                      "role": "reference", "label": "The lesson",
+                      "because": "the rule uses the lesson as a reference"});
+    let (status, drawn) = post(
+        &format!("/api/entries/{candidate_id}/draw-on"),
+        Some(&draw),
+    ).await;
+    assert_eq!(status, 200, "{drawn}");
+    assert_eq!(drawn["draws_on"], lesson_id, "{drawn}");
+    assert_eq!(drawn["role"], "reference", "{drawn}");
     let (status, read_back) = get(&format!("/api/ladder/items/{}",
         lesson_id)).await;
     assert_eq!(status, 200, "{read_back}");

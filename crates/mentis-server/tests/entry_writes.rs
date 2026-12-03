@@ -116,6 +116,13 @@ fn steps(ids: &Value) -> Vec<Value> {
             "ids":[]
         }),
         json!({
+            "path":format!("/api/entries/{first}/draw-on"),
+            "body":{"attributed_to":owner,"draws_on":note,"role":"check",
+                    "label":"  measured note  ","because":"  it checks the rule  "},
+            "at":T0+18.75,
+            "ids":["ent-7e9drawon00001","opr-7e9drawon00002"]
+        }),
+        json!({
             "path":format!("/api/entries/{turn}/edit"),
             "body":{"attributed_to":owner,"text":"Revised words.","because":"clarified"},
             "at":T0+19.0,
@@ -138,7 +145,7 @@ fn steps(ids: &Value) -> Vec<Value> {
 }
 
 #[test]
-fn candidate_creation_derivation_turn_edit_and_deletion_are_byte_and_row_equal_to_python() {
+fn candidate_creation_relations_turn_edit_and_deletion_are_byte_and_row_equal_to_python() {
     let dir =
         Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("entry-writes-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
