@@ -9,8 +9,8 @@
 use std::collections::{HashMap, HashSet};
 
 use mentis_record::pyjson::{self, Py, dict};
-use mentis_record::{Flow, Param, ReadScope, Value};
-use mentis_rules::now::{Entry as RulesEntry, Held, Lines, presented};
+use mentis_record::{Flow, Id, Param, ReadScope, Value};
+use mentis_rules::now_reads;
 
 use crate::stored::python_says;
 use crate::views::ViewRow;
@@ -36,13 +36,13 @@ const SAID_WHEN_CHOSEN: usize = 600;
 /// Maximum `cap` a caller may ask for.
 pub const CAP_AT_MOST: usize = 20_000;
 
-const ENTRIES_OF_KINDS: &str = "SELECT id, family, def_name, body, attributed_to, recorded_at, seq \
+const ENTRIES_OF_KINDS: &str = "SELECT id, family, def_name, body, recorded_at, seq \
     FROM entry \
     WHERE def_name IN (SELECT value FROM json_each(?1)) AND +family = 'entry' \
       AND link_relation IS NULL \
     ORDER BY seq";
 
-const ADMISSIONS: &str = "SELECT id, family, def_name, body, attributed_to, recorded_at, seq \
+const ADMISSIONS: &str = "SELECT id, family, def_name, body, recorded_at, seq \
     FROM entry \
     WHERE family = 'admission' \
     ORDER BY seq";
@@ -96,7 +96,6 @@ struct RawEntry {
     family: String,
     def_name: Option<String>,
     body_json: String,
-    attributed_to: Option<String>,
     recorded_at: Option<f64>,
     seq: i64,
 }
@@ -162,10 +161,10 @@ pub(crate) fn words(family: &str, body: &Py) -> Result<Option<String>, OpError> 
         return Err(python_says("an entry body that is not an object"));
     };
     let get = |k: &str| fields.iter().rev().find(|(key, _)| key == k).map(|(_, v)| v);
-    let truthy = |v: Option<&Py>| v.filter(|val| val.truthy());
+    let truthy = |v: Option<&Py>| v.filter(|val| val.truthy()).cloned();
 
     let said: Option<Py> = if family == "admission" {
-        truthy(get("locator")).or_else(|| truthy(get("source"))).cloned()
+        truthy(get("locator")).or_else(|| truthy(get("source")))
     } else {
         let from_parts = match get("parts") {
             Some(Py::List(parts)) => {
@@ -198,12 +197,12 @@ pub(crate) fn words(family: &str, body: &Py) -> Result<Option<String>, OpError> 
             _ => None,
         };
         from_parts
-            .or_else(|| truthy(get("text")).cloned())
-            .or_else(|| truthy(get("name")).cloned())
-            .or_else(|| truthy(get("alias")).cloned())
-            .or_else(|| truthy(get("behaviour")).cloned())
-            .or_else(|| truthy(get("title")).cloned())
-            .or_else(|| truthy(get("summary")).cloned())
+            .or_else(|| truthy(get("text")))
+            .or_else(|| truthy(get("name")))
+            .or_else(|| truthy(get("alias")))
+            .or_else(|| truthy(get("behaviour")))
+            .or_else(|| truthy(get("title")))
+            .or_else(|| truthy(get("summary")))
             .or_else(|| {
                 fields.iter().find_map(|(_, v)| match v {
                     Py::Str(s) if !python::strip(s).is_empty() => Some(Py::Str(s.clone())),
@@ -265,23 +264,11 @@ pub(crate) fn cut(said: &str, most: usize) -> String {
     out
 }
 
-fn to_rules_entry(e: &RawEntry) -> RulesEntry {
-    RulesEntry {
-        id: e.id.clone(),
-        family: e.family.clone(),
-        kind: e.def_name.clone(),
-        body_json: e.body_json.clone(),
-        attributed_to: e.attributed_to.clone(),
-        recorded_at: e.recorded_at.unwrap_or(0.0),
-        is_link: false,
-    }
-}
-
 impl ReadOp for SpaceSaid {
     type Args = SpaceSaidArgs;
     type Row = ViewRow;
     const NAME: &'static str = "space-said";
-    const BUDGET: Budget = Budget { statements: 5 };
+    const BUDGET: Budget = Budget { statements: 6 };
 
     fn read(
         &self,
@@ -308,21 +295,13 @@ impl ReadOp for SpaceSaid {
             });
         };
 
-        let mut found: Option<RulesEntry> = None;
+        let mut found: Option<(String, Option<String>)> = None;
         scope.query(ENTRY_BY_ID, &[Param::Text(eid)], &mut |row| {
-            found = Some(RulesEntry {
-                id: text(row, 0)?.unwrap_or_default(),
-                family: text(row, 1)?.unwrap_or_default(),
-                kind: text(row, 2)?,
-                body_json: text(row, 3)?.unwrap_or_default(),
-                attributed_to: text(row, 4)?,
-                recorded_at: read_f64(row, 5)?.unwrap_or(0.0),
-                is_link: !matches!(row.value(6)?, Value::Null),
-            });
+            found = Some((text(row, 1)?.unwrap_or_default(), text(row, 2)?));
             Ok(Flow::Stop)
         })?;
 
-        let Some(entry) = found else {
+        let Some((family, kind)) = found else {
             return Ok(ReadAnswer {
                 rows: vec![ViewRow(not_found())],
                 as_of: scope.position(),
@@ -331,23 +310,22 @@ impl ReadOp for SpaceSaid {
             });
         };
 
-        let id_list = mentis_rules::id_list([entry.id.as_str()]);
-        let lines = Lines::load(scope, &id_list)?;
-        let mut held = Held::default();
-        held.0.insert(entry.id.clone(), entry.clone());
-        let missing = lines.named_entries(&held);
-        if !missing.is_empty() {
-            let miss_json = mentis_rules::id_list(missing);
-            held.read(scope, &miss_json)?;
-        }
-        let reading = presented(&entry, &lines, &held);
+        let readings = now_reads(scope, &[Id(eid.to_owned())])?;
+        let Some(reading) = readings.get(&Id(eid.to_owned())) else {
+            return Ok(ReadAnswer {
+                rows: vec![ViewRow(not_found())],
+                as_of: scope.position(),
+                more: None,
+                not_searched: Vec::new(),
+            });
+        };
         let deleted = reading.deleted.is_some();
         let edited = reading.revision.is_some() && !deleted;
         let said = if deleted {
             None
         } else {
-            let body = parse_body(entry.kind.as_deref(), &reading.body_json)?;
-            words(&entry.family, &body)?.map(|w| cut(&w, SAID_WHEN_CHOSEN))
+            let body = parse_body(kind.as_deref(), &reading.body_json)?;
+            words(&family, &body)?.map(|w| cut(&w, SAID_WHEN_CHOSEN))
         };
 
         let out = dict([
@@ -407,9 +385,8 @@ impl ReadOp for Space {
                     family: text(row, 1)?.unwrap_or_default(),
                     def_name: text(row, 2)?,
                     body_json: text(row, 3)?.unwrap_or_default(),
-                    attributed_to: text(row, 4)?,
-                    recorded_at: read_f64(row, 5)?,
-                    seq: read_i64(row, 6)?,
+                    recorded_at: read_f64(row, 4)?,
+                    seq: read_i64(row, 5)?,
                 });
                 Ok(Flow::Continue)
             })?;
@@ -433,9 +410,8 @@ impl ReadOp for Space {
                     family: text(row, 1)?.unwrap_or_default(),
                     def_name: text(row, 2)?,
                     body_json: text(row, 3)?.unwrap_or_default(),
-                    attributed_to: text(row, 4)?,
-                    recorded_at: read_f64(row, 5)?,
-                    seq: read_i64(row, 6)?,
+                    recorded_at: read_f64(row, 4)?,
+                    seq: read_i64(row, 5)?,
                 });
                 Ok(Flow::Continue)
             })?;
@@ -547,32 +523,19 @@ impl ReadOp for Space {
         }
 
         // Batch `presented` for drawn entries that were superseded.
-        let touched_ids: Vec<&str> = drawn_order
+        let touched_ids: Vec<Id> = drawn_order
             .iter()
             .filter(|(e, _, _)| superseded.contains(e.id.as_str()))
-            .map(|(e, _, _)| e.id.as_str())
+            .map(|(e, _, _)| Id(e.id.clone()))
             .collect();
-        let mut presented_map: HashMap<String, mentis_rules::Reading> = HashMap::new();
-        if !touched_ids.is_empty() {
-            let mut held = Held::default();
-            for e in &entries {
-                if superseded.contains(e.id.as_str()) || later_version.contains(e.id.as_str()) {
-                    held.0.insert(e.id.clone(), to_rules_entry(e));
-                }
-            }
-            let list = mentis_rules::id_list(touched_ids.iter().copied());
-            let lines = Lines::load(scope, &list)?;
-            let missing = lines.named_entries(&held);
-            if !missing.is_empty() {
-                let miss_json = mentis_rules::id_list(missing);
-                held.read(scope, &miss_json)?;
-            }
-            for &id in &touched_ids {
-                if let Some(entry) = held.0.get(id) {
-                    presented_map.insert(id.to_owned(), presented(entry, &lines, &held));
-                }
-            }
-        }
+        let presented_map: HashMap<String, mentis_rules::Reading> = if touched_ids.is_empty() {
+            HashMap::new()
+        } else {
+            now_reads(scope, &touched_ids)?
+                .into_iter()
+                .map(|(id, r)| (id.0, r))
+                .collect()
+        };
 
         struct PendingNode<'a> {
             entry: &'a str,
