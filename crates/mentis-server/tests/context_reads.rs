@@ -13,12 +13,13 @@ use std::time::{Duration, Instant};
 use mentis_ops::compose::{ContextPreview, ContextPreviewArgs};
 use mentis_ops::overlay::{ActiveExecution, Overlay};
 use mentis_ops::window::Window;
-use mentis_ops::{ReadClass, ReadOp, ReadRequest};
+use mentis_ops::{OpError, ReadClass, ReadOp, ReadRequest};
 use mentis_record::{Brain, BrainOpener, RecordReader};
 use mentis_server::front::snapshot::Snapshots;
 use mentis_server::front::{self, Config};
 use mentis_server::handlers::{self, Ask, Context, Reply};
 use mentis_server::mars::runs::Runs;
+use mentis_server::pressure;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -202,39 +203,85 @@ fn context_preview_matches_python_byte_for_byte() {
     }
 }
 
-fn brain_context_statement_count(brain: &Path) -> u32 {
-    let record = Brain::open(brain).unwrap();
-    let mut scope = record.read_scope(ReadClass::Foreground).unwrap();
-    let marker = scope.position();
-    let before = scope.statements();
-    let answer = ContextPreview.read(
-        &mut *scope,
-        &ReadRequest {
-            args: ContextPreviewArgs {
-                conversation: None,
-                participant: None,
-                persona: None,
-                topic: None,
-                behavioural: Vec::new(),
-                material: Vec::new(),
-                request: String::new(),
-                work: None,
-                recent: None,
-                corpus_id: record.corpus_id().to_owned(),
-                brain_root: brain.to_path_buf(),
-                overlay: Overlay::from_decoded_poll_for_server(
-                    Some(Arc::new(Vec::<ActiveExecution>::new())),
-                    None,
-                    Some(marker),
-                ),
+/// What the disk has cost so far: the bytes this thread fetched from it, and the microseconds all
+/// busy tasks on the machine stalled on IO at once. `None` where the kernel doesn't say.
+fn disk_account() -> (Option<u64>, Option<u64>) {
+    let number = |path: &str, line: &str, key: &str| {
+        std::fs::read_to_string(path)
+            .ok()?
+            .lines()
+            .find(|l| l.starts_with(line))?
+            .split(key)
+            .nth(1)?
+            .split_whitespace()
+            .next()?
+            .parse()
+            .ok()
+    };
+    (
+        number("/proc/thread-self/io", "read_bytes:", "read_bytes:"),
+        number("/proc/pressure/io", "full ", "total="),
+    )
+}
+
+/// One attempt as the route makes one: a new foreground scope, with its own `READ_SCOPE_LIMIT`.
+/// The statements it ran. What it took is printed either way, so a gate's log says why.
+fn context_attempt(record: &dyn RecordReader, brain: &Path) -> Result<u32, OpError> {
+    let (read_before, stalled_before) = disk_account();
+    let started = Instant::now();
+    let outcome = (|| {
+        let mut scope = record.read_scope(ReadClass::Foreground)?;
+        let marker = scope.position();
+        let before = scope.statements();
+        ContextPreview.read(
+            &mut *scope,
+            &ReadRequest {
+                args: ContextPreviewArgs {
+                    conversation: None,
+                    participant: None,
+                    persona: None,
+                    topic: None,
+                    behavioural: Vec::new(),
+                    material: Vec::new(),
+                    request: String::new(),
+                    work: None,
+                    recent: None,
+                    corpus_id: record.corpus_id().to_owned(),
+                    brain_root: brain.to_path_buf(),
+                    overlay: Overlay::from_decoded_poll_for_server(
+                        Some(Arc::new(Vec::<ActiveExecution>::new())),
+                        None,
+                        Some(marker),
+                    ),
+                },
+                cursor: None,
+                limit: None,
+                deadline: Instant::now() + Duration::from_secs(20),
             },
-            cursor: None,
-            limit: None,
-            deadline: Instant::now() + Duration::from_secs(20),
-        },
+        )?;
+        Ok(scope.statements() - before)
+    })();
+    let took = started.elapsed().as_secs_f64();
+    let (read_after, stalled_after) = disk_account();
+    let since = |after: Option<u64>, before: Option<u64>, unit: u64| {
+        after.zip(before).map_or("?".to_owned(), |(a, b)| {
+            (a.saturating_sub(b) / unit).to_string()
+        })
+    };
+    eprintln!(
+        "/api/context attempt: {took:.2} s, {} KiB read from disk, {} ms of machine IO stall, {}",
+        since(read_after, read_before, 1024),
+        since(stalled_after, stalled_before, 1000),
+        match &outcome {
+            Ok(statements) => format!("{statements} statements"),
+            Err(error) => format!("{error:?}"),
+        }
     );
-    assert!(answer.is_ok(), "large Brain context read: {answer:?}");
-    scope.statements() - before
+    outcome
+}
+
+fn brain_context_statement_count(brain: &Path) -> u32 {
+    context_attempt(&Brain::open(brain).unwrap(), brain).expect("large Brain context read")
 }
 
 #[test]
@@ -269,13 +316,26 @@ fn plan_brain_context_stays_within_statement_budget() {
     let Some(brain) = std::env::var_os("MENTIS_PLAN_BRAIN").map(PathBuf::from) else {
         return;
     };
-    let statements = brain_context_statement_count(&brain);
-    eprintln!("plan Brain /api/context statements: {statements}");
-    assert!(
-        statements <= ContextPreview::BUDGET.statements,
-        "{statements} > {}",
-        ContextPreview::BUDGET.statements
-    );
+    let record = Brain::open(&brain).unwrap();
+    // The first read finds whatever the machine left in the page cache: after a gate's builds and
+    // Brain copies, little of this Brain. It is asked for as the route asks (`handlers::r41::read`):
+    // a read that runs out of its scope's time is tried again on a new scope, within the patience.
+    let first = pressure::patiently(pressure::patience(), || context_attempt(&record, &brain))
+        .expect("the plan Brain's context within the route's patience");
+    // With its pages read, the whole read fits one scope with no second try.
+    let warm = context_attempt(&record, &brain).expect("a warm read within one scope");
+    eprintln!("plan Brain /api/context statements: {warm}");
+    for statements in [first, warm] {
+        assert!(
+            statements <= ContextPreview::BUDGET.statements,
+            "{statements} > {}",
+            ContextPreview::BUDGET.statements
+        );
+    }
+    match ask_context(&context(&brain), "") {
+        Reply::Answer { status: 200, .. } => {}
+        other => panic!("plan Brain context route: {other:?}"),
+    }
 }
 
 async fn send(address: SocketAddr, path: &str, headers: &str) -> (u16, Value) {
