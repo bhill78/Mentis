@@ -8,6 +8,7 @@ import sys
 from mentis import worker
 from mentis.api import open_corpus
 from mentis.conversation import text, timers
+from mentis.conversation.owner import _owner
 from mentis.conversation.versions import Refused
 from mentis.spine import seam
 
@@ -31,8 +32,7 @@ def run(root, steps_file):
     steps = json.load(open(steps_file, encoding="utf-8"))
     corpus = open_corpus(root)
     cv = worker.Surface(root, corpus=corpus).cv
-    owner = next(e["id"] for e in corpus.kind("participant")
-                 if (e.get("body") or {}).get("about") == "the owner")
+    owner = _owner(cv)
     out = []
     for step in steps:
         ids = iter(step["ids"])
