@@ -10,13 +10,13 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use mentis_record::pyjson::{self, Py, dict};
+use mentis_record::pyjson::{Py, dict};
 use mentis_record::write::{EntryRecord, Txn, WriteError, Writer, opkeys};
 use mentis_record::{Flow, Param};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::agent_post::{PRIOR_KEY, World};
-use crate::artifacts::{InTxn, R, Rec, Stop, fwd, json_col, repr, text_col};
+use crate::artifacts::{InTxn, R, Rec, Stop, fwd, json_col, repr};
 use crate::leases::{Answer, is_py_space};
 use crate::turns::{
     CONTRIBUTION, CONVERSATION, IN_CONVERSATION, SUPERSEDES, act_at, definition, link_at,

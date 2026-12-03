@@ -378,6 +378,7 @@ fn ready(
                 let (resumed, dispatch) = resume_ready(rec, world, &root, sid)?;
                 result.set("resumed", Py::List(resumed.iter().map(Py::str).collect()));
                 Ok(Decision::Done(crate::fluid_commands::Done {
+                    status: 200,
                     body: result,
                     dispatch,
                 }))
@@ -473,6 +474,7 @@ fn ready(
         let mut result = base;
         result.set("resumed", Py::List(resumed.iter().map(Py::str).collect()));
         Ok(Decision::Done(crate::fluid_commands::Done {
+            status: 200,
             body: result,
             dispatch,
         }))
@@ -752,6 +754,7 @@ fn send_back(
             .unwrap_or_else(|| Py::List(Vec::new())),
     );
     Ok(Decision::Done(crate::fluid_commands::Done {
+        status: 200,
         body: operation,
         dispatch: posted.dispatch.clone(),
     }))
