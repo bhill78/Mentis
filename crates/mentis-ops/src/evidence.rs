@@ -1741,3 +1741,68 @@ impl ReadOp for ModelEvidence {
         })
     }
 }
+
+#[cfg(test)]
+mod cause_tests {
+    use super::*;
+
+    fn act(seq: i64, id: &str, name: &str, caused_by: Option<&str>, detail: Py) -> OpAct {
+        OpAct {
+            seq,
+            id: id.into(),
+            at: seq as f64,
+            actor: "builder".into(),
+            act: name.into(),
+            conversation: None,
+            turn: None,
+            execution: (name != "expectation-recorded").then(|| "run-1".into()),
+            runtime: (name == "execution-started").then(|| "codex".into()),
+            because: None,
+            caused_by: caused_by.map(str::to_owned),
+            about: Vec::new(),
+            detail,
+        }
+    }
+
+    #[test]
+    fn an_unclaimed_terminal_keeps_multiple_open_vocabulary_causes() {
+        let request = act(1, "opr-work", "expectation-recorded", None, pyjson::dict([]));
+        let start = act(2, "opr-start", "execution-started", Some("opr-work"),
+            pyjson::dict([("effective_model", Py::str("model-a"))]));
+        let end = act(3, "opr-end", "delivery-failed", Some("opr-start"), pyjson::dict([
+            ("terminal", Py::str("failed")),
+            ("outcome_unclaimed", pyjson::dict([("kind", Py::str("unterminated"))])),
+            ("runtime_evidence", pyjson::dict([("error_kind", Py::str("backend_exited"))])),
+            ("causes", Py::List(vec![pyjson::dict([
+                ("kind", Py::str("future-cause")),
+                ("certainty", Py::str("hypothesis")),
+                ("recorded_by", Py::str("reviewer")),
+                ("evidence", Py::str("opr-finding")),
+            ])])),
+        ]));
+        let acts = vec![request.clone(), start, end];
+        let positions = acts.iter().enumerate().map(|(i, a)| (a.id.clone(), i)).collect();
+        let requests = HashMap::from([(request.id.clone(), request)]);
+        let rows = _attempts(&acts, &positions, &requests, &HashMap::new());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].level.as_deref(), Some("no_claim"));
+        assert_eq!(rows[0].failure_class.as_deref(), Some("infrastructure"));
+        assert_eq!(rows[0].outcome_unclaimed,
+            Some(pyjson::dict([("kind", Py::str("unterminated"))])));
+        assert_eq!(rows[0].causes.len(), 2);
+        assert_eq!(rows[0].causes[0].get("kind").and_then(Py::as_str), Some("future-cause"));
+        assert_eq!(rows[0].causes[1].get("kind").and_then(Py::as_str), Some("runtime"));
+    }
+
+    #[test]
+    fn cause_validation_sets_the_recorder_without_closing_the_vocabulary() {
+        let causes = Py::List(vec![pyjson::dict([
+            ("kind", Py::str("later-analytical-term")),
+            ("certainty", Py::str("finding")),
+            ("evidence", Py::str("opr-evidence")),
+        ])]);
+        let got = validated_causes(Some(&causes), "ent-reviewer").unwrap();
+        assert_eq!(got.as_list().and_then(|items| items.first())
+            .and_then(|c| c.get("recorded_by")).and_then(Py::as_str), Some("ent-reviewer"));
+    }
+}
