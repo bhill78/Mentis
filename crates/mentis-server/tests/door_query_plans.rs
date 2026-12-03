@@ -1066,7 +1066,7 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     }
     // The activity/Needs You reads added for the Python-free owner surface: exact requested
     // references through `ref_index`, and a run's acts through execution/caused-by indexes.
-    for sql in mentis_server::inspect::STATEMENTS
+    for sql in mentis_server::INSPECT_STATEMENTS
         .iter()
         .chain(&[
             mentis_ops::working::ACT_BY_ID,

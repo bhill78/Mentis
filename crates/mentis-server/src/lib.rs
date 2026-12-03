@@ -18,6 +18,7 @@ pub mod front;
 pub mod git_read;
 pub mod handlers;
 mod inspect;
+pub use inspect::STATEMENTS as INSPECT_STATEMENTS;
 mod inputs;
 pub mod operation_void;
 mod ladder_writes;
