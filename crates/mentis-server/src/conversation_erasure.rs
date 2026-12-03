@@ -20,7 +20,7 @@ use mentis_record::{Flow, Param, ReadScope, erasure_digest};
 use serde_json::Value as Json;
 
 use crate::artifacts::{R, Rec, Stop, text_col};
-use crate::turns::{SUPERSEDES, act_at, link_at, links_from, owner};
+use crate::turns::{act_at, link_at, owner};
 
 pub const DELETE: &str = "delete";
 pub const CLEANUP: &str = "cleanup";
@@ -86,44 +86,17 @@ fn ran<T>(got: R<T>) -> Result<Result<T, &'static str>, WriteError> {
     }
 }
 
-/// `fluid.commands._author(st, body)`: who the command is by, or its answer. Absent, not text or
-/// blank is malformed (400); an id the record does not hold is refused as `_attributed` refuses
-/// it (422); one that is not a Participant, or is a renamed Participant's later version, 422.
-pub(crate) fn author(rec: &mut Rec<'_, '_>, body: &Json) -> R<Result<String, Outcome>> {
-    let given = body.get("author");
-    let fine = matches!(given, Some(Json::String(s)) if !crate::fluid_commands::py_strip(s).is_empty());
-    if !fine {
-        return Ok(Err(Outcome::Answer(
-            400,
-            dict([
-                (
-                    "error",
-                    Py::str(
-                        "this writes to the record, so it needs to say who it is by: name the Participant in \"author\"",
-                    ),
-                ),
-                ("kind", Py::str("BadRequest")),
-            ]),
-        )));
-    }
-    let by = match crate::fluid_commands::attributed(rec, body, "author")? {
-        Ok(by) => by,
-        Err(refusal) => return Ok(Err(refused(422, refusal))),
-    };
-    let participant = rec
-        .entry(&by)?
-        .is_some_and(|e| e.family.as_deref() == Some("entry") && e.def_name.as_deref() == Some("participant"))
-        && links_from(rec, &by, SUPERSEDES)?.is_empty();
-    if !participant {
-        return Ok(Err(refused(
-            422,
-            dict([
-                ("error", Py::str(format!("{by} is not a Participant in this record"))),
-                ("author", Py::str(&by)),
-            ]),
-        )));
-    }
-    Ok(Ok(by))
+/// `fluid.commands._author(st, body)`, as the other Conversation commands ask it
+/// (`conversation_commands::author`).
+fn author(rec: &mut Rec<'_, '_>, body: &Json) -> R<Result<String, Outcome>> {
+    use crate::fluid_commands::Decision;
+    Ok(match crate::conversation_commands::author(rec, body)? {
+        Ok(by) => Ok(by),
+        Err(Decision::Refused { status, body } | Decision::Audited { status, body }) => {
+            Err(Outcome::Answer(status, body))
+        }
+        Err(_) => Err(Outcome::Unowned("an author check Python has to answer")),
+    })
 }
 
 // -- physical cleanup (`erasure.cleanup`) ---------------------------------------------------------
