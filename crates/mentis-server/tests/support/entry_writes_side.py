@@ -26,6 +26,42 @@ def seed(root):
     corpus.close()
 
 
+def seed_refusals(root):
+    """A Brain `mentis brain create` made, with what the entry acts refuse or carry forward."""
+    from mentis.conversation import ladder_writes, versions
+    from mentis.conversation.owner import _owner
+    corpus = open_corpus(root)
+    cv = conversations(corpus)
+    owner = _owner(cv)
+    other = cv.create_participant("@other", attributed_to=owner)
+    home = cv.open_conversation("Refusals", attributed_to=owner)
+    topic = cv.open_topic(home, "Planning", attributed_to=owner)
+
+    def made(kind, **body):
+        return corpus.create_and_establish(
+            kind=kind, body=body, attributed_to=owner)
+
+    note = made("note", text="measured")
+    rule = made("rule", text="Measure first.")
+    persona = made("persona", name="Carer", behaviour="Care.")
+    successor = made("persona", name="Carer", behaviour="Care twice.")
+    cv.designate_intake_carrier(other, persona, attributed_to=owner)
+    cv.designate_persona(other, persona, by=owner)
+    discipline = made("discipline", name="Checks", text="Check.")
+    cv.place(discipline, where=persona, by=owner, because="carried")
+    candidate = corpus.write(
+        kind="rule", body={"text": "Maybe."}, attributed_to=other)
+    ladder_writes.request(cv, entry=candidate, by=other, because="ready")
+    doomed = made("rule", text="Doomed.")
+    versions.delete(cv, doomed, by=owner, because="gone")
+    print(json.dumps({
+        "owner": owner, "other": other, "home": home, "topic": topic,
+        "note": note, "rule": rule, "persona": persona,
+        "successor": successor, "discipline": discipline,
+        "candidate": candidate, "doomed": doomed}))
+    corpus.close()
+
+
 def run(root, steps_file):
     with open(steps_file, encoding="utf-8") as fh:
         steps = json.load(fh)
@@ -44,4 +80,5 @@ def run(root, steps_file):
 
 if __name__ == "__main__":
     {"seed": lambda: seed(sys.argv[2]),
+     "seed-refusals": lambda: seed_refusals(sys.argv[2]),
      "run": lambda: run(sys.argv[2], sys.argv[3])}[sys.argv[1]]()
