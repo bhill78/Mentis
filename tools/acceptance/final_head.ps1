@@ -18,7 +18,8 @@ param(
     [string]$Release,
     [string]$Evidence,
     [int]$ExpectFrom = 2,
-    [int]$ExpectTo = 0
+    [int]$ExpectTo = 0,
+    [switch]$ContinueAfterWroteNothing
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -213,8 +214,22 @@ function Front {
         # Never tests/parallel_default.py's -n 8: tests/front shares R1's localhost ports and copies
         # brain-copy-master (about 4.5 GB) per test. Row I runs alone; the broad run uses two workers, each
         # on its own ports (tests/front/conftest.py).
-        & $py -B -m pytest tests/front/test_wrote_nothing.py -n 0 -rA --junitxml (Join-Path $Evidence 'front-wrote-nothing.xml') @base
-        if ($LASTEXITCODE) { throw "tests/front/test_wrote_nothing.py exit $LASTEXITCODE" }
+        $rowXml = Join-Path $Evidence 'front-wrote-nothing.xml'
+        $rowFailed = $false
+        if ($ContinueAfterWroteNothing) {
+            if (-not (Test-Path $rowXml)) { throw "-ContinueAfterWroteNothing needs an existing result: $rowXml" }
+            [xml]$priorRow = Get-Content -Raw $rowXml
+            $cases = @($priorRow.SelectNodes('//testcase')).Count
+            $problems = @($priorRow.SelectNodes('//failure|//error')).Count
+            if ($cases -ne 4 -or $problems -eq 0) {
+                throw "-ContinueAfterWroteNothing needs a completed failing 4-case result (found $cases cases, $problems failures/errors): $rowXml"
+            }
+            Write-Host "preserving failed write-nothing row from $rowXml ($problems/4 failures/errors); continuing broad tier"
+            $rowFailed = $true
+        } else {
+            & $py -B -m pytest tests/front/test_wrote_nothing.py -n 0 -rA --junitxml $rowXml @base
+            $rowFailed = [bool]$LASTEXITCODE
+        }
         if (Test-Path $tempBase) { Remove-Item -Recurse -Force $tempBase -ErrorAction SilentlyContinue }
         # test_fixture_brain_copy.py tests the copy tool, not the product (owner, 2026-12-02); each copy a
         # test takes is still checked against the manifest.
@@ -225,7 +240,10 @@ function Front {
         $load = 'tests/front/test_mirror_ownership.py::test_load_a_suspended_front_a_killed_python_and_a_replacement',
                 'tests/front/test_mirror_ownership.py::test_load_evidence_on_a_real_tail_caught_by_a_suspension'
         & $py -B -m pytest tests/front -n 2 --dist loadfile -rA --junitxml (Join-Path $Evidence 'front-broad.xml') --deselect tests/front/test_kill.py --deselect tests/front/test_wrote_nothing.py --deselect tests/front/test_fixture_brain_copy.py --deselect $load[0] --deselect $load[1] -m "not live" @base
-        if ($LASTEXITCODE) { throw "tests/front exit $LASTEXITCODE" }
+        $broadExit = $LASTEXITCODE
+        if ($rowFailed -and $broadExit) { throw "front tier failed: write-nothing row and broad tests (broad exit $broadExit)" }
+        if ($rowFailed) { throw "front tier failed: write-nothing row" }
+        if ($broadExit) { throw "tests/front exit $broadExit" }
     } finally {
         try { [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = $prevPrio } catch {}
         Pop-Location
