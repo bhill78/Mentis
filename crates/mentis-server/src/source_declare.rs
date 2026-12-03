@@ -308,13 +308,15 @@ pub fn git_options(
     ])))
 }
 
+type Options = Map<String, Json>;
+
 /// `registry._options(connector, options)` over the connector's descriptor, for an `options`
 /// object or none: the options to pass on (`None` where nothing is), or its refusal. `Err` where
 /// Python's `repr()` of a name would say what this doesn't.
 pub(crate) fn registry_options<'a>(
     described: &Json,
     given: Option<&'a Map<String, Json>>,
-) -> Result<Result<Option<&'a Map<String, Json>>, String>, &'static str> {
+) -> Result<Result<Option<&'a Options>, String>, &'static str> {
     let label = described.get("label").and_then(Json::as_str).unwrap_or_default();
     let fields: Vec<&Json> = described
         .get("scope_fields")
