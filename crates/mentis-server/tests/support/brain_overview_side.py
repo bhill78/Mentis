@@ -25,7 +25,7 @@ def _put_blob(root: str, data: bytes) -> tuple[str, int]:
 
 def seed_more(root: str, mode: str) -> dict:
     corpus = api.open_corpus(root, access="write")
-    cv = api.open_conversations(corpus)
+    cv = api.conversations(corpus)
     parts = cv.all_participants()
     owner = parts[0]["id"]
 
@@ -152,8 +152,8 @@ def seed_more(root: str, mode: str) -> dict:
 
 def ask(root: str, query: str) -> dict:
     corpus = api.open_corpus(root, access="read")
-    cv = api.open_conversations(corpus)
-    brain = api.open_brain(corpus, cv)
+    cv = api.conversations(corpus)
+    brain = api.brain(corpus)
     st = types.SimpleNamespace(cv=cv, corpus=corpus, brain=brain)
     q = urllib.parse.parse_qs(query)
     try:

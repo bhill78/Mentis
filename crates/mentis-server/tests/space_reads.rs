@@ -216,7 +216,7 @@ async fn fresh_brain_no_python_serves_3d_brain_flow_with_doors() {
             drain_limit: Duration::from_secs(2),
             mars: vec!["mars-not-started".into()],
             lanes: None,
-            public_origin: None,
+            public_origin: Some("https://mentis.example".into()),
         },
         reader,
     )
@@ -228,8 +228,8 @@ async fn fresh_brain_no_python_serves_3d_brain_flow_with_doors() {
     let signed = format!("X-Mentis-Client: 1\r\nAuthorization: Bearer {token}\r\n");
 
     // 1. Unauthenticated / missing client / worker grant refusals.
-    let (status, _) = send(address, "/api/space", "X-Mentis-Client: 1\r\n").await;
-    assert_eq!(status, 401, "owner gate refuses unsigned /api/space");
+    let (status, body) = send(address, "/api/space", "X-Mentis-Client: 1\r\n").await;
+    assert_eq!(status, 401, "owner gate refuses unsigned /api/space: {body}");
     let (status, _) = send(
         address,
         "/api/space",

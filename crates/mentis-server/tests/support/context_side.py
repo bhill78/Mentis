@@ -14,7 +14,7 @@ from mentis.conversation import erasure
 
 def seed_more(root: str) -> dict:
     corpus = api.open_corpus(root, access="write")
-    cv = api.open_conversations(corpus)
+    cv = api.conversations(corpus)
 
     convs = cv.all_conversations()
     parts = cv.all_participants()
@@ -106,8 +106,8 @@ def seed_more(root: str) -> dict:
 
 def query_routes(root: str, queries: list[str]) -> list[dict]:
     corpus = api.open_corpus(root, access="read")
-    cv = api.open_conversations(corpus)
-    brain = api.open_brain(corpus, cv)
+    cv = api.conversations(corpus)
+    brain = api.brain(corpus)
     st = types.SimpleNamespace(cv=cv, corpus=corpus, brain=brain)
     out = []
     for raw_qs in queries:
