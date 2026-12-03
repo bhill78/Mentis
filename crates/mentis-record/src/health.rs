@@ -26,7 +26,7 @@ produces a consistent chain. Compare `head` with a value kept outside this file 
 
 /// The indexes each migration declares and drops (`migrations.declared_indexes`), by the id the
 /// ledger records: only a row with this build's own checksum counts.
-const INDEXES: [(&str, &[&str], &[&str]); 9] = [
+const INDEXES: [(&str, &[&str], &[&str]); LEDGER.len()] = [
     (
         "0001-adopt",
         &[
