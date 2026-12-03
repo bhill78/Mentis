@@ -11,6 +11,7 @@ use mentis_record::RecordReader;
 use crate::front::snapshot::Snapshots;
 
 pub mod brain;
+mod brain_overview;
 mod capacity;
 mod context;
 pub mod evidence;
@@ -151,6 +152,7 @@ pub const ROUTES: &[Route] = &[
     governance::SUMMARY,
     governance::SUMMARY_COMPAT,
     brain::ROUTE,
+    brain_overview::ROUTE,
     context::ROUTE,
     space::SPACE,
     space::SAID,

@@ -94,6 +94,7 @@
     {"id": "ladder-summaries", "method": "POST", "path": "/api/ladder/summaries", "owner": "rust", "python_handler": false},
     {"id": "ladder-summary", "method": "POST", "path": "/api/ladder/summaries/{}", "owner": "rust", "python_handler": false},
     {"id": "brain-identity", "method": "GET", "path": "/api/brain", "owner": "rust"},
+    {"id": "brain-overview", "method": "GET", "path": "/api/brain/overview", "owner": "rust"},
     {"id": "context", "method": "GET", "path": "/api/context", "owner": "rust"},
     {"id": "space-said", "method": "GET", "path": "/api/space/said", "owner": "rust"},
     {"id": "space", "method": "GET", "path": "/api/space", "owner": "rust"},

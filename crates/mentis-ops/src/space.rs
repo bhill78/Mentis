@@ -158,7 +158,7 @@ fn read_i64(row: &dyn mentis_record::Row, col: usize) -> Result<i64, mentis_reco
 pub(crate) fn words(family: &str, body: &Py) -> Result<Option<String>, OpError> {
     let empty_dict = Py::Dict(Vec::new());
     let body = if body.truthy() { body } else { &empty_dict };
-    let Some(fields) = body.as_dict() else {
+    let Py::Dict(fields) = body else {
         return Err(python_says("an entry body that is not an object"));
     };
     let get = |k: &str| fields.iter().rev().find(|(key, _)| key == k).map(|(_, v)| v);
@@ -171,7 +171,7 @@ pub(crate) fn words(family: &str, body: &Py) -> Result<Option<String>, OpError> 
             Some(Py::List(parts)) => {
                 let mut texts = Vec::new();
                 for part in parts {
-                    if let Some(pdict) = part.as_dict() {
+                    if let Py::Dict(pdict) = part {
                         let is_text = pdict
                             .iter()
                             .rev()
