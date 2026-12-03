@@ -73,7 +73,7 @@ def seed_more(root: str) -> dict:
     )["id"]
 
     # 7. A second Conversation that is trashed and permanently erased (erasure attestation).
-    c2 = cv.open_conversation("Ephemeral secret room", about="secret topic", participants=[owner])["id"]
+    c2 = cv.open_conversation("Ephemeral secret room", about="secret topic", attributed_to=owner)
     t_erased = cv.say(c2, owner, "TOP SECRET NEVER RE-MATERIALISE")["id"]
     cv.set_conversation_state(c2, "trashed", by=owner)
     erasure.delete(corpus, c2, by=owner, reason="permanent erasure test")

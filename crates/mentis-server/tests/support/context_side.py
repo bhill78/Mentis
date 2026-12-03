@@ -22,8 +22,8 @@ def seed_more(root: str) -> dict:
     other_part = parts[1]["id"] if len(parts) > 1 else owner
     conv = convs[0]["id"]
     other_conv = convs[1]["id"] if len(convs) > 1 else cv.open_conversation(
-        "Second room", about="second", participants=[owner]
-    )["id"]
+        "Second room", about="second", attributed_to=owner
+    )
 
     # Persona carrying a standing rule + a candidate rule.
     persona = corpus.create_and_establish(
@@ -83,7 +83,7 @@ def seed_more(root: str) -> dict:
     cv.say(conv, owner, "Unresolved post for participant", addressed_to=[other_part])
 
     # Permanently erased Conversation (must not appear in Brain orientation).
-    erased_c = cv.open_conversation("Secret erased room", about="erased", participants=[owner])["id"]
+    erased_c = cv.open_conversation("Secret erased room", about="erased", attributed_to=owner)
     cv.say(erased_c, owner, "ERASED SECRET CONTEXT TEXT")
     cv.set_conversation_state(erased_c, "trashed", by=owner)
     erasure.delete(corpus, erased_c, by=owner, reason="erased for context test")

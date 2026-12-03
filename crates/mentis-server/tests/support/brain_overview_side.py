@@ -30,15 +30,15 @@ def seed_more(root: str, mode: str) -> dict:
     owner = parts[0]["id"]
 
     # 1. Conversations: active, archived, trashed, and permanently erased.
-    c_arch = cv.open_conversation("Archived room", about="old", participants=[owner])["id"]
+    c_arch = cv.open_conversation("Archived room", about="old", attributed_to=owner)
     cv.say(c_arch, owner, "post in archived room")
     cv.set_conversation_state(c_arch, "archived", by=owner)
 
-    c_trash = cv.open_conversation("Trashed room", about="trash", participants=[owner])["id"]
+    c_trash = cv.open_conversation("Trashed room", about="trash", attributed_to=owner)
     cv.say(c_trash, owner, "post in trashed room")
     cv.set_conversation_state(c_trash, "trashed", by=owner)
 
-    c_del = cv.open_conversation("Erased room", about="gone", participants=[owner])["id"]
+    c_del = cv.open_conversation("Erased room", about="gone", attributed_to=owner)
     cv.say(c_del, owner, "NEVER SHOW THIS ERASED POST")
     cv.set_conversation_state(c_del, "trashed", by=owner)
     erasure.delete(corpus, c_del, by=owner, reason="overview erasure test")
