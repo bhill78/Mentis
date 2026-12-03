@@ -132,7 +132,8 @@ def _act(door: Door, prompt: str) -> str:
         timed = (_state() / "timed-post").read_text(encoding="utf-8").strip()
         door.call("work_overview", read="work_overview")
         door.call("work_overview", read="work_overview here", conversation=here)
-        door.call("timer", read="timer", about=timed)
+        # `timer` is not one of the bridge's reads: a run's bridge sends it with a key.
+        door.call("timer", about=timed)
         return "I read what is going on.\n\n" + DONE
     if "UIA-ORGANISE" in prompt and _first("UIA-ORGANISE"):
         here = (_state() / "conversation").read_text(encoding="utf-8").strip()

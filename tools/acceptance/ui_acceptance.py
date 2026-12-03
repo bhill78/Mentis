@@ -818,7 +818,7 @@ def agent_bridge(f: Flow, w: World) -> None:
               for n, (op, args, _) in enumerate(calls, 1)]
     f.step("run a session's calls through mentis-mcp")
     ran = subprocess.run(
-        [str(INSTALL / "app" / "bin" / "mentis-mcp"), "--record", w.binding["brain"]["corpus_id"],
+        [str(INSTALL / "app" / "bin" / "mentis-mcp"), "--record", os.path.realpath(BRAIN),
          "--via", BASE, "--session", "claude", "--outbox", str(outbox)],
         input="".join(json.dumps(line) + "\n" for line in lines), capture_output=True,
         text=True, timeout=120, env={"HOME": str(RUN / "home"), "PATH": str(RUN / "empty")},
@@ -894,11 +894,8 @@ def interrupted_restore(f: Flow, w: World) -> None:
     f.page.wait_for_timeout(1000)
     f.page.goto("about:blank")
     f.step("take a portable backup")
-    mentis(w, f, "backup", "create", "--config", config, "--dest", str(RUN / "backups"), "--portable")
-    made = [p for p in (RUN / "backups").iterdir() if p.is_dir()]
-    if len(made) > 1:
-        raise Goal(f"one backup was asked for, {len(made)} folders appeared")
-    backup = str(made[0] if made else RUN / "backups")
+    backup = str(RUN / "backup")
+    mentis(w, f, "backup", "create", "--config", config, "--dest", backup, "--portable")
     mentis(w, f, "backup", "verify", "--backup", backup, "--config", config)
     f.step("interrupt the restore")
     stop_server()
