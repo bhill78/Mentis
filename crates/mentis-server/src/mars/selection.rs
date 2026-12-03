@@ -511,6 +511,9 @@ fn select_with(
     // Whether anything offered may take the work at all: the named runtime where one is named,
     // lacking nothing the work requires.
     let mut blocked = BTreeSet::new();
+    // A name no runtime can declare may still be one a node declares (`--capability`): then it
+    // blocks only the places of nodes that do not declare it.
+    let node_declared: BTreeSet<String> = offers.iter().flat_map(node_capabilities).collect();
     for (index, place) in places.iter().enumerate() {
         for (name, verdict, _) in
             chooser::eligibility(&place.backend, &place.runtime, &request.requires)
@@ -518,6 +521,7 @@ fn select_with(
             if chooser::blocks(&name, verdict) {
                 if !chooser::KNOWN_CAPABILITIES.contains(&name.as_str())
                     && !lacks(&place.backend, &name)
+                    && !node_declared.contains(&name)
                 {
                     return Err(format!(
                         "{name:?} is not a capability any runtime can declare"
