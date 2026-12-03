@@ -1341,6 +1341,9 @@ PEER_HEADER = "X-Mentis-Peer"
 #: `_adopt_session_privately`), and with `/drop` gives one back.
 SESSION_ADOPT_PATH = "/private/grants/session"
 BOOT_SECRET_HEADER = "X-Mentis-Boot-Secret"
+#: The launcher's status-only `GET /api/server`. It says only that this process can answer; the
+#: ordinary identity response remains an observed, per-request diagnostic.
+READINESS_HEADER = "X-Mentis-Readiness"
 BOOT_SECRET_ENV = "MENTIS_BOOT_SECRET"
 
 
@@ -8000,6 +8003,9 @@ class _Handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         if self._refused_private(parsed.path, "GET"):
             return
+        if (parsed.path == "/api/server"
+                and self.headers.get(READINESS_HEADER) == "1"):
+            return self._send(200, {"ready": True})
         # AN EXPOSED SERVER'S READS ARE THE OWNER'S, before any route reads.
         if self._owner_read_refused(parsed.path):
             return

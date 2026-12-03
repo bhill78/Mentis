@@ -61,7 +61,10 @@ class Legacy:
         def up():
             assert self.process.poll() is None, self.log.read_text(errors="replace")
             try:
-                return http(self.port, "GET", "/api/server", timeout=2.0)[0] == 200
+                # This is the legacy Python's own port. Pulse proves it is answering without
+                # repeatedly computing checkout identity while the Windows test machine is busy.
+                return http(self.port, "GET", "/api/pulse",
+                            headers={"X-Mentis-Client": "1"}, timeout=2.0)[0] == 200
             except OSError:
                 return False
         wait_until(up, message="L never answered")

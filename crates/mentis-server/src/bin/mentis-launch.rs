@@ -23,8 +23,8 @@ use std::process::{Child, Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
 use mentis_server::launch::{
-    CODE_ENV, DRAIN_LIMIT, EXIT_REFUSED, LaunchState, SECRET_BYTES, SECRET_ENV, SECRET_HEADER,
-    STATE_FORMAT, STOP_PATH, Started, StartedWith, default_private_port,
+    CODE_ENV, DRAIN_LIMIT, EXIT_REFUSED, LaunchState, READINESS_HEADER, SECRET_BYTES, SECRET_ENV,
+    SECRET_HEADER, STATE_FORMAT, STOP_PATH, Started, StartedWith, default_private_port,
 };
 use mentis_server::logs::{MOST_LOG_BYTES, OLD_LOGS_KEPT, Rotating, pipe, pipe_echo};
 use serde::{Deserialize, Serialize};
@@ -697,7 +697,8 @@ fn ask_status(
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "no HTTP status"))
 }
 
-/// Waits for `GET /api/server` to say 200 at this address. A process that exits has refused.
+/// Waits for the status-only form of `GET /api/server` to say 200 at this address. A process that
+/// exits has refused. The ordinary identity answer is deliberately not computed by readiness.
 fn wait_for_answer(
     starting: &mut Starting,
     host: &str,
@@ -726,7 +727,14 @@ fn wait_for_answer(
                 starting.who
             ));
         }
-        let last = match ask_status(host, port, "GET", "/api/server", &[], ASK_TIMEOUT) {
+        let last = match ask_status(
+            host,
+            port,
+            "GET",
+            "/api/server",
+            &[(READINESS_HEADER, "1")],
+            ASK_TIMEOUT,
+        ) {
             Ok(200) => return Ok(()),
             Ok(status) => format!("answered {status}"),
             Err(e) => e.to_string(),
