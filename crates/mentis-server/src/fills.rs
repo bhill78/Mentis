@@ -1377,8 +1377,11 @@ pub(crate) fn owner_timer_state(
     zone: &Zone,
     path: &str,
 ) -> R<Py> {
-    let root = take!(fill::post_root(&mut scope(rec), root));
-    got(timers::timer_state(
+    let root = match got(fill::post_root(&mut scope(rec), root))? {
+        Ok(root) => root,
+        Err(_) => return fwd("an owner timer post the shared reader refused after its mark"),
+    };
+    match got(timers::timer_state(
         &mut scope(rec),
         checker(world, path),
         &Asked {
@@ -1389,11 +1392,10 @@ pub(crate) fn owner_timer_state(
         },
         world.now,
         zone,
-    ))
-    .and_then(|state| match state {
+    ))? {
         Ok(state) => Ok(state),
         Err(_) => fwd("an owner timer state the shared reader refused after its mark"),
-    })
+    }
 }
 
 // -- a proposal (P2b's interpretation) -------------------------------------------------------------

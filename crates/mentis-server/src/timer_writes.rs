@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use mentis_ops::timers::Zone;
 use mentis_ops::window::Window;
 use mentis_record::pyjson::{self, Py, dict};
+use mentis_record::write::opkeys;
 use mentis_record::write::{Txn, WriteError, Writer};
 use serde_json::Value as Json;
 
@@ -59,6 +60,42 @@ fn ids(body: &Json) -> Result<Vec<String>, Decision> {
             .collect()),
         _ => Err(bad("replaces is a mark id or a list of them")),
     }
+}
+
+fn record_keyed_outcome(
+    rec: &mut Rec<'_, '_>,
+    world: &mut World<'_>,
+    actor: &str,
+    op: &str,
+    request: &Py,
+    result: &Py,
+) -> R<String> {
+    let about = match result {
+        Py::Dict(items) => items
+            .iter()
+            .filter(|(_, value)| value.as_str().is_some_and(|id| id.starts_with("ent-")))
+            .map(|(_, value)| value.clone())
+            .take(8)
+            .collect(),
+        _ => Vec::new(),
+    };
+    crate::turns::act(
+        rec,
+        world,
+        actor,
+        "operation-keyed",
+        None,
+        None,
+        None,
+        Py::None,
+        None,
+        about,
+        dict([
+            ("op", Py::str(op)),
+            ("digest", Py::str(opkeys::digest(request))),
+            ("result", result.clone()),
+        ]),
+    )
 }
 
 fn decide(
@@ -146,7 +183,7 @@ fn decide(
             &by,
             &part,
             &zone,
-            world.window.bundle_text(),
+            &world.window.bundle_text(),
         )?;
         result.set("you", Py::str(&by));
         result.set("state", state);
@@ -173,7 +210,7 @@ fn decide(
         .and_then(Json::as_str)
         .filter(|op| !op.trim().is_empty())
     {
-        fluid_commands::record_keyed_outcome(rec, world, &by, op, &request, &base, None)?;
+        record_keyed_outcome(rec, world, &by, op, &request, &base)?;
     }
     let state = crate::fills::owner_timer_state(
         rec, world, post, block, &by, &part, &zone, &path,
@@ -206,13 +243,16 @@ pub fn run(
     let said = rolled_back.clone();
     let ran = writer.run(move |tx: &mut Txn<'_>| {
         let mut rec = Rec::new(tx, &root);
+        let token = || None;
         let mut world = World {
             now,
             new_id: &mut *new_id,
             window: &window,
             bundle: &bundle,
             report_at: None,
+            token: &token,
             offers: None,
+            exact: None,
         };
         match decide(&mut rec, &mut world, &post, &block, &body) {
             Ok((done, true)) => Ok(done),
