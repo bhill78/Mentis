@@ -106,7 +106,7 @@ def seed(root):
     gone = cv.open_conversation("GONE-w2", attributed_to=me)
     g1 = cv.say(gone, me, text("GONEPOST-z1 a post"))
     kept = corpus.create_and_establish(
-        kind="lesson", body={"title": "kept from gone"}, attributed_to=me)
+        kind="lesson", body={"text": "kept from gone"}, attributed_to=me)
     corpus.write(body={"cite": None}, attributed_to=me,
                  link={"from": kept, "to": g1, "relation": "extracted-from"})
     cv.change_conversation_state(gone, "trash", by=me)
