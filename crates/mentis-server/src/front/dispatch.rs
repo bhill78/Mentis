@@ -278,6 +278,8 @@ pub(super) async fn answer_control(
         .to_owned();
     let control = shared.native_control.clone();
     let root = shared.mirror.brain().to_path_buf();
+    let (changed_writer, changed_root) = (writer.clone(), root.clone());
+    let resume_writer = writer.clone();
     let result = tokio::task::spawn_blocking(move || {
         if kind == "work" {
             crate::mars::stop::NativeOwnerStop {
@@ -291,7 +293,15 @@ pub(super) async fn answer_control(
             }
             .commit()
             .map(|stopped| {
-                json!({
+                // What waited on the stopped work is asked once whether it resumes: no run of
+                // it may end to ask (`resumption::after_change`).
+                let resumed = release_changed(
+                    &changed_writer,
+                    &changed_root,
+                    std::slice::from_ref(&stopped.request),
+                    crate::resumption::Change::OwnerStopped,
+                );
+                (json!({
                     "ok": true,
                     "request": stopped.request,
                     "parked": stopped.parked,
@@ -301,7 +311,7 @@ pub(super) async fn answer_control(
                     })).collect::<Vec<_>>(),
                     "evidence_error": stopped.evidence_error,
                     "note": "stopped: nothing under this request starts, resumes or is delegated until the owner records a new request continuing it."
-                })
+                }), resumed)
             })
         } else {
             crate::mars::stop::NativeRunStop {
@@ -322,13 +332,21 @@ pub(super) async fn answer_control(
                     "asked_act": stopped.asked_act,
                     "evidence_error": stopped.evidence_error,
                     "note": "the session is asked to stop; the work it was doing is not marked done"
-                })
+                }), Vec::new())
             })
         }
     })
     .await;
     match result {
-        Ok(Ok(value)) => answers::send_json(200, &value.to_string(), false, true),
+        Ok(Ok((value, resumed))) => {
+            dispatch_resumed(
+                &resume_writer,
+                &ReleaseLaunch::from_shared(shared),
+                resumed,
+                "owner stopped what it waited on",
+            );
+            answers::send_json(200, &value.to_string(), false, true)
+        }
         Ok(Err(error)) => refuse(400, &error),
         Err(error) => {
             say(&format!("native stop task panicked: {error}"));
@@ -766,35 +784,114 @@ pub(super) fn recover_startup(shared: &std::sync::Arc<Shared>) {
             "native startup delegation recovery failed: {error}"
         )),
     }
+    let launch = ReleaseLaunch::from_shared(shared);
     match crate::mars::completion::reconcile_pending(&writer) {
-        Ok(result) if !result.met.is_empty() || !result.updated.is_empty() => say(&format!(
-            "native startup completion reconciliation: {} met, {} updated",
-            result.met.len(),
-            result.updated.len()
-        )),
-        Ok(_) => {}
+        Ok(result) => {
+            if !result.met.is_empty() || !result.updated.is_empty() {
+                say(&format!(
+                    "native startup completion reconciliation: {} met, {} updated",
+                    result.met.len(),
+                    result.updated.len()
+                ));
+            }
+            let resumed = release_changed(
+                &writer,
+                &launch.root,
+                &result.met_requests,
+                crate::resumption::Change::ClaimReconciled,
+            );
+            dispatch_resumed(&writer, &launch, resumed, "claim reconciled");
+        }
         Err(error) => say(&error),
     }
     let completion_writer = writer.clone();
+    let runtime = tokio::runtime::Handle::current();
     std::thread::spawn(move || {
+        // Work a reconciled claim resumes is dispatched on the server's runtime.
+        let _entered = runtime.enter();
         let mut position = completion_writer.commit_position();
         loop {
             let _ = completion_writer
                 .wait_for_commit_after(position, std::time::Duration::from_secs(30));
             match crate::mars::completion::reconcile_pending(&completion_writer) {
-                Ok(result) if !result.met.is_empty() || !result.updated.is_empty() => {
-                    say(&format!(
-                        "native completion reconciliation: {} met, {} updated",
-                        result.met.len(),
-                        result.updated.len()
-                    ))
+                Ok(result) => {
+                    if !result.met.is_empty() || !result.updated.is_empty() {
+                        say(&format!(
+                            "native completion reconciliation: {} met, {} updated",
+                            result.met.len(),
+                            result.updated.len()
+                        ));
+                    }
+                    let resumed = release_changed(
+                        &completion_writer,
+                        &launch.root,
+                        &result.met_requests,
+                        crate::resumption::Change::ClaimReconciled,
+                    );
+                    dispatch_resumed(&completion_writer, &launch, resumed, "claim reconciled");
                 }
-                Ok(_) => {}
                 Err(error) => say(&error),
             }
             position = completion_writer.commit_position();
         }
     });
+}
+
+/// A DEPENDENCY CHANGED WITHOUT A RUN ENDING (a claim reconciled to met, the owner's stop): what
+/// waited on each changed request is asked, once, whether it resumes (`resumption::after_change`).
+/// Called by the writer of that change, never on a timer; blocking.
+fn release_changed(
+    writer: &mentis_record::write::Writer,
+    root: &std::path::Path,
+    changed: &[String],
+    change: crate::resumption::Change,
+) -> Vec<(String, String)> {
+    let mut resumed = Vec::new();
+    for request in changed {
+        match crate::resumption::after_change(writer, root, request, change, &mut epoch, &mut |p| {
+            fresh(p)
+        }) {
+            Ok(after) => {
+                for (work, why) in &after.unread {
+                    say(&format!(
+                        "native resumption of {work} after {request} changed was not read: {why}"
+                    ));
+                }
+                if let Some((work, act, why)) = &after.raised {
+                    say(&format!(
+                        "the resumption {act} of {work} after {request} changed is not \
+                         dispatched: its words may not be carried ({why})"
+                    ));
+                }
+                resumed.extend(after.resumed);
+            }
+            Err(error) => say(&format!(
+                "native resumption after {request} changed failed: {error}"
+            )),
+        }
+    }
+    resumed
+}
+
+/// Dispatch each resumed work again, to whoever carries it now, with its `work-resumed` act.
+fn dispatch_resumed(
+    writer: &mentis_record::write::Writer,
+    launch: &ReleaseLaunch,
+    resumed: Vec<(String, String)>,
+    why: &str,
+) {
+    for (work, act) in resumed {
+        let logged = format!("resume {work} ({act}, {why})");
+        spawn(
+            writer.clone(),
+            work,
+            launch.clone(),
+            Vec::new(),
+            Some(act),
+            CallerSaid::default(),
+            logged,
+        );
+    }
 }
 
 fn spawn_from_shared(
@@ -1040,10 +1137,17 @@ async fn resume_waiting(
     expectation: String,
 ) {
     let (asked_writer, root, ended) = (writer.clone(), launch.root.clone(), expectation.clone());
+    let launch_for_changed = launch.clone();
+    let runtime = tokio::runtime::Handle::current();
     let asked = tokio::task::spawn_blocking(move || {
-        if let Err(error) = crate::mars::completion::reconcile_pending(&asked_writer) {
-            say(&error);
-        }
+        let _entered = runtime.enter();
+        let reconciled = match crate::mars::completion::reconcile_pending(&asked_writer) {
+            Ok(result) => result.met_requests,
+            Err(error) => {
+                say(&error);
+                Vec::new()
+            }
+        };
         match crate::mars::completion::reconcile_held_by(&asked_writer, &ended) {
             Ok(unread) => {
                 for one in unread {
@@ -1054,10 +1158,23 @@ async fn resume_waiting(
             }
             Err(error) => say(&error),
         }
-        let resumed =
+        let mut resumed =
             crate::resumption::after_run(&asked_writer, &root, &ended, &mut epoch, &mut |prefix| {
                 fresh(prefix)
             });
+        // Claims of OTHER work this reconciliation met: what waits on them is asked too.
+        let others: Vec<String> = reconciled.into_iter().filter(|r| *r != ended).collect();
+        let changed = release_changed(
+            &asked_writer,
+            &root,
+            &others,
+            crate::resumption::Change::ClaimReconciled,
+        );
+        if let Ok(after) = &mut resumed {
+            after.resumed.extend(changed);
+        } else {
+            dispatch_resumed(&asked_writer, &launch_for_changed, changed, "claim reconciled");
+        }
         // A RUN ENDING IS ALSO WHEN A TRUNK CAN BECOME FINISHED: the owner is then asked,
         // once, about what was found along the way. Asked after what resumes is claimed.
         if let Err(error) =

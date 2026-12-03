@@ -2602,6 +2602,85 @@ pub fn after_run(
     now: &mut dyn FnMut() -> f64,
     new_id: &mut dyn FnMut(&str) -> String,
 ) -> Result<AfterRun, String> {
+    after_with(writer, root, expectation, &RUN_ENDED, now, new_id)
+}
+
+/// What a resumption's `event` calls each kind of candidate.
+struct Kinds {
+    /// The work the changed request was raised under.
+    over: &'static str,
+    /// The changed request itself.
+    own: &'static str,
+    /// Work that declared it waits on the changed request.
+    awaited: &'static str,
+    /// What changed, said in the event beside the request (`None` for a run's end, as Python says
+    /// it).
+    change: Option<&'static str>,
+}
+
+const RUN_ENDED: Kinds = Kinds {
+    over: "child-ended",
+    own: "own-run-ended",
+    awaited: "awaited-run-ended",
+    change: None,
+};
+
+/// Why a request's standing changed outside a run's end (see [`after_change`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// A claim of met held pending was reconciled to met (`completion::reconcile_pending`): a
+    /// review verdict or an owner's answer released it after its run had ended.
+    ClaimReconciled,
+    /// The owner stopped it (`NativeOwnerStop`): nothing under it starts or resumes again.
+    OwnerStopped,
+}
+
+impl Change {
+    fn kinds(self) -> &'static Kinds {
+        const RECONCILED: Kinds = Kinds {
+            over: "child-changed",
+            own: "own-changed",
+            awaited: "awaited-changed",
+            change: Some("claim-reconciled"),
+        };
+        const STOPPED: Kinds = Kinds {
+            over: "child-changed",
+            own: "own-changed",
+            awaited: "awaited-changed",
+            change: Some("owner-stopped"),
+        };
+        match self {
+            Change::ClaimReconciled => &RECONCILED,
+            Change::OwnerStopped => &STOPPED,
+        }
+    }
+}
+
+/// THE DEPENDENCY CHANGED WITHOUT A RUN ENDING: resume whatever was waiting on `expectation`, as a
+/// run's end does ([`after_run`]), when its standing changed by an act outside any run -- a claim
+/// of met reconciled later, or the owner's stop. Called once per such act by the writer of that
+/// act, never on a timer: the same candidates as a run's end, each judged by the one claim
+/// ([`claim`]), so work that still waits on something else, or has nothing new, stays suspended
+/// and nothing is written for it. Native only: Python's dispatcher has no such act to answer.
+pub fn after_change(
+    writer: &Writer,
+    root: &std::path::Path,
+    expectation: &str,
+    change: Change,
+    now: &mut dyn FnMut() -> f64,
+    new_id: &mut dyn FnMut(&str) -> String,
+) -> Result<AfterRun, String> {
+    after_with(writer, root, expectation, change.kinds(), now, new_id)
+}
+
+fn after_with(
+    writer: &Writer,
+    root: &std::path::Path,
+    expectation: &str,
+    kinds: &'static Kinds,
+    now: &mut dyn FnMut() -> f64,
+    new_id: &mut dyn FnMut(&str) -> String,
+) -> Result<AfterRun, String> {
     let mut out = AfterRun::default();
     if expectation.is_empty() {
         return Ok(out);
@@ -2630,17 +2709,13 @@ pub fn after_run(
     let mut candidates: std::collections::VecDeque<(String, &'static str, String)> =
         std::collections::VecDeque::new();
     if let Some(over) = over.filter(|o| !o.is_empty()) {
-        candidates.push_back((over, "child-ended", expectation.to_owned()));
+        candidates.push_back((over, kinds.over, expectation.to_owned()));
     }
-    candidates.push_back((
-        expectation.to_owned(),
-        "own-run-ended",
-        expectation.to_owned(),
-    ));
+    candidates.push_back((expectation.to_owned(), kinds.own, expectation.to_owned()));
     match waiters {
         Ok(waiters) => {
             for w in waiters {
-                candidates.push_back((w, "awaited-run-ended", expectation.to_owned()));
+                candidates.push_back((w, kinds.awaited, expectation.to_owned()));
             }
         }
         Err(why) => {
@@ -2671,10 +2746,13 @@ pub fn after_run(
         let asked_of = writer
             .run(move |tx| {
                 let mut rec = Rec::new(tx, &root);
-                let event = pyjson::dict([
+                let mut event = pyjson::dict([
                     ("kind", Py::str(kind)),
                     ("expectation", Py::str(&ended_work)),
                 ]);
+                if let Some(change) = kinds.change {
+                    event.set("change", Py::str(change));
+                }
                 let mut minted = Some(id);
                 let mut take = |_: &str| minted.take().expect("one act per claim");
                 match claim(&mut rec, &work, event, at, &mut take) {
@@ -2688,7 +2766,7 @@ pub fn after_run(
                     Ok(None) => {
                         // It did not resume: has it stopped by this run ending?
                         let mut r = Reading::new(&mut rec);
-                        match next_candidates(&mut r, &work) {
+                        match next_candidates(&mut r, &work, kinds) {
                             Ok(next) => Ok(Asked::Not(next)),
                             Err(Stop::Forward(why)) => Ok(Asked::Unread(why.to_owned())),
                             Err(Stop::Write(error)) => Err(error),
@@ -2739,19 +2817,20 @@ enum Asked {
 fn next_candidates(
     r: &mut Reading<'_, '_, '_>,
     parent: &str,
+    kinds: &'static Kinds,
 ) -> R<Vec<(String, &'static str, String)>> {
     let mut next = Vec::new();
     if r.rec.expectation(Some(parent))?.is_none() || !r.stopped(parent)?.0 {
         return Ok(next);
     }
     for w in r.awaited_by(parent)? {
-        next.push((w, "awaited-run-ended", parent.to_owned()));
+        next.push((w, kinds.awaited, parent.to_owned()));
     }
     let over = r.rec.act(Some(parent))?.and_then(|a| a.caused_by);
     if let Some(over) = over.filter(|o| !o.is_empty())
         && r.continuations_of(&over)?.iter().any(|c| c == parent)
     {
-        next.push((over, "child-ended", parent.to_owned()));
+        next.push((over, kinds.over, parent.to_owned()));
     }
     Ok(next)
 }
