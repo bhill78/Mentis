@@ -20,6 +20,7 @@ pub mod git_read;
 pub mod handlers;
 mod inspect;
 mod inputs;
+pub mod operation_void;
 mod ladder_writes;
 pub mod message_context;
 pub mod objectref;
@@ -46,12 +47,14 @@ pub mod run_consent;
 pub mod session_grant;
 pub mod session_work;
 pub mod governance_writes;
+pub mod persona_writes;
 pub mod suitability_writes;
 pub mod summary_writes;
 mod summon_participant;
 mod follow_ups;
 mod delegate;
 pub mod detached;
+pub mod entry_governance_writes;
 pub mod thread_placement;
 mod regarding;
 pub mod requirements;
@@ -101,10 +104,25 @@ pub const HANDLERS: &[&str] = &[
     "conversation-turns-compat",
     "conversation-participants",
     "conversation-participants-compat",
+    "conversation-instructions",
+    "conversation-instructions-compat",
+    "participant-rename",
+    "participant-rename-compat",
+    "participant-runtime-default",
+    "participant-runtime-default-compat",
+    "participant-designated-persona",
+    "participant-designated-persona-compat",
+    "personas-create",
+    "personas-create-compat",
     "fluid-post-command",
     "fluid-post-command-compat",
     "fluid-reaction-withdraw",
     "fluid-reaction-withdraw-compat",
+    "operation-void",
+    "api-anchors-create",
+    "api-anchors-create-compat",
+    "fluid-work-workflow",
+    "fluid-work-workflow-compat",
     "artifact-stage",
     "artifact-stage-compat",
     "static",
@@ -209,6 +227,8 @@ pub const HANDLERS: &[&str] = &[
     "governance-since",
     "governance-arrive",
     "governance-arrive-compat",
+    "entry-governance",
+    "entry-governance-compat",
     "ladder-summaries",
     "ladder-summaries-compat",
     "ladder-summary",

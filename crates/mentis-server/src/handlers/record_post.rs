@@ -47,6 +47,78 @@ pub const CONVERSATION_PARTICIPANTS_COMPAT: Route = Route {
     answer,
 };
 
+/// Placing a Conversation instruction, `POST /api/conversations/{}/instructions` (`front::persona`).
+pub const CONVERSATION_INSTRUCTIONS: Route = Route {
+    name: "conversation-instructions",
+    door: Door::Api,
+    answer,
+};
+
+/// The same where a request Rust does not own forwards to the compatibility backend.
+pub const CONVERSATION_INSTRUCTIONS_COMPAT: Route = Route {
+    name: "conversation-instructions-compat",
+    door: Door::Api,
+    answer,
+};
+
+/// Renaming a Participant, `POST /api/participants/{}/rename` (`front::persona`).
+pub const PARTICIPANT_RENAME: Route = Route {
+    name: "participant-rename",
+    door: Door::Api,
+    answer,
+};
+
+/// The same where a request Rust does not own forwards to the compatibility backend.
+pub const PARTICIPANT_RENAME_COMPAT: Route = Route {
+    name: "participant-rename-compat",
+    door: Door::Api,
+    answer,
+};
+
+/// Declaring a Participant's default runtime, `POST /api/participants/{}/runtime-default`
+/// (`front::persona`).
+pub const PARTICIPANT_RUNTIME_DEFAULT: Route = Route {
+    name: "participant-runtime-default",
+    door: Door::Api,
+    answer,
+};
+
+/// The same where a request Rust does not own forwards to the compatibility backend.
+pub const PARTICIPANT_RUNTIME_DEFAULT_COMPAT: Route = Route {
+    name: "participant-runtime-default-compat",
+    door: Door::Api,
+    answer,
+};
+
+/// Designating a Participant's Persona, `POST /api/participants/{}/designated-persona`
+/// (`front::persona`).
+pub const PARTICIPANT_DESIGNATED_PERSONA: Route = Route {
+    name: "participant-designated-persona",
+    door: Door::Api,
+    answer,
+};
+
+/// The same where a request Rust does not own forwards to the compatibility backend.
+pub const PARTICIPANT_DESIGNATED_PERSONA_COMPAT: Route = Route {
+    name: "participant-designated-persona-compat",
+    door: Door::Api,
+    answer,
+};
+
+/// Defining or proposing a Persona, `POST /api/personas` (`front::persona`).
+pub const PERSONAS_CREATE: Route = Route {
+    name: "personas-create",
+    door: Door::Api,
+    answer,
+};
+
+/// The same where a request Rust does not own forwards to the compatibility backend.
+pub const PERSONAS_CREATE_COMPAT: Route = Route {
+    name: "personas-create-compat",
+    door: Door::Api,
+    answer,
+};
+
 /// Staging a browser's bytes (`POST /api/artifacts`, `front::stage`) in the Python-free core.
 pub const ARTIFACT_STAGE: Route = Route {
     name: "artifact-stage",
@@ -85,6 +157,41 @@ pub const FLUID_REACTION_WITHDRAW: Route = Route {
 /// Fluid's reaction withdrawal where unowned shapes forward to Python.
 pub const FLUID_REACTION_WITHDRAW_COMPAT: Route = Route {
     name: "fluid-reaction-withdraw-compat",
+    door: Door::FluidPost,
+    answer,
+};
+
+/// The owner's decision-submission safety valve (`POST /api/operations/void`).
+pub const OPERATION_VOID: Route = Route {
+    name: "operation-void",
+    door: Door::Api,
+    answer,
+};
+
+/// Creating or finding an anchor (`POST /api/anchors`) in the Python-free core.
+pub const API_ANCHORS_CREATE: Route = Route {
+    name: "api-anchors-create",
+    door: Door::Api,
+    answer,
+};
+
+/// Creating or finding an anchor where unowned shapes forward to Python.
+pub const API_ANCHORS_CREATE_COMPAT: Route = Route {
+    name: "api-anchors-create-compat",
+    door: Door::Api,
+    answer,
+};
+
+/// Owner changing a Work's Workflow (`POST /fluid/api/work/{}/workflow`) in the Python-free core.
+pub const FLUID_WORK_WORKFLOW: Route = Route {
+    name: "fluid-work-workflow",
+    door: Door::FluidPost,
+    answer,
+};
+
+/// Owner changing a Work's Workflow where unowned shapes forward to Python.
+pub const FLUID_WORK_WORKFLOW_COMPAT: Route = Route {
+    name: "fluid-work-workflow-compat",
     door: Door::FluidPost,
     answer,
 };
