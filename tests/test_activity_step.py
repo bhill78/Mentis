@@ -116,7 +116,8 @@ def test_a_child_with_an_activity_is_given_its_step(world, flow):
     assert all(s.pop("level_why") for s in step)
     assert step == [{"source_kind": "workflow", "source_id": flow["entry"],
                      "scope": "invocation:named", "supplied_as": "governance",
-                     "tier": "governing", "activity": label}]
+                     "tier": "governing", "activity": label,
+                     "for_expectation": exp}]
 
 
 def test_the_whole_workflow_does_not_reach_the_child(world, flow):

@@ -312,9 +312,14 @@ def test_absent_and_empty_transport_preserve_existing_ask_authority(world, obser
         assert observed[-1]["asked_with"]["follow_up"] == "ask"
 
 
-def test_resume_and_delegation_use_recorded_values_without_defaults(world, crew, tmp_path):
+def test_resume_and_delegation_use_recorded_values_without_defaults(
+        world, crew, tmp_path, monkeypatch):
     from tests.test_work_continuation import _op, _run, _run_child, _pending
     from tests.test_delegate_coordinate import _present
+    from mentis.web import dispatch as D
+    monkeypatch.setattr(
+        D, "dispatch_oracle_soon",
+        lambda st, **kw: world["sent"].append(kw))
     cv = world["cv"]
     cid = a_conversation(world)
     reviewer = _present(world, cid, "@Reviewer")

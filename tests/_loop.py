@@ -37,7 +37,25 @@ def world(tmp_path, monkeypatch):
         sent.append(kw)
 
     import mentis.web as web
+    from mentis.web import dispatch as D
     monkeypatch.setattr(web, "dispatch_soon", capture)
+    # Since Python production dispatch was retired (a12abafb), a resumption no
+    # longer goes through `web.dispatch_soon`: outside the oracle it calls the
+    # dispatcher module's own `dispatch_soon` (which refuses without the native
+    # launch), and inside the oracle `dispatch` it calls its `resume_start`,
+    # by default `dispatch_oracle_soon`, which really runs it. This fixture
+    # captures dispatches rather than running them, so it captures both doors
+    # as it captured the one door before; a caller that names its own resume
+    # start (the `runs` fixture) keeps it.
+    monkeypatch.setattr(D, "dispatch_soon", capture)
+    oracle_dispatch = D.dispatch
+
+    def dispatch(st, **kw):
+        kw.setdefault("_oracle_resume_start",
+                      lambda st, **k: web.dispatch_soon(st, **k))
+        return oracle_dispatch(st, **kw)
+
+    monkeypatch.setattr(D, "dispatch", dispatch)
 
     handler = type("H", (_Handler,), {"state": state})
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)

@@ -28,7 +28,15 @@ mars=${MARS_BUILD:-$HOME/src/m7offline2-mars}
 revision=${MARS_REVISION:-efa1197938105f544e4fd6cfba5d4eb3c57c6018}
 local_inputs=${LOCAL_INPUTS-$HOME/src/m7offline2-local}
 model=${LOCAL_MODEL:-qwen2.5:0.5b}
-heavy() { if [ -x "$HOME/bin/heavy" ]; then "$HOME/bin/heavy" "$@"; else "$@"; fi; }
+heavy() {
+    if [ "${MENTIS_HEAVY_HELD:-}" = 1 ]; then
+        "$@"
+    elif [ -x "$HOME/bin/heavy" ]; then
+        "$HOME/bin/heavy" "$@"
+    else
+        "$@"
+    fi
+}
 
 cd "$repo"
 [ -z "$(git status --porcelain --untracked-files=no)" ] || {
