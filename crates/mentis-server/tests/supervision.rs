@@ -276,7 +276,20 @@ fn a_lost_continuation_is_seen_by_the_pass() {
     use mentis_server::dependency;
     let (base, ids) = seeded("lostcont");
     let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
-    let work = ids["ran_c"].as_str().unwrap().to_owned();
+    // A piece handed back late in the seed, so it is among the newest READ_MOST requests a pass
+    // reads (the seed records more than that).
+    let work = ids["held_c"].as_str().unwrap().to_owned();
+    let newest: Vec<String> = writer
+        .run(|tx| {
+            let mut got = Vec::new();
+            tx.query(supervision::RECENT, &[], &mut |row| {
+                got.push(row.value(0)?.text().unwrap_or("").to_owned());
+                Ok(Flow::Continue)
+            })?;
+            Ok(got)
+        })
+        .unwrap();
+    assert!(newest.contains(&work), "the probe's work is within what a pass reads");
     let at = 1_700_000_000.0 + 10_000.0;
     assert!(dependency::owner_coordinate(&writer, &base, work.clone(),
         &serde_json::json!({"action": "bound", "runs_most": 5, "pause_s": 60,
