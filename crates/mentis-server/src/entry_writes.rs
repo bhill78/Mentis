@@ -242,8 +242,9 @@ fn basis_refs(
         }
     }
     if declared.get("requires_basis") == Some(&Py::Bool(true)) && refs.is_empty() {
+        let shown = crate::artifacts::py_repr(&Py::str(kind))?;
         return Ok(Err(format!(
-            "{kind:?} declares requires_basis: recording one needs at least one basis reference -- what it was concluded or drawn from (an outcome, a Turn, an entry or an artifact cite) -- given as `basis`, a list of held references"
+            "{shown} declares requires_basis: recording one needs at least one basis reference -- what it was concluded or drawn from (an outcome, a Turn, an entry or an artifact cite) -- given as `basis`, a list of held references"
         )));
     }
     Ok(Ok(refs))
