@@ -1,8 +1,7 @@
-/* WORKFLOWS IN THE `/` PALETTE: what is offered, how it is filtered, and what
- * picking one does to the draft. Pure, so it is testable without a DOM; the
- * read itself is `useWorkflows.ts`.
+/* WORKFLOW DRAFT HELPERS. The main `/` palette now contains one Workflows
+ * category; the dedicated surface owns the catalogue and selection.
  *
- * Picking attaches the Workflow the way the "Use…" selector does: its id goes
+ * Picking attaches the Workflow through the existing governed seam: its id goes
  * into `draft.use.governed`, its name into `draft.use.said` for the chip, and
  * `bodyOf` sends it as `governed` wherever it sends it today. Nothing new is
  * sent and nothing is placed. */
@@ -12,7 +11,13 @@ import type { Trigger } from '../../composer/trigger'
 import { withWorkflow } from './selection'
 
 /** One established Workflow, as the governed register lists it. */
-export interface WorkflowRow { entry: string; name: string }
+export interface WorkflowRow {
+  entry: string
+  name: string
+  description?: string
+  steps?: string[]
+  kind?: string
+}
 
 /** Rows of `/fluid/api/governed?state=standing&kind=workflow`: `summary` is
  *  the Workflow's first declared field, its name. Rows without one are left
@@ -31,7 +36,7 @@ export function matchWorkflows(list: WorkflowRow[], query: string): WorkflowRow[
 
 /** The draft with the Workflow attached as THE Workflow of this request
  *  (`selection.withWorkflow`, the same reading the selector makes): one picked
- *  before is replaced, other material named with Use… is kept, and picking
+ *  before is replaced, any legacy governed material is kept, and picking
  *  the attached one again leaves it attached once. Removing it stays on the
  *  chip's ×. */
 export function attachWorkflow(d: Draft, w: WorkflowRow): Draft {

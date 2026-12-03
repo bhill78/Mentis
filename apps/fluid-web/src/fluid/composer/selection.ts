@@ -1,5 +1,5 @@
-/* WHAT THIS WORK IS DONE UNDER: the one reading of a choice in the selector
- * that "Use…" and `/workflow` both open (`UseSelector.tsx`). Pure, so it is
+/* WHAT THIS WORK IS DONE UNDER: the one reading of a choice in the dedicated
+ * Workflow selector (`WorkflowSelector.tsx`). Pure, so it is
  * testable without a DOM.
  *
  * NOTHING NEW TRAVELS. Every choice lands in `draft.use.governed`, which
@@ -8,10 +8,12 @@
  * `use.workflows` only remembers WHICH of those ids are Workflows, so the
  * composer can show the chosen Workflow as such and keep it to one.
  *
- * ONE WORKFLOW AT A TIME. A request is done under a Workflow; choosing another
- * replaces it and choosing it again (or "Default") clears it. Other material
- * that directs work -- a Discipline, a Kind added later -- is still toggled
- * freely beside it, exactly as Use… always did.
+ * ONE WORKFLOW AT A TIME, with three meanings. `automatic` says nothing and
+ * leaves the server's placed/default Workflow logic alone. `explicit` names
+ * one Workflow. There is deliberately no `none`: the server always composes
+ * placed and Whole-Brain Workflows, even when `governed: []` is present, so
+ * presenting that as "No Workflow" would be false. The choice marker is
+ * draft-only and is never sent.
  *
  * WHICH ROWS ARE WORKFLOWS is read by declaration, never by name: a Kind whose
  * authoring form declares an `activities` input (`carriesActivities`), the
@@ -21,6 +23,7 @@ import type { Id } from '../../api'
 import type { Use } from '../../composer/draft'
 
 export interface Row { entry: Id; kind: string; summary: string; governs?: boolean }
+export type WorkflowChoice = 'automatic' | 'explicit'
 
 /** The selector's two groups, in the order the register listed them. */
 export function grouped(rows: Row[], procedural: Set<string>): { workflows: Row[]; other: Row[] } {
@@ -47,16 +50,21 @@ export function chosenWorkflow(use: Use | undefined): Id | null {
 
 /** The use with `w` as its one Workflow, or with no Workflow when `w` is null.
  *  Absent comes back when nothing at all is left ("nothing said"). */
-export function withWorkflow(use: Use | undefined, w: { entry: Id; name: string } | null): Use | undefined {
+export function withWorkflow(
+  use: Use | undefined,
+  choice: { entry: Id; name: string } | 'automatic',
+): Use | undefined {
   const before = new Set(use?.workflows ?? [])
-  const kept = (use?.governed ?? []).filter((g) => !before.has(g) || g === w?.entry)
-  const governed = w && !kept.includes(w.entry) ? [...kept, w.entry] : kept
-  if (!governed.length) return undefined
+  const workflow = typeof choice === 'object' ? choice : null
+  const kept = (use?.governed ?? []).filter((g) => !before.has(g) || g === workflow?.entry)
+  const governed = workflow && !kept.includes(workflow.entry) ? [...kept, workflow.entry] : kept
+  if (choice === 'automatic' && !governed.length) return undefined
   return {
     ...use,
     governed,
-    said: w ? { ...use?.said, [w.entry]: w.name } : { ...use?.said },
-    workflows: w ? [w.entry] : [],
+    said: workflow ? { ...use?.said, [workflow.entry]: workflow.name } : { ...use?.said },
+    workflows: workflow ? [workflow.entry] : [],
+    workflowChoice: workflow ? 'explicit' : 'automatic',
   }
 }
 
@@ -76,6 +84,5 @@ export function without(use: Use | undefined, id: Id): Use | undefined {
   return { ...use!, governed, ...(use?.workflows ? { workflows: use.workflows.filter((w) => w !== id) } : {}) }
 }
 
-/** The `/workflow` command: what follows the `/` opens the selector when it
- *  is this command typed out (or begun: `/wor`). */
-export const WORKFLOW_COMMAND = 'workflow'
+/** The canonical plural command. `/workflow` matches it as a prefix alias. */
+export const WORKFLOW_COMMAND = 'workflows'

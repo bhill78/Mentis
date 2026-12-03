@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
 import { score } from '../../composer/trigger'
-import { matchWorkflows, type WorkflowRow } from './workflows'
 import './slashPalette.css'
 
 export interface SlashCommand {
@@ -31,39 +30,35 @@ export const SLASH_COMMANDS: SlashCommand[] = [
   },
 ]
 
-/** `/workflow`: opens the composer's selector for what the work is done
- *  under (the one "Use…" opens). Offered only where a composer has that
+/** `/workflows` (with `/workflow` as its prefix alias): opens the dedicated
+ *  selector for what the work is done under. Offered only where a composer has that
  *  selector (`selector`), so a palette without it never lists a command that
  *  could do nothing. */
 export const WORKFLOW_SELECTOR: SlashCommand = {
-  id: 'workflow',
-  name: '/workflow',
-  title: 'Workflow',
+  id: 'workflows',
+  name: '/workflows',
+  title: 'Workflows',
   note: 'Choose the Workflow this request is done under',
   icon: '↻',
-  keywords: ['use', 'procedure', 'process'],
+  keywords: ['workflow', 'use', 'procedure', 'process'],
 }
 
-/** One row of the palette: a command, or an established Workflow after them. */
-export type SlashItem = { kind: 'command'; cmd: SlashCommand } | { kind: 'workflow'; workflow: WorkflowRow }
+/** One row of the main palette. Workflows are a category, exactly like Forms;
+ * individual Workflow records belong only in the dedicated surface. */
+export type SlashItem = { kind: 'command'; cmd: SlashCommand }
 
-/** The rows for what follows the `/`: the commands that match, then the
- *  Workflows whose names contain it. */
-export function slashItems(query: string, workflows: WorkflowRow[] = [], selector = false): SlashItem[] {
+/** The category rows matching what follows the `/`. */
+export function slashItems(query: string, selector = false): SlashItem[] {
   return [
-    ...(selector && matches(WORKFLOW_SELECTOR, query) ? [{ kind: 'command' as const, cmd: WORKFLOW_SELECTOR }] : []),
     ...SLASH_COMMANDS.filter((cmd) => matches(cmd, query)).map((cmd) => ({ kind: 'command' as const, cmd })),
-    ...matchWorkflows(workflows, query).map((workflow) => ({ kind: 'workflow' as const, workflow })),
+    ...(selector && matches(WORKFLOW_SELECTOR, query) ? [{ kind: 'command' as const, cmd: WORKFLOW_SELECTOR }] : []),
   ]
 }
 
 export interface SlashPaletteProps {
   query: string
   onSelect: (commandId: string) => void
-  /** established Workflows offered after the commands */
-  workflows?: WorkflowRow[]
-  onWorkflow?: (w: WorkflowRow) => void
-  /** the composer has the Workflow selector: offer `/workflow` (first) */
+  /** the composer has the dedicated Workflow selector */
   selector?: boolean
   onDismiss: () => void
   bind: (handler: (e: React.KeyboardEvent) => boolean) => void
@@ -82,15 +77,14 @@ function matches(cmd: SlashCommand, q: string): boolean {
   return false
 }
 
-export default function SlashPalette({ query, onSelect, workflows, onWorkflow, selector, onDismiss, bind }: SlashPaletteProps) {
+export default function SlashPalette({ query, onSelect, selector, onDismiss, bind }: SlashPaletteProps) {
   const [at, setAt] = useState(0)
   const listRef = useRef<HTMLDivElement>(null)
 
-  const filtered = slashItems(query, onWorkflow ? workflows : [], !!selector)
-  const pick = (it: SlashItem) => (it.kind === 'command' ? onSelect(it.cmd.id) : onWorkflow?.(it.workflow))
+  const filtered = slashItems(query, !!selector)
+  const pick = (it: SlashItem) => onSelect(it.cmd.id)
 
-  /* Back to the first row when the query changes, or when the Workflows are
-     read again and the list changes under the highlight. */
+  /* Back to the first row when the query changes. */
   useEffect(() => {
     setAt(0)
   }, [query, filtered.length])
@@ -117,7 +111,7 @@ export default function SlashPalette({ query, onSelect, workflows, onWorkflow, s
       }
       return false
     })
-  }, [bind, filtered, at, onSelect, onWorkflow, onDismiss])
+  }, [bind, filtered, at, onSelect, onDismiss])
 
   useEffect(() => {
     listRef.current?.querySelector('.fc-slash-item.on')?.scrollIntoView({ block: 'nearest' })
@@ -132,40 +126,24 @@ export default function SlashPalette({ query, onSelect, workflows, onWorkflow, s
         <div className="fc-slash-list">
           {filtered.map((it, i) => (
             <button
-              key={it.kind === 'command' ? it.cmd.id : 'workflow:' + it.workflow.entry}
+              key={it.cmd.id}
               type="button"
               className={'fc-slash-item' + (i === at ? ' on' : '')}
-              data-cmd={it.kind === 'command' ? it.cmd.id : undefined}
-              data-workflow={it.kind === 'workflow' ? it.workflow.entry : undefined}
+              data-cmd={it.cmd.id}
               role="option"
               aria-selected={i === at}
               onMouseEnter={() => setAt(i)}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => pick(it)}
             >
-              {it.kind === 'command' ? (
-                <>
-                  <span className="fc-slash-icon" aria-hidden="true">{it.cmd.icon}</span>
-                  <div className="fc-slash-content">
-                    <div className="fc-slash-title-row">
-                      <span className="fc-slash-cmd">{it.cmd.name}</span>
-                      <span className="fc-slash-label">{it.cmd.title}</span>
-                    </div>
-                    <span className="fc-slash-desc">{it.cmd.note}</span>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <span className="fc-slash-icon" aria-hidden="true">↻</span>
-                  <div className="fc-slash-content">
-                    <div className="fc-slash-title-row">
-                      <span className="fc-slash-cmd">{it.workflow.name}</span>
-                      <span className="fc-slash-label">Workflow</span>
-                    </div>
-                    <span className="fc-slash-desc">Use it for this request</span>
-                  </div>
-                </>
-              )}
+              <span className="fc-slash-icon" aria-hidden="true">{it.cmd.icon}</span>
+              <div className="fc-slash-content">
+                <div className="fc-slash-title-row">
+                  <span className="fc-slash-cmd">{it.cmd.name}</span>
+                  <span className="fc-slash-label">{it.cmd.title}</span>
+                </div>
+                <span className="fc-slash-desc">{it.cmd.note}</span>
+              </div>
             </button>
           ))}
         </div>

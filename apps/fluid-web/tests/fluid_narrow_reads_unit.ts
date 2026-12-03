@@ -69,12 +69,12 @@ release({}); await third
 const hook = read('fluid/composer/useWorkflows.ts')
 ok(hook.includes('setTimeout(() => { void reread() }, PAUSE_MS)'), 'the palette opening asks after a pause')
 ok(hook.includes('return () => clearTimeout(t)'), 'and asks nothing if it closed within it')
-// Use…'s panel moved, unchanged in how it reads, into the selector Use… and /workflow share.
+// The dedicated Workflow surface reads its catalogue once per opening.
 ok(!composer.includes('function UsePanel('), 'no second copy of the panel left in the composer')
-const use = read('fluid/composer/UseSelector.tsx')
-ok(use.includes('const asked = useDebounced(q.trim())'), 'Use... searches once typing pauses')
-ok(use.includes('}, [asked, kinds])') && !use.includes('}, [q])'), 'never on each keystroke')
-ok(/useEffect\(\(\) => \{ setKinds\(getJson<[^\n]*'\/fluid\/api\/governance\/authoring'\)\) \}, \[\]\)/.test(use), 'the Kinds are read once per opening')
+const use = read('fluid/composer/WorkflowSelector.tsx')
+ok(use.includes("getJson<{ kinds: KindRow[] }>('/fluid/api/governance/authoring')"), 'the Kind declarations are read once per opening')
+ok(use.includes("getJson<{ groups: Record<string, GovernedRow[]> }>('/fluid/api/governed?state=standing&limit=200')"), 'the standing register is read once per opening')
+ok(!use.includes('useDebounced') && !use.includes('&q='), 'typing filters the held Workflow catalogue locally')
 
 // 5. dead code
 ok(!read('composer/execution.ts').includes('useWorkingCount'), 'useWorkingCount is gone')

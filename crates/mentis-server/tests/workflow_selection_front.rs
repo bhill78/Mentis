@@ -42,7 +42,11 @@ fn seed() -> (PathBuf, Value) {
         .arg(&root)
         .output()
         .unwrap();
-    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
     (root, serde_json::from_slice(&done.stdout).unwrap())
 }
 
@@ -61,8 +65,12 @@ fn one(reader: &dyn RecordReader, sql: &'static str, key: &str) -> Option<String
 
 /// The request's own act detail: what was recorded when it was asked.
 fn asked_detail(reader: &dyn RecordReader, request: &str) -> Value {
-    let detail = one(reader, "SELECT detail FROM operational WHERE id = ?1", request)
-        .expect("the request is recorded");
+    let detail = one(
+        reader,
+        "SELECT detail FROM operational WHERE id = ?1",
+        request,
+    )
+    .expect("the request is recorded");
     serde_json::from_str(&detail).unwrap()
 }
 
@@ -138,7 +146,10 @@ async fn send(
         .unwrap();
     let mut response = Vec::new();
     stream.read_to_end(&mut response).await.unwrap();
-    let split = response.windows(4).position(|bytes| bytes == b"\r\n\r\n").unwrap();
+    let split = response
+        .windows(4)
+        .position(|bytes| bytes == b"\r\n\r\n")
+        .unwrap();
     let status = std::str::from_utf8(&response[..split])
         .unwrap()
         .split_whitespace()
@@ -147,7 +158,10 @@ async fn send(
         .parse()
         .unwrap();
     let text = &response[split + 4..];
-    (status, serde_json::from_slice(text).unwrap_or_else(|_| json!(String::from_utf8_lossy(text))))
+    (
+        status,
+        serde_json::from_slice(text).unwrap_or_else(|_| json!(String::from_utf8_lossy(text))),
+    )
 }
 
 /// The ids of what the run was composed under, as installed on its start.
@@ -163,7 +177,10 @@ fn composed_under(started: &Value) -> Vec<String> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_workflow_chosen_in_the_composer_is_carried_and_none_keeps_the_default() {
     let (root, ids) = seed();
-    let (chosen, placed) = (ids["chosen"].as_str().unwrap(), ids["placed"].as_str().unwrap());
+    let (chosen, placed) = (
+        ids["chosen"].as_str().unwrap(),
+        ids["placed"].as_str().unwrap(),
+    );
     let dist = root.join("dist");
     std::fs::create_dir_all(&dist).unwrap();
     std::fs::write(dist.join("index.html"), "<index>").unwrap();
@@ -206,11 +223,11 @@ async fn a_workflow_chosen_in_the_composer_is_carried_and_none_keeps_the_default
     let serving = tokio::spawn(running.serve());
 
     // What the composer sends for "@plain fix the cache", with and without a Workflow chosen.
-    let asked = |op: &str, governed: Option<&str>| {
+    let asked = |op: &str, governed: Option<&[&str]>| {
         let mut spec = json!({"participant": ids["plain"], "runtime": null, "model": null,
             "effort": null, "persona": null, "new_instance": false, "coordinate": false});
-        if let Some(workflow) = governed {
-            spec["governed"] = json!([workflow]);
+        if let Some(workflows) = governed {
+            spec["governed"] = json!(workflows);
         }
         json!({"author": ids["owner"], "parts": [{"type": "text", "text": "Fix the cache."}],
             "text": "Fix the cache.", "addressed_to": [ids["plain"]], "topics": [],
@@ -219,39 +236,110 @@ async fn a_workflow_chosen_in_the_composer_is_carried_and_none_keeps_the_default
     };
 
     // 1. CHOSEN: recorded with the request, assigned under it, and the run composed under it.
-    let (status, answer) =
-        send("POST", "/fluid/api/posts", address, &brain, Some(&asked("chosen-1", Some(chosen)))).await;
+    let (status, answer) = send(
+        "POST",
+        "/fluid/api/posts",
+        address,
+        &brain,
+        Some(&asked("chosen-1", Some(&[chosen]))),
+    )
+    .await;
     assert_eq!(status, 200, "{answer}");
     let request = answer["expectations"][0].as_str().unwrap().to_owned();
-    assert_eq!(asked_detail(reader.as_ref(), &request)["governed"], json!([chosen]),
-        "the chosen Workflow is recorded on the request");
+    assert_eq!(
+        asked_detail(reader.as_ref(), &request)["governed"],
+        json!([chosen]),
+        "the chosen Workflow is recorded on the request"
+    );
     let started = returned(reader.as_ref(), &request).await;
-    assert_eq!(started["dispatch_admission"]["governed"], json!([chosen]),
-        "the run is admitted under the chosen Workflow: {started}");
-    assert!(composed_under(&started).iter().any(|id| id == chosen),
-        "the run is composed with the chosen Workflow: {started}");
-    let (status, work) = send("GET", &format!("/api/work/{request}"), address, &brain, None).await;
+    assert_eq!(
+        started["dispatch_admission"]["governed"],
+        json!([chosen]),
+        "the run is admitted under the chosen Workflow: {started}"
+    );
+    assert!(
+        composed_under(&started).iter().any(|id| id == chosen),
+        "the run is composed with the chosen Workflow: {started}"
+    );
+    let (status, work) = send(
+        "GET",
+        &format!("/api/work/{request}"),
+        address,
+        &brain,
+        None,
+    )
+    .await;
     assert_eq!(status, 200, "{work}");
     assert_eq!(work["workflow"]["origin"], "named", "{work}");
     assert_eq!(work["workflow"]["current"][0]["entry"], chosen, "{work}");
-    assert_eq!(work["workflow"]["current"].as_array().map(Vec::len), Some(1), "{work}");
+    assert_eq!(
+        work["workflow"]["current"].as_array().map(Vec::len),
+        Some(1),
+        "{work}"
+    );
 
     // 2. NOTHING CHOSEN: no `governed` recorded, and the conversation's placed Workflow governs,
     //    exactly as before this change.
-    let (status, answer) =
-        send("POST", "/fluid/api/posts", address, &brain, Some(&asked("default-1", None))).await;
+    let (status, answer) = send(
+        "POST",
+        "/fluid/api/posts",
+        address,
+        &brain,
+        Some(&asked("default-1", None)),
+    )
+    .await;
     assert_eq!(status, 200, "{answer}");
     let plain = answer["expectations"][0].as_str().unwrap().to_owned();
-    assert!(asked_detail(reader.as_ref(), &plain).get("governed").is_none(),
-        "nothing chosen records nothing");
+    assert!(
+        asked_detail(reader.as_ref(), &plain)
+            .get("governed")
+            .is_none(),
+        "nothing chosen records nothing"
+    );
     let started = returned(reader.as_ref(), &plain).await;
-    assert_eq!(started["dispatch_admission"]["governed"], json!([]), "{started}");
+    assert_eq!(
+        started["dispatch_admission"]["governed"],
+        json!([]),
+        "{started}"
+    );
     let under_default = composed_under(&started);
-    assert!(under_default.iter().any(|id| id == placed),
-        "the default -- the placed Workflow -- still governs: {started}");
-    assert!(!under_default.iter().any(|id| id == chosen),
-        "a Workflow chosen for another request does not leak into this one: {started}");
+    assert!(
+        under_default.iter().any(|id| id == placed),
+        "the default -- the placed Workflow -- still governs: {started}"
+    );
+    assert!(
+        !under_default.iter().any(|id| id == chosen),
+        "a Workflow chosen for another request does not leak into this one: {started}"
+    );
     let (status, work) = send("GET", &format!("/api/work/{plain}"), address, &brain, None).await;
+    assert_eq!(status, 200, "{work}");
+    assert_eq!(work["workflow"]["origin"], "placed", "{work}");
+    assert_eq!(work["workflow"]["current"][0]["entry"], placed, "{work}");
+
+    // 2b. THE SERVER HAS NO "NO WORKFLOW" MODE: even an explicit empty governed list still
+    //     receives placed and Whole-Brain governing material. The composer therefore must not
+    //     offer a No Workflow choice or pretend that [] suppresses the default.
+    let (status, answer) = send(
+        "POST",
+        "/fluid/api/posts",
+        address,
+        &brain,
+        Some(&asked("empty-1", Some(&[]))),
+    )
+    .await;
+    assert_eq!(status, 200, "{answer}");
+    let empty = answer["expectations"][0].as_str().unwrap().to_owned();
+    assert_eq!(
+        asked_detail(reader.as_ref(), &empty)["governed"],
+        json!([]),
+        "the explicit empty list is recorded, but it is not a no-Workflow directive"
+    );
+    let started = returned(reader.as_ref(), &empty).await;
+    assert!(
+        composed_under(&started).iter().any(|id| id == placed),
+        "placed Workflow composition still applies: {started}"
+    );
+    let (status, work) = send("GET", &format!("/api/work/{empty}"), address, &brain, None).await;
     assert_eq!(status, 200, "{work}");
     assert_eq!(work["workflow"]["origin"], "placed", "{work}");
     assert_eq!(work["workflow"]["current"][0]["entry"], placed, "{work}");
@@ -264,17 +352,36 @@ async fn a_workflow_chosen_in_the_composer_is_carried_and_none_keeps_the_default
     let (status, carried) = send("POST", "/fluid/api/posts", address, &brain, Some(&ask)).await;
     assert_eq!(status, 200, "{carried}");
     assert_eq!(carried["operation"]["carrier"], ids["intake"], "{carried}");
-    let intake = carried["operation"]["expectation"].as_str().unwrap().to_owned();
-    assert_eq!(asked_detail(reader.as_ref(), &intake)["governed"], json!([chosen]),
-        "Ask Mentis records the chosen Workflow on the carrier's request: {carried}");
+    let intake = carried["operation"]["expectation"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        asked_detail(reader.as_ref(), &intake)["governed"],
+        json!([chosen]),
+        "Ask Mentis records the chosen Workflow on the carrier's request: {carried}"
+    );
     let started = returned(reader.as_ref(), &intake).await;
-    assert_eq!(started["dispatch_admission"]["governed"], json!([chosen]), "{started}");
+    assert_eq!(
+        started["dispatch_admission"]["governed"],
+        json!([chosen]),
+        "{started}"
+    );
 
     // 4. AUTHORITY: a Workflow that does not stand is refused before anything is written, as
     //    naming one has always been.
-    let (status, refused) = send("POST", "/fluid/api/posts", address, &brain,
-        Some(&asked("unheld-1", Some("ent-ffffffffffff")))).await;
-    assert_ne!(status, 200, "naming material the Brain doesn't hold is refused: {refused}");
+    let (status, refused) = send(
+        "POST",
+        "/fluid/api/posts",
+        address,
+        &brain,
+        Some(&asked("unheld-1", Some(&["ent-ffffffffffff"]))),
+    )
+    .await;
+    assert_ne!(
+        status, 200,
+        "naming material the Brain doesn't hold is refused: {refused}"
+    );
 
     serving.abort();
 }

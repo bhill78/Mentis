@@ -57,10 +57,9 @@ import { Float } from './composer/Float'
 import { LATER, addressed, altTargetOf, choosePick, later, retextualise, retexted, topicAttached, withAddressee, withoutAddressee, workMarked } from './composer/choose'
 import Palette, { type Pick } from './composer/Palette'
 import SlashPalette from './composer/SlashPalette'
-import { useWorkflows } from './composer/useWorkflows'
-import { attachWorkflow, dropToken, type WorkflowRow } from './composer/workflows'
-import UseSelector from './composer/UseSelector'
-import { chosenWorkflow, without } from './composer/selection'
+import { dropToken } from './composer/workflows'
+import WorkflowSelector from './composer/WorkflowSelector'
+import { chosenWorkflow, withWorkflow, without } from './composer/selection'
 import TimerDialog from './composer/TimerDialog'
 import FormDialog from './composer/FormDialog'
 import Settings, { useDesignations, usePersonaNames } from './composer/Settings'
@@ -219,7 +218,7 @@ export default function Composer({ conversation, start, asking, replyTo, onClear
   const [opened, setOpened] = useState<Id | null>(null)
   /** whose Operations Alt+O opens: the pill last opened */
   const [lead, setLead] = useState<Id | null>(null)
-  const [floating, setFloating] = useState<null | 'format' | 'use'>(null)
+  const [floating, setFloating] = useState<null | 'format' | 'workflow'>(null)
   /** ordinary Ask Mentis's permission panel, open from the top line */
   const [askPerm, setAskPerm] = useState(false)
   const [activeHelper, setActiveHelper] = useState<'timer' | 'form' | null>(null)
@@ -233,7 +232,7 @@ export default function Composer({ conversation, start, asking, replyTo, onClear
   const paletteKeys = useRef<((e: React.KeyboardEvent) => boolean) | null>(null)
   const answered = useRef<{ start: number; name: string; exact?: boolean } | null>(null)
   const anchors = useRef<Record<string, HTMLButtonElement | null>>({})
-  const useAt = useRef<HTMLButtonElement | null>(null)
+  const workflowAt = useRef<HTMLButtonElement | null>(null)
   const askAt = useRef<HTMLButtonElement | null>(null)
   const caretAt = useRef<HTMLButtonElement | null>(null)
   const menuEdge = useRef<'first' | 'last'>('first')
@@ -326,9 +325,6 @@ export default function Composer({ conversation, start, asking, replyTo, onClear
   const facts = usePeopleAndTopics(conversation ?? made.current, !(open || trigger || opened))
   /* `@` beyond this conversation searches the names, once typing pauses. */
   const everyone = useAddressable(trigger && trigger.sigil === '@' ? trigger.query : '')
-  /* The established Workflows the `/` palette offers, read again as it opens. */
-  const workflows = useWorkflows(trigger?.sigil === '/' && !activeHelper)
-
   /* This conversation's people, most recently involved first: who wrote or
      was addressed most recently, from the posts in hand -- a fact about the
      record, never a score. */
@@ -502,27 +498,10 @@ export default function Composer({ conversation, start, asking, replyTo, onClear
     setDraft((d) => workMarked(d, t, out.text, id, said, kind))
     land(t, out, said)
   }
-  /* A WORKFLOW PICKED FROM `/`: the token goes, and the Workflow is named for
-     this request exactly as "Use…" names it (`draft.use`), shown by the same
-     chip. Picking one already attached leaves it as it is. */
-  const pickWorkflow = (w: WorkflowRow) => {
-    const t = trigger
-    const out = t && draft.text.slice(t.start, t.end) === '/' + t.query ? dropToken(draft.text, t) : null
-    setDraft((d) => {
-      const next = attachWorkflow(d, w)
-      /* `retexted` IS THIS EXPRESSION, moved to `composer/choose.ts` so Quiet's
-         composer drops the token by the same rule rather than its own. */
-      return out ? retexted(next, out.text) : next
-    })
-    if (out) pending.current = [out.caret, out.caret]
-    answered.current = null
-    setTrigger(null)
-    box.current?.focus()
-  }
-  /* `/workflow` OPENS THE SELECTOR "Use…" opens -- the same component, the
-     same Float, the same anchor. The token goes first, by the same rule a
-     picked Workflow's does, so the words are left as they were. */
-  const openSelector = () => {
+  /* ONE WAY INTO THE DEDICATED WORKFLOW SURFACE. The toolbar control, its
+     configuration chip and both slash aliases call this. A slash token is
+     configuration, not authored prompt text, so it is removed first. */
+  const openWorkflow = (toggle = false) => {
     const t = trigger
     const out = t && draft.text.slice(t.start, t.end) === '/' + t.query ? dropToken(draft.text, t) : null
     if (out) {
@@ -532,7 +511,7 @@ export default function Composer({ conversation, start, asking, replyTo, onClear
     answered.current = null
     setTrigger(null)
     setActiveHelper(null)
-    setFloating('use')
+    setFloating((at) => toggle && at === 'workflow' ? null : 'workflow')
   }
   /* A NAME FROM ELSEWHERE IS BROUGHT IN, through the conversation's own seam
      (production's onSummon): the answer says whether it was new. */
@@ -767,6 +746,11 @@ export default function Composer({ conversation, start, asking, replyTo, onClear
   const reprobe = (e: React.SyntheticEvent<HTMLTextAreaElement>) => look(e.currentTarget.value, e.currentTarget.selectionStart)
 
   const closed = !open && isEmpty(draft) && (thread ? !replyTo || replyTo === thread : !replyTo)
+  const workflow = chosenWorkflow(draft.use)
+  const workflowChoice = draft.use?.workflowChoice ?? (workflow ? 'explicit' : 'automatic')
+  const workflowPerson = draft.to.find((a) => a.dispatch)
+  const workflowPersona = workflowPerson?.persona && workflowPerson.persona !== 'none' ? workflowPerson.persona : null
+  const otherGoverned = (draft.use?.governed ?? []).filter((g) => g !== workflow)
   /* COLLAPSED: a draft (or a reply chosen) put away by the writer. An empty
      composer with nothing chosen has nothing to keep: it is simply closed. */
   const kept = !isEmpty(draft) || (thread ? !!replyTo && replyTo !== thread : !!replyTo)
@@ -1089,19 +1073,25 @@ export default function Composer({ conversation, start, asking, replyTo, onClear
             onKeyDown={onKeyDown}
           />
         )}
-      {draft.use && draft.use.governed.length > 0 && !closed && (
+      {(workflowChoice !== 'automatic' || !!workflow || otherGoverned.length > 0) && !closed && (
         <div className="fw-composer-attached">
-          {draft.use.governed.map((g) => {
+          {(workflowChoice !== 'automatic' || workflow) && (
+            <span className="fw-chip" data-workflow-config={workflowChoice}>
+              <button className="fc-use-chip" aria-label="Change Workflow selection" aria-haspopup="dialog"
+                title="Inspect or change the Workflow (or type /workflows)" onClick={() => openWorkflow()}>
+                {words.action === 'record-only' ? 'not sent (record only): ' : 'Workflow: '}
+                {workflow ? draft.use?.said?.[workflow] ?? workflow : 'Automatic'} ▾
+              </button>
+              <button aria-label="Clear Workflow selection" title="Return to Automatic / default"
+                onClick={() => setDraft((d) => ({ ...d, use: withWorkflow(d.use, 'automatic') }))}>×</button>
+            </span>
+          )}
+          {otherGoverned.map((g) => {
             const label = draft.use?.said?.[g] ?? g
-            const prefix = words.action === 'record-only' ? 'not sent (record only): ' : g === chosenWorkflow(draft.use) ? 'Workflow: ' : 'uses '
+            const prefix = words.action === 'record-only' ? 'not sent (record only): ' : 'uses '
             return (
               <span key={g} className="fw-chip" data-use={g}>
-                {/* THE CHOSEN WORKFLOW opens the selector again, to change it;
-                    the × clears it and the request goes under the default. */}
-                {g === chosenWorkflow(draft.use)
-                  ? <button className="fc-use-chip" aria-label={`change Workflow ${label}`} aria-haspopup="dialog" title="Change the Workflow (or type /workflow)"
-                      onClick={() => setFloating(floating === 'use' ? null : 'use')}>{prefix}{label} ▾</button>
-                  : <>{prefix}{label}</>}
+                {prefix}{label}
                 <button aria-label={`stop using ${label}`} onClick={() => setDraft((d) => ({ ...d, use: without(d.use, g) }))}>×</button>
               </span>
             )
@@ -1137,8 +1127,8 @@ export default function Composer({ conversation, start, asking, replyTo, onClear
             <button className={trigger?.sigil === '@' ? 'on' : ''} aria-label="address" title="Address somebody (or type @)" onMouseDown={(e) => e.preventDefault()} onClick={() => openSigil('@')}>@</button>
             <button className={trigger?.sigil === '#' ? 'on' : ''} aria-label="reference" title="Refer to a topic, a post or a conversation (or type #)" onMouseDown={(e) => e.preventDefault()} onClick={() => openSigil('#')}>#</button>
             <button className={activeHelper === 'timer' || trigger?.sigil === '/' ? 'on' : ''} aria-label="timer" title="Insert timer: Pomodoro, Stopwatch, Timebox (or type /timer)" onMouseDown={(e) => e.preventDefault()} onClick={openTimer}>⏱</button>
-            <button ref={useAt} className={floating === 'use' ? 'on' : ''} aria-expanded={floating === 'use'} aria-label="use" title="Use… choose the Workflow, or other Brain records, this work is done under (or type /workflow)"
-              onClick={() => setFloating(floating === 'use' ? null : 'use')}>Use…</button>
+            <button ref={workflowAt} className={floating === 'workflow' ? 'on' : ''} aria-expanded={floating === 'workflow'} aria-label="Workflow"
+              title="Choose the Workflow for this request (or type /workflows)" onClick={() => openWorkflow(true)}>Workflow</button>
             <input ref={files} type="file" multiple hidden onChange={(e) => { attach([...(e.target.files ?? [])]); e.target.value = '' }} />
           </div>
           {err && <span className="fw-error" role="status">{err}</span>}
@@ -1230,10 +1220,8 @@ export default function Composer({ conversation, start, asking, replyTo, onClear
               onSelect={(cmdId) => {
                 if (cmdId === 'timer') setActiveHelper('timer')
                 else if (cmdId === 'form') setActiveHelper('form')
-                else if (cmdId === 'workflow') openSelector()
+                else if (cmdId === 'workflows') openWorkflow()
               }}
-              workflows={workflows}
-              onWorkflow={pickWorkflow}
               selector
               onDismiss={() => {
                 if (trigger?.sigil === '/') {
@@ -1293,10 +1281,12 @@ export default function Composer({ conversation, start, asking, replyTo, onClear
               to: d.to.map((a) => (a.participant === next.participant ? next : a)) }))} />
         </Float>
       )}
-      {floating === 'use' && (
-        <Float at={useAt.current ?? box.current} width={360} label="use"
+      {floating === 'workflow' && (
+        <Float at={workflowAt.current ?? box.current} width={500} label="Workflows"
           onClose={(how) => { setFloating(null); if (how === 'escape') box.current?.focus() }}>
-          <UseSelector use={draft.use} onChange={(use) => setDraft((d) => ({ ...d, use }))}
+          <WorkflowSelector use={draft.use} conversation={conversation ?? made.current}
+            participant={workflowPerson?.participant ?? null} persona={workflowPersona}
+            onChange={(use) => setDraft((d) => ({ ...d, use }))}
             onDone={() => { setFloating(null); box.current?.focus() }} />
         </Float>
       )}
