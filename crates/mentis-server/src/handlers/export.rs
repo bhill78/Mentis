@@ -10,11 +10,53 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use mentis_ops::OpError;
+use mentis_ops::pyjson::{Py, dict};
 use mentis_record::{Flow, Param, ReadClass, ReadScope, RecordError, Row, Value as DbValue};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{Ask, Context, Door, Reply, Route};
+use crate::pressure;
+
+#[derive(Debug)]
+enum ExportError {
+    Record(RecordError),
+    Message(String),
+}
+
+impl ExportError {
+    fn message(&self) -> String {
+        match self {
+            Self::Record(error) => error.to_string(),
+            Self::Message(error) => error.clone(),
+        }
+    }
+
+    fn under_pressure(&self) -> bool {
+        matches!(self, Self::Record(error) if pressure::under_pressure(&OpError::Record(error.clone())))
+    }
+}
+
+impl From<RecordError> for ExportError {
+    fn from(error: RecordError) -> Self {
+        Self::Record(error)
+    }
+}
+
+impl From<String> for ExportError {
+    fn from(error: String) -> Self {
+        Self::Message(error)
+    }
+}
+
+impl From<&str> for ExportError {
+    fn from(error: &str) -> Self {
+        Self::Message(error.to_owned())
+    }
+}
+
+type ExportResult<T> = Result<T, ExportError>;
 
 pub const CONVERSATION: Route = Route {
     name: "conversation-export",
@@ -50,9 +92,23 @@ const ERASURES: &str = "SELECT tbl,row_id,deletion,row_hash,residual FROM erasur
 
 /// Every statement an export can run, for `door_query_plans`.
 pub const STATEMENTS: &[&str] = &[
-    ENTRY_IDS, LINKS_REL_TO, LINKS_REL_FROM, LINKS_FROM, DEFINITIONS, ROLE, ACT_IDS,
-    ACT_CONVERSATIONS, ACT_TURNS, ACT_NAMED, ACT_CAUSED, DELETED, LEDGER, ENTRY_HEAD,
-    OP_HEAD, DELIVERY_HEAD, ERASURES,
+    ENTRY_IDS,
+    LINKS_REL_TO,
+    LINKS_REL_FROM,
+    LINKS_FROM,
+    DEFINITIONS,
+    ROLE,
+    ACT_IDS,
+    ACT_CONVERSATIONS,
+    ACT_TURNS,
+    ACT_NAMED,
+    ACT_CAUSED,
+    DELETED,
+    LEDGER,
+    ENTRY_HEAD,
+    OP_HEAD,
+    DELIVERY_HEAD,
+    ERASURES,
 ];
 
 const CONVERSATION_KIND: &str = "conversation";
@@ -726,96 +782,84 @@ impl<'a> Closure<'a> {
     }
 }
 
-fn root(cl: &mut Closure<'_>, id: &str, kind: &str, flag: &str) -> Result<Entry, String> {
-    let got = cl.records.entries([id]).map_err(|e| e.to_string())?;
+fn root(cl: &mut Closure<'_>, id: &str, kind: &str, flag: &str) -> ExportResult<Entry> {
+    let got = cl.records.entries([id])?;
     let Some(e) = got.get(id).cloned() else {
-        return Err(format!("{id} is not in this Brain"));
+        return Err(format!("{id} is not in this Brain").into());
     };
     if !is_node(&e) || e.def_name.as_deref() != Some(kind) {
         return Err(format!(
             "{id} is '{}', not a {kind}; {flag} names a {kind}",
             e.def_name.as_deref().unwrap_or(&e.family)
-        ));
+        )
+        .into());
     }
     let from = [id.to_owned()].into_iter().collect();
     if !cl
         .records
-        .links(Some(&[cl.sup.as_str()]), None, Some(&from))
-        .map_err(|e| e.to_string())?
+        .links(Some(&[cl.sup.as_str()]), None, Some(&from))?
         .is_empty()
     {
         return Err(format!(
             "{id} is a later version of a {kind}, not one of its own; name the {kind} it revises"
-        ));
+        )
+        .into());
     }
     Ok(e)
 }
 
-fn conversation_closure<'a>(mut cl: Closure<'a>, id: &str) -> Result<Closure<'a>, String> {
+fn conversation_closure<'a>(mut cl: Closure<'a>, id: &str) -> ExportResult<Closure<'a>> {
     let e = root(&mut cl, id, CONVERSATION_KIND, "--conversation")?;
     cl.add([e]);
     let ids = [id.to_owned()].into_iter().collect();
-    cl.inbound(IN_CONVERSATION, &ids, &[TURN_KIND])
-        .map_err(|e| e.to_string())?;
-    cl.inbound(TOPIC_OF, &ids, &[TOPIC])
-        .map_err(|e| e.to_string())?;
-    cl.inbound(PARTICIPATES_IN, &ids, &[PARTICIPANT])
-        .map_err(|e| e.to_string())?;
-    cl.lines().map_err(|e| e.to_string())?;
-    cl.turn_shape().map_err(|e| e.to_string())?;
-    cl.outbound(Some(THREAD_RELATIONS), None)
-        .map_err(|e| e.to_string())?;
+    cl.inbound(IN_CONVERSATION, &ids, &[TURN_KIND])?;
+    cl.inbound(TOPIC_OF, &ids, &[TOPIC])?;
+    cl.inbound(PARTICIPATES_IN, &ids, &[PARTICIPANT])?;
+    cl.lines()?;
+    cl.turn_shape()?;
+    cl.outbound(Some(THREAD_RELATIONS), None)?;
     let turns = cl
         .nodes(Some(TURN_KIND))
         .into_iter()
         .map(|n| n.id)
         .collect();
-    cl.meaning_acts(ids, turns, true)
-        .map_err(|e| e.to_string())?;
-    cl.participants().map_err(|e| e.to_string())?;
-    cl.participant_acts().map_err(|e| e.to_string())?;
-    cl.admissions().map_err(|e| e.to_string())?;
-    cl.lines().map_err(|e| e.to_string())?;
+    cl.meaning_acts(ids, turns, true)?;
+    cl.participants()?;
+    cl.participant_acts()?;
+    cl.admissions()?;
+    cl.lines()?;
     cl.act_refs();
     Ok(cl)
 }
 
-fn turn_closure<'a>(mut cl: Closure<'a>, id: &str) -> Result<Closure<'a>, String> {
+fn turn_closure<'a>(mut cl: Closure<'a>, id: &str) -> ExportResult<Closure<'a>> {
     let e = root(&mut cl, id, TURN_KIND, "--turn")?;
     cl.add([e]);
-    cl.lines().map_err(|e| e.to_string())?;
-    cl.turn_shape().map_err(|e| e.to_string())?;
+    cl.lines()?;
+    cl.turn_shape()?;
     let turns: BTreeSet<String> = cl
         .nodes(Some(TURN_KIND))
         .into_iter()
         .map(|n| n.id)
         .collect();
-    let homes = cl
-        .records
-        .links(
-            Some(&[IN_CONVERSATION]),
-            None,
-            Some(&[id.to_owned()].into_iter().collect()),
-        )
-        .map_err(|e| e.to_string())?;
+    let homes = cl.records.links(
+        Some(&[IN_CONVERSATION]),
+        None,
+        Some(&[id.to_owned()].into_iter().collect()),
+    )?;
     let convs = cl
         .records
-        .entries(homes.iter().filter_map(|h| h.link_to.as_ref()))
-        .map_err(|e| e.to_string())?;
+        .entries(homes.iter().filter_map(|h| h.link_to.as_ref()))?;
     for h in homes {
         if h.link_to.as_ref().is_some_and(|x| convs.contains_key(x)) {
             let home = h.link_to.as_ref().unwrap().clone();
             cl.add([h, convs[&home].clone()]);
         }
     }
-    let filings = cl
-        .records
-        .links(Some(&[ABOUT_TOPIC]), None, Some(&turns))
-        .map_err(|e| e.to_string())?;
+    let filings = cl.records.links(Some(&[ABOUT_TOPIC]), None, Some(&turns))?;
     let topics: BTreeMap<String, Entry> = cl
         .records
-        .entries(filings.iter().filter_map(|f| f.link_to.as_ref()))
-        .map_err(|e| e.to_string())?
+        .entries(filings.iter().filter_map(|f| f.link_to.as_ref()))?
         .into_iter()
         .filter(|(_, e)| e.def_name.as_deref() == Some(TOPIC))
         .collect();
@@ -824,14 +868,13 @@ fn turn_closure<'a>(mut cl: Closure<'a>, id: &str) -> Result<Closure<'a>, String
     let conv_ids = convs.keys().cloned().collect::<BTreeSet<_>>();
     for t in cl
         .records
-        .links(Some(&[TOPIC_OF]), None, Some(&topic_ids))
-        .map_err(|e| e.to_string())?
+        .links(Some(&[TOPIC_OF]), None, Some(&topic_ids))?
     {
         if t.link_to.as_ref().is_some_and(|x| conv_ids.contains(x)) {
             cl.add([t]);
         }
     }
-    cl.lines().map_err(|e| e.to_string())?;
+    cl.lines()?;
     let from = cl
         .nodes(None)
         .into_iter()
@@ -840,14 +883,12 @@ fn turn_closure<'a>(mut cl: Closure<'a>, id: &str) -> Result<Closure<'a>, String
         })
         .map(|n| n.id)
         .collect();
-    cl.outbound(Some(THREAD_RELATIONS), Some(from))
-        .map_err(|e| e.to_string())?;
-    cl.meaning_acts(conv_ids, turns, false)
-        .map_err(|e| e.to_string())?;
-    cl.participants().map_err(|e| e.to_string())?;
-    cl.participant_acts().map_err(|e| e.to_string())?;
-    cl.admissions().map_err(|e| e.to_string())?;
-    cl.lines().map_err(|e| e.to_string())?;
+    cl.outbound(Some(THREAD_RELATIONS), Some(from))?;
+    cl.meaning_acts(conv_ids, turns, false)?;
+    cl.participants()?;
+    cl.participant_acts()?;
+    cl.admissions()?;
+    cl.lines()?;
     cl.act_refs();
     Ok(cl)
 }
@@ -907,7 +948,7 @@ fn label(e: &Entry) -> Option<String> {
 }
 
 impl Closure<'_> {
-    fn definitions_json(&mut self) -> Result<Vec<Value>, String> {
+    fn definitions_json(&mut self) -> ExportResult<Vec<Value>> {
         let named: BTreeSet<(String, i64)> = self
             .rows
             .values()
@@ -915,7 +956,7 @@ impl Closure<'_> {
             .collect();
         let mut out = Vec::new();
         for (name, version) in named {
-            let rows = self.records.definitions(&name).map_err(|e| e.to_string())?;
+            let rows = self.records.definitions(&name)?;
             let found = rows.into_iter().find(|e| e.def_version == Some(version));
             if found.is_none() && name == ADMISSION {
                 out.push(json!({"name":name,"version":version,"body":null,"body_sha256":null,"fixed":true}));
@@ -936,7 +977,7 @@ impl Closure<'_> {
         }
         Ok(out)
     }
-    fn evidence_json(&mut self) -> Result<Vec<Value>, String> {
+    fn evidence_json(&mut self) -> ExportResult<Vec<Value>> {
         let ids: BTreeSet<String> = self
             .rows
             .values()
@@ -945,12 +986,10 @@ impl Closure<'_> {
             .collect();
         let standing = self
             .records
-            .links(Some(&[self.establishes.as_str()]), Some(&ids), None)
-            .map_err(|e| e.to_string())?;
-        let mut placed = self
-            .records
-            .links(Some(&[SCOPED_TO, CARRIES_INTAKE]), None, Some(&ids))
-            .map_err(|e| e.to_string())?;
+            .links(Some(&[self.establishes.as_str()]), Some(&ids), None)?;
+        let mut placed =
+            self.records
+                .links(Some(&[SCOPED_TO, CARRIES_INTAKE]), None, Some(&ids))?;
         let linked: BTreeSet<String> = standing
             .iter()
             .chain(&placed)
@@ -958,8 +997,7 @@ impl Closure<'_> {
             .collect();
         let ended_links = self
             .records
-            .links(Some(&[self.sup.as_str()]), Some(&linked), None)
-            .map_err(|e| e.to_string())?;
+            .links(Some(&[self.sup.as_str()]), Some(&linked), None)?;
         let mut ended: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for e in ended_links {
             if let (Some(to), Some(from)) = (e.link_to, e.link_from) {
@@ -968,8 +1006,7 @@ impl Closure<'_> {
         }
         let supers = self
             .records
-            .links(Some(&[self.sup.as_str()]), Some(&ids), None)
-            .map_err(|e| e.to_string())?;
+            .links(Some(&[self.sup.as_str()]), Some(&ids), None)?;
         let mut superseded: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for e in supers {
             if let (Some(to), Some(from)) = (e.link_to, e.link_from) {
@@ -1009,22 +1046,21 @@ impl Closure<'_> {
         }
         Ok(out.into_values().collect())
     }
-    fn stubs_json(&mut self, fork: &str) -> Result<Vec<Value>, String> {
+    fn stubs_json(&mut self, fork: &str) -> ExportResult<Vec<Value>> {
         let wanted: BTreeSet<String> = self
             .refs
             .iter()
             .filter(|x| !x.is_empty() && !self.rows.contains_key(*x) && !self.acts.contains_key(*x))
             .cloned()
             .collect();
-        let entries = self.records.entries(&wanted).map_err(|e| e.to_string())?;
+        let entries = self.records.entries(&wanted)?;
         let rest: BTreeSet<String> = wanted
             .difference(&entries.keys().cloned().collect())
             .cloned()
             .collect();
         let acts = self
             .records
-            .acts_json(ACT_IDS, &rest)
-            .map_err(|e| e.to_string())?
+            .acts_json(ACT_IDS, &rest)?
             .into_iter()
             .map(|a| (a.id.clone(), a))
             .collect::<BTreeMap<_, _>>();
@@ -1093,19 +1129,17 @@ fn jsonl(rows: &[Value]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn ledger(scope: &mut dyn ReadScope) -> Result<Vec<Value>, String> {
+fn ledger(scope: &mut dyn ReadScope) -> ExportResult<Vec<Value>> {
     let mut out = Vec::new();
-    scope.query(LEDGER,&[],&mut|r|{out.push(json!({"seq":integer(r,0)?,"id":text(r,1)?,"from_version":integer(r,2)?,"to_version":integer(r,3)?,"checksum":text(r,4)?}));Ok(Flow::Continue)}).map_err(|e|e.to_string())?;
+    scope.query(LEDGER,&[],&mut|r|{out.push(json!({"seq":integer(r,0)?,"id":text(r,1)?,"from_version":integer(r,2)?,"to_version":integer(r,3)?,"checksum":text(r,4)?}));Ok(Flow::Continue)})?;
     Ok(out)
 }
-fn head(scope: &mut dyn ReadScope, sql: &'static str) -> Result<Value, String> {
+fn head(scope: &mut dyn ReadScope, sql: &'static str) -> ExportResult<Value> {
     let mut out = Value::Null;
-    scope
-        .query(sql, &[], &mut |r| {
-            out = json!({"count":integer(r,0)?,"max_seq":integer(r,1)?,"head":opt_text(r,2)?});
-            Ok(Flow::Stop)
-        })
-        .map_err(|e| e.to_string())?;
+    scope.query(sql, &[], &mut |r| {
+        out = json!({"count":integer(r,0)?,"max_seq":integer(r,1)?,"head":opt_text(r,2)?});
+        Ok(Flow::Stop)
+    })?;
     Ok(out)
 }
 fn iso_now() -> String {
@@ -1142,16 +1176,13 @@ fn erasures(
     scope: &mut dyn ReadScope,
     entries: &BTreeSet<String>,
     acts: &BTreeSet<String>,
-) -> Result<Vec<Value>, String> {
+) -> ExportResult<Vec<Value>> {
     let ep = strings(entries);
     let ap = strings(acts);
     let mut out: BTreeMap<(String, String), Value> = BTreeMap::new();
-    scope.query(ERASURES,&[Param::Text(&ep),Param::Text(&ap)],&mut|r|{let tbl=text(r,0)?;let id=text(r,1)?;out.insert((tbl.clone(),id.clone()),json!({"tbl":tbl,"row_id":id,"deletion":text(r,2)?,"row_hash":text(r,3)?,"residual":text(r,4)?}));Ok(Flow::Continue)}).map_err(|e|e.to_string())?;
+    scope.query(ERASURES,&[Param::Text(&ep),Param::Text(&ap)],&mut|r|{let tbl=text(r,0)?;let id=text(r,1)?;out.insert((tbl.clone(),id.clone()),json!({"tbl":tbl,"row_id":id,"deletion":text(r,2)?,"row_hash":text(r,3)?,"residual":text(r,4)?}));Ok(Flow::Continue)})?;
     let mut db = Db { scope };
-    for a in db
-        .acts_named("erasure-attested")
-        .map_err(|e| e.to_string())?
-    {
+    for a in db.acts_named("erasure-attested")? {
         if let Some(xs) = detail(&a).get("erasures").and_then(Value::as_array) {
             for e in xs {
                 let Some(tbl) = e.get("tbl").and_then(Value::as_str) else {
@@ -1176,30 +1207,23 @@ struct Built {
     members: Vec<(String, Vec<u8>)>,
     filename: String,
 }
-fn material(context: &Context, id: &str, kind: &str) -> Result<Built, String> {
-    let mut scope = context
-        .record
-        .read_scope(ReadClass::Foreground)
-        .map_err(|e| e.to_string())?;
+fn material(context: &Context, id: &str, kind: &str) -> ExportResult<Built> {
+    let mut scope = context.record.read_scope(ReadClass::Foreground)?;
     let initial = Db {
         scope: scope.as_mut(),
     }
-    .entries([id])
-    .map_err(|e| e.to_string())?;
+    .entries([id])?;
     if initial.is_empty() {
-        return Err(format!("NOT_FOUND:no such {kind}: {id}"));
+        return Err(format!("NOT_FOUND:no such {kind}: {id}").into());
     }
     if (kind == "conversation"
         && Db {
             scope: scope.as_mut(),
         }
-        .deleted(id)
-        .map_err(|e| e.to_string())?)
+        .deleted(id)?)
         || initial[id].body.starts_with("{\"erased\":\"")
     {
-        return Err(format!(
-            "{id} was permanently deleted; there is nothing to export"
-        ));
+        return Err(format!("{id} was permanently deleted; there is nothing to export").into());
     }
     let ledger = ledger(scope.as_mut())?;
     if ledger.is_empty() {
@@ -1209,8 +1233,7 @@ fn material(context: &Context, id: &str, kind: &str) -> Result<Built, String> {
     let forks = Db {
         scope: scope.as_mut(),
     }
-    .acts_named("brain-forked")
-    .map_err(|e| e.to_string())?;
+    .acts_named("brain-forked")?;
     let fork = forks
         .iter()
         .rev()
@@ -1224,8 +1247,7 @@ fn material(context: &Context, id: &str, kind: &str) -> Result<Built, String> {
         .unwrap_or_else(|| corpus.clone());
     let cl = Closure::new(Db {
         scope: scope.as_mut(),
-    })
-    .map_err(|e| e.to_string())?;
+    })?;
     let mut cl = if kind == "conversation" {
         conversation_closure(cl, id)?
     } else {
@@ -1350,19 +1372,13 @@ fn zip_bytes(members: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
     let (time, date) = dos_now();
     zip_bytes_at(members, time, date)
 }
-fn zip_bytes_at(
-    members: &[(String, Vec<u8>)],
-    time: u16,
-    date: u16,
-) -> Result<Vec<u8>, String> {
+fn zip_bytes_at(members: &[(String, Vec<u8>)], time: u16, date: u16) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     let mut central = Vec::new();
     for (name, data) in members {
         let name = name.as_bytes();
-        let mut encoder = flate2::write::DeflateEncoder::new(
-            Vec::new(),
-            flate2::Compression::default(),
-        );
+        let mut encoder =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
         encoder.write_all(data).map_err(|e| e.to_string())?;
         let compressed = encoder.finish().map_err(|e| e.to_string())?;
         let crc = crc32(data);
@@ -1374,8 +1390,10 @@ fn zip_bytes_at(
         let file64 = us > 0x7fff_ffff || cs > 0x7fff_ffff;
         let mut local_extra = Vec::new();
         if file64 {
-            le16(&mut local_extra, 1); le16(&mut local_extra, 16);
-            le64(&mut local_extra, us); le64(&mut local_extra, cs);
+            le16(&mut local_extra, 1);
+            le16(&mut local_extra, 16);
+            le64(&mut local_extra, us);
+            le64(&mut local_extra, cs);
         }
         le32(&mut out, 0x04034b50);
         le16(&mut out, if file64 { 45 } else { 20 });
@@ -1395,14 +1413,23 @@ fn zip_bytes_at(
         let mut central_extra = Vec::new();
         if file64 || offset64 {
             let mut values = Vec::new();
-            if file64 { le64(&mut values, us); le64(&mut values, cs); }
-            if offset64 { le64(&mut values, offset); }
-            le16(&mut central_extra, 1); le16(&mut central_extra, values.len() as u16);
+            if file64 {
+                le64(&mut values, us);
+                le64(&mut values, cs);
+            }
+            if offset64 {
+                le64(&mut values, offset);
+            }
+            le16(&mut central_extra, 1);
+            le16(&mut central_extra, values.len() as u16);
             central_extra.extend(values);
         }
         let version = if central_extra.is_empty() { 20 } else { 45 };
         le32(&mut central, 0x02014b50);
-        le16(&mut central, (if cfg!(windows) { 0 } else { 3 }) << 8 | version);
+        le16(
+            &mut central,
+            (if cfg!(windows) { 0 } else { 3 }) << 8 | version,
+        );
         le16(&mut central, version);
         le16(&mut central, 0);
         le16(&mut central, 8);
@@ -1417,7 +1444,10 @@ fn zip_bytes_at(
         le16(&mut central, 0);
         le16(&mut central, 0);
         le32(&mut central, 0x01800000);
-        le32(&mut central, if offset64 { u32::MAX } else { offset as u32 });
+        le32(
+            &mut central,
+            if offset64 { u32::MAX } else { offset as u32 },
+        );
         central.extend(name);
         central.extend(central_extra);
     }
@@ -1427,10 +1457,20 @@ fn zip_bytes_at(
     let count = members.len() as u64;
     if count > 0xffff || start > 0x7fff_ffff || size > 0x7fff_ffff {
         let end64 = out.len() as u64;
-        le32(&mut out, 0x06064b50); le64(&mut out, 44); le16(&mut out, 45); le16(&mut out, 45);
-        le32(&mut out, 0); le32(&mut out, 0); le64(&mut out, count); le64(&mut out, count);
-        le64(&mut out, size); le64(&mut out, start);
-        le32(&mut out, 0x07064b50); le32(&mut out, 0); le64(&mut out, end64); le32(&mut out, 1);
+        le32(&mut out, 0x06064b50);
+        le64(&mut out, 44);
+        le16(&mut out, 45);
+        le16(&mut out, 45);
+        le32(&mut out, 0);
+        le32(&mut out, 0);
+        le64(&mut out, count);
+        le64(&mut out, count);
+        le64(&mut out, size);
+        le64(&mut out, start);
+        le32(&mut out, 0x07064b50);
+        le32(&mut out, 0);
+        le64(&mut out, end64);
+        le32(&mut out, 1);
     }
     le32(&mut out, 0x06054b50);
     le16(&mut out, 0);
@@ -1497,8 +1537,17 @@ fn answer(context: &Context, ask: &Ask, kind: &str) -> Reply {
         return Reply::NotOwned;
     };
     let id = unquote(raw);
-    match material(context, &id, kind).and_then(|built| {
-        let bytes = zip_bytes(&built.members)?;
+    let built = pressure::patiently_while(
+        pressure::patience(),
+        || material(context, &id, kind),
+        |got| matches!(got, Err(error) if error.under_pressure()),
+    );
+    let built = match built {
+        Ok(built) => built,
+        Err(error) if error.under_pressure() => return Reply::Busy,
+        Err(error) => return error_answer(error.message()),
+    };
+    match zip_bytes(&built.members).and_then(|bytes| {
         let length = bytes.len() as u64;
         let path = temporary_archive(&bytes)?;
         Ok((path, built.filename, length))
@@ -1508,23 +1557,32 @@ fn answer(context: &Context, ask: &Ask, kind: &str) -> Reply {
             filename,
             length,
         },
-        Err(e) if e.starts_with("NOT_FOUND:") => json_answer(404, &e[10..], "NotFoundError"),
-        Err(e) if e.contains("is not in this Brain") || e.contains("not in this Brain") => {
-            json_answer(404, &e, "NotFoundError")
-        }
-        Err(e) if e.contains("was permanently deleted")
-            || e.contains("predates the schema ledger")
-            || e.contains("not a conversation")
-            || e.contains("not a contribution")
-            || e.contains("is a later version") => json_answer(400, &e, "ExchangeRefused"),
         Err(e) => json_answer(500, &e, "OSError"),
+    }
+}
+fn error_answer(error: String) -> Reply {
+    if let Some(error) = error.strip_prefix("NOT_FOUND:") {
+        json_answer(404, error, "NotFoundError")
+    } else if error.contains("is not in this Brain") || error.contains("not in this Brain") {
+        json_answer(404, &error, "NotFoundError")
+    } else if error.contains("was permanently deleted")
+        || error.contains("predates the schema ledger")
+        || error.contains("not a conversation")
+        || error.contains("not a contribution")
+        || error.contains("is a later version")
+    {
+        json_answer(400, &error, "ExchangeRefused")
+    } else {
+        json_answer(500, &error, "OSError")
     }
 }
 fn json_answer(status: u16, error: &str, kind: &str) -> Reply {
     Reply::Answer {
         status,
         content_type: "application/json",
-        body: json!({"error":error,"kind":kind}).to_string().into_bytes(),
+        body: dict([("error", Py::str(error)), ("kind", Py::str(kind))])
+            .dumps()
+            .into_bytes(),
     }
 }
 fn answer_conversation(c: &Context, a: &Ask) -> Reply {
@@ -1539,20 +1597,72 @@ mod archive_tests {
     use super::*;
 
     #[test]
+    fn refusals_are_python_json_bytes_including_ascii_escaping() {
+        assert_eq!(
+            json_answer(404, "no such turn: café", "NotFoundError"),
+            Reply::Answer {
+                status: 404,
+                content_type: "application/json",
+                body: br#"{"error": "no such turn: caf\u00e9", "kind": "NotFoundError"}"#.to_vec(),
+            }
+        );
+    }
+
+    #[test]
+    fn only_record_pressure_is_retried_and_answered_busy() {
+        for error in [
+            RecordError::Busy {
+                class: "foreground",
+            },
+            RecordError::ScopeExpired,
+            RecordError::Sqlite {
+                detail: "database is locked".into(),
+            },
+        ] {
+            assert!(ExportError::Record(error).under_pressure());
+        }
+        assert!(
+            !ExportError::Record(RecordError::Sqlite {
+                detail: "disk I/O error".into(),
+            })
+            .under_pressure()
+        );
+        assert!(!ExportError::Message("semantic refusal".into()).under_pressure());
+    }
+
+    #[test]
     fn the_zip_is_byte_for_byte_python_zipfile_at_the_same_clock_tick() {
-        let Some(python) = std::env::var_os("MENTIS_PARITY_PYTHON") else { return };
+        let Some(python) = std::env::var_os("MENTIS_PARITY_PYTHON") else {
+            return;
+        };
         let dir = std::env::temp_dir().join(format!("mentis-zip-oracle-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir(&dir).unwrap();
         let members = vec![
-            ("MANIFEST.json".to_owned(), b"{\n \"format\": \"mentis-export\"\n}".to_vec()),
-            ("entries.jsonl".to_owned(), "{\"body\": \"caf\u{e9}\"}\n".as_bytes().to_vec()),
+            (
+                "MANIFEST.json".to_owned(),
+                b"{\n \"format\": \"mentis-export\"\n}".to_vec(),
+            ),
+            (
+                "entries.jsonl".to_owned(),
+                "{\"body\": \"caf\u{e9}\"}\n".as_bytes().to_vec(),
+            ),
             ("acts.jsonl".to_owned(), vec![b'x'; 32 * 1024]),
         ];
-        for (name, body) in &members { fs::write(dir.join(name), body).unwrap(); }
+        for (name, body) in &members {
+            fs::write(dir.join(name), body).unwrap();
+        }
         let script = "import pathlib,sys,zipfile\nzipfile.time.localtime=lambda *a:(2026,12,3,4,5,6,0,0,0)\nd=pathlib.Path(sys.argv[1])\nwith zipfile.ZipFile(d/'python.zip','w',zipfile.ZIP_DEFLATED) as z:\n for n in ('MANIFEST.json','entries.jsonl','acts.jsonl'): z.writestr(n,(d/n).read_bytes())\n";
-        let done = std::process::Command::new(python).args(["-c", script]).arg(&dir).output().unwrap();
-        assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+        let done = std::process::Command::new(python)
+            .args(["-c", script])
+            .arg(&dir)
+            .output()
+            .unwrap();
+        assert!(
+            done.status.success(),
+            "{}",
+            String::from_utf8_lossy(&done.stderr)
+        );
         let time = (4u16 << 11) | (5u16 << 5) | 3;
         let date = (46u16 << 9) | (12u16 << 5) | 3;
         assert_eq!(
