@@ -20,12 +20,11 @@ use std::sync::{Arc, Mutex};
 
 use mentis_ops::rules;
 use mentis_record::pyjson::{self, Py, dict};
-use mentis_record::write::opkeys;
 use mentis_record::write::{Txn, WriteError, Writer};
 use mentis_record::{Flow, Id, Param, Value};
 use serde_json::Value as Json;
 
-use crate::agent_post::{self, PRIOR_KEY, World};
+use crate::agent_post::{self, World};
 use crate::anchors::{self, Clock, Doer, Held, anchor_turn, conversation_of};
 use crate::artifacts::{InTxn, R, Rec, Stop, fwd, text_col};
 use crate::leases::{Answer, is_py_space};
@@ -37,7 +36,6 @@ use crate::versions::{
     line_of,
 };
 
-const KEYED: &str = "operation-keyed";
 const DELETION: &str = "deletion";
 const TOPIC: &str = "topic";
 const REACTION: &str = "reaction";
@@ -248,61 +246,14 @@ fn prior_outcome(
     op_val: Option<&Json>,
     request: &Py,
 ) -> R<Option<Result<Py, Py>>> {
-    let Some(raw) = op_val else {
-        return Ok(None);
-    };
-    if raw.is_null() {
-        return Ok(None);
-    }
-    if raw.as_str() == Some("") {
-        return Ok(None);
-    }
-    let Some(op) = raw
-        .as_str()
-        .filter(|s| !py_strip(s).is_empty() && s.chars().count() <= 200)
-    else {
-        return Ok(Some(Err(dict([(
-            "error",
-            Py::str("an operation key is a non-empty string of at most 200 characters"),
-        )]))));
-    };
-    let wanted = opkeys::digest(request);
-    let mut prior = None;
-    let mut odd = false;
-    rec.tx.query(
-        PRIOR_KEY,
-        &[Param::Text(actor), Param::Text(op)],
-        &mut |row| {
-            match text_col(row, 1)?.and_then(|raw| pyjson::loads(&raw)) {
-                Some(detail) => prior = Some((text_col(row, 0)?.unwrap_or_default(), detail)),
-                None => odd = true,
-            }
-            Ok(Flow::Stop)
+    let op_py = match op_val {
+        None => None,
+        Some(raw) => match json_py(raw) {
+            Some(py) => Some(py),
+            None => return fwd("an operation key this can't spell"),
         },
-    )?;
-    if odd {
-        return fwd("an operation key's record this can't read");
-    }
-    let Some((first, detail)) = prior else {
-        return Ok(None);
     };
-    if detail.get("digest").and_then(Py::as_str) != Some(wanted.as_str()) {
-        return Ok(Some(Err(dict([
-            (
-                "error",
-                Py::str(
-                    "this operation key was already used for a different request; nothing was written. A new occurrence uses a new key",
-                ),
-            ),
-            ("op", Py::str(op)),
-            ("first", Py::str(first)),
-        ]))));
-    }
-    let Some(mut result @ Py::Dict(_)) = detail.get("result").cloned() else {
-        return fwd("an operation key without its result");
-    };
-    result.set("replayed", Py::Bool(true));
-    Ok(Some(Ok(result)))
+    anchors::prior_outcome_py(rec, actor, op_py.as_ref(), request)
 }
 
 fn record_keyed_outcome(
@@ -314,32 +265,7 @@ fn record_keyed_outcome(
     result: &Py,
     conversation: Option<&str>,
 ) -> R<String> {
-    let digest = opkeys::digest(request);
-    let about = match result {
-        Py::Dict(items) => items
-            .iter()
-            .filter(|(_, value)| value.as_str().is_some_and(|id| id.starts_with("ent-")))
-            .map(|(_, value)| value.clone())
-            .take(8)
-            .collect(),
-        _ => Vec::new(),
-    };
-    append_act(
-        rec,
-        world,
-        actor,
-        KEYED,
-        conversation,
-        None,
-        None,
-        None,
-        about,
-        Some(dict([
-            ("op", Py::str(op)),
-            ("digest", Py::str(&digest)),
-            ("result", result.clone()),
-        ])),
-    )
+    anchors::record_keyed_outcome(rec, world, actor, op, request, result, conversation)
 }
 
 // -- edit, delete and withdraw (`versions.edit`, `versions.delete`) ------------------------------
