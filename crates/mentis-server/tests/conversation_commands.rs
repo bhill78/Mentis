@@ -468,6 +468,49 @@ fn trash_s_walk_costs_the_same_over_tenfold_unrelated_history() {
     );
 }
 
+/// The best of five: a post included and its inclusion ended (members), and a group opened.
+fn timed_members(writer: &Writer, root: &Path, ids: &Value, phase: &str) -> std::time::Duration {
+    let owner = ids["owner"].as_str().unwrap();
+    let c1 = ids["c1"].as_str().unwrap();
+    let q1 = ids["posts"]["q1"].as_str().unwrap();
+    let mut best = std::time::Duration::MAX;
+    for attempt in 0..5 {
+        let started = std::time::Instant::now();
+        for (path, body, want) in [
+            (format!("/fluid/api/conversations/{c1}/members"), json!({"author": owner, "add": [q1]}), 200),
+            (format!("/fluid/api/conversations/{c1}/members"), json!({"author": owner, "end": [q1]}), 200),
+            ("/fluid/api/conversations/group".to_owned(), json!({"author": owner, "posts": [q1]}), 201),
+        ] {
+            let step = json!({"path": path, "body": body, "at": T0 + attempt as f64,
+                "ids": (0..12).map(|i| format!("opr-{phase}-{attempt}-{want}-{i}")).collect::<Vec<_>>()});
+            let got = rust_answer(writer, root, &step);
+            assert_eq!(got["status"], want, "{phase}: {got}");
+        }
+        best = best.min(started.elapsed());
+    }
+    best
+}
+
+#[test]
+fn members_and_group_cost_the_same_over_tenfold_unrelated_history() {
+    let (root, ids) = seeded("members-tenfold");
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let small = timed_members(&writer, &root, &ids, "small");
+    drop(writer);
+    task.join();
+    let grown: Value = serde_json::from_str(&side(&["grow", root.to_str().unwrap(), "2000"])).unwrap();
+    assert_eq!(grown["requests"], 2000);
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let large = timed_members(&writer, &root, &ids, "large");
+    drop(writer);
+    task.join();
+    eprintln!("members and group: {small:?} -> {large:?} over 2,000 unrelated requests and runs");
+    assert!(
+        large <= small.saturating_mul(10).max(std::time::Duration::from_millis(50)),
+        "tenfold unrelated-history guard: {small:?} -> {large:?}"
+    );
+}
+
 #[test]
 fn trash_refusal_words_are_python_s() {
     use conversation_commands::trash_refusal_words as words;
