@@ -466,7 +466,7 @@ fn plan(template: &Template, setup: &Setup, held: &Held) -> Result<Plan, String>
         .rows("baseline", setup.runtime.is_some())
         .iter()
         .chain(&template.rows("tour", false))
-        .filter(|(row, _)| row.get("kind").and_then(Py::as_str) == Some("entry"))
+        .filter(|(row, _)| row.get("family").and_then(Py::as_str) == Some("entry"))
         .filter_map(|(row, _)| row.get("def_name").and_then(Py::as_str))
         .find(|kind| !held.defined.contains(*kind))
     {
