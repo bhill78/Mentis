@@ -13,6 +13,7 @@ use crate::front::snapshot::Snapshots;
 pub mod brain;
 mod brain_overview;
 mod capacity;
+mod erasure;
 mod server;
 mod compose;
 pub mod export;
@@ -119,6 +120,10 @@ pub const ROUTES: &[Route] = &[
     record_post::FLUID_CONVERSATION_TRASH_COMPAT,
     record_post::FLUID_CONVERSATION_RESTORE,
     record_post::FLUID_CONVERSATION_RESTORE_COMPAT,
+    record_post::FLUID_CONVERSATION_DELETE,
+    record_post::FLUID_CONVERSATION_DELETE_COMPAT,
+    record_post::FLUID_CONVERSATION_CLEANUP,
+    record_post::FLUID_CONVERSATION_CLEANUP_COMPAT,
     record_post::FLUID_CONVERSATION_MEMBERS,
     record_post::FLUID_CONVERSATION_MEMBERS_COMPAT,
     record_post::FLUID_CONVERSATION_GROUP,
@@ -158,6 +163,9 @@ pub const ROUTES: &[Route] = &[
     lists::FLUID_CONVERSATIONS,
     lists::API_CONVERSATIONS,
     lists::API_PARTICIPANTS,
+    erasure::CAPABILITY,
+    erasure::IMPACT,
+    erasure::TOMBSTONE,
     r41::HOME_NEEDS_YOU,
     r41::NEEDS_YOU_BRAIN,
     r41::NEEDS_YOU_ITEMS,
@@ -423,7 +431,7 @@ pub enum Reply {
     Busy,
 }
 
-pub(crate) use lists::conversation_projection;
+pub(crate) use lists::{conversation_projection, conversation_row};
 pub(crate) use window::posts_projection;
 pub use record::who_knowing;
 

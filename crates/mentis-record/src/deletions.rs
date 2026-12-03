@@ -39,6 +39,19 @@ pub struct Signature {
     erase_sets: Option<Option<std::time::SystemTime>>,
 }
 
+/// `erasure.LEDGER_EPOCH`: raised when this process must look at the ledger again at once (a
+/// failed deletion's undo), whatever the watch's interval.
+static EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `erasure.touched`.
+pub fn ledger_touched() {
+    EPOCH.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub(crate) fn epoch() -> u64 {
+    EPOCH.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// The ledger's signature now.
 pub fn signature(root: &Path) -> Signature {
     let ledger = std::fs::metadata(ledger_path(root))
@@ -57,7 +70,7 @@ pub fn erase_set_dir(root: &Path) -> PathBuf {
 }
 
 /// One ledger line (or an erase set's intent, `from_sidecar`), or what can't be read.
-enum Line {
+pub(crate) enum Line {
     /// What the check reads, and the line as Python holds it.
     Entry(serde_json::Map<String, Json>, Py),
     Unreadable(String),
@@ -69,7 +82,7 @@ fn sha256_of(bytes: &[u8]) -> String {
 
 /// `erasure.read_erase_set`: the line's erase set, read and checked against the digest the line
 /// holds. `Err` says why it can't be.
-fn read_erase_set(root: &Path, entry: &serde_json::Map<String, Json>) -> Result<(), String> {
+pub(crate) fn read_erase_set(root: &Path, entry: &serde_json::Map<String, Json>) -> Result<(), String> {
     let name = match entry.get("erase_set") {
         Some(Json::String(name)) if !name.is_empty() => name,
         _ => return Err("this ledger line names no erase set".into()),
@@ -148,7 +161,7 @@ fn sidecar_intents(root: &Path, corpus_id: &str, lines: &[Line]) -> Vec<Line> {
 }
 
 /// `erasure.ledger_entries(root, corpus_id)`: this corpus's lines; an unreadable one is kept.
-fn ledger_entries(root: &Path, corpus_id: Option<&str>) -> Result<Vec<Line>, String> {
+pub(crate) fn ledger_entries(root: &Path, corpus_id: Option<&str>) -> Result<Vec<Line>, String> {
     let path = ledger_path(root);
     let text = match std::fs::read(&path) {
         Ok(bytes) => {

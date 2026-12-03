@@ -14,6 +14,7 @@ mod contribute;
 mod decisions;
 pub mod entry_writes;
 mod fills;
+pub mod conversation_erasure;
 pub mod fluid_commands;
 pub mod front;
 pub mod git_read;
@@ -167,6 +168,10 @@ pub const HANDLERS: &[&str] = &[
     "fluid-conversation-trash-compat",
     "fluid-conversation-restore",
     "fluid-conversation-restore-compat",
+    "fluid-conversation-delete",
+    "fluid-conversation-delete-compat",
+    "fluid-conversation-cleanup",
+    "fluid-conversation-cleanup-compat",
     "fluid-conversation-members",
     "fluid-conversation-members-compat",
     "fluid-conversation-group",
@@ -206,6 +211,9 @@ pub const HANDLERS: &[&str] = &[
     "fluid-conversations",
     "api-conversations",
     "api-participants",
+    "conversation-deletion",
+    "deletion-impact",
+    "tombstone",
     "home-needs-you",
     "needs-you-brain",
     "needs-you-items",

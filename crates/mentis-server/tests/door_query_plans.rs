@@ -1218,6 +1218,13 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_server::conversation_commands::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
+    // The owner's permanent deletion: its inventory, impact, tombstone and cleanup reads.
+    for sql in mentis_ops::erasure::STATEMENTS
+        .into_iter()
+        .chain(mentis_server::conversation_erasure::STATEMENTS)
+    {
+        statements.entry(sql.to_owned()).or_default();
+    }
     for sql in mentis_server::operation_void::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }

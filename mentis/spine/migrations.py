@@ -1181,10 +1181,31 @@ FIND_GRAMS_SPLIT = Migration(
                "row, rule or search result changes"),
     apply=_find_grams_split)
 
+# 0010-delivery-conversation-index. "The deliveries of a Conversation" (what
+# permanently deleting it erases: `conversation.erasure`'s inventory) was a
+# whole-table scan: delivery had indexes on execution and participant only, and a
+# delivery's execution or participant need not be recorded in that Conversation.
+# Additive and min_reader 2, like 0003, so a release that knows only 0009 still
+# opens and writes a Brain that has it: an index changes no row and no rule.
+_DELIVERY_CONVERSATION = ("CREATE INDEX IF NOT EXISTS idx_delivery_conversation "
+                          "ON delivery(conversation)",)
+
+
+def _delivery_conversation(ctx: "MigrationContext") -> None:
+    for stmt in _DELIVERY_CONVERSATION:
+        ctx.execute(stmt)
+
+
+DELIVERY_CONVERSATION = Migration(
+    id="0010-delivery-conversation-index", from_version=9, to_version=10,
+    kind="additive", min_reader=2, statements=_DELIVERY_CONVERSATION,
+    procedure="create idx_delivery_conversation on delivery(conversation)",
+    apply=_delivery_conversation)
+
 #: THE ordered list. One per version, contiguous from 0. There is no other.
 MIGRATIONS: tuple[Migration, ...] = (
     ADOPT, ERASURE, ACT_INDEX, ENTRY_FTS, ENTRY_FTS_PLAN, ENTRY_FTS_UPKEEP,
-    RECALL_INDEX, FIND_GRAMS, FIND_GRAMS_SPLIT)
+    RECALL_INDEX, FIND_GRAMS, FIND_GRAMS_SPLIT, DELIVERY_CONVERSATION)
 
 
 def migrations() -> tuple[Migration, ...]:

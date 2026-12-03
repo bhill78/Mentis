@@ -322,6 +322,34 @@ pub const FLUID_CONVERSATION_RESTORE: Route = Route { name: "fluid-conversation-
 /// Fluid restore where unowned shapes forward to Python.
 pub const FLUID_CONVERSATION_RESTORE_COMPAT: Route = Route { name: "fluid-conversation-restore-compat", door: Door::FluidPost, answer };
 
+/// `POST /fluid/api/conversations/{}/delete`: the owner's permanent deletion (`front::erasure`).
+pub const FLUID_CONVERSATION_DELETE: Route = Route {
+    name: "fluid-conversation-delete",
+    door: Door::FluidPost,
+    answer,
+};
+
+/// `POST /fluid/api/conversations/{}/delete` with Python attached: Python's unless opted in.
+pub const FLUID_CONVERSATION_DELETE_COMPAT: Route = Route {
+    name: "fluid-conversation-delete-compat",
+    door: Door::FluidPost,
+    answer,
+};
+
+/// `POST /fluid/api/conversations/{}/cleanup`: the owner's Finish cleanup (`front::erasure`).
+pub const FLUID_CONVERSATION_CLEANUP: Route = Route {
+    name: "fluid-conversation-cleanup",
+    door: Door::FluidPost,
+    answer,
+};
+
+/// `POST /fluid/api/conversations/{}/cleanup` with Python attached: Python's unless opted in.
+pub const FLUID_CONVERSATION_CLEANUP_COMPAT: Route = Route {
+    name: "fluid-conversation-cleanup-compat",
+    door: Door::FluidPost,
+    answer,
+};
+
 /// `POST /fluid/api/conversations/{}/members`.
 pub const FLUID_CONVERSATION_MEMBERS: Route = Route {
     name: "fluid-conversation-members",

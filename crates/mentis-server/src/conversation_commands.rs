@@ -331,7 +331,9 @@ fn join(
 }
 
 /// `_author(st, body)`: who the Fluid command is by, or its answer.
-fn author(rec: &mut Rec<'_, '_>, body: &Json) -> R<Result<String, Decision>> {
+/// `fluid.commands._author(st, body)`: shared by every owner Conversation command (the
+/// permanent deletion's too, `conversation_erasure`).
+pub(crate) fn author(rec: &mut Rec<'_, '_>, body: &Json) -> R<Result<String, Decision>> {
     match body.get("author") {
         Some(Json::String(s)) if !py_strip(s).is_empty() => {}
         _ => {

@@ -26,7 +26,7 @@ produces a consistent chain. Compare `head` with a value kept outside this file 
 
 /// The indexes each migration declares and drops (`migrations.declared_indexes`), by the id the
 /// ledger records: only a row with this build's own checksum counts.
-const INDEXES: [(&str, &[&str], &[&str]); 9] = [
+const INDEXES: [(&str, &[&str], &[&str]); LEDGER.len()] = [
     (
         "0001-adopt",
         &[
@@ -61,6 +61,7 @@ const INDEXES: [(&str, &[&str], &[&str]); 9] = [
     ("0007-recall-index", &["idx_recall_entry_unmeasured"], &[]),
     ("0008-find-grams", &["idx_entry_gram_seq"], &[]),
     ("0009-find-grams-split", &[], &[]),
+    ("0010-delivery-conversation-index", &["idx_delivery_conversation"], &[]),
 ];
 
 /// Why there is no answer, and with which of `mentis.brain`'s exit statuses.

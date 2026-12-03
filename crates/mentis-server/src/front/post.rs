@@ -84,7 +84,7 @@ fn plain(body: &Json) -> bool {
     })
 }
 
-fn position(tx: &mut Txn<'_>) -> Result<Position, WriteError> {
+pub(super) fn position(tx: &mut Txn<'_>) -> Result<Position, WriteError> {
     let mut values = [0_u64; 3];
     for (at, sql) in [ENTRY_POSITION, OPERATIONAL_POSITION, DELIVERY_POSITION]
         .into_iter()
@@ -123,6 +123,20 @@ pub async fn post(
     core: bool,
 ) -> Ended {
     let path = target.split('?').next().unwrap_or(target);
+    if let Some((verb, cid)) = crate::conversation_erasure::parse_path(path) {
+        return super::erasure::command(
+            client,
+            head,
+            verb,
+            cid,
+            buffer,
+            still_unread,
+            shared,
+            client_closes,
+            core,
+        )
+        .await;
+    }
     if let Some(cmd) = crate::fluid_commands::parse_path(path) {
         return fluid_command(
             client,
@@ -398,26 +412,14 @@ async fn fluid_command(
         here,
     ) = &mut cmd
     {
-        // What only this door observes of the work there (`in_flight`, `dispatching_now`):
-        // the runs MARS holds there, as the Conversation's row counts them, and the requests
-        // being handed to dispatch now.
-        let context = shared.context.clone();
-        let asked = cid.clone();
-        let row = tokio::task::spawn_blocking(move || {
-            crate::handlers::conversation_projection(&context, &asked)
-        })
-        .await
-        .ok()
-        .flatten();
-        here.running = row
-            .as_ref()
-            .and_then(|row| row.get("working"))
-            .and_then(|working| match working {
-                Py::Int(n) => n.parse::<u64>().ok(),
-                _ => None,
-            })
-            .unwrap_or(0);
-        here.dispatching = super::dispatch::dispatching_now().into_iter().collect();
+        match here_of(shared, cid).await {
+            Ok(seen) => *here = seen,
+            Err(why) => {
+                buffer.drain(..length);
+                *still_unread = false;
+                return write_refused(why, client_closes);
+            }
+        }
     }
     let ended = record_fluid_command(cmd, body, writer, shared, client_closes).await;
     if !matches!(ended, Ended::NotOwned) {
@@ -646,6 +648,38 @@ async fn api_conversation(
     ended
 }
 
+/// What only this door observes of the work in one Conversation (`fluid.commands.in_flight`,
+/// `dispatching_now`): the runs MARS holds there, as the Conversation's row counts them, and the
+/// requests being handed to dispatch now. Trash and the permanent deletion both add it to the
+/// record's own work check. Where the runs can't be read it refuses, as Python raises: an unread
+/// run is not no run.
+pub(super) async fn here_of(
+    shared: &Shared,
+    cid: &str,
+) -> Result<crate::conversation_commands::Here, WriteError> {
+    let context = shared.context.clone();
+    let asked = cid.to_owned();
+    let unread = |detail: String| WriteError::Refused {
+        detail: format!("the runs in this conversation could not be read: {detail}"),
+    };
+    let row = tokio::task::spawn_blocking(move || crate::handlers::conversation_row(&context, &asked))
+        .await
+        .map_err(|e| unread(e.to_string()))?
+        .map_err(unread)?;
+    let running = row
+        .as_ref()
+        .and_then(|row| row.get("working"))
+        .and_then(|working| match working {
+            Py::Int(n) => n.parse::<u64>().ok(),
+            _ => None,
+        })
+        .unwrap_or(0);
+    Ok(crate::conversation_commands::Here {
+        running,
+        dispatching: super::dispatch::dispatching_now().into_iter().collect(),
+    })
+}
+
 /// Python's 415: a JSON body is JSON by its declared type. `None` where the request may go on.
 pub(super) fn unsupported_type(head: &Head, length: usize) -> Option<Py> {
     let bad = length > 0
@@ -667,14 +701,14 @@ pub(super) fn unsupported_type(head: &Head, length: usize) -> Option<Py> {
 /// Shared framing, wrong-Brain, 415 Content-Type and JSON object body reading for native owner
 /// write doors (`POST /api/anchors`, `POST /fluid/api/work/<id>/workflow`, the Fluid commands and
 /// production's Conversation commands).
-enum BodyRead {
+pub(super) enum BodyRead {
     Ready { body: Py, length: usize },
     Done(Ended),
 }
 
 /// What a door answers, with no Python attached, to a body that is not a JSON object.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum NotAnObject {
+pub(super) enum NotAnObject {
     /// Fluid's own 400.
     Refused,
     /// Nothing: the door doesn't own it.
@@ -683,7 +717,7 @@ enum NotAnObject {
 
 /// The body the shared reader accepted, as the command writers take it; `None` where this JSON
 /// reader can't hold what Python's can.
-fn serde_body(read: &[u8]) -> Option<Json> {
+pub(super) fn serde_body(read: &[u8]) -> Option<Json> {
     if read.is_empty() {
         return Some(Json::Object(serde_json::Map::new()));
     }
@@ -691,7 +725,7 @@ fn serde_body(read: &[u8]) -> Option<Json> {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn read_json_object_body(
+pub(super) async fn read_json_object_body(
     client: &mut TcpStream,
     head: &Head,
     buffer: &mut Vec<u8>,

@@ -45,6 +45,7 @@ mod governance;
 pub mod tail;
 pub mod write_door;
 mod dispatch;
+mod erasure;
 
 use std::io::Write as _;
 use std::net::{Ipv4Addr, SocketAddr};

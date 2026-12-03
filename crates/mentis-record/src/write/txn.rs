@@ -197,6 +197,7 @@ pub(crate) struct State {
     lock_wait: Duration,
     ledger_seen: crate::deletions::Signature,
     ledger_looked: Option<Instant>,
+    ledger_epoch: u64,
     gated: bool,
     /// How long the current job waited for the writer lock and `BEGIN IMMEDIATE`.
     waited: Duration,
@@ -240,6 +241,7 @@ impl State {
             lock_wait,
             ledger_seen,
             ledger_looked: None,
+            ledger_epoch: crate::deletions::epoch(),
             gated: false,
             waited: Duration::ZERO,
         }
@@ -254,9 +256,14 @@ impl State {
     /// `Store._watch`: the deletion ledger, looked at most once per [`LEDGER_WATCH`] unless gated.
     fn watch(&mut self) -> Result<(), WriteError> {
         let now = Instant::now();
-        if !self.gated && self.ledger_looked.is_some_and(|at| now - at < LEDGER_WATCH) {
+        let epoch = crate::deletions::epoch();
+        if !self.gated
+            && self.ledger_epoch == epoch
+            && self.ledger_looked.is_some_and(|at| now - at < LEDGER_WATCH)
+        {
             return Ok(());
         }
+        self.ledger_epoch = epoch;
         self.ledger_looked = Some(now);
         let sig = crate::deletions::signature(&self.root);
         if sig == self.ledger_seen && !self.gated {
@@ -336,6 +343,21 @@ impl State {
             let _ = conn.execute_batch("ROLLBACK");
         }
         self.lock.release();
+    }
+
+    /// One truncating checkpoint on the writer's connection, between jobs, by
+    /// `checkpoint.rs`'s own runner: (busy, log frames, frames checkpointed).
+    pub(crate) fn checkpoint_truncate(&mut self) -> Result<(i64, i64, i64), WriteError> {
+        super::checkpoint::run(self.conn(), true, &self.checkpoint_counts).ok_or_else(|| {
+            WriteError::Refused {
+                detail: "the checkpoint could not be run".into(),
+            }
+        })
+    }
+
+    /// The Brain directory this writer writes.
+    pub(crate) fn root(&self) -> &std::path::Path {
+        &self.root
     }
 
     pub(crate) fn backup_begin(&mut self, path: PathBuf) -> Result<(), WriteError> {
@@ -1134,12 +1156,102 @@ impl Txn<'_> {
         let act = self.append_act(&rec)?;
         let rows = self.write_erasure_rows(aid, &mark, &planned)?;
         self.optimize_search()?;
+        self.verify_erased(aid, &mark, &planned)?;
         Ok(Erased {
             act,
             rows,
             digest,
             planned,
         })
+    }
+
+    /// `erasure._verify_erased`, inside the transaction: every planned row now holds the marker
+    /// and its residual under its own hash, and the act's count and digest cover exactly the
+    /// erasure rows. Anything else rolls the deletion back.
+    fn verify_erased(
+        &self,
+        aid: &str,
+        mark: &str,
+        planned: &[(Table, String, String, String)],
+    ) -> Result<(), WriteError> {
+        for (table, rid, hash, residual) in planned {
+            let cols = chained(*table);
+            let sql_text = format!(
+                "SELECT {}, hash FROM {} WHERE id = ?1",
+                cols.join(","),
+                table.name()
+            );
+            let (cells, now_hash): (Vec<Cell>, Option<String>) = self
+                .conn()
+                .query_row(&sql_text, [rid], |r| {
+                    let mut cells = Vec::with_capacity(cols.len());
+                    for at in 0..cols.len() {
+                        cells.push(Cell::of(r.get_ref(at)?));
+                    }
+                    Ok((cells, r.get(cols.len())?))
+                })
+                .map_err(sql)?;
+            let (col, nulled) = marked(*table);
+            let holds = cols.iter().zip(&cells).all(|(name, cell)| {
+                if *name == col {
+                    matches!(cell, Cell::Text(text) if text == mark)
+                } else {
+                    !nulled.contains(name) || *cell == Cell::Null
+                }
+            });
+            let values: Vec<Value<'_>> = cells.iter().map(Cell::value).collect();
+            let stands = canonical(table.name(), &values)
+                .map(|bytes| sha256_hex(&bytes))
+                .map_err(|e| WriteError::Unsure {
+                    detail: format!("a row the chain can't encode: {e}"),
+                })?;
+            if now_hash.unwrap_or_default() != *hash || !holds || stands != *residual {
+                return Err(WriteError::Erasure {
+                    detail: format!(
+                        "erasure of {} {rid} did not verify; nothing was deleted",
+                        table.name()
+                    ),
+                });
+            }
+        }
+        let unverified = || WriteError::Erasure {
+            detail: "the deletion's erasure rows did not verify; nothing was deleted".into(),
+        };
+        let mut held: Vec<(String, String, String, String)> = self
+            .conn()
+            .prepare_cached(
+                "SELECT tbl, row_id, row_hash, residual FROM erasure WHERE deletion = ?1",
+            )
+            .map_err(sql)?
+            .query_map([aid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .map_err(sql)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(sql)?;
+        let mut wanted: Vec<(String, String, String, String)> = planned
+            .iter()
+            .map(|(t, i, h, r)| (t.name().to_owned(), i.clone(), h.clone(), r.clone()))
+            .collect();
+        held.sort();
+        wanted.sort();
+        let detail: String = self
+            .conn()
+            .query_row("SELECT detail FROM operational WHERE id = ?1", [aid], |r| {
+                r.get(0)
+            })
+            .map_err(sql)?;
+        let attested = pyjson::loads(&detail).and_then(|d| d.get("erasure").cloned());
+        let digest = erasure_digest(
+            held.iter()
+                .map(|(t, i, h, r)| (t.as_str(), i.as_str(), h.as_str(), r.as_str())),
+        );
+        let covers = attested.is_some_and(|e| {
+            e.get("rows") == Some(&Py::int(held.len()))
+                && e.get("digest").and_then(Py::as_str) == Some(digest.as_str())
+        });
+        if held != wanted || !covers {
+            return Err(unverified());
+        }
+        Ok(())
     }
 
     /// The search indexes keep a rewritten row's old words until their segments merge: each is
