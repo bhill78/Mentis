@@ -356,6 +356,40 @@ fn conversation_commands_are_recorded_as_python_s_doors_record_them() {
     drop(writer);
     task.join();
     same_rows(&theirs, &ours);
+    // The members and group steps exercised what they are named for.
+    let including: Vec<u64> = script
+        .iter()
+        .zip(&said)
+        .filter(|(step, _)| {
+            let path = step["path"].as_str().unwrap();
+            path.ends_with("/members") || path.ends_with("/group")
+        })
+        .map(|(_, answer)| answer["status"].as_u64().unwrap())
+        .collect();
+    assert_eq!(
+        including,
+        [
+            // (`binned` was restored and `archived` trashed by the steps above)
+            200, 200, 422, 200, 200, 422, 200, 400, 400, 400, 400, 400, 400, 400, 422, 200, 409,
+            409, 422, 422, 409, 200, 200, 422, 201, 200, 201, 201, 422, 400, 400, 400, 400, 409,
+            422,
+        ],
+        "{:?}",
+        said.iter().filter(|a| a["status"] != 200 || a["body"].get("added").is_some()).collect::<Vec<_>>()
+    );
+    let body_of = |n: usize| {
+        &said[script
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s["path"].as_str().unwrap().ends_with("/members"))
+            .nth(n)
+            .unwrap()
+            .0]["body"]
+    };
+    assert_eq!(body_of(1)["added"][0]["already"], true);
+    assert_eq!(body_of(3)["refused"].as_array().unwrap().len(), 4);
+    assert_eq!(body_of(4)["ended"][0]["unfiled"], 2);
+    assert_eq!(body_of(22)["replayed"], true);
     // The Trash steps exercised what they are named for (both sides answered alike above).
     let trashed: Vec<(&str, u64, &Value)> = said[said.len() - 17..]
         .iter()
