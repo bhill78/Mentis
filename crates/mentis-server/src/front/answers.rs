@@ -30,6 +30,7 @@ pub fn phrase(code: u16) -> &'static str {
         403 => "Forbidden",
         404 => "Not Found",
         409 => "Conflict",
+        410 => "Gone",
         // Python 3.13's. `door.json` holds an activation's to these words on every Python.
         413 => "Content Too Large",
         415 => "Unsupported Media Type",
@@ -192,20 +193,16 @@ pub fn send_exactly(
     let closing = code >= 400 || body_unread;
     let mut head = status_block(code, phrase(code), closing);
     head.push_str(&format!(
-        "Content-Type: {content_type}
-Content-Length: {}
-",
+        "Content-Type: {content_type}\r\nContent-Length: {}\r\n",
         body.len()
     ));
     for (name, value) in headers {
         head.push_str(name);
         head.push_str(": ");
         head.push_str(value);
-        head.push_str("
-");
+        head.push_str("\r\n");
     }
-    head.push_str("
-");
+    head.push_str("\r\n");
     let mut bytes = head.into_bytes();
     bytes.extend_from_slice(body);
     Written {
