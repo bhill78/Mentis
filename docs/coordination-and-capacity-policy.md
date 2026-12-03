@@ -51,8 +51,26 @@ native dispatch only; a server whose runs Python dispatches does not read it.
   its account. At registration of the run, atomically under the native control lock: a run
   selected in a race that would exceed a cap ends before it starts with "not started: ...", and its
   work stays open, as after a quota refusal. Live runs are the ones this server holds.
+- **Node caps** (`concurrency.nodes`, e.g. `{"local": 2}`): the most live runs on one execution
+  node (`local` is the server's own machine; others by their `node-...` id). A node at its cap is
+  not offered at selection (the account lists it `excluded` with the reason) and a run raced past
+  it is refused at registration, so the owner can keep the machine that serves DAY-TO-DAY to light
+  work while linked nodes take the rest. A request that names a node at its cap is refused, not
+  moved.
 - Code: `crates/mentis-server/src/mars/capacity_policy.rs`, `mars/control.rs`
   (`register_charged`), `mars/selection.rs` (`with_policy`). Tests in those modules.
+
+## Placement by what a node declares
+
+A node declares what it offers beyond its runtimes: `mentis-server node ... --capability
+build:rust --capability repo:mentis` (repeatable; plain names of letters, digits and `:_-.`, at
+most 50), and the server's own node through `MENTIS_NODE_CAPABILITIES` (comma-separated). Its hello
+carries them; selection counts them among each of that node's runtimes' capabilities, so a request
+whose recorded requirements `requires` one is placed only on a node that declares it, and refused
+in the selector's words where none does. Which runtimes a node can run is still MARS's report
+(available and signed in). Code: `mars/node.rs` (`capabilities`, the hello), `mars/selection.rs`
+(`place_of`), `mars/mod.rs` (`local_facts`); tests `selection::tests::a_node_at_its_cap_*`,
+`a_requirement_a_node_declares_*`.
 
 ## Kimi capacity
 
