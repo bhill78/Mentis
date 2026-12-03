@@ -162,6 +162,40 @@ pub(crate) fn keeps_root_identity(kind: Option<&str>) -> bool {
     )
 }
 
+/// `versions.conversation_line_refusal(corpus, *ids)`.
+///
+/// Participant and Conversation versions are names, and only their dedicated rename writers may
+/// make them. A generic supersession at either end would otherwise merge two identities.
+pub(crate) fn conversation_line_refusal(
+    rec: &mut Rec<'_, '_>,
+    ids: &[Option<&str>],
+) -> R<Option<Py>> {
+    for eid in ids.iter().copied().flatten() {
+        if eid.is_empty() {
+            continue;
+        }
+        let Some(row) = entry_row(rec, eid)? else {
+            continue;
+        };
+        let Some(kind @ (CONVERSATION | PARTICIPANT)) =
+            row.is_node().then_some(row.def_name.as_deref()).flatten()
+        else {
+            continue;
+        };
+        return Ok(Some(dict([
+            (
+                "error",
+                Py::str(format!(
+                    "a {kind}'s next version is its new name, written only by renaming it; a generic supersede, revise or proposal does not write one"
+                )),
+            ),
+            ("entry", Py::str(eid)),
+            ("kind", Py::str(kind)),
+        ])));
+    }
+    Ok(None)
+}
+
 /// A deletion record: its id, when it was made and by whom.
 pub(crate) struct Deletion {
     pub(crate) id: String,

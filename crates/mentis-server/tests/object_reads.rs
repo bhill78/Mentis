@@ -82,6 +82,7 @@ fn context(brain: &Path) -> Context {
         dist: dist(),
         brain: brain.to_path_buf(),
         record,
+        brain_key: Ok(None),
         snapshots: Arc::new(Snapshots::held_without_record_for_server_test(Arc::new(
             Runs::new(),
         ))),
@@ -1148,6 +1149,7 @@ fn a_missing_bundle_forwards_what_needs_it_and_answers_what_does_not() {
         dist: dist(),
         brain: brain.to_path_buf(),
         record,
+        brain_key: Ok(None),
         snapshots: Arc::new(Snapshots::held_without_record_for_server_test(Arc::new(
             Runs::new(),
         ))),

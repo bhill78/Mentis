@@ -471,6 +471,20 @@ pub fn capability_unavailable(capability: &str, body_unread: bool) -> Written {
     send_json(503, &body, body_unread, true)
 }
 
+/// A native route reached a compatibility shape after its Python handler was deliberately
+/// retired. This is terminal input feedback, not an availability failure and not retryable.
+pub fn unsupported_shape(reason: &str) -> Written {
+    let words = format!(
+        "This request shape is not supported in this installation ({reason}); nothing was done."
+    );
+    let body = format!(
+        "{{\"error\": {}, \"kind\": \"UnsupportedShape\", \"reason\": {}}}",
+        json_string(&words),
+        json_string(reason)
+    );
+    send_json(422, &body, false, true)
+}
+
 /// Too many of the front's forwarded reads are already waiting on Python, so this one wasn't sent.
 /// `contracts/route-table.md`, "Forwarded reads". Nothing was done, so asking again is safe.
 pub fn busy(retry_after_s: u64) -> Written {
@@ -686,5 +700,13 @@ mod tests {
         let unread = send_json(200, "{}", true, false);
         assert!(unread.closes);
         assert!(text(&unread).contains("Connection: close\r\n"));
+    }
+
+    #[test]
+    fn an_unsupported_shape_is_terminal_and_names_its_forward_reason() {
+        let answer = text(&unsupported_shape("a material Kind Python words"));
+        assert!(answer.starts_with("HTTP/1.1 422 Unprocessable Entity\r\n"), "{answer}");
+        assert!(answer.contains("\"kind\": \"UnsupportedShape\""), "{answer}");
+        assert!(answer.contains("\"reason\": \"a material Kind Python words\""), "{answer}");
     }
 }
