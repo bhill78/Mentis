@@ -29,6 +29,8 @@ pub struct Create {
     basis: Option<Py>,
     links: Option<Py>,
     report: Option<Py>,
+    establish: Option<Py>,
+    falsifier: Option<Py>,
 }
 
 #[derive(Clone, Debug)]
@@ -90,9 +92,7 @@ pub enum Asked {
     },
 }
 
-/// Parse only the independent proposal form for now. Leaving `establish` out can establish
-/// evidence Kinds, and `true` always establishes, so both wait for npgov's shared transaction
-/// helper. Extra top-level fields belong to the full route and are not silently ignored here.
+/// Parse the generic authoring route and this module's independently owned entry acts.
 pub fn asked(path: &str, body: &Py) -> Option<Asked> {
     let Py::Dict(_) = body else {
         return None;
@@ -202,11 +202,6 @@ pub fn asked(path: &str, body: &Py) -> Option<Asked> {
     if path != "/api/entries" {
         return None;
     }
-    // The independent checkpoint is an explicitly non-standing write. Omission may establish
-    // evidence Kinds, and `true` always establishes, so both wait for npgov's shared helper.
-    if body.get("establish") != Some(&Py::Bool(false)) {
-        return None;
-    }
     Some(Asked::Create(Create {
         kind: body.get("kind").and_then(Py::as_str)?.to_owned(),
         body: body.get("body")?.clone(),
@@ -214,6 +209,8 @@ pub fn asked(path: &str, body: &Py) -> Option<Asked> {
         basis: body.get("basis").cloned(),
         links: body.get("links").cloned(),
         report: body.get("report").cloned(),
+        establish: body.get("establish").cloned(),
+        falsifier: body.get("falsifier").cloned(),
     }))
 }
 
@@ -500,6 +497,48 @@ fn job(
     if let Some(refusal) = crate::versions::generic_write_refusal(kind) {
         return Ok(Err(Decision::Answered(refusal)));
     }
+    let Some((current_version, current_declared)) = crate::turns::definition(rec, kind)? else {
+        return Ok(Err(Decision::Answered(dict([
+            ("error", Py::str(format!("no Kind is defined as {kind:?}"))),
+            ("hint", Py::str("ask /api/kinds what this record declares")),
+        ]))));
+    };
+    let by = match attributed(rec, &asked.attributed_to)? {
+        Ok(by) => by,
+        Err(refusal) => return Ok(Err(Decision::Answered(refusal))),
+    };
+    let establish = match asked.establish.as_ref() {
+        Some(Py::Bool(value)) => *value,
+        Some(given) => {
+            let shown = crate::artifacts::py_repr(given)?;
+            return Ok(Err(Decision::Answered(dict([
+                (
+                    "error",
+                    Py::str(format!(
+                        "`establish` is true or false; {shown} is neither, so nothing was written. Leave it out to record a proposal"
+                    )),
+                ),
+                ("field", Py::str("establish")),
+                ("given", given.clone()),
+                ("kind", Py::str(kind)),
+            ]))));
+        }
+        None => {
+            current_declared.get("knowing").and_then(Py::as_str) != Some("how")
+                && current_declared.get("standing_apt") != Some(&Py::Bool(true))
+        }
+    };
+    if establish
+        && let Some(refusal) = crate::entry_governance_writes::create_falsifier_refusal(
+            kind,
+            current_version,
+            &current_declared,
+            asked.falsifier.as_ref(),
+            None,
+        )
+    {
+        return Ok(Err(Decision::Answered(refusal)));
+    }
     let Some(checked) = crate::ladder_writes::validate_kind_body(rec, kind, &asked.body)? else {
         return Ok(Err(Decision::Answered(dict([
             ("error", Py::str(format!("no Kind is defined as {kind:?}"))),
@@ -551,10 +590,13 @@ fn job(
     if asked.report.is_some() && asked.report != Some(Py::None) {
         return fwd("an entry report until its owner act helper is shared");
     }
-    let by = match attributed(rec, &asked.attributed_to)? {
-        Ok(by) => by,
-        Err(refusal) => return Ok(Err(Decision::Answered(refusal))),
-    };
+    let falsifier = establish
+        .then(|| asked.falsifier.as_ref())
+        .flatten()
+        .and_then(Py::as_str)
+        .map(|said| said.trim_matches(is_py_space))
+        .filter(|said| !said.is_empty())
+        .map(str::to_owned);
     let entry = new_id("ent");
     rec.tx.append_entry(&EntryRecord {
         id: entry.clone(),
@@ -571,26 +613,16 @@ fn job(
         link_relation: None,
         link_relation_version: None,
     })?;
-    let written_by = Some(UNATTRIBUTED.to_owned());
-    let mut written_links = Vec::new();
-    for link in links {
-        let id = ladder_link_at(
+    if establish {
+        crate::entry_governance_writes::establish_created(
             rec,
             now,
             new_id,
             &entry,
-            &link.to,
-            &link.relation,
-            link.body,
             &by,
-            &written_by,
         )?;
-        written_links.push(dict([
-            ("relation", Py::Str(link.relation)),
-            ("to", Py::Str(link.to)),
-            ("link", Py::Str(id)),
-        ]));
     }
+    let written_by = Some(UNATTRIBUTED.to_owned());
     let mut based = Vec::new();
     for ground in basis {
         let relation = if ground.extracted {
@@ -611,6 +643,33 @@ fn job(
         )?;
         based.push(Py::Str(id));
     }
+    let mut written_links = Vec::new();
+    for link in links {
+        let id = ladder_link_at(
+            rec,
+            now,
+            new_id,
+            &entry,
+            &link.to,
+            &link.relation,
+            link.body,
+            &by,
+            &written_by,
+        )?;
+        written_links.push(dict([
+            ("relation", Py::Str(link.relation)),
+            ("to", Py::Str(link.to)),
+            ("link", Py::Str(id)),
+        ]));
+    }
+    crate::entry_governance_writes::record_created_falsifier(
+        rec,
+        now,
+        new_id,
+        &entry,
+        &by,
+        falsifier.as_deref(),
+    )?;
     rec.forget();
     let standing = crate::versions::standing_py(rec, &entry)?;
     let mut answer = dict([
@@ -624,6 +683,9 @@ fn job(
     }
     if !based.is_empty() {
         answer.set("basis", Py::List(based));
+    }
+    if let Some(falsifier) = falsifier {
+        answer.set("falsifier", Py::Str(falsifier));
     }
     Ok(Ok(Decision::Answered(answer)))
 }

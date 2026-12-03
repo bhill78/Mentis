@@ -267,31 +267,52 @@ fn falsifier_refusal(rec: &mut Rec<'_, '_>, entry: &str, body: &Py) -> R<Option<
     let Some((version, declared)) = definition(rec, &kind)? else {
         return Ok(None);
     };
+    Ok(create_falsifier_refusal(
+        &kind,
+        version,
+        &declared,
+        body.get("falsifier"),
+        Some(entry),
+    ))
+}
+
+/// The governance-owned falsifier rule for an act which creates and establishes material in one
+/// transaction. The caller has already resolved the current Kind definition.
+pub(crate) fn create_falsifier_refusal(
+    kind: &str,
+    version: i64,
+    declared: &Py,
+    given: Option<&Py>,
+    entry: Option<&str>,
+) -> Option<Py> {
     if declared.get("expects_falsifier") != Some(&Py::Bool(true)) {
-        return Ok(None);
+        return None;
     }
-    let given = body.get("falsifier").cloned().unwrap_or(Py::None);
+    let given = given.cloned().unwrap_or(Py::None);
     if given
         .as_str()
         .is_some_and(|s| !s.trim_matches(is_py_space).is_empty())
     {
-        return Ok(None);
+        return None;
     }
-    Ok(Some(dict([
-        (
-            "error",
-            Py::str(format!(
-                "the current definition of {kind:?} declares that its material owes a check that could prove it wrong, so establishing it names one. Something that cannot be wrong is not the sort of thing establishing means anything about. Say it in `falsifier`."
-            )),
-        ),
-        ("entry", Py::str(entry)),
-        ("kind", Py::str(&kind)),
+    let mut fields = vec![(
+        "error",
+        Py::str(format!(
+            "the current definition of {kind:?} declares that its material owes a check that could prove it wrong, so establishing it names one. Something that cannot be wrong is not the sort of thing establishing means anything about. Say it in `falsifier`."
+        )),
+    )];
+    if let Some(entry) = entry {
+        fields.push(("entry", Py::str(entry)));
+    }
+    fields.extend([
+        ("kind", Py::str(kind)),
         ("field", Py::str("falsifier")),
         ("given", given),
         ("expects_falsifier", Py::Bool(true)),
         ("expects_falsifier_from", Py::str("current-kind-definition")),
         ("expects_falsifier_kind_version", Py::int(version)),
-    ])))
+    ]);
+    Some(dict(fields))
 }
 
 fn link(
@@ -336,6 +357,65 @@ fn establish(
         actor,
         observed,
     )
+}
+
+/// Establish a just-created entry exactly as Python's `create_and_establish` path does. The
+/// establishing relation always records the observed owner writer.
+pub(crate) fn establish_created(
+    rec: &mut Rec<'_, '_>,
+    now: f64,
+    new_id: &mut dyn FnMut(&str) -> String,
+    entry: &str,
+    actor: &str,
+) -> R<()> {
+    let root = rec.root.clone();
+    let mut world = World {
+        now,
+        root: &root,
+        new_id,
+    };
+    establish(
+        rec,
+        &mut world,
+        entry,
+        actor,
+        "created directly",
+        true,
+    )?;
+    Ok(())
+}
+
+/// Record the optional falsifier which belongs to a create-time establishing act. Python records
+/// it after the material, grounds, links and report, so this is deliberately separate from the
+/// establishing relation helper above.
+pub(crate) fn record_created_falsifier(
+    rec: &mut Rec<'_, '_>,
+    now: f64,
+    new_id: &mut dyn FnMut(&str) -> String,
+    entry: &str,
+    actor: &str,
+    falsifier: Option<&str>,
+) -> R<()> {
+    if let Some(falsifier) = falsifier {
+        act_at(
+            rec,
+            now,
+            new_id,
+            actor,
+            "material-established",
+            None,
+            None,
+            None,
+            Py::None,
+            None,
+            vec![Py::str(entry)],
+            dict([
+                ("falsifier", Py::str(falsifier)),
+                ("established", Py::str("created directly")),
+            ]),
+        )?;
+    }
+    Ok(())
 }
 
 fn open_requests(rec: &mut Rec<'_, '_>, entry: &str) -> R<Vec<(String, Py)>> {

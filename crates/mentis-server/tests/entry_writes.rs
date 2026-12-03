@@ -102,6 +102,43 @@ fn steps(ids: &Value) -> Vec<Value> {
             })
         })
         .collect::<Vec<_>>();
+    steps.extend([
+        json!({
+            "path":"/api/entries",
+            "body":{"kind":"rule","body":{"text":"Stand immediately."},
+                    "attributed_to":owner,"establish":true,"links":[]},
+            "at":T0+10.0,
+            "ids":["ent-7e9stood00001","ent-7e9stood00002"]
+        }),
+        json!({
+            "path":"/api/entries",
+            "body":{"kind":"note","body":{"text":"Current evidence."},
+                    "attributed_to":owner,"links":[]},
+            "at":T0+11.0,
+            "ids":["ent-7e9note000001","ent-7e9note000002"]
+        }),
+        json!({
+            "path":"/api/entries",
+            "body":{"kind":"rule","body":{"text":"Proposed by omission."},
+                    "attributed_to":owner,"links":[]},
+            "at":T0+12.0,
+            "ids":["ent-7e9proposal001"]
+        }),
+        json!({
+            "path":"/api/entries",
+            "body":{"kind":"hypothesis","body":{"text":"Unfalsifiable."},
+                    "attributed_to":owner,"establish":true,"links":[]},
+            "at":T0+13.0,
+            "ids":[]
+        }),
+        json!({
+            "path":"/api/entries",
+            "body":{"kind":"rule","body":{"text":"Not written."},
+                    "attributed_to":owner,"establish":"false","links":[]},
+            "at":T0+14.0,
+            "ids":[]
+        }),
+    ]);
     let first = "ent-7e9000000000";
     steps.extend([
         json!({
@@ -279,13 +316,14 @@ fn candidate_creation_relations_dispute_turn_edit_and_deletion_are_byte_and_row_
 }
 
 #[test]
-fn only_the_explicit_candidate_shape_is_claimed_before_governance_is_shared() {
+fn generic_creation_claims_explicit_and_default_establishment_shapes() {
     for body in [
-        json!({}),
         json!({"kind":"rule","body":{},"establish":true}),
+        json!({"kind":"rule","body":{},"establish":false}),
         json!({"kind":"rule","body":{}}),
+        json!({"kind":"note","body":{}}),
     ] {
         let body = pyjson::loads(&body.to_string()).unwrap();
-        assert!(entry_writes::asked("/api/entries", &body).is_none());
+        assert!(entry_writes::asked("/api/entries", &body).is_some());
     }
 }

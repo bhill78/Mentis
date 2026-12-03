@@ -193,6 +193,19 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
     assert_eq!(status, 200, "{made_candidate}");
     assert_eq!(made_candidate["standing"]["stands"], false, "{made_candidate}");
     let candidate_id = made_candidate["entry"].as_str().unwrap().to_owned();
+    let established = json!({"kind": "rule", "body": {"text": "Stand now."},
+        "attributed_to": owner, "establish": true, "links": []});
+    let (status, made_established) = post("/api/entries", Some(&established)).await;
+    assert_eq!(status, 200, "{made_established}");
+    assert_eq!(made_established["standing"]["stands"], true, "{made_established}");
+    assert_eq!(
+        made_established["standing"]["established_by"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1,
+        "{made_established}"
+    );
     let lesson = json!({"kind": "lesson", "body": {"text": "Measurement matters."},
         "attributed_to": owner, "establish": false, "falsifier": "", "links": [],
         "basis": [candidate_id]});
