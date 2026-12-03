@@ -1326,32 +1326,25 @@ fn get_meta(value: &Option<Value>) -> Option<&serde_json::Map<String, Value>> {
 }
 
 fn outcome_usage(outcome: &NativeOutcome) -> Map<String, Value> {
-    let mut usage = Map::new();
-    let mut found_update = false;
-    for update in outcome.updates.iter().rev() {
-        let payload = update
-            .message
-            .pointer("/params/update")
-            .unwrap_or(&update.message);
-        let kind = payload
-            .get("sessionUpdate")
-            .or_else(|| payload.get("session_update"))
-            .and_then(Value::as_str);
-        if kind == Some("usage_update")
-            && let Some(obj) = payload.as_object()
-        {
-            for (k, v) in obj {
-                if !matches!(
-                    k.as_str(),
-                    "sessionUpdate" | "session_update" | "_meta" | "field_meta"
-                ) {
-                    usage.insert(k.clone(), v.clone());
-                }
-            }
-            found_update = true;
-            break;
+    // THE WIRE'S OWN FOLD where the run had one, over every usage_update it sent -- not only the
+    // bounded 128-event sample `outcome.updates` holds. Mirrors `Measured::from`'s choice: an
+    // outcome built by hand (tests, fixtures) has no live fold, so rebuild one from the sample.
+    let folded_usage = if outcome.folded.observed() > 0 {
+        outcome.folded.usage().cloned()
+    } else {
+        let mut folded = Folded::default();
+        for update in &outcome.updates {
+            folded.observe(update);
         }
-    }
+        folded.usage
+    };
+    let mut usage = Map::new();
+    let found_update = if let Some(folded) = folded_usage {
+        usage = folded;
+        true
+    } else {
+        false
+    };
     if !found_update
         && let Some(ans_usage) = outcome
             .answer
@@ -1595,12 +1588,21 @@ pub struct Folded {
     tool_calls: Vec<ToolCallItem>,
     first_update: Option<f64>,
     last_update: Option<f64>,
+    /// The last `usage_update` folded, the same "last one wins" rule Python applies
+    /// (`mentis/execution/mars.py:1022`) -- but over every update a run sent, not only the
+    /// bounded sample.
+    usage: Option<Map<String, Value>>,
 }
 
 impl Folded {
     /// How many updates were folded.
     pub fn observed(&self) -> u64 {
         self.observed
+    }
+
+    /// The last `usage_update` folded, if any arrived.
+    pub fn usage(&self) -> Option<&Map<String, Value>> {
+        self.usage.as_ref()
     }
 
     /// One `session/update` as it arrived, retained or not.
@@ -1660,6 +1662,20 @@ impl Folded {
             }
             Some("tool_call_update") => {
                 record_tool_update(payload, &mut self.tool_calls);
+            }
+            Some("usage_update") => {
+                if let Some(obj) = payload.as_object() {
+                    let mut usage = Map::new();
+                    for (k, v) in obj {
+                        if !matches!(
+                            k.as_str(),
+                            "sessionUpdate" | "session_update" | "_meta" | "field_meta"
+                        ) {
+                            usage.insert(k.clone(), v.clone());
+                        }
+                    }
+                    self.usage = Some(usage);
+                }
             }
             _ => {}
         }
@@ -2616,6 +2632,57 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    /// USAGE COMES FROM THE FOLD TOO, not from a reverse scan of the bounded sample. A
+    /// `usage_update` past the sample's bound must still be the one recorded, the same way
+    /// `a_runs_answer_comes_from_its_fold_and_what_was_dropped_is_recorded` proves it for text
+    /// (pmrev finding, 2026-12-03: `outcome_usage` still scanned `outcome.updates` alone).
+    #[test]
+    fn a_runs_usage_comes_from_its_fold_not_the_sample() {
+        let identity = EndIdentity::from_start(&start()).unwrap();
+        let mut truncated = outcome(DeliveryState::Supplied);
+        truncated.folded.observe(&TimedUpdate {
+            at: 10.0,
+            message: json!({"params": {"update": {
+                "sessionUpdate": "usage_update",
+                "used": 1000,
+                "size": 200000,
+                "turn": {"cost": {"amount": 0.01, "currency": "USD"}}
+            }}}),
+        });
+        truncated.folded.observe(&TimedUpdate {
+            at: 11.0,
+            message: json!({"params": {"update": {
+                "sessionUpdate": "usage_update",
+                "used": 90000,
+                "size": 200000,
+                "turn": {"cost": {"amount": 0.42, "currency": "USD"}}
+            }}}),
+        });
+        truncated.updates.truncate(0); // the sample never saw either usage_update
+
+        let returned = identity
+            .returned(
+                Boundary {
+                    id: "opr-returned".into(),
+                    at: 14.0,
+                },
+                "ent-reply-turn",
+                "dispatch-completion",
+                &truncated,
+                None,
+            )
+            .unwrap();
+        let detail = object(returned.detail.as_ref(), "detail").unwrap();
+        assert_eq!(
+            get(detail, "context_used"),
+            Some(&Py::int(90000usize)),
+            "usage is the fold's last usage_update, not the sample's (which saw none)"
+        );
+        assert_eq!(get(detail, "context_size"), Some(&Py::int(200000usize)));
+        let cost = object(get(detail, "cost"), "cost").unwrap();
+        assert_eq!(get(cost, "amount"), Some(&Py::Float(0.42)));
     }
 
     #[test]
