@@ -1570,6 +1570,57 @@ fn needs_you_about_matches_python_byte_for_byte() {
 }
 
 #[test]
+fn existing_shared_reads_keep_erased_requests_structural_and_secret_free() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("npactivity-shared-erased-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let decision_root = dir.join("decisions");
+    std::fs::create_dir_all(&decision_root).unwrap();
+    let decision_ids = side(&["seed-decisions", decision_root.to_str().unwrap()]);
+    let erased = decision_ids["exp_erased"].as_str().unwrap();
+    let decision_ctx = context(&decision_root);
+    for (name, path, query) in [
+        ("decisions", "/fluid/api/decisions", format!("ids={erased}")),
+        ("needs-you-items", "/fluid/api/needs-you/items", String::new()),
+        ("home-needs-you", "/fluid/api/home/needs-you", String::new()),
+    ] {
+        let target = if query.is_empty() {
+            path.to_owned()
+        } else {
+            format!("{path}?{query}")
+        };
+        let py = side(&["fluid-get", decision_root.to_str().unwrap(), &target]);
+        match rust_route(&decision_ctx, name, path, &query) {
+            Reply::Answer { status, body, .. } => {
+                let rust_body = String::from_utf8(body).unwrap();
+                assert_eq!(status, py["status"].as_u64().unwrap() as u16, "{name}");
+                assert_eq!(rust_body, py["body"].as_str().unwrap(), "{name}");
+                assert!(!rust_body.contains("SECRET-ERASED"), "{name}: {rust_body}");
+            }
+            other => panic!("{name}: expected Answer, got {other:?}"),
+        }
+    }
+
+    let runs_root = dir.join("runs");
+    std::fs::create_dir_all(&runs_root).unwrap();
+    let _ = side(&["seed-runs", runs_root.to_str().unwrap()]);
+    let runs_ctx = context(&runs_root);
+    let py = side(&["api-get", runs_root.to_str().unwrap(), "/api/working"]);
+    match rust_route(&runs_ctx, "working", "/api/working", "") {
+        Reply::Answer { status, body, .. } => {
+            let rust_body = String::from_utf8(body).unwrap();
+            assert_eq!(status, py["status"].as_u64().unwrap() as u16);
+            assert_eq!(rust_body, py["body"].as_str().unwrap());
+            assert!(!rust_body.contains("SECRET-RUN"), "/api/working: {rust_body}");
+        }
+        other => panic!("working: expected Answer, got {other:?}"),
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn activity_reads_are_independent_of_tenfold_unrelated_history() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("npactivity-tenfold-{}", std::process::id()));
