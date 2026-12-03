@@ -266,11 +266,19 @@ def work_collection(st, *, state, before, limit, at) -> dict:
             "cursor": at}
 
 
-def work(st, ids) -> dict:
+def _lineage(cv, request):
+    from mentis.operational.lineage import lineage
+    return lineage(cv, request)
+
+
+def work(st, ids, *, lineage=False) -> dict:
     """`GET /fluid/api/work?ids=`: each request as it now reads, in the
     order asked. Any expectation is answered -- a piece of work, or a child
     or a decision under one, which is what Needs you lists -- and `trunk`
-    says which. One that is not an expectation is `{"id", "error"}`."""
+    says which. One that is not an expectation is `{"id", "error"}`.
+
+    `lineage=1` adds each request's lineage totals (`operational.lineage`):
+    asked for, never by default, so the lists that poll this pay nothing."""
     cv, corpus = st.cv, st.cv.corpus
     viewer = wo.owner_of(cv)
     runtime = _runtime(st)
@@ -327,6 +335,7 @@ def work(st, ids) -> dict:
             "post": turn, "post_number": numbers.get(turn) if turn else None,
             "runs": [r["id"] for r in runs],
             "updated_at": last.get("at"),
+            **({"lineage": _lineage(cv, i)} if lineage else {}),
         })
     return {"work": out, "limit": _read.BATCH, "viewer": viewer,
             "runtime_why_not": runtime.get("why_not")}

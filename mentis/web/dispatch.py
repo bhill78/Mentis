@@ -1128,6 +1128,51 @@ def continuation_found(cv, *, parent=None, participant=None, activity=None,
     return list(out.items())
 
 
+def corrective_regards(cv, requirements, *, references=(), parent=None,
+                       conversation=None) -> list[str]:
+    """The earlier work a new request is recorded as REGARDING when it is
+    made (`completion.link_regarding`), so a correction is linked to what it
+    corrects and `later_findings`, evidence and lineage see the chain.
+
+    Only what the record names, never words or similarity:
+    * the requests a recorded `revises` relation names (`relation.ref`, read
+      by `requests_of_ref`: a returned result or an execution start names
+      the request it was for, a Turn the requests on it); a ref naming no
+      request is kept only when it is itself something `regarding` may name
+      (`completion.check_regarding`: an outcome claim, a Turn), else dropped
+      -- so the link written is always one `link_regarding` accepts;
+    * the work an EXPLICITLY referenced Turn names (`_work_on_turn`: a result
+      returned on it, a request it answers or was recorded on) when that work
+      belongs to ANOTHER Conversation -- exactly what `continuation_found`
+      leaves a reference. Linked, not continued: no Conversation is merged,
+      nothing is inherited, no authority moves.
+    The parent is never one; at most `completion.MAX_REGARDING`."""
+    from mentis.operational.completion import MAX_REGARDING, check_regarding
+    out: list[str] = []
+    rel = (requirements or {}).get("relation")
+    if isinstance(rel, dict) and rel.get("value") == "revises":
+        for r in rel.get("ref") or ():
+            if not isinstance(r, str) or not r:
+                continue
+            named = requests_of_ref(cv, r)
+            if named:
+                out += named
+                continue
+            try:
+                out += check_regarding(cv, [r])
+            except ValueError:
+                pass                # names no request and nothing regardable
+    where = conversation or (_conversation_of_request(cv, parent)
+                             if parent else None)
+    if where:
+        for ref in references or ():
+            for exp, _ in _work_on_turn(cv, ref):
+                if (exp and exp != parent and _conversation_of_request(
+                        cv, exp) not in (None, where)):
+                    out.append(exp)
+    return [e for e in dict.fromkeys(out) if e != parent][:MAX_REGARDING]
+
+
 def continued_requests(cv, *, parent=None, participant=None, activity=None,
                        references=(), conversation=None) -> list[str]:
     """The requests a piece of work CONTINUES (`continuation_found`), ids

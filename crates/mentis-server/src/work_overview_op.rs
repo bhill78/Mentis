@@ -91,6 +91,25 @@ fn is_conversation(record: &dyn RecordReader, id: &str) -> Option<bool> {
     Some(got)
 }
 
+/// `Surface.work_lineage(work)`: `{work, lineage}`, or refused for an id that is not a request.
+fn work_lineage(record: &dyn RecordReader, work: &str) -> Read {
+    let Ok(mut scope) = record.read_scope(ReadClass::Agent) else {
+        return Read::Unavailable;
+    };
+    match mentis_ops::lineage::lineage(scope.as_mut(), work) {
+        Ok(Some(lineage)) => Read::Body(
+            pyjson::dict([("work", Py::str(work)), ("lineage", lineage)])
+                .dumps()
+                .into_bytes(),
+        ),
+        Ok(None) => match python::repr(work) {
+            Some(shown) => refused(format!("{shown} is not a request in this record")),
+            None => Read::NotOwned,
+        },
+        Err(_) => Read::Unavailable,
+    }
+}
+
 /// `Surface.work_overview(conversation, limit)` from the kept model.
 pub fn read(
     args: &Map<String, Value>,
@@ -98,6 +117,13 @@ pub fn read(
     kept: &CurrentWork,
     root: &Path,
 ) -> Read {
+    // -- `work`: what one piece of work took over its lineage (`Surface.work_lineage`) ------------
+    match args.get("work") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(given)) if given.is_empty() => {}
+        Some(Value::String(given)) => return work_lineage(record, python::strip(given)),
+        Some(_) => return Read::NotOwned,
+    }
     // -- the Conversation, as `_conversation_or_refusal` takes it --------------------------------
     let cid: Option<String> = match args.get("conversation") {
         None | Some(Value::Null) => None,

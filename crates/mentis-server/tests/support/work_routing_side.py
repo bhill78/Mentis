@@ -200,7 +200,10 @@ def run(root, cases_file):
             advisory_tier=advisory, advisory_by=c.get("actor"), activity=activity,
             persona=c.get("persona"), repository=c.get("repository"), requirements=req)
         out.append({"requirements": req, "warnings": warnings, "prior": prior,
-                    "routing": routing})
+                    "routing": routing,
+                    "regards": D.corrective_regards(
+                        cv, req, references=c.get("references") or [],
+                        parent=c.get("parent"))})
     print(json.dumps(out, default=str))
     corpus.close()
 

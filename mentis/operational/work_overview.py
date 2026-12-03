@@ -1393,7 +1393,12 @@ def detail(cv, expectation, *, viewer, runtime) -> dict | None:
         trunk = True          # unreadable work is still work; said as unknown
     if not trunk:
         return None
-    return project(_Ctx(cv), act, viewer=viewer, runtime=runtime, full=True)
+    out = project(_Ctx(cv), act, viewer=viewer, runtime=runtime, full=True)
+    # WHAT THE WORK TOOK, over its whole lineage (`operational.lineage`):
+    # read-only totals, unknown where no run reported a measure.
+    from mentis.operational.lineage import lineage
+    out["lineage"] = lineage(cv, expectation)
+    return out
 
 
 def owner_of(cv) -> str | None:

@@ -238,6 +238,68 @@ fn continuation_found(
     Ok(out)
 }
 
+/// `dispatch.corrective_regards`: the earlier work a new request is recorded as regarding when it
+/// is made. The requests a recorded `revises` names ([`requests_of_ref`]), and the work an explicitly referenced Turn names when
+/// it belongs to another Conversation (what [`continuation_found`] leaves a reference): linked,
+/// never continued. Never the parent; at most `MAX_REGARDING` (20).
+pub(crate) fn corrective_regards(
+    rec: &mut Rec<'_, '_>,
+    requirements: Option<&Py>,
+    references: &[String],
+    parent: Option<&str>,
+    conversation: Option<&str>,
+) -> R<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    if let Some(rel @ Py::Dict(_)) = requirements.and_then(|r| match r {
+        Py::Dict(_) => r.get("relation"),
+        _ => None,
+    }) && rel.get("value").and_then(Py::as_str) == Some("revises")
+        && let Some(Py::List(refs)) = rel.get("ref")
+    {
+        // Read by `requests_of_ref`; a ref naming no request is kept only when `regarding` may
+        // name it itself (`check_regarding`), so every link written is one Python accepts.
+        for reference in refs.iter().filter_map(Py::as_str).filter(|r| !r.is_empty()) {
+            let named = requests_of_ref(rec, reference)?;
+            if !named.is_empty() {
+                out.extend(named);
+                continue;
+            }
+            let one = Py::List(vec![Py::str(reference)]);
+            if let Ok(ids) = crate::regarding::check_regarding(rec, Some(&one))? {
+                out.extend(ids);
+            }
+        }
+    }
+    let parent = parent.filter(|p| !p.is_empty());
+    let here = match conversation.filter(|c| !c.is_empty()) {
+        Some(conv) => Some(conv.to_owned()),
+        None => match parent {
+            Some(parent) => conversation_of_request(rec, parent)?,
+            None => None,
+        },
+    };
+    if let Some(here) = here {
+        for reference in references {
+            for (exp, _) in work_on_turn(rec, reference)? {
+                if exp.is_empty() || Some(exp.as_str()) == parent {
+                    continue;
+                }
+                if conversation_of_request(rec, &exp)?.is_some_and(|c| c != here) {
+                    out.push(exp);
+                }
+            }
+        }
+    }
+    let mut once: Vec<String> = Vec::new();
+    for exp in out {
+        if Some(exp.as_str()) != parent && !once.contains(&exp) {
+            once.push(exp);
+        }
+    }
+    once.truncate(20);
+    Ok(once)
+}
+
 /// `requests_of_ref(cv, ref)`: the requests a `relation_ref` names.
 fn requests_of_ref(rec: &mut Rec<'_, '_>, reference: &str) -> R<Vec<String>> {
     if let Some(act) = rec.act(Some(reference))? {
@@ -1008,6 +1070,13 @@ pub fn read(
                 ..Routing::default()
             },
         )?;
+        let regards = corrective_regards(
+            &mut rec,
+            required.requirements.as_ref(),
+            &ask.references,
+            ask.parent.as_deref(),
+            None,
+        )?;
         Ok(Ok(pyjson::dict([
             (
                 "requirements",
@@ -1016,6 +1085,7 @@ pub fn read(
             ("warnings", strs(&required.warnings)),
             ("prior", strs(&required.prior)),
             ("routing", routing.unwrap_or(Py::None)),
+            ("regards", strs(&regards)),
         ])))
     })();
     match answered {

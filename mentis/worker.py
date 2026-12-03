@@ -1283,6 +1283,19 @@ class Surface:
         res, meta = cache.get(key, compute, deps=deps, with_meta=True)
         return {**res, "cache": meta}
 
+    def work_lineage(self, work) -> dict:
+        """`work_overview(work=...)`: what one piece of work took over its
+        whole lineage (`operational.lineage`) -- read-only totals, unknown
+        where no run reported a measure. Refused, in words, for an id that
+        is not a request this record holds."""
+        from mentis.operational.lineage import lineage
+        wid = str(work).strip()
+        got = lineage(self.cv, wid)
+        if got is None:
+            return {"refused": True, "asked": "work_overview",
+                    "why_not": f"{wid!r} is not a request in this record"}
+        return {"work": wid, "lineage": got}
+
     def work_overview(self, conversation=None, limit=None, *,
                       scope: str | None = None) -> dict:
         """Current work, bounded to outstanding items -- from the kept read
@@ -2972,11 +2985,17 @@ TOOLS = [
             "Outstanding work from the same read-only projection as GET "
             "/api/work: open and in-flight work, work needing the owner, and "
             "returned or otherwise unfinished work. Optionally restrict it to "
-            "one Conversation. Bounded and compact."
+            "one Conversation. Bounded and compact. Given `work` (a request's "
+            "opr-... id), it answers instead what that work took over its "
+            "whole lineage -- its delegated children, reviews and the later "
+            "work that continues, revises or regards it: runs, retries, "
+            "corrections, time, tokens and cost, with how many runs did not "
+            "report each measure (unknown, never zero)."
         ),
         "inputSchema": {"type": "object", "properties": {
             "conversation": {"type": "string"},
-            "limit": {"type": "integer"}}},
+            "limit": {"type": "integer"},
+            "work": {"type": "string"}}},
     },
     {
         "name": "resolve",
@@ -5181,6 +5200,8 @@ def _result(surface: Surface, name: str, args: dict, *,
                               persona=args.get("persona"),
                               scope=effective_scope)
     if name == "work_overview":
+        if args.get("work"):
+            return surface.work_lineage(args.get("work"))
         return surface.work_overview(args.get("conversation"),
                                      args.get("limit"),
                                      scope=effective_scope)
@@ -8199,9 +8220,19 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
                                                        or args.get("resume_on_return")),
                                **({"resume_on_return": True}
                                   if args.get("resume_on_return") else {})})
+            # WHAT IT CORRECTS, LINKED WHEN IT IS MADE (`dispatch.
+            # corrective_regards`): what a `revises` names, and work in another
+            # Conversation a referenced post names -- linked, never continued.
+            from mentis.web.dispatch import corrective_regards
+            from mentis.operational.completion import link_regarding
+            regarding = corrective_regards(cv, work_req, references=references,
+                                           parent=parent)
+            if regarding:
+                link_regarding(cv, child, regarding, actor, written_by=wrote)
             return w.done({"ok": True, "turn": turn, "expectation": child,
                            "delegation": act, "conversation": conversation,
                            "parent_expectation": parent,
+                           **({"regarding": regarding} if regarding else {}),
                            **provenance,
                            **({"warnings": warnings} if warnings else {}),
                            "dispatch": {"participant": who, "persona": persona,

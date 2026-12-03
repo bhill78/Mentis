@@ -26,6 +26,7 @@ pub mod conversation_window;
 pub mod decision_presentation;
 pub mod delegated;
 pub mod evidence;
+pub mod lineage;
 pub mod expectation_states;
 pub mod fill;
 pub mod forms;

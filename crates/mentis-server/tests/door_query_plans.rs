@@ -1237,6 +1237,11 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_ops::evidence::STATEMENTS {
         statements.entry((*sql).to_owned()).or_default();
     }
+    // A Work's lineage totals: the `regards` links to a member's targets and from the Work, by
+    // the link indexes (its act, caused-by and reference-index reads are evidence's).
+    for sql in mentis_ops::lineage::STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
     // CurrentWork's kept substrate refreshes one Conversation's expectation tail by its scoped
     // sequence index; register it before a public brief can rely on the view.
     statements

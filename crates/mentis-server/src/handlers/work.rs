@@ -176,10 +176,18 @@ pub fn detail_json(
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0.0, |d| d.as_secs_f64());
-    let item = {
+    let mut item = {
         let mut scope = record.read_scope(ReadClass::Foreground).ok()?;
         projector.detail(scope.as_mut(), &trunk, now, &relations).ok()?
     };
+    // what the work took over its whole lineage (`work_overview.detail`'s `lineage`)
+    let lineage = {
+        let mut scope = record.read_scope(ReadClass::Foreground).ok()?;
+        mentis_ops::lineage::lineage(scope.as_mut(), id)
+            .ok()?
+            .unwrap_or(mentis_record::pyjson::Py::None)
+    };
+    item.set("lineage", lineage);
     let brain = crate::front::brain::key(brain_root, record).ok()?;
     let mut scope = record.read_scope(ReadClass::Foreground).ok()?;
     let mut rec = Rec::reading(scope.as_mut(), brain_root);

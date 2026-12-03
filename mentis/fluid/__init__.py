@@ -322,7 +322,8 @@ def route(st, path: str, query: dict) -> dict:
             agent_work=(one("agent_work") or "") in ("1", "true", "yes")),
             "cursor": at}
     if rest == "work":
-        return _home.work(st, _read._ids(one("ids")))
+        return _home.work(st, _read._ids(one("ids")),
+                          lineage=one("lineage") in ("1", "true"))
     if rest == "runs":
         return _home.runs(st, _read._ids(one("ids")))
     if rest.startswith("magnets/") and rest.count("/") == 2 and rest.endswith("/collection"):
