@@ -812,6 +812,32 @@ async fn request(
                 | "ladder-summaries-compat"
                 | "ladder-summary"
                 | "ladder-summary-compat"
+                | "entry-write"
+                | "entry-write-compat"
+                | "entry-delete"
+                | "entry-delete-compat"
+                | "entry-dispute"
+                | "entry-dispute-compat"
+                | "entry-derive-from"
+                | "entry-derive-from-compat"
+                | "entry-draw-on"
+                | "entry-draw-on-compat"
+                | "entry-edit"
+                | "entry-edit-compat"
+                | "entry-place"
+                | "entry-place-compat"
+                | "entry-propose-supersession"
+                | "entry-propose-supersession-compat"
+                | "entry-request-adoption"
+                | "entry-request-adoption-compat"
+                | "entry-revise"
+                | "entry-revise-compat"
+                | "entry-support"
+                | "entry-support-compat"
+                | "entry-unplace"
+                | "entry-unplace-compat"
+                | "entry-withdraw-challenge"
+                | "entry-withdraw-challenge-compat"
                 | "fluid-post-command"
                 | "fluid-post-command-compat"
                 | "fluid-reaction-withdraw"
@@ -851,6 +877,7 @@ async fn request(
             || handler.starts_with("governance-arrive")
             || handler.starts_with("entry-governance")
             || handler.starts_with("ladder-summar")
+            || handler.starts_with("entry-")
             || handler.starts_with("fluid-")
             || handler == "operation-void"
             || handler.starts_with("api-anchors-create"))
@@ -863,8 +890,8 @@ async fn request(
         let work_workflow = handler.starts_with("fluid-work-workflow");
         let governance = handler.starts_with("suitability-")
             || handler.starts_with("governance-arrive")
-            || handler.starts_with("entry-governance")
-            || handler.starts_with("ladder-summar");
+            || handler.starts_with("ladder-summar")
+            || handler.starts_with("entry-");
         let door = if handler.starts_with("conversation-")
             || handler.starts_with("participant-")
             || handler.starts_with("personas-create")

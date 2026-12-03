@@ -18,6 +18,15 @@ pub fn adoption_status_of(
     let mut rec = records::Records::new(scope);
     facts::adoption_status(&mut rec, id)
 }
+
+/// `governance.disputes_of`'s rows, for a writer returning the same post-write view.
+pub fn disputes_of(
+    scope: &mut dyn mentis_record::ReadScope,
+    id: &str,
+) -> Result<Vec<crate::pyjson::Py>, crate::OpError> {
+    let mut rec = records::Records::new(scope);
+    facts::dispute_rows(&mut rec, id)
+}
 pub mod suitability;
 mod summaries;
 

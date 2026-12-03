@@ -12,6 +12,7 @@ pub mod brief_op;
 pub mod capability_host;
 mod contribute;
 mod decisions;
+pub mod entry_writes;
 mod fills;
 pub mod fluid_commands;
 pub mod front;
@@ -226,6 +227,32 @@ pub const HANDLERS: &[&str] = &[
     "governance-authoring",
     "fluid-governance-authoring",
     "governance-subjects",
+    "entry-write",
+    "entry-write-compat",
+    "entry-delete",
+    "entry-delete-compat",
+    "entry-dispute",
+    "entry-dispute-compat",
+    "entry-derive-from",
+    "entry-derive-from-compat",
+    "entry-draw-on",
+    "entry-draw-on-compat",
+    "entry-edit",
+    "entry-edit-compat",
+    "entry-place",
+    "entry-place-compat",
+    "entry-propose-supersession",
+    "entry-propose-supersession-compat",
+    "entry-request-adoption",
+    "entry-request-adoption-compat",
+    "entry-revise",
+    "entry-revise-compat",
+    "entry-support",
+    "entry-support-compat",
+    "entry-unplace",
+    "entry-unplace-compat",
+    "entry-withdraw-challenge",
+    "entry-withdraw-challenge-compat",
     "ladder-item",
     "ladder-items",
     "ladder-adopted",

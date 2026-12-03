@@ -15,15 +15,18 @@ use super::head::Head;
 use super::post::{Ended, another_brain, brain_changed, response, write_refused};
 use crate::entry_governance_writes;
 use crate::governance_writes::{self, Decision};
+use crate::entry_writes;
 use crate::summary_writes;
 
 /// The `MENTIS_RUST_WRITES` family that opts a front with Python attached into this door.
 const FAMILY: &str = "governance";
+const ENTRY_FAMILY: &str = entry_writes::FAMILY;
 
 /// Which of the owner's writes the request is.
 enum Write {
+    Entry(entry_writes::Asked),
     Governance(governance_writes::Asked),
-    Entry(entry_governance_writes::Asked),
+    EntryGovernance(entry_governance_writes::Asked),
     Summary(summary_writes::Asked),
 }
 
@@ -44,7 +47,7 @@ pub async fn post(
 ) -> Ended {
     // Python reads the path without its query.
     let path = target.split(['?', '#']).next().unwrap_or(target);
-    if !(core || shared.writes(FAMILY))
+    if !(core || shared.writes(FAMILY) || shared.writes(ENTRY_FAMILY))
         || head.get("Expect").is_some()
         || head.has_value("Transfer-Encoding")
         || !head.has_value("Content-Length")
@@ -72,13 +75,16 @@ pub async fn post(
     let Some(body) = body else {
         return Ended::NotOwned;
     };
-    let asked = match entry_governance_writes::asked(path, &body) {
+    let asked = match entry_writes::asked(path, &body) {
         Some(entry) => Write::Entry(entry),
-        None => match summary_writes::asked(path, &body) {
-            Some(summary) => Write::Summary(summary),
-            None => match governance_writes::asked(path, &body) {
-                Some(decision) => Write::Governance(decision),
-                None => return Ended::NotOwned,
+        None => match entry_governance_writes::asked(path, &body) {
+            Some(entry) => Write::EntryGovernance(entry),
+            None => match summary_writes::asked(path, &body) {
+                Some(summary) => Write::Summary(summary),
+                None => match governance_writes::asked(path, &body) {
+                    Some(decision) => Write::Governance(decision),
+                    None => return Ended::NotOwned,
+                },
             },
         },
     };
@@ -89,15 +95,19 @@ pub async fn post(
         response(409, &brain_changed(), client_closes)
     } else {
         let root = shared.mirror.brain().to_path_buf();
+        let window = shared.context.window.clone();
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0.0, |elapsed| elapsed.as_secs_f64());
         let ran = tokio::task::spawn_blocking(move || match asked {
+            Write::Entry(asked) => entry_writes::run(
+                &writer, asked, root, window, now, Box::new(door::new_id),
+            ).map(|decision| (decision, true)),
             Write::Governance(asked) => governance_writes::run(
-                &writer, asked, root, now, Box::new(door::new_id)
+                &writer, asked, root, now, Box::new(door::new_id),
             ).map(|decision| (decision, false)),
-            Write::Entry(asked) => entry_governance_writes::run(
-                &writer, asked, root, now, Box::new(door::new_id)
+            Write::EntryGovernance(asked) => entry_governance_writes::run(
+                &writer, asked, root, now, Box::new(door::new_id),
             ).map(|decision| (decision, true)),
             Write::Summary(asked) => {
                 summary_writes::run(&writer, asked, root, now).map(|ended| match ended {

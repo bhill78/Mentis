@@ -189,12 +189,12 @@ pub(crate) fn check_basis_reference(
     }))
 }
 
-fn is_relation(rec: &mut Rec<'_, '_>, name: &str) -> R<bool> {
+pub(crate) fn is_relation(rec: &mut Rec<'_, '_>, name: &str) -> R<bool> {
     Ok(definition(rec, name)?.is_some_and(|(_, body)| body.get("relation").is_some()))
 }
 
 /// `Corpus.stands`, read after the challenge is appended in the same transaction.
-fn standing(rec: &mut Rec<'_, '_>, entry: &str) -> R<Py> {
+pub(crate) fn standing(rec: &mut Rec<'_, '_>, entry: &str) -> R<Py> {
     let id = Id(entry.to_owned());
     let mut scope = InTxn { tx: &mut rec.tx, n: 0 };
     let got = rules::standing_many(&mut scope, std::slice::from_ref(&id), None)
@@ -224,15 +224,16 @@ fn stands(rec: &mut Rec<'_, '_>, entry: &str) -> R<bool> {
 
 /// `create_and_establish(kind="note", origin="human")`, used by ladder objections. A Brain
 /// whose establishing substrate relation has another name remains Python's compatibility case.
-fn established_note(rec: &mut Rec<'_, '_>, world: &mut World<'_>, text: &str,
+pub(crate) fn established_note(rec: &mut Rec<'_, '_>, world: &mut World<'_>, text: &str,
                     actor: &str, written_by: &Option<String>) -> R<String> {
     established_note_at(rec, world.now, world.new_id, text, actor, written_by)
 }
 
-/// [`established_note`] without a worker Turn world, for owner-side ladder decisions.
-pub(crate) fn established_note_at(rec: &mut Rec<'_, '_>, now: f64,
-                                  new_id: &mut dyn FnMut(&str) -> String, text: &str,
-                                  actor: &str, written_by: &Option<String>) -> R<String> {
+/// The shared owner/worker substrate for an established objection note.
+pub(crate) fn established_note_at(
+    rec: &mut Rec<'_, '_>, now: f64, new_id: &mut dyn FnMut(&str) -> String,
+    text: &str, actor: &str, written_by: &Option<String>,
+) -> R<String> {
     let Some((note_version, _)) = definition(rec, "note")? else {
         return fwd("a Brain without the note Kind");
     };
@@ -390,6 +391,42 @@ pub(crate) fn challenge(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py,
 /// dispute and withdrawal remain readable; no standing is changed.
 pub(crate) fn withdraw(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py,
                        world: &mut World<'_>) -> R<Answer> {
+    withdraw_as(rec, grant, args, world, None, None)
+}
+
+/// The same challenge-withdrawal writer for the owner-authenticated entry route.
+pub(crate) fn withdraw_owner(
+    rec: &mut Rec<'_, '_>,
+    target: &str,
+    actor: &str,
+    args: &Py,
+    conversation: Option<String>,
+    world: &mut World<'_>,
+) -> R<Answer> {
+    let grant = Grant {
+        scope: "manual-session".into(),
+        participant: Some(actor.to_owned()),
+        conversation,
+        ..Grant::default()
+    };
+    withdraw_as(
+        rec,
+        &grant,
+        args,
+        world,
+        Some(Some(crate::versions::UNATTRIBUTED.to_owned())),
+        Some(target),
+    )
+}
+
+fn withdraw_as(
+    rec: &mut Rec<'_, '_>,
+    grant: &Grant,
+    args: &Py,
+    world: &mut World<'_>,
+    wrote: Option<Option<String>>,
+    expected_target: Option<&str>,
+) -> R<Answer> {
     let Some(dispute) = args.get("dispute").and_then(Py::as_str).filter(|d| !d.is_empty()) else {
         return Ok(ladder_value_error("withdraw_challenge", NAME_THE_DISPUTE.into()));
     };
@@ -418,6 +455,9 @@ pub(crate) fn withdraw(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py,
     if odd {
         return Ok(ladder_value_error("withdraw_challenge", NAME_THE_LINK.into()));
     }
+    if expected_target.is_some_and(|expected| expected != target) {
+        return Ok(ladder_value_error("withdraw_challenge", NAME_THE_LINK.into()));
+    }
     // `reason(because)` is said before the challenger is compared.
     let Some(because) = args.get("because").and_then(Py::as_str) else {
         return Ok(ladder_value_error("withdraw_challenge", BLANK_REASON.into()));
@@ -426,7 +466,10 @@ pub(crate) fn withdraw(rec: &mut Rec<'_, '_>, grant: &Grant, args: &Py,
     if because.is_empty() {
         return Ok(ladder_value_error("withdraw_challenge", BLANK_REASON.into()));
     }
-    let w = who(grant)?;
+    let mut w = who(grant)?;
+    if let Some(wrote) = wrote {
+        w.wrote = wrote;
+    }
     if challenger != w.actor {
         let Some(shown) = pyjson::repr(&challenger) else {
             return fwd("a challenger whose repr Python words");
@@ -573,6 +616,42 @@ fn form_refusal(rec: &mut Rec<'_, '_>, form: &[(String, Py)], body: &Py) -> R<Op
         }
     }
     Ok(None)
+}
+
+/// The Kind-declared half of `conversation.body_refusal`, shared by generic owner writers.
+pub(crate) fn validate_kind_body(
+    rec: &mut Rec<'_, '_>, kind: &str, body: &Py,
+) -> R<Option<Result<(i64, Py), String>>> {
+    let Some((version, declared)) = definition(rec, kind)? else { return Ok(None); };
+    if let Some(FormSaid::Words(words)) = form_refusal(rec, declared_form(&declared), body)? {
+        return Ok(Some(Err(words)));
+    }
+    if let Some(Py::List(allowed)) = declared.get("fields") {
+        let mut names = Vec::new();
+        for name in allowed {
+            let Some(name) = name.as_str() else {
+                return fwd("a Kind whose declared fields aren't all words");
+            };
+            names.push(name.to_owned());
+        }
+        let Py::Dict(fields) = body else {
+            return Ok(Some(Err("an entry body is an object".to_owned())));
+        };
+        if fields.iter().any(|(given, _)| !names.contains(given)) {
+            names.sort();
+            let mut given: Vec<&str> = fields.iter().map(|(name, _)| name.as_str()).collect();
+            given.sort();
+            let spell = |items: &[&str]| -> R<String> {
+                let said: Vec<String> = items.iter()
+                    .map(|item| crate::artifacts::repr(item)).collect::<R<_>>()?;
+                Ok(format!("[{}]", said.join(", ")))
+            };
+            let allowed = names.iter().map(String::as_str).collect::<Vec<_>>();
+            return Ok(Some(Err(format!("{kind} allows {}, got {}",
+                spell(&allowed)?, spell(&given)?))));
+        }
+    }
+    Ok(Some(Ok((version, declared))))
 }
 
 #[derive(Clone, Copy)]
@@ -1111,7 +1190,7 @@ pub(crate) fn propose_material(
         let entry = answer.body.get("entry").and_then(Py::as_str)
             .ok_or(Stop::Forward("a recorded material answer without its entry"))?
             .to_owned();
-        let asked = adoption(rec, grant, args, world, &entry)?;
+        let asked = adoption(rec, grant, args, world, &entry, None)?;
         if let Py::Dict(fields) = asked.body {
             for (key, value) in fields {
                 if key != "entry" {
@@ -1138,8 +1217,49 @@ pub(crate) fn request_adoption(
     args: &Py,
     world: &mut World<'_>,
 ) -> R<Answer> {
+    request_adoption_as(rec, grant, args, world, None)
+}
+
+/// The same adoption writer for the owner-authenticated entry route. Its attribution is supplied
+/// by the request and its observed writer is the owner door, not a worker runtime.
+pub(crate) fn request_adoption_owner(
+    rec: &mut Rec<'_, '_>,
+    entry: &str,
+    actor: &str,
+    args: &Py,
+    conversation: Option<String>,
+    world: &mut World<'_>,
+) -> R<Answer> {
+    let mut args = args.clone();
+    args.set("entry", Py::str(entry));
+    let grant = Grant {
+        scope: "manual-session".into(),
+        participant: Some(actor.to_owned()),
+        conversation,
+        ..Grant::default()
+    };
+    let mut answer = request_adoption_as(
+        rec,
+        &grant,
+        &args,
+        world,
+        Some(Some(crate::versions::UNATTRIBUTED.to_owned())),
+    )?;
+    if let Py::Dict(fields) = &mut answer.body {
+        fields.retain(|(name, _)| name != "evidence");
+    }
+    Ok(answer)
+}
+
+fn request_adoption_as(
+    rec: &mut Rec<'_, '_>,
+    grant: &Grant,
+    args: &Py,
+    world: &mut World<'_>,
+    wrote: Option<Option<String>>,
+) -> R<Answer> {
     if args.get("of").is_some_and(Py::truthy) || args.get("body").is_some_and(Py::truthy) {
-        return revision_adoption(rec, grant, args, world);
+        return revision_adoption(rec, grant, args, world, wrote);
     }
     let Some(entry) = args.get("entry").and_then(Py::as_str).filter(|s| !s.is_empty()) else {
         return fwd("an adoption target Python diagnoses");
@@ -1147,7 +1267,7 @@ pub(crate) fn request_adoption(
     if let Some(answer) = adoption_diagnosed(rec, grant, args, entry)? {
         return Ok(answer);
     }
-    let mut answer = adoption(rec, grant, args, world, entry)?;
+    let mut answer = adoption(rec, grant, args, world, entry, wrote)?;
     answer.body.set("evidence", Py::List(Vec::new()));
     Ok(answer)
 }
@@ -1265,6 +1385,7 @@ fn revision_adoption(
     grant: &Grant,
     args: &Py,
     world: &mut World<'_>,
+    wrote: Option<Option<String>>,
 ) -> R<Answer> {
     if args.get("entry").is_some_and(Py::truthy)
         || args.get("supports_with").is_some_and(Py::truthy)
@@ -1324,7 +1445,7 @@ fn revision_adoption(
         ("replaces", replacements),
         ("wording", body.clone()),
     ]);
-    let mut answer = adoption(rec, grant, &adoption_args, world, &candidate)?;
+    let mut answer = adoption(rec, grant, &adoption_args, world, &candidate, wrote)?;
     answer.body.set("revision_of", Py::str(predecessor));
     answer.body.set("of_stands", Py::Bool(of_stands));
     answer.body.set("evidence", Py::List(Vec::new()));
@@ -1407,6 +1528,7 @@ fn adoption(
     args: &Py,
     world: &mut World<'_>,
     entry: &str,
+    wrote: Option<Option<String>>,
 ) -> R<Answer> {
     let Some(because) = args.get("because").and_then(Py::as_str) else {
         return fwd("an adoption reason Python diagnoses");
@@ -1497,7 +1619,10 @@ fn adoption(
     if !is_relation(rec, PROPOSES)? || !is_relation(rec, DECLINES)? {
         return fwd("a Brain whose adoption vocabulary Python diagnoses");
     }
-    let w = who(grant)?;
+    let mut w = who(grant)?;
+    if let Some(wrote) = wrote {
+        w.wrote = wrote;
+    }
     for predecessor in &replacements {
         if !proposed.iter().any(|(_, target)| target == predecessor) {
             ladder_link(rec, world, entry, predecessor, "proposes-to-supersede",
