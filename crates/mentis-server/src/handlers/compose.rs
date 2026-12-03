@@ -146,9 +146,13 @@ fn candidates_of(
             },
             None => Vec::new(),
         };
+        // `follow_up_target` keeps nothing from no requests, whatever the Conversation.
+        if requests.is_empty() {
+            return Ok(Vec::new());
+        }
         let conversation = crate::thread_placement::conversation_of(rec, replying_to)?;
         let Some(conversation) = conversation else {
-            return crate::artifacts::fwd("a reply to a post in no Conversation");
+            return crate::artifacts::fwd("requests of a post in no Conversation");
         };
         match crate::agent_post_intake::follow_up_target(rec, &requests, &conversation, &owner)? {
             Some((target, _)) => {
