@@ -411,6 +411,8 @@ def wire(brain):
             cases.append({"route": route, "path": path, "query": query, "sort": sort,
                           **_api(st, path, query)})
 
+    api.cases = cases
+
     def fluid(route, rest, sort, *queries):
         for query in queries:
             cases.append({"route": route, "path": "/fluid/api/" + rest, "query": query,
@@ -567,9 +569,9 @@ def _ladder_cases(st, api):
     knowing = types.SimpleNamespace(**{**vars(st), "agents": _Runtimes()})
     for participant in (owner, agent, "ent-000000000000"):
         answer = _api(knowing, f"/api/who/{participant}", "")
-        cases.append({"route": "record-who", "path": f"/api/who/{participant}", "query": "",
+        api.cases.append({"route": "record-who", "path": f"/api/who/{participant}", "query": "",
                       "sort": "who runtimes", "runtimes": _Runtimes.NAMES, **answer})
-    assert '"runtimes_known": ["antigravity", "claude", "codex"]' in cases[-3]["body"]
+    assert '"runtimes_known": ["antigravity", "claude", "codex"]' in api.cases[-3]["body"]
     # Whatever follows the prefix is the id asked about, as Python reads it.
     for rest in ("", "a/b", "ent-000000000000/", "ent-000000000000/history", "%20"):
         api("record-entry-rest", f"/api/entries/{rest}", "rest", "")
@@ -729,7 +731,6 @@ def seed_erasure(brain):
     corpus.write(body={"reason": "fixture conversation material"}, attributed_to=owner,
                  link={"from": instruction, "to": conversation,
                        "relation": "in-conversation"})
-    cv.change_conversation_state(conversation, "trash", by=owner)
     staged = artifacts.stage(corpus.root, b"ERASED-GOVERNS-SECRET in a file", "text/plain")
     posted, _ = posting.post(cv, corpus, conversation, {"author": owner, "parts": [
         {"type": "text", "text": "ERASED-GOVERNS-SECRET said with a file"},
@@ -738,6 +739,7 @@ def seed_erasure(brain):
     post = posted.get("turn") or posted.get("id")
     admission = next(p["ref"] for p in corpus.read([post])[0]["body"]["parts"]
                      if p.get("type") == "file")
+    cv.change_conversation_state(conversation, "trash", by=owner)
     impact = erasure.impact(cv, conversation)
     erasure.delete(cv, conversation, by=owner, token=impact["token"])
     print(json.dumps({"conversation": conversation, "instruction": instruction,
