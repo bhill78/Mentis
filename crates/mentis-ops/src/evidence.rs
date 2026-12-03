@@ -115,7 +115,12 @@ pub const SQL_PAGE_STARTS: &str = "SELECT seq, id, at, actor, act, conversation,
 pub const SQL_PAGE_FAILURES: &str = "SELECT seq, id, at, actor, act, conversation, turn, execution, runtime, because, caused_by, about, detail \
     FROM operational WHERE act = 'delivery-failed' AND seq < ?1 ORDER BY seq DESC LIMIT ?2";
 
+/// The newest run starts, by the act index: what `comparable` looks at.
+pub const SQL_NEWEST_STARTS: &str = "SELECT seq, id, at, actor, act, conversation, turn, execution, runtime, because, caused_by, about, detail \
+    FROM operational WHERE act = 'execution-started' ORDER BY seq DESC LIMIT ?1";
+
 pub const STATEMENTS: &[&str] = &[
+    SQL_NEWEST_STARTS,
     SQL_PAGE_STARTS,
     SQL_PAGE_FAILURES,
     SQL_WHOLE_ACTS,
@@ -1849,6 +1854,396 @@ pub struct ModelEvidenceArgs {
     pub workflow: Option<String>,
     pub discipline: Option<String>,
     pub paging: Paging,
+}
+
+// -- comparable recorded work, for selection (`mentis.evidence.comparable` / `prefer`) ----------
+
+/// The newest run starts `comparable` looks at, and at most how many of their requests it answers.
+pub const COMPARABLE_SCAN: i64 = 120;
+pub const COMPARABLE_MOST: usize = 16;
+/// When comparable evidence prefers: see `prefer`.
+pub const MIN_ATTEMPTS: u64 = 4;
+pub const MIN_JUDGED: u64 = 3;
+pub const MARGIN: f64 = 0.25;
+pub const COST_RATIO: f64 = 1.5;
+
+/// `work_profile`: what makes recorded work comparable to a request.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorkProfile {
+    pub persona: Option<String>,
+    pub workflow: Option<String>,
+    pub requires: Vec<String>,
+    pub solution: String,
+    pub reasoning: String,
+}
+
+impl WorkProfile {
+    pub fn to_py(&self) -> Py {
+        pyjson::dict([
+            ("persona", Py::opt_str(self.persona.as_deref())),
+            ("workflow", Py::opt_str(self.workflow.as_deref())),
+            ("requires", Py::List(self.requires.iter().map(Py::str).collect())),
+            ("solution", Py::str(&self.solution)),
+            ("reasoning", Py::str(&self.reasoning)),
+        ])
+    }
+}
+
+/// A detail value equal to `want`, as Python's `==` between a decoded value and `str | None`.
+fn same(value: Option<&Py>, want: Option<&str>) -> bool {
+    match (value, want) {
+        (None | Some(Py::None), None) => true,
+        (Some(Py::Str(got)), Some(want)) => got == want,
+        _ => false,
+    }
+}
+
+fn text_of(detail: &Py, key: &str) -> Option<String> {
+    detail.get(key).and_then(Py::as_str).map(str::to_owned)
+}
+
+/// `work_profile`: the Persona and Workflow the request records and its requirement profile; `None`
+/// for anything but a recorded request, and for exploratory work (never steered by evidence, D2).
+pub fn work_profile(
+    scope: &mut dyn ReadScope,
+    expectation: &str,
+) -> Result<Option<WorkProfile>, OpError> {
+    if expectation.is_empty() {
+        return Ok(None);
+    }
+    let Some(request) = load_act_by_id(scope, expectation)? else {
+        return Ok(None);
+    };
+    if request.act != "expectation-recorded" {
+        return Ok(None);
+    }
+    let prof = requirement_profile(Some(&request), None);
+    if prof.exploratory {
+        return Ok(None);
+    }
+    Ok(Some(WorkProfile {
+        persona: text_of(&request.detail, "persona"),
+        workflow: text_of(&request.detail, "workflow"),
+        requires: prof.requires,
+        solution: prof.solution,
+        reasoning: prof.reasoning,
+    }))
+}
+
+/// Comparable attempts of one runtime and model: counts only, no score.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tally {
+    pub runtime: Option<String>,
+    pub model: Option<String>,
+    pub attempts: u64,
+    pub verified: u64,
+    pub rejected: u64,
+    pub corrected: u64,
+    pub cost: f64,
+    pub cost_reported: u64,
+    pub currency: Option<String>,
+    pub evidence: Vec<String>,
+}
+
+/// `_cost_of`: the cost a run reported at its end, as (amount, currency).
+fn cost_of(
+    scope: &mut dyn ReadScope,
+    row: &AttemptRow,
+) -> Result<Option<(f64, Option<String>)>, OpError> {
+    for e in &row.evidence {
+        let Some(a) = load_act_by_id(scope, e)? else {
+            continue;
+        };
+        if !matches!(
+            a.act.as_str(),
+            "result-returned" | "delivery-failed" | "result-recovered"
+        ) {
+            continue;
+        }
+        let Some(cost @ Py::Dict(_)) = a.detail.get("cost") else {
+            continue;
+        };
+        let amount = match cost.get("amount") {
+            Some(Py::Int(n)) => n.parse::<f64>().ok(),
+            Some(Py::Float(f)) => Some(*f),
+            _ => None,
+        };
+        if let Some(amount) = amount {
+            return Ok(Some((amount, text_of(cost, "currency"))));
+        }
+    }
+    Ok(None)
+}
+
+/// `comparable`: tallies of comparable recorded attempts per (runtime, model), from the newest
+/// `COMPARABLE_SCAN` starts and at most `COMPARABLE_MOST` of their requests.
+pub fn comparable(
+    scope: &mut dyn ReadScope,
+    profile: &WorkProfile,
+    exclude: Option<&str>,
+) -> Result<Vec<Tally>, OpError> {
+    let starts = query_acts(
+        scope,
+        SQL_NEWEST_STARTS,
+        &[Param::Integer(COMPARABLE_SCAN)],
+    )?;
+    let mut known: HashMap<String, Option<OpAct>> = HashMap::new();
+    let mut request_of =
+        |scope: &mut dyn ReadScope, id: &str| -> Result<Option<OpAct>, OpError> {
+            if id.is_empty() {
+                return Ok(None);
+            }
+            if let Some(got) = known.get(id) {
+                return Ok(got.clone());
+            }
+            let got = load_act_by_id(scope, id)?.filter(|a| a.act == "expectation-recorded");
+            known.insert(id.to_owned(), got.clone());
+            Ok(got)
+        };
+    let mut picked: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut chosen: Vec<String> = Vec::new();
+    for a in &starts {
+        let mut found = match a.caused_by.as_deref() {
+            Some(c) => request_of(scope, c)?,
+            None => None,
+        };
+        if found.is_none() {
+            for r in &a.about {
+                if let Some(got) = request_of(scope, r)? {
+                    found = Some(got);
+                    break;
+                }
+            }
+        }
+        let Some(ra) = found else {
+            continue;
+        };
+        if exclude == Some(ra.id.as_str()) {
+            continue;
+        }
+        let prof = requirement_profile(Some(&ra), Some(a));
+        let persona = a
+            .detail
+            .get("persona")
+            .filter(|p| p.truthy())
+            .or_else(|| ra.detail.get("persona"));
+        if prof.exploratory
+            || !same(persona, profile.persona.as_deref())
+            || !same(ra.detail.get("workflow"), profile.workflow.as_deref())
+            || prof.requires != profile.requires
+            || prof.solution != profile.solution
+            || prof.reasoning != profile.reasoning
+        {
+            continue;
+        }
+        if !picked.contains_key(&ra.id) {
+            if chosen.len() >= COMPARABLE_MOST {
+                continue;
+            }
+            picked.insert(ra.id.clone(), HashSet::new());
+            chosen.push(ra.id.clone());
+        }
+        picked
+            .get_mut(&ra.id)
+            .expect("picked")
+            .insert(a.id.clone());
+    }
+    let mut tallies: Vec<Tally> = Vec::new();
+    for request in chosen.iter().rev() {
+        let rows: Vec<AttemptRow> = per_execution(scope, Some(request))?
+            .into_iter()
+            .filter(|r| r.started.is_some())
+            .collect();
+        let last = rows.len().saturating_sub(1);
+        for (i, r) in rows.iter().enumerate() {
+            let started = r.started.as_deref().expect("a started row");
+            if !picked[request].contains(started) {
+                continue;
+            }
+            let at = match tallies
+                .iter()
+                .position(|t| t.runtime == r.runtime && t.model == r.model)
+            {
+                Some(at) => at,
+                None => {
+                    tallies.push(Tally {
+                        runtime: r.runtime.clone(),
+                        model: r.model.clone(),
+                        ..Tally::default()
+                    });
+                    tallies.len() - 1
+                }
+            };
+            let cost = cost_of(scope, r)?;
+            let t = &mut tallies[at];
+            t.attempts += 1;
+            t.evidence.push(started.to_owned());
+            if matches!(r.level.as_deref(), Some("verified" | "owner_accepted")) {
+                t.verified += 1;
+            } else if r.level.as_deref() == Some("owner_rejected")
+                || r.failure_class.as_deref() == Some("substantive")
+            {
+                t.rejected += 1;
+            }
+            if i < last {
+                t.corrected += 1;
+            }
+            if let Some((amount, currency)) = cost
+                && (t.currency.is_none() || t.currency == currency)
+            {
+                t.cost += amount;
+                t.cost_reported += 1;
+                t.currency = currency;
+            }
+        }
+    }
+    Ok(tallies)
+}
+
+/// What `prefer` concluded.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Preference {
+    /// Each place, with its comparable counts or `None`.
+    pub places: Vec<(String, Py)>,
+    /// The places passed over, in the order decided, with why.
+    pub deferred: Vec<(String, String)>,
+    pub said: String,
+}
+
+impl Preference {
+    pub fn places_py(&self) -> Py {
+        Py::Dict(self.places.clone())
+    }
+
+    pub fn deferred_py(&self) -> Py {
+        Py::Dict(
+            self.deferred
+                .iter()
+                .map(|(k, why)| (k.clone(), Py::str(why)))
+                .collect(),
+        )
+    }
+}
+
+fn tally_words(t: &Tally) -> String {
+    format!(
+        "{} verified and {} rejected of {} comparable attempts, {} corrected",
+        t.verified, t.rejected, t.attempts, t.corrected
+    )
+}
+
+/// `prefer`: which of these eligible places comparable recorded work shows evidently worse. A place
+/// with too little evidence is never passed over; conflicting evidence is no preference; at least
+/// one place always remains (a place is deferred only by one with at least its verified share).
+pub fn prefer(places: &[(String, String, Option<String>)], tallies: &[Tally]) -> Preference {
+    let share = |t: &Tally| t.verified as f64 / (t.verified + t.rejected) as f64;
+    let corrected = |t: &Tally| t.corrected as f64 / t.attempts as f64;
+    let per_verified = |t: &Tally| {
+        (t.verified > 0 && t.cost_reported == t.attempts).then(|| t.cost / t.verified as f64)
+    };
+    let mut seen = Vec::new();
+    let mut enough: Vec<(&str, &Tally)> = Vec::new();
+    for (key, runtime, model) in places {
+        let t = model.as_deref().filter(|m| !m.is_empty()).and_then(|m| {
+            tallies.iter().find(|t| {
+                t.runtime.as_deref() == Some(runtime.as_str()) && t.model.as_deref() == Some(m)
+            })
+        });
+        seen.push((
+            key.clone(),
+            t.map_or(Py::None, |t| {
+                pyjson::dict([
+                    ("model", Py::opt_str(t.model.as_deref())),
+                    ("attempts", Py::int(t.attempts)),
+                    ("verified", Py::int(t.verified)),
+                    ("rejected", Py::int(t.rejected)),
+                    ("corrected", Py::int(t.corrected)),
+                    ("cost_reported", Py::int(t.cost_reported)),
+                ])
+            }),
+        ));
+        if let Some(t) = t
+            && t.attempts >= MIN_ATTEMPTS
+            && t.verified + t.rejected >= MIN_JUDGED
+        {
+            enough.push((key, t));
+        }
+    }
+    let mut deferred: Vec<(String, String)> = Vec::new();
+    let mut conflicts: Vec<String> = Vec::new();
+    for (key, t) in &enough {
+        for (other, b) in &enough {
+            if other == key || deferred.iter().any(|(k, _)| k == other) {
+                continue;
+            }
+            let lead = share(b) - share(t);
+            if lead >= MARGIN && corrected(b) <= corrected(t) {
+                deferred.push((
+                    (*key).to_owned(),
+                    format!(
+                        "comparable recorded work favours {other}: {}; here {}",
+                        tally_words(b),
+                        tally_words(t)
+                    ),
+                ));
+                break;
+            }
+            if lead >= MARGIN {
+                conflicts.push(format!("{other} over {key}: more verified, more corrected"));
+                continue;
+            }
+            if let (Some(cb), Some(ct)) = (per_verified(b), per_verified(t))
+                && lead >= 0.0
+                && corrected(b) <= corrected(t)
+                && b.currency == t.currency
+                && cb * COST_RATIO <= ct
+            {
+                deferred.push((
+                    (*key).to_owned(),
+                    format!(
+                        "comparable recorded work favours {other} at less cost per verified \
+                         outcome: {}; here {}",
+                        tally_words(b),
+                        tally_words(t)
+                    ),
+                ));
+                break;
+            }
+        }
+    }
+    let said = if enough.len() < 2 {
+        "comparable recorded work: too little to prefer any eligible runtime over another"
+            .to_owned()
+    } else if !deferred.is_empty() {
+        format!(
+            "comparable recorded work: {}",
+            deferred
+                .iter()
+                .map(|(k, _)| format!("{k} deferred"))
+                .collect::<Vec<_>>()
+                .join("; ")
+        )
+    } else if conflicts.is_empty() {
+        "comparable recorded work: no eligible runtime is evidently better for this work"
+            .to_owned()
+    } else {
+        format!(
+            "comparable recorded work: no eligible runtime is evidently better for this work ({})",
+            conflicts.join("; ")
+        )
+    };
+    Preference {
+        places: seen,
+        deferred,
+        said,
+    }
+}
+
+/// What selection is handed: the profile it was read for and its tallies (`evidence=`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Evidence {
+    pub profile: WorkProfile,
+    pub tallies: Vec<Tally>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]

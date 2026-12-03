@@ -112,6 +112,8 @@ pub struct Authored {
     pub standing: Vec<Value>,
     pub quota_holds: Vec<quota::Hold>,
     pub auth_holds: Vec<super::auth::Hold>,
+    /// Comparable recorded work, where selection itself decides (`dispatch`'s `evidence_now`).
+    pub evidence: Option<mentis_ops::evidence::Evidence>,
     pub authority: Py,
     /// The follow-up permission in force for this work, as the run is told it.
     pub follow_up_note: Option<String>,
@@ -379,6 +381,25 @@ fn read_in(
     let standing = model::standing(&mut rec.tx)?;
     let quota_holds = quota::read(&mut rec.tx, now())?;
     let auth_holds = super::auth::read(&mut rec.tx, now())?;
+    // COMPARABLE RECORDED WORK, read here beside the holds and standing (bounded:
+    // `evidence::comparable`), only where selection decides among runtimes itself: nothing named.
+    // What cannot be read is no evidence, and selection chooses as it always did.
+    let evidence = if runtime.is_none() && model.is_none() {
+        let mut scope = crate::artifacts::InTxn {
+            tx: &mut rec.tx,
+            n: 0,
+        };
+        match mentis_ops::evidence::work_profile(&mut scope, expectation) {
+            Ok(Some(profile)) => {
+                mentis_ops::evidence::comparable(&mut scope, &profile, Some(expectation))
+                    .ok()
+                    .map(|tallies| mentis_ops::evidence::Evidence { profile, tallies })
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
     let mut projection = projection(
         expectation,
         &conversation,
@@ -508,6 +529,7 @@ fn read_in(
         standing,
         quota_holds,
         auth_holds,
+        evidence,
         authority,
         follow_up_note,
         workflow_widened,

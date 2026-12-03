@@ -282,6 +282,7 @@ pub fn compose_with_objects(
             standing: authored.standing.clone(),
             holds: authored.quota_holds.clone(),
             auth_holds: authored.auth_holds.clone(),
+            evidence: authored.evidence.clone(),
             exploratory: authored.exploratory,
             prefer: previous.placement.clone(),
             review: authored.review.then(|| selection::Review {

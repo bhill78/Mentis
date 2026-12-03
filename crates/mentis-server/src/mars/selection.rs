@@ -57,6 +57,8 @@ pub struct Request {
     pub exploratory: bool,
     /// Review separation, where the work is review: what is said of it before selection.
     pub review: Option<Review>,
+    /// Comparable recorded work for this request (`mentis_ops::evidence::comparable`).
+    pub evidence: Option<mentis_ops::evidence::Evidence>,
 }
 
 /// What a dispatcher says of review work before it selects (`dispatch`: `review_said`, a default
@@ -757,6 +759,7 @@ fn asking<'a>(
         requirements: request.requirements.as_ref(),
         exploratory: request.exploratory,
         standing: &request.standing,
+        evidence: request.evidence.as_ref(),
     }
 }
 

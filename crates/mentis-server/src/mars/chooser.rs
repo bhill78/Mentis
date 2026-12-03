@@ -109,6 +109,8 @@ pub struct Asked<'a> {
     /// Read where `requirements` is not given.
     pub exploratory: bool,
     pub standing: &'a [Value],
+    /// Comparable recorded work, read by the caller beside holds and standing; `None` is none.
+    pub evidence: Option<&'a mentis_ops::evidence::Evidence>,
 }
 
 /// What was chosen, and the account of it.
@@ -2845,6 +2847,35 @@ pub fn choose(
                          continued"
                     ));
                 }
+            }
+            // Comparable recorded work may pass over an eligible place it shows evidently worse,
+            // before capacity paces the rest (`execution_select`; owner, 2026-12-03).
+            if let Some(evidence) = asked.evidence.filter(|_| open.len() > 1) {
+                let places: Vec<(String, String, Option<String>)> = open
+                    .iter()
+                    .map(|key| {
+                        (
+                            key.clone(),
+                            judge.place(key).runtime.clone(),
+                            routes.get(key).and_then(|(got, _)| got.model.clone()),
+                        )
+                    })
+                    .collect();
+                let pref = mentis_ops::evidence::prefer(&places, &evidence.tallies);
+                inputs.set(
+                    "evidence",
+                    pyjson::dict([
+                        ("basis", Py::str("comparable recorded work")),
+                        ("comparable", evidence.profile.to_py()),
+                        ("places", pref.places_py()),
+                        ("deferred", pref.deferred_py()),
+                    ]),
+                );
+                because.push(pref.said.clone());
+                for (key, why) in &pref.deferred {
+                    passed_over.insert(key, why.clone());
+                }
+                open.retain(|key| !pref.deferred.iter().any(|(k, _)| k == key));
             }
             let (key, account, ranking, ..) = judge.by_capacity(&open, &views, memory);
             inputs.set("ranking", ranking);
