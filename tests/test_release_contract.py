@@ -190,7 +190,9 @@ class World:
         acc = self.cfg.acceptance(rid)
         if not acc["served_in"]:
             acc["served_in"].append({"environment": "test", "role": "test", "verified": True,
-                                     "at": "2026-01-01 00:00:00", "python_packages": "pk1"})
+                                     "at": "2026-01-01 00:00:00", "python_packages": "pk1",
+                                     "non_path_launch_settings": me.non_path_launch_settings(
+                                         self.cfg, "test")})
         for gate in me.GATES:
             result = over.get(gate, "pass")
             if result:

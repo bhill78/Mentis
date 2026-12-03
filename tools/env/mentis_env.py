@@ -565,6 +565,40 @@ def expected_packages(cfg: "Config", rid: str):
     return (cfg.release(rid).get("runtime") or {}).get("packages_sha256")
 
 
+def non_path_launch_settings(cfg: "Config", name: str) -> dict:
+    """The configured launch settings that must be identical across acceptance and production.
+
+    Environment-local paths are deliberately different (Brain, workspace, caches and bindings),
+    so a variable is omitted only when every configured value for it is one absolute path. Flags,
+    lists and command lines remain settings; in particular a command such as
+    ``MENTIS_CAPABILITY_HOST`` is compared even though it contains an executable path.
+
+    The key set comes from every environment, making an omitted flag effective as ``None`` and
+    therefore different from an explicitly configured value. ``unset``-only secrets are not
+    release settings and are not recorded in acceptance evidence.
+    """
+    configured = {key for env in cfg.envs.values() for key in (env.get("env") or {})}
+
+    def one_absolute_path(value) -> bool:
+        if not isinstance(value, str) or any(c.isspace() for c in value):
+            return False
+        return os.path.isabs(value) or pathlib.PureWindowsPath(value).is_absolute()
+
+    path_only = {key for key in configured if all(
+        one_absolute_path((env.get("env") or {})[key])
+        for env in cfg.envs.values() if key in (env.get("env") or {}))}
+    values = cfg.env(name).get("env") or {}
+    return {key: values.get(key) for key in sorted(configured - path_only)}
+
+
+def _launch_settings_changes(expected: dict, actual: dict) -> str:
+    changed = []
+    for key in sorted(set(expected) | set(actual)):
+        if expected.get(key) != actual.get(key):
+            changed.append(f"{key}: accepted {expected.get(key)!r}, configured {actual.get(key)!r}")
+    return "; ".join(changed)
+
+
 def promotion_blockers(cfg: "Config", rid: str, seen: dict | None = None, *,
                        main_ahead_ok: str | None = None, emergency: str | None = None,
                        before_integration: bool = False) -> list[str]:
@@ -600,6 +634,20 @@ def promotion_blockers(cfg: "Config", rid: str, seen: dict | None = None, *,
     elif tested_with != packages_digest(cfg.python):
         out.append("the shared Python or its installed packages changed since TEST verified this "
                    "release: what would be promoted is no longer what was tested")
+    accepted_settings = verified[-1].get("non_path_launch_settings")
+    accepted_on = verified[-1].get("environment")
+    if not isinstance(accepted_settings, dict):
+        out.append("TEST's verification of this release did not record its non-path launch settings: "
+                   "deploy it to TEST again")
+    elif accepted_on not in cfg.envs or cfg.env(accepted_on)["role"] != "test":
+        out.append(f"the test environment that accepted this release is no longer configured: "
+                   f"{accepted_on!r}")
+    else:
+        test_changes = _launch_settings_changes(
+            accepted_settings, non_path_launch_settings(cfg, accepted_on))
+        if test_changes:
+            out.append(f"{accepted_on}'s non-path launch settings changed since it accepted this "
+                       f"release: {test_changes}; deploy it there again")
     tests = [n for n, e in cfg.envs.items() if e["role"] == "test"]
     looks = seen if seen is not None else {t: observe(cfg, t) for t in tests}
     serving = [t for t in tests if (looks.get(t) or {}).get("serves_release") == rid
@@ -611,6 +659,12 @@ def promotion_blockers(cfg: "Config", rid: str, seen: dict | None = None, *,
     # production's side: what `switch` would refuse on that can be known without touching it
     prod_name = next(n for n, e in cfg.envs.items() if e["role"] == "production")
     prod = cfg.env(prod_name)
+    if isinstance(accepted_settings, dict):
+        prod_changes = _launch_settings_changes(
+            accepted_settings, non_path_launch_settings(cfg, prod_name))
+        if prod_changes:
+            out.append(f"{prod_name}'s non-path launch settings differ from the configuration "
+                       f"this release was accepted with on TEST: {prod_changes}")
     prod_look = looks.get(prod_name) if prod_name in looks else observe(cfg, prod_name)
     if (prod_look or {}).get("up") and not prod_look.get("serves_release"):
         out.append(f"{prod_name} is serving something no recorded release matches "
@@ -2405,7 +2459,8 @@ def switch(cfg: Config, name: str, rid: str, *, why: str, approved: str | None,
         acc = cfg.acceptance(rid)
         acc.setdefault("served_in", []).append({
             "environment": name, "role": env["role"], "at": stamp, "verified": True,
-            "python_packages": packages_digest(cfg.python)})
+            "python_packages": packages_digest(cfg.python),
+            "non_path_launch_settings": non_path_launch_settings(cfg, name)})
         history = list(serving.get("history", []))
         if before and before not in {h["release"] for h in history}:
             # what was observed serving before this tool first switched the environment is part

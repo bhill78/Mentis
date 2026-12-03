@@ -13,13 +13,23 @@ import sys
 import textwrap
 import threading
 import time
+import types
 import urllib.error
 import urllib.request
 
 import pytest
 
 from tests.front import restart_messages
-from tools.r1 import compare_outcomes, door_recorder, ledger
+from tools.r1 import compare_outcomes, copy_brain, door_recorder, ledger
+
+
+def test_a_brain_copy_refuses_to_start_below_the_disk_floor(tmp_path, monkeypatch):
+    master = tmp_path / "master"
+    master.mkdir()
+    (master / "corpus.db").write_bytes(b"db")
+    monkeypatch.setattr(copy_brain.shutil, "disk_usage", lambda _path: types.SimpleNamespace(free=9 << 30))
+    with pytest.raises(OSError, match="10 GB free-space floor.*9.0 GB free"):
+        copy_brain.fresh(tmp_path / "copy", master, tmp_path / "manifest.json")
 
 
 def test_ledger_format_and_version(tmp_path):

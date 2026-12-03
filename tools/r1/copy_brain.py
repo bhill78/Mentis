@@ -38,10 +38,27 @@ FORMAT = 1
 SIBLING_DIRS = ("artifacts", "instances", "presentation", "derived")
 SIBLING_FILES = ("mentis-corpus.json",)
 CHAINED = ("entry", "operational", "delivery")
+# A copy is allowed to consume space only while the volume retains this much headroom. The
+# Windows front acceptance has a 30 GB preflight and a live 10 GB guard; keeping the same floor
+# here protects direct or focused invocations that bypass that driver.
+COPY_FLOOR_GB = 10
 
 
 class Mismatch(Exception):
     """A copy that isn't what its manifest says."""
+
+
+def require_copy_space(dest: pathlib.Path, floor_gb: int = COPY_FLOOR_GB) -> None:
+    """Refuse before copying a Brain when its destination volume is below the disk floor."""
+    probe = dest.absolute()
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    free = shutil.disk_usage(probe).free
+    floor = floor_gb * (1 << 30)
+    if free < floor:
+        raise OSError(
+            f"Brain copy refuses to start below the {floor_gb} GB free-space floor at {probe}: "
+            f"{free / (1 << 30):.1f} GB free")
 
 
 def _read_only(db: pathlib.Path) -> sqlite3.Connection:
@@ -179,11 +196,49 @@ def fresh(dest: pathlib.Path, master: pathlib.Path, manifest: pathlib.Path) -> p
         raise SystemExit(f"{dest} already exists: a fresh copy is made new, never over")
     if not (master / "corpus.db").is_file():
         raise Mismatch(f"no master at {master}. Build it: R1-acceptance.md, Fixtures")
+    require_copy_space(dest)
     shutil.copytree(master, dest, copy_function=shutil.copyfile)
     for root, _dirs, files in os.walk(dest):
         for name in files:
             os.chmod(os.path.join(root, name), stat.S_IREAD | stat.S_IWRITE)
     check(dest, manifest)
+    return dest
+
+
+def fresh_database(dest: pathlib.Path, master: pathlib.Path, manifest: pathlib.Path) -> pathlib.Path:
+    """A checked database-scale Brain, without the master's multi-gigabyte artifact payload.
+
+    Row H exercises SQLite snapshot and WAL behaviour, not historical artifacts. It still gets
+    the representative database and corpus identity, verifies both against the committed
+    BRAIN-COPY manifest, and creates the ordinary empty sibling directories so the server opens
+    it as a Brain.
+    """
+    if dest.exists():
+        raise SystemExit(f"{dest} already exists: a fresh copy is made new, never over")
+    db = master / "corpus.db"
+    marker = master / "mentis-corpus.json"
+    if not db.is_file() or not marker.is_file():
+        raise Mismatch(f"no master database and identity at {master}. Build it: R1-acceptance.md, Fixtures")
+    want = json.loads(manifest.read_text(encoding="utf-8"))
+    if want.get("format") != FORMAT:
+        raise Mismatch(f"manifest format {want.get('format')!r}, this tool reads {FORMAT}")
+    wrong = []
+    if common.sha256_file(db) != want["digests"]["corpus_db"]:
+        wrong.append("master corpus.db's digest")
+    if common.sha256_file(marker) != want["digests"]["files"]["mentis-corpus.json"]:
+        wrong.append("master mentis-corpus.json's digest")
+    have = _positions(db)
+    for key in ("advance", "rows", "heads"):
+        if have[key] != want[key]:
+            wrong.append(f"master {key}: {have[key]} against {want[key]}")
+    if wrong:
+        raise Mismatch(f"{master} isn't what {manifest} says: " + "; ".join(wrong))
+    require_copy_space(dest)
+    dest.mkdir(parents=True)
+    shutil.copyfile(db, dest / "corpus.db")
+    shutil.copyfile(marker, dest / "mentis-corpus.json")
+    for name in SIBLING_DIRS:
+        (dest / name).mkdir()
     return dest
 
 

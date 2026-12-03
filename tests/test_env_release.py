@@ -78,7 +78,8 @@ class _Args:
 def _served_in_test(cfg, rid, at="2026-01-01 00:00:00", packages="pk1"):
     acc = cfg.acceptance(rid)
     acc["served_in"].append({"environment": "test", "role": "test", "verified": True, "at": at,
-                             "python_packages": packages})
+                             "python_packages": packages,
+                             "non_path_launch_settings": me.non_path_launch_settings(cfg, "test")})
     cfg.save_acceptance(rid, acc)
 
 
@@ -145,6 +146,54 @@ def test_ready_is_what_promote_checks(tmp_path, monkeypatch):
     os.chmod(cfg.release_dir(rid) / "code" / "a.py", 0o666)
     (cfg.release_dir(rid) / "code" / "a.py").write_text("x = 2\n", "utf-8")
     assert any("not intact" in b for b in me.promotion_blockers(cfg, rid))
+
+
+def test_promotion_uses_the_non_path_settings_test_accepted(tmp_path, monkeypatch):
+    root = tmp_path / "env"
+    doc = _doc(root)
+    for name in ("prod", "test"):
+        doc["environments"][name]["env"] = {
+            "MENTIS_DISPATCH": "rust",
+            "MENTIS_WRITE_DOOR": "rust",
+            "MENTIS_RUST_WRITES": "posting,respond",
+            "MENTIS_CAPABILITY_HOST": r"C:\shared\python.exe -m mentis.capability_host",
+            "MENTIS_SOURCE_CACHE": str(root / name / "cache"),
+        }
+    cfg = _cfg(tmp_path, monkeypatch, serving_test="r1", doc=doc)
+    rid = _release(cfg)
+    _served_in_test(cfg, rid)
+    _record(cfg, rid, review="pass", tests="pass", browser="pass", owner="pass")
+
+    accepted = cfg.acceptance(rid)["served_in"][-1]["non_path_launch_settings"]
+    assert accepted == {
+        "MENTIS_CAPABILITY_HOST": r"C:\shared\python.exe -m mentis.capability_host",
+        "MENTIS_DISPATCH": "rust",
+        "MENTIS_RUST_WRITES": "posting,respond",
+        "MENTIS_WRITE_DOOR": "rust",
+    }
+    assert me.promotion_blockers(cfg, rid) == []
+
+    cfg.envs["prod"]["env"]["MENTIS_DISPATCH"] = "python"
+    blockers = me.promotion_blockers(cfg, rid)
+    assert any("prod's non-path launch settings differ" in b and
+               "MENTIS_DISPATCH: accepted 'rust', configured 'python'" in b for b in blockers)
+    cfg.envs["prod"]["env"]["MENTIS_DISPATCH"] = "rust"
+
+    cfg.envs["test"]["env"]["MENTIS_RUST_WRITES"] = "posting"
+    blockers = me.promotion_blockers(cfg, rid)
+    assert any("test's non-path launch settings changed since it accepted" in b and
+               "deploy it there again" in b for b in blockers)
+
+
+def test_old_test_verification_without_launch_settings_must_be_repeated(tmp_path, monkeypatch):
+    cfg = _cfg(tmp_path, monkeypatch, serving_test="r1")
+    rid = _release(cfg)
+    _served_in_test(cfg, rid)
+    acc = cfg.acceptance(rid)
+    acc["served_in"][-1].pop("non_path_launch_settings")
+    cfg.save_acceptance(rid, acc)
+    assert any("did not record its non-path launch settings" in b and
+               "deploy it to TEST again" in b for b in me.promotion_blockers(cfg, rid))
 
 
 # -- production ----------------------------------------------------------------------
