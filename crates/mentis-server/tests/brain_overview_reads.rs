@@ -9,9 +9,11 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use mentis_ops::brain_overview::{BrainOverview, BrainOverviewArgs};
 use mentis_ops::window::Window;
+use mentis_ops::{ReadClass, ReadRequest};
 use mentis_record::{Brain, BrainOpener, RecordReader};
 use mentis_server::front::snapshot::Snapshots;
 use mentis_server::front::{self, Config};
@@ -72,6 +74,25 @@ fn ask_overview(ctx: &Context, query: &str) -> Reply {
     )
 }
 
+fn direct_overview(ctx: &Context, brain: &Path) -> String {
+    format!(
+        "{:?}",
+        mentis_ops::run(
+            &BrainOverview,
+            &*ctx.record,
+            ReadClass::Foreground,
+            &ReadRequest {
+                args: BrainOverviewArgs {
+                    brain_root: brain.to_path_buf(),
+                },
+                cursor: None,
+                limit: None,
+                deadline: Instant::now() + Duration::from_secs(20),
+            },
+        )
+    )
+}
+
 /// Replace only the two wall-clock floats (`read_at`, `storage.measured_at`) in a JSON string
 /// while preserving exact key order and formatting for byte-for-byte comparison.
 fn normalize_timestamps(raw: &str) -> String {
@@ -109,7 +130,10 @@ fn assert_parity(case_name: &str, mode: &str) {
             content_type: "application/json",
             body,
         } => String::from_utf8(body).unwrap(),
-        other => panic!("{case_name}: unexpected {other:?}"),
+        other => panic!(
+            "{case_name}: unexpected {other:?}; direct op: {}",
+            direct_overview(&ctx, &brain)
+        ),
     };
     let want: Value =
         serde_json::from_str(&side(&["ask", brain.to_str().unwrap(), "measure=1"])).unwrap();
