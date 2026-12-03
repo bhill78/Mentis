@@ -209,6 +209,7 @@ fn permanently_erased_governing_content_never_re_materialises() {
         "wire-erasure",
         brain.to_str().unwrap(),
         seeded["conversation"].as_str().unwrap(),
+        seeded["instruction"].as_str().unwrap(),
     ]))
     .unwrap();
     let record = Brain::open(&brain).unwrap();
@@ -236,6 +237,21 @@ fn permanently_erased_governing_content_never_re_materialises() {
     let body = String::from_utf8(body).unwrap();
     assert_eq!(status, case["status"].as_u64().unwrap() as u16);
     assert_eq!(body, case["body"].as_str().unwrap());
+    assert!(!body.contains("ERASED-GOVERNS-SECRET"));
+
+    let record = &case["record"];
+    let got = answered(
+        "record-entry",
+        &context(&brain),
+        record["path"].as_str().unwrap(),
+        "",
+    );
+    let Reply::Answer { status, body, .. } = got else {
+        panic!("the erased entry detail was not answered: {got:?}");
+    };
+    let body = String::from_utf8(body).unwrap();
+    assert_eq!(status, record["status"].as_u64().unwrap() as u16);
+    assert_eq!(body, record["body"].as_str().unwrap());
     assert!(!body.contains("ERASED-GOVERNS-SECRET"));
 }
 

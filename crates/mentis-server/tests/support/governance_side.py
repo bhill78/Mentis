@@ -706,14 +706,18 @@ def seed_erasure(brain):
     cv.change_conversation_state(conversation, "trash", by=owner)
     impact = erasure.impact(cv, conversation)
     erasure.delete(cv, conversation, by=owner, token=impact["token"])
-    print(json.dumps({"conversation": conversation}))
+    print(json.dumps({"conversation": conversation, "instruction": instruction}))
 
 
-def wire_erasure(brain, conversation):
+def wire_erasure(brain, conversation, instruction):
     path = f"/api/conversations/{conversation}/governs"
     answer = _api(_state(brain), path, "")
     assert "ERASED-GOVERNS-SECRET" not in answer.get("body", ""), answer
-    print(json.dumps({"path": path, **answer}))
+    record_path = f"/api/entries/{instruction}"
+    record = _api(_state(brain), record_path, "")
+    assert "ERASED-GOVERNS-SECRET" not in record.get("body", ""), record
+    print(json.dumps({"path": path, **answer,
+                      "record": {"path": record_path, **record}}))
 
 
 if __name__ == "__main__":
@@ -729,6 +733,6 @@ if __name__ == "__main__":
     elif command == "seed-erasure":
         seed_erasure(brain)
     elif command == "wire-erasure":
-        wire_erasure(brain, sys.argv[3])
+        wire_erasure(brain, sys.argv[3], sys.argv[4])
     else:
         raise SystemExit(f"no command {command}")
