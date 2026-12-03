@@ -1667,6 +1667,7 @@ fn address_post(
             because: Some("the sender asked this participant to act on an existing turn".into()),
             work: Some(work),
             question: None,
+            deadline_s: None,
         };
         dispatch.push((exp, said));
     }

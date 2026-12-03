@@ -2811,6 +2811,7 @@ pub fn take_dispatches(body: &mut Py) -> Vec<Dispatch> {
                     because: text(one, "because"),
                     work: text(one, "work"),
                     question: text(one, "question"),
+                    deadline_s: one.get("deadline_s").filter(|said| **said != Py::None).cloned(),
                 },
             })
         })
@@ -2821,8 +2822,9 @@ pub fn take_dispatches(body: &mut Py) -> Vec<Dispatch> {
 const HANDOFF_MOST: usize = 1024 * 1024;
 
 /// `dispatch._handoff_body(expectation, None, said)` of one `dispatch_soon(**kw)`: the request,
-/// no `work-resumed` hand-off, and the caller's `because`/`work`/`question` where each is a
-/// non-empty string; past the hand-off's bound the words are left to the record's.
+/// no `work-resumed` hand-off, the caller's `because`/`work`/`question` where each is a
+/// non-empty string and its `deadline_s` where it said one; past the hand-off's bound the words
+/// are left to the record's.
 fn handoff_body(kw: &Py) -> Py {
     let mut body = vec![
         ("expectation".to_owned(), kw.get("expectation").cloned().unwrap_or(Py::None)),
@@ -2832,6 +2834,9 @@ fn handoff_body(kw: &Py) -> Py {
         if let Some(v) = kw.get(key).and_then(Py::as_str).filter(|v| !v.is_empty()) {
             body.push((key.to_owned(), Py::str(v)));
         }
+    }
+    if let Some(deadline) = kw.get("deadline_s").filter(|said| **said != Py::None) {
+        body.push(("deadline_s".to_owned(), deadline.clone()));
     }
     let mut body = Py::Dict(body);
     if body.dumps().len() > HANDOFF_MOST

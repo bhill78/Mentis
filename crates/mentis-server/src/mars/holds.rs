@@ -128,6 +128,12 @@ impl Claimed {
             }),
             work: held("work"),
             question: held("question"),
+            // `_held_dispatch` kept `deadline_s` as said, and the release dispatches with it.
+            deadline_s: self
+                .dispatch
+                .get("deadline_s")
+                .filter(|said| **said != Py::None)
+                .cloned(),
         }
     }
 }
@@ -751,5 +757,42 @@ fn py_f64(value: &Py) -> Option<f64> {
 fn refused(detail: impl Into<String>) -> WriteError {
     WriteError::Refused {
         detail: detail.into(),
+    }
+}
+
+#[cfg(test)]
+mod said_tests {
+    use super::*;
+    use mentis_record::pyjson;
+
+    fn claimed(dispatch: Py) -> Claimed {
+        Claimed {
+            appended: Appended {
+                table: mentis_record::write::Table::Operational,
+                id: "opr-claim".into(),
+                seq: 1,
+                prev_hash: String::new(),
+                hash: String::new(),
+            },
+            hold: "opr-hold".into(),
+            expectation: "opr-request".into(),
+            dispatch,
+            attempt: 1,
+        }
+    }
+
+    /// The release dispatches with the `deadline_s` the hold kept as said (`_held_dispatch`).
+    #[test]
+    fn a_release_carries_the_held_deadline_as_said() {
+        let said = claimed(pyjson::dict([
+            ("because", Py::str("asked")),
+            ("deadline_s", Py::int(120)),
+        ]))
+        .said();
+        assert_eq!(said.deadline_s, Some(Py::int(120)));
+        assert_eq!(said.hard_s(), Some(120.0));
+        let said = claimed(pyjson::dict([("deadline_s", Py::None)])).said();
+        assert_eq!(said.deadline_s, None);
+        assert_eq!(claimed(pyjson::dict([])).said().deadline_s, None);
     }
 }
