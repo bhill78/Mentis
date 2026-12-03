@@ -139,11 +139,7 @@ pub(super) fn response_accounting(context: &Context, ask: &Ask) -> Reply {
         Ok(scope) => scope,
         Err(error) => return failed(error.into()),
     };
-    match fill::accounting(
-        scope.as_mut(),
-        checker(context, &bundle, &bundle_path),
-        sid,
-    ) {
+    match fill::accounting(scope.as_mut(), checker(context, &bundle, &bundle_path), sid) {
         Ok(mut accounting) => {
             accounting.set("cursor", change_cursor(scope.position()));
             answer(&accounting)
