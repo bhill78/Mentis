@@ -130,6 +130,19 @@ fn steps(ids: &Value) -> Vec<Value> {
             "ids":["ent-7e9support0001","opr-7e9support0002"]
         }),
         json!({
+            "path":format!("/api/entries/{first}/place"),
+            "body":{"attributed_to":owner,"where":home,"delivery":"conditional",
+                    "when":"  when measuring  ","because":"  applies to this work  "},
+            "at":T0+18.92,
+            "ids":["ent-7e9place00001","opr-7e9place00002"]
+        }),
+        json!({
+            "path":format!("/api/entries/{first}/unplace"),
+            "body":{"attributed_to":owner,"where":home,"because":"  no longer applies here  "},
+            "at":T0+18.94,
+            "ids":["ent-7e9unplace001","ent-7e9unplace002","opr-7e9unplace003"]
+        }),
+        json!({
             "path":format!("/api/entries/{turn}/edit"),
             "body":{"attributed_to":owner,"text":"Revised words.","because":"clarified"},
             "at":T0+19.0,

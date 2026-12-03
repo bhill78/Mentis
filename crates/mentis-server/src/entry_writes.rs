@@ -65,6 +65,22 @@ pub enum Asked {
         supports: Option<Py>,
         because: Option<Py>,
     },
+    Place {
+        entry: String,
+        attributed_to: Py,
+        where_: Option<Py>,
+        whole_brain: Option<Py>,
+        delivery: Option<Py>,
+        when: Option<Py>,
+        because: Option<Py>,
+    },
+    Unplace {
+        entry: String,
+        attributed_to: Py,
+        where_: Option<Py>,
+        whole_brain: Option<Py>,
+        because: Option<Py>,
+    },
 }
 
 /// Parse only the independent proposal form for now. Leaving `establish` out can establish
@@ -132,6 +148,34 @@ pub fn asked(path: &str, body: &Py) -> Option<Asked> {
             entry: entry.to_owned(),
             attributed_to: body.get("attributed_to").cloned().unwrap_or(Py::None),
             supports: body.get("supports").cloned(),
+            because: body.get("because").cloned(),
+        });
+    }
+    if let Some(entry) = path
+        .strip_prefix("/api/entries/")
+        .and_then(|rest| rest.strip_suffix("/place"))
+        .filter(|entry| !entry.is_empty() && !entry.contains('/'))
+    {
+        return Some(Asked::Place {
+            entry: entry.to_owned(),
+            attributed_to: body.get("attributed_to").cloned().unwrap_or(Py::None),
+            where_: body.get("where").cloned(),
+            whole_brain: body.get("whole_brain").cloned(),
+            delivery: body.get("delivery").cloned(),
+            when: body.get("when").cloned(),
+            because: body.get("because").cloned(),
+        });
+    }
+    if let Some(entry) = path
+        .strip_prefix("/api/entries/")
+        .and_then(|rest| rest.strip_suffix("/unplace"))
+        .filter(|entry| !entry.is_empty() && !entry.contains('/'))
+    {
+        return Some(Asked::Unplace {
+            entry: entry.to_owned(),
+            attributed_to: body.get("attributed_to").cloned().unwrap_or(Py::None),
+            where_: body.get("where").cloned(),
+            whole_brain: body.get("whole_brain").cloned(),
             because: body.get("because").cloned(),
         });
     }
@@ -962,6 +1006,262 @@ fn support_job(
     ]))))
 }
 
+fn stated_reason<'a>(given: Option<&'a Py>, act: &str) -> Result<&'a str, Py> {
+    let shown = given.cloned().unwrap_or(Py::None);
+    given
+        .and_then(Py::as_str)
+        .map(|said| said.trim_matches(is_py_space))
+        .filter(|said| !said.is_empty())
+        .ok_or_else(|| dict([
+            ("error", Py::str(format!("{act} changes what this brain durably knows, so it records why. A change to what this brain durably knows, with no recorded reason, is a change nobody can weigh or overturn later. Say it in `because`."))),
+            ("field", Py::str("because")),
+            ("given", shown),
+            ("act", Py::str(act)),
+        ]))
+}
+
+fn live_placements(rec: &mut Rec<'_, '_>, entry: &str, where_: &str) -> R<Vec<String>> {
+    let links: Vec<(String, String)> = crate::turns::links_from(rec, entry, "scoped-to")?;
+    let ids: Vec<String> = links.iter().map(|(id, _)| id.clone()).collect();
+    let standing = crate::artifacts::standings(rec, &ids)?;
+    Ok(links
+        .into_iter()
+        .filter(|(id, to)| to == where_ && !standing.get(id).is_some_and(|state| state.1))
+        .map(|(id, _)| id)
+        .collect())
+}
+
+fn placement_declaration_refusal(
+    rec: &mut Rec<'_, '_>, entry: &str, where_: Option<&str>, delivery: Option<&str>,
+) -> R<Option<Py>> {
+    let Some(row) = crate::versions::entry_row(rec, entry)? else { return Ok(None) };
+    let Some(kind) = row.def_name.as_deref() else { return Ok(None) };
+    let Some((_, declared)) = crate::turns::definition(rec, kind)? else { return Ok(None) };
+    let Some(authoring @ Py::Dict(_)) = declared.get("authoring") else { return Ok(None) };
+    let target_kind = match where_ {
+        Some(where_) => crate::versions::entry_row(rec, where_)?.and_then(|row| row.def_name),
+        None => None,
+    };
+    if target_kind.as_deref() == Some("persona") {
+        if authoring.get("persona_placeable") == Some(&Py::Bool(false)) {
+            return Ok(Some(dict([
+                ("error", Py::str(format!("{kind:?} material is not placed on a Persona: its Kind declares persona_placeable false"))),
+                ("entry", Py::str(entry)), ("where", Py::opt_str(where_)), ("kind", Py::str(kind)),
+            ])));
+        }
+        return Ok(None);
+    }
+    match authoring.get("placeable") {
+        Some(Py::Bool(false)) => Ok(Some(dict([
+            ("error", Py::str(format!("{kind:?} material is not placed: its Kind declares placeable false, so it reaches work only by being named for it"))),
+            ("entry", Py::str(entry)), ("where", Py::opt_str(where_)), ("kind", Py::str(kind)),
+        ]))),
+        Some(Py::Str(value)) if value == "reference"
+            && !matches!(delivery, Some("conditional" | "reference")) => Ok(Some(dict([
+                ("error", Py::str(format!("{kind:?} material is placed only by reference: its Kind declares placeable \"reference\", so a placement says delivery conditional or reference, and the whole of it reaches work only by being named for it"))),
+                ("entry", Py::str(entry)), ("where", Py::opt_str(where_)), ("kind", Py::str(kind)),
+                ("delivery", Py::opt_str(delivery)),
+            ]))),
+        _ => Ok(None),
+    }
+}
+
+fn whole_brain_refusal(rec: &mut Rec<'_, '_>, entry: &str) -> R<Option<Py>> {
+    let Some(row) = crate::versions::entry_row(rec, entry)? else {
+        return Ok(Some(dict([
+            ("error", Py::str("the record holds no such entry, so nothing can be placed at it")),
+            ("entry", Py::str(entry)),
+        ])));
+    };
+    let kind = row.def_name.as_deref();
+    let knowing = match kind {
+        Some(kind) => crate::turns::definition(rec, kind)?
+            .and_then(|(_, body)| body.get("knowing").and_then(Py::as_str).map(str::to_owned)),
+        None => None,
+    };
+    if !row.is_node() || knowing.as_deref() != Some("how") {
+        return Ok(Some(dict([
+            ("error", Py::str("only material whose Kind directs how work is done can be placed on the whole Brain")),
+            ("entry", Py::str(entry)), ("kind", Py::opt_str(kind)),
+        ])));
+    }
+    let standing = crate::versions::standing_py(rec, entry)?;
+    if standing.get("stands") != Some(&Py::Bool(true)) {
+        let superseded = standing.get("superseded_by").cloned().unwrap_or_else(|| Py::List(Vec::new()));
+        let ended = matches!(&superseded, Py::List(items) if !items.is_empty());
+        return Ok(Some(dict([
+            ("error", Py::str(format!("this material {}, so it cannot be placed on the whole Brain; only standing material is", if ended { "has been superseded" } else { "is not established" }))),
+            ("entry", Py::str(entry)), ("superseded_by", superseded),
+        ])));
+    }
+    Ok(None)
+}
+
+fn validate_delivery(delivery: Option<&Py>, when: Option<&Py>) -> Result<(Option<&str>, Option<&str>), String> {
+    let delivery = delivery.filter(|value| value.truthy());
+    let when = when.filter(|value| value.truthy());
+    if delivery.is_none() && when.is_none() { return Ok((None, None)); }
+    let Some(level) = delivery.and_then(Py::as_str) else {
+        return Err("a placement's `when` belongs to its `delivery`; name the delivery it conditions".into());
+    };
+    if !matches!(level, "full" | "conditional" | "reference") {
+        return Err("a placement's `delivery` is one of \"full\", \"conditional\" or \"reference\"".into());
+    }
+    let condition = match when {
+        None if level == "conditional" => return Err("a conditional placement needs the condition it applies under, in `when`".into()),
+        None => None,
+        Some(Py::Str(text)) if text.trim_matches(is_py_space).is_empty() && level == "conditional" => return Err("a conditional placement needs the condition it applies under, in `when`".into()),
+        Some(Py::Str(text)) if text.chars().count() > 500 => return Err("a placement's `when` is at most 500 characters; a longer condition cannot be represented safely in shorthand, so such material is delivered in full".into()),
+        Some(Py::Str(text)) => Some(text.as_str()),
+        Some(_) => return Err("a placement's `when` is words: the condition the material applies under".into()),
+    };
+    Ok((Some(level), condition))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn place_job(
+    tx: &mut Txn<'_>, root: &std::path::Path, entry: &str, attributed_to: &Py,
+    where_given: Option<&Py>, whole_brain: Option<&Py>, delivery: Option<&Py>, when: Option<&Py>,
+    because: Option<&Py>, now: f64, new_id: &mut dyn FnMut(&str) -> String,
+) -> R<Result<Decision, Decision>> {
+    let rec = &mut Rec::new(tx, root);
+    if crate::versions::entry_row(rec, entry)?.is_none() {
+        return Ok(Err(Decision::Answered(dict([("error", Py::str("the record holds no such entry")), ("entry", Py::str(entry))]))));
+    }
+    let by = match attributed(rec, attributed_to)? { Ok(by) => by, Err(answer) => return Ok(Err(Decision::Answered(answer))) };
+    if let Some(mut refusal) = crate::versions::inert_refusal(rec, &[Some(entry), where_given.and_then(Py::as_str).map(|s| s.trim_matches(is_py_space))])? {
+        refusal.set("act", Py::str("place"));
+        return Ok(Err(Decision::Answered(refusal)));
+    }
+    let reason = match stated_reason(because, "place") { Ok(reason) => reason, Err(answer) => return Ok(Err(Decision::Answered(answer))) };
+    let brain_wide = whole_brain == Some(&Py::Bool(true));
+    let where_text = where_given.and_then(Py::as_str).map(|s| s.trim_matches(is_py_space));
+    if brain_wide && where_given.is_some_and(Py::truthy) {
+        return Ok(Err(Decision::Answered(dict([("error", Py::str("a placement names one destination: a `where`, or `whole_brain`, not both")), ("entry", Py::str(entry))]))));
+    }
+    if !brain_wide && where_text.is_none_or(str::is_empty) {
+        return Ok(Err(Decision::Answered(dict([
+            ("error", Py::str("a placement names where it applies, in `where`, or `whole_brain: true` for every Conversation and Brain-scope work")),
+            ("entry", Py::str(entry)), ("needs", Py::str("where")),
+        ]))));
+    }
+    if let Some(where_) = where_text
+        && crate::versions::entry_row(rec, where_)?.is_none() {
+        return Ok(Err(Decision::Answered(dict([
+            ("error", Py::str("the record holds no such entry, so nothing can be placed at it")),
+            ("entry", Py::str(entry)), ("where", Py::str(where_)),
+        ]))));
+    }
+    let (delivery, when) = match validate_delivery(delivery, when) {
+        Ok(values) => values,
+        Err(error) => return Ok(Err(Decision::Answered(dict([
+            ("error", Py::Str(error)), ("entry", Py::str(entry)), ("act", Py::str("place")),
+        ])))),
+    };
+    if let Some(refusal) = placement_declaration_refusal(rec, entry, if brain_wide { None } else { where_text }, delivery)? {
+        return Ok(Err(Decision::Answered(refusal)));
+    }
+    if brain_wide
+        && let Some(refusal) = whole_brain_refusal(rec, entry)? {
+        return Ok(Err(Decision::Answered(refusal)));
+    }
+    let mut world = crate::agent_post::World { root, now, new_id, offers: None };
+    let where_ = if brain_wide {
+        match crate::agent_post::whole_brain_destinations(rec)?.into_iter().next() {
+            Some(id) => id,
+            None => {
+                let destination = crate::versions::append_entry(rec, &mut world, "whole-brain", dict([
+                    ("name", Py::str("Whole Brain")),
+                    ("about", Py::str("every Conversation in this Brain, now and later, and work at Brain scope")),
+                ]), &by, Some(UNATTRIBUTED), Some("human"))?;
+                crate::versions::append_link(rec, &mut world, &destination, &destination, "establishes", "created directly", &by, Some(UNATTRIBUTED))?;
+                destination
+            }
+        }
+    } else { where_text.unwrap_or_default().to_owned() };
+    let already = live_placements(rec, entry, &where_)?;
+    if brain_wide && !already.is_empty() {
+        let newest = already.last().and_then(|id| rec.entry(id).ok().flatten());
+        let now_delivery = newest.as_ref().and_then(|row| row.body.get("delivery")).and_then(Py::as_str).unwrap_or("full");
+        let now_when = newest.as_ref().and_then(|row| row.body.get("when")).and_then(Py::as_str);
+        if delivery.unwrap_or("full") == now_delivery && when == now_when {
+            rec.forget();
+            let placement = already.last().cloned().unwrap_or_default();
+            return Ok(Ok(Decision::Answered(dict([
+                ("entry", Py::str(entry)), ("where", Py::str(&where_)), ("whole_brain", Py::Bool(true)),
+                ("placement", Py::Str(placement)), ("already", Py::Bool(true)),
+                ("act", Py::None), ("standing", crate::versions::standing_py(rec, entry)?),
+            ]))));
+        }
+    }
+    let mut link_body = dict([("reason", Py::str(reason))]);
+    if let Some(delivery) = delivery { link_body.set("delivery", Py::str(delivery)); }
+    if let Some(when) = when { link_body.set("when", Py::str(when)); }
+    let placement = ladder_link_at(rec, now, world.new_id, entry, &where_, "scoped-to", link_body, &by, &Some(UNATTRIBUTED.into()))?;
+    let mut detail = dict([("link", Py::str(&placement)), ("where", Py::str(&where_))]);
+    if brain_wide { detail.set("whole_brain", Py::Bool(true)); }
+    let act = crate::versions::append_act(rec, &mut world, &by, "material-placed", None, None, Some(reason), None,
+        vec![Py::str(entry), Py::str(&where_)], Some(detail))?;
+    rec.forget();
+    let answer = dict([
+        ("entry", Py::str(entry)), ("where", Py::str(&where_)), ("placement", Py::Str(placement)),
+        ("whole_brain", Py::Bool(brain_wide)), ("act", Py::Str(act)), ("already", Py::Bool(false)),
+        ("standing", crate::versions::standing_py(rec, entry)?),
+    ]);
+    Ok(Ok(Decision::Answered(answer)))
+}
+
+fn unplace_job(
+    tx: &mut Txn<'_>, root: &std::path::Path, entry: &str, attributed_to: &Py,
+    where_given: Option<&Py>, whole_brain: Option<&Py>, because: Option<&Py>, now: f64,
+    new_id: &mut dyn FnMut(&str) -> String,
+) -> R<Result<Decision, Decision>> {
+    let rec = &mut Rec::new(tx, root);
+    if crate::versions::entry_row(rec, entry)?.is_none() {
+        return Ok(Err(Decision::Answered(dict([("error", Py::str("the record holds no such entry")), ("entry", Py::str(entry))]))));
+    }
+    let by = match attributed(rec, attributed_to)? { Ok(by) => by, Err(answer) => return Ok(Err(Decision::Answered(answer))) };
+    let reason = match stated_reason(because, "unplace") { Ok(reason) => reason, Err(answer) => return Ok(Err(Decision::Answered(answer))) };
+    let brain_wide = whole_brain == Some(&Py::Bool(true));
+    let where_ = if brain_wide {
+        crate::agent_post::whole_brain_destinations(rec)?.into_iter().next()
+    } else {
+        where_given.and_then(Py::as_str).map(|s| s.trim_matches(is_py_space).to_owned()).filter(|s| !s.is_empty())
+    };
+    let Some(where_) = where_ else {
+        return Ok(Err(Decision::Answered(dict([
+            ("error", Py::str("name the placement to end, in `where`, or `whole_brain: true`")),
+            ("entry", Py::str(entry)), ("needs", Py::str("where")),
+        ]))));
+    };
+    let placements = live_placements(rec, entry, &where_)?;
+    if placements.is_empty() {
+        return Ok(Err(Decision::Answered(dict([
+            ("error", Py::str("this material is not placed there now, so there is no placement to end")),
+            ("entry", Py::str(entry)), ("where", Py::str(&where_)),
+        ]))));
+    }
+    let mut world = crate::agent_post::World { root, now, new_id, offers: None };
+    let mut ended = Vec::new();
+    for placement in placements {
+        let deletion = crate::versions::append_entry(rec, &mut world, "deletion", dict([("reason", Py::str(reason))]), &by, Some(UNATTRIBUTED), None)?;
+        let link = crate::versions::append_link(rec, &mut world, &deletion, &placement, "supersedes", reason, &by, Some(UNATTRIBUTED))?;
+        ended.push(dict([("ends", Py::Str(placement)), ("deletion", Py::Str(deletion)), ("link", Py::Str(link))]));
+    }
+    let conversation = crate::versions::entry_row(rec, &where_)?.filter(|row| row.def_name.as_deref() == Some("conversation")).map(|_| where_.as_str());
+    let act = crate::versions::append_act(rec, &mut world, &by, "placement-ended", conversation, None, Some(reason), None,
+        vec![Py::str(entry), Py::str(&where_)], Some(dict([
+            ("entry", Py::str(entry)), ("where", Py::str(&where_)), ("whole_brain", Py::Bool(brain_wide)),
+            ("ended", Py::List(ended.clone())),
+        ])))?;
+    rec.forget();
+    Ok(Ok(Decision::Answered(dict([
+        ("entry", Py::str(entry)), ("where", Py::str(&where_)), ("ended", Py::List(ended)),
+        ("act", Py::Str(act)), ("whole_brain", Py::Bool(brain_wide)),
+        ("standing", crate::versions::standing_py(rec, entry)?),
+    ]))))
+}
+
 fn edit_job(
     tx: &mut Txn<'_>,
     root: &std::path::Path,
@@ -1081,6 +1381,12 @@ pub fn run(
             Asked::Support { entry, attributed_to, supports, because } => support_job(
                 tx, &root, entry, attributed_to, supports.as_ref(), because.as_ref(),
                 now, &mut *new_id),
+            Asked::Place { entry, attributed_to, where_, whole_brain, delivery, when, because } =>
+                place_job(tx, &root, entry, attributed_to, where_.as_ref(), whole_brain.as_ref(),
+                    delivery.as_ref(), when.as_ref(), because.as_ref(), now, &mut *new_id),
+            Asked::Unplace { entry, attributed_to, where_, whole_brain, because } =>
+                unplace_job(tx, &root, entry, attributed_to, where_.as_ref(), whole_brain.as_ref(),
+                    because.as_ref(), now, &mut *new_id),
         };
         let undone = match result {
             Ok(Ok(done)) => return Ok(done),
