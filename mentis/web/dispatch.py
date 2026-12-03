@@ -1885,14 +1885,19 @@ def _failed_before_start(cv, *, participant, conversation, turn, expectation,
     is the expectation, so the failure is findable from the request it belongs
     to rather than only in a log.
     """
+    detail = {"stage": stage, "before_execution_started": True,
+              "requested": dict(requested),
+              **({"withdrawal": withdrawal} if withdrawal else {}),
+              "traceback": traceback.format_exc()[-600:]}
+    because = f"{type(exc).__name__}: {exc}"
+    from mentis.evidence import terminal_causes as _terminal_causes
+    causes = _terminal_causes({"because": because, "detail": detail},
+                              evidence=expectation)
     return cv.record_act(
         actor=participant, act=FAILED, conversation=conversation, turn=turn,
         caused_by=expectation,
-        because=f"{type(exc).__name__}: {exc}",
-        detail={"stage": stage, "before_execution_started": True,
-                "requested": dict(requested),
-                **({"withdrawal": withdrawal} if withdrawal else {}),
-                "traceback": traceback.format_exc()[-600:]})
+        because=because,
+        detail={**detail, **({"causes": causes} if causes else {})})
 
 
 #: RUNS WHOSE WAITER IS IN THIS PROCESS NOW, by their `execution-started` act.
@@ -3234,6 +3239,17 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
                     else _req_from_routing(routed))
         need_now = need_of(routed, work_req)
         standing_now = standing_of(cv)
+        # COMPARABLE RECORDED WORK, read HERE beside the holds and standing
+        # (bounded: `evidence.comparable`), only where selection decides
+        # among runtimes itself: nothing named, no handle to continue.
+        evidence_now = None
+        if not (runtime or model or held.get("would_reuse_runtime")):
+            from mentis import evidence as _evidence
+            profile = _evidence.work_profile(cv, expectation)
+            if profile is not None:
+                evidence_now = {"profile": profile,
+                                "tallies": _evidence.comparable(cv, profile,
+                                                                exclude=expectation)}
         clock.mark("selection_started")
         selection = svc.execution_select(difficulty=difficulty, runtime=runtime,
                                          model=model, effort=effort,
@@ -3247,7 +3263,9 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
                                          **_selection_kwargs(
                                              svc, need=need_now,
                                              requirements=work_req,
-                                             standing=standing_now))
+                                             standing=standing_now,
+                                             **({"evidence": evidence_now}
+                                                if evidence_now is not None else {})))
         # WHAT A FIXED RUNTIME COSTS THE REVIEW, said beside what selection
         # itself discloses, as words a reader of the record finds in one place.
         if disclosed:
@@ -4153,6 +4171,14 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
             except Exception:                             # noqa: BLE001
                 alias = None
             why += "; " + _interference.words(terminated_by, alias=alias)
+        from mentis.evidence import terminal_causes as _terminal_causes
+        cause_probe = {"because": why, "detail": {
+            **retained,
+            **({"terminated_by": terminated_by} if terminated_by is not None else {}),
+            **({"failure_classification": classified} if classified else {}),
+            **({"runtime_evidence": _evidence_kept(outcome.evidence)}
+               if outcome.evidence else {})}}
+        terminal_causes = _terminal_causes(cause_probe, evidence=started)
         cv.record_act(actor=participant, act=FAILED, conversation=conversation,
                       turn=turn, execution=instance.instance_id,
                       runtime=instance.runtime, caused_by=started,
@@ -4179,6 +4205,7 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
                               **({"routing": routed_record} if routed_record else {}),
                               **({"failure_classification": classified}
                                  if classified else {}),
+                              **({"causes": terminal_causes} if terminal_causes else {}),
                               # RAW, AND KEPT APART FROM THE INTERPRETATION.
                               # `error` is what Mentis will say went wrong;
                               # this is what the runtime actually emitted, so
@@ -4658,7 +4685,7 @@ DELEGATION_RECOVERED = "delegation-recovered"
 DELEGATION_NOT_RECOVERED = "delegation-not-recovered"
 #: THE BOUND (owner decision, round 4: "a committed delegation is durably
 #: represented as pending execution until it is started or explicitly
-#: resolved"; AGENTS.md "Background work"). What starts it: a server starting
+#: resolved"; docs/background-work.md). What starts it: a server starting
 #: to serve a Brain, once, before it answers any request (`web.serve`). It
 #: reads only delegations recorded in the RECOVERY_WINDOW_S before that start;
 #: older ones are not read and stay shown as delegated and not started. It
@@ -4951,7 +4978,7 @@ DISPATCH_RELEASED = "dispatch-released"
 #: A release that will NOT start a held dispatch, with why (`detail.reason`):
 #: the hold is ended, and no later pass asks about it again.
 DISPATCH_HOLD_ENDED = "dispatch-hold-ended"
-#: THE BOUND, as delegation recovery's (AGENTS.md "Background work"). What
+#: THE BOUND, as delegation recovery's (docs/background-work.md). What
 #: starts a pass: a drain ending in this process (cleared, or past its bound;
 #: `drain._release_after`, in the call that saw it end) or a server starting to
 #: serve the Brain, before it serves a request (`web.serve`). It reads holds

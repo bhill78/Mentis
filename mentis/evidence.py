@@ -10,9 +10,15 @@ from collections import defaultdict
 import json
 
 RESULT_VERDICT = "result-verdict"
-LEVELS = ("claimed", "recorded", "verified", "owner_accepted", "owner_rejected")
+LEVELS = ("claimed", "recorded", "verified", "owner_accepted", "owner_rejected",
+          "no_claim")
 FAILURE_CLASSES = ("substantive", "infrastructure", "quota", "permission",
-                   "cancelled", "interrupted", "capability_missing", "unclassified")
+                   "cancelled", "interrupted", "capability_missing", "no_claim",
+                   "unclassified")
+CAUSE_KINDS = ("model_suitability", "runtime", "tooling", "context", "workflow",
+               "coordination", "environment", "requirements", "verification",
+               "unknown")
+CAUSE_CERTAINTIES = ("finding", "hypothesis")
 _ACTS = ("expectation-recorded", "execution-started", "delivery-failed",
          "result-returned", "result-recovered", "outcome-claimed", "expectation-met",
          "review-verdict", RESULT_VERDICT, "execution-stop-asked")
@@ -80,6 +86,85 @@ def failure_class(failure) -> str:
     if explicit in FAILURE_CLASSES:
         return explicit
     return "unclassified"
+
+
+def validate_causes(causes, *, recorded_by: str) -> list[dict]:
+    """Validate cause facts for a write, without closing the vocabulary.
+
+    The owner-established vocabulary is offered by ``CAUSE_KINDS``.  ``kind``
+    deliberately remains an open string: a later analytical term is data, not
+    a Brain migration or a new authority mechanism.
+    """
+    if causes is None:
+        return []
+    if not isinstance(causes, list):
+        raise ValueError("causes must be a list")
+    out = []
+    for i, cause in enumerate(causes):
+        if not isinstance(cause, dict):
+            raise ValueError(f"causes[{i}] must be an object")
+        kind = cause.get("kind")
+        certainty = cause.get("certainty")
+        evidence = cause.get("evidence")
+        if not isinstance(kind, str) or not kind.strip():
+            raise ValueError(f"causes[{i}].kind must be a non-empty string")
+        if certainty not in CAUSE_CERTAINTIES:
+            raise ValueError(f"causes[{i}].certainty is finding or hypothesis")
+        if not isinstance(evidence, str) or not evidence.strip():
+            raise ValueError(f"causes[{i}].evidence must name a record")
+        out.append({"kind": kind.strip(), "certainty": certainty,
+                    "recorded_by": recorded_by, "evidence": evidence.strip()})
+    return out
+
+
+def terminal_causes(failure, *, evidence: str) -> list[dict]:
+    """Causes Mentis can establish from a recorded failed terminal.
+
+    This is intentionally narrow.  It never guesses that a model, context, or
+    workflow caused a failure.  Runtime-originated failures and host/process
+    failures are the two observations the terminal itself can establish.
+    """
+    d = (failure or {}).get("detail") or {}
+    ev = d.get("runtime_evidence") or {}
+    kind = str(ev.get("error_kind") or "").lower()
+    terminal = str(d.get("terminal") or "").lower()
+    classified = failure_class(failure)
+    cause = None
+    if (d.get("terminated_by") or kind == "server_restart"
+            or terminal == "interrupted"):
+        cause = "environment"
+    elif classified in ("quota", "permission", "capability_missing"):
+        cause = "runtime"
+    elif classified == "infrastructure":
+        cause = ("runtime" if (kind in ("backend_exited", "backend_unavailable")
+                               or "timeout" in kind
+                               or terminal == "stopped_at_deadline")
+                 else "environment")
+    return ([{"kind": cause, "certainty": "finding", "recorded_by": "mentis",
+              "evidence": evidence}] if cause else [])
+
+
+def causes_on(act) -> list[dict]:
+    """Cause records carried by an act, plus narrow legacy terminal inference."""
+    d = (act or {}).get("detail") or {}
+    found = []
+    for cause in d.get("causes") or ():
+        if (isinstance(cause, dict) and isinstance(cause.get("kind"), str)
+                and cause.get("certainty") in CAUSE_CERTAINTIES
+                and isinstance(cause.get("recorded_by"), str)
+                and isinstance(cause.get("evidence"), str)):
+            found.append({k: cause[k] for k in
+                          ("kind", "certainty", "recorded_by", "evidence")})
+    if (act or {}).get("act") == "delivery-failed":
+        for derived in terminal_causes(act, evidence=act["id"]):
+            if not any(all(cause.get(k) == derived[k] for k in
+                           ("kind", "certainty", "recorded_by")) for cause in found):
+                found.append(derived)
+    unique = []
+    for cause in found:
+        if cause not in unique:
+            unique.append(cause)
+    return unique
 
 
 def per_execution(cv, *, expectation=None) -> list[dict]:
@@ -313,7 +398,8 @@ def _attempts(acts, positions, requests, verdicts) -> list[dict]:
                "runtime": a.get("runtime"), "model": d.get("effective_model"),
                "effort": d.get("selected_effort") or d.get("requested_effort"),
                "requirements": requirement_profile(requests.get(request), a),
-               "level": None, "failure_class": None, "evidence": [],
+               "level": None, "failure_class": None, "evidence": [], "causes": [],
+               "outcome_unclaimed": None,
                "reconciled_by": [], "before_start": False}
         attempts.append(row)
         by_start[a["id"]] = row
@@ -355,7 +441,8 @@ def _attempts(acts, positions, requests, verdicts) -> list[dict]:
                    "runtime": a.get("runtime") or (d.get("requested") or {}).get("runtime"),
                    "model": None, "effort": None,
                    "requirements": requirement_profile(requests.get(request)),
-                   "level": None, "failure_class": None, "evidence": [],
+                   "level": None, "failure_class": None, "evidence": [], "causes": [],
+                   "outcome_unclaimed": None,
                    "reconciled_by": [], "before_start": True}
             attempts.append(row)
         # Older met acts sometimes name only the request. They can describe
@@ -395,9 +482,12 @@ def _attempts(acts, positions, requests, verdicts) -> list[dict]:
         row["evidence"] = [a["id"] for a in own]
         levels = set()
         latest_review, latest_owner = None, None
-        failures, stopped = [], False
+        failures, ended, stopped = [], [], False
         for a in own:
             name, d = a["act"], a.get("detail") or {}
+            for cause in causes_on(a):
+                if cause not in row["causes"]:
+                    row["causes"].append(cause)
             if name == "outcome-claimed":
                 levels.add("claimed")
             elif name == "expectation-met":
@@ -410,6 +500,9 @@ def _attempts(acts, positions, requests, verdicts) -> list[dict]:
                 latest_owner = d.get("verdict")
             elif name == "delivery-failed":
                 failures.append(a)
+                ended.append(a)
+            elif name in ("result-returned", "result-recovered"):
+                ended.append(a)
             elif name == "execution-stop-asked":
                 stopped = True
         if latest_review == "pass":
@@ -420,12 +513,22 @@ def _attempts(acts, positions, requests, verdicts) -> list[dict]:
         row["review_verdict"] = latest_review
         row["owner_verdict"] = latest_owner
         row["facts"] = sorted(levels, key=LEVELS.index)
+        no_claim = (not row["before_start"] and bool(ended)
+                    and not levels.intersection(("claimed", "recorded", "verified")))
+        if no_claim:
+            unclaimed = (ended[-1].get("detail") or {}).get("outcome_unclaimed")
+            row["outcome_unclaimed"] = (unclaimed if isinstance(unclaimed, dict)
+                                         else {"kind": "missing"})
+            if row["level"] is None:
+                row["level"] = "no_claim"
         if latest_owner == "rejected" or (latest_owner is None and latest_review == "block"):
             row["failure_class"] = "substantive"
         elif stopped:
             row["failure_class"] = "cancelled"
         elif failures:
             row["failure_class"] = failure_class(failures[-1])
+        elif no_claim and row["level"] == "no_claim":
+            row["failure_class"] = "no_claim"
     attempts.sort(key=lambda r: positions[r["started"] or r["evidence"][0]])
     return attempts
 
@@ -437,19 +540,162 @@ def classify(cv, execution) -> dict | None:
     return rows[-1] if rows else None
 
 
-def report(cv, *, runtime=None, model=None, expectation=None) -> dict:
+#: A page of the unscoped report: how many dispatch acts it reads, newest
+#: first (`report`). Its cost follows the page, never the record's history.
+PAGE_DEFAULT = 25
+PAGE_MOST = 100
+#: What a page reads, each by the act index (`idx_operational_act`, act then
+#: seq) newest first: every attempt starts with one of these.
+_PAGED = (_STARTED, "delivery-failed")
+
+
+class EvidenceAsk(ValueError):
+    """A question the evidence report cannot take, in the words it answers."""
+
+
+def _digits(text, *, point=False) -> bool:
+    head, dot, tail = text.partition(".") if point else (text, "", "")
+    return (head.isascii() and head.isdigit()
+            and (not dot or (tail.isascii() and tail.isdigit())))
+
+
+def asked(*, limit=None, cursor=None, since=None, until=None, requires=None) -> dict:
+    """The report's paging and scope words, read alike by every door: a
+    `limit` of 1..PAGE_MOST, a `cursor` this report gave, `since`/`until` in
+    seconds since the epoch (digits, one optional point), `requires` as
+    comma-separated capability names."""
+    got = {}
+    if limit is not None:
+        if not _digits(limit) or not 1 <= int(limit) <= PAGE_MOST:
+            raise EvidenceAsk(f"limit is a whole number from 1 to {PAGE_MOST}")
+        got["limit"] = int(limit)
+    if cursor is not None:
+        if not _digits(cursor) or int(cursor) > 2**63 - 1:
+            raise EvidenceAsk("cursor is not one this report gave")
+        got["cursor"] = int(cursor)
+    for name, value in (("since", since), ("until", until)):
+        if value is not None:
+            if not _digits(value, point=True):
+                raise EvidenceAsk(f"{name} is seconds since the epoch")
+            got[name] = float(value)
+    if requires is not None:
+        got["requires"] = sorted({r.strip() for r in requires.split(",") if r.strip()})
+    return got
+
+
+def _page(cv, *, limit=None, cursor=None, since=None, until=None):
+    """One page of attempts, newest dispatch acts first, and its account.
+
+    A page is at most `limit` acts of `_PAGED`, read newest first below
+    `cursor` (a `seq`) by the act index, each kind with its own LIMIT, so it
+    reads the same few rows however long the record is. `since` ends the
+    page at the first act older than it (acts are appended in time); `until`
+    passes over newer ones, which the page still counts as read. Each act's
+    request is answered by `per_execution(expectation=...)`, the scoped read
+    that equals the whole record's answer, and only the attempts whose own
+    start (or before-start failure) is on this page are kept, so paging the
+    record through counts every attempt exactly once."""
+    n = limit or PAGE_DEFAULT
+    cursor = None if cursor is None else int(cursor)     # the opaque text it gave
+    found = []
+    for name in _PAGED:
+        found += cv.history(act=name, before_seq=cursor, newest_first=True, limit=n + 1)
+    seq = cv._write_order([a["id"] for a in found])
+    found.sort(key=lambda a: seq[a["id"]], reverse=True)
+    more = len(found) > n
+    found, read = found[:n], []
+    for a in found:
+        if since is not None and a["at"] < since:
+            more = False
+            break
+        read.append(a)
+    requests, mine, order = _Requests(cv), {}, []
+    for a in read:
+        if until is not None and a["at"] > until:
+            continue
+        d = a.get("detail") or {}
+        if a["act"] != _STARTED and not d.get("before_execution_started"):
+            continue
+        # THE REQUEST `_attempts` NAMES: its cause, else the request it is
+        # about, else its cause whatever that is.
+        request = a.get("caused_by")
+        if a["act"] == _STARTED and request not in requests:
+            request = next((r for r in a.get("about") or () if r in requests), request)
+        if not isinstance(request, str) or not request:
+            continue
+        if request not in mine:
+            mine[request] = set()
+            order.append(request)
+        mine[request].add(a["id"])
+    rows = []
+    for request in order:
+        for r in per_execution(cv, expectation=request):
+            if (r["started"] in mine[request] if r["started"] else
+                    any(e in mine[request] for e in r["evidence"])):
+                key = r["started"] or next(e for e in r["evidence"] if e in mine[request])
+                rows.append((seq[key], r))
+    rows.sort(key=lambda kr: kr[0])
+    account = {"limit": n, "read": len(read),
+               "more": str(seq[found[-1]["id"]]) if more else None}
+    return [r for _, r in rows], account
+
+
+def _in_scope(cv, row, *, persona=None, workflow=None, discipline=None, requires=None) -> bool:
+    """Whether an attempt is of the work asked about: the Persona its run
+    acted as (else its request's), the Workflow its request is governed by,
+    a Discipline its run reported, and every capability `requires` names."""
+    if requires and not set(requires) <= set(row["requirements"]["requires"]):
+        return False
+    if persona is None and workflow is None and discipline is None:
+        return True
+    request = cv._act(row["expectation"]) if row["expectation"] else None
+    rd = (request or {}).get("detail") or {}
+    if persona is not None:
+        start = cv._act(row["started"]) if row["started"] else None
+        if (((start or {}).get("detail") or {}).get("persona") or rd.get("persona")) != persona:
+            return False
+    if workflow is not None and rd.get("workflow") != workflow:
+        return False
+    if discipline is not None:
+        said = set()
+        for e in row["evidence"]:
+            ev = ((cv._act(e) or {}).get("detail") or {}).get("runtime_evidence") or {}
+            said.update(x for x in ev.get("disciplines") or () if isinstance(x, str))
+        if discipline not in said:
+            return False
+    return True
+
+
+def report(cv, *, runtime=None, model=None, expectation=None, persona=None,
+           workflow=None, discipline=None, requires=None, since=None, until=None,
+           limit=None, cursor=None) -> dict:
     """Counts of recorded facts by runtime, effective model and requirements.
 
     Facts overlap (a verified result may also be claimed and recorded).
     Exclusive ladder counts and failure counts are supplied separately.
     No facts are synthesised for a higher rung's missing lower rung.
+
+    BOUNDED (LEARNING-FROM-WORK G6: the whole record answered 503 after 6.4 s
+    on both servers). About one `expectation` it is that request's attempts,
+    as it always was. Otherwise it is one page (`_page`): the attempts of the
+    newest `limit` dispatch acts, with `page.more` the cursor for the next.
+    The scopes narrow either: `runtime`, `model`, `persona`, `workflow`,
+    `discipline`, `requires` (a list, each of which the work required).
+    Nothing records a work type or a Workflow step: Persona, Workflow and
+    requirements are what the record says of the kind of work.
     """
+    if expectation is not None:
+        rows, page = per_execution(cv, expectation=expectation), None
+    else:
+        rows, page = _page(cv, limit=limit, cursor=cursor, since=since, until=until)
     groups = {}
-    rows = per_execution(cv, expectation=expectation)
     for row in rows:
         if runtime is not None and row["runtime"] != runtime:
             continue
         if model is not None and row["model"] != model:
+            continue
+        if not _in_scope(cv, row, persona=persona, workflow=workflow,
+                         discipline=discipline, requires=requires):
             continue
         key = (row["runtime"], row["model"], json.dumps(row["requirements"], sort_keys=True))
         if key not in groups:
@@ -467,7 +713,190 @@ def report(cv, *, runtime=None, model=None, expectation=None) -> dict:
         if row["failure_class"]:
             g["failures"][row["failure_class"]] += 1
     models = list(groups.values())
-    return {"models": models, "attempts": sum(g["attempts"] for g in models)}
+    out = {"models": models, "attempts": sum(g["attempts"] for g in models)}
+    if page is not None:
+        out["page"] = page
+    return out
+
+
+#: COMPARABLE RECORDED WORK, read for selection (`comparable`): the newest
+#: run starts looked at, and at most this many of their requests answered.
+#: Fixed per dispatch, so its cost never follows the record's history.
+COMPARABLE_SCAN = 120
+COMPARABLE_MOST = 16
+#: When comparable evidence prefers (`prefer`): a place needs this many
+#: comparable attempts, this many of them judged (verified or rejected), and
+#: another place's verified share must lead it by MARGIN with no more
+#: corrective cycles -- or match it with cost per verified outcome at least
+#: COST_RATIO lower. Anything short of that is no preference.
+MIN_ATTEMPTS = 4
+MIN_JUDGED = 3
+MARGIN = 0.25
+COST_RATIO = 1.5
+_GOOD = ("verified", "owner_accepted")
+
+
+def work_profile(cv, expectation) -> dict | None:
+    """What makes recorded work comparable to this request: the Persona and
+    Workflow its request records, and its requirement profile. None for
+    exploratory work, which is tried on what is not yet established (D2) and
+    is never steered by evidence."""
+    request = cv._act(expectation) if expectation else None
+    if not request or request.get("act") != "expectation-recorded":
+        return None
+    prof = requirement_profile(request)
+    if prof["exploratory"]:
+        return None
+    d = request.get("detail") or {}
+    return {"persona": d.get("persona") if isinstance(d.get("persona"), str) else None,
+            "workflow": d.get("workflow") if isinstance(d.get("workflow"), str) else None,
+            "requires": prof["requires"], "solution": prof["solution"],
+            "reasoning": prof["reasoning"]}
+
+
+def _cost_of(cv, row):
+    """The cost a run reported at its end, as (amount, currency), or None."""
+    for e in row["evidence"]:
+        a = cv._act(e) or {}
+        if a.get("act") not in ("result-returned", "delivery-failed", "result-recovered"):
+            continue
+        c = (a.get("detail") or {}).get("cost")
+        if isinstance(c, dict) and type(c.get("amount")) in (int, float):
+            return float(c["amount"]), c.get("currency") if isinstance(c.get("currency"), str) else None
+    return None
+
+
+def comparable(cv, profile, *, exclude=None) -> list[dict]:
+    """Tallies of COMPARABLE recorded attempts per (runtime, model): work of
+    the same Persona, Workflow, required capabilities, solution and reasoning
+    as `profile`, not exploratory, from the newest COMPARABLE_SCAN run starts
+    (by the act index) and at most COMPARABLE_MOST of their requests (each by
+    the scoped read). Counts only -- no score: attempts, verified (an
+    independent pass or owner acceptance), rejected (owner rejection or a
+    substantive failure), corrected (another attempt followed on the same
+    request), and the cost each reported. Non-substantive endings (quota,
+    infrastructure, permission, cancellation) count as attempts and nothing
+    else: they say nothing about the model."""
+    if profile is None:
+        return []
+    starts = cv.history(act=_STARTED, newest_first=True, limit=COMPARABLE_SCAN)
+    requests, picked, chosen = _Requests(cv), {}, []
+    for a in starts:
+        request = a.get("caused_by")
+        if request not in requests:
+            request = next((r for r in a.get("about") or () if r in requests), None)
+        if request is None or request == exclude:
+            continue
+        ra = requests.get(request)
+        rd = ra.get("detail") or {}
+        prof = requirement_profile(ra, a)
+        persona = (a.get("detail") or {}).get("persona") or rd.get("persona")
+        if (prof["exploratory"] or persona != profile["persona"]
+                or rd.get("workflow") != profile["workflow"]
+                or prof["requires"] != profile["requires"]
+                or prof["solution"] != profile["solution"]
+                or prof["reasoning"] != profile["reasoning"]):
+            continue
+        if request not in picked:
+            if len(chosen) >= COMPARABLE_MOST:
+                continue
+            picked[request] = set()
+            chosen.append(request)
+        picked[request].add(a["id"])
+    tallies = {}
+    for request in reversed(chosen):              # oldest first: a stable order
+        rows = [r for r in per_execution(cv, expectation=request) if r["started"]]
+        for i, r in enumerate(rows):
+            if r["started"] not in picked[request]:
+                continue
+            key = (r["runtime"], r["model"])
+            t = tallies.setdefault(key, {"runtime": r["runtime"], "model": r["model"],
+                                         "attempts": 0, "verified": 0, "rejected": 0,
+                                         "corrected": 0, "cost": 0.0, "cost_reported": 0,
+                                         "currency": None, "evidence": []})
+            t["attempts"] += 1
+            t["evidence"].append(r["started"])
+            if r["level"] in _GOOD:
+                t["verified"] += 1
+            elif r["level"] == "owner_rejected" or r["failure_class"] == "substantive":
+                t["rejected"] += 1
+            if i < len(rows) - 1:
+                t["corrected"] += 1
+            cost = _cost_of(cv, r)
+            if cost is not None and t["currency"] in (None, cost[1]):
+                t["cost"] += cost[0]
+                t["cost_reported"] += 1
+                t["currency"] = cost[1]
+    return list(tallies.values())
+
+
+def _tally_words(t) -> str:
+    return (f"{t['verified']} verified and {t['rejected']} rejected of "
+            f"{t['attempts']} comparable attempts, {t['corrected']} corrected")
+
+
+def prefer(places, tallies) -> dict:
+    """Which of these places comparable recorded work shows to be evidently
+    worse for this work, and why. `places` is [(key, runtime, model)]: only
+    places selection already found eligible, within the owner's standing,
+    holds and policy. Evidence never adds a place, never passes over one
+    with too little comparable evidence, never defers every place, and never
+    writes or changes suitability. Conflicting evidence (a better verified
+    share with more corrective cycles) is no preference."""
+    by = {(t["runtime"], t["model"]): t for t in tallies}
+    seen, enough = {}, []
+    for key, runtime, model in places:
+        t = by.get((runtime, model)) if model else None
+        seen[key] = ({k: t[k] for k in ("model", "attempts", "verified", "rejected",
+                                        "corrected", "cost_reported")}
+                     if t else None)
+        judged = (t["verified"] + t["rejected"]) if t else 0
+        if t and t["attempts"] >= MIN_ATTEMPTS and judged >= MIN_JUDGED:
+            enough.append((key, t))
+    deferred, conflicts = {}, []
+
+    def share(t):
+        return t["verified"] / (t["verified"] + t["rejected"])
+
+    def corrected(t):
+        return t["corrected"] / t["attempts"]
+
+    def per_verified(t):
+        if t["verified"] and t["cost_reported"] == t["attempts"]:
+            return t["cost"] / t["verified"]
+        return None
+
+    for key, t in enough:
+        for other, b in enough:
+            if other == key or other in deferred:
+                continue
+            lead = share(b) - share(t)
+            if lead >= MARGIN and corrected(b) <= corrected(t):
+                deferred[key] = (f"comparable recorded work favours {other}: "
+                                 f"{_tally_words(b)}; here {_tally_words(t)}")
+                break
+            if lead >= MARGIN:
+                conflicts.append(f"{other} over {key}: more verified, more corrected")
+                continue
+            cb, ct = per_verified(b), per_verified(t)
+            if (lead >= 0 and corrected(b) <= corrected(t) and cb is not None
+                    and ct is not None and b["currency"] == t["currency"]
+                    and cb * COST_RATIO <= ct):
+                deferred[key] = (f"comparable recorded work favours {other} at less "
+                                 f"cost per verified outcome: {_tally_words(b)}; "
+                                 f"here {_tally_words(t)}")
+                break
+    if len(enough) < 2:
+        said = ("comparable recorded work: too little to prefer any eligible "
+                "runtime over another")
+    elif deferred:
+        said = "comparable recorded work: " + "; ".join(
+            f"{k} deferred" for k in deferred)
+    else:
+        said = ("comparable recorded work: no eligible runtime is evidently "
+                "better for this work" + (f" ({'; '.join(conflicts)})" if conflicts else ""))
+    return {"basis": "comparable recorded work", "places": seen,
+            "deferred": deferred, "said": said}
 
 
 def substantive_failure(cv, expectation) -> dict | None:

@@ -8,7 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from tests.conformance_runtime.rig import EndedBeforeLive, Rig
+from tests.conformance_runtime.profiles import PROFILES
+from tests.conformance_runtime.rig import (FRONT_ENV, EndedBeforeLive, Rig,
+                                          find_front)
 
 TOOL = Path(__file__).resolve().parents[2] / "tools" / "runtime_conformance.py"
 
@@ -61,3 +63,49 @@ def test_the_evidence_holds_each_runs_mcp_report(tmp_path, monkeypatch):
     out = json.loads(next((tmp_path / "evidence").glob("claude-*.json")).read_text())
     assert isinstance(out["runs"], list) and out["runs"]
     assert all("mcp" in r and "denied" in r for r in out["runs"])
+    assert isinstance(out.get("front"), str) and Path(out["front"]).is_file()
+    assert isinstance(out.get("backends"), list) and len(out["backends"]) == 1
+    b = out["backends"][0]
+    assert b["id"] == "claude" and b["available"] is True and isinstance(b["contract"], dict)
+
+
+def test_backends_reads_native_mars_relay_and_fails_visibly_on_refusal(tmp_path):
+    rig = Rig("claude", root=tmp_path, profile=PROFILES["claude"])
+    try:
+        rows = rig.backends()
+        assert len(rows) == 1
+        assert rows[0]["id"] == "claude"
+        assert rows[0]["available"] is True
+        assert isinstance(rows[0]["contract"], dict)
+        # Corrupting the boot secret must fail visibly, never silently return [].
+        saved = rig._secret
+        rig._secret = "wrong-secret"
+        try:
+            with pytest.raises(RuntimeError, match="MARS relay /private/mars refused"):
+                rig.backends()
+        finally:
+            rig._secret = saved
+    finally:
+        rig.close()
+
+
+def test_find_front_refuses_missing_explicit_binary_and_stale_fallbacks(tmp_path, monkeypatch):
+    from tests.conformance_runtime import rig as rig_mod
+    for var in (FRONT_ENV, "MENTIS_R3_FRONT", "MENTIS_LAUNCH_EXE", "CARGO_TARGET_DIR"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(rig_mod, "REPO_ROOT", tmp_path)
+    # Even if MENTIS_LAUNCH_EXE points into another build directory containing a sibling
+    # mentis-server binary, find_front() must not silently fall back to it.
+    other_dir = tmp_path / "other-build"
+    other_dir.mkdir()
+    other_launch = other_dir / rig_mod._exe_name("mentis")
+    other_front = other_dir / rig_mod._exe_name("mentis-server")
+    other_launch.write_bytes(b"stub")
+    other_front.write_bytes(b"stub")
+    monkeypatch.setenv("MENTIS_LAUNCH_EXE", str(other_launch))
+    with pytest.raises(RuntimeError, match="cannot find native"):
+        find_front()
+    missing = tmp_path / "does-not-exist"
+    monkeypatch.setenv(FRONT_ENV, str(missing))
+    with pytest.raises(RuntimeError, match=FRONT_ENV):
+        find_front()

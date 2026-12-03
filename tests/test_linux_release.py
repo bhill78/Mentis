@@ -145,7 +145,7 @@ def test_healthy_means_the_new_release_answers(monkeypatch):
 
 def test_the_unit_runs_the_launcher_in_the_foreground_and_restarts_nothing():
     unit = (REPO / "packaging" / "linux" / "mentis@.service").read_text()
-    # AGENTS.md: nothing restarts Python by itself; automatic restart is the owner's opt-in
+    # automatic restart is the owner's opt-in (docs/linux-server.md)
     assert "\nRestart=no\n" in unit and "Restart=on-failure" not in unit
     for line in ("Type=notify", "NotifyAccess=main", "KillMode=mixed", "StartLimitBurst=5",
                  "EnvironmentFile=%h/.config/mentis/%i.env", "LimitNOFILE=65536"):

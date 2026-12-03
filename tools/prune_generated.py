@@ -58,7 +58,7 @@ PERMANENT = (r"C:\Work\Mentis-workspace\day-to-day", r"C:\Work\Mentis-workspace\
              r"C:\Work\Mentis-brains", r"C:\Work\Mentis-env", r"C:\Work\Mentis-Test-Server",
              r"C:\Work\Mentis-test-venv", r"C:\Work\Mentis-workspace", r"C:\Work\Mentis-workspace-wt",
              r"C:\Work\Mentis-wt", r"C:\tmp",
-             # the Mark IV reference checkout (AGENTS.md: Mark IV is the reference)
+             # the Mark IV reference checkout (Mark IV is the reference: Brain rule ent-c17fc292c822)
              r"C:\Work\Project_Mentis_Mark_IV")
 #: roots whose every unit IS reproducible output (a shared Cargo target per branch name)
 WHOLLY_REPRODUCIBLE = {"cargo-target"}

@@ -114,11 +114,16 @@ def test_owner_result_verdict_is_append_only_and_readable(server):
     path = f"/api/requests/{exp}/verdict"
     assert call(port, "GET", path, headers=auth)["json"]["verdict"] is None
     for value in ("accepted", "rejected"):
-        got = call(port, "POST", path, {"verdict": value, "why": "inspected", "result": result}, auth)
+        got = call(port, "POST", path, {"verdict": value, "why": "inspected",
+                   "result": result, "causes": [{"kind": "requirements",
+                       "certainty": "finding", "evidence": result}]}, auth)
         assert got["status"] == 200, got
         a = cv._act(got["json"]["act"])
         assert a["actor"] == server["who"]["@brian"]
         assert a["about"] == [exp] and a["detail"]["result"] == result
+        assert a["detail"]["causes"] == [{"kind": "requirements",
+            "certainty": "finding", "recorded_by": server["who"]["@brian"],
+            "evidence": result}]
     view = call(port, "GET", path, headers=auth)["json"]
     assert view["verdict"]["detail"]["verdict"] == "rejected"
     assert len(view["history"]) == 2
@@ -126,7 +131,9 @@ def test_owner_result_verdict_is_append_only_and_readable(server):
 
 @pytest.mark.parametrize("payload", [
     {"verdict": "pass", "why": "x"}, {"verdict": "accepted", "why": ""},
-    {"verdict": "accepted", "why": "x", "result": "opr-missing"}])
+    {"verdict": "accepted", "why": "x", "result": "opr-missing"},
+    {"verdict": "accepted", "why": "x", "causes": [
+        {"kind": "runtime", "certainty": "guess", "evidence": "opr-x"}]}])
 def test_result_verdict_validates_payload(server, payload):
     auth, exp = owner(server), request(server)
     got = call(server["port"], "POST", f"/api/requests/{exp}/verdict", payload, auth)
@@ -155,7 +162,8 @@ def test_owner_evidence_report_counts_recorded_request_facts(server):
     assert got["status"] == 200, got
     assert got["json"]["attempts"] == 1
     assert got["json"]["models"][0]["model"] == "future-model"
-    assert got["json"]["models"][0]["levels"]["none"] == 1
+    assert got["json"]["models"][0]["levels"]["no_claim"] == 1
+    assert got["json"]["models"][0]["failures"]["no_claim"] == 1
     assert call(port, "POST", f"/api/requests/{exp}/verdict",
                 {"verdict": "rejected", "why": "wrong result"}, auth)["status"] == 200
     got = call(port, "GET", path, headers=auth)["json"]["models"][0]

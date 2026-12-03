@@ -730,7 +730,7 @@ export function askOrdinaryQuestion(resource: MagnetResource, question: string):
    exactly as "Ask an agent about this" does on the Perspectives surface. A
    Magnet opening spends no run, nothing wakes to write a briefing, and the
    written synthesis stays as the no-agent floor until a reply is frozen in
-   its place (AGENTS.md: nothing wakes on its own; `activation.py` refuses a
+   its place (`activation.py` refuses a
    synthesis mode that is not `manual`).
 
    The hand-off is written here rather than imported from `InquiryPanel`'s own

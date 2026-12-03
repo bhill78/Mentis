@@ -62,6 +62,8 @@ pub struct Request {
     /// what it does not admit now is laid beside `holds` ([`super::capacity_policy::holds`]).
     pub capacity_policy: Option<super::capacity_policy::Policy>,
     pub live: Vec<super::capacity_policy::Live>,
+    /// Comparable recorded work for this request (`mentis_ops::evidence::comparable`).
+    pub evidence: Option<mentis_ops::evidence::Evidence>,
 }
 
 /// `request` with the holds the owner's capacity policy lays on what is offered now. With no
@@ -781,6 +783,7 @@ fn asking<'a>(
         requirements: request.requirements.as_ref(),
         exploratory: request.exploratory,
         standing: &request.standing,
+        evidence: request.evidence.as_ref(),
     }
 }
 

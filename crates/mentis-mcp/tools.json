@@ -2572,7 +2572,7 @@
   },
   {
    "name": "record_verdict",
-   "description": "Record the verdict of the review you are carrying: `pass`, `block` (it must not go in as it is), or `incomplete` (you could not finish judging it). When it is incomplete because this runtime cannot do something the review needs -- build the UI, drive a browser -- name those capabilities in `lacks` (build_ui, drive_browser, ...), so whoever carries the work on can send it where they are. `commit` is the commit you judged. Say what you found in your reply as well; this records the outcome, not the review.",
+   "description": "Record the verdict of the review you are carrying: `pass`, `block` (it must not go in as it is), or `incomplete` (you could not finish judging it). When it is incomplete because this runtime cannot do something the review needs -- build the UI, drive a browser -- name those capabilities in `lacks` (build_ui, drive_browser, ...), so whoever carries the work on can send it where they are. `causes` may record multiple analytical findings or hypotheses, each with its evidence reference; they change no policy. `commit` is the commit you judged. Say what you found in your reply as well; this records the outcome, not the review.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -2594,6 +2594,35 @@
        "type": "string"
       },
       "description": "declared capabilities this run lacked, for an incomplete verdict"
+     },
+     "causes": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "kind": {
+         "type": "string",
+         "minLength": 1
+        },
+        "certainty": {
+         "type": "string",
+         "enum": [
+          "finding",
+          "hypothesis"
+         ]
+        },
+        "evidence": {
+         "type": "string",
+         "minLength": 1
+        }
+       },
+       "required": [
+        "kind",
+        "certainty",
+        "evidence"
+       ]
+      },
+      "description": "optional contributing causes; each cites a record"
      },
      "summary": {
       "type": "string"

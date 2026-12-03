@@ -284,7 +284,7 @@ class MentisService:
 
     # -- runtimes: MARS backends ---------------------------------------------
 
-    def _backends(self) -> list[dict]:
+    def _backends(self, *, wait: bool = True) -> list[dict]:
         """MARS's catalogue (`mars/backends`), HELD (WS-P). One dispatch asks
         for it several times (binding judge, selection, eligibility, summon,
         provider), and each ask was a round trip to MARS -- which itself
@@ -298,7 +298,14 @@ class MentisService:
         nothing was ever held does the caller wait for MARS. `keep_current`
         primes it at server start and keeps it current while idle. Kept only
         for an execution that says which MARS process answered
-        (`generation`); an empty answer (MARS unreachable) is never kept."""
+        (`generation`); an empty answer (MARS unreachable) is never kept.
+
+        A READ NEVER WAITS (`wait=False`, marsresp; m3walks finding A): with
+        nothing held it is answered as MARS unreachable (`[]`) at once, and
+        one read is started in the background (shared with any already in
+        flight), so a MARS that is slow or hung since this server started
+        cannot hold `/api/execution` for its 30 s timeout. Dispatch paths
+        keep `wait=True`: they need a catalogue to decide on."""
         gen = getattr(self.execution, "generation", None)
         if gen is None:
             return self._backends_read()
@@ -315,6 +322,15 @@ class MentisService:
                 threading.Thread(target=self._backends_refresh,
                                  name="mentis-backends", daemon=True).start()
             return [dict(b) for b in held[2]]
+        if not wait:
+            with self._lock:
+                start = not self._backends_flight
+                if start:
+                    self._backends_flight = True
+            if start:
+                threading.Thread(target=self._backends_refresh,
+                                 name="mentis-backends", daemon=True).start()
+            return []
         got = self._backends_read()
         self._backends_keep(got)
         return got
@@ -395,9 +411,11 @@ class MentisService:
         """Every runtime MARS lists, available or not."""
         return sorted(b["id"] for b in self._backends())
 
-    def runtimes_discover(self) -> list[RuntimeInfo]:
+    def runtimes_discover(self, *, wait: bool = True) -> list[RuntimeInfo]:
+        """The runtimes MARS lists. `wait=False` is a read's (`_backends`):
+        with no catalogue held yet it lists none rather than wait for MARS."""
         out = []
-        for b in self._backends():
+        for b in self._backends(wait=wait):
             catalogue = b.get("modelCatalogue") or {}
             caps = {Capability.DISCOVER, Capability.INVOKE_HEADLESS}
             if "stdio" in ((b.get("supports") or {}).get("mcp") or ()):
@@ -1131,6 +1149,7 @@ class MentisService:
         need: dict | None = None,
         requirements: dict | None = None,
         standing=None,
+        evidence=None,
     ) -> Selection:
         """Resolve a runtime/model/effort, and say what informed the choice.
 
@@ -1794,6 +1813,30 @@ class MentisService:
                 elif prefer:
                     because.append(f"the handle here runs on {prefer}, which "
                                    f"cannot take this work now; not continued")
+                # COMPARABLE RECORDED WORK MAY PASS OVER AN ELIGIBLE PLACE IT
+                # SHOWS TO BE EVIDENTLY WORSE for work like this (owner,
+                # 2026-12-03: operational selection within standing policy),
+                # before capacity paces the rest. Only among what is already
+                # eligible; too little evidence is no preference
+                # (`evidence.prefer`). Never over continuity or D3.
+                if evidence is not None and len(open_) > 1:
+                    from mentis import evidence as _evidence
+                    pref = _evidence.prefer(
+                        [(b["id"], b["id"], (routes.get(b["id"]) or {}).get("model"))
+                         for b in open_], evidence.get("tallies") or [])
+                    # NO COMPARABLE ATTEMPT ON ANY PLACE: nothing was
+                    # learned, and selection is recorded exactly as before.
+                    consulted = any(v is not None for v in pref["places"].values())
+                    if consulted:
+                        inputs["evidence"] = {"basis": pref["basis"],
+                                              "comparable": evidence.get("profile"),
+                                              "places": pref["places"],
+                                              "deferred": pref["deferred"]}
+                        because.append(pref["said"])
+                    if pref["deferred"]:
+                        passed_over.update(pref["deferred"])
+                        open_ = [b for b in open_ if b["id"] not in pref["deferred"]]
+                        dims.append("comparable_evidence")
                 chosen, account, ranking, tied, guarded = self._by_capacity(
                     open_, backends, views)
                 inputs["ranking"] = ranking

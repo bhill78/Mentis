@@ -101,3 +101,30 @@ The foundation at `bcc76e3` was written to `adm-6e15a0d880ba`. The corrections a
 - `.mentis-artifacts/`, `target/`: not committed. Fixtures live outside the repository, under `C:\Work\Mentis-workspace\r1-fixtures`.
 - **Live Brain:** nothing in this workspace opens it, and no test may. `AGENTS.md`, "Brains".
 - **Python:** R1's only Python changes are P1.5's, listed in `contracts/launcher.md`.
+
+## How the two implementations coexist until Python leaves the core
+
+Moved from `AGENTS.md` on 2026-12-03 (technical documentation, not governance). Rust-first, the
+Python boundary and self-contained installation are standing owner requirements for Mentis
+(`AGENTS.md`, "Owner direction not yet established in the Brain"); the order of the migration's
+work is in its plan, `C:\Work\evidence\rust-first-2026-11-28\MIGRATION-PLAN.md`.
+
+- **Rust owns HTTP; Python temporarily keeps what hasn't moved.** A front on the public port
+  answers what the route table gives it and forwards everything else to Python on a private
+  loopback port. Python runs beside the front, not under it: a launcher starts both
+  (`contracts/launcher.md`).
+- **One door, two implementations, until the last write family moves.** Rust's door answers the
+  reads it owns; Python's checks everything else, and every write. A generated matrix covers
+  every operation against every grant shape, and allow, refuse and the wording must match. A
+  grant Rust doesn't hold is forwarded, never refused or served. Authority and one-door
+  semantics don't change: no side route, no second rule, and a Rust check is never carried into
+  a Python write.
+- **Once Rust owns a responsibility, it changes in Rust.** The Python fallback stays compatible
+  until it is retired. A difference between the two implementations is a defect to fix, not a
+  difference to list.
+- **One writer.** Rust writes only through the writer in `mentis-record` (`src/write/`): one
+  writer task, one SQLite write connection, `BEGIN IMMEDIATE` transactions, the hash chain,
+  `ref_index` and the deletion-ledger check byte for byte with Python's `Store`, and erasure only
+  through the sanctioned erasure writer (`M5-erasure.md`). While Python still writes, both go
+  through that one writer, never two writers at once (`contracts/writer.md`,
+  `contracts/write-door.md`).

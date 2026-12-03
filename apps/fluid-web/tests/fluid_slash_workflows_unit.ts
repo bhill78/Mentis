@@ -1,16 +1,18 @@
-/* Unit tests for Workflows in the `/` palette:
- * 1. filtering by what follows `/` (substring of the name, any case)
- * 2. picking attaches to `draft.use.governed`, and `bodyOf` carries `governed`
- * 3. picking again never duplicates
- * 4. `/timer` and `/form` still come first and still match
- * 5. path text (`/usr/bin`, `//C:\`) and nothing-matches fall through as before
- * 6. the register's rows are read as name + id
+/* Unit tests for Workflows and the `/` palette:
+ * 1. the main slash menu holds one Workflows category, never Workflow records
+ * 2. `/timer` and `/form` still match, and come first
+ * 3. path text (`/usr/bin`, `//C:\`), URLs and `a/soft` fall through as before
+ * 4. opening the selector from `/` drops the token (`dropToken`)
+ * 5. a chosen Workflow is carried as `governed` wherever work is asked for,
+ *    and record-only / reply paths send none, as before
+ * 6. the register's rows are read as name + id (`workflowsOf`)
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { attachWorkflow, dropToken, matchWorkflows, workflowsOf, type WorkflowRow } from '../src/fluid/composer/workflows'
-import { slashItems, type SlashItem } from '../src/fluid/composer/SlashPalette'
+import { dropToken, workflowsOf } from '../src/fluid/composer/workflows'
+import { withWorkflow } from '../src/fluid/composer/selection'
+import { slashItems } from '../src/fluid/composer/SlashPalette'
 import { triggerAt } from '../src/composer/trigger'
 import { bodyOf, emptyDraft, type Draft } from '../src/composer/draft'
 
@@ -18,35 +20,37 @@ let checks = 0
 const eq = (a: unknown, b: unknown, what: string) => { assert.deepEqual(a, b, what); checks++ }
 const ok = (a: unknown, what: string) => { assert.ok(a, what); checks++ }
 
-const WF: WorkflowRow[] = [
-  { entry: 'ent-sw', name: 'Software change' },
-  { entry: 'ent-rv', name: 'Release review' },
-]
-const names = (items: SlashItem[]) => items.map((i) => (i.kind === 'command' ? i.cmd.id : 'wf:' + i.workflow.name))
 /** What the composer would show for this text with the caret at its end. */
-const shown = (text: string, wf = WF) => {
+const shown = (text: string) => {
   const t = triggerAt(text, text.length)
-  return t && t.sigil === '/' ? names(slashItems(t.query, wf)) : null
+  return t?.sigil === '/' ? slashItems(t.query, true).map((i) => i.cmd.id) : null
+}
+const rows = (text: string) => {
+  const t = triggerAt(text, text.length)
+  return t?.sigil === '/' ? slashItems(t.query, true).map((i) => [i.cmd.id, i.cmd.name, i.cmd.title]) : null
 }
 
-// 1. filtering
-eq(matchWorkflows(WF, 'soft').map((w) => w.name), ['Software change'], '/soft finds Software change')
-eq(matchWorkflows(WF, 'SOFT').map((w) => w.name), ['Software change'], 'case-insensitive')
-eq(matchWorkflows(WF, 'change').map((w) => w.name), ['Software change'], 'substring, not only prefix')
-eq(matchWorkflows(WF, 'zzz'), [], 'no match, no rows')
-eq(matchWorkflows(WF, '').length, 2, 'bare / lists every Workflow')
-eq(shown('/soft'), ['wf:Software change'], 'typed /soft shows only Software change')
-eq(shown('please do /rel'), ['wf:Release review'], 'mid-sentence /rel')
+// 1. one Workflows category
+eq(rows('/'), [
+  ['timer', '/timer', 'Timer'],
+  ['form', '/form', 'Forms'],
+  ['workflows', '/workflows', 'Workflows'],
+], 'Timer, Forms and Workflows are peer categories, commands first')
+eq(rows('/workflow'), [['workflows', '/workflows', 'Workflows']], 'singular alias')
+eq(rows('/workflows'), [['workflows', '/workflows', 'Workflows']], 'complete plural command remains selectable')
+eq(rows('/workf'), [['workflows', '/workflows', 'Workflows']], 'partial command')
+eq(shown('please do /workflows'), ['workflows'], 'mid-sentence /workflows')
+eq(shown('/soft'), [], 'an individual Workflow name is not a slash row')
 eq(shown('/zzz'), [], 'nothing matches: no rows')
+eq(slashItems('', false).map((i) => i.cmd.id), ['timer', 'form'], 'without the selector, the commands as before')
+eq(slashItems('t', false).map((i) => i.cmd.id), ['timer'], 'and they still filter')
 
-// 4. commands still work, and come first
+// 2. commands still work
 eq(shown('/timer'), ['timer'], '/timer still matches the timer')
 eq(shown('/form'), ['form'], '/form still matches forms')
 eq(shown('/poll'), ['form'], 'command keywords still match')
-eq(shown('/'), ['timer', 'form', 'wf:Software change', 'wf:Release review'], 'commands first, then Workflows')
-eq(names(slashItems('t', [])), ['timer'], 'with no Workflows held, the commands as before')
 
-// 5. paths and fall-through
+// 3. paths and fall-through
 eq(shown('/usr/bin'), [], '/usr/bin opens nothing pickable, so Enter falls through and sends')
 eq(shown('see /usr/bin/env'), [], 'mid-sentence path likewise')
 eq(shown('//C:\\Work\\notes'), null, '//C:\\ opens no slash palette')
@@ -54,33 +58,36 @@ eq(shown('open //C:\\Work'), null, 'mid-sentence //C:\\ opens no slash palette')
 eq(shown('https://example.org/soft'), null, 'a URL opens nothing')
 eq(shown('a/soft'), null, '/ jammed against a word opens nothing')
 
-// 2. picking attaches, and the request carries `governed`
-const t = triggerAt('fix the build /soft', 19)!
-const out = dropToken('fix the build /soft', t)
+// 4. the token goes when the selector opens from `/`
+const t = triggerAt('fix the build /workflows', 24)!
+const out = dropToken('fix the build /workflows', t)
 eq(out, { text: 'fix the build ', caret: 14 }, 'the /… token is removed')
-eq(dropToken('a /soft b', triggerAt('a /soft b', 7)!), { text: 'a b', caret: 2 }, 'one space kept between words')
-eq(dropToken('/soft', triggerAt('/soft', 5)!), { text: '', caret: 0 }, 'token alone')
+eq(dropToken('a /workflow b', triggerAt('a /workflow b', 11)!), { text: 'a b', caret: 2 }, 'one space kept between words')
+eq(dropToken('/workflows', triggerAt('/workflows', 10)!), { text: '', caret: 0 }, 'token alone')
 
+// 5. carried as `governed`
+const SW = { entry: 'ent-sw', name: 'Software change' }
 const base: Draft = { ...emptyDraft(), text: out.text }
-const picked = attachWorkflow(base, WF[0])
-eq(picked.use, { governed: ['ent-sw'], said: { 'ent-sw': 'Software change' } }, 'attached as Use… attaches, with the chip label')
+const picked: Draft = { ...base, use: withWorkflow(base.use, SW) }
+eq(picked.use, { governed: ['ent-sw'], said: { 'ent-sw': 'Software change' }, workflows: ['ent-sw'], workflowChoice: 'explicit' },
+  'chosen with the chip label, remembered as the Workflow')
 eq(bodyOf(picked, 'me', [], 'ask-mentis').governed, ['ent-sw'], 'Ask Mentis carries governed')
 const working: Draft = { ...picked, to: [{ participant: 'p-1', alias: '@Quill', dispatch: true }] }
 eq(bodyOf(working, 'me', []).dispatch[0].governed, ['ent-sw'], 'a dispatched request carries governed')
 ok(!('governed' in bodyOf({ ...picked, action: 'record-only' }, 'me', [], 'ask-mentis')), 'record-only sends no governed, as today')
 ok(!('governed' in bodyOf(picked, 'me', [], 'record-only')), 'a reply (record-only fallback) sends no governed, as today')
 
-// alongside what Use… already attached
-const viaUse: Draft = { ...base, use: { governed: ['ent-x'], said: { 'ent-x': 'Other' } } }
-eq(attachWorkflow(viaUse, WF[0]).use, { governed: ['ent-x', 'ent-sw'], said: { 'ent-x': 'Other', 'ent-sw': 'Software change' } },
-  'added after what Use… chose, keeping its labels')
+// alongside legacy governed material already on the draft
+const legacy: Draft = { ...base, use: { governed: ['ent-x'], said: { 'ent-x': 'Other' } } }
+eq(withWorkflow(legacy.use, SW), { governed: ['ent-x', 'ent-sw'], said: { 'ent-x': 'Other', 'ent-sw': 'Software change' }, workflows: ['ent-sw'], workflowChoice: 'explicit' },
+  'added after legacy material, keeping its labels')
 
-// 3. no duplicates
-const twice = attachWorkflow(picked, WF[0])
-eq(twice.use!.governed, ['ent-sw'], 'picking again leaves it attached once')
+// no duplicates
+const twice: Draft = { ...picked, use: withWorkflow(picked.use, SW) }
+eq(twice.use!.governed, ['ent-sw'], 'choosing again leaves it attached once')
 eq(bodyOf(twice, 'me', [], 'ask-mentis').governed, ['ent-sw'], 'and the request names it once')
 
-// 6. the register's rows
+// 6. the register's rows (useWorkflows, read by the Work view)
 eq(workflowsOf({ groups: { standing: [
   { entry: 'ent-sw', kind: 'workflow', summary: ' Software change ', governs: true },
   { entry: 'ent-blank', kind: 'workflow', summary: '', governs: true },
@@ -88,12 +95,16 @@ eq(workflowsOf({ groups: { standing: [
 eq(workflowsOf(null), [], 'nothing read: nothing offered')
 eq(workflowsOf({}), [], 'no groups: nothing offered')
 
-// the composer wires it through the existing mechanisms
+// the composers wire `/workflows` to the dedicated selector
 const src = fileURLToPath(new URL('../src/', import.meta.url))
 const composer = readFileSync(src + 'fluid/Composer.tsx', 'utf8')
-ok(composer.includes('onWorkflow={pickWorkflow}'), 'the composer gives the palette its Workflow pick')
-ok(composer.includes("useWorkflows(trigger?.sigil === '/' && !activeHelper)"), 'Workflows read again as the palette opens')
+ok(composer.includes("else if (cmdId === 'workflows') openWorkflow()"), 'the full composer opens the selector from /')
+ok(composer.includes('dropToken(draft.text, t)'), 'and drops the token first')
+const quiet = readFileSync(src + 'quiet/composer/Composer.tsx', 'utf8')
+ok(quiet.includes("cmdId === 'workflows' ? openWorkflow()"), 'the Quiet Mark 1 composer opens the same selector from /')
+eq((quiet.match(/<WorkflowSelector\b/g) ?? []).length, 1, 'with the one shared component')
+ok(quiet.includes('dropToken(draft.text, t)'), 'and drops the token first too')
 const hook = readFileSync(src + 'fluid/composer/useWorkflows.ts', 'utf8')
-ok(hook.includes('/fluid/api/governed?state=standing&kind=workflow'), 'read from the governed register, standing Workflows only')
+ok(hook.includes('/fluid/api/governed?state=standing&kind=workflow'), 'the register read stays standing Workflows only')
 
 console.log(`fluid slash workflows: ${checks} checks passed`)

@@ -209,10 +209,10 @@ def sidecars_of(brain) -> dict:
     return {path.name: path.stat().st_size for path in brain.glob("corpus.db-*")}
 
 
-def test_a_front_only_session_changes_nothing(brain_copy):
-    state, digests = state_of(brain_copy), digests_of(brain_copy)
-    assert sidecars_of(brain_copy) == {}, "a copy with sidecars would show nothing about them"
-    with pair.running_front(brain_copy):
+def test_a_front_only_session_changes_nothing(pristine_brain_copy):
+    state, digests = state_of(pristine_brain_copy), digests_of(pristine_brain_copy)
+    assert sidecars_of(pristine_brain_copy) == {}, "a copy with sidecars would show nothing about them"
+    with pair.running_front(pristine_brain_copy):
         for path in ("/api/pulse", "/fluid/api/topics?q=load", "/fluid/api/names?ids=ent-nothing",
                      "/"):
             assert pair.get(path)[0] == 200, path
@@ -221,20 +221,20 @@ def test_a_front_only_session_changes_nothing(brain_copy):
     # SQLite's, as for any reader of a WAL database (`contracts/record.md`, Sidecars). `-shm` holds
     # read marks, which readers move, so its size is what can be said of it. `-wal` holds records:
     # none may be there.
-    left = sidecars_of(brain_copy)
+    left = sidecars_of(pristine_brain_copy)
     assert set(left) == {"corpus.db-shm", "corpus.db-wal"}, left
     assert left["corpus.db-wal"] == 0, "a frame in -wal: the front wrote"
-    assert state_of(brain_copy) == state
-    assert digests_of(brain_copy) == digests, "corpus.db or a sibling changed under a reader"
+    assert state_of(pristine_brain_copy) == state
+    assert digests_of(pristine_brain_copy) == digests, "corpus.db or a sibling changed under a reader"
 
     # Python opens what the session left as it opens anything, and a last close takes them away.
-    conn = sqlite3.connect(brain_copy / "corpus.db")
+    conn = sqlite3.connect(pristine_brain_copy / "corpus.db")
     try:
         assert conn.execute("PRAGMA quick_check").fetchone()[0] == "ok"
     finally:
         conn.close()
-    assert sidecars_of(brain_copy) == {}
-    with pair.running_pair(brain_copy):
+    assert sidecars_of(pristine_brain_copy) == {}
+    with pair.running_pair(pristine_brain_copy):
         assert pair.get("/api/server")[0] == 200
 
 
@@ -257,11 +257,11 @@ def test_r3_s_reads_add_no_rows_and_leave_every_sibling_as_it_was(brain_seed, tm
                 } == siblings
 
 
-def test_a_python_restart_adds_only_retire_unconsumables_acts(brain_copy):
-    with pair.running_pair(brain_copy) as running:
-        before = _record_position(brain_copy)
+def test_a_python_restart_adds_only_retire_unconsumables_acts(pristine_brain_copy):
+    with pair.running_pair(pristine_brain_copy) as running:
+        before = _record_position(pristine_brain_copy)
         running.kill_python()
-        filled = {"{brain}": str(brain_copy), "{port}": str(pair.PORT),
+        filled = {"{brain}": str(pristine_brain_copy), "{port}": str(pair.PORT),
                   "{ws}": str(running.run / "ws"), "{mars}": pair.NO_MARS,
                   "{run}": str(running.run)}
         command = [filled.get(word, word) for word in pair.template() if word != "--attached"]
@@ -271,8 +271,8 @@ def test_a_python_restart_adds_only_retire_unconsumables_acts(brain_copy):
         assert restarted.returncode == 0, restarted.stdout + restarted.stderr
         pair.wait_for_server(pair.PORT + 10000)
         time.sleep(1)
-        after = _record_position(brain_copy)
-        added = _acts_after(brain_copy, before["operational"])
+        after = _record_position(pristine_brain_copy)
+        added = _acts_after(pristine_brain_copy, before["operational"])
     assert after["entry"] == before["entry"], "an entry appeared"
     assert after["delivery"] == before["delivery"], "a delivery appeared"
     assert [a for a in added if a["act"] not in (RETIRED_ACT, INTERRUPTED_ACT)] == [], added

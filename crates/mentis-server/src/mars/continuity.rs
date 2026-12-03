@@ -715,6 +715,7 @@ mod tests {
                 "mars/resumed": {"resumed": false, "why": "runtime rejected the token"}
             }}})),
             updates: Vec::new(),
+            folded: Default::default(),
             answer: None,
             delivery: DeliveryEvidence {
                 state: DeliveryState::Supplied,

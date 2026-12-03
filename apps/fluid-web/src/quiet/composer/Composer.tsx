@@ -36,10 +36,10 @@ import Palette, { type Pick } from '../../fluid/composer/Palette'
 import Settings from '../../fluid/composer/Settings'
 import SlashPalette from '../../fluid/composer/SlashPalette'
 import { useAddressable } from '../../fluid/composer/useAddressable'
-import { useWorkflows } from '../../fluid/composer/useWorkflows'
 import { tokenOf, whereOf } from '../../fluid/composer/words'
 import { enforcementNote } from '../../fluid/composer/execmode'
-import { attachWorkflow, dropToken, type WorkflowRow } from '../../fluid/composer/workflows'
+import { dropToken } from '../../fluid/composer/workflows'
+import WorkflowSelector from '../../fluid/composer/WorkflowSelector'
 import { getJson, refreshPeopleAndTopics, usePeopleAndTopics, type Person } from '../../fluid/conversation/facts'
 import { Layer } from '../../fluid/frame/layer'
 import type { Draft, SetDraft } from '../contract'
@@ -147,8 +147,6 @@ export default function Composer({ conversation, topic, me, reply, draft, setDra
   const facts = usePeopleAndTopics(wantWho ? conversation : null, false)
   const declared = facts.data?.participants ?? []
   const everyone = useAddressable(trigger?.sigil === '@' ? trigger.query : '')
-  /* The established Workflows the `/` palette offers, read again as it opens. */
-  const workflows = useWorkflows(trigger?.sigil === '/')
   /* WHO IS IN THIS CONVERSATION, most recently involved first. Quiet's stream
      is paged rather than held in a store, so the order the read gives is the
      order shown; the palette ranks by what is typed, as it does in Fluid. */
@@ -244,26 +242,25 @@ export default function Composer({ conversation, topic, me, reply, draft, setDra
     trigger, writing: conversation, me, creating, setCreating,
     setErr: setError, setTrigger, address, attachTopic, markWork, bringIn, createTopic,
   })
-  /* A WORKFLOW PICKED FROM `/`: the token goes, and the Workflow is named for
-     this request exactly as "Use…" names it (`draft.use`), shown by the same
-     chip. Picking one already attached leaves it as it is.
-     DROPPING THE TOKEN IS AN EDIT like any other, so it goes through Fluid's
-     own `retexted`: everything after the token moves back by its length, and a
-     `#` reference authored earlier in the line moves with it instead of being
-     left pointing at the wrong characters and posted as plain text. */
-  const pickWorkflow = (w: WorkflowRow) => {
-    const t = trigger
-    const out = t && draft.text.slice(t.start, t.end) === '/' + t.query ? dropToken(draft.text, t) : null
-    const next = attachWorkflow(fluidDraft(draft), w)
-    write({ ...(out ? retexted(composing(), out.text) : draft), use: next.use })
-    if (out) pending.current = [out.caret, out.caret]
-    answered.current = null
-    setTrigger(null)
-    box.current?.focus()
-  }
   const dismiss = (t: Trigger) => {
     answered.current = { start: t.start, name: t.query, exact: true }
     setTrigger(null)
+  }
+  /* `/workflows` (`/workflow`) OPENS THE SAME DEDICATED SELECTOR the full
+     composer opens (fluid/composer/WorkflowSelector.tsx). The token is
+     configuration, not prompt text, so it goes first, through Fluid's own
+     `retexted` so a `#` reference later in the line moves with the text. */
+  const [choosingWorkflow, setChoosingWorkflow] = useState(false)
+  const openWorkflow = () => {
+    const t = trigger
+    const out = t && draft.text.slice(t.start, t.end) === '/' + t.query ? dropToken(draft.text, t) : null
+    if (out) {
+      write(retexted(composing(), out.text))
+      pending.current = [out.caret, out.caret]
+    }
+    answered.current = null
+    setTrigger(null)
+    setChoosingWorkflow(true)
   }
 
   /* -- sending ------------------------------------------------------------ */
@@ -441,14 +438,22 @@ export default function Composer({ conversation, topic, me, reply, draft, setDra
     {trigger?.sigil === '/' && (
       <Float at={box.current} width={380} label="slash commands" className="qc-float" keepOpenOn={box.current}
         onClose={() => dismiss(trigger)}>
-        <SlashPalette query={trigger.query} workflows={workflows} onWorkflow={pickWorkflow}
+        <SlashPalette query={trigger.query} selector
           /* The timer and form helpers are Fluid's own dialogs and insert a
-             rich block Quiet's reader shows as source; Workflows are what this
-             palette offers here, so a command row says so rather than
-             inserting something unreadable. */
-          onSelect={() => setError('Timer and form blocks are written in Fluid; here / offers the established Workflows.')}
+             rich block Quiet's reader shows as source, so they say so here.
+             Workflows open the one dedicated selector. */
+          onSelect={(cmdId) => cmdId === 'workflows' ? openWorkflow()
+            : setError('Timer and form blocks are written in the full composer.')}
           onDismiss={() => { dismiss(trigger); box.current?.focus() }}
           bind={(h) => { paletteKeys.current = h }} />
+      </Float>
+    )}
+    {choosingWorkflow && (
+      <Float at={box.current} width={500} label="Workflows" className="qc-float"
+        onClose={() => { setChoosingWorkflow(false); box.current?.focus() }}>
+        <WorkflowSelector use={draft.use} conversation={conversation}
+          onChange={(use) => write({ ...draft, use })}
+          onDone={() => { setChoosingWorkflow(false); box.current?.focus() }} />
       </Float>
     )}
     {trigger && trigger.sigil !== '/' && (
