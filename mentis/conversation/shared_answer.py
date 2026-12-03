@@ -27,10 +27,13 @@ Bounded: the oldest answers are dropped past `LIMIT`.
 from __future__ import annotations
 
 import collections
+import logging
 import threading
 import time
 
 LIMIT = 64
+
+_log = logging.getLogger(__name__)
 
 
 class SharedAnswers:
@@ -79,6 +82,51 @@ class SharedAnswers:
                 with self._lock:
                     self._running.pop(key, None)
                 running.set()
+
+
+    def get_soon(self, key, compute, *, empty, fresh_for: float):
+        """`compute()`'s answer for `key` WITHOUT WAITING for it (marsresp; m3walks
+        finding A): the kept answer while younger than `fresh_for`; otherwise the
+        kept one, whatever its age, or `empty` when none was ever kept, while ONE
+        computation runs in the background and is kept for the next caller. For a
+        read whose answer depends on something that may hang (MARS) and is
+        decoration: the reader is never held by it. A computation that fails
+        keeps nothing; the next caller starts another."""
+        with self._lock:
+            kept = self._kept.get(key)
+            if kept is not None and time.monotonic() - kept[2] < fresh_for:
+                self._kept.move_to_end(key)
+                return kept[1]
+            start = key not in self._running
+            if start:
+                running = self._running[key] = threading.Event()
+        if start:
+            def run():
+                try:
+                    try:
+                        value = compute()
+                    except Exception:                     # noqa: BLE001
+                        _log.warning("computing %s failed; nothing kept", key,
+                                     exc_info=True)
+                        return
+                    with self._lock:
+                        self._kept[key] = (0, value, time.monotonic())
+                        self._kept.move_to_end(key)
+                        while len(self._kept) > self._limit:
+                            self._kept.popitem(last=False)
+                finally:
+                    with self._lock:
+                        self._running.pop(key, None)
+                    running.set()
+            threading.Thread(target=run, name=f"mentis-answer-{key}", daemon=True).start()
+        return kept[1] if kept is not None else empty
+
+    def settle(self, key, timeout: float | None = None) -> bool:
+        """Wait until no computation of `key` is running (tests and oracles:
+        what `get_soon` started has been kept). False if `timeout` passed."""
+        with self._lock:
+            running = self._running.get(key)
+        return running is None or running.wait(timeout)
 
 
 def answers_of(state) -> SharedAnswers:

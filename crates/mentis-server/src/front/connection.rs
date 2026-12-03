@@ -935,7 +935,7 @@ async fn request(
         let answer = match refused {
             Some(refused) => refused,
             None => {
-                let body = shared.capacity.answer(&shared.mars).await;
+                let body = shared.capacity.answer(&shared.mars);
                 answers::send(200, "application/json", &body, body_unread, client_closes)
             }
         };

@@ -128,6 +128,11 @@ def test_local_resources_travel_apart_from_quota(tmp_path):
     fixture.build(str(root))
     st = _State(str(root), str(tmp_path))
     st.agents.execution = FakeExecution([LOCAL_BACKEND], capacity={"local": LOCAL})
+    # The read never waits for MARS (marsresp): the first is answered before any reading,
+    # and the one probe it started is what the next read gives.
+    from mentis.conversation.shared_answer import answers_of
+    assert _routes(st, "/api/capacity", {}, None, "GET") == {"capacity": {}}
+    assert answers_of(st).settle("api/capacity", 10)
     got = _routes(st, "/api/capacity", {}, None, "GET")["capacity"]["local"]
     assert got["windows"] == [] and got["why_not"] is None
     assert got["local"]["servers"][1]["reachable"] is False
