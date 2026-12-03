@@ -21,6 +21,17 @@ from mentis import presentation
 sys.stdout.write(json.dumps(presentation.read(sys.argv[1])))
 "#;
 
+const PICTURE_ORACLE: &str = r#"
+import sys
+from mentis import presentation
+got = presentation.picture(sys.argv[1], sys.argv[2])
+if got is None:
+    sys.stdout.buffer.write(b"\n")
+else:
+    data, kind = got
+    sys.stdout.buffer.write(kind.encode("ascii") + b"\n" + data)
+"#;
+
 fn python_says(root: &Path) -> Vec<u8> {
     let done = support::python()
         .args(["-c", ORACLE])
@@ -32,6 +43,17 @@ fn python_says(root: &Path) -> Vec<u8> {
         "Python failed: {}",
         String::from_utf8_lossy(&done.stderr)
     );
+    done.stdout
+}
+
+fn python_picture(root: &Path, digest: &str) -> Vec<u8> {
+    let done = support::python()
+        .args(["-c", PICTURE_ORACLE])
+        .arg(root)
+        .arg(digest)
+        .output()
+        .expect("Python starts");
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
     done.stdout
 }
 
@@ -153,6 +175,10 @@ fn a_selected_picture_is_served_only_when_its_name_type_and_bytes_verify() {
     let directory = brain.join("presentation").join("pictures");
     fs::create_dir_all(&directory).unwrap();
     fs::write(directory.join(&digest), picture).unwrap();
+    assert_eq!(
+        python_picture(&brain, &digest),
+        [b"image/png\n".as_slice(), picture].concat()
+    );
 
     assert_eq!(
         handlers::find("presentation-picture").unwrap().door,
@@ -172,6 +198,7 @@ fn a_selected_picture_is_served_only_when_its_name_type_and_bytes_verify() {
     );
 
     fs::write(directory.join(&digest), b"changed").unwrap();
+    assert_eq!(python_picture(&brain, &digest), b"\n");
     for path in [
         format!("/api/presentation/pictures/{digest}"),
         "/api/presentation/pictures/not-a-digest".into(),

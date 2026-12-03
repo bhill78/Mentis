@@ -716,6 +716,22 @@ mod tests {
     }
 
     #[test]
+    fn a_verified_presentation_picture_has_python_s_protections_and_cache_rule() {
+        assert_eq!(
+            without_date(&send_presentation_picture(200, "image/png", b"png", false, false)),
+            "HTTP/1.1 200 OK\r\nServer: BaseHTTP/0.6 Python/3.12.10\r\nContent-Type: image/png\r\n\
+             Content-Length: 3\r\nX-Content-Type-Options: nosniff\r\n\
+             Content-Security-Policy: sandbox; default-src 'none'; img-src data:; \
+             style-src 'unsafe-inline'\r\nCross-Origin-Resource-Policy: same-origin\r\n\
+             Referrer-Policy: no-referrer\r\nCache-Control: private, max-age=31536000, immutable\r\n\r\npng"
+        );
+        assert_eq!(
+            without_date(&send_presentation_picture(404, "application/json", b"{}", false, false)),
+            without_date(&send_artifact(404, "application/json", b"{}", false, false))
+        );
+    }
+
+    #[test]
     fn a_success_stays_open_unless_something_closes_it() {
         assert!(!send_json(200, "{}", false, false).closes);
         assert!(!text(&send_json(200, "{}", false, false)).contains("Connection"));
