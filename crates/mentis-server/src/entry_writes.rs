@@ -817,6 +817,7 @@ enum OwnerLadderAct {
 fn owner_ladder_job(
     tx: &mut Txn<'_>,
     root: &std::path::Path,
+    window: &Window,
     entry: &str,
     attributed_to: &Py,
     body: &Py,
@@ -836,10 +837,17 @@ fn owner_ladder_job(
         Err(refusal) => return Ok(Err(Decision::Answered(refusal))),
     };
     let context = crate::entry_governance_writes::decision_context_for(rec, entry, body)?;
-    let mut world = crate::artifacts::World {
+    let bundle = mentis_extract::Bundle::of_source("owner-entry-route", "");
+    let token = || None;
+    let mut world = crate::turns::World {
         now,
-        root,
         new_id,
+        window,
+        bundle: &bundle,
+        report_at: None,
+        token: &token,
+        offers: None,
+        exact: None,
     };
     let answer = match action {
         OwnerLadderAct::WithdrawChallenge => {
@@ -1749,6 +1757,7 @@ pub fn run(
             Asked::WithdrawChallenge { entry, attributed_to, body } => owner_ladder_job(
                 tx,
                 &root,
+                &window,
                 entry,
                 attributed_to,
                 body,
@@ -1759,6 +1768,7 @@ pub fn run(
             Asked::RequestAdoption { entry, attributed_to, body } => owner_ladder_job(
                 tx,
                 &root,
+                &window,
                 entry,
                 attributed_to,
                 body,
