@@ -379,14 +379,7 @@ pub(crate) fn establish_created(
         root: &root,
         new_id,
     };
-    establish(
-        rec,
-        &mut world,
-        entry,
-        actor,
-        "created directly",
-        true,
-    )?;
+    establish(rec, &mut world, entry, actor, "created directly", true)?;
     Ok(())
 }
 
@@ -518,7 +511,7 @@ fn live_links(rec: &mut Rec<'_, '_>, sql: &'static str, entry: &str) -> R<Vec<(S
     Ok(out)
 }
 
-fn placements(rec: &mut Rec<'_, '_>, entry: &str) -> R<Vec<String>> {
+pub(crate) fn placements(rec: &mut Rec<'_, '_>, entry: &str) -> R<Vec<String>> {
     Ok(live_links(rec, PLACEMENTS, entry)?
         .into_iter()
         .map(|(_, to)| to)
@@ -532,7 +525,7 @@ fn proposed_predecessors(rec: &mut Rec<'_, '_>, entry: &str) -> R<Vec<String>> {
         .collect())
 }
 
-fn answered_asks(
+pub(crate) fn answered_asks(
     rec: &mut Rec<'_, '_>,
     world: &mut World<'_>,
     entry: &str,
@@ -936,7 +929,7 @@ fn adopt(
     ))))
 }
 
-fn supersession_refusal(
+pub(crate) fn replacement_shape_refusal(
     rec: &mut Rec<'_, '_>,
     predecessor: &str,
     replacement: &str,
@@ -967,6 +960,17 @@ fn supersession_refusal(
             ),
             ("entry", Py::str(predecessor)),
         ])));
+    }
+    Ok(None)
+}
+
+pub(crate) fn supersession_refusal(
+    rec: &mut Rec<'_, '_>,
+    predecessor: &str,
+    replacement: &str,
+) -> R<Option<Py>> {
+    if let Some(refusal) = replacement_shape_refusal(rec, predecessor, replacement)? {
+        return Ok(Some(refusal));
     }
     if !versions::standing_of(rec, replacement)?.stands {
         return Ok(Some(dict([
