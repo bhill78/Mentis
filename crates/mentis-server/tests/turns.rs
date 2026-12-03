@@ -4447,11 +4447,13 @@ fn the_rust_door_accepts_managed_requests_as_python_s_door_does() {
     }
     // Shown a managed follow-up whose Magnet definition Python raises on past `accepted`: the
     // route answers 400 `{error: str(exc), kind: <class>}` and nothing is written, keyed or not.
+    // A collected record of a Magnet with no or an unreadable definition is a stale selection at
+    // `collection.member` (`stale-reference`, which the route answers as `Refused`).
     let first_other = steps.len();
     let other_raising = [
         ("r_unreadable", "Unreadable"),
-        ("r_uncollectable", "UnreadableCollection"),
-        ("r_nodefinition", "NotFound"),
+        ("r_uncollectable", "Refused"),
+        ("r_nodefinition", "Refused"),
         ("r_notamagnet", "BadRequest"),
     ];
     for (key, _) in other_raising {
@@ -4524,9 +4526,11 @@ fn the_rust_door_accepts_managed_requests_as_python_s_door_does() {
         assert_eq!(said["status"], json!(400), "{said}");
         assert_eq!(said["body"]["kind"], json!(kind), "{said}");
     }
+    let stale = "the selected collected record changed or is not in that collection";
     assert_eq!(rust_says[first_other]["body"]["error"], json!(unreadable));
-    assert_eq!(rust_says[first_other + 1]["body"]["error"], json!(unreadable));
-    assert_eq!(rust_says[first_other + 2]["body"]["error"], json!("mag-nodefinition0"));
+    assert_eq!(rust_says[first_other + 1]["body"]["error"], json!(stale));
+    assert_eq!(rust_says[first_other + 2]["body"]["error"], json!(stale));
+    assert_eq!(rust_says[first_other + 3]["body"]["error"], json!("that is not a Magnet id"));
     for said in &rust_says[first_other + other_raising.len()..after_other] {
         assert_eq!(
             said,

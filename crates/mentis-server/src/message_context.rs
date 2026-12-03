@@ -681,22 +681,8 @@ fn collected(rec: &mut Rec<'_, '_>, magnet: &Py, r: &Py, row: &str, wanted: &str
             Vec::new(),
         ));
     };
-    // `_config(st, mid)`: what isn't a readable definition raises, not refuses.
     let Some(mid) = magnet.as_str() else {
         return forward("a collected record of a Magnet named by something other than text");
-    };
-    // `_config` raises `fluid.BadRequest`, `fluid.NotFound(mid)`, or `UnreadableCollection` in
-    // `Unreadable`'s words.
-    let home = match definition(rec, mid) {
-        Definition::Read(Some(home)) => home,
-        Definition::NotAnId => {
-            return Err(No::Raised("BadRequest", "that is not a Magnet id".to_owned()));
-        }
-        Definition::Missing => return Err(No::Raised("NotFound", mid.to_owned())),
-        Definition::Unreadable(words) => return Err(No::Raised("UnreadableCollection", words)),
-        Definition::OnlyPython | Definition::Read(None) => {
-            return forward("a collected record of a Magnet whose definition only Python reads");
-        }
     };
     let stale = || {
         refuse(
@@ -705,6 +691,20 @@ fn collected(rec: &mut Rec<'_, '_>, magnet: &Py, r: &Py, row: &str, wanted: &str
             409,
             Vec::new(),
         )
+    };
+    // `_config(st, mid)` raises `fluid.BadRequest` for what is no Magnet id. A Magnet with no
+    // definition (`fluid.NotFound`) or an unreadable one (`UnreadableCollection`) is caught by
+    // `member`: at this send boundary that is a stale selection, not the collection route's
+    // answer (its Conversation only scopes the indexed history read).
+    let home = match definition(rec, mid) {
+        Definition::Read(Some(home)) => home,
+        Definition::NotAnId => {
+            return Err(No::Raised("BadRequest", "that is not a Magnet id".to_owned()));
+        }
+        Definition::Missing | Definition::Unreadable(_) => return Err(stale()),
+        Definition::OnlyPython | Definition::Read(None) => {
+            return forward("a collected record of a Magnet whose definition only Python reads");
+        }
     };
     let read_failed = |e: mentis_ops::OpError| {
         crate::artifacts::Stop::Write(mentis_record::write::WriteError::Refused {

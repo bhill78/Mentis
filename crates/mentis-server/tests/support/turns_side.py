@@ -1157,12 +1157,12 @@ def seed_managed(root, unedited=False, raising_intake=False):
     out["bad_req"] = {"exp": bad, "run": started, "exe": "E-bad_req", "conversation": m2}
     routed(turn, parts, m2, after=lambda v: v.update(context_digest="0" * 64))
     if not unedited:
-        # Managed follow-ups whose Magnet definition Python raises on past `accepted` (not
-        # `Refused`): a saved question of a Magnet whose definition names another id
-        # (`magnet.read` -> `Unreadable`), and collected records of that Magnet
-        # (`collection._config` -> `UnreadableCollection`), of a Magnet with no definition
-        # (`NotFound`) and of no Magnet id (`fluid.BadRequest`). The op's route answers each
-        # 400 `{error: str(exc), kind: <class>}`.
+        # Managed follow-ups whose Magnet definition Python raises on past `accepted`: a saved
+        # question of a Magnet whose definition names another id (`magnet.read` ->
+        # `Unreadable`) and a collected record of no Magnet id (`fluid.BadRequest`); the op's
+        # route answers each 400 `{error: str(exc), kind: <class>}`. Collected records of that
+        # unreadable Magnet and of a Magnet with no definition are stale selections at
+        # `collection.member` (`stale-reference`, answered 400 `Refused`).
         from mentis.magnet import _path as definition_path
         unreadable = "mag-unreadable0"
         where = definition_path(root, unreadable)
