@@ -8,7 +8,7 @@ use mentis_record::write::EntryRecord;
 
 use crate::artifacts::{R, Rec, fwd, py_str, repr};
 use crate::leases::is_py_space;
-use crate::turns::{EXPECTATION, World, definition, link};
+use crate::turns::{EXPECTATION, World, definition, link_at};
 
 const REGARDS: &str = "regards";
 const REGARDS_INVERSE: &str = "regarded-by";
@@ -75,11 +75,26 @@ pub(crate) fn link_regarding(
     actor: &str,
     written_by: &Option<String>,
 ) -> R<Vec<String>> {
+    let (now, new_id) = (world.now, &mut *world.new_id);
+    link_regarding_at(rec, now, new_id, record, ids, actor, written_by)
+}
+
+/// [`link_regarding`] for a writer with a clock and fresh ids but no worker call's world (the
+/// agent post's `owe`).
+pub(crate) fn link_regarding_at(
+    rec: &mut Rec<'_, '_>,
+    now: f64,
+    new_id: &mut dyn FnMut(&str) -> String,
+    record: &str,
+    ids: &[String],
+    actor: &str,
+    written_by: &Option<String>,
+) -> R<Vec<String>> {
     if ids.is_empty() || record.is_empty() {
         return Ok(Vec::new());
     }
     if definition(rec, REGARDS)?.is_none() {
-        let id = (world.new_id)("def");
+        let id = new_id("def");
         rec.tx.append_entry(&EntryRecord {
             id,
             family: "definition".into(),
@@ -94,7 +109,7 @@ pub(crate) fn link_regarding(
             ]),
             attributed_to: "human".into(),
             written_by: None,
-            recorded_at: world.now,
+            recorded_at: now,
             origin: None,
             link_from: None,
             link_to: None,
@@ -104,9 +119,10 @@ pub(crate) fn link_regarding(
     }
     ids.iter()
         .map(|to| {
-            link(
+            link_at(
                 rec,
-                world,
+                now,
+                &mut *new_id,
                 record,
                 to,
                 REGARDS,

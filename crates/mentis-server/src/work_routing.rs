@@ -1058,6 +1058,13 @@ pub fn read(
                 ..Routing::default()
             },
         )?;
+        let regards = corrective_regards(
+            &mut rec,
+            required.requirements.as_ref(),
+            &ask.references,
+            ask.parent.as_deref(),
+            None,
+        )?;
         Ok(Ok(pyjson::dict([
             (
                 "requirements",
@@ -1066,6 +1073,7 @@ pub fn read(
             ("warnings", strs(&required.warnings)),
             ("prior", strs(&required.prior)),
             ("routing", routing.unwrap_or(Py::None)),
+            ("regards", strs(&regards)),
         ])))
     })();
     match answered {

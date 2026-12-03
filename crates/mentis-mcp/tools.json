@@ -156,7 +156,7 @@
   },
   {
    "name": "work_overview",
-   "description": "Outstanding work from the same read-only projection as GET /api/work: open and in-flight work, work needing the owner, and returned or otherwise unfinished work. Optionally restrict it to one Conversation. Bounded and compact.",
+   "description": "Outstanding work from the same read-only projection as GET /api/work: open and in-flight work, work needing the owner, and returned or otherwise unfinished work. Optionally restrict it to one Conversation. Bounded and compact. Given `work` (a request's opr-... id), it answers instead what that work took over its whole lineage -- its delegated children, reviews and the later work that continues, revises or regards it: runs, retries, corrections, time, tokens and cost, with how many runs did not report each measure (unknown, never zero).",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -165,6 +165,9 @@
      },
      "limit": {
       "type": "integer"
+     },
+     "work": {
+      "type": "string"
      }
     }
    }

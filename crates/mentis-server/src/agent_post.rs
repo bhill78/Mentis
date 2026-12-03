@@ -1745,7 +1745,16 @@ fn owe(
         Some(&asked.conversation),
     )?;
     if !regarding.is_empty() {
-        crate::regarding::link_regarding(rec, world, &expectation, &regarding, &asked.author, &None)?;
+        let (now, new_id) = (world.now, &mut *world.new_id);
+        crate::regarding::link_regarding_at(
+            rec,
+            now,
+            new_id,
+            &expectation,
+            &regarding,
+            &asked.author,
+            &None,
+        )?;
     }
     Ok(Ok(expectation))
 }

@@ -243,6 +243,7 @@ fn work_requirements_and_routing_are_read_as_python_reads_them() {
     assert_eq!(python.len(), rust.len());
     let (mut refused, mut inherited, mut continued, mut approved, mut routed, mut warned) =
         (0, 0, 0, 0, 0, 0);
+    let mut regarding = 0;
     for (n, (p, r)) in python.iter().zip(&rust).enumerate() {
         assert_eq!(p, r, "case {n}: {}", cases[n]);
         if p.get("invalid").is_some() {
@@ -255,14 +256,17 @@ fn work_requirements_and_routing_are_read_as_python_reads_them() {
         approved += usize::from(p["requirements"]["relation"].get("approval").is_some());
         routed += usize::from(!p["routing"].is_null());
         warned += usize::from(!p["warnings"].as_array().unwrap().is_empty());
+        regarding += usize::from(!p["regards"].as_array().unwrap().is_empty());
     }
     println!(
         "{} cases: {refused} refused, {continued} continuing other work, {inherited} inheriting, \
-         {approved} approved by the owner, {routed} with routing, {warned} with warnings",
+         {approved} approved by the owner, {routed} with routing, {warned} with warnings,          {regarding} regarding corrected work",
         python.len()
     );
     assert!(refused > 100 && continued > 300 && inherited > 100 && approved > 10);
     assert!(routed > 1_000 && warned > 200);
+    // revisions and references into another Conversation, linked when made
+    assert!(regarding > 50, "cases regarding what they correct: {regarding}");
 }
 
 #[test]

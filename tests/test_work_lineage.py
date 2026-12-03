@@ -154,3 +154,28 @@ def test_the_work_detail_carries_the_lineage(world):
     got = wo.detail(cv, exp, viewer=wo.owner_of(cv), runtime={})
     assert got["lineage"]["runs"]["total"] == 1
     assert got["lineage"]["coverage"]["missing"]["tokens"] == 1
+
+
+def test_work_overview_answers_one_work_s_lineage_when_asked(world):
+    from mentis.web import _surface
+    from mentis.worker import _operate
+    cv, who = world["cv"], world["steward"]
+    cid = a_conversation(world)
+    exp = _request(world, cid)
+    _run(cv, exp, cid, who, execution="i-1", detail={"tokens": {"input": 3}})
+    surface = _surface(world["state"])
+    got = surface.work_lineage(exp)
+    assert got["work"] == exp and got["lineage"]["tokens"]["input"] == 3
+    refused = surface.work_lineage("opr-000000000000")
+    assert refused["refused"] is True and "not a request" in refused["why_not"]
+    assert "lineage" not in surface.work_overview(None, None)
+
+
+def test_the_fluid_work_rows_carry_lineage_only_when_asked(world):
+    from mentis.fluid import home
+    cid = a_conversation(world)
+    exp = _request(world, cid)
+    plain = home.work(world["state"], [exp])["work"][0]
+    assert "lineage" not in plain
+    asked = home.work(world["state"], [exp], lineage=True)["work"][0]
+    assert asked["lineage"]["requests"]["total"] == 1
