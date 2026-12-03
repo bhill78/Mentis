@@ -12,7 +12,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use mentis_record::pyjson::{self, Py, dict};
-use mentis_record::{CORPUS_DB, Flow, ReadScope, Value};
+use mentis_record::{Flow, RECORD_FILE_NAMES, ReadScope, Value};
 
 use crate::governance::{self, TallyRow};
 use crate::lists::{ALL_CONVERSATIONS, conversation_facts, deleted, read_conversations, states_of};
@@ -83,7 +83,7 @@ fn known_what(name: &str) -> Option<&'static str> {
 }
 
 fn backup_skip(name: &str) -> bool {
-    SKIP_NAMES.contains(&name) || name.ends_with("-wal") || name.ends_with("-shm")
+    SKIP_NAMES.contains(&name) || mentis_record::is_record_sidecar_name(name)
 }
 
 /// Classify an `std::io::Error` into one of `REASONS` without ever revealing paths or strerror.
@@ -591,12 +591,12 @@ fn walk_folder(root: &Path) -> FolderMeasurement {
         Err(e) => listing_why_not = Some(why_io(&e)),
     }
 
-    let db_wal = format!("{CORPUS_DB}-wal");
-    let db_shm = format!("{CORPUS_DB}-shm");
-    let db_journal = format!("{CORPUS_DB}-journal");
+    let db_wal = RECORD_FILE_NAMES[1];
+    let db_shm = RECORD_FILE_NAMES[2];
+    let db_journal = format!("{}-journal", RECORD_FILE_NAMES[0]);
 
     for name in top {
-        if name == CORPUS_DB
+        if name == RECORD_FILE_NAMES[0]
             || name == "artifacts"
             || name == db_wal
             || name == db_shm
@@ -968,11 +968,7 @@ pub fn assemble(root: &Path, corpus_id: &str, snap: &RecordSnapshot, measure: bo
     ]);
 
     // 3. Physical: database files (three stats, every request).
-    let db_names = [
-        CORPUS_DB.to_owned(),
-        format!("{CORPUS_DB}-wal"),
-        format!("{CORPUS_DB}-shm"),
-    ];
+    let db_names = RECORD_FILE_NAMES.map(str::to_owned);
     let mut db_files_py: Vec<Py> = Vec::new();
     let mut db_why: Option<&'static str> = None;
     let mut db_total_bytes = 0u64;
@@ -982,7 +978,7 @@ pub fn assemble(root: &Path, corpus_id: &str, snap: &RecordSnapshot, measure: bo
             Ok(meta) => {
                 let sz = meta.len();
                 db_total_bytes += sz;
-                if name != CORPUS_DB {
+                if name != RECORD_FILE_NAMES[0] {
                     db_sidecar_bytes += sz;
                 }
                 db_files_py.push(dict([
@@ -992,7 +988,7 @@ pub fn assemble(root: &Path, corpus_id: &str, snap: &RecordSnapshot, measure: bo
                 ]));
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                if name == CORPUS_DB {
+                if name == RECORD_FILE_NAMES[0] {
                     db_why = db_why.or(Some(NOT_FOUND));
                     db_files_py.push(dict([
                         ("name", Py::str(name)),

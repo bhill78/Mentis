@@ -113,6 +113,11 @@ FILE_DOORS = {
     "mentis-ops/src/magnet/held_file.rs": (1, "a held file, `artifacts/sha256/<2>/<digest>` by `Window::held_path`, read-only"),
     "mentis-ops/src/object_reads.rs": (1, "a held file, `artifacts/sha256/<2>/<digest>` by `Window::held_path`, read-only"),
     "mentis-ops/src/render_report.rs": (1, "the bundle's build identity beside `render-check.js` (`Window::beside_bundle`), read-only"),
+    "mentis-ops/src/brain_overview.rs": (
+        2, "`mentis-corpus.json` under the Brain and the machine-local Source bindings JSON "
+           "(`MENTIS_SOURCE_BINDINGS`, else `<brain>.source-bindings.json` beside the Brain), "
+           "both read-only for the owner's Brain overview; database and SQLite-sidecar names "
+           "come only from `mentis-record`"),
     "mentis-server/src/artifacts.rs": (
         9, "held files under the Brain's `artifacts/sha256/` (`Rec::blob_path`): read and digest-checked; "
            "an acquired file's first 16 bytes read for its signature (`head_of`, `artifacts._head`); "

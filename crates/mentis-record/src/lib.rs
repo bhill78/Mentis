@@ -70,6 +70,13 @@ pub const OPEN_PRAGMAS: &str = "PRAGMA query_only=ON; PRAGMA busy_timeout=5000;"
 
 /// The Brain's files this crate reads by name. Lock files are opened for locking only.
 pub const CORPUS_DB: &str = "corpus.db";
+/// The live record file followed by SQLite's two live sidecars, for read-only physical reporting.
+pub const RECORD_FILE_NAMES: [&str; 3] = [CORPUS_DB, "corpus.db-wal", "corpus.db-shm"];
+
+/// Whether a directory entry is one of SQLite's transient live-record sidecars.
+pub fn is_record_sidecar_name(name: &str) -> bool {
+    name.ends_with("-wal") || name.ends_with("-shm")
+}
 pub const OPEN_LOCK: &str = ".mentis.lock";
 pub const RESTORING: &str = ".mentis.restoring";
 
