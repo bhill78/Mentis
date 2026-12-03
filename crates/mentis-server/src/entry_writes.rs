@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use mentis_ops::window::Window;
 use mentis_record::pyjson::{Py, dict};
 use mentis_record::write::{EntryRecord, Txn, WriteError, Writer};
+use mentis_record::{Flow, Param};
 
 use crate::artifacts::{R, Rec, Stop, fwd};
 use crate::contribute::ladder_link_at;
@@ -44,6 +45,12 @@ pub enum Asked {
         attributed_to: Py,
         because: Option<Py>,
     },
+    DeriveFrom {
+        entry: String,
+        attributed_to: Py,
+        from: Option<Py>,
+        because: Option<Py>,
+    },
 }
 
 /// Parse only the independent proposal form for now. Leaving `establish` out can establish
@@ -73,6 +80,18 @@ pub fn asked(path: &str, body: &Py) -> Option<Asked> {
         return Some(Asked::Delete {
             entry: entry.to_owned(),
             attributed_to: body.get("attributed_to").cloned().unwrap_or(Py::None),
+            because: body.get("because").cloned(),
+        });
+    }
+    if let Some(entry) = path
+        .strip_prefix("/api/entries/")
+        .and_then(|rest| rest.strip_suffix("/derive-from"))
+        .filter(|entry| !entry.is_empty() && !entry.contains('/'))
+    {
+        return Some(Asked::DeriveFrom {
+            entry: entry.to_owned(),
+            attributed_to: body.get("attributed_to").cloned().unwrap_or(Py::None),
+            from: body.get("from").cloned(),
             because: body.get("because").cloned(),
         });
     }
@@ -541,6 +560,184 @@ fn delete_job(
     }
 }
 
+const BASIS_REACH: &str = "WITH RECURSIVE reach(id) AS (\
+    VALUES (?1) UNION SELECT e.link_to FROM entry e JOIN reach r ON e.link_from = r.id \
+    WHERE e.link_relation IN ('derived-from','extracted-from')) \
+    SELECT 1 FROM reach WHERE id = ?2 LIMIT 1";
+
+fn closes_basis_cycle(rec: &mut Rec<'_, '_>, source: &str, target: &str) -> R<bool> {
+    let mut closes = false;
+    rec.tx.query(
+        BASIS_REACH,
+        &[Param::Text(target), Param::Text(source)],
+        &mut |_| {
+            closes = true;
+            Ok(Flow::Stop)
+        },
+    )?;
+    Ok(closes)
+}
+
+fn derive_job(
+    tx: &mut Txn<'_>,
+    root: &std::path::Path,
+    entry: &str,
+    attributed_to: &Py,
+    from: Option<&Py>,
+    because: Option<&Py>,
+    now: f64,
+    new_id: &mut dyn FnMut(&str) -> String,
+) -> R<Result<Decision, Decision>> {
+    let rec = &mut Rec::new(tx, root);
+    if crate::versions::entry_row(rec, entry)?.is_none() {
+        return Ok(Err(Decision::Answered(dict([
+            ("error", Py::str("the record holds no such entry")),
+            ("entry", Py::str(entry)),
+        ]))));
+    }
+    let by = match attributed(rec, attributed_to)? {
+        Ok(by) => by,
+        Err(refusal) => return Ok(Err(Decision::Answered(refusal))),
+    };
+    let source_values: Vec<&Py> = match from {
+        Some(source @ Py::Str(_)) => vec![source],
+        Some(Py::List(items)) => items.iter().collect(),
+        _ => Vec::new(),
+    };
+    let inert_sources = source_values
+        .iter()
+        .filter_map(|source| source.as_str())
+        .map(Some)
+        .collect::<Vec<_>>();
+    let mut inert = Vec::with_capacity(inert_sources.len() + 1);
+    inert.push(Some(entry));
+    inert.extend(inert_sources);
+    if let Some(mut refusal) = crate::versions::inert_refusal(rec, &inert)? {
+        refusal.set("act", Py::str("derive-from"));
+        return Ok(Err(Decision::Answered(refusal)));
+    }
+    let because_given = because.cloned().unwrap_or(Py::None);
+    let Some(reason) = because
+        .and_then(Py::as_str)
+        .map(|s| s.trim_matches(is_py_space))
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(Err(Decision::Answered(dict([
+            (
+                "error",
+                Py::str(
+                    "derive-from changes what this brain durably knows, so it records why. A change to what this brain durably knows, with no recorded reason, is a change nobody can weigh or overturn later. Say it in `because`.",
+                ),
+            ),
+            ("field", Py::str("because")),
+            ("given", because_given),
+            ("act", Py::str("derive-from")),
+        ]))));
+    };
+    if source_values.is_empty() || source_values.iter().any(|source| source.as_str().is_none()) {
+        return Ok(Err(Decision::Answered(dict([
+            (
+                "error",
+                Py::str(
+                    "a derivation names what it was derived from: an entry id, or a list of them, in `from`",
+                ),
+            ),
+            ("entry", Py::str(entry)),
+            ("needs", Py::str("from")),
+        ]))));
+    }
+    let mut sources = Vec::<String>::new();
+    for source in source_values.into_iter().filter_map(Py::as_str) {
+        if !sources.iter().any(|seen| seen == source) {
+            sources.push(source.to_owned());
+        }
+    }
+    for source in &sources {
+        if crate::versions::entry_row(rec, source)?.is_none() {
+            return Ok(Err(Decision::Answered(dict([
+                (
+                    "error",
+                    Py::str("the record holds no such entry, so nothing can be derived from it"),
+                ),
+                ("entry", Py::str(entry)),
+                ("from", Py::str(source)),
+            ]))));
+        }
+    }
+    if sources.iter().any(|source| source == entry) {
+        return Ok(Err(Decision::Answered(dict([
+            ("error", Py::str("nothing is derived from itself")),
+            ("entry", Py::str(entry)),
+            ("from", Py::str(entry)),
+        ]))));
+    }
+    for source in &sources {
+        if closes_basis_cycle(rec, entry, source)? {
+            return Ok(Err(Decision::Answered(dict([
+                (
+                    "error",
+                    Py::str("this basis would close a derived-from/extracted-from cycle"),
+                ),
+                ("entry", Py::str(entry)),
+            ]))));
+        }
+    }
+    let written_by = Some(UNATTRIBUTED.to_owned());
+    let mut links = Vec::new();
+    let mut about = vec![Py::str(entry)];
+    for source in &sources {
+        let link = ladder_link_at(
+            rec,
+            now,
+            new_id,
+            entry,
+            source,
+            "derived-from",
+            dict([("reason", Py::str(reason))]),
+            &by,
+            &written_by,
+        )?;
+        links.push((source.clone(), Py::Str(link)));
+        about.push(Py::str(source));
+    }
+    let mut world = crate::agent_post::World {
+        root,
+        now,
+        new_id,
+        offers: None,
+    };
+    let act = crate::versions::append_act(
+        rec,
+        &mut world,
+        &by,
+        "material-derived",
+        None,
+        None,
+        Some(reason),
+        None,
+        about,
+        Some(dict([
+            ("derived", Py::str(entry)),
+            ("from", Py::List(sources.iter().map(Py::str).collect())),
+            ("links", Py::Dict(links.clone())),
+        ])),
+    )?;
+    rec.forget();
+    Ok(Ok(Decision::Answered(dict([
+        ("entry", Py::str(entry)),
+        ("from", Py::List(sources.iter().map(Py::str).collect())),
+        ("links", Py::Dict(links)),
+        ("act", Py::Str(act)),
+        ("standing", crate::versions::standing_py(rec, entry)?),
+        (
+            "changes",
+            Py::str(
+                "nothing about standing. What stood before stands now; what was a candidate is still a candidate, and now says what it was concluded from.",
+            ),
+        ),
+    ]))))
+}
+
 fn edit_job(
     tx: &mut Txn<'_>,
     root: &std::path::Path,
@@ -634,6 +831,21 @@ pub fn run(
                 &root,
                 entry,
                 attributed_to,
+                because.as_ref(),
+                now,
+                &mut *new_id,
+            ),
+            Asked::DeriveFrom {
+                entry,
+                attributed_to,
+                from,
+                because,
+            } => derive_job(
+                tx,
+                &root,
+                entry,
+                attributed_to,
+                from.as_ref(),
                 because.as_ref(),
                 now,
                 &mut *new_id,

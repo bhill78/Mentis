@@ -104,6 +104,18 @@ fn steps(ids: &Value) -> Vec<Value> {
     let first = "ent-7e9000000000";
     steps.extend([
         json!({
+            "path":format!("/api/entries/{first}/derive-from"),
+            "body":{"attributed_to":owner,"from":[note,home,note],"because":"  both observations support it  "},
+            "at":T0+18.0,
+            "ids":["ent-7e9derive00001","ent-7e9derive00002","opr-7e9derive00003"]
+        }),
+        json!({
+            "path":format!("/api/entries/{note}/derive-from"),
+            "body":{"attributed_to":owner,"from":first,"because":"would cycle"},
+            "at":T0+18.5,
+            "ids":[]
+        }),
+        json!({
             "path":format!("/api/entries/{turn}/edit"),
             "body":{"attributed_to":owner,"text":"Revised words.","because":"clarified"},
             "at":T0+19.0,
@@ -126,7 +138,7 @@ fn steps(ids: &Value) -> Vec<Value> {
 }
 
 #[test]
-fn candidate_creation_turn_edit_and_deletion_are_byte_and_row_equal_to_python() {
+fn candidate_creation_derivation_turn_edit_and_deletion_are_byte_and_row_equal_to_python() {
     let dir =
         Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("entry-writes-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

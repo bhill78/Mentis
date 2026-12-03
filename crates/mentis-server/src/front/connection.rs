@@ -783,6 +783,8 @@ async fn request(
                 | "entry-write-compat"
                 | "entry-delete"
                 | "entry-delete-compat"
+                | "entry-derive-from"
+                | "entry-derive-from-compat"
                 | "fluid-post-command"
                 | "fluid-post-command-compat"
                 | "fluid-reaction-withdraw"
