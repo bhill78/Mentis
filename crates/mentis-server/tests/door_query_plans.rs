@@ -77,6 +77,10 @@ const ALLOWED: &[(&str, &str)] = &[
         "SELECT link_relation, COUNT(*) FROM entry WHERE family = 'entry' AND link_relation IS NOT NULL",
         "kinds, links per Relation",
     ),
+    (
+        mentis_ops::space::ALL_LINKS,
+        "space, whole-Brain edges (3D Brain reads every standing link by definition)",
+    ),
 ];
 
 fn brain() -> PathBuf {
@@ -1076,6 +1080,19 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_ops::governance::statements() {
         statements.entry(sql.to_owned()).or_default();
     }
+    // The activity/Needs You reads added for the Python-free owner surface: exact requested
+    // references through `ref_index`, and a run's acts through execution/caused-by indexes.
+    for sql in mentis_server::INSPECT_STATEMENTS
+        .iter()
+        .chain(&[
+            mentis_ops::working::ACT_BY_ID,
+            mentis_ops::working::ACTS_BY_EXECUTION,
+            mentis_ops::working::ENDS_CAUSED_BY,
+            mentis_ops::working_views::RUN_ACTS_SINCE,
+        ])
+    {
+        statements.entry((*sql).to_owned()).or_default();
+    }
     // Whether the run a draft is checked for has asked a decision (`render_report::STATEMENTS`).
     for sql in mentis_ops::render_report::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
@@ -1296,6 +1313,14 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     }
     // Model evidence report's indexed operational reads.
     for sql in mentis_ops::evidence::STATEMENTS {
+        statements.entry((*sql).to_owned()).or_default();
+    }
+    // 3D Brain reads (`/api/space` and `/api/space/said`).
+    for sql in mentis_ops::space::STATEMENTS {
+        statements.entry((*sql).to_owned()).or_default();
+    }
+    // Manage Brain overview (`/api/brain/overview`).
+    for sql in mentis_ops::brain_overview::STATEMENTS {
         statements.entry((*sql).to_owned()).or_default();
     }
     // CurrentWork's kept substrate refreshes one Conversation's expectation tail by its scoped

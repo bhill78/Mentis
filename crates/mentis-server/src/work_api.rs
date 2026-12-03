@@ -10,7 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use mentis_ops::current_work::Model;
 use mentis_ops::current_work::items::Below;
@@ -775,6 +775,240 @@ pub(crate) fn detail_binding(
     let groups = enrich(rec, &selected, &mut HashMap::new(), &mut resolver)?;
     out.set("result_groups", groups);
     Ok(out)
+}
+
+fn about_first(about: &Py) -> Option<&str> {
+    about
+        .as_list()
+        .and_then(|items| items.first())
+        .and_then(Py::as_str)
+        .filter(|s| !s.is_empty())
+}
+
+/// `_delegated_children(cv, expectation)`: expectations handed down from `expectation` by a
+/// recorded `work-delegated` act (`idx_operational_caused_by`).
+fn delegated_children(rec: &mut Rec<'_, '_>, expectation: &str) -> R<HashSet<String>> {
+    let mut out = HashSet::new();
+    for act in rec.children(expectation)? {
+        if act.act == "work-delegated"
+            && let Some(first) = about_first(&act.about)
+        {
+            out.insert(first.to_owned());
+        }
+    }
+    Ok(out)
+}
+
+/// `work.is_trunk(cv, act)`: whether `act` heads its own piece of work.
+fn is_trunk(rec: &mut Rec<'_, '_>, act: &crate::artifacts::Act) -> R<bool> {
+    if act.act != "expectation-recorded" {
+        return Ok(false);
+    }
+    if act
+        .detail
+        .get("expects")
+        .and_then(Py::as_str)
+        .is_some_and(|e| ASKED_UNDER_WORK.contains(&e))
+    {
+        return Ok(false);
+    }
+    if let Some(parent) = act.caused_by.as_deref().filter(|p| !p.is_empty())
+        && delegated_children(rec, parent)?.contains(&act.id)
+    {
+        return Ok(!delegated_children(rec, &act.id)?.is_empty());
+    }
+    Ok(true)
+}
+
+/// `cv._carriers` for one expectation act: newest `expectation-assigned` with non-empty `about`
+/// under stable sort by `at`, else the expectation's own `about[0]`, else `None`.
+fn carrier_of(rec: &mut Rec<'_, '_>, act: &crate::artifacts::Act) -> R<Option<String>> {
+    let mut assigned: Vec<crate::artifacts::Act> = rec
+        .children(&act.id)?
+        .into_iter()
+        .filter(|a| a.act == "expectation-assigned" && about_first(&a.about).is_some())
+        .collect();
+    assigned.sort_by(|a, b| a.at.total_cmp(&b.at));
+    if let Some(last) = assigned.last() {
+        return Ok(about_first(&last.about).map(str::to_owned));
+    }
+    Ok(about_first(&act.about).map(str::to_owned))
+}
+
+/// `mentis.fluid.home._place` over [`scoped_group`] with `since = -inf, completed_since = -inf`.
+fn fluid_place(id: &str, item: &Py) -> R<&'static str> {
+    match scoped_group(id, item, f64::NEG_INFINITY, Some(f64::NEG_INFINITY), |_| false)? {
+        Ok(group) => Ok(match group.as_str() {
+            "needs_you" => "needs-you",
+            "in_flight" => "in-flight",
+            "completed" => "completed",
+            "returned" => "ended",
+            _ => "unknown",
+        }),
+        Err("not_started" | "discovered_unassigned") => Ok("not-started"),
+        Err(_) => Ok("ended"),
+    }
+}
+
+/// `GET /fluid/api/work?ids=` (`mentis.fluid.home.work`): each requested expectation projected
+/// through [`crate::work_items::Ctx::project`] and placed through [`scoped_group`], reusing
+/// `homes_of`, `numbers_of`, `names_of`, `descendants`, and live run observations.
+pub(crate) fn fluid_work_by_ids(
+    scope: &mut dyn mentis_record::ReadScope,
+    runs: &crate::mars::runs::Runs,
+    brain_root: &Path,
+    ids: &[String],
+    now: f64,
+) -> R<Py> {
+    let viewer = mentis_ops::window::classify::owner_of(scope)
+        .map_err(|_| crate::artifacts::Stop::Forward("owner read failed"))?;
+    let observed = crate::work_items::kept_front_observed(runs);
+    if observed.faulty {
+        return fwd("a run observation this can't read");
+    }
+
+    // Read requested acts and their carriers once at this scope position.
+    let mut acts: HashMap<String, crate::artifacts::Act> = HashMap::new();
+    let mut carriers: HashMap<String, Option<String>> = HashMap::new();
+    {
+        let mut rec = Rec::reading(scope, brain_root);
+        for id in ids {
+            if !acts.contains_key(id)
+                && let Some(act) = rec.act(Some(id))?
+            {
+                if act.act == "expectation-recorded" {
+                    let carrier = carrier_of(&mut rec, &act)?;
+                    carriers.insert(id.clone(), carrier);
+                }
+                acts.insert(id.clone(), act);
+            }
+        }
+    }
+
+    let exps: Vec<&crate::artifacts::Act> = ids
+        .iter()
+        .filter_map(|id| acts.get(id))
+        .filter(|a| a.act == "expectation-recorded")
+        .collect();
+    let turns: Vec<&str> = exps
+        .iter()
+        .filter_map(|a| a.turn.as_deref().filter(|t| !t.is_empty()))
+        .collect();
+    let homes = mentis_ops::window::reads::homes_of(scope, &turns)
+        .map_err(|_| crate::artifacts::Stop::Forward("homes_of failed"))?;
+    let numbers = mentis_ops::window::reads::numbers_of(scope, &homes)
+        .map_err(|_| crate::artifacts::Stop::Forward("numbers_of failed"))?;
+    let mut where_map: HashMap<&str, Option<String>> = HashMap::new();
+    let mut name_ids: Vec<&str> = Vec::new();
+    for a in &exps {
+        let conv = a
+            .turn
+            .as_deref()
+            .and_then(|t| homes.get(t).cloned())
+            .or_else(|| a.conversation.clone().filter(|c| !c.is_empty()));
+        where_map.insert(a.id.as_str(), conv);
+    }
+    for conv in where_map.values().flatten() {
+        name_ids.push(conv.as_str());
+    }
+    for carrier in carriers.values().flatten() {
+        name_ids.push(carrier.as_str());
+    }
+    for a in &exps {
+        if let Some(actor) = a.actor.as_deref().filter(|s| !s.is_empty()) {
+            name_ids.push(actor);
+        }
+    }
+    let names = mentis_ops::window::reads::names_of(scope, &name_ids)
+        .map_err(|_| crate::artifacts::Stop::Forward("names_of failed"))?;
+
+    // The shared projector's result index reads the same relationship view Python builds from
+    // `idx_operational_act`: one indexed pass for the whole requested batch, never once per id.
+    let relations = mentis_ops::current_work::relations::Relations::build(scope)
+        .map_err(|_| crate::artifacts::Stop::Forward("work relations failed"))?;
+    let mut rec = Rec::reading(scope, brain_root);
+    let mut ctx = crate::work_items::Ctx::fluid(viewer.clone());
+    ctx.relations = Some(Arc::new(relations));
+    let mut motion = crate::work_items::project::Motion::default();
+    let mut out: Vec<Py> = Vec::with_capacity(ids.len());
+
+    for id in ids {
+        let Some(act) = acts.get(id) else {
+            out.push(pyjson::dict([
+                ("id", Py::str(id)),
+                ("error", Py::str("the record holds no such act")),
+            ]));
+            continue;
+        };
+        if act.act != "expectation-recorded" {
+            out.push(pyjson::dict([
+                ("id", Py::str(id)),
+                ("error", Py::str("not a request")),
+            ]));
+            continue;
+        }
+        let projected =
+            ctx.project(&mut rec, &mut motion, act, viewer.as_deref(), &observed, 0, now)?;
+        let item = &projected.py;
+        let state = fluid_place(id, item)?;
+        let trunk = is_trunk(&mut rec, act)?;
+        let below = crate::resumption::status::descendants(&mut rec, id)?;
+        let mut run_acts: Vec<&crate::artifacts::Act> = below
+            .iter()
+            .filter(|d| d.act == STARTED)
+            .collect();
+        run_acts.sort_by_key(|d| d.seq);
+        let run_ids: Vec<Py> = run_acts.iter().map(|r| Py::str(&r.id)).collect();
+        let last_at = below
+            .iter()
+            .fold((act.seq, act.at), |best, d| {
+                if d.seq > best.0 { (d.seq, d.at) } else { best }
+            })
+            .1;
+        let carrier = carriers.get(id).and_then(|c| c.as_deref());
+        let conv = where_map.get(id.as_str()).and_then(|c| c.as_deref());
+        let turn = act.turn.as_deref().filter(|t| !t.is_empty());
+        let actor = act.actor.as_deref();
+        let requested_by_name = actor.map_or(Py::None, |a| {
+            Py::str(names.get(a).map_or(a, String::as_str))
+        });
+        let carrier_name = carrier.and_then(|c| names.get(c).map(String::as_str));
+        let conv_name = conv.and_then(|c| names.get(c).map(String::as_str));
+        let post_number = turn.and_then(|t| numbers.get(t).copied());
+        let get_or_none = |key: &str| item.get(key).cloned().unwrap_or(Py::None);
+
+        out.push(pyjson::dict([
+            ("id", Py::str(id)),
+            ("what", get_or_none("title")),
+            ("state", Py::str(state)),
+            ("status_words", get_or_none("status_words")),
+            ("stage", get_or_none("stage")),
+            ("stage_words", get_or_none("stage_words")),
+            ("why_unknown", get_or_none("why_unknown")),
+            ("trunk", Py::Bool(trunk)),
+            (
+                "expects",
+                act.detail.get("expects").cloned().unwrap_or(Py::None),
+            ),
+            ("requested_by", Py::opt_str(actor)),
+            ("requested_by_name", requested_by_name),
+            ("carrier", Py::opt_str(carrier)),
+            ("carrier_name", Py::opt_str(carrier_name)),
+            ("conversation", Py::opt_str(conv)),
+            ("conversation_name", Py::opt_str(conv_name)),
+            ("post", Py::opt_str(turn)),
+            ("post_number", post_number.map_or(Py::None, Py::int)),
+            ("runs", Py::List(run_ids)),
+            ("updated_at", Py::Float(last_at)),
+        ]));
+    }
+
+    Ok(pyjson::dict([
+        ("work", Py::List(out)),
+        ("limit", Py::int(64)),
+        ("viewer", Py::opt_str(viewer.as_deref())),
+        ("runtime_why_not", observed.why_not),
+    ]))
 }
 
 #[cfg(test)]

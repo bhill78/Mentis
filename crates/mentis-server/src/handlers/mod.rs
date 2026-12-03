@@ -11,11 +11,13 @@ use mentis_record::RecordReader;
 use crate::front::snapshot::Snapshots;
 
 pub mod brain;
+mod brain_overview;
 mod capacity;
 mod erasure;
 mod server;
 mod compose;
 pub mod export;
+mod context;
 pub mod evidence;
 mod governance;
 mod lists;
@@ -30,6 +32,7 @@ mod query;
 mod r41;
 mod record;
 mod source;
+mod space;
 mod static_files;
 mod topics;
 mod views;
@@ -157,8 +160,13 @@ pub const ROUTES: &[Route] = &[
     views::TURNS,
     views::THREAD_VIEW,
     views::DECISIONS,
+    views::NEEDS_YOU_DECISIONS,
+    views::NEEDS_YOU_ABOUT,
     working::ROUTE,
     working::ACTIVITY,
+    working::RUN_FEED,
+    working::FLUID_RUNS,
+    working::HOME_ACTIVITY,
     capacity::ROUTE,
     server::ROUTE,
     presentation::PRESENTATION,
@@ -168,6 +176,7 @@ pub const ROUTES: &[Route] = &[
     owed::ROUTE,
     work::ROUTE,
     work::DETAIL,
+    work::FLUID_WORK,
     source::PLAN,
     source::SWEEP,
     source::REVISE_SWEEP,
@@ -259,6 +268,10 @@ pub const ROUTES: &[Route] = &[
     record::ENTRY_ACTIVITIES,
     record::ENTRY,
     brain::ROUTE,
+    brain_overview::ROUTE,
+    context::ROUTE,
+    space::SPACE,
+    space::SAID,
 ];
 
 /// Routes whose work ends if the client leaves. A short read just finishes, and goes unread.

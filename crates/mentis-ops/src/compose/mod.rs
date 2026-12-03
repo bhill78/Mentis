@@ -15,6 +15,7 @@
 //! The knowledge channel (material chosen by the question, `_knowledge_channel`) is composed by
 //! [`crate::recall`]'s ranking; see [`knowledge`].
 
+mod brain_orientation;
 mod carried;
 mod condense;
 mod knowledge;
@@ -40,6 +41,7 @@ use reader::{Reader, not_owned, stripped_or_empty, text_of};
 pub const STATEMENTS: &[&[&str]] = &[
     reader::STATEMENTS,
     orientation::STATEMENTS,
+    brain_orientation::STATEMENTS,
     carried::STATEMENTS,
     FRAME_STATEMENTS,
 ];
@@ -461,10 +463,207 @@ pub(crate) fn compose_for_recall(
     composed(scope, args, frame, files)
 }
 
+/// Arguments for `GET /api/context` (`web/__init__.py`, `path == "/api/context"`).
+#[derive(Clone)]
+pub struct ContextPreviewArgs {
+    pub conversation: Option<String>,
+    pub participant: Option<String>,
+    pub persona: Option<String>,
+    pub topic: Option<String>,
+    pub behavioural: Vec<String>,
+    pub material: Vec<String>,
+    pub request: String,
+    pub work: Option<String>,
+    pub recent: Option<i64>,
+    pub corpus_id: String,
+    pub brain_root: std::path::PathBuf,
+    pub overlay: crate::overlay::Overlay,
+}
+
+/// What `GET /api/context` answered, including Python's own error shapes so no-Python servers
+/// match Python on invalid ids or topics without forwarding.
+#[derive(Debug)]
+pub enum ContextPreviewRow {
+    Answered(Py),
+    ValueError(String),
+    IndexError,
+}
+
+impl serde::Serialize for ContextPreviewRow {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        match self {
+            ContextPreviewRow::Answered(py) => to.serialize_str(&py.dumps()),
+            ContextPreviewRow::ValueError(why) => to.serialize_str(why),
+            ContextPreviewRow::IndexError => to.serialize_str("IndexError"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ContextPreview;
+
+impl crate::ReadOp for ContextPreview {
+    type Args = ContextPreviewArgs;
+    type Row = ContextPreviewRow;
+    const NAME: &'static str = "context-preview";
+    const BUDGET: crate::Budget = crate::Budget { statements: 256 };
+
+    fn read(
+        &self,
+        scope: &mut dyn ReadScope,
+        req: &crate::ReadRequest<ContextPreviewArgs>,
+    ) -> Result<crate::ReadAnswer<ContextPreviewRow>, OpError> {
+        let a = &req.args;
+        let row = compose_preview(scope, a)?;
+        Ok(crate::ReadAnswer {
+            rows: vec![row],
+            as_of: scope.position(),
+            more: None,
+            not_searched: Vec::new(),
+        })
+    }
+}
+
+fn compose_preview(
+    scope: &mut dyn ReadScope,
+    a: &ContextPreviewArgs,
+) -> Result<ContextPreviewRow, OpError> {
+    // Check missing Persona up front so Python's `IndexError` is reproduced directly.
+    if let Some(persona) = a.persona.as_deref() {
+        let mut probe = Reader::new(scope);
+        if probe.entry(persona)?.is_none() {
+            return Ok(ContextPreviewRow::IndexError);
+        }
+    }
+    let inner_args = Args {
+        conversation: a.conversation.as_deref().unwrap_or(""),
+        participant: a.participant.as_deref().unwrap_or(""),
+        persona: a.persona.as_deref(),
+        behavioural: &a.behavioural,
+        question: a.work.as_deref(),
+        activity: None,
+        carrying: None,
+        request: &a.request,
+    };
+    let mode = if a.conversation.is_some() {
+        ComposeMode::PreviewConversation {
+            participant: a.participant.as_deref(),
+            recent: a.recent.unwrap_or(ORIENTED_POSTS as i64),
+            topic: a.topic.as_deref(),
+        }
+    } else {
+        ComposeMode::PreviewBrain {
+            corpus_id: &a.corpus_id,
+            participant: a.participant.as_deref(),
+            recent: a.recent.unwrap_or(3),
+            overlay: &a.overlay,
+        }
+    };
+    let comp = match composed_inner(scope, &inner_args, &a.material, mode, Some(&a.brain_root)) {
+        Ok(comp) => comp,
+        Err(OpError::NotFound { .. }) => return Ok(ContextPreviewRow::IndexError),
+        Err(OpError::BadRequest { why }) => return Ok(ContextPreviewRow::ValueError(why)),
+        Err(other) => return Err(other),
+    };
+    if let Some(why) = comp.knowledge_unread {
+        return Err(OpError::NotOwned { why });
+    }
+    let payload_chars = comp.payload()?.chars().count();
+    let components: Vec<Py> = comp
+        .components
+        .iter()
+        .map(|c| {
+            let mut fields = vec![
+                ("source_kind".to_owned(), Py::str(&c.source_kind)),
+                ("source_id".to_owned(), Py::opt_str(c.source_id.as_deref())),
+                ("scope".to_owned(), Py::str(&c.scope)),
+                ("text".to_owned(), Py::str(&c.text)),
+                ("why".to_owned(), Py::str(&c.why)),
+                ("about".to_owned(), Py::str(&c.about)),
+            ];
+            if !c.title.is_empty() {
+                fields.push(("title".to_owned(), Py::str(&c.title)));
+            }
+            if !c.also.is_empty() {
+                fields.push((
+                    "also".to_owned(),
+                    Py::List(c.also.iter().map(Py::str).collect()),
+                ));
+            }
+            fields.push(("tier".to_owned(), Py::opt_str(c.tier)));
+            if let Some(trailer) = c.trailer.as_ref().filter(|t| t.truthy()) {
+                fields.push(("trailer".to_owned(), trailer.clone()));
+            }
+            Py::Dict(fields)
+        })
+        .collect();
+    let conflicts: Vec<Py> = comp
+        .conflicts
+        .iter()
+        .map(|k| {
+            let names: Vec<Py> = k
+                .components
+                .iter()
+                .map(|&idx| {
+                    let c = &comp.components[idx];
+                    let label = c
+                        .source_id
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&c.source_kind);
+                    Py::str(label)
+                })
+                .collect();
+            dict([("about", Py::str(&k.about)), ("components", Py::List(names))])
+        })
+        .collect();
+    let mut out = vec![(
+        "scope".to_owned(),
+        Py::str(if a.conversation.is_some() {
+            "conversation"
+        } else {
+            "brain"
+        }),
+    )];
+    if let Some(work) = a.work.as_deref().filter(|w| !w.is_empty()) {
+        out.push(("work".to_owned(), Py::str(work)));
+    }
+    out.push(("components".to_owned(), Py::List(components)));
+    out.push(("conflicts".to_owned(), Py::List(conflicts)));
+    out.push(("withheld".to_owned(), Py::List(comp.withheld)));
+    out.push(("payload_chars".to_owned(), Py::int(payload_chars)));
+    Ok(ContextPreviewRow::Answered(Py::Dict(out)))
+}
+
+enum ComposeMode<'a> {
+    Frame(Frame),
+    PreviewConversation {
+        participant: Option<&'a str>,
+        recent: i64,
+        topic: Option<&'a str>,
+    },
+    PreviewBrain {
+        corpus_id: &'a str,
+        participant: Option<&'a str>,
+        recent: i64,
+        overlay: &'a crate::overlay::Overlay,
+    },
+}
+
 fn composed(
     scope: &mut dyn ReadScope,
     args: &Args<'_>,
     frame: Frame,
+    files: Option<&Path>,
+) -> Result<Composition, OpError> {
+    composed_inner(scope, args, &[], ComposeMode::Frame(frame), files)
+}
+
+fn composed_inner(
+    scope: &mut dyn ReadScope,
+    args: &Args<'_>,
+    material: &[String],
+    mode: ComposeMode<'_>,
     files: Option<&Path>,
 ) -> Result<Composition, OpError> {
     let mut reader = Reader::new(scope);
@@ -605,9 +804,10 @@ fn composed(
 
     // What is placed here and directs work.
     let here_scope = format!("conversation:{conversation}");
-    let placed_here = match frame {
-        Frame::Brain => Vec::new(),
-        Frame::Oriented | Frame::Counted => r.placed_procedural(conversation)?,
+    let placed_here = match mode {
+        ComposeMode::Frame(Frame::Brain) | ComposeMode::PreviewBrain { .. } => Vec::new(),
+        ComposeMode::Frame(Frame::Oriented | Frame::Counted)
+        | ComposeMode::PreviewConversation { .. } => r.placed_procedural(conversation)?,
     };
     for ins in placed_here {
         let kind = ins.kind_of().to_owned();
@@ -689,9 +889,20 @@ fn composed(
         components.extend(step);
     }
 
+    // Text supplied for this invocation alone (`material`).
+    for m in material {
+        components.push(Component::new(
+            "invocation",
+            None,
+            "invocation",
+            m.clone(),
+            "supplied for this invocation only".to_owned(),
+        ));
+    }
+
     // Topic reaches composition only through orientation.
-    let left_out = match frame {
-        Frame::Oriented => {
+    let left_out = match mode {
+        ComposeMode::Frame(Frame::Oriented) => {
             let oriented =
                 orientation::orientation(r, conversation, args.participant, args.carrying)?;
             components.push(Component::new(
@@ -703,8 +914,77 @@ fn composed(
             ));
             oriented.withheld
         }
-        Frame::Counted => posts_left_out(r, conversation)?,
-        Frame::Brain => 0,
+        ComposeMode::PreviewConversation {
+            participant,
+            recent,
+            topic,
+        } => {
+            let oriented = orientation::orientation_with(
+                r,
+                conversation,
+                participant,
+                args.carrying,
+                recent,
+                topic,
+            )?;
+            components.push(Component::new(
+                "orientation",
+                Some(conversation),
+                &here_scope,
+                oriented.rendered,
+                "compact orientation, computed now".to_owned(),
+            ));
+            oriented.withheld
+        }
+        ComposeMode::Frame(Frame::Counted) => posts_left_out(r, conversation)?,
+        ComposeMode::Frame(Frame::Brain) => {
+            let named = named_conversations(r)?;
+            withheld.push(withheld_row(
+                Some("conversation"),
+                None,
+                vec![(
+                    "why",
+                    Py::str(format!(
+                        "{named} conversations are named but their contents are not included; ask \
+                         each one"
+                    )),
+                )],
+            ));
+            0
+        }
+        ComposeMode::PreviewBrain {
+            corpus_id,
+            participant,
+            recent,
+            overlay,
+        } => {
+            let (rendered, named) = brain_orientation::render_brain_orientation(
+                r.scope,
+                corpus_id,
+                participant,
+                recent,
+                overlay,
+            )?;
+            components.push(Component::new(
+                "brain-orientation",
+                None,
+                "brain",
+                rendered,
+                "compact brain orientation, computed now; names and counts only".to_owned(),
+            ));
+            withheld.push(withheld_row(
+                Some("conversation"),
+                None,
+                vec![(
+                    "why",
+                    Py::str(format!(
+                        "{named} conversations are named but their contents are not included; ask \
+                         each one"
+                    )),
+                )],
+            ));
+            0
+        }
     };
     if left_out > 0 {
         withheld.push(withheld_row(
@@ -714,20 +994,6 @@ fn composed(
                 "why",
                 Py::str(format!(
                     "{left_out} earlier contributions not included in compact orientation"
-                )),
-            )],
-        ));
-    }
-    if frame == Frame::Brain {
-        let named = named_conversations(r)?;
-        withheld.push(withheld_row(
-            Some("conversation"),
-            None,
-            vec![(
-                "why",
-                Py::str(format!(
-                    "{named} conversations are named but their contents are not included; ask \
-                     each one"
                 )),
             )],
         ));

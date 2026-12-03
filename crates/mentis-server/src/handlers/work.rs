@@ -112,6 +112,13 @@ pub const DETAIL: Route = Route {
     answer: answer_detail,
 };
 
+/// `GET /fluid/api/work?ids=`: each requested expectation as it now reads.
+pub const FLUID_WORK: Route = Route {
+    name: "fluid-work",
+    door: Door::FluidGet,
+    answer: fluid_work,
+};
+
 fn answer_detail(context: &Context, ask: &Ask) -> Reply {
     let Some(raw) = ask.path.strip_prefix("/api/work/") else {
         return Reply::NotOwned;
@@ -187,6 +194,45 @@ pub fn detail_json(
     crate::work_api::detail_binding(&mut rec, &item, brain.as_deref(), &found)
         .ok()
         .map(|out| out.dumps())
+}
+
+fn fluid_work(context: &Context, ask: &Ask) -> Reply {
+    if ask.path != "/fluid/api/work" {
+        return Reply::NotOwned;
+    }
+    let Some(q) = Query::parse(&ask.query) else {
+        return Reply::NotOwned;
+    };
+    let ids = match super::window::ids_named(q.first("ids"), "ids") {
+        Ok(v) => v,
+        Err(reply) => return reply,
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64());
+    let mut scope = match context.record.read_scope(ReadClass::Foreground) {
+        Ok(scope) => scope,
+        Err(mentis_record::RecordError::ScopeExpired) => return Reply::Busy,
+        Err(_) => return Reply::Unavailable,
+    };
+    match crate::work_api::fluid_work_by_ids(
+        scope.as_mut(),
+        context.snapshots.runs(),
+        &context.brain,
+        &ids,
+        now,
+    ) {
+        Ok(body) => Reply::Answer {
+            status: 200,
+            content_type: "application/json",
+            body: body.dumps().into_bytes(),
+        },
+        Err(crate::artifacts::Stop::Forward(why)) => {
+            eprintln!("fluid-work native projection declined: {why}");
+            Reply::NotOwned
+        }
+        Err(crate::artifacts::Stop::Write(_)) => Reply::Unavailable,
+    }
 }
 
 #[cfg(test)]
