@@ -32,11 +32,42 @@ pub const NEEDS_YOU_ITEMS: Route = Route {
     door: Door::FluidGet,
     answer: needs_you_items,
 };
+pub const NEEDS_YOU_BRAIN: Route = Route {
+    name: "needs-you-brain",
+    door: Door::FluidGet,
+    answer: needs_you_brain,
+};
 pub const NEEDS_YOU: Route = Route {
     name: "needs-you",
     door: Door::FluidGet,
     answer: needs_you,
 };
+
+/// Which Brain this page is bound to, from the exact key native writes compare with
+/// `X-Mentis-Brain`. Python's `brain_of` returns the two components separately.
+fn needs_you_brain(context: &Context, ask: &Ask) -> Reply {
+    if ask.path != "/fluid/api/needs-you/brain" {
+        return Reply::NotOwned;
+    }
+    let brain = match &context.brain_key {
+        Ok(Some(key)) => {
+            let Some((corpus, instance)) = key.rsplit_once('@') else {
+                return Reply::Unavailable;
+            };
+            dict([
+                ("corpus_id", Py::str(corpus)),
+                ("instance", Py::str(instance)),
+            ])
+        }
+        Ok(None) => dict([("corpus_id", Py::None), ("instance", Py::None)]),
+        Err(_) => return Reply::Unavailable,
+    };
+    Reply::Answer {
+        status: 200,
+        content_type: "application/json",
+        body: dict([("brain", brain)]).dumps().into_bytes(),
+    }
+}
 pub const POST_ANCHORS: Route = Route {
     name: "post-anchors",
     door: Door::FluidGet,

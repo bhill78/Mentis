@@ -171,6 +171,7 @@ pub const HANDLERS: &[&str] = &[
     "api-conversations",
     "api-participants",
     "home-needs-you",
+    "needs-you-brain",
     "needs-you-items",
     "needs-you",
     "post-anchors",

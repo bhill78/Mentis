@@ -51,6 +51,7 @@
     {"id": "participant-rename-compat", "method": "POST", "path": "/api/participants/{}/rename", "owner": "rust"},
     {"id": "participant-runtime-default-compat", "method": "POST", "path": "/api/participants/{}/runtime-default", "owner": "rust"},
     {"id": "home-needs-you", "method": "GET", "path": "/fluid/api/home/needs-you", "owner": "rust"},
+    {"id": "needs-you-brain", "method": "GET", "path": "/fluid/api/needs-you/brain", "owner": "rust"},
     {"id": "needs-you-items", "method": "GET", "path": "/fluid/api/needs-you/items", "owner": "rust"},
     {"id": "needs-you", "method": "GET", "path": "/fluid/api/needs-you", "owner": "rust"},
     {"id": "post-anchors", "method": "GET", "path": "/fluid/api/posts/{}/anchors", "owner": "rust"},
