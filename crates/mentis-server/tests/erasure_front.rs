@@ -1,0 +1,261 @@
+//! The owner's permanent deletion of a Conversation on a Brain made without Python, over HTTP
+//! (nperase): the Brain `mentis brain create` makes, served by the Python-free route table with the
+//! owner signed in by a bearer session, as Quiet's Danger Zone does it -- whether deletion is
+//! offered, the impact read from Trash, the deletion presenting its token, the physical cleanup
+//! after the answer, the tombstone, Finish cleanup -- then what the guarantees say: nothing can be
+//! added to it, it can't be restored, its words are found nowhere and are in no database file. No
+//! Python runs here at all: the upstream is a closed port, so anything forwarded would fail.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use mentis_server::front::{self, Config};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+const TOKEN: &str = "erasure-front-owner-token";
+const SECRET: &str = "ERASEMEq8zz secret words";
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
+}
+
+async fn send(
+    address: std::net::SocketAddr,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> (u16, Value) {
+    let body = body.map(Value::to_string).unwrap_or_default();
+    let framing = if method == "GET" {
+        String::new()
+    } else {
+        format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            body.len()
+        )
+    };
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    stream
+        .write_all(
+            format!(
+                "{method} {path} HTTP/1.1\r\nHost: {address}\r\nX-Mentis-Client: 1\r\n\
+                 Authorization: Bearer {TOKEN}\r\n{framing}Connection: close\r\n\r\n{body}"
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.unwrap();
+    let split = response
+        .windows(4)
+        .position(|bytes| bytes == b"\r\n\r\n")
+        .unwrap();
+    let status = std::str::from_utf8(&response[..split])
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&response[split + 4..]).unwrap_or(Value::Null),
+    )
+}
+
+fn holds(root: &Path, words: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for name in ["corpus.db", "corpus.db-wal"] {
+        if let Ok(bytes) = std::fs::read(root.join(name))
+            && bytes.windows(words.len()).any(|w| w == words.as_bytes())
+        {
+            out.push(name.to_owned());
+        }
+    }
+    out
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_brain_made_without_python_permanently_deletes_a_conversation() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("erasure-front-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let root = dir.join("brain");
+    // what `mentis brain create` does
+    mentis_record::Brain::create(&root).unwrap();
+    let (owner, welcome) = mentis_install::initialize_new_brain(&root).unwrap();
+    let dist = dir.join("dist");
+    std::fs::create_dir_all(&dist).unwrap();
+    std::fs::write(dist.join("index.html"), "<index>").unwrap();
+    let digest: String = Sha256::digest(TOKEN.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    std::fs::write(
+        dir.join("brain.owner-auth.json"),
+        json!({"format": 1, "install": "newbrain", "passphrase": {},
+               "sessions": [{"sha256": digest, "expires": 4_000_000_000_u64, "kind": "bearer"}]})
+        .to_string(),
+    )
+    .unwrap();
+    let reader = front::brain::open::<front::brain::Opener>(&root).unwrap();
+    let running = front::start_with(
+        Config {
+            brain: root.clone(),
+            workspace: dir.clone(),
+            host: "127.0.0.1".into(),
+            port: 0,
+            upstream: "127.0.0.1:9".parse().unwrap(),
+            dist,
+            route_table: Some(repo_root().join("crates/mentis-server/route-table.no-python.json")),
+            secret: "erasure-front".into(),
+            drain_limit: Duration::from_secs(2),
+            mars: vec!["no-mars-here".into()],
+            lanes: None,
+            public_origin: None,
+        },
+        reader.clone(),
+    )
+    .await
+    .unwrap();
+    let address = running.address;
+    let serving = tokio::spawn(running.serve());
+
+    // Offered here.
+    let (status, offered) = send(address, "GET", "/fluid/api/conversation-deletion", None).await;
+    assert_eq!((status, &offered["available"]), (200, &json!(true)), "{offered}");
+
+    // A Conversation with a Topic and posts in it.
+    let open = json!({"author": owner, "name": "Private notes", "op": "open-private"});
+    let (status, opened) = send(address, "POST", "/fluid/api/conversations", Some(&open)).await;
+    assert_eq!(status, 201, "{opened}");
+    let cid = opened["conversation"].as_str().unwrap().to_owned();
+    let topics = format!("/api/conversations/{cid}/topics");
+    let (status, topic) = send(
+        address,
+        "POST",
+        &topics,
+        Some(&json!({"name": "Hidden topic", "author": owner, "op": "topic-1"})),
+    )
+    .await;
+    assert_eq!(status, 200, "{topic}");
+    let tid = topic["topic"].as_str().unwrap().to_owned();
+    for (n, text) in [SECRET, "a second post"].into_iter().enumerate() {
+        let post = json!({"conversation": cid, "author": owner, "text": text,
+            "parts": [{"type": "text", "text": text}], "addressed_to": [],
+            "topics": [tid], "because": null, "action": "record-only", "op": format!("post-{n}")});
+        let (status, posted) = send(address, "POST", "/fluid/api/posts", Some(&post)).await;
+        assert_eq!(status, 200, "{posted}");
+    }
+
+    // The impact is read from Trash only.
+    let impact_path = format!("/fluid/api/conversations/{cid}/deletion-impact");
+    let (status, refused) = send(address, "GET", &impact_path, None).await;
+    assert_eq!((status, &refused["code"]), (409, &json!("not-in-trash")), "{refused}");
+    let (status, _) = send(
+        address,
+        "POST",
+        &format!("/fluid/api/conversations/{cid}/trash"),
+        Some(&json!({"author": owner})),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let (status, impact) = send(address, "GET", &impact_path, None).await;
+    assert_eq!(status, 200, "{impact}");
+    assert_eq!(impact["counts"]["posts"], 2, "{impact}");
+    assert_eq!(impact["counts"]["topics"], 1, "{impact}");
+    let token = impact["token"].as_str().unwrap().to_owned();
+
+    // A deletion presenting another impact is refused; the impact read now deletes.
+    let delete = format!("/fluid/api/conversations/{cid}/delete");
+    let (status, refused) = send(
+        address,
+        "POST",
+        &delete,
+        Some(&json!({"author": owner, "token": "an older impact"})),
+    )
+    .await;
+    assert_eq!((status, &refused["code"]), (409, &json!("impact-changed")), "{refused}");
+    let (status, deleted) = send(
+        address,
+        "POST",
+        &delete,
+        Some(&json!({"author": owner, "token": token})),
+    )
+    .await;
+    assert_eq!(status, 200, "{deleted}");
+    assert_eq!(deleted["deleted"], true, "{deleted}");
+    assert_eq!(deleted["physical_cleanup"]["status"], "pending", "{deleted}");
+    assert!(deleted["cursor"].is_string(), "{deleted}");
+    assert!(deleted["erased_rows"].as_u64().unwrap() > 0, "{deleted}");
+
+    // Physical cleanup runs once after the answer; its outcome is the tombstone's.
+    let tomb_path = format!("/fluid/api/conversations/{cid}/tombstone");
+    let began = Instant::now();
+    let tomb = loop {
+        let (status, tomb) = send(address, "GET", &tomb_path, None).await;
+        assert_eq!(status, 200, "{tomb}");
+        if tomb["physical_cleanup"]["status"] != "pending" || began.elapsed() > Duration::from_secs(30) {
+            break tomb;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert_eq!(tomb["physical_cleanup"]["status"], "completed", "{tomb}");
+    assert_eq!(tomb["name"], "Deleted conversation", "{tomb}");
+    let (status, gone) = send(address, "GET", "/fluid/api/conversations?state=deleted", None).await;
+    assert_eq!(status, 200, "{gone}");
+    assert!(
+        gone["conversations"].as_array().unwrap().iter().any(|c| c["id"] == cid.as_str()),
+        "{gone}"
+    );
+
+    // Finish cleanup, again: recorded and verified.
+    let (status, finished) = send(
+        address,
+        "POST",
+        &format!("/fluid/api/conversations/{cid}/cleanup"),
+        Some(&json!({"author": owner})),
+    )
+    .await;
+    assert_eq!(status, 200, "{finished}");
+    assert_eq!(finished["physical_cleanup"]["status"], "completed", "{finished}");
+
+    // The same deletion again answers what it did; another is refused.
+    let (status, replay) = send(address, "POST", &delete, Some(&json!({"author": owner, "token": token}))).await;
+    assert_eq!((status, &replay["replayed"]), (200, &json!(true)), "{replay}");
+    let (status, refused) = send(address, "POST", &delete, Some(&json!({"author": owner, "token": "other"}))).await;
+    assert_eq!((status, &refused["code"]), (409, &json!("conversation-deleted")), "{refused}");
+
+    // Nothing comes back: no restore, no post, no read of its words.
+    let (status, restored) = send(
+        address,
+        "POST",
+        &format!("/fluid/api/conversations/{cid}/restore"),
+        Some(&json!({"author": owner})),
+    )
+    .await;
+    assert_ne!(status, 200, "{restored}");
+    let post = json!({"conversation": cid, "author": owner, "text": "back again",
+        "parts": [{"type": "text", "text": "back again"}], "addressed_to": [],
+        "because": null, "action": "record-only", "op": "post-after"});
+    let (status, refused) = send(address, "POST", "/fluid/api/posts", Some(&post)).await;
+    assert_eq!(status, 409, "{refused}");
+    let (_, found) = send(address, "GET", "/api/references?q=ERASEMEq8zz", None).await;
+    assert!(!found.to_string().contains("ERASEMEq8zz"), "{found}");
+    let (status, still) = send(address, "GET", &tomb_path, None).await;
+    assert_eq!(status, 200);
+    assert_eq!(still["counts"]["posts"], 2, "{still}");
+    // The Welcome Conversation is untouched.
+    let (status, listed) = send(address, "GET", &format!("/fluid/api/conversations?ids={welcome}"), None).await;
+    assert_eq!(status, 200);
+    assert_eq!(listed["conversations"][0]["id"], welcome.as_str());
+
+    serving.abort();
+    // In no database file.
+    assert_eq!(holds(&root, "ERASEMEq8zz"), Vec::<String>::new());
+}

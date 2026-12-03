@@ -68,7 +68,14 @@ impl WorkCheck for NoWorkRecorded {
             pending: 0,
             words: String::new(),
             // inside the write: still nothing recorded (else the check is read again, outside)
-            unchanged: Box::new(move |rec| Ok(!work_here(rec, &cid)?)),
+            unchanged: Box::new(move |scope| {
+                let mut any = false;
+                scope.query(WORK_HERE, &[Param::Text(&cid)], &mut |_| {
+                    any = true;
+                    Ok(Flow::Stop)
+                })?;
+                Ok(!any)
+            }),
         }))
     }
 }

@@ -41,6 +41,8 @@ pub mod tail;
 pub mod write_door;
 mod dispatch;
 mod erasure;
+/// The permanent-deletion door's own reads, for the query-plan guard.
+pub const ERASURE_STATEMENTS: [&str; 1] = erasure::STATEMENTS;
 
 use std::io::Write as _;
 use std::net::{Ipv4Addr, SocketAddr};

@@ -657,7 +657,7 @@ pub struct Flight {
     /// `trash_refusal_words(running, waiting, pending)`: what a refusal says.
     pub words: String,
     /// Inside the write: nothing the check depends on moved since it was read.
-    pub unchanged: Box<dyn FnMut(&mut Rec<'_, '_>) -> R<bool> + Send>,
+    pub unchanged: Box<dyn FnMut(&mut dyn ReadScope) -> Result<bool, mentis_record::RecordError> + Send>,
 }
 
 /// Why the deletion's transaction did not write.
@@ -728,7 +728,9 @@ fn delete_now(
         if state != "trashed" {
             return Ok(Err(Inside::Refused(reads::not_in_trash(cid, state).0)));
         }
-        if !(flight.unchanged)(&mut rec)? {
+        let same = (flight.unchanged)(&mut rec.scope())
+            .map_err(|e| Stop::Write(WriteError::Refused { detail: e.to_string() }))?;
+        if !same {
             return Ok(Err(Inside::Refused(dict([
                 ("error", Py::str("the record kept changing while the deletion was being checked; try again")),
                 ("code", Py::str("record-moved")),
