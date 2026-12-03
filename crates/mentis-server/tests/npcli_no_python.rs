@@ -110,7 +110,7 @@ async fn a_brain_set_up_without_python_is_served_and_says_what_serves_it() {
     assert_eq!(said["corpus"], root.display().to_string());
     assert_eq!(said["draining"], Value::Null);
 
-    let (status, body) = get(address, "/fluid/api/conversations", &token).await;
+    let (status, body) = get(address, "/fluid/api/conversations?activity=1", &token).await;
     assert_eq!(status, 200, "{body}");
     assert!(
         body.contains(&tour),
