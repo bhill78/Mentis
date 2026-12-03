@@ -241,7 +241,6 @@ fn permanently_erased_governing_content_never_re_materialises() {
     assert_eq!(body, case["body"].as_str().unwrap());
     assert!(!body.contains("ERASED-GOVERNS-SECRET"));
 
-    let record = &case["record"];
     let opened = Brain::open(&brain).unwrap();
     let mut scope = opened.read_scope(ReadClass::Foreground).unwrap();
     EntryDetail
@@ -257,19 +256,22 @@ fn permanently_erased_governing_content_never_re_materialises() {
             },
         )
         .expect("native erased entry detail");
-    let got = answered(
-        "record-entry",
-        &context(&brain),
-        record["path"].as_str().unwrap(),
-        "",
-    );
-    let Reply::Answer { status, body, .. } = got else {
-        panic!("the erased entry detail was not answered: {got:?}");
-    };
-    let body = String::from_utf8(body).unwrap();
-    assert_eq!(status, record["status"].as_u64().unwrap() as u16);
-    assert_eq!(body, record["body"].as_str().unwrap());
-    assert!(!body.contains("ERASED-GOVERNS-SECRET"));
+    for erased in case["erased"].as_array().unwrap() {
+        let route = erased["route"].as_str().unwrap();
+        let got = answered(
+            route,
+            &context(&brain),
+            erased["path"].as_str().unwrap(),
+            erased["query"].as_str().unwrap(),
+        );
+        let Reply::Answer { status, body, .. } = got else {
+            panic!("the erased {route} read was not answered: {got:?}");
+        };
+        let body = String::from_utf8(body).unwrap();
+        assert_eq!(status, erased["status"].as_u64().unwrap() as u16, "{route}");
+        assert_eq!(body, erased["body"].as_str().unwrap(), "{route}");
+        assert!(!body.contains("ERASED-GOVERNS-SECRET"), "{route}: {body}");
+    }
 }
 
 fn compare(context: &Context, cases: &[Value], must_answer: &[(&str, &str)]) {

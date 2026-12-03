@@ -115,6 +115,7 @@ impl ReadOp for Provenance {
 
     const NAME: &'static str = "record-provenance";
     const BUDGET: Budget = Budget { statements: 10_000 };
+    const READS_ERASED: bool = true;
 
     fn read(
         &self,
@@ -134,6 +135,7 @@ impl ReadOp for Neighborhood {
 
     const NAME: &'static str = "record-neighborhood";
     const BUDGET: Budget = Budget { statements: 10_000 };
+    const READS_ERASED: bool = true;
 
     fn read(
         &self,
@@ -160,6 +162,7 @@ impl ReadOp for Who {
     const BUDGET: Budget = Budget {
         statements: u32::MAX,
     };
+    const READS_ERASED: bool = true;
 
     fn read(
         &self,
@@ -180,6 +183,7 @@ impl ReadOp for Operational {
     const BUDGET: Budget = Budget {
         statements: u32::MAX,
     };
+    const READS_ERASED: bool = true;
 
     fn read(
         &self,
@@ -200,6 +204,7 @@ impl ReadOp for EntryDetail {
     const BUDGET: Budget = Budget {
         statements: u32::MAX,
     };
+    const READS_ERASED: bool = true;
 
     fn read(
         &self,
@@ -221,6 +226,7 @@ impl ReadOp for EntryActivities {
     const BUDGET: Budget = Budget {
         statements: u32::MAX,
     };
+    const READS_ERASED: bool = true;
 
     fn read(
         &self,

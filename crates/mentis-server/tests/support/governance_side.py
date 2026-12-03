@@ -711,13 +711,24 @@ def seed_erasure(brain):
 
 def wire_erasure(brain, conversation, instruction):
     path = f"/api/conversations/{conversation}/governs"
-    answer = _api(_state(brain), path, "")
+    state = _state(brain)
+    answer = _api(state, path, "")
     assert "ERASED-GOVERNS-SECRET" not in answer.get("body", ""), answer
-    record_path = f"/api/entries/{instruction}"
-    record = _api(_state(brain), record_path, "")
-    assert "ERASED-GOVERNS-SECRET" not in record.get("body", ""), record
-    print(json.dumps({"path": path, **answer,
-                      "record": {"path": record_path, **record}}))
+    cases = [
+        ("record-entry", f"/api/entries/{instruction}", ""),
+        ("record-entry-activities", f"/api/entries/{instruction}/activities", ""),
+        ("record-provenance", "/api/provenance", f"entry={instruction}"),
+        ("record-neighborhood", "/api/neighborhood", f"entry={instruction}"),
+        ("record-operational", "/api/operational",
+         f"conversation={urllib.parse.quote(conversation)}"),
+    ]
+    erased = []
+    for route, case_path, query in cases:
+        case = {"route": route, "path": case_path, "query": query,
+                **_api(state, case_path, query)}
+        assert "ERASED-GOVERNS-SECRET" not in case.get("body", ""), case
+        erased.append(case)
+    print(json.dumps({"path": path, **answer, "erased": erased}))
 
 
 if __name__ == "__main__":
