@@ -312,7 +312,12 @@ pub(crate) fn create_falsifier_refusal(
         ("expects_falsifier_from", Py::str("current-kind-definition")),
         ("expects_falsifier_kind_version", Py::int(version)),
     ]);
-    Some(dict(fields))
+    Some(Py::Dict(
+        fields
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), value))
+            .collect(),
+    ))
 }
 
 fn link(
