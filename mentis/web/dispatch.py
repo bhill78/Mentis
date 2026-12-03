@@ -1885,14 +1885,19 @@ def _failed_before_start(cv, *, participant, conversation, turn, expectation,
     is the expectation, so the failure is findable from the request it belongs
     to rather than only in a log.
     """
+    detail = {"stage": stage, "before_execution_started": True,
+              "requested": dict(requested),
+              **({"withdrawal": withdrawal} if withdrawal else {}),
+              "traceback": traceback.format_exc()[-600:]}
+    because = f"{type(exc).__name__}: {exc}"
+    from mentis.evidence import terminal_causes as _terminal_causes
+    causes = _terminal_causes({"because": because, "detail": detail},
+                              evidence=expectation)
     return cv.record_act(
         actor=participant, act=FAILED, conversation=conversation, turn=turn,
         caused_by=expectation,
-        because=f"{type(exc).__name__}: {exc}",
-        detail={"stage": stage, "before_execution_started": True,
-                "requested": dict(requested),
-                **({"withdrawal": withdrawal} if withdrawal else {}),
-                "traceback": traceback.format_exc()[-600:]})
+        because=because,
+        detail={**detail, **({"causes": causes} if causes else {})})
 
 
 #: RUNS WHOSE WAITER IS IN THIS PROCESS NOW, by their `execution-started` act.
@@ -4153,6 +4158,14 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
             except Exception:                             # noqa: BLE001
                 alias = None
             why += "; " + _interference.words(terminated_by, alias=alias)
+        from mentis.evidence import terminal_causes as _terminal_causes
+        cause_probe = {"because": why, "detail": {
+            **retained,
+            **({"terminated_by": terminated_by} if terminated_by is not None else {}),
+            **({"failure_classification": classified} if classified else {}),
+            **({"runtime_evidence": _evidence_kept(outcome.evidence)}
+               if outcome.evidence else {})}}
+        terminal_causes = _terminal_causes(cause_probe, evidence=started)
         cv.record_act(actor=participant, act=FAILED, conversation=conversation,
                       turn=turn, execution=instance.instance_id,
                       runtime=instance.runtime, caused_by=started,
@@ -4179,6 +4192,7 @@ def _dispatch(st, *, conversation: str, turn: str, participant: str,
                               **({"routing": routed_record} if routed_record else {}),
                               **({"failure_classification": classified}
                                  if classified else {}),
+                              **({"causes": terminal_causes} if terminal_causes else {}),
                               # RAW, AND KEPT APART FROM THE INTERPRETATION.
                               # `error` is what Mentis will say went wrong;
                               # this is what the runtime actually emitted, so

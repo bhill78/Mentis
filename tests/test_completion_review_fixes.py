@@ -87,6 +87,22 @@ def test_the_claimants_own_verdict_never_verifies(world):
     assert s["value"] == "verified" and s["label"] == "Verified · @Rex"
 
 
+def test_review_verdict_records_multiple_causes_with_the_reviewer(world):
+    cv, who = world["cv"], world["steward"]
+    cid, exp = _work(world)
+    evidence = _run(cv, exp, cid, who)
+    got = _op(world, _grant(who, exp, cid, "inst-1"), "record_verdict",
+              verdict="block", summary="two contributors", causes=[
+                  {"kind": "tooling", "certainty": "finding", "evidence": evidence},
+                  {"kind": "context", "certainty": "hypothesis", "evidence": exp}])
+    recorded = cv._act(got["act"])["detail"]["causes"]
+    assert recorded == [
+        {"kind": "tooling", "certainty": "finding",
+         "recorded_by": who, "evidence": evidence},
+        {"kind": "context", "certainty": "hypothesis",
+         "recorded_by": who, "evidence": exp}]
+
+
 # -- 2: a failed run's claim, and a later run ---------------------------------------
 
 def test_a_failed_runs_claim_stays_pending_after_a_later_clean_run(world):

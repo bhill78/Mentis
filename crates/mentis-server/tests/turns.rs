@@ -332,7 +332,10 @@ fn steps(ids: &Value) -> Vec<Value> {
         &plain,
         op,
         json!({"verdict": " block ", "summary": "the cache is still stale",
-               "commit": " abc123 ", "op_key": "v1"}),
+               "commit": " abc123 ", "causes": [
+                   {"kind": "tooling", "certainty": "finding", "evidence": "E1"},
+                   {"kind": "future-cause", "certainty": "hypothesis", "evidence": "E2"}],
+               "op_key": "v1"}),
     );
     step(
         &plain,

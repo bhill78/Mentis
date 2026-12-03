@@ -527,6 +527,10 @@ impl EndIdentity {
             why.push_str("; ");
             why.push_str(words);
         }
+        let causes = mentis_ops::evidence::terminal_causes(Some(&why), &detail, &self.start);
+        if !causes.is_empty() {
+            detail.set("causes", Py::List(causes));
+        }
 
         Ok(ActRecord {
             id: boundary.id,

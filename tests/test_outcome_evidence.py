@@ -41,7 +41,8 @@ def test_claim_is_never_recorded_success_and_normal_exit_is_no_success(cv):
     begun = start(cv, exp)
     result(cv, begun)
     row = E.classify(cv, begun)
-    assert row["level"] is None and row["failure_class"] is None
+    assert row["level"] == "no_claim" and row["failure_class"] == "no_claim"
+    assert row["outcome_unclaimed"] == {"kind": "missing"}
     act(cv, "outcome-claimed", exp, execution="session", result="met")
     row = E.classify(cv, begun)
     assert row["level"] == "claimed" and row["facts"] == ["claimed"]
@@ -78,7 +79,7 @@ def test_implementer_verdict_cannot_verify_and_block_is_substantive(cv):
     result(cv, begun)
     cv.record_act(actor="someone", act="review-verdict", about=[exp],
                   caused_by=exp, detail={"verdict": "pass"})
-    assert E.classify(cv, begun)["level"] is None
+    assert E.classify(cv, begun)["level"] == "no_claim"
     r = review(cv, exp, "block")
     row = E.substantive_failure(cv, exp)
     assert row["review_verdict"] == "block" and r in row["evidence"]
@@ -153,7 +154,51 @@ def test_late_reconciliation_and_review_do_not_transfer_to_retry(cv):
     act(cv, "expectation-met", exp, execution="session", reconciled_from=c, reconciled_by="mentis")
     review(cv, exp, "pass", review_request=r)
     assert E.classify(cv, first)["level"] == "verified"
-    assert E.classify(cv, second)["level"] is None
+    assert E.classify(cv, second)["level"] == "no_claim"
+
+
+def test_explicit_unclaimed_and_multiple_extensible_causes_are_attributed(cv):
+    exp = work(cv)
+    begun = start(cv, exp)
+    end = cv.record_act(
+        actor="builder", act="delivery-failed", caused_by=begun,
+        execution="session", because="backend left",
+        detail={"terminal": "failed", "outcome_unclaimed": {"kind": "unterminated"},
+                "runtime_evidence": {"error_kind": "backend_exited"},
+                "causes": [{"kind": "context", "certainty": "hypothesis",
+                            "recorded_by": "reviewer", "evidence": exp}]})
+    review_req = work(cv, repository={"review_of": exp})
+    cv.record_act(
+        actor="reviewer", act="review-verdict", about=[review_req],
+        caused_by=review_req, detail={"verdict": "block", "causes": [
+            {"kind": "future-vocabulary-term", "certainty": "finding",
+             "recorded_by": "reviewer", "evidence": end},
+            {"kind": "verification", "certainty": "hypothesis",
+             "recorded_by": "reviewer", "evidence": review_req}]})
+    row = E.classify(cv, begun)
+    assert row["level"] == "no_claim"
+    assert row["outcome_unclaimed"] == {"kind": "unterminated"}
+    assert row["failure_class"] == "substantive"
+    assert row["causes"] == [
+        {"kind": "context", "certainty": "hypothesis",
+         "recorded_by": "reviewer", "evidence": exp},
+        {"kind": "runtime", "certainty": "finding",
+         "recorded_by": "mentis", "evidence": end},
+        {"kind": "future-vocabulary-term", "certainty": "finding",
+         "recorded_by": "reviewer", "evidence": end},
+        {"kind": "verification", "certainty": "hypothesis",
+         "recorded_by": "reviewer", "evidence": review_req}]
+
+
+def test_cause_write_validation_sets_recorder_and_keeps_open_vocabulary():
+    got = E.validate_causes([
+        {"kind": "new-analytical-cause", "certainty": "hypothesis",
+         "evidence": "opr-evidence"}], recorded_by="ent-reviewer")
+    assert got == [{"kind": "new-analytical-cause", "certainty": "hypothesis",
+                    "recorded_by": "ent-reviewer", "evidence": "opr-evidence"}]
+    with pytest.raises(ValueError, match="certainty"):
+        E.validate_causes([{"kind": "runtime", "certainty": "guess",
+                            "evidence": "opr-evidence"}], recorded_by="ent-reviewer")
 
 
 @pytest.mark.parametrize("difficulty,solution,reasoning", [
