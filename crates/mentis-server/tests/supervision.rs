@@ -208,3 +208,41 @@ fn a_pass_is_never_sooner_than_its_cadence() {
     assert_eq!(supervision::RELAUNCH_ATTEMPTS, 2);
     assert!(supervision::RECENT.contains("LIMIT 200"));
 }
+
+/// Part (d): a continuation contract continues open work once per run end, at most `runs_most`
+/// times, then ends once and puts one question to the owner (no coordinator recorded); a contract
+/// past its deadline continues nothing.
+#[test]
+fn a_continuation_contract_keeps_to_its_bound() {
+    use mentis_server::dependency;
+    let (base, ids) = seeded("contract");
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let bare = ids["bare"].as_str().unwrap().to_owned();
+    let at = 1_700_000_000.0 + 10_000.0;
+    let bound = |work: &str, body: Value, at: f64| {
+        dependency::owner_coordinate(&writer, &base, work.to_owned(), &body, at, Box::new(fresh))
+            .unwrap()
+    };
+    assert!(bound(&bare, serde_json::json!({"action": "bound", "runs_most": 2, "pause_s": 60,
+        "deadline_s": 3600, "because": "keep it moving"}), at).is_ok());
+    let end = |now: f64| dependency::after_end(&writer, &base, &bare, now, Box::new(fresh)).unwrap();
+    let one = end(at + 1.0);
+    let (request, pause, _) = one.continue_after.clone().expect("continued once");
+    assert_eq!((request.as_str(), pause), (bare.as_str(), 60.0));
+    let two = end(at + 2.0);
+    assert!(two.continue_after.is_some(), "continued twice: {two:?}");
+    let three = end(at + 3.0);
+    assert!(three.continue_after.is_none(), "runs_most reached: {three:?}");
+    let four = end(at + 4.0);
+    assert_eq!(four, dependency::AfterEnd::default(), "ended once, nothing more: {four:?}");
+    assert_eq!(count(&writer, "work-continued"), 2);
+    assert_eq!(count(&writer, "assignment-ended"), 1);
+    // A deadline already passed at a run's end: nothing continues.
+    let other = ids["ran_c"].as_str().unwrap().to_owned();
+    assert!(bound(&other, serde_json::json!({"action": "bound", "deadline_s": 1, "because": "short"}), at).is_ok());
+    let late = dependency::after_end(&writer, &base, &other, at + 100.0, Box::new(fresh)).unwrap();
+    assert!(late.continue_after.is_none(), "{late:?}");
+    assert_eq!(count(&writer, "work-continued"), 2);
+    drop(writer);
+    task.join();
+}
