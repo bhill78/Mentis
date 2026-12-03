@@ -46,7 +46,7 @@ FILE_DOORS = {
             "service-runtime state reserved, read, rewritten and removed only under the "
             "installer-selected service configuration path"),
     "mentis-install/src/updater.rs": (6, "the updater's recovery-backup directory, update journal/history and exclusive update lock, all under installer configuration rather than inside a Brain"),
-    "mentis-record/src/ledger.rs": (6, "the permanent deletion's ledger beside the Brain, `<brain dir>.erasures.jsonl` (read, written beside as `.partial`, fsynced and renamed over; removed when a deletion that did not commit leaves none), and its erase set `<brain dir>.erasures/<deletion act>.json` (written as `.partial`, fsynced, renamed)"),
+    "mentis-record/src/ledger.rs": (7, "the permanent deletion's ledger beside the Brain, `<brain dir>.erasures.jsonl` (read, written beside as `.partial`, fsynced and renamed over; removed when a deletion that did not commit leaves none), and its erase set `<brain dir>.erasures/<deletion act>.json` (written as `.partial`, fsynced, renamed)"),
     "mentis-server/src/conversation_erasure.rs": (2, "a permanent deletion's physical cleanup: unlinks a held file `artifacts/sha256/<two hex>/<digest>` (digest 64 hex from the deletion act's own `files`) no live Admission holds, and removes the erase set `<brain dir>.erasures/<deletion act>.json` of a deletion whose commit did not happen"),
     "mentis-record/src/deletions.rs": (3, "the deletion ledger beside the Brain, `<brain dir>.erasures.jsonl`, and its erase sets in `<brain dir>.erasures/` (listed, and each read), read-only"),
     "mentis-record/src/probe.rs": (3, "`ROW_H_PROBE_DIR`'s own files, with `row-h-probe`"),
