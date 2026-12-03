@@ -1,9 +1,13 @@
 //! `mentis brain ...`. `status`, `verify` and `inspect` answer as `python -m mentis.brain` does,
 //! with its exit statuses: 0 done, 1 checked and found wanting, 2 refused, 3 failed.
 
+use mentis_install::bootstrap::{Setup, bootstrap};
 use mentis_install::{Configuration, Refused, initialize_new_brain};
 use mentis_record::pyjson::{self, Py};
-use mentis_record::{Brain, NoAnswer, abspath, brain_inspect, brain_status, brain_verify, migrate};
+use mentis_record::{
+    Brain, NoAnswer, OpenRefused, abspath, brain_inspect, brain_status, brain_verify, migrate,
+    schema_status,
+};
 use std::path::{Path, PathBuf};
 
 const NEEDS: &str = "brain needs create --config FILE, migrate or status or verify with --config \
@@ -13,6 +17,9 @@ pub fn run(args: &[String]) -> Result<u8, Refused> {
     let Some(action) = args.first().map(String::as_str) else {
         return Err(Refused(NEEDS.into()));
     };
+    if action == "bootstrap" {
+        return seed(&args[1..]);
+    }
     if !matches!(
         action,
         "create" | "migrate" | "status" | "verify" | "inspect"
@@ -87,6 +94,86 @@ pub fn run(args: &[String]) -> Result<u8, Refused> {
         }
         "status" => Ok(said(action, brain_status(&abspath(&root)))),
         _ => Ok(said(action, brain_verify(&abspath(&root)))),
+    }
+}
+
+const SEEDS: &str = "brain bootstrap needs (--config FILE|--brain DIR|DIR) --owner @alias \
+                     [--runtime NAME] [--check] [--no-tour] [--update-tour]";
+
+/// `python -m mentis.bootstrap`, on a Brain `brain create` made: 0 done, 1 refused.
+fn seed(args: &[String]) -> Result<u8, Refused> {
+    let usage = || Refused(SEEDS.into());
+    let mut root = None;
+    let mut owner = None;
+    let mut setup = Setup::default();
+    let mut at = 0;
+    while at < args.len() {
+        let given = args[at].as_str();
+        let mut value = || {
+            at += 1;
+            args.get(at).cloned().ok_or_else(usage)
+        };
+        let named = match given {
+            "--config" => {
+                let config = Configuration::read(Path::new(&value()?))?;
+                Some(
+                    config
+                        .brain()
+                        .ok_or_else(|| Refused(format!("{:?} mode has no Brain", config.mode)))?,
+                )
+            }
+            "--brain" => Some(PathBuf::from(value()?)),
+            "--owner" => {
+                owner = Some(value()?);
+                None
+            }
+            "--runtime" => {
+                setup.runtime = Some(value()?);
+                None
+            }
+            "--check" => {
+                setup.check = true;
+                None
+            }
+            "--no-tour" => {
+                setup.no_tour = true;
+                None
+            }
+            "--update-tour" => {
+                setup.update_tour = true;
+                None
+            }
+            folder if !folder.starts_with("--") => Some(PathBuf::from(folder)),
+            _ => return Err(usage()),
+        };
+        if let Some(named) = named
+            && root.replace(named).is_some()
+        {
+            return Err(usage());
+        }
+        at += 1;
+    }
+    // The owner a created Brain has is reused, as Python reuses it; the alias is still asked.
+    let (Some(root), Some(_)) = (root, owner) else {
+        return Err(usage());
+    };
+    let root = abspath(&root);
+    let answer = match schema_status(&root) {
+        Err(OpenRefused::Missing { .. }) => Err(Refused(format!(
+            "no Brain at {}: create it with `mentis brain create --config <configuration file>`",
+            root.display()
+        ))),
+        _ => bootstrap(&root, &setup),
+    };
+    match answer {
+        Ok(answer) => {
+            println!("{}", pyjson::dumps_indented(&answer, 2));
+            Ok(0)
+        }
+        Err(Refused(why)) => {
+            eprintln!("bootstrap refused: {why}");
+            Ok(1)
+        }
     }
 }
 
