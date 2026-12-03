@@ -125,7 +125,8 @@ def run(root, steps_file):
         seam._now = lambda at=step["at"]: at
         st = SimpleNamespace(cv=surface.cv, corpus=corpus, brain=surface.brain,
                              path=root, agents=None)
-        status, answer, later = command(st, step["path"], step["body"], step.get("brain"))
+        named_brain = brain_key(corpus) if step.get("brain") == "$served" else step.get("brain")
+        status, answer, later = command(st, step["path"], step["body"], named_brain)
         answer.pop("cursor", None)
         out.append({"status": status, "answer": answer,
                     "dispatch": [[x["expectation"], x.get("because"), x.get("work")]

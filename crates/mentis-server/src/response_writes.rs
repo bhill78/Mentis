@@ -579,9 +579,13 @@ fn routed_by_op(rec: &mut Rec<'_, '_>, actor: &str, op: &str) -> R<Option<(Strin
 }
 
 fn managed_answer(answer: crate::message_context::Answer) -> Decision {
+    let mut body = answer.1;
+    if body.get("code").and_then(Py::as_str) == Some("wrong-brain") {
+        body.remove("code");
+    }
     Decision::Refused {
         status: answer.0,
-        body: answer.1,
+        body,
     }
 }
 
