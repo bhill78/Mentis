@@ -1,14 +1,20 @@
 //! Owner timer marks, byte for byte and row for row against Python.
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::time::Duration;
 
 use mentis_ops::window::Window;
 use mentis_record::write::{Writer, WriterConfig};
+use mentis_record::{Brain, BrainOpener};
+use mentis_server::front::{self, Config};
 use mentis_server::timer_writes::{self, Decision};
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
 
 const T0: f64 = 1_900_003_000.5;
 
@@ -69,6 +75,74 @@ fn ids(n: usize) -> Vec<Value> {
     (0..16)
         .map(|i| Value::String(format!("ent-tmr{n:03}{i:05}")))
         .collect()
+}
+
+async fn front(brain_root: &Path) -> (SocketAddr, String) {
+    let credential = brain_root.parent().unwrap().join(format!(
+        "{}.owner-auth.json",
+        brain_root.file_name().unwrap().to_string_lossy()
+    ));
+    std::fs::write(
+        credential,
+        r#"{"format":1,"install":"native","mode":"trusted-local","sessions":[]}"#,
+    )
+    .unwrap();
+    let reader = Brain::open(brain_root).unwrap();
+    let brain = front::brain::key(brain_root, &reader).unwrap().unwrap();
+    let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let config = Config {
+        brain: brain_root.to_path_buf(),
+        workspace: brain_root.to_path_buf(),
+        host: "127.0.0.1".into(),
+        port: 0,
+        upstream: upstream.local_addr().unwrap(),
+        dist: fixtures().join("py-b8e324c/apps/fluid-web/dist"),
+        route_table: Some(root().join("crates/mentis-server/route-table.no-python.json")),
+        secret: "timer-writes-test".into(),
+        drain_limit: Duration::from_secs(2),
+        mars: vec!["no-mars-here".into()],
+        lanes: None,
+        public_origin: None,
+    };
+    let running = front::start_with(config, Arc::new(reader)).await.unwrap();
+    let address = running.address;
+    tokio::spawn(running.serve());
+    let (mirror, _) = tokio::time::timeout(Duration::from_secs(1), upstream.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    drop(mirror);
+    (address, brain)
+}
+
+async fn post(address: SocketAddr, path: &str, body: &Value, brain: &str) -> (u16, Value) {
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    let body = body.to_string();
+    let request = format!(
+        "POST {path} HTTP/1.1\r\nHost: {address}\r\nX-Mentis-Client: 1\r\nX-Mentis-Brain: {brain}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    stream.shutdown().await.unwrap();
+    let mut answer = Vec::new();
+    stream.read_to_end(&mut answer).await.unwrap();
+    let split = answer
+        .windows(4)
+        .position(|part| part == b"\r\n\r\n")
+        .unwrap()
+        + 4;
+    let (head, body) = answer.split_at(split);
+    let status = std::str::from_utf8(head)
+        .unwrap()
+        .lines()
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    (status, serde_json::from_slice(body).unwrap())
 }
 
 #[test]
@@ -167,4 +241,34 @@ fn owner_timer_marks_match_python() {
             );
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fresh_no_python_brain_can_mark_its_owners_timer() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("timer-writes-front-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let brain_root = dir.join("brain");
+    let mut create = python();
+    create
+        .arg("-c")
+        .arg("import sys\nfrom mentis.api import create_corpus\ncreate_corpus(sys.argv[1]).close()")
+        .arg(&brain_root);
+    ran(create);
+    let seed: Value =
+        serde_json::from_str(&side(&["seed", brain_root.to_str().unwrap()])).unwrap();
+    let (address, brain) = front(&brain_root).await;
+    let path = format!("/api/timers/{}/focus/marks", seed["post"].as_str().unwrap());
+    let (status, started) = post(
+        address,
+        &path,
+        &json!({"action":"start","op":"quiet-timer-start"}),
+        &brain,
+    )
+    .await;
+    assert_eq!(status, 200, "{started}");
+    assert_eq!(started["action"], "start");
+    assert_eq!(started["holder"], seed["owner"]);
+    assert_eq!(started["state"]["state"], "running");
 }
