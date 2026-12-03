@@ -67,6 +67,93 @@ pub struct Policy {
     pub runtimes: BTreeMap<String, f64>,
     /// `runtime/model` -> the most live runs of it.
     pub models: BTreeMap<String, u64>,
+    /// Weights the owner did NOT state, measured from recorded runs (evidsel (C); [`measure`]):
+    /// never written, never shown as the owner's, consulted only where `weights` says nothing.
+    pub measured: Measured,
+}
+
+/// What recorded runs say a run of a `runtime/model` draws against its runtime's typical run, with
+/// the basis in words: `work` for runs of the work being placed, `model` for any work.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Measured {
+    pub work: BTreeMap<String, (f64, String)>,
+    pub model: BTreeMap<String, (f64, String)>,
+}
+
+fn median(values: &mut [f64]) -> Option<f64> {
+    if values.is_empty() {
+        return None;
+    }
+    values.sort_by(f64::total_cmp);
+    let mid = values.len() / 2;
+    Some(if values.len().is_multiple_of(2) {
+        (values[mid - 1] + values[mid]) / 2.0
+    } else {
+        values[mid]
+    })
+}
+
+/// Measured weights (evidsel (C), LEARNING-FROM-WORK recommendation 8): for each runtime, its
+/// reported unit (cost where at least `MIN_DRAWS` of its recent runs report one, else tokens), the
+/// median of its recent runs in that unit, and for each model the median of its runs against it --
+/// of the work being placed where there are `MIN_DRAWS` such runs, else of any work. Fewer runs
+/// measure nothing, and the default (1.0) stands. A capacity input only: no quality is read.
+pub fn measure(draws: &[mentis_ops::evidence::Draw]) -> Measured {
+    use mentis_ops::evidence::MIN_DRAWS;
+    let mut out = Measured::default();
+    let mut runtimes: BTreeMap<&str, Vec<&mentis_ops::evidence::Draw>> = BTreeMap::new();
+    for draw in draws {
+        runtimes.entry(draw.runtime.as_str()).or_default().push(draw);
+    }
+    for (runtime, runs) in runtimes {
+        let by_cost = runs.iter().filter(|d| d.cost.is_some()).count() >= MIN_DRAWS;
+        let (unit, value): (&str, fn(&mentis_ops::evidence::Draw) -> Option<f64>) = if by_cost {
+            ("reported cost", |d| d.cost)
+        } else {
+            ("reported tokens", |d| d.tokens)
+        };
+        let mut all: Vec<f64> = runs.iter().filter_map(|d| value(d)).collect();
+        let n_all = all.len();
+        if n_all < MIN_DRAWS {
+            continue;
+        }
+        let Some(base) = median(&mut all).filter(|b| *b > 0.0) else {
+            continue;
+        };
+        let mut models: Vec<&str> = runs.iter().filter_map(|d| d.model.as_deref()).collect();
+        models.sort_unstable();
+        models.dedup();
+        for model in models {
+            let of = |work: bool| -> Vec<f64> {
+                runs.iter()
+                    .filter(|d| d.model.as_deref() == Some(model) && (!work || d.comparable))
+                    .filter_map(|d| value(d))
+                    .collect()
+            };
+            for (work, slot) in [(true, &mut out.work), (false, &mut out.model)] {
+                let mut mine = of(work);
+                let n = mine.len();
+                if n < MIN_DRAWS {
+                    continue;
+                }
+                let Some(m) = median(&mut mine) else {
+                    continue;
+                };
+                let w = ((m / base) * 100.0).round().clamp(1.0, WEIGHT_MOST * 100.0) / 100.0;
+                slot.insert(
+                    key(runtime, model),
+                    (
+                        w,
+                        format!(
+                            "measured: the median {unit} of {n} recent runs of {}{runtime}/{model}                              against {n_all} of {runtime}",
+                            if work { "this kind of work on " } else { "" }
+                        ),
+                    ),
+                );
+            }
+        }
+    }
+    out
 }
 
 /// One run this process holds live, as the policy counts it.
@@ -233,12 +320,35 @@ impl Policy {
             && self.models.is_empty()
     }
 
-    /// The weight of a run of `model` (any of its names) on `runtime`: 1.0 unless stated.
+    /// The weight of a run of `model` (any of its names) on `runtime`: what the owner states, else
+    /// what recorded runs measure ([`Measured`]), else 1.0.
     pub fn weight(&self, runtime: &str, names: &[&str]) -> f64 {
-        names
+        self.weighed(runtime, names, true).0
+    }
+
+    /// [`Policy::weight`] and its basis (`None` for the owner's or the default). `work` reads the
+    /// measure of the work being placed first; a live run of other work is weighed by model alone.
+    pub fn weighed(&self, runtime: &str, names: &[&str], work: bool) -> (f64, Option<String>) {
+        if let Some(w) = names
             .iter()
             .find_map(|model| self.weights.get(&key(runtime, model)).copied())
-            .unwrap_or(1.0)
+        {
+            return (w, None);
+        }
+        let measured = |map: &BTreeMap<String, (f64, String)>| {
+            names
+                .iter()
+                .find_map(|model| map.get(&key(runtime, model)).cloned())
+        };
+        let got = if work {
+            measured(&self.measured.work).or_else(|| measured(&self.measured.model))
+        } else {
+            measured(&self.measured.model)
+        };
+        match got {
+            Some((w, basis)) => (w, Some(basis)),
+            None => (1.0, None),
+        }
     }
 
     fn model_cap(&self, runtime: &str, names: &[&str]) -> Option<(String, u64)> {
@@ -267,7 +377,7 @@ fn general(n: f64) -> String {
 
 fn live_weight(policy: &Policy, run: &Live) -> f64 {
     let names: Vec<&str> = run.names.iter().map(String::as_str).collect();
-    policy.weight(&run.runtime, &names)
+    policy.weighed(&run.runtime, &names, false).0
 }
 
 /// The one judgement. `weight` overrides the weight read from `names` (the runtime-wide check uses
@@ -280,7 +390,14 @@ fn judge(
     weight: Option<f64>,
     left: Option<f64>,
 ) -> Option<String> {
-    let w = weight.unwrap_or_else(|| policy.weight(runtime, names));
+    let (w, basis) = match weight {
+        Some(w) => (w, None),
+        None => policy.weighed(runtime, names, true),
+    };
+    let said_w = match &basis {
+        Some(basis) => format!("{} ({basis})", general(w)),
+        None => general(w),
+    };
     if let Some(total) = policy.total {
         let running = live.len() as u64;
         if running >= total {
@@ -318,7 +435,7 @@ fn judge(
                  running ones weigh {} and this one would weigh {}",
                 general(*cap),
                 general(load),
-                general(w)
+                said_w
             ));
         }
     }
@@ -330,7 +447,7 @@ fn judge(
             "the owner's capacity policy keeps {} of {runtime}'s shared window unused; a run of \
              weight {} needs {} of it left, and {} is left",
             general(*reserve),
-            general(w),
+            said_w,
             general(reserve * w),
             general(left)
         ));
@@ -643,6 +760,69 @@ mod tests {
 
     fn policy(value: Value) -> Policy {
         Policy::parse(&value).expect("a policy")
+    }
+
+    fn draw(runtime: &str, model: &str, cost: Option<f64>, tokens: Option<f64>, comparable: bool)
+        -> mentis_ops::evidence::Draw {
+        mentis_ops::evidence::Draw {
+            runtime: runtime.into(),
+            model: Some(model.into()),
+            cost,
+            tokens,
+            comparable,
+        }
+    }
+
+    #[test]
+    fn measured_weights_need_enough_runs_and_never_override_the_owner() {
+        // Four runs of opus: too few to measure; the default stands.
+        let few: Vec<_> = (0..4)
+            .map(|_| draw("claude", "opus", Some(5.0), None, false))
+            .chain((0..6).map(|_| draw("claude", "sonnet", Some(2.0), None, false)))
+            .collect();
+        let m = measure(&few);
+        assert!(!m.model.contains_key("claude/opus"));
+        assert_eq!(m.model["claude/sonnet"].0, 1.0);
+        // Enough: opus's median 5 against the runtime's median 2 (11 runs: 6x2, 5x5) is 2.5.
+        let enough: Vec<_> = (0..5)
+            .map(|_| draw("claude", "opus", Some(5.0), None, false))
+            .chain((0..6).map(|_| draw("claude", "sonnet", Some(2.0), None, false)))
+            .collect();
+        let mut p = policy(json!({"reserve": {"claude": 0.1}}));
+        p.measured = measure(&enough);
+        let (w, basis) = p.weighed("claude", &["opus"], true);
+        assert_eq!(w, 2.5);
+        assert!(basis.unwrap().starts_with("measured: the median reported cost of 5 recent runs"));
+        // The owner's stated weight always wins over a measure.
+        let mut stated = policy(json!({"weights": {"claude/opus": 1.5}}));
+        stated.measured = measure(&enough);
+        assert_eq!(stated.weighed("claude", &["opus"], true), (1.5, None));
+        // Unknown model, nothing measured: the default.
+        assert_eq!(p.weighed("claude", &["haiku"], true), (1.0, None));
+        // A measure is never part of the owner's policy as stated or shown.
+        assert!(!p.to_json().to_string().contains("measured"));
+        assert!(policy(json!({})).is_empty());
+    }
+
+    #[test]
+    fn this_kind_of_work_is_measured_first_and_live_runs_by_model() {
+        let draws: Vec<_> = (0..5)
+            .map(|_| draw("codex", "gpt", None, Some(4000.0), true))
+            .chain((0..5).map(|_| draw("codex", "gpt", None, Some(1000.0), false)))
+            .chain((0..5).map(|_| draw("codex", "mini", None, Some(1000.0), false)))
+            .collect();
+        let mut p = policy(json!({"reserve": {"codex": 0.2}}));
+        p.measured = measure(&draws);
+        // Runtime median 1000 (15 runs); this kind of work on gpt: 4000 -> 4; gpt over all: 2500 -> 2.5.
+        let (w, basis) = p.weighed("codex", &["gpt"], true);
+        assert_eq!(w, 4.0);
+        assert!(basis.unwrap().contains("this kind of work on codex/gpt"));
+        assert_eq!(p.weighed("codex", &["gpt"], false).0, 2.5);
+        assert!(p.weighed("codex", &["gpt"], false).1.unwrap().contains("reported tokens"));
+        // The hold says the weight's basis.
+        let why = p.judge(&[], "codex", &["gpt"], Some(0.5)).expect("0.5 left < 0.2 x 4");
+        assert!(why.contains("weight 4 (measured: the median reported tokens"), "{why}");
+        assert!(p.judge(&[], "codex", &["mini"], Some(0.5)).is_none());
     }
 
     #[test]

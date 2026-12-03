@@ -383,7 +383,6 @@ fn read_in(
     let standing = model::standing(&mut rec.tx)?;
     let quota_holds = quota::read(&mut rec.tx, now())?;
     let auth_holds = super::auth::read(&mut rec.tx, now())?;
-    let capacity_policy = super::capacity_policy::read(&mut rec.tx, owner.as_deref())?;
     // COMPARABLE RECORDED WORK, read here beside the holds and standing (bounded:
     // `evidence::comparable`), only where selection decides among runtimes itself: nothing named.
     // What cannot be read is no evidence, and selection chooses as it always did.
@@ -403,6 +402,21 @@ fn read_in(
     } else {
         None
     };
+    let mut capacity_policy = super::capacity_policy::read(&mut rec.tx, owner.as_deref())?;
+    // MEASURED WEIGHTS where the owner's policy is in force and states none for a model (evidsel
+    // (C)): what recent reported runs drew (`evidence::draws`, bounded), the work being placed first.
+    // The owner's stated weights always win; nothing measured, the default 1.0 stands.
+    if let Some(policy) = capacity_policy.as_mut().filter(|policy| !policy.is_empty()) {
+        let mut scope = crate::artifacts::InTxn {
+            tx: &mut rec.tx,
+            n: 0,
+        };
+        if let Ok(draws) =
+            mentis_ops::evidence::draws(&mut scope, evidence.as_ref().map(|e| &e.profile))
+        {
+            policy.measured = super::capacity_policy::measure(&draws);
+        }
+    }
     let mut projection = projection(
         expectation,
         &conversation,
