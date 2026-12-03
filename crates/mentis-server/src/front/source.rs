@@ -784,7 +784,7 @@ fn actor_exists(shared: &Shared, actor: &str) -> Option<bool> {
 fn refusal(detail: &str, client_closes: bool) -> Written {
     answers::send_json(
         200,
-        &serde_json::json!({"error": detail, "kind": "Refused", "refused": true}).to_string(),
+        &crate::source_declare::refusal(detail).dumps(),
         false,
         client_closes,
     )

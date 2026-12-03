@@ -82,8 +82,10 @@ fn named(text: &str) -> String {
         } else if let Some(after) = rest
             .strip_prefix("\"declared_at\": ")
             .or_else(|| rest.strip_prefix("\"declared_at\":"))
+            .or_else(|| rest.strip_prefix("\"at\": "))
+            .or_else(|| rest.strip_prefix("\"at\":"))
         {
-            out.push_str("\"declared_at\": T");
+            out.push_str("\"<clock>\": T");
             let end = after
                 .find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | 'e' | 'E' | '+' | '-')))
                 .unwrap_or(after.len());
