@@ -552,8 +552,8 @@ impl Ctx {
         depth: usize,
         now: f64,
     ) -> R<Item> {
-        // Python calls `.get` on a truthy detail value. A malformed legacy value is an
-        // unreadable row, not an empty detail object.
+        // Python calls `.get` on a truthy detail value and `_name` on a proposal's addressee: a
+        // malformed legacy value raises there, and is not read here as an empty one.
         if !matches!(act.detail, Py::Dict(_)) && act.detail.truthy() {
             return fwd("a request detail that isn't an object");
         }

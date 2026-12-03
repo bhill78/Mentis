@@ -61,6 +61,13 @@ fn side(args: &[&str]) -> Value {
     serde_json::from_slice(&done.stdout).expect("oracle outputs JSON")
 }
 
+/// Run state as a front that dispatches holds it from its start: said, and nothing running.
+fn said_runs() -> Arc<Runs> {
+    let runs = Arc::new(Runs::new());
+    runs.native_drain(None, 0);
+    runs
+}
+
 fn context(brain: &Path) -> Context {
     let record: Arc<dyn RecordReader> = Arc::new(Brain::open(brain).unwrap());
     let brain_key = front::brain::key(brain, &*record).map_err(|error| error.to_string());
@@ -69,9 +76,7 @@ fn context(brain: &Path) -> Context {
         brain: brain.to_path_buf(),
         record,
         brain_key,
-        snapshots: Arc::new(Snapshots::held_without_record_for_server_test(Arc::new(
-            Runs::new(),
-        ))),
+        snapshots: Arc::new(Snapshots::held_without_record_for_server_test(said_runs())),
         window: Arc::new(Window::new(brain, &brain.with_file_name("no-dist"))),
         runs: Arc::new(mentis_ops::working_views::Registry::new(1)),
         needs_you: Arc::new(mentis_ops::working_views::Registry::new(1)),
@@ -669,7 +674,7 @@ fn run_feed_matches_python_byte_for_byte_for_recorded_erased_and_held_runs() {
 
     // 2. Held run with full RunFeed events (messages, thoughts, tool calls + clip + locations +
     //    native worker, plan, usage_update, permission) AND a held run that also has a recorded end.
-    let runs = Arc::new(Runs::new());
+    let runs = said_runs();
     let run_open = s("run_open");
     let run_ended = s("run_ended");
     runs.dispatch(
@@ -1322,7 +1327,7 @@ fn fluid_runs_matches_python_byte_for_byte() {
     }
 
     // Held open run: verify `held_here`, `activity`, `stopping`, and live `state`/`words`.
-    let runs = Arc::new(Runs::new());
+    let runs = said_runs();
     let run_open = s("run_open");
     runs.dispatch(
         1,
@@ -1418,8 +1423,16 @@ fn fluid_work_matches_python_byte_for_byte() {
     let s = |k: &str| ids[k].as_str().unwrap().to_owned();
 
     let ctx = context(&root);
+    let bad_addressees = [
+        "exp_bad_object",
+        "exp_bad_number",
+        "exp_bad_fraction",
+        "exp_bad_truth",
+    ]
+    .map(s)
+    .join(",");
     let all_ids = format!(
-        "{},{},{},{},{},{},{},{},{},{},opr-missing0000",
+        "{},{},{},{},{},{},{},{},{},{},{bad_addressees},opr-missing0000",
         s("exp_not_started"),
         s("exp_done"),
         s("exp_needs"),
@@ -1470,6 +1483,58 @@ fn fluid_work_matches_python_byte_for_byte() {
             }
             other => panic!("{label}: expected Answer, got {other:?}"),
         }
+    }
+
+    // A shape Python raises on outside the row: no row is made up for it, the batch is Python's.
+    let more = side(&["add-unobject", root.to_str().unwrap()]);
+    let unobject = more["exp_unobject"].as_str().unwrap();
+    let query = format!("ids={},{unobject}", s("exp_done"));
+    let py = side(&[
+        "fluid-get",
+        root.to_str().unwrap(),
+        &format!("/fluid/api/work?{query}"),
+    ]);
+    assert_eq!(py["status"], 500, "{py}");
+    assert_eq!(
+        rust_route(&context(&root), "fluid-work", "/fluid/api/work", &query),
+        Reply::NotOwned
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn run_readings_wait_until_something_has_said_what_is_running() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("npactivity-unsaid-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let root = dir.join("brain");
+    std::fs::create_dir_all(&root).unwrap();
+    let ids = side(&["seed-runs", root.to_str().unwrap()]);
+    let run = ids["run_open"].as_str().unwrap();
+    let request = ids["req1"].as_str().unwrap();
+
+    let mut ctx = context(&root);
+    ctx.snapshots = Arc::new(Snapshots::held_without_record_for_server_test(Arc::new(
+        Runs::new(),
+    )));
+    for (name, path, query) in [
+        ("fluid-runs", "/fluid/api/runs".to_owned(), format!("ids={run}")),
+        ("fluid-work", "/fluid/api/work".to_owned(), format!("ids={request}")),
+        ("run-feed", format!("/api/runs/{run}/feed"), String::new()),
+    ] {
+        assert_eq!(
+            rust_route(&ctx, name, &path, &query),
+            Reply::Unavailable,
+            "{name} before any word of what is running"
+        );
+        assert!(
+            matches!(
+                rust_route(&context(&root), name, &path, &query),
+                Reply::Answer { status: 200, .. }
+            ),
+            "{name} once said"
+        );
     }
 
     let _ = std::fs::remove_dir_all(&dir);
