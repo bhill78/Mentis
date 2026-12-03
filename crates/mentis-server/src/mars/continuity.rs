@@ -109,7 +109,7 @@ pub fn previous(
             let mut invalidated: Option<String> = None;
             tx.query(
                 INVALIDATING_HOLDS,
-                &[Param::Text(&expectation), Param::Int(started_seq)],
+                &[Param::Text(&expectation), Param::Integer(started_seq)],
                 &mut |row| {
                     let detail = row.value(1)?.text().and_then(pyjson::loads);
                     if detail
