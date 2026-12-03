@@ -129,7 +129,10 @@ fn layer_of(kind: &str, knowing: Option<&str>) -> Option<&'static str> {
 }
 
 fn layer_rank(layer: &str) -> usize {
-    LAYERS.iter().position(|l| *l == layer).unwrap_or(LAYERS.len())
+    LAYERS
+        .iter()
+        .position(|l| *l == layer)
+        .unwrap_or(LAYERS.len())
 }
 
 fn parse_body(def_name: Option<&str>, raw: &str) -> Result<Py, OpError> {
@@ -137,7 +140,10 @@ fn parse_body(def_name: Option<&str>, raw: &str) -> Result<Py, OpError> {
     Ok(crate::erased_shape(def_name, raw, body))
 }
 
-fn read_f64(row: &dyn mentis_record::Row, col: usize) -> Result<Option<f64>, mentis_record::RecordError> {
+fn read_f64(
+    row: &dyn mentis_record::Row,
+    col: usize,
+) -> Result<Option<f64>, mentis_record::RecordError> {
     match row.value(col)? {
         Value::Null => Ok(None),
         Value::Real(v) => Ok(Some(v)),
@@ -160,7 +166,13 @@ pub(crate) fn words(family: &str, body: &Py) -> Result<Option<String>, OpError> 
     let Py::Dict(fields) = body else {
         return Err(python_says("an entry body that is not an object"));
     };
-    let get = |k: &str| fields.iter().rev().find(|(key, _)| key == k).map(|(_, v)| v);
+    let get = |k: &str| {
+        fields
+            .iter()
+            .rev()
+            .find(|(key, _)| key == k)
+            .map(|(_, v)| v)
+    };
     let truthy = |v: Option<&Py>| v.filter(|val| val.truthy()).cloned();
 
     let said: Option<Py> = if family == "admission" {
@@ -177,7 +189,12 @@ pub(crate) fn words(family: &str, body: &Py) -> Result<Option<String>, OpError> 
                             .find(|(k, _)| k == "type")
                             .is_some_and(|(_, v)| v.as_str() == Some("text"));
                         if is_text {
-                            match pdict.iter().rev().find(|(k, _)| k == "text").map(|(_, v)| v) {
+                            match pdict
+                                .iter()
+                                .rev()
+                                .find(|(k, _)| k == "text")
+                                .map(|(_, v)| v)
+                            {
                                 None => texts.push(""),
                                 Some(Py::Str(s)) => texts.push(s.as_str()),
                                 Some(_) => {
@@ -488,11 +505,9 @@ impl ReadOp for Space {
         let mut out_of: HashMap<&str, HashMap<&str, &str>> = HashMap::new();
         let mut produced_by: HashMap<&str, &str> = HashMap::new();
         for x in &standing {
-            let (Some(rel), Some(frm), Some(to)) = (
-                x.relation.as_deref(),
-                x.from.as_deref(),
-                x.to.as_deref(),
-            ) else {
+            let (Some(rel), Some(frm), Some(to)) =
+                (x.relation.as_deref(), x.from.as_deref(), x.to.as_deref())
+            else {
                 continue;
             };
             if rel == "produced" {
@@ -660,13 +675,11 @@ impl ReadOp for Space {
         let total = nodes.len();
         if total > cap {
             nodes.sort_by(|a, b| {
-                layer_rank(a.layer)
-                    .cmp(&layer_rank(b.layer))
-                    .then_with(|| {
-                        let at_a = -(a.at.unwrap_or(0.0));
-                        let at_b = -(b.at.unwrap_or(0.0));
-                        at_a.total_cmp(&at_b)
-                    })
+                layer_rank(a.layer).cmp(&layer_rank(b.layer)).then_with(|| {
+                    let at_a = -(a.at.unwrap_or(0.0));
+                    let at_b = -(b.at.unwrap_or(0.0));
+                    at_a.total_cmp(&at_b)
+                })
             });
             nodes.truncate(cap);
         }
@@ -708,11 +721,9 @@ impl ReadOp for Space {
 
         let mut py_edges: Vec<Py> = Vec::new();
         for x in &standing {
-            let (Some(rel), Some(frm), Some(to)) = (
-                x.relation.as_deref(),
-                x.from.as_deref(),
-                x.to.as_deref(),
-            ) else {
+            let (Some(rel), Some(frm), Some(to)) =
+                (x.relation.as_deref(), x.from.as_deref(), x.to.as_deref())
+            else {
                 continue;
             };
             if NOT_EDGES.contains(&rel) || frm == to || !kept.contains(frm) || !kept.contains(to) {
@@ -734,9 +745,7 @@ impl ReadOp for Space {
         let py_layers: Vec<Py> = LAYERS
             .iter()
             .filter(|&&name| {
-                ALWAYS.contains(&name)
-                    || present.contains(name)
-                    || (name == "material" && material)
+                ALWAYS.contains(&name) || present.contains(name) || (name == "material" && material)
             })
             .map(|&name| Py::str(name))
             .collect();

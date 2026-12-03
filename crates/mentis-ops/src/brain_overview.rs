@@ -15,9 +15,7 @@ use mentis_record::pyjson::{self, Py, dict};
 use mentis_record::{CORPUS_DB, Flow, ReadScope, Value};
 
 use crate::governance::{self, TallyRow};
-use crate::lists::{
-    ALL_CONVERSATIONS, conversation_facts, deleted, read_conversations, states_of,
-};
+use crate::lists::{ALL_CONVERSATIONS, conversation_facts, deleted, read_conversations, states_of};
 use crate::window::reads::text;
 use crate::{Budget, OpError, ReadAnswer, ReadOp, ReadRequest};
 
@@ -314,10 +312,11 @@ impl ReadOp for BrainOverview {
             Ok(Flow::Stop)
         })?;
         let key: TallyKey = (pos.entry, pos.operational, erased_mark);
-        let cached = tally_cache()
-            .lock()
-            .ok()
-            .and_then(|c| c.get(&req.args.brain_root).filter(|(k, _)| *k == key).map(|(_, v)| v.clone()));
+        let cached = tally_cache().lock().ok().and_then(|c| {
+            c.get(&req.args.brain_root)
+                .filter(|(k, _)| *k == key)
+                .map(|(_, v)| v.clone())
+        });
         let tally = match cached {
             Some(t) => t,
             None => {
@@ -553,7 +552,8 @@ fn walk_store(root: &Path) -> (HashMap<String, u64>, u64, u64, Option<&'static s
             let at_expected = expected.as_ref().is_some_and(|exp| {
                 #[cfg(windows)]
                 {
-                    p.to_string_lossy().eq_ignore_ascii_case(&exp.to_string_lossy())
+                    p.to_string_lossy()
+                        .eq_ignore_ascii_case(&exp.to_string_lossy())
                 }
                 #[cfg(not(windows))]
                 {
@@ -627,8 +627,16 @@ fn walk_folder(root: &Path) -> FolderMeasurement {
     if seen_rest {
         items.push(FolderItem {
             what: "other".to_owned(),
-            files: if rest_why.is_some() { None } else { Some(rest_files) },
-            bytes: if rest_why.is_some() { None } else { Some(rest_bytes) },
+            files: if rest_why.is_some() {
+                None
+            } else {
+                Some(rest_files)
+            },
+            bytes: if rest_why.is_some() {
+                None
+            } else {
+                Some(rest_bytes)
+            },
             why_not: rest_why,
             portable: false,
         });
@@ -792,12 +800,7 @@ fn item_py(i: &FolderItem) -> Py {
 }
 
 /// Assemble the exact `GET /api/brain/overview` JSON payload from the record snapshot + disk stats.
-pub fn assemble(
-    root: &Path,
-    corpus_id: &str,
-    snap: &RecordSnapshot,
-    measure: bool,
-) -> Py {
+pub fn assemble(root: &Path, corpus_id: &str, snap: &RecordSnapshot, measure: bool) -> Py {
     let now = now_secs();
     let (corpus_name, corpus_role) = read_manifest_name_role(root);
 
@@ -910,12 +913,14 @@ pub fn assemble(
             } else {
                 None
             };
-            let entry = origins.entry((group, shown.clone())).or_insert_with(|| OriginAcc {
-                group,
-                origin: shown,
-                references: 0,
-                files: HashMap::new(),
-            });
+            let entry = origins
+                .entry((group, shown.clone()))
+                .or_insert_with(|| OriginAcc {
+                    group,
+                    origin: shown,
+                    references: 0,
+                    files: HashMap::new(),
+                });
             entry.references += r.refs - r.purged;
             entry.files.insert(digest.to_owned(), r.size);
         }
@@ -936,9 +941,11 @@ pub fn assemble(
         })
         .collect();
     origin_rows.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then_with(|| a.1.cmp(b.1))
-            .then_with(|| a.2.as_deref().unwrap_or("").cmp(b.2.as_deref().unwrap_or("")))
+        b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)).then_with(|| {
+            a.2.as_deref()
+                .unwrap_or("")
+                .cmp(b.2.as_deref().unwrap_or(""))
+        })
     });
     let origins_py: Vec<Py> = origin_rows
         .into_iter()
@@ -1079,12 +1086,22 @@ pub fn assemble(
     let kept_bytes: Option<u128> = if kept_why.is_some() {
         None
     } else {
-        Some(kept_items.iter().map(|i| i.bytes.unwrap_or(0) as u128).sum())
+        Some(
+            kept_items
+                .iter()
+                .map(|i| i.bytes.unwrap_or(0) as u128)
+                .sum(),
+        )
     };
     let other_bytes: Option<u128> = if other_why.is_some() {
         None
     } else {
-        Some(other_items.iter().map(|i| i.bytes.unwrap_or(0) as u128).sum())
+        Some(
+            other_items
+                .iter()
+                .map(|i| i.bytes.unwrap_or(0) as u128)
+                .sum(),
+        )
     };
 
     let portable_why: Option<String> = if let Some(w) = copy_why {
@@ -1092,7 +1109,9 @@ pub fn assemble(
     } else if let Some(w) = store_why {
         Some(format!("the stored files could not all be read ({w})"))
     } else if let Some(w) = kept_why {
-        Some(format!("part of the Brain's folder could not be read ({w})"))
+        Some(format!(
+            "part of the Brain's folder could not be read ({w})"
+        ))
     } else {
         None
     };

@@ -165,8 +165,10 @@ async fn send(address: SocketAddr, path: &str, headers: &str) -> (u16, Value) {
     let mut stream = TcpStream::connect(address).await.unwrap();
     stream
         .write_all(
-            format!("GET {path} HTTP/1.1\r\nHost: mentis.example\r\n{headers}Connection: close\r\n\r\n")
-                .as_bytes(),
+            format!(
+                "GET {path} HTTP/1.1\r\nHost: mentis.example\r\n{headers}Connection: close\r\n\r\n"
+            )
+            .as_bytes(),
         )
         .await
         .unwrap();
@@ -244,7 +246,10 @@ async fn fresh_brain_no_python_serves_context_preview_flow_with_doors() {
 
     // Door checks
     let (status, body) = send(address, "/api/context", "X-Mentis-Client: 1\r\n").await;
-    assert_eq!(status, 401, "owner gate refuses unsigned /api/context: {body}");
+    assert_eq!(
+        status, 401,
+        "owner gate refuses unsigned /api/context: {body}"
+    );
     let (status, body) = send(
         address,
         "/api/context",

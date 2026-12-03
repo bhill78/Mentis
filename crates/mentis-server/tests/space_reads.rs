@@ -94,23 +94,91 @@ fn space_and_said_match_python_byte_for_byte() {
         ("space", "/api/space", "cap=abc".into()),
         ("space-said", "/api/space/said", "".into()),
         ("space-said", "/api/space/said", "entry=".into()),
-        ("space-said", "/api/space/said", "entry=ent-doesnotexist".into()),
-        ("space-said", "/api/space/said", format!("entry={}", id("t_sent"))),
-        ("space-said", "/api/space/said", format!("entry={}", id("t_word"))),
-        ("space-said", "/api/space/said", format!("entry={}", id("t_hard"))),
-        ("space-said", "/api/space/said", format!("entry={}", id("t_edit"))),
-        ("space-said", "/api/space/said", format!("entry={}", id("t_del"))),
-        ("space-said", "/api/space/said", format!("entry={}", id("anc"))),
-        ("space-said", "/api/space/said", format!("entry={}", id("react"))),
-        ("space-said", "/api/space/said", format!("entry={}", id("other"))),
-        ("space-said", "/api/space/said", format!("entry={}", id("rule_v1"))),
-        ("space-said", "/api/space/said", format!("entry={}", id("rule_v2"))),
-        ("space-said", "/api/space/said", format!("entry={}", id("rule_del"))),
-        ("space-said", "/api/space/said", format!("entry={}", id("finding"))),
-        ("space-said", "/api/space/said", format!("entry={}", id("adm"))),
-        ("space-said", "/api/space/said", format!("entry={}", id("erased_conv"))),
-        ("space-said", "/api/space/said", format!("entry={}", id("erased_turn"))),
-        ("space-said", "/api/space/said", format!("entry={}", id("top"))),
+        (
+            "space-said",
+            "/api/space/said",
+            "entry=ent-doesnotexist".into(),
+        ),
+        (
+            "space-said",
+            "/api/space/said",
+            format!("entry={}", id("t_sent")),
+        ),
+        (
+            "space-said",
+            "/api/space/said",
+            format!("entry={}", id("t_word")),
+        ),
+        (
+            "space-said",
+            "/api/space/said",
+            format!("entry={}", id("t_hard")),
+        ),
+        (
+            "space-said",
+            "/api/space/said",
+            format!("entry={}", id("t_edit")),
+        ),
+        (
+            "space-said",
+            "/api/space/said",
+            format!("entry={}", id("t_del")),
+        ),
+        (
+            "space-said",
+            "/api/space/said",
+            format!("entry={}", id("anc")),
+        ),
+        (
+            "space-said",
+            "/api/space/said",
+            format!("entry={}", id("react")),
+        ),
+        (
+            "space-said",
+            "/api/space/said",
+            format!("entry={}", id("other")),
+        ),
+        (
+            "space-said",
+            "/api/space/said",
+            format!("entry={}", id("rule_v1")),
+        ),
+        (
+            "space-said",
+            "/api/space/said",
+            format!("entry={}", id("rule_v2")),
+        ),
+        (
+            "space-said",
+            "/api/space/said",
+            format!("entry={}", id("rule_del")),
+        ),
+        (
+            "space-said",
+            "/api/space/said",
+            format!("entry={}", id("finding")),
+        ),
+        (
+            "space-said",
+            "/api/space/said",
+            format!("entry={}", id("adm")),
+        ),
+        (
+            "space-said",
+            "/api/space/said",
+            format!("entry={}", id("erased_conv")),
+        ),
+        (
+            "space-said",
+            "/api/space/said",
+            format!("entry={}", id("erased_turn")),
+        ),
+        (
+            "space-said",
+            "/api/space/said",
+            format!("entry={}", id("top")),
+        ),
     ];
 
     let wire_req: Vec<(&str, &str)> = cases.iter().map(|(_, p, q)| (*p, q.as_str())).collect();
@@ -150,8 +218,10 @@ async fn send(address: SocketAddr, path: &str, headers: &str) -> (u16, Value) {
     let mut stream = TcpStream::connect(address).await.unwrap();
     stream
         .write_all(
-            format!("GET {path} HTTP/1.1\r\nHost: mentis.example\r\n{headers}Connection: close\r\n\r\n")
-                .as_bytes(),
+            format!(
+                "GET {path} HTTP/1.1\r\nHost: mentis.example\r\n{headers}Connection: close\r\n\r\n"
+            )
+            .as_bytes(),
         )
         .await
         .unwrap();
@@ -176,8 +246,8 @@ async fn send(address: SocketAddr, path: &str, headers: &str) -> (u16, Value) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fresh_brain_no_python_serves_3d_brain_flow_with_doors() {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("space-front-{}", std::process::id()));
+    let dir =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("space-front-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let root = dir.join("brain");
@@ -229,7 +299,10 @@ async fn fresh_brain_no_python_serves_3d_brain_flow_with_doors() {
 
     // 1. Unauthenticated / missing client / worker grant refusals.
     let (status, body) = send(address, "/api/space", "X-Mentis-Client: 1\r\n").await;
-    assert_eq!(status, 401, "owner gate refuses unsigned /api/space: {body}");
+    assert_eq!(
+        status, 401,
+        "owner gate refuses unsigned /api/space: {body}"
+    );
     let (status, body) = send(
         address,
         "/api/space",
@@ -253,16 +326,33 @@ async fn fresh_brain_no_python_serves_3d_brain_flow_with_doors() {
     //    and click the Welcome conversation node (`/api/space/said?entry=<welcome>`).
     let (status, space) = send(address, "/api/space", &signed).await;
     assert_eq!(status, 200, "space answered natively: {space}");
-    assert!(space["nodes"].as_array().unwrap().iter().any(|n| n["entry"] == welcome));
+    assert!(
+        space["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["entry"] == welcome)
+    );
     assert_eq!(space["conversations"][&welcome].as_str(), Some("Welcome"));
     assert_eq!(space["material"].as_bool(), Some(false));
 
     let (status, space_mat) = send(address, "/api/space?material=1", &signed).await;
     assert_eq!(status, 200);
     assert_eq!(space_mat["material"].as_bool(), Some(true));
-    assert!(space_mat["layers"].as_array().unwrap().iter().any(|l| l == "material"));
+    assert!(
+        space_mat["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l == "material")
+    );
 
-    let (status, said) = send(address, &format!("/api/space/said?entry={welcome}"), &signed).await;
+    let (status, said) = send(
+        address,
+        &format!("/api/space/said?entry={welcome}"),
+        &signed,
+    )
+    .await;
     assert_eq!(status, 200, "space/said answered natively: {said}");
     assert_eq!(said["entry"].as_str(), Some(welcome.as_str()));
     assert_eq!(said["said"].as_str(), Some("Welcome"));

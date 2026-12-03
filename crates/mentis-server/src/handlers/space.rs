@@ -35,7 +35,10 @@ fn space(context: &Context, ask: &Ask) -> Reply {
         Some(raw) => match python::int(raw) {
             PythonInt::Value(n) => n.clamp(0, CAP_AT_MOST as i128) as usize,
             PythonInt::NotInt => {
-                let error = format!("invalid literal for int() with base 10: {}", python_repr(raw));
+                let error = format!(
+                    "invalid literal for int() with base 10: {}",
+                    python_repr(raw)
+                );
                 return Reply::Answer {
                     status: 500,
                     content_type: "application/json",

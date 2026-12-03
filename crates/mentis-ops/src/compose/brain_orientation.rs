@@ -134,8 +134,8 @@ pub(crate) fn render_brain_orientation(
                 .get(&Id(tid.clone()))
                 .filter(|r| !r.python_says)
                 .ok_or_else(|| not_owned("a Turn Python has to present"))?;
-            let tbody = loads(&r.body_json)
-                .ok_or_else(|| not_owned("a Turn body Python has to read"))?;
+            let tbody =
+                loads(&r.body_json).ok_or_else(|| not_owned("a Turn body Python has to read"))?;
             let Some(parts) = tbody.get("parts").and_then(Py::as_list) else {
                 return Err(not_owned("a Turn without parts list"));
             };
@@ -177,12 +177,16 @@ pub(crate) fn render_brain_orientation(
     let mut part_convs: HashMap<String, HashSet<String>> = HashMap::new();
     if !part_ids.is_empty() {
         let list = mentis_rules::id_list(part_ids.iter().copied());
-        scope.query(PARTICIPANT_CONVERSATIONS, &[Param::Text(&list)], &mut |row| {
-            let who = reads::text(row, 0)?.unwrap_or_default();
-            let conv = reads::text(row, 1)?.unwrap_or_default();
-            part_convs.entry(who).or_default().insert(conv);
-            Ok(Flow::Continue)
-        })?;
+        scope.query(
+            PARTICIPANT_CONVERSATIONS,
+            &[Param::Text(&list)],
+            &mut |row| {
+                let who = reads::text(row, 0)?.unwrap_or_default();
+                let conv = reads::text(row, 1)?.unwrap_or_default();
+                part_convs.entry(who).or_default().insert(conv);
+                Ok(Flow::Continue)
+            },
+        )?;
     }
     let mut part_rows: Vec<(String, usize)> = Vec::with_capacity(parts.len());
     for (pid, body) in &parts {
@@ -198,10 +202,7 @@ pub(crate) fn render_brain_orientation(
     // Active executions from the live overlay.
     let token = read_token(scope);
     let active = overlay.active_executions(&token)?;
-    let active_part_ids: Vec<Id> = active
-        .iter()
-        .map(|ex| Id(ex.participant.clone()))
-        .collect();
+    let active_part_ids: Vec<Id> = active.iter().map(|ex| Id(ex.participant.clone())).collect();
     let active_aliases = if active_part_ids.is_empty() {
         HashMap::new()
     } else {

@@ -56,8 +56,16 @@ fn answer(context: &Context, ask: &Ask) -> Reply {
         participant: query.first("participant").map(str::to_owned),
         persona: query.first("persona").map(str::to_owned),
         topic: query.first("topic").map(str::to_owned),
-        behavioural: query.all("behavioural").into_iter().map(str::to_owned).collect(),
-        material: query.all("material").into_iter().map(str::to_owned).collect(),
+        behavioural: query
+            .all("behavioural")
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        material: query
+            .all("material")
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
         request: query.first("request").unwrap_or("").to_owned(),
         work,
         recent,

@@ -76,7 +76,10 @@ fn ask_overview(ctx: &Context, query: &str) -> Reply {
 /// while preserving exact key order and formatting for byte-for-byte comparison.
 fn normalize_timestamps(raw: &str) -> String {
     let mut v = mentis_record::pyjson::loads(raw).expect("valid python json");
-    assert!(matches!(v.get("read_at"), Some(mentis_record::pyjson::Py::Float(_))));
+    assert!(matches!(
+        v.get("read_at"),
+        Some(mentis_record::pyjson::Py::Float(_))
+    ));
     v.set("read_at", mentis_record::pyjson::Py::Float(0.0));
     if let Some(mut storage) = v.get("storage").cloned() {
         assert!(matches!(
@@ -108,12 +111,8 @@ fn assert_parity(case_name: &str, mode: &str) {
         } => String::from_utf8(body).unwrap(),
         other => panic!("{case_name}: unexpected {other:?}"),
     };
-    let want: Value = serde_json::from_str(&side(&[
-        "ask",
-        brain.to_str().unwrap(),
-        "measure=1",
-    ]))
-    .unwrap();
+    let want: Value =
+        serde_json::from_str(&side(&["ask", brain.to_str().unwrap(), "measure=1"])).unwrap();
     assert_eq!(want["status"].as_u64(), Some(200));
     let want_body = want["body"].as_str().unwrap();
 
@@ -131,7 +130,9 @@ fn assert_parity(case_name: &str, mode: &str) {
     let v1: Value = serde_json::from_str(&got_body).unwrap();
     let m1 = v1["storage"]["measured_at"].as_f64().unwrap();
     let got_cached = match ask_overview(&ctx, "") {
-        Reply::Answer { status: 200, body, .. } => String::from_utf8(body).unwrap(),
+        Reply::Answer {
+            status: 200, body, ..
+        } => String::from_utf8(body).unwrap(),
         other => panic!("cached call: {other:?}"),
     };
     let v2: Value = serde_json::from_str(&got_cached).unwrap();
@@ -140,17 +141,26 @@ fn assert_parity(case_name: &str, mode: &str) {
     // Add a new stray file; cached read does not see it, `?measure=1` does.
     std::fs::write(brain.join("artifacts").join("stray2.tmp"), b"more").unwrap();
     let got_still_cached = match ask_overview(&ctx, "") {
-        Reply::Answer { status: 200, body, .. } => serde_json::from_slice::<Value>(&body).unwrap(),
+        Reply::Answer {
+            status: 200, body, ..
+        } => serde_json::from_slice::<Value>(&body).unwrap(),
         other => panic!("still cached: {other:?}"),
     };
-    assert_eq!(got_still_cached["storage"]["files"]["stray"], v1["storage"]["files"]["stray"]);
+    assert_eq!(
+        got_still_cached["storage"]["files"]["stray"],
+        v1["storage"]["files"]["stray"]
+    );
 
     let got_remeasured = match ask_overview(&ctx, "measure=1") {
-        Reply::Answer { status: 200, body, .. } => serde_json::from_slice::<Value>(&body).unwrap(),
+        Reply::Answer {
+            status: 200, body, ..
+        } => serde_json::from_slice::<Value>(&body).unwrap(),
         other => panic!("remeasured: {other:?}"),
     };
     assert_eq!(
-        got_remeasured["storage"]["files"]["stray"].as_u64().unwrap(),
+        got_remeasured["storage"]["files"]["stray"]
+            .as_u64()
+            .unwrap(),
         v1["storage"]["files"]["stray"].as_u64().unwrap() + 1
     );
 }
@@ -165,8 +175,10 @@ async fn send(address: SocketAddr, path: &str, headers: &str) -> (u16, Value) {
     let mut stream = TcpStream::connect(address).await.unwrap();
     stream
         .write_all(
-            format!("GET {path} HTTP/1.1\r\nHost: mentis.example\r\n{headers}Connection: close\r\n\r\n")
-                .as_bytes(),
+            format!(
+                "GET {path} HTTP/1.1\r\nHost: mentis.example\r\n{headers}Connection: close\r\n\r\n"
+            )
+            .as_bytes(),
         )
         .await
         .unwrap();
@@ -244,7 +256,10 @@ async fn fresh_brain_no_python_serves_manage_brain_overview_with_doors() {
 
     // Door checks
     let (status, body) = send(address, "/api/brain/overview", "X-Mentis-Client: 1\r\n").await;
-    assert_eq!(status, 401, "owner gate refuses unsigned /api/brain/overview: {body}");
+    assert_eq!(
+        status, 401,
+        "owner gate refuses unsigned /api/brain/overview: {body}"
+    );
     let (status, body) = send(
         address,
         "/api/brain/overview",
