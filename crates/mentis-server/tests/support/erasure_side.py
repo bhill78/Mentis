@@ -86,7 +86,7 @@ def seed(root):
     corpus.write(body={"cite": None}, attributed_to=me,
                  link={"from": lesson, "to": p1, "relation": "extracted-from"})
     rule = corpus.create_and_establish(
-        kind="rule", body={"statement": "régle " + "x" * 200}, attributed_to=me)
+        kind="rule", body={"text": "régle " + "x" * 200}, attributed_to=me)
     corpus.write(body={"cite": None}, attributed_to=me,
                  link={"from": rule, "to": p1, "relation": "extracted-from"})
     outcome = corpus.create_and_establish(
