@@ -149,5 +149,22 @@ fn owner_timer_marks_match_python() {
     }
     drop(writer);
     task.join();
-    assert_eq!(rows(&theirs), rows(&ours));
+    let (expected_rows, got_rows) = (rows(&theirs), rows(&ours));
+    for (table, expected) in expected_rows {
+        let got = &got_rows[&table];
+        if expected != *got {
+            let first = expected
+                .iter()
+                .zip(got)
+                .position(|(a, b)| a != b)
+                .unwrap_or(expected.len().min(got.len()));
+            panic!(
+                "table {table}, row {first}:\npython={}\nrust={}\nlengths {} != {}",
+                expected.get(first).map_or("<none>", String::as_str),
+                got.get(first).map_or("<none>", String::as_str),
+                expected.len(),
+                got.len()
+            );
+        }
+    }
 }
