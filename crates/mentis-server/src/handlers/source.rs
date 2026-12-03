@@ -116,6 +116,12 @@ pub const PROVENANCE: Route = Route {
     answer: provenance,
 };
 
+pub const COMPARE: Route = Route {
+    name: "source-compare",
+    door: Door::Api,
+    answer: compare,
+};
+
 const PREFIX: &str = "/api/sources/";
 
 /// The collection segment of `/api/sources/<c>/<what>`, as sent (`_routes` splits the path and
@@ -184,4 +190,8 @@ fn search(context: &Context, ask: &Ask) -> Reply {
 
 fn provenance(context: &Context, ask: &Ask) -> Reply {
     owned(context, ask, OwnerRead::Provenance)
+}
+
+fn compare(context: &Context, ask: &Ask) -> Reply {
+    owned(context, ask, OwnerRead::Compare)
 }

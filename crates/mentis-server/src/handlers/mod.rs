@@ -158,6 +158,7 @@ pub const ROUTES: &[Route] = &[
     source::PAGE,
     source::SEARCH,
     source::PROVENANCE,
+    source::COMPARE,
     evidence::ROUTE,
     governance::GOVERNED,
     governance::FLUID_GOVERNED,

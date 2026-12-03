@@ -65,7 +65,7 @@ fn number(value: &Py) -> Option<f64> {
 }
 
 /// Python's `==` on values `json.loads` makes.
-pub(crate) fn py_eq(a: &Py, b: &Py) -> bool {
+pub fn py_eq(a: &Py, b: &Py) -> bool {
     match (a, b) {
         (Py::Int(x), Py::Int(y)) => x == y,
         (Py::None, Py::None) => true,

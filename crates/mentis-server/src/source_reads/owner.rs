@@ -32,6 +32,8 @@ pub enum OwnerRead<'a> {
     Search,
     /// `/provenance`
     Provenance,
+    /// `/compare`
+    Compare,
 }
 
 /// Why an argument stopped the request.
@@ -219,5 +221,8 @@ fn asked(
                 Err(why) => refused(&why),
             },
         },
+        OwnerRead::Compare => {
+            compare::compare(record, root, one("a").as_deref(), one("b").as_deref())
+        }
     }
 }

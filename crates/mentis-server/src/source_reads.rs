@@ -34,6 +34,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::worker_reads::{Read, python_text};
 
+mod compare;
 mod folded;
 mod links;
 mod overview;
