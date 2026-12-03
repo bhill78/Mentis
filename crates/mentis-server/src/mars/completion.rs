@@ -559,48 +559,18 @@ pub fn reconcile_pending(writer: &Writer) -> Result<ReconciledPending, String> {
                 let Some(exp) = rec.expectation(Some(&expectation)).map_err(write_stop)? else {
                     continue;
                 };
-                let Some(claim) = rec.act(Some(&claim_id)).map_err(write_stop)? else {
-                    continue;
-                };
-                if !claim.is("outcome-claimed")
-                    || claim
-                        .detail_get("result")
-                        .map_err(write_stop)?
-                        .and_then(Py::as_str)
-                        != Some("met")
-                {
-                    continue;
-                }
                 let own = crate::outcomes::own_acts(&mut rec, &expectation).map_err(write_stop)?;
-                if own.iter().any(|act| act.is("expectation-met")) {
-                    continue;
-                }
-                let Some(execution) = claim.execution.as_deref() else {
-                    continue;
-                };
-                let Some(start) = own
-                    .iter()
-                    .filter(|act| {
-                        act.is("execution-started")
-                            && act.execution.as_deref() == Some(execution)
-                            && act.seq < claim.seq
-                    })
-                    .max_by_key(|act| act.seq)
+                // Only the expectation's newest claim, still pending and not resumed since: a
+                // resumed run decides for itself (`completion.pending_claim`).
+                let Some(claim) = crate::review_writes::pending_claim(&own, &expectation)
+                    .map_err(write_stop)?
+                    .filter(|newest| newest.id == claim_id)
                     .cloned()
                 else {
                     continue;
                 };
-                let Some(end) = rec
-                    .children(&start.id)
-                    .map_err(write_stop)?
-                    .into_iter()
-                    .filter(|act| {
-                        matches!(
-                            act.act.as_str(),
-                            "result-returned" | "result-recovered" | "delivery-failed"
-                        )
-                    })
-                    .max_by_key(|act| act.seq)
+                let Some(end) =
+                    crate::review_writes::run_end(&mut rec, &own, &claim).map_err(write_stop)?
                 else {
                     continue;
                 };
@@ -697,6 +667,22 @@ pub fn reconcile_pending(writer: &Writer) -> Result<ReconciledPending, String> {
             Ok(result)
         })
         .map_err(|error| format!("native pending completion reconciliation failed: {error}"))
+}
+
+/// `completion.pending_claim`: the id of `expectation`'s claim of met that reconciliation still
+/// holds pending (its newest claim, not met since, not resumed since), else `None`. The reading
+/// every native reconciliation path applies before it writes.
+pub fn pending_claim(writer: &Writer, expectation: &str) -> Result<Option<String>, String> {
+    let expectation = expectation.to_owned();
+    writer
+        .run(move |tx| {
+            let mut rec = crate::artifacts::Rec::new(tx, std::path::Path::new(""));
+            let own = crate::outcomes::own_acts(&mut rec, &expectation).map_err(write_stop)?;
+            Ok(crate::review_writes::pending_claim(&own, &expectation)
+                .map_err(write_stop)?
+                .map(|claim| claim.id.clone()))
+        })
+        .map_err(|error| format!("the pending claim was not read: {error}"))
 }
 
 fn write_stop(stop: crate::artifacts::Stop) -> mentis_record::write::WriteError {

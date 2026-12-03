@@ -1614,6 +1614,307 @@ fn later_independent_review_pass_reconciles_a_pending_native_claim() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// A run whose claim of met is held pending (here by an independent review it needs), then the
+/// work resumed (the owner answered what held it: `work-resumed`, a second run dispatched). The
+/// reconciliation every commit wakes must leave the claim alone before the second run has even
+/// recorded its start -- a resumed run decides for itself (`completion.pending_claim`). So when the
+/// owner narrows consent on that second run and it is halted, the work is restarted, not dropped
+/// as met.
+#[test]
+fn resumed_work_is_not_met_by_its_older_pending_claim() {
+    let (root, seeded) = seed_brain(None);
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let first = start(&writer, &root, &seeded, "opr-resumed-first", "exe-resumed-first");
+    writer.append_act(first.clone()).unwrap();
+    let request = first.caused_by.clone().unwrap();
+    writer
+        .append_act(ActRecord {
+            id: "opr-resumed-review-request".into(),
+            at: 1_796_300_208.0,
+            actor: "ent-reviewer".into(),
+            act: "expectation-recorded".into(),
+            conversation: first.conversation.clone(),
+            turn: first.turn.clone(),
+            caused_by: Some(request.clone()),
+            detail: Some(pyjson::dict([
+                ("expects", Py::str("result")),
+                (
+                    "repository",
+                    pyjson::dict([("review_of", Py::str(&request))]),
+                ),
+            ])),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    let returned = writer
+        .append_act(ActRecord {
+            id: "opr-resumed-first-end".into(),
+            at: 1_796_300_212.0,
+            actor: first.actor.clone(),
+            act: "result-returned".into(),
+            conversation: first.conversation.clone(),
+            turn: Some("ent-resumed-first-reply".into()),
+            execution: first.execution.clone(),
+            runtime: first.runtime.clone(),
+            caused_by: Some(first.id.clone()),
+            detail: Some(pyjson::dict([
+                ("response_owner", Py::str("dispatch-completion")),
+                (
+                    "collected_text",
+                    Py::str("Done.\n\n```outcome\nresult: met\nsummary: held for review\n```"),
+                ),
+                (
+                    "runtime_evidence",
+                    pyjson::dict([(
+                        "denied",
+                        Py::List(vec![pyjson::dict([
+                            ("action", Py::str("shell")),
+                            ("command", Py::str("git status")),
+                        ])]),
+                    )]),
+                ),
+            ])),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    mentis_server::mars::completion::claim_after_end(&writer, &first, &returned)
+        .unwrap()
+        .expect("the claim is committed");
+    assert_eq!(count(&writer, "outcome-pending", None), 1);
+    let claim = mentis_server::mars::completion::pending_claim(&writer, &request)
+        .unwrap()
+        .expect("the claim of met is held pending");
+    // The owner's answer resumes the work; what held the claim clears at once.
+    writer
+        .append_act(ActRecord {
+            id: "opr-resumed-work".into(),
+            at: 1_796_300_214.0,
+            actor: text(&seeded, "owner"),
+            act: "work-resumed".into(),
+            conversation: first.conversation.clone(),
+            caused_by: Some(request.clone()),
+            about: Some(Py::List(vec![Py::str(&request)])),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    writer
+        .append_act(ActRecord {
+            id: "opr-resumed-review-pass".into(),
+            at: 1_796_300_215.0,
+            actor: "ent-reviewer".into(),
+            act: "review-verdict".into(),
+            conversation: first.conversation.clone(),
+            caused_by: Some("opr-resumed-review-request".into()),
+            about: Some(Py::List(vec![Py::str("opr-resumed-review-request")])),
+            detail: Some(pyjson::dict([("verdict", Py::str("pass"))])),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    assert_eq!(
+        mentis_server::mars::completion::pending_claim(&writer, &request).unwrap(),
+        None,
+        "a resumed run decides for itself; {claim} no longer speaks for the work"
+    );
+    let reconciled = mentis_server::mars::completion::reconcile_pending(&writer).unwrap();
+    assert!(reconciled.met.is_empty(), "{reconciled:?}");
+    assert!(reconciled.updated.is_empty(), "{reconciled:?}");
+    assert_eq!(count(&writer, "expectation-met", None), 0);
+    assert!(
+        mentis_server::mars::completion::reconcile_held_by(&writer, "opr-resumed-review-request")
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(count(&writer, "expectation-met", None), 0);
+
+    // The second run starts; the owner narrows consent on it, it is halted and ends cancelled.
+    let second = start(&writer, &root, &seeded, "opr-resumed-second", "exe-resumed-second");
+    writer.append_act(second.clone()).unwrap();
+    writer
+        .append_act(ActRecord {
+            id: "opr-resumed-second-restart".into(),
+            at: 1_796_300_220.0,
+            actor: "mentis".into(),
+            act: mentis_server::mars::stale::RESTART_ASKED.into(),
+            conversation: second.conversation.clone(),
+            execution: second.execution.clone(),
+            caused_by: Some(second.id.clone()),
+            because: Some("the owner narrowed consent".into()),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    writer
+        .append_act(ActRecord {
+            id: "opr-resumed-second-end".into(),
+            at: 1_796_300_221.0,
+            actor: second.actor.clone(),
+            act: "delivery-failed".into(),
+            conversation: second.conversation.clone(),
+            execution: second.execution.clone(),
+            runtime: second.runtime.clone(),
+            caused_by: Some(second.id.clone()),
+            because: Some("the runtime ended with terminal 'cancelled'".into()),
+            ..ActRecord::default()
+        })
+        .unwrap();
+    assert_eq!(
+        mentis_server::mars::stale::restart_if_asked(&writer, &second.id).unwrap(),
+        mentis_server::mars::stale::Restart::Again {
+            request: request.clone()
+        }
+    );
+    assert_eq!(count(&writer, mentis_server::mars::stale::RESTARTED, None), 1);
+    assert_eq!(count(&writer, "expectation-met", None), 0);
+    drop(writer);
+    task.join();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// `completion.pending_claim` over seeded shapes, the native reading against Python's: the newest
+/// claim only, of met, held pending, not met since and not resumed since.
+#[test]
+fn pending_claim_matches_python_over_seeded_shapes() {
+    let (root, seeded) = seed_brain(None);
+    let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+    let conversation = text(&seeded, "conversation");
+    let turn = text(&seeded, "turn");
+    let mut at = 1_796_400_000.0;
+    let mut append = |id: &str, act: &str, caused_by: &str, detail: Option<Py>| {
+        at += 1.0;
+        writer
+            .append_act(ActRecord {
+                id: id.into(),
+                at,
+                actor: "mentis".into(),
+                act: act.into(),
+                conversation: Some(conversation.clone()),
+                caused_by: Some(caused_by.into()),
+                detail,
+                ..ActRecord::default()
+            })
+            .unwrap();
+    };
+    // (case, its acts in record order); every case is its own expectation. `claim`/`claim2` are
+    // claims with that result; `pending` holds the named claim; `resumed` and `met` as they say.
+    type Case<'a> = (&'a str, &'a [(&'a str, &'a str)]);
+    let cases: &[Case<'_>] = &[
+        ("held", &[("claim", "met"), ("pending", "claim")]),
+        (
+            "resumed-after",
+            &[("claim", "met"), ("pending", "claim"), ("resumed", "")],
+        ),
+        (
+            "resumed-before",
+            &[("resumed", ""), ("claim", "met"), ("pending", "claim")],
+        ),
+        (
+            "newer-partial",
+            &[("claim", "met"), ("pending", "claim"), ("claim2", "partial")],
+        ),
+        (
+            "newer-met-unheld",
+            &[("claim", "met"), ("pending", "claim"), ("claim2", "met")],
+        ),
+        (
+            "newer-met-held",
+            &[
+                ("claim", "met"),
+                ("pending", "claim"),
+                ("claim2", "met"),
+                ("pending", "claim2"),
+            ],
+        ),
+        (
+            "resumed-then-newer-held",
+            &[
+                ("claim", "met"),
+                ("pending", "claim"),
+                ("resumed", ""),
+                ("claim2", "met"),
+                ("pending", "claim2"),
+            ],
+        ),
+        (
+            "met",
+            &[("claim", "met"), ("pending", "claim"), ("met", "")],
+        ),
+        ("not-met", &[("claim", "partial"), ("pending", "claim")]),
+        ("unheld", &[("claim", "met")]),
+        ("nothing", &[]),
+    ];
+    let mut expectations = Vec::new();
+    for (case, acts) in cases {
+        let exp = format!("opr-pc-{case}");
+        append(
+            &exp,
+            "expectation-recorded",
+            &turn,
+            Some(pyjson::dict([("expects", Py::str("result"))])),
+        );
+        for (index, (kind, arg)) in acts.iter().enumerate() {
+            let id = format!("opr-pc-{case}-{index}");
+            let named = |which: &str| format!("opr-pc-{case}-{which}");
+            match *kind {
+                "claim" | "claim2" => append(
+                    &named(kind),
+                    "outcome-claimed",
+                    &exp,
+                    Some(pyjson::dict([("result", Py::str(*arg))])),
+                ),
+                "pending" => append(
+                    &id,
+                    "outcome-pending",
+                    &exp,
+                    Some(pyjson::dict([("claim", Py::str(named(arg)))])),
+                ),
+                "resumed" => append(&id, "work-resumed", &exp, None),
+                "met" => append(&id, "expectation-met", &exp, None),
+                other => panic!("{other}"),
+            }
+        }
+        expectations.push(exp);
+    }
+    let native: Map<String, Value> = expectations
+        .iter()
+        .map(|exp| {
+            let got = mentis_server::mars::completion::pending_claim(&writer, exp).unwrap();
+            (exp.clone(), got.map_or(Value::Null, Value::String))
+        })
+        .collect();
+    drop(writer);
+    task.join();
+    let script =
+        repo_root().join("crates/mentis-server/tests/support/native_pending_claim_side.py");
+    let made = python()
+        .arg(script)
+        .arg(&root)
+        .args(&expectations)
+        .output()
+        .unwrap();
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let oracle: Map<String, Value> = serde_json::from_slice(&made.stdout).unwrap();
+    assert_eq!(native, oracle);
+    assert_eq!(native["opr-pc-held"], json!("opr-pc-held-claim"));
+    assert_eq!(
+        native["opr-pc-resumed-before"],
+        json!("opr-pc-resumed-before-claim")
+    );
+    assert_eq!(
+        native["opr-pc-newer-met-held"],
+        json!("opr-pc-newer-met-held-claim2")
+    );
+    assert_eq!(
+        native["opr-pc-resumed-then-newer-held"],
+        json!("opr-pc-resumed-then-newer-held-claim2")
+    );
+    let held = native.values().filter(|value| !value.is_null()).count();
+    assert_eq!(held, 4, "{native:?}");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn effectiveness_claim_waits_for_its_exact_verdict_then_reconciles() {
     let (root, seeded) = seed_brain(Some("effectiveness"));
