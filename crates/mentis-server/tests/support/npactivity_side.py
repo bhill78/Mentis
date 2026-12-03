@@ -25,13 +25,17 @@ from mentis import web as _web
 
 
 class _Agents:
-    """Minimal read-only agents stub, optionally holding seeded live run feeds."""
+    """Minimal read-only agents stub, optionally holding seeded live runs and feeds."""
 
     def __init__(self, live: dict | None = None):
         self._live = live or {}
 
     def agents_runs(self):
-        return {}
+        out = {}
+        for run, spec in self._live.items():
+            if "obs" in spec:
+                out[run] = spec["obs"]
+        return out
 
     def agents_run_feed(self, run, after=0):
         spec = self._live.get(run)
@@ -86,8 +90,9 @@ def api_get(root: str, target: str, live_json: str | None = None) -> dict:
         return {"status": 400, "body": json.dumps({"error": str(exc), "kind": "_BadRequest"})}
 
 
-def fluid_get(root: str, target: str) -> dict:
-    st = _state(root)
+def fluid_get(root: str, target: str, live_json: str | None = None) -> dict:
+    live = json.loads(live_json) if live_json else None
+    st = _state(root, live)
     parsed = urllib.parse.urlsplit(target)
     captured = {}
 
@@ -361,6 +366,36 @@ def seed_runs(root: str) -> dict:
         caused_by=req1,
     )
 
+    # 4b. Superseded run: earlier start on inst-sup with no direct end, closed by a later run ending.
+    run_superseded = cv.record_act(
+        actor=coach,
+        act="execution-started",
+        conversation=c1,
+        turn=p1,
+        execution="inst-sup",
+        runtime="claude",
+        caused_by=req1,
+    )
+    run_sup_later = cv.record_act(
+        actor=coach,
+        act="execution-started",
+        conversation=c1,
+        turn=p1,
+        execution="inst-sup",
+        runtime="claude",
+        caused_by=req1,
+    )
+    cv.record_act(
+        actor=coach,
+        act="result-returned",
+        conversation=c1,
+        turn=p1,
+        execution="inst-sup",
+        runtime="claude",
+        caused_by=run_sup_later,
+        because="later run ended",
+    )
+
     # 5. Erased run in a permanently deleted Conversation.
     c_erased = cv.open_conversation("Deleted Run Conv", attributed_to=owner)
     cv.join(owner, c_erased, attributed_to=owner)
@@ -394,10 +429,13 @@ def seed_runs(root: str) -> dict:
         "owner": owner,
         "coach": coach,
         "c1": c1,
+        "req1": req1,
         "run_ended": run_ended,
         "run_failed": run_failed,
         "run_recovered": run_recovered,
         "run_open": run_open,
+        "run_superseded": run_superseded,
+        "run_sup_later": run_sup_later,
         "run_erased": run_erased,
     }
 
@@ -409,7 +447,7 @@ def main() -> None:
     elif cmd == "add-restore":
         out = add_restore(sys.argv[2])
     elif cmd == "fluid-get":
-        out = fluid_get(sys.argv[2], sys.argv[3])
+        out = fluid_get(sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else None)
     elif cmd == "seed-runs":
         out = seed_runs(sys.argv[2])
     elif cmd == "api-get":

@@ -18,7 +18,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use mentis_ops::activity::{Activity, ActivityArgs};
 use mentis_ops::pyjson::{Py, loads};
 use mentis_ops::python::{self, PythonInt};
-use mentis_ops::working::{RecordedEnd, Working, WorkingArgs, WorkingCount};
+use mentis_ops::working::{
+    FluidRuns, FluidRunsArgs, RecordedEnd, Working, WorkingArgs, WorkingCount,
+};
 
 use super::query::Query;
 use super::r41::run;
@@ -41,6 +43,12 @@ pub const RUN_FEED: Route = Route {
     name: "run-feed",
     door: Door::Api,
     answer: run_feed,
+};
+
+pub const FLUID_RUNS: Route = Route {
+    name: "fluid-runs",
+    door: Door::FluidGet,
+    answer: fluid_runs,
 };
 
 /// What the full form is answered from, where this front may answer it; `None` is Python's.
@@ -190,6 +198,31 @@ fn run_feed(context: &Context, ask: &Ask) -> Reply {
         content_type: "application/json",
         body: out.dumps().into_bytes(),
     }
+}
+
+/// `GET /fluid/api/runs?ids=`: each requested run as it now reads, in the order asked.
+fn fluid_runs(context: &Context, ask: &Ask) -> Reply {
+    if ask.path != "/fluid/api/runs" {
+        return Reply::NotOwned;
+    }
+    let Some(q) = Query::parse(&ask.query) else {
+        return Reply::NotOwned;
+    };
+    let ids = match super::window::ids_named(q.first("ids"), "ids") {
+        Ok(v) => v,
+        Err(reply) => return reply,
+    };
+    let (_, observed) = context.snapshots.runs().observed();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |since| since.as_secs_f64());
+    let args = FluidRunsArgs {
+        ids,
+        observed,
+        now,
+        zone: Arc::new(HostZone),
+    };
+    run(context, &FluidRuns, args, None, false)
 }
 
 #[cfg(test)]

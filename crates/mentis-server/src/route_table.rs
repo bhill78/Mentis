@@ -427,7 +427,7 @@ mod tests {
         for path in [
             "/api/server",
             "/api/pulse/",
-            "/fluid/api/runs",
+            "/fluid/api/settings",
             "/fluid/api/topics/",
         ] {
             assert!(
@@ -463,6 +463,12 @@ mod tests {
             t.decide("GET", "/api/runs/opr-1/feed"),
             Decision::Rust {
                 handler: "run-feed"
+            }
+        );
+        assert_eq!(
+            t.decide("GET", "/fluid/api/runs"),
+            Decision::Rust {
+                handler: "fluid-runs"
             }
         );
         assert_eq!(
@@ -542,6 +548,7 @@ mod tests {
             ("/fluid/api/needs-you/decisions", "needs-you-decisions"),
             ("/api/working", "working"),
             ("/api/runs/opr-1/feed", "run-feed"),
+            ("/fluid/api/runs", "fluid-runs"),
             ("/api/work/opr-1", "work-detail"),
             ("/api/activity", "activity"),
             (

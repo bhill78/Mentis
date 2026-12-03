@@ -57,6 +57,7 @@
     {"id": "working", "method": "GET", "path": "/api/working", "owner": "rust"},
     {"id": "activity", "method": "GET", "path": "/api/activity", "owner": "rust"},
     {"id": "run-feed", "method": "GET", "path": "/api/runs/{}/feed", "owner": "rust"},
+    {"id": "fluid-runs", "method": "GET", "path": "/fluid/api/runs", "owner": "rust"},
     {"id": "capacity", "method": "GET", "path": "/api/capacity", "owner": "rust"},
     {"id": "owed", "method": "GET", "path": "/api/owed", "owner": "rust"},
     {"id": "work", "method": "GET", "path": "/api/work", "owner": "rust"},

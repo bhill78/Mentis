@@ -888,6 +888,267 @@ impl ReadOp for RecordedEnd {
     }
 }
 
+/// `corpus.operational(execution=handle, act=(RUN_START, *RUN_ENDS))`, by
+/// `idx_operational_execution`, with `seq` for `closed_starts`'s write-order comparison.
+pub const ACTS_BY_EXECUTION: &str = concat!(
+    "SELECT seq, ",
+    act_columns!(),
+    " FROM operational WHERE execution = ?1 \
+     AND +act IN ('execution-started', 'result-returned', 'delivery-failed', 'result-recovered') \
+     ORDER BY seq"
+);
+
+/// `corpus.operational(caused_by=sid, act=RUN_ENDS)`, by `idx_operational_caused_by`, in write
+/// order so the first row is the earliest end (`end_of.setdefault`).
+pub const ENDS_CAUSED_BY: &str = concat!(
+    "SELECT seq, ",
+    act_columns!(),
+    " FROM operational WHERE caused_by = ?1 \
+     AND +act IN ('result-returned', 'delivery-failed', 'result-recovered') \
+     ORDER BY seq"
+);
+
+/// Arguments for [`FluidRuns`] (`GET /fluid/api/runs?ids=`).
+#[derive(Clone)]
+pub struct FluidRunsArgs {
+    pub ids: Vec<String>,
+    pub observed: Arc<crate::overlay::RunObservations>,
+    pub now: f64,
+    pub zone: Arc<dyn LocalTime + Send + Sync>,
+}
+
+/// `GET /fluid/api/runs?ids=` (`mentis.fluid.home.runs`): each run -- its `execution-started` act
+/// -- as it now reads, in the order asked, using `closed_starts`, [`run_state`] and
+/// [`crate::asked::asked_with_reading`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FluidRuns;
+
+impl ReadOp for FluidRuns {
+    type Args = FluidRunsArgs;
+    type Row = PyRow;
+    const NAME: &'static str = "fluid-runs";
+    const BUDGET: Budget = Budget {
+        statements: u32::MAX,
+    };
+
+    fn read(
+        &self,
+        scope: &mut dyn ReadScope,
+        request: &ReadRequest<Self::Args>,
+    ) -> Result<ReadAnswer<Self::Row>, OpError> {
+        let args = &request.args;
+        let mut acts: std::collections::HashMap<String, Act> = std::collections::HashMap::new();
+        for id in &args.ids {
+            if !acts.contains_key(id)
+                && let Some(act) = act_by_id(scope, id)?
+            {
+                acts.insert(id.clone(), act);
+            }
+        }
+        let starts: Vec<&Act> = args
+            .ids
+            .iter()
+            .filter_map(|id| acts.get(id))
+            .filter(|a| a.is("execution-started"))
+            .collect();
+
+        let mut handles: Vec<&str> = starts
+            .iter()
+            .filter_map(|s| s.execution.as_deref().filter(|x| !x.is_empty()))
+            .collect();
+        handles.sort_unstable();
+        handles.dedup();
+
+        let mut around: Vec<(i64, Act)> = Vec::new();
+        for handle in handles {
+            scope.query(ACTS_BY_EXECUTION, &[Param::Text(handle)], &mut |row| {
+                let seq = match row.value(0)? {
+                    mentis_record::Value::Integer(n) => n,
+                    _ => -1,
+                };
+                around.push((seq, Act::read(row, 1)?));
+                Ok(Flow::Continue)
+            })?;
+        }
+
+        // `closed_starts(around, key)`: write-order seq from `operational.seq`.
+        let mut start_map: std::collections::HashMap<&str, (i64, &str)> =
+            std::collections::HashMap::new();
+        for (seq, a) in &around {
+            if a.is("execution-started")
+                && let Some(exec) = a.execution.as_deref().filter(|x| !x.is_empty())
+            {
+                start_map.insert(a.id.as_str(), (*seq, exec));
+            }
+        }
+        let mut latest: std::collections::HashMap<&str, i64> = std::collections::HashMap::new();
+        let mut named: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for (seq, e) in &around {
+            if !matches!(
+                e.act.as_deref(),
+                Some("result-returned" | "delivery-failed" | "result-recovered")
+            ) {
+                continue;
+            }
+            let Some(exec) = e.execution.as_deref().filter(|x| !x.is_empty()) else {
+                continue;
+            };
+            let own = e
+                .caused_by
+                .as_deref()
+                .and_then(|c| start_map.get(c).copied());
+            let mark = own.map_or(*seq, |(s_seq, _)| s_seq);
+            latest
+                .entry(exec)
+                .and_modify(|cur| {
+                    if *cur < mark {
+                        *cur = mark;
+                    }
+                })
+                .or_insert(mark);
+            if let (Some(caused_by), Some((_, own_exec))) = (e.caused_by.as_deref(), own)
+                && own_exec == exec
+            {
+                named.insert(caused_by);
+            }
+        }
+        let closed: std::collections::HashSet<String> = start_map
+            .iter()
+            .filter_map(|(&id, &(s_seq, exec))| {
+                let &max_mark = latest.get(exec)?;
+                (named.contains(id) || s_seq < max_mark).then(|| id.to_owned())
+            })
+            .collect();
+
+        // Earliest end per start (`ORDER BY seq`, keeping the first).
+        let mut end_of: std::collections::HashMap<String, Act> = std::collections::HashMap::new();
+        for s in &starts {
+            if end_of.contains_key(&s.id) {
+                continue;
+            }
+            let mut found = None;
+            scope.query(ENDS_CAUSED_BY, &[Param::Text(&s.id)], &mut |row| {
+                found = Some(Act::read(row, 1)?);
+                Ok(Flow::Stop)
+            })?;
+            if let Some(end) = found {
+                end_of.insert(s.id.clone(), end);
+            }
+        }
+
+        let actor_ids: Vec<&str> = starts
+            .iter()
+            .filter_map(|s| s.actor.as_deref().filter(|a| !a.is_empty()))
+            .collect();
+        let names = crate::window::reads::names_of(scope, &actor_ids)?;
+        let mut kids = crate::consent::Kids::default();
+        let mut out: Vec<Py> = Vec::with_capacity(args.ids.len());
+
+        for id in &args.ids {
+            let Some(s) = acts.get(id) else {
+                out.push(dict([
+                    ("id", Py::str(id)),
+                    ("error", Py::str("the record holds no such act")),
+                ]));
+                continue;
+            };
+            if !s.is("execution-started") {
+                out.push(dict([
+                    ("id", Py::str(id)),
+                    ("error", Py::str("not a run")),
+                ]));
+                continue;
+            }
+            let end = end_of.get(id);
+            let rs = if end.is_none() && closed.contains(id) {
+                dict([
+                    ("state", Py::str("superseded")),
+                    ("source", Py::str("recorded")),
+                    (
+                        "words",
+                        Py::str(
+                            "no end recorded; a later run on the same handle ended, so it is not \
+                             open",
+                        ),
+                    ),
+                ])
+            } else {
+                let start_py = act_py(s)?;
+                let end_py = end.map(act_py).transpose()?;
+                let obs_py = if end.is_some() {
+                    None
+                } else {
+                    args.observed
+                        .get(id)
+                        .map(observation)
+                        .transpose()?
+                };
+                run_state(
+                    &start_py,
+                    end_py.as_ref(),
+                    obs_py.as_ref(),
+                    args.now,
+                    args.zone.as_ref(),
+                )
+            };
+            let detail = crate::asked::detail_of(s)?;
+            let d = crate::asked::or_dict(&detail)?;
+            let model = {
+                let req = get(d, "requested_model");
+                let sel = get(d, "selected_model");
+                let rsm = get(&rs, "model");
+                if req.truthy() {
+                    req.clone()
+                } else if sel.truthy() {
+                    sel.clone()
+                } else {
+                    rsm.clone()
+                }
+            };
+            let actor = s.actor.as_deref();
+            let participant_name = actor.map_or(Py::None, |a| {
+                Py::str(names.get(a).map_or(a, String::as_str))
+            });
+            let mut row = dict([
+                ("id", Py::str(id)),
+                ("runtime", Py::opt_str(s.runtime.as_deref())),
+                ("model", model),
+                ("participant", Py::opt_str(actor)),
+                ("participant_name", participant_name),
+                ("conversation", Py::opt_str(s.conversation.as_deref())),
+                ("post", Py::opt_str(s.turn.as_deref())),
+                ("expectation", Py::opt_str(s.caused_by.as_deref())),
+                ("state", get(&rs, "state").clone()),
+                ("words", get(&rs, "words").clone()),
+                ("source", get(&rs, "source").clone()),
+                ("started_at", Py::Float(s.at)),
+                ("ended_at", end.map_or(Py::None, |e| Py::Float(e.at))),
+                ("held_here", Py::Bool(get(&rs, "held_here").truthy())),
+                ("activity", get(&rs, "activity").clone()),
+                ("stopping", Py::Bool(get(&rs, "stopping").truthy())),
+            ]);
+            if let Py::Dict(asked) = crate::asked::asked_with_reading(scope, &mut kids, s)? {
+                for (key, value) in asked {
+                    row.set(&key, value);
+                }
+            }
+            out.push(row);
+        }
+
+        let answer = dict([
+            ("runs", Py::List(out)),
+            ("limit", Py::int(64)),
+            ("runtime_why_not", Py::None),
+        ]);
+        Ok(ReadAnswer {
+            rows: vec![PyRow(answer)],
+            as_of: scope.position(),
+            more: None,
+            not_searched: Vec::new(),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

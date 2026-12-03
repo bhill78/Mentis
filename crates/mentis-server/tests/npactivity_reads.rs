@@ -864,21 +864,18 @@ async fn run_feed_python_free_fresh_brain_e2e() {
 
     // Poll `/api/working` until a run appears and finishes, then verify `/api/runs/<run>/feed`.
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    let mut run_id: Option<String> = None;
-    loop {
+    let run_id = loop {
         let (status, working) = http_send(addr, "GET", "/api/working", &owner_hdrs, None).await;
         assert_eq!(status, 200, "working: {working}");
         if let Some(ended) = working["ended"].as_array().and_then(|a| a.first()) {
-            run_id = ended["run"].as_str().map(str::to_owned);
-            break;
+            break ended["run"].as_str().unwrap().to_owned();
         }
         assert!(
             std::time::Instant::now() < deadline,
             "timed out waiting for native run to finish: {working}"
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    let run_id = run_id.unwrap();
+    };
 
     let (status, feed) = http_send(
         addr,
@@ -908,6 +905,190 @@ async fn run_feed_python_free_fresh_brain_e2e() {
     assert_eq!(unheld["held_here"], false);
     assert_eq!(unheld["next"], 4);
 
+    // Also verify `GET /fluid/api/runs?ids=` on the same Python-free fresh Brain.
+    let (status, fr_auth) = http_send(
+        addr,
+        "GET",
+        &format!("/fluid/api/runs?ids={run_id}"),
+        &[("X-Mentis-Client", "1")],
+        None,
+    )
+    .await;
+    assert_eq!(status, 401, "{fr_auth}");
+
+    let (status, fr_grant) = http_send(
+        addr,
+        "GET",
+        &format!("/fluid/api/runs?ids={run_id}"),
+        &[
+            ("X-Mentis-Client", "1"),
+            ("Authorization", auth.as_str()),
+            ("X-Mentis-Worker", "some-grant"),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(status, 403, "{fr_grant}");
+    assert_eq!(
+        fr_grant["error"],
+        "a worker grant authorises /api/worker and nothing else"
+    );
+
+    let (status, fr) = http_send(
+        addr,
+        "GET",
+        &format!("/fluid/api/runs?ids={run_id},opr-missing0000"),
+        &owner_hdrs,
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "fluid runs: {fr}");
+    assert_eq!(fr["runs"][0]["id"], run_id);
+    assert_eq!(fr["runs"][0]["participant"], helper);
+    assert_eq!(fr["runs"][0]["runtime"], "codex");
+    assert_eq!(fr["runs"][1]["error"], "the record holds no such act");
+
     serving.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fluid_runs_matches_python_byte_for_byte() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("npactivity-fluid-runs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let root = dir.join("brain");
+    std::fs::create_dir_all(&root).unwrap();
+    let ids = side(&["seed-runs", root.to_str().unwrap()]);
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+
+    let ctx = context(&root);
+    let all_ids = format!(
+        "{},{},{},{},{},{},{},opr-missing0000",
+        s("run_ended"),
+        s("run_failed"),
+        s("run_recovered"),
+        s("run_open"),
+        s("run_superseded"),
+        s("run_erased"),
+        s("req1"),
+    );
+    let too_many = (0..65)
+        .map(|i| format!("opr-{i:06x}"))
+        .collect::<Vec<_>>()
+        .join(",");
+
+    for (label, query) in [
+        ("mixed batch of all run states + non-run + missing + erased", format!("ids={all_ids}")),
+        ("missing ids param", String::new()),
+        ("blank ids param", "ids=".to_owned()),
+        ("over batch limit", format!("ids={too_many}")),
+    ] {
+        let target = if query.is_empty() {
+            "/fluid/api/runs".to_owned()
+        } else {
+            format!("/fluid/api/runs?{query}")
+        };
+        let py = side(&["fluid-get", root.to_str().unwrap(), &target]);
+        let py_status = py["status"].as_u64().unwrap() as u16;
+        let py_body = py["body"].as_str().unwrap();
+
+        match rust_route(&ctx, "fluid-runs", "/fluid/api/runs", &query) {
+            Reply::Answer {
+                status,
+                content_type: "application/json",
+                body,
+            } => {
+                let rust_body = String::from_utf8(body).unwrap();
+                assert_eq!(status, py_status, "{label}: status mismatch");
+                assert_eq!(rust_body, py_body, "{label}: body mismatch");
+                assert!(
+                    !rust_body.contains("SECRET-RUN"),
+                    "{label}: erased content leaked: {rust_body}"
+                );
+            }
+            other => panic!("{label}: expected Answer, got {other:?}"),
+        }
+    }
+
+    // Held open run: verify `held_here`, `activity`, `stopping`, and live `state`/`words`.
+    let runs = Arc::new(Runs::new());
+    let run_open = s("run_open");
+    runs.dispatch(
+        1,
+        &json!({
+            "runs": [{
+                "run": run_open,
+                "instance": "inst-open",
+                "opened_at": 100.0,
+                "performing_since": 101.0,
+                "ended_at": null,
+                "stop": {"by": "@brian", "why": "stop now"},
+                "outcome": null,
+                "permissions": []
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    runs.session_asked("inst-open");
+    runs.session_opened("inst-open", "sess-open");
+    runs.update_at(
+        "sess-open",
+        &json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "t1",
+            "title": "Read Cargo.toml",
+            "kind": "read",
+            "status": "in_progress"
+        }),
+        102.0,
+    );
+    let record: Arc<dyn RecordReader> = Arc::new(Brain::open(&root).unwrap());
+    let held_ctx = Context {
+        dist: root.with_file_name("no-dist"),
+        brain: root.clone(),
+        record,
+        snapshots: Arc::new(Snapshots::held_without_record_for_server_test(runs)),
+        window: Arc::new(Window::new(&root, &root.with_file_name("no-dist"))),
+        runs: Arc::new(mentis_ops::working_views::Registry::new(1)),
+        needs_you: Arc::new(mentis_ops::working_views::Registry::new(1)),
+        current_work: mentis_ops::current_work::CurrentWork::new(),
+    };
+    let live_oracle = json!({
+        run_open.clone(): {
+            "obs": {
+                "run": run_open,
+                "instance": "inst-open",
+                "opened_at": 100.0,
+                "performing_since": 101.0,
+                "last_event": {"kind": "tool_call", "at": 102.0, "what": "tool_call: Read Cargo.toml (in_progress)"},
+                "ended_at": null,
+                "stop": {"by": "@brian", "why": "stop now"},
+                "outcome": null,
+                "permission": null,
+                "permissions": [],
+                "activity": "Read Cargo.toml",
+                "activity_at": 102.0,
+                "workers": [],
+                "running": true
+            }
+        }
+    })
+    .to_string();
+    let query = format!("ids={run_open}");
+    let target = format!("/fluid/api/runs?{query}");
+    let py = side(&["fluid-get", root.to_str().unwrap(), &target, &live_oracle]);
+    match rust_route(&held_ctx, "fluid-runs", "/fluid/api/runs", &query) {
+        Reply::Answer { status: 200, body, .. } => {
+            assert_eq!(
+                String::from_utf8(body).unwrap(),
+                py["body"].as_str().unwrap(),
+                "held open run mismatch"
+            );
+        }
+        other => panic!("expected 200 for held open run, got {other:?}"),
+    }
+
     let _ = std::fs::remove_dir_all(&dir);
 }

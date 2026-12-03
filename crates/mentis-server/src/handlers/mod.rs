@@ -106,6 +106,7 @@ pub const ROUTES: &[Route] = &[
     working::ROUTE,
     working::ACTIVITY,
     working::RUN_FEED,
+    working::FLUID_RUNS,
     capacity::ROUTE,
     owed::ROUTE,
     work::ROUTE,
