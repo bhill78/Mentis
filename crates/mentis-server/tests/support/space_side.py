@@ -32,7 +32,9 @@ def seed_more(root: str) -> dict:
     t_edit = cv.say(
         conv, owner, [{"type": "text", "text": "original words before edit"}]
     )
-    versions.edit(cv, t_edit, by=owner, text="edited words now")
+    t_edit_version = versions.edit(
+        cv, t_edit, by=owner, text="edited words now"
+    )["version"]
     t_del = cv.say(
         conv, owner, [{"type": "text", "text": "words about to be deleted"}]
     )
@@ -42,7 +44,7 @@ def seed_more(root: str) -> dict:
     anc = anchors.create_anchor(
         cv,
         {
-            "version": t_edit,
+            "version": t_edit_version,
             "type": "text-range",
             "part": 0,
             "start": 0,
