@@ -89,6 +89,13 @@ pub const FLUID_REACTION_WITHDRAW_COMPAT: Route = Route {
     answer,
 };
 
+/// The owner's decision-submission safety valve (`POST /api/operations/void`).
+pub const OPERATION_VOID: Route = Route {
+    name: "operation-void",
+    door: Door::Api,
+    answer,
+};
+
 fn answer(_context: &Context, _ask: &Ask) -> Reply {
     Reply::NotOwned
 }

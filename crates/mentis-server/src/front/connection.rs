@@ -783,6 +783,7 @@ async fn request(
                 | "fluid-post-command-compat"
                 | "fluid-reaction-withdraw"
                 | "fluid-reaction-withdraw-compat"
+                | "operation-void"
         )
         && method == "POST"
         && (path == "/fluid/api/posts"
@@ -790,13 +791,14 @@ async fn request(
             || handler.starts_with("suitability-")
             || handler.starts_with("governance-arrive")
             || handler.starts_with("ladder-summar")
-            || handler.starts_with("fluid-"))
+            || handler.starts_with("fluid-")
+            || handler == "operation-void")
     {
         let participants = handler.starts_with("conversation-participants");
         let governance = handler.starts_with("suitability-")
             || handler.starts_with("governance-arrive")
             || handler.starts_with("ladder-summar");
-        let door = if handler.starts_with("conversation-") || governance {
+        let door = if handler.starts_with("conversation-") || governance || handler == "operation-void" {
             handlers::Door::Api
         } else {
             handlers::Door::FluidPost
@@ -822,8 +824,12 @@ async fn request(
                 | "conversation-participants"
                 | "fluid-post-command"
                 | "fluid-reaction-withdraw"
+                | "operation-void"
         ) || (governance && !handler.ends_with("-compat"));
-        let ended = if governance {
+        let ended = if handler == "operation-void" {
+            super::owner_operations::post(client, &head, &target, buffer, still_unread, shared,
+                                          client_closes).await
+        } else if governance {
             super::governance::post(client, &head, &target, buffer, still_unread, shared,
                                      client_closes, core).await
         } else if participants {
@@ -839,7 +845,9 @@ async fn request(
                 return (Next::End, format!("{filed}:client gone")),
             super::post::Ended::NotOwned if core => {
                 discard(client, buffer, &head, still_unread).await;
-                let capability = if governance {
+                let capability = if handler == "operation-void" {
+                    "operation-void-shape"
+                } else if governance {
                     "governance-write-shape"
                 } else if participants {
                     "participant-shape"
