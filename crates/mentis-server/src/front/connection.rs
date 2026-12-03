@@ -987,7 +987,7 @@ async fn request(
         ) || ((governance || persona_write) && !handler.ends_with("-compat"));
         let ended = if handler == "operation-void" || handler.starts_with("timer-mark") {
             super::owner_operations::post(client, &head, &target, buffer, still_unread, shared,
-                                          client_closes, core).await
+                                          client_closes).await
         } else if persona_write {
             let family = if handler.starts_with("participant-") {
                 "participants"

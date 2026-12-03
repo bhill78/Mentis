@@ -77,7 +77,6 @@ pub async fn post(
     still_unread: &mut bool,
     shared: &Shared,
     client_closes: bool,
-    core: bool,
 ) -> Ended {
     let path = target.split('?').next().unwrap_or(target);
     let timer = path.strip_prefix("/api/timers/").and_then(|rest| {
