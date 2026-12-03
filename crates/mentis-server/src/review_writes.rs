@@ -91,7 +91,8 @@ fn one_line(value: Option<&Py>) -> R<String> {
         .collect())
 }
 
-fn run_end(rec: &mut Rec<'_, '_>, own: &[Act], claim: &Act) -> R<Option<Act>> {
+/// The newest end of the run that made `claim` (its start before the claim, by execution).
+pub(crate) fn run_end(rec: &mut Rec<'_, '_>, own: &[Act], claim: &Act) -> R<Option<Act>> {
     let Some(execution) = claim.execution.as_deref() else {
         return Ok(None);
     };
@@ -118,6 +119,35 @@ fn run_end(rec: &mut Rec<'_, '_>, own: &[Act], claim: &Act) -> R<Option<Act>> {
         .max_by_key(|act| act.seq))
 }
 
+/// `completion.pending_claim`: the newest claim about `expectation` (of its own acts, `own`) when
+/// it is a claim of met that reconciliation left pending, and nothing has moved the work on since
+/// -- no `work-resumed` after it: a resumed run decides for itself. `None` when the work is met,
+/// when its newest claim is not of met or was never held pending, or when it was resumed after.
+/// The one reading of "a claim still pending" for every native reconciliation path.
+pub(crate) fn pending_claim<'a>(own: &'a [Act], expectation: &str) -> R<Option<&'a Act>> {
+    if own.iter().any(|act| act.is("expectation-met")) {
+        return Ok(None);
+    }
+    let Some(claim) = own
+        .iter()
+        .filter(|act| act.is("outcome-claimed") && act.caused_by.as_deref() == Some(expectation))
+        .max_by_key(|act| act.seq)
+    else {
+        return Ok(None);
+    };
+    if claim.detail_get("result")?.and_then(Py::as_str) != Some("met") {
+        return Ok(None);
+    }
+    let held = own.iter().any(|act| {
+        act.is("outcome-pending")
+            && act.detail_get("claim").ok().flatten().and_then(Py::as_str) == Some(&claim.id)
+    });
+    if !held || own.iter().any(|act| act.is("work-resumed") && act.seq > claim.seq) {
+        return Ok(None);
+    }
+    Ok(Some(claim))
+}
+
 /// `completion.reconcile_if_pending` for a path that cleared something the work waited on (an
 /// owner's reply to a question it asked). A pending claim whose run recorded no end is Python's:
 /// its rules also say the run has not ended, which the verdict path below never needs to.
@@ -128,27 +158,9 @@ pub(crate) fn reconcile_held(
     new_id: &mut dyn FnMut(&str) -> String,
 ) -> R<()> {
     let own = crate::outcomes::own_acts(rec, expectation)?;
-    if own.iter().any(|act| act.is("expectation-met")) {
-        return Ok(());
-    }
-    let Some(claim) = own
-        .iter()
-        .filter(|act| act.is("outcome-claimed") && act.caused_by.as_deref() == Some(expectation))
-        .max_by_key(|act| act.seq)
-    else {
+    let Some(claim) = pending_claim(&own, expectation)? else {
         return Ok(());
     };
-    let pending = claim.detail_get("result")?.and_then(Py::as_str) == Some("met")
-        && own.iter().any(|act| {
-            act.is("outcome-pending")
-                && act.detail_get("claim").ok().flatten().and_then(Py::as_str) == Some(&claim.id)
-        });
-    if !pending {
-        return Ok(());
-    }
-    if own.iter().any(|act| act.is("work-resumed") && act.seq > claim.seq) {
-        return Ok(());
-    }
     if run_end(rec, &own, claim)?.is_none() {
         return crate::artifacts::fwd("a pending claim whose run recorded no end");
     }
@@ -166,35 +178,9 @@ struct Clock<'a> {
 /// call's world so differential tests and the operation key cover every write.
 fn reconcile_if_pending(rec: &mut Rec<'_, '_>, expectation: &str, clock: &mut Clock<'_>) -> R<()> {
     let own = crate::outcomes::own_acts(rec, expectation)?;
-    if own.iter().any(|act| act.is("expectation-met")) {
-        return Ok(());
-    }
-    let Some(claim) = own
-        .iter()
-        .filter(|act| {
-            act.is("outcome-claimed")
-                && act.caused_by.as_deref() == Some(expectation)
-                && act.detail_get("result").ok().flatten().and_then(Py::as_str) == Some("met")
-        })
-        .max_by_key(|act| act.seq)
-        .cloned()
-    else {
+    let Some(claim) = pending_claim(&own, expectation)?.cloned() else {
         return Ok(());
     };
-    let pending: Vec<&Act> = own
-        .iter()
-        .filter(|act| {
-            act.is("outcome-pending")
-                && act.detail_get("claim").ok().flatten().and_then(Py::as_str) == Some(&claim.id)
-        })
-        .collect();
-    if pending.is_empty()
-        || own
-            .iter()
-            .any(|act| act.is("work-resumed") && act.seq > claim.seq)
-    {
-        return Ok(());
-    }
     reconcile_met(rec, expectation, &own, &claim, clock)
 }
 
