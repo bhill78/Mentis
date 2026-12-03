@@ -2059,7 +2059,12 @@ fn delegation_of(
     s: &mentis_ops::expectation_states::ExpectationState,
     own: &[Act],
 ) -> R<bool> {
-    let Some(exp) = r.rec.act(Some(&s.expectation))? else {
+    delegated(r.rec, &s.expectation, own)
+}
+
+/// `_delegation_of(cv, expectation, exp, own) is not None`, for any reader of the record.
+pub(crate) fn delegated(rec: &mut Rec<'_, '_>, expectation: &str, own: &[Act]) -> R<bool> {
+    let Some(exp) = rec.act(Some(expectation))? else {
         return Ok(false);
     };
     let mut unders: Vec<String> = Vec::new();
@@ -2075,8 +2080,8 @@ fn delegation_of(
         }
     }
     for u in unders {
-        for a in r.rec.children(&u)? {
-            if a.is(DELEGATED) && a.about_has(&s.expectation)? {
+        for a in rec.children(&u)? {
+            if a.is(DELEGATED) && a.about_has(expectation)? {
                 return Ok(true);
             }
         }

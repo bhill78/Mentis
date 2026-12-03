@@ -71,6 +71,22 @@ pub const ROUTES: &[Route] = &[
     record_post::API_ANCHORS_CREATE_COMPAT,
     record_post::FLUID_WORK_WORKFLOW,
     record_post::FLUID_WORK_WORKFLOW_COMPAT,
+    record_post::CONVERSATION_OPEN,
+    record_post::CONVERSATION_OPEN_COMPAT,
+    record_post::CONVERSATION_TOPICS,
+    record_post::CONVERSATION_TOPICS_COMPAT,
+    record_post::FLUID_CONVERSATION_OPEN,
+    record_post::FLUID_CONVERSATION_OPEN_COMPAT,
+    record_post::FLUID_CONVERSATION_NAME,
+    record_post::FLUID_CONVERSATION_NAME_COMPAT,
+    record_post::FLUID_CONVERSATION_ARCHIVE,
+    record_post::FLUID_CONVERSATION_ARCHIVE_COMPAT,
+    record_post::FLUID_CONVERSATION_UNARCHIVE,
+    record_post::FLUID_CONVERSATION_UNARCHIVE_COMPAT,
+    record_post::FLUID_CONVERSATION_TRASH,
+    record_post::FLUID_CONVERSATION_TRASH_COMPAT,
+    record_post::FLUID_CONVERSATION_RESTORE,
+    record_post::FLUID_CONVERSATION_RESTORE_COMPAT,
     record_post::ARTIFACT_STAGE,
     record_post::ARTIFACT_STAGE_COMPAT,
     static_files::ROUTE,
@@ -103,6 +119,7 @@ pub const ROUTES: &[Route] = &[
     lists::API_CONVERSATIONS,
     lists::API_PARTICIPANTS,
     r41::HOME_NEEDS_YOU,
+    r41::NEEDS_YOU_BRAIN,
     r41::NEEDS_YOU_ITEMS,
     r41::NEEDS_YOU,
     r41::POST_ANCHORS,
@@ -111,6 +128,7 @@ pub const ROUTES: &[Route] = &[
     r41::RESPONSE_HISTORY,
     r41::RESPONSE_ACCOUNTING,
     views::PERSONAS,
+    views::CONVERSATION_GOVERNS,
     views::CONVERSATION_FIELDS,
     views::TURN_VIEW,
     views::INTAKE,
@@ -130,6 +148,13 @@ pub const ROUTES: &[Route] = &[
     source::CANCEL,
     source::BIND,
     source::UNBIND,
+    source::OBJECTS,
+    source::HISTORY,
+    source::LINKS,
+    source::COLLECTION_PAGE,
+    source::PAGE,
+    source::SEARCH,
+    source::PROVENANCE,
     evidence::ROUTE,
     governance::GOVERNED,
     governance::FLUID_GOVERNED,
@@ -254,6 +279,9 @@ pub struct Context {
     pub brain: PathBuf,
     /// The Brain, read only, holding `.mentis.lock` shared.
     pub record: Arc<dyn RecordReader>,
+    /// Python's `brain_key`, computed once when the front opens this Brain. Owner pages read the
+    /// same immutable binding that every native write checks; no route recomputes its identity.
+    pub brain_key: Result<Option<String>, String>,
     /// What the front knows of run state, for the pulse's live half.
     pub snapshots: Arc<Snapshots>,
     /// The post window's engines, and the readings of immutable versions.
@@ -303,6 +331,8 @@ pub enum Reply {
     /// 2026-11-29).
     Busy,
 }
+
+pub(crate) use lists::conversation_projection;
 
 /// The route with this name, if this build has it.
 pub fn find(name: &str) -> Option<&'static Route> {

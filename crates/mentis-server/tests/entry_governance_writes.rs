@@ -88,6 +88,22 @@ fn steps(ids: &Value) -> Vec<Value> {
     numbered(vec![
         (
             on("establish", "establish"),
+            json!({"attributed_to": id("agent")}),
+        ),
+        (
+            on("agent", "supersede"),
+            json!({"attributed_to": id("owner"), "replacement": id("owner")}),
+        ),
+        (
+            on("conversation", "establish-replacement"),
+            json!({"attributed_to": id("owner"), "replacement": id("other_conversation")}),
+        ),
+        (
+            on("old", "supersede"),
+            json!({"attributed_to": id("owner"), "because": "replace both", "replacement": id("successor"), "also_replaces": [id("deleted_also")]}),
+        ),
+        (
+            on("establish", "establish"),
             json!({"attributed_to": id("agent"), "because": "agent may not"}),
         ),
         (

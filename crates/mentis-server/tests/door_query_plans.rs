@@ -1180,6 +1180,10 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_server::fluid_commands::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
+    // The owner's Conversation commands: one Conversation's state, provisional-name and work acts.
+    for sql in mentis_server::conversation_commands::STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
     for sql in mentis_server::operation_void::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
@@ -1238,6 +1242,11 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
         .iter()
         .chain(mentis_server::brief_op::STATEMENTS)
     {
+        statements.entry((*sql).to_owned()).or_default();
+    }
+    // `work_overview`'s direct Conversation-kind lookup. Its kept model's indexed build and tail
+    // statements are registered below with the rest of `current_work`.
+    for sql in mentis_server::work_overview_op::STATEMENTS {
         statements.entry((*sql).to_owned()).or_default();
     }
     // `history`'s posts view.

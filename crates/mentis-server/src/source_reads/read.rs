@@ -218,13 +218,13 @@ fn blob_type_of(data: &[u8]) -> &'static str {
 }
 
 /// What `read_source` was asked.
-struct Asked {
-    reference: Option<String>,
-    collection: Option<String>,
-    path: Option<String>,
-    offset: i128,
-    length: i128,
-    extraction: Option<String>,
+pub(super) struct Asked {
+    pub(super) reference: Option<String>,
+    pub(super) collection: Option<String>,
+    pub(super) path: Option<String>,
+    pub(super) offset: i128,
+    pub(super) length: i128,
+    pub(super) extraction: Option<String>,
 }
 
 /// What the record says of the Admission to serve, read in one scope.
@@ -286,9 +286,7 @@ fn page(root: &Path, found: &Found, offset: i128, length: i128) -> Answered {
     let data = match held_state(root, digest)? {
         Held::Present(data) => data,
         other => {
-            return refused(
-                "read_source",
-                &format!(
+            return refused(&format!(
                     "the bytes of {} are {}; nothing is served that is not what the record \
                      committed to",
                     entry.id,
@@ -300,9 +298,7 @@ fn page(root: &Path, found: &Found, offset: i128, length: i128) -> Answered {
     let size = data.len();
     let length = if length == 0 { PAGE_BYTES } else { length }.clamp(1, PAGE_BYTES) as usize;
     if offset > size as i128 {
-        return refused(
-            "read_source",
-            &format!("offset {offset} is past the end ({size} bytes)"),
+        return refused(&format!("offset {offset} is past the end ({size} bytes)"),
         );
     }
     let mut offset = offset as usize;
@@ -672,7 +668,7 @@ pub(super) fn cite(
 /// that isn't stored is made by the optional capability host, and only under its own identity.
 fn extraction(root: &Path, found: &Found, id: &str, offset: i128, length: i128) -> Answered {
     let entry = &found.entry;
-    let say = |why: String| refused("read_source", &why);
+    let say = |why: String| refused(&why);
     if !is_extractor_id(id) {
         return say(format!(
             "`extraction` is an extractor id, name@version+hash12, not {}",
@@ -807,7 +803,7 @@ fn the_admission(
     record: &dyn RecordReader,
     asked: &Asked,
 ) -> Result<Result<Found, String>, Forward> {
-    let mut scope = record.read_scope(ReadClass::Agent)?;
+    let mut scope = record.read_scope(class())?;
     let (entry, lat) = match &asked.reference {
         Some(reference) => match bulk_admission(&mut *scope, reference)? {
             Ok(entry) => (entry, None),
@@ -861,12 +857,18 @@ pub(super) fn read_source(
     })();
     let asked = match parsed {
         Ok(asked) => asked,
-        Err(Stop::Say(why)) => return refused(OP, &why),
+        Err(Stop::Say(why)) => return refused(&why),
         Err(Stop::Forward) => return Err(Forward::Case),
     };
-    let found = match the_admission(record, &asked)? {
+    read_asked(record, root, &asked)
+}
+
+/// `reading.read`, its arguments as given (`offset` already at least 0, as `max(0, ...)` makes it
+/// before anything reads it).
+pub(super) fn read_asked(record: &dyn RecordReader, root: &Path, asked: &Asked) -> Answered {
+    let found = match the_admission(record, asked)? {
         Ok(found) => found,
-        Err(why) => return refused(OP, &why),
+        Err(why) => return refused(&why),
     };
     match &asked.extraction {
         Some(id) => extraction(root, &found, id, asked.offset, asked.length),

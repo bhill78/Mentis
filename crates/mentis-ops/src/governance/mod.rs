@@ -4,7 +4,7 @@
 
 pub mod authoring;
 pub mod delivered;
-mod facts;
+pub(crate) mod facts;
 pub mod history;
 pub mod ladder;
 pub(crate) mod records;

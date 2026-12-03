@@ -1,0 +1,223 @@
+//! The owner's Sources pages on a Brain made without Python, over HTTP (npsources): the Brain
+//! `mentis brain create` makes, served by the Python-free route table with the owner signed in by a
+//! bearer session. The owner adds a folder through the native plan and sweep, then reads it the
+//! way Manage Sources does: its objects (whole and by folder), one object's history, links and
+//! pages, a page by reference, its provenance, and a phrase searched inside it. No Python runs
+//! here at all: the upstream is a closed port, so anything forwarded would fail.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use mentis_server::front::{self, Config};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+const TOKEN: &str = "sources-front-owner-token";
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
+}
+
+async fn send(
+    address: std::net::SocketAddr,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+    bearer: bool,
+) -> (u16, Value) {
+    let body = body.map(Value::to_string).unwrap_or_default();
+    let framing = if method == "GET" {
+        String::new()
+    } else {
+        format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            body.len()
+        )
+    };
+    let auth = if bearer {
+        format!("Authorization: Bearer {TOKEN}\r\n")
+    } else {
+        String::new()
+    };
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    stream
+        .write_all(
+            format!(
+                "{method} {path} HTTP/1.1\r\nHost: {address}\r\nX-Mentis-Client: 1\r\n\
+                 {auth}{framing}Connection: close\r\n\r\n{body}"
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.unwrap();
+    let split = response
+        .windows(4)
+        .position(|bytes| bytes == b"\r\n\r\n")
+        .unwrap();
+    let status = std::str::from_utf8(&response[..split])
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&response[split + 4..]).unwrap_or(Value::Null),
+    )
+}
+
+async fn get(address: std::net::SocketAddr, path: &str) -> Value {
+    let (status, got) = send(address, "GET", path, None, true).await;
+    assert_eq!(status, 200, "{path}: {got}");
+    got
+}
+
+/// A background Source run, followed to its end.
+async fn run_to_end(address: std::net::SocketAddr, key: &str, started: Value) -> Value {
+    let mut view = started;
+    for _ in 0..1000 {
+        if view["state"] != "running" {
+            return view;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        view = get(address, &format!("/api/sources/{key}/run")).await["run"].clone();
+    }
+    panic!("Source run did not end: {view}")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_brain_made_without_python_reads_a_folder_it_acquired() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("sources-front-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let root = dir.join("brain");
+    // what `mentis brain create` does
+    mentis_record::Brain::create(&root).unwrap();
+    let (owner, _welcome) = mentis_install::initialize_new_brain(&root).unwrap();
+    let dist = dir.join("dist");
+    std::fs::create_dir_all(&dist).unwrap();
+    std::fs::write(dist.join("index.html"), "<index>").unwrap();
+    let digest: String = Sha256::digest(TOKEN.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    std::fs::write(
+        dir.join("brain.owner-auth.json"),
+        json!({"format": 1, "install": "newbrain", "passphrase": {},
+               "sessions": [{"sha256": digest, "expires": 4_000_000_000_u64, "kind": "bearer"}]})
+        .to_string(),
+    )
+    .unwrap();
+    let folder = dir.join("notes-folder");
+    std::fs::create_dir_all(folder.join("deep")).unwrap();
+    std::fs::write(folder.join("plan.md"), "The orchard plan.\nPrune in March.\n").unwrap();
+    std::fs::write(folder.join("deep").join("pears.md"), "Pears ripen late.\nPrune lightly.\n")
+        .unwrap();
+
+    let reader = front::brain::open::<front::brain::Opener>(&root).unwrap();
+    let running = front::start_with(
+        Config {
+            brain: root.clone(),
+            workspace: dir.clone(),
+            host: "127.0.0.1".into(),
+            port: 0,
+            upstream: "127.0.0.1:9".parse().unwrap(),
+            dist,
+            route_table: Some(repo_root().join("crates/mentis-server/route-table.no-python.json")),
+            secret: "sources-front".into(),
+            drain_limit: Duration::from_secs(2),
+            mars: vec!["no-mars-here".into()],
+            lanes: None,
+            public_origin: None,
+        },
+        reader.clone(),
+    )
+    .await
+    .unwrap();
+    let address = running.address;
+    let serving = tokio::spawn(running.serve());
+
+    // The owner adds the folder: a preview, then the sweep that declares and acquires it.
+    let (status, started) = send(
+        address,
+        "POST",
+        "/api/sources/plan",
+        Some(&json!({"draft": {"connector": "filesystem", "name": "Orchard notes",
+                               "root": folder, "include": ["*"], "exclude": []}})),
+        true,
+    )
+    .await;
+    assert_eq!(status, 200, "{started}");
+    let key = started["key"].as_str().unwrap().to_owned();
+    let planned = run_to_end(address, &key, started).await;
+    assert_eq!(planned["state"], "done", "{planned}");
+    let draft = planned["result"]["draft"].as_str().unwrap().to_owned();
+    let plan = planned["result"]["plan"].as_str().unwrap().to_owned();
+    let (status, started) = send(
+        address,
+        "POST",
+        "/api/sources/sweep",
+        Some(&json!({"draft": draft, "plan": plan, "by": owner})),
+        true,
+    )
+    .await;
+    assert_eq!(status, 200, "{started}");
+    let acquired = run_to_end(address, &draft, started).await;
+    assert_eq!(acquired["state"], "done", "{acquired}");
+    let col = acquired["result"]["collection"].as_str().unwrap().to_owned();
+
+    // Manage Sources: the collection's objects, whole and one folder level at a time.
+    let objects = get(address, &format!("/api/sources/{col}/objects")).await;
+    assert_eq!(objects["matched"], 2, "{objects}");
+    assert_eq!(objects["name"], "Orchard notes");
+    let top = get(address, &format!("/api/sources/{col}/objects?prefix=/")).await;
+    assert_eq!(top["prefix"], "");
+    assert_eq!(top["folders"], json!([{"name": "deep", "path": "deep", "count": 1}]));
+    assert_eq!(top["objects"][0]["key"], "plan.md", "{top}");
+    let deep = get(address, &format!("/api/sources/{col}/objects?prefix=deep")).await;
+    assert_eq!(deep["objects"][0]["key"], "deep/pears.md", "{deep}");
+    let filtered = get(address, &format!("/api/sources/{col}/objects?q=PEARS")).await;
+    assert_eq!(filtered["matched"], 1, "{filtered}");
+    let refused = get(address, &format!("/api/sources/{col}/objects?limit=many")).await;
+    assert_eq!(
+        refused,
+        json!({"error": "`limit` must be a whole number, not 'many'", "kind": "Refused",
+               "refused": true})
+    );
+
+    // One object: its history, its links, its page, its page by reference and its provenance.
+    let history = get(address, &format!("/api/sources/{col}/history?key=plan.md")).await;
+    assert_eq!(history["known"], true, "{history}");
+    let reference = history["observations"][0]["ref"].as_str().unwrap().to_owned();
+    let links = get(address, &format!("/api/sources/{col}/links?key=plan.md")).await;
+    assert_eq!(links["path"], "plan.md", "{links}");
+    let page = get(address, &format!("/api/sources/{col}/page?key=plan.md")).await;
+    assert_eq!(page["text"], "The orchard plan.\nPrune in March.\n", "{page}");
+    let by_ref = get(address, &format!("/api/sources/page?ref={reference}&offset=4")).await;
+    assert_eq!(by_ref["text"], "orchard plan.\nPrune in March.\n", "{by_ref}");
+    let provenance = get(address, &format!("/api/sources/provenance?ref={reference}")).await;
+    assert_eq!(provenance["what"], "an acquired observation", "{provenance}");
+    assert_eq!(provenance["collection"], col);
+    assert_eq!(provenance["newer_exists"], false);
+    let unknown = get(address, "/api/sources/provenance?ref=adm-000000000000").await;
+    assert_eq!(unknown["refused"], true, "{unknown}");
+
+    // A phrase inside the acquired text.
+    let found = get(address, "/api/sources/search?q=prune").await;
+    assert_eq!(found["hits"].as_array().map(Vec::len), Some(2), "{found}");
+    let empty = get(address, "/api/sources/search?q=%20").await;
+    assert_eq!(empty["refused"], true, "{empty}");
+
+    // Without the owner's session the read is the door's to refuse, never forwarded.
+    let (status, _) = send(address, "GET", &format!("/api/sources/{col}/objects"), None, false)
+        .await;
+    assert_ne!(status, 503, "an unauthenticated read is answered here, never forwarded");
+
+    serving.abort();
+}
