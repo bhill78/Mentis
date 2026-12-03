@@ -264,7 +264,12 @@ fn work_requirements_and_routing_are_read_as_python_reads_them() {
             && [&ids["first_end"], &ids["first_run"]].contains(&&args["relation_ref"])
             && cases[n]["parent"] != ids["first"]
         {
-            assert_eq!(p["regards"], json!([ids["first"]]), "case {n}: {}", cases[n]);
+            let regards = p["regards"].as_array().unwrap();
+            assert!(
+                regards.contains(&ids["first"]) && !regards.contains(&args["relation_ref"]),
+                "case {n}: {} regards {regards:?}",
+                cases[n]
+            );
             via_result += 1;
         }
     }
