@@ -483,6 +483,20 @@
       "owner": "rust"
     },
     {
+      "id": "needs-you-progress",
+      "method": "GET",
+      "path": "/fluid/api/needs-you/progress",
+      "owner": "rust",
+      "python_handler": false
+    },
+    {
+      "id": "fluid-needs-progress",
+      "method": "POST",
+      "path": "/fluid/api/needs-you/progress",
+      "owner": "rust",
+      "python_handler": false
+    },
+    {
       "id": "post-anchors",
       "method": "GET",
       "path": "/fluid/api/posts/{}/anchors",
