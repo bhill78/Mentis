@@ -1993,21 +1993,16 @@ fn classify_command_text(
         operation.command = Some(command.to_owned());
         return operation;
     }
-    // POWERSHELL THAT CANNOT BE CHECKED HERE is not read (Python's `_ps_unverifiable`); a block
-    // comment is taken out, so what follows it is what is read.
-    let uncommented;
-    let command = if powershell {
-        if powershell_unverifiable(command) {
-            return unreadable_command(command.into(), cwd, shell);
-        }
-        let Some(text) = without_block_comments(command) else {
-            return unreadable_command(command.into(), cwd, shell);
-        };
-        uncommented = text;
-        uncommented.as_str()
-    } else {
-        command
+    // POWERSHELL THAT CANNOT BE CHECKED HERE is not read (Python's `_ps_unverifiable`). COMMENTS
+    // are taken out in both shells, as the shell reads them (permsec follow-up 3), so what follows
+    // one is what is read: a quote inside a comment opens nothing.
+    if powershell && powershell_unverifiable(command) {
+        return unreadable_command(command.into(), cwd, shell);
+    }
+    let Some(uncommented) = without_comments(command, powershell) else {
+        return unreadable_command(command.into(), cwd, shell);
     };
+    let command = uncommented.as_str();
     let Some(statements) = shell_statements(command, powershell) else {
         return unreadable_command(command.into(), cwd, shell);
     };
@@ -5087,31 +5082,81 @@ fn powershell_unverifiable(command: &str) -> bool {
     false
 }
 
-/// A PowerShell command with its block comments (`<# ... #>`, outside quotes) taken out: what
-/// follows one is read (`<# x #> Set-Content ../x y` sets content). `None` for one left open.
-fn without_block_comments(command: &str) -> Option<String> {
+/// A command with its comments taken out as its shell reads them (Python's `tokens`, permsec
+/// follow-up 3): a `#` that begins a word (in Bash only after a blank or an operator, so `{#x}` and
+/// `${#x}` are words) runs to the end of its line, and in PowerShell a block comment `<# ... #>`
+/// runs to its `#>` across lines (`<# x #> Set-Content ../x y` sets content). Quotes are honoured
+/// (a backslash escapes inside double quotes in Bash only), and so are escapes outside them (Bash
+/// `\#`, PowerShell `` `# ``), so a quote inside a comment opens nothing:
+/// `echo # '<newline>Remove-Item ..\victim # '` removes. `None` for a quote, a Bash `${` or a
+/// block comment left open.
+fn without_comments(command: &str, powershell: bool) -> Option<String> {
     let chars = command.chars().collect::<Vec<_>>();
     let mut out = String::with_capacity(command.len());
-    let mut quote = None;
+    let mut word = false;
     let mut at = 0;
     while at < chars.len() {
         let character = chars[at];
-        match quote {
-            Some(held) => {
-                if character == held {
-                    quote = None;
+        if matches!(character, '\'' | '"') {
+            let mut end = at + 1;
+            while end < chars.len() && chars[end] != character {
+                if character == '"' && chars[end] == '\\' && !powershell && end + 1 < chars.len() {
+                    end += 1;
                 }
+                end += 1;
             }
-            None if matches!(character, '\'' | '"') => quote = Some(character),
-            None if character == '<' && chars.get(at + 1) == Some(&'#') => {
-                let close = (at + 2..chars.len().saturating_sub(1))
-                    .find(|index| chars[*index] == '#' && chars[index + 1] == '>')?;
-                out.push(' ');
-                at = close + 2;
-                continue;
+            if end >= chars.len() {
+                return None;
             }
-            None => {}
+            out.extend(&chars[at..=end]);
+            at = end + 1;
+            word = true;
+            continue;
         }
+        if !powershell && character == '$' && chars.get(at + 1) == Some(&'{') {
+            let close = (at + 2..chars.len()).find(|index| chars[*index] == '}')?;
+            out.extend(&chars[at..=close]);
+            at = close + 1;
+            word = true;
+            continue;
+        }
+        let escapes = if powershell {
+            character == '`'
+        } else {
+            character == '\\' && chars.get(at + 1) != Some(&'\n')
+        };
+        if escapes && at + 1 < chars.len() {
+            out.extend(&chars[at..at + 2]);
+            at += 2;
+            word = true;
+            continue;
+        }
+        if powershell && character == '<' && chars.get(at + 1) == Some(&'#') {
+            let close = (at + 2..chars.len().saturating_sub(1))
+                .find(|index| chars[*index] == '#' && chars[index + 1] == '>')?;
+            out.push(' ');
+            at = close + 2;
+            word = false;
+            continue;
+        }
+        if character == '#'
+            && !word
+            && (powershell
+                || at == 0
+                || matches!(
+                    chars[at - 1],
+                    ' ' | '\t' | '\r' | '\n' | ';' | '|' | '&' | '(' | ')' | '<' | '>'
+                ))
+        {
+            while at < chars.len() && chars[at] != '\n' {
+                at += 1;
+            }
+            continue;
+        }
+        word = !matches!(
+            character,
+            ' ' | '\t' | '\r' | '\n' | ';' | '|' | '&' | '{' | '}' | '(' | ')' | '<' | '>'
+        );
         out.push(character);
         at += 1;
     }
@@ -5457,6 +5502,28 @@ fn remote_operand(arg: &str) -> bool {
 /// What a recognised program itself writes, beyond its redirects: resolved paths, and how many
 /// targets cannot be resolved. Readers that can write (`sort -o`, `uniq in out`, `tree -o`,
 /// `sed -i`, `yq -i`) and network programs' own output files count here as well.
+/// WINDOWS `sort.exe` WRITES what its `/O[UTPUT]` names, and its working files where
+/// `/T[EMPORARY]` says: any prefix, any case, the value the next word (permsec follow-up 4;
+/// `sort.exe README.md /o ..\\s` wrote ..\\s). Read for every `sort`: which one runs is the PATH's
+/// choice (Python's `_windows_sort_writes`).
+fn windows_sort_writes(args: &[&str]) -> (Vec<String>, usize) {
+    let mut named = Vec::new();
+    let mut missing = 0;
+    for (at, arg) in args.iter().enumerate() {
+        let low = arg.trim_matches(['\'', '"']).to_ascii_lowercase();
+        let windows_option = low.len() > 1
+            && low.starts_with('/')
+            && ("output".starts_with(&low[1..]) || "temporary".starts_with(&low[1..]));
+        if windows_option {
+            match args.get(at + 1) {
+                Some(value) => named.push((*value).to_owned()),
+                None => missing += 1,
+            }
+        }
+    }
+    (named, missing)
+}
+
 fn program_writes(
     program: &str,
     args: &[&str],
@@ -5594,6 +5661,9 @@ fn program_writes(
         }
         "sort" => {
             let (values, missing) = option_values(args, &['o'], &["output"]);
+            targets.extend(values);
+            unknown += missing;
+            let (values, missing) = windows_sort_writes(args);
             targets.extend(values);
             unknown += missing;
         }
@@ -6646,7 +6716,9 @@ fn shell_statements(command: &str, powershell: bool) -> Option<Vec<Statement>> {
         if let Some(held) = quote {
             if byte == held {
                 quote = None;
-            } else if held == b'"' && byte == b'\\' && at + 1 < bytes.len() {
+            } else if held == b'"' && byte == b'\\' && !powershell && at + 1 < bytes.len() {
+                // a backslash escapes inside double quotes in Bash only: in PowerShell `"x\"`
+                // ends there (permsec follow-up 3)
                 at += 1;
             } else if held == b'"'
                 && (bytes[at..].starts_with(b"$(") || byte == b'`' && !powershell)
