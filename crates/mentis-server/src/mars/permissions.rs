@@ -2164,7 +2164,13 @@ fn classify_command_text(
     if powershell && powershell_unverifiable(command) {
         return unreadable_command(command.into(), cwd, shell);
     }
-    let Some(uncommented) = without_comments(command, powershell) else {
+    // CLAUDE'S USUAL COMMIT MESSAGE is read as one plain word (accept6 D3; Bash only)
+    let committed = if powershell {
+        std::borrow::Cow::Borrowed(command)
+    } else {
+        commit_heredocs(command)
+    };
+    let Some(uncommented) = without_comments(&committed, powershell) else {
         return unreadable_command(command.into(), cwd, shell);
     };
     let command = uncommented.as_str();
@@ -6170,6 +6176,126 @@ fn powershell_unverifiable(command: &str) -> bool {
 /// start); whether one inside a token does depends on the parser's mode (`echo a<#b` and
 /// `echo a#b` are words, `echo "a"#b` and `$x = 1#b` comments), so such a `#` is not read, nor
 /// one straight after an escape (`` a` #b `` is one word). PowerShell `${a#b}` is a variable.
+/// CLAUDE'S USUAL COMMIT MESSAGE (accept6 D3; Python's `commit_heredocs`): `git commit -m "$(cat
+/// <<'EOF'` NEWLINE, the message lines, a line `EOF`, then `)"`. A quoted delimiter makes the
+/// lines literal, and the message is data git stores; nothing in it runs or names a place. Only
+/// this exact form is read: no line of the message may start with the delimiter (an older Bash
+/// ends the here-doc at `EOF)`), no carriage return, nothing else on the closing line.
+const COMMIT_MESSAGE: &str = "'(message)'";
+const COMMIT_HEREDOC_OPEN: &str = "\"$(cat <<'";
+/// The `git commit` options that may stand before `-m`: none takes a value.
+const COMMIT_FLAGS: [&str; 13] = [
+    "-a",
+    "--all",
+    "--amend",
+    "-q",
+    "--quiet",
+    "-s",
+    "--signoff",
+    "--allow-empty",
+    "--no-edit",
+    "-v",
+    "--verbose",
+    "-n",
+    "--no-verify",
+];
+
+/// The end of the commit here-doc starting at `at`, if one does.
+fn commit_heredoc_end(command: &str, at: usize) -> Option<usize> {
+    let rest = command.get(at..)?.strip_prefix(COMMIT_HEREDOC_OPEN)?;
+    let mut pos = at + COMMIT_HEREDOC_OPEN.len();
+    let delimiter_len = rest
+        .char_indices()
+        .take_while(|(index, c)| {
+            c.is_ascii_alphabetic() || *c == '_' || *index > 0 && c.is_ascii_digit()
+        })
+        .count();
+    if delimiter_len == 0 {
+        return None;
+    }
+    let delimiter = &rest[..delimiter_len];
+    let rest = rest[delimiter_len..].strip_prefix('\'')?;
+    pos += delimiter_len + 1;
+    let blanks = rest.len() - rest.trim_start_matches([' ', '\t']).len();
+    rest[blanks..].strip_prefix('\n')?;
+    pos += blanks + 1;
+    loop {
+        let line_end = pos + command[pos..].find('\n')?;
+        let line = &command[pos..line_end];
+        if line.contains('\r') {
+            return None;
+        }
+        pos = line_end + 1;
+        if line == delimiter {
+            break;
+        }
+        if line.trim_start_matches([' ', '\t']).starts_with(delimiter) {
+            return None;
+        }
+    }
+    let rest = &command[pos..];
+    let blanks = rest.len() - rest.trim_start_matches([' ', '\t']).len();
+    rest[blanks..].strip_prefix(")\"")?;
+    let end = pos + blanks + 2;
+    match command[end..].chars().next() {
+        None | Some(' ' | '\t' | '\n' | ';' | '&' | '|' | ')') => Some(end),
+        _ => None,
+    }
+}
+
+/// Whether, by this reader's own lexing of everything before it, the next word starts a fresh
+/// `-m` value of a statement `git commit [flag ...] -m` (not quoted, escaped or in a comment).
+fn commit_message_place(prefix: &str) -> bool {
+    if !prefix.ends_with([' ', '\t']) {
+        return false;
+    }
+    let probe = format!("{prefix}X");
+    let Some(clean) = without_comments(&probe, false) else {
+        return false;
+    };
+    let Some(statements) = shell_statements(&clean, false) else {
+        return false;
+    };
+    let Some(last) = statements.last() else {
+        return false;
+    };
+    if !matches!(last.after, Link::End) || !clean.trim_end().ends_with('X') {
+        return false;
+    }
+    let Some(words) = simple_command_words(&last.text, false) else {
+        return false;
+    };
+    words.len() >= 4
+        && words[0] == "git"
+        && words[1] == "commit"
+        && words[words.len() - 2] == "-m"
+        && words[words.len() - 1] == "X"
+        && words[2..words.len() - 2]
+            .iter()
+            .all(|word| COMMIT_FLAGS.contains(&word.as_str()))
+}
+
+/// Bash: each `git commit -m "$(cat <<'EOF' ... EOF\n)"` as `git commit -m '(message)'`, where
+/// [`commit_message_place`] holds; anything else is left as it is (and is not read, as before).
+fn commit_heredocs(command: &str) -> std::borrow::Cow<'_, str> {
+    if !command.contains("<<'") {
+        return std::borrow::Cow::Borrowed(command);
+    }
+    let mut out = command.to_owned();
+    let mut at = 0;
+    while let Some(found) = out.get(at..).and_then(|rest| rest.find(COMMIT_HEREDOC_OPEN)) {
+        let start = at + found;
+        match commit_heredoc_end(&out, start) {
+            Some(end) if commit_message_place(&out[..start]) => {
+                out.replace_range(start..end, COMMIT_MESSAGE);
+                at = start + COMMIT_MESSAGE.len();
+            }
+            _ => at = start + 1,
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 fn without_comments(command: &str, powershell: bool) -> Option<String> {
     let chars = command.chars().collect::<Vec<_>>();
     let mut out = String::with_capacity(command.len());
