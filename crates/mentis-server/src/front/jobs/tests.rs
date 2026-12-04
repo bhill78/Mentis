@@ -1,0 +1,201 @@
+//! Placing and queueing jobs over what nodes declare, without a node.
+
+use serde_json::{Value, json};
+
+use super::*;
+
+fn node(id: &str, slots: u64, cpus: u64, memory: u64, repos: &[&str], caps: &[&str]) -> NodeJobs {
+    NodeJobs::of(
+        id,
+        &json!({"jobs": {"slots": slots, "cpus": cpus, "memoryMb": memory, "repos": repos, "diskFloorGb": 10},
+                "capabilities": caps}),
+    )
+    .unwrap()
+}
+
+fn job(more: Value) -> Value {
+    let mut j = json!({"what": "t", "steps": [{"argv": ["x"]}], "cpus": 1, "memory_mb": 0, "requires": [],
+                       "workspace": null, "node": null, "wall_clock_s": 60});
+    for (k, v) in more.as_object().unwrap() {
+        j[k] = v.clone();
+    }
+    j
+}
+
+#[test]
+fn a_hello_without_jobs_takes_none() {
+    assert_eq!(NodeJobs::of("n", &json!({"capabilities": []})), None);
+    assert_eq!(NodeJobs::of("n", &json!({"jobs": {"slots": 0}})), None);
+    assert_eq!(NodeJobs::of("n", &json!({"jobs": null})), None);
+}
+
+#[test]
+fn what_a_node_could_ever_take() {
+    let n = node("legion", 2, 8, 16_000, &["mentis"], &["build:rust"]);
+    assert!(n.could_take(&job(json!({}))).is_ok());
+    assert!(
+        n.could_take(&job(
+            json!({"workspace": {"repo": "mentis", "commit": "abcdef1"}})
+        ))
+        .is_ok()
+    );
+    assert!(
+        n.could_take(&job(
+            json!({"workspace": {"repo": "mars", "commit": "abcdef1"}})
+        ))
+        .unwrap_err()
+        .contains("no repository mars")
+    );
+    assert!(
+        n.could_take(&job(json!({"requires": ["build:rust"]})))
+            .is_ok()
+    );
+    assert!(
+        n.could_take(&job(json!({"requires": ["brain-data"]})))
+            .unwrap_err()
+            .contains("brain-data")
+    );
+    assert!(
+        n.could_take(&job(json!({"cpus": 9})))
+            .unwrap_err()
+            .contains("8 cpus")
+    );
+    assert!(n.could_take(&job(json!({"memory_mb": 20_000}))).is_err());
+    assert!(
+        n.could_take(&job(json!({"node": "devbox"})))
+            .unwrap_err()
+            .contains("not the node asked for")
+    );
+    let undeclared = node("x", 1, 4, 0, &[], &[]);
+    assert!(
+        undeclared
+            .could_take(&job(json!({"memory_mb": 100})))
+            .unwrap_err()
+            .contains("declares no memory")
+    );
+    assert!(
+        undeclared.could_take(&job(json!({}))).is_ok(),
+        "a job asking no memory needs none declared"
+    );
+}
+
+#[test]
+fn never_more_at_once_than_a_node_declares_and_the_rest_wait() {
+    let jobs = Jobs::default();
+    let nodes = [node("devbox", 2, 6, 0, &["mentis"], &[])];
+    for op in ["a", "b", "c"] {
+        jobs.enqueue(op, job(json!({"cpus": 2})));
+    }
+    let first = jobs.decide(&nodes);
+    let started: Vec<&str> = first.start.iter().map(|(op, _, _)| op.as_str()).collect();
+    assert_eq!(started, ["a", "b"], "two slots");
+    assert!(first.unplaceable.is_empty());
+    // Deciding again starts nothing more: both slots are held.
+    assert!(jobs.decide(&nodes).start.is_empty());
+    assert_eq!(
+        jobs.view()["queued"].as_array().unwrap().len(),
+        1,
+        "c waits; it is not refused"
+    );
+    jobs.ended("a");
+    let next = jobs.decide(&nodes);
+    assert_eq!(next.start.len(), 1);
+    assert_eq!(next.start[0].0, "c");
+}
+
+#[test]
+fn cpus_and_memory_bound_what_runs_together() {
+    let jobs = Jobs::default();
+    let nodes = [node("legion", 4, 8, 16_000, &[], &[])];
+    jobs.enqueue("big", job(json!({"cpus": 6, "memory_mb": 12_000})));
+    jobs.enqueue("small-cpu", job(json!({"cpus": 4})));
+    jobs.enqueue("small-mem", job(json!({"cpus": 1, "memory_mb": 8_000})));
+    jobs.enqueue("tiny", job(json!({"cpus": 2, "memory_mb": 1_000})));
+    let decided = jobs.decide(&nodes);
+    let started: Vec<&str> = decided.start.iter().map(|(op, _, _)| op.as_str()).collect();
+    // big takes 6 cpus and 12 GB; small-cpu would need 10 cpus; small-mem 20 GB; tiny fits.
+    assert_eq!(started, ["big", "tiny"]);
+}
+
+#[test]
+fn a_job_goes_where_there_is_most_room() {
+    let jobs = Jobs::default();
+    let nodes = [node("a", 1, 4, 0, &[], &[]), node("b", 3, 4, 0, &[], &[])];
+    jobs.enqueue("one", job(json!({})));
+    let decided = jobs.decide(&nodes);
+    assert_eq!(decided.start[0].1, "b");
+}
+
+#[test]
+fn a_job_no_node_could_take_is_reported_not_queued() {
+    let jobs = Jobs::default();
+    jobs.enqueue("nowhere", job(json!({"requires": ["gpu"]})));
+    let decided = jobs.decide(&[node("a", 1, 4, 0, &[], &[])]);
+    assert_eq!(decided.unplaceable.len(), 1);
+    assert!(decided.unplaceable[0].1.contains("does not declare gpu"));
+    jobs.enqueue("no-node", job(json!({})));
+    let none = jobs.decide(&[]);
+    assert!(none.unplaceable[0].1.contains("--job-root"));
+    assert_eq!(jobs.view()["queued"], json!([]));
+}
+
+#[test]
+fn a_job_turned_away_for_room_goes_first_and_gives_up_in_the_end() {
+    let jobs = Jobs::default();
+    let nodes = [node("a", 1, 4, 0, &[], &[])];
+    jobs.enqueue("first", job(json!({})));
+    jobs.enqueue("second", job(json!({})));
+    assert_eq!(jobs.decide(&nodes).start[0].0, "first");
+    assert!(jobs.turned_away("first", job(json!({}))));
+    assert_eq!(
+        jobs.decide(&nodes).start[0].0,
+        "first",
+        "it keeps its place at the head"
+    );
+    for _ in 1..MOST_TRIES - 1 {
+        assert!(jobs.turned_away("first", job(json!({}))));
+        jobs.decide(&nodes);
+    }
+    assert!(
+        !jobs.turned_away("first", job(json!({}))),
+        "given up after MOST_TRIES"
+    );
+    assert_eq!(jobs.decide(&nodes).start[0].0, "second");
+}
+
+#[test]
+fn a_job_is_queued_once() {
+    let jobs = Jobs::default();
+    jobs.enqueue("same", job(json!({})));
+    jobs.enqueue("same", job(json!({})));
+    assert_eq!(jobs.view()["queued"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn how_a_job_ended_is_said_plainly() {
+    let ok = ended(
+        "n",
+        60,
+        json!({"outcome": "succeeded", "durationMs": 4200, "steps": []}),
+    );
+    assert_eq!(ok.result, "succeeded");
+    assert!(ok.summary.contains("succeeded on node n"));
+    let failed = ended(
+        "n",
+        60,
+        json!({"outcome": "failed", "steps": [{"name": "test", "exitCode": 101}]}),
+    );
+    assert_eq!(failed.result, "failed");
+    assert!(failed.summary.contains("at test (exit 101)"));
+    let slow = ended(
+        "n",
+        60,
+        json!({"outcome": "timed_out", "steps": [{"name": "test"}]}),
+    );
+    assert_eq!(slow.result, "failed");
+    assert!(slow.summary.contains("wall-clock limit of 60 s"));
+    assert_eq!(
+        ended("n", 60, json!({"outcome": "cancelled"})).result,
+        "unknown"
+    );
+}

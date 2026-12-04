@@ -32,7 +32,7 @@ const SOURCE_READS: [&str; 5] = [
 ];
 
 /// `worker.ASKS`, `LADDER_ACTS` included.
-const ASKS: [&str; 20] = [
+const ASKS: [&str; 21] = [
     "request_decision",
     "request_input",
     "answer",
@@ -42,6 +42,7 @@ const ASKS: [&str; 20] = [
     "read_artifact",
     "await_work",
     "arm_detached",
+    "submit_job",
     "propose_revision",
     "record_verdict",
     "propose_suitability",

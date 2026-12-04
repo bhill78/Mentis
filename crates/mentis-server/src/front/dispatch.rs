@@ -1145,6 +1145,33 @@ pub(super) fn hand_off_asked(
     );
 }
 
+/// Hands on resumed work after the request that caused it has been answered (a job's report,
+/// `jobs.rs`), as [`hand_off_asked`] does.
+#[derive(Clone)]
+pub(super) struct Resumer(ReleaseLaunch);
+
+impl Resumer {
+    pub(super) fn of(shared: &Shared) -> Resumer {
+        Resumer(ReleaseLaunch::from_shared(shared))
+    }
+
+    pub(super) fn hand_off(&self, writer: mentis_record::write::Writer, asked: crate::turns::Dispatch) {
+        let logged = match &asked.resumed_from {
+            Some(act) => format!("resume {} ({act})", asked.expectation),
+            None => asked.expectation.clone(),
+        };
+        spawn(
+            writer,
+            asked.expectation,
+            self.0.clone(),
+            asked.child_of.into_iter().collect(),
+            asked.resumed_from,
+            asked.said,
+            logged,
+        );
+    }
+}
+
 /// The requests this process is dispatching now: handed on and not yet finished
 /// (`fluid.commands.dispatching_now`, what Trash's check reads as R6). One entry per hand-off.
 static DISPATCHING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());

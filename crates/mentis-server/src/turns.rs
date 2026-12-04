@@ -32,7 +32,7 @@ use crate::artifacts::{
 use crate::leases::{Answer, Forward, is_py_space, plain_refusal, structured};
 
 /// The ops this module answers.
-pub const MOVED: [&str; 32] = [
+pub const MOVED: [&str; 33] = [
     "record_discovered_work",
     "respond",
     "request_decision",
@@ -60,6 +60,7 @@ pub const MOVED: [&str; 32] = [
     "react",
     "deep_dive",
     "arm_detached",
+    "submit_job",
     "await_work",
     "delegate",
     "resume_intake",
@@ -132,7 +133,7 @@ pub fn family(op: &str) -> Option<&'static str> {
         "record_verdict" => Some("review_evidence"),
         "summon_participant" => Some("summon_participant"),
         "attach_follow_up" => Some("follow_ups"),
-        "arm_detached" => Some("detached"),
+        "arm_detached" | "submit_job" => Some("detached"),
         "await_work" => Some("waits"),
         "delegate" => Some("delegation"),
         "resume_intake" => Some("resume_intake"),
@@ -2523,6 +2524,7 @@ fn run(rec: &mut Rec<'_, '_>, op: &str, grant: &Grant, args: &Py, world: &mut Wo
         "react" => crate::conversation_interactions::react(rec, grant, args, world),
         "deep_dive" => crate::conversation_interactions::deep_dive(rec, grant, args, world),
         "arm_detached" => crate::detached::arm_detached(rec, grant, args, world),
+        "submit_job" => crate::jobs::submit_job(rec, grant, args, world),
         "await_work" => crate::waits::await_work(rec, grant, args, world),
         "delegate" => crate::delegate::delegate(rec, grant, args, world),
         "resume_intake" => crate::resume_intake::resume_intake(rec, grant, args, world),

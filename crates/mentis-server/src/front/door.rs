@@ -1181,6 +1181,14 @@ async fn turn_answer(
                     say(&format!("the held run {run} is not one this server holds"));
                 }
             }
+            // Jobs it submitted (`submit_job`), now durable: to the scheduler (`jobs.rs`).
+            let runs = crate::jobs::take_runs(&mut answer.body);
+            if !runs.is_empty() {
+                match shared.writer() {
+                    Some(writer) => super::jobs::submit(shared, writer, runs),
+                    None => say("jobs were recorded but not queued: no writer"),
+                }
+            }
             for asked in turns::take_dispatches(&mut answer.body) {
                 match shared.writer() {
                     Some(writer) => super::dispatch::hand_off_asked(shared, writer, asked),

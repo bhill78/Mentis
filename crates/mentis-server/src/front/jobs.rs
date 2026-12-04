@@ -1,0 +1,604 @@
+//! The job scheduler (`docs/node-jobs.md`): places each submitted job on a linked node whose
+//! hello declares jobs and what the job needs, never more at once than the node declares, queues
+//! it while every such node is busy, asks the node to run it (`Mars::ask_job`) and writes its
+//! report (`crate::jobs::report_job`), whose resumption it hands to the dispatcher.
+//!
+//! Nothing here polls. The queue moves when a job is submitted and when one ends; a job a node
+//! turned away for its disk floor is tried again after [`RETRY`], at most [`MOST_TRIES`] times.
+//! A job no linked node could ever take (no node declares its repository, capability, cpus or
+//! memory) is reported `failed` at once with why, so the waiting work resumes and can decide.
+//!
+//! The queue is this process's: a restart forgets what is queued or running, and
+//! [`recover`] reports each such job `unknown` (its request resumes and may submit it again).
+
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde_json::{Value, json};
+
+use super::{Shared, say};
+use crate::jobs::JobEnd;
+use crate::mars::Mars;
+
+/// How long a job a node turned away for room (`busy`, `disk_floor`) waits before it is tried again.
+pub const RETRY: Duration = Duration::from_secs(60);
+/// How many times a job is turned away for room before it is reported failed.
+pub const MOST_TRIES: u32 = 30;
+/// What a job's answer may take beyond its own wall-clock limit (its node's placement and report).
+const ANSWER_GRACE: Duration = Duration::from_secs(300);
+
+/// What a node's hello says it takes (`node_jobs::JobsConfig::facts`), and its capabilities.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NodeJobs {
+    pub node: String,
+    pub slots: u64,
+    pub cpus: u64,
+    pub memory_mb: u64,
+    pub repos: Vec<String>,
+    pub capabilities: Vec<String>,
+}
+
+impl NodeJobs {
+    /// What node `node`'s hello `facts` declare of jobs; `None` where it takes none.
+    pub fn of(node: &str, facts: &Value) -> Option<NodeJobs> {
+        let jobs = facts.get("jobs").filter(|j| j.is_object())?;
+        let names = |v: Option<&Value>| -> Vec<String> {
+            v.and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|s| s.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        Some(NodeJobs {
+            node: node.to_owned(),
+            slots: jobs.get("slots").and_then(Value::as_u64).unwrap_or(0),
+            cpus: jobs.get("cpus").and_then(Value::as_u64).unwrap_or(0),
+            memory_mb: jobs.get("memoryMb").and_then(Value::as_u64).unwrap_or(0),
+            repos: names(jobs.get("repos")),
+            capabilities: names(facts.get("capabilities")),
+        })
+        .filter(|n| n.slots > 0)
+    }
+
+    /// Whether this node could ever take `job`, or why not.
+    pub fn could_take(&self, job: &Value) -> Result<(), String> {
+        let node = &self.node;
+        if let Some(asked) = job.get("node").and_then(Value::as_str)
+            && asked != node
+        {
+            return Err(format!("{node} is not the node asked for ({asked})"));
+        }
+        if let Some(repo) = job.pointer("/workspace/repo").and_then(Value::as_str)
+            && !self.repos.iter().any(|r| r == repo)
+        {
+            return Err(format!("{node} declares no repository {repo}"));
+        }
+        for needed in job
+            .get("requires")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let needed = needed.as_str().unwrap_or_default();
+            if !self.capabilities.iter().any(|c| c == needed) {
+                return Err(format!("{node} does not declare {needed}"));
+            }
+        }
+        let cpus = job.get("cpus").and_then(Value::as_u64).unwrap_or(1);
+        if cpus > self.cpus {
+            return Err(format!(
+                "{node} declares {} cpus for jobs, the job asks {cpus}",
+                self.cpus
+            ));
+        }
+        let memory = job.get("memory_mb").and_then(Value::as_u64).unwrap_or(0);
+        if memory > 0 && memory > self.memory_mb {
+            return Err(if self.memory_mb == 0 {
+                format!("{node} declares no memory for jobs, the job asks {memory} MB")
+            } else {
+                format!(
+                    "{node} declares {} MB for jobs, the job asks {memory} MB",
+                    self.memory_mb
+                )
+            });
+        }
+        Ok(())
+    }
+
+    /// Whether `job` fits beside what runs on this node now.
+    pub fn has_room(&self, running: &[&Running], job: &Value) -> bool {
+        let cpus: u64 = running.iter().map(|r| r.cpus).sum();
+        let memory: u64 = running.iter().map(|r| r.memory_mb).sum();
+        let want_cpus = job.get("cpus").and_then(Value::as_u64).unwrap_or(1);
+        let want_memory = job.get("memory_mb").and_then(Value::as_u64).unwrap_or(0);
+        (running.len() as u64) < self.slots
+            && cpus + want_cpus <= self.cpus
+            && (want_memory == 0 || memory + want_memory <= self.memory_mb)
+    }
+}
+
+/// A job running on a node.
+#[derive(Debug, Clone)]
+pub struct Running {
+    pub node: String,
+    pub cpus: u64,
+    pub memory_mb: u64,
+}
+
+#[derive(Debug, Clone)]
+struct Queued {
+    operation: String,
+    job: Value,
+    tries: u32,
+}
+
+/// What the scheduler decided for the queue, given the nodes linked now.
+#[derive(Debug, Default, PartialEq)]
+pub struct Decided {
+    /// (operation, node, job): start these.
+    pub start: Vec<(String, String, Value)>,
+    /// (operation, why): no linked node could ever take these.
+    pub unplaceable: Vec<(String, String)>,
+}
+
+/// The queue and what runs, by operation.
+#[derive(Default)]
+pub struct Jobs {
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    queued: VecDeque<Queued>,
+    running: HashMap<String, Running>,
+    tries: HashMap<String, u32>,
+}
+
+impl Jobs {
+    /// Takes `job` into the queue (once per operation).
+    pub fn enqueue(&self, operation: &str, job: Value) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.running.contains_key(operation)
+            || state.queued.iter().any(|q| q.operation == operation)
+        {
+            return;
+        }
+        let tries = state.tries.get(operation).copied().unwrap_or(0);
+        state.queued.push_back(Queued {
+            operation: operation.to_owned(),
+            job,
+            tries,
+        });
+    }
+
+    /// Decides, in queue order, which queued jobs start where and which no node could take.
+    /// A job started is held as running from here on, so a second decision never overfills.
+    pub fn decide(&self, nodes: &[NodeJobs]) -> Decided {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut decided = Decided::default();
+        let mut waiting = VecDeque::new();
+        while let Some(queued) = state.queued.pop_front() {
+            let mut reasons = Vec::new();
+            let mut able: Vec<&NodeJobs> = Vec::new();
+            for node in nodes {
+                match node.could_take(&queued.job) {
+                    Ok(()) => able.push(node),
+                    Err(why) => reasons.push(why),
+                }
+            }
+            if able.is_empty() {
+                let why = if nodes.is_empty() {
+                    "no linked node takes jobs (a node takes them when started with --job-root)"
+                        .to_owned()
+                } else {
+                    format!("no linked node can take it: {}", reasons.join("; "))
+                };
+                decided.unplaceable.push((queued.operation, why));
+                continue;
+            }
+            // The node with the most free slots that has room.
+            let mut best: Option<(&NodeJobs, u64)> = None;
+            for node in able {
+                let here: Vec<&Running> = state
+                    .running
+                    .values()
+                    .filter(|r| r.node == node.node)
+                    .collect();
+                if node.has_room(&here, &queued.job) {
+                    let free = node.slots - here.len() as u64;
+                    if best.is_none_or(|(_, most)| free > most) {
+                        best = Some((node, free));
+                    }
+                }
+            }
+            match best {
+                Some((node, _)) => {
+                    state.running.insert(
+                        queued.operation.clone(),
+                        Running {
+                            node: node.node.clone(),
+                            cpus: queued.job.get("cpus").and_then(Value::as_u64).unwrap_or(1),
+                            memory_mb: queued
+                                .job
+                                .get("memory_mb")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(0),
+                        },
+                    );
+                    decided
+                        .start
+                        .push((queued.operation, node.node.clone(), queued.job));
+                }
+                None => waiting.push_back(queued),
+            }
+        }
+        state.queued = waiting;
+        decided
+    }
+
+    /// `operation` has ended: its place on its node is free.
+    pub fn ended(&self, operation: &str) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.running.remove(operation);
+        state.tries.remove(operation);
+    }
+
+    /// `operation` was turned away for room: it goes back to the queue's head, counting the try.
+    /// `false` once it has been turned away [`MOST_TRIES`] times (it is then forgotten).
+    pub fn turned_away(&self, operation: &str, job: Value) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.running.remove(operation);
+        let tries = state.tries.entry(operation.to_owned()).or_insert(0);
+        *tries += 1;
+        if *tries >= MOST_TRIES {
+            state.tries.remove(operation);
+            return false;
+        }
+        let tries = *tries;
+        state.queued.push_front(Queued {
+            operation: operation.to_owned(),
+            job,
+            tries,
+        });
+        true
+    }
+
+    /// (queued, running) operation ids now, for the owner's view.
+    pub fn view(&self) -> Value {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        json!({
+            "queued": state.queued.iter().map(|q| json!({"operation": q.operation, "what": q.job.get("what"), "tries": q.tries})).collect::<Vec<_>>(),
+            "running": state.running.iter().map(|(op, r)| json!({"operation": op, "node": r.node, "cpus": r.cpus, "memory_mb": r.memory_mb})).collect::<Vec<_>>(),
+        })
+    }
+}
+
+/// What a job's task needs once the request that submitted it has been answered.
+#[derive(Clone)]
+pub(super) struct Runner {
+    jobs: Arc<Jobs>,
+    mars: Arc<Mars>,
+    writer: mentis_record::write::Writer,
+    window: Arc<mentis_ops::window::Window>,
+    root: PathBuf,
+    resume: super::dispatch::Resumer,
+}
+
+impl Runner {
+    pub(super) fn of(shared: &Shared, writer: mentis_record::write::Writer) -> Runner {
+        Runner {
+            jobs: shared.jobs.clone(),
+            mars: shared.mars.clone(),
+            writer,
+            window: shared.context.window.clone(),
+            root: shared.mirror.brain().to_path_buf(),
+            resume: super::dispatch::Resumer::of(shared),
+        }
+    }
+
+    /// The nodes linked now that take jobs.
+    fn nodes(&self) -> Vec<NodeJobs> {
+        self.mars
+            .linked()
+            .iter()
+            .filter_map(|id| {
+                let facts = self.mars.remote(id)?.facts()?;
+                NodeJobs::of(id, &facts)
+            })
+            .collect()
+    }
+
+    /// Moves the queue: starts what has room, reports what no node can take.
+    pub(super) fn pump(&self) {
+        let decided = self.jobs.decide(&self.nodes());
+        for (operation, why) in decided.unplaceable {
+            say(&format!("job {operation}: {why}"));
+            let end = JobEnd {
+                result: "failed",
+                summary: format!("The job was not run: {why}."),
+                node: None,
+                said: Value::Null,
+            };
+            self.report(operation, end);
+        }
+        for (operation, node, job) in decided.start {
+            say(&format!("job {operation}: starting on node {node}"));
+            let runner = self.clone();
+            tokio::spawn(async move { runner.run(operation, node, job).await });
+        }
+    }
+
+    async fn run(self, operation: String, node: String, job: Value) {
+        let wall = job
+            .get("wall_clock_s")
+            .and_then(Value::as_u64)
+            .unwrap_or(1800);
+        let params = json!({
+            "jobId": operation,
+            "steps": job.get("steps"),
+            "env": job.get("env"),
+            "limits": {"wallClockSeconds": wall},
+            "_meta": {crate::mars::node_jobs::JOB_META: {
+                "workspace": job.get("workspace"),
+                "artifacts": job.get("artifacts"),
+            }},
+        });
+        let asked = self
+            .mars
+            .ask_job(&node, params, Duration::from_secs(wall) + ANSWER_GRACE)
+            .await;
+        let end = match asked {
+            Ok(Ok(result)) => ended(&node, wall, result),
+            Ok(Err(error)) => {
+                let kind = error
+                    .pointer("/data/mentis~1job")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let message = error
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("refused")
+                    .to_owned();
+                if matches!(kind, "busy" | "disk_floor") {
+                    if self.jobs.turned_away(&operation, job.clone()) {
+                        say(&format!(
+                            "job {operation}: node {node} has no room now ({message}); tried again in {} s",
+                            RETRY.as_secs()
+                        ));
+                        let runner = self.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(RETRY).await;
+                            runner.pump();
+                        });
+                        return;
+                    }
+                    JobEnd {
+                        result: "failed",
+                        summary: format!(
+                            "The job was not run: node {node} had no room {MOST_TRIES} times ({message})."
+                        ),
+                        node: Some(node.clone()),
+                        said: error,
+                    }
+                } else if matches!(kind, "unplaceable" | "invalid") {
+                    JobEnd {
+                        result: "failed",
+                        summary: format!("Node {node} refused the job: {message}."),
+                        node: Some(node.clone()),
+                        said: error,
+                    }
+                } else {
+                    JobEnd {
+                        result: "unknown",
+                        summary: format!("Node {node} could not run the job: {message}."),
+                        node: Some(node.clone()),
+                        said: error,
+                    }
+                }
+            }
+            Err(words) => JobEnd {
+                result: "unknown",
+                summary: format!(
+                    "The job's end is not known: {words}. Its processes are stopped with the node's link."
+                ),
+                node: Some(node.clone()),
+                said: json!({"message": words}),
+            },
+        };
+        self.jobs.ended(&operation);
+        self.report(operation, end);
+        self.pump();
+    }
+
+    /// Writes the report of `operation` and hands on the work it resumes.
+    fn report(&self, operation: String, end: JobEnd) {
+        let runner = self.clone();
+        tokio::spawn(async move {
+            let Ok(bundle) = runner.window.bundle() else {
+                say(&format!(
+                    "job {operation}: no render bundle, so its report was not written"
+                ));
+                return;
+            };
+            let (writer, window, root, op) = (
+                runner.writer.clone(),
+                runner.window.clone(),
+                runner.root.clone(),
+                operation.clone(),
+            );
+            let written = tokio::task::spawn_blocking(move || {
+                writer.run(move |tx| {
+                    let now = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map_or(0.0, |s| s.as_secs_f64());
+                    let mut next = super::door::new_id;
+                    let token = || None;
+                    let mut world = crate::turns::World {
+                        now,
+                        new_id: &mut next,
+                        window: &window,
+                        bundle: &bundle,
+                        report_at: None,
+                        token: &token,
+                        offers: None,
+                        exact: None,
+                    };
+                    crate::jobs::report_job(tx, &root, &op, &end, &mut world)
+                })
+            })
+            .await;
+            match written {
+                Ok(Ok(reported)) => {
+                    if reported.answer.status != 200 {
+                        say(&format!(
+                            "job {operation}: its report was not taken: {}",
+                            reported.answer.body.dumps()
+                        ));
+                    }
+                    if let Some(asked) = reported.dispatch {
+                        runner.resume.hand_off(runner.writer.clone(), asked);
+                    }
+                }
+                Ok(Err(e)) => say(&format!(
+                    "job {operation}: its report could not be written: {e}"
+                )),
+                Err(_) => say(&format!("job {operation}: the report job panicked")),
+            }
+        });
+    }
+}
+
+/// How a job MARS ran ended, in a verdict and a sentence.
+pub fn ended(node: &str, wall: u64, result: Value) -> JobEnd {
+    let outcome = result
+        .get("outcome")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let seconds = result
+        .get("durationMs")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as f64
+        / 1000.0;
+    let last = result
+        .get("steps")
+        .and_then(Value::as_array)
+        .and_then(|s| s.last())
+        .cloned()
+        .unwrap_or(Value::Null);
+    let step = last
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("its first step")
+        .to_owned();
+    let detail = result
+        .get("detail")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let (verdict, summary) = match outcome.as_str() {
+        "succeeded" => (
+            "succeeded",
+            format!("The job succeeded on node {node} in {seconds:.0} s."),
+        ),
+        "failed" => (
+            "failed",
+            if detail.is_empty() {
+                format!(
+                    "The job failed on node {node} at {step} (exit {}) after {seconds:.0} s.",
+                    last.get("exitCode").unwrap_or(&Value::Null)
+                )
+            } else {
+                format!("The job failed on node {node}: {detail}.")
+            },
+        ),
+        "timed_out" => (
+            "failed",
+            format!(
+                "The job was stopped on node {node} at its wall-clock limit of {wall} s, in {step}."
+            ),
+        ),
+        "not_started" => (
+            "failed",
+            format!("The job did not start on node {node}: {detail}."),
+        ),
+        "cancelled" => (
+            "unknown",
+            format!("The job was cancelled on node {node} in {step}."),
+        ),
+        other => (
+            "unknown",
+            format!("Node {node} said the job ended as {other:?}."),
+        ),
+    };
+    JobEnd {
+        result: verdict,
+        summary,
+        node: Some(node.to_owned()),
+        said: result,
+    }
+}
+
+/// The jobs a run's answer asked for, now durable: queued and the queue moved.
+pub(super) fn submit(shared: &Shared, writer: mentis_record::write::Writer, runs: Vec<Value>) {
+    if runs.is_empty() {
+        return;
+    }
+    for run in &runs {
+        if let (Some(operation), Some(job)) =
+            (run.get("operation").and_then(Value::as_str), run.get("job"))
+        {
+            shared.jobs.enqueue(operation, job.clone());
+        }
+    }
+    Runner::of(shared, writer).pump();
+}
+
+/// After a restart: each job armed within the longest wait and not yet reported was queued or
+/// running in the process that ended, so its end will never be known; each is reported `unknown`
+/// and its request resumes.
+pub(super) fn recover(shared: &Shared, writer: mentis_record::write::Writer) {
+    let runner = Runner::of(shared, writer.clone());
+    tokio::spawn(async move {
+        let root = runner.root.clone();
+        let found = tokio::task::spawn_blocking(move || {
+            writer.run(move |tx| {
+                let mut rec = crate::artifacts::Rec::new(tx, &root);
+                crate::jobs::unreported(&mut rec).map_err(|e| match e {
+                    crate::artifacts::Stop::Write(e) => e,
+                    crate::artifacts::Stop::Forward(why) => {
+                        mentis_record::write::WriteError::Refused { detail: why }
+                    }
+                })
+            })
+        })
+        .await;
+        let operations = match found {
+            Ok(Ok(found)) => found,
+            Ok(Err(e)) => {
+                say(&format!("jobs: the unreported jobs could not be read: {e}"));
+                return;
+            }
+            Err(_) => return,
+        };
+        for operation in operations {
+            say(&format!(
+                "job {operation}: queued or running when this server last stopped; reported unknown"
+            ));
+            let end = JobEnd {
+                result: "unknown",
+                summary: "The server stopped while this job was queued or running, so its end is not known. Submit it again if it is still needed.".into(),
+                node: None,
+                said: Value::Null,
+            };
+            runner.report(operation, end);
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests;

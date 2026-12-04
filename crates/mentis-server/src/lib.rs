@@ -59,6 +59,7 @@ mod summon_participant;
 mod follow_ups;
 mod delegate;
 pub mod detached;
+pub mod jobs;
 pub mod entry_governance_writes;
 pub mod thread_placement;
 mod regarding;
