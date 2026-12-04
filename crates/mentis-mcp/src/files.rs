@@ -125,7 +125,7 @@ pub fn read_for_return(
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let field = |k: &str| args.get(k).cloned().unwrap_or(V::Null);
-    let sent = vec![
+    let mut sent = vec![
         (u("claimed_path"), pyjson::s(&text_of(&real))),
         (u("claimed_name"), pyjson::s(&name)),
         (u("media_type"), field("media_type")),
@@ -133,6 +133,11 @@ pub fn read_for_return(
         (u("sha256"), pyjson::s(&sha256_hex(&data))),
         (u("bytes_b64"), pyjson::s(&b64encode(&data))),
     ];
+    // The key the bridge gave this write goes with it: a return is a keyed write, and the door
+    // refuses one without its key ("a write with no op_key").
+    if let Some(key) = args.get("op_key") {
+        sent.push((u("op_key"), key.clone()));
+    }
     Ok(V::Dict(sent))
 }
 
