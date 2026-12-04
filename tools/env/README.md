@@ -237,6 +237,70 @@ Stops TEST, starts it from the release folder, checks that what answers **is** t
 records it. If it does not verify, TEST goes back to the release it was on. It never touches
 TEST's data. A release that would migrate the Brain is refused without `--migrate`.
 
+## The deployment sequence (every `deploy`, `promote`, `production`; one order)
+
+1. **Preflight — refusals before anything changes:** the release folder is intact; production has
+   the owner's words; (test) the commit is on the pushed integration branch and this is that
+   branch's copy of the tool; reviewer acceptance covers the release commit and every component's
+   build commit (below); no dropped tests; no integrated work removed; (production) the gates,
+   TEST verification and the deployment contract; runs in flight readable; the migration plan
+   reads and the search-index/erasure guard holds; a migration needs `--migrate`.
+2. **Drain** (`--wait-for-runs SECONDS`): the server starts no new run and is stopped while it
+   holds none.
+3. **Stop.**
+4. **Backup, when migrating** (`tools/release_modernize/bounded_backup.py`): corpus.db through
+   SQLite's backup API, artifacts hard-linked, into the environment's own `backups/`; its restore
+   is verified; this tool's older backups beyond `resources.backups_keep` go. A failed backup
+   migrates nothing and the previous release is started again.
+5. **Migration** (`mentis.migrate --apply`).
+6. **Start** from the release folder, and **verify** that what answers IS that release.
+7. **Record** serving.json, the acceptance record, the start-after-reboot script. The serving
+   entry's `deployment` names this sequence's version (`SEQUENCE_VERSION` in mentis_env.py;
+   change it with this list) and the preflight checks the deploy passed (and any owner override).
+8. **Recovery:** any failure after the stop goes back to the release observed before it,
+   verified; after a migration the previous release is not started over the migrated Brain: the
+   environment is down and the failure names the backup to restore.
+
+The integration scripts run `tools/env/test_smoke.py` after a TEST deploy.
+
+## Reviewer acceptance is mechanical (owner, 2026-12-04)
+
+A commit reaches `test/integration`, `main`, TEST or DAY-TO-DAY only when it is covered by
+current reviewer verdicts in the append-only record named by `environments.json` →
+`acceptance` (`tools/env/acceptance.py`, which says exactly what "covered" means):
+
+    acceptance.py record --head <sha> --lane <lane> --reviewer rev2 --verdict ACCEPT|"CHANGES NEEDED" --evidence <path>
+    acceptance.py check <commit> [--exclude <already accepted ref>]
+    acceptance.py install-hook          the fixed pre-push hook, in the repository's common hooks folder
+
+The last verdict for a head is its current one, so a later CHANGES NEEDED withdraws an ACCEPT.
+Each lane head needs a current ACCEPT by its assigned reviewer; the integration's own clean
+merges are covered by the heads they merge; anything else (a resolved conflict, an amended
+merge, a fix made during integration) needs a verdict on it or on the batch head. The pre-push
+hook re-checks at the moment of the push; `deploy test`, `promote` and `production` refuse a
+release whose commit is not covered. The only exception is the owner's words, recorded first:
+`--acceptance-override "..."` here, `MENTIS_ACCEPTANCE_OVERRIDE="..."` for a push.
+
+**Local CI** (owner, 2026-12-04: no GitHub-hosted compute and no other CI service; coverage is
+preserved, never waived). MARS's `.github/workflows/ci.yml` is disabled and kept as the
+description of its checks; `ci/local_ci.py run` (in MARS) runs exactly those steps on the machine
+it starts on and appends a result record (commit, platform, each step's exit code and log) to
+`acceptance` → `ci.records`. A push of a protected ref of MARS (`mars-integration`, `main`) and a
+release whose MARS component was built from a commit both need, for that exact commit, a current
+"passed" record from a clean tree with every configured step exit 0 on each required platform
+(Windows x64). Linux x64 and macOS arm64 are readiness: shown by `acceptance.py ci <commit>`, not
+required; a platform with no machine is recorded `local_ci.py not-run --reason "no machine"`, never
+as passed. The commit under test never supplies its own judge: a pass counts only when its
+`script_sha256` is `ci/local_ci.py` exactly as at a MARS head with a current reviewer ACCEPT
+(`ci.repos[].script`), and the R11 runner always runs an installed copy
+(`C:\Work\Mentis-env\local-ci\runner\local_ci.py`, never the checkout's):
+`win-heavy.ps1 builders\opsmech-localci-win.cmd <clean MARS checkout>`. Each run builds a fresh
+Python environment and a fresh user profile, as a hosted runner does. The Mentis
+repository never had a hosted CI workflow; its checks are this release tool's gates.
+
+    acceptance.py --repo C:\Work\MARS ci <commit>     the results recorded for it, and whether the gate is satisfied
+    acceptance.py check <commit> --ci                 acceptance and local CI together (what a protected push requires)
+
 ## Acceptance
 
     mentis_env.py record <id> review  --result pass|fail --by <who> --evidence "<where>"

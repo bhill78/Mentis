@@ -24,7 +24,9 @@ THE CLASSES
                command line; a checkout another checkout's node_modules junction points into;
                the checkout this tool runs in; a branch checked out somewhere; a release an
                environment serves, its rollback target, or one a process runs from
-  keep         anything with tracked changes, untracked files (other than throw-away test/build
+  keep         anything in or under a folder holding `.mentis-permanent` (permanent shared
+               infrastructure such as the R1 fixtures: never expired, never reclaimed);
+               anything with tracked changes, untracked files (other than throw-away test/build
                output), a stash, commits not contained in a pushed integrated ref
                (origin/main, origin/test/integration), a HEAD the repo does not have, a locked
                worktree, an integration branch itself, anything touched within the grace period
@@ -98,6 +100,11 @@ THROWAWAY = {".pytest_tmp", ".final-test-temp", ".pytest_cache", "__pycache__", 
 #: not descended into when looking for the newest file
 NO_WALK = {".git", "node_modules", "target", ".venv", "dist", "__pycache__"}
 CLASSES = ("in-use", "keep", "reclaimable", "leftover", "unknown")
+#: THE PERMANENT SET, generically (opsmech item 3, 2026-12-04; the 12-01 sweep removed the R1
+#: fixture checkout r1-fixtures\py-3dea184 as "inactive"): a folder holding this file, or inside a
+#: folder holding it, is permanent shared infrastructure. It is always "keep", never expired by the
+#: retention limit and never reclaimed. The file's first line says what it is and who relies on it.
+PERMANENT_MARK = ".mentis-permanent"
 GIT_TIMEOUT_S = 120
 WALK_LIMIT = 4000
 SIZE_LIMIT = 20000
@@ -475,10 +482,30 @@ def item(kind, ident, cls=None, **facts) -> dict:
     return {"kind": kind, "id": ident, "class": cls, "reasons": [], "facts": facts, "action": None}
 
 
+def permanent_mark(path) -> str | None:
+    """'<marker file>: <its first line>' when `path` or a folder above it is marked permanent."""
+    p = pathlib.Path(os.path.abspath(path))
+    for d in (p, *p.parents):
+        mark = d / PERMANENT_MARK
+        try:
+            if mark.is_file():
+                first = (mark.read_text(encoding="utf-8", errors="replace").splitlines() or [""])[0]
+                return f"{mark}: {first.strip() or 'permanent'}"
+        except OSError:
+            return f"{mark}: present but unreadable (treated as permanent)"
+    return None
+
+
 def classify_path(ctx: Context, path) -> dict:
     path = pathlib.Path(path)
     key = norm(path)
     reg = ctx.registered.get(key)
+    mark = permanent_mark(path)
+    if mark:
+        kind = "worktree" if reg else ("clone" if (path / ".git").exists() else "dir")
+        it = item(kind, str(path), "keep", permanent=mark)
+        it["reasons"].append(f"permanent shared infrastructure ({mark}): never expired or reclaimed")
+        return it
     if reg and reg[1].get("prunable"):
         it = item("worktree", str(path), "unknown", repo=reg[0].name)
         it["reasons"].append(f"registered but its folder is gone ({reg[1]['prunable']}); "

@@ -169,10 +169,13 @@ function Front {
     $fixtures = 'C:\Work\Mentis-workspace\r1-fixtures'
     # The floor is DAY-TO-DAY's: a front run once filled C: to 35 MB and the production server's reads failed
     # with "database or disk is full" (2026-12-03 04:56).
-    $needGb = 30
-    $floorGb = 10
-    # Each front test copies brain-copy-master (about 4.5 GB) under the temp folder: fail clearly, early.
+    # Floors from the release tool's configuration (tools\env\environments.json -> resources.disk_floors.<drive>).
     $tempRoot = [System.IO.Path]::GetTempPath()
+    $floors = (Get-Content -Raw (Join-Path $repo 'tools\env\environments.json') | ConvertFrom-Json).resources.disk_floors.($tempRoot.Substring(0, 1))
+    if (-not $floors -or -not $floors.start_gb -or -not $floors.stop_gb) { throw "tools\env\environments.json configures no disk floor (resources.disk_floors) for the temp drive $($tempRoot.Substring(0, 1)): not starting the front step" }
+    $needGb = [double]$floors.start_gb
+    $floorGb = [double]$floors.stop_gb
+    # Each front test copies brain-copy-master (about 4.5 GB) under the temp folder: fail clearly, early.
     $drive = New-Object System.IO.DriveInfo ($tempRoot.Substring(0, 1))
     $freeGb = [math]::Round($drive.AvailableFreeSpace / 1GB, 1)
     if ($freeGb -lt $needGb) { throw "front step needs >= $needGb GB free for its Brain copies on $($drive.Name) (temp): $freeGb GB free" }
