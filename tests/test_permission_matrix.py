@@ -418,6 +418,44 @@ def test_a_recursive_shell_search_over_secret_files_is_not_granted(secrets_ws, c
                       consent=_consent("all", [secrets_ws])).outcome == "allow"
 
 
+#: A PROGRAM RUN THROUGH ANOTHER is the program that searches (permsec follow-up, rev2 run 25):
+#: a carrier (`env`, `command`, `time`, `uv run`, `poetry run`), an environment setting in
+#: front, a PowerShell assignment or the call operator does not hide the recursive search.
+_CARRIED_SEARCHES = [
+    pre + search
+    for pre in ("env ", "env A=1 ", "env env ", "command ", "command -p ", "LANG=C ",
+                "uv run ", "poetry run ", "time env ")
+    for search in ("grep -r FAKE .", 'grep -r "FAKE" .', "grep -rn FAKE", "rg FAKE",
+                   "egrep -R FAKE .", '"grep" -r FAKE .', "grep.exe -r FAKE .")
+] + ["echo a | env grep -r FAKE .", "env grep -r FAKE . | head",
+     "cd sub; env grep -r FAKE ..", "git status; env grep -r FAKE ."]
+
+
+@pytest.mark.parametrize("shell", ["bash", "powershell"])
+@pytest.mark.parametrize("command", _CARRIED_SEARCHES
+                         + ["$x = grep -r FAKE .", "$x = env rg FAKE", "& env grep -r FAKE ."])
+def test_a_recursive_search_run_through_another_program_still_finds_the_secrets(
+        secrets_ws, shell, command):
+    if shell == "bash" and command.startswith(("$x", "&")):
+        pytest.skip("PowerShell syntax")
+    name = "PowerShell" if shell == "powershell" else "Bash"
+    req = {"tool_call": {"kind": "execute", "title": command, "raw_input": {"command": command},
+                         "_meta": {"mars/tool": {"name": name, "shell": shell}}},
+           "options": OPTS, "shell": shell, "shell_cwd": secrets_ws}
+    got = decide(req, workspace=secrets_ws, consent=_consent("task", [secrets_ws]))
+    assert not got.op.within and got.outcome == "ask", (shell, command, got.op.outside)
+    assert decide(req, workspace=secrets_ws,
+                  consent=_consent("deny", [secrets_ws])).outcome == "deny", (shell, command)
+
+
+@pytest.mark.parametrize("command", ["env grep -r FAKE src", "command rg FAKE src",
+                                     "LANG=C grep -r --include=*.py FAKE ."])
+def test_a_carried_search_of_ordinary_files_stays_inside(secrets_ws, command):
+    got = decide(_bash(command, secrets_ws), workspace=secrets_ws,
+                 consent=_consent("task", [secrets_ws]))
+    assert got.op.within and got.outcome == "allow", (command, got.op.outside)
+
+
 def _protected_answer(command, ws):
     """'secret' / 'unclear' / None for one command under task consent, and
     that a protected answer is asked (task), refused (deny), allowed (all)."""
