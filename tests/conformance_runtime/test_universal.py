@@ -46,3 +46,13 @@ def test_consent_narrowing_halts_a_run_holding_compiled_rules(rig):
     """Group (c): what Builder A's consent code does to a live run when the owner narrows,
     observed per runtime."""
     _assert(S.consent_narrowing(rig), groups=("enforcement",))
+
+
+def test_the_runs_own_mentis_tools_are_allowed_and_nothing_else(rig):
+    """mcpfix (2026-12-04): the runtime's own permission request for the run's `mentis` tool,
+    in its real shape through MARS, is allowed by the run's grant; another server's tool, a
+    look-alike, a title or a command named like one is never allowed."""
+    checks = S.own_mentis_tools(rig)
+    _assert(checks)
+    if not rig.live and checks[0].status != S.NOT_RUN:
+        assert all(c.status == S.PASSED for c in checks), checks
