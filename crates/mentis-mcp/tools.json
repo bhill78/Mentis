@@ -81,7 +81,6 @@
   "read_source",
   "search_sources",
   "record_discovered_work",
-  "submit_job",
   "propose_suitability",
   "change_workflow",
   "transfer_coordination",

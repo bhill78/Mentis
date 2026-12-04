@@ -1,0 +1,108 @@
+# Bounded jobs on linked nodes
+
+A Builder or Reviewer run often needs a build, a test suite or a verification that takes longer, or
+needs another machine, than the run itself should hold open. A **job** is such a command set,
+bounded and run on a linked execution node, whose outcome comes back to the work that asked for it.
+It replaces, for Mentis-managed work, the external wrappers that did this until now (`~/bin/heavy`
+on the devbox, the laptop's job slot).
+
+It is a minimal extension of what exists (`docs/laptop-node.md` for nodes,
+`docs/background-work.md` for detached operations), not a new orchestration system:
+
+| Piece | Where | Reused |
+|---|---|---|
+| `submit_job` (agent op) | `crates/mentis-server/src/jobs.rs` | `arm_detached`'s checks and `detached-armed` act |
+| The report and resumption | `jobs::report_job` | `detached::write_report`, `resumption::claim` |
+| The scheduler | `crates/mentis-server/src/front/jobs.rs` | node hellos, `Mars::ask_job` over the node link |
+| Placement on the node | `crates/mentis-server/src/mars/node_jobs.rs` | the node's line rewriting (as its secret-file deny) |
+| Running it | MARS `_mars/job` (MARS `docs/API.md`, "Bounded jobs") | MARS's process groups |
+
+## Submitting a job and waiting for it
+
+A run calls `submit_job` (MCP tool) with:
+
+- `what`: one line saying what the job is;
+- `arming_post`: the run's own promise post in its request's thread (as for `arm_detached`);
+- `steps`: up to 28 of `{argv, cwd?, name?}`, run in order until one exits non-zero; `cwd` is
+  relative to the job's workspace (no `..`, no absolute path);
+- `workspace` (optional): `{repo, commit}`: a repository the node declares, checked out at that
+  commit (it must be pushed where the node fetches from);
+- `wall_clock_s`: the job is stopped there (default 1800, at most 14400);
+- `artifacts` (optional): up to 20 relative paths whose size and SHA-256 are reported;
+- `requires`, `node`, `cpus` (default 1), `memory_mb` (default 0): where it may run and what it
+  needs; `env` (optional): variables for its steps.
+
+**Authority.** Only the current carrier of the request its run carries may submit, from its own
+post in that request's thread, on a request still open; the op is in the same permission set as
+`arm_detached` (`worker.ASKS`). Nothing widens: the job runs on the node under the node's own
+containment, and the node runs only what it places itself.
+
+The answer is immediate: the job is recorded as a detached operation of the request (`detached-
+armed` with `detail.job`) and handed to the scheduler once that is durable. The run may then end.
+The request counts as continuing until the job reports, or for its wall-clock limit plus two hours
+of queueing (never more than the six hours of any detached operation).
+
+When the job ends, **this server** writes its report (no token exists or is accepted for a job): a
+reply under the arming post with the verdict, each step's exit and the last step's output, the
+`detached-reported` act (`reported_by: mentis-job`, `detail.job`: each step's exit, duration and
+sizes, the last step's output tails, where it ran) and the resumption it claims, in one
+transaction. That report is the event that resumes the request: nothing polls. Verdicts:
+`succeeded`; `failed` (a step failed, the wall-clock limit stopped it, it could not start, or no
+linked node can take it); `unknown` (its node went, or this server restarted, while it was queued
+or running: the request resumes and may submit it again).
+
+## Placement and the queue
+
+A node takes jobs only when started with `--job-root`; its hello then declares `jobs`:
+`{slots, cpus, memoryMb, diskFloorGb, repos}` (repository names, never a path). The scheduler
+places each job, in submission order, on a linked node that could ever take it (its repository,
+its `requires` among the node's capabilities, its cpus and memory within what the node declares,
+the `node` asked for) and has room now (fewer jobs than its slots, their cpus and memory within
+its declaration), preferring the node with most free slots. A job that has to wait is **queued,
+not refused**: the queue moves when a job is submitted and when one ends. A job no linked node
+could ever take is reported `failed` at once with each node's reason. A job a node turns away for
+room (`busy`, `disk_floor`) goes back to the head of the queue and is tried again after 60 s, at
+most 30 times.
+
+The queue is the server process's own. After a restart, every job armed among the latest 200
+detached operations and not reported is reported `unknown` (a bounded read on the act index).
+
+## The node's side
+
+```
+mentis-server node --server <url> --token-file <file> \
+    --job-root <dir> [--job-slots N] [--job-cpus N] [--job-memory-mb N] \
+    [--job-disk-floor-gb N] [--job-repo <name>=<source>]...
+```
+
+- `--job-root`: where jobs run on this machine (absolute). Without it the node takes no jobs and
+  refuses each one itself.
+- `--job-slots` (default 1, at most 16), `--job-cpus` (default: this machine's), `--job-memory-mb`
+  (default 0: undeclared, so a job asking memory is not placed here): the capacity it declares.
+- `--job-disk-floor-gb` (default 10): free space the root's volume keeps.
+- `--job-repo name=source` (repeatable): the repositories it checks out and where it fetches them
+  from (a URL or a path of this machine). Checking out needs `git` on this node: a development
+  node's tool, declared here, never a requirement of a Mentis installation.
+
+Each slot keeps its workspace and build cache and reuses them: `slot-<k>/ws/<repo>` (cloned once,
+then fetched, checked out detached at the job's commit and cleaned), `slot-<k>/target/<repo>`
+(`CARGO_TARGET_DIR`), `slot-<k>/scratch` for a job with no repository; each job's whole log is
+`logs/<operation>.log`. Before a job starts, free space must be at least the floor: below it the
+build caches of idle slots are removed, oldest first, and never an active slot's data; still below
+it, the job is refused (`disk_floor`). A job that asks a repository the node does not declare, a
+directory outside its workspace, or that carries no placement of the node's own is refused
+(`unplaceable`, `invalid`) and never reaches MARS.
+
+MARS runs the steps in the job's own process group: whatever a step leaves running is killed after
+it, and the whole group at the wall-clock limit, on `_mars/job/cancel`, and when the node's link
+ends. The answer comes back with where it ran (slot, log, workspace) and each declared artifact's
+size and SHA-256; the bytes stay in the slot's workspace until its next job.
+
+## Not in this release
+
+- A job is not cancelled when its request is stopped by the owner: its wall-clock limit bounds it
+  (`Mars::cancel_job` exists for that hook).
+- Artifacts are reported by digest, not carried back: a later job on that slot, or the node's
+  owner, reads them there.
+- A hand-started CLI session is not offered `submit_job` (it is not resumed by a report); a
+  dispatched Builder or Reviewer run is.

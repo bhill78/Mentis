@@ -498,7 +498,7 @@ def session_tools(tools: list[dict]) -> list[dict]:
 #: than a smaller one (`serve`).
 SESSION_CARRIED = ("respond", "request_decision", "request_input", "answer",
                    "timer",
-                   "await_work", "arm_detached", "return_artifact",
+                   "await_work", "arm_detached", "submit_job", "return_artifact",
                    "propose_revision", "read_artifact", "record_verdict",
                    WORKSPACE_READ)
 

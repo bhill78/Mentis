@@ -103,7 +103,7 @@ const SESSION_ACTS: [&str; 4] = [
 ];
 
 /// `worker.SESSION_CARRIED`.
-const SESSION_CARRIED: [&str; 12] = [
+const SESSION_CARRIED: [&str; 13] = [
     "respond",
     "request_decision",
     "request_input",
@@ -111,6 +111,7 @@ const SESSION_CARRIED: [&str; 12] = [
     "timer",
     "await_work",
     "arm_detached",
+    "submit_job",
     "return_artifact",
     "propose_revision",
     "read_artifact",
