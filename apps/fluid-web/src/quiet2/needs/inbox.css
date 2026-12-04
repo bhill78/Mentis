@@ -1,0 +1,93 @@
+/* THE NEEDS YOU INBOX (needs/Inbox.tsx): one line per decision, grouped;
+   one decision opens at a time; supporting material folded. Quiet Chat's own
+   language. While the inbox is listed, the Activity panel is wider and taller
+   (it is a place to work, not a glance); in a working column it takes the
+   column. Works at 390px wide. */
+.q2-gdock-panel:has([data-needs-inbox]) {
+  width: min(620px, calc(100vw - var(--q2-gdock-right, 16px) - 60px));
+  max-height: min(82vh, calc(100vh - var(--q2-top-h, 52px) - var(--q2-gdock-bottom, 16px) - 40px));
+}
+.q2-nyi-inbox { list-style: none; display: flex; flex-direction: column; gap: 8px; padding: 2px 4px 6px; min-width: 0; }
+.q2-nyi-inbox button { font: inherit; }
+.q2-nyi-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+.q2-nyi-count { font: 600 .875rem/1.3 var(--q2-sans, var(--font)); color: var(--text); }
+.q2-nyi-acts, .q2-nyi-buttons, .q2-nyi-group-acts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.q2-nyi-act, .q2-nyi-primary {
+  border: 1px solid color-mix(in srgb, var(--line) 85%, transparent); border-radius: 999px; padding: 3px 10px;
+  background: transparent; color: var(--text); cursor: pointer; font-size: .75rem !important; line-height: 1.4;
+}
+.q2-nyi-act:hover { background: var(--wash); }
+.q2-nyi-act[aria-pressed='true'] { background: var(--accent-wash); color: var(--accent-ink); border-color: transparent; }
+.q2-nyi-primary { background: var(--accent); color: var(--accent-ink-on, #fff); border-color: transparent; font-weight: 600; }
+.q2-nyi-primary:disabled, .q2-nyi-act:disabled { opacity: .5; cursor: default; }
+.q2-nyi-said { margin: 0; font-size: .75rem; color: var(--text-dim); }
+.q2-nyi-said[role='alert'] { color: var(--attention, var(--text)); }
+.q2-nyi-note { list-style: none; padding: 6px 8px; color: var(--text-dim); font-size: .8125rem; }
+.q2-nyi-note-small { margin: 0; font-size: .6875rem; color: var(--text-faint); }
+
+.q2-nyi-selbar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 8px;
+  background: var(--accent-wash); color: var(--accent-ink); font-size: .75rem;
+}
+
+.q2-nyi-group { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.q2-nyi-group-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 4px 2px 2px; }
+.q2-nyi-group-head h3 {
+  margin: 0; font: 600 .6875rem/1.3 var(--q2-sans, var(--font)); letter-spacing: .06em; text-transform: uppercase; color: var(--text-faint);
+}
+.q2-nyi-n { font-weight: 500; color: var(--text-faint); margin-left: 4px; }
+.q2-nyi-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
+.q2-nyi-row { border-radius: 8px; min-width: 0; }
+.q2-nyi-row[data-open] { background: color-mix(in srgb, var(--wash) 70%, transparent); }
+.q2-nyi-line { display: flex; align-items: flex-start; gap: 6px; padding: 2px 4px; }
+.q2-nyi-check { margin: 7px 0 0; flex: none; accent-color: var(--accent); }
+.q2-nyi-summary {
+  flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; text-align: left;
+  border: 0; background: transparent; color: var(--text); cursor: pointer; padding: 4px 2px; border-radius: 6px;
+}
+.q2-nyi-summary:hover { background: var(--wash); }
+.q2-nyi-summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.q2-nyi-title { font: 500 .8125rem/1.35 var(--q2-sans, var(--font)); color: var(--text); overflow-wrap: anywhere; }
+.q2-nyi-rec { font-size: .6875rem; color: var(--accent-ink, var(--accent)); }
+.q2-nyi-tag {
+  font-size: .625rem; text-transform: uppercase; letter-spacing: .05em; padding: 0 5px; border-radius: 4px;
+  background: var(--wash-strong, var(--wash)); color: var(--text-dim);
+}
+.q2-nyi-tag[data-tag='recommended'] { background: var(--accent-wash); color: var(--accent-ink); margin-left: 6px; }
+
+.q2-nyi-detail { padding: 2px 10px 10px 30px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.q2-nyi-q { margin: 0; font: 600 .875rem/1.4 var(--q2-sans, var(--font)); color: var(--text); overflow-wrap: anywhere; }
+.q2-nyi-why, .q2-nyi-recwhy { margin: 0; font-size: .8125rem; line-height: 1.45; color: var(--text-dim); overflow-wrap: anywhere; }
+.q2-nyi-recwhy strong { color: var(--accent-ink, var(--text)); font-weight: 600; }
+.q2-nyi-answer { display: flex; flex-direction: column; gap: 6px; }
+.q2-nyi-options { display: flex; flex-direction: column; gap: 4px; }
+.q2-nyi-option {
+  display: flex; gap: 8px; align-items: flex-start; padding: 5px 8px; border-radius: 8px; cursor: pointer;
+  border: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+}
+.q2-nyi-option[data-chosen] { border-color: var(--accent); background: var(--accent-wash); }
+.q2-nyi-option input { margin-top: 3px; accent-color: var(--accent); }
+.q2-nyi-opt-label { font: 500 .8125rem/1.35 var(--q2-sans, var(--font)); color: var(--text); }
+.q2-nyi-opt-then { display: block; font-size: .75rem; line-height: 1.4; color: var(--text-dim); overflow-wrap: anywhere; }
+.q2-nyi-words, .q2-nyi-clarify textarea {
+  width: 100%; box-sizing: border-box; resize: vertical; font: 400 .8125rem/1.4 var(--q2-sans, var(--font));
+  border: 1px solid color-mix(in srgb, var(--line) 85%, transparent); border-radius: 8px; padding: 5px 8px;
+  background: var(--surface, transparent); color: var(--text);
+}
+.q2-nyi-clarify { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.q2-nyi-more summary { cursor: pointer; font-size: .75rem; color: var(--text-faint); }
+.q2-nyi-more dl { margin: 6px 0 0; display: grid; grid-template-columns: max-content 1fr; gap: 3px 10px; font-size: .75rem; color: var(--text-dim); }
+.q2-nyi-more dt { color: var(--text-faint); }
+.q2-nyi-more dd { margin: 0; overflow-wrap: anywhere; }
+.q2-nyi-more ol, .q2-nyi-more ul { margin: 0; padding-left: 16px; }
+
+.q2-nyi-review {
+  border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); border-radius: 10px; padding: 8px 10px;
+  display: flex; flex-direction: column; gap: 6px;
+}
+.q2-nyi-review-head { margin: 0; font-size: .75rem; color: var(--text-dim); }
+.q2-nyi-review ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.q2-nyi-review-row { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
+.q2-nyi-review-row > span { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.q2-nyi-review-row input { margin-top: 3px; accent-color: var(--accent); }
+.q2-nyi-deferred .q2-nyi-group-head button { padding: 0; border: 0; background: none; cursor: pointer; color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; }

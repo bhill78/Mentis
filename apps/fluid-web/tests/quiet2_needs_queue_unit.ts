@@ -1,0 +1,89 @@
+/* THE NEEDS YOU INBOX'S DECISIONS (quiet2/needs/queue.ts), without React:
+ *   - one row per open question of a form, never per form; answered,
+ *     withdrawn or lapsed questions and other forms' questions are not listed;
+ *   - the author's summary, group and recommendation are used, matched to an
+ *     option by its label, and said in words where absent;
+ *   - groups keep the order of their first decision and never join answers;
+ *   - counts say decisions, not forms;
+ *   - the copied text carries the question, options with consequences, the
+ *     recommendation and why, scope, steps, evidence and where it was asked;
+ *   - only what can be approved as it stands is offered for approval. */
+import assert from 'node:assert/strict'
+import type { Ask, Group } from '../src/experimental/decisions'
+import type { NeedsItem } from '../src/needsItems'
+import { approvable, countWords, decisionsOf, firstSentence, grouped, queueText, staleOf, summaryOf } from '../src/quiet2/needs/queue'
+
+let checks = 0
+const ok = (what: string, fn: () => void) => {
+  try { fn() } catch (e) { console.error('FAILED: ' + what); throw e }
+  checks++
+}
+
+const ask = (id: string, over: Partial<Ask> = {}): Ask => ({
+  id, expects: 'decision', of: 'owner', by_alias: '@agent', response_present: false, form: 'opr-f0', ...over,
+})
+const opts = [{ label: 'Establish all five', consequence: 'They become standing governance.' }, { label: 'Leave them', consequence: 'Nothing changes.' }]
+const asks = [
+  ask('opr-a1', { question: 'Should Mentis hold the five standing requirements?', because: 'They are only in AGENTS.md.', options: opts,
+    presentation: { version: 1, type: 'choice', scope: 'Governance', stages: ['other'], primary: { kind: 'record', id: 'ent-0123abcd', label: 'Drafts' },
+      summary: 'Hold the five standing requirements in Mentis', group: 'Standing requirements',
+      recommended: { answer: 'establish all five', because: 'You called each of them standing.' } } as never }),
+  ask('opr-a2', { question: 'Is the browser-only test rule permanent? It was said on 11-28.', because: 'Said once.',
+    presentation: { version: 1, type: 'free_response', scope: 'Testing', stages: [], primary: null, primary_reason: 'none', group: 'Programme notes',
+      steps: ['Read the 11-28 note'], recommended: { answer: 'A note for this programme', because: 'It was said for this programme.' } } as never }),
+  ask('opr-a3', { question: 'Which cleanup applies?', options: opts, response_present: true }),
+  ask('opr-a4', { question: 'Keep the Quiet logo as it is?', options: opts, presentation: { version: 1, group: 'Standing requirements' } as never }),
+  ask('opr-a5', { question: 'Findings?', options: [{ label: 'Pursue', per_finding: true }, { label: 'Drop' }] }),
+]
+const form: Group = { key: 'opr-f0', form: 'opr-f0', asks, post: null, conversation: 'ent-c1', because: null, operation: null }
+const item: NeedsItem = {
+  key: 'opr-f0', kind: 'decision', expects: 'decision', form: 'opr-f0', asks: ['opr-a1', 'opr-a2', 'opr-a3', 'opr-a4', 'opr-a5'],
+  question: null, block: null, anchor: null, post: 'ent-p1', post_number: 7, lead: null, conversation: 'ent-c1',
+  conversation_name: 'Governance consolidation', asked_by: 'ent-agent', asked_by_name: '@agent', because: null, at: 1,
+}
+const ds = decisionsOf([item, { ...item, key: 'input', kind: 'input' }], () => [form])
+
+ok('one row per open question, in order; answered and other kinds left out', () => {
+  assert.deepEqual(ds.map((d) => d.id), ['opr-a1', 'opr-a2', 'opr-a4', 'opr-a5'])
+})
+ok('summary, group and recommendation, matched by label', () => {
+  assert.equal(ds[0].summary, 'Hold the five standing requirements in Mentis')
+  assert.equal(ds[0].group, 'Standing requirements')
+  assert.deepEqual(ds[0].recommended, { answer: 'establish all five', because: 'You called each of them standing.', option: 0 })
+  assert.equal(ds[0].control, 'choice')
+  assert.equal(ds[1].control, 'text')
+  assert.equal(ds[1].recommended?.option, null)
+  assert.equal(ds[2].recommended, null)
+})
+ok('said in words where the author gave none', () => {
+  assert.equal(summaryOf(ask('x', { question: 'Is the rule permanent? It was said once.' })), 'Is the rule permanent?')
+  assert.equal(ds[3].group, 'Governance consolidation')
+  assert.ok(firstSentence('word '.repeat(60), 40).endsWith('…'))
+  assert.ok(firstSentence('word '.repeat(60), 40).length <= 41)
+})
+ok('groups in the order of their first decision; counts are of decisions', () => {
+  assert.deepEqual(grouped(ds).map((g) => [g.name, g.decisions.length]), [['Standing requirements', 2], ['Programme notes', 1], ['Governance consolidation', 1]])
+  assert.equal(countWords(ds), '4 decisions in 3 groups')
+  assert.equal(countWords(ds.slice(0, 1), 2), '1 decision · 2 deferred')
+})
+ok('only a recommendation that can be sent as it stands is approvable', () => {
+  assert.equal(approvable(ds[0]), true)
+  assert.equal(approvable(ds[1]), true, 'words are sent as the answer')
+  assert.equal(approvable(ds[2]), false)
+  assert.equal(approvable({ ...ds[3], recommended: { answer: 'Pursue', because: null, option: 0 } }), false, 'per-finding choices are answered on the post')
+})
+ok('the copied queue holds everything needed to discuss it elsewhere', () => {
+  const t = queueText(ds, { decisions: { 'opr-a2': { deferred: true, text: 'a programme note' } }, discussions: {} })
+  for (const want of ['# Decisions waiting for the owner', '4 decisions in 3 groups', '## Standing requirements', '### 1. Hold the five standing requirements in Mentis',
+    '**Question:** Should Mentis hold the five standing requirements?', '**Why it is asked:** They are only in AGENTS.md.',
+    '- A. Establish all five **(recommended)** — They become standing governance.', '- B. Leave them — Nothing changes.',
+    '**Recommended:** establish all five — You called each of them standing.', '**What it decides:** Governance', '**Evidence:** Drafts (ent-0123abcd)',
+    '*Decision opr-a1, in “Governance consolidation”, post #7, asked by @agent.*', '1. Read the 11-28 note', '*You deferred this one.*', '*Your draft: a programme note*']) {
+    assert.ok(t.includes(want), want)
+  }
+  assert.ok(t.indexOf('## Programme notes') > t.indexOf('### 2. Keep the Quiet logo'), 'grouped, numbered through')
+})
+ok('kept progress for questions no longer open is found', () => {
+  assert.deepEqual(staleOf({ decisions: { 'opr-a1': {}, 'opr-gone': {} }, discussions: {} }, new Set(ds.map((d) => d.id))), ['opr-gone'])
+})
+console.log(`quiet2 needs queue: ${checks} checks`)
