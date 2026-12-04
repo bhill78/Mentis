@@ -451,3 +451,47 @@ def test_real_environments_file_requires_windows_ci_for_mars():
     (mars,) = [r for r in doc["ci"]["repos"] if r["name"] == "MARS"]
     assert mars["required"] == [WIN] and mars["steps"] == STEPS
     assert mars["has"] in doc["baseline"]
+
+
+def test_ci_pass_counts_only_from_a_script_a_reviewer_accepted(world):
+    """rev2 r33 F2: the commit under test never supplies its own judge. A record from a
+    ci/local_ci.py that differs from the script at every ACCEPTed head does not pass, even when
+    it says it passed; the accepted script's record does (hashed with LF line endings)."""
+    import hashlib
+    mars, mbase, mhead = _second_repo(world, "mars")
+    (mars / "ci").mkdir()
+    (mars / "ci" / "local_ci.py").write_bytes(b"print('accepted runner')\n")
+    _git(mars, "add", ".")
+    _git(mars, "commit", "-qm", "runner")
+    runner_head = _git(mars, "rev-parse", "HEAD").stdout.strip()
+    (mars / "ci" / "local_ci.py").write_bytes(b"print('skips steps, says passed')\n")
+    _git(mars, "commit", "-qam", "candidate edits its judge")
+    cand = _git(mars, "rev-parse", "HEAD").stdout.strip()
+    doc = _ci_doc(world, mbase)
+    doc["ci"]["repos"][0]["script"] = "ci/local_ci.py"
+    s = ac.Settings(doc, "t")
+    good = hashlib.sha256(b"print('accepted runner')\n").hexdigest()
+    own = hashlib.sha256(b"print('skips steps, says passed')\n").hexdigest()
+
+    def rec(sha):
+        _ci(world, cand)
+        rows = (world.tmp / "ci-records.jsonl").read_text("utf-8").splitlines()
+        last = json.loads(rows[-1])
+        last["script_sha256"] = sha
+        (world.tmp / "ci-records.jsonl").write_text("\n".join(rows[:-1] + [json.dumps(last)]) + "\n", "utf-8")
+
+    rec(good)
+    assert "not the script of any head with a current reviewer ACCEPT" in ac.ci_blockers(s, mars, cand)[0]
+    ac.record(s, mars, runner_head, "opsmech", "rev2", "ACCEPT", "e")          # the runner is reviewed
+    assert ac.ci_blockers(s, mars, cand) == []
+    rec(own)                                                                   # the candidate judged itself
+    assert "not the script of any head" in ac.ci_blockers(s, mars, cand)[0]
+    rec(good)
+    ac.record(s, mars, runner_head, "opsmech", "rev2", "CHANGES NEEDED", "e")  # runner acceptance withdrawn
+    assert ac.ci_blockers(s, mars, cand)
+
+
+def test_real_environments_file_pins_the_ci_script_to_accepted_heads():
+    doc = json.loads((pathlib.Path(me.HERE) / "environments.json").read_text("utf-8"))["acceptance"]
+    (mars,) = [r for r in doc["ci"]["repos"] if r["name"] == "MARS"]
+    assert mars["script"] == "ci/local_ci.py"

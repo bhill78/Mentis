@@ -316,6 +316,22 @@ def ci_status(s: Settings, repo, commit: str) -> dict:
     return last
 
 
+def accepted_scripts(s: Settings, repo, path: str) -> dict:
+    """{sha256 of `path` as it is at a head with a current ACCEPT in this repository: that head}.
+    The CI script that judges a commit must be one a reviewer accepted, never the candidate's own
+    (rev2 r33 F2): a commit that edits the script to skip a step gets no passing record from it."""
+    import hashlib
+    out = {}
+    for head, v in current(s, read_verdicts(s)).items():
+        if v["verdict"] != "ACCEPT" or not _resolve(repo, head):
+            continue
+        r = subprocess.run(["git", "-C", str(repo), "show", f"{head}:{path}"], capture_output=True)
+        if r.returncode == 0:
+            # LF line endings, as the runner hashes it (a Windows checkout may have CRLF)
+            out.setdefault(hashlib.sha256(r.stdout.replace(b"\r\n", b"\n")).hexdigest(), head)
+    return out
+
+
 def ci_blockers(s: Settings, repo, commit: str) -> list:
     """Why `commit` lacks a passing local CI result on a required platform, in words; [] when it
     has one (or no CI is configured for this repository). The LAST record for (commit, platform)
@@ -350,6 +366,18 @@ def ci_blockers(s: Settings, repo, commit: str) -> list:
                 out.append(f"{full[:12]}'s current local CI result on required platform {plat} is "
                            f"{r.get('result')!r} ({why}; {r.get('finished') or r.get('time')}, "
                            f"{r.get('run_dir') or '-'})")
+                continue
+            if rule.get("script"):
+                try:
+                    judges = accepted_scripts(s, repo, rule["script"])
+                except NotCovered as exc:
+                    out.append(str(exc))
+                    continue
+                if r.get("script_sha256") not in judges:
+                    out.append(f"{full[:12]}'s local CI pass on {plat} was produced by a {rule['script']} "
+                               f"(sha256 {str(r.get('script_sha256'))[:12]}) that is not the script of any head "
+                               f"with a current reviewer ACCEPT: the commit under test never supplies its own "
+                               f"judge; run the installed, accepted runner")
     return out
 
 
