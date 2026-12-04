@@ -207,6 +207,7 @@ def test_the_hook_records_who_made_a_worktree_and_keeps_an_existing_hook(world):
     hooks = repo / ".git" / "hooks"
     old = hooks / "post-checkout"
     old.write_text('#!/bin/sh\necho ran >> "$(git rev-parse --git-common-dir)/old-hook-ran"\n', newline="\n")
+    old.chmod(0o755)  # an existing hook is executable; on POSIX git runs no other
     assert rc.install_hook(repo, io.StringIO()) == 0
     assert (hooks / "post-checkout.chained").is_file()
     assert rc.install_hook(repo, io.StringIO()) == 0  # again: idempotent, chained hook kept

@@ -179,10 +179,8 @@ fn from_request(rec: &mut Rec<'_, '_>, asked: &mut Asked<'_>, participant: &str)
     if asked.workflow.is_some() {
         return Ok(());
     }
-    let session = act.detail.get("manual_session").is_some_and(Py::truthy)
-        || (act.is("expectation-recorded")
-            && crate::session_work::taken_up_by(rec, &act, participant)?);
-    if session {
+    // `_session_carries`: the session's own request, work it took up, or owner Work granted to it.
+    if crate::session_work::session_carries(rec, &id, participant)? {
         let named = crate::change_workflow::governed_named(rec, &act)?;
         asked.workflow = crate::change_workflow::workflows_of(rec, &named)?.pop();
     }
@@ -217,6 +215,8 @@ struct Own {
     /// Whether there is a request, whose repository declaration then says where the work is.
     of_request: bool,
     repository: Option<Py>,
+    /// `authority_in_force` of the stripped request, wherever one was named (`Surface.brief`).
+    authority: Option<Py>,
 }
 
 fn follow_up_py(held: &FollowUp) -> Py {
@@ -229,6 +229,10 @@ fn follow_up_py(held: &FollowUp) -> Py {
 
 fn own(rec: &mut Rec<'_, '_>, expectation: Option<&str>, said: Option<Py>) -> R<Own> {
     let expectation = expectation.map(python::strip);
+    let authority = match expectation {
+        Some(id) => Some(crate::turns::authority_in_force_answer(rec, id)?),
+        None => None,
+    };
     let mut given = said;
     let mut generation = 0;
     let mut in_reply_to = String::new();
@@ -270,6 +274,7 @@ fn own(rec: &mut Rec<'_, '_>, expectation: Option<&str>, said: Option<Py>) -> R<
         in_reply_to,
         of_request: expectation.is_some(),
         repository,
+        authority,
     })
 }
 
@@ -608,6 +613,7 @@ pub fn answered(
     let carried = brief::Carried {
         persona: worn.as_ref().map(|(_, wearing)| wearing),
         workflow: named.as_ref().map(|(_, named)| named),
+        authority: own.authority.as_ref(),
     };
     if !asked.detail {
         return brief::compact(&shared, &mine, &participant, &alias, carried);
@@ -621,6 +627,10 @@ pub fn answered(
         asked.work.as_deref(),
         carried,
     )?;
+    let mut parts = parts;
+    if let Some(authority) = own.authority {
+        parts.push(("authority", authority));
+    }
     brief::whole(parts, &shared, &mine, &participant, &alias)
 }
 
