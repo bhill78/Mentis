@@ -172,13 +172,23 @@ fn node_side(
     token: &str,
     first: Duration,
 ) -> (watch::Sender<bool>, tokio::task::JoinHandle<Stopped>) {
+    node_side_with(front, token, first, None)
+}
+
+/// [`node_side`] taking bounded jobs as `jobs` says (`--job-root` and the other `--job-` flags).
+fn node_side_with(
+    front: &Up,
+    token: &str,
+    first: Duration,
+    jobs: Option<mentis_server::mars::node_jobs::JobsConfig>,
+) -> (watch::Sender<bool>, tokio::task::JoinHandle<Stopped>) {
     let config = NodeConfig {
         server: front.origin(),
         token: token.to_owned(),
         mars: fake("mars_node_stand_in.py"),
         workspaces: vec!["/srv/work".into()],
         capabilities: Vec::new(),
-        jobs: None,
+        jobs,
         first_redial: first,
         most_redial: first * 4,
         attempts: Default::default(),
@@ -341,6 +351,91 @@ async fn a_link_without_a_live_node_token_is_refused() {
 
 /// Pairing, a run dispatched to the node through the relay, its capacity tagged with the node, and
 /// a cancel from the server reaching the node's MARS.
+/// A bounded job on a paired node (`docs/node-jobs.md`): the node, not the server, places it in a
+/// slot workspace under its own job root, with the checkout first; refuses what it may not run;
+/// and says where it ran. A node started without `--job-root` refuses every job itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_on_a_paired_node_is_placed_by_the_node_and_said_back() {
+    let front = up("job", true).await;
+    let (id, token) = paired(&front).await;
+    let root = front.dir.join("node-jobs");
+    let jobs = mentis_server::mars::node_jobs::JobsConfig {
+        root: root.clone(),
+        slots: 2,
+        cpus: 4,
+        memory_mb: 8192,
+        disk_floor_gb: 0,
+        repos: [("mentis".to_owned(), "https://example.invalid/mentis.git".to_owned())].into(),
+    };
+    let (stop, side) = node_side_with(&front, &token, Duration::from_millis(50), Some(jobs));
+    let mars = front.mars().clone();
+    eventually("the node links", || mars.linked() == [id.clone()]).await;
+    eventually("its hello declares its jobs, and no path", || {
+        mars.remote(&id).and_then(|link| link.facts()).is_some_and(|facts| {
+            facts["jobs"]["slots"] == 2
+                && facts["jobs"]["repos"] == json!(["mentis"])
+                && !facts.to_string().contains("node-jobs")
+        })
+    })
+    .await;
+    let asked = |id: &str, repo: &str, cwd: &str| {
+        json!({
+            "jobId": id,
+            "steps": [{"name": "test", "argv": ["cargo", "test"], "cwd": cwd}],
+            "env": {"RUSTFLAGS": "-Dwarnings"},
+            "limits": {"wallClockSeconds": 60},
+            "_meta": {"mentis/job": {"workspace": {"repo": repo, "commit": "551f5be8"},
+                                     "artifacts": ["Cargo.toml"]}},
+        })
+    };
+    let done = mars
+        .ask_job(&id, asked("opr-job1", "mentis", "crates"), Duration::from_secs(30))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(done["outcome"], "succeeded", "{done}");
+    let names: Vec<&str> = done["steps"].as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["workspace: clone", "workspace: fetch", "workspace: checkout", "workspace: clean", "test"]);
+    let handed: Value = serde_json::from_str(done["steps"][4]["stdout"]["tail"].as_str().unwrap()).unwrap();
+    let ws = root.join("slot-0").join("ws").join("mentis");
+    assert_eq!(handed["cwd"], json!(ws.join("crates").display().to_string()));
+    let env: Vec<&str> = handed["env"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+    assert!(env.contains(&"CARGO_TARGET_DIR") && env.contains(&"RUSTFLAGS"), "{env:?}");
+    assert_eq!(handed["logFile"], json!(root.join("logs").join("opr-job1.log").display().to_string()));
+    assert_eq!(done["node"]["slot"], 0);
+    assert_eq!(done["node"]["artifacts"][0]["missing"], "not found", "nothing really ran: {done}");
+
+    // What the node may not run is refused by the node, and never reaches its MARS.
+    let refused = mars
+        .ask_job(&id, asked("opr-job2", "secrets", "."), Duration::from_secs(30))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(refused["data"]["mentis/job"], "unplaceable", "{refused}");
+    let outside = mars
+        .ask_job(&id, asked("opr-job3", "mentis", "../.."), Duration::from_secs(30))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(outside["data"]["mentis/job"], "invalid", "{outside}");
+    stop.send_replace(true);
+    assert_eq!(side.await.unwrap(), Stopped::Asked);
+    eventually("the link ends with the node", || mars.linked().is_empty()).await;
+
+    // The same node without --job-root takes none.
+    let (stop, side) = node_side(&front, &token, Duration::from_millis(50));
+    eventually("the node links again", || mars.linked() == [id.clone()]).await;
+    let none = mars
+        .ask_job(&id, asked("opr-job4", "mentis", "."), Duration::from_secs(30))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(none["data"]["mentis/job"], "unplaceable", "{none}");
+    assert!(none["message"].as_str().unwrap().contains("--job-root"), "{none}");
+    stop.send_replace(true);
+    assert_eq!(side.await.unwrap(), Stopped::Asked);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_run_on_a_paired_node_is_relayed_and_its_cancel_reaches_the_node() {
     let front = up("run", true).await;
