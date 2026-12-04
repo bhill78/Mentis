@@ -5928,8 +5928,16 @@ fn powershell_unverifiable(command: &str) -> bool {
 /// runs to its `#>` across lines (`<# x #> Set-Content ../x y` sets content). Quotes are honoured
 /// (a backslash escapes inside double quotes in Bash only), and so are escapes outside them (Bash
 /// `\#`, PowerShell `` `# ``), so a quote inside a comment opens nothing:
-/// `echo # '<newline>Remove-Item ..\victim # '` removes. `None` for a quote, a Bash `${` or a
-/// block comment left open.
+/// `echo # '<newline>Remove-Item ..\victim # '` removes. `None` for a quote, a `${` or a block
+/// comment left open.
+///
+/// rev2 run 29 F4: BASH JOINS A BACKSLASH-NEWLINE before it splits words, so it is dropped here
+/// and a `#` after it goes on with the word (`echo x\<LF>#y ; rm ../v` removes); a backslash
+/// before CR-LF is joined by Git Bash and not by Linux bash, so it is not read. In POWERSHELL `#`
+/// and `<#` open a comment only where a token starts (after a blank, `;|&(){},` or at a line
+/// start); whether one inside a token does depends on the parser's mode (`echo a<#b` and
+/// `echo a#b` are words, `echo "a"#b` and `$x = 1#b` comments), so such a `#` is not read, nor
+/// one straight after an escape (`` a` #b `` is one word). PowerShell `${a#b}` is a variable.
 fn without_comments(command: &str, powershell: bool) -> Option<String> {
     let chars = command.chars().collect::<Vec<_>>();
     let mut out = String::with_capacity(command.len());
@@ -5953,23 +5961,47 @@ fn without_comments(command: &str, powershell: bool) -> Option<String> {
             word = true;
             continue;
         }
-        if !powershell && character == '$' && chars.get(at + 1) == Some(&'{') {
+        if character == '$' && chars.get(at + 1) == Some(&'{') {
             let close = (at + 2..chars.len()).find(|index| chars[*index] == '}')?;
+            if powershell && chars[at + 2..close].contains(&'`') {
+                return None;
+            }
             out.extend(&chars[at..=close]);
             at = close + 1;
             word = true;
             continue;
         }
+        if !powershell && character == '\\' {
+            match (chars.get(at + 1), chars.get(at + 2)) {
+                (Some('\n'), _) => {
+                    at += 2;
+                    continue;
+                }
+                (Some('\r'), Some('\n')) => return None,
+                _ => {}
+            }
+        }
         let escapes = if powershell {
             character == '`'
         } else {
-            character == '\\' && chars.get(at + 1) != Some(&'\n')
+            character == '\\'
         };
         if escapes && at + 1 < chars.len() {
             out.extend(&chars[at..at + 2]);
             at += 2;
             word = true;
             continue;
+        }
+        if powershell
+            && (character == '#' || (character == '<' && chars.get(at + 1) == Some(&'#')))
+            && (word
+                || (at > 0
+                    && !matches!(
+                        chars[at - 1],
+                        ' ' | '\t' | '\r' | '\n' | ';' | '|' | '&' | '(' | ')' | '{' | '}' | ','
+                    )))
+        {
+            return None;
         }
         if powershell && character == '<' && chars.get(at + 1) == Some(&'#') {
             let close = (at + 2..chars.len().saturating_sub(1))
