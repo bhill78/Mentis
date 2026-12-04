@@ -805,6 +805,61 @@ def _ps_cmdlet(name: str) -> bool:
     return "-" in name or name in PS_READERS or name in ("gps", "gsv", "gcim", "gwmi", "gal")
 
 
+#: NATIVE PROGRAMS a PowerShell statement passes its words to as plain strings, so a quoted
+#: `"-e"` reaches them as `-e` (rev2 run 22, N1). A positive list: never a cmdlet, an alias
+#: (`sc`, `ac`, `cp`, `sort`, `curl`, `tee`, `where`) or a function (`mkdir`), which bind a
+#: quoted word as an ARGUMENT; a name not listed here is not taken for a native program.
+_PS_NATIVE_PROGRAMS = frozenset({
+    "git", "node", "nodejs", "npm", "npx", "pnpm", "pnpx", "yarn", "bun", "bunx", "deno",
+    "tsc", "tsx", "ts-node", "jest", "vitest", "eslint", "prettier",
+    "python", "python3", "py", "pythonw", "pip", "pip3", "uv", "uvx", "pipx", "poetry",
+    "pytest", "ruff", "black", "mypy",
+    "cargo", "rustc", "rustup", "go", "dotnet", "java", "javac", "mvn", "gradle", "make", "cmake",
+    "wsl", "bash", "sh", "zsh", "pwsh", "powershell", "cmd",
+    "robocopy", "xcopy", "findstr", "icacls", "attrib", "takeown", "certutil", "bitsadmin",
+    "tar", "zip", "unzip", "7z", "gh", "ssh", "scp", "sftp", "rsync", "docker", "kubectl",
+    "tree", "yq", "jq", "sed", "awk", "gawk", "grep", "egrep", "head", "tail", "wc", "find",
+    "touch", "ln", "chmod", "truncate", "patch", "uniq", "xxd",
+})
+
+
+def _ps_native(raw: str) -> bool:
+    """A PowerShell program word naming a native program: `node`, `git.exe`,
+    `C:\\Program Files\\nodejs\\node.exe` (rev2 run 22, N1)."""
+    word = raw.strip("'\"")
+    name = os.path.basename(word.replace("\\", "/")).lower()
+    if name.endswith((".exe", ".com")):
+        return True
+    return not re.search(r"[\\/]", word) and name in _PS_NATIVE_PROGRAMS
+
+
+def _ps_quoted_parameter(words: list[str]) -> bool:
+    """A QUOTED WORD SHAPED LIKE A PARAMETER given to anything but a native program (rev2 run
+    22, N1): PowerShell binds `"-Path:README.md"`, `'-Path'` and `-"Path:x"` given to a cmdlet,
+    an alias (`sc`, `ac`, `ri`), a function, a script or an unknown name as a positional
+    ARGUMENT, which the readers here would take for the parameter or misplace (a piped
+    receiver's path). Such a statement is not read: it asks. (A quoted value of a plain
+    parameter, `-Path:"a b"`, is not one.)"""
+    if words and words[0] == "&":
+        words = words[1:]
+    if not words or _ps_native(words[0].lstrip("&")):
+        return False
+    for w in words[1:]:
+        quoted, inside = False, None
+        for c in w:
+            if inside:
+                if c == inside:
+                    inside = None
+            elif c in "'\"":
+                inside, quoted = c, True
+            elif c == ":":
+                break
+        text = w.replace("'", "").replace('"', "")
+        if quoted and re.match(r"^[-" + _PS_DASHES + r"][^\W\d_]", text):
+            return True
+    return False
+
+
 def _ps_remote(arg: str) -> bool:
     a = arg.lower().split(":", 1)[0]
     return a == "-cn" or (len(a) >= 2 and a.startswith("-")
@@ -2248,9 +2303,11 @@ def _simple_unredirected(words: list[str], cwd: str | None,
         # `npm.ps1` is told to call (round 2 E)
         prog = prog[:-4]
     rest = args[1:]
-    if not (passed_powershell and (_ps_cmdlet(prog) or not called and _ps_value(args[0]))):
-        # (a quoted `"-Path"` is a cmdlet's ARGUMENT, not a parameter: PowerShell binds it so;
-        # and a value's words, `$x "=" ...`, are not a command's)
+    if not passed_powershell or _ps_native(prog_raw):
+        # In PowerShell only a NATIVE PROGRAM's words are unquoted (rev2 run 22, N1): a quoted
+        # `"-Path:x"` given to a cmdlet, an alias (`sc`, `ac`), a function, a script or a name
+        # not known is an ARGUMENT, bound so by PowerShell; and a value's words, `$x "=" ...`,
+        # are not a command's
         rest = [as_passed(a, passed_powershell) for a in rest]
     paths = [a for a in rest if _looks_like_path(a)]
 
@@ -3069,7 +3126,9 @@ def _unreadable(op: Operation) -> bool:
 def _describe_command_as(command, *, kind, cwd, says, workspaces, categories, roots,
                          shell_name, run_workspace) -> Operation:
     toks = tokens(command, powershell=shell_name.lower() == "powershell")
-    if toks is None or (shell_name.lower() == "powershell" and _ps_unverifiable(command)):
+    if toks is None or (shell_name.lower() == "powershell" and (
+            _ps_unverifiable(command)
+            or any(_ps_quoted_parameter(s[0]) for s in _linked_statements(toks)))):
         return _cannot_read(command, kind=kind, cwd=cwd, says=says,
                             shell_name=shell_name)
     # POWERSHELL EXPRESSIONS ARE READ AS ONLY COMPUTING only in PowerShell,
