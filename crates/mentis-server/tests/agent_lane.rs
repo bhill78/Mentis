@@ -147,3 +147,57 @@ async fn agents_past_their_places_are_told_nothing_was_done_and_the_person_is_an
     assert_eq!((answered, busy), (2, 3));
     assert_eq!(calls.load(Ordering::SeqCst), 2, "Python saw only the admitted two");
 }
+
+/// `docs/rust/PY-RETIREMENT.md`: with Python attached, a retired reason at the agent door is
+/// answered here, terminally and with nothing done, and Python hears nothing of it; a reason that
+/// is not retired (an op no native family claims: `op`) still goes to Python.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retired_reason_is_answered_here_with_python_attached_and_a_kept_one_still_forwards() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let upstream = python(Duration::ZERO, calls.clone()).await;
+    let dir = std::env::temp_dir().join(format!("mentis-agent-retired-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("dist")).unwrap();
+    std::fs::write(dir.join("dist/index.html"), "<index>").unwrap();
+    let config = Config {
+        brain: dir.clone(),
+        workspace: dir.clone(),
+        host: "127.0.0.1".into(),
+        port: 0,
+        upstream,
+        dist: dir.join("dist"),
+        route_table: None,
+        secret: "s".into(),
+        drain_limit: Duration::from_secs(2),
+        mars: vec!["no-mars-here".into()],
+        lanes: None,
+        public_origin: None,
+    };
+    let running = front::start_with(config, Arc::new(NoRecord)).await.unwrap();
+    let front = running.address;
+    tokio::spawn(running.serve());
+    let call = |content_type: &str, body: &str| {
+        format!(
+            "POST /api/worker HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: {content_type}\r\n\
+             X-Mentis-Worker: some-grant\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            front.port(),
+            body.len()
+        )
+    };
+
+    for (content_type, body, reason) in [
+        ("text/plain", r#"{"op": "delegate", "args": {}}"#, "content type"),
+        ("application/json", "{not json", "json"),
+        ("application/json", r#"{"op": "orient", "args": []}"#, "args"),
+    ] {
+        let said = exchange(front, call(content_type, body)).await;
+        assert!(said.starts_with("HTTP/1.1 422 "), "{reason}: {said}");
+        assert!(said.contains("\"kind\": \"UnsupportedShape\""), "{reason}: {said}");
+        assert!(said.contains(&format!("\"reason\": \"{reason}\"")), "{reason}: {said}");
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "Python heard none of the retired reasons");
+
+    let said = exchange(front, call("application/json", r#"{"op": "delegate", "args": {}}"#)).await;
+    assert!(said.starts_with("HTTP/1.1 200"), "{said}");
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "`op` is not retired: Python answers it");
+    let _ = std::fs::remove_dir_all(dir);
+}

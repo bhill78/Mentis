@@ -471,6 +471,64 @@ mod tests {
         }
     }
 
+    /// `docs/rust/PY-RETIREMENT.md`: the routes TEST answered at least 100 times in the counted
+    /// span with no compatibility forward are retired -- their cases are answered here even with
+    /// Python attached -- and no other route is, since none other has that evidence.
+    #[test]
+    fn the_shipped_default_retires_python_only_for_the_measured_routes() {
+        const RETIRED: &[(&str, &str, &str)] = &[
+            ("pulse", "GET", "/api/pulse"),
+            ("conversation-fields", "GET", "/api/conversations/c-1"),
+            ("capacity", "GET", "/api/capacity"),
+            ("conversation-turns-compat", "POST", "/api/conversations/c-1/turns"),
+            ("activity", "GET", "/api/activity"),
+            ("latest", "GET", "/fluid/api/latest"),
+            ("turns", "GET", "/api/turns"),
+            ("thread-view", "GET", "/api/conversations/c-1/thread/t-1"),
+            ("needs-you-items", "GET", "/fluid/api/needs-you/items"),
+            ("fluid-conversations", "GET", "/fluid/api/conversations"),
+            ("changes", "GET", "/fluid/api/changes"),
+            ("anchors", "GET", "/fluid/api/anchors"),
+            ("api-participants", "GET", "/api/participants"),
+            ("brain-identity", "GET", "/api/brain"),
+            ("ladder-adopted", "GET", "/api/ladder/adopted"),
+            ("ladder-items", "GET", "/api/ladder/items"),
+            ("fluid-participants", "GET", "/fluid/api/participants"),
+            ("magnet-collection-new", "GET", "/fluid/api/magnets/m-1/collection/new"),
+            ("working", "GET", "/api/working"),
+        ];
+        let t = RouteTable::parse(DEFAULT_TABLE, crate::HANDLERS).unwrap();
+        assert!(t.python_upstream());
+        for (handler, method, path) in RETIRED {
+            assert_eq!(t.decide(method, path), Decision::Rust { handler }, "{path}");
+            assert!(!t.python_handler(method, path), "{handler} is retired");
+        }
+        let retired: Vec<&str> = t
+            .rules
+            .iter()
+            .filter(|rule| !rule.python_handler)
+            .map(|rule| rule.id.as_str())
+            .collect();
+        let mut expected: Vec<&str> = RETIRED.iter().map(|(id, _, _)| *id).collect();
+        let mut got = retired.clone();
+        expected.sort_unstable();
+        got.sort_unstable();
+        assert_eq!(got, expected, "only the measured routes are retired");
+        // Still handed to Python: forwarded on TEST, too little traffic, or not measured there.
+        for (method, path) in [
+            ("GET", "/api/work"),
+            ("GET", "/api/work/w-1"),
+            ("GET", "/api/references"),
+            ("GET", "/fluid/api/magnets/m-1/perspectives"),
+            ("POST", "/fluid/api/magnets/m-1/perspectives/p-1/prepare"),
+            ("GET", "/api/personas"),
+            ("POST", "/api/worker"),
+            ("GET", "/"),
+        ] {
+            assert!(t.python_handler(method, path), "{method} {path}");
+        }
+    }
+
     #[test]
     fn the_no_python_table_keeps_rust_routes_and_declares_compatibility_unavailable() {
         let t = RouteTable::parse(NO_PYTHON_TABLE, crate::HANDLERS).unwrap();
