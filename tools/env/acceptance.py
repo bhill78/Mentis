@@ -299,9 +299,10 @@ def read_ci_records(s: Settings) -> list:
             r = json.loads(line)
         except ValueError:
             raise NotCovered(f"{path} line {n} is not JSON: the CI record cannot be read")
-        if not isinstance(r, dict) or len(str(r.get("commit", ""))) != 40 or not r.get("platform"):
-            raise NotCovered(f"{path} line {n} is not a CI result (commit, platform): the CI record cannot be read")
-        out.append(r)
+        if not isinstance(r, dict) or len(str(r.get("commit", ""))) != 40:
+            raise NotCovered(f"{path} line {n} is not a CI result (commit): the CI record cannot be read")
+        if r.get("platform"):            # a run that failed before it knew its platform counts for none
+            out.append(r)
     return out
 
 

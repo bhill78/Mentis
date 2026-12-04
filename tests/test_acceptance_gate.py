@@ -394,7 +394,10 @@ def test_ci_needs_a_passing_clean_complete_required_platform_record_for_the_exac
 def test_ci_record_unreadable_refuses(world):
     mars, mbase, mhead = _second_repo(world, "mars")
     s = ac.Settings(_ci_doc(world, mbase), "t")
+    with open(world.tmp / "ci-records.jsonl", "a") as f:   # a run that failed before knowing its platform
+        f.write(json.dumps({"commit": mhead, "platform": None, "result": "failed", "steps": []}) + "\n")
     _ci(world, mhead)
+    assert ac.ci_blockers(s, mars, mhead) == []
     with open(world.tmp / "ci-records.jsonl", "a") as f:
         f.write("{not json\n")
     assert "cannot be read" in ac.ci_blockers(s, mars, mhead)[0]
