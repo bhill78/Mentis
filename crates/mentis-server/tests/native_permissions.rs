@@ -595,6 +595,16 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
         ),
         ("powershell", "Import-Csv x.csv | Copy-Item README.md"),
         ("powershell", "Import-Csv x.csv | Expand-Archive a.zip"),
+        // the path the pipe binds by name, beside one that is named
+        ("powershell", "Import-Csv x.csv | Copy-Item -Path README.md"),
+        (
+            "powershell",
+            "Import-Csv x.csv | Move-Item -LiteralPath README.md",
+        ),
+        (
+            "powershell",
+            "Import-Csv x.csv | Rename-Item -Path README.md",
+        ),
         // G9 an environment setting, however spaced
         ("powershell", "$env:GIT_TRACE = 'C:\\x'; git status"),
         (
@@ -671,6 +681,7 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
         ("bash", "sort --output=sorted.txt README.md"),
         ("bash", "cd -P src && touch x.py"),
         ("bash", "cd -- src && touch x.py"),
+        ("bash", "/usr/bin/cat README.md"),
         (
             "powershell",
             "Get-Content README.md | Set-Content notes.txt",
@@ -784,6 +795,11 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
         // N1 `git stash` alone is `git stash push`: it changes the work tree
         ("bash", "git stash"),
         ("bash", "git stash -u"),
+        // a reader named by a path runs whatever that file holds
+        ("bash", "./cat README.md"),
+        ("bash", "tools/grep foo README.md"),
+        ("powershell", ".\\Get-Content README.md"),
+        ("powershell", "x\\Get-Content README.md"),
     ]
     .into_iter()
     .map(|(shell, command)| (shell, command.to_owned()))
