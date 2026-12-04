@@ -2963,6 +2963,73 @@ fn classify_args(
             push_unique(&mut code, path);
         }
     }
+    // T1 (run 20's enumeration): EVERY WORD of a tester's, builder's, package manager's,
+    // cargo/go/dotnet line (and `python -m <tester>`'s) that names a place or code must be the
+    // workspace's, and so must the program when it is named by a path (Python's `tooled`).
+    if matches!(category, "test" | "build") {
+        let tool_line: Option<(String, Vec<&str>)> = if matches!(
+            program.as_str(),
+            "npm" | "npx" | "pnpm" | "yarn" | "cargo" | "go" | "dotnet"
+        ) || TESTERS.contains(&program.as_str())
+            || BUILDERS.contains(&program.as_str())
+        {
+            Some((program.clone(), args.clone()))
+        } else if matches!(program.as_str(), "python" | "python3" | "py")
+            && let PythonRun::Module(module, after) = python_invocation(&args)
+        {
+            let top = module
+                .split('.')
+                .next()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            matches!(
+                top.as_str(),
+                "pytest"
+                    | "unittest"
+                    | "doctest"
+                    | "ruff"
+                    | "mypy"
+                    | "pyflakes"
+                    | "pylint"
+                    | "black"
+                    | "isort"
+                    | "tox"
+                    | "nox"
+                    | "coverage"
+            )
+            .then_some((top, after))
+        } else {
+            None
+        };
+        if let Some((tool, tool_args)) = tool_line {
+            let Some(mut places) = tool_words(&tool, &tool_args, cwd.as_deref()) else {
+                return unknown_command(command.into(), cwd, shell);
+            };
+            let raw = words
+                .first()
+                .map(|word| word.trim_start_matches('&').trim_matches(['\'', '"']))
+                .unwrap_or_default();
+            if !system_program(raw) {
+                places.insert(0, raw.to_owned());
+            }
+            for word in places {
+                let mut spellings = vec![word.clone()];
+                if word.contains('\\') {
+                    spellings.push(word.replace('\\', "/"));
+                }
+                for spelt in spellings {
+                    if spelt.contains('\'') && !powershell {
+                        return unknown_command(command.into(), cwd, shell);
+                    }
+                    let Some(path) = resolve_command_path(&spelt, cwd.as_deref(), powershell)
+                    else {
+                        return unknown_command(command.into(), cwd, shell);
+                    };
+                    push_unique(&mut code, path);
+                }
+            }
+        }
+    }
     if reader && program != "git" {
         for word in read_path_arguments(&program, &args) {
             if let Some(path) = resolve_command_path(word, cwd.as_deref(), powershell) {
@@ -4098,6 +4165,749 @@ fn js_options<'a>(
         at += 1;
     }
     Ok(at)
+}
+
+// ---- T1 (run 20's enumeration): EVERY WORD of a tester's, builder's, package manager's, cargo's,
+// go's or dotnet's line that can name a place or code (Python's `_tool_words`). Such a line is
+// `test`/`build` only when (1) every piece of every word that names a place resolves inside the
+// workspace; (2) no option that runs other code, inline code or acts remotely is given, and a
+// code-naming option's value is a built-in name or a local path; (3) a package manager runs the
+// workspace's own package.json script. Anything else asks.
+
+const MSBUILD_LOGGERS: &[&str] = &[
+    "-logger",
+    "/logger",
+    "-l",
+    "/l",
+    "-distributedlogger",
+    "/distributedlogger",
+    "-dl",
+    "/dl",
+];
+const PACKAGER_ASK: &[&str] = &[
+    "--node-options",
+    "--script-shell",
+    "--userconfig",
+    "--globalconfig",
+    "--prefix",
+    "-C",
+    "--dir",
+    "--cwd",
+    "--cache",
+    "-g",
+    "--global",
+    "--location",
+];
+
+/// Options (as spelt before `=`/`:`) that run code from elsewhere, inline code, or act remotely:
+/// the line asks, whatever their value (Python's `_TOOL_ASK_OPTIONS`).
+fn tool_ask_options(tool: &str) -> &'static [&'static str] {
+    match tool {
+        "make" => &["--eval", "-E"],
+        "cmake" => &["-E", "-P", "--install"],
+        "ctest" => &[
+            "-D",
+            "--dashboard",
+            "-M",
+            "--test-model",
+            "-T",
+            "--test-action",
+            "--extra-submit",
+            "--submit-index",
+            "-S",
+            "-SP",
+            "--script",
+            "--script-new-process",
+            "--build-and-test",
+            "--build-generator",
+        ],
+        "go" => &[
+            "-exec",
+            "-toolexec",
+            "-vettool",
+            "--exec",
+            "--toolexec",
+            "--vettool",
+        ],
+        "cargo" => &["--config"],
+        "pylint" => &["--init-hook", "--load-plugins"],
+        "mypy" => &["--python-executable"],
+        "tox" => &["-x", "--override"],
+        "mocha" => &["--node-option", "-n"],
+        "msbuild" | "dotnet" => MSBUILD_LOGGERS,
+        "npm" | "yarn" | "pnpm" => PACKAGER_ASK,
+        _ => &[],
+    }
+}
+
+/// Options whose VALUE IS CODE the tool loads, and the built-in names they may take; any other
+/// value must be a local path, which (1) checks (Python's `_TOOL_CODE_OPTIONS`).
+fn tool_code_options(tool: &str) -> (&'static [&'static str], &'static [&'static str]) {
+    match tool {
+        "pytest" | "py.test" => (&["-p"], &[]),
+        "mocha" => (
+            &[
+                "-r",
+                "--require",
+                "-u",
+                "--ui",
+                "-R",
+                "--reporter",
+                "--loader",
+            ],
+            &[
+                "bdd",
+                "tdd",
+                "qunit",
+                "exports",
+                "spec",
+                "dot",
+                "nyan",
+                "tap",
+                "landing",
+                "list",
+                "progress",
+                "json",
+                "json-stream",
+                "min",
+                "doc",
+                "markdown",
+                "xunit",
+                "base",
+            ],
+        ),
+        "jest" => (
+            &[
+                "--testRunner",
+                "--testEnvironment",
+                "--env",
+                "--reporters",
+                "--setupFiles",
+                "--setupFilesAfterEnv",
+                "--globalSetup",
+                "--globalTeardown",
+                "--transform",
+                "--resolver",
+                "--snapshotResolver",
+                "--testSequencer",
+                "--watchPlugins",
+                "--preset",
+                "--runner",
+                "--testResultsProcessor",
+                "--moduleLoader",
+                "--dependencyExtractor",
+            ],
+            &["node", "jsdom", "default", "summary", "github-actions"],
+        ),
+        "vitest" => (
+            &[
+                "--reporter",
+                "--environment",
+                "--globalSetup",
+                "--setupFiles",
+                "--pool",
+                "--typecheck.checker",
+            ],
+            &[
+                "default",
+                "verbose",
+                "dot",
+                "json",
+                "junit",
+                "html",
+                "tap",
+                "tap-flat",
+                "basic",
+                "hanging-process",
+                "github-actions",
+                "blob",
+                "node",
+                "jsdom",
+                "happy-dom",
+                "edge-runtime",
+                "threads",
+                "forks",
+                "vmThreads",
+                "vmForks",
+                "tsc",
+                "vue-tsc",
+            ],
+        ),
+        "eslint" => (
+            &["--plugin", "--parser", "-f", "--format"],
+            &[
+                "stylish",
+                "json",
+                "json-with-metadata",
+                "html",
+                "compact",
+                "unix",
+                "tap",
+                "checkstyle",
+                "junit",
+                "visualstudio",
+                "table",
+                "codeframe",
+            ],
+        ),
+        "prettier" => (
+            &["--plugin", "--parser"],
+            &[
+                "babel",
+                "babel-flow",
+                "babel-ts",
+                "flow",
+                "typescript",
+                "espree",
+                "meriyah",
+                "acorn",
+                "css",
+                "less",
+                "scss",
+                "json",
+                "json5",
+                "jsonc",
+                "json-stringify",
+                "graphql",
+                "markdown",
+                "mdx",
+                "vue",
+                "yaml",
+                "glimmer",
+                "html",
+                "angular",
+                "lwc",
+            ],
+        ),
+        "rollup" => (&["-p", "--plugin", "--configPlugin"], &[]),
+        "dotnet" => (&["--logger"], &["trx", "console", "html"]),
+        _ => (&[], &[]),
+    }
+}
+
+/// yarn's and pnpm's own commands (Python's `_YARN_PNPM_COMMANDS`): any other word runs a
+/// package.json script of that name.
+const YARN_PNPM_COMMANDS: &str = "add audit autoclean bin cache cat-file cat-index check ci \
+    clean-install completion config constraints create dedupe deploy dlx doctor env exec explain \
+    fetch find-hash generate-lock-entry global help i ignored-builds approve-builds import info \
+    init install install-test it licenses link list login logout ls node npm outdated owner pack \
+    patch patch-commit patch-remove plugin policies prune publish rb rebuild recursive remove rm \
+    root run sbom search self-update server set setup stage start store tag team test t tst \
+    unlink unplug up update upgrade upgrade-interactive version versions why workspace \
+    workspaces restart stop x";
+/// maven's lifecycle phases (Python's `_MVN_PHASES`).
+const MVN_PHASES: &str = "validate initialize generate-sources process-sources \
+    generate-resources process-resources compile process-classes generate-test-sources \
+    process-test-sources generate-test-resources process-test-resources test-compile \
+    process-test-classes test prepare-package package pre-integration-test integration-test \
+    post-integration-test verify clean pre-clean post-clean";
+/// go's build and test flags that take the next word as their value (Python's `_GO_VALUED`).
+const GO_VALUED: &str = "o p C asmflags buildmode buildvcs compiler gccgoflags gcflags \
+    installsuffix ldflags mod modfile overlay pgo pkgdir tags covermode coverpkg coverprofile \
+    cpuprofile memprofile memprofilerate blockprofile blockprofilerate mutexprofile \
+    mutexprofilefraction trace outputdir run skip bench benchtime count cpu list parallel \
+    timeout shuffle fuzz fuzztime fuzzminimizetime fuzzcachedir testlogfile exec toolexec \
+    vettool json";
+const MVN_VALUED: &[&str] = &[
+    "-pl",
+    "--projects",
+    "-P",
+    "--activate-profiles",
+    "-f",
+    "--file",
+    "-s",
+    "--settings",
+    "-gs",
+    "--global-settings",
+    "-t",
+    "--toolchains",
+    "-gt",
+    "--global-toolchains",
+    "-T",
+    "--threads",
+    "-rf",
+    "--resume-from",
+    "-l",
+    "--log-file",
+    "-b",
+    "--builder",
+    "-D",
+    "--define",
+];
+const GRADLE_VALUED: &[&str] = &[
+    "-x",
+    "--exclude-task",
+    "-P",
+    "--project-prop",
+    "-D",
+    "--system-prop",
+    "-p",
+    "--project-dir",
+    "-b",
+    "--build-file",
+    "-c",
+    "--settings-file",
+    "-g",
+    "--gradle-user-home",
+    "-I",
+    "--init-script",
+    "--project-cache-dir",
+    "--max-workers",
+    "--priority",
+    "--console",
+    "--warning-mode",
+    "--include-build",
+    "-M",
+    "--write-verification-metadata",
+];
+
+fn in_words(list: &str, word: &str) -> bool {
+    list.split_ascii_whitespace().any(|item| item == word)
+}
+
+fn word_character(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// The option a word spells (before `=`, or `:`), or `None` for an operand (Python's
+/// `_option_name`).
+fn tool_option_name<'a>(word: &'a str, tool: &str) -> Option<&'a str> {
+    let head = |word: &'a str| word.split(['=', ':']).next().unwrap_or_default();
+    if word.starts_with('-') && word != "-" && word != "--" {
+        return Some(head(word));
+    }
+    if matches!(tool, "msbuild" | "dotnet") {
+        let mut chars = word.chars();
+        if chars.next() == Some('/') && chars.next().is_some_and(|c| c.is_ascii_alphabetic()) {
+            let rest = &word[2..];
+            let end = rest
+                .find(|c: char| !(word_character(c) || c == '.' || c == '-'))
+                .unwrap_or(rest.len());
+            if matches!(rest[end..].chars().next(), None | Some(':' | '=')) {
+                return Some(head(word));
+            }
+        }
+    }
+    None
+}
+
+/// `%NAME%` somewhere in a word (Python's `%\w+%`).
+fn percent_variable(word: &str) -> bool {
+    let mut parts = word.split('%');
+    parts.next();
+    let parts = parts.collect::<Vec<_>>();
+    parts.len() >= 2
+        && parts[..parts.len() - 1]
+            .iter()
+            .any(|part| !part.is_empty() && part.chars().all(word_character))
+}
+
+/// The pieces of one word that name a place, and whether the word is read at all (`false`: an
+/// option with a path attached to its name, `-I../x`) (Python's `_place_pieces`).
+fn tool_place_pieces(word: &str, tool: &str) -> (Vec<String>, bool) {
+    let body = match tool_option_name(word, tool) {
+        Some(name) => {
+            let tail = &name[1..];
+            if tail.contains(['\\', '/', '~']) || tail.contains("..") {
+                return (Vec::new(), false);
+            }
+            if word.len() > name.len() {
+                &word[name.len() + 1..]
+            } else {
+                ""
+            }
+        }
+        None => word.strip_prefix('@').unwrap_or(word),
+    };
+    let mut out = Vec::new();
+    for piece in body.split(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '=' | ';' | ',' | '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | '|'
+            )
+    }) {
+        let mut merged: Vec<String> = Vec::new();
+        for part in piece.split(':') {
+            if merged.len() == 1
+                && merged[0].len() == 1
+                && merged[0].chars().all(|c| c.is_ascii_alphabetic())
+                && part.starts_with(['\\', '/'])
+            {
+                merged[0] = format!("{}:{part}", merged[0]);
+            } else {
+                merged.push(part.to_owned());
+            }
+        }
+        for p in merged {
+            if p.is_empty() {
+                continue;
+            }
+            let bytes = p.as_bytes();
+            if p == ".."
+                || p.starts_with("../")
+                || p.starts_with("..\\")
+                || p.starts_with('~')
+                || p.contains(['/', '\\', '$', '`'])
+                || percent_variable(&p)
+                || bytes.len() >= 3
+                    && bytes[0].is_ascii_alphabetic()
+                    && bytes[1] == b':'
+                    && matches!(bytes[2], b'\\' | b'/')
+            {
+                out.push(p);
+            }
+        }
+    }
+    (out, true)
+}
+
+/// The directory whose package.json a package manager reads (the nearest above `cwd` holding a
+/// package.json or node_modules), and whether it has the script `name` (Python's
+/// `_package_script`).
+fn package_script(cwd: Option<&str>, name: Option<&str>) -> (Option<String>, bool) {
+    let Some(cwd) = cwd else {
+        return (None, false);
+    };
+    for dir in Path::new(cwd).ancestors() {
+        if dir.as_os_str().is_empty() {
+            break;
+        }
+        if dir.join("package.json").is_file() || dir.join("node_modules").is_dir() {
+            let at = Some(dir.to_string_lossy().into_owned());
+            let Some(name) = name else {
+                return (at, true);
+            };
+            let has = std::fs::read_to_string(dir.join("package.json"))
+                .ok()
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                .is_some_and(|package| {
+                    package
+                        .get("scripts")
+                        .and_then(Value::as_object)
+                        .is_some_and(|scripts| scripts.contains_key(name))
+                });
+            return (at, has);
+        }
+    }
+    (None, false)
+}
+
+/// `npx`'s tool as a plain name with an optional scope and version (Python's regex
+/// `(?:@[\w.-]+/)?[\w.-]+(?:@[\w.^~<>=*-]+)?`).
+fn npx_plain_spec(spec: &str) -> bool {
+    let name_char = |c: char| word_character(c) || matches!(c, '.' | '-');
+    let mut rest = spec;
+    if let Some(scoped) = spec.strip_prefix('@') {
+        let Some((scope, after)) = scoped.split_once('/') else {
+            return false;
+        };
+        if scope.is_empty() || !scope.chars().all(name_char) {
+            return false;
+        }
+        rest = after;
+    }
+    let (name, version) = match rest.split_once('@') {
+        Some((name, version)) => (name, Some(version)),
+        None => (rest, None),
+    };
+    !name.is_empty()
+        && name.chars().all(name_char)
+        && version.is_none_or(|version| {
+            !version.is_empty()
+                && version.chars().all(|c| {
+                    word_character(c) || matches!(c, '.' | '^' | '~' | '<' | '>' | '=' | '*' | '-')
+                })
+        })
+}
+
+/// T1 (Python's `_tool_words`): `None` when the line asks, or the place words that must be inside
+/// the workspace, for a tester's/builder's/package manager's/cargo/go/dotnet line read as
+/// test/build. `args` are the words as the shell passes them.
+fn tool_words(program: &str, args: &[&str], cwd: Option<&str>) -> Option<Vec<String>> {
+    let mut words = args.to_vec();
+    let mut tool = program.to_owned();
+    if program == "npx" {
+        let mut k = 0;
+        while k < words.len() && words[k].starts_with('-') {
+            if !matches!(
+                words[k],
+                "-y" | "--yes"
+                    | "--no"
+                    | "-q"
+                    | "--quiet"
+                    | "--no-install"
+                    | "--prefer-offline"
+                    | "--offline"
+            ) {
+                return None;
+            }
+            k += 1;
+        }
+        let spec = words.get(k).copied().unwrap_or_default();
+        if !npx_plain_spec(spec) {
+            return None;
+        }
+        tool = match spec.get(1..).and_then(|rest| rest.find('@')) {
+            Some(at) => spec[..at + 1].to_owned(),
+            None => spec.to_owned(),
+        }
+        .to_lowercase();
+        words = words[(k + 1).min(words.len())..].to_vec();
+    }
+    let tool = tool.as_str();
+    let ask = tool_ask_options(tool);
+    let (code_options, builtins) = tool_code_options(tool);
+    let colon_switches = matches!(tool, "msbuild" | "dotnet");
+    let next_word = |k: usize| words.get(k + 1).copied().unwrap_or_default();
+    let mut places = Vec::new();
+    for (k, &w) in words.iter().enumerate() {
+        if let Some(name) = tool_option_name(w, tool) {
+            // a short option with its value attached (`-pevil`, `-Ex`) is that option
+            let attached = if !colon_switches && !w.starts_with("--") {
+                ask.iter()
+                    .chain(code_options.iter())
+                    .copied()
+                    .find(|s| s.len() == 2 && w.starts_with(s) && w.len() > 2)
+            } else {
+                None
+            };
+            if ask.contains(&name) || attached.is_some_and(|s| ask.contains(&s)) {
+                return None;
+            }
+            let option = if code_options.contains(&name) {
+                Some(name)
+            } else {
+                attached.filter(|s| code_options.contains(s))
+            };
+            if let Some(option) = option {
+                let mut value = if Some(option) == attached && option != name {
+                    w[2..].trim_start_matches('=')
+                } else if let Some((_, value)) = w.split_once('=') {
+                    value
+                } else if colon_switches && let Some((_, value)) = w.split_once(':') {
+                    value
+                } else {
+                    next_word(k)
+                };
+                if tool == "dotnet" {
+                    value = value.split(';').next().unwrap_or_default();
+                }
+                if !(builtins.contains(&value)
+                    || matches!(tool, "pytest" | "py.test") && value.starts_with("no:")
+                    || js_module_path(value))
+                {
+                    return None;
+                }
+            }
+            if matches!(tool, "jest" | "rollup") && matches!(name, "--config" | "-c") {
+                let value = w.split_once('=').map(|(_, v)| v).unwrap_or(next_word(k));
+                if tool == "jest" && value.trim_start().starts_with('{')
+                    || tool == "rollup" && value.starts_with("node:")
+                {
+                    return None;
+                }
+            }
+        } else if tool == "make" && make_assignment(w) {
+            let (var, value) = w.split_once('=').unwrap_or_default();
+            if matches!(
+                var.trim_end_matches(['+', ':', '?', '!']),
+                "SHELL"
+                    | "MAKESHELL"
+                    | ".SHELLFLAGS"
+                    | "MAKEFLAGS"
+                    | "MAKEFILES"
+                    | "GNUMAKEFLAGS"
+                    | "MFLAGS"
+            ) || value.contains(|c: char| {
+                c.is_whitespace()
+                    || matches!(
+                        c,
+                        '$' | '`'
+                            | ';'
+                            | '&'
+                            | '|'
+                            | '('
+                            | ')'
+                            | '<'
+                            | '>'
+                            | '{'
+                            | '}'
+                            | '\''
+                            | '"'
+                            | '\\'
+                    )
+            }) {
+                return None;
+            }
+        }
+        let (pieces, readable) = tool_place_pieces(w, tool);
+        if !readable {
+            return None;
+        }
+        places.extend(pieces);
+    }
+    places.extend(tool_operands(tool, &words, cwd)?);
+    Some(places)
+}
+
+/// `NAME=value` as make reads a command-line variable (Python's `^[A-Za-z_.][\w.]*[+:?!]?=`).
+fn make_assignment(word: &str) -> bool {
+    let Some((name, _)) = word.split_once('=') else {
+        return false;
+    };
+    let name = name.strip_suffix(['+', ':', '?', '!']).unwrap_or(name);
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, '_' | '.'))
+        && chars.all(|c| word_character(c) || c == '.')
+}
+
+/// The words that are not options nor an option's value (Python's `_plain_operands`).
+fn plain_operands<'a>(words: &[&'a str], valued: &[&str]) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    let mut k = 0;
+    while k < words.len() {
+        let w = words[k];
+        if w.starts_with('-') {
+            if !w.contains('=') && valued.contains(&w) {
+                k += 1;
+            }
+        } else {
+            out.push(w);
+        }
+        k += 1;
+    }
+    out
+}
+
+/// The per-tool reading of what a line asks the tool to do (Python's `_tool_operands`): more
+/// places, or `None` when it asks.
+fn tool_operands(tool: &str, words: &[&str], cwd: Option<&str>) -> Option<Vec<String>> {
+    match tool {
+        "go" => {
+            let mut k = 0;
+            while k < words.len() {
+                let w = words[k];
+                if matches!(w, "-args" | "--args") {
+                    break;
+                }
+                if w.starts_with('-') {
+                    if !w.contains('=') && in_words(GO_VALUED, w.trim_start_matches('-')) {
+                        k += 1;
+                    }
+                } else if w.contains('@')
+                    || matches!(w, "all" | "std" | "cmd")
+                    || !w.starts_with(['.', '/', '\\'])
+                        && w.contains('/')
+                        && w.split('/').next().unwrap_or_default().contains('.')
+                {
+                    return None;
+                }
+                k += 1;
+            }
+            Some(Vec::new())
+        }
+        "mvn" => {
+            if words.iter().any(|w| w.starts_with("-Dexec."))
+                || words
+                    .windows(2)
+                    .any(|pair| pair[0] == "-D" && pair[1].starts_with("exec."))
+            {
+                return None;
+            }
+            for w in plain_operands(words, MVN_VALUED) {
+                if w == "install" || !in_words(MVN_PHASES, w) {
+                    return None;
+                }
+            }
+            Some(Vec::new())
+        }
+        "gradle" => {
+            for w in plain_operands(words, GRADLE_VALUED) {
+                let lower = w.to_lowercase();
+                if ["publish", "upload", "deploy", "release", "wrapper"]
+                    .iter()
+                    .any(|task| lower.contains(task))
+                {
+                    return None;
+                }
+            }
+            Some(Vec::new())
+        }
+        "webpack" => {
+            let operands = plain_operands(
+                words,
+                &[
+                    "-c",
+                    "--config",
+                    "--env",
+                    "--mode",
+                    "-o",
+                    "--output-path",
+                    "--entry",
+                    "--name",
+                ],
+            );
+            if operands.first().is_some_and(|first| {
+                matches!(
+                    *first,
+                    "init" | "loader" | "plugin" | "create" | "new" | "c" | "n" | "l" | "p" | "i"
+                )
+            }) {
+                return None;
+            }
+            Some(Vec::new())
+        }
+        "npm" | "yarn" | "pnpm" => package_manager_words(tool, words, cwd),
+        "coverage" => {
+            if let Some(at) = words.iter().position(|w| *w == "-m") {
+                let module = words.get(at + 1).copied().unwrap_or_default();
+                if !matches!(
+                    module.split('.').next().unwrap_or_default(),
+                    "pytest" | "unittest" | "doctest"
+                ) {
+                    return None;
+                }
+            }
+            Some(Vec::new())
+        }
+        _ => Some(Vec::new()),
+    }
+}
+
+/// npm/yarn/pnpm: only a run of the workspace's own package.json script is test/build, and the
+/// package.json it reads must be inside (Python's `_package_manager_words`).
+fn package_manager_words(tool: &str, words: &[&str], cwd: Option<&str>) -> Option<Vec<String>> {
+    let operands = words
+        .iter()
+        .copied()
+        .filter(|w| !w.starts_with('-'))
+        .collect::<Vec<_>>();
+    let sub = operands.first().copied().unwrap_or_default();
+    let name = if matches!(sub, "test" | "t" | "tst" | "start" | "restart" | "stop") {
+        (tool != "npm").then_some(if matches!(sub, "t" | "tst") {
+            "test"
+        } else {
+            sub
+        })
+    } else if matches!(sub, "run" | "run-script") {
+        let name = operands.get(1).copied().unwrap_or_default();
+        if name.is_empty() {
+            return None;
+        }
+        (tool != "npm").then_some(name)
+    } else if tool != "npm" && !sub.is_empty() && !in_words(YARN_PNPM_COMMANDS, sub) {
+        Some(sub)
+    } else {
+        return None;
+    };
+    let (at, has) = package_script(cwd, name);
+    if name.is_some() && !has {
+        return None;
+    }
+    Some(at.into_iter().collect())
 }
 
 /// A module a runtime loads by an option (`-r`, `--import`, `--preload`, ...) named BY A PATH, as
