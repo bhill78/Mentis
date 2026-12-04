@@ -483,6 +483,25 @@ async fn record_fluid_command(
         .await;
         let (decided, at) = match ran {
             Ok(Ok(ran)) => ran,
+            // Python's Fluid POST handler answers a Conversation that takes no writes with the
+            // refusal and `refused`, without the `kind` the `/api` doors add.
+            Ok(Err(WriteError::NotWritable {
+                code,
+                conversation,
+                error,
+                ..
+            })) => {
+                return response(
+                    409,
+                    &dict([
+                        ("error", Py::str(error)),
+                        ("code", Py::str(code)),
+                        ("conversation", Py::str(conversation)),
+                        ("refused", Py::Bool(true)),
+                    ]),
+                    client_closes,
+                );
+            }
             Ok(Err(error)) => return write_refused(error, client_closes),
             Err(error) => {
                 return write_refused(

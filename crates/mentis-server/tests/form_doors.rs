@@ -98,7 +98,16 @@ async fn front(brain_root: &Path) -> (SocketAddr, String) {
         route_table: Some(root().join("crates/mentis-server/route-table.no-python.json")),
         secret: "form-doors-test".into(),
         drain_limit: Duration::from_secs(2),
-        mars: vec!["no-mars-here".into()],
+        // Send back asks an agent, so its door is native only beside a native dispatcher.
+        mars: vec![
+            std::env::var("MENTIS_PARITY_PYTHON")
+                .expect("the MARS protocol stand-in's interpreter")
+                .into(),
+            root()
+                .join("tests/fakes/mars_native_dispatch_stand_in.py")
+                .to_string_lossy()
+                .into_owned(),
+        ],
         lanes: None,
         public_origin: None,
     };
@@ -136,11 +145,15 @@ async fn send(address: SocketAddr, case: &Case, served: &str) -> Value {
     } else {
         case.brain
     };
+    let brain = match brain {
+        "none" => String::new(),
+        said => format!("X-Mentis-Brain: {said}\r\n"),
+    };
     let content_type = case
         .content_type
         .map_or(String::new(), |value| format!("Content-Type: {value}\r\n"));
     let mut request = format!(
-        "POST {} HTTP/1.1\r\nHost: {address}\r\nX-Mentis-Client: 1\r\nX-Mentis-Brain: {brain}\r\n{content_type}Content-Length: {}\r\nConnection: close\r\n\r\n",
+        "POST {} HTTP/1.1\r\nHost: {address}\r\nX-Mentis-Client: 1\r\n{brain}{content_type}Content-Length: {}\r\nConnection: close\r\n\r\n",
         case.path,
         case.body.len()
     )
@@ -287,10 +300,65 @@ fn ownerless_cases() -> Vec<Case> {
     cases
 }
 
+/// What the managed Send back (a response set in a Magnet's Conversation) refuses.
+fn managed_cases(seed: &Value) -> Vec<Case> {
+    let path = |set: &str| {
+        format!(
+            "/fluid/api/response-sets/{}/send-back",
+            seed[set].as_str().unwrap()
+        )
+    };
+    let mut cases = Vec::new();
+    for brain in ["$served", "none", "another"] {
+        for set in ["trashed", "unreadable", "notone", "missing"] {
+            cases.push(Case {
+                brain,
+                ..case(&path(set), r#"{"op":"managed-refused"}"#)
+            });
+        }
+        // The key already used, for what the set said then.
+        cases.push(Case {
+            brain,
+            ..case(&path("sent"), r#"{"op":"sent-once"}"#)
+        });
+    }
+    // The other writes into the Conversation in Trash.
+    let trashed = seed["trashed"].as_str().unwrap();
+    for (verb, body) in [
+        ("answers", r#"{"field":"when","value":"now","op":"t1"}"#),
+        ("own-words", r#"{"text":"words","op":"t2"}"#),
+        ("ready", r#"{"op":"t3"}"#),
+    ] {
+        cases.push(case(
+            &format!("/fluid/api/response-sets/{trashed}/{verb}"),
+            body,
+        ));
+    }
+    for body in [
+        "{}",
+        r#"{"op":"  "}"#,
+        r#"{"op":5}"#,
+        r#"{"op":"o","grounded":true}"#,
+        r#"{"op":"o","mode":"generated"}"#,
+        r#"{"op":"o","magnet_context":{"mode":"grounded"}}"#,
+        r#"{"op":"o","_magnet":1}"#,
+    ] {
+        for set in ["unsent", "unreadable"] {
+            cases.push(case(&path(set), body));
+        }
+        cases.push(Case {
+            brain: "none",
+            ..case(&path("unsent"), body)
+        });
+    }
+    cases
+}
+
 async fn matches(dir: &Path, kind: &str) {
     let base = dir.join(kind);
     let seed: Value = serde_json::from_str(&side(&["seed", base.to_str().unwrap(), kind])).unwrap();
     let cases = match seed["post"].as_str() {
+        _ if kind == "managed" => managed_cases(&seed),
         Some(post) => owned_cases(post),
         None => ownerless_cases(),
     };
@@ -335,6 +403,9 @@ async fn what_the_owner_doors_refuse_is_answered_as_a_served_python_does() {
         Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("form-doors-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    // The only test of this target, so the process's dispatch setting races nothing.
+    unsafe { std::env::set_var("MENTIS_DISPATCH", "rust") };
     matches(&dir, "owned").await;
     matches(&dir, "ownerless").await;
+    matches(&dir, "managed").await;
 }

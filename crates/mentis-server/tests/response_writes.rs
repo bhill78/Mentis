@@ -406,17 +406,26 @@ fn managed_send_back_matches_python_on_the_same_serving_brain() {
     ran(create);
     let seed: Value = serde_json::from_str(&side(&["seed", base.to_str().unwrap()])).unwrap();
     let managed_set = seed["managed_set"].as_str().unwrap();
-    let steps_body = (0..2)
+    let wordless_set = seed["wordless_set"].as_str().unwrap();
+    let mut steps_body = (0..5)
         .map(|n| {
+            let (set, op) = if n < 3 {
+                (managed_set, "managed-send-back")
+            } else {
+                (wordless_set, "wordless-send-back")
+            };
             json!({
-                "path": format!("/fluid/api/response-sets/{managed_set}/send-back"),
-                "body": {"op":"managed-send-back"},
+                "path": format!("/fluid/api/response-sets/{set}/send-back"),
+                "body": {"op":op},
                 "brain":"$served",
                 "at": T0 + f64::from(n),
                 "ids": ids(n as usize),
             })
         })
         .collect::<Vec<_>>();
+    // First: the definition is replaced during the write, which is refused with nothing written.
+    // Then the send, and its replay; then the send and replay of a set answered with no words.
+    steps_body[0]["rewrite"] = json!("presentation/magnets/mag-a1c7e2f09b3d4e68.json");
     let steps = dir.join("steps.json");
     std::fs::write(&steps, serde_json::to_vec(&steps_body).unwrap()).unwrap();
     let serving = dir.join("serving");
@@ -449,13 +458,21 @@ fn managed_send_back_matches_python_on_the_same_serving_brain() {
             .map(|value| value.as_str().unwrap().to_owned())
             .collect::<Vec<_>>()
             .into_iter();
+        let mut rewrite = step["rewrite"].as_str().map(|path| serving.join(path));
         let decision = fluid_commands::run(
             &writer,
             fluid_commands::parse_path(step["path"].as_str().unwrap()).unwrap(),
             step["body"].clone(),
             serving.clone(),
             step["at"].as_f64().unwrap(),
-            Box::new(move |_| fresh.next().unwrap()),
+            Box::new(move |_| {
+                if let Some(path) = rewrite.take() {
+                    let mut raw = std::fs::read(&path).unwrap();
+                    raw.push(b'\n');
+                    std::fs::write(&path, raw).unwrap();
+                }
+                fresh.next().unwrap()
+            }),
             None,
             Some(window.clone()),
             Some(bundle.clone()),
@@ -468,9 +485,17 @@ fn managed_send_back_matches_python_on_the_same_serving_brain() {
                 "answer": serde_json::from_str::<Value>(&done.body.dumps()).unwrap(),
                 "dispatch": done.dispatch.iter().map(|(e,s)| json!([e,s.because,s.work])).collect::<Vec<_>>()
             }),
+            Decision::Refused { status, body } => json!({
+                "status": status,
+                "answer": serde_json::from_str::<Value>(&body.dumps()).unwrap(),
+                "dispatch": []
+            }),
             other => panic!("{other:?}"),
         });
     }
+    assert_eq!(expected[0]["answer"]["code"], "definition-not-serialized");
+    assert_eq!(expected[1]["status"], 200, "{}", expected[1]);
+    assert_eq!(expected[3]["status"], 200, "{}", expected[3]);
     assert_eq!(got, expected);
     drop(writer);
     task.join();

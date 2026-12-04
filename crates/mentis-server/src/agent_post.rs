@@ -492,6 +492,12 @@ fn part(value: &Json) -> Option<Py> {
 
 /// The body of a post, when it is the shape this module owns.
 pub fn asked(body: &Json) -> Option<Asked> {
+    asked_shape(body, false)
+}
+
+/// [`asked`]; `wordless` admits work asked in no authored words, which only a managed request
+/// may be: its words are its frozen context's.
+fn asked_shape(body: &Json, wordless: bool) -> Option<Asked> {
     const ALLOWED: [&str; 14] = [
         "chose",
         "ask_mentis",
@@ -533,7 +539,8 @@ pub fn asked(body: &Json) -> Option<Asked> {
         parts.iter().map(part).collect::<Option<Vec<_>>>()?
     };
     // Work with no words is refused at admission; Python's words for it are its own.
-    if action != RECORD_ONLY
+    if !wordless
+        && action != RECORD_ONLY
         && parts
             .iter()
             .all(|part| part.get("text").and_then(Py::as_str).is_none_or(|t| t.trim().is_empty()))
@@ -673,7 +680,7 @@ pub(crate) fn asked_managed(body: &Json) -> Option<Asked> {
             }
         }
     }
-    let mut asked = asked(&accepted)?;
+    let mut asked = asked_shape(&accepted, true)?;
     for part in &mut asked.parts {
         if part.get("type").and_then(Py::as_str) == Some("turn")
             && part.get("text").and_then(Py::as_str) == Some("")

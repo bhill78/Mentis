@@ -91,6 +91,22 @@ def seed(root):
                      owner=owner, op="seed-managed-answer")
     responses.write_words(cv, managed_set, text="Please use this.", by=owner,
                           owner=owner, op="seed-managed-words")
+    # A second Magnet's Conversation: answered with no words of the owner's own, on a post its
+    # agent has edited since.
+    other = "mag-a1c7e2f09b3d4e69"
+    definition.with_name(f"{other}.json").write_text(
+        definition.read_text(encoding="utf-8").replace(magnet, other), encoding="utf-8")
+    wordless_home = cv.open_conversation("Wordless forms", attributed_to=owner)
+    for participant in (owner, agent):
+        cv.join(participant, wordless_home, attributed_to=owner)
+    cv.record_act(actor=owner, act="own-conversation-claimed", conversation=wordless_home,
+                  detail={"magnet": other})
+    wordless_post = cv.say(wordless_home, agent, [text(FORM)], addressed_to=[owner])
+    wordless_set = responses.open_set(
+        cv, wordless_post, block="plan", by=owner, op="seed-wordless-set")["set"]
+    responses.answer(cv, wordless_set, field="choice", value="yes", by=owner,
+                     owner=owner, op="seed-wordless-answer")
+    versions.edit(cv, wordless_post, text=FORM + "\nChanged since.", by=agent)
     serving_brain = brain_key(corpus)
     corpus.close()
     print(json.dumps({"owner": owner, "agent": agent, "home": home, "shown": shown,
@@ -104,7 +120,8 @@ def seed(root):
                       "change_interpretation": change_interp,
                       "decline_set": decline_set, "decline_words": decline_words,
                       "decline_interpretation": decline_interp,
-                      "managed_set": managed_set, "brain": serving_brain}))
+                      "managed_set": managed_set, "wordless_set": wordless_set,
+                      "brain": serving_brain}))
 
 
 def held(cv, owner, agent, home):
@@ -160,7 +177,17 @@ def run(root, steps_file):
     out = []
     for step in steps:
         ids = iter(step["ids"])
-        seam._new_id = lambda _prefix, ids=ids: next(ids)
+
+        def new_id(_prefix, ids=ids, rewrite=[step.get("rewrite")]):
+            # The first id is asked for inside the write: a definition file replaced there
+            # was replaced while the boundary was held.
+            if rewrite[0]:
+                with open(Path(root) / rewrite[0], "ab") as fh:
+                    fh.write(b"\n")
+                rewrite[0] = None
+            return next(ids)
+
+        seam._new_id = new_id
         seam._now = lambda at=step["at"]: at
         st = SimpleNamespace(cv=surface.cv, corpus=corpus, brain=surface.brain,
                              path=root, agents=None)
