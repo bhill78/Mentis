@@ -63,7 +63,20 @@ gate. Python's `/api/pulse` answers 500 there; the native one answers 200 with t
 sees what committed. It does so only for a refusal that overlaps a deletion this process is
 committing (`conversation_erasure::CommitMark`). A ledger listing a deletion nobody is committing
 (a Brain restored from before it, a ledger that could not be put back) is refused, the pulse too.
-Every other read is unchanged.
+Every other read of the gate is unchanged.
+
+## The work overview while and after a native deletion
+
+`GET /api/work` (and the drawer, `/api/work/<id>`) refused while a deletion this process is
+committing is made again once the commit is over (`CommitMark::over`), within the lane's read
+patience, then told busy. Python answers 500 in that window. A gate with no commit behind it is
+the 500 every read gets. The work keeper does not take its 5 s pause after a pass the gate
+refused: nothing was read, so the next reader's ask retries it.
+
+A kept model behind or failed is answered as it stands with Python's `standing`. Not so one
+brought up to before a `conversation-deleted` act: it still holds the erased work, so only the
+rebuilt model answers (waited for, then busy). A model not built yet is waited for the same way.
+None of these is a forward, which the no-Python table would answer 422.
 
 ## Remediating a Brain that ran 0004 (TEST, the preview)
 

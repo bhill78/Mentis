@@ -29,6 +29,8 @@ use crate::work_api::{Asked, overview, owner_binding, parse_since};
 /// A permanent deletion written after an `operational.seq`.
 const DELETED_SINCE: &str = "SELECT 1 FROM operational INDEXED BY idx_operational_act \
     WHERE act = 'conversation-deleted' AND seq > ?1 LIMIT 1";
+/// This handler's own statements, for the plan check.
+pub const STATEMENTS: [&str; 1] = [DELETED_SINCE];
 
 /// One attempt at a work read.
 enum Read {
