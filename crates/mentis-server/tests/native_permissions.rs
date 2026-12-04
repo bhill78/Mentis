@@ -770,7 +770,6 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
         ("bash", "node ~/x.js"),
         ("bash", "node -- ../x.js"),
         ("bash", "node {other}/x.js"),
-        ("bash", "node \\\\server\\share\\x.js"),
         ("bash", "node /usr/lib/node_modules/npm/bin/npm-cli.js install -g foo"),
         ("bash", "node -r ../m.js x.js"),
         ("bash", "node --import ../m.mjs x.js"),
@@ -827,6 +826,9 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
         outside.push(("bash", "touch link/x".into()));
         outside.push(("bash", "echo x > link/../x".into()));
     }
+    // a UNC path, as Git Bash reads an unquoted Windows path (on Linux it names a file here)
+    #[cfg(windows)]
+    outside.push(("bash", "node \\\\server\\share\\x.js".into()));
     let inside: Vec<(&str, String)> = [
         ("bash", "echo x > notes.txt"),
         ("bash", "echo hello ../world > notes.txt"),

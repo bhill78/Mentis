@@ -363,7 +363,6 @@ REVIEW19_OUTSIDE = [
     ("bash", "node ~/x.js"),
     ("bash", "node -- ../x.js"),
     ("bash", "node {other}/x.js"),
-    ("bash", "node \\\\server\\share\\x.js"),
     ("bash", "node /usr/lib/node_modules/npm/bin/npm-cli.js install -g foo"),
     ("bash", "node -r ../m.js x.js"),
     ("bash", "node --import ../m.mjs x.js"),
@@ -411,6 +410,9 @@ REVIEW19_OUTSIDE = [
     ("bash", "deno run --allow-scripts x.ts"),
     ("bash", "deno run --allow-everything-new x.ts"),
 ]
+if os.name == "nt":
+    # a UNC path, as Git Bash reads an unquoted Windows path (on Linux it names a file here)
+    REVIEW19_OUTSIDE.append(("bash", "node \\\\server\\share\\x.js"))
 OUTSIDE += REVIEW19_OUTSIDE
 
 OPTIONAL_OUTSIDE = [
