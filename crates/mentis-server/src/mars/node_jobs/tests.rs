@@ -457,3 +457,121 @@ async fn below_the_floor_with_nothing_idle_a_job_is_refused() {
             .contains("floor of 10 GiB")
     );
 }
+
+#[tokio::test]
+async fn a_slot_keeps_a_cache_folder_and_steps_may_name_the_nodes_places() {
+    let root = Root::new("places");
+    let placer = Placer::new(config(&root, 1)).with_free(plenty);
+    let wants = json!({"workspace": {"repo": "mentis", "commit": "551f5be8"}});
+    let steps = json!([{"name": "ci", "argv": [
+        "python", "ci/local_ci.py", "run", "--work", "${MENTIS_JOB_CACHE}/local-ci",
+        "--target-dir=${CARGO_TARGET_DIR}", "--id", "${MENTIS_JOB_ID}", "${HOME}", "${MENTIS_JOB_WORKSPACE}"
+    ]}]);
+    let sent = forwarded(placer.apply(asked(1, "job-ci", wants, steps)).await);
+    let p = &sent["params"];
+    let slot = root.0.join("slot-0");
+    let cache = slot.join("cache").join("mentis");
+    assert!(cache.is_dir(), "the slot's cache folder is made");
+    assert_eq!(
+        p["env"]["MENTIS_JOB_CACHE"],
+        json!(cache.display().to_string())
+    );
+    let argv = p["steps"][4]["argv"].as_array().unwrap();
+    assert_eq!(argv[4], json!(format!("{}/local-ci", cache.display())));
+    assert_eq!(
+        argv[5],
+        json!(format!(
+            "--target-dir={}",
+            slot.join("target").join("mentis").display()
+        ))
+    );
+    assert_eq!(argv[7], "job-ci");
+    assert_eq!(
+        argv[8], "${HOME}",
+        "only the node's own places are written in"
+    );
+    assert_eq!(
+        argv[9],
+        json!(slot.join("ws").join("mentis").display().to_string())
+    );
+    // The cache folder is outside the checkout, so the checkout's clean leaves it alone.
+    assert!(!cache.starts_with(slot.join("ws")));
+}
+
+#[tokio::test]
+async fn a_job_without_a_checkout_names_no_build_cache_even_if_its_env_says_one() {
+    let root = Root::new("noplace");
+    let placer = Placer::new(config(&root, 1)).with_free(plenty);
+    let mut line: Value = serde_json::from_slice(&asked(
+        1,
+        "job-x",
+        json!({}),
+        json!([{"argv": ["tool", "${CARGO_TARGET_DIR}", "${MENTIS_JOB_CACHE}"]}]),
+    ))
+    .unwrap();
+    line["params"]["env"]["CARGO_TARGET_DIR"] = json!("/somewhere/the/server/chose");
+    line["params"]["env"]["MENTIS_JOB_CACHE"] = json!("/also/not/the/node");
+    let mut bytes = line.to_string().into_bytes();
+    bytes.push(b'\n');
+    let sent = forwarded(placer.apply(bytes).await);
+    let argv = &sent["params"]["steps"][0]["argv"];
+    assert_eq!(argv[1], "${CARGO_TARGET_DIR}");
+    let cache = root.0.join("slot-0").join("cache").join("scratch");
+    assert_eq!(argv[2], json!(cache.display().to_string()));
+    assert_eq!(
+        sent["params"]["env"]["MENTIS_JOB_CACHE"],
+        json!(cache.display().to_string()),
+        "the node's place, not the job's"
+    );
+}
+
+#[tokio::test]
+async fn the_disk_floor_removes_idle_cache_folders_too() {
+    let root = Root::new("floorcache");
+    let tight = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let tightened = tight.clone();
+    let dir = root.0.clone();
+    let free = move |_: &Path| {
+        if !tightened.load(Ordering::Relaxed) {
+            return Ok(1 << 50);
+        }
+        let left = std::fs::read_dir(dir.join("slot-1").join("cache")).map_or(0, |d| d.count());
+        Ok(if left == 0 { 20 * GIB } else { 5 * GIB })
+    };
+    let placer = Placer::new(config(&root, 2)).with_free(free);
+    std::fs::create_dir_all(root.0.join("slot-1").join("cache").join("mentis")).unwrap();
+    // Slot 0 is busy with a job (its cache folder made for it).
+    let first = forwarded(
+        placer
+            .apply(asked(1, "first", json!({}), json!([{"argv": ["x"]}])))
+            .await,
+    );
+    assert!(
+        first["params"]["steps"][0]["cwd"]
+            .as_str()
+            .unwrap()
+            .contains("slot-0")
+    );
+    let busy_cache = root.0.join("slot-0").join("cache").join("scratch");
+    assert!(busy_cache.is_dir());
+    tight.store(true, Ordering::Relaxed);
+    let second = forwarded(
+        placer
+            .apply(asked(2, "second", json!({}), json!([{"argv": ["x"]}])))
+            .await,
+    );
+    assert!(
+        second["params"]["steps"][0]["cwd"]
+            .as_str()
+            .unwrap()
+            .contains("slot-1")
+    );
+    assert!(
+        busy_cache.exists(),
+        "an active slot's cache folder was removed"
+    );
+    assert!(
+        !root.0.join("slot-1").join("cache").join("mentis").exists(),
+        "the idle slot's cache folder is removed for the floor"
+    );
+}

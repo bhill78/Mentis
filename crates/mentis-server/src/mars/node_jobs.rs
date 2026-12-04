@@ -8,14 +8,18 @@
 //!   declares (`--job-repo <name>=<source>`) are checked out for them.
 //! - **Slots:** `--job-slots N` (default 1) jobs at once; each slot keeps its own workspace and
 //!   build cache under the root (`slot-<k>/ws/<repo>`, `slot-<k>/target/<repo>`) and reuses them,
-//!   as `/build` targets are reused. The server never sends more than the node declares; a job
+//!   as `/build` targets are reused, and a cache folder that outlives the checkout's `git clean`
+//!   (`slot-<k>/cache/<repo>`, `MENTIS_JOB_CACHE`: a verification's virtual environment, say). The server never sends more than the node declares; a job
 //!   that finds no free slot here is refused (`busy`) and the server queues it again.
 //! - **Disk floor:** before a job starts, free space on the root's volume must be at least
-//!   `--job-disk-floor-gb` (default 10). Below it, build caches of idle slots are removed, oldest
+//!   `--job-disk-floor-gb` (default 10). Below it, build caches and cache folders of idle slots are removed, oldest
 //!   first, never an active slot's; still below it, the job is refused (`disk_floor`).
 //! - **Workspace:** a job with a repository gets `git clone` (once per slot), `fetch`, a detached
 //!   checkout of the commit and `clean` as its first steps; its own steps run in the checkout, at
 //!   relative directories only. Its log goes to `logs/<job>.log` under the root.
+//! - **Node places in argv:** a step's argument may name this node's own places for the job as
+//!   `${CARGO_TARGET_DIR}`, `${MENTIS_JOB_CACHE}`, `${MENTIS_JOB_WORKSPACE}` or `${MENTIS_JOB_ID}`;
+//!   the node writes its values in (its own paths, never the server's, never another variable).
 //! - **Containment:** MARS runs the steps in the job's own process group (`_mars/job`), killed at
 //!   the wall-clock limit, on cancel and when the link ends.
 //!
@@ -206,6 +210,28 @@ fn within(base: &Path, rel: &str) -> Option<PathBuf> {
     Some(out)
 }
 
+/// The folders of a slot that hold caches: what the disk floor may remove from an idle slot.
+const CACHE_KINDS: [&str; 2] = ["target", "cache"];
+
+/// The variables a step's argument may name (`${NAME}`): the node's own places for this job.
+pub const ARGV_PLACES: [&str; 4] = [
+    "CARGO_TARGET_DIR",
+    "MENTIS_JOB_CACHE",
+    "MENTIS_JOB_WORKSPACE",
+    "MENTIS_JOB_ID",
+];
+
+/// `arg` with each `${NAME}` of [`ARGV_PLACES`] replaced by the node's value; anything else as it is.
+fn placed_arg(arg: &str, places: &Map<String, Value>) -> String {
+    let mut out = arg.to_owned();
+    for name in ARGV_PLACES {
+        if let Some(value) = places.get(name).and_then(Value::as_str) {
+            out = out.replace(&format!("${{{name}}}"), value);
+        }
+    }
+    out
+}
+
 fn step(name: &str, argv: &[&str], cwd: &Path) -> Value {
     json!({"name": name, "argv": argv, "cwd": cwd.display().to_string()})
 }
@@ -234,7 +260,8 @@ impl Placer {
         self.config.root.join(format!("slot-{slot}"))
     }
 
-    /// Keeps the disk floor: idle slots' build caches go, oldest first, until it holds.
+    /// Keeps the disk floor: idle slots' build caches and cache folders go, oldest first, until
+    /// it holds.
     fn keep_floor(&self, active: &[bool]) -> Result<(), String> {
         let floor = self.config.disk_floor_gb.saturating_mul(GIB);
         let free = || (self.free)(&self.config.root);
@@ -246,15 +273,17 @@ impl Placer {
             if *busy {
                 continue;
             }
-            let Ok(targets) = std::fs::read_dir(self.slot_dir(slot).join("target")) else {
-                continue;
-            };
-            for target in targets.flatten() {
-                let modified = target
-                    .metadata()
-                    .and_then(|m| m.modified())
-                    .unwrap_or(std::time::UNIX_EPOCH);
-                idle.push((modified, target.path()));
+            for kind in CACHE_KINDS {
+                let Ok(caches) = std::fs::read_dir(self.slot_dir(slot).join(kind)) else {
+                    continue;
+                };
+                for cache in caches.flatten() {
+                    let modified = cache
+                        .metadata()
+                        .and_then(|m| m.modified())
+                        .unwrap_or(std::time::UNIX_EPOCH);
+                    idle.push((modified, cache.path()));
+                }
             }
         }
         idle.sort();
@@ -476,6 +505,32 @@ impl Placer {
                 scratch
             }
         };
+        let cache = base.join("cache").join(match &repo {
+            Some((name, _, _)) => name.as_str(),
+            None => "scratch",
+        });
+        std::fs::create_dir_all(&cache).map_err(|e| {
+            free_slot((
+                "protocol_error",
+                format!("the cache folder cannot be made: {e}"),
+            ))
+        })?;
+        env.insert(
+            "MENTIS_JOB_CACHE".into(),
+            json!(cache.display().to_string()),
+        );
+        env.insert("MENTIS_JOB_ID".into(), json!(job));
+        env.insert(
+            "MENTIS_JOB_WORKSPACE".into(),
+            json!(here.display().to_string()),
+        );
+        // The node's own places, the only values a `${NAME}` argument can take (never the env the
+        // job asked for: a job without a checkout has no build cache of this node's to name).
+        let places: Map<String, Value> = ARGV_PLACES
+            .iter()
+            .filter(|name| repo.is_some() || **name != "CARGO_TARGET_DIR")
+            .filter_map(|name| env.get(*name).map(|v| ((*name).to_owned(), v.clone())))
+            .collect();
         let given = params
             .get("steps")
             .and_then(Value::as_array)
@@ -494,14 +549,18 @@ impl Placer {
             })?;
             if let Some(step) = asked.as_object_mut() {
                 step.insert("cwd".into(), json!(cwd.display().to_string()));
+                if let Some(Value::Array(argv)) = step.get_mut("argv") {
+                    for arg in argv.iter_mut() {
+                        if let Value::String(text) = arg
+                            && text.contains("${")
+                        {
+                            *text = placed_arg(text, &places);
+                        }
+                    }
+                }
             }
             steps.push(asked);
         }
-        env.insert("MENTIS_JOB_ID".into(), json!(job));
-        env.insert(
-            "MENTIS_JOB_WORKSPACE".into(),
-            json!(here.display().to_string()),
-        );
         let log = self.config.root.join("logs").join(format!("{job}.log"));
         params.insert("steps".into(), Value::Array(steps));
         params.insert("env".into(), Value::Object(env));
