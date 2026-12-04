@@ -31,6 +31,9 @@ Over SSH (rather than in a window on the laptop), start step 2 detached, through
 (`Invoke-CimMethod Win32_Process Create`) with its output to a file: MARS refuses to start inside
 the SSH session's process job (`cannot establish the Windows owner Job`), and the ask checks fail.
 `node.ps1 start` already detaches itself.
+A node started from SSH runs in session 0, where Codex's elevated sandbox cannot connect its command
+runner. For runs that use Codex, start the node in the laptop's interactive session (over SSH: a
+one-off scheduled task with `/IT`, while the user is logged on).
 
 On this PC: `C:\Work\homelab\tools\preview.ps1 authorize -PublicKeyFile <the .pub>` (the key can
 only forward to the preview's port). The laptop must be on the home LAN.
@@ -41,6 +44,9 @@ only forward to the preview's port). The laptop must be on the home LAN.
 | 5. A one-time code | this PC | `ssh mentis-sr '~/mentis-preview/current/bin/mentis-server node pair --brain ~/mentis-preview-data/brain --origin http://127.0.0.1:9780 --label laptop'` |
 | 6. Pair | laptop | `powershell -ExecutionPolicy Bypass -File .\node.ps1 join -Code <code>` |
 | 7. Link | laptop | `powershell -ExecutionPolicy Bypass -File .\node.ps1 start` (`status` shows it linked) |
+
+A run placed on the node gets its Mentis tools from the `mentis-mcp` beside the node's own
+`mentis-server`, dialling the server as the node does; keep the two together in one folder.
 
 ## Show that it runs there
 
