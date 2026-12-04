@@ -570,7 +570,15 @@ fn report(taken: &Taken) -> Value {
                     && let Ok(mut file) = std::fs::File::open(&path)
                 {
                     let mut hasher = sha2::Sha256::new();
-                    if std::io::copy(&mut file, &mut hasher).is_ok() {
+                    let mut buf = vec![0u8; 64 * 1024];
+                    let read_all = loop {
+                        match std::io::Read::read(&mut file, &mut buf) {
+                            Ok(0) => break true,
+                            Ok(n) => hasher.update(&buf[..n]),
+                            Err(_) => break false,
+                        }
+                    };
+                    if read_all {
                         entry["sha256"] = json!(hex(&hasher.finalize()));
                     }
                 }
