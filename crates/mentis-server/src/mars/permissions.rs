@@ -2552,6 +2552,11 @@ const POWERSHELL_NATIVE_PROGRAMS: &[&str] = &[
     "patch",
     "uniq",
     "xxd",
+    // CARRIERS read as the program they run (rev2 run 23, N2): `env "rm" "..\victim"` passes `rm`
+    // as plain text
+    "env",
+    "command",
+    "time",
 ];
 
 /// The dashes PowerShell reads as a parameter's `-` (Python's `_PS_DASHES`).
