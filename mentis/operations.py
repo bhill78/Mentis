@@ -941,6 +941,9 @@ _STEERING_NAMES = {
     "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "PS4", "PROMPT_COMMAND", "IFS", "HOME",
     "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TMPDIR", "TMP", "TEMP", "PAGER", "EDITOR",
     "VISUAL", "LESSOPEN", "LESSCLOSE", "PYTHONSTARTUP", "PYTHONPYCACHEPREFIX", "PERL5OPT", "PERL5LIB", "RUBYOPT",
+    # profiler maps, coverage and compile caches written where the setting says (rev2 K4)
+    "PYTHONPERFSUPPORT", "PYTHON_PERF_JIT_SUPPORT", "NODE_V8_COVERAGE", "NODE_COMPILE_CACHE",
+    "NODE_REPL_HISTORY", "DENO_INSTALL_ROOT", "BUN_INSTALL", "PYTHONUSERBASE",
     "COMSPEC", "GNUPGHOME", "SHELL", "ZDOTDIR", "INPUTRC", "MORE", "MANPAGER", "MANOPT",
     "BROWSER"}
 _STEERING_PREFIXES = ("LD_", "DYLD_", "GIT_", "XDG_", "SSH_", "NPM_CONFIG_", "LESS")
@@ -1330,25 +1333,142 @@ def _ps_piped_source(words: list[str]) -> bool:
     return not have_path or bool(second) and not have_second
 
 
-#: A JavaScript runtime's options whose value is A PLACE IT WRITES (`--redirect-warnings=../y`,
-#: `--cpu-prof-dir`, `--diagnostic-dir`, `--report-directory`, `--test-reporter-destination`,
-#: `bun build --outdir`, `deno compile -o`), by the words such names are made of.
-_NODE_PLACE_WORDS = ("dir", "file", "destination", "prefix", "pattern", "blob", "redirect",
-                     "out", "name", "config", "root", "path")
+#: A JAVASCRIPT RUNTIME'S COMMAND LINE IS READ FROM A CLOSED LIST (rev2 K1/K2): only the forms
+#: positively known run a workspace script or its tests; every other option, subcommand or
+#: script ASKS -- an option not known may take a value (`node -r ./m.js --cpu-prof-dir=../y`)
+#: or name a place written (`--heap-prof-dir`, `--redirect-warnings`, `--perf-basic-prof`'s
+#: map), a subcommand may change operands or the runtime itself (`deno fmt ../x.ts`, `bun
+#: create`, `deno upgrade`, `bun x`). The native reader holds the same lists
+#: (`js_runtime_reading`). Each option is spelt exactly; those taking a value take the next
+#: word unless written `--name=value`.
+_NODE_FLAGS = frozenset({
+    "--no-warnings", "--trace-warnings", "--trace-deprecation", "--trace-uncaught",
+    "--trace-exit", "--throw-deprecation", "--no-deprecation", "--pending-deprecation",
+    "--enable-source-maps", "--preserve-symlinks", "--preserve-symlinks-main",
+    "--experimental-strip-types", "--experimental-transform-types",
+    "--no-experimental-strip-types", "--experimental-vm-modules", "--experimental-require-module",
+    "--experimental-detect-module", "--no-experimental-detect-module", "--expose-gc",
+    "--frozen-intrinsics", "--no-addons", "--disallow-code-generation-from-strings",
+    "--zero-fill-buffers", "--watch", "--watch-preserve-output", "--test", "--test-only"})
+_NODE_VALUED = frozenset({
+    "-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions",
+    "--title", "--input-type", "--disable-warning", "--stack-size", "--max-old-space-size",
+    "--max-semi-space-size", "--unhandled-rejections", "--watch-path", "--test-name-pattern",
+    "--test-skip-pattern", "--test-reporter", "--test-concurrency", "--test-timeout"})
+#: deno's options for `run`, a script and `test`; `--allow-*`/`--deny-*`/`--unstable-*` take
+#: their value only as `=value`.
+_DENO_FLAGS = frozenset({
+    "-A", "-R", "-W", "-N", "-E", "-S", "-q", "--quiet", "--no-check", "--check", "--unstable",
+    "--no-prompt", "--no-remote", "--no-npm", "--cached-only", "--no-lock", "--no-config",
+    "--watch", "--no-clear-screen"})
+_DENO_PREFIXES = ("--allow-", "--deny-", "--unstable-")
+_DENO_TEST_FLAGS = _DENO_FLAGS | {"--fail-fast", "--parallel", "--doc"}
+_DENO_TEST_VALUED = frozenset({"--filter"})
+#: bun's options for `run` and a script, and for `test`.
+_BUN_FLAGS = frozenset({"--bun", "--silent", "--smol", "--watch", "--hot", "--no-install",
+                        "--if-present"})
+_BUN_VALUED = frozenset({"-r", "--preload"})
+_BUN_TEST_FLAGS = frozenset({"--bail", "--only", "--todo", "--watch"})
+_BUN_TEST_VALUED = frozenset({"--timeout", "-t", "--test-name-pattern", "--rerun-each"})
+#: bun's package-manager subcommands: `install`, as npm's are.
+_BUN_INSTALL = frozenset({"install", "i", "add", "a", "remove", "rm", "update", "link", "unlink"})
+#: A script file a runtime runs by its name alone (`bun x.ts`, `deno x.ts`).
+_JS_SCRIPT_EXTS = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx")
 
 
-def _node_names_a_place(prog: str, rest: list[str]) -> bool:
-    """Whether a node/deno/bun command line has an option that may name a place written: node's
-    own options (before its script), and every option of deno's and bun's subcommands (`bun
-    build x.ts --outdir ../y`) -- rev2 H3's class. `-o` is deno's and bun's output."""
-    for a in rest:
-        if prog.split(".")[0] == "node" and not a.startswith("-"):
-            break
-        name = a[2:].split("=", 1)[0].lower() if a.startswith("--") else ""
-        if any(w in name for w in _NODE_PLACE_WORDS) or a == "-o" \
-                or (prog.split(".")[0] != "node" and a.startswith("-o")):
-            return True
-    return False
+def _js_options(rest: list[str], k: int, flags, valued, prefixes=(),
+                whole: bool = False) -> tuple[int, str]:
+    """Read known options from `rest[k]` on: `(index of the first operand, "")`, or `(index,
+    the option not known)`. `--` and `-` are operands. With `whole`, every word is read (a
+    test runner's options may follow its operands) and the index is `len(rest)`."""
+    while k < len(rest):
+        a = rest[k]
+        if a == "--":
+            if whole:
+                return len(rest), ""
+            return k, ""
+        if a == "-" or not a.startswith("-"):
+            if not whole:
+                return k, ""
+            k += 1
+            continue
+        name, eq, _ = a.partition("=")
+        if name in valued:
+            if not eq:
+                k += 1                        # its value is the next word
+        elif not (a in flags or (name.startswith(prefixes) if prefixes else False)):
+            return k, a
+        k += 1
+    return k, ""
+
+
+def _js_local_script(word: str) -> bool:
+    """A script named by a local path, not a URL or a package specifier (`npm:x`, `jsr:x`,
+    `https://...`, `data:`): only a Windows drive may hold a colon."""
+    return ":" not in word or bool(re.match(r"^[A-Za-z]:[\\/]", word)) and ":" not in word[2:]
+
+
+def _js_runtime(prog: str, rest: list[str]) -> tuple[str, str]:
+    """What a node/deno/bun command line does, from the closed list above: `("run", "")` for a
+    local script, `("test", "")`, `("read", "")` for the version, `("install", "")` for bun's
+    package manager, `("build", "")` for `bun run <package script>` (as `npm run`), or
+    `("other", why)`."""
+    if rest and rest[0] in ("--version", "-v"):
+        return "read", ""
+    if any(a in ("-e", "-p", "--eval", "--print") for a in rest):
+        return "other", "inline JavaScript"
+    if prog == "node":
+        if "--test" in rest:
+            k, bad = _js_options(rest, 0, _NODE_FLAGS, _NODE_VALUED, whole=True)
+            return ("other", f"the node option `{bad}` is not read here") if bad \
+                else ("test", "")
+        k, bad = _js_options(rest, 0, _NODE_FLAGS, _NODE_VALUED)
+        if bad:
+            return "other", f"the node option `{bad}` is not read here"
+        if k < len(rest) and rest[k] == "--":
+            k += 1
+        if k >= len(rest):
+            return "other", "an interactive interpreter"
+        script = rest[k]
+        if script == "-" or script in ("inspect", "debug"):
+            return "other", f"`node {script}`"
+        return ("run", "") if _js_local_script(script) \
+            else ("other", f"`{script}` is not a local script")
+    flags, valued, prefixes = ((_DENO_FLAGS, frozenset(), _DENO_PREFIXES) if prog == "deno"
+                               else (_BUN_FLAGS, _BUN_VALUED, ()))
+    k, bad = _js_options(rest, 0, flags, valued, prefixes)
+    if bad:
+        return "other", f"the {prog} option `{bad}` is not read here"
+    if k >= len(rest) or rest[k] in ("-", "--"):
+        return "other", f"`{prog}` without a script"
+    word = rest[k]
+    if word == "test":
+        tflags, tvalued = ((_DENO_TEST_FLAGS, _DENO_TEST_VALUED) if prog == "deno"
+                           else (_BUN_TEST_FLAGS, _BUN_TEST_VALUED))
+        _, bad = _js_options(rest, k + 1, tflags, tvalued, prefixes if prog == "deno" else (),
+                             whole=True)
+        return ("other", f"the {prog} test option `{bad}` is not read here") if bad \
+            else ("test", "")
+    if prog == "bun" and word in _BUN_INSTALL:
+        return "install", ""
+    if word == "run":
+        k, bad = _js_options(rest, k + 1, flags, valued, prefixes)
+        if bad:
+            return "other", f"the {prog} option `{bad}` is not read here"
+        if k < len(rest) and rest[k] == "--":
+            k += 1
+        if k >= len(rest) or rest[k] == "-":
+            return "other", f"`{prog} run` without a script"
+        script = rest[k]
+        if prog == "bun" and not script.lower().endswith(_JS_SCRIPT_EXTS) \
+                and "/" not in script and "\\" not in script:
+            # a package.json script or a package's program, as `npm run` reads it
+            return ("build" if script.startswith("build") else "test"), ""
+        return ("run", "") if _js_local_script(script) \
+            else ("other", f"`{script}` is not a local script")
+    if word.lower().endswith(_JS_SCRIPT_EXTS) and _js_local_script(word):
+        return "run", ""
+    return "other", f"`{prog} {word}` is not read here"
 
 
 #: The values of `-X` that only change how the interpreter runs, not what it writes or where
@@ -1417,6 +1537,50 @@ def _python_invocation(rest: list[str]) -> tuple[str, str, list[str]]:
                 return "unknown", a, []
         k += 1
     return "none", "", []
+
+
+def _python_workspace_module(name: str, rest: list[str], cwd: str | None) -> bool:
+    """Whether `python -m <name>` runs THE WORKSPACE'S OWN MODULE: the directory it runs in is
+    first on the module path (not with `-I`/`-P`, which leave it off), and holds `<top>.py` or
+    the regular package `<top>/__init__.py`, spelt exactly (a namespace directory yields to an
+    installed package of the same name). Anything else is an installed package's tool (rev2
+    K3). The native reader's `python_workspace_module` is the same."""
+    if not cwd:
+        return False
+    k = 0
+    while k < len(rest):                     # the interpreter's options, as _python_invocation
+        a = rest[k]
+        if a in ("-", "--") or not a.startswith("-"):
+            break
+        if a.startswith("--"):
+            if a == "--check-hash-based-pycs":
+                k += 1                        # its value is the next word
+            k += 1
+            continue
+        cluster, module = a[1:], False
+        for j, flag in enumerate(cluster):
+            if flag in "IP":
+                return False                  # the directory is left off the module path
+            if flag in "WX":
+                if not cluster[j + 1:]:
+                    k += 1                    # its value is the next word
+                break
+            if flag in "mc":
+                module = True
+                break
+        if module:
+            break
+        k += 1
+    top = name.split(".")[0]
+    if not top or top.startswith(".") or "/" in top or "\\" in top:
+        return False
+    try:
+        if f"{top}.py" in os.listdir(cwd):
+            return os.path.isfile(os.path.join(cwd, f"{top}.py"))
+        return top in os.listdir(cwd) and "__init__.py" in os.listdir(os.path.join(cwd, top)) \
+            and os.path.isfile(os.path.join(cwd, top, "__init__.py"))
+    except OSError:
+        return False
 
 
 def _python_compile_operands(mod: str, args: list[str]) -> tuple[list[str], int]:
@@ -2115,6 +2279,11 @@ def _simple_unredirected(words: list[str], cwd: str | None,
             if not mod or mod in _PYTHON_STDLIB:
                 return part("other", why=f"`python -m {mod}` is a standard-library tool whose "
                                          "writes are not read here"), cwd
+            if not _python_workspace_module(name, rest, cwd):
+                # AN INSTALLED PACKAGE'S TOOL (`python -m wheel unpack -d ../y`) is read as
+                # nothing here: only the workspace's own module is run (rev2 K3)
+                return part("other", why=f"`python -m {name}` is not the workspace's own "
+                                         "module"), cwd
             return part("run", runs_in=cwd), cwd
         if kind == "none":
             return part("other", why="an interactive interpreter"), cwd
@@ -2124,18 +2293,12 @@ def _simple_unredirected(words: list[str], cwd: str | None,
         return part("run", runs_in=cwd, reads=[*reads, r]), cwd
 
     if prog in NODES:
-        if any(a in ("-e", "-p", "--eval", "--print") for a in rest):
-            return part("other", why="inline JavaScript"), cwd
-        if _node_names_a_place(prog, rest):
-            return part("other", why=f"`{prog}` is told where to write"), cwd
-        if "--test" in rest:
-            return part("test", runs_in=cwd), cwd
-        if rest and rest[0] in ("--version", "-v"):
-            return part("read"), cwd
-        script = next((a for a in rest if not a.startswith("-")), None)
-        if script is None:
-            return part("other", why="an interactive interpreter"), cwd
-        return part("run", runs_in=cwd), cwd
+        kind, why = _js_runtime(prog.split(".")[0], rest)
+        if kind == "other":
+            return part("other", why=why), cwd
+        if kind in ("read", "install"):
+            return part(kind), cwd
+        return part(kind, runs_in=cwd), cwd
 
     if prog in PACKAGERS:
         sub = next((a for a in rest if not a.startswith("-")), "")
