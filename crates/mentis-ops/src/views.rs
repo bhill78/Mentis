@@ -162,6 +162,7 @@ pub struct ConversationFieldsArgs {
 pub struct ConversationFields;
 
 impl ReadOp for ConversationFields {
+    const READS_ERASED: bool = true;
     type Args = ConversationFieldsArgs;
     type Row = ViewRow;
     const NAME: &'static str = "conversation-fields";
@@ -1140,7 +1141,7 @@ fn turn_view(
     if line.root != turn {
         return Err(python_says("a later version asked by its own id"));
     }
-    let stored = py_body(&entry.body)?;
+    let stored = crate::erased_shape(Some("contribution"), &entry.body, py_body(&entry.body)?);
     // `addressees_of` reads the Turn's own list, whatever it says now; `["addressed_to"]` raises
     // where it is missing.
     let Some(Py::List(addressed_to)) = stored.get("addressed_to") else {
@@ -1167,7 +1168,11 @@ fn turn_view(
         let reading = reading
             .filter(|reading| !reading.python_says)
             .ok_or_else(|| python_says("a Turn's line this can't read"))?;
-        current = py_body(&reading.body_json)?;
+        current = crate::erased_shape(
+            Some("contribution"),
+            &reading.body_json,
+            py_body(&reading.body_json)?,
+        );
         revision = reading.revision;
         deleted = reading.deleted;
     }
@@ -2039,6 +2044,10 @@ impl ReadOp for DecisionsView<'_> {
     const BUDGET: Budget = Budget {
         statements: 64 * MOST_TURN_STATEMENTS,
     };
+    // Permanent deletion keeps the post and expectation skeletons readable, with every erased
+    // value presented through the same empty shapes as Python.  This view never returns the raw
+    // erasure marker or reconstructs the removed bytes.
+    const READS_ERASED: bool = true;
     fn read(
         &self,
         scope: &mut dyn ReadScope,

@@ -15,11 +15,18 @@ use std::time::{Duration, Instant};
 
 use mentis_ops::window::Window;
 use mentis_record::{Brain, BrainOpener, RecordReader};
+use mentis_ops::stored::Stored;
 use mentis_server::source_reads::{
-    MOVED, folds_as, pinned_pdf_identity, read, search_within, sign_searches_with,
+    DESCRIPTORS, Live, MOVED, OwnerRead, collection_list, collection_row, folds_as, owner,
+    pinned_pdf_identity, read, search_within, sign_searches_with,
 };
 use mentis_server::worker_reads::{Read, read_with};
+use mentis_server::front::{brain, snapshot::Snapshots};
+use mentis_server::handlers::{self, Ask, Context, Reply};
+use mentis_server::mars::runs::Runs;
 use serde_json::Value;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 fn side(arg: &str, brain: &Path) -> String {
     let script = support::repo_root()
@@ -250,6 +257,8 @@ fn sources_is_python_s_bytes_or_forwarded() {
     let reader = Brain::open(&good.brain).unwrap();
     let (answered, _, _) = compare(good, &reader, "clean seed");
     assert!(answered > 20, "too little answered: {answered}");
+    // The owner's routes over the same Brain, after the agent door's cases, under the same key.
+    owner_routes_are_python_s_bytes(good, &reader);
 
     // A record Python's own reads raise on: the door forwards every one, and answers nothing
     // Python raised.
@@ -264,6 +273,322 @@ fn sources_is_python_s_bytes_or_forwarded() {
         bad_raised > 0,
         "the bad seed must hold cases Python raises on"
     );
+}
+
+/// Whether `find`'s record work alone forwards this `/api/references` query.
+fn record_forwards(context: &Context, query: &str) -> bool {
+    let parsed: Vec<(String, String)> = url_pairs(query);
+    let first = |key: &str| parsed.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
+    let ask = mentis_ops::find::FindAsk {
+        q: first("q").unwrap_or_default(),
+        limit: first("limit").map_or(12, |l| l.parse().unwrap()),
+        here: None,
+    };
+    mentis_ops::find::record_rows_in(
+        &*context.record,
+        mentis_record::ReadClass::Foreground,
+        &ask,
+        Some(&context.window),
+    )
+    .is_err()
+}
+
+/// `parse_qs` of the simple queries these cases send.
+fn url_pairs(query: &str) -> Vec<(String, String)> {
+    query
+        .split('&')
+        .filter_map(|field| field.split_once('='))
+        .filter(|(_, v)| !v.is_empty())
+        .map(|(k, v)| {
+            let v = v.replace('+', " ");
+            let mut bytes = Vec::new();
+            let raw = v.as_bytes();
+            let mut at = 0;
+            while at < raw.len() {
+                if raw[at] == b'%' && at + 2 < raw.len() {
+                    bytes.push(u8::from_str_radix(&v[at + 1..at + 3], 16).unwrap());
+                    at += 3;
+                } else {
+                    bytes.push(raw[at]);
+                    at += 1;
+                }
+            }
+            (k.to_owned(), String::from_utf8(bytes).unwrap())
+        })
+        .collect()
+}
+
+/// A handler's view of `brain`, as the front builds one.
+fn handler_context(brain: &Path) -> Context {
+    let record: Arc<dyn RecordReader> = Arc::new(Brain::open(brain).unwrap());
+    let brain_key = brain::key(brain, record.as_ref());
+    Context {
+        dist: brain.to_path_buf(),
+        brain: brain.to_path_buf(),
+        record,
+        brain_key,
+        snapshots: Arc::new(Snapshots::held_without_record_for_server_test(Arc::new(
+            Runs::new(),
+        ))),
+        window: Arc::new(Window::new(brain, &Path::new(env!("CARGO_TARGET_TMPDIR")).join("source-reads-dist"))),
+        runs: Arc::new(mentis_ops::working_views::Registry::new(1)),
+        needs_you: Arc::new(mentis_ops::working_views::Registry::new(1)),
+        current_work: mentis_ops::current_work::CurrentWork::new(),
+    }
+}
+
+/// The owner's `GET /api/sources/...` reads (`web/sources.py`'s `routes`): every case Python
+/// answers is answered with its exact bytes, and none it raised on is.
+fn owner_routes_are_python_s_bytes(world: &World, reader: &dyn RecordReader) {
+    let said = side("owner-wire", &world.brain);
+    let said: Value = serde_json::from_str(&said).unwrap();
+    let mut answered = 0u32;
+    let mut forwarded: Vec<String> = Vec::new();
+    let mut failures: Vec<String> = Vec::new();
+    let mut compared: Vec<String> = Vec::new();
+    let mut references = 0u32;
+    let mut overview = 0u32;
+    let context = handler_context(&world.brain);
+    for case in said["cases"].as_array().unwrap() {
+        let route = case["route"].as_str().unwrap();
+        let path = case["path"].as_str().unwrap();
+        if route == "references" {
+            let query = case["query"].as_str().unwrap();
+            let asked = format!("references {query}");
+            let route = handlers::find("references").unwrap();
+            let ask = Ask {
+                gone: Arc::new(AtomicBool::new(false)),
+                method: "GET".to_owned(),
+                path: path.to_owned(),
+                query: query.to_owned(),
+                headers: Vec::new(),
+            };
+            match ((route.answer)(&context, &ask), case.get("body").and_then(Value::as_str)) {
+                (Reply::Answer { status: 200, body: got, .. }, Some(body)) => {
+                    let got = String::from_utf8(got).unwrap();
+                    if got == body {
+                        answered += 1;
+                        references += 1;
+                        compared.push(got);
+                    } else {
+                        failures.push(format!("{asked}:\n  python {body}\n  rust   {got}"));
+                    }
+                }
+                (Reply::NotOwned, None) => {}
+                // `find`'s record side forwards this question with or without a Source: not the
+                // acquired material's to answer.
+                (Reply::NotOwned, Some(_)) if record_forwards(&context, query) => {}
+                (Reply::NotOwned, Some(_)) => forwarded.push(asked),
+                (other, _) => failures.push(format!("{asked}: {other:?} / {case}")),
+            }
+            continue;
+        }
+        if route == "list" || route == "row" {
+            let asked = format!("{route} {path}");
+            let corpus = reader.corpus_id().to_owned();
+            // No run was started in either process.
+            let run = |_: &str| Some(None);
+            let live = Live {
+                brain: &world.brain,
+                corpus: &corpus,
+                run: &run,
+            };
+            let got = if route == "list" {
+                // The picker is the serving process's to judge (`picker.available(st, peer)`):
+                // handed Python's, so what is compared is everything the record and this machine say.
+                let said: Value =
+                    serde_json::from_str(case["body"].as_str().expect("Python lists")).unwrap();
+                collection_list(reader, &world.window, &live, Stored::of(&said["picker"]))
+            } else {
+                collection_row(
+                    reader,
+                    &world.window,
+                    &live,
+                    path.strip_prefix("/api/sources/").unwrap(),
+                )
+            };
+            match (got, case.get("body").and_then(Value::as_str)) {
+                (Read::Body(got), Some(body)) => {
+                    let got = String::from_utf8(got).unwrap();
+                    if got == body {
+                        answered += 1;
+                        overview += 1;
+                        compared.push(got);
+                    } else {
+                        failures.push(format!("{asked}:\n  python {body}\n  rust   {got}"));
+                    }
+                }
+                (Read::NotOwned, None) => {}
+                (Read::NotOwned, Some(_)) => forwarded.push(asked),
+                (other, _) => failures.push(format!("{asked}: {other:?} / {case}")),
+            }
+            continue;
+        }
+        let query = case["query"].as_object().unwrap();
+        let collection = path
+            .strip_prefix("/api/sources/")
+            .and_then(|rest| rest.split_once('/'))
+            .map(|(collection, _)| collection);
+        let read = match route {
+            "objects" => OwnerRead::Objects(collection.unwrap()),
+            "history" => OwnerRead::History(collection.unwrap()),
+            "links" => OwnerRead::Links(collection.unwrap()),
+            "collection-page" => OwnerRead::CollectionPage(collection.unwrap()),
+            "page" => OwnerRead::Page,
+            "search" => OwnerRead::Search,
+            "provenance" => OwnerRead::Provenance,
+            "compare" => OwnerRead::Compare,
+            "rendered" => OwnerRead::Rendered,
+            "record" => OwnerRead::Record,
+            "folders" => OwnerRead::Folders,
+            "cite" => OwnerRead::Cite,
+            other => panic!("no route {other}"),
+        };
+        let one = |key: &str| query.get(key).and_then(Value::as_str).map(str::to_owned);
+        let asked = format!("{route} {path} {query:?}");
+        match owner(read, &one, reader, &world.window) {
+            Read::Body(got) => {
+                let got = String::from_utf8(got).expect("an answer is UTF-8");
+                match case.get("body").and_then(Value::as_str) {
+                    Some(body) if body == got => {
+                        answered += 1;
+                        compared.push(got);
+                    }
+                    Some(body) => {
+                        failures.push(format!("{asked}:\n  python {body}\n  rust   {got}"))
+                    }
+                    None => failures.push(format!(
+                        "{asked}: Python raised {}, this answered {got}",
+                        case["raises"]
+                    )),
+                }
+            }
+            Read::NotOwned if case.get("raises").is_some() => {}
+            Read::NotOwned => forwarded.push(asked),
+            other => failures.push(format!("{asked}: {other:?}")),
+        }
+    }
+    println!(
+        "owner routes: {answered} answered with Python's bytes, {} forwarded: {forwarded:#?}",
+        forwarded.len()
+    );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(forwarded.is_empty(), "forwarded what Python answers: {forwarded:#?}");
+    assert!(answered > 100, "too little answered: {answered}");
+    assert!(references >= 18, "too few references answered: {references}");
+    assert!(overview >= 25, "too few overview rows answered: {overview}");
+    let all = compared.join("\n");
+    for needle in [
+        "\"kind\": \"Refused\", \"refused\": true",
+        "`limit` must be a whole number, not 'x'",
+        "`offset` must be a whole number, not '1.5'",
+        "\"prefix\": \"notes\", \"folders\": [",
+        "\"prefix\": \"\", \"folders\": [{",
+        "\"count\": ",
+        "search needs a phrase",
+        "None is not an Admission in this corpus",
+        "\"what\": \"an acquired observation\"",
+        "give an Admission ref, or a collection and a path",
+        "\"known\": false",
+        "\"observations\": [{",
+        "\"next_offset\": 2",
+        "\"matched\": \"name\"",
+        "\"matched\": \"content\"",
+        "\"connector_label\": \"Folder on this machine\"",
+        "\"matches_in_file\": ",
+        "\"not_searched\": {\"non_text\": ",
+        "\"not_searched\": null",
+        "nothing to search for",
+        // The overview (`_rows_of`, `_row`).
+        "\"collections\": [{",
+        "\"descriptors\": [{\"id\": \"filesystem\"",
+        "\"picker\": {\"available\": false",
+        "\"state\": \"acquired \\u00b7 not refreshing\"",
+        "\"state\": \"declared \\u00b7 nothing acquired yet\"",
+        "\"state\": \"not bound on this machine\"",
+        "\"binding\": \"bnd-000000000001\", \"state\": \"bound\", \"bound_at\": 1700000001.25}",
+        "\"remote\": \"https://example.org/repo.git\"}",
+        "\"bound_at\": 1700000003}",
+        "\"binding\": \"net-public-web\"",
+        "a web page collection is read from its declared addresses",
+        "a feed collection is read from its declared addresses",
+        "the Slack connector is not available yet",
+        "'no-such-connector' is not a connector Mentis knows",
+        "\"revisions\": [{",
+        "\"scope\": {\"include\": [\"*.md\", \"bin/*\"]",
+        "\"revision\": null, \"revised_by\": null",
+        "\"kinds\": {",
+        "\"held_bytes\": ",
+        "\"last_sweep\": {\"act\": \"opr-",
+        "\"last_sweep\": null",
+        "\"run\": null",
+        "\"sources_with_extractor\": 3",
+        "\"by_state\": {",
+        "\"sources_with_extractor\": 0, \"by_state\": {}",
+        "names 2 collections; give its id (col-...)",
+        // `/compare`.
+        "these are observations of two different objects; compare compares one object's versions",
+        "\"same_bytes\": false",
+        "\"same_bytes\": true, \"differences\": {}",
+        "\"differences\": {\"digest\": {\"a\": ",
+        "\"pages\": {\"a\": {",
+        "\"pages\": {\"a\": null, \"b\": null}",
+        // `/rendered`.
+        "is not text; there is nothing to render",
+        "\"embeds\": [{\"syntax\": \"inline\", \"authored\": \"img/pin.png\"",
+        "\"target\": \"acquired\", \"target_ref\": \"adm-",
+        "\"state\": \"held\", \"view\": \"image\"}",
+        "\"view\": \"pdf\"}",
+        "\"view\": \"other\"}",
+        "\"target\": \"not acquired \\u00b7 not observed\"",
+        "embeds are resolved from the record, never fetched",
+        // `/record`.
+        "structured record view is for SQLite observations",
+        "record exceeds the field-view page; use the exact byte reader",
+        "lossless typed fields; omitted NULLs are described by the captured schema",
+        // `/folders`.
+        "\"path\": null, \"parent\": null, \"folders\": [{",
+        "{\"name\": \"Home\", \"path\": ",
+        "{\"name\": \"Alpha\", \"path\": ",
+        "\"refused\": \"a link or junction; not followed\"}",
+        "\"refused\": \"holds this Brain's record\"}",
+        "\"refused\": \"this folder holds or lies inside this Brain's record\"}",
+        "that is a link, junction or not a folder",
+        "cannot open that folder (FileNotFoundError)",
+        "choose a folder by its absolute path",
+        // `/cite`.
+        "\"form\": \"extracted\"",
+        "\"form\": \"direct\"",
+        "\"status\": \"verified\", \"text\": ",
+        "\"status\": \"verified\", \"source_digest\": ",
+        "\"display\": \"page 1\"",
+        "\"status\": \"mismatch\", \"why\": \"the map locates [0:3] at pdf-page/1:",
+        "a defect, never re-pointed",
+        "is past the representation's ",
+        "bytes)\"}",
+        "\"status\": \"not reproducible here\", \"why\": ",
+        "is not stored for this source and is not registered here\", \"shows\": {",
+        "\"quote\": \"as quoted, caf\\u00e9\"}}",
+        "records no held bytes",
+        " was purged\"",
+        "the source bytes are missing",
+        "the source bytes are corrupt",
+        "\"status\": \"malformed\", \"why\": \"a citation starts with the source's adm- reference\"",
+        "a citation has no surrounding whitespace",
+        "is empty or reversed",
+        "after the adm- reference comes @",
+        "after ~ comes the extractor id",
+        "after the extractor id comes /",
+        "an extracted citation gives [start:end] in code points",
+        "the source location; it is missing",
+        "a colon, and a token with no whitespace or braces",
+        "a direct citation gives [start:end] in bytes",
+        "a direct citation ends at its ]",
+        "\"schema_key\": \"people/@schema\"",
+        "\"payload\": {\"a\": 2, \"b\": ",
+    ] {
+        assert!(all.contains(needle), "no compared owner answer holds {needle}");
+    }
 }
 
 /// What one collection's reads cost does not follow the record: Turns and another collection's
@@ -384,6 +709,15 @@ fn without_the_optional_host_an_extraction_is_unavailable_not_a_failure() {
     assert_eq!(found["coverage"]["complete"], true);
     assert_eq!(found["coverage"]["exhaustive"], false);
     assert!(!brain.join("derived").join("extractions").exists());
+}
+
+/// The overview's `descriptors` are the registry's own: Python's `json.dumps` of
+/// `registry.descriptors()`, byte for byte, as this build carries them.
+#[test]
+fn the_descriptors_are_python_s_registry() {
+    let brain = &world(false).brain;
+    let said = side("descriptors", brain);
+    assert_eq!(DESCRIPTORS.trim_end(), said.trim_end());
 }
 
 /// The door claims only what it answers.

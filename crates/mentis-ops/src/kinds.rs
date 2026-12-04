@@ -15,6 +15,8 @@ use crate::acts::text;
 use crate::stored::{Counts, Stored, python_says};
 use crate::vocabulary::{self, Ground, Group, Vocabulary};
 use crate::{Budget, OpError, ReadAnswer, ReadOp, ReadRequest, python};
+use crate::pyjson::{Py, dict};
+use crate::window::collections::PyRow;
 
 /// `Store.count_of_links`.
 const LINK_COUNTS: &str = "SELECT link_relation, COUNT(*) FROM entry \
@@ -29,6 +31,52 @@ const NODES: &str = "SELECT id, def_name FROM entry \
 /// Kinds.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Kinds;
+
+/// `/api/kinds`: the record's current Kind definitions, without the worker `kinds` read's counts
+/// or explanatory projection.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Definitions;
+
+impl ReadOp for Definitions {
+    type Args = ();
+    type Row = PyRow;
+
+    const NAME: &'static str = "kind-definitions";
+    const BUDGET: Budget = Budget { statements: 2 };
+
+    fn read(
+        &self,
+        scope: &mut dyn ReadScope,
+        _request: &ReadRequest<()>,
+    ) -> Result<ReadAnswer<PyRow>, OpError> {
+        let as_of = scope.position();
+        let definitions = Vocabulary::read(scope)?.kinds()?;
+        let held = crate::governance::authoring::held;
+        let mut kinds = Vec::with_capacity(definitions.len());
+        for definition in definitions.values() {
+            kinds.push(dict([
+                ("kind", Py::str(&definition.kind)),
+                ("fields", held(&definition.fields)?),
+                ("meaning", held(&definition.meaning)?),
+                ("truth_apt", held(&definition.truth_apt)?),
+                ("capturable", held(&definition.capturable)?),
+                ("standing_apt", held(&definition.standing_apt)?),
+                ("knowing", held(&definition.knowing)?),
+                ("expects_falsifier", held(&definition.expects_falsifier)?),
+                ("requires_basis", held(&definition.requires_basis)?),
+                ("authoring", held(&definition.authoring)?),
+                ("form", held(&definition.form)?),
+                ("version", Py::int(definition.version)),
+            ]));
+        }
+        Ok(ReadAnswer {
+            rows: vec![PyRow(dict([("kinds", Py::List(kinds))]))],
+            as_of,
+            more: None,
+            not_searched: Vec::new(),
+        })
+    }
+}
 
 /// The time to report, seconds as `time.time()` gives them. The door's clock, not the op's.
 #[derive(Clone, Copy, Debug, Default)]

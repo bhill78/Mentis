@@ -11,6 +11,7 @@
 
 use std::path::Path;
 
+use mentis_ops::acts::Act;
 use mentis_ops::current_work::tail::{CAP, cursor_text, since};
 use mentis_ops::current_work::trunks::Trunks;
 use mentis_ops::current_work::{CurrentWork, Model, NotCurrent, WAIT};
@@ -297,30 +298,50 @@ fn listed(model: &Model, conversation: &str, observes: bool) -> Result<Vec<Py>, 
         .collect())
 }
 
+/// The requests recorded after the model's cursor that it does not hold yet and that are work of
+/// their own, in this Conversation or (`None`) any, in write order. `None` where more was written
+/// than a tail reads.
+pub(crate) fn new_requests(
+    scope: &mut dyn ReadScope,
+    model_cursor: Position,
+    mut trunks: Trunks,
+    held: &[String],
+    conversation: Option<&str>,
+) -> Result<Option<Vec<Act>>, OpError> {
+    let Some(tail) = since(scope, model_cursor, CAP)? else {
+        return Ok(None);
+    };
+    let fetched = Trunks::fetch(scope, &tail)?;
+    trunks.after(&tail, fetched);
+    Ok(Some(
+        tail.acts
+            .into_iter()
+            .map(|(_, act)| act)
+            .filter(|act| {
+                act.is("expectation-recorded")
+                    && conversation.is_none_or(|cid| act.conversation.as_deref() == Some(cid))
+                    && !held.contains(&act.id)
+                    && trunks.contains(&act.id)
+            })
+            .collect(),
+    ))
+}
+
 /// The requests recorded after the model's cursor that it does not hold yet, in this
 /// Conversation and work of their own (`CurrentWork.standing`'s `recorded_since`), each by its
 /// post's first line. `None` where more was written than a tail reads.
 fn recorded_since(
     scope: &mut dyn ReadScope,
     model_cursor: Position,
-    mut trunks: Trunks,
+    trunks: Trunks,
     held: &[String],
     conversation: &str,
 ) -> Result<Option<Vec<Py>>, OpError> {
-    let Some(tail) = since(scope, model_cursor, CAP)? else {
+    let Some(new) = new_requests(scope, model_cursor, trunks, held, Some(conversation))? else {
         return Ok(None);
     };
-    let fetched = Trunks::fetch(scope, &tail)?;
-    trunks.after(&tail, fetched);
     let mut rows = Vec::new();
-    for (_, act) in &tail.acts {
-        if !act.is("expectation-recorded")
-            || act.conversation.as_deref() != Some(conversation)
-            || held.contains(&act.id)
-            || !trunks.contains(&act.id)
-        {
-            continue;
-        }
+    for act in &new {
         let mut title = String::new();
         if let Some(turn) = act.turn.as_deref().filter(|turn| !turn.is_empty()) {
             let mut body = None;

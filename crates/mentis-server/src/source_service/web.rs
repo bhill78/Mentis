@@ -1049,3 +1049,22 @@ pub fn commit_web_revision(
         }
     }))
 }
+
+/// A declaration's `checked_options(options)` (`lifecycle.declare`'s `extra`): the connector's own
+/// check of the options as given, after the patterns it declares.
+pub fn declared_options(
+    connector: &str,
+    include: &[String],
+    exclude: &[String],
+    options: Option<&Json>,
+) -> Result<Map<String, Json>, Web> {
+    checked_scope(
+        connector,
+        Some(include),
+        Some(exclude),
+        (&["*"], &[]),
+        options.unwrap_or(&Json::Null),
+        None,
+    )
+    .map(|scope| scope.options)
+}

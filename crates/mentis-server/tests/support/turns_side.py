@@ -1307,11 +1307,73 @@ def rules(root, claims_file):
     corpus.close()
 
 
+def seed_context(root, missing_rel=None):
+    """A Brain for testing `outcome_refs` on any Kind, including inert references and
+    optional missing ladder relation vocabulary (`in-context` or `outcome-of`)."""
+    from mentis.api import create_corpus
+    from mentis.conversation import anchors, versions
+    from mentis.spine import seed as _seed
+
+    saved = None
+    if missing_rel:
+        saved = _seed.RELATIONS
+        _seed.RELATIONS = [r for r in _seed.RELATIONS if r["relation"] != missing_rel]
+    try:
+        corpus = create_corpus(root)
+    finally:
+        if saved is not None:
+            _seed.RELATIONS = saved
+    surface = worker.Surface(root, corpus=corpus)
+    cv = surface.cv
+    owner = cv.create_participant("@brian", about="the owner")
+    coach = cv.create_participant("@Coach")
+    session = cv.create_participant("@cli-claude")
+    c1 = cv.open_conversation("Estuary", attributed_to=owner)
+    for p in (owner, coach, session):
+        cv.join(p, c1, attributed_to=owner)
+    turn = cv.say(c1, owner, [text("count waders at low water")])
+    exp = cv.expect(turn, of=coach, kind="result", by=owner)
+    cv.grant_authority(exp, ["propose_material", "record_material"], by=owner,
+                       source="explicit", because="record findings")
+    cv.record_act(actor=coach, act="execution-started", conversation=c1, turn=turn,
+                  execution="E-ctx", runtime="claude", caused_by=exp)
+    cv.record_act(actor=session, act="manual-session-started", execution="S-ctx")
+
+    lesson = corpus.write(kind="lesson", body={"text": "tides vary"}, attributed_to=owner)
+    # A deleted Turn and a deleted two-version note + an anchor into the deleted Turn.
+    del_turn = cv.say(c1, owner, [text("retracted sighting")])
+    dead_anchor = anchors.create_anchor(
+        cv, {"type": "version", "version": del_turn}, by=owner)["anchor"]
+    live_anchor = anchors.create_anchor(
+        cv, {"type": "version", "version": turn}, by=owner)["anchor"]
+    del_turn_res = versions.delete(cv, del_turn, by=owner, because="withdrawn")
+
+    v1 = corpus.write(kind="note", body={"text": "first draft"}, attributed_to=owner)
+    v2 = corpus.write(kind="note", body={"text": "second draft"}, attributed_to=owner)
+    corpus.write(body={"reason": "edit"}, attributed_to=owner,
+                 link={"from": v2, "to": v1, "relation": "supersedes"})
+    del_note_res = versions.delete(cv, v2, by=owner, because="obsolete")
+
+    corpus.close()
+    print(json.dumps({
+        "owner": owner, "coach": coach, "session": session,
+        "c1": c1, "turn": turn, "exp": exp, "lesson": lesson,
+        "deleted_turn": del_turn,
+        "deleted_note": v2,
+        "earlier_version": v1,
+        "deletion_record": del_note_res["deletion"],
+        "deletion_link": del_turn_res["link"],
+        "dead_anchor": dead_anchor,
+        "live_anchor": live_anchor,
+    }))
+
+
 if __name__ == "__main__":
     {"seed": lambda: seed(sys.argv[2], disputed=sys.argv[3:] == ["disputed"],
                           closing=sys.argv[3:] == ["closing"],
                           fresh=sys.argv[3:] == ["fresh"]),
      "seed-managed": lambda: seed_managed(sys.argv[2], sys.argv[3:] in (["unedited"], ["raising"]),
                                           sys.argv[3:] == ["raising"]),
+     "seed-context": lambda: seed_context(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else None),
      "run": lambda: run(sys.argv[2], sys.argv[3]),
      "rules": lambda: rules(sys.argv[2], sys.argv[3])}[sys.argv[1]]()

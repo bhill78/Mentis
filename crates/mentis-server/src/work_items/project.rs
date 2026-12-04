@@ -552,6 +552,16 @@ impl Ctx {
         depth: usize,
         now: f64,
     ) -> R<Item> {
+        // Python calls `.get` on a truthy detail value and `_name` on a proposal's addressee: a
+        // malformed legacy value raises there, and is not read here as an empty one.
+        if !matches!(act.detail, Py::Dict(_)) && act.detail.truthy() {
+            return fwd("a request detail that isn't an object");
+        }
+        if act.detail.get("proposed_work").is_some_and(Py::truthy)
+            && act.detail.get("addressed_to").is_some_and(|v| v.truthy() && v.as_str().is_none())
+        {
+            return fwd("a proposed-work addressee that isn't text");
+        }
         let mut at = std::time::Instant::now();
         let ts = trunk_status(rec, &act.id, viewer, observed, now)?;
         at = section(0, at);
@@ -618,8 +628,9 @@ impl Ctx {
 
         at = section(3, at);
         // -- the work tree ----------------------------------------------------------
-        let mut everything = vec![act.clone()];
-        everything.extend(descendants(rec, &act.id)?);
+        // Python's `_work_tree` walks descendants only. A decision request is not a decision
+        // under itself.
+        let everything = descendants(rec, &act.id)?;
         let mut delegated: HashSet<String> = HashSet::new();
         for a in everything.iter().filter(|a| a.is("work-delegated")) {
             if let Some(Py::Str(child)) = a.about_first()? {

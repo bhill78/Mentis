@@ -71,6 +71,12 @@ pub const LEDGER: &[(&str, &str)] = &[
         "0009-find-grams-split",
         "597ff086f4417c1297839d3c1a5ed8f9a48052cd2f87804cc8f9fd4edabea253",
     ),
+    // An index on `delivery(conversation)`, additive, min_reader 2: a Conversation's deliveries (what
+    // its permanent deletion erases) are a SEARCH, not a whole-table scan. No row or rule changes.
+    (
+        "0010-delivery-conversation-index",
+        "9a17f45d756c75162e280531752a7b83f664fbe33815078f4f101717e273903f",
+    ),
 ];
 
 /// The schema version this build reads to: the last of [`LEDGER`]. A Brain at a later version is
@@ -101,6 +107,11 @@ fn open_connection(db: &Path) -> rusqlite::Result<Connection> {
     let conn = crate::trace::switched_on(conn)?;
     conn.execute_batch(OPEN_PRAGMAS)?;
     Ok(conn)
+}
+
+/// A look at a Brain that may be in any state, for `mentis brain status|verify|inspect`.
+pub(crate) fn looking(db: &Path) -> rusqlite::Result<Connection> {
+    open_connection(db)
 }
 
 /// An existing Brain opened outside a serving process, while its cross-language OPEN lock is held
@@ -335,6 +346,8 @@ struct Gate {
     refused: Option<String>,
     /// When the signature was last taken: at most once per [`LEDGER_WATCH`] while ungated.
     looked: Option<Instant>,
+    /// The ledger epoch seen then: a later one is looked at without waiting.
+    epoch: u64,
 }
 
 /// Python's `store.WATCH_S`: a stat of the ledger costs up to a millisecond on Windows, so an
@@ -371,9 +384,14 @@ impl Reader {
     /// deletion this Brain does not hold.
     fn ledger_gate(&self) -> Result<(), RecordError> {
         let mut gate = self.gate.lock().unwrap_or_else(PoisonError::into_inner);
-        if gate.refused.is_none() && gate.looked.is_some_and(|at| at.elapsed() < LEDGER_WATCH) {
+        let epoch = crate::deletions::epoch();
+        if gate.refused.is_none()
+            && gate.epoch == epoch
+            && gate.looked.is_some_and(|at| at.elapsed() < LEDGER_WATCH)
+        {
             return Ok(());
         }
+        gate.epoch = epoch;
         gate.looked = Some(Instant::now());
         let now = crate::deletions::signature(&self.root);
         // Gated, it checks again at every scope, as Python's `Store._watch` does.
@@ -406,56 +424,69 @@ impl BrainOpener for Brain {
     type Reader = Reader;
 
     fn open(root: &Path) -> Result<Reader, OpenRefused> {
-        let shown = || root.display().to_string();
-        let db = root.join(CORPUS_DB);
-        if !db.is_file() {
-            return Err(OpenRefused::Missing { root: shown() });
-        }
-        if root.join(RESTORING).exists() {
-            return Err(OpenRefused::Restoring { root: shown() });
-        }
-        let lock = OpenLock::shared(root).map_err(|why| match why {
-            NotTaken::Exclusive => OpenRefused::Exclusive { root: shown() },
-            NotTaken::Failed(error) => OpenRefused::Unreadable {
-                detail: format!("{OPEN_LOCK}: {error}"),
-            },
-        })?;
-        let shared = Arc::new(Shared {
-            db,
-            epoch: Instant::now(),
-            pools: Default::default(),
-            opened: AtomicUsize::new(0),
-            _lock: lock,
-        });
-        let first = shared.connect().map_err(unreadable)?;
-        check_ledger(&first.conn)?;
-        let corpus_id: String = first
-            .conn
-            .query_row("SELECT corpus_id FROM corpus", [], |row| row.get(0))
-            .map_err(|error| OpenRefused::UnsupportedSchema {
-                detail: format!("it has no corpus identity: {error}"),
-            })?;
-        // A Brain restored from before a permanent deletion its ledger lists is not served.
-        let seen = crate::deletions::signature(root);
-        if let Some(detail) = crate::deletions::problems(&first.conn, root, &corpus_id) {
-            return Err(OpenRefused::DeletionsNotHeld { detail });
-        }
-        shared.pool(ReadClass::Foreground).idle.push(first);
-        let reaper = Reaper::start();
-        #[cfg(feature = "row-h-probe")]
-        crate::probe::start(Arc::downgrade(&shared), Arc::clone(&reaper));
-        Ok(Reader {
-            shared,
-            reaper,
-            corpus_id,
-            root: root.to_path_buf(),
-            gate: Mutex::new(Gate {
-                seen: Some(seen),
-                refused: None,
-                looked: None,
-            }),
-        })
+        reader(root, true)
     }
+}
+
+/// A reader of a Brain whatever its schema ledger says, for `mentis brain verify`: it walks the
+/// chains of a Brain that needs attention, as Python's read-only `Store` does. Nothing serves one.
+pub(crate) fn unchecked(root: &Path) -> Result<Reader, OpenRefused> {
+    reader(root, false)
+}
+
+fn reader(root: &Path, ledger_checked: bool) -> Result<Reader, OpenRefused> {
+    let shown = || root.display().to_string();
+    let db = root.join(CORPUS_DB);
+    if !db.is_file() {
+        return Err(OpenRefused::Missing { root: shown() });
+    }
+    if root.join(RESTORING).exists() {
+        return Err(OpenRefused::Restoring { root: shown() });
+    }
+    let lock = OpenLock::shared(root).map_err(|why| match why {
+        NotTaken::Exclusive => OpenRefused::Exclusive { root: shown() },
+        NotTaken::Failed(error) => OpenRefused::Unreadable {
+            detail: format!("{OPEN_LOCK}: {error}"),
+        },
+    })?;
+    let shared = Arc::new(Shared {
+        db,
+        epoch: Instant::now(),
+        pools: Default::default(),
+        opened: AtomicUsize::new(0),
+        _lock: lock,
+    });
+    let first = shared.connect().map_err(unreadable)?;
+    if ledger_checked {
+        check_ledger(&first.conn)?;
+    }
+    let corpus_id: String = first
+        .conn
+        .query_row("SELECT corpus_id FROM corpus", [], |row| row.get(0))
+        .map_err(|error| OpenRefused::UnsupportedSchema {
+            detail: format!("it has no corpus identity: {error}"),
+        })?;
+    // A Brain restored from before a permanent deletion its ledger lists is not served.
+    let seen = crate::deletions::signature(root);
+    if let Some(detail) = crate::deletions::problems(&first.conn, root, &corpus_id) {
+        return Err(OpenRefused::DeletionsNotHeld { detail });
+    }
+    shared.pool(ReadClass::Foreground).idle.push(first);
+    let reaper = Reaper::start();
+    #[cfg(feature = "row-h-probe")]
+    crate::probe::start(Arc::downgrade(&shared), Arc::clone(&reaper));
+    Ok(Reader {
+        shared,
+        reaper,
+        corpus_id,
+        root: root.to_path_buf(),
+        gate: Mutex::new(Gate {
+            seen: Some(seen),
+            refused: None,
+            looked: None,
+            epoch: crate::deletions::epoch(),
+        }),
+    })
 }
 
 fn unreadable(error: rusqlite::Error) -> OpenRefused {

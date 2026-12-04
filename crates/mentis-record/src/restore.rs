@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
 
-use crate::backup::{AUX, MANIFEST, copy_item, is_digest, stored_path};
+use crate::backup::{MANIFEST, PORTABLE_AUX, copy_item, is_digest, stored_path};
 use crate::lock::{NotTaken, OpenLock};
 use crate::open::Maintenance;
 use crate::{CORPUS_DB, RESTORING, Value, canonical, row_hash, verify_backup};
@@ -373,7 +373,7 @@ fn drive(
         for name in SIDECARS
             .into_iter()
             .chain(std::iter::once(CORPUS_DB))
-            .chain(AUX)
+            .chain(PORTABLE_AUX)
         {
             if already.iter().any(|moved| moved == name) {
                 continue;
@@ -439,7 +439,10 @@ fn drive(
         }
     }
 
-    for name in AUX.into_iter().chain(std::iter::once(CORPUS_DB)) {
+    for name in PORTABLE_AUX
+        .into_iter()
+        .chain(std::iter::once(CORPUS_DB))
+    {
         let source = backup.join(name);
         if !source.exists() {
             continue;
@@ -574,7 +577,7 @@ fn reverse_drive(root: &Path, quarantine: &Path, intent: &mut Json) -> Result<()
     fs::create_dir_all(&aborted).map_err(failed)?;
     for name in SIDECARS
         .into_iter()
-        .chain(AUX)
+        .chain(PORTABLE_AUX)
         .chain(std::iter::once(CORPUS_DB))
     {
         let path = root.join(name);
@@ -699,7 +702,7 @@ fn text(meta: &Json, key: &str) -> Result<String, RestoreRefused> {
 
 fn target_fingerprint(root: &Path) -> Result<Json, RestoreRefused> {
     let mut files = BTreeMap::new();
-    for name in std::iter::once(CORPUS_DB).chain(AUX) {
+    for name in std::iter::once(CORPUS_DB).chain(PORTABLE_AUX) {
         let path = root.join(name);
         if path.is_file() {
             files.insert(name.to_owned(), sha256_file(&path)?);

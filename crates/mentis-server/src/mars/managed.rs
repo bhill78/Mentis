@@ -939,7 +939,7 @@ fn compact_json(value: &Py) -> Option<String> {
     })
 }
 
-fn definition_json(value: &Py) -> Option<String> {
+pub(crate) fn definition_json(value: &Py) -> Option<String> {
     Some(match value {
         Py::None => "null".into(),
         Py::Bool(true) => "true".into(),

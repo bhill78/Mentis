@@ -147,6 +147,8 @@ pub struct Rule {
     pub method: Option<String>,
     pub pattern: Pattern,
     pub owner: Owner,
+    /// Whether a case this native handler does not answer may be sent to Python.
+    pub python_handler: bool,
 }
 
 /// The answer to "who has this request".
@@ -247,6 +249,7 @@ impl RouteTable {
                 method: (rule.method != "*").then_some(rule.method),
                 pattern,
                 owner: rule.owner,
+                python_handler: rule.python_handler,
             });
         }
         // stable: file order settles nothing that matters, because exact duplicates are refused
@@ -275,6 +278,23 @@ impl RouteTable {
             }
         }
         Decision::Python { rule: None }
+    }
+
+    /// Whether the matching rule says a native handler may hand an unanswered case to Python.
+    /// An unmatched request is Python's, as before.
+    pub fn python_handler(&self, method: &str, path: &str) -> bool {
+        self.rules.iter().find(|rule| {
+            rule.method.as_deref().is_none_or(|wanted| wanted == method)
+                && rule.pattern.matches(path)
+        }).is_none_or(|rule| rule.python_handler)
+    }
+
+    /// Whether this installation routes any compatibility surface to a Python capability host.
+    /// The shipped no-Python table declares those catch-alls unavailable instead.
+    pub fn python_upstream(&self) -> bool {
+        !self.rules.iter().any(|rule| {
+            rule.owner == Owner::Unavailable && rule.id.starts_with("python-capability-host-")
+        })
     }
 }
 
@@ -414,6 +434,7 @@ mod tests {
     #[test]
     fn the_shipped_default_owns_r1_s_routes_and_python_keeps_the_rest() {
         let t = RouteTable::parse(DEFAULT_TABLE, crate::HANDLERS).unwrap();
+        assert!(t.python_upstream());
         for (path, handler) in [
             ("/api/pulse", "pulse"),
             ("/fluid/api/topics", "topics"),
@@ -424,10 +445,14 @@ mod tests {
         ] {
             assert_eq!(t.decide("GET", path), Decision::Rust { handler }, "{path}");
         }
+        // Claimed, and left to an attached Python by the front itself (`front/server.rs`).
+        assert_eq!(
+            t.decide("GET", "/api/server"),
+            Decision::Rust { handler: "server" }
+        );
         for path in [
-            "/api/server",
             "/api/pulse/",
-            "/fluid/api/runs",
+            "/fluid/api/settings",
             "/fluid/api/topics/",
         ] {
             assert!(
@@ -449,12 +474,60 @@ mod tests {
     #[test]
     fn the_no_python_table_keeps_rust_routes_and_declares_compatibility_unavailable() {
         let t = RouteTable::parse(NO_PYTHON_TABLE, crate::HANDLERS).unwrap();
+        assert!(!t.python_upstream());
+        assert!(!t.python_handler("POST", "/api/worker"));
         assert_eq!(
             t.decide("GET", "/api/pulse"),
             Decision::Rust { handler: "pulse" }
         );
         assert_eq!(
+            t.decide("GET", "/fluid/api/needs-you/decisions"),
+            Decision::Rust {
+                handler: "needs-you-decisions"
+            }
+        );
+        assert_eq!(
+            t.decide("GET", "/fluid/api/needs-you/about"),
+            Decision::Rust {
+                handler: "needs-you-about"
+            }
+        );
+        assert_eq!(
+            t.decide("GET", "/api/runs/opr-1/feed"),
+            Decision::Rust {
+                handler: "run-feed"
+            }
+        );
+        assert_eq!(
+            t.decide("GET", "/fluid/api/runs"),
+            Decision::Rust {
+                handler: "fluid-runs"
+            }
+        );
+        assert_eq!(
+            t.decide("GET", "/fluid/api/work"),
+            Decision::Rust {
+                handler: "fluid-work"
+            }
+        );
+        assert_eq!(
+            t.decide("GET", "/fluid/api/needs-you/brain"),
+            Decision::Rust {
+                handler: "needs-you-brain"
+            }
+        );
+        assert_eq!(
+            t.decide("GET", "/fluid/api/home/activity"),
+            Decision::Rust {
+                handler: "home-activity"
+            }
+        );
+        assert_eq!(
             t.decide("GET", "/api/server"),
+            Decision::Rust { handler: "server" }
+        );
+        assert_eq!(
+            t.decide("GET", "/api/kinds-nobody-claims"),
             Decision::Unavailable {
                 capability: "python-capability-host-api"
             }
@@ -470,8 +543,22 @@ mod tests {
             ("/api/worker/session", "worker-session"),
             ("/api/worker/session/end", "worker-session-end"),
             ("/api/detached/resume/report", "detached-report"),
+            ("/api/personas", "personas-create"),
+            ("/api/conversations/c-1/instructions", "conversation-instructions"),
+            ("/api/participants/p-1/rename", "participant-rename"),
+            ("/api/participants/p-1/runtime-default", "participant-runtime-default"),
+            ("/api/participants/p-1/designated-persona", "participant-designated-persona"),
         ] {
             assert_eq!(t.decide("POST", path), Decision::Rust { handler }, "{path}");
+        }
+        for table in [NO_PYTHON_TABLE, DEFAULT_TABLE] {
+            let table = RouteTable::parse(table, crate::HANDLERS).unwrap();
+            assert_eq!(
+                table.decide("GET", "/api/conversations/c-1/governs"),
+                Decision::Rust {
+                    handler: "conversation-governs"
+                }
+            );
         }
         for (method, path, handler) in [
             ("POST", "/api/sources/plan", "source-plan"),
@@ -526,8 +613,15 @@ mod tests {
             ("/fluid/api/latest", "latest"),
             ("/fluid/api/changes", "changes"),
             ("/fluid/api/home/needs-you", "home-needs-you"),
+            ("/fluid/api/home/activity", "home-activity"),
+            ("/fluid/api/needs-you/brain", "needs-you-brain"),
             ("/fluid/api/needs-you/items", "needs-you-items"),
+            ("/fluid/api/needs-you/decisions", "needs-you-decisions"),
+            ("/fluid/api/needs-you/about", "needs-you-about"),
             ("/api/working", "working"),
+            ("/api/runs/opr-1/feed", "run-feed"),
+            ("/fluid/api/runs", "fluid-runs"),
+            ("/fluid/api/work", "fluid-work"),
             ("/api/work/opr-1", "work-detail"),
             ("/api/activity", "activity"),
             (

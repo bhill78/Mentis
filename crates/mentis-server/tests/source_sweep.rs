@@ -465,6 +465,7 @@ fn optional_git_survey_uses_the_instance_binding_and_records_git_provenance() {
         BTreeMap::new(),
         BTreeMap::new(),
         None,
+        None,
     )
     .unwrap();
     assert_eq!(planned["counts"]["new"], 1, "{planned}");
@@ -484,6 +485,7 @@ fn optional_git_survey_uses_the_instance_binding_and_records_git_provenance() {
         false,
         None,
         "a confirmed Bulk Source sweep",
+        None,
     )
     .unwrap();
     assert_eq!(
@@ -549,6 +551,7 @@ fn optional_sqlite_preview_counts_rows_and_preserves_relational_metadata() {
         &collection,
         BTreeMap::new(),
         BTreeMap::new(),
+        None,
         None,
     )
     .unwrap();

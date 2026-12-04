@@ -95,7 +95,7 @@ fn one_run_stop_cancels_and_flushes_the_owner_ask() {
     drop(guard);
     let gone = NativeRunStop {
         writer: writer.clone(),
-        control,
+        control: control.clone(),
         root: root.clone(),
         run,
         at: 1_796_001_101.0,
@@ -105,6 +105,20 @@ fn one_run_stop_cancels_and_flushes_the_owner_ask() {
     .commit()
     .unwrap();
     assert!(!gone.asked);
+    assert_eq!(count(&writer, "execution-stop-asked"), 1);
+
+    let unknown = NativeRunStop {
+        writer: writer.clone(),
+        control,
+        root: root.clone(),
+        run: "opr-not-a-run".into(),
+        at: 1_796_001_102.0,
+        because: String::new(),
+        id: "opr-native-unknown-run-stop".into(),
+    }
+    .commit()
+    .unwrap_err();
+    assert_eq!(unknown, "'opr-not-a-run' is not a recorded run");
     assert_eq!(count(&writer, "execution-stop-asked"), 1);
 
     drop(writer);

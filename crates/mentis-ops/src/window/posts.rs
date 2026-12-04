@@ -88,6 +88,7 @@ fn version_of(id: &str, reading: &Reading) -> String {
 }
 
 impl ReadOp for Posts<'_> {
+    const READS_ERASED: bool = true;
     type Args = PostsArgs;
     type Row = Prepared<PostsPlan>;
 
@@ -245,6 +246,9 @@ impl ReadOp for Posts<'_> {
             }
             let body = pyjson::loads(&cur.body_json)
                 .ok_or_else(|| python_says("a body this can't read"))?;
+            // ERASED BY A PERMANENT DELETION: a deleted placeholder -- no words, no parts --
+            // whose id, author, time and place still resolve.
+            let erased = body.get("erased").is_some_and(pyjson::Py::truthy);
             let parts = body_list(&body, "parts")?;
             let addressed_to = body_list(&body, "addressed_to")?;
             let home = homes.get(i).map(String::as_str);
@@ -295,7 +299,7 @@ impl ReadOp for Posts<'_> {
                 |revision| (Py::int(revision.versions), Py::Float(revision.edited_at)),
             );
             let count = kids.len();
-            out.push(dict([
+            let mut post = vec![
                 ("id", Py::str(i.as_str())),
                 ("version", Py::Str(version_of(i, cur))),
                 ("versions", versions),
@@ -306,7 +310,12 @@ impl ReadOp for Posts<'_> {
                 ),
                 ("at", e.recorded_at.clone()),
                 ("edited_at", edited_at),
-                ("deleted", deleted),
+                ("deleted", if erased { Py::Bool(true) } else { deleted }),
+            ];
+            if erased {
+                post.push(("erased", Py::Bool(true)));
+            }
+            post.extend([
                 ("parts", parts),
                 ("addressed_to", addressed_to),
                 ("home", Py::opt_str(home)),
@@ -341,7 +350,12 @@ impl ReadOp for Posts<'_> {
                     ]),
                 ),
                 ("agent_work", work.get(i).cloned().unwrap_or(Py::None)),
-            ]));
+            ]);
+            out.push(Py::Dict(
+                post.into_iter()
+                    .map(|(key, value)| (key.to_owned(), value))
+                    .collect(),
+            ));
             listed.push((i.clone(), out.len() - 1, parent.is_none()));
         }
 

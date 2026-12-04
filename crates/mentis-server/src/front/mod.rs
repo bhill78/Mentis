@@ -10,6 +10,7 @@ pub mod answers;
 pub mod brain;
 pub mod checks;
 mod capacity;
+mod execution;
 mod connection;
 mod deployed;
 mod detached_door;
@@ -26,13 +27,17 @@ pub mod latency;
 mod oidc;
 pub mod owner;
 mod owner_http;
+mod owner_operations;
 mod participants;
+mod persona;
+pub mod artifact_serve;
 mod stage;
 pub mod perspective;
 mod perspective_grounded;
 mod perspective_evidence;
 pub mod post;
 mod probe;
+mod server;
 mod session_door;
 pub mod snapshot;
 pub mod source;
@@ -40,6 +45,7 @@ mod governance;
 pub mod tail;
 pub mod write_door;
 mod dispatch;
+mod erasure;
 
 use std::io::Write as _;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -249,6 +255,9 @@ pub struct Shared {
     pub(crate) mars: Arc<crate::mars::Mars>,
     /// What `/api/capacity` last read from it.
     capacity: capacity::Reading,
+    identity: server::Identity,
+    /// The MARS catalogue `/api/execution` holds (`svc._backends()`).
+    execution: Arc<execution::Catalogue>,
     stop_requested: watch::Sender<bool>,
     listener_gone: watch::Sender<bool>,
     in_flight: AtomicUsize,
@@ -548,7 +557,7 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         && gate.trusted_local()
     {
         return Err(Refused(format!(
-            "this server is reached over a network ({}) and its owner credential ({}) is in trusted-local mode, which would make every caller the owner: set a passphrase with `python -m mentis.owner_auth set`, or serve on 127.0.0.1 only",
+            "this server is reached over a network ({}) and its owner credential ({}) is in trusted-local mode, which would make every caller the owner: set a passphrase with `mentis owner set --config <configuration file>`, or serve on 127.0.0.1 only",
             gate.why,
             gate.file().display()
         )));
@@ -622,6 +631,7 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         context: Arc::new(Context {
             dist: config.dist,
             brain: config.brain.clone(),
+            brain_key: brain_key.clone(),
             snapshots: Arc::new(snapshots),
             record,
             window,
@@ -640,6 +650,8 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         native_drain,
         native_selection: crate::mars::selection::History::default(),
         capacity: capacity::Reading::default(),
+        identity: server::Identity::at_start(),
+        execution: Arc::default(),
         native_process: format!(
             "{}-{}",
             std::process::id(),

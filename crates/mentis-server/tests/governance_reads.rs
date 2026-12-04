@@ -15,8 +15,11 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use mentis_ops::conversation_live::ConversationGoverns;
+use mentis_ops::governance::record::{EntryArgs, EntryDetail};
 use mentis_ops::window::Window;
-use mentis_record::{Brain, BrainOpener, RecordReader};
+use mentis_ops::{ReadOp, ReadRequest};
+use mentis_record::{Brain, BrainOpener, ReadClass, RecordReader};
 use mentis_server::front::snapshot::Snapshots;
 use mentis_server::handlers::{self, Ask, Context, Reply};
 use mentis_server::mars::runs::Runs;
@@ -66,10 +69,12 @@ fn world() -> &'static (PathBuf, Value) {
 
 fn context(brain: &Path) -> Context {
     let record: Arc<dyn RecordReader> = Arc::new(Brain::open(brain).unwrap());
+    let brain_key = mentis_server::front::brain::key(brain, record.as_ref());
     Context {
         dist: dist(),
         brain: brain.to_path_buf(),
         record,
+        brain_key,
         snapshots: Arc::new(Snapshots::held_without_record_for_server_test(Arc::new(
             Runs::new(),
         ))),
@@ -83,16 +88,17 @@ fn context(brain: &Path) -> Context {
 /// `query` as a head holds it: anything past printable ASCII as Latin-1 text.
 fn answered(name: &str, context: &Context, path: &str, query: &str) -> Reply {
     let route = handlers::find(name).expect("this build has the route");
-    (route.answer)(
-        context,
-        &Ask {
-            gone: Arc::new(AtomicBool::new(false)),
-            method: "GET".to_owned(),
-            path: path.to_owned(),
-            query: query.to_owned(),
-            headers: Vec::new(),
-        },
-    )
+    (route.answer)(context, &asked(path, query))
+}
+
+fn asked(path: &str, query: &str) -> Ask {
+    Ask {
+        gone: Arc::new(AtomicBool::new(false)),
+        method: "GET".to_owned(),
+        path: path.to_owned(),
+        query: query.to_owned(),
+        headers: Vec::new(),
+    }
 }
 
 fn cut(text: &str) -> String {
@@ -132,6 +138,17 @@ struct Count {
 
 /// Every `(route, sort)` that must be answered at least once, so a read that always forwards fails.
 const MUST_ANSWER: &[(&str, &str)] = &[
+    ("kinds", "definitions"),
+    ("record-provenance", "provenance"),
+    ("record-neighborhood", "neighborhood"),
+    ("record-who", "who"),
+    ("record-who", "who runtimes"),
+    ("record-entry-rest", "rest"),
+    ("record-operational", "operational"),
+    ("record-entry", "entry"),
+    ("record-entry", "missing"),
+    ("record-entry-activities", "activities"),
+    ("record-entry-activities", "missing"),
     ("governed", "register"),
     ("governed", "refused"),
     ("fluid-governed", "register"),
@@ -139,6 +156,7 @@ const MUST_ANSWER: &[(&str, &str)] = &[
     ("governance-authoring", "listing"),
     ("fluid-governance-authoring", "listing"),
     ("governance-subjects", "subjects"),
+    ("conversation-governs", "governs"),
     ("ladder-item", "item"),
     ("ladder-item", "other entry"),
     ("ladder-item", "limit"),
@@ -154,6 +172,7 @@ const MUST_ANSWER: &[(&str, &str)] = &[
     ("ladder-adopted", "refused"),
     ("ladder-adoption", "cards"),
     ("ladder-resolve", "id"),
+    ("ladder-resolve", "artifact"),
     ("ladder-resolve", "post"),
     ("ladder-resolve", "refused"),
     ("suitability", "suitability"),
@@ -183,6 +202,85 @@ fn every_governance_read_is_python_s_bytes_or_forwarded() {
     );
 }
 
+#[test]
+fn permanently_erased_governing_content_never_re_materialises() {
+    let brain = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("governs-erasure-{}", std::process::id()))
+        .join("brain");
+    support::seed(&brain);
+    let seeded: Value =
+        serde_json::from_str(&side(&["seed-erasure", brain.to_str().unwrap()])).unwrap();
+    let case: Value = serde_json::from_str(&side(&[
+        "wire-erasure",
+        brain.to_str().unwrap(),
+        seeded["conversation"].as_str().unwrap(),
+        seeded["instruction"].as_str().unwrap(),
+        seeded["owner"].as_str().unwrap(),
+        seeded["post"].as_str().unwrap(),
+        seeded["admission"].as_str().unwrap(),
+        seeded["digest"].as_str().unwrap(),
+    ]))
+    .unwrap();
+    let record = Brain::open(&brain).unwrap();
+    let mut scope = record.read_scope(ReadClass::Foreground).unwrap();
+    ConversationGoverns
+        .read(
+            scope.as_mut(),
+            &ReadRequest {
+                args: seeded["conversation"].as_str().unwrap().to_owned(),
+                cursor: None,
+                limit: None,
+                deadline: Instant::now() + Duration::from_secs(60),
+            },
+        )
+        .unwrap();
+    let got = answered(
+        "conversation-governs",
+        &context(&brain),
+        case["path"].as_str().unwrap(),
+        "",
+    );
+    let Reply::Answer { status, body, .. } = got else {
+        panic!("the erased Conversation read was not answered: {got:?}");
+    };
+    let body = String::from_utf8(body).unwrap();
+    assert_eq!(status, case["status"].as_u64().unwrap() as u16);
+    assert_eq!(body, case["body"].as_str().unwrap());
+    assert!(!body.contains("ERASED-GOVERNS-SECRET"));
+
+    let opened = Brain::open(&brain).unwrap();
+    let mut scope = opened.read_scope(ReadClass::Foreground).unwrap();
+    EntryDetail
+        .read(
+            scope.as_mut(),
+            &ReadRequest {
+                args: EntryArgs {
+                    entry: seeded["instruction"].as_str().unwrap().to_owned(),
+                },
+                cursor: None,
+                limit: None,
+                deadline: Instant::now() + Duration::from_secs(60),
+            },
+        )
+        .expect("native erased entry detail");
+    for erased in case["erased"].as_array().unwrap() {
+        let route = erased["route"].as_str().unwrap();
+        let got = answered(
+            route,
+            &context(&brain),
+            erased["path"].as_str().unwrap(),
+            erased["query"].as_str().unwrap(),
+        );
+        let Reply::Answer { status, body, .. } = got else {
+            panic!("the erased {route} read was not answered: {got:?}");
+        };
+        let body = String::from_utf8(body).unwrap();
+        assert_eq!(status, erased["status"].as_u64().unwrap() as u16, "{route}");
+        assert_eq!(body, erased["body"].as_str().unwrap(), "{route}");
+        assert!(!body.contains("ERASED-GOVERNS-SECRET"), "{route}: {body}");
+    }
+}
+
 fn compare(context: &Context, cases: &[Value], must_answer: &[(&str, &str)]) {
 
     let mut counts: BTreeMap<(String, String), Count> = BTreeMap::new();
@@ -197,10 +295,25 @@ fn compare(context: &Context, cases: &[Value], must_answer: &[(&str, &str)]) {
         let count = counts
             .entry((route.to_owned(), sort.to_owned()))
             .or_default();
-        match answered(route, context, path, query) {
+        // A case that names runtimes is a front holding MARS, which hands the handler its names.
+        let replied = match case["runtimes"].as_array() {
+            Some(names) => handlers::who_knowing(
+                context,
+                &asked(path, query),
+                names.iter().map(|n| n.as_str().unwrap().to_owned()).collect(),
+            ),
+            None => answered(route, context, path, query),
+        };
+        match replied {
             Reply::Answer { status, body, .. } => {
                 count.answered += 1;
                 let body = String::from_utf8(body).expect("an answer is UTF-8");
+                if route == "conversation-governs" {
+                    assert!(
+                        !body.contains("ERASED-GOVERNS-SECRET"),
+                        "erased governing content re-materialised: {body}"
+                    );
+                }
                 let want = case.get("body").and_then(Value::as_str);
                 let want_status = case.get("status").and_then(Value::as_u64);
                 if case.get("raises").is_some() {
@@ -220,6 +333,7 @@ fn compare(context: &Context, cases: &[Value], must_answer: &[(&str, &str)]) {
                 count.forwarded += 1;
                 forwarded.push(shown);
             }
+            Reply::Download { .. } => panic!("{shown}: a governance read returned a download"),
         }
     }
 
@@ -369,7 +483,7 @@ fn steady(body: &[u8]) -> Value {
 
 #[test]
 fn unrelated_history_changes_neither_the_answer_nor_its_cost() {
-    let (brain, _) = world();
+    let (brain, world) = world();
     let small_root = brain.with_file_name("governance-small");
     let large_root = brain.with_file_name("governance-large");
     copy_dir(brain, &small_root);
@@ -400,7 +514,21 @@ fn unrelated_history_changes_neither_the_answer_nor_its_cost() {
     };
     let small = context(&small_root);
     let large = context(&large_root);
-    for (name, path, query) in UNRELATED {
+    let mut reads = UNRELATED.to_vec();
+    for name in ["record-entry", "record-entry-activities"] {
+        let case = world["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|case| case["route"] == name && case["sort"] != "missing")
+            .unwrap();
+        reads.push((
+            name,
+            case["path"].as_str().unwrap(),
+            case["query"].as_str().unwrap(),
+        ));
+    }
+    for (name, path, query) in reads {
         let (before, quick) = run(&small, name, path, query);
         let (after, slow) = run(&large, name, path, query);
         assert_eq!(
@@ -414,4 +542,23 @@ fn unrelated_history_changes_neither_the_answer_nor_its_cost() {
             "tenfold unrelated-history guard for {name}: {quick:?} -> {slow:?}"
         );
     }
+    let governs_path = world["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| {
+            case["route"] == "conversation-governs"
+                && case["path"] != "/api/conversations/ent-000000000000/governs"
+        })
+        .unwrap()["path"]
+        .as_str()
+        .unwrap();
+    let (before, quick) = run(&small, "conversation-governs", governs_path, "");
+    let (after, slow) = run(&large, "conversation-governs", governs_path, "");
+    assert_eq!(after, before, "unrelated history cannot change conversation-governs");
+    eprintln!("conversation-governs over +2000 unrelated Turns: {quick:?} -> {slow:?}");
+    assert!(
+        slow <= quick.saturating_mul(10).max(Duration::from_millis(50)),
+        "tenfold unrelated-history guard for conversation-governs: {quick:?} -> {slow:?}"
+    );
 }

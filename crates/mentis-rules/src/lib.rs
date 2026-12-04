@@ -128,7 +128,18 @@ pub enum NameRead {
     NotPlain,
 }
 
-fn name_read(body_json: &str) -> NameRead {
+fn name_read(kind: Option<&str>, body_json: &str) -> NameRead {
+    // `Store` hands erased entries to Python in the empty shape of their Kind.  Naming a
+    // Conversation or Topic therefore still has the fixed deletion label, never the id and
+    // never any of the erased bytes.  Rust reads the exact on-disk marker here, before asking for
+    // either ordinary naming field.
+    if body_json.starts_with("{\"erased\":\"") {
+        return match kind {
+            Some("conversation") => NameRead::Named("Deleted conversation".into()),
+            Some("topic") => NameRead::Named("Deleted topic".into()),
+            _ => NameRead::Unnamed,
+        };
+    }
     match body::fields(body_json, &["name", "alias"]).as_deref() {
         Some([Field::Text(name), _]) | Some([Field::Nothing, Field::Text(name)]) => {
             NameRead::Named(name.clone())
@@ -194,9 +205,12 @@ pub fn name_reads(
             continue;
         };
         let read = if entry.is_named_by_version() {
-            name_read(&now::presented(entry, &lines, &held).body_json)
+            name_read(
+                entry.kind.as_deref(),
+                &now::presented(entry, &lines, &held).body_json,
+            )
         } else {
-            name_read(&entry.body_json)
+            name_read(entry.kind.as_deref(), &entry.body_json)
         };
         out.insert(id.clone(), read);
     }
@@ -435,5 +449,24 @@ impl Rules for RecordRules {
         as_at: Option<f64>,
     ) -> Result<HashMap<Id, Standing>, RecordError> {
         standing_many(scope, ids, as_at)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NameRead, name_read};
+
+    #[test]
+    fn erased_names_keep_only_the_kinds_fixed_deletion_label() {
+        let erased = r#"{"erased":"opr-deletion"}"#;
+        assert_eq!(
+            name_read(Some("conversation"), erased),
+            NameRead::Named("Deleted conversation".into())
+        );
+        assert_eq!(
+            name_read(Some("topic"), erased),
+            NameRead::Named("Deleted topic".into())
+        );
+        assert_eq!(name_read(Some("participant"), erased), NameRead::Unnamed);
     }
 }

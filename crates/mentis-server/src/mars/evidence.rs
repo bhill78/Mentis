@@ -2122,7 +2122,7 @@ fn wildcard_match(pattern: &str, text: &str) -> bool {
     false
 }
 
-fn json_to_py(value: &Value) -> Py {
+pub(crate) fn json_to_py(value: &Value) -> Py {
     match value {
         Value::Null => Py::None,
         Value::Bool(b) => Py::Bool(*b),

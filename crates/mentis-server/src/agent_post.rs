@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex};
 use mentis_record::pyjson::{self, Py, dict};
 use mentis_record::write::opkeys;
 use mentis_record::write::{ActRecord, EntryRecord, Txn, WriteError, Writer};
-use mentis_record::{Flow, Param};
+use mentis_record::{Flow, Param, RecordError, Row, Value};
 use serde_json::{Map, Value as Json};
 
 use crate::agent_post_chose::{self as choosing, Choice};
@@ -51,8 +51,30 @@ const DESIGNATED_AS: &str = "designated-as";
 const REPLIES_TO: &str = "replies-to";
 const NO_PERSONA: &str = "none";
 
-pub(crate) const PRIOR_KEY: &str = "SELECT id, detail FROM operational INDEXED BY idx_operational_actor \
+pub(crate) const PRIOR_KEY: &str = "SELECT id, at, detail FROM operational INDEXED BY idx_operational_actor \
     WHERE actor = ?1 AND act = 'operation-keyed' AND json_extract(detail, '$.op') = ?2 ORDER BY seq";
+
+/// The one shared interpretation of a [`PRIOR_KEY`] row. Keeping the selected columns and their
+/// Python-shaped values here prevents keyed-write callers from silently disagreeing when the query
+/// grows a column.
+pub(crate) struct PriorKeyRow {
+    pub id: String,
+    pub at: Py,
+    pub detail: Py,
+}
+
+pub(crate) fn prior_key_row(row: &dyn Row) -> Result<Option<PriorKeyRow>, RecordError> {
+    let id = text_col(row, 0)?.unwrap_or_default();
+    let at = match row.value(1)? {
+        Value::Real(value) => Py::Float(value),
+        Value::Integer(value) => Py::Float(value as f64),
+        _ => return Ok(None),
+    };
+    let Some(detail) = text_col(row, 2)?.and_then(|raw| pyjson::loads(&raw)) else {
+        return Ok(None);
+    };
+    Ok(Some(PriorKeyRow { id, at, detail }))
+}
 const CONVERSATION_ENTRY: &str = "SELECT 1 FROM entry WHERE id = ?1 AND family = 'entry' \
     AND def_name = 'conversation' AND link_relation IS NULL LIMIT 1";
 const LATER_VERSION: &str = "SELECT 1 FROM entry WHERE link_from = ?1 \
@@ -81,6 +103,19 @@ const PLACEMENTS: &str = "SELECT id, link_to, body, recorded_at FROM entry \
     WHERE link_from = ?1 AND link_relation = 'scoped-to' ORDER BY seq";
 const WHOLE_BRAIN: &str = "SELECT id FROM entry WHERE +family = 'entry' \
     AND def_name = 'whole-brain' ORDER BY seq";
+
+/// The deliberate whole-Brain placement destinations, in record order. Placement writers and
+/// dispatch must resolve the same entries; the statement stays registered once in this module.
+pub(crate) fn whole_brain_destinations(rec: &mut Rec<'_, '_>) -> R<Vec<String>> {
+    let mut ids = Vec::new();
+    rec.tx.query(WHOLE_BRAIN, &[], &mut |row| {
+        if let Some(id) = text_col(row, 0)? {
+            ids.push(id);
+        }
+        Ok(Flow::Continue)
+    })?;
+    Ok(ids)
+}
 /// Every read this module runs itself, registered with the door's EXPLAIN-plan guard. The rest are
 /// `artifacts`', `turns`', `mentis-rules`' and the native dispatch reads.
 pub const STATEMENTS: [&str; 10] = [
@@ -130,6 +165,9 @@ pub struct Spec {
     execution_mode_ack: Option<Py>,
     repository: Option<Py>,
     reach: Option<Py>,
+    /// `deadline_s` as sent, absent when the spec has no such key (`"deadline_s" in spec`):
+    /// handed to dispatch, which reads it as the run's `hard_s` (`agents_perform`).
+    deadline_s: Option<Py>,
 }
 
 /// The request as the author sent it, in the one shape this module owns.
@@ -262,7 +300,7 @@ fn optional_bool(object: &Map<String, Json>, key: &str) -> Result<bool, ()> {
 }
 
 fn spec(value: &Json) -> Option<Spec> {
-    const ALLOWED: [&str; 28] = [
+    const ALLOWED: [&str; 29] = [
         "participant",
         "node",
         "runtime",
@@ -291,6 +329,7 @@ fn spec(value: &Json) -> Option<Spec> {
         "execution_mode_ack",
         "repository",
         "reach",
+        "deadline_s",
     ];
     let object = value.as_object()?;
     if object.keys().any(|key| !ALLOWED.contains(&key.as_str())) {
@@ -338,6 +377,11 @@ fn spec(value: &Json) -> Option<Spec> {
         execution_mode_ack: said(object.get("execution_mode_ack"))?,
         repository: said(object.get("repository"))?,
         reach: said(object.get("reach"))?,
+        // Any value is carried as said; only a positive number becomes a limit.
+        deadline_s: match object.get("deadline_s") {
+            None => None,
+            Some(value) => Some(json_py(value)?),
+        },
     })
 }
 
@@ -448,6 +492,12 @@ fn part(value: &Json) -> Option<Py> {
 
 /// The body of a post, when it is the shape this module owns.
 pub fn asked(body: &Json) -> Option<Asked> {
+    asked_shape(body, false)
+}
+
+/// [`asked`]; `wordless` admits work asked in no authored words, which only a managed request
+/// may be: its words are its frozen context's.
+fn asked_shape(body: &Json, wordless: bool) -> Option<Asked> {
     const ALLOWED: [&str; 14] = [
         "chose",
         "ask_mentis",
@@ -489,7 +539,8 @@ pub fn asked(body: &Json) -> Option<Asked> {
         parts.iter().map(part).collect::<Option<Vec<_>>>()?
     };
     // Work with no words is refused at admission; Python's words for it are its own.
-    if action != RECORD_ONLY
+    if !wordless
+        && action != RECORD_ONLY
         && parts
             .iter()
             .all(|part| part.get("text").and_then(Py::as_str).is_none_or(|t| t.trim().is_empty()))
@@ -585,6 +636,74 @@ pub fn asked(body: &Json) -> Option<Asked> {
     })
 }
 
+/// The server-built Send back adapter is the one posting caller allowed to supply dispatch
+/// `work`: Python keys the post over those exact words, while public post bodies remain unable
+/// to override dispatch words.
+pub(crate) fn asked_with_dispatch_work(body: &Json) -> Option<Asked> {
+    let mut accepted = body.clone();
+    let dispatch = accepted.get_mut("dispatch")?.as_array_mut()?;
+    for spec in dispatch {
+        let object = spec.as_object_mut()?;
+        object.remove("work")?.as_str()?;
+    }
+    let mut asked = asked(&accepted)?;
+    let object = body.as_object()?;
+    let mut keyed = Map::new();
+    keyed.insert("route".into(), Json::String("turn".into()));
+    keyed.insert("conversation".into(), Json::String(asked.conversation.clone()));
+    for key in [
+        "parts", "text", "replies_to", "addressed_to", "action", "dispatch", "chose",
+        "topics", "because", "requires", "ask_mentis", "governed",
+    ] {
+        keyed.insert(key.into(), object.get(key).cloned().unwrap_or(Json::Null));
+    }
+    asked.request = json_py(&Json::Object(keyed))?;
+    Some(asked)
+}
+
+/// The server-built managed request adapter. Public post bodies still cannot carry managed
+/// context; this preserves Python posting's operation-key identity after the managed door has
+/// prepared and admitted that exact selector.
+pub(crate) fn asked_managed(body: &Json) -> Option<Asked> {
+    let object = body.as_object()?;
+    let context = object.get("magnet_context")?.clone();
+    let mut accepted = body.clone();
+    let accepted_object = accepted.as_object_mut()?;
+    accepted_object.remove("magnet_context");
+    if let Some(Json::Array(parts)) = accepted_object.get_mut("parts") {
+        for part in parts {
+            let part = part.as_object_mut()?;
+            if part.get("type").and_then(Json::as_str) == Some("turn")
+                && !part.contains_key("text")
+            {
+                part.insert("text".into(), Json::String(String::new()));
+            }
+        }
+    }
+    let mut asked = asked_shape(&accepted, true)?;
+    for part in &mut asked.parts {
+        if part.get("type").and_then(Py::as_str) == Some("turn")
+            && part.get("text").and_then(Py::as_str) == Some("")
+            && let Py::Dict(members) = part
+        {
+            members.retain(|(key, _)| key != "text");
+        }
+    }
+    let mut keyed = match &asked.request {
+        Py::Dict(items) => items
+            .iter()
+            .map(|(key, value)| (key.clone(), serde_json::from_str(&value.dumps()).ok()))
+            .map(|(key, value)| Some((key, value?)))
+            .collect::<Option<Map<String, Json>>>()?,
+        _ => return None,
+    };
+    keyed.insert("parts".into(), object.get("parts")?.clone());
+    keyed.insert("magnet_context".into(), context);
+    keyed.insert("magnet_context_present".into(), Json::Bool(true));
+    asked.request = json_py(&Json::Object(keyed))?;
+    Some(asked)
+}
+
 // -- the record ----------------------------------------------------------------------------------
 
 fn found(rec: &mut Rec<'_, '_>, sql: &'static str, params: &[Param<'_>]) -> R<bool> {
@@ -603,6 +722,14 @@ fn stands(rec: &mut Rec<'_, '_>, id: &str) -> R<bool> {
 /// Whether a Magnet claims this Conversation, so a request in it is a managed one.
 pub(crate) fn claimed_by_a_magnet(rec: &mut Rec<'_, '_>, conversation: &str) -> R<bool> {
     Ok(magnet_of(rec, conversation)?.is_some())
+}
+
+/// The Magnet whose durable claim makes this Conversation managed.
+pub(crate) fn claimed_magnet(
+    rec: &mut Rec<'_, '_>,
+    conversation: &str,
+) -> R<Option<String>> {
+    magnet_of(rec, conversation)
 }
 
 /// `message_context.post_refusal`, in a Conversation a Magnet claims: whether this post must go
@@ -1147,8 +1274,8 @@ fn replay(rec: &mut Rec<'_, '_>, asked: &Asked, digest: &str) -> R<Option<Result
         PRIOR_KEY,
         &[Param::Text(&asked.author), Param::Text(op)],
         &mut |row| {
-            match text_col(row, 1)?.and_then(|raw| pyjson::loads(&raw)) {
-                Some(detail) => prior = Some((text_col(row, 0)?.unwrap_or_default(), detail)),
+            match prior_key_row(row)? {
+                Some(row) => prior = Some((row.id, row.detail)),
                 None => odd = true,
             }
             Ok(Flow::Stop)
@@ -1814,6 +1941,7 @@ pub(crate) fn owe_addressed(
         execution_mode_ack: None,
         repository: None,
         reach: None,
+        deadline_s: None,
     };
     let by_owner = owner(rec)?.as_deref() == Some(author);
     let plan = match reply::plan(
@@ -2264,6 +2392,7 @@ fn ask_mentis(
             None,
         )),
         question: None,
+        deadline_s: None,
     };
     Ok(Carried {
         said: out,
@@ -2278,6 +2407,17 @@ pub(crate) fn decide(
     world: &mut World<'_>,
 ) -> R<Decision> {
     decide_post(rec, asked, world, false)
+}
+
+/// A request already admitted by the managed request door.  The caller must build and bind the
+/// frozen context in the same transaction; this only avoids applying the ordinary-post refusal a
+/// second time while retaining every posting, authority and dispatch check.
+pub(crate) fn decide_managed(
+    rec: &mut Rec<'_, '_>,
+    asked: &Asked,
+    world: &mut World<'_>,
+) -> R<Decision> {
+    decide_post(rec, asked, world, true)
 }
 
 /// [`decide`] for a Fluid comment: an anchored record-only reply, which `post_refusal` lets
@@ -2602,6 +2742,7 @@ fn decide_post(
                 planned.plan.continues.as_deref(),
             )),
             question: None,
+            deadline_s: spec.deadline_s.clone(),
         };
         handed.push((expectation.clone(), said));
         owed.push(expectation);
@@ -2830,5 +2971,34 @@ pub fn run(
     {
         Some(decision) => Ok(decision),
         None => ran,
+    }
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+
+    /// `dispatch[].deadline_s` is part of a spec Python takes (`"deadline_s" in spec`), carried
+    /// as said; the dispatcher alone decides whether it is a limit.
+    #[test]
+    fn a_spec_carries_deadline_s_as_said() {
+        let parsed = |body: Json| spec(&body).map(|spec| spec.deadline_s);
+        assert_eq!(
+            parsed(serde_json::json!({"participant": "ent-a", "deadline_s": 120})),
+            Some(Some(Py::int(120)))
+        );
+        assert_eq!(
+            parsed(serde_json::json!({"participant": "ent-a", "deadline_s": null})),
+            Some(Some(Py::None))
+        );
+        assert_eq!(
+            parsed(serde_json::json!({"participant": "ent-a", "deadline_s": "soon"})),
+            Some(Some(Py::str("soon")))
+        );
+        assert_eq!(parsed(serde_json::json!({"participant": "ent-a"})), Some(None));
+        assert!(
+            parsed(serde_json::json!({"participant": "ent-a", "deadline": 120})).is_none(),
+            "a key Python's dispatch never reads is still not this module's case"
+        );
     }
 }

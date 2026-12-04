@@ -150,7 +150,8 @@ def test_a_brain_upgraded_to_the_split_keeps_its_grams_and_cuts_by_halves(tmp_pa
     db.close()
     # the fixture's builder leaves its handle to the collector, and a migration needs the Brain alone
     gc.collect()
-    assert M.apply(root)["applied"] == ["0009-find-grams-split"]
+    assert M.apply(root)["applied"] == ["0009-find-grams-split",
+                                         "0010-delivery-conversation-index"]
     db = _db(root)
     try:
         after = db.execute("SELECT gram, seq, title FROM entry_gram ORDER BY gram, seq").fetchall()

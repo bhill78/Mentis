@@ -262,6 +262,7 @@ fn taken(piece: &Py, key: &str) -> Result<Py, OpError> {
 }
 
 impl ReadOp for ConversationWhole<'_> {
+    const READS_ERASED: bool = true;
     type Args = ConversationWholeArgs;
     type Row = ViewRow;
     const NAME: &'static str = "conversation-whole";

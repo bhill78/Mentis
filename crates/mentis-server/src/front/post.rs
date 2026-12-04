@@ -11,10 +11,11 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use mentis_ops::window::reads::change_cursor;
-use mentis_record::pyjson::{Py, dict};
+use mentis_record::pyjson::{self, Py, dict};
 use mentis_record::write::{Txn, WriteError, Writer};
 use mentis_record::{Flow, Position};
 use serde_json::Value as Json;
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 
 use super::Shared;
@@ -83,7 +84,7 @@ fn plain(body: &Json) -> bool {
     })
 }
 
-fn position(tx: &mut Txn<'_>) -> Result<Position, WriteError> {
+pub(super) fn position(tx: &mut Txn<'_>) -> Result<Position, WriteError> {
     let mut values = [0_u64; 3];
     for (at, sql) in [ENTRY_POSITION, OPERATIONAL_POSITION, DELIVERY_POSITION]
         .into_iter()
@@ -122,6 +123,20 @@ pub async fn post(
     core: bool,
 ) -> Ended {
     let path = target.split('?').next().unwrap_or(target);
+    if let Some((verb, cid)) = crate::conversation_erasure::parse_path(path) {
+        return super::erasure::command(
+            client,
+            head,
+            verb,
+            cid,
+            buffer,
+            still_unread,
+            shared,
+            client_closes,
+            core,
+        )
+        .await;
+    }
     if let Some(cmd) = crate::fluid_commands::parse_path(path) {
         return fluid_command(
             client,
@@ -134,6 +149,10 @@ pub async fn post(
             core,
         )
         .await;
+    }
+    if let Some(api) = api_conversation_command(path) {
+        return api_conversation(client, head, api, buffer, still_unread, shared, client_closes, core)
+            .await;
     }
     let turns_cid = conversation_turns_id(path);
     if (turns_cid.is_none() && path != PATH)
@@ -166,7 +185,8 @@ pub async fn post(
     // Without a native dispatcher nothing here could start what a post asks of an agent, or
     // resume the work a choice answers. A run's grant is `X-Mentis-Worker`, which this door has
     // already refused; `Authorization` is the owner's own session, which the gate has admitted.
-    let asks = agent_post::addresses_an_agent(&body) || body.get("chose").is_some_and(|c| !c.is_null());
+    let asks =
+        agent_post::addresses_an_agent(&body) || body.get("chose").is_some_and(|c| !c.is_null());
     let owned = if asks {
         shared.native_dispatch() && (core || shared.writes(FAMILY))
     } else {
@@ -356,71 +376,53 @@ async fn fluid_command(
     client_closes: bool,
     core: bool,
 ) -> Ended {
-    if head.get("Expect").is_some()
-        || head.has_value("Transfer-Encoding")
-        || !head.has_value("Content-Length")
-        || head.content_length() > BODY_LOOK
-        || (head.content_length() > 0
-            && head
-                .get("Content-Type")
-                .and_then(|value| value.split(';').next())
-                .is_none_or(|value| !value.trim().eq_ignore_ascii_case("application/json")))
+    let length = match read_json_object_body(
+        client,
+        head,
+        buffer,
+        still_unread,
+        shared,
+        client_closes,
+        core,
+        FAMILY,
+        NotAnObject::Refused,
+    )
+    .await
     {
-        return Ended::NotOwned;
-    }
-    let length = head.content_length() as usize;
-    if !read_body(client, buffer, length).await {
-        return Ended::ClientGone;
-    }
-    let body: Json = if length == 0 {
-        Json::Object(serde_json::Map::new())
-    } else {
-        match serde_json::from_slice(&buffer[..length]) {
-            Ok(value) => value,
-            Err(_) => return Ended::NotOwned,
-        }
+        BodyRead::Ready { length, .. } => length,
+        BodyRead::Done(ended) => return ended,
     };
-    if !body.is_object() {
-        return Ended::NotOwned;
-    }
+    let body = match serde_body(&buffer[..length]) {
+        Some(body) => body,
+        None => return Ended::NotOwned,
+    };
+    // A run's grant is `X-Mentis-Worker`, which the door has already refused (`_door_refused`);
+    // `Authorization` is the owner's own session, which the gate has admitted.
     let asks = crate::fluid_commands::addresses_an_agent(&cmd, &body);
-    let owned = head.get("Authorization").is_none()
-        && if asks {
-            shared.native_dispatch() && (core || shared.writes(FAMILY))
-        } else {
-            core || shared.writes(FAMILY)
-        };
-    if !owned {
+    if asks && !shared.native_dispatch() {
         return Ended::NotOwned;
     }
     let Some(writer) = shared.writer() else {
         return Ended::NotOwned;
     };
-    if let Some(named) = head.get("X-Mentis-Brain") {
-        let here = shared
-            .brain_key
-            .as_ref()
-            .ok()
-            .and_then(|value| value.as_deref());
-        if here != Some(named.trim()) {
-            buffer.drain(..length);
-            *still_unread = false;
-            return response(
-                409,
-                &dict([
-                    (
-                        "error",
-                        Py::str(
-                            "Nothing was recorded: this page was opened on another Brain than the one this server serves now. Reload the page to see this Brain's own requests; what you typed is still on the page.",
-                        ),
-                    ),
-                    ("kind", Py::str("BrainChanged")),
-                ]),
-                client_closes,
-            );
+    let mut cmd = cmd;
+    if let crate::fluid_commands::Command::ConversationState(
+        cid,
+        crate::conversation_commands::Change::Trash,
+        here,
+    ) = &mut cmd
+    {
+        match here_of(shared, cid).await {
+            Ok(seen) => *here = seen,
+            Err(why) => {
+                buffer.drain(..length);
+                *still_unread = false;
+                return write_refused(why, client_closes);
+            }
         }
     }
-    let ended = record_fluid_command(cmd, body, writer, shared, client_closes).await;
+    let brain = head.get("X-Mentis-Brain").map(|value| value.trim().to_owned());
+    let ended = record_fluid_command(cmd, body, writer, shared, client_closes, brain).await;
     if !matches!(ended, Ended::NotOwned) {
         buffer.drain(..length);
         *still_unread = false;
@@ -434,19 +436,34 @@ async fn record_fluid_command(
     writer: Writer,
     shared: &Shared,
     client_closes: bool,
+    brain: Option<String>,
 ) -> Ended {
     use crate::fluid_commands::Decision as CmdDecision;
     let root = shared.mirror.brain().to_path_buf();
+    let (render_window, render_bundle) = if crate::fluid_commands::needs_render_bundle(&cmd) {
+        match shared.context.window.bundle() {
+            Ok(bundle) => (
+                Some(shared.context.window.clone()),
+                Some(std::sync::Arc::new(bundle)),
+            ),
+            Err(_) => return Ended::NotOwned,
+        }
+    } else {
+        (None, None)
+    };
     let mut offers = None;
     loop {
         let judged = offers.is_some();
-        let (writer_job, cmd_job, body_job, root_job, offered) = (
+        let (writer_job, cmd_job, body_job, root_job, offered, brain_job) = (
             writer.clone(),
             cmd.clone(),
             body.clone(),
             root.clone(),
             offers.take(),
+            brain.clone(),
         );
+        let window_job = render_window.clone();
+        let bundle_job = render_bundle.clone();
         let ran = tokio::task::spawn_blocking(move || {
             let decided = crate::fluid_commands::run(
                 &writer_job,
@@ -456,6 +473,9 @@ async fn record_fluid_command(
                 now(),
                 Box::new(door::new_id),
                 offered,
+                window_job,
+                bundle_job,
+                brain_job,
             )?;
             let at = writer_job.run(position)?;
             Ok::<_, WriteError>((decided, at))
@@ -463,6 +483,25 @@ async fn record_fluid_command(
         .await;
         let (decided, at) = match ran {
             Ok(Ok(ran)) => ran,
+            // Python's Fluid POST handler answers a Conversation that takes no writes with the
+            // refusal and `refused`, without the `kind` the `/api` doors add.
+            Ok(Err(WriteError::NotWritable {
+                code,
+                conversation,
+                error,
+                ..
+            })) => {
+                return response(
+                    409,
+                    &dict([
+                        ("error", Py::str(error)),
+                        ("code", Py::str(code)),
+                        ("conversation", Py::str(conversation)),
+                        ("refused", Py::Bool(true)),
+                    ]),
+                    client_closes,
+                );
+            }
             Ok(Err(error)) => return write_refused(error, client_closes),
             Err(error) => {
                 return write_refused(
@@ -479,11 +518,465 @@ async fn record_fluid_command(
             }
             CmdDecision::Done(mut done) => {
                 done.body.set("cursor", change_cursor(at));
+                for expectation in &done.reconcile {
+                    let writer = writer.clone();
+                    let expectation = expectation.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        crate::mars::completion::reconcile_held_by(&writer, &expectation)
+                    })
+                    .await;
+                }
+                // A Conversation command answers with the Conversation as Fluid's entity read
+                // projects it after the commit (`_project_conversation`).
+                if let Some(named) = cmd.projected() {
+                    let cid = named
+                        .map(str::to_owned)
+                        .or_else(|| done.body.get("conversation").and_then(Py::as_str).map(str::to_owned));
+                    let context = shared.context.clone();
+                    let projection = match cid {
+                        Some(cid) => tokio::task::spawn_blocking(move || {
+                            crate::handlers::conversation_projection(&context, &cid)
+                        })
+                        .await
+                        .ok()
+                        .flatten(),
+                        None => None,
+                    };
+                    done.body.set("projection", projection.unwrap_or(Py::None));
+                }
+                // `members` also answers with the posts it changed as they now read.
+                if cmd.posts_projected() {
+                    let mut changed: Vec<String> = Vec::new();
+                    for side in ["added", "ended"] {
+                        if let Some(Py::List(items)) = done.body.get(side) {
+                            for post in items.iter().filter_map(|x| x.get("post")) {
+                                if let Some(post) = post.as_str().filter(|p| !p.is_empty())
+                                    && !changed.iter().any(|c| c == post)
+                                {
+                                    changed.push(post.to_owned());
+                                }
+                            }
+                        }
+                    }
+                    let posts = if changed.is_empty() {
+                        Some(Py::List(Vec::new()))
+                    } else {
+                        let context = shared.context.clone();
+                        tokio::task::spawn_blocking(move || {
+                            crate::handlers::posts_projection(&context, changed)
+                        })
+                        .await
+                        .ok()
+                        .flatten()
+                    };
+                    done.body.set("posts", posts.unwrap_or(Py::None));
+                }
                 for (expectation, said) in done.dispatch {
                     super::dispatch::hand_off(shared, writer.clone(), expectation, said);
                 }
-                return response(200, &done.body, client_closes);
+                return response(done.status, &done.body, client_closes);
             }
         }
     }
+}
+
+/// Production's Conversation commands this door owns (`crate::conversation_commands`).
+#[derive(Clone, Debug)]
+enum ApiCommand {
+    /// `POST /api/conversations`.
+    Open,
+    /// `POST /api/conversations/<id>/topics`.
+    Topic(String),
+}
+
+fn api_conversation_command(path: &str) -> Option<ApiCommand> {
+    if path == "/api/conversations" {
+        return Some(ApiCommand::Open);
+    }
+    let (cid, tail) = path.strip_prefix("/api/conversations/")?.split_once('/')?;
+    (tail == "topics" && !cid.is_empty()).then(|| ApiCommand::Topic(cid.to_owned()))
+}
+
+/// The `MENTIS_RUST_WRITES` family that opts a front with Python attached into production's
+/// Conversation commands.
+const CONVERSATIONS_FAMILY: &str = "conversations";
+
+/// `POST /api/conversations` and `POST /api/conversations/<id>/topics`: the same door checks as
+/// the post door, one writer job, production's answers (200 throughout, 400 for what raised, 409
+/// for a Conversation that can't be written).
+#[allow(clippy::too_many_arguments)]
+async fn api_conversation(
+    client: &mut TcpStream,
+    head: &Head,
+    api: ApiCommand,
+    buffer: &mut Vec<u8>,
+    still_unread: &mut bool,
+    shared: &Shared,
+    client_closes: bool,
+    core: bool,
+) -> Ended {
+    let length = match read_json_object_body(
+        client,
+        head,
+        buffer,
+        still_unread,
+        shared,
+        client_closes,
+        core,
+        CONVERSATIONS_FAMILY,
+        // Production answers a non-object by what its route then raises, which this door doesn't
+        // reproduce.
+        NotAnObject::NotOwned,
+    )
+    .await
+    {
+        BodyRead::Ready { length, .. } => length,
+        BodyRead::Done(ended) => return ended,
+    };
+    let body = match serde_body(&buffer[..length]) {
+        Some(body) => body,
+        None => return Ended::NotOwned,
+    };
+    let Some(writer) = shared.writer() else {
+        return Ended::NotOwned;
+    };
+    let root = shared.mirror.brain().to_path_buf();
+    let ran = tokio::task::spawn_blocking(move || {
+        crate::conversation_commands::run_api(
+            &writer,
+            match api {
+                ApiCommand::Open => None,
+                ApiCommand::Topic(cid) => Some(cid),
+            },
+            body,
+            root,
+            now(),
+            Box::new(door::new_id),
+        )
+    })
+    .await;
+    use crate::fluid_commands::Decision as CmdDecision;
+    let ended = match ran {
+        Ok(Ok(CmdDecision::Done(done))) => response(done.status, &done.body, client_closes),
+        Ok(Ok(CmdDecision::Refused { status, body } | CmdDecision::Audited { status, body })) => {
+            response(status, &body, client_closes)
+        }
+        Ok(Ok(CmdDecision::NeedsOffers | CmdDecision::Forward(_))) | Err(_) => {
+            return Ended::NotOwned;
+        }
+        Ok(Err(error)) => write_refused(error, client_closes),
+    };
+    buffer.drain(..length);
+    *still_unread = false;
+    ended
+}
+
+/// What only this door observes of the work in one Conversation (`fluid.commands.in_flight`,
+/// `dispatching_now`): the runs MARS holds there, as the Conversation's row counts them, and the
+/// requests being handed to dispatch now. Trash and the permanent deletion both add it to the
+/// record's own work check. Where the runs can't be read it refuses, as Python raises: an unread
+/// run is not no run.
+pub(super) async fn here_of(
+    shared: &Shared,
+    cid: &str,
+) -> Result<crate::conversation_commands::Here, WriteError> {
+    let context = shared.context.clone();
+    let asked = cid.to_owned();
+    let unread = |detail: String| WriteError::Refused {
+        detail: format!("the runs in this conversation could not be read: {detail}"),
+    };
+    let row = tokio::task::spawn_blocking(move || crate::handlers::conversation_row(&context, &asked))
+        .await
+        .map_err(|e| unread(e.to_string()))?
+        .map_err(unread)?;
+    let running = row
+        .as_ref()
+        .and_then(|row| row.get("working"))
+        .and_then(|working| match working {
+            Py::Int(n) => n.parse::<u64>().ok(),
+            _ => None,
+        })
+        .unwrap_or(0);
+    Ok(crate::conversation_commands::Here {
+        running,
+        dispatching: super::dispatch::dispatching_now().into_iter().collect(),
+    })
+}
+
+/// Python's 415: a JSON body is JSON by its declared type. `None` where the request may go on.
+pub(super) fn unsupported_type(head: &Head, length: usize) -> Option<Py> {
+    let bad = length > 0
+        && head
+            .get("Content-Type")
+            .and_then(|value| value.split(';').next())
+            .is_none_or(|value| !value.trim().eq_ignore_ascii_case("application/json"));
+    bad.then(|| {
+        dict([
+            (
+                "error",
+                Py::str("a JSON route takes Content-Type: application/json"),
+            ),
+            ("kind", Py::str("PermissionError")),
+        ])
+    })
+}
+
+/// Shared framing, wrong-Brain, 415 Content-Type and JSON object body reading for native owner
+/// write doors (`POST /api/anchors`, `POST /fluid/api/work/<id>/workflow`, the Fluid commands and
+/// production's Conversation commands).
+pub(super) enum BodyRead {
+    Ready { body: Py, length: usize },
+    Done(Ended),
+}
+
+/// What a door answers, with no Python attached, to a body that is not a JSON object.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum NotAnObject {
+    /// Fluid's own 400.
+    Refused,
+    /// Nothing: the door doesn't own it.
+    NotOwned,
+}
+
+/// The body the shared reader accepted, as the command writers take it; `None` where this JSON
+/// reader can't hold what Python's can.
+pub(super) fn serde_body(read: &[u8]) -> Option<Json> {
+    if read.is_empty() {
+        return Some(Json::Object(serde_json::Map::new()));
+    }
+    serde_json::from_slice(read).ok().filter(Json::is_object)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn read_json_object_body(
+    client: &mut TcpStream,
+    head: &Head,
+    buffer: &mut Vec<u8>,
+    still_unread: &mut bool,
+    shared: &Shared,
+    client_closes: bool,
+    core: bool,
+    family: &str,
+    not_an_object: NotAnObject,
+) -> BodyRead {
+    if !(core || shared.writes(family))
+        || (!core && head.get("Expect").is_some())
+        || head.has_value("Transfer-Encoding")
+        || !head.has_value("Content-Length")
+        || head.content_length() > BODY_LOOK
+    {
+        return BodyRead::Done(Ended::NotOwned);
+    }
+    if core && head.expects_continue() {
+        let _ = client.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").await;
+    }
+    let length = head.content_length() as usize;
+    if !read_body(client, buffer, length).await {
+        return BodyRead::Done(Ended::ClientGone);
+    }
+    if another_brain(head, shared) {
+        buffer.drain(..length);
+        *still_unread = false;
+        return BodyRead::Done(response(409, &brain_changed(), client_closes));
+    }
+    if let Some(refusal) = unsupported_type(head, length) {
+        buffer.drain(..length);
+        *still_unread = false;
+        return BodyRead::Done(response(415, &refusal, client_closes));
+    }
+    let body = if length == 0 {
+        Py::Dict(Vec::new())
+    } else {
+        match std::str::from_utf8(&buffer[..length])
+            .ok()
+            .and_then(pyjson::loads)
+        {
+            Some(value) if value.is_dict() => value,
+            Some(_) => {
+                if !core || not_an_object == NotAnObject::NotOwned {
+                    return BodyRead::Done(Ended::NotOwned);
+                }
+                buffer.drain(..length);
+                *still_unread = false;
+                return BodyRead::Done(response(
+                    400,
+                    &dict([
+                        ("error", Py::str("the body is a JSON object")),
+                        ("kind", Py::str("BadRequest")),
+                    ]),
+                    client_closes,
+                ));
+            }
+            None => {
+                if !core || not_an_object == NotAnObject::NotOwned {
+                    return BodyRead::Done(Ended::NotOwned);
+                }
+                buffer.drain(..length);
+                *still_unread = false;
+                return BodyRead::Done(response(
+                    400,
+                    &dict([
+                        ("error", Py::str("the body is not JSON")),
+                        ("kind", Py::str("BadRequest")),
+                    ]),
+                    client_closes,
+                ));
+            }
+        }
+    };
+    BodyRead::Ready { body, length }
+}
+
+/// `POST /api/anchors`: find or create an anchor on a Turn version or text range
+/// (`crate::anchors::run_create_anchor`), matching Python's `/api/anchors` door and answers.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the connection's own state, as the post door takes it"
+)]
+pub async fn create_anchor(
+    client: &mut TcpStream,
+    head: &Head,
+    buffer: &mut Vec<u8>,
+    still_unread: &mut bool,
+    shared: &Shared,
+    client_closes: bool,
+    core: bool,
+) -> Ended {
+    let (body, length) = match read_json_object_body(
+        client,
+        head,
+        buffer,
+        still_unread,
+        shared,
+        client_closes,
+        core,
+        FAMILY,
+        NotAnObject::Refused,
+    )
+    .await
+    {
+        BodyRead::Ready { body, length } => (body, length),
+        BodyRead::Done(ended) => return ended,
+    };
+    let Some(writer) = shared.writer() else {
+        return Ended::NotOwned;
+    };
+    let root = shared.mirror.brain().to_path_buf();
+    let ran = tokio::task::spawn_blocking(move || {
+        crate::anchors::run_create_anchor(&writer, body, root, now(), Box::new(door::new_id))
+    })
+    .await;
+    let ended = match ran {
+        Ok(Ok(crate::anchors::ApiDecision::Answered { status, body })) => {
+            response(status, &body, client_closes)
+        }
+        Ok(Ok(crate::anchors::ApiDecision::Forward(_))) => return Ended::NotOwned,
+        Ok(Err(error)) => write_refused(error, client_closes),
+        Err(error) => write_refused(
+            refused(format!("the anchor write failed: {error}")),
+            client_closes,
+        ),
+    };
+    buffer.drain(..length);
+    *still_unread = false;
+    ended
+}
+
+/// Extract `<id>` from `/fluid/api/work/<id>/workflow`.
+fn work_workflow_id(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix("/fluid/api/work/")?;
+    let (eid, tail) = rest.split_once('/')?;
+    if tail == "workflow" && !eid.is_empty() && !eid.contains('/') {
+        Some(eid)
+    } else {
+        None
+    }
+}
+
+/// `POST /fluid/api/work/<id>/workflow`: the owner changes the Workflow governing an active
+/// request (`crate::change_workflow::run_owner_change_workflow`).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the connection's own state, as the post door takes it"
+)]
+pub async fn work_workflow(
+    client: &mut TcpStream,
+    head: &Head,
+    target: &str,
+    buffer: &mut Vec<u8>,
+    still_unread: &mut bool,
+    shared: &Shared,
+    client_closes: bool,
+    core: bool,
+) -> Ended {
+    let path = target.split('?').next().unwrap_or(target);
+    let Some(eid) = work_workflow_id(path).map(str::to_owned) else {
+        return Ended::NotOwned;
+    };
+    let (body, length) = match read_json_object_body(
+        client,
+        head,
+        buffer,
+        still_unread,
+        shared,
+        client_closes,
+        core,
+        "workflow_writes",
+        NotAnObject::Refused,
+    )
+    .await
+    {
+        BodyRead::Ready { body, length } => (body, length),
+        BodyRead::Done(ended) => return ended,
+    };
+    let Some(writer) = shared.writer() else {
+        return Ended::NotOwned;
+    };
+    let root = shared.mirror.brain().to_path_buf();
+    let ran = tokio::task::spawn_blocking(move || {
+        let decided = crate::change_workflow::run_owner_change_workflow(
+            &writer,
+            &eid,
+            body,
+            root,
+            now(),
+            Box::new(door::new_id),
+        )?;
+        let at = writer.run(position)?;
+        Ok::<_, WriteError>((decided, at))
+    })
+    .await;
+    let ended = match ran {
+        Ok(Ok((crate::change_workflow::OwnerDecision::Done(mut out), at))) => {
+            out.set("cursor", change_cursor(at));
+            response(200, &out, client_closes)
+        }
+        Ok(Ok((crate::change_workflow::OwnerDecision::Refused { status, body }, _))) => {
+            response(status, &body, client_closes)
+        }
+        Ok(Ok((crate::change_workflow::OwnerDecision::Forward(_), _))) => return Ended::NotOwned,
+        Ok(Err(WriteError::NotWritable {
+            code,
+            conversation,
+            error,
+            ..
+        })) => response(
+            409,
+            &dict([
+                ("error", Py::str(error)),
+                ("code", Py::str(code)),
+                ("conversation", Py::str(conversation)),
+                ("refused", Py::Bool(true)),
+            ]),
+            client_closes,
+        ),
+        Ok(Err(error)) => write_refused(error, client_closes),
+        Err(error) => write_refused(
+            refused(format!("the workflow change failed: {error}")),
+            client_closes,
+        ),
+    };
+    buffer.drain(..length);
+    *still_unread = false;
+    ended
 }

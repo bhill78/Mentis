@@ -83,7 +83,9 @@ def cases():
     yield "evidence-orphans", [(ORPHAN.format(n=1, oid="opr-zzzzzzzzzzzz"),),
                                (ORPHAN.format(n=1, oid="opr-000000000000"),)]
     yield "no-operational", [("DROP TABLE operational",)]
-    yield "ledger-seq", [("UPDATE schema_migration SET seq=10 WHERE seq=9", LEDGER)]
+    # the last row's seq one past its place (whatever the last migration is)
+    yield "ledger-seq", [("UPDATE schema_migration SET seq=seq+1 "
+                          "WHERE seq=(SELECT MAX(seq) FROM schema_migration)", LEDGER)]
     yield "ledger-versions", [(
         "UPDATE schema_migration SET from_version=3 WHERE seq=5", LEDGER)]
     yield "ledger-kind", [("PRAGMA ignore_check_constraints=1",

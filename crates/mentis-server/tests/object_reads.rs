@@ -82,6 +82,7 @@ fn context(brain: &Path) -> Context {
         dist: dist(),
         brain: brain.to_path_buf(),
         record,
+        brain_key: Ok(None),
         snapshots: Arc::new(Snapshots::held_without_record_for_server_test(Arc::new(
             Runs::new(),
         ))),
@@ -135,6 +136,7 @@ fn every_read_is_python_s_bytes_or_forwarded() {
                     Some((status, String::from_utf8(body).expect("an answer is UTF-8")))
                 }
                 Reply::NotOwned | Reply::Unavailable | Reply::Busy => None,
+                Reply::Download { .. } => panic!("{shown}: an object read returned a download"),
             };
             (route.to_owned(), shown, got)
         } else {
@@ -1048,23 +1050,38 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
-/// `find`'s content hits are R5.2's source scan. Until it is here a Brain with a source declared forwards
-/// the whole request, whichever door it came by, however the question reads.
+/// Once a Source is declared, `/api/references` adds acquired material after the record's hits
+/// (`source_reads::find_acquired`); its answers are Python's bytes. The agent door's `find` is not
+/// this route and still forwards such a Brain.
 #[test]
-fn a_brain_with_a_source_declared_forwards_every_find() {
+fn a_brain_with_a_source_declared_answers_references_with_python_s_bytes() {
     let (brain, world) = world();
     let copy = brain.parent().unwrap().join("declared");
     let _ = std::fs::remove_dir_all(&copy);
     copy_dir(brain, &copy);
     on_brain("declare", &copy);
+    let said: Value = serde_json::from_str(&on_brain("declared-references", &copy)).unwrap();
     let context = self::context(&copy);
+    let undeclared = self::context(brain);
     let known = world["world"]["known"].as_str().unwrap();
-    for q in ["needle", "1", "ent-000000000000", "r1", "zzz-no-such"] {
-        assert_eq!(
-            answered("references", &context, "/api/references", &format!("q={q}")),
-            Reply::NotOwned,
-            "{q}"
-        );
+    let mut answered_here = 0;
+    for q in ["needle", "1", "ent-000000000000", "r1", "zzz-no-such", "%20", "budget"] {
+        let python = &said[q];
+        let query = format!("q={q}");
+        // What `find`'s record side forwards without a Source it forwards with one.
+        if answered("references", &undeclared, "/api/references", &query) == Reply::NotOwned {
+            assert_eq!(answered("references", &context, "/api/references", &query), Reply::NotOwned);
+            continue;
+        }
+        answered_here += 1;
+        match answered("references", &context, "/api/references", &query) {
+            Reply::Answer { status: 200, body, .. } => assert_eq!(
+                Some(String::from_utf8(body).unwrap().as_str()),
+                python["body"].as_str(),
+                "{q}"
+            ),
+            other => panic!("{q}: {other:?}, Python said {python}"),
+        }
         let mut args = Map::new();
         args.insert("q".to_owned(), json!(q));
         assert_eq!(
@@ -1079,11 +1096,7 @@ fn a_brain_with_a_source_declared_forwards_every_find() {
             "{q}"
         );
     }
-    // A blank question reads nothing and is still answered, as is `ref=`: neither is the scan's.
-    assert!(matches!(
-        answered("references", &context, "/api/references", "q=%20"),
-        Reply::Answer { status: 200, .. }
-    ));
+    assert!(answered_here >= 5, "too few answered: {answered_here}");
     assert!(matches!(
         answered(
             "references",
@@ -1137,6 +1150,7 @@ fn a_missing_bundle_forwards_what_needs_it_and_answers_what_does_not() {
         dist: dist(),
         brain: brain.to_path_buf(),
         record,
+        brain_key: Ok(None),
         snapshots: Arc::new(Snapshots::held_without_record_for_server_test(Arc::new(
             Runs::new(),
         ))),
@@ -1248,6 +1262,7 @@ fn a_real_brain_copy_says_the_same() {
             let got = match answered(route, &context, case["path"].as_str().unwrap(), query) {
                 Reply::Answer { body, .. } => Some(String::from_utf8(body).unwrap()),
                 Reply::NotOwned | Reply::Unavailable | Reply::Busy => None,
+                Reply::Download { .. } => panic!("{route}: an object read returned a download"),
             };
             (route.to_owned(), format!("{route}?{query}"), got)
         } else if let Some(question) = case.get("record_hits").and_then(Value::as_str) {
