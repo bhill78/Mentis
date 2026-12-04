@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use mentis_server::conversation_erasure::Committing;
+use mentis_record::{ReadClass, ReadScope, RecordError, RecordReader};
 use mentis_server::front::{self, Config};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -96,6 +97,24 @@ async fn raw(
     let (head, body) = text.split_once("\r\n\r\n").unwrap();
     let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
     (status, serde_json::from_str(body).unwrap_or(Value::Null))
+}
+
+/// The record with the work keeper's reads failing, so a model built before stays as it stood.
+struct Stuck<'a>(&'a dyn RecordReader);
+
+impl RecordReader for Stuck<'_> {
+    fn read_scope(&self, class: ReadClass) -> Result<Box<dyn ReadScope>, RecordError> {
+        match class {
+            ReadClass::Maintenance => Err(RecordError::Sqlite {
+                detail: "forced".into(),
+            }),
+            class => self.0.read_scope(class),
+        }
+    }
+
+    fn corpus_id(&self) -> &str {
+        self.0.corpus_id()
+    }
 }
 
 /// Every file of the Brain and its siblings that holds these words (`erasure_files.rs`'s scan).
@@ -246,6 +265,11 @@ async fn a_brain_made_without_python_permanently_deletes_a_conversation() {
         }
     }
 
+    // the current work as it stands before the deletion, held to be asked of afterwards
+    let before_it = mentis_ops::current_work::CurrentWork::new();
+    before_it.set_projector(mentis_server::work_items::KeptItems::new(root.clone()));
+    before_it.refresh(&*reader).unwrap();
+
     // A deletion presenting another impact is refused; the impact read now deletes.
     let delete = format!("/fluid/api/conversations/{cid}/delete");
     let (status, refused) = send(
@@ -319,6 +343,18 @@ async fn a_brain_made_without_python_permanently_deletes_a_conversation() {
     );
     assert!(deleted["cursor"].is_string(), "{deleted}");
     assert!(deleted["erased_rows"].as_u64().unwrap() > 0, "{deleted}");
+
+    // A model brought up to before the deletion still holds what was erased: where it can't be
+    // brought past it, it is not answered from, though a model merely behind would be.
+    let work_of = format!("conversation={cid}");
+    let stuck = Stuck(&*reader);
+    assert_eq!(
+        mentis_server::handlers::work::work_json(&stuck, &before_it, &root, &work_of),
+        None
+    );
+    assert!(
+        mentis_server::handlers::work::work_json(&*reader, &before_it, &root, &work_of).is_some()
+    );
 
     // Physical cleanup runs once after the answer; its outcome is the tombstone's.
     let tomb_path = format!("/fluid/api/conversations/{cid}/tombstone");
@@ -517,9 +553,30 @@ async fn a_brain_made_without_python_permanently_deletes_a_conversation() {
     }
     let (status, other) = send(address, "GET", "/fluid/api/topics", None).await;
     assert!(status >= 500, "{status} {other}");
-    // no deletion committing and the ledger still lists it: refused, the pulse too
+    // the Conversation's work is asked meanwhile: answered once the commit is over and the ledger
+    // is as the Brain holds it
+    let waiting = {
+        let path = format!("/api/work?conversation={welcome}");
+        tokio::spawn(async move { send(address, "GET", &path, None).await })
+    };
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!waiting.is_finished(), "answered over the ledger gate");
+    // long enough for the work's keeper to have met the gate too
+    tokio::time::sleep(Duration::from_millis(5200)).await;
+    std::fs::write(&ledger, &committed).unwrap();
+    mentis_record::ledger_touched();
     drop(committing);
-    for path in ["/api/pulse?since=1.0.0", "/api/pulse", "/fluid/api/topics"] {
+    let (status, work) = waiting.await.unwrap();
+    assert_eq!(status, 200, "{work}");
+    std::fs::write(&ledger, format!("{committed}{unheld}")).unwrap();
+    mentis_record::ledger_touched();
+    // no deletion committing and the ledger still lists it: refused, the pulse too
+    for path in [
+        "/api/pulse?since=1.0.0",
+        "/api/pulse",
+        "/fluid/api/topics",
+        "/api/work",
+    ] {
         let (status, refused) = send(address, "GET", path, None).await;
         assert!(status >= 500, "{path}: {status} {refused}");
     }

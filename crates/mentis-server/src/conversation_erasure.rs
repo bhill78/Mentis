@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use mentis_ops::erasure::{self as reads, Inventory};
@@ -734,6 +734,8 @@ struct Committed {
 /// is committing (a Brain restored from before it, a deletion whose ledger could not be put back)
 /// has no open commit, and stays refused.
 static COMMITS: Mutex<BTreeMap<PathBuf, (u64, u32)>> = Mutex::new(BTreeMap::new());
+/// Told each time one of them is over.
+static COMMITTED: Condvar = Condvar::new();
 
 fn commits(ledger: &Path, change: impl FnOnce(&mut (u64, u32))) -> (u64, u32) {
     let mut all = COMMITS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -760,6 +762,7 @@ impl Committing {
 impl Drop for Committing {
     fn drop(&mut self) {
         commits(&self.0, |(_, open)| *open -= 1);
+        COMMITTED.notify_all();
     }
 }
 
@@ -786,6 +789,17 @@ impl CommitMark {
     pub fn overlapped(&self) -> bool {
         let (begun, open) = commits(&self.ledger, |_| {});
         self.open > 0 || open > 0 || begun != self.begun
+    }
+
+    /// Wait until no deletion is being committed, at most `wait`: whether none is.
+    pub fn over(&self, wait: Duration) -> bool {
+        let all = COMMITS.lock().unwrap_or_else(PoisonError::into_inner);
+        let (all, _) = COMMITTED
+            .wait_timeout_while(all, wait, |all| {
+                all.get(&self.ledger).is_some_and(|(_, open)| *open > 0)
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        all.get(&self.ledger).is_none_or(|(_, open)| *open == 0)
     }
 }
 
