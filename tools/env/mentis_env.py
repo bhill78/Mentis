@@ -676,6 +676,7 @@ def acceptance_blockers(cfg: "Config", rid: str) -> list[str]:
     for src, c in wanted:
         where = (cfg.sources.get(src) or {}).get("repo") or str(cfg.repo)
         out += [f"acceptance ({src} {c[:12]}): {w}" for w in acc_mod.uncovered(s, where, c)]
+        out += [f"local CI ({src} {c[:12]}): {w}" for w in acc_mod.ci_blockers(s, where, c)]
     return out
 
 

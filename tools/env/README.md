@@ -279,6 +279,21 @@ hook re-checks at the moment of the push; `deploy test`, `promote` and `producti
 release whose commit is not covered. The only exception is the owner's words, recorded first:
 `--acceptance-override "..."` here, `MENTIS_ACCEPTANCE_OVERRIDE="..."` for a push.
 
+**Local CI** (owner, 2026-12-04: no GitHub-hosted compute and no other CI service; coverage is
+preserved, never waived). MARS's `.github/workflows/ci.yml` is disabled and kept as the
+description of its checks; `ci/local_ci.py run` (in MARS) runs exactly those steps on the machine
+it starts on and appends a result record (commit, platform, each step's exit code and log) to
+`acceptance` → `ci.records`. A push of a protected ref of MARS (`mars-integration`, `main`) and a
+release whose MARS component was built from a commit both need, for that exact commit, a current
+"passed" record from a clean tree with every configured step exit 0 on each required platform
+(Windows x64). Linux x64 and macOS arm64 are readiness: shown by `acceptance.py ci <commit>`, not
+required; a platform with no machine is recorded `local_ci.py not-run --reason "no machine"`, never
+as passed. On R11: `win-heavy.ps1 builders\opsmech-localci-win.cmd <MARS checkout>`. The Mentis
+repository never had a hosted CI workflow; its checks are this release tool's gates.
+
+    acceptance.py --repo C:\Work\MARS ci <commit>     the results recorded for it, and whether the gate is satisfied
+    acceptance.py check <commit> --ci                 acceptance and local CI together (what a protected push requires)
+
 ## Acceptance
 
     mentis_env.py record <id> review  --result pass|fail --by <who> --evidence "<where>"

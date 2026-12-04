@@ -344,3 +344,107 @@ def test_release_tool_checks_every_component_commit(world, monkeypatch):
     assert why and all(w.startswith(f"acceptance (mars {mhead[:12]})") for w in why)
     ac.record(ac.Settings(world.doc, "t"), mars, mhead, "marslane", "rev2", "ACCEPT", "e")
     assert me.acceptance_blockers(cfg, "r1") == []
+
+
+# -- local CI results (owner, 2026-12-04: no hosted CI; coverage preserved, never waived) ----
+
+STEPS = ["toolchain", "build", "test", "clippy", "python-dev", "probe-python", "conformance-python",
+         "probe-rust", "conformance-rust", "python-local", "unit-contract", "cargo-deny"]
+WIN = "x86_64-pc-windows-msvc"
+
+
+def _ci_doc(w, has):
+    return {**w.doc, "ci": {"records": str(w.tmp / "ci-records.jsonl"),
+                            "repos": [{"name": "MARS", "has": has, "required": [WIN], "steps": STEPS}]}}
+
+
+def _ci(w, commit, platform=WIN, result="passed", clean=True, fail=(), drop=(), reason=None):
+    steps = [{"name": n, "exit": 1 if n in fail else 0, "log": f"{n}.log"} for n in STEPS if n not in drop]
+    rec = {"commit": commit, "platform": platform, "result": result, "clean": clean, "steps": steps,
+           "finished": "t", "run_dir": "d"}
+    if reason:
+        rec["reason"], rec["steps"] = reason, []
+    with open(w.tmp / "ci-records.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps(rec) + "\n")
+
+
+def test_ci_needs_a_passing_clean_complete_required_platform_record_for_the_exact_commit(world):
+    mars, mbase, mhead = _second_repo(world, "mars")
+    s = ac.Settings(_ci_doc(world, mbase), "t")
+    assert "no local CI result on required platform" in ac.ci_blockers(s, mars, mhead)[0]
+    _ci(world, mbase)                                              # another commit's pass
+    assert ac.ci_blockers(s, mars, mhead)
+    _ci(world, mhead, platform="x86_64-unknown-linux-gnu")         # readiness platform only
+    _ci(world, mhead, platform="aarch64-apple-darwin", result="not run", reason="not run: no machine")
+    assert "no local CI result on required platform" in ac.ci_blockers(s, mars, mhead)[0]
+    _ci(world, mhead, result="failed", fail=("clippy",))
+    assert "clippy" in ac.ci_blockers(s, mars, mhead)[0]
+    _ci(world, mhead, drop=("cargo-deny",))                        # "passed" but a step missing
+    assert "cargo-deny" in ac.ci_blockers(s, mars, mhead)[0]
+    _ci(world, mhead, clean=False)
+    assert "not clean" in ac.ci_blockers(s, mars, mhead)[0]
+    _ci(world, mhead)
+    assert ac.ci_blockers(s, mars, mhead) == []
+    _ci(world, mhead, result="failed", fail=("test",))             # a later failure withdraws the pass
+    assert ac.ci_blockers(s, mars, mhead)
+    # a repository the ci section does not name (Mentis) needs no CI record
+    assert ac.ci_blockers(s, world.repo, world.base) == []
+
+
+def test_ci_record_unreadable_refuses(world):
+    mars, mbase, mhead = _second_repo(world, "mars")
+    s = ac.Settings(_ci_doc(world, mbase), "t")
+    _ci(world, mhead)
+    with open(world.tmp / "ci-records.jsonl", "a") as f:
+        f.write("{not json\n")
+    assert "cannot be read" in ac.ci_blockers(s, mars, mhead)[0]
+
+
+def test_protected_push_needs_the_ci_result_through_the_installed_hook(world):
+    doc = _ci_doc(world, world.base)                    # this repository is the CI-gated one
+    s = ac.Settings(doc, "t")
+    ac.install_hook(s, world.repo, sys.executable)
+    h = world.lane("lane1")
+    m = world.merge(h)
+    ac.record(s, world.repo, h, "lane1", "rev2", "ACCEPT", "e")
+    r = world.push()
+    assert r.returncode != 0 and "no local CI result on required platform" in r.stderr
+    assert _remote_head(world) == world.base
+    _ci(world, h)                                       # the lane head's pass is not the merge's
+    assert world.push().returncode != 0
+    _ci(world, m)
+    r = world.push()
+    assert r.returncode == 0, r.stderr
+    assert _remote_head(world) == m
+    out = subprocess.run([sys.executable, str(pathlib.Path(ac.__file__)), "--settings",
+                          str(pathlib.Path(_git(world.repo, "rev-parse", "--path-format=absolute",
+                                                "--git-common-dir").stdout.strip()) / "hooks" / ac.HOOK_MARK
+                              / "settings.json"), "--repo", str(world.repo), "ci", m],
+                         capture_output=True, text=True)
+    assert out.returncode == 0 and "CI satisfied" in out.stdout and WIN in out.stdout
+
+
+def test_release_tool_refuses_a_component_without_its_ci_result(world, monkeypatch):
+    monkeypatch.setattr(me, "lifecycle_log", lambda *a, **k: None)
+    mars, mbase, mhead = _second_repo(world, "mars")
+    world.doc.update(_ci_doc(world, mbase))
+    world.doc["baseline"] = [world.base, mbase]
+    h = world.lane("lane1")
+    m = world.merge(h)
+    world.verdict(h, "ACCEPT")
+    s = ac.Settings(world.doc, "t")
+    ac.record(s, mars, mhead, "marslane", "rev2", "ACCEPT", "e")
+    cfg = _Cfg(world, m, components={"mars": {"sha256": "aa" * 32}}, sources={"mars": {"repo": str(mars)}})
+    monkeypatch.setattr(me, "components_of", lambda c: {"mars": "mars"} if c else {})
+    monkeypatch.setattr(me, "binaries", lambda c: {"aa" * 32: {"commit": mhead}})
+    why = me.acceptance_blockers(cfg, "r1")
+    assert why and all(w.startswith(f"local CI (mars {mhead[:12]})") for w in why)
+    _ci(world, mhead)
+    assert me.acceptance_blockers(cfg, "r1") == []
+
+
+def test_real_environments_file_requires_windows_ci_for_mars():
+    doc = json.loads((pathlib.Path(me.HERE) / "environments.json").read_text("utf-8"))["acceptance"]
+    (mars,) = [r for r in doc["ci"]["repos"] if r["name"] == "MARS"]
+    assert mars["required"] == [WIN] and mars["steps"] == STEPS
+    assert mars["has"] in doc["baseline"]
