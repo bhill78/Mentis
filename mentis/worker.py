@@ -4170,8 +4170,11 @@ ACT_TOOLS = [
             "workspace. workspace: {repo, commit} checks out that pushed commit of a repository "
             "the node declares, with a persistent build cache. wall_clock_s: the job is stopped "
             "there (at most 14400). artifacts: relative paths whose size and SHA-256 are "
-            "reported. requires / node / cpus / memory_mb: where it may run and what it needs; "
-            "it waits for room on a busy node and is never refused for being busy."),
+            "reported. records: up to 4 small UTF-8 files (a verification's result record, "
+            "16 KiB each) whose text comes back in the report. platform: <os>-<arch> a node "
+            "must declare (windows-x86_64, linux-x86_64). requires / node / cpus / memory_mb: "
+            "where it may run and what it needs; it waits for room on a busy node and is never "
+            "refused for being busy."),
         "inputSchema": {"type": "object", "properties": {
             "what": {"type": "string"},
             "arming_post": {"type": "string"},
@@ -4184,6 +4187,8 @@ ACT_TOOLS = [
                 "required": ["repo", "commit"]},
             "wall_clock_s": {"type": "integer"},
             "artifacts": {"type": "array", "items": {"type": "string"}},
+            "records": {"type": "array", "items": {"type": "string"}},
+            "platform": {"type": "string"},
             "env": {"type": "object"},
             "requires": {"type": "array", "items": {"type": "string"}},
             "node": {"type": "string"},

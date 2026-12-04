@@ -29,6 +29,11 @@ A run calls `submit_job` (MCP tool) with:
   commit (it must be pushed where the node fetches from);
 - `wall_clock_s`: the job is stopped there (default 1800, at most 14400);
 - `artifacts` (optional): up to 20 relative paths whose size and SHA-256 are reported;
+- `records` (optional): up to 4 relative paths of small UTF-8 files (16 KiB each, 48 KiB
+  together), such as a verification's result record, whose **text** comes back with its SHA-256
+  in the reply and in the `detached-reported` act; a larger or binary one is named with why not;
+- `platform` (optional): `<os>-<arch>` the node must declare (`windows-x86_64`,
+  `linux-x86_64`, `macos-aarch64`), for a check that is required on one platform;
 - `requires`, `node`, `cpus` (default 1), `memory_mb` (default 0): where it may run and what it
   needs; `env` (optional): variables for its steps.
 
@@ -54,9 +59,10 @@ or running: the request resumes and may submit it again).
 ## Placement and the queue
 
 A node takes jobs only when started with `--job-root`; its hello then declares `jobs`:
-`{slots, cpus, memoryMb, diskFloorGb, repos}` (repository names, never a path). The scheduler
+`{slots, cpus, memoryMb, diskFloorGb, repos, platform}` (repository names, never a path;
+`platform` is the node build's own `<os>-<arch>`, never configured). The scheduler
 places each job, in submission order, on a linked node that could ever take it (its repository,
-its `requires` among the node's capabilities, its cpus and memory within what the node declares,
+its `platform`, its `requires` among the node's capabilities, its cpus and memory within what the node declares,
 the `node` asked for) and has room now (fewer jobs than its slots, their cpus and memory within
 its declaration), preferring the node with most free slots. A job that has to wait is **queued,
 not refused**: the queue moves when a job is submitted and when one ends. A job no linked node
@@ -95,8 +101,9 @@ directory outside its workspace, or that carries no placement of the node's own 
 
 MARS runs the steps in the job's own process group: whatever a step leaves running is killed after
 it, and the whole group at the wall-clock limit, on `_mars/job/cancel`, and when the node's link
-ends. The answer comes back with where it ran (slot, log, workspace) and each declared artifact's
-size and SHA-256; the bytes stay in the slot's workspace until its next job.
+ends. The answer comes back with where it ran (slot, log, workspace), each declared artifact's
+size and SHA-256 (the bytes stay in the slot's workspace until its next job) and each declared
+record's text.
 
 ## Stopping, and the owner's view
 
@@ -106,9 +113,19 @@ nodes (`_mars/job/cancel`), and each is reported as its node says it ended. `GET
 owner read, as every API read on an exposed server) shows what is queued, what runs where, and
 what each linked node declares for jobs.
 
+## A verification as a job (local CI)
+
+Hosted CI is not used (owner, 2026-12-04): a repository's verification script (for MARS, the
+local CI script that runs its former `ci.yml` steps per platform) runs as a job. The job checks
+out the exact commit (`workspace`), names the platform the check is required on (`platform`),
+runs the script as its step, and declares the script's result record as a `record`, so the
+record (commit, platform, each step's exit) comes back as evidence on the Work, digest included.
+Build caches persist per slot (`CARGO_TARGET_DIR`), as for any job. The step is the repository's
+own script: Mentis adds no CI logic of its own.
+
 ## Not in this release
 
 - Artifacts are reported by digest, not carried back: a later job on that slot, or the node's
-  owner, reads them there.
+  owner, reads them there. Only small text records come back whole.
 - A hand-started CLI session is not offered `submit_job` (it is not resumed by a report); a
   dispatched Builder or Reviewer run is.
