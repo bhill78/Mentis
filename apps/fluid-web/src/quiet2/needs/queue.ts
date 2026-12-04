@@ -21,6 +21,7 @@
  * asked -- enough to discuss it anywhere without opening Mentis. The same
  * text is what "Discuss with an agent" puts into the Conversation it opens. */
 import type { Ask, Group as Form } from '../../experimental/decisions'
+import type { LadderAdoptionRequest } from '../../fluid/governance/ladderTypes'
 import type { NeedsItem } from '../../needsItems'
 import { fluidFetch } from '../../fluid/http'
 import { CLIENT_HEADERS } from '../../api'
@@ -36,8 +37,37 @@ export interface Decision {
   summary: string
   group: string
   recommended: { answer: string; because: string | null; option: number | null } | null
-  /** what answering it takes */
-  control: 'choice' | 'text'
+  /** what answering it takes: a choice, words, or (an adoption request) Adopt or Decline */
+  control: 'choice' | 'text' | 'adopt'
+  /** an adoption request's card (`/api/ladder/adoption`), where this decision is one */
+  adoption?: AdoptionCard | null
+}
+
+/** What the inbox reads of an adoption request's card, and its presentation. */
+export type AdoptionCard = LadderAdoptionRequest & {
+  presentation?: { summary?: string; group?: string; recommended?: { answer: string; because: string } } | null
+}
+
+/** An adoption request's two answers, as the Brain's own decision card offers them. */
+export const ADOPT_OPTIONS = (kind: string) => [
+  { label: 'Adopt', consequence: `It takes effect as a standing ${kind.replace(/[-_]/g, ' ')}.` },
+  { label: 'Decline', consequence: 'It stays recorded as experience, with your reason.' },
+]
+
+/** A decision of an adoption request, from its card. */
+export function adoptionDecision(ask: Ask, card: AdoptionCard, form: Form, item: NeedsItem): Decision {
+  const p = card.presentation ?? {}
+  const options = ADOPT_OPTIONS(card.kind)
+  const r = p.recommended
+  const i = r ? options.findIndex((o) => fold(o.label) === fold(r.answer)) : -1
+  return {
+    id: ask.id, form, item, adoption: card,
+    ask: { ...ask, question: ask.question ?? `Adopt this ${card.kind.replace(/[-_]/g, ' ')}: “${firstSentence(card.wording.proposed, 300)}”`, options },
+    summary: (p.summary ?? '').trim() || `Adopt: ${firstSentence(card.wording.proposed, 110)}`,
+    group: (p.group ?? '').trim() || 'Governance to adopt',
+    recommended: r ? { answer: options[i]?.label ?? r.answer, because: r.because ?? null, option: i >= 0 ? i : null } : null,
+    control: 'adopt',
+  }
 }
 
 export interface Progress {
@@ -98,10 +128,13 @@ export function recommendedOf(ask: Ask): Decision['recommended'] {
 export const approvable = (d: Decision): boolean =>
   !!d.recommended && (d.recommended.option !== null || d.control === 'text')
     && !(d.ask.options ?? []).some((o) => !!o.per_finding || !!o.selections)
+    /* adopting with a falsifier owed, or declining (a reason is owed), is done one by one */
+    && !(d.control === 'adopt' && (d.recommended.option !== 0 || !!d.adoption?.expects_falsifier))
 
 /** Every open decision of these items, from their forms as read. Each item's
  *  questions keep their order; items keep the list's order. */
-export function decisionsOf(items: NeedsItem[], formsOf: (it: NeedsItem) => Form[] | null): Decision[] {
+export function decisionsOf(items: NeedsItem[], formsOf: (it: NeedsItem) => Form[] | null,
+  adoptionOf: (ask: string) => AdoptionCard | null = () => null): Decision[] {
   const out: Decision[] = []
   const seen = new Set<string>()
   for (const it of items) {
@@ -113,6 +146,8 @@ export function decisionsOf(items: NeedsItem[], formsOf: (it: NeedsItem) => Form
         if (!it.asks.includes(ask.id) || seen.has(ask.id)) continue
         if (ask.response_present || ask.withdrawn || ask.lapsed) continue
         seen.add(ask.id)
+        const card = adoptionOf(ask.id)
+        if (card) { out.push(adoptionDecision(ask, card, form, it)); continue }
         out.push({
           id: ask.id, ask, form, item: it,
           summary: summaryOf(ask),

@@ -33,9 +33,12 @@ import { store } from '../../fluid/store'
 import { emptyDraft } from '../../composer/draft'
 import { saveDraft } from '../../fluid/composer/drafts'
 import { repairText } from '../text'
+import { announceAdvance, post, CLIENT_HEADERS } from '../../api'
+import { fluidFetch } from '../../fluid/http'
+import { buildAdoptPayload } from '../../fluid/governance/ladderTypes'
 import {
   approvable, countWords, decisionsOf, discussAsk, grouped, keep, queueText, readKept, staleOf,
-  EMPTY_KEPT, type Decision, type Kept, type Progress,
+  EMPTY_KEPT, type AdoptionCard, type Decision, type Kept, type Progress,
 } from './queue'
 import './inbox.css'
 
@@ -60,6 +63,41 @@ function useForms(items: NeedsItem[]): { formsOf: (it: NeedsItem) => D.Group[] |
   const reading = keys.some((k) => !D.heldOf(k)?.read && !D.heldOf(k)?.error)
   const failed = keys.map((k) => D.heldOf(k)?.error).find(Boolean) ?? null
   return { formsOf, youOf, reading, failed, version: version.length }
+}
+
+/** THE OPEN ADOPTION REQUESTS' CARDS (`/api/ladder/adoption`, the Brain's own For adoption
+ *  read): an adoption request is an owner decision, listed beside the forms' questions and
+ *  answered by Adopt or Decline exactly as the Brain's record page answers it. Read again
+ *  whenever what is listed moves. */
+function useAdoptions(items: NeedsItem[]): { adoptionOf: (ask: string) => AdoptionCard | null; reading: boolean } {
+  const listed = items.filter((it) => it.kind === 'decision').map((it) => it.asks.join(',')).join('|')
+  const [cards, setCards] = useState<AdoptionCard[] | null>(null)
+  useEffect(() => {
+    if (!listed) { setCards([]); return }
+    let live = true
+    fluidFetch('/api/ladder/adoption', { headers: CLIENT_HEADERS })
+      .then((r) => r.json().catch(() => null).then((got) => (r.ok && got && Array.isArray(got.requests) ? got.requests as AdoptionCard[] : [])))
+      .catch(() => [] as AdoptionCard[])
+      .then((got) => { if (live) setCards(got) })
+    return () => { live = false }
+  }, [listed])
+  const adoptionOf = useCallback((ask: string) => cards?.find((c) => c.ask === ask) ?? null, [cards])
+  return { adoptionOf, reading: cards === null }
+}
+
+/** Adopt or decline an adoption request, as the Brain's record page does (BrainDecision). */
+async function decideAdoption(card: AdoptionCard, adopt: boolean, because: string): Promise<string> {
+  const me = await store.loadMe()
+  if (adopt) {
+    await post(`/api/entries/${encodeURIComponent(card.entry)}/adopt`, buildAdoptPayload(card, {
+      me, because: because.trim() || card.because || 'Adopted from Needs You.',
+    }))
+  } else {
+    if (!because.trim()) throw new Error('Say why first: a decline is recorded with its reason.')
+    await post(`/api/entries/${encodeURIComponent(card.entry)}/decline`, { attributed_to: me, because: because.trim(), request: card.request })
+  }
+  announceAdvance()
+  return adopt ? `Adopted. The ${card.kind} is in effect.` : `Declined. The ${card.kind} stays recorded as experience.`
 }
 
 /** The owner's kept progress: read once, changed here, written beside the Brain. */
@@ -134,8 +172,10 @@ export default function Inbox({ items, go, readOnly, stale }: {
   /** the server now serves another Brain: list only */
   stale?: boolean
 }) {
-  const { formsOf, youOf, reading, failed, version } = useForms(items)
-  const all = useMemo(() => decisionsOf(items, formsOf), [items, formsOf, version]) // eslint-disable-line react-hooks/exhaustive-deps
+  const { formsOf, youOf, reading: readingForms, failed, version } = useForms(items)
+  const { adoptionOf, reading: readingAdoptions } = useAdoptions(items)
+  const reading = readingForms || readingAdoptions
+  const all = useMemo(() => decisionsOf(items, formsOf, adoptionOf), [items, formsOf, adoptionOf, version]) // eslint-disable-line react-hooks/exhaustive-deps
   const { kept, loaded, error: keptError, change, discussed, forget } = useKept(readOnly || !!stale)
   const [open, setOpen] = useState<string | null>(null)
   const [reviewing, setReviewing] = useState(false)
@@ -199,6 +239,10 @@ export default function Inbox({ items, go, readOnly, stale }: {
     let why: string | null = null
     for (const d of can) {
       const r = d.recommended!
+      if (d.adoption) {
+        try { await decideAdoption(d.adoption, true, r.because ?? ''); done += 1; change(d.id, null) } catch (e) { why = String((e as Error)?.message ?? e); break }
+        continue
+      }
       const pick: D.Pick = r.option !== null ? { kind: 'option', option: r.option } : { kind: 'own' }
       const text = r.option !== null ? (kept.decisions[d.id]?.text ?? '') : r.answer
       try {
@@ -337,6 +381,16 @@ function Detail({ d, kept, answering, change, you, go, onDiscuss, onCopy, tell, 
 
   const send = async (pick: D.Pick, text: string) => {
     setSending(true); setWhy(null)
+    /* AN ADOPTION REQUEST is decided by Adopt or Decline; asking for clarification declines it
+       with the question as the reason (it stays recorded, and can be asked again) */
+    if (d.adoption) {
+      try {
+        const adopt = pick.kind === 'option' && pick.option === 0
+        if (pick.kind === 'own') throw new Error('Choose Adopt or Decline.')
+        tell(await decideAdoption(d.adoption, adopt, text)); change(null); void store.loadNeedsItems().catch(() => {})
+      } catch (e) { setWhy(String((e as Error)?.message ?? e)) } finally { setSending(false) }
+      return
+    }
     try {
       const got = await D.send(d.form, [{ ask: d.ask, pick, text }], you)
       if (got.sent.includes(d.id)) { change(null); tell('Recorded.'); void store.loadNeedsItems().catch(() => {}) }
@@ -355,6 +409,7 @@ function Detail({ d, kept, answering, change, you, go, onDiscuss, onCopy, tell, 
       {d.recommended && (
         <p className="q2-nyi-recwhy"><strong>Recommended: {d.recommended.answer}.</strong>{d.recommended.because ? ` ${d.recommended.because}` : ''}</p>
       )}
+      {d.adoption?.expects_falsifier && <p className="q2-nyi-why">Adopting this {d.adoption.kind} needs a falsifier (what would show it wrong): adopt it from its record in the Brain.</p>}
       {findings ? (
         <p className="q2-nyi-why">This decision chooses what happens to each finding: answer it on its post.{' '}
           {d.item.conversation && <button type="button" className="q2-link-quiet" onClick={() => go(d.item.conversation!, d.item.post ?? undefined, d.item.post_number ?? undefined)}>Go to the asking post</button>}</p>
@@ -373,7 +428,7 @@ function Detail({ d, kept, answering, change, you, go, onDiscuss, onCopy, tell, 
             </div>
           )}
           <textarea className="q2-nyi-words" rows={opts.length >= 2 ? 2 : 3} value={words}
-            placeholder={opts.length >= 2 ? 'Anything to add (optional), or your own answer instead' : 'Your answer'}
+            placeholder={d.adoption ? 'Why (kept with your decision; needed to decline)' : opts.length >= 2 ? 'Anything to add (optional), or your own answer instead' : 'Your answer'}
             onChange={(e) => change({ text: e.target.value }, true)} aria-label="Your words" />
           <div className="q2-nyi-buttons">
             <button type="button" className="q2-nyi-primary" disabled={sending || busy} onClick={answer} data-answer>
@@ -390,7 +445,9 @@ function Detail({ d, kept, answering, change, you, go, onDiscuss, onCopy, tell, 
           {clarifying && (
             <div className="q2-nyi-clarify">
               <textarea rows={2} value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="What needs to be clearer?" aria-label="What needs to be clearer" />
-              <p className="q2-nyi-note-small">This closes the question unanswered and gives your question to whoever asked it, who asks again more clearly.</p>
+              <p className="q2-nyi-note-small">{d.adoption
+                ? 'This declines the request for now with your question as the reason; the record stays, and it can be asked again more clearly.'
+                : 'This closes the question unanswered and gives your question to whoever asked it, who asks again more clearly.'}</p>
               <button type="button" className="q2-nyi-act" disabled={sending || !question.trim()}
                 onClick={() => void send({ kind: 'withdraw' }, `Clarification needed: ${question.trim()}`)}>Send for clarification</button>
             </div>

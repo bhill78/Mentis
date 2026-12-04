@@ -86,4 +86,30 @@ ok('the copied queue holds everything needed to discuss it elsewhere', () => {
 ok('kept progress for questions no longer open is found', () => {
   assert.deepEqual(staleOf({ decisions: { 'opr-a1': {}, 'opr-gone': {} }, discussions: {} }, new Set(ds.map((d) => d.id))), ['opr-gone'])
 })
+ok('an adoption request is a decision: Adopt or Decline, its presentation, approvable only to adopt', () => {
+  const lone: Group = { key: 'opr-ad', form: null, asks: [ask('opr-ad', { form: undefined, because: 'Recommended: adopt.' })], post: null, conversation: 'ent-c2', because: null, operation: null }
+  const adItem: NeedsItem = { ...item, key: 'opr-ad', form: null, asks: ['opr-ad'], conversation_name: 'Adoption requests' }
+  const card = {
+    request: 'ent-l1', ask: 'opr-ad', entry: 'ent-r1', kind: 'rule', governs: true, expects_falsifier: false,
+    wording: { proposed: 'TEST is a persistent integration environment. It serves test/integration.', current: null },
+    replaces: [], scope: null, limits: null, evidence: [], challenges: [],
+    presentation: { summary: 'TEST stays the persistent integration environment', group: 'Adopt standing requirements',
+      recommended: { answer: 'adopt', because: 'You called it standing on 11-19.' } },
+  } as never
+  const got = decisionsOf([adItem], () => [lone], (id) => (id === 'opr-ad' ? card : null))
+  assert.equal(got.length, 1)
+  const d = got[0]
+  assert.equal(d.control, 'adopt')
+  assert.equal(d.summary, 'TEST stays the persistent integration environment')
+  assert.equal(d.group, 'Adopt standing requirements')
+  assert.deepEqual(d.ask.options?.map((o) => o.label), ['Adopt', 'Decline'])
+  assert.deepEqual(d.recommended, { answer: 'Adopt', because: 'You called it standing on 11-19.', option: 0 })
+  assert.equal(approvable(d), true)
+  assert.equal(approvable({ ...d, recommended: { answer: 'Decline', because: 'x', option: 1 } }), false, 'a decline owes its own reason')
+  assert.equal(approvable({ ...d, adoption: { ...(card as object), expects_falsifier: true } as never }), false, 'a falsifier is owed')
+  const bare = decisionsOf([adItem], () => [lone], () => ({ ...(card as object), presentation: null }) as never)[0]
+  assert.equal(bare.summary, 'Adopt: TEST is a persistent integration environment.')
+  assert.equal(bare.group, 'Governance to adopt')
+  assert.equal(bare.recommended, null)
+})
 console.log(`quiet2 needs queue: ${checks} checks`)
