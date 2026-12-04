@@ -152,6 +152,9 @@ spent rediscovering that it still waits.
     question of its own still open (which keeps it from reading as ended as Python reads it); the
     waiter is told the change `owner-stopped`, and it may be restarted. Found by the e2e on TEST
     (S2b, 2026-12-03): before this, such a waiter stayed suspended for good.
+    The owner's stop holds the stopped request and all work under it, and every one of them is a
+    changed dependency: the route asks after each (`OwnerStopped::held`), so a waiter on a child of
+    the stopped work is released too, while a waiter under the stopped work stays held (rev2, F1).
 - **Bound**: one claim per (waiting work, changed request) through the existing `claim` guard: the
   `work-resumed` act is written at most once, whoever else asks; a waiter that still waits on
   something else is not resumed and nothing is written for it. Each event asks once; nothing
