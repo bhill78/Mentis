@@ -31,6 +31,9 @@ Over SSH (rather than in a window on the laptop), start step 2 detached, through
 (`Invoke-CimMethod Win32_Process Create`) with its output to a file: MARS refuses to start inside
 the SSH session's process job (`cannot establish the Windows owner Job`), and the ask checks fail.
 `node.ps1 start` already detaches itself.
+A node started from SSH runs in session 0, where Codex's elevated sandbox cannot connect its command
+runner. For runs that use Codex, start the node in the laptop's interactive session (over SSH: a
+one-off scheduled task with `/IT`, while the user is logged on).
 
 On this PC: `C:\Work\homelab\tools\preview.ps1 authorize -PublicKeyFile <the .pub>` (the key can
 only forward to the preview's port). The laptop must be on the home LAN.
