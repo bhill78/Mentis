@@ -549,6 +549,10 @@ impl Placer {
     }
 }
 
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// Where a job ran and what it left: the slot, the log, each declared artifact's size and digest.
 fn report(taken: &Taken) -> Value {
     use sha2::Digest;
@@ -567,7 +571,7 @@ fn report(taken: &Taken) -> Value {
                 {
                     let mut hasher = sha2::Sha256::new();
                     if std::io::copy(&mut file, &mut hasher).is_ok() {
-                        entry["sha256"] = json!(format!("{:x}", hasher.finalize()));
+                        entry["sha256"] = json!(hex(&hasher.finalize()));
                     }
                 }
                 artifacts.push(entry);

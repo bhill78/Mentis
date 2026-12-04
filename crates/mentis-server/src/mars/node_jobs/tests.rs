@@ -235,7 +235,7 @@ async fn a_job_is_placed_in_a_slot_workspace_with_its_checkout_first() {
     use sha2::Digest;
     assert_eq!(
         node["artifacts"][0]["sha256"],
-        format!("{:x}", sha2::Sha256::digest(b"all green"))
+        hex(&sha2::Sha256::digest(b"all green"))
     );
     assert_eq!(
         node["log"],
