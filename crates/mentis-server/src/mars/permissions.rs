@@ -2372,6 +2372,13 @@ fn directory_change(
     let Some(target) = target else {
         return unknown;
     };
+    // `pushd +1`, `cd -2`: a place on the directory stack
+    if target.len() > 1
+        && target.starts_with(['+', '-'])
+        && target[1..].chars().all(|c| c.is_ascii_digit())
+    {
+        return unknown;
+    }
     let fixed = target.starts_with('~') || Path::new(&target).is_absolute();
     if looping && !fixed {
         return unknown;
@@ -3807,8 +3814,19 @@ fn powershell_unverifiable(command: &str) -> bool {
     let chars = command.chars().collect::<Vec<_>>();
     // a long dash starting a word is a parameter; "Done — ok" is prose
     for (at, character) in chars.iter().enumerate() {
-        if matches!(character, '\u{2013}' | '\u{2014}' | '\u{2015}')
-            && (at == 0 || chars[at - 1].is_whitespace())
+        if matches!(
+            character,
+            '\u{2010}'
+                | '\u{2011}'
+                | '\u{2012}'
+                | '\u{2013}'
+                | '\u{2014}'
+                | '\u{2015}'
+                | '\u{2212}'
+                | '\u{fe58}'
+                | '\u{fe63}'
+                | '\u{ff0d}'
+        ) && (at == 0 || chars[at - 1].is_whitespace())
             && chars
                 .get(at + 1)
                 .is_some_and(|next| next.is_ascii_alphabetic())
@@ -4460,7 +4478,7 @@ fn program_writes(
             unknown += missing;
         }
         "tree" => {
-            let (values, missing) = option_values(args, &['o'], &[]);
+            let (values, missing) = option_values(args, &['o'], &["output"]);
             targets.extend(values);
             unknown += missing;
         }
@@ -4618,6 +4636,10 @@ fn git_reading(args: &[&str], cwd: Option<&str>, powershell: bool) -> Option<Git
     let mut at = 0;
     while at < args.len() && args[at].starts_with('-') {
         let arg = args[at];
+        if arg.starts_with("-C") && arg != "-C" {
+            // `-C` with its directory attached is not git's spelling: not read
+            return None;
+        }
         if arg == "-C" {
             place = args.get(at + 1).and_then(|dir| {
                 resolve_command_path(dir, place.as_deref(), powershell)
@@ -4668,6 +4690,20 @@ fn git_reading(args: &[&str], cwd: Option<&str>, powershell: bool) -> Option<Git
         .filter(|arg| !arg.starts_with('-'))
         .collect::<Vec<_>>();
     match sub.as_str() {
+        // THE FILES IT MOVES OR REMOVES are written where they are, which a workspace inside a
+        // larger repository may not hold (`git mv README.md ../x`)
+        "mv" | "rm" => {
+            if positional.is_empty() {
+                unknown += 1;
+            }
+            if rest
+                .iter()
+                .any(|arg| arg.starts_with("--pathspec-from-file"))
+            {
+                unknown += 1;
+            }
+            targets.extend(positional.iter().map(|path| (*path).to_owned()));
+        }
         "worktree" if matches!(positional.first().copied(), Some("add" | "move")) => {
             if positional.len() < 2 {
                 unknown += 1;
@@ -4843,7 +4879,12 @@ fn awk_program_safe(args: &[&str]) -> bool {
 /// redirects output (`>`, `>>`): a `>` is accepted only as a comparison with a number or `>=`.
 fn awk_text_safe(program: &str) -> bool {
     let text = program.replace("||", "");
-    if text.contains("system") || text.contains("getline") || text.contains('|') {
+    // `@include`/`@load` bring in code not read here; `@f(...)` calls a function by name
+    if text.contains("system")
+        || text.contains("getline")
+        || text.contains('|')
+        || text.contains('@')
+    {
         return false;
     }
     let bytes = text.as_bytes();

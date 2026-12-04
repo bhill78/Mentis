@@ -147,6 +147,15 @@ REVIEW_OUTSIDE = [
     ("powershell", "mv README.md -Dest:.."),
     # patch writes the files its diff names
     ("bash", "patch -p1 -i fix.diff"),
+    # rev2's probes re-run on the fixed readers (permsec 12-04)
+    ("bash", "awk '@include \"evil\"' README.md"),
+    ("bash", "awk 'BEGIN { s = \"sys\" \"tem\"; @s(\"touch ../x\") }'"),
+    ("bash", "tree --output ../x"),
+    ("bash", "git -C.. commit -m x"),
+    ("bash", "pushd +1 && touch x"),
+    ("bash", "git mv README.md ../x"),
+    ("bash", "git rm ../x"),
+    ("powershell", "$x = Get-Item ../x; $x.IsReadOnly = $false"),
 ]
 OUTSIDE += REVIEW_OUTSIDE
 
@@ -198,6 +207,7 @@ INSIDE = [
     ("bash", "less README.md"),
     ("bash", "git grep foo"),
     ("bash", "git rebase main"),
+    ("bash", "git mv README.md src/README.md"),
     ("bash", "touch src/*.py"),
     ("bash", "command -v git"),
     ("bash", "printf '%s' x > notes.txt"),
@@ -267,3 +277,19 @@ def test_an_unquoted_windows_path_in_bash_is_checked_where_bash_writes_it(places
     away = describe(request, cwd=other, workspaces=[ws], categories=DEFAULT_CATEGORIES,
                     run_workspace=ws, shell="bash")
     assert not away.within
+
+
+def test_a_shell_named_but_not_known_must_read_alike_as_bash_and_powershell(places):
+    """A reported shell other than Bash or PowerShell (`sh`, `cmd`) is not read as Bash: a
+    command PowerShell cannot verify (a long-dash parameter) is not inside, as with no shell
+    reported -- the native reader's rule."""
+    ws, _ = places
+    command = "Set-Content –Path ../x y"
+    for shell in ("sh", "cmd", "zsh", None):
+        request = {"shell_cwd": ws, "tool_call": {
+            "kind": "execute", "title": command, "raw_input": {"command": command}}}
+        if shell is not None:
+            request["shell"] = shell
+        op = describe(request, cwd=ws, workspaces=[ws], categories=DEFAULT_CATEGORIES,
+                      run_workspace=ws, shell=shell)
+        assert not op.within, (shell, op.category, op.resources)
