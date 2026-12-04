@@ -207,6 +207,8 @@ async fn launch_selected_native_dispatch_drains_releases_and_completes_through_l
 
     // This integration-test binary contains one test, so its launch setting cannot race another.
     unsafe { std::env::set_var("MENTIS_DISPATCH", "rust") };
+    // The runtime asks for the run's own Mentis tools as codex and Claude do (mcpfix).
+    unsafe { std::env::set_var("MENTIS_STAND_IN_ASK_MENTIS_TOOLS", "1") };
     let (upstream, learned) = private_port();
     let running = front::start_with(
         Config {
@@ -306,7 +308,41 @@ async fn launch_selected_native_dispatch_drains_releases_and_completes_through_l
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
-    assert!(answer.starts_with("native stand-in answer\n\n```outcome"));
+    // THE RUN'S OWN MENTIS TOOLS ARE ANSWERED (mcpfix): the permission callback is handed the
+    // runtime's own message, and codex's (`kind: execute`, named by `mars/tool`) and Claude's
+    // calls are allowed by the run's grant, each recorded as a Mentis tool.
+    assert!(
+        answer.starts_with(
+            "permission codex-call-1: selected:allow_once\n\
+             permission claude-call-1: selected:allow_once\n\
+             native stand-in answer\n\n```outcome"
+        ),
+        "{answer}"
+    );
+    let mut scope = reader.read_scope(ReadClass::Foreground).unwrap();
+    let mut answered = Vec::new();
+    scope
+        .query(
+            "SELECT detail FROM operational WHERE act = 'operation-answered' ORDER BY seq",
+            &[],
+            &mut |row| {
+                answered.push(row.value(0)?.text().unwrap_or_default().to_owned());
+                Ok(Flow::Continue)
+            },
+        )
+        .unwrap();
+    drop(scope);
+    assert_eq!(answered.len(), 2, "{answered:?}");
+    for (detail, tool) in answered.iter().zip(["resolve", "read_artifact"]) {
+        let detail: Value = serde_json::from_str(detail).unwrap();
+        assert_eq!(detail["answer"], "allowed", "{detail}");
+        assert_eq!(detail["by"], "grant", "{detail}");
+        assert_eq!(detail["operation"]["category"], "mentis", "{detail}");
+        assert_eq!(
+            detail["operation"]["summary"],
+            format!("Use its Mentis tool {tool}")
+        );
+    }
     // The claim and its reconciliation are committed after the end act, each on its own.
     while act_count(reader.as_ref(), "expectation-met") == 0 {
         assert!(

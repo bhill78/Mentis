@@ -226,6 +226,7 @@ impl PreparedLifecycle {
         let writer = self.start.writer.clone();
         let run = start.id.clone();
         let request = start.caused_by.clone().unwrap_or_default();
+        let workspace = self.run.cwd.clone();
         match mars.open(self.run, cancellation.clone()).await {
             NativeOpen::Ready(session) => {
                 let resumed = session
@@ -267,6 +268,32 @@ impl PreparedLifecycle {
                         .as_ref()
                         .and_then(|opened| opened.pointer("/result/_meta")),
                 );
+                // EACH PERMISSION REQUEST IS READ AS PYTHON READS IT: the runtime's message made
+                // into the reader's request, with the session's shell and where its commands
+                // start, from what MARS reported and the shell calls the session has made.
+                let session_facts = std::sync::Arc::new(std::sync::Mutex::new(
+                    permissions::SessionFacts::new(Some(&workspace), reported.as_ref()),
+                ));
+                let observed = session_facts.clone();
+                let mut on_update = std::mem::replace(&mut prompt.on_update, Box::new(|_| {}));
+                prompt.on_update = Box::new(move |update| {
+                    if let Ok(mut facts) = observed.lock() {
+                        facts.observe(&update.message);
+                    }
+                    on_update(update)
+                });
+                let mut permission = std::mem::replace(
+                    &mut prompt.permission,
+                    Box::new(|_| unreachable!("replaced before the prompt is sent")),
+                );
+                prompt.permission = Box::new(move |message| {
+                    let request = match session_facts.lock() {
+                        Ok(facts) => facts.request(message),
+                        // Unreadable facts: where a shell command starts is not known.
+                        Err(_) => permissions::SessionFacts::default().request(message),
+                    };
+                    permission(&request)
+                });
                 let effective = super::tooling::effective(reported.as_ref(), &facts, &options);
                 prompt.prompt = super::tooling::with_tooling(
                     &prompt.prompt,

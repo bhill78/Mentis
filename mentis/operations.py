@@ -415,7 +415,9 @@ def tokens(command: str, powershell: bool = False) -> list[str] | None:
         if c in "'\"":
             j = i + 1
             while j < n and command[j] != c:
-                if c == '"' and command[j] == "\\" and j + 1 < n:
+                # a backslash escapes inside double quotes in Bash only: in PowerShell `"x\"`
+                # ends there (permsec follow-up 3)
+                if c == '"' and command[j] == "\\" and not powershell and j + 1 < n:
                     j += 1
                 j += 1
             if j >= n:
@@ -649,7 +651,8 @@ def _unquoted(word: str, posix: bool) -> str | None:
         if c == '"':
             j, k = i + 1, i + 1
             while word[k] != '"':
-                k += 2 if word[k] == "\\" else 1
+                # a backslash escapes in Bash only (permsec follow-up 3)
+                k += 2 if word[k] == "\\" and posix else 1
             j = k
             body = word[i + 1:j]
             if "$" in body or "`" in body:
@@ -1251,11 +1254,30 @@ def _network_writes(prog: str, rest: list[str]) -> tuple[list[str], int, bool]:
     return [], 0, False
 
 
+def _windows_sort_writes(rest: list[str]) -> tuple[list[str], int]:
+    """WINDOWS `sort.exe` WRITES what its `/O[UTPUT]` names, and its working files where
+    `/T[EMPORARY]` says: any prefix, any case, the value the next word (permsec follow-up 4;
+    `sort.exe README.md /o ..\\s` wrote ..\\s). Read for every `sort`: which one runs is the
+    PATH's choice."""
+    named, missing = [], 0
+    for i, a in enumerate(rest):
+        low = a.strip("'\"").lower()
+        if len(low) > 1 and low[0] == "/" and (
+                "output".startswith(low[1:]) or "temporary".startswith(low[1:])):
+            if i + 1 < len(rest):
+                named.append(rest[i + 1])
+            else:
+                missing += 1
+    return named, missing
+
+
 def _reader_writes(prog: str, rest: list[str]) -> tuple[list[str], int]:
     """What a reader writes: `sort -o f`, `tree -o f`, `uniq in out`, `xxd in out`,
     `yq -i expr f`."""
     if prog == "sort":
-        return _option_values(rest, "o", ("output",))
+        named, unnamed = _option_values(rest, "o", ("output",))
+        windows, missing = _windows_sort_writes(rest)
+        return named + windows, unnamed + missing
     if prog == "tree":
         return _option_values(rest, "o", ("output",))
     if prog in ("uniq", "xxd"):
@@ -2983,8 +3005,14 @@ def describe(request: dict, *, cwd: str | None, workspaces: list[str],
 
     # THE RUN'S OWN MENTIS TOOLS. Every one is checked again by `/api/worker`
     # against the run's grant; asking the owner first adds nothing.
-    mcp_name = tool_name or title
-    if isinstance(mcp_name, str) and mcp_name.startswith("mcp__mentis__"):
+    # The identity comes only from what the runtime or MARS names (claudeCode.toolName, the
+    # call's `name`, `mars/tool`), never from a title: gemini-cli titles a shell call with its
+    # command and another server's tool with its `command` argument.
+    # Only a plain `mcp__mentis__<tool>` is one (not another server's, not a look-alike server
+    # such as `mcp__mentisx__` or `mcp__mentis__a__b`), and a request that carries a command is
+    # that command, whatever it is named (the native reader's `mentis_tool`, mcpfix 2026-12-04).
+    mcp_name = tool_name
+    if raw.get("command") is None and _mentis_tool_name(mcp_name):
         op = Operation(summary=f"Use its Mentis tool {mcp_name[len('mcp__mentis__'):]}",
                        action="mentis", category="mentis", kind=kind,
                        tool=mcp_name, tool_label=mcp_name[len("mcp__mentis__"):],
@@ -3052,6 +3080,17 @@ def describe(request: dict, *, cwd: str | None, workspaces: list[str],
                    tools=[(tool_name or title or kind or "tool").lower()])
     op.outside = ["Mentis does not recognise this kind of operation"]
     return op
+
+
+def _mentis_tool_name(name: object) -> bool:
+    """Whether `name` is plainly one of the run's own Mentis tools: `mcp__mentis__<tool>`,
+    `<tool>` of ASCII letters, digits, `_` and `-`, starting with a letter or digit, with no
+    `__` in it (so no other server, such as `mentis_` or `mentis__a`, can be read as it)."""
+    if not isinstance(name, str) or not name.startswith("mcp__mentis__"):
+        return False
+    rest = name[len("mcp__mentis__"):]
+    return bool(rest) and rest[0].isascii() and rest[0].isalnum() and "__" not in rest and all(
+        c.isascii() and (c.isalnum() or c in "_-") for c in rest)
 
 
 def _files_summary(verb: str, paths: list[str], cwd: str | None) -> str:
