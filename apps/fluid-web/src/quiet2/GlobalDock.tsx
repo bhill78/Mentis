@@ -57,6 +57,7 @@ import { askOf, clearLeave, leaveFor, leaveNow, useLeave, useNeedsBound, useUnfo
 import { landAtBlock } from './needs/land'
 import { itemName, refName, type About, type Ref } from './needs/inspect'
 import { NeedsAbout, refWordsFor, type CanOpen, type OpenRefFn } from './needs/NeedsAbout'
+import Inbox from './needs/Inbox'
 import type { HeldBytes } from '../quiet/media/view'
 import './dock.css'
 
@@ -108,6 +109,22 @@ function useNeedsItems(): { got: NeedsItems | null; error: string | null; reread
     return () => window.clearInterval(t)
   }, [reread])
   return { got, error, reread }
+}
+
+/** HOW MANY THINGS NEED THE OWNER, counted as they are answered: each question of a
+ *  decision form is one decision (a form of six questions is six), each input or
+ *  request is one. */
+export function unresolvedCount(items: NeedsItem[] | null | undefined): number | null {
+  if (!items) return null
+  return items.reduce((n, it) => n + (it.kind === 'decision' ? Math.max(1, it.asks.length) : 1), 0)
+}
+
+/** What else is waiting besides decisions: "1 input, 2 requests". */
+function otherWords(items: NeedsItem[]): string {
+  const inputs = items.filter((it) => it.kind === 'input').length
+  const requests = items.filter((it) => it.kind === 'request').length
+  return [inputs ? `${inputs} input${inputs === 1 ? '' : 's'}` : null, requests ? `${requests} request${requests === 1 ? '' : 's'}` : null]
+    .filter(Boolean).join(', ')
 }
 
 const convName = (id: Id | null | undefined, given?: string | null) =>
@@ -381,8 +398,11 @@ function NeedsBody({ go, beside, openers, remember }: { go: OpenConversation; be
         </li>
       ))}
       <LegacySent />
-      {(shown ? shown.words : got?.words) && <li className="q2-gdock-sum">{shown ? shown.words : got?.words}</li>}
-      {items.map((it) => <NeedsItemRow key={it.key} it={it} about={about.of(it)} aboutError={about.errorOf(it)}
+      {/* DECISIONS ARE AN INBOX, one line per decision (needs/Inbox.tsx); inputs and
+          other requests stay rows, each going to where it is answered */}
+      <Inbox items={items.filter((it) => it.kind === 'decision')} listed={!about.first && !!(shown || got) && !error} go={go} readOnly={READ_ONLY} stale={about.brainChanged} />
+      {otherWords(items) && <li className="q2-gdock-sum">{otherWords(items)}</li>}
+      {items.filter((it) => it.kind !== 'decision').map((it) => <NeedsItemRow key={it.key} it={it} about={about.of(it)} aboutError={about.errorOf(it)}
         go={go} beside={beside} openers={openers} remember={remember} rereading={about.reading && !!shown} stale={about.brainChanged} />)}
       {!about.first && (shown || got) && !items.length && <Note>Nothing needs you.</Note>}
       {(about.first || !got) && !error && <Note>Reading what needs you…</Note>}
@@ -908,7 +928,7 @@ export function DockPanelBody({ panel, onOpenConversation, onOpenBeside = null, 
   }), [hasRecord, hasFile])
   const working = useWorking(false)
   const needs = useNeedsItems().got
-  const needCount = needs?.counts?.total ?? needs?.items.length ?? null
+  const needCount = unresolvedCount(needs?.items)
   /* a column opens on the tab the dock was showing */
   const [tab, setTab] = useState<ActivityTab>(() => lastTab)
   return (
@@ -944,7 +964,7 @@ export default function GlobalDock({ settings, onOpenInSurface, onOpenConversati
   const panelId = useId()
   const working = useWorking(false)
   const needs = useNeedsItems().got
-  const needCount = needs?.counts?.total ?? needs?.items.length ?? null
+  const needCount = unresolvedCount(needs?.items)
 
   const close = useCallback((refocus = true) => {
     setOpen(null)

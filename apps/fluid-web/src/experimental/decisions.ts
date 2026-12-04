@@ -360,6 +360,15 @@ export function invalidateDecisions(post: string): Promise<void> {
     : load(key)
 }
 
+/** What is held under a key now, read or not (the Needs You inbox reads many at once). */
+export const heldOf = (key: string): Entry | undefined => entries.get(key)
+/** Be told when what is held under a key changes. */
+export const onHeld = (key: string, f: () => void): (() => void) => subscribe(key, f)
+/** Post one owner's post as the decision forms post an answer, under an operation key. */
+export async function postAsOwner(conversation: string, body: Record<string, unknown>): Promise<{ status: number; body: Record<string, unknown> | null }> {
+  return net.post(conversation, body) as Promise<{ status: number; body: Record<string, unknown> | null }>
+}
+
 /** Reread every post's forms that is held, after an answer lands. */
 export function reloadAll() { return Promise.all([...entries.keys()].map(load)) }
 

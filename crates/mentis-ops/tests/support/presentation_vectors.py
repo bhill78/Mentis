@@ -94,6 +94,24 @@ for question in ("Approve this work?", "Approve the work!", "\U0001f9e0" * 1001)
     d["presentation"]["type"] = "action_approval"
     add("forward-question-" + str(len(cases)), d, native=False)
 
+# Needs You structure (12-04): a one-line summary, a group and the recommended answer.
+meta("inbox-recommended", summary="Which plan guides implementation", group="Implementation plan",
+     recommended={"answer": "Plan B", "because": "It keeps the review's order."})
+meta("inbox-recommended-casefold", recommended={"answer": "plan b", "because": "It keeps the review's order."})
+d = copy.deepcopy(base)
+del d["options"]
+d["presentation"].update(type="free_response", primary=None, primary_reason="The answer supplies information.",
+                         stages=[], group="Implementation plan",
+                         recommended={"answer": "Start with the review notes.", "because": "They are settled."})
+add("inbox-free-response", d)
+meta("forward-recommended-not-an-option", native=False, recommended={"answer": "Plan C", "because": "x"})
+meta("forward-recommended-unknown", native=False, recommended={"answer": "Plan A", "because": "x", "weight": 1})
+meta("forward-recommended-no-because", native=False, recommended={"answer": "Plan A"})
+meta("forward-recommended-text", native=False, recommended="Plan A")
+meta("forward-summary-blank", native=False, summary=" ")
+meta("forward-group-long", native=False, group="g" * 121)
+meta("forward-recommended-unicode", native=False, recommended={"answer": "Plán A", "because": "x"})
+
 fallback = "a decision only the owner can make"
 legacy = {"question": "Which plan?", "options": base["options"]}
 add("legacy-fallback", legacy, because=fallback)

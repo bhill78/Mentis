@@ -36,6 +36,7 @@ pub const MOVED: [&str; 33] = [
     "record_discovered_work",
     "respond",
     "request_decision",
+    "withdraw_decision",
     "contribute",
     "record_material",
     "challenge",
@@ -84,8 +85,9 @@ pub const MAGNET_SERVED: [&str; 7] = [
 /// The ops this module answers for a hand-started session (`manual-session`) too, with the
 /// session's annotations on every act (`_session_annotations`).
 /// (`request_input` is not among them: `permitted` gives a session no wait of its own.)
-pub const SESSION_SERVED: [&str; 21] = [
+pub const SESSION_SERVED: [&str; 22] = [
     "record_discovered_work",
+    "withdraw_decision",
     "contribute",
     "record_material",
     "challenge",
@@ -120,7 +122,7 @@ pub fn family(op: &str) -> Option<&'static str> {
     match op {
         "record_discovered_work" => Some("discovered_work"),
         "respond" => Some("respond"),
-        "request_decision" => Some("decisions"),
+        "request_decision" | "withdraw_decision" => Some("decisions"),
         "contribute" => Some("contribute"),
         "record_material"
         | "challenge"
@@ -2591,6 +2593,7 @@ fn run(rec: &mut Rec<'_, '_>, op: &str, grant: &Grant, args: &Py, world: &mut Wo
         "record_discovered_work" => record_discovered_work(rec, grant, args, world),
         "respond" => respond(rec, grant, args, world),
         "request_decision" => crate::decisions::request_decision(rec, grant, args, world),
+        "withdraw_decision" => crate::withdraw_decision::withdraw_decision(rec, grant, args, world),
         "contribute" => crate::contribute::contribute(rec, grant, args, world),
         "record_material" => crate::ladder_writes::record_material(rec, grant, args, world),
         "challenge" => crate::ladder_writes::challenge(rec, grant, args, world),

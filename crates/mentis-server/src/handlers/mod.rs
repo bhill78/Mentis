@@ -26,6 +26,7 @@ pub(crate) mod magnet;
 pub mod magnet_collection;
 pub mod magnet_perspective;
 mod names;
+mod needs_progress;
 mod object_reads;
 mod pulse;
 mod presentation;
@@ -199,6 +200,8 @@ pub const ROUTES: &[Route] = &[
     working::HOME_ACTIVITY,
     capacity::ROUTE,
     server::ROUTE,
+    needs_progress::READ,
+    needs_progress::WRITE,
     presentation::PRESENTATION,
     presentation::PICTURE,
     export::CONVERSATION,

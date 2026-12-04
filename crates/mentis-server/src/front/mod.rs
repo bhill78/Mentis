@@ -28,6 +28,7 @@ mod oidc;
 pub mod owner;
 mod owner_http;
 mod owner_operations;
+mod needs_progress;
 mod participants;
 mod persona;
 pub mod artifact_serve;
