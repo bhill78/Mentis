@@ -11,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use mentis_ops::rules::permitted as rules;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use super::answers::{self, Written};
@@ -24,15 +24,15 @@ use super::probe;
 use super::tail::{self, OnFiles, Refused, SEND_BOUND, Tailed};
 use super::{Shared, say};
 use crate::artifacts;
-use crate::leases;
 use crate::brief_op;
+use crate::leases;
 use crate::object_worker_reads;
+use crate::orient;
 use crate::source_reads;
 use crate::source_write;
 use crate::turns;
-use crate::orient;
-use crate::workspace_objects;
 use crate::worker_reads::{self, MOVED, Read};
+use crate::workspace_objects;
 
 /// The writer couldn't take a write just now: nothing was written, and it is answered busy.
 pub const WRITER_BUSY: &str = "the writer is busy";
@@ -69,8 +69,12 @@ pub(super) enum TailHold {
 impl Drop for TailHold {
     fn drop(&mut self) {
         match self {
-            TailHold::Mirrored(hold) => { let _ = hold; }
-            TailHold::Native(hold) => { let _ = hold; }
+            TailHold::Mirrored(hold) => {
+                let _ = hold;
+            }
+            TailHold::Native(hold) => {
+                let _ = hold;
+            }
         }
     }
 }
@@ -208,14 +212,24 @@ impl DoorGrant {
 fn check_grant(granted: &DoorGrant, shared: &Shared) -> Result<(), &'static str> {
     match granted {
         DoorGrant::Native(granted) => match tail::Barrier::check(granted) {
-            Ok(hold) => { drop(hold); Ok(()) }
+            Ok(hold) => {
+                drop(hold);
+                Ok(())
+            }
             Err(Refused::Discard(why) | Refused::Forward(why)) => Err(why),
         },
         DoorGrant::Mirrored(granted) => {
-            let barrier = OnFiles { brain: shared.mirror.brain(), boot: &granted.boot,
-                owner: &granted.owner, watch: &*granted.watch };
+            let barrier = OnFiles {
+                brain: shared.mirror.brain(),
+                boot: &granted.boot,
+                owner: &granted.owner,
+                watch: &*granted.watch,
+            };
             match tail::Barrier::check(&barrier) {
-                Ok(hold) => { drop(hold); Ok(()) }
+                Ok(hold) => {
+                    drop(hold);
+                    Ok(())
+                }
                 Err(Refused::Discard(why)) => {
                     shared.mirror.discard_boot(&granted.boot);
                     Err(why)
@@ -249,6 +263,17 @@ pub(super) async fn answer(
         corpus,
     } = match asked(head, shared, &buffer[..length]) {
         Ok(asked) => asked,
+        Err("host") => {
+            let answered = answers::refused_host(head.get("Host"), false);
+            buffer.drain(..length);
+            *still_unread = false;
+            if client.write_all(&answered.bytes).await.is_err() {
+                return Door::ClientGone;
+            }
+            return Door::Answered {
+                closes: answered.closes,
+            };
+        }
         Err(why) => return Door::Forward(why),
     };
     let granted = match shared.native_grants.serve(&key) {
@@ -311,29 +336,39 @@ pub(super) async fn answer(
             || op == source_write::OP
             || op == super::release::OP
             || turn_writes(shared, &op));
-    if writes && granted.of_this_brain()
-        && let Err(why) = check_grant(&granted, shared) {
-            return Door::Forward(why);
-        }
+    if writes
+        && granted.of_this_brain()
+        && let Err(why) = check_grant(&granted, shared)
+    {
+        return Door::Forward(why);
+    }
     if !rules::repr_is_simple(&granted.grant().scope) || !rules::repr_is_simple(&op) {
         return Door::Forward("repr");
     }
     let (status, body) = if !granted.of_this_brain() {
         (403, rules::refused_body(rules::OTHER_CORPUS_WORDS))
     } else {
-        let allowed = rules::permitted(
+        let mut allowed = rules::permitted(
             Some(&granted.grant().scope),
             granted.grant().operations.as_deref(),
         );
         // THE AUTHORITY IN FORCE, BEFORE THE OPERATION'S SHAPE: Python's door refuses an
-        // organising operation here, in the effective scope's exact words. The write job still
-        // asks again at its own record position before it writes anything.
-        let authority_refusal = if turns::admits_in_job(&op) {
+        // organising operation here, in the effective scope's exact words. This includes an
+        // operation added after the grant was minted: once the current authority admits it, the
+        // same native handler owns it. The write job still asks again at its own record position
+        // before it writes anything.
+        let organising_not_minted = !allowed.contains(&op.as_str())
+            && matches!(granted.grant().scope.as_str(), "worker" | "organising")
+            && rules::permitted(Some("organising"), None).contains(&op.as_str());
+        let authority_refusal = if turns::admits_in_job(&op) || organising_not_minted {
             match authority_now(&granted, shared).await {
                 Ok((scope, held)) if !held.contains(&op.as_str()) => {
                     Some((403, rules::not_permitted_body(&op, Some(&scope), &held)))
                 }
-                Ok(_) => None,
+                Ok((_, held)) => {
+                    allowed = held;
+                    None
+                }
                 Err(why) => return forward_or_busy(why),
             }
         } else {
@@ -358,7 +393,10 @@ pub(super) async fn answer(
         } else if let Some(refused) = confined {
             refused
         } else if magnet_refuses {
-            (403, rules::not_permitted_body(&op, Some(&granted.grant().scope), &allowed))
+            (
+                403,
+                rules::not_permitted_body(&op, Some(&granted.grant().scope), &allowed),
+            )
         } else if allowed.contains(&op.as_str()) && artifacts::MOVED.contains(&op.as_str()) {
             match artifact_answer(&op, &args, &granted, shared).await {
                 Ok(answered) => answered,
@@ -370,8 +408,7 @@ pub(super) async fn answer(
                 Ok(answered) => answered,
                 Err(why) => return forward_or_busy(why),
             }
-        } else if allowed.contains(&op.as_str())
-            && workspace_objects::MOVED.contains(&op.as_str())
+        } else if allowed.contains(&op.as_str()) && workspace_objects::MOVED.contains(&op.as_str())
         {
             match workspace_answer(&args, &granted, shared).await {
                 Ok(answered) => answered,
@@ -408,7 +445,10 @@ pub(super) async fn answer(
                 .identity
                 .as_ref()
                 .and_then(|identity| identity.conversation.clone());
-            let patience = shared.flights.lanes().read_patience(super::lanes::Lane::Agent);
+            let patience = shared
+                .flights
+                .lanes()
+                .read_patience(super::lanes::Lane::Agent);
             let read = tokio::task::spawn_blocking(move || {
                 crate::pressure::within(patience, || orient::read(&args, &*record, here.as_deref()))
             })
@@ -426,7 +466,10 @@ pub(super) async fn answer(
         } else if allowed.contains(&op.as_str()) && source_reads::MOVED.contains(&op.as_str()) {
             let record = shared.context.record.clone();
             let window = shared.context.window.clone();
-            let patience = shared.flights.lanes().read_patience(super::lanes::Lane::Agent);
+            let patience = shared
+                .flights
+                .lanes()
+                .read_patience(super::lanes::Lane::Agent);
             let read = tokio::task::spawn_blocking(move || {
                 crate::pressure::within(patience, || {
                     source_reads::read(&op, &args, &*record, &window)
@@ -443,7 +486,9 @@ pub(super) async fn answer(
                     return Door::Forward("not owned");
                 }
             }
-        } else if allowed.contains(&op.as_str()) && object_worker_reads::MOVED.contains(&op.as_str()) {
+        } else if allowed.contains(&op.as_str())
+            && object_worker_reads::MOVED.contains(&op.as_str())
+        {
             let record = shared.context.record.clone();
             let window = shared.context.window.clone();
             let identity = object_worker_reads::ReadIdentity {
@@ -453,7 +498,10 @@ pub(super) async fn answer(
                     .as_ref()
                     .and_then(|identity| identity.instance.clone()),
             };
-            let patience = shared.flights.lanes().read_patience(super::lanes::Lane::Agent);
+            let patience = shared
+                .flights
+                .lanes()
+                .read_patience(super::lanes::Lane::Agent);
             let read = tokio::task::spawn_blocking(move || {
                 crate::pressure::within(patience, || {
                     object_worker_reads::read(&op, &args, &*record, &window, &identity)
@@ -481,7 +529,10 @@ pub(super) async fn answer(
                 conversation: identity.conversation,
                 expectation: identity.expectation,
             };
-            let patience = shared.flights.lanes().read_patience(super::lanes::Lane::Agent);
+            let patience = shared
+                .flights
+                .lanes()
+                .read_patience(super::lanes::Lane::Agent);
             let read = tokio::task::spawn_blocking(move || {
                 crate::pressure::within(patience, || {
                     brief_op::read_brief(&args, &*record, &kept, &root, &asker)
@@ -504,7 +555,10 @@ pub(super) async fn answer(
             let record = shared.context.record.clone();
             let kept = shared.context.current_work.clone();
             let root = shared.context.brain.clone();
-            let patience = shared.flights.lanes().read_patience(super::lanes::Lane::Agent);
+            let patience = shared
+                .flights
+                .lanes()
+                .read_patience(super::lanes::Lane::Agent);
             let read = tokio::task::spawn_blocking(move || {
                 crate::pressure::within(patience, || {
                     crate::work_overview_op::read(&args, &*record, &kept, &root)
@@ -526,7 +580,10 @@ pub(super) async fn answer(
             let at = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0.0, |since| since.as_secs_f64());
-            let patience = shared.flights.lanes().read_patience(super::lanes::Lane::Agent);
+            let patience = shared
+                .flights
+                .lanes()
+                .read_patience(super::lanes::Lane::Agent);
             let window = shared.context.window.clone();
             let read = tokio::task::spawn_blocking(move || {
                 crate::pressure::within(patience, || {
@@ -544,15 +601,11 @@ pub(super) async fn answer(
                     return Door::Forward("not owned");
                 }
             }
-        } else if matches!(granted.grant().scope.as_str(), "worker" | "organising")
-            && rules::permitted(Some("organising"), None).contains(&op.as_str())
-        {
-            // THE AUTHORITY IN FORCE, NOT THE MINTED OPERATIONS (`_authority_now`): the owner may
-            // have widened this work's authority since its grant was minted, so an organising op
-            // the minted grant lacks is Python's to admit or word (secverify area 2).
-            return Door::Forward("an organising op the minted grant lacks");
         } else {
-            (403, rules::not_permitted_body(&op, Some(&granted.grant().scope), &allowed))
+            (
+                403,
+                rules::not_permitted_body(&op, Some(&granted.grant().scope), &allowed),
+            )
         }
     };
     let answered = answers::send_json(status, &body, false, client_closes);
@@ -612,7 +665,9 @@ async fn magnet_confined(
     let Some(parsed) = mentis_ops::pyjson::loads(&Value::Object(args.clone()).to_string()) else {
         return Err("arguments pyjson can't hold");
     };
-    let writer = shared.writer().ok_or("no writer to read a Magnet's scope through")?;
+    let writer = shared
+        .writer()
+        .ok_or("no writer to read a Magnet's scope through")?;
     check_grant(granted, shared)?;
     let root = shared.mirror.brain().to_path_buf();
     let (scope, name) = (grant.scope.clone(), op.to_owned());
@@ -645,7 +700,10 @@ async fn magnet_confined(
                 op,
                 "place",
                 why.clone(),
-                crate::magnet_scope::RECOVERY.iter().map(|r| (*r).to_owned()).collect(),
+                crate::magnet_scope::RECOVERY
+                    .iter()
+                    .map(|r| (*r).to_owned())
+                    .collect(),
                 Some(crate::magnet_scope::WHO.to_owned()),
                 why,
             );
@@ -657,7 +715,9 @@ async fn magnet_confined(
         }
         Ok(Err(e)) if writer_busy(&e) => Err(WRITER_BUSY),
         Ok(Err(e)) => {
-            say(&format!("a Magnet scope could not be read, so Python confines it: {e}"));
+            say(&format!(
+                "a Magnet scope could not be read, so Python confines it: {e}"
+            ));
             Err("a Magnet scope Python confines")
         }
         Err(_) => {
@@ -679,7 +739,9 @@ async fn authority_now(
     let grant = granted.grant();
     let scope = grant.scope.clone();
     let operations = grant.operations.clone();
-    let expectation = grant.identity.as_ref()
+    let expectation = grant
+        .identity
+        .as_ref()
         .and_then(|identity| identity.expectation.clone())
         .filter(|expectation| !expectation.is_empty())
         .filter(|_| matches!(scope.as_str(), "organising" | "worker"));
@@ -691,7 +753,8 @@ async fn authority_now(
     let brain = shared.mirror.brain().to_path_buf();
     let read = tokio::task::spawn_blocking(move || {
         crate::mars::authority::permitted_now(&writer, brain, scope, operations, expectation)
-    }).await;
+    })
+    .await;
     match read {
         Ok(Ok(now)) => Ok(now),
         Ok(Err(error)) if writer_busy(&error) => Err(WRITER_BUSY),
@@ -728,7 +791,10 @@ async fn whole_orientation(
     let scope = grant.scope.clone();
     let operations = grant.operations.clone();
     let record = shared.context.record.clone();
-    let patience = shared.flights.lanes().read_patience(super::lanes::Lane::Agent);
+    let patience = shared
+        .flights
+        .lanes()
+        .read_patience(super::lanes::Lane::Agent);
     let read = tokio::task::spawn_blocking(move || {
         let may = match (writer, expectation) {
             (Some(writer), Some(expectation)) => {
@@ -784,9 +850,16 @@ async fn lease_answer(
     granted: &DoorGrant,
     shared: &Shared,
 ) -> Result<(u16, String), &'static str> {
-    let identity = granted.grant().identity.clone().ok_or("no identity mirrored")?;
+    let identity = granted
+        .grant()
+        .identity
+        .clone()
+        .ok_or("no identity mirrored")?;
     let session = granted.grant().scope == crate::session_grant::SESSION_SCOPE;
-    let participant = identity.participant.filter(|p| !p.is_empty()).ok_or("no participant")?;
+    let participant = identity
+        .participant
+        .filter(|p| !p.is_empty())
+        .ok_or("no participant")?;
     if op != "resources"
         && !matches!(args.get("op_key"), Some(Value::String(k)) if !k.trim().is_empty())
     {
@@ -813,9 +886,8 @@ async fn lease_answer(
                 .duration_since(UNIX_EPOCH)
                 .map_or(0.0, |since| since.as_secs_f64());
             let mut next = || new_id("opr");
-            let session_held = |execution: &str| {
-                native.session_held(execution) || mirror.session_held(execution)
-            };
+            let session_held =
+                |execution: &str| native.session_held(execution) || mirror.session_held(execution);
             let mut world = leases::World {
                 now,
                 new_id: &mut next,
@@ -837,7 +909,11 @@ async fn artifact_answer(
     granted: &DoorGrant,
     shared: &Shared,
 ) -> Result<(u16, String), &'static str> {
-    let identity = granted.grant().identity.clone().ok_or("no identity mirrored")?;
+    let identity = granted
+        .grant()
+        .identity
+        .clone()
+        .ok_or("no identity mirrored")?;
     let quick = granted.grant().scope == rules::TRANSIENT_SCOPE;
     // A Magnet-scoped grant's `read_artifact` was confined at the door; its `return_artifact` is
     // confined in the job, inside its key.
@@ -876,20 +952,28 @@ async fn artifact_answer(
     let ran = tokio::task::spawn_blocking(move || {
         // The object references on the request's asking Turns and its lineage, read by the engine
         // before the job (never inside it), so its reach can follow them; unread, they forward.
-        let objects = grant.expectation.as_deref().filter(|e| !e.is_empty()).and_then(|exp| {
-            let engine = crate::objectref::Engine {
-                window: &context.window,
-                record: &*context.record,
-                class: mentis_record::ReadClass::Foreground,
-            };
-            crate::objectref::read_reach(&engine, &root, exp).ok()
-        });
+        let objects = grant
+            .expectation
+            .as_deref()
+            .filter(|e| !e.is_empty())
+            .and_then(|exp| {
+                let engine = crate::objectref::Engine {
+                    window: &context.window,
+                    record: &*context.record,
+                    class: mentis_record::ReadClass::Foreground,
+                };
+                crate::objectref::read_reach(&engine, &root, exp).ok()
+            });
         writer.run(move |tx| {
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0.0, |since| since.as_secs_f64());
             let mut next = new_id;
-            let mut world = artifacts::World { now, root: &root, new_id: &mut next };
+            let mut world = artifacts::World {
+                now,
+                root: &root,
+                new_id: &mut next,
+            };
             artifacts::answer_with_objects(tx, &op, &grant, &parsed, &mut world, objects.as_ref())
         })
     })
@@ -904,7 +988,11 @@ async fn workspace_answer(
     granted: &DoorGrant,
     shared: &Shared,
 ) -> Result<(u16, String), &'static str> {
-    let identity = granted.grant().identity.clone().ok_or("no identity mirrored")?;
+    let identity = granted
+        .grant()
+        .identity
+        .clone()
+        .ok_or("no identity mirrored")?;
     let Some(parsed) = mentis_ops::pyjson::loads(&Value::Object(args.clone()).to_string()) else {
         return Err("arguments pyjson can't hold");
     };
@@ -923,18 +1011,25 @@ async fn workspace_answer(
         host: identity.host,
     };
     let root = shared.mirror.brain().to_path_buf();
-    let wid = args.get("workspace").and_then(Value::as_str).map(str::to_owned);
+    let wid = args
+        .get("workspace")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     let context = shared.context.clone();
     let ran = tokio::task::spawn_blocking(move || {
         let manifest = wid.and_then(|wid| workspace_objects::load(&root, &wid));
-        let objects = grant.expectation.as_deref().filter(|e| !e.is_empty()).and_then(|exp| {
-            let engine = crate::objectref::Engine {
-                window: &context.window,
-                record: &*context.record,
-                class: mentis_record::ReadClass::Foreground,
-            };
-            crate::objectref::read_reach(&engine, &root, exp).ok()
-        });
+        let objects = grant
+            .expectation
+            .as_deref()
+            .filter(|e| !e.is_empty())
+            .and_then(|exp| {
+                let engine = crate::objectref::Engine {
+                    window: &context.window,
+                    record: &*context.record,
+                    class: mentis_record::ReadClass::Foreground,
+                };
+                crate::objectref::read_reach(&engine, &root, exp).ok()
+            });
         writer.run(move |tx| {
             workspace_objects::answer_with_objects(
                 tx,
@@ -1010,7 +1105,9 @@ pub(super) fn names_every_family(shared: &Shared) -> bool {
 }
 
 fn every_family(writes: &dyn Fn(&str) -> bool) -> bool {
-    ["leases", "artifacts", source_write::FAMILY].iter().all(|family| writes(family))
+    ["leases", "artifacts", source_write::FAMILY]
+        .iter()
+        .all(|family| writes(family))
         && turns::MOVED
             .iter()
             .all(|op| turns::family(op).is_none_or(|family| writes(family) || writes(op)))
@@ -1025,7 +1122,14 @@ mod every_family_tests {
         let core: Vec<&str> = mentis_install::runtime::CORE_WRITES.split(',').collect();
         assert!(every_family(&|family| core.contains(&family)));
         assert!(!every_family(&|_| false));
-        for missing in ["leases", "artifacts", "write_source", "respond", "fills", "posting"] {
+        for missing in [
+            "leases",
+            "artifacts",
+            "write_source",
+            "respond",
+            "fills",
+            "posting",
+        ] {
             let named = |family: &str| family != missing && core.contains(&family);
             // `posting` is the post door's, not this door's.
             assert_eq!(every_family(&named), missing == "posting", "{missing}");
@@ -1043,7 +1147,11 @@ async fn turn_answer(
     granted: &DoorGrant,
     shared: &Shared,
 ) -> Result<(u16, String), &'static str> {
-    let identity = granted.grant().identity.clone().ok_or("no identity mirrored")?;
+    let identity = granted
+        .grant()
+        .identity
+        .clone()
+        .ok_or("no identity mirrored")?;
     if !matches!(granted.grant().scope.as_str(), "worker" | "organising")
         && !(granted.grant().scope == "manual-session" && turns::SESSION_SERVED.contains(&op))
         && !(rules::magnet_kind(&granted.grant().scope).is_some()
@@ -1061,7 +1169,11 @@ async fn turn_answer(
         return Err("arguments pyjson can't hold");
     };
     let window = shared.context.window.clone();
-    let bundle = std::sync::Arc::new(window.bundle().map_err(|_| "a render bundle Python words")?);
+    let bundle = std::sync::Arc::new(
+        window
+            .bundle()
+            .map_err(|_| "a render bundle Python words")?,
+    );
     let writer = shared.writer().ok_or("no writer")?;
     let grant = artifacts::Grant {
         scope: granted.grant().scope.clone(),
@@ -1091,13 +1203,20 @@ async fn turn_answer(
     } else {
         None
     };
-    let needs_reach = grant.expectation.as_deref().filter(|e| !e.is_empty()).filter(|_| {
-        (op == "respond"
-            && matches!(parsed.get("parts"), Some(mentis_ops::pyjson::Py::List(items))
+    let needs_reach = grant
+        .expectation
+        .as_deref()
+        .filter(|e| !e.is_empty())
+        .filter(|_| {
+            (op == "respond"
+                && matches!(parsed.get("parts"), Some(mentis_ops::pyjson::Py::List(items))
                 if items.iter().any(|p| p.get("ref").and_then(mentis_ops::pyjson::Py::as_str)
                     .is_some_and(|r| r.starts_with("adm-")))))
-            || (op == "delegate" && parsed.get("artifacts").is_some_and(mentis_ops::pyjson::Py::truthy))
-    });
+                || (op == "delegate"
+                    && parsed
+                        .get("artifacts")
+                        .is_some_and(mentis_ops::pyjson::Py::truthy))
+        });
     if reply_wanted.is_some() || needs_reach.is_some() {
         let context = shared.context.clone();
         let root = shared.mirror.brain().to_path_buf();
@@ -1141,9 +1260,14 @@ async fn turn_answer(
     let mut offers: Option<Vec<crate::mars::NodeOffer>> = None;
     let ran = loop {
         let judged = offers.is_some();
-        let (writer, window, bundle, report_at) =
-            (writer.clone(), window.clone(), bundle.clone(), report_at.clone());
-        let (grant, op, parsed, offered) = (grant.clone(), op.clone(), parsed.clone(), offers.take());
+        let (writer, window, bundle, report_at) = (
+            writer.clone(),
+            window.clone(),
+            bundle.clone(),
+            report_at.clone(),
+        );
+        let (grant, op, parsed, offered) =
+            (grant.clone(), op.clone(), parsed.clone(), offers.take());
         let exact = exact.clone();
         let ran = tokio::task::spawn_blocking(move || {
             writer.run(move |tx| {
@@ -1210,7 +1334,11 @@ async fn source_answer(
     granted: &DoorGrant,
     shared: &Shared,
 ) -> Result<(u16, String), &'static str> {
-    let identity = granted.grant().identity.clone().ok_or("no identity mirrored")?;
+    let identity = granted
+        .grant()
+        .identity
+        .clone()
+        .ok_or("no identity mirrored")?;
     let Some(parsed) = mentis_ops::pyjson::loads(&Value::Object(args.clone()).to_string()) else {
         return Err("arguments pyjson can't hold");
     };
@@ -1246,7 +1374,10 @@ async fn source_answer(
     let admitted = tokio::task::spawn_blocking(move || {
         first.run(move |tx| {
             let mut next = new_id;
-            let mut world = source_write::World { now: now(), new_id: &mut next };
+            let mut world = source_write::World {
+                now: now(),
+                new_id: &mut next,
+            };
             source_write::admit(tx, &job_root, &job_grant, &job_args, &mut world)
         })
     })
@@ -1280,7 +1411,10 @@ async fn source_answer(
         let recording = job.clone();
         let ran = writer.run(move |tx| {
             let mut next = new_id;
-            let mut world = source_write::World { now: now(), new_id: &mut next };
+            let mut world = source_write::World {
+                now: now(),
+                new_id: &mut next,
+            };
             source_write::commit(tx, &root, &grant, &parsed, &recording, &mut world)
         });
         match ran {
@@ -1310,7 +1444,10 @@ pub(super) fn new_id(prefix: &str) -> String {
     format!("{prefix}-{:012x}", h.finish() & 0xffff_ffff_ffff)
 }
 
-#[allow(clippy::too_many_arguments, reason = "the door's state, passed as it is held")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the door's state, passed as it is held"
+)]
 async fn through_the_tail(
     client: &mut TcpStream,
     buffer: &mut Vec<u8>,
@@ -1324,42 +1461,101 @@ async fn through_the_tail(
     match granted {
         DoorGrant::Native(granted) => {
             let (ended, refused) = if committed {
-                tail::answer_committed(&mut *client, &answered.bytes, granted,
-                    probe::send_bound(SEND_BOUND)).await
+                tail::answer_committed(
+                    &mut *client,
+                    &answered.bytes,
+                    granted,
+                    probe::send_bound(SEND_BOUND),
+                )
+                .await
             } else {
-                (tail::answer(&mut *client, &answered.bytes, granted,
-                    probe::send_bound(SEND_BOUND)).await, None)
+                (
+                    tail::answer(
+                        &mut *client,
+                        &answered.bytes,
+                        granted,
+                        probe::send_bound(SEND_BOUND),
+                    )
+                    .await,
+                    None,
+                )
             };
             if let Some(refused) = refused {
-                say(&format!("a committed native-grant write passed a refused tail check: {refused:?}"));
+                say(&format!(
+                    "a committed native-grant write passed a refused tail check: {refused:?}"
+                ));
             }
-            finish_tail(ended, buffer, length, still_unread, answered.closes,
-                TailHold::Native, None, shared)
+            finish_tail(
+                ended,
+                buffer,
+                length,
+                still_unread,
+                answered.closes,
+                TailHold::Native,
+                None,
+                shared,
+            )
         }
         DoorGrant::Mirrored(granted) => {
-            let barrier = OnFiles { brain: shared.mirror.brain(), boot: &granted.boot,
-                owner: &granted.owner, watch: &*granted.watch };
+            let barrier = OnFiles {
+                brain: shared.mirror.brain(),
+                boot: &granted.boot,
+                owner: &granted.owner,
+                watch: &*granted.watch,
+            };
             let (ended, refused) = if committed {
-                tail::answer_committed(&mut *client, &answered.bytes, &barrier,
-                    probe::send_bound(SEND_BOUND)).await
+                tail::answer_committed(
+                    &mut *client,
+                    &answered.bytes,
+                    &barrier,
+                    probe::send_bound(SEND_BOUND),
+                )
+                .await
             } else {
-                (tail::answer(&mut *client, &answered.bytes, &barrier,
-                    probe::send_bound(SEND_BOUND)).await, None)
+                (
+                    tail::answer(
+                        &mut *client,
+                        &answered.bytes,
+                        &barrier,
+                        probe::send_bound(SEND_BOUND),
+                    )
+                    .await,
+                    None,
+                )
             };
             if let Some(Refused::Discard(why)) = refused {
-                say(&format!("a committed write was answered past a refused check: {why}"));
+                say(&format!(
+                    "a committed write was answered past a refused check: {why}"
+                ));
                 shared.mirror.discard_boot(&granted.boot);
             }
-            finish_tail(ended, buffer, length, still_unread, answered.closes,
-                TailHold::Mirrored, Some(&granted.boot), shared)
+            finish_tail(
+                ended,
+                buffer,
+                length,
+                still_unread,
+                answered.closes,
+                TailHold::Mirrored,
+                Some(&granted.boot),
+                shared,
+            )
         }
     }
 }
 
-#[allow(clippy::too_many_arguments, reason = "the common result of two grant barriers")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the common result of two grant barriers"
+)]
 fn finish_tail<H>(
-    ended: Tailed<H>, buffer: &mut Vec<u8>, length: usize, still_unread: &mut bool,
-    closes: bool, wrap: impl FnOnce(H) -> TailHold, mirrored_boot: Option<&str>, shared: &Shared,
+    ended: Tailed<H>,
+    buffer: &mut Vec<u8>,
+    length: usize,
+    still_unread: &mut bool,
+    closes: bool,
+    wrap: impl FnOnce(H) -> TailHold,
+    mirrored_boot: Option<&str>,
+    shared: &Shared,
 ) -> Door {
     match ended {
         // Past the first accepted byte nothing forwards, so only these leave the buffer as it was.
@@ -1381,7 +1577,8 @@ fn finish_tail<H>(
             Door::ClientGone
         }
         Tailed::Aborted { hold, id } => Door::Aborted(Box::new(AbortedHold {
-            hold: hold.map(wrap), id,
+            hold: hold.map(wrap),
+            id,
         })),
     }
 }

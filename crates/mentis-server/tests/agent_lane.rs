@@ -126,7 +126,11 @@ async fn agents_past_their_places_are_told_nothing_was_done_and_the_person_is_an
     )
     .await;
     assert!(person.starts_with("HTTP/1.1 200"), "{person}");
-    assert!(began.elapsed() < Duration::from_millis(500), "{:?}", began.elapsed());
+    assert!(
+        began.elapsed() < Duration::from_millis(500),
+        "{:?}",
+        began.elapsed()
+    );
 
     let mut answered = 0;
     let mut busy = 0;
@@ -145,7 +149,11 @@ async fn agents_past_their_places_are_told_nothing_was_done_and_the_person_is_an
         }
     }
     assert_eq!((answered, busy), (2, 3));
-    assert_eq!(calls.load(Ordering::SeqCst), 2, "Python saw only the admitted two");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "Python saw only the admitted two"
+    );
 }
 
 /// `docs/rust/PY-RETIREMENT.md`: with Python attached, a retired reason at the agent door met once
@@ -187,15 +195,49 @@ async fn a_retired_reason_is_answered_here_with_python_attached_and_a_kept_one_s
         )
     };
 
-    for (content_type, body, reason) in [
-        ("application/json", r#"{"op": "orient", "args": []}"#, "args"),
-    ] {
+    for (content_type, body, reason) in [(
+        "application/json",
+        r#"{"op": "orient", "args": []}"#,
+        "args",
+    )] {
         let said = exchange(front, call(content_type, body)).await;
         assert!(said.starts_with("HTTP/1.1 422 "), "{reason}: {said}");
-        assert!(said.contains("\"kind\": \"UnsupportedShape\""), "{reason}: {said}");
-        assert!(said.contains(&format!("\"reason\": \"{reason}\"")), "{reason}: {said}");
+        assert!(
+            said.contains("\"kind\": \"UnsupportedShape\""),
+            "{reason}: {said}"
+        );
+        assert!(
+            said.contains(&format!("\"reason\": \"{reason}\"")),
+            "{reason}: {said}"
+        );
     }
-    assert_eq!(calls.load(Ordering::SeqCst), 0, "Python heard none of the retired reasons");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "Python heard none of the retired reasons"
+    );
+
+    // A Host this front does not answer is its own security refusal, not Python compatibility.
+    let body = r#"{"op": "delegate", "args": {}}"#;
+    let said = exchange(
+        front,
+        format!(
+            "POST /api/worker HTTP/1.1\r\nHost: evil.example\r\nContent-Type: application/json\r\n\
+             X-Mentis-Worker: some-grant\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ),
+    )
+    .await;
+    assert!(
+        said.starts_with("HTTP/1.1 421 Misdirected Request"),
+        "{said}"
+    );
+    assert!(said.contains("\"kind\": \"PermissionError\""), "{said}");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "the refused Host never reached Python"
+    );
 
     // Before the op is read, with a family not named here: Python's, as before.
     for (n, (content_type, body)) in [
@@ -206,13 +248,24 @@ async fn a_retired_reason_is_answered_here_with_python_attached_and_a_kept_one_s
     .enumerate()
     {
         let said = exchange(front, call(content_type, body)).await;
-        assert!(said.starts_with("HTTP/1.1 200"), "{content_type} {body}: {said}");
+        assert!(
+            said.starts_with("HTTP/1.1 200"),
+            "{content_type} {body}: {said}"
+        );
         assert_eq!(calls.load(Ordering::SeqCst), n + 1, "{content_type} {body}");
     }
 
-    let said = exchange(front, call("application/json", r#"{"op": "delegate", "args": {}}"#)).await;
+    let said = exchange(
+        front,
+        call("application/json", r#"{"op": "delegate", "args": {}}"#),
+    )
+    .await;
     assert!(said.starts_with("HTTP/1.1 200"), "{said}");
-    assert_eq!(calls.load(Ordering::SeqCst), 3, "`op` is not retired: Python answers it");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        3,
+        "`op` is not retired: Python answers it"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -265,7 +318,10 @@ async fn a_retired_route_whose_family_is_not_enabled_here_still_reaches_python()
     )
     .await;
     assert!(said.starts_with("HTTP/1.1 200"), "{said}");
-    assert!(said.ends_with("{\"ok\": true}"), "Python answered the post: {said}");
+    assert!(
+        said.ends_with("{\"ok\": true}"),
+        "Python answered the post: {said}"
+    );
 
     let get = |target: &str| {
         format!(
@@ -275,13 +331,20 @@ async fn a_retired_route_whose_family_is_not_enabled_here_still_reaches_python()
     };
     let said = exchange(front, get("/api/capacity")).await;
     assert!(said.starts_with("HTTP/1.1 200"), "{said}");
-    assert!(said.ends_with("{\"ok\": true}"), "Python answered capacity: {said}");
+    assert!(
+        said.ends_with("{\"ok\": true}"),
+        "Python answered capacity: {said}"
+    );
 
     // The pulse's handler needs nothing enabled: its retirement holds here.
     let said = exchange(front, get("/api/pulse?since=1%ff")).await;
     assert!(said.starts_with("HTTP/1.1 422 "), "{said}");
     assert!(said.contains("UnsupportedShape"), "{said}");
-    assert_eq!(calls.load(Ordering::SeqCst), 0, "no agent-door call in this test");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "no agent-door call in this test"
+    );
     let _ = std::fs::remove_dir_all(dir);
     let _ = std::fs::remove_file(credential);
 }

@@ -139,8 +139,7 @@ pub fn compose_with_objects(
     objects: Option<crate::objectref::Prepared>,
 ) -> Result<Prepared, String> {
     let composing = now();
-    let authored =
-        admission::read_with_objects(writer, environment.root, expectation, objects)?;
+    let authored = admission::read_with_objects(writer, environment.root, expectation, objects)?;
     let admission_read = now();
     if authored.resumed_from.as_deref() != environment.resumed_from {
         return Err("the native continuation hand-off does not match the record's unconsumed work-resumed act".into());
@@ -348,7 +347,13 @@ pub fn compose_with_objects(
     ) {
         Ok(selected) => selected,
         Err(refusal) => {
-            let _ = record_before_start_failure(writer, &authored, Some(&bound), "selection-or-summon", &refusal);
+            let _ = record_before_start_failure(
+                writer,
+                &authored,
+                Some(&bound),
+                "selection-or-summon",
+                &refusal,
+            );
             return Err(refusal);
         }
     };
@@ -376,7 +381,8 @@ pub fn compose_with_objects(
     let mut after_start = vec![("composition_began".to_owned(), Py::Float(composition_began))];
     if let Some(widened) = authored.workflow_widened.as_deref() {
         let because = format!("PermissionError: {widened}");
-        let _ = record_before_start_failure(writer, &authored, None, "workflow-authority", &because);
+        let _ =
+            record_before_start_failure(writer, &authored, None, "workflow-authority", &because);
         return Err(because);
     }
     // THE CALLER'S WORDS stand for the request's post on a first run only: a resumed or a
@@ -427,7 +433,13 @@ pub fn compose_with_objects(
     let prompt = match prompt::compose_with(&prompted, governance.as_ref()) {
         Ok(prompt) => prompt,
         Err(error) => {
-            let _ = record_before_start_failure(writer, &authored, Some(&bound), "selection-or-summon", &error);
+            let _ = record_before_start_failure(
+                writer,
+                &authored,
+                Some(&bound),
+                "selection-or-summon",
+                &error,
+            );
             return Err(error);
         }
     };
@@ -447,6 +459,7 @@ pub fn compose_with_objects(
         ("started_recorded", Py::Float(started_recorded)),
     ]));
     let disciplines = delivered_disciplines(&authored);
+    let resolving_execution_mode = request.execution_mode.is_some();
     let dispatch = match production::compose_decided(
         environment.offers,
         environment.grants,
@@ -458,12 +471,24 @@ pub fn compose_with_objects(
             .with_said_work(said.work.clone())
             .with_said_deadline(said),
         Err(error) => {
-            let _ = record_before_start_failure(writer, &authored, Some(&bound), "selection-or-summon", &error);
+            let (stage, because) =
+                if resolving_execution_mode && super::mode::is_resolution_refusal(&error) {
+                    ("execution-mode", format!("PermissionError: {error}"))
+                } else {
+                    ("selection-or-summon", error.clone())
+                };
+            let _ = record_before_start_failure(writer, &authored, Some(&bound), stage, &because);
             return Err(error);
         }
     };
     if let Some(refusal) = dispatch.node_refusal(writer)? {
-        let _ = record_before_start_failure(writer, &authored, Some(&bound), "selection-or-summon", &refusal);
+        let _ = record_before_start_failure(
+            writer,
+            &authored,
+            Some(&bound),
+            "selection-or-summon",
+            &refusal,
+        );
         return Err(refusal);
     }
     Ok(Prepared {
