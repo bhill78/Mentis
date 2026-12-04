@@ -9,7 +9,7 @@ environments.json) reads a JSONL file on the release machine. This tool joins th
 
     python tools/env/ci_from_job.py --brain <Brain dir> [--records FILE] [--operation OP ...]
                                     [--record-path .local-ci/ci-record.jsonl] [--dry-run]
-                                    [--judge-repo NAME=DIR] [--accepted-script-sha256 [NAME=]HEX ...]
+                                    [--judge-repo NAME=DIR] [--config environments.json]
 
 It opens the Brain READ-ONLY (`mode=ro`), finds each job report (the named operations, or the
 newest 500 job reports when none is named), and appends the record it carried to --records
@@ -30,10 +30,13 @@ newest 500 job reports when none is named), and appends the record it carried to
       python ${MENTIS_JOB_CACHE}/judge/${MENTIS_JOB_ID}/<script> run --tree . ... --records <record-path>
 
   (J a 40-hex commit; nothing else runs before the judge); the script at J, read here from a
-  local clone of the repository (--judge-repo), has the SHA-256 the record names
-  (`script_sha256`), and that SHA-256 is an ACCEPTED script (--accepted-script-sha256, or
-  environments.json `acceptance.ci.repos[<repo>].script_sha256`). With no accepted script
-  configured nothing is imported: a record the candidate's own script wrote never counts.
+  local clone of the repository (--judge-repo, or `acceptance.ci.repos[<repo>].judge_repo`), has
+  the SHA-256 the record names (`script_sha256`, over LF line endings), and that script is the
+  repository's CI script (`acceptance.ci.repos[<repo>].script`) as it is at a head with a CURRENT
+  reviewer ACCEPT (`acceptance.accepted_scripts`, the very judge the gate applies to an R11-run
+  record: withdrawing the ACCEPT withdraws the script). With no CI script named for the repository,
+  or no accepted head holding it, nothing is imported: a record the candidate's own script wrote
+  never counts.
 
 It never makes a result better than the job: a record saying "passed" from a job that did not
 succeed is appended as "failed" (with why). Each appended line keeps the record as the script
@@ -59,7 +62,6 @@ HERE = pathlib.Path(__file__).resolve().parent
 REPORTED_BY = "mentis-job"
 DEFAULT_RECORD_PATH = ".local-ci/ci-record.jsonl"
 RECENT_REPORTS = 500
-DEFAULT_SCRIPT = "ci/local_ci.py"
 JUDGE_DIR = "${MENTIS_JOB_CACHE}/judge/${MENTIS_JOB_ID}"
 PYTHONS = {"python", "python3", "py", "python.exe", "python3.exe", "py.exe"}
 
@@ -76,6 +78,14 @@ TRIPLES = {
 
 class Refused(Exception):
     pass
+
+
+def _acceptance():
+    """tools/env/acceptance.py beside this file (also under `python -I`, which drops the script's dir)."""
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    import acceptance
+    return acceptance
 
 
 def open_brain(brain: pathlib.Path) -> sqlite3.Connection:
@@ -131,30 +141,61 @@ def carried_record(report: dict, record_path: str):
 
 
 class Judge:
-    """What decides whether a record came from an accepted CI script (not the candidate's own)."""
+    """What decides whether a record came from an accepted CI script (not the candidate's own):
+    the gate's own judge, `acceptance.accepted_scripts` over the verdict record."""
 
-    def __init__(self, repos: dict, accepted: dict):
+    def __init__(self, repos: dict, scripts: dict, settings, why_none: str = ""):
         self.repos = repos          # repo name (casefolded) -> local clone that has the judge commit
-        self.accepted = accepted    # repo name (casefolded) -> {accepted script SHA-256}
+        self.scripts = scripts      # repo name (casefolded) -> its CI script's path (ci.repos[].script)
+        self.settings = settings    # acceptance.Settings, or None (why_none says why)
+        self.why_none = why_none
+        self._accepted = {}
+
+    def script(self, repo: str):
+        return self.scripts.get(repo.casefold())
+
+    def clone(self, repo: str):
+        return self.repos.get(repo.casefold())
+
+    def accepted(self, repo: str) -> dict:
+        """{sha256 of the CI script at a head with a current reviewer ACCEPT: that head}."""
+        key = repo.casefold()
+        if key not in self._accepted:
+            acceptance = _acceptance()
+            try:
+                self._accepted[key] = acceptance.accepted_scripts(self.settings, self.clone(repo),
+                                                                  self.script(repo))
+            except acceptance.NotCovered as exc:
+                raise Refused(f"the verdict record cannot say which {self.script(repo)} is accepted: {exc}")
+        return self._accepted[key]
 
     def script_sha256(self, repo: str, commit: str, script: str):
-        clone = self.repos.get(repo.casefold())
+        clone = self.clone(repo)
         if not clone:
             return None
         out = subprocess.run(["git", "-C", str(clone), "cat-file", "blob", f"{commit}:{script}"],
                              capture_output=True)
-        return hashlib.sha256(out.stdout).hexdigest() if out.returncode == 0 else None
+        # LF line endings, as the runner and the gate hash it
+        return hashlib.sha256(out.stdout.replace(b"\r\n", b"\n")).hexdigest() if out.returncode == 0 else None
 
 
-def judged_by_accepted_script(op: str, job: dict, record: dict, record_path: str, judge: Judge) -> str:
-    """The judge commit when the job ran an accepted, pinned copy of the CI script on the checkout;
-    Refused otherwise (rev2 r33 F2: the commit under test never supplies its own judge)."""
+def judged_by_accepted_script(op: str, job: dict, record: dict, record_path: str, judge: Judge) -> tuple:
+    """(judge commit, the accepted head whose script it is) when the job ran an accepted, pinned
+    copy of the CI script on the checkout; Refused otherwise (rev2 r33 F2: the commit under test
+    never supplies its own judge)."""
     repo = str(record.get("repo") or "")
-    accepted = (judge.accepted.get(repo.casefold()) or set()) | (judge.accepted.get("*") or set())
-    if not accepted:
-        raise Refused(f"{op}: no accepted CI script is configured for {repo} "
-                      f"(--accepted-script-sha256 / acceptance.ci.repos[].script_sha256), so the "
+    script = judge.script(repo)
+    if judge.settings is None:
+        raise Refused(f"{op}: no verdict record to judge the CI script by ({judge.why_none}), so the "
                       f"record's script cannot be told from the candidate's own")
+    if not script:
+        raise Refused(f"{op}: no CI script is named for {repo} (acceptance.ci.repos[].script), so the "
+                      f"record's script cannot be told from the candidate's own")
+    if str(record.get("script") or script) != script:
+        raise Refused(f"{op}: the record was written by {record.get('script')}, {repo}'s CI script is {script}")
+    if not judge.clone(repo):
+        raise Refused(f"{op}: no local clone of {repo} to read the judge from "
+                      f"(--judge-repo / acceptance.ci.repos[].judge_repo)")
     steps = job.get("steps")
     argvs = [s.get("argv") if isinstance(s, dict) else None for s in steps] if isinstance(steps, list) else []
     if len(argvs) != 2 or not all(isinstance(a, list) and all(isinstance(w, str) for w in a) for a in argvs):
@@ -165,7 +206,6 @@ def judged_by_accepted_script(op: str, job: dict, record: dict, record_path: str
             or not re.fullmatch(r"[0-9a-f]{40}", add[5])):
         raise Refused(f"{op}: the job's first step is not `git worktree add --detach {JUDGE_DIR} <40-hex>`")
     judge_commit = add[5]
-    script = str(record.get("script") or DEFAULT_SCRIPT)
     if (len(run_) < 3 or pathlib.PurePath(run_[0]).name.lower() not in PYTHONS
             or run_[1] != f"{JUDGE_DIR}/{script}" or run_[2] != "run"):
         raise Refused(f"{op}: the job's CI step does not run {JUDGE_DIR}/{script}")
@@ -190,9 +230,11 @@ def judged_by_accepted_script(op: str, job: dict, record: dict, record_path: str
     if real != named:
         raise Refused(f"{op}: the record names script {named[:12] or 'nothing'}, the judge commit's "
                       f"{script} is {real[:12]}")
+    accepted = judge.accepted(repo)
     if real not in accepted:
-        raise Refused(f"{op}: the judge commit's {script} ({real[:12]}) is not an accepted CI script")
-    return judge_commit
+        raise Refused(f"{op}: the judge commit's {script} ({real[:12]}) is not {script} at any {repo} head "
+                      f"with a current reviewer ACCEPT")
+    return judge_commit, accepted[real]
 
 
 def checked(report_act: str, report: dict, job: dict, carried: dict,
@@ -231,11 +273,11 @@ def checked(report_act: str, report: dict, job: dict, carried: dict,
     if TRIPLES.get(platform) != record["platform"]:
         raise Refused(f"{op}: the record says {record['platform']}, the job was placed only on a "
                       f"{platform} node")
-    judge_commit = judged_by_accepted_script(op, job, record, record_path, judge)
+    judge_commit, accepted_head = judged_by_accepted_script(op, job, record, record_path, judge)
     result = (report.get("result") or "").lower()
     via = {"kind": REPORTED_BY, "operation": op, "report_act": report_act,
            "node": (report.get("job") or {}).get("node"), "job_result": result,
-           "record_sha256": digest, "judge_commit": judge_commit,
+           "record_sha256": digest, "judge_commit": judge_commit, "accepted_head": accepted_head,
            "imported": datetime.datetime.now().astimezone().isoformat(timespec="seconds")}
     if record.get("result") == "passed" and result != "succeeded":
         record["result"] = "failed"
@@ -265,40 +307,41 @@ def append(records: pathlib.Path, doc: dict) -> None:
         os.fsync(f.fileno())
 
 
-def ci_config() -> dict:
+def default_records(config):
     try:
-        doc = json.loads((HERE / "environments.json").read_text("utf-8"))
+        doc = json.loads(pathlib.Path(config).read_text("utf-8"))
     except (OSError, ValueError):
-        return {}
-    return (doc.get("acceptance") or {}).get("ci") or {}
-
-
-def default_records():
-    path = ci_config().get("records")
+        return None
+    path = (((doc.get("acceptance") or {}).get("ci")) or {}).get("records")
     return pathlib.Path(path) if path else None
 
 
-def judge_from(a, config: dict) -> Judge:
-    """--judge-repo NAME=DIR / --accepted-script-sha256 [NAME=]HEX (no NAME: any repository),
-    and the `ci.repos` entries' `judge_repo` / `script_sha256` (a string or a list)."""
-    repos, accepted = {}, {}
+def judge_from(a) -> Judge:
+    """The acceptance section of --config (default environments.json): its verdict record and
+    `ci.repos` entries (`script`, `judge_repo`); --judge-repo NAME=DIR names a clone."""
+    acceptance = _acceptance()
+    repos, scripts, settings, why = {}, {}, None, ""
+    try:
+        settings = acceptance.settings_from_config(a.config)
+        if settings is None:
+            why = f"{a.config} has no acceptance section"
+    except (OSError, ValueError, acceptance.NotCovered) as exc:
+        why = str(exc)
+    config = (settings.doc.get("ci") or {}) if settings else {}
     for entry in config.get("repos") or []:
         if not isinstance(entry, dict) or not entry.get("name"):
             continue
         name = str(entry["name"]).casefold()
         if entry.get("judge_repo"):
             repos[name] = pathlib.Path(entry["judge_repo"])
-        shas = entry.get("script_sha256") or []
-        accepted.setdefault(name, set()).update([shas] if isinstance(shas, str) else shas)
+        if entry.get("script"):
+            scripts[name] = str(entry["script"])
     for given in a.judge_repo:
         name, _, path = given.partition("=")
         if not path:
             raise SystemExit("ci_from_job: --judge-repo takes NAME=DIR")
         repos[name.casefold()] = pathlib.Path(path)
-    for given in a.accepted_script_sha256:
-        name, _, sha = given.rpartition("=")
-        accepted.setdefault(name.casefold() or "*", set()).add(sha.lower())
-    return Judge(repos, {k: {s.lower() for s in v} for k, v in accepted.items()})
+    return Judge(repos, scripts, settings, why)
 
 
 def main(argv=None) -> int:
@@ -311,14 +354,14 @@ def main(argv=None) -> int:
     p.add_argument("--dry-run", action="store_true", help="say what would be appended; append nothing")
     p.add_argument("--judge-repo", action="append", default=[], metavar="NAME=DIR",
                    help="a local clone of repository NAME holding the judge commits (default: ci.repos[].judge_repo)")
-    p.add_argument("--accepted-script-sha256", action="append", default=[], metavar="[NAME=]HEX",
-                   help="an accepted CI script's SHA-256 (default: ci.repos[].script_sha256)")
+    p.add_argument("--config", default=str(HERE / "environments.json"),
+                   help="the environments file whose acceptance section judges (default: environments.json)")
     a = p.parse_args(argv)
-    records = pathlib.Path(a.records) if a.records else default_records()
+    records = pathlib.Path(a.records) if a.records else default_records(a.config)
     if records is None:
-        print("ci_from_job: no --records and environments.json names no acceptance.ci.records", file=sys.stderr)
+        print(f"ci_from_job: no --records and {a.config} names no acceptance.ci.records", file=sys.stderr)
         return 2
-    judge = judge_from(a, ci_config())
+    judge = judge_from(a)
     con = open_brain(pathlib.Path(a.brain))
     try:
         reports = job_reports(con, a.operation)

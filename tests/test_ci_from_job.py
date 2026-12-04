@@ -60,10 +60,24 @@ class Brain:
         self.dir = tmp / "brain"
         self.dir.mkdir()
         self.clone, self.accepted_commit, self.candidate_commit = judge_repo(tmp)
+        # The gate's acceptance section: a verdict record in which rev2 accepted the first commit.
+        self.verdicts = tmp / "verdicts.jsonl"
+        self.config = tmp / "environments.json"
+        self.config.write_text(json.dumps({"acceptance": {
+            "verdicts": str(self.verdicts), "reviewers": {"*": ["rev2"]},
+            "ci": {"repos": [{"name": "MARS", "has": self.accepted_commit, "script": "ci/local_ci.py",
+                              "required": ["x86_64-pc-windows-msvc"]}]}}}), "utf-8")
+        self.verdict(self.accepted_commit, "ACCEPT")
         self.db = sqlite3.connect(self.dir / "corpus.db")
         self.db.execute("CREATE TABLE operational (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT, act TEXT, "
                         "about TEXT, detail TEXT)")
         self.n = 0
+
+    def verdict(self, head, verdict, reviewer="rev2", lane="opsmech"):
+        with self.verdicts.open("a", encoding="utf-8") as f:
+            f.write(json.dumps({"time": "2026-12-04T16:00:00-05:00", "head": head, "repo": "mars-clone",
+                                "lane": lane, "reviewer": reviewer, "verdict": verdict, "supersedes": None,
+                                "evidence": "e"}) + "\n")
 
     def act(self, act_id, act, detail):
         self.db.execute("INSERT INTO operational (id, act, about, detail) VALUES (?, ?, '[]', ?)",
@@ -91,10 +105,9 @@ def world(tmp_path):
     return Brain(tmp_path), tmp_path / "ci-records.jsonl"
 
 
-def run(brain, records, *more, judged=True):
-    judge = ["--judge-repo", f"mars={brain.clone}", "--accepted-script-sha256", f"mars={ACCEPTED_SHA}"]
-    return ci_from_job.main(["--brain", str(brain.dir), "--records", str(records), *(judge if judged else []),
-                             *more])
+def run(brain, records, *more, config=None):
+    return ci_from_job.main(["--brain", str(brain.dir), "--records", str(records), "--judge-repo",
+                             f"mars={brain.clone}", "--config", str(config or brain.config), *more])
 
 
 def lines(records):
@@ -110,6 +123,7 @@ def test_a_matching_job_record_is_appended_once_with_where_it_came_from(world):
     assert doc["via"]["operation"] == op and doc["via"]["node"] == "node-legion"
     assert doc["via"]["report_act"] == "rep-1" and doc["via"]["job_result"] == "succeeded"
     assert doc["via"]["judge_commit"] == brain.accepted_commit
+    assert doc["via"]["accepted_head"] == brain.accepted_commit
     # Again: nothing new.
     assert run(brain, records) == 0
     assert len(lines(records)) == 1
@@ -154,17 +168,74 @@ def test_a_record_the_candidates_own_script_wrote_never_counts(world, capsys):
     err = capsys.readouterr().err
     assert err.count("REFUSED") == 7, err
     for why in ("not the pinned-judge form", "names script " + ACCEPTED_SHA[:12],
-                f"({CANDIDATE_SHA[:12]}) is not an accepted", "--tree .", "--allow-dirty", "cannot be read here"):
+                f"({CANDIDATE_SHA[:12]}) is not ci/local_ci.py at any MARS head with a current reviewer ACCEPT", "--tree .", "--allow-dirty", "cannot be read here"):
         assert why in err, (why, err)
     assert lines(records) == []
 
 
-def test_with_no_accepted_script_configured_nothing_is_imported(world, capsys):
+def test_with_no_accepted_script_nothing_is_imported(world, capsys, tmp_path):
+    """The accepted scripts come from the verdict record (opsmech's acceptance.accepted_scripts), not a list."""
     brain, records = world
     brain.job()
-    assert run(brain, records, "--judge-repo", f"mars={brain.clone}", judged=False) == 1
-    assert "no accepted CI script is configured" in capsys.readouterr().err
+    # No CI script named for the repository.
+    bare = tmp_path / "bare.json"
+    doc = json.loads(brain.config.read_text("utf-8"))
+    del doc["acceptance"]["ci"]["repos"][0]["script"]
+    bare.write_text(json.dumps(doc), "utf-8")
+    assert run(brain, records, config=bare) == 1
+    assert "no CI script is named for MARS" in capsys.readouterr().err
+    # No acceptance section at all.
+    none = tmp_path / "none.json"
+    none.write_text("{}", "utf-8")
+    assert run(brain, records, config=none) == 1
+    assert "no verdict record to judge the CI script by" in capsys.readouterr().err
     assert lines(records) == []
+
+
+def test_a_withdrawn_accept_withdraws_the_script(world, capsys):
+    brain, records = world
+    brain.job()
+    brain.verdict(brain.accepted_commit, "CHANGES NEEDED")
+    assert run(brain, records) == 1
+    assert "not ci/local_ci.py at any MARS head with a current reviewer ACCEPT" in capsys.readouterr().err
+    assert lines(records) == []
+
+
+def test_only_an_assigned_reviewers_accept_counts(world, capsys):
+    """The candidate's lane accepting its own script (or someone not assigned) is no ACCEPT."""
+    brain, records = world
+    brain.job(steps=pinned_steps(brain.candidate_commit), text=ci_record(script_sha256=CANDIDATE_SHA))
+    brain.verdict(brain.candidate_commit, "ACCEPT", reviewer="mallory")
+    brain.verdict(brain.candidate_commit, "ACCEPT", reviewer="rev2", lane="rev2")
+    assert run(brain, records) == 1
+    assert "is not ci/local_ci.py at any MARS head" in capsys.readouterr().err
+    # Once rev2 accepts that head for its lane, its script judges.
+    brain.verdict(brain.candidate_commit, "ACCEPT")
+    assert run(brain, records) == 0
+    (doc,) = lines(records)
+    assert doc["via"]["accepted_head"] == brain.candidate_commit
+
+
+def test_a_record_from_another_script_path_is_refused(world, capsys):
+    brain, records = world
+    brain.job(text=ci_record(script="ci/other.py"))
+    assert run(brain, records) == 1
+    assert "the record was written by ci/other.py" in capsys.readouterr().err
+
+
+def test_a_crlf_checkout_of_the_judge_hashes_as_the_runner_does(tmp_path):
+    """The script's hash is over LF line endings, as the runner and acceptance.accepted_scripts take it."""
+    repo = tmp_path / "crlf"
+    (repo / "ci").mkdir(parents=True)
+    git = lambda *a: subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
+                                     "-c", "core.autocrlf=false", *a], check=True, capture_output=True, text=True)
+    git("init", "-q")
+    (repo / "ci" / "local_ci.py").write_bytes(ACCEPTED_SCRIPT.replace(b"\n", b"\r\n"))
+    git("add", "-A")
+    git("commit", "-qm", "crlf")
+    head = git("rev-parse", "HEAD").stdout.strip()
+    judge = ci_from_job.Judge({"mars": repo}, {"mars": "ci/local_ci.py"}, None)
+    assert judge.script_sha256("MARS", head, "ci/local_ci.py") == ACCEPTED_SHA
 
 
 def test_only_the_servers_job_reports_count(world):

@@ -196,11 +196,13 @@ target triple of the platform the job was placed on (`windows-x86_64` = `x86_64-
 It also requires the pinned-judge form exactly (the two steps above, nothing before the judge, the
 judge checking `--tree .`, no `--allow-dirty`) and reads the script at `<J>` from a local clone
 (`--judge-repo mars=<dir>` or `acceptance.ci.repos[].judge_repo`): its SHA-256 must be the record's
-`script_sha256` and an ACCEPTED one (`--accepted-script-sha256` or
-`acceptance.ci.repos[].script_sha256`); with none configured nothing is imported, so a record the
-candidate's own script wrote never counts. A record saying "passed" from a job that did not succeed
+`script_sha256` (over LF line endings) and that of the repository's CI script
+(`acceptance.ci.repos[].script`) at a head with a current reviewer ACCEPT -- the gate's own judge,
+`acceptance.accepted_scripts`, so a job-run record and an R11-run record pass the same test and
+withdrawing the ACCEPT withdraws the script. With no script named or no accepted head nothing is
+imported, so a record the candidate's own script wrote never counts. A record saying "passed" from a job that did not succeed
 is appended as "failed". Each line keeps `via` (operation, report act, node, job result, record
-SHA-256, judge commit); an operation already imported is skipped. `--operation <id>` imports named jobs; `--dry-run` shows what it would append.
+SHA-256, judge commit, accepted head); an operation already imported is skipped. `--operation <id>` imports named jobs; `--dry-run` shows what it would append.
 
 ## Not in this release
 
