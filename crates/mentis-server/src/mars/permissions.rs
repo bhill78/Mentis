@@ -3250,25 +3250,7 @@ fn command_category<'a>(
         // (rev2 N1), so each subcommand has its own listing forms (Python's `listing`)
         let first = rest.first().map(String::as_str);
         let listing = match sub {
-            "branch" => matches!(
-                first,
-                None | Some(
-                    "--list"
-                        | "-l"
-                        | "-a"
-                        | "-r"
-                        | "-v"
-                        | "-vv"
-                        | "--show-current"
-                        | "--contains"
-                        | "--merged"
-                        | "--no-merged"
-                )
-            ),
-            "tag" => matches!(
-                first,
-                None | Some("--list" | "-l" | "--contains" | "--merged" | "--no-merged")
-            ),
+            "branch" | "tag" => git_only_lists(sub, rest),
             "stash" => matches!(first, Some("list" | "show")),
             "worktree" => first == Some("list"),
             _ => false,
@@ -3276,8 +3258,20 @@ fn command_category<'a>(
         if listing {
             return Some("read");
         }
-        if git_read.contains(&sub) {
+        // `git reflog` shows, unless told to expire, delete or drop entries; a word that may be a
+        // subcommand not known here is not read as a reference (Python's `reflog_shows`)
+        let reflog_writes = rest
+            .iter()
+            .any(|arg| matches!(arg.as_str(), "expire" | "delete" | "drop"));
+        let reflog_shows = !reflog_writes
+            && first.is_none_or(|first| {
+                matches!(first, "show" | "list" | "exists") || first.starts_with('-')
+            });
+        if git_read.contains(&sub) && (sub != "reflog" || reflog_shows) {
             return Some("read");
+        }
+        if sub == "reflog" {
+            return Some(if reflog_writes { "delete" } else { "git" });
         }
         if git_local.contains(&sub) {
             let destructive = sub == "reset" && long_given(&rest_words, &["hard"])
@@ -3297,16 +3291,28 @@ fn command_category<'a>(
         return Some("other");
     }
     if matches!(program, "python" | "python3" | "py") {
-        let module = python_module(args);
+        let run = python_invocation(args);
         if lower.iter().any(|arg| matches!(arg.as_str(), "-c" | "-"))
-            || module.as_ref().is_some_and(|(module, _)| module == "-c")
+            || matches!(run, PythonRun::Code)
         {
             return Some("other");
         }
-        if let Some((module, _)) = module {
-            let module = module.to_ascii_lowercase();
-            let module = module.split('.').next().unwrap_or_default();
-            return Some(
+        return Some(match run {
+            PythonRun::Code | PythonRun::Unknown => "other",
+            PythonRun::Script => "run",
+            PythonRun::Nothing => {
+                if args
+                    .iter()
+                    .any(|arg| matches!(*arg, "--version" | "-V" | "-VV"))
+                {
+                    "read"
+                } else {
+                    "other"
+                }
+            }
+            PythonRun::Module(module, _) => {
+                let module = module.to_ascii_lowercase();
+                let module = module.split('.').next().unwrap_or_default();
                 if matches!(
                     module,
                     "pytest"
@@ -3335,23 +3341,17 @@ fn command_category<'a>(
                 } else if matches!(
                     module,
                     "http" | "venv" | "virtualenv" | "build" | "twine" | "webbrowser"
-                ) {
+                ) || module.is_empty()
+                    || PYTHON_STDLIB
+                        .split_ascii_whitespace()
+                        .any(|name| name == module)
+                {
+                    // a standard-library tool whose writes are not read here (rev2 H4)
                     "other"
                 } else {
                     "run"
-                },
-            );
-        }
-        if lower
-            .iter()
-            .any(|arg| matches!(arg.as_str(), "--version" | "-v"))
-        {
-            return Some("read");
-        }
-        return Some(if lower.iter().any(|arg| !arg.starts_with('-')) {
-            "run"
-        } else {
-            "other"
+                }
+            }
         });
     }
     if matches!(program, "node" | "deno" | "bun") {
@@ -3761,45 +3761,266 @@ fn short_options(args: &[&str], valued: &str) -> Vec<char> {
     out
 }
 
-/// The module a Python command line runs (`-m mod`, `-mmod`, `-Im mod`) and its arguments, or
-/// `-c` for inline code given in a cluster (`-Ic`); `None` when it runs a script or nothing. Only
-/// the interpreter's own options, before any script, are read: `python x.py -m json` runs x.py
-/// (Python's `_python_module`).
-fn python_module<'a>(args: &[&'a str]) -> Option<(String, Vec<&'a str>)> {
+/// Whether `git branch|tag <rest>` (lower case) ONLY LISTS: every option is a listing one, spelt
+/// exactly, and an operand is a pattern only beside an option that makes it list -- `git branch
+/// -v x` CREATES branch x, `git tag -l -a x` is refused or makes a tag (rev2 N1's class; Python's
+/// `_git_only_lists`).
+fn git_only_lists(sub: &str, rest: &[String]) -> bool {
+    const BRANCH: &[&str] = &[
+        "-a",
+        "--all",
+        "-r",
+        "--remotes",
+        "-v",
+        "-vv",
+        "--verbose",
+        "--show-current",
+        "-i",
+        "--ignore-case",
+        "--column",
+        "--no-column",
+        "--color",
+        "--no-color",
+        "--omit-empty",
+        "--no-abbrev",
+        "-l",
+        "--list",
+    ];
+    const TAG: &[&str] = &[
+        "-i",
+        "--ignore-case",
+        "--column",
+        "--no-column",
+        "--color",
+        "--no-color",
+        "--omit-empty",
+        "-l",
+        "--list",
+    ];
+    const VALUED: &[&str] = &[
+        "--contains",
+        "--no-contains",
+        "--merged",
+        "--no-merged",
+        "--points-at",
+        "--sort",
+        "--format",
+    ];
+    const IMPLIED: &[&str] = &[
+        "-l",
+        "--list",
+        "--contains",
+        "--no-contains",
+        "--merged",
+        "--no-merged",
+        "--points-at",
+    ];
+    let flags = if sub == "tag" { TAG } else { BRANCH };
+    let (mut implied, mut operands, mut at) = (false, 0, 0);
+    while at < rest.len() {
+        let arg = rest[at].as_str();
+        let name = arg.split_once('=').map_or(arg, |(name, _)| name);
+        let lines = sub == "tag"
+            && arg
+                .strip_prefix("-n")
+                .is_some_and(|digits| digits.chars().all(|c| c.is_ascii_digit()));
+        if flags.contains(&arg) || lines {
+            implied = implied || IMPLIED.contains(&arg) || lines;
+        } else if VALUED.contains(&name) {
+            implied = implied || IMPLIED.contains(&name);
+            if !arg.contains('=') && matches!(name, "--sort" | "--format") {
+                at += 1;
+            }
+        } else if arg.starts_with('-') {
+            return false;
+        } else {
+            operands += 1;
+        }
+        at += 1;
+    }
+    operands == 0 || implied
+}
+
+/// What a Python command line runs, read from the interpreter's own options only, as CPython reads
+/// them (Python's `_python_invocation`). An option that takes a value takes it (`-X dev`,
+/// `--check-hash-based-pycs always`: never read as the script, rev2 H3); `python x.py -m json`
+/// runs x.py; an option not known here is `Unknown`.
+enum PythonRun<'a> {
+    /// `-m name` and the module's arguments
+    Module(String, Vec<&'a str>),
+    /// a script file
+    Script,
+    /// inline code: `-c`, `-Ic`, `-` (stdin)
+    Code,
+    /// an interactive interpreter, or only `--version`/`--help`
+    Nothing,
+    Unknown,
+}
+
+fn python_invocation<'a>(args: &[&'a str]) -> PythonRun<'a> {
+    const FLAGS: &str = "bBdEhiIOPqRsSuvVx?";
     let mut at = 0;
     while at < args.len() {
         let arg = args[at];
-        if arg == "--" || !arg.starts_with('-') || arg == "-" {
-            return None;
+        if arg == "-" {
+            return PythonRun::Code;
         }
-        if !arg.starts_with("--") {
-            let cluster = &arg[1..];
-            for (index, flag) in cluster.char_indices() {
-                let rest = &cluster[index + flag.len_utf8()..];
-                match flag {
-                    'm' if !rest.is_empty() => {
-                        return Some((rest.to_owned(), args[at + 1..].to_vec()));
-                    }
-                    'm' => {
-                        return Some(match args.get(at + 1) {
-                            Some(module) => ((*module).to_owned(), args[at + 2..].to_vec()),
-                            None => (String::new(), Vec::new()),
-                        });
-                    }
-                    'c' => return Some(("-c".to_owned(), Vec::new())),
-                    'W' | 'X' => {
-                        if rest.is_empty() {
-                            at += 1;
+        if arg == "--" {
+            return if at + 1 < args.len() {
+                PythonRun::Script
+            } else {
+                PythonRun::Nothing
+            };
+        }
+        if !arg.starts_with('-') {
+            return PythonRun::Script;
+        }
+        if let Some(long) = arg.strip_prefix("--") {
+            let (name, value) = match long.split_once('=') {
+                Some((name, value)) => (name, Some(value)),
+                None => (long, None),
+            };
+            if name == "check-hash-based-pycs" {
+                if value.is_none() {
+                    at += 1; // its value is the next word
+                }
+            } else if value.is_some()
+                || !matches!(
+                    name,
+                    "version" | "help" | "help-env" | "help-xoptions" | "help-all"
+                )
+            {
+                return PythonRun::Unknown;
+            }
+            at += 1;
+            continue;
+        }
+        let cluster = &arg[1..];
+        for (index, flag) in cluster.char_indices() {
+            let rest = &cluster[index + flag.len_utf8()..];
+            match flag {
+                'm' if !rest.is_empty() => {
+                    return PythonRun::Module(rest.to_owned(), args[at + 1..].to_vec());
+                }
+                'm' => {
+                    return match args.get(at + 1) {
+                        Some(module) => {
+                            PythonRun::Module((*module).to_owned(), args[at + 2..].to_vec())
                         }
-                        break;
+                        None => PythonRun::Unknown,
+                    };
+                }
+                'c' => return PythonRun::Code,
+                'W' | 'X' => {
+                    if rest.is_empty() {
+                        at += 1; // its value is the next word
                     }
-                    _ => {}
+                    break;
+                }
+                _ if FLAGS.contains(flag) => {}
+                _ => return PythonRun::Unknown,
+            }
+        }
+        at += 1;
+    }
+    PythonRun::Nothing
+}
+
+/// THE STANDARD LIBRARY'S TOP-LEVEL MODULES, lower case (Python's `_PYTHON_STDLIB`: CPython
+/// 3.12's `sys.stdlib_module_names` with those removed in 3.12-3.13 and the packages it leaves
+/// out). `python -m <one of these>` is read only where it is proven not to write elsewhere, and
+/// asked for otherwise (rev2 H4); any other module is the workspace's or a package's code, run as a
+/// script is.
+const PYTHON_STDLIB: &str = "\
+    __future__ _abc _aix_support _ast _asyncio _bisect _blake2 _bootsubprocess _bz2 _codecs \
+    _codecs_cn _codecs_hk _codecs_iso2022 _codecs_jp _codecs_kr _codecs_tw _collections \
+    _collections_abc _compat_pickle _compression _contextvars _crypt _csv _ctypes _curses \
+    _curses_panel _datetime _dbm _decimal _dummy_thread _elementtree _frozen_importlib \
+    _frozen_importlib_external _functools _gdbm _hashlib _heapq _imp _io _json _locale \
+    _lsprof _lzma _markupbase _md5 _msi _multibytecodec _multiprocessing _opcode _operator \
+    _osx_support _overlapped _pickle _posixshmem _posixsubprocess _py_abc _pydatetime \
+    _pydecimal _pyio _pylong _pyrepl _queue _random _scproxy _sha1 _sha2 _sha3 _signal \
+    _sitebuiltins _socket _sqlite3 _sre _ssl _stat _statistics _string _strptime _struct \
+    _symtable _thread _threading_local _tkinter _tokenize _tracemalloc _typing _uuid \
+    _warnings _weakref _weakrefset _winapi _wmi _zoneinfo abc aifc antigravity argparse \
+    array ast asynchat asyncio asyncore atexit audioop base64 bdb binascii binhex bisect \
+    builtins bz2 calendar cgi cgitb chunk cmath cmd code codecs codeop collections colorsys \
+    compileall concurrent configparser contextlib contextvars copy copyreg cprofile crypt \
+    csv ctypes curses dataclasses datetime dbm decimal difflib dis distutils doctest \
+    dummy_threading email encodings ensurepip enum errno faulthandler fcntl filecmp \
+    fileinput fnmatch formatter fractions ftplib functools gc genericpath getopt getpass \
+    gettext glob graphlib grp gzip hashlib heapq hmac html http idlelib imaplib imghdr imp \
+    importlib inspect io ipaddress itertools json keyword lib2to3 linecache locale logging \
+    lzma macpath mailbox mailcap marshal math mimetypes mmap modulefinder msilib msvcrt \
+    multiprocessing netrc nis nntplib nt ntpath nturl2path numbers opcode operator optparse \
+    os ossaudiodev parser pathlib pdb pickle pickletools pipes pkgutil platform plistlib \
+    poplib posix posixpath pprint profile pstats pty pwd py_compile pyclbr pydoc pydoc_data \
+    pyexpat queue quopri random re readline reprlib resource rlcompleter runpy sched \
+    secrets select selectors shelve shlex shutil signal site smtpd smtplib sndhdr socket \
+    socketserver spwd sqlite3 sre_compile sre_constants sre_parse ssl stat statistics \
+    string stringprep struct subprocess sunau symbol symtable sys sysconfig syslog tabnanny \
+    tarfile telnetlib tempfile termios test textwrap this threading time timeit tkinter \
+    token tokenize tomllib trace traceback tracemalloc tty turtle turtledemo types typing \
+    unicodedata unittest urllib uu uuid venv warnings wave weakref webbrowser winreg \
+    winsound wsgiref xdrlib xml xmlrpc xxsubtype zipapp zipfile zipimport zlib zoneinfo";
+
+/// The places `python -m compileall|py_compile` writes compiled files beside (its operands), and
+/// how many it writes that cannot be read: none given (compileall: every directory on the module
+/// path; py_compile: names read from stdin), `-i` (a list read from a file), an option not known
+/// here (Python's `_python_compile_operands`).
+fn python_compile_operands(module: &str, args: &[&str]) -> (Vec<String>, usize) {
+    let (valued, flags) = if module == "compileall" {
+        ("rdspxoej", "lfqb")
+    } else {
+        ("", "q")
+    };
+    let (mut places, mut unknown, mut at) = (Vec::new(), 0, 0);
+    while at < args.len() {
+        let arg = args[at];
+        if arg == "--" {
+            places.extend(args[at + 1..].iter().map(|arg| (*arg).to_owned()));
+            break;
+        }
+        if arg == "-" {
+            unknown += 1;
+        } else if !arg.starts_with('-') {
+            places.push(arg.to_owned());
+        } else if let Some(long) = arg.strip_prefix("--") {
+            let (name, value) = match long.split_once('=') {
+                Some((name, value)) => (name, Some(value)),
+                None => (long, None),
+            };
+            let compileall = module == "compileall";
+            if compileall
+                && long_matches(name, &["invalidation-mode"])
+                && !long_matches(name, &["hardlink-dupes"])
+            {
+                if value.is_none() {
+                    at += 1;
+                }
+            } else if !(compileall && long_matches(name, &["hardlink-dupes"]) && value.is_none()) {
+                unknown += 1;
+            }
+        } else {
+            for (index, flag) in arg[1..].char_indices() {
+                if valued.contains(flag) {
+                    if arg[1 + index + flag.len_utf8()..].is_empty() {
+                        at += 1; // its value is the next word
+                    }
+                    break;
+                }
+                if !flags.contains(flag) {
+                    unknown += 1; // `-i list`, or an option not known here
+                    break;
                 }
             }
         }
         at += 1;
     }
-    None
+    if places.is_empty() {
+        unknown += 1;
+    }
+    (places, unknown)
 }
 
 /// Whether a long option's name as given (`out` of `--out=x`) is one of `names`, or ANY PREFIX OF
@@ -4636,13 +4857,27 @@ fn program_writes(
             unknown += missing;
         }
         "python" | "python3" | "py" => {
+            let module = match python_invocation(args) {
+                PythonRun::Module(module, after) => Some((module.to_ascii_lowercase(), after)),
+                _ => None,
+            };
+            let top = module
+                .as_ref()
+                .and_then(|(module, _)| module.split('.').next())
+                .unwrap_or_default();
+            // IT WRITES THE COMPILED FILES beside what it is given (`compileall ../x` writes
+            // ../x/__pycache__), and with nothing given compiles every directory on the module
+            // path (rev2 H4)
+            if let Some((_, after)) = &module
+                && matches!(top, "compileall" | "py_compile")
+            {
+                let (places, missing) = python_compile_operands(top, after);
+                targets.extend(places);
+                unknown += missing;
+            }
             // `json.tool IN OUT` WRITES OUT (rev2 G4): every operand past the first
-            if let Some((module, after)) = python_module(args)
-                && module
-                    .to_ascii_lowercase()
-                    .split('.')
-                    .next()
-                    .is_some_and(|module| module == "json")
+            if let Some((_, after)) = &module
+                && top == "json"
             {
                 let mut operands = Vec::new();
                 let mut literal = false;
@@ -4865,7 +5100,13 @@ fn git_reading(args: &[&str], cwd: Option<&str>, powershell: bool) -> Option<Git
     } else {
         &[]
     };
-    let (outputs, missing) = option_values(rest, short, &["output", "output-directory"]);
+    // `apply --build-fake-ancestor=<index file>` writes that file (rev2 H5)
+    let names: &[&str] = if sub == "apply" {
+        &["output", "output-directory", "build-fake-ancestor"]
+    } else {
+        &["output", "output-directory"]
+    };
+    let (outputs, missing) = option_values(rest, short, names);
     targets.extend(outputs);
     unknown += missing;
     let positional = rest
@@ -5048,7 +5289,9 @@ fn awk_program_safe(args: &[&str]) -> bool {
         }
         at += 1;
     }
-    programs.iter().all(|program| awk_text_safe(program))
+    // each piece, and the pieces read as ONE program: an awk that joins `-e 'BEGIN {' -e 'print
+    // 1 > "../y" }'` puts that `>` in an action (rev2 run 15; Python's `_awk_program_safe`)
+    programs.iter().all(|program| awk_text_safe(program)) && awk_text_safe(&programs.join("\n"))
 }
 
 /// An awk program that neither runs a command (`system`, `|`), reads one (`getline`) nor
