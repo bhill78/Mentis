@@ -3874,12 +3874,12 @@ fn powershell_unverifiable(command: &str) -> bool {
     let mut bare = Vec::with_capacity(chars.len());
     let mut at = 0;
     while at < chars.len() {
-        if chars[at] == '\'' {
-            if let Some(close) = chars[at + 1..].iter().position(|c| *c == '\'') {
-                bare.extend(['\'', '\'']);
-                at += close + 2;
-                continue;
-            }
+        if chars[at] == '\''
+            && let Some(close) = chars[at + 1..].iter().position(|c| *c == '\'')
+        {
+            bare.extend(['\'', '\'']);
+            at += close + 2;
+            continue;
         }
         bare.push(chars[at]);
         at += 1;
