@@ -706,6 +706,9 @@ class _Part:
     reads_unplaced: bool = False
     #: where else it may run, when it may run in more than one directory
     more_runs_in: list = field(default_factory=list)
+    #: THE CODE IT RUNS, resolved (a script, a preloaded module, test files): each must be
+    #: inside a workspace, as where it runs must (rev2 L2)
+    code: list = field(default_factory=list)
 
 
 def _test_location(args: list[str], cwd: str | None) -> str | None:
@@ -944,9 +947,15 @@ _STEERING_NAMES = {
     # profiler maps, coverage and compile caches written where the setting says (rev2 K4)
     "PYTHONPERFSUPPORT", "PYTHON_PERF_JIT_SUPPORT", "NODE_V8_COVERAGE", "NODE_COMPILE_CACHE",
     "NODE_REPL_HISTORY", "DENO_INSTALL_ROOT", "BUN_INSTALL", "PYTHONUSERBASE",
+    # a runtime's settings that name code it imports, or a place it writes (rev2 run 19's
+    # enumeration): warning categories and breakpoint hooks are imported, -i reads stdin
+    "PYTHONWARNINGS", "PYTHONBREAKPOINT", "PYTHONINSPECT", "PYTHON_PRESITE", "PYTHONPLATLIBDIR",
+    "PYTHON_HISTORY", "NODE_REDIRECT_WARNINGS", "DENO_V8_FLAGS", "DENO_WEBGPU_TRACE",
+    "DENO_REPL_HISTORY", "BUN_INSPECT", "BUN_INSPECT_CONNECT_TO", "BUN_INSPECT_PRELOAD",
     "COMSPEC", "GNUPGHOME", "SHELL", "ZDOTDIR", "INPUTRC", "MORE", "MANPAGER", "MANOPT",
     "BROWSER"}
-_STEERING_PREFIXES = ("LD_", "DYLD_", "GIT_", "XDG_", "SSH_", "NPM_CONFIG_", "LESS")
+_STEERING_PREFIXES = ("LD_", "DYLD_", "GIT_", "XDG_", "SSH_", "NPM_CONFIG_", "LESS",
+                      "BUN_CONFIG_")
 _STEERING_SUFFIXES = ("PATH", "PATHEXT", "_DIR", "_HOME", "_PREFIX", "_OPTIONS", "_OPTS",
                       "_PAGER", "_EDITOR", "ADDOPTS", "_CONFIG")
 
@@ -1361,7 +1370,18 @@ _DENO_FLAGS = frozenset({
     "-A", "-R", "-W", "-N", "-E", "-S", "-q", "--quiet", "--no-check", "--check", "--unstable",
     "--no-prompt", "--no-remote", "--no-npm", "--cached-only", "--no-lock", "--no-config",
     "--watch", "--no-clear-screen"})
-_DENO_PREFIXES = ("--allow-", "--deny-", "--unstable-")
+#: deno's permission options, each named (`--allow-scripts` runs installed packages' lifecycle
+#: scripts: not listed, so it asks); `--unstable-*` features by prefix.
+_DENO_PERMISSIONS = ("read", "write", "net", "env", "sys", "run", "ffi", "hrtime", "all",
+                     "import")
+_DENO_PREFIXES = tuple([f"--allow-{p}" for p in _DENO_PERMISSIONS]
+                       + [f"--deny-{p}" for p in _DENO_PERMISSIONS] + ["--unstable-"])
+#: The options whose VALUE IS CODE the runtime loads before the script (rev2 L1): it must be a
+#: local path inside the workspace, as the script must; inline code (`data:`), a URL or an
+#: installed package's name asks. node's test reporters by their built-in names load no code.
+_JS_CODE_VALUED = frozenset({"-r", "--require", "--import", "--loader", "--experimental-loader",
+                             "--preload", "--test-reporter"})
+_NODE_REPORTERS = frozenset({"spec", "tap", "dot", "junit", "lcov"})
 _DENO_TEST_FLAGS = _DENO_FLAGS | {"--fail-fast", "--parallel", "--doc"}
 _DENO_TEST_VALUED = frozenset({"--filter"})
 #: bun's options for `run` and a script, and for `test`.
@@ -1377,98 +1397,128 @@ _JS_SCRIPT_EXTS = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx")
 
 
 def _js_options(rest: list[str], k: int, flags, valued, prefixes=(),
-                whole: bool = False) -> tuple[int, str]:
+                whole: bool = False, code: list | None = None) -> tuple[int, str]:
     """Read known options from `rest[k]` on: `(index of the first operand, "")`, or `(index,
     the option not known)`. `--` and `-` are operands. With `whole`, every word is read (a
-    test runner's options may follow its operands) and the index is `len(rest)`."""
+    test runner's options may follow its operands) and the index is `len(rest)`. Into `code`
+    go the words that NAME CODE it loads: the value of each option in `_JS_CODE_VALUED`
+    (one that is not a local path is returned as not known: rev2 L1) and, with `whole`, each
+    operand (test files, and every word after `--`)."""
     while k < len(rest):
         a = rest[k]
         if a == "--":
             if whole:
+                if code is not None:
+                    code.extend(rest[k + 1:])
                 return len(rest), ""
             return k, ""
         if a == "-" or not a.startswith("-"):
             if not whole:
                 return k, ""
+            if code is not None:
+                code.append(a)
             k += 1
             continue
-        name, eq, _ = a.partition("=")
+        name, eq, value = a.partition("=")
         if name in valued:
             if not eq:
                 k += 1                        # its value is the next word
-        elif not (a in flags or (name.startswith(prefixes) if prefixes else False)):
-            return k, a
+                value = rest[k] if k < len(rest) else None
+            if code is not None and name in _JS_CODE_VALUED:
+                plain = shell_word(value, _READING_POWERSHELL.get()) if value is not None \
+                    else None
+                if name == "--test-reporter" and plain in _NODE_REPORTERS:
+                    pass                      # a built-in reporter: no code is loaded
+                elif not plain or not _js_module_path(plain):
+                    return k, f"{name} {value}" if value is not None else name
+                else:
+                    code.append(value)
+        elif not (a in flags or any(name == p or p.endswith("-") and name.startswith(p)
+                                    for p in prefixes)):
+            return k, a                       # a name in `prefixes` takes `=value`; `x-` is a prefix
         k += 1
     return k, ""
 
 
 def _js_local_script(word: str) -> bool:
     """A script named by a local path, not a URL or a package specifier (`npm:x`, `jsr:x`,
-    `https://...`, `data:`): only a Windows drive may hold a colon."""
+    `https://...`, `data:`): only a Windows drive may hold a colon. The word is read as the
+    shell reads it (a quoted `"C:\\ws\\x.js"` is a local path)."""
+    word = shell_word(word, _READING_POWERSHELL.get()) or ""
     return ":" not in word or bool(re.match(r"^[A-Za-z]:[\\/]", word)) and ":" not in word[2:]
 
 
-def _js_runtime(prog: str, rest: list[str]) -> tuple[str, str]:
+def _js_module_path(word: str) -> bool:
+    """A module a runtime loads by an option (`-r`, `--import`, `--preload`, ...) named BY A
+    PATH, as the runtimes read a specifier: `./`, `../`, `/`, `\\`, `~/` or a drive. A bare
+    name (`tsx`) is an installed package's code; `file:`/`data:`/a URL is not a local path."""
+    return bool(re.match(r"^(?:\.{1,2}(?:[\\/]|$)|[\\/]|~[\\/]|[A-Za-z]:[\\/])", word)) \
+        and _js_local_script(word)
+
+
+def _js_runtime(prog: str, rest: list[str]) -> tuple[str, str, list[str]]:
     """What a node/deno/bun command line does, from the closed list above: `("run", "")` for a
     local script, `("test", "")`, `("read", "")` for the version, `("install", "")` for bun's
     package manager, `("build", "")` for `bun run <package script>` (as `npm run`), or
-    `("other", why)`."""
+    `("other", why)`; with THE WORDS NAMING THE CODE IT RUNS (the script, each preloaded or
+    imported module, test files), each of which must be inside the workspace (rev2 L2)."""
+    code: list[str] = []
     if rest and rest[0] in ("--version", "-v"):
-        return "read", ""
+        return "read", "", []
     if any(a in ("-e", "-p", "--eval", "--print") for a in rest):
-        return "other", "inline JavaScript"
+        return "other", "inline JavaScript", []
     if prog == "node":
         if "--test" in rest:
-            k, bad = _js_options(rest, 0, _NODE_FLAGS, _NODE_VALUED, whole=True)
-            return ("other", f"the node option `{bad}` is not read here") if bad \
-                else ("test", "")
-        k, bad = _js_options(rest, 0, _NODE_FLAGS, _NODE_VALUED)
+            k, bad = _js_options(rest, 0, _NODE_FLAGS, _NODE_VALUED, whole=True, code=code)
+            return ("other", f"the node option `{bad}` is not read here", []) if bad \
+                else ("test", "", code)
+        k, bad = _js_options(rest, 0, _NODE_FLAGS, _NODE_VALUED, code=code)
         if bad:
-            return "other", f"the node option `{bad}` is not read here"
+            return "other", f"the node option `{bad}` is not read here", []
         if k < len(rest) and rest[k] == "--":
             k += 1
         if k >= len(rest):
-            return "other", "an interactive interpreter"
+            return "other", "an interactive interpreter", []
         script = rest[k]
         if script == "-" or script in ("inspect", "debug"):
-            return "other", f"`node {script}`"
-        return ("run", "") if _js_local_script(script) \
-            else ("other", f"`{script}` is not a local script")
+            return "other", f"`node {script}`", []
+        return ("run", "", [*code, script]) if _js_local_script(script) \
+            else ("other", f"`{script}` is not a local script", [])
     flags, valued, prefixes = ((_DENO_FLAGS, frozenset(), _DENO_PREFIXES) if prog == "deno"
                                else (_BUN_FLAGS, _BUN_VALUED, ()))
-    k, bad = _js_options(rest, 0, flags, valued, prefixes)
+    k, bad = _js_options(rest, 0, flags, valued, prefixes, code=code)
     if bad:
-        return "other", f"the {prog} option `{bad}` is not read here"
+        return "other", f"the {prog} option `{bad}` is not read here", []
     if k >= len(rest) or rest[k] in ("-", "--"):
-        return "other", f"`{prog}` without a script"
+        return "other", f"`{prog}` without a script", []
     word = rest[k]
     if word == "test":
         tflags, tvalued = ((_DENO_TEST_FLAGS, _DENO_TEST_VALUED) if prog == "deno"
                            else (_BUN_TEST_FLAGS, _BUN_TEST_VALUED))
         _, bad = _js_options(rest, k + 1, tflags, tvalued, prefixes if prog == "deno" else (),
-                             whole=True)
-        return ("other", f"the {prog} test option `{bad}` is not read here") if bad \
-            else ("test", "")
+                             whole=True, code=code)
+        return ("other", f"the {prog} test option `{bad}` is not read here", []) if bad \
+            else ("test", "", code)
     if prog == "bun" and word in _BUN_INSTALL:
-        return "install", ""
+        return "install", "", []
     if word == "run":
-        k, bad = _js_options(rest, k + 1, flags, valued, prefixes)
+        k, bad = _js_options(rest, k + 1, flags, valued, prefixes, code=code)
         if bad:
-            return "other", f"the {prog} option `{bad}` is not read here"
+            return "other", f"the {prog} option `{bad}` is not read here", []
         if k < len(rest) and rest[k] == "--":
             k += 1
         if k >= len(rest) or rest[k] == "-":
-            return "other", f"`{prog} run` without a script"
+            return "other", f"`{prog} run` without a script", []
         script = rest[k]
         if prog == "bun" and not script.lower().endswith(_JS_SCRIPT_EXTS) \
                 and "/" not in script and "\\" not in script:
             # a package.json script or a package's program, as `npm run` reads it
-            return ("build" if script.startswith("build") else "test"), ""
-        return ("run", "") if _js_local_script(script) \
-            else ("other", f"`{script}` is not a local script")
+            return ("build" if script.startswith("build") else "test"), "", code
+        return ("run", "", [*code, script]) if _js_local_script(script) \
+            else ("other", f"`{script}` is not a local script", [])
     if word.lower().endswith(_JS_SCRIPT_EXTS) and _js_local_script(word):
-        return "run", ""
-    return "other", f"`{prog} {word}` is not read here"
+        return "run", "", [*code, word]
+    return "other", f"`{prog} {word}` is not read here", []
 
 
 #: The values of `-X` that only change how the interpreter runs, not what it writes or where
@@ -1523,7 +1573,8 @@ def _python_invocation(rest: list[str]) -> tuple[str, str, list[str]]:
                 if k + 1 < len(rest):
                     return "module", rest[k + 1], rest[k + 2:]
                 return "unknown", a, []
-            if flag == "c":
+            if flag in "ci":
+                # `-i` reads more code from stdin once the script ends (`... | python -i x.py`)
                 return "code", "", []
             if flag in "WX":
                 value = tail
@@ -1532,6 +1583,9 @@ def _python_invocation(rest: list[str]) -> tuple[str, str, list[str]]:
                     value = rest[k] if k < len(rest) else ""
                 if flag == "X" and value.split("=", 1)[0] not in _PYTHON_X_OPTIONS:
                     return "unknown", f"-X {value}", []
+                if flag == "W" and "." in "".join(value.split(":")[2:3]):
+                    # A WARNING CATEGORY `module.Class` IMPORTS that module at startup
+                    return "unknown", f"-W {value}", []
                 break
             if flag not in _PYTHON_FLAGS:
                 return "unknown", a, []
@@ -2064,7 +2118,9 @@ def _merge_parts(intended: _Part, others: list[_Part]) -> _Part:
     merged = _Part(heaviest.category, intended.program, list(intended.writes),
                    intended.unknown_writes, list(intended.reads), intended.runs_in,
                    intended.why or heaviest.why, intended.reads_unplaced)
+    merged.code = list(intended.code)
     for p in others:
+        merged.code += [c for c in p.code if c not in merged.code]
         merged.writes += [w for w in p.writes if w not in merged.writes]
         merged.unknown_writes += p.unknown_writes
         if p.category in ("test", "build", "run", "git", "other") or p.program == "git":
@@ -2290,15 +2346,25 @@ def _simple_unredirected(words: list[str], cwd: str | None,
         r = resolve(name, cwd)
         if r is None:
             return part("other", why="the script's path is not known"), cwd
-        return part("run", runs_in=cwd, reads=[*reads, r]), cwd
+        # THE SCRIPT must be the workspace's own (rev2 L2: `python <stdlib>/tarfile.py -e`)
+        return part("run", runs_in=cwd, reads=[*reads, r], code=[r]), cwd
 
     if prog in NODES:
-        kind, why = _js_runtime(prog.split(".")[0], rest)
+        kind, why, code = _js_runtime(prog.split(".")[0], rest)
         if kind == "other":
             return part("other", why=why), cwd
         if kind in ("read", "install"):
             return part(kind), cwd
-        return part(kind, runs_in=cwd), cwd
+        # THE CODE IT RUNS must be the workspace's own: the script, each preloaded module and
+        # test file is checked as a place it works (rev2 L2)
+        places = []
+        for word in code:
+            r = resolve(word, cwd)
+            if r is None:
+                return part("other", why=f"where the code it runs (`{word}`) is is not "
+                                         "known"), cwd
+            places.append(r)
+        return part(kind, runs_in=cwd, code=places), cwd
 
     if prog in PACKAGERS:
         sub = next((a for a in rest if not a.startswith("-")), "")
@@ -3073,8 +3139,10 @@ def _describe_command_as(command, *, kind, cwd, says, workspaces, categories, ro
     summary_cwd = (deciding[-1] if deciding else
                    cwd or next((p.runs_in for p in parts if p.runs_in), None))
     op.summary = _command_summary(op, parts, summary_cwd, shell_name)
+    # THE CODE IT RUNS is checked as where it runs is (rev2 L2); it is not a resource shown
+    code = [c for p in parts for c in p.code]
     _check(op, writes=writes, unknown=unknown,
-           runs_in=runs_in, reads=reads, workspaces=workspaces,
+           runs_in=runs_in + code, reads=reads, workspaces=workspaces,
            categories=categories, roots=roots, cwd=cwd, parts=parts)
     if secret_hits:
         op.outside.insert(0, f"it searches files that hold secrets without excluding them, "
