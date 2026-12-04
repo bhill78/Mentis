@@ -406,6 +406,22 @@ fn durable_gate_orders_transaction_transport_and_live_projection() {
     assert!(duplicate.contains("not fresh"), "{duplicate}");
     assert_eq!(count(&writer, "delivery-failed"), 1);
 
+    // An accepted ordinary hand-off can fail before selection has made a start record. That
+    // failure must close the durable request; a log line alone leaves Work "Not started" forever.
+    expectation(&writer, "opr-handoff-gap", "ent-request-turn");
+    let recorded = failure::unstarted_dispatch(
+        &writer, &root, "opr-handoff-gap", "catalogue",
+        "runtime catalogue did not answer within the dispatch bound",
+        "opr-handoff-gap-failed".into(), 1_796_000_104.75,
+    ).unwrap();
+    assert!(recorded.is_some(), "the accepted hand-off gets a durable end");
+    assert_eq!(count(&writer, "delivery-failed"), 2);
+    assert!(failure::unstarted_dispatch(
+        &writer, &root, "opr-handoff-gap", "catalogue",
+        "runtime catalogue did not answer within the dispatch bound",
+        "opr-handoff-gap-duplicate".into(), 1_796_000_104.76,
+    ).unwrap().is_none(), "a retry cannot add a second end");
+
     expectation(&writer, "opr-routed", "ent-request-turn");
     writer
         .append_act(ActRecord {
