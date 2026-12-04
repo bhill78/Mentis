@@ -430,6 +430,15 @@ def tokens(command: str, powershell: bool = False) -> list[str] | None:
             continue
         if command.startswith("$(", i):
             return None
+        if powershell and command.startswith("${", i):
+            # A POWERSHELL BRACED VARIABLE is one word, `#` and all (`${a#b}`; rev2 run 29 F4).
+            # One holding an escape, or left open, is not read.
+            j = command.find("}", i + 2)
+            if j < 0 or "`" in command[i + 2:j]:
+                return None
+            word += command[i:j + 1]
+            i = j + 1
+            continue
         if not powershell and command.startswith("${", i):
             # A PARAMETER EXPANSION is one piece of its word, `#` and all (`${#x}` is a
             # length, not a comment that hides the rest: rev2 G1). One holding a command, or
@@ -449,7 +458,15 @@ def tokens(command: str, powershell: bool = False) -> list[str] | None:
         if command.startswith("<(", i) or command.startswith(">(", i) \
                 or command.startswith("<<", i):
             return None
-        if c == "\\" and not powershell and i + 1 < n and command[i + 1] != "\n":
+        if c == "\\" and not powershell and command.startswith("\n", i + 1):
+            # BASH JOINS A BACKSLASH-NEWLINE before it splits words: the word goes on, and a `#`
+            # after it is in the word, not a comment (`echo x\<LF>#y ; rm ../v` removes; rev2
+            # run 29 F4). Before CR-LF Git Bash joins and Linux bash does not: not read.
+            i += 2
+            continue
+        if c == "\\" and not powershell and command.startswith("\r\n", i + 1):
+            return None
+        if c == "\\" and not powershell and i + 1 < n:
             word += command[i:i + 2]           # `\(` is a word, not a group
             i += 2
             continue
@@ -457,6 +474,13 @@ def tokens(command: str, powershell: bool = False) -> list[str] | None:
             push()
             i += 1
             continue
+        if powershell and (c == "#" or command.startswith("<#", i)) and (
+                word or i > 0 and command[i - 1] not in " \t\r\n;|&(){},"):
+            # IN POWERSHELL `#` AND `<#` OPEN A COMMENT ONLY WHERE A TOKEN STARTS. Inside one it
+            # depends on the parser's mode (`echo a<#b`, `echo a#b` are words; `echo "a"#b`,
+            # `$x = 1#b` comments), and straight after an escape it is a word (`` a` #b ``): not
+            # read (rev2 run 29 F4).
+            return None
         if powershell and command.startswith("<#", i):
             # A POWERSHELL BLOCK COMMENT runs to `#>`, across lines; what follows it is read
             # (`<# x #> Set-Content ../x y` sets content). One left open is not read.
