@@ -926,6 +926,7 @@ pub fn compose_decided(
     let charge = super::control::Charge {
         live: super::capacity_policy::Live {
             runtime: selected.placement.runtime.clone(),
+            node: selected.placement.node.clone(),
             names: running
                 .map(|model| super::capacity_policy::names_on(backend, &model))
                 .unwrap_or_default(),

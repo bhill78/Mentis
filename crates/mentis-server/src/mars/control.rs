@@ -105,7 +105,10 @@ impl Control {
         {
             let running: Vec<Live> = state.values().filter_map(|entry| entry.live.clone()).collect();
             let names: Vec<&str> = live.names.iter().map(String::as_str).collect();
-            if let Some(why) = policy.judge(&running, &live.runtime, &names, None) {
+            if let Some(why) = policy
+                .judge_node(&running, &live.node)
+                .or_else(|| policy.judge(&running, &live.runtime, &names, None))
+            {
                 return Err(format!("not started: {why}"));
             }
         }
@@ -268,6 +271,7 @@ mod tests {
         Some(Charge {
             live: Live {
                 runtime: "claude".into(),
+                node: "local".into(),
                 names: vec![model.into()],
             },
             policy: Some(policy.clone()),

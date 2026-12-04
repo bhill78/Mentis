@@ -52,7 +52,7 @@ const MARS_ENDS_S: u64 = 10;
 /// The most of a refusal's head and body read.
 const MOST_ANSWER: usize = 16 * 1024;
 
-const USAGE: &str = "mentis-server node --server <http://host:port> --token-file <file> [--mars <command>] [--workspace <dir>]...\n\
+const USAGE: &str = "mentis-server node --server <http://host:port> --token-file <file> [--mars <command>] [--workspace <dir>]... [--capability <name>]...\n\
      mentis-server node join <code> --token-file <file>\n\
      mentis-server node pair (--brain <brain> | --credential <file>) --origin <http://host:port> [--label <words>]\n\
      mentis-server node revoke (--brain <brain> | --credential <file>) <node-id>";
@@ -219,6 +219,10 @@ pub struct NodeConfig {
     pub token: String,
     pub mars: Vec<String>,
     pub workspaces: Vec<String>,
+    /// What this node declares it offers beyond its runtimes (`--capability`: a repository, a
+    /// build toolchain, Brain data...). A request that `requires` one is placed only on a node
+    /// declaring it.
+    pub capabilities: Vec<String>,
     pub first_redial: Duration,
     pub most_redial: Duration,
     /// Dials made so far (each is also logged).
@@ -312,12 +316,52 @@ async fn read_head(stream: &mut TcpStream) -> Result<(u16, Vec<u8>), String> {
     }
 }
 
+/// The most capabilities a node declares, and the longest name.
+pub const CAPABILITIES_MOST: usize = 50;
+const CAPABILITY_LONGEST: usize = 64;
+
+/// A node's declared capabilities, each a plain name (`repo:mentis`, `build:rust`), refused when
+/// it is not one or is a runtime capability (`chooser::KNOWN_CAPABILITIES`); repeated names once.
+pub fn capabilities(given: Vec<String>) -> Result<Vec<String>, String> {
+    let mut out: Vec<String> = Vec::new();
+    for name in given {
+        let name = name.trim().to_owned();
+        let plain = !name.is_empty()
+            && name.len() <= CAPABILITY_LONGEST
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '-' | '.'));
+        if !plain {
+            return Err(format!(
+                "--capability {name:?} is not a capability name (letters, digits, `:_-.`, at most \
+                 {CAPABILITY_LONGEST})"
+            ));
+        }
+        // A runtime capability (`isolate_from_machine_config`, `write_unattended`...) is what a
+        // runtime itself declares; a node saying so must never make a runtime that does not
+        // eligible for work requiring it.
+        if super::chooser::KNOWN_CAPABILITIES.contains(&name.as_str()) {
+            return Err(format!(
+                "--capability {name:?} is a runtime capability: only a runtime declares it, not a node"
+            ));
+        }
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    if out.len() > CAPABILITIES_MOST {
+        return Err(format!("a node declares at most {CAPABILITIES_MOST} capabilities"));
+    }
+    Ok(out)
+}
+
 /// What the node says of itself when it links.
 fn hello(config: &NodeConfig) -> String {
     json!({"jsonrpc": "2.0", "method": NODE_METHOD, "params": {
         "label": crate::session_grant::hostname(),
         "flavour": if cfg!(windows) { "windows" } else { "posix" },
         "workspaces": config.workspaces,
+        "capabilities": config.capabilities,
         "mars": config.mars.first(),
         "build": env!("CARGO_PKG_VERSION"),
         super::tooling::NODE_DENY_FACT: true,
@@ -668,7 +712,7 @@ pub fn main(args: &[String]) -> ExitCode {
     while let Some(arg) = given.next() {
         match arg.as_str() {
             flag @ ("--server" | "--token-file" | "--mars" | "--workspace" | "--brain"
-            | "--credential" | "--origin" | "--label") => match given.next() {
+            | "--credential" | "--origin" | "--label" | "--capability") => match given.next() {
                 Some(value) => named.entry(flag).or_default().push(value.clone()),
                 None => return refused(&format!("{flag} needs a value.\n{USAGE}")),
             },
@@ -759,6 +803,10 @@ pub fn main(args: &[String]) -> ExitCode {
                 token,
                 mars: command_words(&mars),
                 workspaces: named.get("--workspace").cloned().unwrap_or_default(),
+                capabilities: match capabilities(named.get("--capability").cloned().unwrap_or_default()) {
+                    Ok(declared) => declared,
+                    Err(why) => return refused(&why),
+                },
                 first_redial: FIRST_REDIAL,
                 most_redial: MOST_REDIAL,
                 attempts: Default::default(),
@@ -846,6 +894,7 @@ mod tests {
                 vec!["/bin/false".to_owned()]
             },
             workspaces: Vec::new(),
+            capabilities: Vec::new(),
             first_redial: FIRST_REDIAL,
             most_redial: MOST_REDIAL,
             attempts: Default::default(),

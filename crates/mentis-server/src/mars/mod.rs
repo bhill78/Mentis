@@ -96,6 +96,27 @@ const STDERR_KEPT: usize = 40;
 pub const INSTANCE_META: &str = "mentis/instance";
 /// The execution node the front's own child `mars stdio` is.
 pub const LOCAL: &str = "local";
+
+/// The server's own node's declared capabilities (`MENTIS_NODE_CAPABILITIES`, comma-separated,
+/// judged as a linked node's `--capability`), as the facts a linked node's hello carries; `None`
+/// when it declares none or the list is not one.
+pub fn local_facts() -> Option<Value> {
+    let given: Vec<String> = std::env::var("MENTIS_NODE_CAPABILITIES")
+        .ok()?
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect();
+    match node::capabilities(given) {
+        Ok(declared) if !declared.is_empty() => Some(json!({"capabilities": declared})),
+        Ok(_) => None,
+        Err(why) => {
+            crate::front::say(&format!("MENTIS_NODE_CAPABILITIES ignored: {why}"));
+            None
+        }
+    }
+}
 /// Where `session/new`'s `_meta`, or a sessionless request's `params`, names the node it goes to.
 pub const NODE_META: &str = "mentis/node";
 /// A node's hello (node to server), and the server's word of a node to relay clients.
@@ -1198,6 +1219,13 @@ impl Mars {
                 .unwrap_or_else(|| format!("execution node {node} is not linked"))
         };
         let facts = link.as_ref().and_then(|link| link.facts());
+        // The server's own node says no hello: what it declares comes from its environment
+        // (`MENTIS_NODE_CAPABILITIES`, comma-separated), as a linked node's `--capability` does.
+        let facts = if node == LOCAL && facts.is_none() {
+            local_facts()
+        } else {
+            facts
+        };
         let generation = link.as_ref().map_or(0, |link| link.generation());
         let backends = match &link {
             Some(link) => self.ask_link(link, "_mars/backends", json!({})).await,

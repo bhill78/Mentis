@@ -146,12 +146,50 @@ fn epoch() -> f64 {
         .map_or(0.0, |duration| duration.as_secs_f64())
 }
 
+/// What a node declares it offers beyond its runtimes (its hello's `capabilities`: a repository, a
+/// build toolchain, Brain data...). A runtime capability (`chooser::KNOWN_CAPABILITIES`) is never
+/// taken from a node, whatever its hello says: only the runtime itself declares one.
+pub fn node_capabilities(offer: &NodeOffer) -> Vec<String> {
+    offer
+        .facts
+        .as_ref()
+        .and_then(|facts| facts.get("capabilities"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|name| !chooser::KNOWN_CAPABILITIES.contains(name))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A runtime on a node, with the node's declared capabilities among its own: a request that
+/// `requires` one (`build:rust`, `repo:mentis`) is placed only where the node declares it.
 fn place_of(offer: &NodeOffer, runtime: &str, backend: &Value) -> Place {
+    let declared = node_capabilities(offer);
+    let backend = if declared.is_empty() {
+        backend.clone()
+    } else {
+        let mut merged = backend.clone();
+        if let Some(object) = merged.as_object_mut() {
+            let list = object
+                .entry("capabilities")
+                .or_insert_with(|| Value::Array(Vec::new()));
+            if let Some(list) = list.as_array_mut() {
+                for name in declared {
+                    if !list.iter().any(|held| held.as_str() == Some(name.as_str())) {
+                        list.push(Value::String(name));
+                    }
+                }
+            }
+        }
+        merged
+    };
     Place {
         key: chooser::key_of(&offer.node, runtime),
         node: offer.node.clone(),
         runtime: runtime.to_owned(),
-        backend: backend.clone(),
+        backend,
         report: offer.capacity.get(runtime).cloned(),
         no_report: offer
             .capacity_error
@@ -352,6 +390,22 @@ fn offered(offers: &[NodeOffer], request: &Request, now: f64) -> Result<Offered,
             });
             continue;
         }
+        // THE OWNER'S NODE CAP: a node already running its share takes nothing more now, so the
+        // work goes to another node that can take it (or waits as the policy's other holds do).
+        if let Some(why) = request
+            .capacity_policy
+            .as_ref()
+            .and_then(|policy| policy.judge_node(&request.live, &offer.node))
+        {
+            considered.push(Considered {
+                node: offer.node.clone(),
+                runtime: "(node)".into(),
+                outcome: "excluded",
+                why,
+                capacity: "unknown",
+            });
+            continue;
+        }
         for backend in &offer.backends {
             let Some(runtime) = backend.get("id").and_then(Value::as_str) else {
                 continue;
@@ -459,6 +513,9 @@ fn select_with(
     // Whether anything offered may take the work at all: the named runtime where one is named,
     // lacking nothing the work requires.
     let mut blocked = BTreeSet::new();
+    // A name no runtime can declare may still be one a node declares (`--capability`): then it
+    // blocks only the places of nodes that do not declare it.
+    let node_declared: BTreeSet<String> = offers.iter().flat_map(node_capabilities).collect();
     for (index, place) in places.iter().enumerate() {
         for (name, verdict, _) in
             chooser::eligibility(&place.backend, &place.runtime, &request.requires)
@@ -466,6 +523,7 @@ fn select_with(
             if chooser::blocks(&name, verdict) {
                 if !chooser::KNOWN_CAPABILITIES.contains(&name.as_str())
                     && !lacks(&place.backend, &name)
+                    && !node_declared.contains(&name)
                 {
                     return Err(format!(
                         "{name:?} is not a capability any runtime can declare"
@@ -1331,6 +1389,139 @@ mod tests {
     fn labelled(mut offer: NodeOffer, label: &str) -> NodeOffer {
         offer.facts = Some(json!({"label": label, "flavour": "posix"}));
         offer
+    }
+
+    /// Owner direction 2026-12-03 16:10 (process placement): a node at the owner's node cap takes
+    /// nothing more now, and the work goes to another node; with every node at its cap nothing is
+    /// placed.
+    #[test]
+    fn a_node_at_its_cap_takes_nothing_more_and_work_goes_elsewhere() {
+        let offers = vec![
+            offer(
+                "local",
+                1,
+                json!([{"id": "claude", "available": true}]),
+                json!({"claude": {"state": "available"}}),
+            ),
+            offer(
+                "node-devbox",
+                2,
+                json!([{"id": "claude", "available": true}]),
+                json!({"claude": {"state": "available"}}),
+            ),
+        ];
+        let policy = super::super::capacity_policy::Policy::parse(
+            &json!({"concurrency": {"nodes": {"local": 1}}}),
+        )
+        .unwrap();
+        let running = super::super::capacity_policy::Live {
+            runtime: "claude".into(),
+            node: "local".into(),
+            names: Vec::new(),
+        };
+        let asked = Request {
+            capacity_policy: Some(policy.clone()),
+            live: vec![running.clone()],
+            ..Request::default()
+        };
+        let got = select(&offers, &asked).unwrap();
+        assert_eq!(got.placement.node, "node-devbox");
+        assert!(got.considered.iter().any(|c| c.node == "local"
+            && c.outcome == "excluded"
+            && c.why.contains("at most 1 runs at once on execution node local")));
+        // Under the cap, local is offered as before.
+        let free = Request {
+            capacity_policy: Some(policy),
+            ..Request::default()
+        };
+        assert!(select(&offers, &free).is_ok());
+        assert!(select(&offers[..1], &asked).is_err(), "local alone, at its cap: nothing placed");
+    }
+
+    /// A requirement a node declares (`--capability build:rust`) places the work only there.
+    #[test]
+    fn a_requirement_a_node_declares_is_placed_only_on_that_node() {
+        let mut devbox = offer(
+            "node-devbox",
+            2,
+            json!([{"id": "claude", "available": true, "capabilities": ["call_mentis_tools"]}]),
+            json!({"claude": {"state": "available"}}),
+        );
+        devbox.facts = Some(json!({"flavour": "posix", "capabilities": ["build:rust", "repo:mentis"]}));
+        let offers = vec![
+            offer(
+                "local",
+                1,
+                json!([{"id": "claude", "available": true, "capabilities": ["call_mentis_tools"]}]),
+                json!({"claude": {"state": "available"}}),
+            ),
+            devbox,
+        ];
+        assert_eq!(
+            node_capabilities(&offers[1]),
+            vec!["build:rust".to_owned(), "repo:mentis".to_owned()]
+        );
+        for _ in 0..3 {
+            let got = select(
+                &offers,
+                &Request {
+                    requires: vec!["build:rust".into()],
+                    ..Request::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(got.placement.node, "node-devbox", "{:?}", got.because);
+        }
+        assert!(
+            select(
+                &offers[..1],
+                &Request {
+                    requires: vec!["build:rust".into()],
+                    ..Request::default()
+                },
+            )
+            .is_err(),
+            "no node declares it: nothing placed"
+        );
+        assert_eq!(
+            super::super::node::capabilities(vec!["build:rust".into(), "build:rust".into()]).unwrap(),
+            vec!["build:rust".to_owned()]
+        );
+        assert!(super::super::node::capabilities(vec!["has space".into()]).is_err());
+        for name in chooser::KNOWN_CAPABILITIES {
+            assert!(
+                super::super::node::capabilities(vec![name.into()]).is_err(),
+                "{name}: a node declared a runtime capability"
+            );
+        }
+    }
+
+    /// rev2's probe (F1 on 5c4b6082): a node's declaration never stands in for what a RUNTIME
+    /// declares, even when its hello carries one (a node of another build).
+    #[test]
+    fn a_node_cannot_declare_a_runtime_capability() {
+        for name in ["isolate_from_machine_config", "write_unattended"] {
+            let mut node = offer(
+                "node-x",
+                2,
+                json!([{"id": "claude", "available": true, "capabilities": ["call_mentis_tools"]}]),
+                json!({"claude": {"state": "available"}}),
+            );
+            node.facts = Some(json!({"capabilities": [name, "build:rust"]}));
+            assert_eq!(node_capabilities(&node), vec!["build:rust".to_owned()]);
+            let got = select(
+                &[node],
+                &Request {
+                    requires: vec![name.into()],
+                    ..Request::default()
+                },
+            );
+            assert!(
+                got.is_err(),
+                "{name}: a runtime that does not declare it was placed because its node said so: {:?}",
+                got.map(|g| g.placement.node)
+            );
+        }
     }
 
     #[test]
