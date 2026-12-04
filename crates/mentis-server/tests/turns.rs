@@ -1556,6 +1556,15 @@ empty:
     for i in 0..8 {
         step(&found, op, json!({"questions": written(i), "because": "not mine", "op_key": format!("wd_other{i}")}));
     }
+    // rev2 F1: the same participant's run dispatched into another Conversation may not act in
+    // this one, so it cannot close the question asked here (refused in `_where`'s words).
+    let mut elsewhere = folding.clone();
+    elsewhere["instance"] = json!("E-elsewhere");
+    elsewhere["conversation"] = json!(s("c2"));
+    for i in 0..8 {
+        step(&elsewhere, op, json!({"questions": written(i), "because": "from elsewhere",
+                                    "op_key": format!("wd_there{i}")}));
+    }
     for i in 0..8 {
         step(&folding, op, json!({"questions": written(i), "because": "  folded into fo3  ",
                                   "superseded_by": ["ent-ffffffffffff"], "op_key": format!("wd{i}")}));
@@ -2214,6 +2223,14 @@ fn the_rust_door_writes_turns_as_python_s_door_does() {
     let live = answered("af_live");
     assert!(live[0]["resumed"].is_null() && live[0]["when"].is_string());
     assert_eq!(live[0]["dispatches"], json!([]));
+    // rev2 F1: the run elsewhere was refused where it may act, and the question stayed open for
+    // its asker's own withdrawal.
+    let said_by = |prefix: &str| -> Vec<String> {
+        (0..8).map(|i| answered(&format!("{prefix}{i}"))[0].to_string()).collect()
+    };
+    assert!(said_by("wd_there").iter().any(|b| b.contains("may act there")), "{:?}", said_by("wd_there"));
+    assert!(said_by("wd_there").iter().all(|b| !b.contains("\"withdrawn\"")));
+    assert!(said_by("wd").iter().any(|b| b.contains("\"withdrawn\"")), "{:?}", said_by("wd"));
     let refused = |key: &str| answered(key)[0]["error"].as_str().unwrap_or("").to_owned();
     assert!(refused("aw_stopped").contains("has already stopped: its last run returned"));
     assert!(refused("aw_returned").contains("was delegated work and has already returned"));

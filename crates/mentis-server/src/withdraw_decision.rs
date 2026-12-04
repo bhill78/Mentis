@@ -3,7 +3,8 @@
 //! replaced by clearer questions. Written as the record already closes a question nobody will
 //! answer: an `expectation-met` caused by the question, marked `lapsed` with who withdrew it, why
 //! and what replaces it. Every earlier record stays as it was. Only its asker; never a question
-//! already closed; an adoption request is withdrawn as a ladder act, not here.
+//! already closed; an adoption request is withdrawn as a ladder act, not here. Only where this
+//! run may act (`_where`: the Conversation it was dispatched into, or one this execution opened).
 
 use mentis_record::pyjson::{self, Py};
 
@@ -69,6 +70,7 @@ pub(crate) fn withdraw_decision(
     world: &mut World<'_>,
 ) -> R<Answer> {
     let w = who(grant)?;
+    let session = grant.scope == crate::session_grant::SESSION_SCOPE;
     let Some((questions, because, replaced)) = shape(args) else {
         return Ok(plain_refusal(SHAPE.into()));
     };
@@ -96,6 +98,18 @@ pub(crate) fn withdraw_decision(
             return Ok(plain_refusal(format!(
                 "{q} was asked by somebody else; only whoever asked a decision withdraws it"
             )));
+        }
+        // rev2 F1: only where this run may act (`_where`): one participant runs in many pieces
+        // of work, and a run in another Conversation may not close the owner's question here.
+        if let Err(refused) = crate::conversation_interactions::check_where(
+            rec,
+            grant,
+            row.conversation.as_deref(),
+            session,
+            &w,
+            "withdraw_decision",
+        )? {
+            return Ok(refused);
         }
         if rec.children(q)?.iter().any(|c| c.is("expectation-met")) {
             return Ok(plain_refusal(format!("{q} is already closed")));

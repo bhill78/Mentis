@@ -814,11 +814,18 @@ WITHDRAW_DECISION_SHAPE = (
     "and superseded_by (optional) is a list of at most 20 ids")
 
 
-def _withdraw_decision(cv, args, *, actor, act):
+def _withdraw_decision(cv, args, *, actor, act, where):
     """Whoever asked an owner decision takes it back while it is open. Written
     as the record closes a question nobody will answer (`expectation-met` with
     `lapsed`), saying who withdrew it, why, and what replaces it; every
-    earlier record stays as it was."""
+    earlier record stays as it was.
+
+    ONLY WHERE THIS RUN MAY ACT (rev2 F1). The asker is a participant, and one
+    participant runs in many pieces of work: the question's Conversation must
+    pass `where` (the run's `_where`: the Conversation it was dispatched into,
+    or one this execution opened), as every other act on an existing
+    expectation does. Otherwise a run in one Conversation could close the
+    owner's open decision in another."""
     questions, because = args.get("questions"), args.get("because")
     replaced_by = args.get("superseded_by") or []
     if (not isinstance(questions, list) or not 1 <= len(questions) <= 20
@@ -838,6 +845,7 @@ def _withdraw_decision(cv, args, *, actor, act):
         if row.get("actor") != actor:
             raise NotPermitted(f"{q} was asked by somebody else; only whoever asked a "
                                "decision withdraws it")
+        where(row.get("conversation"))
         if any(c.get("act") == "expectation-met" for c in cv._children(q)):
             raise NotPermitted(f"{q} is already closed")
         asked.append(row)
@@ -6629,7 +6637,7 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
 
 
     if name == "withdraw_decision":
-        return _withdraw_decision(cv, args, actor=actor, act=_act)
+        return _withdraw_decision(cv, args, actor=actor, act=_act, where=_where)
 
     if name == "request_decision":
         """Say that a decision is the owner's, as a fact rather than as prose.
