@@ -1985,6 +1985,9 @@ fn classify_command_text(
         .first()
         .map(|statement| statement.text.as_str())
         .unwrap_or(command);
+    if powershell && powershell_quoted_parameter(command) {
+        return unreadable_command(command.into(), cwd, shell);
+    }
     let Some(mut words) = simple_command_words(command, powershell) else {
         return unreadable_command(command.into(), cwd, shell);
     };
@@ -2454,6 +2457,188 @@ fn system_program(word: &str) -> bool {
         || roots
             .iter()
             .any(|root| root.contains("program files") && low.starts_with(root.as_str()))
+}
+
+/// NATIVE PROGRAMS a PowerShell statement passes its words to as plain strings, so a quoted `"-e"`
+/// reaches them as `-e` (rev2 run 22, N1; Python's `_PS_NATIVE_PROGRAMS`). A positive list: never
+/// a cmdlet, an alias (`sc`, `ac`, `cp`, `sort`, `curl`, `tee`, `where`) or a function (`mkdir`),
+/// which bind a quoted word as an ARGUMENT; a name not listed is not taken for a native program.
+const POWERSHELL_NATIVE_PROGRAMS: &[&str] = &[
+    "git",
+    "node",
+    "nodejs",
+    "npm",
+    "npx",
+    "pnpm",
+    "pnpx",
+    "yarn",
+    "bun",
+    "bunx",
+    "deno",
+    "tsc",
+    "tsx",
+    "ts-node",
+    "jest",
+    "vitest",
+    "eslint",
+    "prettier",
+    "python",
+    "python3",
+    "py",
+    "pythonw",
+    "pip",
+    "pip3",
+    "uv",
+    "uvx",
+    "pipx",
+    "poetry",
+    "pytest",
+    "ruff",
+    "black",
+    "mypy",
+    "cargo",
+    "rustc",
+    "rustup",
+    "go",
+    "dotnet",
+    "java",
+    "javac",
+    "mvn",
+    "gradle",
+    "make",
+    "cmake",
+    "wsl",
+    "bash",
+    "sh",
+    "zsh",
+    "pwsh",
+    "powershell",
+    "cmd",
+    "robocopy",
+    "xcopy",
+    "findstr",
+    "icacls",
+    "attrib",
+    "takeown",
+    "certutil",
+    "bitsadmin",
+    "tar",
+    "zip",
+    "unzip",
+    "7z",
+    "gh",
+    "ssh",
+    "scp",
+    "sftp",
+    "rsync",
+    "docker",
+    "kubectl",
+    "tree",
+    "yq",
+    "jq",
+    "sed",
+    "awk",
+    "gawk",
+    "grep",
+    "egrep",
+    "head",
+    "tail",
+    "wc",
+    "find",
+    "touch",
+    "ln",
+    "chmod",
+    "truncate",
+    "patch",
+    "uniq",
+    "xxd",
+];
+
+/// The dashes PowerShell reads as a parameter's `-` (Python's `_PS_DASHES`).
+const POWERSHELL_DASHES: &[char] = &[
+    '\u{2010}', '\u{2011}', '\u{2012}', '\u{2013}', '\u{2014}', '\u{2015}', '\u{2212}', '\u{fe58}',
+    '\u{fe63}', '\u{ff0d}',
+];
+
+/// A PowerShell program word naming a native program: `node`, `git.exe`,
+/// `C:\Program Files\nodejs\node.exe` (Python's `_ps_native`).
+fn powershell_native_program(word: &str) -> bool {
+    let word = word.trim_matches(['\'', '"']);
+    let name = word
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(word)
+        .to_ascii_lowercase();
+    name.ends_with(".exe")
+        || name.ends_with(".com")
+        || !word.contains(['/', '\\']) && POWERSHELL_NATIVE_PROGRAMS.contains(&name.as_str())
+}
+
+/// A QUOTED WORD SHAPED LIKE A PARAMETER given to anything but a native program (rev2 run 22,
+/// N1): PowerShell binds `"-Path:README.md"`, `'-Path'` and `-"Path:x"` given to a cmdlet, an
+/// alias (`sc`, `ac`), a function, a script or an unknown name as a positional ARGUMENT, while the
+/// words read here have their quotes removed and would take it for the parameter. Such a
+/// statement is not read: it asks. (A quoted value of a plain parameter, `-Path:"a b"`, is not
+/// one.)
+fn powershell_quoted_parameter(statement: &str) -> bool {
+    let mut words: Vec<String> = Vec::new();
+    let mut word = String::new();
+    let mut quote: Option<char> = None;
+    for character in statement.chars() {
+        match quote {
+            Some(open) if character == open => quote = None,
+            Some(_) => {}
+            None if matches!(character, '\'' | '"') => quote = Some(character),
+            None if character.is_whitespace() => {
+                if !word.is_empty() {
+                    words.push(std::mem::take(&mut word));
+                }
+                continue;
+            }
+            None => {}
+        }
+        word.push(character);
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    let mut words = words.into_iter();
+    let Some(mut program) = words.next() else {
+        return false;
+    };
+    if program == "&" {
+        match words.next() {
+            Some(next) => program = next,
+            None => return false,
+        }
+    }
+    if powershell_native_program(program.trim_start_matches('&')) {
+        return false;
+    }
+    words.any(|word| {
+        // a quote before the parameter's name ends (its `:`)
+        let mut quoted = false;
+        let mut inside: Option<char> = None;
+        for character in word.chars() {
+            match inside {
+                Some(open) if character == open => inside = None,
+                Some(_) => {}
+                None if matches!(character, '\'' | '"') => {
+                    inside = Some(character);
+                    quoted = true;
+                }
+                None if character == ':' => break,
+                None => {}
+            }
+        }
+        let text = word.replace(['\'', '"'], "");
+        let mut characters = text.chars();
+        quoted
+            && characters
+                .next()
+                .is_some_and(|first| first == '-' || POWERSHELL_DASHES.contains(&first))
+            && characters.next().is_some_and(char::is_alphabetic)
+    })
 }
 
 /// A program word as a name: its file name, lower case, without `.exe`.
