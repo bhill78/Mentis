@@ -458,7 +458,12 @@ async fn request(
     } else {
         Decision::Python { rule: None }
     };
-    let python_handler = table.python_upstream() && table.python_handler(&method, &path);
+    // A RETIRED PYTHON HANDLER is absent only where this front answers that route natively as
+    // configured (`forwards::retired_route_answered_here`); otherwise Python answers as before.
+    let python_handler = table.python_upstream()
+        && (table.python_handler(&method, &path)
+            || !matches!(decision, Decision::Rust { handler }
+                if shared.answers_retired_route(handler)));
     let filed = match &decision {
         _ if path == "/api/worker" => unnamed_route(&path).to_owned(),
         Decision::Rust { handler } => (*handler).to_owned(),
@@ -629,8 +634,10 @@ async fn request(
             Door::Forward(why) => {
                 let class = forwards::of_door(why);
                 // A REASON RETIRED AT THIS DOOR is answered here even with Python attached
-                // (`docs/rust/PY-RETIREMENT.md`).
-                let python_handler = python_handler && !forwards::retired_at_worker(why);
+                // (`docs/rust/PY-RETIREMENT.md`); one met before the op is read, only where this
+                // front names every family the door writes.
+                let python_handler = python_handler
+                    && !forwards::retired_at_worker(why, door::names_every_family(shared));
                 if let Some(next) = terminal_compat(
                     client, &head, buffer, still_unread, python_handler, class, why,
                 ).await {

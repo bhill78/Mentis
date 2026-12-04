@@ -83,6 +83,46 @@ next span can count the bridge itself. It retires with the last `not owned` / `o
 | Not in TEST's table (98: Python answered them whole on TEST) | every `entry-*-compat`, `fluid-conversation-*-compat`, `response-set-*-compat`, `interpretation-*-compat`, `participant-*-compat`, `conversation-{open,topics,instructions}-compat`, `api-anchors-create-compat`, `fluid-work-workflow-compat`, `timer-mark-compat`, `operation-void`, `personas-create-compat`, artifact serve, `execution`, `continuation`, deletion/tombstone/export, needs-you reads, timers, response sets, `server`, `fluid-work`, `fluid-runs`, the source reads, record reads, `kinds`, presentation, `brain-overview`, `context`, `space*` | stays (cannot be measured) |
 | Python catch-alls `GET /api/*` 52,793, `GET /fluid/api/*` 1,442 | Python-owned legacy surface | stays |
 
+### Retirement is conditional on the front answering natively (correction, 2026-12-04 09:00)
+
+Batch B's reference run (Python attached, `MENTIS_DISPATCH=rust` only, no `MENTIS_RUST_WRITES`, no
+`MENTIS_WRITE_DOOR`) answered 7 of 22 cases 422 at `POST /api/conversations/{id}/turns`: `python_handler: false` had
+removed Python's answer even where this front does not answer the route itself. TEST's counters cover only a front
+naming every family. So a retired Python handler is now absent only where this front answers that route natively as
+configured; otherwise the case reaches an attached Python as before. With no Python upstream (the no-Python table)
+nothing changes: every compatibility case is terminal there.
+
+Per route (`front/forwards.rs::retired_route_answered_here`, called from `front/connection.rs` where
+`python_handler` is computed). Every one of the 19 was checked against the gates its code path has:
+
+| Route | Native only when | Why |
+|---|---|---|
+| `conversation-turns-compat` | `MENTIS_DISPATCH=rust` and `MENTIS_WRITE_DOOR=rust` and `posting` named | `front/post.rs::post`: a post asking an agent or answering a choice is owned only with the dispatcher and `posting`; every write needs the one writer |
+| `capacity` | MARS configured | answered at the connection only then (`front/connection.rs`); otherwise its handler never answers |
+| `working`, `activity` | `MENTIS_DISPATCH=rust` | `handlers/working.rs::unheld`: a drain Python's dispatcher reports is Python's to word |
+| `pulse`, `conversation-fields`, `latest`, `turns`, `thread-view`, `needs-you-items`, `fluid-conversations`, `changes`, `anchors`, `api-participants`, `brain-identity`, `ladder-adopted`, `ladder-items`, `fluid-participants`, `magnet-collection-new` | always | record-only reads: their handlers see no family, dispatcher or MARS (`handlers::Context`), so a case they leave is a request shape |
+
+No retired route goes through `conversations` (`POST /api/conversations[/<id>/topics]`), `entry_writes` (entry
+governance writes) or `erasure` (Trash/permanent deletion), the families TEST's and DAY-TO-DAY's environments do not
+name. A route not in this list keeps Python by default, even if a table marks it `python_handler: false`. Under
+TEST's and DAY-TO-DAY's environment (`tools/env/environments.json`: dispatcher, write door, the 28 `CORE_WRITES`
+families, MARS) all 19 hold, as before.
+
+Agent door reasons (`forwards::retired_at_worker(why, every_family)`):
+- met once the op is accepted, which `door::asked` does only for a read or a write whose family is named
+  (`the write job forwarded`, `args`, `repr`, `arguments pyjson can't hold`, `a write with no op_key`,
+  `transient scope`): retired wherever they occur;
+- met before the op is read (`framing`, `body not whole`, `no grant`, `content type`, `json`): retired only where the
+  front names every family the door writes (`door::names_every_family`: `leases`, `artifacts`, `write_source` and
+  every `turns::MOVED` op's family, as `CORE_WRITES` does); elsewhere they reach Python, since the op could be one
+  Python still answers.
+
+Tests: `tests/agent_lane.rs::a_retired_route_whose_family_is_not_enabled_here_still_reaches_python` (failed at
+3ad705cc with the reference run's 422, passes with the fix), `..::a_retired_reason_is_answered_here_with_python_attached_and_a_kept_one_still_forwards`
+(a no-family front: `args` still 422, `content type`/`json` now Python's),
+`forwards::tests::a_retired_route_is_answered_here_only_where_its_family_and_dispatcher_are`,
+`door::every_family_tests::the_core_writes_name_every_family_the_agent_door_writes_and_one_less_does_not`.
+
 ## Obsolete paths
 
 | Path | Evidence nothing reaches it | Decision |

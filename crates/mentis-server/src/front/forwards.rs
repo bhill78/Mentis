@@ -61,6 +61,14 @@ const AVAILABILITY: &[&str] = &[
 /// which go with the `X-Mentis-Native-Grant` bridge; reasons where Python may *answer* where Rust
 /// would refuse (`corpus`, `a Magnet scope Python confines`, `an organising op the minted grant
 /// lacks`); and failures to read, which are availability in all but name.
+///
+/// ONLY WHERE THIS FRONT ANSWERS THE OP (coordinator, 12-04 09:00): the evidence is a front that
+/// names every writer family. A reason met once the op is known ([`RETIRED_AT_NATIVE_OP`]) is
+/// only ever met for an op this front answers -- a read, or a write whose family it names -- so it
+/// is retired wherever it occurs. A reason met before the op is read ([`RETIRED_BEFORE_OP`]) could
+/// be any op's, including one whose family is not named and which Python still answers, so it is
+/// retired only where the front names every family the door writes ([`retired_at_worker`]'s
+/// `every_family`); elsewhere it reaches Python as before.
 pub const RETIRED_AT_WORKER: &[&str] = &[
     // every writer `fwd(` (`front/door.rs::job_answered`)
     "the write job forwarded",
@@ -78,9 +86,61 @@ pub const RETIRED_AT_WORKER: &[&str] = &[
     "transient scope",
 ];
 
-/// Whether the agent door answers `why` itself rather than handing it to Python.
-pub fn retired_at_worker(why: &str) -> bool {
-    RETIRED_AT_WORKER.contains(&why)
+/// The retired reasons the door meets before it knows the op (`front/door.rs::answer`, `asked`).
+pub const RETIRED_BEFORE_OP: &[&str] = &["framing", "body not whole", "no grant", "content type", "json"];
+
+/// The retired reasons the door meets only once the op is one it answers: `asked` has accepted it
+/// (a read, or a write whose family is named), and every write door and job comes after that.
+pub const RETIRED_AT_NATIVE_OP: &[&str] = &[
+    "the write job forwarded",
+    "args",
+    "repr",
+    "arguments pyjson can't hold",
+    "a write with no op_key",
+    "transient scope",
+];
+
+/// Whether the agent door answers `why` itself rather than handing it to Python. `every_family`:
+/// this front names every family the agent door writes (`front/door.rs::names_every_family`).
+pub fn retired_at_worker(why: &str, every_family: bool) -> bool {
+    RETIRED_AT_NATIVE_OP.contains(&why) || (every_family && RETIRED_BEFORE_OP.contains(&why))
+}
+
+/// What a front with Python attached answers itself, for [`retired_route_answered_here`].
+pub struct Natively<'a> {
+    /// `MENTIS_DISPATCH=rust`: this front starts and drains agent runs.
+    pub dispatch: bool,
+    /// MARS is configured, so `/api/capacity` is asked of it here.
+    pub mars: bool,
+    /// `MENTIS_WRITE_DOOR=rust`: the front holds the one writer.
+    pub write_door: bool,
+    /// `MENTIS_RUST_WRITES` names this family.
+    pub writes: &'a dyn Fn(&str) -> bool,
+}
+
+/// Whether a route whose Python handler the table retires (`python_handler: false`) is one this
+/// front actually answers natively, so that a case it does not answer may end here. Where it is
+/// not -- its family, dispatcher or MARS not enabled here -- the case goes to an attached Python as
+/// before the retirement (coordinator, 12-04 09:00: TEST's counters cover only a front naming
+/// every family). A route not listed here keeps Python: nothing retires it by default.
+///
+/// The reads listed last answer from the record alone: their handlers see no family, dispatcher or
+/// MARS (`handlers::Context`), so every case they leave is a request shape. No retired route goes
+/// through the `conversations`, `entry_writes` or `erasure` families.
+pub fn retired_route_answered_here(id: &str, here: &Natively<'_>) -> bool {
+    match id {
+        // `front/post.rs::post`: a post that asks an agent (or answers a choice) is answered here
+        // only with the native dispatcher and `posting`, and every write needs the one writer.
+        "conversation-turns-compat" => here.dispatch && here.write_door && (here.writes)("posting"),
+        // `front/connection.rs`: answered at the connection only where MARS is configured.
+        "capacity" => here.mars,
+        // `handlers/working.rs::unheld`: a drain Python's dispatcher reports is Python's to word.
+        "working" | "activity" => here.dispatch,
+        "pulse" | "conversation-fields" | "latest" | "turns" | "thread-view" | "needs-you-items"
+        | "fluid-conversations" | "changes" | "anchors" | "api-participants" | "brain-identity"
+        | "ladder-adopted" | "ladder-items" | "fluid-participants" | "magnet-collection-new" => true,
+        _ => false,
+    }
 }
 
 /// A door's reason, classed.
@@ -160,7 +220,21 @@ mod tests {
         for why in RETIRED_AT_WORKER {
             // Availability is never retired: it is the core failing to read or write.
             assert_eq!(of_door(why), Class::Compat, "{why}");
-            assert!(retired_at_worker(why), "{why}");
+            assert!(retired_at_worker(why, true), "{why}");
+        }
+        // The two halves are the whole list, and neither overlaps the other.
+        let mut halves: Vec<&str> =
+            RETIRED_BEFORE_OP.iter().chain(RETIRED_AT_NATIVE_OP).copied().collect();
+        let mut whole = RETIRED_AT_WORKER.to_vec();
+        halves.sort_unstable();
+        whole.sort_unstable();
+        assert_eq!(halves, whole);
+        // Where some family is not named, a reason met before the op is read is Python's still.
+        for why in RETIRED_BEFORE_OP {
+            assert!(!retired_at_worker(why, false), "{why}");
+        }
+        for why in RETIRED_AT_NATIVE_OP {
+            assert!(retired_at_worker(why, false), "{why}");
         }
         // Still forwarded on TEST, or functional, or the grant bridge's: they stay.
         for kept in [
@@ -181,7 +255,56 @@ mod tests {
             "no writer",
             "record unreadable",
         ] {
-            assert!(!retired_at_worker(kept), "{kept}");
+            assert!(!retired_at_worker(kept, true), "{kept}");
+            assert!(!retired_at_worker(kept, false), "{kept}");
+        }
+    }
+
+    /// The 19 retired routes (`route_table`'s shipped default): every one is answered here by a
+    /// front configured as TEST and DAY-TO-DAY are; with Python attached and nothing enabled only
+    /// the record-only reads are, and each gate opens exactly its own routes.
+    #[test]
+    fn a_retired_route_is_answered_here_only_where_its_family_and_dispatcher_are() {
+        const RETIRED: [&str; 19] = [
+            "pulse", "conversation-fields", "capacity", "conversation-turns-compat", "activity",
+            "latest", "turns", "thread-view", "needs-you-items", "fluid-conversations", "changes",
+            "anchors", "api-participants", "brain-identity", "ladder-adopted", "ladder-items",
+            "fluid-participants", "magnet-collection-new", "working",
+        ];
+        let core: Vec<&str> = mentis_install::runtime::CORE_WRITES.split(',').collect();
+        let core_writes = |family: &str| core.contains(&family);
+        let none = |_: &str| false;
+        let configured = Natively { dispatch: true, mars: true, write_door: true, writes: &core_writes };
+        for id in RETIRED {
+            assert!(retired_route_answered_here(id, &configured), "{id}");
+        }
+        let gated = ["conversation-turns-compat", "capacity", "working", "activity"];
+        let bare = Natively { dispatch: false, mars: false, write_door: false, writes: &none };
+        for id in RETIRED {
+            assert_eq!(retired_route_answered_here(id, &bare), !gated.contains(&id), "{id}");
+        }
+        // `MENTIS_DISPATCH=rust` alone (npaccept's reference server): reads with a drain, no post.
+        let dispatch_only = Natively { dispatch: true, mars: true, write_door: false, writes: &none };
+        assert!(!retired_route_answered_here("conversation-turns-compat", &dispatch_only));
+        assert!(retired_route_answered_here("working", &dispatch_only));
+        assert!(retired_route_answered_here("activity", &dispatch_only));
+        assert!(retired_route_answered_here("capacity", &dispatch_only));
+        // Each of the post's three conditions is needed.
+        let posting = |family: &str| family == "posting";
+        for (dispatch, write_door, writes) in [
+            (false, true, &posting as &dyn Fn(&str) -> bool),
+            (true, false, &posting),
+            (true, true, &none),
+        ] {
+            let here = Natively { dispatch, mars: true, write_door, writes };
+            assert!(!retired_route_answered_here("conversation-turns-compat", &here));
+        }
+        let post = Natively { dispatch: true, mars: false, write_door: true, writes: &posting };
+        assert!(retired_route_answered_here("conversation-turns-compat", &post));
+        assert!(!retired_route_answered_here("capacity", &post));
+        // A route not retired by evidence is never answered here by this rule.
+        for id in ["work", "references", "work-detail", "worker", "personas"] {
+            assert!(!retired_route_answered_here(id, &configured), "{id}");
         }
     }
 

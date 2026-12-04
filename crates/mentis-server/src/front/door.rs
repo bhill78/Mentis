@@ -997,6 +997,37 @@ fn turn_writes(shared: &Shared, op: &str) -> bool {
     turns::family(op).is_some_and(|f| shared.writes(f) || shared.writes(op))
 }
 
+/// Whether this front names every family this door writes (as TEST and DAY-TO-DAY do), so that
+/// a request whose op is not yet read is one this door would answer whatever its op (the agent
+/// door's retired reasons met before the op, `forwards::RETIRED_BEFORE_OP`).
+pub(super) fn names_every_family(shared: &Shared) -> bool {
+    every_family(&|family| shared.writes(family))
+}
+
+fn every_family(writes: &dyn Fn(&str) -> bool) -> bool {
+    ["leases", "artifacts", source_write::FAMILY].iter().all(|family| writes(family))
+        && turns::MOVED
+            .iter()
+            .all(|op| turns::family(op).is_none_or(|family| writes(family) || writes(op)))
+}
+
+#[cfg(test)]
+mod every_family_tests {
+    use super::every_family;
+
+    #[test]
+    fn the_core_writes_name_every_family_the_agent_door_writes_and_one_less_does_not() {
+        let core: Vec<&str> = mentis_install::runtime::CORE_WRITES.split(',').collect();
+        assert!(every_family(&|family| core.contains(&family)));
+        assert!(!every_family(&|_| false));
+        for missing in ["leases", "artifacts", "write_source", "respond", "fills", "posting"] {
+            let named = |family: &str| family != missing && core.contains(&family);
+            // `posting` is the post door's, not this door's.
+            assert_eq!(every_family(&named), missing == "posting", "{missing}");
+        }
+    }
+}
+
 /// A Turn op through the M2 writer, as [`artifact_answer`] does an artifact op: the grant's
 /// identity routes it, the render bundle is read before the job, and the job writes the Turn,
 /// reads authority from the record and checks the Turn's rendering in one transaction. A dispatched

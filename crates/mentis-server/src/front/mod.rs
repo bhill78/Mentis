@@ -296,6 +296,21 @@ impl Shared {
         self.rust_writes.iter().any(|f| f == family)
     }
 
+    /// Whether a route the table retires Python's handler for is one this front answers
+    /// natively as configured (`forwards::retired_route_answered_here`).
+    pub(super) fn answers_retired_route(&self, id: &str) -> bool {
+        let writes = |family: &str| self.writes(family);
+        forwards::retired_route_answered_here(
+            id,
+            &forwards::Natively {
+                dispatch: self.native_dispatch(),
+                mars: self.mars.configured(),
+                write_door: self.write_door.is_some(),
+                writes: &writes,
+            },
+        )
+    }
+
     /// The one writer. With `MENTIS_WRITE_DOOR=rust` it is the write door's, so Python's writes
     /// and the front's own go through one writer task. Otherwise it is opened on first use; `None`
     /// when the Brain can't be opened for writing, and then the write forwards, as it always has.
