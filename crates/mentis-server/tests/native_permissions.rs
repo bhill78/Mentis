@@ -890,6 +890,26 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
         ("powershell", r#"Set-Content ..\victim "-Path:README.md""#),
         ("powershell", r#"Add-Content ..\victim "-Path:README.md""#),
         ("powershell", r#"& sc ..\victim "-Path:README.md""#),
+        // rev2 run 23 (N2): a program a carrier runs (env, command, time) given quoted in
+        // PowerShell is passed to it as plain text (`env "rm"` deleted ..\victim in 5.1)
+        ("powershell", r#"env "rm" "..\victim""#),
+        ("powershell", r#"env "del" "..\victim""#),
+        ("powershell", r#"env "cp" "README.md" "..\victim""#),
+        ("powershell", r#"env A=1 "cp" "README.md" "..\victim""#),
+        ("powershell", r#"env "touch" "..\victim""#),
+        ("powershell", r#"env 'rm' -rf "..\victim""#),
+        ("powershell", r#"env "curl" "https://x""#),
+        ("powershell", r#"env "xargs" "rm""#),
+        ("powershell", r#"env "..\m.exe""#),
+        ("powershell", r#"env env "rm" "..\victim""#),
+        ("powershell", r#"command "rm" "..\victim""#),
+        ("powershell", r#"command -p "cp" "README.md" "..\victim""#),
+        ("powershell", r#"command "Remove-Item" "..\victim""#),
+        ("powershell", r#""env" "rm" "..\victim""#),
+        ("powershell", r#"'command' "rm" "..\victim""#),
+        ("powershell", r#"time "rm" "..\victim""#),
+        ("powershell", r#"time env "rm" "..\victim""#),
+        ("powershell", r#""env" A=1 env "rm" "..\victim""#),
     ]
     .into_iter()
     .map(|(shell, command)| (shell, command.replace("{other}", &other_text)))
