@@ -2937,6 +2937,32 @@ fn classify_args(
     if category != "read" && runs_in.is_none() {
         runs_in = Some(cwd.clone());
     }
+    // THE CODE IT RUNS must be the workspace's own: a Python script, and a node/deno/bun script,
+    // each preloaded module and test file, is checked as a place it works (rev2 L2; Python's
+    // `_Part.code`). Where one is cannot be known: not read.
+    let mut code = Vec::new();
+    if matches!(category, "run" | "test" | "build") {
+        let words: Vec<&str> = match program.as_str() {
+            "python" | "python3" | "py" => match python_invocation(&args) {
+                PythonRun::Script(script) => vec![script],
+                _ => Vec::new(),
+            },
+            "node" | "deno" | "bun" => {
+                let trimmed = args
+                    .iter()
+                    .map(|arg| arg.trim_matches(['\'', '"']))
+                    .collect::<Vec<_>>();
+                js_runtime_reading(&program, &trimmed).1
+            }
+            _ => Vec::new(),
+        };
+        for word in words {
+            let Some(path) = resolve_command_path(word, cwd.as_deref(), powershell) else {
+                return unknown_command(command.into(), cwd, shell);
+            };
+            push_unique(&mut code, path);
+        }
+    }
     if reader && program != "git" {
         for word in read_path_arguments(&program, &args) {
             if let Some(path) = resolve_command_path(word, cwd.as_deref(), powershell) {
@@ -2961,6 +2987,7 @@ fn classify_args(
         .iter()
         .chain(reads.iter())
         .chain(runs_in.iter().flatten())
+        .chain(code.iter())
         .map(Path::new)
         .find(|path| protected_path(path, brain))
     {
@@ -2979,6 +3006,12 @@ fn classify_args(
         }
         Some(None) => outside.push(UNPLACED.into()),
         None => {}
+    }
+    if let Some(path) = code.iter().find(|path| !inside(path)) {
+        let reason = format!("it works outside the approved workspaces ({path})");
+        if !outside.contains(&reason) {
+            outside.push(reason);
+        }
     }
     if category != "read" && !consent.categories.iter().any(|allowed| allowed == category) {
         outside.push(format!(
@@ -3308,7 +3341,7 @@ fn command_category<'a>(
         }
         return Some(match run {
             PythonRun::Code | PythonRun::Unknown => "other",
-            PythonRun::Script => "run",
+            PythonRun::Script(_) => "run",
             PythonRun::Nothing => {
                 if args
                     .iter()
@@ -3368,7 +3401,7 @@ fn command_category<'a>(
             .iter()
             .map(|arg| arg.trim_matches(['\'', '"']))
             .collect::<Vec<_>>();
-        return Some(js_runtime_reading(program, &words));
+        return Some(js_runtime_reading(program, &words).0);
     }
     if matches!(program, "npm" | "pnpm" | "yarn" | "npx") {
         if program == "npx" {
@@ -3566,6 +3599,21 @@ fn steering_assignment(word: &str) -> bool {
         "DENO_INSTALL_ROOT",
         "BUN_INSTALL",
         "PYTHONUSERBASE",
+        // a runtime's settings that name code it imports, or a place it writes (rev2 run 19's
+        // enumeration): warning categories and breakpoint hooks are imported, -i reads stdin
+        "PYTHONWARNINGS",
+        "PYTHONBREAKPOINT",
+        "PYTHONINSPECT",
+        "PYTHON_PRESITE",
+        "PYTHONPLATLIBDIR",
+        "PYTHON_HISTORY",
+        "NODE_REDIRECT_WARNINGS",
+        "DENO_V8_FLAGS",
+        "DENO_WEBGPU_TRACE",
+        "DENO_REPL_HISTORY",
+        "BUN_INSPECT",
+        "BUN_INSPECT_CONNECT_TO",
+        "BUN_INSPECT_PRELOAD",
         "PERL5OPT",
         "PERL5LIB",
         "RUBYOPT",
@@ -3587,6 +3635,7 @@ fn steering_assignment(word: &str) -> bool {
         "SSH_",
         "NPM_CONFIG_",
         "LESS",
+        "BUN_CONFIG_",
     ];
     const SUFFIXES: &[&str] = &[
         "PATH", "PATHEXT", "_DIR", "_HOME", "_PREFIX", "_OPTIONS", "_OPTS", "_PAGER", "_EDITOR",
@@ -3926,7 +3975,45 @@ const DENO_FLAGS: &[&str] = &[
     "--watch",
     "--no-clear-screen",
 ];
-const DENO_PREFIXES: &[&str] = &["--allow-", "--deny-", "--unstable-"];
+/// deno's permission options, each named (`--allow-scripts` runs installed packages' lifecycle
+/// scripts: not listed, so it asks), with `=value`; `--unstable-*` features by prefix (an entry
+/// ending in `-` is a prefix). Python's `_DENO_PREFIXES`.
+const DENO_PREFIXES: &[&str] = &[
+    "--allow-read",
+    "--allow-write",
+    "--allow-net",
+    "--allow-env",
+    "--allow-sys",
+    "--allow-run",
+    "--allow-ffi",
+    "--allow-hrtime",
+    "--allow-all",
+    "--allow-import",
+    "--deny-read",
+    "--deny-write",
+    "--deny-net",
+    "--deny-env",
+    "--deny-sys",
+    "--deny-run",
+    "--deny-ffi",
+    "--deny-hrtime",
+    "--deny-all",
+    "--deny-import",
+    "--unstable-",
+];
+/// The options whose VALUE IS CODE the runtime loads before the script (rev2 L1): it must be a
+/// local path inside the workspace, as the script must; inline code (`data:`), a URL or an
+/// installed package's name asks. node's test reporters by their built-in names load no code.
+const JS_CODE_VALUED: &[&str] = &[
+    "-r",
+    "--require",
+    "--import",
+    "--loader",
+    "--experimental-loader",
+    "--preload",
+    "--test-reporter",
+];
+const NODE_REPORTERS: &[&str] = &["spec", "tap", "dot", "junit", "lcov"];
 const DENO_TEST_FLAGS: &[&str] = &["--fail-fast", "--parallel", "--doc"];
 const DENO_TEST_VALUED: &[&str] = &["--filter"];
 /// bun's options for `run` and a script, and for `test`.
@@ -3951,43 +4038,84 @@ const JS_SCRIPT_EXTS: &[&str] = &[".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", 
 
 /// Known options read from `args[at]` on (Python's `_js_options`): `Ok(index of the first
 /// operand)` or `Err(())` for an option not known. `--` and `-` are operands. With `whole`, every
-/// word is read (a test runner's options may follow its operands).
-fn js_options(
-    args: &[&str],
+/// word is read (a test runner's options may follow its operands). Into `code` go the words that
+/// NAME CODE it loads: the value of each option in `JS_CODE_VALUED` (one that is not a local path
+/// is `Err`: rev2 L1) and, with `whole`, each operand (test files, and every word after `--`).
+fn js_options<'a>(
+    args: &[&'a str],
     mut at: usize,
     flags: &[&[&str]],
     valued: &[&str],
     prefixes: &[&str],
     whole: bool,
+    code: &mut Vec<&'a str>,
 ) -> Result<usize, ()> {
     while at < args.len() {
         let arg = args[at];
         if arg == "--" {
-            return Ok(if whole { args.len() } else { at });
+            if whole {
+                code.extend_from_slice(&args[at + 1..]);
+                return Ok(args.len());
+            }
+            return Ok(at);
         }
         if arg == "-" || !arg.starts_with('-') {
             if !whole {
                 return Ok(at);
             }
+            code.push(arg);
             at += 1;
             continue;
         }
         let (name, value) = match arg.split_once('=') {
-            Some((name, _)) => (name, true),
-            None => (arg, false),
+            Some((name, value)) => (name, Some(value)),
+            None => (arg, None),
         };
         if valued.contains(&name) {
-            if !value {
-                at += 1; // its value is the next word
+            let value = match value {
+                Some(value) => Some(value),
+                None => {
+                    at += 1; // its value is the next word
+                    args.get(at).copied()
+                }
+            };
+            if JS_CODE_VALUED.contains(&name) {
+                let plain = value.map(|value| value.trim_matches(['\'', '"']));
+                match plain {
+                    Some(reporter)
+                        if name == "--test-reporter" && NODE_REPORTERS.contains(&reporter) => {}
+                    Some(module) if js_module_path(module) => code.push(module),
+                    _ => return Err(()),
+                }
             }
         } else if !(flags.iter().any(|list| list.contains(&arg))
-            || prefixes.iter().any(|prefix| name.starts_with(prefix)))
+            || prefixes
+                .iter()
+                .any(|prefix| name == *prefix || prefix.ends_with('-') && name.starts_with(prefix)))
         {
             return Err(());
         }
         at += 1;
     }
     Ok(at)
+}
+
+/// A module a runtime loads by an option (`-r`, `--import`, `--preload`, ...) named BY A PATH, as
+/// the runtimes read a specifier: `./`, `../`, `/`, `\`, `~/` or a drive (Python's
+/// `_js_module_path`). A bare name (`tsx`) is an installed package's code; `file:`/`data:`/a URL is
+/// not a local path.
+fn js_module_path(word: &str) -> bool {
+    let bytes = word.as_bytes();
+    let dots = word.strip_prefix("..").or_else(|| word.strip_prefix('.'));
+    let by_path = dots.is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '\\']))
+        || word.starts_with(['/', '\\'])
+        || word.starts_with("~/")
+        || word.starts_with("~\\")
+        || bytes.len() > 2
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'\\' | b'/');
+    by_path && js_local_script(word)
 }
 
 /// A script named by a local path, not a URL or a package specifier (`npm:x`, `jsr:x`,
@@ -4009,43 +4137,45 @@ fn js_script_name(word: &str) -> bool {
 
 /// What a node/deno/bun command line does (Python's `_js_runtime`): `run` for a local script,
 /// `test`, `read` for the version, `install` for bun's package manager, `build`/`test` for `bun
-/// run <package script>` (as `npm run`), or `other`.
-fn js_runtime_reading(program: &str, args: &[&str]) -> &'static str {
+/// run <package script>` (as `npm run`), or `other`; with THE WORDS NAMING THE CODE IT RUNS (the
+/// script, each preloaded or imported module, test files), each of which must be inside the
+/// workspace (rev2 L2).
+fn js_runtime_reading<'a>(program: &str, args: &[&'a str]) -> (&'static str, Vec<&'a str>) {
+    const OTHER: (&str, Vec<&str>) = ("other", Vec::new());
+    let mut code = Vec::new();
     if args
         .first()
         .is_some_and(|arg| matches!(*arg, "--version" | "-v"))
     {
-        return "read";
+        return ("read", code);
     }
     if args
         .iter()
         .any(|arg| matches!(*arg, "-e" | "-p" | "--eval" | "--print"))
     {
-        return "other";
+        return OTHER;
     }
-    let local = |script: &str| {
-        if js_local_script(script) {
-            "run"
-        } else {
-            "other"
-        }
-    };
     if program == "node" {
         if args.contains(&"--test") {
-            return match js_options(args, 0, &[NODE_FLAGS], NODE_VALUED, &[], true) {
-                Ok(_) => "test",
-                Err(()) => "other",
+            return match js_options(args, 0, &[NODE_FLAGS], NODE_VALUED, &[], true, &mut code) {
+                Ok(_) => ("test", code),
+                Err(()) => OTHER,
             };
         }
-        let Ok(mut at) = js_options(args, 0, &[NODE_FLAGS], NODE_VALUED, &[], false) else {
-            return "other";
+        let Ok(mut at) = js_options(args, 0, &[NODE_FLAGS], NODE_VALUED, &[], false, &mut code)
+        else {
+            return OTHER;
         };
         if args.get(at) == Some(&"--") {
             at += 1;
         }
         return match args.get(at) {
-            None | Some(&"-") | Some(&"inspect") | Some(&"debug") => "other",
-            Some(script) => local(script),
+            None | Some(&"-") | Some(&"inspect") | Some(&"debug") => OTHER,
+            Some(script) if js_local_script(script) => {
+                code.push(script);
+                ("run", code)
+            }
+            Some(_) => OTHER,
         };
     }
     let deno = program == "deno";
@@ -4054,15 +4184,15 @@ fn js_runtime_reading(program: &str, args: &[&str]) -> &'static str {
     } else {
         (BUN_FLAGS, BUN_VALUED, &[])
     };
-    let Ok(at) = js_options(args, 0, &[flags], valued, prefixes, false) else {
-        return "other";
+    let Ok(at) = js_options(args, 0, &[flags], valued, prefixes, false, &mut code) else {
+        return OTHER;
     };
     let Some(word) = args
         .get(at)
         .copied()
         .filter(|word| !matches!(*word, "-" | "--"))
     else {
-        return "other";
+        return OTHER;
     };
     if word == "test" {
         let (test_flags, test_valued, test_prefixes): (&[&str], &[&str], &[&str]) = if deno {
@@ -4075,38 +4205,53 @@ fn js_runtime_reading(program: &str, args: &[&str]) -> &'static str {
         } else {
             &[test_flags]
         };
-        return match js_options(args, at + 1, lists, test_valued, test_prefixes, true) {
-            Ok(_) => "test",
-            Err(()) => "other",
+        return match js_options(
+            args,
+            at + 1,
+            lists,
+            test_valued,
+            test_prefixes,
+            true,
+            &mut code,
+        ) {
+            Ok(_) => ("test", code),
+            Err(()) => OTHER,
         };
     }
     if !deno && BUN_INSTALL.contains(&word) {
-        return "install";
+        return ("install", Vec::new());
     }
     if word == "run" {
-        let Ok(mut at) = js_options(args, at + 1, &[flags], valued, prefixes, false) else {
-            return "other";
+        let Ok(mut at) = js_options(args, at + 1, &[flags], valued, prefixes, false, &mut code)
+        else {
+            return OTHER;
         };
         if args.get(at) == Some(&"--") {
             at += 1;
         }
         let Some(script) = args.get(at).copied().filter(|script| *script != "-") else {
-            return "other";
+            return OTHER;
         };
         if !deno && !js_script_name(script) && !script.contains(['/', '\\']) {
             // a package.json script or a package's program, as `npm run` reads it
-            return if script.starts_with("build") {
+            let category = if script.starts_with("build") {
                 "build"
             } else {
                 "test"
             };
+            return (category, code);
         }
-        return local(script);
+        if !js_local_script(script) {
+            return OTHER;
+        }
+        code.push(script);
+        return ("run", code);
     }
     if js_script_name(word) && js_local_script(word) {
-        return "run";
+        code.push(word);
+        return ("run", code);
     }
-    "other"
+    OTHER
 }
 
 /// Whether `python -m <module>` runs THE WORKSPACE'S OWN MODULE (Python's
@@ -4201,8 +4346,8 @@ const PYTHON_X_OPTIONS: &[&str] = &[
 enum PythonRun<'a> {
     /// `-m name` and the module's arguments
     Module(String, Vec<&'a str>),
-    /// a script file
-    Script,
+    /// a script file, as written
+    Script(&'a str),
     /// inline code: `-c`, `-Ic`, `-` (stdin)
     Code,
     /// an interactive interpreter, or only `--version`/`--help`
@@ -4219,14 +4364,13 @@ fn python_invocation<'a>(args: &[&'a str]) -> PythonRun<'a> {
             return PythonRun::Code;
         }
         if arg == "--" {
-            return if at + 1 < args.len() {
-                PythonRun::Script
-            } else {
-                PythonRun::Nothing
+            return match args.get(at + 1) {
+                Some(script) => PythonRun::Script(script),
+                None => PythonRun::Nothing,
             };
         }
         if !arg.starts_with('-') {
-            return PythonRun::Script;
+            return PythonRun::Script(arg);
         }
         if let Some(long) = arg.strip_prefix("--") {
             let (name, value) = match long.split_once('=') {
@@ -4263,7 +4407,8 @@ fn python_invocation<'a>(args: &[&'a str]) -> PythonRun<'a> {
                         None => PythonRun::Unknown,
                     };
                 }
-                'c' => return PythonRun::Code,
+                // `-i` reads more code from stdin once the script ends (`... | python -i x.py`)
+                'c' | 'i' => return PythonRun::Code,
                 'W' | 'X' => {
                     let mut value = rest;
                     if rest.is_empty() {
@@ -4273,6 +4418,10 @@ fn python_invocation<'a>(args: &[&'a str]) -> PythonRun<'a> {
                     if flag == 'X'
                         && !PYTHON_X_OPTIONS.contains(&value.split('=').next().unwrap_or_default())
                     {
+                        return PythonRun::Unknown;
+                    }
+                    // A WARNING CATEGORY `module.Class` IMPORTS that module at startup
+                    if flag == 'W' && value.split(':').nth(2).is_some_and(|c| c.contains('.')) {
                         return PythonRun::Unknown;
                     }
                     break;
