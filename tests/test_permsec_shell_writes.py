@@ -483,6 +483,24 @@ REVIEW21_OUTSIDE = [
 ]
 OUTSIDE += REVIEW21_OUTSIDE
 
+#: rev2 run 22 (N1, each confirmed writing ..ictim in PowerShell 5.1): a quoted word given to a
+#: cmdlet or its alias is an ARGUMENT, not a parameter (`"-Path:README.md"` is Set-Content's value).
+REVIEW22_OUTSIDE = [
+    ("powershell", 'sc ..\\victim "-Path:README.md"'),
+    ("powershell", "sc ..\\victim '-Path:README.md'"),
+    ("powershell", 'ac ..\\victim "-Path:README.md"'),
+    ("powershell", 'sc ..\\victim "-LiteralPath:README.md"'),
+    ("powershell", 'sc ..\\victim "-Pa:README.md"'),
+    ("powershell", 'sc ..\\victim -"Path:README.md"'),
+    ("powershell", 'sc ..\\victim "-Path" -Encoding ascii'),
+    ("powershell", 'sc ..\\victim "-Path:README.md" -Encoding ascii'),
+    ("powershell", 'ac ..\\victim "-LiteralPath:README.md"'),
+    ("powershell", 'Set-Content ..\\victim "-Path:README.md"'),
+    ("powershell", 'Add-Content ..\\victim "-Path:README.md"'),
+    ("powershell", '& sc ..\\victim "-Path:README.md"'),
+]
+OUTSIDE += REVIEW22_OUTSIDE
+
 OPTIONAL_OUTSIDE = [
     ("bash", "curl -o ../page.html https://example.com"),
     ("bash", "curl --output=../page.html https://example.com"),
