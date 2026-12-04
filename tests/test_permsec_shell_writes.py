@@ -865,6 +865,26 @@ REVIEW20_OUTSIDE = [
 ]
 OUTSIDE += REVIEW20_OUTSIDE
 
+# accept6 D3: a commit message from a here-doc is read only in Claude's exact form, as the
+# message of `git commit -m`; every other here-doc, and what follows one, is read as before
+D3_OUTSIDE = [
+    ('bash', 'rm "$(cat <<\'EOF\'\n../victim\nEOF\n)"'),
+    ('bash', 'git commit -m "$(cat <<EOF\n$(rm ../victim)\nEOF\n)"'),
+    ('bash', 'git commit -m # x -m "$(cat <<\'EOF\'\nmsg\nrm ../victim\nEOF\n)"'),
+    ('bash', 'git commit -m "$(cat <<\'EOF\'\nmsg\nEOF)"\nrm ../victim\nEOF\n)"'),
+    ('bash', 'git commit -m "$(cat <<\'EOF\'\nmsg\n  EOF\nrm ../victim\nEOF\n)"'),
+    ('bash', 'git commit -m "$(cat <<\'EOF\'\r\nmsg\r\nEOF\r\n)"; rm ../victim'),
+    ('bash', 'git commit -m "$(cat <<\'EOF\'\nmsg\nEOF\n)" ; rm ../victim'),
+    ('bash', 'git commit -m "$(cat <<\'EOF\'\nmsg\nEOF\n)" > ../out.txt'),
+    ('bash', 'git commit -m\\ "$(cat <<\'EOF\'\n../victim\nEOF\n)"'),
+    ('bash', 'GIT_DIR=../x git commit -m "$(cat <<\'EOF\'\nmsg\nEOF\n)"'),
+    ('bash', 'git commit -F -m "$(cat <<\'EOF\'\nmsg\nEOF\n)"'),
+    ('bash', 'git commit -m "$(cat <<\'EOF\'\nmsg\nEOF\n)"x ; rm ../victim'),
+    ('bash', 'echo \'git commit -m "$(cat <<\'EOF\'\nmsg\nEOF\n)"\' ; rm ../victim'),
+    ('', 'git commit -m "$(cat <<\'EOF\'\nmsg\nEOF\n)"'),
+]
+OUTSIDE += D3_OUTSIDE
+
 
 OPTIONAL_OUTSIDE = [
     ("bash", "curl -o ../page.html https://example.com"),
@@ -1097,6 +1117,11 @@ INSIDE = [
     ("bash", "make install"),
     ("bash", "cargo clippy --fix"),
     ("bash", "pytest"),
+    # accept6 D3: Claude's usual commit command (a quoted here-doc as the `-m` message)
+    ('bash', 'git add README.md && git commit -m "$(cat <<\'EOF\'\nFix the thing\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nEOF\n)"'),
+    ('bash', 'cd src && git commit -m "$(cat <<\'EOF\'\nmsg\nEOF\n)"'),
+    ('bash', 'git commit -a -m "$(cat <<\'EOF\'\nUse `code`, $(not run), \'quotes\', "dq", #hash and ../x\nEOF\n)" && git log -1'),
+    ('bash', 'git commit --amend --no-edit -m "$(cat <<\'EOF\'\nmsg (with parens)\nEOF\n)"'),
 ]
 
 
