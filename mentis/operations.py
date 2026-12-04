@@ -25,6 +25,7 @@ written to be wrong only that way.
 
 from __future__ import annotations
 
+import contextvars
 import os
 import re
 from dataclasses import asdict, dataclass, field
@@ -217,25 +218,115 @@ def _msys(path: str) -> str:
     return path
 
 
+#: Whether the command being read is read as PowerShell (`_describe_command_as` sets it):
+#: how a path word is unquoted and unescaped.
+_READING_POWERSHELL: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "_READING_POWERSHELL", default=False)
+#: The directories a Bash reading resolved an unquoted Windows path in (`resolve`): real
+#: Bash writes such a path as one file in its own directory, so that directory is checked.
+_BASH_WINDOWS_PLACES: contextvars.ContextVar[list | None] = contextvars.ContextVar(
+    "_BASH_WINDOWS_PLACES", default=None)
+_WINDOWS_WORD = re.compile(r"^[A-Za-z]:\\[^/'\"$\s]*$")
+
+
+def shell_word(token: str, powershell: bool = False) -> str | None:
+    r"""A WORD AS ITS SHELL PASSES IT: quotes removed; in Bash a backslash outside quotes
+    escapes the next character (`.\./x` is `../x`) and inside double quotes only before `$`,
+    a backtick, `"` and `\`; in PowerShell a backslash is a plain character and a doubled
+    quote is one quote. None for an unbalanced quote."""
+    out, i, n = [], 0, len(token)
+    while i < n:
+        c = token[i]
+        if c in "'\"":
+            j, buf = i + 1, []
+            while True:
+                if j >= n:
+                    return None
+                d = token[j]
+                if d == c:
+                    if powershell and token.startswith(c, j + 1):
+                        buf.append(c)
+                        j += 2
+                        continue
+                    break
+                if c == '"' and d == "\\" and not powershell and j + 1 < n:
+                    if token[j + 1] in '$`"\\':
+                        buf.append(token[j + 1])
+                        j += 2
+                        continue
+                    if token[j + 1] == "\n":
+                        j += 2
+                        continue
+                buf.append(d)
+                j += 1
+            out.append("".join(buf))
+            i = j + 1
+            continue
+        if c == "\\" and not powershell and i + 1 < n:
+            if token[i + 1] != "\n":
+                out.append(token[i + 1])
+            i += 2
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
 def resolve(token: str, cwd: str | None) -> str | None:
     """A path token as an absolute path, or None when it cannot be known
-    (a variable, a glob root that is not a directory, no cwd)."""
-    t = token.strip().strip("'\"")
-    if not t or "$" in t or "`" in t or "%" in t and re.search(r"%\w+%", t):
+    (a variable, a glob root that is not a directory, no cwd, `~user`, a
+    drive-relative `C:x`, a PowerShell provider such as `Env:` or `HKCU:`, a
+    splat or an array). The word is read as the shell being read reads it
+    (`_READING_POWERSHELL`): quotes and Bash's escapes are applied first."""
+    powershell = _READING_POWERSHELL.get()
+    raw = token.strip()
+    if not raw or "$" in raw or "`" in raw or "%" in raw and re.search(r"%\w+%", raw):
         return None
-    if t.lower() in _NEUTRAL_REDIRECT:
+    if not powershell and _WINDOWS_WORD.match(raw):
+        # AN UNQUOTED WINDOWS PATH is read in Bash too as the path its author means. Real
+        # Bash drops the backslashes and writes one file of the joined name in its own
+        # directory (Git Bash, verified 12-03): that directory is checked as well.
+        t = raw
+        places = _BASH_WINDOWS_PLACES.get()
+        if places is not None:
+            places.append(cwd)
+    else:
+        t = shell_word(raw, powershell)
+    if not t or t.lower() in _NEUTRAL_REDIRECT:
         return None
+    if powershell and (t.startswith("@") or "," in t):
+        return None
+    if ":" in t:
+        head = t.split(":", 1)[0]
+        if len(head) >= 2 and not re.search(r"[\\/]", head):
+            return None
+    if powershell and os.name != "nt":
+        t = t.replace("\\", "/")       # PowerShell's separator on every system
     if t.startswith("~"):
+        if not (t == "~" or t[1] in "/\\"):
+            return None
         t = os.path.expanduser(t)
     t = _msys(t)
-    # A glob names files under its fixed part; that part is what is touched.
+    if re.match(r"^[a-zA-Z]:(?![\\/])", t):
+        return None
+    # A glob names files under its fixed part; that part is what is touched --
+    # unless the pattern climbs out again (`a*/../../x`).
     if any(c in t for c in "*?["):
-        t = re.split(r"[*?\[]", t, 1)[0] or "."
+        fixed = re.split(r"[*?\[]", t, 1)[0]
+        if ".." in re.split(r"[\\/]", t[len(fixed):]):
+            return None
+        t = fixed or "."
     if not os.path.isabs(t):
         if not cwd:
             return None
         t = os.path.join(cwd, t)
-    return os.path.normpath(t)
+    normal = os.path.normpath(t)
+    # `link/..` is the link target's parent, as the kernel reads it, not the link's directory
+    if os.name != "nt" and ".." in re.split(r"[\\/]", t):
+        real = os.path.realpath(t)
+        if real != os.path.realpath(normal):
+            return real
+    return normal
 
 
 def _looks_like_path(token: str) -> bool:
@@ -581,6 +672,8 @@ class _Part:
     why: str | None = None                               # why `other`
     #: it reads where the shell is, and where that is is not reported
     reads_unplaced: bool = False
+    #: where else it may run, when it may run in more than one directory
+    more_runs_in: list = field(default_factory=list)
 
 
 def _test_location(args: list[str], cwd: str | None) -> str | None:
@@ -794,6 +887,514 @@ def _ps_invokes(command: str) -> bool:
     return "::" in command and bool(re.search(r"::\s*[A-Za-z_]\w*\s*\(", command))
 
 
+def _short_flag(arg: str, flags: str) -> bool:
+    """A single-dash option cluster that holds one of `flags` (`-sSO` holds `O`)."""
+    return len(arg) > 1 and arg.startswith("-") and not arg.startswith("--") \
+        and any(f in arg[1:] for f in flags)
+
+
+def _option_values(args: list[str], short: str, long: tuple[str, ...]) -> tuple[list[str], int]:
+    """The values a program's options are given -- `-o v`, `-ov`, `--output v`,
+    `--output=v` -- and how many are missing at the end of the line."""
+    values, missing, i = [], 0, 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            break
+        if a.startswith("--"):
+            name, eq, value = a[2:].partition("=")
+            if name in long:
+                if eq:
+                    values.append(value)
+                elif i + 1 < len(args):
+                    values.append(args[i + 1])
+                    i += 1
+                else:
+                    missing += 1
+        elif len(a) > 1 and a.startswith("-"):
+            cluster = a[1:]
+            for k, flag in enumerate(cluster):
+                if flag in short:
+                    rest = cluster[k + 1:]
+                    if rest:
+                        values.append(rest)
+                    elif i + 1 < len(args):
+                        values.append(args[i + 1])
+                        i += 1
+                    else:
+                        missing += 1
+                    break
+        i += 1
+    return values, missing
+
+
+_PS_PATH_PARAMETERS = ("path", "literalpath", "filepath", "destination", "newname",
+                       "target", "destinationpath", "pspath", "lp")
+#: parameters that take a value that is not a path written
+_PS_VALUE_PARAMETERS = (
+    "value", "encoding", "itemtype", "type", "include", "exclude", "filter", "credential",
+    "stream", "width", "inputobject", "compressionlevel", "delimiter", "erroraction",
+    "warningaction", "errorvariable", "warningvariable", "informationaction",
+    "informationvariable", "outvariable", "outbuffer", "pipelinevariable", "ea", "wa", "ev",
+    "wv", "infa", "iv", "ov", "ob", "pv")
+
+
+def _ps_parameters(args: list[str], paths: tuple[str, ...]):
+    """PowerShell's named parameters, as PowerShell binds them: any unambiguous prefix,
+    `-Name value` or `-Name:value`. Returns (path values, positionals, -Name, missing)."""
+    values, positional, name, missing, i = [], [], None, 0, 0
+    while i < len(args):
+        a = args[i]
+        if len(a) > 1 and a.startswith("-") and a[1].isalpha():
+            param, colon, attached = a[1:].partition(":")
+            param = param.lower()
+            named = param == "name"
+            is_path = any(p.startswith(param) for p in paths)
+            is_value = any(p.startswith(param) for p in _PS_VALUE_PARAMETERS)
+            if named or is_path or is_value:
+                if colon:
+                    given = attached
+                else:
+                    i += 1
+                    given = args[i] if i < len(args) else None
+                if named:
+                    name = given
+                elif is_path:
+                    if given is None:
+                        missing += 1
+                    else:
+                        values.append(given)
+        else:
+            positional.append(a)
+        i += 1
+    return values, positional, name, missing
+
+
+def _writer_targets(prog: str, rest: list[str]) -> tuple[list[str], int]:
+    """What a writer program writes: every operand of a POSIX writer (with the value of
+    `--opt=value` and `cp -t<dir>`), or a PowerShell cmdlet's path parameters and
+    positionals. Returns (targets, targets that cannot be read)."""
+    targets: list[str] = []
+    unknown = 0
+    if prog in {"mkdir", "touch", "cp", "mv", "rm", "rmdir", "ln", "chmod", "unlink",
+                "truncate", "patch"}:
+        literal = False
+        for a in rest:
+            if literal or not a.startswith("-") or a == "-":
+                targets.append(a)
+            elif a == "--":
+                literal = True
+            elif "=" in a:
+                targets.append(a.split("=", 1)[1])
+            elif prog in ("cp", "mv", "ln") and not a.startswith("--") \
+                    and "t" in a and a.index("t") + 1 < len(a):
+                targets.append(a[a.index("t") + 1:])
+            elif "/" in a or "\\" in a:
+                unknown += 1
+        return targets, unknown
+    values, positional, name, missing = _ps_parameters(rest, _PS_PATH_PARAMETERS)
+    targets = list(values)
+    if prog in {"set-content", "sc", "add-content", "ac", "out-file"}:
+        if not targets and positional:
+            targets.append(positional[0])     # the second positional is a value
+    else:
+        targets += positional
+    if prog in {"new-item", "ni"} and name is not None:
+        targets = [os.path.join(t.strip("'\""), name.strip("'\"")) for t in targets]
+    return targets, missing
+
+
+def _network_writes(prog: str, rest: list[str]) -> tuple[list[str], int, bool]:
+    """A network program's own output files: (targets, missing, writes where it runs)."""
+    positional = [a for a in rest if not a.startswith("-")]
+    if prog == "curl":
+        values, missing = _option_values(rest, "oDc", (
+            "output", "output-dir", "dump-header", "cookie-jar", "trace", "trace-ascii",
+            "stderr", "etag-save", "hsts", "alt-svc", "libcurl"))
+        here = any(a in ("--remote-name", "--remote-name-all", "--remote-header-name")
+                   or _short_flag(a, "OJ") for a in rest)
+        return values, missing, here
+    if prog == "wget":
+        values, missing = _option_values(rest, "OPoa", (
+            "output-document", "directory-prefix", "output-file", "append-output"))
+        named = any(a.startswith("--output-document") or _short_flag(a, "O") for a in rest)
+        return values, missing, not named and "--spider" not in rest
+    if prog in ("invoke-webrequest", "iwr", "invoke-restmethod", "irm"):
+        values, _, _, missing = _ps_parameters(rest, ("outfile",))
+        return values, missing, False
+    if prog == "start-bitstransfer":
+        values, positional, _, missing = _ps_parameters(rest, ("destination",))
+        return values + positional[1:], missing, False
+    if prog in ("scp", "sftp", "rsync"):
+        def remote(a: str) -> bool:
+            head, colon, _ = a.partition(":")
+            return bool(colon) and not (len(head) == 1 and head.isalpha()) \
+                and not re.search(r"[\\/]", head)
+        return [a for a in positional if not remote(a)], 0, False
+    if prog == "gh":
+        out = []
+        for a in rest:
+            value = a.split("=", 1)[1] if a.startswith("-") and "=" in a else (
+                None if a.startswith("-") else a)
+            if value is not None and _looks_like_path(value):
+                out.append(value)
+        values, missing = _option_values(rest, "D", ("dir",))
+        return out + values, missing, False
+    return [], 0, False
+
+
+def _reader_writes(prog: str, rest: list[str]) -> tuple[list[str], int]:
+    """What a reader writes: `sort -o f`, `tree -o f`, `uniq in out`, `xxd in out`,
+    `yq -i expr f`."""
+    if prog == "sort":
+        return _option_values(rest, "o", ("output",))
+    if prog == "tree":
+        return _option_values(rest, "o", ())
+    if prog in ("uniq", "xxd"):
+        valued = ("-f", "-s", "-w") if prog == "uniq" else (
+            "-c", "-g", "-l", "-o", "-s", "-n", "-cols", "-groupsize", "-len", "-seek",
+            "-name")
+        operands, i = [], 0
+        while i < len(rest):
+            if rest[i] in valued:
+                i += 2
+                continue
+            if not rest[i].startswith("-"):
+                operands.append(rest[i])
+            i += 1
+        return operands[1:], 0
+    if prog == "yq" and any(a in ("--inplace", "-i") or a.startswith("--inplace=")
+                            or _short_flag(a, "i") for a in rest):
+        files = [a for a in rest if not a.startswith("-")]
+        return files[1:], (0 if len(files) > 1 else 1)
+    return [], 0
+
+
+def _awk_program_safe(rest: list[str]) -> bool:
+    """An awk command line whose programs only compute and print (`_awk_text_safe`); a
+    program file (`-f`), an include or a loaded extension is not read."""
+    programs, explicit, i = [], False, 0
+    while i < len(rest):
+        a = rest[i]
+        if a == "--":
+            if not explicit and not programs and i + 1 < len(rest):
+                programs.append(rest[i + 1])
+            break
+        if a.startswith("--"):
+            name, eq, value = a[2:].partition("=")
+            if name == "source":
+                explicit = True
+                if eq:
+                    programs.append(value)
+                elif i + 1 < len(rest):
+                    i += 1
+                    programs.append(rest[i])
+                else:
+                    return False
+            elif name in ("assign", "field-separator"):
+                if not eq:
+                    i += 1
+            else:
+                return False
+        elif len(a) > 1 and a.startswith("-"):
+            if a[1] in "Fv":
+                if len(a) == 2:
+                    i += 1
+            elif a[1] == "e":
+                explicit = True
+                if len(a) == 2:
+                    i += 1
+                    if i >= len(rest):
+                        return False
+                    programs.append(rest[i])
+                else:
+                    programs.append(a[2:])
+            else:
+                return False
+        elif not explicit and not programs:
+            programs.append(a)
+        i += 1
+    return all(_awk_text_safe(x) for x in programs)
+
+
+def _awk_text_safe(program: str) -> bool:
+    """An awk program that neither runs a command (`system`, `|`), reads one (`getline`)
+    nor redirects output: a `>` only as a comparison with a number, or `>=`."""
+    text = program.replace("||", "")
+    if "system" in text or "getline" in text or "|" in text:
+        return False
+    return not re.search(r">(?!\s*[0-9=])", text)
+
+
+def _sed_reading(rest: list[str]):
+    """A sed command line as (scripts, files, in place); None for a script read from a
+    file (`-f`)."""
+    scripts, positional, explicit, in_place, i = [], [], False, False, 0
+    while i < len(rest):
+        a = rest[i]
+        if a == "--":
+            positional += rest[i + 1:]
+            break
+        if a.startswith("--"):
+            name, eq, value = a[2:].partition("=")
+            if name == "expression":
+                explicit = True
+                if eq:
+                    scripts.append(value)
+                else:
+                    i += 1
+                    if i >= len(rest):
+                        return None
+                    scripts.append(rest[i])
+            elif name == "file":
+                return None
+            elif name == "in-place":
+                in_place = True
+            elif name == "line-length" and not eq:
+                i += 1
+        elif len(a) > 1 and a.startswith("-"):
+            cluster = a[1:]
+            for k, flag in enumerate(cluster):
+                tail = cluster[k + 1:]
+                if flag == "e":
+                    explicit = True
+                    if tail:
+                        scripts.append(tail)
+                    else:
+                        i += 1
+                        if i >= len(rest):
+                            return None
+                        scripts.append(rest[i])
+                    break
+                if flag == "f":
+                    return None
+                if flag == "i":
+                    in_place = True
+                    break
+                if flag == "l":
+                    if not tail:
+                        i += 1
+                    break
+        else:
+            positional.append(a)
+        i += 1
+    if not explicit and positional:
+        scripts.append(positional.pop(0))
+    return scripts, positional, in_place
+
+
+def _sed_delimited(text: str, i: int, parts: int) -> int | None:
+    """The index after `parts` fields that follow the delimiter at `i`."""
+    if i >= len(text) or text[i] == "\\" or text[i].isspace():
+        return None
+    delimiter = text[i]
+    i += 1
+    for _ in range(parts):
+        while True:
+            if i >= len(text):
+                return None
+            c = text[i]
+            i += 1
+            if c == "\\":
+                i += 1
+            elif c == delimiter:
+                break
+    return i
+
+
+def _sed_address(text: str, i: int) -> int | None:
+    """The index after an address at `i`, or None when there is none there."""
+    if i < len(text) and text[i].isdigit():
+        while i < len(text) and text[i].isdigit():
+            i += 1
+        if i < len(text) and text[i] == "~":
+            i += 1
+            while i < len(text) and text[i].isdigit():
+                i += 1
+        return i
+    if i < len(text) and text[i] == "$":
+        return i + 1
+    if i < len(text) and text[i] == "/":
+        j = _sed_delimited(text, i, 1)
+        if j is None:
+            return None
+        while j < len(text) and text[j] in "IM":
+            j += 1
+        return j
+    if i < len(text) and text[i] == "\\":
+        return _sed_delimited(text, i + 1, 1)
+    return None
+
+
+def _sed_script_safe(script: str) -> bool:
+    """A sed script of commands that only print, delete, substitute or transliterate,
+    with plain addresses: no `w`/`W` (writes a file), `e` (runs a command), `r`/`R` (reads
+    a file), `s` flags `w` or `e`, labels, blocks or text commands."""
+    i, n = 0, len(script)
+
+    def blank(k: int) -> int:
+        while k < n and script[k].isspace() and script[k] != "\n":
+            k += 1
+        return k
+
+    while True:
+        while i < n and (script[i].isspace() or script[i] == ";"):
+            i += 1
+        if i >= n:
+            return True
+        j = _sed_address(script, i)
+        if j is not None:
+            i = blank(j)
+            if i < n and script[i] == ",":
+                j = _sed_address(script, blank(i + 1))
+                if j is None:
+                    return False
+                i = j
+        i = blank(i)
+        if i < n and script[i] == "!":
+            i = blank(i + 1)
+        if i >= n:
+            return False
+        command = script[i]
+        i += 1
+        if command in "pdDnNPgGhHx=z":
+            pass
+        elif command in "qQl":
+            i = blank(i)
+            while i < n and script[i].isdigit():
+                i += 1
+        elif command == "s":
+            j = _sed_delimited(script, i, 2)
+            if j is None:
+                return False
+            i = j
+            while i < n and script[i] in "gpiImM0123456789":
+                i += 1
+        elif command == "y":
+            j = _sed_delimited(script, i, 2)
+            if j is None:
+                return False
+            i = j
+        else:
+            return False
+        i = blank(i)
+        if i < n and script[i] not in ";\n":
+            return False
+
+
+#: Words of a condition, loop or definition: a command holding one is not straight-line,
+#: so a directory change in it may not have been made.
+_CONTROL = {"if", "then", "else", "elif", "elseif", "fi", "case", "esac", "switch", "while",
+            "until", "for", "foreach", "foreach-object", "%", "do", "done", "select",
+            "function", "try", "catch", "finally", "trap"}
+#: Words that begin a loop: a relative directory change inside one is not followed.
+_LOOPS = {"for", "while", "until", "select", "foreach", "foreach-object", "%", "do"}
+_CHANGES_DIRECTORY = {"cd", "pushd", "set-location", "sl", "push-location", "chdir",
+                      "popd", "pop-location"}
+
+
+def _linked_statements(toks: list[str]) -> list[tuple[list[str], str | None, str | None, bool, int]]:
+    """`statements`, each with what joins it before and after (a separator, None at an
+    end), whether `!` negates it, and how many groups (`(`, `{`) it is inside."""
+    out, cur, before, negated, groups = [], [], None, False, 0
+    for t in toks:
+        if t in _SEPARATORS:
+            if cur:
+                out.append((cur, before, t, negated, groups))
+            if t in ("(", "{"):
+                groups += 1
+            elif t in (")", "}"):
+                groups = max(0, groups - 1)
+            cur, negated, before = [], False, t
+            continue
+        if not cur and t.lower() in _KEYWORDS:
+            negated = negated or t == "!"
+            continue
+        cur.append(t)
+    if cur:
+        out.append((cur, before, None, negated, groups))
+    return [s for s in out
+            if not (len(s[0]) >= 2 and s[0][1] == "in" and re.match(r"^\$?\w+$", s[0][0]))]
+
+
+def _directory_change(words: list[str], here: list[str | None],
+                      looping: bool) -> list[str | None] | None:
+    """THE DIRECTORIES A STATEMENT LEAVES ITS SHELL IN, when it changes directory: one per
+    directory it may have started in, None where that cannot be known (a variable, `cd`
+    alone, `cd -`, `popd`, an assignment such as `CDPATH=` in front, a relative change
+    inside a loop). None when it does not change directory."""
+    assigned = bool(words) and bool(re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]))
+    args = list(words)
+    while args and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", args[0]):
+        args.pop(0)
+    if not args:
+        return None
+    prog = os.path.basename(args[0].strip("'\"").replace("\\", "/")).lower()
+    if prog.endswith(".exe"):
+        prog = prog[:-4]
+    if prog not in _CHANGES_DIRECTORY:
+        return None
+    if assigned or prog in ("popd", "pop-location"):
+        return [None]
+    powershell = _READING_POWERSHELL.get()
+    target, i = None, 1
+    while i < len(args):
+        a = args[i]
+        if a in (">", ">>", "2>", "<"):
+            i += 2
+            continue
+        if a == "2>&1":
+            i += 1
+            continue
+        if a == "-":
+            return [None]
+        if len(a) > 1 and a.startswith("-"):
+            if powershell:
+                name, colon, attached = a[1:].partition(":")
+                if name and any(p.startswith(name.lower())
+                                for p in ("path", "literalpath", "lp", "pspath")):
+                    target = attached if colon else (args[i + 1] if i + 1 < len(args) else None)
+                    break
+            i += 1
+            continue
+        target = a
+        break
+    if target is None:
+        return [None]
+    word = shell_word(target.strip(), powershell) or ""
+    if looping and not (word.startswith("~") or os.path.isabs(_msys(word))):
+        return [None]
+    out: list[str | None] = []
+    for place in here:
+        r = resolve(target, place)
+        if r not in out:
+            out.append(r)
+    return out
+
+
+def _merge_parts(intended: _Part, others: list[_Part]) -> _Part:
+    """One statement read where the command means to be (`intended`, which decides what
+    it is, reads and where it runs) and in every other directory it may be in: those add
+    their writes and the places they run in. A read elsewhere adds nothing: reads are
+    not bounded by the workspaces."""
+    rank = ["other", "delete", "network", "install", "git-remote", "edit", "git",
+            "run", "build", "test", RESEARCH, "read"]
+    others = [p for p in others if p.category != "read"]
+    if not others:
+        return intended
+    weight = lambda p: rank.index(p.category) if p.category in rank else 0
+    heaviest = min([intended, *others], key=weight)
+    merged = _Part(heaviest.category, intended.program, list(intended.writes),
+                   intended.unknown_writes, list(intended.reads), intended.runs_in,
+                   intended.why or heaviest.why, intended.reads_unplaced)
+    for p in others:
+        merged.writes += [w for w in p.writes if w not in merged.writes]
+        merged.unknown_writes += p.unknown_writes
+        if p.category in ("test", "build", "run", "git", "other") or p.program == "git":
+            merged.more_runs_in.append(p.runs_in)
+    return merged
+
+
 def _simple(words: list[str], cwd: str | None,
             powershell: bool = False) -> tuple[_Part, str | None]:
     """One simple command: what it is, and the cwd after it (for `cd`).
@@ -828,6 +1429,15 @@ def _simple_unredirected(words: list[str], cwd: str | None,
         if w == "2>&1":
             i += 1
             continue
+        if w == "<" and i + 1 < len(words) and words[i + 1] == ">":
+            # `<> f` opens f for reading and writing, creating it
+            r = resolve(words[i + 2], cwd) if i + 2 < len(words) else None
+            if r is None:
+                unknown += 1
+            else:
+                writes.append(r)
+            i += 3
+            continue
         if w == "<":
             r = resolve(words[i + 1], cwd) if i + 1 < len(words) else None
             if r:
@@ -861,6 +1471,34 @@ def _simple_unredirected(words: list[str], cwd: str | None,
         kw.setdefault("reads", list(reads))
         return _Part(cat, prog, list(writes), unknown, **kw)
 
+    def carried(inner: tuple[_Part, str | None]) -> tuple[_Part, str | None]:
+        # A COMMAND READ AS THE ONE IT RUNS (`env`, `uv run`, `$x = ...`) KEEPS ITS OWN
+        # REDIRECTS: `env cat a > ../b` still writes ../b.
+        p, after = inner
+        p.writes = list(writes) + [w for w in p.writes if w not in writes]
+        p.unknown_writes += unknown
+        p.reads = list(reads) + p.reads
+        if p.category == "read" and (p.writes or p.unknown_writes):
+            p.category = "edit"
+        return p, after
+
+    # A RECOGNISED READER'S OWN ARGUMENTS MAY RUN CODE OR WRITE (an awk program that runs,
+    # pipes or redirects; a sed program beyond print, delete and substitute; curl's config
+    # file; wget's `-e` commands): not read.
+    plain = [shell_word(a, _READING_POWERSHELL.get()) or "" for a in rest]
+    if prog == "awk" and not _awk_program_safe(plain):
+        return part("other", why="an awk program that runs or writes"), cwd
+    if prog == "sed":
+        sed = _sed_reading(plain)
+        if sed is None or not all(_sed_script_safe(x) for x in sed[0]):
+            return part("other", why="a sed program that runs, reads or writes files"), cwd
+    if prog == "curl" and any(a == "--config" or a.startswith("--config=")
+                              or _short_flag(a, "K") for a in rest):
+        return part("other", why="curl reads its options from a file"), cwd
+    if prog == "wget" and any(a == "--execute" or a.startswith("--execute=")
+                              or _short_flag(a, "e") for a in rest):
+        return part("other", why="wget runs startup commands"), cwd
+
     # A POWERSHELL EXPRESSION, not a command, and only in PowerShell: in
     # Bash a `$x` in program position RUNS what the variable holds. `$?`,
     # `$LASTEXITCODE -eq 0` (what `if (...)` leaves), `$c[10..40] -join "`n"`
@@ -870,7 +1508,7 @@ def _simple_unredirected(words: list[str], cwd: str | None,
     # only; a method call other than the few that only compute
     # (`_PS_PURE_METHODS`), `&`, `.` and `Invoke-*` stay what they were.
     if powershell and rest[:1] == ["="] and _ps_value(args[0]) and len(rest) > 1:
-        return _simple(rest[1:], cwd, powershell)
+        return carried(_simple(rest[1:], cwd, powershell))
     if powershell and _ps_value(args[0]) and all(_ps_value(a) for a in rest):
         return _Part("read", "", list(writes), unknown, list(reads)), cwd
     if "$" in prog_raw or prog_raw.startswith("("):
@@ -959,7 +1597,7 @@ def _simple_unredirected(words: list[str], cwd: str | None,
     if prog in {"pip", "pip3", "uv", "poetry", "pipx", "conda", "choco",
                 "winget", "scoop", "apt", "apt-get", "brew", "cargo-install"}:
         if prog in {"uv", "poetry"} and rest[:1] == ["run"]:
-            return _simple(rest[1:], cwd, powershell)
+            return carried(_simple(rest[1:], cwd, powershell))
         if rest[:1] in (["list"], ["show"], ["freeze"], ["--version"]):
             return part("read"), cwd
         return part("install"), cwd
@@ -979,50 +1617,34 @@ def _simple_unredirected(words: list[str], cwd: str | None,
     if prog in BUILDERS:
         return part("build", runs_in=cwd), cwd
     if prog in NETWORK:
-        return part("network"), cwd
+        # ITS OWN OUTPUT FILES (`curl -o`, `wget -P`, `scp host:f ../x`) are writes
+        p = part("network")
+        named, unnamed, here = _network_writes(prog, rest)
+        if here:
+            named = named + ([cwd] if cwd else [])
+            unnamed += 0 if cwd else 1
+        for t in named:
+            r = resolve(t, cwd)
+            if r is None:
+                p.unknown_writes += 1
+            elif r not in p.writes:
+                p.writes.append(r)
+        p.unknown_writes += unnamed
+        return p, cwd
 
     if prog in WRITERS:
-        targets = [a for a in rest if not a.startswith("-") or _looks_like_path(a)]
-        # PowerShell named parameters: the value after -Path/-Destination/...
-        if prog not in {"mkdir", "touch", "cp", "mv", "rm", "rmdir", "ln", "chmod",
-                        "unlink", "truncate", "patch"}:
-            targets = []
-            j = 0
-            while j < len(rest):
-                a = rest[j]
-                if a.startswith("-"):
-                    name = a.lower().lstrip("-")
-                    if name in ("path", "literalpath", "filepath", "destination",
-                                "newname", "target", "destinationpath", "lp", "pspath"):
-                        if j + 1 < len(rest):
-                            targets.append(rest[j + 1])
-                        j += 2
-                        continue
-                    j += 2 if name in ("value", "encoding", "itemtype", "type",
-                                       "name", "include", "exclude", "filter") else 1
-                    continue
-                if not targets:
-                    targets.append(a)         # the first positional is the path
-                j += 1
-            if prog in {"new-item", "ni"}:
-                name_i = next((k for k, a in enumerate(rest)
-                               if a.lower() == "-name"), None)
-                if name_i is not None and name_i + 1 < len(rest) and targets:
-                    targets = [os.path.join(targets[0].strip("'\""),
-                                            rest[name_i + 1].strip("'\""))]
-        if prog in {"rename-item", "rni"} and len(targets) > 1:
-            targets = targets[:1]
+        targets, unk = _writer_targets(prog, rest)
         recursive = any(a.lower() in ("-r", "-rf", "-fr", "-recurse", "/s", "-force",
                                       "--recursive") or re.match(r"^-[a-z]*r", a.lower())
                         for a in rest if a.startswith("-") or a.startswith("/s"))
-        res, unk = list(writes), unknown
+        res, unk = list(writes), unknown + unk
         for t in targets:
             r = resolve(t, cwd)
             if r is None:
                 unk += 1
             else:
                 res.append(r)
-        if not targets:
+        if not targets and not unk:
             unk += 1
         deleting = prog in {"rm", "del", "erase", "rmdir", "rd", "remove-item", "ri"}
         cat = "delete" if deleting and recursive else "edit"
@@ -1041,9 +1663,9 @@ def _simple_unredirected(words: list[str], cwd: str | None,
         if prog in ("get-ciminstance", "gcim", "get-wmiobject", "gwmi") \
                 and any("product" in a.replace("`", "") or "$" in a for a in lower):
             return part("other", why="listing installed products reconfigures them"), cwd
-        if prog == "sed" and any(a == "-i" or a.startswith("-i") or a == "--in-place"
-                                 for a in lower):
-            files = [a for a in rest if not a.startswith("-")][1:]
+        sed = _sed_reading(rest) if prog == "sed" else None
+        if sed is not None and sed[2]:
+            files = sed[1]
             res, unk = list(writes), unknown
             for f in files:
                 r = resolve(f, cwd)
@@ -1053,17 +1675,36 @@ def _simple_unredirected(words: list[str], cwd: str | None,
                     res.append(r)
             return _Part("edit", prog, res, unk or (0 if files else 1), list(reads)), cwd
         if prog in ("find",) and any(a in ("-delete", "-exec", "-execdir", "-ok",
-                                           "-okdir", "-fprint", "-fls")
+                                           "-okdir", "-fprint", "-fprint0",
+                                           "-fprintf", "-fls")
                                      for a in lower):
             return part("other", why="`find` with an action"), cwd
-        if prog == "awk" and any("system(" in a or re.search(r">\s*\"", a)
-                                 or "getline" in a for a in rest):
-            return part("other", why="an awk program that runs or writes"), cwd
         if prog in ("foreach-object", "foreach", "%", "where-object", "where", "?") \
                 and any("{" in a for a in rest):
             pass                    # the block's commands are their own statements
-        if prog in ("env", "command", "time") and rest and not rest[0].startswith("-"):
-            return _simple(rest, cwd, powershell)
+        if prog == "env":
+            # `env NAME=value program` runs that program; with an option (`-i`, `-u`,
+            # `-C dir`, `-S`) what it runs, and where, is not read
+            inner = list(rest)
+            while inner and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", inner[0]):
+                inner.pop(0)
+            if inner and inner[0].startswith("-"):
+                return part("other", why="`env` with options"), cwd
+            if inner:
+                return carried(_simple(inner, cwd, powershell))
+        if prog in ("command", "time") and rest and not rest[0].startswith("-"):
+            return carried(_simple(rest, cwd, powershell))
+        # A READER THAT WRITES: `sort -o f`, `uniq in out`, `xxd in out`, `tree -o f`, `yq -i`
+        named, unnamed = _reader_writes(prog, rest)
+        if named or unnamed:
+            res, unk = list(writes), unknown + unnamed
+            for t in named:
+                r = resolve(t, cwd)
+                if r is None:
+                    unk += 1
+                elif r not in res:
+                    res.append(r)
+            return _Part("edit", prog, res, unk, list(reads)), cwd
         if prog == "tee":
             res, unk = list(writes), unknown
             for f in (a for a in rest if not a.startswith("-")):
@@ -1098,10 +1739,12 @@ def _simple_unredirected(words: list[str], cwd: str | None,
 def _git(rest, cwd, part) -> _Part:
     # `git -C <dir>` and other global options before the subcommand
     where = cwd
+    extra: list[str] = []
+    missing = 0
     i = 0
     while i < len(rest) and rest[i].startswith("-"):
         if rest[i] == "-C" and i + 1 < len(rest):
-            where = resolve(rest[i + 1], cwd)
+            where = resolve(rest[i + 1], where)
             i += 2
             continue
         if rest[i] in ("-c",) and i + 1 < len(rest):
@@ -1113,12 +1756,63 @@ def _git(rest, cwd, part) -> _Part:
                 return part("other", why="`git -c` sets configuration for the command")
             i += 2
             continue
+        low = rest[i].lower()
+        if low.startswith("--exec-path") or low.startswith("--config-env"):
+            return part("other", why="`git` runs programs it is pointed to")
+        # ANOTHER WORK TREE OR REPOSITORY is written where it is
+        for name in ("--work-tree", "--git-dir"):
+            if rest[i] == name:
+                if i + 1 < len(rest):
+                    extra.append(rest[i + 1])
+                    i += 1
+                else:
+                    missing += 1
+            elif rest[i].startswith(name + "="):
+                extra.append(rest[i].split("=", 1)[1])
         i += 1
     sub = rest[i] if i < len(rest) else ""
     args = rest[i + 1:]
     p = part("read")
     p.program = "git"
     p.runs_in = where
+
+    def written(targets: list[str], unknown: int = 0) -> None:
+        p.unknown_writes += unknown
+        for t in targets:
+            r = resolve(t, where)
+            if r is None:
+                p.unknown_writes += 1
+            elif r not in p.writes:
+                p.writes.append(r)
+
+    # FILES A COMMAND WRITES BESIDES ITS REPOSITORY: `--output`, `format-patch -o`
+    outputs, unnamed = _option_values(args, "o" if sub == "format-patch" else "",
+                                      ("output", "output-directory"))
+    written(extra + outputs, missing + unnamed)
+    if sub in ("clone", "init"):
+        if any(a in ("-c", "--config", "--template", "-u", "--upload-pack")
+               or a.startswith(("--config=", "--template=", "--upload-pack=")) for a in args):
+            return part("other", why=f"`git {sub}` runs or configures what it is given")
+        separate, unnamed = _option_values(args, "", ("separate-git-dir",))
+        valued = {"-b", "-o", "-j", "--branch", "--origin", "--depth", "--reference",
+                  "--reference-if-able", "--jobs", "--filter", "--shallow-since",
+                  "--shallow-exclude", "--separate-git-dir", "--server-option",
+                  "--bundle-uri", "--object-format", "--initial-branch", "--shared"}
+        operands, k = [], 0
+        while k < len(args):
+            if args[k] in valued:
+                k += 2
+                continue
+            if not args[k].startswith("-"):
+                operands.append(args[k])
+            k += 1
+        target = operands[1:2] if sub == "clone" else operands[:1]
+        if target:
+            written(separate + target, unnamed)
+        elif where is None:
+            written(separate, unnamed + 1)
+        else:
+            written(separate + [where], unnamed)
     if sub in _GIT_REMOTE:
         if sub == "remote" and (not args or args[0] in ("-v", "show", "get-url")):
             p.category = "read"
@@ -1150,15 +1844,12 @@ def _git(rest, cwd, part) -> _Part:
         p.runs_in = where
         if where is None:
             p.unknown_writes += 1
-        else:
+        elif where not in p.writes:
             p.writes.append(where)
-        if sub == "worktree" and args[:1] == ["add"]:
-            dest = next((a for a in args[1:] if not a.startswith("-")), None)
-            r = resolve(dest, where) if dest else None
-            if r is None:
-                p.unknown_writes += 1
-            else:
-                p.writes.append(r)
+        if sub == "worktree" and args[:1] in (["add"], ["move"]):
+            # every operand: `worktree add -b name ../wt` creates ../wt
+            dests = [a for a in args[1:] if not a.startswith("-")]
+            written(dests, 0 if dests else 1)
         return p
     p.category = "other"
     p.why = f"`git {sub}` is not a subcommand Mentis recognises"
@@ -1437,29 +2128,81 @@ def _describe_command_as(command, *, kind, cwd, says, workspaces, categories, ro
     # POWERSHELL EXPRESSIONS ARE READ AS ONLY COMPUTING only in PowerShell,
     # and only in a command that invokes nothing they do not show.
     expressions = shell_name.lower() == "powershell" and not _ps_invokes(command)
-    parts, here = [], cwd
+    parts = []
     secret_hits: list[str] = []
     unclear_search: str | None = None
-    for words in statements(toks):
-        if shell_name.lower() == "powershell":
-            words = _ps_words(words)
-            name = os.path.basename(words[0].lstrip("&").strip("'\"").replace("\\", "/")).lower() \
-                if words else ""
-            if _ps_cmdlet(name) and name not in _PS_LOCAL_ONLY \
-                    and any(_ps_remote(a) for a in words[1:]):
-                parts.append(_Part("other", name, runs_in=here,
-                                   why="it acts on another machine, as someone else, or online"))
-                continue
-        # A RECURSIVE SEARCH OF A DIRECTORY HOLDING SECRETS reads them though
-        # it names only the directory (round 2, `secret_search`).
-        from mentis.secret_search import search as _search
-        searched = _search(words, here)
-        if searched is not None:
-            secret_hits += searched.secrets
-            if searched.unclear and unclear_search is None:
-                unclear_search = searched.unclear
-        p, here = _simple(words, here, expressions)
-        parts.append(p)
+    # WHERE EACH STATEMENT MAY RUN. A directory change is certain only for the statements
+    # its own `&&` chain guards, and only when nothing before it decides whether it runs;
+    # anywhere else it may have failed, run in a subshell or a pipeline, or not run at
+    # all, so what follows is judged in every directory it could be in.
+    looping = any(t.lower() in _LOOPS for t in toks)
+    base: list[str | None] = [cwd]
+    chain: list[str | None] | None = None
+    # WHERE THE COMMAND MEANS TO BE: every change taken as made.
+    hopeful: str | None = cwd
+    # A STRAIGHT-LINE command (no condition, loop, `||` or background job) at the top level
+    # leaves a change to an existing directory made for everything after it.
+    straight = not any(t.lower() in _CONTROL or t in ("||", "&") for t in toks)
+
+    def join(places: list[str | None], more: list[str | None]) -> None:
+        places += [m for m in more if m not in places]
+
+    windows_places: list[str | None] = []
+    reading = _READING_POWERSHELL.set(shell_name.lower() == "powershell")
+    windows = _BASH_WINDOWS_PLACES.set(windows_places)
+    try:
+        for words, before, after, negated, groups in _linked_statements(toks):
+            continues = after == "&&"
+            here_set = chain if chain is not None else base
+            remote = None
+            if shell_name.lower() == "powershell":
+                words = _ps_words(words)
+                name = os.path.basename(words[0].lstrip("&").strip("'\"").replace("\\", "/")).lower() \
+                    if words else ""
+                if _ps_cmdlet(name) and name not in _PS_LOCAL_ONLY \
+                        and any(_ps_remote(a) for a in words[1:]):
+                    remote = _Part("other", name, runs_in=hopeful,
+                                   why="it acts on another machine, as someone else, or online")
+            if remote is not None:
+                parts.append(remote)
+            else:
+                readings = []
+                for place in [hopeful] + [h for h in here_set if h != hopeful]:
+                    # A RECURSIVE SEARCH OF A DIRECTORY HOLDING SECRETS reads them though
+                    # it names only the directory (round 2, `secret_search`).
+                    if place == hopeful:
+                        from mentis.secret_search import search as _search
+                        searched = _search(words, place)
+                        if searched is not None:
+                            secret_hits += searched.secrets
+                            if searched.unclear and unclear_search is None:
+                                unclear_search = searched.unclear
+                    readings.append(_simple(words, place, expressions)[0])
+                parts.append(_merge_parts(readings[0], readings[1:]))
+            intended = _directory_change(words, [hopeful], looping)
+            targets = _directory_change(words, here_set, looping)
+            if targets is not None:
+                hopeful = intended[0] if intended else None
+                alone = before in (None, ";", "\n", "(", "{") \
+                    or (before == "&&" and chain is not None)
+                made = straight and groups == 0 and chain is None \
+                    and before in (None, ";", "\n") and after in (None, ";", "\n") \
+                    and not negated and all(t is not None and os.path.isdir(t) for t in targets)
+                if made:
+                    base = list(targets)
+                elif alone and continues and not negated:
+                    chain = targets
+                else:
+                    if chain is not None:
+                        join(base, chain)
+                        chain = None
+                    join(base, targets)
+            elif not continues and chain is not None:
+                join(base, chain)
+                chain = None
+    finally:
+        _READING_POWERSHELL.reset(reading)
+        _BASH_WINDOWS_PLACES.reset(windows)
     if not parts:
         parts = [_Part("read", "")]
     rank = ["other", "delete", "network", "install", "git-remote", "edit", "git",
@@ -1477,7 +2220,9 @@ def _describe_command_as(command, *, kind, cwd, says, workspaces, categories, ro
     reads = [r for p in parts for r in p.reads]
     runs_in = [p.runs_in for p in parts
                if p.category in ("test", "build", "run", "git", "other")
-               or p.program == "git"] + [None for p in parts if p.reads_unplaced]
+               or p.program == "git"] + [None for p in parts if p.reads_unplaced] \
+        + [r for p in parts for r in p.more_runs_in] \
+        + (windows_places if writes or unknown else [])
     resources = list(dict.fromkeys(writes or reads or [r for r in runs_in if r]))
     op = Operation(summary="", action=main, category=main, kind=kind,
                    resources=resources, command=command, cwd=cwd, agent_says=says,
