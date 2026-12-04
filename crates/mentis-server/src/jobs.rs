@@ -360,10 +360,11 @@ fn judged_for(
         " FROM operational WHERE id = ?1 AND act = 'execution-started' LIMIT 1"
     );
     let mut start = None;
-    rec.tx.query(START, &[mentis_record::Param::Text(run_id)], &mut |row| {
-        start = Some(mentis_ops::acts::Act::read(row, 0)?);
-        Ok(mentis_record::Flow::Stop)
-    })?;
+    rec.tx
+        .query(START, &[mentis_record::Param::Text(run_id)], &mut |row| {
+            start = Some(mentis_ops::acts::Act::read(row, 0)?);
+            Ok(mentis_record::Flow::Stop)
+        })?;
     let Some(start) = start else {
         return no_consent("is not recorded for this execution");
     };
@@ -423,8 +424,13 @@ fn judged_for(
         ],
         offers: vec!["once".into(), "deny".into()],
     };
-    let opened = open_owner_question_in(&mut rec.tx, &root, world.now, &run, &operation, &question)?;
-    let steps: Vec<Py> = found.asked.iter().map(|(i, _)| Py::int(*i as i64 + 1)).collect();
+    let opened =
+        open_owner_question_in(&mut rec.tx, &root, world.now, &run, &operation, &question)?;
+    let steps: Vec<Py> = found
+        .asked
+        .iter()
+        .map(|(i, _)| Py::int(*i as i64 + 1))
+        .collect();
     let detail = pyjson::dict([
         ("form", Py::str(&opened.form)),
         ("expectation", Py::str(&opened.expectation)),
@@ -436,7 +442,10 @@ fn judged_for(
         "run": {"run": run.run, "at": run.at, "actor": run.actor, "conversation": run.conversation,
                 "turn": run.turn, "execution": run.execution, "runtime": run.runtime},
     });
-    Ok(Ok(Some(Held { detail, run: run_json })))
+    Ok(Ok(Some(Held {
+        detail,
+        run: run_json,
+    })))
 }
 
 /// The owner's answer that lets a held job be queued.

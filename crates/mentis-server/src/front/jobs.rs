@@ -518,9 +518,14 @@ impl Runner {
     ) {
         use crate::mars::permissions::{OwnerQuestionState, wait_for_owner_answer};
         let Some((opened, _)) = question_of(&held) else {
-            say(&format!("job {operation}: its permission question is unreadable; not run"));
+            say(&format!(
+                "job {operation}: its permission question is unreadable; not run"
+            ));
             self.jobs.unhold(&operation);
-            self.report(operation, refused_end("its permission question could not be read"));
+            self.report(
+                operation,
+                refused_end("its permission question could not be read"),
+            );
             return;
         };
         let runner = self.clone();
@@ -822,25 +827,25 @@ pub(super) fn stop_requests(shared: &Shared, requests: &[String]) {
     }
     let (dropped, running) = shared.jobs.of_requests(requests);
     let held = shared.jobs.held_of_requests(requests);
-    if !held.is_empty() {
-        if let Some(writer) = shared.writer() {
-            let runner = Runner::of(shared, writer);
-            for (operation, opened) in held {
-                say(&format!(
-                    "job {operation}: its request was stopped while it waited for the owner; not run"
-                ));
-                runner.retire_and_report(
-                    operation,
-                    opened,
-                    "run-stopped",
-                    JobEnd {
-                        result: "unknown",
-                        summary: "The owner stopped this request while the job waited for permission, so it was not run.".into(),
-                        node: None,
-                        said: Value::Null,
-                    },
-                );
-            }
+    if !held.is_empty()
+        && let Some(writer) = shared.writer()
+    {
+        let runner = Runner::of(shared, writer);
+        for (operation, opened) in held {
+            say(&format!(
+                "job {operation}: its request was stopped while it waited for the owner; not run"
+            ));
+            runner.retire_and_report(
+                operation,
+                opened,
+                "run-stopped",
+                JobEnd {
+                    result: "unknown",
+                    summary: "The owner stopped this request while the job waited for permission, so it was not run.".into(),
+                    node: None,
+                    said: Value::Null,
+                },
+            );
         }
     }
     for (operation, node) in &running {

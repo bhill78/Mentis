@@ -37,10 +37,38 @@ A run calls `submit_job` (MCP tool) with:
 - `requires`, `node`, `cpus` (default 1), `memory_mb` (default 0): where it may run and what it
   needs; `env` (optional): variables for its steps.
 
-**Authority.** Only the current carrier of the request its run carries may submit, from its own
-post in that request's thread, on a request still open; the op is in the same permission set as
-`arm_detached` (`worker.ASKS`). Nothing widens: the job runs on the node under the node's own
-containment, and the node runs only what it places itself.
+**Authority (rev2 F1).** A job runs commands on a node, so nothing about it may widen what the
+submitting run may do. Two checks, both required:
+
+1. **The Work's explicit grant.** `submit_job` is a governed operation (`worker.GOVERNED`, with
+   longrun's `initiate_release`): it is offered only when the owner's authority on the carried
+   Work names it, and the door re-reads the authority in force before acting (never the minted
+   grant). Ordinary dispatched runs and hand-started sessions do not hold it. The owner grants it
+   on the Work; that grant is the consent to submit at all.
+2. **Each step judged as the run's own shell command.** `jobs/judged.rs` spells each step's argv
+   (with the job's `env` as `NAME=value` assignments before it) as one command and reads it with
+   the run's own permission reader (`permissions::judge_shell`: the same classifier and verdict a
+   live permission request gets), under the consent the record holds for the submitting run now,
+   inside the job's workspace (`${CARGO_TARGET_DIR}`, `${MENTIS_JOB_CACHE}`,
+   `${MENTIS_JOB_WORKSPACE}` are the job's slot, so inside). Because the server can't see the
+   node's filesystem, a step is also held to its job's places: a word naming a place by itself
+   (absolute, `~`, a drive, a `$`/`%` variable, a `..` climb) is outside, and so is any `env`
+   entry other than a few output, locale and test-harness settings (`QUIET_ENV`: `CI`,
+   `RUST_BACKTRACE`, `RUST_LOG`, `CARGO_TERM_COLOR`, `PYTHONUNBUFFERED`, ...): `env` may not do
+   what argv may not. Then:
+   - every step allowed (e.g. an inside build/test under task consent): queued as below;
+   - never-wait consent and a step not allowed: refused, nothing armed or asked;
+   - otherwise **the owner is asked once for the job** (one Needs You permission question naming
+     every asked step, opened in the same transaction as the job; offers "Allow once" / "Deny").
+     The answer says `held_for_owner`. The scheduler holds the job (never placed) and waits on the
+     writer's commits, not by polling, at most an hour: allowed → queued; denied, lapsed or
+     unanswered → reported `failed` ("not run") and the request resumes. A stop of the request
+     retires the question and reports the job `unknown`; a server restart lapses the question
+     (as every permission question) and reports the job `unknown`.
+
+The carrier checks of `arm_detached` apply as well: only the current carrier of the request its
+run carries, from its own post in that request's thread, on a request still open. The job runs on
+the node under the node's own containment, and the node runs only what it places itself.
 
 The answer is immediate: the job is recorded as a detached operation of the request (`detached-
 armed` with `detail.job`) and handed to the scheduler once that is durable. The run may then end.
@@ -164,4 +192,8 @@ skipped. `--operation <id>` imports named jobs; `--dry-run` shows what it would 
 - Artifacts are reported by digest, not carried back: a later job on that slot, or the node's
   owner, reads them there. Only small text records come back whole.
 - A hand-started CLI session is not offered `submit_job` (it is not resumed by a report); a
-  dispatched Builder or Reviewer run is.
+  dispatched Builder or Reviewer run is, when the owner's authority on its Work names `submit_job`.
+- A step is judged on the server, which can't see the node's filesystem: links inside the node's
+  checkout are not followed by the judgement (the reader's realpath sees no such files), and a
+  program a step runs from the checkout (a script, a test) does what its code says, exactly as the
+  same command in the run's own shell would.

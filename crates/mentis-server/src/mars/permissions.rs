@@ -359,8 +359,7 @@ pub(crate) fn open_owner_question_in(
     )?;
     let Some((Some(request), Some(requester))) = request else {
         return Err(WriteError::Refused {
-            detail: "permission question does not name an exact committed run and request"
-                .into(),
+            detail: "permission question does not name an exact committed run and request".into(),
         });
     };
     let owner = {
@@ -459,8 +458,7 @@ pub(crate) fn open_owner_question_in(
         conversation: Some(run.conversation.clone()),
         turn: Some(run.turn.clone()),
         because: Some(
-            "the agent asked permission for this while it works; it waits for your answer"
-                .into(),
+            "the agent asked permission for this while it works; it waits for your answer".into(),
         ),
         caused_by: Some(request.clone()),
         about: Some(Py::List(vec![Py::str(asked_of)])),

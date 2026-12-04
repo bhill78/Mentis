@@ -272,10 +272,17 @@ fn a_job_held_for_the_owner_is_never_placed_until_allowed() {
                               "turn": "ent-t", "execution": "exe-1", "runtime": "claude"}});
     jobs.hold("opr-j1", Some("opr-req"), held.clone());
     let n = [node("n", 2, 8, 0, &[], &[])];
-    assert_eq!(jobs.decide(&n), Decided::default(), "a held job is not placed");
+    assert_eq!(
+        jobs.decide(&n),
+        Decided::default(),
+        "a held job is not placed"
+    );
     assert_eq!(jobs.view()["held_for_owner"][0]["form"], "opr-f");
     let (opened, run) = question_of(&held).expect("the question reads back");
-    assert_eq!((opened.form.as_str(), run.run.as_str(), run.at), ("opr-f", "opr-run", 1.5));
+    assert_eq!(
+        (opened.form.as_str(), run.run.as_str(), run.at),
+        ("opr-f", "opr-run", 1.5)
+    );
     assert!(question_of(&json!({"form": "opr-f"})).is_none());
 
     // Allowed: out of the hold and queued, then placed.
@@ -287,7 +294,13 @@ fn a_job_held_for_the_owner_is_never_placed_until_allowed() {
     jobs.hold("opr-j2", Some("opr-req2"), held.clone());
     jobs.hold("opr-j3", Some("opr-other"), held);
     let stopped = jobs.held_of_requests(&["opr-req2".to_owned()]);
-    assert_eq!(stopped.iter().map(|(op, _)| op.as_str()).collect::<Vec<_>>(), vec!["opr-j2"]);
+    assert_eq!(
+        stopped
+            .iter()
+            .map(|(op, _)| op.as_str())
+            .collect::<Vec<_>>(),
+        vec!["opr-j2"]
+    );
     assert!(!jobs.unhold("opr-j2"));
     assert!(jobs.unhold("opr-j3"));
 }
