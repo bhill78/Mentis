@@ -87,3 +87,26 @@ def test_retention_is_configured():
     doc = json.loads((REPO / "tools" / "env" / "environments.json").read_text("utf-8"))
     assert int(doc["resources"].get("backups_keep", me.BACKUPS_KEEP)) >= 2
     assert me.BOUNDED_BACKUP.is_file()
+
+
+def test_every_deploy_records_the_sequence_version_and_the_preflight_it_passed(monkeypatch):
+    """opsmech item 4: one versioned sequence; what a deploy went through is on its serving entry."""
+    for f in ("off_integration", "tool_differs", "integration_dropped"):
+        monkeypatch.setattr(me, f, lambda *a, **k: None)
+    monkeypatch.setattr(me, "acceptance_gate", lambda *a, **k: [])
+    monkeypatch.setattr(me, "dropped_tests", lambda *a, **k: [])
+    seen = {}
+    monkeypatch.setattr(me, "switch", lambda cfg, name, rid, **k: seen.update(k) or {"ok": True})
+
+    class Cfg:
+        def serving(self, name):
+            return {}
+
+    class A:
+        release, environment, acceptance_override, owner_approved = "r1", "test", None, None
+        interrupt_runs, migrate, removes_test, replaces_integration = False, False, [], None
+    assert me._deploy_locked(Cfg(), {"name": "test", "role": "test"}, A()) == 0
+    d = seen["extra"]["deployment"]
+    assert d["sequence_version"] == me.SEQUENCE_VERSION and d["sequence"] == list(me.SEQUENCE)
+    assert "reviewer acceptance and local CI" in d["preflight_passed"]
+    assert d["preflight_passed"][-1] == "no integrated work removed"

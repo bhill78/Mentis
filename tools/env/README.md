@@ -254,7 +254,9 @@ TEST's data. A release that would migrate the Brain is refused without `--migrat
    migrates nothing and the previous release is started again.
 5. **Migration** (`mentis.migrate --apply`).
 6. **Start** from the release folder, and **verify** that what answers IS that release.
-7. **Record** serving.json, the acceptance record, the start-after-reboot script.
+7. **Record** serving.json, the acceptance record, the start-after-reboot script. The serving
+   entry's `deployment` names this sequence's version (`SEQUENCE_VERSION` in mentis_env.py;
+   change it with this list) and the preflight checks the deploy passed (and any owner override).
 8. **Recovery:** any failure after the stop goes back to the release observed before it,
    verified; after a migration the previous release is not started over the migrated Brain: the
    environment is down and the failure names the backup to restore.
