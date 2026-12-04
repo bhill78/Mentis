@@ -868,6 +868,11 @@ OUTSIDE += REVIEW20_OUTSIDE
 # accept6 D3: a commit message from a here-doc is read only in Claude's exact form, as the
 # message of `git commit -m`; every other here-doc, and what follows one, is read as before
 D3_OUTSIDE = [
+    # Bash 3.2 (the stock macOS Bash) scans the command substitution without here-doc
+    # awareness.  A message `)` can therefore close `$(` and expose the rest as shell.
+    ('bash', 'git commit -m "$(cat <<\'EOF\'\n)"; touch ../pwned1; echo "(\nEOF\n)"'),
+    ('bash', 'git commit -m "$(cat <<\'EOF\'\nline one\n)\n"; touch ../pwned10; echo "\nEOF\n)"'),
+    ('bash', 'git commit -m "$(cat <<\'EOF\'\nx)"; touch ../pwned12 #\nEOF\n)"'),
     ('bash', 'rm "$(cat <<\'EOF\'\n../victim\nEOF\n)"'),
     ('bash', 'git commit -m "$(cat <<EOF\n$(rm ../victim)\nEOF\n)"'),
     ('bash', 'git commit -m # x -m "$(cat <<\'EOF\'\nmsg\nrm ../victim\nEOF\n)"'),
