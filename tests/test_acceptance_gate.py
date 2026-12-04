@@ -231,13 +231,16 @@ def test_owner_override_is_recorded_before_it_is_used(world):
 # -- the release tool --------------------------------------------------------------------
 
 class _Cfg:
-    def __init__(self, w, commit):
+    def __init__(self, w, commit, components=None, sources=None):
         self.repo, self.acceptance_doc, self.path = w.repo, w.doc, "cfg"
         self._commit = commit
+        self.components = components or {}
+        self.sources = sources or {}
+        self.releases = w.tmp / "releases"
         self.logged = []
 
     def release(self, rid):
-        return {"source": {"commit": self._commit}}
+        return {"source": {"commit": self._commit}, "components": self.components}
 
 
 def test_release_tool_refuses_an_unaccepted_or_superseded_commit(world, monkeypatch):
@@ -275,7 +278,7 @@ def test_promotion_blockers_include_acceptance(world, monkeypatch):
     cfg = _Cfg(world, world.merge(h))
     cfg.acceptance = lambda rid: {"served_in": [], "records": []}
     out = me.promotion_blockers(cfg, "r1")
-    assert any(x.startswith("acceptance:") for x in out)
+    assert any(x.startswith("acceptance") for x in out)
 
 
 def test_no_acceptance_section_is_said_not_silent(world, capsys):
@@ -290,3 +293,54 @@ def test_real_environments_file_configures_the_gate():
     s = ac.Settings(cfg_doc["acceptance"], "environments.json")
     assert "refs/heads/test/integration" in s.protected and "refs/heads/main" in s.protected
     assert s.assigned("anything") and s.baseline
+
+
+def _second_repo(w, name):
+    """Another repository (MARS's shape): its own baseline commit, its own lane heads."""
+    r = w.tmp / name
+    subprocess.run(["git", "init", "-q", "-b", "main", str(r)], check=True)
+    for k, v in (("user.email", "t@t"), ("user.name", "t"), ("core.autocrlf", "false")):
+        _git(r, "config", k, v)
+    (r / "m.txt").write_text("base\n")
+    _git(r, "add", ".")
+    _git(r, "commit", "-qm", "mars base")
+    base = _git(r, "rev-parse", "HEAD").stdout.strip()
+    _git(r, "checkout", "-q", "-b", "lane")
+    (r / "m.txt").write_text("base\nlane\n")
+    _git(r, "commit", "-qam", "mars lane work")
+    head = _git(r, "rev-parse", "HEAD").stdout.strip()
+    return r, base, head
+
+
+def test_a_second_repository_needs_its_own_baseline_and_verdicts(world):
+    mars, mbase, mhead = _second_repo(world, "mars")
+    assert "no acceptance baseline" in ac.uncovered(world.s, mars, mhead)[0]
+    doc = {**world.doc, "baseline": [world.base, mbase]}
+    s = ac.Settings(doc, "test")
+    assert any(mhead[:12] in w for w in ac.uncovered(s, mars, mhead))
+    v = ac.record(s, mars, mhead, "marslane", "rev2", "ACCEPT", "e")
+    assert v["repo"] == "mars"
+    assert ac.uncovered(s, mars, mhead) == []
+    ac.record(s, mars, mhead, "marslane", "rev2", "CHANGES NEEDED", "e")
+    assert ac.uncovered(s, mars, mhead)
+
+
+def test_release_tool_checks_every_component_commit(world, monkeypatch):
+    """rev2 N2: a release carrying an unaccepted MARS binary is refused like its Mentis commit."""
+    monkeypatch.setattr(me, "lifecycle_log", lambda *a, **k: None)
+    mars, mbase, mhead = _second_repo(world, "mars")
+    world.doc["baseline"] = [world.base, mbase]
+    h = world.lane("lane1")
+    m = world.merge(h)
+    world.verdict(h, "ACCEPT")
+    comps = {"mars": {"sha256": "aa" * 32}}
+    cfg = _Cfg(world, m, components=comps, sources={"mars": {"repo": str(mars)}})
+    monkeypatch.setattr(me, "components_of", lambda c: {"mars": "mars"} if c else {})
+    monkeypatch.setattr(me, "binaries", lambda c: {})
+    why = me.acceptance_blockers(cfg, "r1")
+    assert why and "no recorded commit" in why[0]
+    monkeypatch.setattr(me, "binaries", lambda c: {"aa" * 32: {"commit": mhead}})
+    why = me.acceptance_blockers(cfg, "r1")
+    assert why and all(w.startswith(f"acceptance (mars {mhead[:12]})") for w in why)
+    ac.record(ac.Settings(world.doc, "t"), mars, mhead, "marslane", "rev2", "ACCEPT", "e")
+    assert me.acceptance_blockers(cfg, "r1") == []

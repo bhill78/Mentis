@@ -22,7 +22,8 @@ earlier ACCEPT. A STATUS line alone does not count. Only a reviewer assigned to 
 
 WHAT "COVERED" MEANS for a commit C, with the commits already accepted excluded (the remote's
 old head on a push; the configured `baseline` always — the line as it stood when this gate was
-installed):
+installed, one commit per repository: Mentis and MARS are both gated, a repository with no
+baseline commit is refused):
   1. every commit in C's history that is not excluded is an ancestor-or-equal of a head whose
      current verdict is ACCEPT (an accepted lane head covers its branch; a batch head accepted
      as a whole covers the batch), OR is a clean merge: two parents, and re-merging them gives
@@ -179,7 +180,9 @@ def record(s: Settings, repo, head: str, lane: str, reviewer: str, verdict: str,
     if not full:
         raise NotCovered(f"{head} is not a commit in {repo} (fetch it first)")
     prior = current(s, read_verdicts(s)).get(full)
-    doc = {"time": now(), "head": full, "lane": lane, "reviewer": reviewer, "verdict": verdict,
+    top = _git(repo, "rev-parse", "--show-toplevel").stdout.strip()
+    doc = {"time": now(), "head": full, "repo": os.path.basename(top) or str(repo),
+           "lane": lane, "reviewer": reviewer, "verdict": verdict,
            "supersedes": supersedes or (f"{prior['verdict']} of {prior['time']}" if prior else None),
            "evidence": evidence, "note": note}
     s.verdicts.parent.mkdir(parents=True, exist_ok=True)
@@ -219,10 +222,12 @@ def uncovered(s: Settings, repo, commit: str, exclude=()) -> list:
     except NotCovered as exc:
         return [str(exc)]
     cur = current(s, verdicts)
-    known = [x for x in (_resolve(repo, e) for e in [*exclude, *s.baseline] if e and e != ZERO) if x]
-    for b in s.baseline:
-        if not _resolve(repo, b):
-            return [f"the acceptance baseline {b[:12]} is not in {repo} (fetch it): nothing can be checked"]
+    # `baseline` may name one commit per repository (Mentis, MARS): this repository's are those it has
+    bases = [x for x in (_resolve(repo, b) for b in s.baseline) if x]
+    if s.baseline and not bases:
+        return [f"no acceptance baseline of {repo} is configured (the baseline names none of its commits; "
+                f"fetch, or add this repository's): nothing can be checked"]
+    known = [x for x in (_resolve(repo, e) for e in exclude if e and e != ZERO) if x] + bases
     out = []
     # 2. a current CHANGES NEEDED anywhere in the history, not answered by a later ACCEPT of a
     #    head that contains it and is itself in this history

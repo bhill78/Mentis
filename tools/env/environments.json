@@ -18,8 +18,8 @@
     "verdicts": "C:\\Work\\evidence\\rust-first-2026-11-28\\builders\\verdicts.jsonl",
     "overrides": "C:\\Work\\evidence\\rust-first-2026-11-28\\builders\\acceptance-overrides.jsonl",
     "reviewers": {"*": ["rev2"]},
-    "baseline": "551f5be82c7dae6c4b73972456ed2afcc7272e5d",
-    "protected_refs": ["refs/heads/test/integration", "refs/heads/main", "refs/heads/integrate/systemic-2026-11-28"]
+    "baseline": ["551f5be82c7dae6c4b73972456ed2afcc7272e5d", "fd722f5912afd2b5e5df218ba42140f9366bafe9"],
+    "protected_refs": ["refs/heads/test/integration", "refs/heads/main", "refs/heads/integrate/systemic-2026-11-28", "refs/heads/mars-integration"]
   },
   "resources": {
     "disk_floors": {"C": {"start_gb": 30, "stop_gb": 10, "why": "DAY-TO-DAY's Brain and temp are on C:; its reads failed with 'database or disk is full' when tests/builds filled it (2026-12-03 04:56, 2026-12-04 13:51). Test, build and acceptance tooling on this PC does not start below start_gb and is stopped below stop_gb."}}

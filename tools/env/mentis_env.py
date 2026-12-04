@@ -653,10 +653,28 @@ def acceptance_blockers(cfg: "Config", rid: str) -> list[str]:
         s = acc_mod.Settings(cfg.acceptance_doc, str(cfg.path))
     except acc_mod.NotCovered as exc:
         return [f"acceptance: {exc}"]
-    commit = str((cfg.release(rid).get("source") or {}).get("commit") or "")
+    rel = cfg.release(rid)
+    commit = str((rel.get("source") or {}).get("commit") or "")
     if not commit:
         return [f"acceptance: release {rid} names no source commit"]
-    return [f"acceptance: {w}" for w in acc_mod.uncovered(s, cfg.repo, commit)]
+    # the release's own commit, and the commit each component was built from (MARS from its own
+    # repository; a reused front from an earlier Mentis commit): every one is covered
+    wanted = [("mentis", commit)]
+    known = binaries(cfg)
+    for comp, src in components_of(rel.get("components") or {}).items():
+        if comp not in (rel.get("components") or {}):
+            continue                     # a missing component is verify_release's to refuse
+        entry = known.get(str(((rel.get("components") or {}).get(comp) or {}).get("sha256")).lower()) or {}
+        if src != "mentis" and not entry.get("commit"):
+            return [f"acceptance: release {rid}'s {comp} binary has no recorded commit "
+                    f"(build-binaries or attest-binary records it), so its acceptance cannot be checked"]
+        if entry.get("commit") and (src, entry["commit"]) not in wanted:
+            wanted.append((src, entry["commit"]))
+    out = []
+    for src, c in wanted:
+        where = (cfg.sources.get(src) or {}).get("repo") or str(cfg.repo)
+        out += [f"acceptance ({src} {c[:12]}): {w}" for w in acc_mod.uncovered(s, where, c)]
+    return out
 
 
 def acceptance_gate(cfg: "Config", rid: str, what: str, override: str | None) -> list[str]:
