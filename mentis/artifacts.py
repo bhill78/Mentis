@@ -144,6 +144,61 @@ def treatment(data: bytes, claimed: str | None) -> dict:
             "claimed": claim, "agrees": False}
 
 
+# -- the owner's side: an SVG is shown as the picture it is ---------------------
+
+SVG = "image/svg+xml"
+#: Claims that say nothing against a `.svg` name.
+_SVG_LOOSE = (None, "application/octet-stream", "text/xml", "application/xml")
+
+
+def _svg_root(data: bytes) -> bool:
+    """Whether the document's first element is `<svg`, after a byte order
+    mark, white space, `<?...?>`, comments and a DOCTYPE. One pass."""
+    at = 3 if data.startswith(b"\xef\xbb\xbf") else 0
+    while True:
+        while at < len(data) and data[at] in b" \t\r\n":
+            at += 1
+        if data.startswith(b"<?", at):
+            end, mark = data.find(b"?>", at + 2), 2
+        elif data.startswith(b"<!--", at):
+            end, mark = data.find(b"-->", at + 4), 3
+        elif data.startswith(b"<!DOCTYPE", at):
+            end, mark = data.find(b">", at), 1
+            opened = data.find(b"[", at, end if end >= 0 else len(data))
+            if opened >= 0:
+                # An internal subset holds `>`s of its own: it ends at `]`.
+                closed = data.find(b"]", opened)
+                end = data.find(b">", closed + 1) if closed >= 0 else -1
+        else:
+            return (data.startswith(b"<svg", at) and at + 4 < len(data)
+                    and data[at + 4] in b" \t\r\n/>")
+        if end < 0:
+            return False
+        at = end + mark
+
+
+def pictured(d: dict) -> dict:
+    """`describe`'s answer as the OWNER's artifact route gives it: text bytes
+    whose root element is `<svg`, claimed as SVG (or with no telling claim and
+    a `.svg` name), are served and drawn as that picture. Not part of
+    `treatment`: an agent reads SVG as the text it is, and a Turn part's type
+    is unchanged. What keeps a hostile one from running anything is the
+    route's `Content-Security-Policy: sandbox; default-src 'none'`.
+    """
+    t, data = d.get("treatment"), d.get("_bytes")
+    if not t or data is None or t["view"] != "text":
+        return d
+    claim, name = t["claimed"], d.get("name")
+    said = claim == SVG or (claim in _SVG_LOOSE and isinstance(name, str)
+                            and name[-4:].lower() == ".svg"
+                            and name[-4:].isascii())
+    if not (said and _svg_root(data)):
+        return d
+    return {**d, "treatment": {**t, "content_type": SVG, "view": "image",
+                               "disposition": "inline", "ext": ".svg",
+                               "agrees": claim == SVG}}
+
+
 # -- the record of possession: ONE function for both doors ---------------------
 
 def hold(corpus, cv, data: bytes, *, act: str, actor, source: str, door: str,
