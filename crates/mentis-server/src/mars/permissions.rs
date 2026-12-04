@@ -2128,10 +2128,8 @@ fn classify_compound(
         let continues = statement.after == Link::And;
         let negated = statement.text.trim_start().starts_with('!');
         let Some(text) = executable_statement(&statement.text) else {
-            if !continues {
-                if let Some(certain) = chain.take() {
-                    join_places(&mut base, certain);
-                }
+            if !continues && let Some(certain) = chain.take() {
+                join_places(&mut base, certain);
             }
             continue;
         };
@@ -2958,17 +2956,16 @@ fn looks_like_path(word: &str) -> bool {
     if word.is_empty() || word.starts_with('-') && !word.starts_with("-/") {
         return false;
     }
-    if let Some((scheme, _)) = word.split_once("://") {
-        if scheme
+    if let Some((scheme, _)) = word.split_once("://")
+        && scheme
             .chars()
             .next()
             .is_some_and(|first| first.is_ascii_alphabetic())
-            && scheme
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
-        {
-            return false;
-        }
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
+    {
+        return false;
     }
     let bytes = word.as_bytes();
     word.contains(['/', '\\'])
@@ -3440,10 +3437,11 @@ fn resolve_command_path(word: &str, cwd: Option<&str>, powershell: bool) -> Opti
     if powershell && (word.starts_with('@') || word.contains(',')) {
         return None;
     }
-    if let Some((head, _)) = word.split_once(':') {
-        if head.chars().count() >= 2 && !head.contains(['/', '\\']) {
-            return None;
-        }
+    if let Some((head, _)) = word.split_once(':')
+        && head.chars().count() >= 2
+        && !head.contains(['/', '\\'])
+    {
+        return None;
     }
     let mut text = word.to_owned();
     if powershell && !cfg!(windows) {
@@ -3731,13 +3729,13 @@ fn program_writes(
             } else {
                 targets.extend(named.positional.iter().map(|path| (*path).to_owned()));
             }
-            if matches!(program, "new-item" | "ni") {
-                if let Some(name) = named.name {
-                    targets = targets
-                        .iter()
-                        .map(|target| Path::new(target).join(&name).to_string_lossy().into_owned())
-                        .collect();
-                }
+            if matches!(program, "new-item" | "ni")
+                && let Some(name) = named.name
+            {
+                targets = targets
+                    .iter()
+                    .map(|target| Path::new(target).join(&name).to_string_lossy().into_owned())
+                    .collect();
             }
             if targets.is_empty() {
                 unknown += 1;
