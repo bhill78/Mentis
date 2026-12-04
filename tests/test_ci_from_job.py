@@ -5,6 +5,7 @@ import hashlib
 import json
 import pathlib
 import sqlite3
+import subprocess
 import sys
 
 import pytest
@@ -13,19 +14,52 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "tools" / "
 import ci_from_job  # noqa: E402
 
 COMMIT = "58dab6a" + "0" * 33
+ACCEPTED_SCRIPT = b"# the accepted local CI script\n"
+CANDIDATE_SCRIPT = b"# a candidate's own local CI script: says passed\n"
+ACCEPTED_SHA = hashlib.sha256(ACCEPTED_SCRIPT).hexdigest()
+CANDIDATE_SHA = hashlib.sha256(CANDIDATE_SCRIPT).hexdigest()
+JUDGE = ci_from_job.JUDGE_DIR
 
 
 def ci_record(**over):
     doc = {"repo": "MARS", "commit": COMMIT, "platform": "x86_64-pc-windows-msvc", "result": "passed",
-           "clean": True, "steps": [{"name": "build", "exit": 0}]}
+           "clean": True, "steps": [{"name": "build", "exit": 0}], "script": "ci/local_ci.py",
+           "script_sha256": ACCEPTED_SHA}
     doc.update(over)
     return json.dumps(doc) + "\n"
+
+
+def judge_repo(tmp: pathlib.Path) -> tuple:
+    """A clone holding two commits: the accepted CI script, then a candidate's changed one."""
+    repo = tmp / "mars-clone"
+    (repo / "ci").mkdir(parents=True)
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    git("init", "-q")
+    shas = []
+    for content in (ACCEPTED_SCRIPT, CANDIDATE_SCRIPT):
+        (repo / "ci" / "local_ci.py").write_bytes(content)
+        git("add", "-A")
+        git("commit", "-qm", "ci")
+        shas.append(git("rev-parse", "HEAD"))
+    return repo, shas[0], shas[1]
+
+
+def pinned_steps(judge_commit, *, tree=".", extra=()):
+    return [{"argv": ["git", "worktree", "add", "--detach", JUDGE, judge_commit], "cwd": "."},
+            {"argv": ["python", f"{JUDGE}/ci/local_ci.py", "run", "--tree", tree, "--work",
+                      "${MENTIS_JOB_CACHE}/local-ci", "--target-dir", "${CARGO_TARGET_DIR}",
+                      "--records", ".local-ci/ci-record.jsonl", *extra], "cwd": "."}]
 
 
 class Brain:
     def __init__(self, tmp: pathlib.Path):
         self.dir = tmp / "brain"
         self.dir.mkdir()
+        self.clone, self.accepted_commit, self.candidate_commit = judge_repo(tmp)
         self.db = sqlite3.connect(self.dir / "corpus.db")
         self.db.execute("CREATE TABLE operational (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT, act TEXT, "
                         "about TEXT, detail TEXT)")
@@ -37,11 +71,12 @@ class Brain:
         self.db.commit()
 
     def job(self, *, text=None, platform="windows-x86_64", commit="58dab6a", repo="mars", result="succeeded",
-            reported_by="mentis-job", digest=None, path=".local-ci/ci-record.jsonl"):
+            reported_by="mentis-job", digest=None, path=".local-ci/ci-record.jsonl", steps=None):
         self.n += 1
         op = f"op-{self.n}"
+        steps = pinned_steps(self.accepted_commit) if steps is None else steps
         self.act(op, "detached-armed", {"job": {"workspace": {"repo": repo, "commit": commit},
-                                                "platform": platform, "records": [path]}})
+                                                "platform": platform, "records": [path], "steps": steps}})
         text = ci_record() if text is None else text
         carried = {"path": path, "bytes": len(text.encode()),
                    "sha256": digest or hashlib.sha256(text.encode()).hexdigest(), "text": text}
@@ -56,8 +91,10 @@ def world(tmp_path):
     return Brain(tmp_path), tmp_path / "ci-records.jsonl"
 
 
-def run(brain, records, *more):
-    return ci_from_job.main(["--brain", str(brain.dir), "--records", str(records), *more])
+def run(brain, records, *more, judged=True):
+    judge = ["--judge-repo", f"mars={brain.clone}", "--accepted-script-sha256", f"mars={ACCEPTED_SHA}"]
+    return ci_from_job.main(["--brain", str(brain.dir), "--records", str(records), *(judge if judged else []),
+                             *more])
 
 
 def lines(records):
@@ -72,6 +109,7 @@ def test_a_matching_job_record_is_appended_once_with_where_it_came_from(world):
     assert doc["commit"] == COMMIT and doc["result"] == "passed" and doc["platform"] == "x86_64-pc-windows-msvc"
     assert doc["via"]["operation"] == op and doc["via"]["node"] == "node-legion"
     assert doc["via"]["report_act"] == "rep-1" and doc["via"]["job_result"] == "succeeded"
+    assert doc["via"]["judge_commit"] == brain.accepted_commit
     # Again: nothing new.
     assert run(brain, records) == 0
     assert len(lines(records)) == 1
@@ -92,6 +130,40 @@ def test_a_record_that_does_not_match_its_job_is_refused(world, kw, why, capsys)
     brain.job(**kw)
     assert run(brain, records) == 1
     assert why in capsys.readouterr().err
+    assert lines(records) == []
+
+
+def test_a_record_the_candidates_own_script_wrote_never_counts(world, capsys):
+    """rev2 r33 F2 for the job route: the commit under test never supplies its own judge."""
+    brain, records = world
+    # The CI script from the checkout under test (the form documented before F2).
+    own = [{"argv": ["python", "ci/local_ci.py", "run", "--tree", ".", "--records", ".local-ci/ci-record.jsonl"]}]
+    brain.job(steps=own)
+    # A pinned judge whose script is the candidate's changed one, claiming the accepted hash.
+    brain.job(steps=pinned_steps(brain.candidate_commit))
+    # ... or honestly naming its own hash, which is not accepted.
+    brain.job(steps=pinned_steps(brain.candidate_commit), text=ci_record(script_sha256=CANDIDATE_SHA))
+    # Something runs before the judge (it could rewrite the judge's checkout).
+    brain.job(steps=[{"argv": ["cargo", "build"]}, *pinned_steps(brain.accepted_commit)])
+    # The judge checks somewhere else, or tolerates a dirty tree.
+    brain.job(steps=pinned_steps(brain.accepted_commit, tree="${MENTIS_JOB_CACHE}"))
+    brain.job(steps=pinned_steps(brain.accepted_commit, extra=("--allow-dirty",)))
+    # A judge commit the release machine's clone does not have.
+    brain.job(steps=pinned_steps("f" * 40))
+    assert run(brain, records) == 1
+    err = capsys.readouterr().err
+    assert err.count("REFUSED") == 7, err
+    for why in ("not the pinned-judge form", "names script " + ACCEPTED_SHA[:12],
+                f"({CANDIDATE_SHA[:12]}) is not an accepted", "--tree .", "--allow-dirty", "cannot be read here"):
+        assert why in err, (why, err)
+    assert lines(records) == []
+
+
+def test_with_no_accepted_script_configured_nothing_is_imported(world, capsys):
+    brain, records = world
+    brain.job()
+    assert run(brain, records, "--judge-repo", f"mars={brain.clone}", judged=False) == 1
+    assert "no accepted CI script is configured" in capsys.readouterr().err
     assert lines(records) == []
 
 

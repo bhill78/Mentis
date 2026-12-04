@@ -156,20 +156,30 @@ local CI script that runs its former `ci.yml` steps per platform) runs as a job.
 out the exact commit (`workspace`), names the platform the check is required on (`platform`),
 runs the script as its step, and declares the script's result record as a `record`, so the
 record (commit, platform, each step's exit) comes back as evidence on the Work, digest included.
-Build caches persist per slot (`CARGO_TARGET_DIR`), as for any job. The step is the repository's
-own script: Mentis adds no CI logic of its own.
+Build caches persist per slot (`CARGO_TARGET_DIR`), as for any job. The script is the repository's
+own: Mentis adds no CI logic of its own. But the commit under test never supplies its own judge
+(rev2 r33 F2, the same rule the local runner follows): the job checks out an ACCEPTED commit of
+the script beside the candidate (`git worktree add` into the slot's cache) and runs that copy
+against the candidate's checkout.
 
-For MARS (`ci/local_ci.py`, branch `mars-local-ci` onwards; a commit must contain the script), on a
-node started with `--job-repo mars=<fetch URL>` and a Python 3.12 the node's own:
+For MARS (`ci/local_ci.py`, branch `mars-local-ci` onwards), on a node started with
+`--job-repo mars=<fetch URL>` and a Python 3.12 the node's own; `<J>` is the 40-hex commit of the
+accepted script (it must be on a branch or tag the node fetches):
 
 ```
 submit_job {what: "MARS local CI <commit>", workspace: {repo: "mars", commit: "<40-hex>"},
   platform: "windows-x86_64",                       # the required platform; linux-x86_64 = readiness
-  steps: [{name: "local-ci", argv: ["python", "ci/local_ci.py", "run", "--tree", ".",
-          "--work", "${MENTIS_JOB_CACHE}/local-ci", "--target-dir", "${CARGO_TARGET_DIR}",
+  steps: [{name: "judge", argv: ["git", "worktree", "add", "--detach",
+                                 "${MENTIS_JOB_CACHE}/judge/${MENTIS_JOB_ID}", "<J>"]},
+          {name: "local-ci", argv: ["python", "${MENTIS_JOB_CACHE}/judge/${MENTIS_JOB_ID}/ci/local_ci.py",
+          "run", "--tree", ".", "--work", "${MENTIS_JOB_CACHE}/local-ci", "--target-dir", "${CARGO_TARGET_DIR}",
           "--records", ".local-ci/ci-record.jsonl"]}],
   records: [".local-ci/ci-record.jsonl"], wall_clock_s: 5400, cpus: 6}
 ```
+
+Both steps are judged inside the job's workspace (a local `git` write and a build/test script), so
+under task consent the job runs without asking. The judge's checkout is per job (its id), in the
+slot's cache folder, which the disk floor removes only while the slot is idle.
 
 (`python` is whatever runs Python 3.12 on that node, e.g. `py -3.12` split into two arguments on
 Windows.) The script's virtual environment and run folders stay in the slot's cache folder and its
@@ -183,9 +193,14 @@ The acceptance gate reads a records file on the release machine (`acceptance.ci.
 (`reported_by: mentis-job`), the text matches the size and SHA-256 the node reported, the record's
 commit is the commit the job checked out, its repo the job's repository, and its platform the
 target triple of the platform the job was placed on (`windows-x86_64` = `x86_64-pc-windows-msvc`).
-A record saying "passed" from a job that did not succeed is appended as "failed". Each line keeps
-`via` (operation, report act, node, job result, record SHA-256); an operation already imported is
-skipped. `--operation <id>` imports named jobs; `--dry-run` shows what it would append.
+It also requires the pinned-judge form exactly (the two steps above, nothing before the judge, the
+judge checking `--tree .`, no `--allow-dirty`) and reads the script at `<J>` from a local clone
+(`--judge-repo mars=<dir>` or `acceptance.ci.repos[].judge_repo`): its SHA-256 must be the record's
+`script_sha256` and an ACCEPTED one (`--accepted-script-sha256` or
+`acceptance.ci.repos[].script_sha256`); with none configured nothing is imported, so a record the
+candidate's own script wrote never counts. A record saying "passed" from a job that did not succeed
+is appended as "failed". Each line keeps `via` (operation, report act, node, job result, record
+SHA-256, judge commit); an operation already imported is skipped. `--operation <id>` imports named jobs; `--dry-run` shows what it would append.
 
 ## Not in this release
 
