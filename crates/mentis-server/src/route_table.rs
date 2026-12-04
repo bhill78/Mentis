@@ -512,6 +512,8 @@ mod tests {
             ("api-conversations", "GET", "/api/conversations"),
             ("needs-you-brain", "GET", "/fluid/api/needs-you/brain"),
             ("needs-you-about", "GET", "/fluid/api/needs-you/about"),
+            ("needs-you-progress", "GET", "/fluid/api/needs-you/progress"),
+            ("fluid-needs-progress", "POST", "/fluid/api/needs-you/progress"),
             ("conversation-participants-compat", "POST", "/api/conversations/c-1/participants"),
             ("fluid-runs", "GET", "/fluid/api/runs"),
             ("work", "GET", "/api/work"),
