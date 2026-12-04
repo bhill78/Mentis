@@ -159,6 +159,81 @@ REVIEW_OUTSIDE = [
 ]
 OUTSIDE += REVIEW_OUTSIDE
 
+#: rev2's run 12 (G1-G10, each confirmed in a real shell) and the classes behind them:
+#: a reader asks wherever it cannot prove a construct, option spelling or program safe.
+REVIEW12_OUTSIDE = [
+    # G1 `${#x}` is a length, not a comment; `#` in a word is not one either
+    ("bash", "echo ${#x}; touch ../x"),
+    ("bash", "x=${#y}; touch ../x"),
+    ("bash", "cd ${#x}; cd ..; touch x"),
+    ("bash", "echo ${#}; touch ../x"),
+    ("bash", "echo ${#a[@]}; touch ../x"),
+    ("bash", "echo {#x}; touch ../x"),
+    ("bash", "echo a}#b; touch ../x"),
+    # G2 sed's backup suffix names another directory
+    ("bash", "sed -i'../*' 's/a/b/' README.md"),
+    ("bash", "sed --in-place='../*' 's/a/b/' README.md"),
+    ("bash", "sed -ibak/../../* 's/a/b/' README.md"),
+    ("bash", "sed -i'../bak_*' 's/a/b/' README.md"),
+    ("bash", "sed --in-pl='../*' 's/a/b/' README.md"),
+    ("bash", "sed --e='w ../x' p README.md"),
+    ("bash", "sed --expr 'w ../x' README.md"),
+    # G3 getopt and git parse-options take any unambiguous prefix of a long option
+    ("bash", "sort --out=../x README.md"),
+    ("bash", "sort --o ../x README.md"),
+    ("bash", "sort --compress=sh README.md"),
+    ("bash", "sort --temp=.. README.md"),
+    ("bash", "date --se 2020-01-01"),
+    ("bash", "file --compi -m magic"),
+    ("bash", "ag --page 'touch ../x' foo"),
+    ("bash", "git rebase --exe='touch ../x' HEAD~1"),
+    ("bash", "git rebase --ex 'touch ../x' HEAD~1"),
+    ("bash", "git grep --open=vi foo"),
+    ("bash", "git apply --unsafe fix.diff"),
+    ("bash", "git init --sep=../x"),
+    ("bash", "git format-patch --output-d=../x HEAD~1"),
+    # G4 json.tool's second operand is the file it writes
+    ("bash", "python -m json.tool x.json ../x"),
+    ("bash", "python3 -I -m json.tool README.md ../x"),
+    ("bash", "py -m json.tool --indent 2 README.md ../x"),
+    ("bash", "python -m json.tool -- README.md ../x"),
+    ("bash", "python -mjson.tool README.md ../x"),
+    ("bash", "python -m json README.md ../x"),
+    # G5 an awk `>` before a number is a redirect in an action
+    ("bash", "awk 'BEGIN { print 1 > 0 \"/../../x\" }'"),
+    ("bash", "awk 'BEGIN { print 1 > 0\"/../../x\" }'"),
+    ("bash", "awk '{ print > 1 FILENAME }' README.md"),
+    ("bash", "awk '{ x = \"}\"; print 1 > 0 \"/../x\" }' README.md"),
+    ("bash", "awk '/[(]/ { print 1 > 0 \"/../x\" } /[)]/' README.md"),
+    ("bash", "awk '{ print \"(\" ; print 1 > 0 \"/../x\"; print \")\" }' README.md"),
+    # G10 a redirect straight after a duplicate
+    ("bash", "cat README.md 2>&1>../x"),
+    ("powershell", "Get-Content README.md 2>&1>..\\x"),
+    # G6 a directory change's other parameters
+    ("powershell", "Push-Location -StackName s ..; Set-Content x y"),
+    ("powershell", "pushd -StackName s ..; sc x y"),
+    ("powershell", "Push-Location -Stack s ..; Set-Content x y"),
+    # G7 a member name given as an expression or a string
+    ("powershell", "Get-ChildItem .. | % ('Del' + 'ete')"),
+    ("powershell", "Get-ChildItem .. | % (\"Delete\")"),
+    ("powershell", "Get-ChildItem .. | ForEach-Object ('Delete')"),
+    ("powershell", "Get-ChildItem .. | foreach ('Delete')"),
+    # G8 a path parameter bound from the pipe by property name
+    ("powershell", "ConvertFrom-Json '{\"Destination\":\"..\\\\x\"}' | Copy-Item README.md"),
+    ("powershell", "'{\"Destination\":\"..\\\\x\"}' | ConvertFrom-Json | Move-Item README.md"),
+    ("powershell", "1 | Select-Object @{n='Destination';e={'..\\x'}} | Copy-Item README.md"),
+    ("powershell", "ConvertFrom-Json '{\"NewName\":\"..\\\\x\"}' | Rename-Item README.md"),
+    ("powershell", "Import-Csv x.csv | Copy-Item README.md"),
+    ("powershell", "Import-Csv x.csv | Expand-Archive a.zip"),
+    # G9 an environment setting, however spaced
+    ("powershell", "$env:GIT_TRACE = 'C:\\x'; git status"),
+    ("powershell", "$env:GIT_EXTERNAL_DIFF = 'touch ../x'; git diff"),
+    ("powershell", "$env:PATH = '.'; git status"),
+    ("powershell", "$Env:Path = '..'; git status"),
+    ("powershell", "${env:GIT_TRACE} = 'C:\\x'; git status"),
+]
+OUTSIDE += REVIEW12_OUTSIDE
+
 OPTIONAL_OUTSIDE = [
     ("bash", "curl -o ../page.html https://example.com"),
     ("bash", "curl --output=../page.html https://example.com"),
@@ -183,6 +258,11 @@ OPTIONAL_OUTSIDE = [
     ("bash", "gh alias set x '!touch ../x' --shell"),
     ("bash", "nc -e /bin/sh host 1"),
     ("bash", "ncat --sh-exec 'touch ../x' host 1"),
+    # long options by any prefix (rev2 G3)
+    ("bash", "git archive --out=../x.zip HEAD"),
+    ("bash", "git fetch --upload='touch ../x' origin"),
+    ("bash", "wget --conf=./rc https://example.com"),
+    ("bash", "wget --output-d=../x https://example.com"),
 ]
 
 INSIDE = [
@@ -215,6 +295,22 @@ INSIDE = [
     ("bash", "tree -L 2 src"),
     ("powershell", "New-Item -ItemType File -Path n.txt -Value '../x'"),
     ("powershell", "Set-Content -Path notes.txt -Value x -Encoding utf8"),
+    # still routine once rev2's run 12 is closed
+    ("bash", "awk '{ if ($3 > 100) print $1 }' README.md"),
+    ("bash", "awk 'NR > 1 {print $1}' README.md"),
+    ("bash", "awk '$2 > $3' README.md"),
+    ("bash", "sed -i.bak 's/a/b/' README.md"),
+    ("bash", "sed --in-place=.orig 's/a/b/' README.md"),
+    ("bash", "python -m json.tool README.md"),
+    ("bash", "python -m json.tool README.md out.json"),
+    ("bash", "sort --output=sorted.txt README.md"),
+    ("bash", "echo ${x#a} > notes.txt"),
+    ("bash", "echo ${#x} > notes.txt"),
+    ("bash", "cd -P src && touch x.py"),
+    ("powershell", "Push-Location src; Set-Content x y"),
+    ("powershell", "Get-ChildItem | % { $_.Name }"),
+    ("powershell", "Get-Content README.md | Set-Content notes.txt"),
+    ("powershell", "Get-Content README.md 2>&1 > notes.txt"),
 ]
 
 
@@ -293,3 +389,17 @@ def test_a_shell_named_but_not_known_must_read_alike_as_bash_and_powershell(plac
         op = describe(request, cwd=ws, workspaces=[ws], categories=DEFAULT_CATEGORIES,
                       run_workspace=ws, shell=shell)
         assert not op.within, (shell, op.category, op.resources)
+
+
+#: A read is granted in every mode: what changes the work tree is not one.
+NOT_READ = [
+    # N1 `git stash` alone is `git stash push`: it changes the work tree
+    ("bash", "git stash"),
+    ("bash", "git stash -u"),
+]
+
+
+@pytest.mark.parametrize("shell,command", NOT_READ)
+def test_what_changes_the_work_tree_is_not_a_read(places, shell, command):
+    op = _describe(places, shell, command, DEFAULT_CATEGORIES)
+    assert op.category != "read" and not read_only(op), (op.category, op.resources)
