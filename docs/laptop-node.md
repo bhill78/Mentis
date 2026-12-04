@@ -42,6 +42,9 @@ only forward to the preview's port). The laptop must be on the home LAN.
 | 6. Pair | laptop | `powershell -ExecutionPolicy Bypass -File .\node.ps1 join -Code <code>` |
 | 7. Link | laptop | `powershell -ExecutionPolicy Bypass -File .\node.ps1 start` (`status` shows it linked) |
 
+A run placed on the node gets its Mentis tools from the `mentis-mcp` beside the node's own
+`mentis-server`, dialling the server as the node does; keep the two together in one folder.
+
 ## Show that it runs there
 
 Ask an agent on the preview, naming the node and the runtime `mentis-test` (the coordinator,
