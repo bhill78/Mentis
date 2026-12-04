@@ -444,3 +444,24 @@ def test_the_sweep_waits_for_a_switch_and_for_another_sweep(world, monkeypatch, 
     (tmp_path / "sweep.lock").write_text(str(os.getpid()))          # this process: alive
     got = rc.cmd_sweep(ctx(), True, log, io.StringIO())
     assert got.get("skipped") == "another sweep" and merged.exists()
+
+
+def test_a_marked_permanent_checkout_is_never_expired_or_reclaimed(world):
+    """opsmech item 3 (2026-12-04): the 12-01 sweep removed the permanent R1 fixture checkout as
+    'inactive'. A `.mentis-permanent` file in the folder or any folder above it protects it."""
+    repo, wt, add, ctx, log = world
+    p = add("fixture-py-old")
+    old = time.time() - 30 * 86400
+    for dirpath, dirs, files in os.walk(p, topdown=False):
+        for f in files + dirs:
+            os.utime(os.path.join(dirpath, f), (old, old))
+    os.utime(p, (old, old))
+    c = rc.Context([repo], [wt], grace_days=0, procs=[], max_idle_days=7)
+    assert one(c, p)["class"] == "reclaimable"                 # unmarked: expired, as before
+    (wt / rc.PERMANENT_MARK).write_text("R1 fixtures: tools/r1/seed_brain.py reads them\n")
+    it = one(c, p)
+    assert it["class"] == "keep" and "R1 fixtures" in it["reasons"][0] and not it["action"]
+    out = io.StringIO()
+    assert rc.cmd_reclaim(c, [str(p)], True, log, out) == 2
+    assert p.exists() and "fixture-py-old" in git(repo, "worktree", "list")
+    assert json.loads(log.read_text().splitlines()[-1])["result"] == "refused"
