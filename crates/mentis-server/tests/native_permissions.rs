@@ -670,6 +670,7 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
         ("bash", "python -m json.tool README.md out.json"),
         ("bash", "sort --output=sorted.txt README.md"),
         ("bash", "cd -P src && touch x.py"),
+        ("bash", "cd -- src && touch x.py"),
         (
             "powershell",
             "Get-Content README.md | Set-Content notes.txt",
