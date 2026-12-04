@@ -227,6 +227,11 @@ _READING_POWERSHELL: contextvars.ContextVar[bool] = contextvars.ContextVar(
 #: Bash writes such a path as one file in its own directory, so that directory is checked.
 _BASH_WINDOWS_PLACES: contextvars.ContextVar[list | None] = contextvars.ContextVar(
     "_BASH_WINDOWS_PLACES", default=None)
+#: THE RECURSIVE SEARCHES a statement runs (`_describe_command_as` sets it while it reads a
+#: statement where it means to run): every program read, at any depth of carrying (`env`,
+#: `command`, `time`, `uv run`, `$x = ...`), is checked by `secret_search` (permsec follow-up).
+_SECRET_SEARCHES: contextvars.ContextVar[list | None] = contextvars.ContextVar(
+    "_SECRET_SEARCHES", default=None)
 _WINDOWS_WORD = re.compile(r"^[A-Za-z]:\\[^/'\"$\s]*$")
 
 
@@ -2233,6 +2238,22 @@ def _simple(words: list[str], cwd: str | None,
             powershell: bool = False) -> tuple[_Part, str | None]:
     """One simple command: what it is, and the cwd after it (for `cd`).
     A reader whose output is redirected into a file is a write."""
+    searches = _SECRET_SEARCHES.get()
+    if searches is not None:
+        # A RECURSIVE SEARCH OF A DIRECTORY HOLDING SECRETS reads them though it names only
+        # the directory (round 2, `secret_search`): the program itself, behind any setting in
+        # front (`LANG=C grep -r ...`) or the PowerShell call operator, is the one searched.
+        from mentis.secret_search import search as _search
+        lead = list(words)
+        while lead and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", lead[0]):
+            lead.pop(0)
+        if lead[:1] == ["&"]:
+            lead = lead[1:]
+        elif lead and lead[0].startswith("&") and len(lead[0]) > 1:
+            lead = [lead[0][1:]] + lead[1:]
+        searched = _search(lead, cwd)
+        if searched is not None:
+            searches.append(searched)
     p, after = _simple_unredirected(words, cwd, powershell)
     if p.category == "read" and (p.writes or p.unknown_writes):
         p.category = "edit"
@@ -3190,15 +3211,18 @@ def _describe_command_as(command, *, kind, cwd, says, workspaces, categories, ro
                 readings = []
                 for place in [hopeful] + [h for h in here_set if h != hopeful]:
                     # A RECURSIVE SEARCH OF A DIRECTORY HOLDING SECRETS reads them though
-                    # it names only the directory (round 2, `secret_search`).
-                    if place == hopeful:
-                        from mentis.secret_search import search as _search
-                        searched = _search(words, place)
-                        if searched is not None:
-                            secret_hits += searched.secrets
-                            if searched.unclear and unclear_search is None:
-                                unclear_search = searched.unclear
-                    readings.append(_simple(words, place, expressions)[0])
+                    # it names only the directory (round 2, `secret_search`): every program
+                    # the statement runs, carried or not, where it means to run (`_simple`).
+                    searches: list | None = [] if place == hopeful else None
+                    collecting = _SECRET_SEARCHES.set(searches)
+                    try:
+                        readings.append(_simple(words, place, expressions)[0])
+                    finally:
+                        _SECRET_SEARCHES.reset(collecting)
+                    for searched in searches or ():
+                        secret_hits += searched.secrets
+                        if searched.unclear and unclear_search is None:
+                            unclear_search = searched.unclear
                 parts.append(_merge_parts(readings[0], readings[1:]))
                 if shell_name.lower() == "powershell" and before == "|" \
                         and _ps_piped_source(words):
