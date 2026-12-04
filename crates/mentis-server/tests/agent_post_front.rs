@@ -269,8 +269,10 @@ async fn the_python_free_front_records_an_agent_post_and_runs_it() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let said = completed(reader.as_ref(), &worded_request).unwrap();
-    assert!(said.contains("Use the dispatch-specific words."), "{said}");
-    assert!(!said.contains("Tidy the cache."), "{said}");
+    assert!(
+        said.starts_with("prompt received:\n# Your task\n\nUse the dispatch-specific words.\n\n---"),
+        "the dispatch override is the task at the top of the prompt: {said}"
+    );
 
     // A resend is answered from the record and starts nothing again.
     let starts = |acts: &[String]| {
