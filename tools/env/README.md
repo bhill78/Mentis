@@ -237,6 +237,24 @@ Stops TEST, starts it from the release folder, checks that what answers **is** t
 records it. If it does not verify, TEST goes back to the release it was on. It never touches
 TEST's data. A release that would migrate the Brain is refused without `--migrate`.
 
+## Reviewer acceptance is mechanical (owner, 2026-12-04)
+
+A commit reaches `test/integration`, `main`, TEST or DAY-TO-DAY only when it is covered by
+current reviewer verdicts in the append-only record named by `environments.json` →
+`acceptance` (`tools/env/acceptance.py`, which says exactly what "covered" means):
+
+    acceptance.py record --head <sha> --lane <lane> --reviewer rev2 --verdict ACCEPT|"CHANGES NEEDED" --evidence <path>
+    acceptance.py check <commit> [--exclude <already accepted ref>]
+    acceptance.py install-hook          the fixed pre-push hook, in the repository's common hooks folder
+
+The last verdict for a head is its current one, so a later CHANGES NEEDED withdraws an ACCEPT.
+Each lane head needs a current ACCEPT by its assigned reviewer; the integration's own clean
+merges are covered by the heads they merge; anything else (a resolved conflict, an amended
+merge, a fix made during integration) needs a verdict on it or on the batch head. The pre-push
+hook re-checks at the moment of the push; `deploy test`, `promote` and `production` refuse a
+release whose commit is not covered. The only exception is the owner's words, recorded first:
+`--acceptance-override "..."` here, `MENTIS_ACCEPTANCE_OVERRIDE="..."` for a push.
+
 ## Acceptance
 
     mentis_env.py record <id> review  --result pass|fail --by <who> --evidence "<where>"
