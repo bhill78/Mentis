@@ -273,6 +273,38 @@ def shell_word(token: str, powershell: bool = False) -> str | None:
     return "".join(out)
 
 
+#: What a word may hold to be read unquoted with the same meaning: no quote, escape, variable,
+#: glob, brace, home or (PowerShell) array or splat character.
+_PLAIN_WORD = re.compile(r"^[A-Za-z0-9_+=.:/^-]+$")
+_PLAIN_WORD_BASH = re.compile(r"^[A-Za-z0-9_+=.:/^,@%-]+$")
+
+
+def as_passed(word: str, powershell: bool = False) -> str:
+    """A COMMAND WORD AS THE PROGRAM RECEIVES IT, for reading options, subcommands and the
+    program's name (rev2 run 21, M1): `"-e"`, `\\-e`, `-''e` are all `-e`. Quotes and Bash
+    escapes are removed where the result means the same unquoted; an option whose value holds
+    such characters keeps its name bare and its value quoted (`"--eval=a b"` is
+    `--eval='a b'`). Any other word -- a quoted glob, brace, `~`, variable, a Windows path
+    read in Bash, an unbalanced quote -- is left as written: the readers that resolve it
+    unquote it themselves, and fail closed where they cannot."""
+    if not any(c in word for c in "'\"\\"):
+        return word
+    if not powershell and _WINDOWS_WORD.match(word):
+        return word
+    text = shell_word(word, powershell)
+    if text is None or text == word or not text:
+        return word
+    if (_PLAIN_WORD_BASH if not powershell else _PLAIN_WORD).match(text):
+        return text
+    m = re.match(r"^-+[A-Za-z0-9_-]*=?", text)
+    if not m or m.end() == len(text):
+        return word
+    value = text[m.end():]
+    if powershell:
+        return m.group(0) + "'" + value.replace("'", "''") + "'"
+    return m.group(0) + "'" + value.replace("'", "'\\''") + "'"
+
+
 def resolve(token: str, cwd: str | None) -> str | None:
     """A path token as an absolute path, or None when it cannot be known
     (a variable, a glob root that is not a directory, no cwd, `~user`, a
@@ -2037,6 +2069,10 @@ def _directory_change(words: list[str], here: list[str | None],
     args = list(words)
     while args and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", args[0]):
         args.pop(0)
+    if not _READING_POWERSHELL.get():
+        # `cd \-P ..`, `cd "--" ..`, `\cd ..` as Bash passes them (rev2 run 21, M1); PowerShell's
+        # `Set-Location` binds a quoted `"-Path"` as its argument, so its words stay as written
+        args = [as_passed(a) for a in args]
     # A CHANGE BEHIND WHAT RUNS IT IN THIS SHELL is still made: `command [-p] cd ..`,
     # `builtin cd ..`, PowerShell's `$x = Set-Location ..`.
     while True:
@@ -2189,10 +2225,19 @@ def _simple_unredirected(words: list[str], cwd: str | None,
         args.pop(0)
     if not args:
         return _Part("read", "", writes, unknown, reads), cwd
+    # THE PROGRAM'S NAME, ITS OPTIONS AND SUBCOMMANDS AS IT RECEIVES THEM (rev2 run 21, M1):
+    # `w\sl`, `node "-e"`, `cd \-P`, `git "worktree" "add"` are `wsl`, `-e`, `-P`, `worktree add`.
+    # A PowerShell program name stays as written: a quoted or split name (`Set-Lo''cation`) is
+    # not one the statement readers know (a directory change, a pipeline's receiver), so it is
+    # not read as one here either, and asks.
+    passed_powershell = _READING_POWERSHELL.get()
+    if not passed_powershell:
+        args = [as_passed(args[0])] + args[1:]
     prog_raw = args[0].strip("'\"")
     if prog_raw.startswith("&") and len(prog_raw) > 1:
         prog_raw = prog_raw[1:]
-    if prog_raw == "&" and len(args) > 1:                # PowerShell call operator
+    called = prog_raw == "&" and len(args) > 1
+    if called:                                           # PowerShell call operator
         args = args[1:]
         prog_raw = args[0].strip("'\"")
     prog = os.path.basename(prog_raw.replace("\\", "/")).lower()
@@ -2203,6 +2248,10 @@ def _simple_unredirected(words: list[str], cwd: str | None,
         # `npm.ps1` is told to call (round 2 E)
         prog = prog[:-4]
     rest = args[1:]
+    if not (passed_powershell and (_ps_cmdlet(prog) or not called and _ps_value(args[0]))):
+        # (a quoted `"-Path"` is a cmdlet's ARGUMENT, not a parameter: PowerShell binds it so;
+        # and a value's words, `$x "=" ...`, are not a command's)
+        rest = [as_passed(a, passed_powershell) for a in rest]
     paths = [a for a in rest if _looks_like_path(a)]
 
     def part(cat, **kw):
