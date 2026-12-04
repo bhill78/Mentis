@@ -80,6 +80,8 @@
     {"id": "needs-you", "method": "GET", "path": "/fluid/api/needs-you", "owner": "rust"},
     {"id": "needs-you-decisions", "method": "GET", "path": "/fluid/api/needs-you/decisions", "owner": "rust"},
     {"id": "needs-you-about", "method": "GET", "path": "/fluid/api/needs-you/about", "owner": "rust"},
+    {"id": "needs-you-progress", "method": "GET", "path": "/fluid/api/needs-you/progress", "owner": "rust", "python_handler": false},
+    {"id": "fluid-needs-progress", "method": "POST", "path": "/fluid/api/needs-you/progress", "owner": "rust", "python_handler": false},
     {"id": "post-anchors", "method": "GET", "path": "/fluid/api/posts/{}/anchors", "owner": "rust"},
     {"id": "anchors", "method": "GET", "path": "/fluid/api/anchors", "owner": "rust", "python_handler": false},
     {"id": "changes", "method": "GET", "path": "/fluid/api/changes", "owner": "rust", "python_handler": false},

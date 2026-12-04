@@ -919,6 +919,7 @@ async fn request(
                 | "fluid-conversation-members-compat"
                 | "fluid-conversation-group"
                 | "fluid-conversation-group-compat"
+                | "fluid-needs-progress"
         )
         && method == "POST"
         && (path == "/fluid/api/posts"
@@ -1008,8 +1009,12 @@ async fn request(
                 | "fluid-conversation-cleanup"
                 | "fluid-conversation-members"
                 | "fluid-conversation-group"
+                | "fluid-needs-progress"
         ) || ((governance || persona_write) && !handler.ends_with("-compat"));
-        let ended = if handler == "operation-void" || handler.starts_with("timer-mark") {
+        let ended = if handler == "fluid-needs-progress" {
+            super::needs_progress::post(client, &head, &target, buffer, still_unread, shared,
+                                        client_closes).await
+        } else if handler == "operation-void" || handler.starts_with("timer-mark") {
             super::owner_operations::post(client, &head, &target, buffer, still_unread, shared,
                                           client_closes).await
         } else if persona_write {
@@ -1042,7 +1047,9 @@ async fn request(
                 return (Next::End, format!("{filed}:client gone")),
             super::post::Ended::NotOwned if core => {
                 discard(client, buffer, &head, still_unread).await;
-                let capability = if handler == "operation-void" {
+                let capability = if handler == "fluid-needs-progress" {
+                    "needs-progress-shape"
+                } else if handler == "operation-void" {
                     "operation-void-shape"
                 } else if handler == "timer-mark" {
                     "timer-mark-shape"

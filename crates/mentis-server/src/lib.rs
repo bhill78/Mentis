@@ -23,6 +23,7 @@ mod inspect;
 pub use inspect::STATEMENTS as INSPECT_STATEMENTS;
 mod inputs;
 pub mod operation_void;
+pub mod needs_progress;
 pub mod timer_writes;
 mod ladder_writes;
 mod response_writes;
@@ -244,6 +245,8 @@ pub const HANDLERS: &[&str] = &[
     "decisions",
     "needs-you-decisions",
     "needs-you-about",
+    "needs-you-progress",
+    "fluid-needs-progress",
     "working",
     "activity",
     "run-feed",

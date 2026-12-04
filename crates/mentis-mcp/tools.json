@@ -863,7 +863,7 @@
   },
   {
    "name": "record_outcome",
-   "description": "Record the outcome of a request this hand-started session recorded. Posts a reply and records your claim: done is a claim of met (recorded met once nothing open holds it), partial is partly, abandoned/blocked/failed are not-met. Keeps each remaining item as a new open expectation. Include references and the runtimes that did the work. Record findings and lessons separately with record_material, using the returned outcome Turn as basis.",
+   "description": "Record the outcome of a request this hand-started session recorded. Posts a reply and records your claim: done is a claim of met (recorded met once nothing open holds it), partial is partly, abandoned/blocked/failed are not-met. Keeps each remaining item as a new open expectation. Include references and the runtimes that did the work. Record findings and lessons separately with record_material, using the returned outcome Turn as basis. OWNER DECISIONS (`approval` mode create, shown in Needs You): first check whether existing governance, the owner's earlier directions (`owner_decisions`, `find`) or ordinary engineering discretion already settle it; ask only what is genuinely unresolved and the owner's. One question per entry of `questions`: never several questions, or answers lettered (a), (b), in one text (refused). Give each a one-line presentation.summary, a presentation.group shared by related decisions, `options` where the answer is a choice, and presentation.recommended {answer, because}. A decision you asked that is no longer needed or is replaced: `withdraw_decision`.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -1189,6 +1189,39 @@
                 "minLength": 1,
                 "maxLength": 600
                }
+              },
+              "summary": {
+               "type": "string",
+               "minLength": 1,
+               "maxLength": 200,
+               "description": "What is being decided, in one short line: what the owner reads in Needs You before opening anything."
+              },
+              "group": {
+               "type": "string",
+               "minLength": 1,
+               "maxLength": 120,
+               "description": "The topic this decision is listed under with related ones (same words for the same group). Grouped decisions are still answered one by one."
+              },
+              "recommended": {
+               "type": "object",
+               "description": "The answer you recommend and why. With options, `answer` is one option's label.",
+               "properties": {
+                "answer": {
+                 "type": "string",
+                 "minLength": 1,
+                 "maxLength": 200
+                },
+                "because": {
+                 "type": "string",
+                 "minLength": 1,
+                 "maxLength": 1000
+                }
+               },
+               "required": [
+                "answer",
+                "because"
+               ],
+               "additionalProperties": false
               }
              },
              "required": [
@@ -1261,7 +1294,7 @@
   },
   {
    "name": "request_decision",
-   "description": "New ordinary asks require question, because (or form-level because), consequences for every choice, and presentation version 1 with type, scope, stages and explicit primary reference or null with primary_reason. Artifact approvals identify the exact record or full commit/repository; free_response omits options. The question must be answerable from its own text: the steps, values and commands the owner needs go in the question or presentation.steps, not only behind a link or an id. Generic approvals and incomplete batches are refused before writing. Presentation grants no authority. Say that a decision belongs to the owner. Records it as something OWED BY THEM, so it appears as needing them rather than sitting in prose. You cannot choose who it goes to -- it goes to the owner, with who requested this work recorded beside it. FIRST CHECK WHETHER IT IS ALREADY SETTLED: the governing rules you were given, the owner decisions your orientation lists, and what the owner already required or decided, found with `find` and read with `resolve`. Where the answer is settled there, or the choice is reversible and within the work you were asked to do, it is yours: make it, act on it and say in your report what you chose and why. Ask only what is genuinely the owner's: something irreversible or outward-facing, spending, a change of scope, established requirements that conflict, or anything only the owner can authorise; and never a question already open for them. Ask every such choice through this tool: never write it in your reply as a list of options or a checklist to pick from. Put all of a run's decisions in ONE call with `questions`; a later call in the same run, with no `on`, adds its questions to that same form. They become one decision form on one post, and each question is answered on its own. `on` is the post (ent-...) the form belongs to; leave it out and the form goes on your answer post when that is written, and until then it is shown only in the owner's Needs You. Work that waits on the form resumes by itself, once, when its last question is answered or withdrawn.",
+   "description": "New ordinary asks require question, because (or form-level because), consequences for every choice, and presentation version 1 with type, scope, stages and explicit primary reference or null with primary_reason. Artifact approvals identify the exact record or full commit/repository; free_response omits options. The question must be answerable from its own text: the steps, values and commands the owner needs go in the question or presentation.steps, not only behind a link or an id. Generic approvals and incomplete batches are refused before writing. Presentation grants no authority. Say that a decision belongs to the owner. Records it as something OWED BY THEM, so it appears as needing them rather than sitting in prose. You cannot choose who it goes to -- it goes to the owner, with who requested this work recorded beside it. FIRST CHECK WHETHER IT IS ALREADY SETTLED: the governing rules you were given, the owner decisions your orientation lists, and what the owner already required or decided, found with `find` and read with `resolve`. Where the answer is settled there, or the choice is reversible and within the work you were asked to do, it is yours: make it, act on it and say in your report what you chose and why. Ask only what is genuinely the owner's: something irreversible or outward-facing, spending, a change of scope, established requirements that conflict, or anything only the owner can authorise; and never a question already open for them. Ask every such choice through this tool: never write it in your reply as a list of options or a checklist to pick from. Put all of a run's decisions in ONE call with `questions`; a later call in the same run, with no `on`, adds its questions to that same form. They become one decision form on one post, and each question is answered on its own. `on` is the post (ent-...) the form belongs to; leave it out and the form goes on your answer post when that is written, and until then it is shown only in the owner's Needs You. Work that waits on the form resumes by itself, once, when its last question is answered or withdrawn. ONE QUESTION PER DECISION: a question or `because` asking several things, or answers lettered (a), (b) in the text, is refused; split them, with `options` where the answer is a choice. Give each a one-line presentation.summary, a presentation.group shared by related decisions (they are still answered one by one), and presentation.recommended {answer, because}: the option you recommend and why. To replace or drop a decision you asked that is still open, `withdraw_decision` (the original stays in the record).",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -1526,6 +1559,39 @@
             "minLength": 1,
             "maxLength": 600
            }
+          },
+          "summary": {
+           "type": "string",
+           "minLength": 1,
+           "maxLength": 200,
+           "description": "What is being decided, in one short line: what the owner reads in Needs You before opening anything."
+          },
+          "group": {
+           "type": "string",
+           "minLength": 1,
+           "maxLength": 120,
+           "description": "The topic this decision is listed under with related ones (same words for the same group). Grouped decisions are still answered one by one."
+          },
+          "recommended": {
+           "type": "object",
+           "description": "The answer you recommend and why. With options, `answer` is one option's label.",
+           "properties": {
+            "answer": {
+             "type": "string",
+             "minLength": 1,
+             "maxLength": 200
+            },
+            "because": {
+             "type": "string",
+             "minLength": 1,
+             "maxLength": 1000
+            }
+           },
+           "required": [
+            "answer",
+            "because"
+           ],
+           "additionalProperties": false
           }
          },
          "required": [
@@ -1795,6 +1861,39 @@
          "minLength": 1,
          "maxLength": 600
         }
+       },
+       "summary": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200,
+        "description": "What is being decided, in one short line: what the owner reads in Needs You before opening anything."
+       },
+       "group": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120,
+        "description": "The topic this decision is listed under with related ones (same words for the same group). Grouped decisions are still answered one by one."
+       },
+       "recommended": {
+        "type": "object",
+        "description": "The answer you recommend and why. With options, `answer` is one option's label.",
+        "properties": {
+         "answer": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+         },
+         "because": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+         }
+        },
+        "required": [
+         "answer",
+         "because"
+        ],
+        "additionalProperties": false
        }
       },
       "required": [
@@ -3890,6 +3989,39 @@
                   "minLength": 1,
                   "maxLength": 600
                  }
+                },
+                "summary": {
+                 "type": "string",
+                 "minLength": 1,
+                 "maxLength": 200,
+                 "description": "What is being decided, in one short line: what the owner reads in Needs You before opening anything."
+                },
+                "group": {
+                 "type": "string",
+                 "minLength": 1,
+                 "maxLength": 120,
+                 "description": "The topic this decision is listed under with related ones (same words for the same group). Grouped decisions are still answered one by one."
+                },
+                "recommended": {
+                 "type": "object",
+                 "description": "The answer you recommend and why. With options, `answer` is one option's label.",
+                 "properties": {
+                  "answer": {
+                   "type": "string",
+                   "minLength": 1,
+                   "maxLength": 200
+                  },
+                  "because": {
+                   "type": "string",
+                   "minLength": 1,
+                   "maxLength": 1000
+                  }
+                 },
+                 "required": [
+                  "answer",
+                  "because"
+                 ],
+                 "additionalProperties": false
                 }
                },
                "required": [
