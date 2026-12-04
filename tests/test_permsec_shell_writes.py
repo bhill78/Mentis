@@ -238,6 +238,42 @@ REVIEW12_OUTSIDE = [
 ]
 OUTSIDE += REVIEW12_OUTSIDE
 
+#: rev2's run 15 (H1-H5, 12-04): each wrote outside in a real shell, or would
+REVIEW15_OUTSIDE = [
+    # H1 an appending stream redirect (`2>>`) is a redirect, in both shells
+    ("bash", "cat README.md 2>>../y"),
+    ("powershell", "Get-Content README.md 2>>..\\y"),
+    ("powershell", "Get-Content README.md 2>> ..\\y"),
+    # H2 a piped writer behind the call operator
+    ("powershell", "ConvertFrom-Json '{\"Destination\":\"..\\\\x\"}' | & Copy-Item README.md"),
+    ("powershell", "ConvertFrom-Json '{\"Destination\":\"..\\\\x\"}' | & 'Copy-Item' README.md"),
+    ("powershell", "ConvertFrom-Json '{\"Destination\":\"..\\\\x\"}' | & Move-Item README.md"),
+    ("powershell", "ConvertFrom-Json '{\"Destination\":\"..\\\\x\"}' | &Copy-Item README.md"),
+    # H3 an interpreter option that takes a value, or one not known
+    ("bash", "python3 --check-hash-based-pycs always -m json.tool README.md ../y"),
+    ("bash", "python3 --check-hash-based-pycs=always -m json.tool README.md ../y"),
+    ("bash", "python3 --unknown-option x -m json.tool README.md ../y"),
+    # H4 a standard-library module runs only where it is proven not to write elsewhere
+    ("bash", "python3 -m zipfile -e a.zip .."),
+    ("bash", "python3 -m tarfile -e a.tar .."),
+    ("bash", "python3 -m pickletools -o ../y x.pickle"),
+    ("bash", "python3 -m cProfile -o ../y script.py"),
+    ("bash", "python3 -m trace --count -C .. script.py"),
+    ("bash", "python3 -m timeit \"open('../y', 'w')\""),
+    ("bash", "python3 -m compileall ../other"),
+    ("bash", "python3 -m compileall"),
+    ("bash", "python3 -m compileall -i list.txt"),
+    ("bash", "python3 -m py_compile ../x.py"),
+    # H5 git apply's fake-ancestor index
+    ("bash", "git apply --build-fake-ancestor=../y x.patch"),
+    ("bash", "git apply --build-fake-ancestor ../y x.patch"),
+    ("bash", "git apply --build=../y x.patch"),
+    # an awk program split across -e/--source pieces is judged whole
+    ("bash", "awk -e 'BEGIN {' -e 'print 1 > \"../y\" }'"),
+    ("bash", "awk --source 'BEGIN {' --source 'print 1 > \"../y\" }'"),
+]
+OUTSIDE += REVIEW15_OUTSIDE
+
 OPTIONAL_OUTSIDE = [
     ("bash", "curl -o ../page.html https://example.com"),
     ("bash", "curl --output=../page.html https://example.com"),
@@ -317,6 +353,19 @@ INSIDE = [
     ("powershell", "Get-ChildItem | % { $_.Name }"),
     ("powershell", "Get-Content README.md | Set-Content notes.txt"),
     ("powershell", "Get-Content README.md 2>&1 > notes.txt"),
+    # rev2 run 15: still routine
+    ("bash", "cat README.md 2>>notes.txt"),
+    ("powershell", "Get-Content README.md 2>>notes.txt"),
+    ("bash", "python3 -X dev -m json.tool README.md out.json"),
+    ("bash", "python -m mypkg.cli"),
+    ("bash", "python -m py_compile src/x.py"),
+    ("bash", "python -m compileall -q src"),
+    ("bash", "git reflog"),
+    ("bash", "git reflog show main"),
+    ("bash", "git branch -v"),
+    ("bash", "git branch --list 'x*'"),
+    ("bash", "git branch --contains HEAD"),
+    ("bash", "git tag -l 'v*'"),
 ]
 
 
@@ -407,6 +456,17 @@ NOT_READ = [
     ("bash", "tools/grep foo README.md"),
     ("powershell", ".\\Get-Content README.md"),
     ("powershell", "x\\Get-Content README.md"),
+    # N1 class: a reflog expiry or deletion, a branch made beside a listing option
+    ("bash", "git reflog expire --expire=now --all"),
+    ("bash", "git reflog delete HEAD@{0}"),
+    ("bash", "git reflog drop"),
+    ("bash", "git branch -v x"),
+    ("bash", "git branch -vv x"),
+    ("bash", "git branch -a x"),
+    ("bash", "git branch -v -m a b"),
+    ("bash", "git tag -l -a x"),
+    # `-v` is verbose, not `-V`: the script runs
+    ("bash", "python -v script.py"),
 ]
 
 
