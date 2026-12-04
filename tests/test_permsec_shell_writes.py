@@ -577,6 +577,22 @@ FOLLOWUP345_OUTSIDE = [
 ]
 OUTSIDE += FOLLOWUP345_OUTSIDE
 
+#: permsec follow-up (rev2 FINDINGS 3): `bun run <name>` with no such script in the workspace's
+#: package.json runs node_modules/.bin/<name> (an installed package's program) or a file: it asks.
+FOLLOWUP_BUN_OUTSIDE = [
+    ('bash', 'bun run evil'),
+    ('bash', 'bun run dev'),
+    ('bash', 'bun run jest'),
+    ('bash', 'bun run --silent evil'),
+    ('bash', 'bun run -- evil'),
+    ('bash', 'bun --silent run evil'),
+    ('powershell', 'bun run evil'),
+    ('powershell', 'bun run "evil"'),
+    ('powershell', 'bun.exe run evil'),
+]
+OUTSIDE += FOLLOWUP_BUN_OUTSIDE
+
+
 # ---- run 20's enumeration (T1): every word of a tester's, builder's, package manager's,
 # cargo/go/dotnet line that names a place or code (the rest of the program table) ----
 REVIEW20_OUTSIDE = [
@@ -903,6 +919,10 @@ INSIDE = [
     ("bash", "bun run -r ./m.ts x.ts"),
     ("bash", "bun --preload ./m.ts x.ts"),
     ("bash", "bun run build"),
+    ('bash', 'bun run test'),
+    ('bash', 'bun run lint'),
+    ('bash', 'bun run --silent build'),
+    ('powershell', 'bun run build'),
     ("bash", "python script.py"),
     ("bash", "python src/x.py"),
     ("bash", "python \"{ws}/script.py\""),

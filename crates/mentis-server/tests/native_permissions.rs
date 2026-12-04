@@ -1046,6 +1046,17 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
         ("powershell", "Set-Content ..`\\victim x"),
         ("powershell", "S`et-Content ..\\victim x"),
         ("powershell", "Remove-Item ..\\vi`ctim"),
+        // permsec follow-up (rev2 FINDINGS 3): `bun run <name>` with no such package.json script
+        // runs an installed package's program or a file
+        ("bash", "bun run evil"),
+        ("bash", "bun run dev"),
+        ("bash", "bun run jest"),
+        ("bash", "bun run --silent evil"),
+        ("bash", "bun run -- evil"),
+        ("bash", "bun --silent run evil"),
+        ("powershell", "bun run evil"),
+        ("powershell", "bun run \"evil\""),
+        ("powershell", "bun.exe run evil"),
         // run 20's enumeration (T1): every word of a tester's, builder's, package manager's,
         // cargo/go/dotnet line that names a place or code
         // settings in front that name a compiler, wrapper or flags a build tool runs
@@ -1370,6 +1381,10 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
         ("bash", "bun run -r ./m.ts x.ts"),
         ("bash", "bun --preload ./m.ts x.ts"),
         ("bash", "bun run build"),
+        ("bash", "bun run test"),
+        ("bash", "bun run lint"),
+        ("bash", "bun run --silent build"),
+        ("powershell", "bun run build"),
         ("bash", "python script.py"),
         ("bash", "python src/x.py"),
         ("bash", "python \"{ws}/script.py\""),
