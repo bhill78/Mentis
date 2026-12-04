@@ -2148,7 +2148,7 @@ fn classify_compound(
     for statement in statements {
         let continues = statement.after == Link::And;
         let negated = statement.text.trim_start().starts_with('!');
-        let Some(text) = executable_statement(&statement.text) else {
+        let Some(text) = executable_statement(&statement.text, powershell) else {
             if !continues && let Some(certain) = chain.take() {
                 join_places(&mut base, certain);
             }
@@ -6448,7 +6448,11 @@ fn glob_name_matches(name: &str, pattern: &str) -> bool {
     }
 }
 
-fn executable_statement(statement: &str) -> Option<String> {
+/// A statement without the shell's own leading word (`do`, `then`, `!`, Bash's `time`). In
+/// PowerShell `time` is not the shell's (rev2 run 25, permsec follow-up): `time cd src` RUNS a
+/// program named `time`, which Windows does not have, so the directory never changes (Python's
+/// `_keyword`).
+fn executable_statement(statement: &str, powershell: bool) -> Option<String> {
     let trimmed = statement.trim();
     if trimmed.is_empty()
         || matches!(
@@ -6460,10 +6464,14 @@ fn executable_statement(statement: &str) -> Option<String> {
     {
         return None;
     }
-    for keyword in ["do ", "then ", "else ", "elif ", "! ", "time "] {
+    for keyword in ["do", "then", "else", "elif", "!", "time"] {
+        if powershell && keyword == "time" {
+            continue;
+        }
         if trimmed
             .get(..keyword.len())
             .is_some_and(|head| head.eq_ignore_ascii_case(keyword))
+            && trimmed[keyword.len()..].starts_with(char::is_whitespace)
         {
             return Some(trimmed[keyword.len()..].trim().to_owned());
         }
