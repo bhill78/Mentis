@@ -410,3 +410,76 @@ fn two_failed_runs_end_a_contract() {
     drop(writer);
     task.join();
 }
+
+/// S5 on TEST (12-03): a run relaunched by the liveness pass was told only the request's words,
+/// so the agent repeated the long step its interrupted run had begun. The relaunch is now told as a
+/// restart: the composed task says the liveness pass continued it, why, and that it checks the
+/// record before repeating a step. Once a run of it has started, a later start is not told so.
+#[test]
+fn a_relaunched_run_is_told_its_earlier_run_was_interrupted() {
+    let (base, _ids) = seeded("relaunch-told");
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let now = 1_700_000_000.0 + 10_000.0;
+    let done = supervision::pass(&writer, &base, now, now, &[], &fresh).unwrap();
+    let (request, resumed_from, because) = done
+        .relaunch
+        .iter()
+        .find(|(_, resumed_from, _)| resumed_from.is_none())
+        .cloned()
+        .expect("the seed has an abandoned run the pass continues");
+    assert!(resumed_from.is_none());
+    let authored = mentis_server::mars::admission::read(&writer, &base, request.clone()).unwrap();
+    let restarted = authored.restarted.clone().expect("a relaunch is told as a restart");
+    assert!(restarted.notice.contains("liveness pass"), "{}", restarted.notice);
+    assert!(restarted.notice.contains("interrupted before it finished"), "{}", restarted.notice);
+    assert!(restarted.notice.contains("before you repeat any step"), "{}", restarted.notice);
+    assert_eq!(restarted.because, because);
+    let prompt = mentis_server::mars::prompt::compose(&authored).unwrap();
+    let text = prompt.full;
+    assert!(text.contains("continued by Mentis's liveness pass"), "{text}");
+    // A run of it starts: the relaunch has been told, and is not told again.
+    append(&writer, &fresh("opr"), now + 1.0, "execution-started", &fresh("exe"), &request,
+           serde_json::json!({"continuity": ["started fresh"]}));
+    let later = mentis_server::mars::admission::read(&writer, &base, request.clone()).unwrap();
+    assert!(later.restarted.is_none(), "{:?}", later.restarted);
+    drop(writer);
+    task.join();
+}
+
+/// A lost bounded continuation is relaunched by the pass; no run of it was interrupted, so the
+/// relaunched run is told its continuation was not started, never that a run was interrupted
+/// (rev2 run 11, F1; kept from rev2's probe).
+#[test]
+fn a_relaunched_lost_continuation_is_not_told_a_run_was_interrupted() {
+    use mentis_server::dependency;
+    let (base, ids) = seeded("lostcontnotice");
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let work = ids["held_c"].as_str().unwrap().to_owned();
+    let at = 1_700_000_000.0 + 10_000.0;
+    assert!(dependency::owner_coordinate(&writer, &base, work.clone(),
+        &serde_json::json!({"action": "bound", "runs_most": 5, "pause_s": 60,
+            "deadline_s": 72000, "because": "keep it moving"}), at, Box::new(fresh)).unwrap().is_ok());
+    let after = dependency::after_end(&writer, &base, &work, at + 1.0, Box::new(fresh)).unwrap();
+    assert!(after.continue_after.is_some(), "{after:?}");
+    let mut now = at + 2.0;
+    let mut because = None;
+    for _ in 0..20 {
+        now += supervision::QUIET_S * 2.0;
+        let done = supervision::pass(&writer, &base, now, now, &[], &fresh).unwrap();
+        if let Some((_, _, b)) = done.relaunch.iter().find(|(r, _, _)| *r == work) {
+            because = Some(b.clone());
+        }
+    }
+    let because = because.expect("the pass continued the lost continuation");
+    eprintln!("RELAUNCH because: {because}");
+    let authored = mentis_server::mars::admission::read(&writer, &base, work.clone()).unwrap();
+    let notice = authored.restarted.as_ref().map(|r| r.notice.clone()).unwrap_or_default();
+    eprintln!("NOTICE: {notice}");
+    assert!(!notice.contains("interrupted"), "told a false interruption: {notice}");
+    assert!(
+        notice.contains("Its bounded continuation was recorded but no run of it started."),
+        "{notice}"
+    );
+    drop(writer);
+    task.join();
+}
