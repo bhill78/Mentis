@@ -1547,7 +1547,33 @@ empty:
     let fits: Vec<Value> = (0..16).map(|n| question(format!("Ship piece {n}?"))).collect();
     step(&folding, "request_decision", json!({"questions": fits, "op_key": "fo_full"}));
     step(&folding, "respond", json!({"text": "all asked", "op_key": "fo_answer"}));
-    step(&folding, "request_decision", one_choice("fo4"));
+    let fo4 = step(&folding, "request_decision", one_choice("fo4"));
+    // `withdraw_decision`: only whoever asked, only while open, written as a lapse that keeps the
+    // question. Every id the ask could have written is tried, so the question itself is among
+    // them: by somebody else, by its asker, and again once closed.
+    let op = "withdraw_decision";
+    let written = |i: usize| json!([format!("id-{fo4:04}-{i}")]);
+    for i in 0..8 {
+        step(&found, op, json!({"questions": written(i), "because": "not mine", "op_key": format!("wd_other{i}")}));
+    }
+    for i in 0..8 {
+        step(&folding, op, json!({"questions": written(i), "because": "  folded into fo3  ",
+                                  "superseded_by": ["ent-ffffffffffff"], "op_key": format!("wd{i}")}));
+    }
+    for i in 0..8 {
+        step(&folding, op, json!({"questions": written(i), "because": "again", "op_key": format!("wd_again{i}")}));
+    }
+    for (n, args) in [
+        json!({"questions": [], "because": "x"}),
+        json!({"questions": "id-0001-0", "because": "x"}),
+        json!({"questions": ["id-0001-0"], "because": "  "}),
+        json!({"questions": ["id-0001-0"], "because": "x", "superseded_by": "ent-1"}),
+        json!({"questions": ["ent-ffffffffffff"], "because": "x"}),
+    ].into_iter().enumerate() {
+        let mut args = args;
+        args["op_key"] = json!(format!("wd_bad{n}"));
+        step(&folding, op, args);
+    }
     // `await_work`: the carried request waits on other work still moving; what the record alone
     // refuses is refused in Python's words.
     let op = "await_work";

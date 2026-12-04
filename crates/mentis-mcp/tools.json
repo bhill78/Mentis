@@ -88,6 +88,7 @@
   "request_adoption",
   "challenge",
   "withdraw_challenge",
+  "withdraw_decision",
   "anchor",
   "react",
   "delegate",
@@ -4361,6 +4362,68 @@
     },
     "required": [
      "dispute",
+     "because"
+    ]
+   }
+  },
+  {
+   "name": "withdraw_decision",
+   "description": "Withdraw decisions YOU asked the owner that are still open: no longer needed, settled by existing governance or an earlier owner direction, or replaced by clearer ones (name them in superseded_by). Each leaves Needs You; the question, its form and this withdrawal all stay in the record. Only whoever asked a decision may withdraw it, and never one already answered.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "questions": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 20,
+      "items": {
+       "type": "string"
+      },
+      "description": "the decisions' own ids (opr-...), as Needs You and `resolve` list them"
+     },
+     "because": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+     },
+     "superseded_by": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+       "type": "string"
+      },
+      "description": "what replaces them: decisions, adoption requests or posts (ids)"
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     }
+    },
+    "required": [
+     "questions",
      "because"
     ]
    }

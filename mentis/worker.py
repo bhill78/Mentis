@@ -214,7 +214,8 @@ ASKS = ("request_decision", "request_input", "answer", "timer",
         "record_discovered_work",
         "return_artifact", "read_artifact", "await_work", "arm_detached",
         "propose_revision", "record_verdict", "propose_suitability", "change_workflow",
-        "transfer_coordination", "coordinate_work", WORKSPACE_READ) + LADDER_ACTS
+        "transfer_coordination", "coordinate_work", WORKSPACE_READ) + LADDER_ACTS + (
+        "withdraw_decision",)
 
 #: WHAT ORGANISING WORK REQUIRES, AND WHY IT IS A SEPARATE SET. These are
 #: admissible only for an execution dispatched to carry an unaddressed request
@@ -806,6 +807,48 @@ def _named_runtime_lacks(svc, runtime, requires) -> str | None:
             + (", ".join(eligible) if eligible else "none")
             + ". Name one of them, or name no runtime and let selection "
               "choose; nothing was recorded")
+
+
+WITHDRAW_DECISION_SHAPE = (
+    "questions is a list of 1 to 20 decision ids (opr-...), because says why, "
+    "and superseded_by (optional) is a list of at most 20 ids")
+
+
+def _withdraw_decision(cv, args, *, actor, act):
+    """Whoever asked an owner decision takes it back while it is open. Written
+    as the record closes a question nobody will answer (`expectation-met` with
+    `lapsed`), saying who withdrew it, why, and what replaces it; every
+    earlier record stays as it was."""
+    questions, because = args.get("questions"), args.get("because")
+    replaced_by = args.get("superseded_by") or []
+    if (not isinstance(questions, list) or not 1 <= len(questions) <= 20
+            or not all(isinstance(q, str) and q.strip() for q in questions)
+            or not isinstance(because, str) or not because.strip() or len(because.strip()) > 2000
+            or not isinstance(replaced_by, list) or len(replaced_by) > 20
+            or not all(isinstance(r, str) and r.strip() for r in replaced_by)):
+        raise NotPermitted(WITHDRAW_DECISION_SHAPE)
+    questions = list(dict.fromkeys(questions))
+    asked = []
+    for q in questions:
+        row = cv._act(q)
+        detail = (row or {}).get("detail") or {}
+        if (not row or row.get("act") != "expectation-recorded"
+                or detail.get("expects") != "decision" or detail.get("adoption_request")):
+            raise NotPermitted(f"{q} is not a decision asked of the owner")
+        if row.get("actor") != actor:
+            raise NotPermitted(f"{q} was asked by somebody else; only whoever asked a "
+                               "decision withdraws it")
+        if any(c.get("act") == "expectation-met" for c in cv._children(q)):
+            raise NotPermitted(f"{q} is already closed")
+        asked.append(row)
+    written = []
+    for row in asked:
+        written.append(act("expectation-met", conversation=row.get("conversation"),
+                           turn=row.get("turn"), caused_by=row["id"], because=because.strip(),
+                           detail={"lapsed": {"reason": "withdrawn-by-asker", "by": actor,
+                                              "superseded_by": list(replaced_by)}}))
+    return {"withdrawn": [r["id"] for r in asked], "superseded_by": list(replaced_by),
+            "acts": written, "kept": "every question, its form and this withdrawal stay in the record"}
 
 
 def _activity_label(surface, grant, said) -> str | None:
@@ -5126,6 +5169,28 @@ for _tool in ACT_TOOLS:
     elif _tool["name"] == "propose_revision":
         _tool["description"] = "Compatibility alias for request_adoption(of, body). " + _tool["description"]
 
+#: `withdraw_decision` (Needs You, 2026-12-04): whoever asked an owner decision
+#: takes it back -- no longer needed, or replaced by a clearer one -- with the
+#: original and its provenance kept. Only its asker; only while it is open.
+ACT_TOOLS.append({
+    "name": "withdraw_decision",
+    "description": (
+        "Withdraw decisions YOU asked the owner that are still open: no longer "
+        "needed, settled by existing governance or an earlier owner direction, "
+        "or replaced by clearer ones (name them in superseded_by). Each leaves "
+        "Needs You; the question, its form and this withdrawal all stay in the "
+        "record. Only whoever asked a decision may withdraw it, and never one "
+        "already answered."),
+    "inputSchema": {"type": "object", "properties": {
+        "questions": {"type": "array", "minItems": 1, "maxItems": 20,
+                      "items": {"type": "string"},
+                      "description": "the decisions' own ids (opr-...), as Needs You and `resolve` list them"},
+        "because": {"type": "string", "minLength": 1, "maxLength": 2000},
+        "superseded_by": {"type": "array", "maxItems": 20, "items": {"type": "string"},
+                          "description": "what replaces them: decisions, adoption requests or posts (ids)"}},
+        "required": ["questions", "because"]},
+})
+
 #: `contribute` (WS-I): a hand-started session's attributed contribution.
 ACT_TOOLS.append({
     "name": "contribute",
@@ -6562,6 +6627,9 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
                 **({"dispatches": learned["dispatches"]}
                    if learned.get("dispatches") else {})}
 
+
+    if name == "withdraw_decision":
+        return _withdraw_decision(cv, args, actor=actor, act=_act)
 
     if name == "request_decision":
         """Say that a decision is the owner's, as a fact rather than as prose.
