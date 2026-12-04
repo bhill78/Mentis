@@ -501,6 +501,30 @@ REVIEW22_OUTSIDE = [
 ]
 OUTSIDE += REVIEW22_OUTSIDE
 
+#: rev2 run 23 (N2): a program a CARRIER runs (`env`, `command`, `time`) given QUOTED in PowerShell
+#: is passed to it as plain text (`env "rm" "..\victim"` deleted ..\victim in PowerShell 5.1).
+REVIEW23_OUTSIDE = [
+    ("powershell", 'env "rm" "..\\victim"'),
+    ("powershell", 'env "del" "..\\victim"'),
+    ("powershell", 'env "cp" "README.md" "..\\victim"'),
+    ("powershell", 'env A=1 "cp" "README.md" "..\\victim"'),
+    ("powershell", 'env "touch" "..\\victim"'),
+    ("powershell", 'env \'rm\' -rf "..\\victim"'),
+    ("powershell", 'env "curl" "https://x"'),
+    ("powershell", 'env "xargs" "rm"'),
+    ("powershell", 'env "..\\m.exe"'),
+    ("powershell", 'env env "rm" "..\\victim"'),
+    ("powershell", 'command "rm" "..\\victim"'),
+    ("powershell", 'command -p "cp" "README.md" "..\\victim"'),
+    ("powershell", 'command "Remove-Item" "..\\victim"'),
+    ("powershell", '"env" "rm" "..\\victim"'),
+    ("powershell", '\'command\' "rm" "..\\victim"'),
+    ("powershell", 'time "rm" "..\\victim"'),
+    ("powershell", 'time env "rm" "..\\victim"'),
+    ("powershell", '"env" A=1 env "rm" "..\\victim"'),
+]
+OUTSIDE += REVIEW23_OUTSIDE
+
 OPTIONAL_OUTSIDE = [
     ("bash", "curl -o ../page.html https://example.com"),
     ("bash", "curl --output=../page.html https://example.com"),
