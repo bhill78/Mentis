@@ -264,6 +264,12 @@ def seed(root, raising=False):
     child(work("aw_pause_p", ended=False), "aw_pause_o")
     child(out["aw_pause_o"], "aw_pause_oc", how="running")
     awaiting("aw_pause", out["aw_pause_o"])
+    # Awaited work with a question of its own open, so it never reads as ended; the native test
+    # has the owner stop it (`after_change(OwnerStopped)`). No script step touches it.
+    work("aw_park")
+    work("aw_park_o")
+    ask(out["aw_park_o"], "aw_park_q")
+    awaiting("aw_park", out["aw_park_o"])
 
     # The owner's follow-up handed to work with a child out; and to work whose first run has
     # not started.

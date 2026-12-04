@@ -1013,6 +1013,67 @@ fn a_dependency_changing_outside_a_run_resumes_what_waited_once() {
     assert!(conn.contains("awaited-changed") && conn.contains("claim-reconciled"), "{conn}");
 }
 
+/// THE OWNER STOPPING AWAITED WORK RELEASES WHAT WAITED ON IT (native only, e2e S2b on TEST
+/// 20261203-fee329f): the awaited request has its own question open, so it never reads as ended;
+/// before the stop the waiter stays suspended, the owner's stop resumes it once, said as the
+/// change `owner-stopped`, and asked again nothing more is written.
+#[test]
+fn the_owner_stopping_awaited_work_resumes_what_waited_once() {
+    let (base, ids) = seeded("parked_awaited");
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let id = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let mut n = 0;
+    let mut fresh = |_: &str| {
+        n += 1;
+        format!("opr-parkaw{n:04}")
+    };
+    let change = resumption::Change::OwnerStopped;
+    let before = resumption::after_change(&writer, &base, &id("aw_park_o"), change, &mut || T0, &mut fresh)
+        .expect("read");
+    assert!(
+        !before.resumed.iter().any(|(w, _)| *w == id("aw_park")),
+        "not stopped yet, its open question keeps the waiter suspended: {before:?}"
+    );
+    let stopped = mentis_server::mars::stop::NativeOwnerStop {
+        writer: writer.clone(),
+        control: mentis_server::mars::control::Control::default(),
+        root: base.clone(),
+        request: id("aw_park_o"),
+        at: T0 + 1.0,
+        because: "e2e: not wanted".into(),
+        new_id: Box::new(|prefix| format!("{prefix}-parkaw-{}", uuid_like())),
+    }
+    .commit()
+    .expect("the owner's stop");
+    assert!(!stopped.parked.is_empty());
+    let first = resumption::after_change(&writer, &base, &id("aw_park_o"), change, &mut || T0 + 2.0, &mut fresh)
+        .expect("read");
+    assert!(first.unread.is_empty(), "{:?}", first.unread);
+    let act = first
+        .resumed
+        .iter()
+        .find(|(w, _)| *w == id("aw_park"))
+        .unwrap_or_else(|| panic!("the waiter resumes: {first:?}"))
+        .1
+        .clone();
+    let again = resumption::after_change(&writer, &base, &id("aw_park_o"), change, &mut || T0 + 3.0, &mut fresh)
+        .expect("read");
+    assert!(
+        !again.resumed.iter().any(|(w, _)| *w == id("aw_park")),
+        "asked again, nothing more is written for it: {again:?}"
+    );
+    drop(writer);
+    task.join();
+    let conn = rusqlite_free_read(&base, &act);
+    assert!(conn.contains("awaited-changed") && conn.contains("owner-stopped"), "{conn}");
+}
+
+fn uuid_like() -> String {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static N: AtomicUsize = AtomicUsize::new(0);
+    format!("{:04}", N.fetch_add(1, Ordering::Relaxed))
+}
+
 /// The detail of one act, read with the oracle (as [`rows`] reads the corpus).
 fn rusqlite_free_read(root: &Path, act: &str) -> String {
     let done = python()

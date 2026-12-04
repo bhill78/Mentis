@@ -2035,10 +2035,24 @@ pub(crate) fn claim(
         .filter(|d| !d.answered)
         .map(|d| d.expectation.as_str())
         .collect();
+    // Awaited work the owner stopped (parked) is over for whoever waited on it: nothing under it
+    // starts again, so it holds nobody, and its stop is the change the waiter is told of
+    // (`after_change(OwnerStopped)`). An open question of the stopped work keeps it from reading as
+    // ended, which is why this is read here and not from `awaited`'s ended. Native only.
+    let mut stopped_awaited: Vec<(String, f64)> = Vec::new();
+    for w in waiting.awaited.iter().filter(|w| !w.ended) {
+        // A run of it still going ends on its own (its stop was asked); that end resumes the waiter.
+        if let Some(park) = crate::session_work::parked_over(r.rec, &w.expectation)?
+            && r.state(&w.expectation)?.live.is_empty()
+        {
+            stopped_awaited.push((w.expectation.clone(), park.at));
+        }
+    }
     let holding: Vec<String> = waiting
         .outstanding
         .iter()
         .filter(|x| !asked.contains(x.as_str()))
+        .filter(|x| !stopped_awaited.iter().any(|(s, _)| s == *x))
         .cloned()
         .collect();
     // A continuation is this work running.
@@ -2166,6 +2180,7 @@ pub(crate) fn claim(
         .any(|(form, closed, at)| *closed && !kids_given.contains(form) && after(*at));
     if !(waiting.required.iter().any(|c| after(c.ended_at))
         || waiting.awaited.iter().any(|w| after(w.ended_at))
+        || stopped_awaited.iter().any(|(_, at)| after(Some(*at)))
         || fresh_input
         || closed_form
         || kids_closed
@@ -2194,6 +2209,10 @@ pub(crate) fn claim(
     } else if !holding.is_empty() {
         "work delegated to be acted on alone returned, and other work it waits on is still \
          outstanding"
+            .to_owned()
+    } else if asked.is_empty() && !stopped_awaited.is_empty() {
+        "the owner stopped work this work waited on; nothing else it declared it was waiting on \
+         is outstanding"
             .to_owned()
     } else if asked.is_empty() {
         "nothing this work declared it was waiting on is outstanding".to_owned()
