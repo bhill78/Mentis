@@ -199,3 +199,33 @@ fn how_a_job_ended_is_said_plainly() {
         "unknown"
     );
 }
+
+#[test]
+fn a_stopped_requests_jobs_leave_the_queue_or_are_named_for_cancelling() {
+    let jobs = Jobs::default();
+    let nodes = [node("a", 1, 4, 0, &[], &[])];
+    jobs.enqueue_for("runs", Some("req-stopped"), job(json!({})));
+    jobs.enqueue_for("waits", Some("req-stopped"), job(json!({})));
+    jobs.enqueue_for("other", Some("req-going-on"), job(json!({})));
+    assert_eq!(jobs.decide(&nodes).start[0].0, "runs");
+    let (dropped, running) = jobs.of_requests(&["req-stopped".to_owned()]);
+    assert_eq!(dropped, ["waits"]);
+    assert_eq!(running, [("runs".to_owned(), "a".to_owned())]);
+    let queued: Vec<&str> = jobs.view()["queued"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|q| q["operation"].as_str().unwrap())
+        .collect::<Vec<_>>()
+        .leak()
+        .to_vec();
+    assert_eq!(
+        queued,
+        ["other"],
+        "only the stopped request's jobs leave the queue"
+    );
+    // A turned-away job keeps whose it is.
+    assert!(jobs.turned_away("runs", job(json!({}))));
+    let (dropped, _) = jobs.of_requests(&["req-stopped".to_owned()]);
+    assert_eq!(dropped, ["runs"]);
+}

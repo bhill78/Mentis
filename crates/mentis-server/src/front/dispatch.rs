@@ -366,6 +366,7 @@ pub(super) async fn answer_control(
                     &stopped.held,
                     crate::resumption::Change::OwnerStopped,
                 );
+                let held = stopped.held.clone();
                 (json!({
                     "ok": true,
                     "request": stopped.request,
@@ -376,7 +377,7 @@ pub(super) async fn answer_control(
                     })).collect::<Vec<_>>(),
                     "evidence_error": stopped.evidence_error,
                     "note": "stopped: nothing under this request starts, resumes or is delegated until the owner records a new request continuing it."
-                }), resumed)
+                }), resumed, held)
             })
         } else {
             crate::mars::stop::NativeRunStop {
@@ -397,13 +398,15 @@ pub(super) async fn answer_control(
                     "asked_act": stopped.asked_act,
                     "evidence_error": stopped.evidence_error,
                     "note": "the session is asked to stop; the work it was doing is not marked done"
-                }), Vec::new())
+                }), Vec::new(), Vec::new())
             })
         }
     })
     .await;
     match result {
-        Ok(Ok((value, resumed))) => {
+        Ok(Ok((value, resumed, held))) => {
+            // Jobs of the stopped work stop with it (`jobs.rs`).
+            super::jobs::stop_requests(shared, &held);
             dispatch_resumed(
                 &resume_writer,
                 &ReleaseLaunch::from_shared(shared),

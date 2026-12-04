@@ -98,10 +98,16 @@ it, and the whole group at the wall-clock limit, on `_mars/job/cancel`, and when
 ends. The answer comes back with where it ran (slot, log, workspace) and each declared artifact's
 size and SHA-256; the bytes stay in the slot's workspace until its next job.
 
+## Stopping, and the owner's view
+
+When the owner stops a request, the jobs of that request and of all work under it stop with it:
+queued ones leave the queue unrun and are reported `unknown`; running ones are cancelled on their
+nodes (`_mars/job/cancel`), and each is reported as its node says it ended. `GET /api/jobs` (an
+owner read, as every API read on an exposed server) shows what is queued, what runs where, and
+what each linked node declares for jobs.
+
 ## Not in this release
 
-- A job is not cancelled when its request is stopped by the owner: its wall-clock limit bounds it
-  (`Mars::cancel_job` exists for that hook).
 - Artifacts are reported by digest, not carried back: a later job on that slot, or the node's
   owner, reads them there.
 - A hand-started CLI session is not offered `submit_job` (it is not resumed by a report); a

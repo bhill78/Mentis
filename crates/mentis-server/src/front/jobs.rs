@@ -125,6 +125,8 @@ impl NodeJobs {
 #[derive(Debug, Clone)]
 pub struct Running {
     pub node: String,
+    /// The request that submitted it.
+    pub expectation: Option<String>,
     pub cpus: u64,
     pub memory_mb: u64,
 }
@@ -132,6 +134,7 @@ pub struct Running {
 #[derive(Debug, Clone)]
 struct Queued {
     operation: String,
+    expectation: Option<String>,
     job: Value,
     tries: u32,
 }
@@ -161,6 +164,11 @@ struct State {
 impl Jobs {
     /// Takes `job` into the queue (once per operation).
     pub fn enqueue(&self, operation: &str, job: Value) {
+        self.enqueue_for(operation, None, job);
+    }
+
+    /// [`Jobs::enqueue`], the job submitted by request `expectation`.
+    pub fn enqueue_for(&self, operation: &str, expectation: Option<&str>, job: Value) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if state.running.contains_key(operation)
             || state.queued.iter().any(|q| q.operation == operation)
@@ -170,9 +178,32 @@ impl Jobs {
         let tries = state.tries.get(operation).copied().unwrap_or(0);
         state.queued.push_back(Queued {
             operation: operation.to_owned(),
+            expectation: expectation.map(str::to_owned),
             job,
             tries,
         });
+    }
+
+    /// The owner stopped `requests`: their queued jobs leave the queue (returned, to be reported),
+    /// and their running jobs are returned with their nodes, to be cancelled there.
+    pub fn of_requests(&self, requests: &[String]) -> (Vec<String>, Vec<(String, String)>) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let stopped = |e: &Option<String>| e.as_ref().is_some_and(|e| requests.contains(e));
+        let mut dropped = Vec::new();
+        state.queued.retain(|q| {
+            let keep = !stopped(&q.expectation);
+            if !keep {
+                dropped.push(q.operation.clone());
+            }
+            keep
+        });
+        let running = state
+            .running
+            .iter()
+            .filter(|(_, r)| stopped(&r.expectation))
+            .map(|(op, r)| (op.clone(), r.node.clone()))
+            .collect();
+        (dropped, running)
     }
 
     /// Decides, in queue order, which queued jobs start where and which no node could take.
@@ -221,6 +252,7 @@ impl Jobs {
                         queued.operation.clone(),
                         Running {
                             node: node.node.clone(),
+                            expectation: queued.expectation.clone(),
                             cpus: queued.job.get("cpus").and_then(Value::as_u64).unwrap_or(1),
                             memory_mb: queued
                                 .job
@@ -251,7 +283,7 @@ impl Jobs {
     /// `false` once it has been turned away [`MOST_TRIES`] times (it is then forgotten).
     pub fn turned_away(&self, operation: &str, job: Value) -> bool {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.running.remove(operation);
+        let expectation = state.running.remove(operation).and_then(|r| r.expectation);
         let tries = state.tries.entry(operation.to_owned()).or_insert(0);
         *tries += 1;
         if *tries >= MOST_TRIES {
@@ -261,6 +293,7 @@ impl Jobs {
         let tries = *tries;
         state.queued.push_front(Queued {
             operation: operation.to_owned(),
+            expectation,
             job,
             tries,
         });
@@ -543,6 +576,30 @@ pub fn ended(node: &str, wall: u64, result: Value) -> JobEnd {
     }
 }
 
+/// Where the owner reads the queue (`GET`).
+pub const VIEW_PATH: &str = "/api/jobs";
+
+/// The queue, what runs where, and what each linked node declares for jobs.
+pub(super) fn view(shared: &Shared) -> Value {
+    let mut view = shared.jobs.view();
+    let nodes: Vec<Value> = shared
+        .mars
+        .linked()
+        .iter()
+        .filter_map(|id| {
+            let facts = shared.mars.remote(id)?.facts()?;
+            let jobs = NodeJobs::of(id, &facts)?;
+            Some(
+                json!({"node": jobs.node, "slots": jobs.slots, "cpus": jobs.cpus,
+                        "memory_mb": jobs.memory_mb, "repos": jobs.repos,
+                        "capabilities": jobs.capabilities}),
+            )
+        })
+        .collect();
+    view["nodes"] = Value::Array(nodes);
+    view
+}
+
 /// The jobs a run's answer asked for, now durable: queued and the queue moved.
 pub(super) fn submit(shared: &Shared, writer: mentis_record::write::Writer, runs: Vec<Value>) {
     if runs.is_empty() {
@@ -552,10 +609,52 @@ pub(super) fn submit(shared: &Shared, writer: mentis_record::write::Writer, runs
         if let (Some(operation), Some(job)) =
             (run.get("operation").and_then(Value::as_str), run.get("job"))
         {
-            shared.jobs.enqueue(operation, job.clone());
+            let expectation = run.get("expectation").and_then(Value::as_str);
+            shared.jobs.enqueue_for(operation, expectation, job.clone());
         }
     }
     Runner::of(shared, writer).pump();
+}
+
+/// The owner stopped `requests` (a request and the work under it): their queued jobs are not
+/// run and are reported `unknown`; their running jobs are cancelled on their nodes, and each is
+/// reported as its node says it ended.
+pub(super) fn stop_requests(shared: &Shared, requests: &[String]) {
+    if requests.is_empty() {
+        return;
+    }
+    let (dropped, running) = shared.jobs.of_requests(requests);
+    for (operation, node) in &running {
+        say(&format!(
+            "job {operation}: its request was stopped; cancelling it on node {node}"
+        ));
+        if !shared.mars.cancel_job(node, operation) {
+            say(&format!(
+                "job {operation}: node {node} is not linked to be told"
+            ));
+        }
+    }
+    if dropped.is_empty() {
+        return;
+    }
+    let Some(writer) = shared.writer() else {
+        say("jobs of a stopped request left the queue, but no writer reports them");
+        return;
+    };
+    let runner = Runner::of(shared, writer);
+    for operation in dropped {
+        say(&format!(
+            "job {operation}: its request was stopped before it started; not run"
+        ));
+        let end = JobEnd {
+            result: "unknown",
+            summary: "The owner stopped this request before the job started, so it was not run."
+                .into(),
+            node: None,
+            said: Value::Null,
+        };
+        runner.report(operation, end);
+    }
 }
 
 /// After a restart: each job armed within the longest wait and not yet reported was queued or

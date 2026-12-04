@@ -261,7 +261,7 @@ pub(crate) fn submit_job(
         vec![Py::str(&parent), Py::str(&post)],
         detail,
     )?;
-    let run = json!({"operation": operation, "job": job});
+    let run = json!({"operation": operation, "expectation": parent, "job": job});
     let body = vec![
         ("ok", Py::Bool(true)),
         ("operation", Py::str(&operation)),
