@@ -3358,6 +3358,7 @@ fn command_category<'a>(
         if lower
             .iter()
             .any(|arg| matches!(arg.as_str(), "-e" | "-p" | "--eval" | "--print"))
+            || node_names_a_place(program, &lower)
         {
             return Some("other");
         }
@@ -3562,6 +3563,7 @@ fn steering_assignment(word: &str) -> bool {
         "LESSOPEN",
         "LESSCLOSE",
         "PYTHONSTARTUP",
+        "PYTHONPYCACHEPREFIX",
         "PERL5OPT",
         "PERL5LIB",
         "RUBYOPT",
@@ -3841,10 +3843,69 @@ fn git_only_lists(sub: &str, rest: &[String]) -> bool {
     operands == 0 || implied
 }
 
+/// Whether a node/deno/bun command line (lower case) has an option that may name A PLACE IT
+/// WRITES (`--redirect-warnings=../y`, `--cpu-prof-dir`, `--diagnostic-dir`,
+/// `--test-reporter-destination`, `bun build --outdir`, `deno compile -o`), by the words such names
+/// are made of: node's own options (before its script), every option of deno's and bun's
+/// subcommands -- rev2 H3's class (Python's `_node_names_a_place`).
+fn node_names_a_place(program: &str, args: &[String]) -> bool {
+    const WORDS: &[&str] = &[
+        "dir",
+        "file",
+        "destination",
+        "prefix",
+        "pattern",
+        "blob",
+        "redirect",
+        "out",
+        "name",
+        "config",
+        "root",
+        "path",
+    ];
+    for arg in args {
+        if program == "node" && !arg.starts_with('-') {
+            break;
+        }
+        let name = arg
+            .strip_prefix("--")
+            .map(|long| long.split('=').next().unwrap_or_default())
+            .unwrap_or_default();
+        if WORDS.iter().any(|word| name.contains(word))
+            || arg == "-o"
+            || program != "node" && arg.starts_with("-o")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// The values of `-X` that only change how the interpreter runs, not what it writes or where
+/// (`-X pycache_prefix=../y` writes the compiled files there; `-X perf` writes a map file): any
+/// other value is not read here (Python's `_PYTHON_X_OPTIONS`).
+const PYTHON_X_OPTIONS: &[&str] = &[
+    "dev",
+    "utf8",
+    "importtime",
+    "tracemalloc",
+    "faulthandler",
+    "showrefcount",
+    "warn_default_encoding",
+    "no_debug_ranges",
+    "frozen_modules",
+    "int_max_str_digits",
+    "cpu_count",
+    "gil",
+    "context_aware_warnings",
+    "thread_inherit_context",
+    "disable_remote_debug",
+];
+
 /// What a Python command line runs, read from the interpreter's own options only, as CPython reads
 /// them (Python's `_python_invocation`). An option that takes a value takes it (`-X dev`,
-/// `--check-hash-based-pycs always`: never read as the script, rev2 H3); `python x.py -m json`
-/// runs x.py; an option not known here is `Unknown`.
+/// `--check-hash-based-pycs always`: never read as the script, rev2 H3; a `-X` value not known
+/// here is `Unknown`); `python x.py -m json` runs x.py; an option not known here is `Unknown`.
 enum PythonRun<'a> {
     /// `-m name` and the module's arguments
     Module(String, Vec<&'a str>),
@@ -3912,8 +3973,15 @@ fn python_invocation<'a>(args: &[&'a str]) -> PythonRun<'a> {
                 }
                 'c' => return PythonRun::Code,
                 'W' | 'X' => {
+                    let mut value = rest;
                     if rest.is_empty() {
                         at += 1; // its value is the next word
+                        value = args.get(at).copied().unwrap_or_default();
+                    }
+                    if flag == 'X'
+                        && !PYTHON_X_OPTIONS.contains(&value.split('=').next().unwrap_or_default())
+                    {
+                        return PythonRun::Unknown;
                     }
                     break;
                 }

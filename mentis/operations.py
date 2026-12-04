@@ -940,7 +940,7 @@ def _ps_invokes(command: str) -> bool:
 _STEERING_NAMES = {
     "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "PS4", "PROMPT_COMMAND", "IFS", "HOME",
     "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TMPDIR", "TMP", "TEMP", "PAGER", "EDITOR",
-    "VISUAL", "LESSOPEN", "LESSCLOSE", "PYTHONSTARTUP", "PERL5OPT", "PERL5LIB", "RUBYOPT",
+    "VISUAL", "LESSOPEN", "LESSCLOSE", "PYTHONSTARTUP", "PYTHONPYCACHEPREFIX", "PERL5OPT", "PERL5LIB", "RUBYOPT",
     "COMSPEC", "GNUPGHOME", "SHELL", "ZDOTDIR", "INPUTRC", "MORE", "MANPAGER", "MANOPT",
     "BROWSER"}
 _STEERING_PREFIXES = ("LD_", "DYLD_", "GIT_", "XDG_", "SSH_", "NPM_CONFIG_", "LESS")
@@ -1330,6 +1330,36 @@ def _ps_piped_source(words: list[str]) -> bool:
     return not have_path or bool(second) and not have_second
 
 
+#: A JavaScript runtime's options whose value is A PLACE IT WRITES (`--redirect-warnings=../y`,
+#: `--cpu-prof-dir`, `--diagnostic-dir`, `--report-directory`, `--test-reporter-destination`,
+#: `bun build --outdir`, `deno compile -o`), by the words such names are made of.
+_NODE_PLACE_WORDS = ("dir", "file", "destination", "prefix", "pattern", "blob", "redirect",
+                     "out", "name", "config", "root", "path")
+
+
+def _node_names_a_place(prog: str, rest: list[str]) -> bool:
+    """Whether a node/deno/bun command line has an option that may name a place written: node's
+    own options (before its script), and every option of deno's and bun's subcommands (`bun
+    build x.ts --outdir ../y`) -- rev2 H3's class. `-o` is deno's and bun's output."""
+    for a in rest:
+        if prog.split(".")[0] == "node" and not a.startswith("-"):
+            break
+        name = a[2:].split("=", 1)[0].lower() if a.startswith("--") else ""
+        if any(w in name for w in _NODE_PLACE_WORDS) or a == "-o" \
+                or (prog.split(".")[0] != "node" and a.startswith("-o")):
+            return True
+    return False
+
+
+#: The values of `-X` that only change how the interpreter runs, not what it writes or where
+#: (`-X pycache_prefix=../y` writes the compiled files there; `-X perf` writes a map file):
+#: any other value is not read here.
+_PYTHON_X_OPTIONS = ("dev", "utf8", "importtime", "tracemalloc", "faulthandler", "showrefcount",
+                     "warn_default_encoding", "no_debug_ranges", "frozen_modules",
+                     "int_max_str_digits", "cpu_count", "gil", "context_aware_warnings",
+                     "thread_inherit_context", "disable_remote_debug")
+
+
 #: The interpreter's own one-letter options that take no value (CPython 3.8-3.14).
 _PYTHON_FLAGS = set("bBdEhiIOPqRsSuvVx?")
 #: Its long options: those that take no value, and the one that takes a value.
@@ -1376,8 +1406,12 @@ def _python_invocation(rest: list[str]) -> tuple[str, str, list[str]]:
             if flag == "c":
                 return "code", "", []
             if flag in "WX":
+                value = tail
                 if not tail:
                     k += 1                    # its value is the next word
+                    value = rest[k] if k < len(rest) else ""
+                if flag == "X" and value.split("=", 1)[0] not in _PYTHON_X_OPTIONS:
+                    return "unknown", f"-X {value}", []
                 break
             if flag not in _PYTHON_FLAGS:
                 return "unknown", a, []
@@ -2092,6 +2126,8 @@ def _simple_unredirected(words: list[str], cwd: str | None,
     if prog in NODES:
         if any(a in ("-e", "-p", "--eval", "--print") for a in rest):
             return part("other", why="inline JavaScript"), cwd
+        if _node_names_a_place(prog, rest):
+            return part("other", why=f"`{prog}` is told where to write"), cwd
         if "--test" in rest:
             return part("test", runs_in=cwd), cwd
         if rest and rest[0] in ("--version", "-v"):
