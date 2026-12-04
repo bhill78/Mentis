@@ -2463,6 +2463,13 @@ fn classify_args(
         mut unknown,
         mut reads,
     } = redirected;
+    if words
+        .iter()
+        .take_while(|word| is_environment_assignment(word))
+        .any(|word| steering_assignment(word))
+    {
+        return unknown_command(command.into(), cwd, shell);
+    }
     while words
         .first()
         .is_some_and(|word| is_environment_assignment(word))
@@ -2476,6 +2483,13 @@ fn classify_args(
     if program == "env" {
         // `env [NAME=value...] program ...` runs that program, and is read as it. With an option
         // (`-i`, `-u`, `-C dir`, `-S`) what it runs, and where, is not read.
+        if words[1..]
+            .iter()
+            .take_while(|word| is_environment_assignment(word))
+            .any(|word| steering_assignment(word))
+        {
+            return unknown_command(command.into(), cwd, shell);
+        }
         let rest = words[1..]
             .iter()
             .skip_while(|word| is_environment_assignment(word))
@@ -3350,6 +3364,57 @@ fn command_category<'a>(
         return Some("read");
     }
     None
+}
+
+/// An environment setting in front of a command that can change what it runs or where it
+/// writes: a search path (`PATH`, `PYTHONPATH`, `LD_LIBRARY_PATH`), a preload (`LD_PRELOAD`),
+/// Git's repository and work tree (`GIT_DIR`, `GIT_WORK_TREE`), an output or home directory
+/// (`CARGO_TARGET_DIR`, `TMPDIR`, `HOME`), a program it starts (`PAGER`, `EDITOR`,
+/// `LESSOPEN`), a startup file (`BASH_ENV`) or added options (`NODE_OPTIONS`,
+/// `PYTEST_ADDOPTS`). Python's `_STEERING` holds the same.
+fn steering_assignment(word: &str) -> bool {
+    let Some((name, _)) = word.split_once('=') else {
+        return false;
+    };
+    let name = name.to_ascii_uppercase();
+    const NAMES: &[&str] = &[
+        "BASH_ENV",
+        "ENV",
+        "SHELLOPTS",
+        "BASHOPTS",
+        "PS4",
+        "PROMPT_COMMAND",
+        "IFS",
+        "HOME",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "TMPDIR",
+        "TMP",
+        "TEMP",
+        "PAGER",
+        "EDITOR",
+        "VISUAL",
+        "LESSOPEN",
+        "LESSCLOSE",
+        "PYTHONSTARTUP",
+        "PERL5OPT",
+        "PERL5LIB",
+        "RUBYOPT",
+        "COMSPEC",
+        "GNUPGHOME",
+        "SHELL",
+        "ZDOTDIR",
+        "INPUTRC",
+    ];
+    const PREFIXES: &[&str] = &["LD_", "DYLD_", "GIT_", "XDG_", "SSH_", "NPM_CONFIG_"];
+    const SUFFIXES: &[&str] = &[
+        "PATH", "PATHEXT", "_DIR", "_HOME", "_PREFIX", "_OPTIONS", "_OPTS", "_PAGER", "_EDITOR",
+        "ADDOPTS", "_CONFIG",
+    ];
+    NAMES.contains(&name.as_str())
+        || PREFIXES.iter().any(|prefix| name.starts_with(prefix))
+        || SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
 }
 
 fn is_environment_assignment(word: &str) -> bool {

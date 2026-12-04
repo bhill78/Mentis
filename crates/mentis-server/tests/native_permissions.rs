@@ -333,6 +333,10 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
         // readers that write or run
         ("bash", "env touch {other}/t"),
         ("bash", "env -i touch {other}/t"),
+        ("bash", "GIT_DIR={other}/.git git commit -m x"),
+        ("bash", "CARGO_TARGET_DIR=../target cargo build"),
+        ("bash", "PATH=. ls"),
+        ("bash", "env LD_PRELOAD=./x.so cat README.md"),
         ("bash", "env cat README.md > ../copy.txt"),
         ("bash", "awk '{print | \"sh\"}' README.md"),
         ("bash", "awk -f prog.awk README.md"),
@@ -431,6 +435,7 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
         ("bash", "cargo test > test.log 2>&1"),
         ("bash", "sort -o sorted.txt README.md"),
         ("bash", "env FOO=1 cargo test"),
+        ("bash", "RUST_LOG=debug cargo test"),
         ("bash", "echo x > \"{ws}/notes.txt\""),
         ("bash", "git status"),
         ("powershell", "Set-Content -Path notes.txt -Value x"),

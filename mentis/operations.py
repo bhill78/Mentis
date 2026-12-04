@@ -887,6 +887,24 @@ def _ps_invokes(command: str) -> bool:
     return "::" in command and bool(re.search(r"::\s*[A-Za-z_]\w*\s*\(", command))
 
 
+#: Environment settings that change what a command runs or where it writes (the native
+#: reader's `steering_assignment` holds the same).
+_STEERING_NAMES = {
+    "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "PS4", "PROMPT_COMMAND", "IFS", "HOME",
+    "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TMPDIR", "TMP", "TEMP", "PAGER", "EDITOR",
+    "VISUAL", "LESSOPEN", "LESSCLOSE", "PYTHONSTARTUP", "PERL5OPT", "PERL5LIB", "RUBYOPT",
+    "COMSPEC", "GNUPGHOME", "SHELL", "ZDOTDIR", "INPUTRC"}
+_STEERING_PREFIXES = ("LD_", "DYLD_", "GIT_", "XDG_", "SSH_", "NPM_CONFIG_")
+_STEERING_SUFFIXES = ("PATH", "PATHEXT", "_DIR", "_HOME", "_PREFIX", "_OPTIONS", "_OPTS",
+                      "_PAGER", "_EDITOR", "ADDOPTS", "_CONFIG")
+
+
+def _steering(assignment: str) -> bool:
+    name = assignment.split("=", 1)[0].upper()
+    return name in _STEERING_NAMES or name.startswith(_STEERING_PREFIXES) \
+        or name.endswith(_STEERING_SUFFIXES)
+
+
 def _short_flag(arg: str, flags: str) -> bool:
     """A single-dash option cluster that holds one of `flags` (`-sSO` holds `O`)."""
     return len(arg) > 1 and arg.startswith("-") and not arg.startswith("--") \
@@ -1446,8 +1464,13 @@ def _simple_unredirected(words: list[str], cwd: str | None,
             continue
         args.append(w)
         i += 1
-    # environment assignments in front (`FOO=1 cmd`)
+    # environment assignments in front (`FOO=1 cmd`); one that steers what it runs or
+    # where it writes (`PATH=.`, `GIT_DIR=`, `CARGO_TARGET_DIR=`) is not read
     while args and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", args[0]):
+        if _steering(args[0]):
+            return _Part("other", args[0].split("=", 1)[0], writes, unknown, reads,
+                         runs_in=cwd, why="an environment setting changes what it runs "
+                                          "or where it writes"), cwd
         args.pop(0)
     if not args:
         return _Part("read", "", writes, unknown, reads), cwd
@@ -1687,6 +1710,9 @@ def _simple_unredirected(words: list[str], cwd: str | None,
             # `-C dir`, `-S`) what it runs, and where, is not read
             inner = list(rest)
             while inner and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", inner[0]):
+                if _steering(inner[0]):
+                    return part("other", why="an environment setting changes what it runs "
+                                             "or where it writes"), cwd
                 inner.pop(0)
             if inner and inner[0].startswith("-"):
                 return part("other", why="`env` with options"), cwd
