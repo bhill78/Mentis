@@ -92,9 +92,17 @@ mentis-server node --server <url> --token-file <file> \
 
 Each slot keeps its workspace and build cache and reuses them: `slot-<k>/ws/<repo>` (cloned once,
 then fetched, checked out detached at the job's commit and cleaned), `slot-<k>/target/<repo>`
-(`CARGO_TARGET_DIR`), `slot-<k>/scratch` for a job with no repository; each job's whole log is
-`logs/<operation>.log`. Before a job starts, free space must be at least the floor: below it the
-build caches of idle slots are removed, oldest first, and never an active slot's data; still below
+(`CARGO_TARGET_DIR`), `slot-<k>/cache/<repo>` (`MENTIS_JOB_CACHE`: a folder outside the checkout
+that its `git clean` leaves alone, for what a verification keeps between jobs, e.g. a virtual
+environment), `slot-<k>/scratch` for a job with no repository (its cache folder is
+`slot-<k>/cache/scratch`); each job's whole log is `logs/<operation>.log`. A step's argument may
+name the node's places for the job, `${CARGO_TARGET_DIR}`, `${MENTIS_JOB_CACHE}`,
+`${MENTIS_JOB_WORKSPACE}`, `${MENTIS_JOB_ID}`: the node writes its own values in (never a value
+from the job's `env`, never any other variable; a job with no repository has no
+`${CARGO_TARGET_DIR}`), so a script taking its places as arguments needs no shell and the job
+names no path of the machine. Before a job starts, free space must be at least the floor: below it
+the build caches and cache folders of idle slots are removed, oldest first, and never an active
+slot's data; still below
 it, the job is refused (`disk_floor`). A job that asks a repository the node does not declare, a
 directory outside its workspace, or that carries no placement of the node's own is refused
 (`unplaceable`, `invalid`) and never reaches MARS.
@@ -122,6 +130,34 @@ runs the script as its step, and declares the script's result record as a `recor
 record (commit, platform, each step's exit) comes back as evidence on the Work, digest included.
 Build caches persist per slot (`CARGO_TARGET_DIR`), as for any job. The step is the repository's
 own script: Mentis adds no CI logic of its own.
+
+For MARS (`ci/local_ci.py`, branch `mars-local-ci` onwards; a commit must contain the script), on a
+node started with `--job-repo mars=<fetch URL>` and a Python 3.12 the node's own:
+
+```
+submit_job {what: "MARS local CI <commit>", workspace: {repo: "mars", commit: "<40-hex>"},
+  platform: "windows-x86_64",                       # the required platform; linux-x86_64 = readiness
+  steps: [{name: "local-ci", argv: ["python", "ci/local_ci.py", "run", "--tree", ".",
+          "--work", "${MENTIS_JOB_CACHE}/local-ci", "--target-dir", "${CARGO_TARGET_DIR}",
+          "--records", ".local-ci/ci-record.jsonl"]}],
+  records: [".local-ci/ci-record.jsonl"], wall_clock_s: 5400, cpus: 6}
+```
+
+(`python` is whatever runs Python 3.12 on that node, e.g. `py -3.12` split into two arguments on
+Windows.) The script's virtual environment and run folders stay in the slot's cache folder and its
+cargo target in the slot's build cache between jobs; `.local-ci/` is ignored by MARS's `.gitignore`,
+so the record file in the checkout leaves the tree clean, and the checkout's `git clean -fdx` makes
+it new for each job (exactly one record).
+
+The acceptance gate reads a records file on the release machine (`acceptance.ci.records` in
+`tools/env/environments.json`). `python tools/env/ci_from_job.py --brain <the server's Brain dir>`
+(read-only) appends each job's record to it, only when the report is the server's own
+(`reported_by: mentis-job`), the text matches the size and SHA-256 the node reported, the record's
+commit is the commit the job checked out, its repo the job's repository, and its platform the
+target triple of the platform the job was placed on (`windows-x86_64` = `x86_64-pc-windows-msvc`).
+A record saying "passed" from a job that did not succeed is appended as "failed". Each line keeps
+`via` (operation, report act, node, job result, record SHA-256); an operation already imported is
+skipped. `--operation <id>` imports named jobs; `--dry-run` shows what it would append.
 
 ## Not in this release
 
