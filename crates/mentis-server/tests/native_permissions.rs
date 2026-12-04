@@ -910,6 +910,16 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
         ("powershell", r#"time "rm" "..\victim""#),
         ("powershell", r#"time env "rm" "..\victim""#),
         ("powershell", r#""env" A=1 env "rm" "..\victim""#),
+        // permsec follow-up 2 (rev2 run 25): in PowerShell `time cd src` runs a program named
+        // `time`; the directory never changes (5.1 wrote ..\victim outside)
+        ("powershell", "time cd src; Set-Content ..\\victim x"),
+        ("powershell", "time cd src; sc ..\\victim x"),
+        ("powershell", "time Set-Location src; Remove-Item ..\\victim"),
+        ("powershell", "time sl src; Set-Content ..\\victim x"),
+        ("powershell", "time pushd src; Set-Content ..\\victim x"),
+        ("powershell", "time Push-Location src; ac ..\\victim x"),
+        ("powershell", "time\tcd src; Set-Content ..\\victim x"),
+        ("powershell", "TIME cd src; Set-Content ..\\victim x"),
     ]
     .into_iter()
     .map(|(shell, command)| (shell, command.replace("{other}", &other_text)))
@@ -938,6 +948,8 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
         ("bash", "cp README.md src/copy.md"),
         ("bash", "cd src && touch x.py"),
         ("bash", "cd src; touch x.py"),
+        ("bash", "time cd src; touch x.py"),
+        ("bash", "time cd src; touch ../x.py"),
         ("bash", "sed -i 's/x/y/' README.md"),
         ("bash", "sed -n '1,5p;/x/d' README.md"),
         ("bash", "awk '$1 > 5 {print $2}' README.md"),

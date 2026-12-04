@@ -525,6 +525,22 @@ REVIEW23_OUTSIDE = [
 ]
 OUTSIDE += REVIEW23_OUTSIDE
 
+#: permsec follow-up 2 (rev2 run 25): in PowerShell `time` is not the shell's: `time cd src` runs a
+#: program named `time` (Windows has none), so the directory never changes and what follows writes
+#: where the shell already was (PowerShell 5.1 wrote ..\victim outside).
+FOLLOWUP2_OUTSIDE = [
+    ("powershell", 'time cd src; Set-Content ..\\victim x'),
+    ("powershell", 'time cd src; sc ..\\victim x'),
+    ("powershell", 'time Set-Location src; Remove-Item ..\\victim'),
+    ("powershell", 'time sl src; Set-Content ..\\victim x'),
+    ("powershell", 'time pushd src; Set-Content ..\\victim x'),
+    ("powershell", 'time Push-Location src; ac ..\\victim x'),
+    ("powershell", 'time\tcd src; Set-Content ..\\victim x'),
+    ("powershell", 'TIME cd src; Set-Content ..\\victim x'),
+]
+OUTSIDE += FOLLOWUP2_OUTSIDE
+
+
 OPTIONAL_OUTSIDE = [
     ("bash", "curl -o ../page.html https://example.com"),
     ("bash", "curl --output=../page.html https://example.com"),
@@ -561,6 +577,8 @@ INSIDE = [
     ("bash", "echo hello ../world > notes.txt"),
     ("bash", "cd src && touch x.py"),
     ("bash", "cd src; touch x.py"),
+    ("bash", "time cd src; touch x.py"),
+    ("bash", "time cd src; touch ../x.py"),
     ("bash", "sed -i 's/x/y/' README.md"),
     ("bash", "sed -n '1,5p;/x/d' README.md"),
     ("bash", "awk '$1 > 5 {print $2}' README.md"),
