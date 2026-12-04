@@ -804,7 +804,7 @@ _PS_PATH_VARIABLE = re.compile(
 
 
 #: PowerShell's other parameter dashes: `–ComputerName` is `-ComputerName`.
-_PS_DASHES = "–—―"
+_PS_DASHES = "‐‑‒–—―−﹘﹣－"
 #: Readers whose arguments are files. One built from a variable or an
 #: expression (`$HOME\.ssh\x`, `(Join-Path ...)`, `@(...)`) names a path
 #: nobody can check here.
@@ -1126,7 +1126,7 @@ def _reader_writes(prog: str, rest: list[str]) -> tuple[list[str], int]:
     if prog == "sort":
         return _option_values(rest, "o", ("output",))
     if prog == "tree":
-        return _option_values(rest, "o", ())
+        return _option_values(rest, "o", ("output",))
     if prog in ("uniq", "xxd"):
         valued = ("-f", "-s", "-w") if prog == "uniq" else (
             "-c", "-g", "-l", "-o", "-s", "-n", "-cols", "-groupsize", "-len", "-seek",
@@ -1326,7 +1326,8 @@ def _awk_text_safe(program: str) -> bool:
     """An awk program that neither runs a command (`system`, `|`), reads one (`getline`)
     nor redirects output: a `>` only as a comparison with a number, or `>=`."""
     text = program.replace("||", "")
-    if "system" in text or "getline" in text or "|" in text:
+    # `@include`/`@load` bring in code not read here; `@f(...)` calls a function by name
+    if "system" in text or "getline" in text or "|" in text or "@" in text:
         return False
     return not re.search(r">(?!\s*[0-9=])", text)
 
@@ -1580,6 +1581,8 @@ def _directory_change(words: list[str], here: list[str | None],
     if target is None:
         return [None]
     word = shell_word(target.strip(), powershell) or ""
+    if re.match(r"^[+-]\d+$", word):
+        return [None]                         # a place on the directory stack
     if looping and not (word.startswith("~") or os.path.isabs(_msys(word))):
         return [None]
     out: list[str | None] = []
@@ -1731,6 +1734,10 @@ def _simple_unredirected(words: list[str], cwd: str | None,
     # only; a method call other than the few that only compute
     # (`_PS_PURE_METHODS`), `&`, `.` and `Invoke-*` stay what they were.
     if powershell and rest[:1] == ["="] and _ps_value(args[0]) and len(rest) > 1:
+        if not re.match(r"^\$(?:" + _PS_NAME + r"|\{" + _PS_NAME + r"\})$", args[0]):
+            # A PROPERTY OR ITEM SET (`$x.IsReadOnly = $false`) changes the object, which may
+            # be a file anywhere
+            return part("other", why="it sets a property of an object"), cwd
         return carried(_simple(rest[1:], cwd, powershell))
     if powershell and _ps_value(args[0]) and all(_ps_value(a) for a in rest):
         return _Part("read", "", list(writes), unknown, list(reads)), cwd
@@ -1993,6 +2000,9 @@ def _git(rest, cwd, part) -> _Part:
             where = resolve(rest[i + 1], where)
             i += 2
             continue
+        if rest[i].startswith("-C"):
+            # `-C` with its directory attached is not git's spelling: not read
+            return part("other", why="`git -C` with its directory attached")
         if rest[i] in ("-c",) and i + 1 < len(rest):
             # WHO A COMMIT IS BY is routine; any other setting can run code
             # (`core.pager`, `core.sshCommand`, hooks paths) and is not.
@@ -2110,6 +2120,13 @@ def _git(rest, cwd, part) -> _Part:
             p.unknown_writes += 1
         elif where not in p.writes:
             p.writes.append(where)
+        if sub in ("mv", "rm"):
+            # THE FILES IT MOVES OR REMOVES are written where they are, which a workspace inside
+            # a larger repository may not hold (`git mv README.md ../x`)
+            operands = [a for a in args if not a.startswith("-")]
+            written(operands, 0 if operands else 1)
+            if any(a.startswith("--pathspec-from-file") for a in args):
+                p.unknown_writes += 1
         if sub == "worktree" and args[:1] in (["add"], ["move"]):
             # every operand: `worktree add -b name ../wt` creates ../wt
             dests = [a for a in args[1:] if not a.startswith("-")]
@@ -2211,6 +2228,9 @@ def describe(request: dict, *, cwd: str | None, workspaces: list[str],
         claude_name = request["claudeCode"].get("toolName")
     claude_shell = (claude_name.lower() if isinstance(claude_name, str)
                     and claude_name.lower() in ("powershell", "bash") else None)
+    # A SHELL NAMED BUT NOT KNOWN (`sh`, `cmd`, `zsh`) is not read as Bash: the command must
+    # read the same as Bash and PowerShell, as with none reported (the native reader's rule)
+    shell = shell if isinstance(shell, str) and shell.lower() in ("bash", "powershell") else None
     command_shell = observed_shell or claude_shell or shell
     # THE NAME MARS OBSERVED FOR THIS CALL (`mars/tool.name`): codex's approval request for
     # an MCP call carries only its id, and MARS gives it the name the call started with

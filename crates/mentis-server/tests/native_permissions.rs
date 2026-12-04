@@ -493,6 +493,18 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
         ("powershell", "ni -Type Junction l -Value .."),
         ("powershell", "mv README.md -Dest:.."),
         ("bash", "patch -p1 -i fix.diff"),
+        // rev2's probes re-run on the fixed readers
+        ("bash", "awk '@include \"evil\"' README.md"),
+        (
+            "bash",
+            "awk 'BEGIN { s = \"sys\" \"tem\"; @s(\"touch ../x\") }'",
+        ),
+        ("bash", "tree --output ../x"),
+        ("bash", "git -C.. commit -m x"),
+        ("bash", "pushd +1 && touch x"),
+        ("bash", "git mv README.md ../x"),
+        ("bash", "git rm ../x"),
+        ("powershell", "$x = Get-Item ../x; $x.IsReadOnly = $false"),
     ]
     .into_iter()
     .map(|(shell, command)| (shell, command.replace("{other}", &other_text)))
@@ -534,6 +546,7 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
         ("bash", "less README.md"),
         ("bash", "git grep foo"),
         ("bash", "git rebase main"),
+        ("bash", "git mv README.md src/README.md"),
         ("bash", "touch src/*.py"),
         ("bash", "command -v git"),
         ("bash", "printf '%s' x > notes.txt"),
