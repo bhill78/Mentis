@@ -1147,7 +1147,10 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
         ("bash", "go test -count=1 -v ./pkg/..."),
         ("bash", "go run main.go"),
         ("bash", "go vet ./..."),
-        ("bash", "cargo test -p mentis-server --test native_permissions"),
+        (
+            "bash",
+            "cargo test -p mentis-server --test native_permissions",
+        ),
         ("bash", "cargo build --release --target-dir target2"),
         ("bash", "msbuild /p:Configuration=Release x.sln"),
         ("bash", "msbuild -m -restore x.sln"),
