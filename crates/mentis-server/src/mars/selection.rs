@@ -410,6 +410,22 @@ fn offered(offers: &[NodeOffer], request: &Request, now: f64) -> Result<Offered,
             });
             continue;
         }
+        // THE REPOSITORY IS WHERE THE WORK RUNS: a node without the declared directory takes
+        // none of it, so a named runtime goes to a node that has the repository.
+        if let Some(why) = request
+            .repository
+            .as_deref()
+            .and_then(|repository| super::workspace::holds(offer, repository).err())
+        {
+            considered.push(Considered {
+                node: offer.node.clone(),
+                runtime: "(node)".into(),
+                outcome: "excluded",
+                why,
+                capacity: "unknown",
+            });
+            continue;
+        }
         for backend in &offer.backends {
             let Some(runtime) = backend.get("id").and_then(Value::as_str) else {
                 continue;
