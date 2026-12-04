@@ -26,6 +26,7 @@ written to be wrong only that way.
 from __future__ import annotations
 
 import contextvars
+import fnmatch
 import os
 import re
 from dataclasses import asdict, dataclass, field
@@ -310,8 +311,13 @@ def resolve(token: str, cwd: str | None) -> str | None:
     if re.match(r"^[a-zA-Z]:(?![\\/])", t):
         return None
     # A glob names files under its fixed part; that part is what is touched --
-    # unless the pattern climbs out again (`a*/../../x`).
+    # unless the pattern climbs out again (`a*/../../x`), or A COMPONENT CAN MATCH `..`
+    # (`.?`, `.*`, `[.][.]`: a leading dot matched explicitly, which every shell expands
+    # to the parent in some version). `*` and `?` never match a leading dot.
     if any(c in t for c in "*?["):
+        if any(any(c in comp for c in "*?[") and comp[:1] not in ("*", "?")
+               and fnmatch.fnmatchcase("..", comp) for comp in re.split(r"[\\/]", t)):
+            return None
         fixed = re.split(r"[*?\[]", t, 1)[0]
         if ".." in re.split(r"[\\/]", t[len(fixed):]):
             return None
@@ -406,6 +412,15 @@ def tokens(command: str, powershell: bool = False) -> list[str] | None:
         if c in " \t\r":
             push()
             i += 1
+            continue
+        if powershell and command.startswith("<#", i):
+            # A POWERSHELL BLOCK COMMENT runs to `#>`, across lines; what follows it is read
+            # (`<# x #> Set-Content ../x y` sets content). One left open is not read.
+            j = command.find("#>", i + 2)
+            if j < 0:
+                return None
+            push()
+            i = j + 2
             continue
         if c == "#" and not word:
             # a comment runs to the end of the line
@@ -824,20 +839,31 @@ def _ps_unverifiable(command: str) -> bool:
 
 
 def _ps_words(words: list[str]) -> list[str]:
-    """A PowerShell statement's arguments as the paths they name: `-Path:x`
-    is `-Path x`, `a,b` two of them, `FileSystem::x` (or with its module)
-    is `x`."""
-    out = []
+    """A PowerShell statement's arguments as PowerShell binds them: `-Path:x` is
+    `-Path x`, and AN ARRAY IS ONE ARGUMENT however it is spaced (`a, b`, `a ,b`,
+    `a , b` are `a,b`): its items are split only once it is bound (`_ps_items`), so
+    `Set-Content a, ../x y` writes both `a` and `../x`."""
+    merged: list[str] = []
     for w in words:
+        if merged and (merged[-1].endswith(",") or w.startswith(",")) \
+                and not re.match(r"^-[A-Za-z]\w*$", merged[-1]):
+            merged[-1] += w
+        else:
+            merged.append(w)
+    out = []
+    for w in merged:
         m = re.match(r"^(-[A-Za-z]\w*):(.+)$", w)
-        parts = [m.group(1), m.group(2)] if m else [w]
-        for p in parts:
-            # a list's items, quoted or not: `'a','\\host\x'` is two paths
-            items = re.findall(r"'[^']*'|\"[^\"]*\"|[^,]+", p) if "," in p else [p]
-            for q in items:
-                q = re.sub(r"^(?:[\w.]+\\)?FileSystem::", "", q, flags=re.IGNORECASE)
-                out.append(q)
+        out += [m.group(1), m.group(2)] if m else [w]
     return out
+
+
+def _ps_items(word: str) -> list[str]:
+    r"""The items of a PowerShell array argument, quoted or not (`'a','\\host\x'` is two
+    paths); `FileSystem::x` (or with its module) is `x`. A word that is not an array is
+    its own one item."""
+    items = re.findall(r"'[^']*'|\"[^\"]*\"|[^,]+", word) if "," in word else [word]
+    return [re.sub(r"^(?:[\w.]+\\)?FileSystem::", "", q, flags=re.IGNORECASE)
+            for q in items] or [word]
 
 #: PowerShell's typographic quotes end and start strings as `"` and `'` do.
 _PS_SMART_QUOTES = "\u201c\u201d\u201e\u2018\u2019\u201a\u201b"
@@ -893,8 +919,9 @@ _STEERING_NAMES = {
     "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "PS4", "PROMPT_COMMAND", "IFS", "HOME",
     "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TMPDIR", "TMP", "TEMP", "PAGER", "EDITOR",
     "VISUAL", "LESSOPEN", "LESSCLOSE", "PYTHONSTARTUP", "PERL5OPT", "PERL5LIB", "RUBYOPT",
-    "COMSPEC", "GNUPGHOME", "SHELL", "ZDOTDIR", "INPUTRC"}
-_STEERING_PREFIXES = ("LD_", "DYLD_", "GIT_", "XDG_", "SSH_", "NPM_CONFIG_")
+    "COMSPEC", "GNUPGHOME", "SHELL", "ZDOTDIR", "INPUTRC", "MORE", "MANPAGER", "MANOPT",
+    "BROWSER"}
+_STEERING_PREFIXES = ("LD_", "DYLD_", "GIT_", "XDG_", "SSH_", "NPM_CONFIG_", "LESS")
 _STEERING_SUFFIXES = ("PATH", "PATHEXT", "_DIR", "_HOME", "_PREFIX", "_OPTIONS", "_OPTS",
                       "_PAGER", "_EDITOR", "ADDOPTS", "_CONFIG")
 
@@ -961,9 +988,13 @@ def _ps_parameters(args: list[str], paths: tuple[str, ...]):
     """PowerShell's named parameters, as PowerShell binds them: any unambiguous prefix,
     `-Name value` or `-Name:value`. Returns (path values, positionals, -Name, missing)."""
     values, positional, name, missing, i = [], [], None, 0, 0
+    literal = False
     while i < len(args):
         a = args[i]
-        if len(a) > 1 and a.startswith("-") and a[1].isalpha():
+        if a == "--" and not literal:
+            # `--` ENDS THE PARAMETERS: what follows is positional (`Set-Content -- ../x y`)
+            literal = True
+        elif not literal and len(a) > 1 and a.startswith("-") and a[1].isalpha():
             param, colon, attached = a[1:].partition(":")
             param = param.lower()
             named = param == "name"
@@ -981,7 +1012,7 @@ def _ps_parameters(args: list[str], paths: tuple[str, ...]):
                     if given is None:
                         missing += 1
                     else:
-                        values.append(given)
+                        values += _ps_items(given)
         else:
             positional.append(a)
         i += 1
@@ -1009,16 +1040,44 @@ def _writer_targets(prog: str, rest: list[str]) -> tuple[list[str], int]:
                 targets.append(a[a.index("t") + 1:])
             elif "/" in a or "\\" in a:
                 unknown += 1
+        if prog == "patch":
+            unknown += 1                      # it writes the files its diff names
         return targets, unknown
     values, positional, name, missing = _ps_parameters(rest, _PS_PATH_PARAMETERS)
     targets = list(values)
     if prog in {"set-content", "sc", "add-content", "ac", "out-file"}:
         if not targets and positional:
-            targets.append(positional[0])     # the second positional is a value
+            targets += _ps_items(positional[0])   # the second positional is a value
     else:
-        targets += positional
+        for p in positional:
+            targets += _ps_items(p)
     if prog in {"new-item", "ni"} and name is not None:
         targets = [os.path.join(t.strip("'\""), name.strip("'\"")) for t in targets]
+    if prog in {"new-item", "ni"}:
+        # A LINK'S TARGET is where later writes through it land (`New-Item -ItemType HardLink
+        # -Path l -Value ../x`): unless the item is plainly a file or a directory, its value
+        # is a path written.
+        kind, link = None, []
+        i = 0
+        while i < len(rest):
+            p, colon, attached = rest[i].partition(":")
+            low = p.lower()
+            if len(low) > 2 and low.startswith("-") and (
+                    "-itemtype".startswith(low) or "-type".startswith(low)):
+                kind = attached if colon else (rest[i + 1] if i + 1 < len(rest) else "")
+                i += 0 if colon else 1
+            elif len(low) > 2 and "-value".startswith(low):
+                v = attached if colon else (rest[i + 1] if i + 1 < len(rest) else None)
+                i += 0 if colon else 1
+                if v is None:
+                    missing += 1
+                else:
+                    link += _ps_items(v)
+            i += 1
+        plain = kind is None or shell_word(kind, True) is not None and \
+            (shell_word(kind, True) or "").lower() in ("file", "directory", "dir")
+        if not plain:
+            targets += link
     return targets, missing
 
 
@@ -1086,6 +1145,134 @@ def _reader_writes(prog: str, rest: list[str]) -> tuple[list[str], int]:
         files = [a for a in rest if not a.startswith("-")]
         return files[1:], (0 if len(files) > 1 else 1)
     return [], 0
+
+
+def _short_options(args: list[str], valued: str) -> list[str]:
+    """The single-letter options a POSIX-style command line gives, clusters (`-avz`)
+    included; a letter in `valued` takes the rest of its cluster, or the next word, as its
+    value, which is not read for options. Stops at `--`."""
+    out, i = [], 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            break
+        if len(a) > 1 and a.startswith("-") and not a.startswith("--"):
+            for k, flag in enumerate(a[1:]):
+                out.append(flag)
+                if flag in valued:
+                    if k + 2 == len(a):
+                        i += 1                # its value is the next word
+                    break
+        i += 1
+    return out
+
+
+def _long_given(args: list[str], *names: str) -> bool:
+    """Whether a `--name` or `--name=value` option is given."""
+    return any(a == f"--{n}" or a.startswith(f"--{n}=") for a in args for n in names)
+
+
+def _reader_runs(prog: str, rest: list[str]) -> str | None:
+    """WHY A RECOGNISED READER RUNS A PROGRAM OR WRITES, from its own options (the
+    closed set read from each reader's manual, permsec 12-04): None when it only reads.
+    The native reader's `reader_runs` holds the same."""
+    if prog == "rg" and (_long_given(rest, "pre", "hostname-bin")):
+        return "`rg --pre`/`--hostname-bin` runs a program"
+    if prog == "ag" and _long_given(rest, "pager"):
+        return "`ag --pager` runs a program"
+    if prog == "fd" and (_long_given(rest, "exec", "exec-batch")
+                         or set("xX") & set(_short_options(rest, "edtEScjo"))):
+        return "`fd -x`/`-X` runs a program"
+    if prog in ("less", "more") and any(a.startswith(("-", "+")) and a != "--" for a in rest):
+        return f"`{prog}` options can write a log or run commands"
+    if prog == "tree" and "R" in _short_options(rest, "LIPHTo"):
+        return "`tree -R` writes a file in every directory"
+    if prog == "sort" and (_long_given(rest, "compress-program", "temporary-directory")
+                           or "T" in _short_options(rest, "kotST")):
+        return "`sort` runs a compressor or writes temporary files where it is told"
+    if prog == "date" and (_long_given(rest, "set") or "s" in _short_options(rest, "dfrIs")):
+        return "`date -s` sets the clock"
+    if prog == "hostname" and (_long_given(rest, "file", "boot")
+                               or set("Fb") & set(_short_options(rest, "F"))
+                               or any(not a.startswith("-") for a in rest)):
+        return "`hostname` sets the machine's name"
+    if prog == "file" and (_long_given(rest, "compile") or "C" in _short_options(rest, "mfFeP")):
+        return "`file -C` writes a compiled magic file"
+    if prog == "yq" and (_long_given(rest, "split-exp") or "s" in _short_options(rest, "Iops")):
+        return "`yq -s` writes a file per document"
+    if prog == "printf" and rest[:1] and rest[0].startswith("-v"):
+        return "`printf -v` sets a shell variable"
+    return None
+
+
+def _network_runs(prog: str, rest: list[str]) -> str | None:
+    """WHY A NETWORK PROGRAM RUNS A LOCAL PROGRAM, OR CONFIGURES ITSELF FROM A FILE, from its
+    options: an ssh `ProxyCommand` or config file, an rsync remote shell, an scp/sftp program,
+    netcat's `-e`, curl's `%output{}`, wget's config file, gh's own settings."""
+    if prog in ("ssh", "scp", "sftp"):
+        valued = {"ssh": "bcDEeFIiJLlmOopQRSWwB", "scp": "cFiJloPSX", "sftp": "BbcDFiJloPRSs"}[prog]
+        hazard = {"ssh": "oFES", "scp": "oFS", "sftp": "oFSDb"}[prog]
+        if set(hazard) & set(_short_options(rest, valued)):
+            return f"`{prog}` runs a program or reads its settings from what it is given"
+    if prog == "rsync" and (_long_given(rest, "rsh") or "e" in _short_options(rest, "eTBfM")):
+        return "`rsync -e` runs a remote shell program"
+    if prog in ("nc", "ncat", "netcat") and (
+            _long_given(rest, "exec", "sh-exec", "lua-exec", "output", "hex-dump")
+            or set("ecox") & set(_short_options(rest, "ecopsiwxXqgGIm"))):
+        return f"`{prog}` runs a program for the connection, or logs it to a file"
+    if prog == "curl":
+        out, _ = _option_values(rest, "w", ("write-out",))
+        if any("output" in v for v in out) or _long_given(rest, "engine"):
+            return "curl writes or loads what its options name"
+    if prog == "wget" and _long_given(rest, "config"):
+        return "wget reads its settings from a file"
+    if prog == "gh":
+        words = [a for a in rest if not a.startswith("-")]
+        if words[:1] and words[0] in ("config", "alias", "extension", "ext", "auth",
+                                      "codespace", "cs") \
+                and not (words[1:2] and words[1] in ("get", "list", "ls", "status", "token")):
+            return f"`gh {words[0]}` changes gh's own settings or runs extensions"
+    return None
+
+
+#: PowerShell cmdlets (and aliases) that act on the items piped into them when no path is
+#: named: `Get-ChildItem .. | Move-Item -Destination .` moves the parent's files.
+_PS_PIPED_WRITERS = {"remove-item", "ri", "rm", "del", "erase", "rd", "rmdir", "move-item",
+                     "mi", "mv", "move", "copy-item", "cpi", "cp", "copy", "rename-item", "rni",
+                     "clear-content", "clc", "set-content", "sc", "add-content", "ac",
+                     "new-item", "ni", "set-item", "si", "clear-item", "cli",
+                     "set-itemproperty", "sp", "remove-itemproperty", "rp",
+                     "new-itemproperty", "rename-itemproperty", "rnp",
+                     "clear-itemproperty", "clp", "expand-archive", "compress-archive"}
+
+
+def _ps_piped_source(words: list[str]) -> bool:
+    """A PowerShell writer at the receiving end of a pipe that names no path of its own: the
+    piped objects say what it acts on, and that cannot be read here."""
+    if not words:
+        return False
+    prog = os.path.basename(words[0].lstrip("&").strip("'\"").replace("\\", "/")).lower()
+    if prog.endswith(".exe"):
+        prog = prog[:-4]
+    if prog not in _PS_PIPED_WRITERS:
+        return False
+    args, i = words[1:], 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            return i + 1 >= len(args)
+        if len(a) > 1 and a.startswith("-") and a[1].isalpha():
+            name, colon, _ = a[1:].partition(":")
+            name = name.lower()
+            if any(p.startswith(name) for p in ("path", "literalpath", "pspath", "lp")):
+                return False
+            if not colon and (name == "name" or any(
+                    p.startswith(name) for p in _PS_PATH_PARAMETERS + _PS_VALUE_PARAMETERS)):
+                i += 1                        # its value
+        else:
+            return False                      # a positional path
+        i += 1
+    return True
 
 
 def _awk_program_safe(rest: list[str]) -> bool:
@@ -1345,8 +1532,21 @@ def _directory_change(words: list[str], here: list[str | None],
     args = list(words)
     while args and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", args[0]):
         args.pop(0)
-    if not args:
-        return None
+    # A CHANGE BEHIND WHAT RUNS IT IN THIS SHELL is still made: `command [-p] cd ..`,
+    # `builtin cd ..`, PowerShell's `$x = Set-Location ..`.
+    while True:
+        if not args:
+            return None
+        head = os.path.basename(args[0].strip("'\"").replace("\\", "/")).lower()
+        if head in ("command", "builtin"):
+            args = args[1:]
+            while args and args[0] in ("-p", "-P", "--"):
+                args = args[1:]
+            continue
+        if _READING_POWERSHELL.get() and args[1:2] == ["="] and _ps_value(args[0]):
+            args = args[2:]
+            continue
+        break
     prog = os.path.basename(args[0].strip("'\"").replace("\\", "/")).lower()
     if prog.endswith(".exe"):
         prog = prog[:-4]
@@ -1536,6 +1736,11 @@ def _simple_unredirected(words: list[str], cwd: str | None,
         return _Part("read", "", list(writes), unknown, list(reads)), cwd
     if "$" in prog_raw or prog_raw.startswith("("):
         return part("other", why="the program is held in a variable", runs_in=cwd), cwd
+    if _READING_POWERSHELL.get() and prog not in WRITERS and prog not in NETWORK:
+        # AN ARRAY'S ITEMS are each a path read (`Get-Content a,.env` reads .env); a
+        # writer's and a network cmdlet's arrays are split as they are bound
+        rest = [q for a in rest for q in _ps_items(a)]
+        paths = [a for a in rest if _looks_like_path(a)]
 
     # cd / Set-Location move the cwd for what follows
     if prog in {"cd", "pushd", "set-location", "sl", "push-location", "chdir"}:
@@ -1640,6 +1845,9 @@ def _simple_unredirected(words: list[str], cwd: str | None,
     if prog in BUILDERS:
         return part("build", runs_in=cwd), cwd
     if prog in NETWORK:
+        runs = _network_runs(prog, plain)
+        if runs:
+            return part("other", why=runs), cwd
         # ITS OWN OUTPUT FILES (`curl -o`, `wget -P`, `scp host:f ../x`) are writes
         p = part("network")
         named, unnamed, here = _network_writes(prog, rest)
@@ -1681,6 +1889,9 @@ def _simple_unredirected(words: list[str], cwd: str | None,
             return part("other", why="it acts on another machine, as someone else, or online"), cwd
         if any(re.match(r"^[\\/]{2}[^\\/]", a.strip("'\"")) for a in rest):
             return part("other", why="it reads from another machine"), cwd
+        runs = _reader_runs(prog, plain)
+        if runs:
+            return part("other", why=runs), cwd
         # listing Win32_Product makes Windows check, and may reconfigure, every MSI
         # (a class held in a variable, or spelt with an escape, may be one)
         if prog in ("get-ciminstance", "gcim", "get-wmiobject", "gwmi") \
@@ -1718,8 +1929,17 @@ def _simple_unredirected(words: list[str], cwd: str | None,
                 return part("other", why="`env` with options"), cwd
             if inner:
                 return carried(_simple(inner, cwd, powershell))
-        if prog in ("command", "time") and rest and not rest[0].startswith("-"):
-            return carried(_simple(rest, cwd, powershell))
+        if prog in ("command", "time") and rest:
+            # `command [-p] program ...` RUNS that program, and is read as it; `command -v`
+            # and `-V` only say what a name is. Any other option is not read.
+            inner = list(rest)
+            if prog == "command" and inner[0] in ("-p", "-P"):
+                inner = inner[1:]
+            if prog == "command" and inner[:1] and inner[0] in ("-v", "-V", "-pv", "-pV"):
+                return part("read"), cwd
+            if not inner or inner[0].startswith("-"):
+                return part("other", why=f"`{prog}` with options"), cwd
+            return carried(_simple(inner, cwd, powershell))
         # A READER THAT WRITES: `sort -o f`, `uniq in out`, `xxd in out`, `tree -o f`, `yq -i`
         named, unnamed = _reader_writes(prog, rest)
         if named or unnamed:
@@ -1811,8 +2031,26 @@ def _git(rest, cwd, part) -> _Part:
             elif r not in p.writes:
                 p.writes.append(r)
 
-    # FILES A COMMAND WRITES BESIDES ITS REPOSITORY: `--output`, `format-patch -o`
-    outputs, unnamed = _option_values(args, "o" if sub == "format-patch" else "",
+    # A SUBCOMMAND THAT RUNS WHAT IT IS GIVEN, or changes more than its repository (the
+    # closed set read from git's manual, permsec 12-04; the native `git_runs` holds the same)
+    plain = [shell_word(a, _READING_POWERSHELL.get()) or a for a in args]
+    runs = (
+        (sub == "rebase" and (_long_given(plain, "exec") or "x" in _short_options(plain, "xsXCS")))
+        or (sub == "bisect" and plain[:1] == ["run"])
+        or (sub == "grep" and (_long_given(plain, "open-files-in-pager")
+                               or any(a.startswith("-O") for a in plain)
+                               or "O" in _short_options(plain, "efABCmO")))
+        or (sub == "maintenance" and plain[:1] and plain[0] in (
+            "register", "unregister", "start", "stop"))
+        or (sub == "submodule" and "foreach" in plain)
+        or (sub in ("fetch", "pull", "push", "ls-remote", "archive", "clone", "submodule")
+            and _long_given(plain, "upload-pack", "receive-pack", "exec"))
+        or (sub == "apply" and "--unsafe-paths" in plain))
+    if runs:
+        return part("other", why=f"`git {sub}` runs a program or acts beyond its repository")
+    # FILES A COMMAND WRITES BESIDES ITS REPOSITORY: `--output`, `format-patch -o`,
+    # `archive -o`
+    outputs, unnamed = _option_values(args, "o" if sub in ("format-patch", "archive") else "",
                                       ("output", "output-directory"))
     written(extra + outputs, missing + unnamed)
     if sub in ("clone", "init"):
@@ -2205,6 +2443,11 @@ def _describe_command_as(command, *, kind, cwd, says, workspaces, categories, ro
                                 unclear_search = searched.unclear
                     readings.append(_simple(words, place, expressions)[0])
                 parts.append(_merge_parts(readings[0], readings[1:]))
+                if shell_name.lower() == "powershell" and before == "|" \
+                        and _ps_piped_source(words):
+                    parts[-1].unknown_writes += 1
+                    if parts[-1].category == "read":
+                        parts[-1].category = "edit"
             intended = _directory_change(words, [hopeful], looping)
             targets = _directory_change(words, here_set, looping)
             if targets is not None:
