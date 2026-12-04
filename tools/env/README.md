@@ -239,12 +239,19 @@ TEST's data. A release that would migrate the Brain is refused without `--migrat
 
 ## The deployment sequence (every `deploy`, `promote`, `production`; one order)
 
-1. **Preflight — refusals before anything changes:** the release folder is intact; production has
-   the owner's words; (test) the commit is on the pushed integration branch and this is that
-   branch's copy of the tool; reviewer acceptance covers the release commit and every component's
-   build commit (below); no dropped tests; no integrated work removed; (production) the gates,
-   TEST verification and the deployment contract; runs in flight readable; the migration plan
-   reads and the search-index/erasure guard holds; a migration needs `--migrate`.
+1. **Preflight — refusals before anything changes:** ONE named list per kind of deploy,
+   `PREFLIGHT` in mentis_env.py, versioned by `PREFLIGHT_VERSION` (change the list = bump it and
+   this text). `deploy test`: release folder intact; on the pushed integration branch; this
+   branch's release tool; reviewer acceptance and local CI (below); **qualified: passing tests
+   recorded for this tree** (below); no dropped tests; no integrated work removed. `deploy` (other
+   non-production roles): release folder intact; no integrated work removed. `promote`: release
+   folder intact; reviewer acceptance and local CI; promotion gates (review, tests, browser, owner,
+   TEST verification, deployment contract). `production`: those, then integrated and pushed to
+   main, then the promotion gates again. A deploy switches only if exactly its list passed, in
+   order; the serving entry's `deployment` records `preflight`, `preflight_version`,
+   `preflight_passed` and `preflight_notes` (where the owner's recorded words stood in for a
+   check). The switch itself also refuses when runs in flight cannot be read, the migration plan
+   does not read, the search-index/erasure guard fails, or a migration lacks `--migrate`.
 2. **Drain** (`--wait-for-runs SECONDS`): the server starts no new run and is stopped while it
    holds none.
 3. **Stop.**
@@ -262,6 +269,24 @@ TEST's data. A release that would migrate the Brain is refused without `--migrat
    environment is down and the failure names the backup to restore.
 
 The integration scripts run `tools/env/test_smoke.py` after a TEST deploy.
+
+## Qualify once, deploy a qualified release (owner section 8, 2026-12-04)
+
+Qualifying a release is the comprehensive test gate, run ONCE on the merged tree by the
+integration entry point (`integrate.coord.sh` / `integrate.sh`), whose log names the tree id. It
+is recorded before TEST with
+
+    mentis_env.py record <release> tests --result pass --by <who> --evidence <gate log>
+
+(before TEST has verified a release, `record ... tests` is its qualification; after, it is the
+promotion `tests` gate as before). The record is per TREE (`environments.json` → `qualification`
+→ `records`, one `<tree>.jsonl` plus a kept copy of the log): the log must name the release's
+tree, the latest record decides, and the kept log must be unchanged. An identical tree gated
+before (`PRE_GATED_TREE`) is therefore qualified without a second gate run. `deploy test`
+refuses a release without a passing record; it runs no tests itself (finite checks only) and
+never waives a failure; only the owner's words (`--qualification-override "..."`, recorded in
+`overrides.jsonl` first) stand in. A configuration with no `qualification` section, or one not
+requiring it for the role, is not gated and says so on stderr every time.
 
 ## Reviewer acceptance is mechanical (owner, 2026-12-04)
 

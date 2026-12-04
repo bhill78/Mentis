@@ -401,6 +401,8 @@ class Config:
         self._releases = pathlib.Path(doc["releases"]) if doc.get("releases") else None
         #: who has accepted which commits (tools/env/acceptance.py); None: no gate configured
         self.acceptance_doc = doc.get("acceptance")
+        #: per-tree test qualification (opsmech item 4, owner section 8); None: no gate configured
+        self.qualification_doc = doc.get("qualification")
         #: machine limits: disk floors, how many backups each environment keeps
         self.resources = doc.get("resources") or {}
         self._validate()
@@ -409,7 +411,8 @@ class Config:
         for value in (str(self.root), str(self.python), str(self.releases), str(self.repo),
                       str(self.mars_local_python or ""),
                       *(str(v) for src in self.sources.values() for v in src.values()),
-                      *(str((self.acceptance_doc or {}).get(k) or "") for k in ("verdicts", "overrides"))):
+                      *(str((self.acceptance_doc or {}).get(k) or "") for k in ("verdicts", "overrides")),
+                      str((self.qualification_doc or {}).get("records") or "")):
             if UNSAFE_IN_PATH & set(value):
                 raise Refused(f"{self.path}: {value!r} is not safe in a generated command line")
         for value in (str(self.root), str(self.releases)):
@@ -1303,9 +1306,10 @@ def cmd_production(cfg: "Config", a) -> int:
         result = switch(cfg, prod, rid, why="promoted from TEST (full lifecycle)", approved=a.owner_approved,
                         interrupt_runs=False, migrate=a.migrate,
                         extra={**({"main_ahead_ok": a.main_ahead_ok} if a.main_ahead_ok else {}),
-                               "deployment": deployment_record(
-                                   ["release folder intact", "reviewer acceptance and local CI",
-                                    "integrated and pushed to main", "promotion gates"])},
+                               "deployment": deployment_record("production", dict.fromkeys(
+                                   PREFLIGHT["production"], "")
+                                   | ({"reviewer acceptance and local CI": "OWNER OVERRIDE recorded"}
+                                      if (getattr(a, "acceptance_override", None) or "").strip() else {}))},
                         wait_for_runs=getattr(a, "wait_for_runs", 0.0))
         lifecycle_log(cfg, rid, "promote", "done", result)
     except Refused as exc:
@@ -2634,8 +2638,156 @@ SEQUENCE = ("preflight", "drain", "stop", "backup when migrating", "migration", 
             "record", "recovery on failure")
 
 
-def deployment_record(preflight: list[str]) -> dict:
-    return {"sequence_version": SEQUENCE_VERSION, "sequence": list(SEQUENCE), "preflight_passed": list(preflight)}
+#: THE PREFLIGHT: one named, versioned list per kind of deploy (README "The deployment sequence",
+#: step 1). Every check is a refusal before anything changes; a deploy records the list's version
+#: and the names it passed (with a note where the owner's recorded words stood in for a check), and
+#: `deployment_record` refuses to switch at all unless exactly this list, in this order, passed.
+#: Change a list = change PREFLIGHT_VERSION and the README with it.
+PREFLIGHT_VERSION = 1
+PREFLIGHT = {
+    "deploy test": ("release folder intact", "on the pushed integration branch", "this branch's release tool",
+                    "reviewer acceptance and local CI", "qualified: passing tests recorded for this tree",
+                    "no dropped tests", "no integrated work removed"),
+    "deploy": ("release folder intact", "no integrated work removed"),
+    "promote": ("release folder intact", "reviewer acceptance and local CI",
+                "promotion gates: review, tests, browser, owner, TEST verification, deployment contract"),
+    "production": ("release folder intact", "reviewer acceptance and local CI",
+                   "promotion gates: review, tests, browser, owner, TEST verification, deployment contract",
+                   "integrated and pushed to main",
+                   "promotion gates after the push"),
+}
+
+
+def deployment_record(kind: str, passed: dict) -> dict:
+    """What a deploy went through, for its serving.json entry. `passed` = {check name: note or ""}
+    and must be exactly PREFLIGHT[kind], in order: a deploy that skipped or invented a check does
+    not switch (the list, not the caller, defines the preflight)."""
+    want = list(PREFLIGHT[kind])
+    if list(passed) != want:
+        raise Failed(f"preflight {kind!r} v{PREFLIGHT_VERSION}: passed {list(passed)}, the list is {want}. "
+                     f"Nothing was switched")
+    return {"sequence_version": SEQUENCE_VERSION, "sequence": list(SEQUENCE),
+            "preflight": kind, "preflight_version": PREFLIGHT_VERSION, "preflight_passed": want,
+            "preflight_notes": {k: v for k, v in passed.items() if v}}
+
+
+# -- QUALIFICATION (owner section 8, 2026-12-04): "qualify a release" is the comprehensive test
+# gate, run ONCE and recorded with the commit's TREE; "deploy a qualified release" only checks that
+# record. The integration entry points (integrate.coord.sh / integrate.sh) run the gate, keep its
+# log naming the tree, and write it with `mentis_env.py record <rid> tests` before `deploy test`;
+# `deploy test` refuses a release whose tree has no passing record. Reuse: a record is per TREE,
+# so an identical tree gated before (PRE_GATED_TREE) is qualified without a second gate run.
+# Exception: only the owner's words (--qualification-override), recorded before use.
+
+def _qual_dir(cfg: "Config") -> pathlib.Path:
+    doc = getattr(cfg, "qualification_doc", None) or {}
+    return pathlib.Path(doc.get("records") or (cfg.root / "qualification"))
+
+
+def release_tree(cfg: "Config", rid: str) -> str:
+    src = cfg.release(rid).get("source") or {}
+    commit, repo = str(src.get("commit") or ""), str(src.get("repository") or "")
+    r = _gitr(repo, "rev-parse", "--verify", "--quiet", commit + "^{tree}") if commit and repo else None
+    tree = (r.stdout.strip() if r is not None and r.returncode == 0 else "")
+    if not re.fullmatch(r"[0-9a-f]{40}", tree):
+        raise Refused(f"release {rid}: the tree of its commit {commit[:12] or '(none)'} cannot be read in "
+                      f"{repo or '(no repository)'}")
+    return tree
+
+
+def qualification_records(cfg: "Config", tree: str) -> list[dict]:
+    path = _qual_dir(cfg) / f"{tree}.jsonl"
+    if not path.is_file():
+        return []
+    out = []
+    for n, line in enumerate(path.read_text("utf-8").splitlines(), 1):
+        if line.strip():
+            try:
+                out.append(json.loads(line))
+            except ValueError as exc:
+                raise Refused(f"{path} line {n} is damaged ({exc}): no qualification can be read from it")
+    return out
+
+
+def record_qualification(cfg: "Config", rid: str, result: str, by: str, evidence: str) -> dict:
+    """Append a qualification record for release `rid`'s tree. The evidence is the gate's log: it
+    must exist and name the full tree id (the integration scripts write it in the log's header),
+    and a copy is kept beside the record, so a record cannot point at another tree's run or at
+    nothing."""
+    tree = release_tree(cfg, rid)
+    log = pathlib.Path(evidence)
+    if not log.is_file():
+        raise Refused(f"a qualification's evidence is the gate log, a file: {evidence} is not one")
+    body = log.read_bytes()
+    if tree.encode() not in body:
+        raise Refused(f"{evidence} does not name tree {tree} (release {rid}'s): a gate log is evidence only "
+                      f"for the tree it ran on")
+    top = _qual_dir(cfg)
+    (top / "logs").mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    kept = top / "logs" / f"{tree}-{stamp}-{result}.log"
+    kept.write_bytes(body)
+    doc = {"at": now(), "release": rid, "commit": cfg.release(rid)["source"]["commit"], "tree": tree,
+           "result": result, "by": by, "evidence": str(kept), "evidence_from": str(log),
+           "evidence_sha256": hashlib.sha256(body).hexdigest()}
+    with open(top / f"{tree}.jsonl", "a", encoding="utf-8", newline="\n") as f:
+        f.write(json.dumps(doc, ensure_ascii=False) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+    return doc
+
+
+def qualification_blockers(cfg: "Config", rid: str, role: str) -> list[str]:
+    """Why release `rid` is not qualified for an environment of `role`; [] when it is (the LATEST
+    record for its tree is a pass whose kept log is intact) or when no gate is configured for
+    the role (said on stderr every time)."""
+    doc = getattr(cfg, "qualification_doc", None)
+    if doc is None or role not in (doc.get("required_for") or []):
+        print(f"note: {cfg.path} requires no qualification for {role}: recorded tests are not checked",
+              file=sys.stderr)
+        return []
+    tree = release_tree(cfg, rid)
+    recs = qualification_records(cfg, tree)
+    if not recs:
+        return [f"qualification: no tests recorded for tree {tree[:12]} (release {rid}): run the gate and "
+                f"`mentis_env.py record {rid} tests --result pass --by WHO --evidence <gate log naming the tree>`"]
+    last = recs[-1]
+    if last.get("result") != "pass":
+        return [f"qualification: the latest tests record for tree {tree[:12]} is {last.get('result')} "
+                f"({last.get('at')}, {last.get('evidence')})"]
+    kept = pathlib.Path(str(last.get("evidence") or ""))
+    if not kept.is_file() or sha_file(kept) != last.get("evidence_sha256"):
+        return [f"qualification: the gate log kept for tree {tree[:12]} ({kept}) is missing or changed"]
+    return []
+
+
+def qualification_gate(cfg: "Config", rid: str, role: str, what: str,
+                       override: str | None) -> tuple[list[str], str]:
+    """(qualification_blockers, note). With blockers and the owner's words, the words are recorded
+    first (a failure to record refuses), then the blockers are waived and the note says so."""
+    doc = getattr(cfg, "qualification_doc", None)
+    if doc is None or role not in (doc.get("required_for") or []):
+        qualification_blockers(cfg, rid, role)                     # says so on stderr
+        return [], "not required by this configuration"
+    why = qualification_blockers(cfg, rid, role)
+    if not why or not (override or "").strip():
+        return why, ""
+    doc = {"at": now(), "what": what, "release": rid, "owner_words": override.strip(),
+           "would_have_refused": " | ".join(why),
+           "user": os.environ.get("USERNAME") or os.environ.get("USER")}
+    try:
+        top = _qual_dir(cfg)
+        top.mkdir(parents=True, exist_ok=True)
+        with open(top / "overrides.jsonl", "a", encoding="utf-8", newline="\n") as f:
+            f.write(json.dumps(doc, ensure_ascii=False) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+    except OSError as exc:
+        return [f"qualification: the owner's override could not be recorded ({exc}): nothing done"], ""
+    lifecycle_log(cfg, rid, what, "QUALIFICATION OVERRIDDEN on the owner's recorded words",
+                  {"words": override, "waived": why})
+    print(f"QUALIFICATION OVERRIDDEN on the owner's recorded words: {'; '.join(why)}", file=sys.stderr)
+    return [], "OWNER OVERRIDE recorded"
 
 
 BOUNDED_BACKUP = HERE.parent / "release_modernize" / "bounded_backup.py"
@@ -2921,7 +3073,8 @@ def cmd_deploy(cfg: Config, a) -> int:
 
 
 def _deploy_locked(cfg: Config, env: dict, a) -> int:
-    passed = ["release folder intact"]
+    passed = {"release folder intact": ""}
+    kind = "deploy test" if env["role"] == "test" else "deploy"
     if env["role"] == "test":
         # the integration check fetches the branch, so the tool check reads it fresh
         for check in (lambda: off_integration(cfg, a.environment, a.release),
@@ -2937,10 +3090,17 @@ def _deploy_locked(cfg: Config, env: dict, a) -> int:
                           f"covered by current reviewer ACCEPTs: " + "; ".join(unaccepted)
                           + ". Nothing was changed. Only the owner's words override this: "
                             "--acceptance-override \"the owner's words\" (recorded)")
-        passed += ["on the pushed integration branch", "this branch's release tool",
-                   "reviewer acceptance and local CI" + (" (OWNER OVERRIDE recorded)"
-                                                          if (getattr(a, "acceptance_override", None) or "").strip()
-                                                          else "")]
+        passed["on the pushed integration branch"] = ""
+        passed["this branch's release tool"] = ""
+        passed["reviewer acceptance and local CI"] = (
+            "OWNER OVERRIDE recorded" if (getattr(a, "acceptance_override", None) or "").strip() else "")
+        unqualified, q_note = qualification_gate(cfg, a.release, env["role"], f"deploy {a.environment}",
+                                                 getattr(a, "qualification_override", None))
+        if unqualified:
+            raise Refused(f"release {a.release} is not deployed to {a.environment}: it is not qualified: "
+                          + "; ".join(unqualified) + ". Nothing was changed. Only the owner's words override "
+                            "this: --qualification-override \"the owner's words\" (recorded)")
+        passed["qualified: passing tests recorded for this tree"] = q_note
         removes_tests = [x.strip() for x in (getattr(a, "removes_test", None) or []) if x.strip()]
         serving_now = (cfg.serving(a.environment).get("current") or {}).get("release")
         gone = dropped_tests(cfg, a.release, serving_now, removes_tests)
@@ -2952,7 +3112,7 @@ def _deploy_locked(cfg: Config, env: dict, a) -> int:
         if removes_tests:
             lifecycle_log(cfg, a.release, f"deploy {a.environment}", "REMOVES TESTS",
                           {"tests": removes_tests})
-        passed.append("no dropped tests" + (" (removals named)" if removes_tests else ""))
+        passed["no dropped tests"] = "removals named" if removes_tests else ""
     dropped = integration_dropped(cfg, a.environment, a.release)
     replaces = (getattr(a, "replaces_integration", None) or "").strip()
     if dropped and not (replaces and (a.owner_approved or "").strip()):
@@ -2967,8 +3127,8 @@ def _deploy_locked(cfg: Config, env: dict, a) -> int:
     if dropped:
         lifecycle_log(cfg, a.release, f"deploy {a.environment}", "REPLACES INTEGRATED WORK, on the owner's words",
                       {"dropped": dropped, "said": replaces, "approved": a.owner_approved})
-    passed.append("no integrated work removed" + (" (owner's words)" if dropped else ""))
-    print(json.dumps(switch(cfg, a.environment, a.release, extra={"deployment": deployment_record(passed)},
+    passed["no integrated work removed"] = "owner's words" if dropped else ""
+    print(json.dumps(switch(cfg, a.environment, a.release, extra={"deployment": deployment_record(kind, passed)},
                             why="candidate deployed for testing"
                                 + (f" (REPLACES integrated work: {replaces})" if dropped else ""),
                             approved=a.owner_approved, interrupt_runs=a.interrupt_runs,
@@ -3000,9 +3160,12 @@ def cmd_promote(cfg: Config, a) -> int:
         # next promotion all keep saying so until the source is on its remote main
         extra["emergency"] = {"words": emergency, "at": now(), "waived": [
             f["text"] for f in contract_findings(cfg, a.release) if f["kind"] in ("main", "ahead")]}
-    extra["deployment"] = deployment_record(
-        ["release folder intact", "reviewer acceptance and local CI", "promotion gates (review, tests, browser, owner, "
-         "TEST verification, deployment contract)" + (" (EMERGENCY EXCEPTION)" if extra.get("emergency") else "")])
+    p_gates = PREFLIGHT["promote"][2]
+    extra["deployment"] = deployment_record("promote", {
+        "release folder intact": "",
+        "reviewer acceptance and local CI": "OWNER OVERRIDE recorded"
+        if (getattr(a, "acceptance_override", None) or "").strip() else "",
+        p_gates: "EMERGENCY EXCEPTION" if extra.get("emergency") else ""})
     result = switch(cfg, name, a.release, why="promoted from TEST" + (" (EMERGENCY EXCEPTION)" if extra.get("emergency") else ""),
                     approved=a.owner_approved, interrupt_runs=False, migrate=a.migrate, extra=extra or None,
                     wait_for_runs=getattr(a, "wait_for_runs", 0.0))
@@ -3164,6 +3327,14 @@ def cmd_record(cfg: Config, a) -> int:
                       "a reviewer other than the author; for `owner`, the owner), and --evidence says "
                       "what was run or read and where its output is. Neither can be blank")
     acc = cfg.acceptance(a.release)
+    if a.gate == "tests" and not any(s["role"] == "test" and s.get("verified")
+                                     for s in acc.get("served_in", [])):
+        # before TEST: this IS the release's qualification (the gate run on its tree), which
+        # `deploy test` requires; it is not the promotion `tests` gate (that is said about the
+        # release as TEST ran it, below)
+        doc = record_qualification(cfg, a.release, a.result, a.by, a.evidence)
+        print(json.dumps({"release": a.release, "qualification": doc}, indent=1))
+        return 0
     if not any(s["role"] == "test" and s.get("verified") for s in acc.get("served_in", [])):
         raise Refused(f"release {a.release} has not been served and verified in TEST yet: a gate is "
                       f"recorded about the release as TEST ran it, so deploy it there first")
@@ -3217,6 +3388,8 @@ def main(argv=None) -> int:
                    help="a test (FILE or FILE::NAME) this release removes on purpose (repeatable); recorded")
     d.add_argument("--acceptance-override", help="the owner's words for deploying a release whose "
                    "commit is not covered by current reviewer ACCEPTs; recorded before anything is done")
+    d.add_argument("--qualification-override", help="the owner's words for deploying to TEST a release "
+                   "whose tree has no passing recorded tests (`record RELEASE tests` before TEST); recorded first")
     d.add_argument("--replaces-integration",
                    help="what integrated work this deploy removes from the test environment, and why; "
                         "needs --owner-approved with the owner's words")

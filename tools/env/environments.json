@@ -32,6 +32,11 @@
       "mentis": "the Mentis repository has no hosted CI workflow (none existed to replace): its checks are the release gate (tools/acceptance) and the integration gates"
     }
   },
+  "qualification": {
+    "records": "C:\\Work\\Mentis-env\\qualification",
+    "required_for": ["test"],
+    "how": "owner section 8 (2026-12-04): the integration entry points (integrate.coord.sh / integrate.sh) run the gate once on the merged tree, keep its log with the tree id in its header, and record it with `mentis_env.py record <release> tests --evidence <log>` before `deploy test`; one record per TREE, so an identical tree gated before (PRE_GATED_TREE) needs no second run; `deploy test` refuses a release without a passing record unless --qualification-override carries the owner's words (recorded)"
+  },
   "resources": {
     "disk_floors": {"C": {"start_gb": 30, "stop_gb": 10, "why": "DAY-TO-DAY's Brain and temp are on C:; its reads failed with 'database or disk is full' when tests/builds filled it (2026-12-03 04:56, 2026-12-04 13:51). Test, build and acceptance tooling on this PC does not start below start_gb and is stopped below stop_gb."}},
     "backups_keep": 3
