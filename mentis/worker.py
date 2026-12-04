@@ -4269,8 +4269,9 @@ ACT_TOOLS = [
         "name": "coordinate_work",
         "description": (
             "Coordinate work around a dependency, on the record. action="
-            "'affected': what depends on a request (work that waits on it, "
-            "work raised under it) and where each stands. action='hold': "
+            "'affected': what depends on a request (named in `expectation` "
+            "or `on`; default: the one you carry) -- work that waits on it, "
+            "work raised under it -- and where each stands. action='hold': "
             "the request (default: the one you carry) waits on `on`; its "
             "live runs are asked to stop; nothing polls: it is released "
             "when `on` changes. context='valid' resumes its session then; "
