@@ -328,10 +328,19 @@ async fn a_brain_made_without_python_shows_the_composer_what_mars_can_run() {
     assert_eq!(again, body, "the held catalogue");
 
     // Once a page has read capacity, the exhausted runtime's supported modes say so.
-    let (status, capacity) = get(address, "/api/capacity", "X-Mentis-Client: 1\r\n").await;
-    assert_eq!(status, 200, "{capacity}");
-    let (_, laid) = get(address, "/api/execution", "X-Mentis-Client: 1\r\n").await;
-    let laid: Value = serde_json::from_str(&laid).unwrap();
+    // The capacity read never waits for MARS: it starts the probe, whose report is held when it ends.
+    let waiting = std::time::Instant::now();
+    let laid = loop {
+        let (status, capacity) = get(address, "/api/capacity", "X-Mentis-Client: 1\r\n").await;
+        assert_eq!(status, 200, "{capacity}");
+        let (_, laid) = get(address, "/api/execution", "X-Mentis-Client: 1\r\n").await;
+        let laid: Value = serde_json::from_str(&laid).unwrap();
+        let state = &laid["runtimes"][0]["execution_modes"]["modes"]["sandboxed"]["state"];
+        if *state == json!("temporarily-unavailable") || waiting.elapsed() > Duration::from_secs(20) {
+            break laid;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
     let sandboxed = &laid["runtimes"][0]["execution_modes"]["modes"]["sandboxed"];
     assert_eq!(sandboxed["state"], json!("temporarily-unavailable"), "{laid}");
     assert!(sandboxed["why"].as_str().unwrap().contains("five_hour"), "{laid}");
