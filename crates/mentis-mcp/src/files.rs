@@ -125,14 +125,15 @@ pub fn read_for_return(
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let field = |k: &str| args.get(k).cloned().unwrap_or(V::Null);
-    Ok(V::Dict(vec![
+    let sent = vec![
         (u("claimed_path"), pyjson::s(&text_of(&real))),
         (u("claimed_name"), pyjson::s(&name)),
         (u("media_type"), field("media_type")),
         (u("because"), field("because")),
         (u("sha256"), pyjson::s(&sha256_hex(&data))),
         (u("bytes_b64"), pyjson::s(&b64encode(&data))),
-    ]))
+    ];
+    Ok(V::Dict(sent))
 }
 
 fn u(text: &str) -> Vec<u16> {
@@ -271,5 +272,28 @@ mod tests {
         }
         assert_eq!(b64encode(b"foobar"), "Zm9vYmFy");
         assert_eq!(b64encode(b"fo"), "Zm8=");
+    }
+
+    /// accept6 D1: the body sent instead of the agent's arguments keeps the write's `op_key`; the
+    /// door (`front/door.rs artifact_answer`) refuses a return without one.
+    #[test]
+    fn a_return_keeps_its_op_key() {
+        let work = std::env::temp_dir().join(format!("mentis-mcp-return-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&work);
+        fs::create_dir_all(&work).unwrap();
+        fs::write(work.join("drawing.svg"), b"<svg xmlns='http://www.w3.org/2000/svg'/>").unwrap();
+        let work = realpath(&work);
+        let args = V::Dict(vec![
+            (u("path"), pyjson::s("drawing.svg")),
+            (u("media_type"), pyjson::s("image/svg+xml")),
+            (u("op_key"), pyjson::s("k-1")),
+        ]);
+        let sent = read_for_return(&args, &work, None, 1 << 20).unwrap();
+        assert_eq!(sent.get("op_key").and_then(V::as_text).as_deref(), Some("k-1"));
+        assert!(sent.get("path").is_none(), "the path is not sent as a path to follow");
+        let unkeyed = V::Dict(vec![(u("path"), pyjson::s("drawing.svg"))]);
+        let sent = read_for_return(&unkeyed, &work, None, 1 << 20).unwrap();
+        assert!(sent.get("op_key").is_none());
+        let _ = fs::remove_dir_all(&work);
     }
 }
