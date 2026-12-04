@@ -211,7 +211,8 @@ fn a_stopped_requests_jobs_leave_the_queue_or_are_named_for_cancelling() {
     let (dropped, running) = jobs.of_requests(&["req-stopped".to_owned()]);
     assert_eq!(dropped, ["waits"]);
     assert_eq!(running, [("runs".to_owned(), "a".to_owned())]);
-    let queued: Vec<&str> = jobs.view()["queued"]
+    let view = jobs.view();
+    let queued: Vec<&str> = view["queued"]
         .as_array()
         .unwrap()
         .iter()
