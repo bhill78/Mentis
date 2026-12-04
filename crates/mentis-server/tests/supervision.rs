@@ -410,3 +410,38 @@ fn two_failed_runs_end_a_contract() {
     drop(writer);
     task.join();
 }
+
+/// S5 on TEST (12-03): a run relaunched by the liveness pass was told only the request's words,
+/// so the agent repeated the long step its interrupted run had begun. The relaunch is now told as a
+/// restart: the composed task says the liveness pass continued it, why, and that it checks the
+/// record before repeating a step. Once a run of it has started, a later start is not told so.
+#[test]
+fn a_relaunched_run_is_told_its_earlier_run_was_interrupted() {
+    let (base, _ids) = seeded("relaunch-told");
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let now = 1_700_000_000.0 + 10_000.0;
+    let done = supervision::pass(&writer, &base, now, now, &[], &fresh).unwrap();
+    let (request, resumed_from, because) = done
+        .relaunch
+        .iter()
+        .find(|(_, resumed_from, _)| resumed_from.is_none())
+        .cloned()
+        .expect("the seed has an abandoned run the pass continues");
+    assert!(resumed_from.is_none());
+    let authored = mentis_server::mars::admission::read(&writer, &base, request.clone()).unwrap();
+    let restarted = authored.restarted.clone().expect("a relaunch is told as a restart");
+    assert!(restarted.notice.contains("liveness pass"), "{}", restarted.notice);
+    assert!(restarted.notice.contains("interrupted before it finished"), "{}", restarted.notice);
+    assert!(restarted.notice.contains("before you repeat any step"), "{}", restarted.notice);
+    assert_eq!(restarted.because, because);
+    let prompt = mentis_server::mars::prompt::compose(&authored).unwrap();
+    let text = format!("{prompt:?}");
+    assert!(text.contains("continued by Mentis's liveness pass"), "{text}");
+    // A run of it starts: the relaunch has been told, and is not told again.
+    append(&writer, &fresh("opr"), now + 1.0, "execution-started", &fresh("exe"), &request,
+           serde_json::json!({"continuity": ["started fresh"]}));
+    let later = mentis_server::mars::admission::read(&writer, &base, request.clone()).unwrap();
+    assert!(later.restarted.is_none(), "{:?}", later.restarted);
+    drop(writer);
+    task.join();
+}
