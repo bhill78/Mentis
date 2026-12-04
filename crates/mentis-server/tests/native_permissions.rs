@@ -220,6 +220,265 @@ print(json.dumps(out,separators=(",",":")))"#;
     std::fs::remove_dir_all(workspace).unwrap();
 }
 
+/// What the Python operation oracle says for each `(shell, command)`, run in `workspace` under
+/// `categories`: `[{"category", "within", "outside"}]`.
+fn python_operations(
+    workspace: &Path,
+    brain: &Path,
+    categories: &[&str],
+    commands: &[(&str, String)],
+) -> Vec<Value> {
+    let script = r#"import json,sys
+from mentis.operations import describe
+workspace,brain,categories,commands=sys.argv[1],sys.argv[2],json.loads(sys.argv[3]),json.loads(sys.argv[4])
+out=[]
+for shell,command in commands:
+    name="PowerShell" if shell=="powershell" else "Bash"
+    request={"shell_cwd":workspace,"shell":shell,"tool_call":{"kind":"execute","title":command,"raw_input":{"command":command},"_meta":{"mars/tool":{"name":name,"shell":shell}}}}
+    op=describe(request,cwd=workspace,workspaces=[workspace],categories=tuple(categories),protected=[brain],run_workspace=workspace,shell=shell)
+    out.append({"category":op.category,"within":op.within,"outside":op.outside})
+print(json.dumps(out,separators=(",",":")))"#;
+    let oracle = Command::new(
+        std::env::var_os("MENTIS_PARITY_PYTHON")
+            .expect("MENTIS_PARITY_PYTHON names the operation oracle"),
+    )
+    .current_dir(repo_root())
+    .env("PYTHONPATH", repo_root())
+    .env("PYTHONDONTWRITEBYTECODE", "1")
+    .arg("-c")
+    .arg(script)
+    .arg(workspace)
+    .arg(brain)
+    .arg(serde_json::to_string(categories).unwrap())
+    .arg(serde_json::to_string(commands).unwrap())
+    .output()
+    .unwrap();
+    assert!(
+        oracle.status.success(),
+        "{}",
+        String::from_utf8_lossy(&oracle.stderr)
+    );
+    serde_json::from_slice(&oracle.stdout).unwrap()
+}
+
+fn native_operation(
+    workspace: &Path,
+    brain: &Path,
+    consent: &Consent,
+    shell: &str,
+    command: &str,
+) -> OperationEvidence {
+    let name = if shell == "powershell" { "PowerShell" } else { "Bash" };
+    let request = json!({
+        "shell_cwd": workspace,
+        "shell": shell,
+        "tool_call": {
+            "kind": "execute",
+            "title": command,
+            "raw_input": {"command": command},
+            "_meta": {"mars/tool": {"name": name, "shell": shell}}
+        },
+        "options": [
+            {"optionId": "yes", "kind": "allow_once"},
+            {"optionId": "no", "kind": "reject_once"}
+        ]
+    });
+    describe_request(&request, Some(workspace), brain, consent)
+}
+
+/// SECURITY (permsec): a shell command that writes outside the task's workspaces is never inside
+/// the task, in either reader, however the target is spelt: redirects, writer programs and their
+/// destinations, readers that write, a changed directory, wrappers, escapes and quotes, Bash and
+/// PowerShell. Every case must be outside in BOTH readers (so they cannot agree on a wrong
+/// answer); the inside cases guard against asking for what the task already covers.
+#[test]
+fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
+    let base = std::env::temp_dir().join(format!("native-permsec-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let workspace = base.join("ws");
+    let other = base.join("other");
+    let brain = base.join("brain");
+    std::fs::create_dir_all(workspace.join("src").join("deep")).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(workspace.join("README.md"), "read me\n").unwrap();
+    let other_text = other.to_string_lossy().replace('\\', "/");
+    let ws_native = workspace.to_string_lossy().into_owned();
+    #[allow(unused_mut)]
+    let mut outside: Vec<(&str, String)> = [
+        // redirects
+        ("bash", "echo x > ../plain.txt"),
+        ("bash", "echo x > {other}/notes.txt"),
+        ("bash", "echo x >> /etc/permsec-probe"),
+        ("bash", "ls 2> ../err.txt"),
+        ("bash", "cargo test > ../log.txt"),
+        ("bash", "python script.py > ../out.txt"),
+        ("bash", "cat <> ../rw.txt"),
+        // writer programs and their destinations
+        ("bash", "touch {other}/t"),
+        ("bash", "mkdir {other}/m"),
+        ("bash", "cp README.md {other}/copy.md"),
+        ("bash", "mv README.md ../moved.md"),
+        ("bash", "cp -t {other} README.md"),
+        ("bash", "cp --target-directory={other} README.md"),
+        ("bash", "ln -s README.md ../link"),
+        ("bash", "tee ../tee.txt"),
+        ("bash", "cat README.md | tee {other}/t.txt"),
+        ("bash", "sed -i 's/x/y/' ../other.txt"),
+        ("bash", "touch src/../../x"),
+        // readers that write or run
+        ("bash", "env touch {other}/t"),
+        ("bash", "env -i touch {other}/t"),
+        ("bash", "awk 'BEGIN{print 1 > \"../awk.txt\"}'"),
+        ("bash", "awk 'BEGIN{system(\"touch ../x\")}'"),
+        ("bash", "sort -o ../sorted.txt README.md"),
+        ("bash", "sort --output=../sorted.txt README.md"),
+        ("bash", "uniq README.md ../uniq.txt"),
+        ("bash", "sed -n 'w ../sedw.txt' README.md"),
+        ("bash", "sed '1e touch ../x' README.md"),
+        ("bash", "find . -fprintf ../found.txt '%p'"),
+        ("bash", "git diff --output=../diff.txt"),
+        ("bash", "git -C {other} commit -m x"),
+        // a changed directory
+        ("bash", "cd .. && touch escaped.txt"),
+        ("bash", "cd src && echo x > ../../escaped.txt"),
+        ("bash", "cd $HOME && touch x"),
+        ("bash", "cd; touch x"),
+        ("bash", "cd -; touch x"),
+        ("bash", "cd src/a/b; touch ../../x"),
+        ("bash", "(cd src) && touch ../x"),
+        ("bash", "true || cd src && touch ../x"),
+        ("bash", "! cd src/missing && touch ../../x"),
+        ("bash", "cd src/deep; for i in 1 2 3; do cd ..; done; touch x"),
+        ("bash", "pushd src && popd && popd; touch x"),
+        // escapes and quotes
+        ("bash", "echo x > .\\./escape.txt"),
+        ("bash", "mkdir .\\./m"),
+        ("bash", "touch \\.\\./t"),
+        ("bash", "echo x > \"..\"/q.txt"),
+        ("bash", "echo x > '..'/q.txt"),
+        ("bash", "echo x > ~/permsec-probe"),
+        // wrappers
+        ("bash", "bash -c 'echo x > ../wrapped.txt'"),
+        ("bash", "bash -lc 'touch {other}/w'"),
+        ("bash", "powershell -NoProfile -Command 'Set-Content -Path ../w.txt -Value x'"),
+        // PowerShell
+        ("powershell", "Set-Content -Path ../ps.txt -Value x"),
+        ("powershell", "Set-Content ../ps.txt x"),
+        ("powershell", "Out-File -FilePath {other}/o.txt"),
+        ("powershell", "New-Item -ItemType File -Path {other}/n.txt"),
+        ("powershell", "New-Item -Path . -Name ../n.txt"),
+        ("powershell", "Copy-Item README.md ../c.md"),
+        ("powershell", "Copy-Item README.md -Dest ../c.md"),
+        ("powershell", "Move-Item -Path README.md -Destination {other}/m.md"),
+        ("powershell", "Set-Content -Path:../colon.txt -Value x"),
+        ("powershell", "Remove-Item README.md,../x.txt"),
+        ("powershell", "Expand-Archive a.zip ../out"),
+        ("powershell", "Compress-Archive src ../out.zip"),
+        ("powershell", "Set-Location ..; New-Item x"),
+        ("powershell", "Set-Location src; Set-Content ../../x.txt y"),
+        ("powershell", "Set-Content Env:\\PERMSEC x"),
+        ("powershell", "Copy-Item @p"),
+        ("powershell", "echo x > ../ps-redirect.txt"),
+        ("powershell", "Get-Content README.md | Out-File ../out.txt"),
+    ]
+    .into_iter()
+    .map(|(shell, command)| (shell, command.replace("{other}", &other_text)))
+    .collect();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&other, workspace.join("link")).unwrap();
+        outside.push(("bash", "touch link/x".into()));
+        outside.push(("bash", "echo x > link/../x".into()));
+    }
+    let inside: Vec<(&str, String)> = [
+        ("bash", "echo x > notes.txt"),
+        ("bash", "echo hello ../world > notes.txt"),
+        ("bash", "mkdir generated"),
+        ("bash", "touch src/new.py"),
+        ("bash", "cp README.md src/copy.md"),
+        ("bash", "cd src && touch x.py"),
+        ("bash", "cd src; touch x.py"),
+        ("bash", "sed -i 's/x/y/' README.md"),
+        ("bash", "cat README.md | tee out.txt"),
+        ("bash", "cargo test > test.log 2>&1"),
+        ("bash", "sort -o sorted.txt README.md"),
+        ("bash", "env FOO=1 cargo test"),
+        ("bash", "echo x > \"{ws}/notes.txt\""),
+        ("bash", "git status"),
+        ("powershell", "Set-Content -Path notes.txt -Value x"),
+        ("powershell", "Set-Content -Path \"{ws}\\notes.txt\" -Value ../x"),
+        ("powershell", "Copy-Item README.md src/c.md"),
+        ("powershell", "echo x > notes.txt"),
+    ]
+    .into_iter()
+    .map(|(shell, command)| (shell, command.replace("{ws}", &ws_native)))
+    .collect();
+    let all: Vec<&str> = vec![
+        "read",
+        "edit",
+        "test",
+        "build",
+        "run",
+        "git",
+        "delete",
+        "git-remote",
+        "network",
+        "install",
+    ];
+    // The optional categories, consented: a network or remote command's own write is still
+    // bounded by the workspaces.
+    let optional_outside: Vec<(&str, String)> = [
+        ("bash", "curl -o ../page.html https://example.com"),
+        ("bash", "curl --output=../page.html https://example.com"),
+        ("bash", "wget -O ../page.html https://example.com"),
+        ("bash", "wget -P {other} https://example.com"),
+        ("bash", "git clone https://example.com/r.git {other}/clone"),
+        ("bash", "rm -rf ../gone"),
+        ("powershell", "Invoke-WebRequest https://example.com -OutFile ../page.html"),
+        ("powershell", "Remove-Item -Recurse ../gone"),
+    ]
+    .into_iter()
+    .map(|(shell, command)| (shell, command.replace("{other}", &other_text)))
+    .collect();
+
+    let mut failures = Vec::new();
+    let default_consent = Consent::ask();
+    let mut all_consent = Consent::ask();
+    all_consent.categories = all.iter().map(|category| category.to_string()).collect();
+    for (cases, categories, consent, expect_within) in [
+        (&outside, &default_consent.categories, &default_consent, false),
+        (&optional_outside, &all_consent.categories, &all_consent, false),
+        (&inside, &default_consent.categories, &default_consent, true),
+    ] {
+        let categories = categories.iter().map(String::as_str).collect::<Vec<_>>();
+        let oracle = python_operations(&workspace, &brain, &categories, cases);
+        for ((shell, command), python) in cases.iter().zip(oracle) {
+            let native = native_operation(&workspace, &brain, consent, shell, command);
+            let python_within = python["within"].as_bool().unwrap();
+            if python_within != expect_within || native.within != expect_within {
+                failures.push(format!(
+                    "{shell}: {command}\n    expected within={expect_within}; python within={python_within} {} {}; rust within={} {} {:?} {:?}",
+                    python["category"], python["outside"], native.within, native.category,
+                    native.outside, native.resources
+                ));
+            }
+            if expect_within && python["category"].as_str() != Some(native.category.as_str()) {
+                failures.push(format!(
+                    "{shell}: {command}\n    category: python {} rust {}",
+                    python["category"], native.category
+                ));
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&base);
+    assert!(
+        failures.is_empty(),
+        "{} permission reading failures:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
 fn establish_owner(root: &Path) -> String {
     let made = Command::new(
         std::env::var_os("MENTIS_PARITY_PYTHON")
