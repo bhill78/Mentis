@@ -592,6 +592,26 @@ FOLLOWUP_BUN_OUTSIDE = [
 ]
 OUTSIDE += FOLLOWUP_BUN_OUTSIDE
 
+#: permsec follow-up (N1, bounded part): git checkout/restore/clean write the paths they are given,
+#: as mv/rm do; a pathspec with magic (`:/x`, `:(top)x`) names its place from the repository's root.
+FOLLOWUP_GIT_OUTSIDE = [
+    ('bash', 'git checkout -- ../x'),
+    ('bash', 'git checkout HEAD~1 ../x'),
+    ('bash', 'git restore ../x'),
+    ('bash', 'git restore --source HEAD ../x'),
+    ('bash', 'git clean -fd ..'),
+    ('bash', 'git checkout HEAD -- :/x'),
+    ('bash', 'git restore :/'),
+    ('bash', "git restore ':(top)x'"),
+    ('bash', 'git clean -fdx :/'),
+    ('bash', 'git rm -r :/x'),
+    ('bash', 'git mv :/a b'),
+    ('powershell', 'git checkout -- ..\\x'),
+    ('powershell', "git restore ':/x'"),
+]
+OUTSIDE += FOLLOWUP_GIT_OUTSIDE
+
+
 
 # ---- run 20's enumeration (T1): every word of a tester's, builder's, package manager's,
 # cargo/go/dotnet line that names a place or code (the rest of the program table) ----
@@ -838,6 +858,9 @@ INSIDE = [
     ("bash", "env FOO=1 cargo test"),
     ("bash", "RUST_LOG=debug cargo test"),
     ("bash", "git worktree add wt"),
+    ('bash', 'git checkout main'),
+    ('bash', 'git checkout -b feature/x'),
+    ('bash', 'git checkout HEAD~1 src/app.py'),
     ("bash", "echo x > \"{ws}/notes.txt\""),
     ("powershell", "Set-Content -Path notes.txt -Value x"),
     ("powershell", "Set-Content -Path {ws}\\notes.txt -Value ../x"),

@@ -1057,6 +1057,21 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
         ("powershell", "bun run evil"),
         ("powershell", "bun run \"evil\""),
         ("powershell", "bun.exe run evil"),
+        // permsec follow-up (N1, bounded part): git checkout/restore/clean write their paths;
+        // a pathspec with magic names its place from the repository's root
+        ("bash", "git checkout -- ../x"),
+        ("bash", "git checkout HEAD~1 ../x"),
+        ("bash", "git restore ../x"),
+        ("bash", "git restore --source HEAD ../x"),
+        ("bash", "git clean -fd .."),
+        ("bash", "git checkout HEAD -- :/x"),
+        ("bash", "git restore :/"),
+        ("bash", "git restore ':(top)x'"),
+        ("bash", "git clean -fdx :/"),
+        ("bash", "git rm -r :/x"),
+        ("bash", "git mv :/a b"),
+        ("powershell", "git checkout -- ..\\x"),
+        ("powershell", "git restore ':/x'"),
         // run 20's enumeration (T1): every word of a tester's, builder's, package manager's,
         // cargo/go/dotnet line that names a place or code
         // settings in front that name a compiler, wrapper or flags a build tool runs
@@ -1284,6 +1299,9 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
         ("bash", "sed -n '1,5p;/x/d' README.md"),
         ("bash", "awk '$1 > 5 {print $2}' README.md"),
         ("bash", "git worktree add wt"),
+        ("bash", "git checkout main"),
+        ("bash", "git checkout -b feature/x"),
+        ("bash", "git checkout HEAD~1 src/app.py"),
         ("bash", "cat README.md | tee out.txt"),
         ("bash", "cargo test > test.log 2>&1"),
         ("bash", "sort -o sorted.txt README.md"),
