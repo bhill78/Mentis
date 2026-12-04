@@ -51,6 +51,7 @@ pub mod managed;
 pub mod mode;
 pub mod model;
 pub mod node;
+pub mod node_jobs;
 pub mod outcome;
 pub mod owed;
 pub mod permissions;
@@ -1172,6 +1173,49 @@ impl Mars {
                 .ok_or_else(|| format!("execution node {node} is not linked"))?
         };
         self.ask_link(&link, method, params).await
+    }
+
+    /// Ask linked node `node` to run a bounded job (`_mars/job`, placed by the node itself:
+    /// `node_jobs.rs`), waiting up to `limit` for it to end. `Ok(Ok(result))`: it ended;
+    /// `Ok(Err(error))`: the node or its MARS refused or failed it, the JSON-RPC error whole;
+    /// `Err(words)`: no answer (not linked, the link went, or the limit passed).
+    pub async fn ask_job(
+        &self,
+        node: &str,
+        params: Value,
+        limit: std::time::Duration,
+    ) -> Result<Result<Value, Value>, String> {
+        let link = self
+            .remote(node)
+            .ok_or_else(|| format!("execution node {node} is not linked"))?;
+        self.initialized(&link).await?;
+        let (tell, told) = oneshot::channel();
+        link.own_request(node_jobs::JOB_METHOD, params, Some(tell));
+        match tokio::time::timeout(limit, told).await {
+            Ok(Ok(answer)) => match (answer.get("result"), answer.get("error")) {
+                (Some(result), _) => Ok(Ok(result.clone())),
+                (None, Some(error)) => Ok(Err(error.clone())),
+                (None, None) => Err(format!("execution node {node} answered the job with nothing")),
+            },
+            Ok(Err(_)) => Err(format!("execution node {node} went before the job ended")),
+            Err(_) => Err(format!(
+                "execution node {node} did not answer the job within {} s",
+                limit.as_secs()
+            )),
+        }
+    }
+
+    /// Tell linked node `node` to stop job `job` (`_mars/job/cancel`); whether it was linked.
+    pub fn cancel_job(&self, node: &str, job: &str) -> bool {
+        match self.remote(node) {
+            Some(link) => {
+                let line = json!({"jsonrpc": "2.0", "method": "_mars/job/cancel",
+                                  "params": {"jobId": job}});
+                link.send_mars(line.to_string());
+                true
+            }
+            None => false,
+        }
     }
 
     async fn ask_link(

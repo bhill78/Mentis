@@ -219,7 +219,7 @@ ASKS = ("request_decision", "request_input", "answer", "timer",
 # Operations whose tool is offered only when the carried Work's authority names it. They are not
 # part of ordinary organising authority and a hand-started session does not receive them merely by
 # existing. The native door re-reads the authority in force before acting.
-GOVERNED = ("initiate_release",)
+GOVERNED = ("initiate_release", "submit_job")
 
 #: WHAT ORGANISING WORK REQUIRES, AND WHY IT IS A SEPARATE SET. These are
 #: admissible only for an execution dispatched to carry an unaddressed request
@@ -295,7 +295,8 @@ CONTENT_KEYED = ("delegate", "record_material", "propose_material",
                  "propose_suitability",
                  "propose_revision", "record_discovered_work", "respond",
                  "request_decision", "open_topic", "open_conversation",
-                 "deep_dive", "attach_follow_up", "arm_detached")
+                 "deep_dive", "attach_follow_up", "arm_detached",
+                 "submit_job")
 
 #: The most posts one delegation may reference (`delegate`'s `references`).
 #: A bound, not a budget: a part of the work answers to a handful of posts.
@@ -4177,6 +4178,47 @@ ACT_TOOLS = [
             "required": ["what", "result_location", "arming_post"]},
     },
     {
+        "name": "submit_job",
+        "description": (
+            "Run a bounded build, test or verification job on a linked execution node, as a "
+            "detached operation of the request you carry; Mentis places it, runs it and "
+            "reports it under your promise post (arming_post), and that report resumes this "
+            "request, so you may end your run after submitting. steps: up to 28 of "
+            "{argv, cwd?, name?}, run in order until one fails; cwd is relative to the job's "
+            "workspace. workspace: {repo, commit} checks out that pushed commit of a repository "
+            "the node declares, with a persistent build cache. wall_clock_s: the job is stopped "
+            "there (at most 14400). artifacts: relative paths whose size and SHA-256 are "
+            "reported. records: up to 4 small UTF-8 files (a verification's result record, "
+            "16 KiB each) whose text comes back in the report. platform: <os>-<arch> a node "
+            "must declare (windows-x86_64, linux-x86_64). requires / node / cpus / memory_mb: "
+            "where it may run and what it needs; it waits for room on a busy node and is never "
+            "refused for being busy. Offered only where the owner's authority on the Work names "
+            "submit_job. Each step (with env) is judged as your own shell command would be, "
+            "inside the job's workspace: a step your consent would ask about goes to the owner "
+            "once for the job, and the job runs only if allowed; env other than output and "
+            "locale settings, and words naming places outside the workspace, are asked about."),
+        "inputSchema": {"type": "object", "properties": {
+            "what": {"type": "string"},
+            "arming_post": {"type": "string"},
+            "steps": {"type": "array", "items": {"type": "object", "properties": {
+                "argv": {"type": "array", "items": {"type": "string"}},
+                "cwd": {"type": "string"}, "name": {"type": "string"}},
+                "required": ["argv"]}},
+            "workspace": {"type": "object", "properties": {
+                "repo": {"type": "string"}, "commit": {"type": "string"}},
+                "required": ["repo", "commit"]},
+            "wall_clock_s": {"type": "integer"},
+            "artifacts": {"type": "array", "items": {"type": "string"}},
+            "records": {"type": "array", "items": {"type": "string"}},
+            "platform": {"type": "string"},
+            "env": {"type": "object"},
+            "requires": {"type": "array", "items": {"type": "string"}},
+            "node": {"type": "string"},
+            "cpus": {"type": "integer"},
+            "memory_mb": {"type": "integer"}},
+            "required": ["what", "arming_post", "steps", "wall_clock_s"]},
+    },
+    {
         "name": "await_work",
         "description": (
             "Say that the work you are carrying cannot go on until OTHER work "
@@ -7045,6 +7087,11 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
         return {"ok": True, **got,
                 "note": "marked on the owner's timer, under your name, with "
                         "the owner's direction (this run's request) on it"}
+
+    if name == "submit_job":
+        # Bounded jobs on linked nodes are the native server's alone (crates/mentis-server
+        # src/jobs.rs, front/jobs.rs): this Python worker has no node to run one on.
+        raise NotPermitted("submit_job is served by the native Mentis server only")
 
     if name == "arm_detached":
         from mentis.operational import detached

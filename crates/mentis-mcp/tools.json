@@ -55,7 +55,8 @@
   "open_conversation",
   "deep_dive",
   "attach_follow_up",
-  "arm_detached"
+  "arm_detached",
+  "submit_job"
  ],
  "max_bytes": 26214400,
  "ask_timeout_s": 30,
@@ -2188,6 +2189,128 @@
      "what",
      "result_location",
      "arming_post"
+    ]
+   }
+  },
+  {
+   "name": "submit_job",
+   "description": "Run a bounded build, test or verification job on a linked execution node, as a detached operation of the request you carry; Mentis places it, runs it and reports it under your promise post (arming_post), and that report resumes this request, so you may end your run after submitting. steps: up to 28 of {argv, cwd?, name?}, run in order until one fails; cwd is relative to the job's workspace. workspace: {repo, commit} checks out that pushed commit of a repository the node declares, with a persistent build cache. wall_clock_s: the job is stopped there (at most 14400). artifacts: relative paths whose size and SHA-256 are reported. records: up to 4 small UTF-8 files (a verification's result record, 16 KiB each) whose text comes back in the report. platform: <os>-<arch> a node must declare (windows-x86_64, linux-x86_64). requires / node / cpus / memory_mb: where it may run and what it needs; it waits for room on a busy node and is never refused for being busy. Offered only where the owner's authority on the Work names submit_job. Each step (with env) is judged as your own shell command would be, inside the job's workspace: a step your consent would ask about goes to the owner once for the job, and the job runs only if allowed; env other than output and locale settings, and words naming places outside the workspace, are asked about.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "what": {
+      "type": "string"
+     },
+     "arming_post": {
+      "type": "string"
+     },
+     "steps": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "argv": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        },
+        "cwd": {
+         "type": "string"
+        },
+        "name": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "argv"
+       ]
+      }
+     },
+     "workspace": {
+      "type": "object",
+      "properties": {
+       "repo": {
+        "type": "string"
+       },
+       "commit": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "repo",
+       "commit"
+      ]
+     },
+     "wall_clock_s": {
+      "type": "integer"
+     },
+     "artifacts": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "records": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "platform": {
+      "type": "string"
+     },
+     "env": {
+      "type": "object"
+     },
+     "requires": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "node": {
+      "type": "string"
+     },
+     "cpus": {
+      "type": "integer"
+     },
+     "memory_mb": {
+      "type": "integer"
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     }
+    },
+    "required": [
+     "what",
+     "arming_post",
+     "steps",
+     "wall_clock_s"
     ]
    }
   },

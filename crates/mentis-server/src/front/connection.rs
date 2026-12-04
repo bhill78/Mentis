@@ -396,6 +396,13 @@ async fn request(
         };
     }
 
+    // The job queue (`jobs.rs`): what is queued and running where, and what each node declares.
+    if method == "GET" && shared.native_dispatch() && path == super::jobs::VIEW_PATH {
+        let body = super::jobs::view(shared);
+        let answer = answers::send_json(200, &body.to_string(), false, true);
+        return (give(client, answer).await, "native-jobs".into());
+    }
+
     if method == "GET" && shared.native_dispatch() && path == super::dispatch::POLICY_PATH {
         let answer = super::dispatch::answer_policy_read(shared).await;
         return (give(client, answer).await, "native-capacity-policy".into());
