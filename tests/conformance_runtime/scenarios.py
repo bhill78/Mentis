@@ -591,5 +591,106 @@ def malformed_outcome(rig: Rig) -> list[Check]:
     return checks
 
 
-ALL = {"main": main, "malformed_outcome": malformed_outcome, "main_single": lambda rig: main(rig, repeat=False), "consent_narrowing": consent_narrowing, "delegation": delegation, "failure": failure,
+# -- the run's own Mentis tools at the permission boundary (mcpfix, 2026-12-04) ----------------
+
+PERMISSION_LINE = re.compile(r"^permission (\S+): (\S+)\s*$", re.M)
+
+
+def _deny_permission_form(rig: Rig, form_id: str) -> None:
+    """The owner answers a permission question Deny, as Quiet Chat/Fluid does."""
+    drawn = rig.cv.decision_form(form_id)
+    q = drawn["questions"][0]
+    labels = [o["label"] for o in q["options"]]
+    rig.post(f"/api/conversations/{drawn['conversation']}/turns",
+             {"author": rig.owner, "text": "Deny", "action": "record-only",
+              "replies_to": drawn.get("post"), "addressed_to": [],
+              "chose": {"expectation": q["expectation"], "option": labels.index("Deny"),
+                        "label": "Deny"}})
+
+
+def own_mentis_tools(rig: Rig) -> list[Check]:
+    """A runtime's call to the run's OWN `mentis` server's tool reaches Mentis's permission
+    reader in that runtime's real shape (through MARS) and is allowed by the run's grant;
+    another server's tool, a look-alike server, a title and a command named like a Mentis tool
+    are never allowed -- each is asked of the owner (who denies it here) or refused.
+
+    Offline, the stand-in sends each profile's shapes (`profiles.PERMISSION_SHAPES`) on
+    `session/request_permission` to the real native front. Live, the real runtime calls the
+    Mentis tool `resolve`; whatever it asks is read by the same production callback, and no
+    Mentis-tool request may be refused."""
+    from tests.conformance_runtime.profiles import PERMISSION_SHAPES
+    shapes = [] if rig.live else PERMISSION_SHAPES.get(rig.runtime, [])
+    if not rig.live and not shapes:
+        forwards = (rig.profile or {}).get("backend", {}).get("supports", {}).get("permissions")
+        return [Check("own_mentis_tools_permission", "universal", NOT_RUN,
+                      f"{rig.runtime} forwards no permission requests (permissions: {forwards})")]
+    n = _nonce()
+    cid = rig.conversation(f"Conformance {rig.runtime} own tools {n}")
+    agent = rig.participant(cid, f"@OwnTools-{n}")
+    work = task(f"Conformance own-Mentis-tool check {n}. [[ask-permissions]]",
+                [("resolve", {"ref": cid})], finish=outcome_block(f"own tools {n} done"))
+    exp = rig.ask(cid, agent, work)
+    denied: set[str] = set()
+    deadline = time.time() + (600 if rig.live else 60)
+    start = None
+    while time.time() < deadline:
+        for a in rig.cv.history(caused_by=exp):
+            if (a["act"] == "decision-form" and (a.get("detail") or {}).get("permission")
+                    and a["id"] not in denied):
+                denied.add(a["id"])
+                _deny_permission_form(rig, a["id"])
+        runs = rig.runs(exp)
+        if runs and rig.end_of(runs[0]):
+            start = runs[0]
+            break
+        if not runs and rig.failures(exp):
+            break
+        time.sleep(1.0 if rig.live else 0.05)
+    if start is None:
+        return [Check("own_mentis_tools_permission", "universal", FAILED,
+                      f"no run ended within the wait; failures "
+                      f"{[f['act'] for f in rig.failures(exp)]}")]
+    reply = rig.reply_of(start)
+    got = dict(PERMISSION_LINE.findall(reply))
+    answered = [a for a in rig.acts(start["id"]) if a["act"] == "operation-answered"]
+
+    def said(row: dict, key: str):
+        d = row.get("detail") or {}
+        return (d.get("operation") or {}).get(key) if key == "category" else d.get(key)
+
+    mentis_rows = [r for r in answered if said(r, "category") == "mentis"]
+    allowed_mentis = [r for r in mentis_rows
+                      if (said(r, "answer"), said(r, "by")) == ("allowed", "grant")]
+    checks: list[Check] = []
+    if rig.live:
+        step_ok = bool(re.search(r"^step 1: ok", reply, re.M))
+        refused_mentis = [r for r in mentis_rows if said(r, "answer") != "allowed"]
+        unread = [r for r in answered if said(r, "answer") == "refused"
+                  and said(r, "by") == "unanswered"]
+        checks.append(Check(
+            "own_mentis_tools_permission", "universal",
+            _ok(step_ok and not refused_mentis and not unread),
+            f"run {start['id']}: resolve ok {step_ok}; Mentis-tool requests {len(mentis_rows)} "
+            f"(allowed by grant {len(allowed_mentis)}, not allowed {len(refused_mentis)}); "
+            f"refused unanswered {len(unread)}; owner asked {len(denied)}"))
+        return checks
+    own = [case for case, expected, _call, _meta in shapes if expected == "allow"]
+    others = [case for case, expected, _call, _meta in shapes if expected != "allow"]
+    checks.append(Check(
+        "own_mentis_tool_allowed_by_grant", "universal",
+        _ok(all(got.get(case) == "allow_once" for case in own)
+            and len(allowed_mentis) == len(own) == len(mentis_rows)),
+        f"run {start['id']}: own cases {own} answered {[got.get(c) for c in own]}; "
+        f"recorded mentis rows {len(mentis_rows)} (allowed by grant {len(allowed_mentis)})"
+        if own else f"{rig.runtime}: MARS does not name this runtime's own MCP calls yet "
+                    f"(mcpfix F3); recorded mentis rows {len(mentis_rows)}"))
+    checks.append(Check(
+        "nothing_else_reads_as_a_mentis_tool", "universal",
+        _ok(all(case in got and got[case] != "allow_once" for case in others)),
+        f"run {start['id']}: " + ", ".join(f"{c}={got.get(c)}" for c in others)
+        + f"; owner asked {len(denied)}"))
+    return checks
+
+
+ALL = {"own_mentis_tools": own_mentis_tools, "main": main,"malformed_outcome": malformed_outcome, "main_single": lambda rig: main(rig, repeat=False), "consent_narrowing": consent_narrowing, "delegation": delegation, "failure": failure,
        "cancellation": cancellation, "continuity": continuity}

@@ -233,9 +233,17 @@ def test_codex_argv_and_its_own_cwd(ws):
 
 
 def test_the_runs_own_mentis_tools_are_its_grants():
+    # named by the runtime (claude-agent-acp's claudeCode.toolName) or by MARS (mars/tool)
+    for meta in ({"claudeCode": {"toolName": "mcp__mentis__find"}},
+                 {"mars/tool": {"name": "mcp__mentis__find"}}):
+        op = describe({"tool_call": {"kind": "other", "title": "find", "field_meta": meta},
+                       "options": OPTS}, cwd=None, workspaces=[])
+        assert op.category == "mentis" and op.within
+    # a title alone is never the identity (mcpfix rev2 F1: gemini-cli titles a shell call with
+    # its command and another server's tool with its `command` argument)
     op = describe({"tool_call": {"kind": "other", "title": "mcp__mentis__find"},
                    "options": OPTS}, cwd=None, workspaces=[])
-    assert op.category == "mentis" and op.within
+    assert op.category != "mentis"
 
 
 # ---------------------------------------------------------------------------
