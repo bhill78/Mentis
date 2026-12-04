@@ -1354,13 +1354,11 @@ fn project_consent(
         detail: "live consent does not name the exact committed run".into(),
     })?;
     let mut scope = crate::artifacts::InTxn { tx, n: 0 };
-    let asked = mentis_ops::asked::asked_with(&mut scope, &start).map_err(|error| {
-        WriteError::Refused {
+    let asked =
+        mentis_ops::asked::asked_with(&mut scope, &start).map_err(|error| WriteError::Refused {
             detail: format!("live consent could not be projected: {error}"),
-        }
-    })?;
-    Consent::from_projection(asked.get("consent"))
-        .map_err(|detail| WriteError::Refused { detail })
+        })?;
+    Consent::from_projection(asked.get("consent")).map_err(|detail| WriteError::Refused { detail })
 }
 
 /// How a wait for the owner ended.
@@ -1859,8 +1857,37 @@ fn classify_command(
         .pointer("/tool_call/_meta/mars~1tool/shell")
         .and_then(Value::as_str)
         .filter(|shell| matches!(*shell, "bash" | "powershell"))
+        .or_else(|| claude_shell(request))
         .unwrap_or("shell");
     classify_command_text(&command, cwd, workspace, brain, consent, shell, 0)
+}
+
+/// The shell Claude Code names its tool for (`claudeCode.toolName`), read as Python's `describe`
+/// reads it when MARS reports no shell.
+fn claude_shell(request: &Value) -> Option<&'static str> {
+    [
+        "/tool_call/field_meta/claudeCode/toolName",
+        "/tool_call/_meta/claudeCode/toolName",
+        "/field_meta/claudeCode/toolName",
+        "/_meta/claudeCode/toolName",
+        "/tool_call/claudeCode/toolName",
+        "/claudeCode/toolName",
+    ]
+    .iter()
+    .find_map(|pointer| request.pointer(pointer).and_then(Value::as_str))
+    .and_then(|name| match name.to_ascii_lowercase().as_str() {
+        "bash" => Some("bash"),
+        "powershell" => Some("powershell"),
+        _ => None,
+    })
+}
+
+fn unreadable_reading(operation: &OperationEvidence) -> bool {
+    operation.category == "other"
+        && operation
+            .outside
+            .iter()
+            .any(|reason| reason.contains("cannot be read"))
 }
 
 fn classify_command_text(
@@ -1872,8 +1899,44 @@ fn classify_command_text(
     shell: &str,
     depth: usize,
 ) -> OperationEvidence {
-    if depth < 2 && looks_like_shell_wrapper(command) {
-        let Some((inner, inner_shell)) = unwrap_shell_wrapper(command) else {
+    if !matches!(shell, "bash" | "powershell") {
+        // WHICH SHELL READS IT IS NOT REPORTED: it must read the same as Bash and as PowerShell
+        // (an escape, a quote or a separator may not), as Python's `_describe_command` requires;
+        // otherwise it is not read.
+        let bash = classify_command_text(
+            command,
+            cwd.clone(),
+            workspace,
+            brain,
+            consent,
+            "bash",
+            depth,
+        );
+        let powershell = classify_command_text(
+            command,
+            cwd.clone(),
+            workspace,
+            brain,
+            consent,
+            "powershell",
+            depth,
+        );
+        if bash.category == powershell.category
+            && bash.within == powershell.within
+            && bash.outside == powershell.outside
+            && !unreadable_reading(&bash)
+            && !unreadable_reading(&powershell)
+        {
+            let mut operation = bash;
+            operation.tool = operation.tool.replacen("bash", "shell", 1);
+            operation.summary = operation.summary.replace("bash", "shell");
+            return operation;
+        }
+        return unreadable_command(command.into(), cwd, "shell");
+    }
+    let powershell = shell == "powershell";
+    if depth < 2 && looks_like_shell_wrapper(command, powershell) {
+        let Some((inner, inner_shell)) = unwrap_shell_wrapper(command, powershell) else {
             return unreadable_command(command.into(), cwd, shell);
         };
         let mut operation = classify_command_text(
@@ -1888,116 +1951,907 @@ fn classify_command_text(
         operation.command = Some(command.to_owned());
         return operation;
     }
-    let Some(statements) = shell_statements(command, shell == "powershell") else {
+    // POWERSHELL THAT CANNOT BE CHECKED HERE is not read (Python's `_ps_unverifiable`); a block
+    // comment is taken out, so what follows it is what is read.
+    let uncommented;
+    let command = if powershell {
+        if powershell_unverifiable(command) {
+            return unreadable_command(command.into(), cwd, shell);
+        }
+        let Some(text) = without_block_comments(command) else {
+            return unreadable_command(command.into(), cwd, shell);
+        };
+        uncommented = text;
+        uncommented.as_str()
+    } else {
+        command
+    };
+    let Some(statements) = shell_statements(command, powershell) else {
         return unreadable_command(command.into(), cwd, shell);
     };
     if statements.len() > 1 {
-        let mut operations = Vec::with_capacity(statements.len());
-        let mut here = cwd.clone();
-        for statement in &statements {
-            let Some(statement) = executable_statement(statement) else {
-                continue;
-            };
-            operations.push(classify_command_text(
-                &statement,
-                here.clone(),
+        return classify_compound(
+            command,
+            &statements,
+            cwd,
+            workspace,
+            brain,
+            consent,
+            shell,
+            depth,
+        );
+    }
+    let command = statements
+        .first()
+        .map(|statement| statement.text.as_str())
+        .unwrap_or(command);
+    if powershell && powershell_quoted_parameter(command) {
+        return unreadable_command(command.into(), cwd, shell);
+    }
+    let Some(mut words) = simple_command_words(command, powershell) else {
+        return unreadable_command(command.into(), cwd, shell);
+    };
+    if powershell {
+        words = powershell_words(words);
+    }
+    let redirected = split_redirects(&words, cwd.as_deref(), powershell);
+    classify_args(command, redirected, cwd, workspace, brain, consent, shell)
+}
+
+/// What joins a statement to its neighbours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Link {
+    Start,
+    End,
+    Sequence,
+    And,
+    Or,
+    Pipe,
+    Background,
+    Open,
+    Close,
+}
+
+/// One simple statement of a command line, with what joins it before and after.
+#[derive(Clone, Debug)]
+struct Statement {
+    text: String,
+    before: Link,
+    after: Link,
+    /// how many groups (`(`, `{`) it is inside
+    depth: usize,
+}
+
+fn category_rank(category: &str) -> usize {
+    [
+        "other",
+        "delete",
+        "network",
+        "install",
+        "git-remote",
+        "edit",
+        "git",
+        "run",
+        "build",
+        "test",
+        "research",
+        "read",
+    ]
+    .iter()
+    .position(|held| *held == category)
+    .unwrap_or(0)
+}
+
+/// One statement read in two directories it may run in: the weightier reading, with every
+/// reason and resource of both.
+fn merge_readings(kept: OperationEvidence, other: OperationEvidence) -> OperationEvidence {
+    let (mut kept, other) = if category_rank(&other.category) < category_rank(&kept.category) {
+        (other, kept)
+    } else {
+        (kept, other)
+    };
+    for reason in other.outside {
+        if !kept.outside.contains(&reason) {
+            kept.outside.push(reason);
+        }
+    }
+    for resource in other.resources {
+        if !kept.resources.contains(&resource) {
+            kept.resources.push(resource);
+        }
+    }
+    kept.within = kept.outside.is_empty();
+    kept
+}
+
+fn join_places(places: &mut Vec<Option<String>>, more: Vec<Option<String>>) {
+    for place in more {
+        if !places.contains(&place) {
+            places.push(place);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn classify_compound(
+    command: &str,
+    statements: &[Statement],
+    cwd: Option<String>,
+    workspace: Option<&Path>,
+    brain: &Path,
+    consent: &Consent,
+    shell: &str,
+    depth: usize,
+) -> OperationEvidence {
+    let powershell = shell == "powershell";
+    // A LOOP may change directory again on every pass: a relative change inside one is not
+    // followed.
+    let looping = statements.iter().any(|statement| {
+        let head = statement
+            .text
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        matches!(
+            head.as_str(),
+            "for" | "while" | "until" | "select" | "foreach" | "foreach-object" | "%" | "do"
+        )
+    });
+    // WHERE EACH STATEMENT MAY RUN. A directory change is certain only for the statements its
+    // own `&&` chain guards, and only when nothing before it decides whether it runs; anywhere
+    // else it may have failed, run in a subshell or a pipeline, or not run at all, so what
+    // follows is judged in every directory it could be in.
+    let mut base: Vec<Option<String>> = vec![cwd.clone()];
+    let mut chain: Option<Vec<Option<String>>> = None;
+    // WHERE THE COMMAND MEANS TO BE: every change taken as made. Its reading decides what the
+    // statement is and what it reads; the other places it may be in add their writes and the
+    // places they run in.
+    let mut hopeful = cwd.clone();
+    // A STRAIGHT-LINE command (no condition, loop, `||` or background job) at the top level
+    // leaves a change to an existing directory made for everything after it.
+    let straight = !statements
+        .iter()
+        .any(|statement| matches!(statement.before, Link::Or | Link::Background))
+        && !command
+            .split(|c: char| {
+                c.is_whitespace() || matches!(c, ';' | '(' | ')' | '{' | '}' | '&' | '|')
+            })
+            .any(|word| {
+                matches!(
+                    word.to_ascii_lowercase().as_str(),
+                    "if" | "then"
+                        | "else"
+                        | "elif"
+                        | "elseif"
+                        | "fi"
+                        | "case"
+                        | "esac"
+                        | "switch"
+                        | "while"
+                        | "until"
+                        | "for"
+                        | "foreach"
+                        | "foreach-object"
+                        | "%"
+                        | "do"
+                        | "done"
+                        | "select"
+                        | "function"
+                        | "try"
+                        | "catch"
+                        | "finally"
+                        | "trap"
+                )
+            });
+    let mut operations = Vec::with_capacity(statements.len());
+    for statement in statements {
+        let continues = statement.after == Link::And;
+        let negated = statement.text.trim_start().starts_with('!');
+        let Some(text) = executable_statement(&statement.text) else {
+            if !continues && let Some(certain) = chain.take() {
+                join_places(&mut base, certain);
+            }
+            continue;
+        };
+        let here = chain.clone().unwrap_or_else(|| base.clone());
+        let read_in = |place: &Option<String>| {
+            classify_command_text(
+                &text,
+                place.clone(),
                 workspace,
                 brain,
                 consent,
                 shell,
                 depth + 2,
-            ));
-            if let Some(target) = command_directory_change(&statement, here.as_deref()) {
-                here = Some(target.to_string_lossy().into_owned());
-            }
-        }
-        let rank = |category: &str| {
-            [
-                "other",
-                "delete",
-                "network",
-                "install",
-                "git-remote",
-                "edit",
-                "git",
-                "run",
-                "build",
-                "test",
-                "research",
-                "read",
-            ]
-            .iter()
-            .position(|held| *held == category)
-            .unwrap_or(0)
+            )
         };
-        let main = operations
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, operation)| rank(&operation.category))
-            .map(|(at, _)| at)
-            .unwrap_or(0);
-        let selected = operations[main].clone();
-        let mut outside = Vec::new();
-        let mut resources = Vec::new();
-        let mut parts = Vec::new();
-        for operation in &operations {
-            parts.extend(operation.parts.iter().cloned());
-            for reason in &operation.outside {
-                if !outside.contains(reason) {
-                    outside.push(reason.clone());
-                }
-            }
-            for resource in &operation.resources {
-                if !resources.contains(resource) {
-                    resources.push(resource.clone());
-                }
+        let mut reading = read_in(&hopeful);
+        for place in here.iter().filter(|place| **place != hopeful) {
+            let other = read_in(place);
+            if other.category != "read" {
+                reading = merge_readings(reading, other);
             }
         }
+        // A POWERSHELL WRITER FED BY A PIPE, naming no path of its own, acts on the piped items:
+        // what it writes cannot be read here.
+        if powershell && statement.before == Link::Pipe && powershell_piped_source(&text) {
+            let reason =
+                "what it writes is held in a variable or not named, so it cannot be checked";
+            if !reading.outside.iter().any(|why| why == reason) {
+                reading.outside.push(reason.into());
+            }
+            if reading.category == "read" {
+                reading.category = "edit".into();
+                reading.parts = vec!["edit".into()];
+            }
+            reading.within = false;
+        }
+        operations.push(reading);
+        let intended = directory_change(&text, std::slice::from_ref(&hopeful), powershell, looping);
+        match directory_change(&text, &here, powershell, looping) {
+            Some(targets) => {
+                hopeful = intended
+                    .and_then(|intended| intended.into_iter().next())
+                    .flatten();
+                let decided_alone =
+                    matches!(statement.before, Link::Start | Link::Sequence | Link::Open)
+                        || statement.before == Link::And && chain.is_some();
+                let made = straight
+                    && statement.depth == 0
+                    && chain.is_none()
+                    && matches!(statement.before, Link::Start | Link::Sequence)
+                    && matches!(statement.after, Link::Sequence | Link::End)
+                    && !negated
+                    && targets
+                        .iter()
+                        .all(|target| target.as_deref().is_some_and(|dir| Path::new(dir).is_dir()));
+                if made {
+                    base = targets;
+                } else if decided_alone && continues && !negated {
+                    chain = Some(targets);
+                } else {
+                    if let Some(certain) = chain.take() {
+                        join_places(&mut base, certain);
+                    }
+                    join_places(&mut base, targets);
+                }
+            }
+            None if !continues => {
+                if let Some(certain) = chain.take() {
+                    join_places(&mut base, certain);
+                }
+            }
+            None => {}
+        }
+    }
+    if operations.is_empty() {
         return OperationEvidence {
-            summary: selected.summary,
+            summary: format!("Look at files{}", where_words(cwd.as_deref())),
             kind: "execute".into(),
-            category: selected.category,
-            tool: selected.tool,
-            tool_label: selected.tool_label,
-            within: outside.is_empty(),
-            outside,
-            resources,
+            category: "read".into(),
+            tool: format!("{shell}:{shell}"),
+            tool_label: shell.into(),
+            within: true,
+            outside: Vec::new(),
+            resources: Vec::new(),
             command: Some(command.into()),
             cwd,
-            parts,
+            parts: vec!["read".into()],
         };
     }
-    let command = statements.first().map(String::as_str).unwrap_or(command);
-    let Some(words) = simple_command_words(command) else {
-        return unreadable_command(command.into(), cwd, shell);
+    let main = operations
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, operation)| category_rank(&operation.category))
+        .map(|(at, _)| at)
+        .unwrap_or(0);
+    let selected = operations[main].clone();
+    let mut outside = Vec::new();
+    let mut resources = Vec::new();
+    let mut parts = Vec::new();
+    for operation in &operations {
+        parts.extend(operation.parts.iter().cloned());
+        for reason in &operation.outside {
+            if !outside.contains(reason) {
+                outside.push(reason.clone());
+            }
+        }
+        for resource in &operation.resources {
+            if !resources.contains(resource) {
+                resources.push(resource.clone());
+            }
+        }
+    }
+    OperationEvidence {
+        summary: selected.summary,
+        kind: "execute".into(),
+        category: selected.category,
+        tool: selected.tool,
+        tool_label: selected.tool_label,
+        within: outside.is_empty(),
+        outside,
+        resources,
+        command: Some(command.into()),
+        cwd,
+        parts,
+    }
+}
+
+fn where_words(cwd: Option<&str>) -> String {
+    cwd.map_or_else(
+        || " in its shell's current directory (not reported)".to_owned(),
+        |cwd| format!(" in {cwd}"),
+    )
+}
+
+/// The directories a statement leaves its shell in, when it changes directory: one per
+/// directory it may have started in, `None` where that cannot be known (a variable, `cd` alone,
+/// `cd -`, `popd`, an assignment such as `CDPATH=` in front, a relative change inside a loop).
+fn directory_change(
+    statement: &str,
+    here: &[Option<String>],
+    powershell: bool,
+    looping: bool,
+) -> Option<Vec<Option<String>>> {
+    let words = simple_command_words(statement, powershell)?;
+    let assigned = words
+        .first()
+        .is_some_and(|word| is_environment_assignment(word));
+    let mut words = words
+        .into_iter()
+        .skip_while(|word| is_environment_assignment(word))
+        .collect::<Vec<_>>();
+    // A CHANGE BEHIND WHAT RUNS IT IN THIS SHELL is still made: `command [-p] cd ..`,
+    // `builtin cd ..`.
+    while words
+        .first()
+        .is_some_and(|word| matches!(program_name(word).as_str(), "command" | "builtin"))
+    {
+        words.remove(0);
+        while words
+            .first()
+            .is_some_and(|word| matches!(word.as_str(), "-p" | "-P" | "--"))
+        {
+            words.remove(0);
+        }
+    }
+    let program = program_name(words.first()?);
+    if !matches!(
+        program.as_str(),
+        "cd" | "pushd"
+            | "set-location"
+            | "sl"
+            | "push-location"
+            | "chdir"
+            | "popd"
+            | "pop-location"
+    ) {
+        return None;
+    }
+    let unknown = Some(vec![None]);
+    if assigned || matches!(program.as_str(), "popd" | "pop-location") {
+        return unknown;
+    }
+    let mut target = None;
+    let mut at = 1;
+    while at < words.len() {
+        let word = words[at].as_str();
+        match redirect_kind(word) {
+            Some(Redirect::Duplicate) => {
+                at += 1;
+                continue;
+            }
+            Some(_) => {
+                at += 2;
+                continue;
+            }
+            None => {}
+        }
+        if word == "-" {
+            return unknown;
+        }
+        if word.len() > 1 && word.starts_with('-') {
+            if powershell {
+                let (name, attached) = match word[1..].split_once(':') {
+                    Some((name, value)) => (name.to_ascii_lowercase(), Some(value.to_owned())),
+                    None => (word[1..].to_ascii_lowercase(), None),
+                };
+                if !name.is_empty()
+                    && ["path", "literalpath", "lp", "pspath"]
+                        .iter()
+                        .any(|known| known.starts_with(name.as_str()))
+                {
+                    target = attached.or_else(|| words.get(at + 1).cloned());
+                    break;
+                }
+                // ANY OTHER PARAMETER may take a value (`-StackName s ..` goes to `..`, not
+                // `s`: rev2 G6): only the switch `-PassThru` is known
+                if name.is_empty() || !"passthru".starts_with(name.as_str()) || attached.is_some() {
+                    return unknown;
+                }
+            } else if word != "--"
+                && !word[1..]
+                    .chars()
+                    .all(|c| matches!(c, 'L' | 'P' | 'e' | '@' | 'n'))
+            {
+                // not one of cd's or pushd's own options
+                return unknown;
+            }
+            at += 1;
+            continue;
+        }
+        target = Some(word.to_owned());
+        break;
+    }
+    let Some(target) = target else {
+        return unknown;
     };
-    let mut words = words;
+    // `pushd +1`, `cd -2`: a place on the directory stack
+    if target.len() > 1
+        && target.starts_with(['+', '-'])
+        && target[1..].chars().all(|c| c.is_ascii_digit())
+    {
+        return unknown;
+    }
+    let fixed = target.starts_with('~') || Path::new(&target).is_absolute();
+    if looping && !fixed {
+        return unknown;
+    }
+    let mut targets = Vec::new();
+    for place in here {
+        let target = resolve_command_path(&target, place.as_deref(), powershell)
+            .map(|path| path.to_string_lossy().into_owned());
+        if !targets.contains(&target) {
+            targets.push(target);
+        }
+    }
+    Some(targets)
+}
+
+/// Whether a program word is the system's own program: a bare name, or a path into a folder
+/// only an administrator writes (System32's own files, SysWOW64, Program Files, `/usr/bin`,
+/// `/bin`, `/mingw64/bin`), with no `.`, `..` or `~` in it (Python's `_the_system_program`).
+fn system_program(word: &str) -> bool {
+    let raw = word
+        .trim_start_matches('&')
+        .trim_matches(['\'', '"'])
+        .replace('\\', "/");
+    if !raw.contains('/') {
+        return true;
+    }
+    if raw.split('/').any(|part| matches!(part, "." | "..")) || raw.contains('~') {
+        return false;
+    }
+    let low = raw.to_ascii_lowercase();
+    let folder = format!("{}/", low.rsplit_once('/').map_or("", |(folder, _)| folder));
+    let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+    let mut roots = vec![
+        format!("{system_root}/System32"),
+        format!("{system_root}/SysWOW64"),
+        std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".to_owned()),
+        std::env::var("ProgramFiles(x86)").unwrap_or_else(|_| r"C:\Program Files (x86)".to_owned()),
+    ];
+    roots.extend(
+        [
+            "/usr/bin",
+            "/bin",
+            "/mingw64/bin",
+            "/c/windows/system32",
+            "/c/program files",
+        ]
+        .map(str::to_owned),
+    );
+    let roots = roots
+        .iter()
+        .map(|root| {
+            format!(
+                "{}/",
+                root.replace('\\', "/")
+                    .to_ascii_lowercase()
+                    .trim_end_matches('/')
+            )
+        })
+        .collect::<Vec<_>>();
+    roots.contains(&folder)
+        || roots
+            .iter()
+            .any(|root| root.contains("program files") && low.starts_with(root.as_str()))
+}
+
+/// NATIVE PROGRAMS a PowerShell statement passes its words to as plain strings, so a quoted `"-e"`
+/// reaches them as `-e` (rev2 run 22, N1; Python's `_PS_NATIVE_PROGRAMS`). A positive list: never
+/// a cmdlet, an alias (`sc`, `ac`, `cp`, `sort`, `curl`, `tee`, `where`) or a function (`mkdir`),
+/// which bind a quoted word as an ARGUMENT; a name not listed is not taken for a native program.
+const POWERSHELL_NATIVE_PROGRAMS: &[&str] = &[
+    "git",
+    "node",
+    "nodejs",
+    "npm",
+    "npx",
+    "pnpm",
+    "pnpx",
+    "yarn",
+    "bun",
+    "bunx",
+    "deno",
+    "tsc",
+    "tsx",
+    "ts-node",
+    "jest",
+    "vitest",
+    "eslint",
+    "prettier",
+    "python",
+    "python3",
+    "py",
+    "pythonw",
+    "pip",
+    "pip3",
+    "uv",
+    "uvx",
+    "pipx",
+    "poetry",
+    "pytest",
+    "ruff",
+    "black",
+    "mypy",
+    "cargo",
+    "rustc",
+    "rustup",
+    "go",
+    "dotnet",
+    "java",
+    "javac",
+    "mvn",
+    "gradle",
+    "make",
+    "cmake",
+    "wsl",
+    "bash",
+    "sh",
+    "zsh",
+    "pwsh",
+    "powershell",
+    "cmd",
+    "robocopy",
+    "xcopy",
+    "findstr",
+    "icacls",
+    "attrib",
+    "takeown",
+    "certutil",
+    "bitsadmin",
+    "tar",
+    "zip",
+    "unzip",
+    "7z",
+    "gh",
+    "ssh",
+    "scp",
+    "sftp",
+    "rsync",
+    "docker",
+    "kubectl",
+    "tree",
+    "yq",
+    "jq",
+    "sed",
+    "awk",
+    "gawk",
+    "grep",
+    "egrep",
+    "head",
+    "tail",
+    "wc",
+    "find",
+    "touch",
+    "ln",
+    "chmod",
+    "truncate",
+    "patch",
+    "uniq",
+    "xxd",
+    // CARRIERS read as the program they run (rev2 run 23, N2): `env "rm" "..\victim"` passes `rm`
+    // as plain text
+    "env",
+    "command",
+    "time",
+];
+
+/// The dashes PowerShell reads as a parameter's `-` (Python's `_PS_DASHES`).
+const POWERSHELL_DASHES: &[char] = &[
+    '\u{2010}', '\u{2011}', '\u{2012}', '\u{2013}', '\u{2014}', '\u{2015}', '\u{2212}', '\u{fe58}',
+    '\u{fe63}', '\u{ff0d}',
+];
+
+/// A PowerShell program word naming a native program: `node`, `git.exe`,
+/// `C:\Program Files\nodejs\node.exe` (Python's `_ps_native`).
+fn powershell_native_program(word: &str) -> bool {
+    let word = word.trim_matches(['\'', '"']);
+    let name = word
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(word)
+        .to_ascii_lowercase();
+    name.ends_with(".exe")
+        || name.ends_with(".com")
+        || !word.contains(['/', '\\']) && POWERSHELL_NATIVE_PROGRAMS.contains(&name.as_str())
+}
+
+/// A QUOTED WORD SHAPED LIKE A PARAMETER given to anything but a native program (rev2 run 22,
+/// N1): PowerShell binds `"-Path:README.md"`, `'-Path'` and `-"Path:x"` given to a cmdlet, an
+/// alias (`sc`, `ac`), a function, a script or an unknown name as a positional ARGUMENT, while the
+/// words read here have their quotes removed and would take it for the parameter. Such a
+/// statement is not read: it asks. (A quoted value of a plain parameter, `-Path:"a b"`, is not
+/// one.)
+fn powershell_quoted_parameter(statement: &str) -> bool {
+    let mut words: Vec<String> = Vec::new();
+    let mut word = String::new();
+    let mut quote: Option<char> = None;
+    for character in statement.chars() {
+        match quote {
+            Some(open) if character == open => quote = None,
+            Some(_) => {}
+            None if matches!(character, '\'' | '"') => quote = Some(character),
+            None if character.is_whitespace() => {
+                if !word.is_empty() {
+                    words.push(std::mem::take(&mut word));
+                }
+                continue;
+            }
+            None => {}
+        }
+        word.push(character);
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    let mut words = words.into_iter();
+    let Some(mut program) = words.next() else {
+        return false;
+    };
+    if program == "&" {
+        match words.next() {
+            Some(next) => program = next,
+            None => return false,
+        }
+    }
+    if powershell_native_program(program.trim_start_matches('&')) {
+        return false;
+    }
+    words.any(|word| {
+        // a quote before the parameter's name ends (its `:`)
+        let mut quoted = false;
+        let mut inside: Option<char> = None;
+        for character in word.chars() {
+            match inside {
+                Some(open) if character == open => inside = None,
+                Some(_) => {}
+                None if matches!(character, '\'' | '"') => {
+                    inside = Some(character);
+                    quoted = true;
+                }
+                None if character == ':' => break,
+                None => {}
+            }
+        }
+        let text = word.replace(['\'', '"'], "");
+        let mut characters = text.chars();
+        quoted
+            && characters
+                .next()
+                .is_some_and(|first| first == '-' || POWERSHELL_DASHES.contains(&first))
+            && characters.next().is_some_and(char::is_alphabetic)
+    })
+}
+
+/// A program word as a name: its file name, lower case, without `.exe`.
+fn program_name(word: &str) -> String {
+    let word = word.trim_matches(['\'', '"']);
+    let name = word
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(word)
+        .to_ascii_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name).to_owned();
+    match name.strip_suffix(".cmd") {
+        Some(base) if matches!(base, "npm" | "npx" | "pnpm" | "yarn") => base.to_owned(),
+        _ => name,
+    }
+}
+
+/// A simple command's words with its redirects taken out: what they write (resolved), how many
+/// write targets cannot be resolved, and what `<` reads.
+struct Redirected {
+    args: Vec<String>,
+    writes: Vec<String>,
+    unknown: usize,
+    reads: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Redirect {
+    Write,
+    Read,
+    Duplicate,
+}
+
+/// What a redirect operator word does: `>`, `>>`, `2>`, `&>`, `*>`, `<>` write; `<` reads;
+/// `2>&1`, `>&2`, `<&0` duplicate a stream.
+fn redirect_kind(word: &str) -> Option<Redirect> {
+    let body = word.trim_start_matches(|c: char| c.is_ascii_digit() || c == '*' || c == '&');
+    if !body.starts_with(['>', '<']) {
+        return None;
+    }
+    if body.contains('&') {
+        return Some(Redirect::Duplicate);
+    }
+    match body {
+        ">" | ">>" | "<>" => Some(Redirect::Write),
+        "<" => Some(Redirect::Read),
+        _ => None,
+    }
+}
+
+fn neutral_target(word: &str) -> bool {
+    matches!(
+        word.to_ascii_lowercase().as_str(),
+        "/dev/null" | "nul" | "$null"
+    ) || word.starts_with('&')
+}
+
+fn split_redirects(words: &[String], cwd: Option<&str>, powershell: bool) -> Redirected {
+    let mut out = Redirected {
+        args: Vec::new(),
+        writes: Vec::new(),
+        unknown: 0,
+        reads: Vec::new(),
+    };
+    let mut at = 0;
+    while at < words.len() {
+        match redirect_kind(&words[at]) {
+            Some(Redirect::Write) => {
+                match words.get(at + 1) {
+                    Some(target) if neutral_target(target) => {}
+                    Some(target) => match resolve_command_path(target, cwd, powershell) {
+                        Some(path) => push_unique(&mut out.writes, path),
+                        None => out.unknown += 1,
+                    },
+                    None => out.unknown += 1,
+                }
+                at += 2;
+            }
+            Some(Redirect::Read) => {
+                if let Some(path) = words
+                    .get(at + 1)
+                    .and_then(|target| resolve_command_path(target, cwd, powershell))
+                {
+                    push_unique(&mut out.reads, path);
+                }
+                at += 2;
+            }
+            Some(Redirect::Duplicate) => at += 1,
+            None => {
+                out.args.push(words[at].clone());
+                at += 1;
+            }
+        }
+    }
+    out
+}
+
+fn push_unique(paths: &mut Vec<String>, path: PathBuf) {
+    let path = path.to_string_lossy().into_owned();
+    if !paths.contains(&path) {
+        paths.push(path);
+    }
+}
+
+/// One simple command, its redirects already taken out: what it is, what it writes and reads,
+/// and whether that stays inside the task (Python's `_simple` with `_check`).
+fn classify_args(
+    command: &str,
+    redirected: Redirected,
+    cwd: Option<String>,
+    workspace: Option<&Path>,
+    brain: &Path,
+    consent: &Consent,
+    shell: &str,
+) -> OperationEvidence {
+    let powershell = shell == "powershell";
+    let Redirected {
+        args: mut words,
+        mut writes,
+        mut unknown,
+        mut reads,
+    } = redirected;
+    if words
+        .iter()
+        .take_while(|word| is_environment_assignment(word))
+        .any(|word| steering_assignment(word))
+    {
+        return unknown_command(command.into(), cwd, shell);
+    }
     while words
         .first()
         .is_some_and(|word| is_environment_assignment(word))
     {
         words.remove(0);
     }
-    let Some(program) = words.first().map(|word| {
-        Path::new(word.trim_matches(['\'', '"']))
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or(word)
-            .to_ascii_lowercase()
-            .trim_end_matches(".exe")
-            .to_owned()
-    }) else {
-        return unknown_command(command.into(), cwd, shell);
-    };
-    let program = program
-        .strip_suffix(".cmd")
-        .filter(|program| matches!(*program, "npm" | "npx" | "pnpm" | "yarn"))
-        .unwrap_or(&program)
-        .to_owned();
+    let program = words
+        .first()
+        .map(|word| program_name(word))
+        .unwrap_or_default();
+    if program == "env" {
+        // `env [NAME=value...] program ...` runs that program, and is read as it. With an option
+        // (`-i`, `-u`, `-C dir`, `-S`) what it runs, and where, is not read.
+        if words[1..]
+            .iter()
+            .take_while(|word| is_environment_assignment(word))
+            .any(|word| steering_assignment(word))
+        {
+            return unknown_command(command.into(), cwd, shell);
+        }
+        let rest = words[1..]
+            .iter()
+            .skip_while(|word| is_environment_assignment(word))
+            .cloned()
+            .collect::<Vec<_>>();
+        if rest.first().is_some_and(|word| word.starts_with('-')) {
+            return unknown_command(command.into(), cwd, shell);
+        }
+        if !rest.is_empty() {
+            return classify_args(
+                command,
+                Redirected {
+                    args: rest,
+                    writes,
+                    unknown,
+                    reads,
+                },
+                cwd,
+                workspace,
+                brain,
+                consent,
+                shell,
+            );
+        }
+    }
+    if program == "command" {
+        // `command [-p] program ...` RUNS that program, and is read as it; `command -v` and `-V`
+        // only say what a name is. Any other option is not read (Python's `command`).
+        let mut rest = words[1..].to_vec();
+        while rest
+            .first()
+            .is_some_and(|word| matches!(word.as_str(), "-p" | "-P"))
+        {
+            rest.remove(0);
+        }
+        match rest.first().map(String::as_str) {
+            Some("-v" | "-V" | "-pv" | "-pV") => {}
+            Some(word) if !word.starts_with('-') => {
+                return classify_args(
+                    command,
+                    Redirected {
+                        args: rest,
+                        writes,
+                        unknown,
+                        reads,
+                    },
+                    cwd,
+                    workspace,
+                    brain,
+                    consent,
+                    shell,
+                );
+            }
+            _ => return unknown_command(command.into(), cwd, shell),
+        }
+    }
     let args = words.iter().skip(1).map(String::as_str).collect::<Vec<_>>();
-    let subcommand = words
+    let subcommand = args
         .iter()
-        .skip(1)
         .find(|word| !word.starts_with('-'))
         .map(|word| word.trim_matches(['\'', '"']).to_ascii_lowercase());
     const READERS: &[&str] = &[
@@ -2049,6 +2903,7 @@ fn classify_command_text(
         "date",
         "env",
         "printenv",
+        "command",
         "whoami",
         "hostname",
         "uname",
@@ -2189,42 +3044,119 @@ fn classify_command_text(
         "expand-archive",
         "compress-archive",
     ];
-    let mut resources = redirection_paths(&args, cwd.as_deref(), false);
-    let redirects_write = !resources.is_empty() || redirect_has_unknown_target(&args);
-    let category = command_category(
-        &program,
-        &args,
-        subcommand.as_deref(),
-        READERS,
-        TESTERS,
-        BUILDERS,
-        NETWORK,
-        WRITERS,
-        GIT_READ,
-        GIT_LOCAL,
-    );
+    // A READER NAMED BY A PATH outside the system's own folders runs whatever that file holds
+    // (`./cat`, `tools\grep`, `x\Get-Content`): not read as the reader (Python's
+    // `_the_system_program`).
+    if READERS.contains(&program.as_str())
+        && words.first().is_some_and(|word| !system_program(word))
+    {
+        return unknown_command(command.into(), cwd, shell);
+    }
+    let category = if words.is_empty() {
+        Some("read")
+    } else {
+        command_category(
+            &program,
+            &args,
+            subcommand.as_deref(),
+            READERS,
+            TESTERS,
+            BUILDERS,
+            NETWORK,
+            WRITERS,
+            GIT_READ,
+            GIT_LOCAL,
+        )
+    };
     let Some(mut category) = category else {
         return unknown_command(command.into(), cwd, shell);
     };
-    if category == "read" && redirects_write {
-        category = "edit";
+    // AN INSTALLED PACKAGE'S TOOL (`python -m wheel unpack -d ../y`) is read as nothing here: only
+    // the workspace's own module is run (rev2 K3)
+    if category == "run"
+        && matches!(program.as_str(), "python" | "python3" | "py")
+        && let PythonRun::Module(module, _) = python_invocation(&args)
+        && !python_workspace_module(&module, &args, cwd.as_deref())
+    {
+        return unknown_command(command.into(), cwd, shell);
     }
-    if category == "read" && program != "git" {
-        for word in read_path_arguments(&program, &args) {
-            if let Some(path) = resolve_command_path(word, cwd.as_deref()) {
-                let path = path.to_string_lossy().into_owned();
-                if !resources.contains(&path) {
-                    resources.push(path);
-                }
+    if !program_reading_is_safe(&program, &args) {
+        return unknown_command(command.into(), cwd, shell);
+    }
+    if program == "sed" {
+        category = if sed_reading(&args).is_some_and(|sed| sed.in_place) {
+            "edit"
+        } else {
+            "read"
+        };
+    }
+    let reader = category == "read";
+    let (named, unnamed) = program_writes(&program, &args, cwd.as_deref(), powershell);
+    writes.extend(
+        named
+            .into_iter()
+            .filter(|path| !writes.contains(path))
+            .collect::<Vec<_>>(),
+    );
+    unknown += unnamed;
+    // WHERE IT WORKS: a command that runs code or changes the repository is checked where it
+    // runs (`git -C <dir>` works in that directory).
+    let mut runs_in: Option<Option<String>> = None;
+    if program == "git" {
+        let Some(git) = git_reading(&args, cwd.as_deref(), powershell) else {
+            return unknown_command(command.into(), cwd, shell);
+        };
+        for path in git.writes {
+            if !writes.contains(&path) {
+                writes.push(path);
             }
         }
-    } else if matches!(category, "edit" | "delete") {
-        for word in write_path_arguments(&program, &args) {
-            if let Some(path) = resolve_command_path(word, cwd.as_deref()) {
-                let path = path.to_string_lossy().into_owned();
-                if !resources.contains(&path) {
-                    resources.push(path);
-                }
+        unknown += git.unknown;
+        if matches!(category, "git" | "delete") {
+            match &git.place {
+                Some(place) if !writes.contains(place) => writes.push(place.clone()),
+                Some(_) => {}
+                None => unknown += 1,
+            }
+        }
+        runs_in = Some(git.place);
+    }
+    if category == "read" && (!writes.is_empty() || unknown > 0) {
+        category = "edit";
+    }
+    if category != "read" && runs_in.is_none() {
+        runs_in = Some(cwd.clone());
+    }
+    // THE CODE IT RUNS must be the workspace's own: a Python script, and a node/deno/bun script,
+    // each preloaded module and test file, is checked as a place it works (rev2 L2; Python's
+    // `_Part.code`). Where one is cannot be known: not read.
+    let mut code = Vec::new();
+    if matches!(category, "run" | "test" | "build") {
+        let words: Vec<&str> = match program.as_str() {
+            "python" | "python3" | "py" => match python_invocation(&args) {
+                PythonRun::Script(script) => vec![script],
+                _ => Vec::new(),
+            },
+            "node" | "deno" | "bun" => {
+                let trimmed = args
+                    .iter()
+                    .map(|arg| arg.trim_matches(['\'', '"']))
+                    .collect::<Vec<_>>();
+                js_runtime_reading(&program, &trimmed).1
+            }
+            _ => Vec::new(),
+        };
+        for word in words {
+            let Some(path) = resolve_command_path(word, cwd.as_deref(), powershell) else {
+                return unknown_command(command.into(), cwd, shell);
+            };
+            push_unique(&mut code, path);
+        }
+    }
+    if reader && program != "git" {
+        for word in read_path_arguments(&program, &args) {
+            if let Some(path) = resolve_command_path(word, cwd.as_deref(), powershell) {
+                push_unique(&mut reads, path);
             }
         }
     }
@@ -2233,15 +3165,19 @@ fn classify_command_text(
         .map(Path::to_path_buf)
         .chain(consent.workspaces.iter().map(PathBuf::from))
         .collect::<Vec<_>>();
+    let inside = |path: &str| roots.iter().any(|root| path_within(Path::new(path), root));
     let mut outside = Vec::new();
-    if let Some(secret) = recursive_search_secret(&program, &args, cwd.as_deref()) {
+    if let Some(secret) = recursive_search_secret(&program, &args, cwd.as_deref(), powershell) {
         outside.push(format!(
             "it searches files that hold secrets without excluding them, such as {}: it touches a protected location, and credentials are never part of a task",
             secret.display()
         ));
     }
-    if let Some(protected) = resources
+    if let Some(protected) = writes
         .iter()
+        .chain(reads.iter())
+        .chain(runs_in.iter().flatten())
+        .chain(code.iter())
         .map(Path::new)
         .find(|path| protected_path(path, brain))
     {
@@ -2250,63 +3186,77 @@ fn classify_command_text(
             protected.display()
         ));
     }
-    if category != "read" {
-        match cwd.as_deref().map(Path::new) {
-            Some(here) if roots.iter().any(|root| path_within(here, root)) => {}
-            Some(here) => outside.push(format!(
-                "it works outside the approved workspaces ({})",
-                here.display()
-            )),
-            None => outside.push(
-                "where it runs is not reported (start the command by setting an absolute directory)"
-                    .into(),
-            ),
+    if category == "read" && cwd.is_none() && reads_unplaced(&program, &args, powershell) {
+        outside.push(UNPLACED.into());
+    }
+    match &runs_in {
+        Some(Some(here)) if inside(here) => {}
+        Some(Some(here)) => {
+            outside.push(format!("it works outside the approved workspaces ({here})"))
         }
-        if !consent.categories.iter().any(|allowed| allowed == category) {
-            outside.push(format!(
-                "its kind of operation ({category}) is not permitted for this task"
-            ));
-        }
-        if matches!(category, "edit" | "delete") && resources.is_empty() {
-            outside.push(
-                "what it writes is held in a variable or not named, so it cannot be checked".into(),
-            );
-        }
-        if let Some(guarded) = resources.iter().map(Path::new).find(|path| {
-            roots
-                .iter()
-                .any(|root| path_within(path, root) && guarded_path(path, root))
-        }) {
-            outside.push(format!(
-                "it changes {}, which can run code or change permissions later",
-                guarded.display()
-            ));
+        Some(None) => outside.push(UNPLACED.into()),
+        None => {}
+    }
+    if let Some(path) = code.iter().find(|path| !inside(path)) {
+        let reason = format!("it works outside the approved workspaces ({path})");
+        if !outside.contains(&reason) {
+            outside.push(reason);
         }
     }
-    let where_words = cwd.as_deref().map_or_else(
-        || " in its shell's current directory (not reported)".to_owned(),
-        |cwd| format!(" in {cwd}"),
-    );
+    if category != "read" && !consent.categories.iter().any(|allowed| allowed == category) {
+        outside.push(format!(
+            "its kind of operation ({category}) is not permitted for this task"
+        ));
+    }
+    // WHAT IT WRITES must be inside a workspace, whatever kind of command writes it.
+    if let Some(path) = writes.iter().find(|path| !inside(path)) {
+        let reason = format!("it works outside the approved workspaces ({path})");
+        if !outside.contains(&reason) {
+            outside.push(reason);
+        }
+    }
+    if unknown > 0 || matches!(category, "edit" | "delete") && writes.is_empty() {
+        outside.push(
+            "what it writes is held in a variable or not named, so it cannot be checked".into(),
+        );
+    }
+    if let Some(guarded) = writes.iter().map(Path::new).find(|path| {
+        roots
+            .iter()
+            .any(|root| path_within(path, root) && guarded_path(&physical(path), &physical(root)))
+    }) {
+        outside.push(format!(
+            "it changes {}, which can run code or change permissions later",
+            guarded.display()
+        ));
+    }
+    let resources = if writes.is_empty() { reads } else { writes };
+    let label = if program.is_empty() {
+        shell.to_owned()
+    } else {
+        program.clone()
+    };
+    let where_words = where_words(cwd.as_deref());
     let summary = match category {
-        "read" if resources.is_empty() => format!("Look at files{where_words} ({program})"),
-        "read" => format!("Read {} ({program})", resources.join(", ")),
-        "test" => format!("Run tests or checks with {program}{where_words}"),
-        "build" => format!("Build with {program}{where_words}"),
-        "run" => format!("Run {program}{where_words}"),
-        "git" => format!("Change the Git repository{where_words} ({program})"),
+        "read" if resources.is_empty() => format!("Look at files{where_words} ({label})"),
+        "read" => format!("Read {} ({label})", resources.join(", ")),
+        "test" => format!("Run tests or checks with {label}{where_words}"),
+        "build" => format!("Build with {label}{where_words}"),
+        "run" => format!("Run {label}{where_words}"),
+        "git" => format!("Change the Git repository{where_words} ({label})"),
         "git-remote" => format!("Talk to a Git remote{where_words} (fetch, pull or push)"),
-        "network" => format!("Reach the network with {program}"),
-        "install" => format!("Install or change packages with {program}{where_words}"),
-        "edit" => format!("Write files with {program}{where_words}"),
-        "delete" => format!("Delete files with {program}{where_words}"),
-        _ => format!("Run {program}{where_words}"),
+        "network" => format!("Reach the network with {label}"),
+        "install" => format!("Install or change packages with {label}{where_words}"),
+        "edit" => format!("Write files with {label}{where_words}"),
+        "delete" => format!("Delete files with {label}{where_words}"),
+        _ => format!("Run {label}{where_words}"),
     };
     OperationEvidence {
         summary,
         kind: "execute".into(),
         category: category.into(),
-        tool: format!("{shell}:{program}"),
-        tool_label: program,
+        tool: format!("{shell}:{label}"),
+        tool_label: label,
         within: outside.is_empty(),
         outside,
         resources,
@@ -2314,6 +3264,101 @@ fn classify_command_text(
         cwd,
         parts: vec![category.into()],
     }
+}
+
+const UNPLACED: &str =
+    "where it runs is not reported (start the command by setting an absolute directory)";
+
+/// Readers that read no directory: with no file argument they print, look at the process table
+/// or filter the pipeline (Python's `PLACELESS`).
+const PLACELESS: &[&str] = &[
+    "echo",
+    "printf",
+    "date",
+    "whoami",
+    "hostname",
+    "uname",
+    "true",
+    "false",
+    "sleep",
+    "seq",
+    "printenv",
+    "pwd",
+    "get-date",
+    "start-sleep",
+    "write-output",
+    "write",
+    "write-host",
+    "out-string",
+    "out-null",
+    "format-table",
+    "ft",
+    "format-list",
+    "fl",
+    "select-object",
+    "where-object",
+    "?",
+    "foreach-object",
+    "%",
+    "sort-object",
+    "measure-object",
+    "group-object",
+    "compare-object",
+    "convertfrom-json",
+    "convertto-json",
+    "get-process",
+    "gps",
+    "get-member",
+    "gm",
+    "get-command",
+    "gcm",
+    "get-help",
+    "get-variable",
+    "get-psdrive",
+    "get-location",
+];
+
+/// A read whose directory is not reported reads what cannot be checked: a relative path, or the
+/// directory itself.
+fn reads_unplaced(program: &str, args: &[&str], powershell: bool) -> bool {
+    let paths = args
+        .iter()
+        .copied()
+        .filter(|arg| looks_like_path(arg))
+        .collect::<Vec<_>>();
+    let unresolved = paths
+        .iter()
+        .any(|path| resolve_command_path(path, None, powershell).is_none());
+    let pattern = args.iter().any(|arg| arg.contains(['*', '?', '[']));
+    if PLACELESS.contains(&program) && !pattern {
+        unresolved
+    } else {
+        paths.is_empty() || unresolved
+    }
+}
+
+/// Python's `_looks_like_path`: a word that names a file rather than a value.
+fn looks_like_path(word: &str) -> bool {
+    let word = word.trim_matches(['\'', '"']);
+    if word.is_empty() || word.starts_with('-') && !word.starts_with("-/") {
+        return false;
+    }
+    if let Some((scheme, _)) = word.split_once("://")
+        && scheme
+            .chars()
+            .next()
+            .is_some_and(|first| first.is_ascii_alphabetic())
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
+    {
+        return false;
+    }
+    let bytes = word.as_bytes();
+    word.contains(['/', '\\'])
+        || word.starts_with('.')
+        || word.starts_with('~')
+        || bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2388,6 +3433,7 @@ fn command_category<'a>(
         }
         let sub = lower.get(at).map(String::as_str).unwrap_or_default();
         let rest = lower.get(at + 1..).unwrap_or_default();
+        let rest_words = rest.iter().map(String::as_str).collect::<Vec<_>>();
         if matches!(
             sub,
             "fetch"
@@ -2432,31 +3478,35 @@ fn command_category<'a>(
                 },
             );
         }
-        if matches!(sub, "branch" | "tag" | "stash" | "worktree")
-            && (rest.is_empty()
-                || matches!(
-                    rest[0].as_str(),
-                    "--list"
-                        | "-l"
-                        | "-a"
-                        | "-r"
-                        | "-v"
-                        | "-vv"
-                        | "list"
-                        | "show"
-                        | "--show-current"
-                        | "--contains"
-                        | "--merged"
-                        | "--no-merged"
-                ))
-        {
+        // WHAT ONLY LISTS: `git stash` alone is `git stash push` and `git tag -a` makes a tag
+        // (rev2 N1), so each subcommand has its own listing forms (Python's `listing`)
+        let first = rest.first().map(String::as_str);
+        let listing = match sub {
+            "branch" | "tag" => git_only_lists(sub, rest),
+            "stash" => matches!(first, Some("list" | "show")),
+            "worktree" => first == Some("list"),
+            _ => false,
+        };
+        if listing {
             return Some("read");
         }
-        if git_read.contains(&sub) {
+        // `git reflog` shows, unless told to expire, delete or drop entries; a word that may be a
+        // subcommand not known here is not read as a reference (Python's `reflog_shows`)
+        let reflog_writes = rest
+            .iter()
+            .any(|arg| matches!(arg.as_str(), "expire" | "delete" | "drop"));
+        let reflog_shows = !reflog_writes
+            && first.is_none_or(|first| {
+                matches!(first, "show" | "list" | "exists") || first.starts_with('-')
+            });
+        if git_read.contains(&sub) && (sub != "reflog" || reflog_shows) {
             return Some("read");
+        }
+        if sub == "reflog" {
+            return Some(if reflog_writes { "delete" } else { "git" });
         }
         if git_local.contains(&sub) {
-            let destructive = sub == "reset" && rest.iter().any(|arg| arg == "--hard")
+            let destructive = sub == "reset" && long_given(&rest_words, &["hard"])
                 || sub == "clean"
                 || sub == "branch" && rest.iter().any(|arg| arg == "-d")
                 || sub == "checkout" && rest.iter().any(|arg| matches!(arg.as_str(), "--" | "."))
@@ -2467,21 +3517,34 @@ fn command_category<'a>(
                         .is_some_and(|arg| matches!(arg.as_str(), "drop" | "clear"))
                 || sub == "worktree"
                     && rest.first().is_some_and(|arg| arg == "remove")
-                    && rest.iter().any(|arg| arg == "--force");
+                    && long_given(&rest_words, &["force"]);
             return Some(if destructive { "delete" } else { "git" });
         }
         return Some("other");
     }
     if matches!(program, "python" | "python3" | "py") {
-        if lower.iter().any(|arg| matches!(arg.as_str(), "-c" | "-")) {
+        let run = python_invocation(args);
+        if lower.iter().any(|arg| matches!(arg.as_str(), "-c" | "-"))
+            || matches!(run, PythonRun::Code)
+        {
             return Some("other");
         }
-        if let Some(at) = lower.iter().position(|arg| arg == "-m") {
-            let module = lower
-                .get(at + 1)
-                .map(|arg| arg.split('.').next().unwrap_or_default())
-                .unwrap_or_default();
-            return Some(
+        return Some(match run {
+            PythonRun::Code | PythonRun::Unknown => "other",
+            PythonRun::Script(_) => "run",
+            PythonRun::Nothing => {
+                if args
+                    .iter()
+                    .any(|arg| matches!(*arg, "--version" | "-V" | "-VV"))
+                {
+                    "read"
+                } else {
+                    "other"
+                }
+            }
+            PythonRun::Module(module, _) => {
+                let module = module.to_ascii_lowercase();
+                let module = module.split('.').next().unwrap_or_default();
                 if matches!(
                     module,
                     "pytest"
@@ -2510,46 +3573,25 @@ fn command_category<'a>(
                 } else if matches!(
                     module,
                     "http" | "venv" | "virtualenv" | "build" | "twine" | "webbrowser"
-                ) {
+                ) || module.is_empty()
+                    || PYTHON_STDLIB
+                        .split_ascii_whitespace()
+                        .any(|name| name == module)
+                {
+                    // a standard-library tool whose writes are not read here (rev2 H4)
                     "other"
                 } else {
                     "run"
-                },
-            );
-        }
-        if lower
-            .iter()
-            .any(|arg| matches!(arg.as_str(), "--version" | "-v"))
-        {
-            return Some("read");
-        }
-        return Some(if lower.iter().any(|arg| !arg.starts_with('-')) {
-            "run"
-        } else {
-            "other"
+                }
+            }
         });
     }
     if matches!(program, "node" | "deno" | "bun") {
-        if lower
+        let words = args
             .iter()
-            .any(|arg| matches!(arg.as_str(), "-e" | "-p" | "--eval" | "--print"))
-        {
-            return Some("other");
-        }
-        if lower.iter().any(|arg| arg == "--test") {
-            return Some("test");
-        }
-        if lower
-            .first()
-            .is_some_and(|arg| matches!(arg.as_str(), "--version" | "-v"))
-        {
-            return Some("read");
-        }
-        return Some(if lower.iter().any(|arg| !arg.starts_with('-')) {
-            "run"
-        } else {
-            "other"
-        });
+            .map(|arg| arg.trim_matches(['\'', '"']))
+            .collect::<Vec<_>>();
+        return Some(js_runtime_reading(program, &words).0);
     }
     if matches!(program, "npm" | "pnpm" | "yarn" | "npx") {
         if program == "npx" {
@@ -2683,7 +3725,15 @@ fn command_category<'a>(
             && lower.iter().any(|arg| {
                 matches!(
                     arg.as_str(),
-                    "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir" | "-fprint" | "-fls"
+                    "-delete"
+                        | "-exec"
+                        | "-execdir"
+                        | "-ok"
+                        | "-okdir"
+                        | "-fprint"
+                        | "-fprint0"
+                        | "-fprintf"
+                        | "-fls"
                 )
             })
         {
@@ -2697,6 +3747,95 @@ fn command_category<'a>(
     None
 }
 
+/// An environment setting in front of a command that can change what it runs or where it
+/// writes: a search path (`PATH`, `PYTHONPATH`, `LD_LIBRARY_PATH`), a preload (`LD_PRELOAD`),
+/// Git's repository and work tree (`GIT_DIR`, `GIT_WORK_TREE`), an output or home directory
+/// (`CARGO_TARGET_DIR`, `TMPDIR`, `HOME`), a program it starts (`PAGER`, `EDITOR`,
+/// `LESSOPEN`), a startup file (`BASH_ENV`) or added options (`NODE_OPTIONS`,
+/// `PYTEST_ADDOPTS`). Python's `_STEERING` holds the same.
+fn steering_assignment(word: &str) -> bool {
+    let Some((name, _)) = word.split_once('=') else {
+        return false;
+    };
+    let name = name.to_ascii_uppercase();
+    const NAMES: &[&str] = &[
+        "BASH_ENV",
+        "ENV",
+        "SHELLOPTS",
+        "BASHOPTS",
+        "PS4",
+        "PROMPT_COMMAND",
+        "IFS",
+        "HOME",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "TMPDIR",
+        "TMP",
+        "TEMP",
+        "PAGER",
+        "EDITOR",
+        "VISUAL",
+        "LESSOPEN",
+        "LESSCLOSE",
+        "PYTHONSTARTUP",
+        "PYTHONPYCACHEPREFIX",
+        // profiler maps, coverage and compile caches written where the setting says (rev2 K4)
+        "PYTHONPERFSUPPORT",
+        "PYTHON_PERF_JIT_SUPPORT",
+        "NODE_V8_COVERAGE",
+        "NODE_COMPILE_CACHE",
+        "NODE_REPL_HISTORY",
+        "DENO_INSTALL_ROOT",
+        "BUN_INSTALL",
+        "PYTHONUSERBASE",
+        // a runtime's settings that name code it imports, or a place it writes (rev2 run 19's
+        // enumeration): warning categories and breakpoint hooks are imported, -i reads stdin
+        "PYTHONWARNINGS",
+        "PYTHONBREAKPOINT",
+        "PYTHONINSPECT",
+        "PYTHON_PRESITE",
+        "PYTHONPLATLIBDIR",
+        "PYTHON_HISTORY",
+        "NODE_REDIRECT_WARNINGS",
+        "DENO_V8_FLAGS",
+        "DENO_WEBGPU_TRACE",
+        "DENO_REPL_HISTORY",
+        "BUN_INSPECT",
+        "BUN_INSPECT_CONNECT_TO",
+        "BUN_INSPECT_PRELOAD",
+        "PERL5OPT",
+        "PERL5LIB",
+        "RUBYOPT",
+        "COMSPEC",
+        "GNUPGHOME",
+        "SHELL",
+        "ZDOTDIR",
+        "INPUTRC",
+        "MORE",
+        "MANPAGER",
+        "MANOPT",
+        "BROWSER",
+    ];
+    const PREFIXES: &[&str] = &[
+        "LD_",
+        "DYLD_",
+        "GIT_",
+        "XDG_",
+        "SSH_",
+        "NPM_CONFIG_",
+        "LESS",
+        "BUN_CONFIG_",
+    ];
+    const SUFFIXES: &[&str] = &[
+        "PATH", "PATHEXT", "_DIR", "_HOME", "_PREFIX", "_OPTIONS", "_OPTS", "_PAGER", "_EDITOR",
+        "ADDOPTS", "_CONFIG",
+    ];
+    NAMES.contains(&name.as_str())
+        || PREFIXES.iter().any(|prefix| name.starts_with(prefix))
+        || SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
+}
+
 fn is_environment_assignment(word: &str) -> bool {
     let Some((name, _)) = word.split_once('=') else {
         return false;
@@ -2707,55 +3846,75 @@ fn is_environment_assignment(word: &str) -> bool {
         })
 }
 
-fn resolve_command_path(word: &str, cwd: Option<&str>) -> Option<PathBuf> {
+/// A path word (already unquoted and unescaped by `simple_command_words`) as the absolute path
+/// it names, or `None` when that cannot be known: a variable or substitution, a relative path
+/// with no reported directory, `~user`, a drive-relative Windows path (`C:x`), a PowerShell
+/// provider or drive that is not a file (`Env:`, `HKCU:`, `Function:`), a splat (`@args`) or an
+/// array (`a,b`).
+fn resolve_command_path(word: &str, cwd: Option<&str>, powershell: bool) -> Option<PathBuf> {
     let word = word.trim_matches(['\'', '"']);
+    // A GLOB COMPONENT THAT CAN MATCH `..` (`.?/x`) names a path nobody can check here.
     if word.is_empty()
-        || word.contains(['$', '`'])
-        || word.contains('%')
-        || matches!(
-            word.to_ascii_lowercase().as_str(),
-            "/dev/null" | "nul" | "$null" | "&1" | "&2"
-        )
+        || word.contains(['$', '`', '%'])
+        || neutral_target(word)
+        || glob_climbs(word)
     {
         return None;
     }
-    Some(absolute(word, cwd))
-}
-
-fn redirection_paths(args: &[&str], cwd: Option<&str>, reads: bool) -> Vec<String> {
-    let mut paths = Vec::new();
-    let mut at = 0;
-    while at < args.len() {
-        let operator = args[at];
-        if (reads && operator == "<") || (!reads && matches!(operator, ">" | ">>" | "2>")) {
-            if let Some(path) = args
-                .get(at + 1)
-                .and_then(|word| resolve_command_path(word, cwd))
-            {
-                paths.push(path.to_string_lossy().into_owned());
-            }
-            at += 2;
-        } else {
-            at += 1;
+    if powershell && (word.starts_with('@') || word.contains(',')) {
+        return None;
+    }
+    if let Some((head, _)) = word.split_once(':')
+        && head.chars().count() >= 2
+        && !head.contains(['/', '\\'])
+    {
+        return None;
+    }
+    let mut text = word.to_owned();
+    if powershell && !cfg!(windows) {
+        // PowerShell takes `\` as a directory separator on every system.
+        text = text.replace('\\', "/");
+    }
+    if let Some(rest) = text.strip_prefix('~') {
+        if !(rest.is_empty() || rest.starts_with(['/', '\\'])) {
+            return None;
+        }
+        let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+            .or_else(|| std::env::var_os("HOME"))
+            .filter(|home| !home.is_empty())?;
+        text = format!("{}{rest}", PathBuf::from(home).display());
+    }
+    if cfg!(windows) {
+        // Git Bash's `/c/Work/x` is `C:\Work\x`.
+        let bytes = text.as_bytes();
+        if bytes.len() >= 2
+            && bytes[0] == b'/'
+            && bytes[1].is_ascii_alphabetic()
+            && (bytes.len() == 2 || bytes[2] == b'/')
+        {
+            text = format!(
+                "{}:{}",
+                (bytes[1] as char).to_ascii_uppercase(),
+                if bytes.len() == 2 { "/" } else { &text[2..] }
+            );
         }
     }
-    paths
-}
-
-fn redirect_has_unknown_target(args: &[&str]) -> bool {
-    args.iter().enumerate().any(|(at, arg)| {
-        matches!(*arg, ">" | ">>" | "2>")
-            && args
-                .get(at + 1)
-                .is_none_or(|target| resolve_command_path(target, None).is_none())
-    })
+    let path = PathBuf::from(&text);
+    if matches!(path.components().next(), Some(Component::Prefix(_))) && !path.has_root() {
+        return None;
+    }
+    if path.is_absolute() {
+        Some(path)
+    } else {
+        cwd.map(|cwd| Path::new(cwd).join(path))
+    }
 }
 
 fn read_path_arguments<'a>(program: &str, args: &'a [&str]) -> Vec<&'a str> {
     let positional = args
         .iter()
         .copied()
-        .filter(|arg| !arg.starts_with('-') && !matches!(*arg, ">" | ">>" | "2>" | "<" | "2>&1"))
+        .filter(|arg| !arg.starts_with('-') && redirect_kind(arg).is_none())
         .collect::<Vec<_>>();
     if matches!(
         program,
@@ -2767,88 +3926,2375 @@ fn read_path_arguments<'a>(program: &str, args: &'a [&str]) -> Vec<&'a str> {
     }
 }
 
-fn write_path_arguments<'a>(program: &str, args: &'a [&str]) -> Vec<&'a str> {
-    if matches!(
-        program,
-        "mkdir"
-            | "md"
-            | "touch"
-            | "cp"
-            | "copy"
-            | "mv"
-            | "move"
+/// The values a program's options are given: `-o v`, `-ov`, `--output v`, `--output=v`. A value
+/// missing at the end of the line is counted, not guessed.
+fn option_values(args: &[&str], short: &[char], long: &[&str]) -> (Vec<String>, usize) {
+    let mut values = Vec::new();
+    let mut missing = 0;
+    let mut at = 0;
+    while at < args.len() {
+        let arg = args[at];
+        if arg == "--" {
+            break;
+        }
+        if let Some(name) = arg.strip_prefix("--") {
+            if let Some((name, value)) = name.split_once('=') {
+                if long_matches(name, long) {
+                    values.push(value.to_owned());
+                }
+            } else if long_matches(name, long) {
+                match args.get(at + 1) {
+                    Some(value) => {
+                        values.push((*value).to_owned());
+                        at += 1;
+                    }
+                    None => missing += 1,
+                }
+            }
+        } else if arg.len() > 1 && arg.starts_with('-') {
+            let cluster = &arg[1..];
+            for (index, flag) in cluster.char_indices() {
+                if short.contains(&flag) {
+                    let rest = &cluster[index + flag.len_utf8()..];
+                    if !rest.is_empty() {
+                        values.push(rest.to_owned());
+                    } else {
+                        match args.get(at + 1) {
+                            Some(value) => {
+                                values.push((*value).to_owned());
+                                at += 1;
+                            }
+                            None => missing += 1,
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+        at += 1;
+    }
+    (values, missing)
+}
+
+/// The single-letter options a POSIX-style command line gives, clusters (`-avz`) included; a
+/// letter in `valued` takes the rest of its cluster, or the next word, as its value, which is not
+/// read for options. Stops at `--` (Python's `_short_options`).
+fn short_options(args: &[&str], valued: &str) -> Vec<char> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < args.len() {
+        let arg = args[at];
+        if arg == "--" {
+            break;
+        }
+        if arg.len() > 1 && arg.starts_with('-') && !arg.starts_with("--") {
+            let cluster = arg[1..].chars().collect::<Vec<_>>();
+            for (index, flag) in cluster.iter().enumerate() {
+                out.push(*flag);
+                if valued.contains(*flag) {
+                    if index + 1 == cluster.len() {
+                        at += 1;
+                    }
+                    break;
+                }
+            }
+        }
+        at += 1;
+    }
+    out
+}
+
+/// Whether `git branch|tag <rest>` (lower case) ONLY LISTS: every option is a listing one, spelt
+/// exactly, and an operand is a pattern only beside an option that makes it list -- `git branch
+/// -v x` CREATES branch x, `git tag -l -a x` is refused or makes a tag (rev2 N1's class; Python's
+/// `_git_only_lists`).
+fn git_only_lists(sub: &str, rest: &[String]) -> bool {
+    const BRANCH: &[&str] = &[
+        "-a",
+        "--all",
+        "-r",
+        "--remotes",
+        "-v",
+        "-vv",
+        "--verbose",
+        "--show-current",
+        "-i",
+        "--ignore-case",
+        "--column",
+        "--no-column",
+        "--color",
+        "--no-color",
+        "--omit-empty",
+        "--no-abbrev",
+        "-l",
+        "--list",
+    ];
+    const TAG: &[&str] = &[
+        "-i",
+        "--ignore-case",
+        "--column",
+        "--no-column",
+        "--color",
+        "--no-color",
+        "--omit-empty",
+        "-l",
+        "--list",
+    ];
+    const VALUED: &[&str] = &[
+        "--contains",
+        "--no-contains",
+        "--merged",
+        "--no-merged",
+        "--points-at",
+        "--sort",
+        "--format",
+    ];
+    const IMPLIED: &[&str] = &[
+        "-l",
+        "--list",
+        "--contains",
+        "--no-contains",
+        "--merged",
+        "--no-merged",
+        "--points-at",
+    ];
+    let flags = if sub == "tag" { TAG } else { BRANCH };
+    let (mut implied, mut operands, mut at) = (false, 0, 0);
+    while at < rest.len() {
+        let arg = rest[at].as_str();
+        let name = arg.split_once('=').map_or(arg, |(name, _)| name);
+        let lines = sub == "tag"
+            && arg
+                .strip_prefix("-n")
+                .is_some_and(|digits| digits.chars().all(|c| c.is_ascii_digit()));
+        if flags.contains(&arg) || lines {
+            implied = implied || IMPLIED.contains(&arg) || lines;
+        } else if VALUED.contains(&name) {
+            implied = implied || IMPLIED.contains(&name);
+            if !arg.contains('=') && matches!(name, "--sort" | "--format") {
+                at += 1;
+            }
+        } else if arg.starts_with('-') {
+            return false;
+        } else {
+            operands += 1;
+        }
+        at += 1;
+    }
+    operands == 0 || implied
+}
+
+/// A JAVASCRIPT RUNTIME'S COMMAND LINE IS READ FROM A CLOSED LIST (rev2 K1/K2; Python's
+/// `_js_runtime`): only the forms positively known run a workspace script or its tests; every
+/// other option, subcommand or script ASKS -- an option not known may take a value (`node -r
+/// ./m.js --cpu-prof-dir=../y`) or name a place written (`--heap-prof-dir`, `--perf-basic-prof`'s
+/// map), a subcommand may change operands or the runtime itself (`deno fmt ../x.ts`, `bun
+/// create`, `deno upgrade`, `bun x`). Each option is spelt exactly; one taking a value takes the
+/// next word unless written `--name=value`.
+const NODE_FLAGS: &[&str] = &[
+    "--no-warnings",
+    "--trace-warnings",
+    "--trace-deprecation",
+    "--trace-uncaught",
+    "--trace-exit",
+    "--throw-deprecation",
+    "--no-deprecation",
+    "--pending-deprecation",
+    "--enable-source-maps",
+    "--preserve-symlinks",
+    "--preserve-symlinks-main",
+    "--experimental-strip-types",
+    "--experimental-transform-types",
+    "--no-experimental-strip-types",
+    "--experimental-vm-modules",
+    "--experimental-require-module",
+    "--experimental-detect-module",
+    "--no-experimental-detect-module",
+    "--expose-gc",
+    "--frozen-intrinsics",
+    "--no-addons",
+    "--disallow-code-generation-from-strings",
+    "--zero-fill-buffers",
+    "--watch",
+    "--watch-preserve-output",
+    "--test",
+    "--test-only",
+];
+const NODE_VALUED: &[&str] = &[
+    "-r",
+    "--require",
+    "--import",
+    "--loader",
+    "--experimental-loader",
+    "-C",
+    "--conditions",
+    "--title",
+    "--input-type",
+    "--disable-warning",
+    "--stack-size",
+    "--max-old-space-size",
+    "--max-semi-space-size",
+    "--unhandled-rejections",
+    "--watch-path",
+    "--test-name-pattern",
+    "--test-skip-pattern",
+    "--test-reporter",
+    "--test-concurrency",
+    "--test-timeout",
+];
+/// deno's options for `run`, a script and `test`; `--allow-*`/`--deny-*`/`--unstable-*` take
+/// their value only as `=value`.
+const DENO_FLAGS: &[&str] = &[
+    "-A",
+    "-R",
+    "-W",
+    "-N",
+    "-E",
+    "-S",
+    "-q",
+    "--quiet",
+    "--no-check",
+    "--check",
+    "--unstable",
+    "--no-prompt",
+    "--no-remote",
+    "--no-npm",
+    "--cached-only",
+    "--no-lock",
+    "--no-config",
+    "--watch",
+    "--no-clear-screen",
+];
+/// deno's permission options, each named (`--allow-scripts` runs installed packages' lifecycle
+/// scripts: not listed, so it asks), with `=value`; `--unstable-*` features by prefix (an entry
+/// ending in `-` is a prefix). Python's `_DENO_PREFIXES`.
+const DENO_PREFIXES: &[&str] = &[
+    "--allow-read",
+    "--allow-write",
+    "--allow-net",
+    "--allow-env",
+    "--allow-sys",
+    "--allow-run",
+    "--allow-ffi",
+    "--allow-hrtime",
+    "--allow-all",
+    "--allow-import",
+    "--deny-read",
+    "--deny-write",
+    "--deny-net",
+    "--deny-env",
+    "--deny-sys",
+    "--deny-run",
+    "--deny-ffi",
+    "--deny-hrtime",
+    "--deny-all",
+    "--deny-import",
+    "--unstable-",
+];
+/// The options whose VALUE IS CODE the runtime loads before the script (rev2 L1): it must be a
+/// local path inside the workspace, as the script must; inline code (`data:`), a URL or an
+/// installed package's name asks. node's test reporters by their built-in names load no code.
+const JS_CODE_VALUED: &[&str] = &[
+    "-r",
+    "--require",
+    "--import",
+    "--loader",
+    "--experimental-loader",
+    "--preload",
+    "--test-reporter",
+];
+const NODE_REPORTERS: &[&str] = &["spec", "tap", "dot", "junit", "lcov"];
+const DENO_TEST_FLAGS: &[&str] = &["--fail-fast", "--parallel", "--doc"];
+const DENO_TEST_VALUED: &[&str] = &["--filter"];
+/// bun's options for `run` and a script, and for `test`.
+const BUN_FLAGS: &[&str] = &[
+    "--bun",
+    "--silent",
+    "--smol",
+    "--watch",
+    "--hot",
+    "--no-install",
+    "--if-present",
+];
+const BUN_VALUED: &[&str] = &["-r", "--preload"];
+const BUN_TEST_FLAGS: &[&str] = &["--bail", "--only", "--todo", "--watch"];
+const BUN_TEST_VALUED: &[&str] = &["--timeout", "-t", "--test-name-pattern", "--rerun-each"];
+/// bun's package-manager subcommands: `install`, as npm's are.
+const BUN_INSTALL: &[&str] = &[
+    "install", "i", "add", "a", "remove", "rm", "update", "link", "unlink",
+];
+/// A script file a runtime runs by its name alone (`bun x.ts`, `deno x.ts`).
+const JS_SCRIPT_EXTS: &[&str] = &[".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"];
+
+/// Known options read from `args[at]` on (Python's `_js_options`): `Ok(index of the first
+/// operand)` or `Err(())` for an option not known. `--` and `-` are operands. With `whole`, every
+/// word is read (a test runner's options may follow its operands). Into `code` go the words that
+/// NAME CODE it loads: the value of each option in `JS_CODE_VALUED` (one that is not a local path
+/// is `Err`: rev2 L1) and, with `whole`, each operand (test files, and every word after `--`).
+fn js_options<'a>(
+    args: &[&'a str],
+    mut at: usize,
+    flags: &[&[&str]],
+    valued: &[&str],
+    prefixes: &[&str],
+    whole: bool,
+    code: &mut Vec<&'a str>,
+) -> Result<usize, ()> {
+    while at < args.len() {
+        let arg = args[at];
+        if arg == "--" {
+            if whole {
+                code.extend_from_slice(&args[at + 1..]);
+                return Ok(args.len());
+            }
+            return Ok(at);
+        }
+        if arg == "-" || !arg.starts_with('-') {
+            if !whole {
+                return Ok(at);
+            }
+            code.push(arg);
+            at += 1;
+            continue;
+        }
+        let (name, value) = match arg.split_once('=') {
+            Some((name, value)) => (name, Some(value)),
+            None => (arg, None),
+        };
+        if valued.contains(&name) {
+            let value = match value {
+                Some(value) => Some(value),
+                None => {
+                    at += 1; // its value is the next word
+                    args.get(at).copied()
+                }
+            };
+            if JS_CODE_VALUED.contains(&name) {
+                let plain = value.map(|value| value.trim_matches(['\'', '"']));
+                match plain {
+                    Some(reporter)
+                        if name == "--test-reporter" && NODE_REPORTERS.contains(&reporter) => {}
+                    Some(module) if js_module_path(module) => code.push(module),
+                    _ => return Err(()),
+                }
+            }
+        } else if !(flags.iter().any(|list| list.contains(&arg))
+            || prefixes
+                .iter()
+                .any(|prefix| name == *prefix || prefix.ends_with('-') && name.starts_with(prefix)))
+        {
+            return Err(());
+        }
+        at += 1;
+    }
+    Ok(at)
+}
+
+/// A module a runtime loads by an option (`-r`, `--import`, `--preload`, ...) named BY A PATH, as
+/// the runtimes read a specifier: `./`, `../`, `/`, `\`, `~/` or a drive (Python's
+/// `_js_module_path`). A bare name (`tsx`) is an installed package's code; `file:`/`data:`/a URL is
+/// not a local path.
+fn js_module_path(word: &str) -> bool {
+    let bytes = word.as_bytes();
+    let dots = word.strip_prefix("..").or_else(|| word.strip_prefix('.'));
+    let by_path = dots.is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '\\']))
+        || word.starts_with(['/', '\\'])
+        || word.starts_with("~/")
+        || word.starts_with("~\\")
+        || bytes.len() > 2
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'\\' | b'/');
+    by_path && js_local_script(word)
+}
+
+/// A script named by a local path, not a URL or a package specifier (`npm:x`, `jsr:x`,
+/// `https://...`, `data:`): only a Windows drive may hold a colon.
+fn js_local_script(word: &str) -> bool {
+    let bytes = word.as_bytes();
+    !word.contains(':')
+        || bytes.len() > 2
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'\\' | b'/')
+            && !word[2..].contains(':')
+}
+
+fn js_script_name(word: &str) -> bool {
+    let lower = word.to_ascii_lowercase();
+    JS_SCRIPT_EXTS.iter().any(|ext| lower.ends_with(ext))
+}
+
+/// What a node/deno/bun command line does (Python's `_js_runtime`): `run` for a local script,
+/// `test`, `read` for the version, `install` for bun's package manager, `build`/`test` for `bun
+/// run <package script>` (as `npm run`), or `other`; with THE WORDS NAMING THE CODE IT RUNS (the
+/// script, each preloaded or imported module, test files), each of which must be inside the
+/// workspace (rev2 L2).
+fn js_runtime_reading<'a>(program: &str, args: &[&'a str]) -> (&'static str, Vec<&'a str>) {
+    const OTHER: (&str, Vec<&str>) = ("other", Vec::new());
+    let mut code = Vec::new();
+    if args
+        .first()
+        .is_some_and(|arg| matches!(*arg, "--version" | "-v"))
+    {
+        return ("read", code);
+    }
+    if args
+        .iter()
+        .any(|arg| matches!(*arg, "-e" | "-p" | "--eval" | "--print"))
+    {
+        return OTHER;
+    }
+    if program == "node" {
+        if args.contains(&"--test") {
+            return match js_options(args, 0, &[NODE_FLAGS], NODE_VALUED, &[], true, &mut code) {
+                Ok(_) => ("test", code),
+                Err(()) => OTHER,
+            };
+        }
+        let Ok(mut at) = js_options(args, 0, &[NODE_FLAGS], NODE_VALUED, &[], false, &mut code)
+        else {
+            return OTHER;
+        };
+        if args.get(at) == Some(&"--") {
+            at += 1;
+        }
+        return match args.get(at) {
+            None | Some(&"-") | Some(&"inspect") | Some(&"debug") => OTHER,
+            Some(script) if js_local_script(script) => {
+                code.push(script);
+                ("run", code)
+            }
+            Some(_) => OTHER,
+        };
+    }
+    let deno = program == "deno";
+    let (flags, valued, prefixes): (&[&str], &[&str], &[&str]) = if deno {
+        (DENO_FLAGS, &[], DENO_PREFIXES)
+    } else {
+        (BUN_FLAGS, BUN_VALUED, &[])
+    };
+    let Ok(at) = js_options(args, 0, &[flags], valued, prefixes, false, &mut code) else {
+        return OTHER;
+    };
+    let Some(word) = args
+        .get(at)
+        .copied()
+        .filter(|word| !matches!(*word, "-" | "--"))
+    else {
+        return OTHER;
+    };
+    if word == "test" {
+        let (test_flags, test_valued, test_prefixes): (&[&str], &[&str], &[&str]) = if deno {
+            (DENO_TEST_FLAGS, DENO_TEST_VALUED, DENO_PREFIXES)
+        } else {
+            (BUN_TEST_FLAGS, BUN_TEST_VALUED, &[])
+        };
+        let lists: &[&[&str]] = if deno {
+            &[DENO_FLAGS, test_flags]
+        } else {
+            &[test_flags]
+        };
+        return match js_options(
+            args,
+            at + 1,
+            lists,
+            test_valued,
+            test_prefixes,
+            true,
+            &mut code,
+        ) {
+            Ok(_) => ("test", code),
+            Err(()) => OTHER,
+        };
+    }
+    if !deno && BUN_INSTALL.contains(&word) {
+        return ("install", Vec::new());
+    }
+    if word == "run" {
+        let Ok(mut at) = js_options(args, at + 1, &[flags], valued, prefixes, false, &mut code)
+        else {
+            return OTHER;
+        };
+        if args.get(at) == Some(&"--") {
+            at += 1;
+        }
+        let Some(script) = args.get(at).copied().filter(|script| *script != "-") else {
+            return OTHER;
+        };
+        if !deno && !js_script_name(script) && !script.contains(['/', '\\']) {
+            // a package.json script or a package's program, as `npm run` reads it
+            let category = if script.starts_with("build") {
+                "build"
+            } else {
+                "test"
+            };
+            return (category, code);
+        }
+        if !js_local_script(script) {
+            return OTHER;
+        }
+        code.push(script);
+        return ("run", code);
+    }
+    if js_script_name(word) && js_local_script(word) {
+        code.push(word);
+        return ("run", code);
+    }
+    OTHER
+}
+
+/// Whether `python -m <module>` runs THE WORKSPACE'S OWN MODULE (Python's
+/// `_python_workspace_module`, rev2 K3): the directory it runs in is first on the module path
+/// (not with `-I`/`-P`, which leave it off), and holds `<top>.py` or the regular package
+/// `<top>/__init__.py`, spelt exactly (a namespace directory yields to an installed package of the
+/// same name). Anything else is an installed package's tool (`python -m wheel unpack -d ../y`).
+fn python_workspace_module(module: &str, args: &[&str], cwd: Option<&str>) -> bool {
+    let Some(cwd) = cwd else {
+        return false;
+    };
+    let mut at = 0;
+    'options: while at < args.len() {
+        let arg = args[at];
+        if matches!(arg, "-" | "--") || !arg.starts_with('-') {
+            break;
+        }
+        if arg.starts_with("--") {
+            if arg == "--check-hash-based-pycs" {
+                at += 1; // its value is the next word
+            }
+            at += 1;
+            continue;
+        }
+        let cluster = &arg[1..];
+        for (index, flag) in cluster.char_indices() {
+            match flag {
+                'I' | 'P' => return false, // the directory is left off the module path
+                'W' | 'X' => {
+                    if cluster[index + 1..].is_empty() {
+                        at += 1; // its value is the next word
+                    }
+                    break;
+                }
+                'm' | 'c' => break 'options,
+                _ => {}
+            }
+        }
+        at += 1;
+    }
+    let top = module.split('.').next().unwrap_or_default();
+    if top.is_empty() || top.starts_with('.') || top.contains(['/', '\\']) {
+        return false;
+    }
+    let names = |dir: &Path| -> Vec<String> {
+        std::fs::read_dir(dir)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let dir = Path::new(cwd);
+    let file = format!("{top}.py");
+    if names(dir).contains(&file) {
+        return dir.join(&file).is_file();
+    }
+    names(dir).iter().any(|name| name == top)
+        && names(&dir.join(top))
+            .iter()
+            .any(|name| name == "__init__.py")
+        && dir.join(top).join("__init__.py").is_file()
+}
+
+/// The values of `-X` that only change how the interpreter runs, not what it writes or where
+/// (`-X pycache_prefix=../y` writes the compiled files there; `-X perf` writes a map file): any
+/// other value is not read here (Python's `_PYTHON_X_OPTIONS`).
+const PYTHON_X_OPTIONS: &[&str] = &[
+    "dev",
+    "utf8",
+    "importtime",
+    "tracemalloc",
+    "faulthandler",
+    "showrefcount",
+    "warn_default_encoding",
+    "no_debug_ranges",
+    "frozen_modules",
+    "int_max_str_digits",
+    "cpu_count",
+    "gil",
+    "context_aware_warnings",
+    "thread_inherit_context",
+    "disable_remote_debug",
+];
+
+/// What a Python command line runs, read from the interpreter's own options only, as CPython reads
+/// them (Python's `_python_invocation`). An option that takes a value takes it (`-X dev`,
+/// `--check-hash-based-pycs always`: never read as the script, rev2 H3; a `-X` value not known
+/// here is `Unknown`); `python x.py -m json` runs x.py; an option not known here is `Unknown`.
+enum PythonRun<'a> {
+    /// `-m name` and the module's arguments
+    Module(String, Vec<&'a str>),
+    /// a script file, as written
+    Script(&'a str),
+    /// inline code: `-c`, `-Ic`, `-` (stdin)
+    Code,
+    /// an interactive interpreter, or only `--version`/`--help`
+    Nothing,
+    Unknown,
+}
+
+fn python_invocation<'a>(args: &[&'a str]) -> PythonRun<'a> {
+    const FLAGS: &str = "bBdEhiIOPqRsSuvVx?";
+    let mut at = 0;
+    while at < args.len() {
+        let arg = args[at];
+        if arg == "-" {
+            return PythonRun::Code;
+        }
+        if arg == "--" {
+            return match args.get(at + 1) {
+                Some(script) => PythonRun::Script(script),
+                None => PythonRun::Nothing,
+            };
+        }
+        if !arg.starts_with('-') {
+            return PythonRun::Script(arg);
+        }
+        if let Some(long) = arg.strip_prefix("--") {
+            let (name, value) = match long.split_once('=') {
+                Some((name, value)) => (name, Some(value)),
+                None => (long, None),
+            };
+            if name == "check-hash-based-pycs" {
+                if value.is_none() {
+                    at += 1; // its value is the next word
+                }
+            } else if value.is_some()
+                || !matches!(
+                    name,
+                    "version" | "help" | "help-env" | "help-xoptions" | "help-all"
+                )
+            {
+                return PythonRun::Unknown;
+            }
+            at += 1;
+            continue;
+        }
+        let cluster = &arg[1..];
+        for (index, flag) in cluster.char_indices() {
+            let rest = &cluster[index + flag.len_utf8()..];
+            match flag {
+                'm' if !rest.is_empty() => {
+                    return PythonRun::Module(rest.to_owned(), args[at + 1..].to_vec());
+                }
+                'm' => {
+                    return match args.get(at + 1) {
+                        Some(module) => {
+                            PythonRun::Module((*module).to_owned(), args[at + 2..].to_vec())
+                        }
+                        None => PythonRun::Unknown,
+                    };
+                }
+                // `-i` reads more code from stdin once the script ends (`... | python -i x.py`)
+                'c' | 'i' => return PythonRun::Code,
+                'W' | 'X' => {
+                    let mut value = rest;
+                    if rest.is_empty() {
+                        at += 1; // its value is the next word
+                        value = args.get(at).copied().unwrap_or_default();
+                    }
+                    if flag == 'X'
+                        && !PYTHON_X_OPTIONS.contains(&value.split('=').next().unwrap_or_default())
+                    {
+                        return PythonRun::Unknown;
+                    }
+                    // A WARNING CATEGORY `module.Class` IMPORTS that module at startup
+                    if flag == 'W' && value.split(':').nth(2).is_some_and(|c| c.contains('.')) {
+                        return PythonRun::Unknown;
+                    }
+                    break;
+                }
+                _ if FLAGS.contains(flag) => {}
+                _ => return PythonRun::Unknown,
+            }
+        }
+        at += 1;
+    }
+    PythonRun::Nothing
+}
+
+/// THE STANDARD LIBRARY'S TOP-LEVEL MODULES, lower case (Python's `_PYTHON_STDLIB`: CPython
+/// 3.12's `sys.stdlib_module_names` with those removed in 3.12-3.13 and the packages it leaves
+/// out). `python -m <one of these>` is read only where it is proven not to write elsewhere, and
+/// asked for otherwise (rev2 H4); any other module is the workspace's or a package's code, run as a
+/// script is.
+const PYTHON_STDLIB: &str = "\
+    __future__ _abc _aix_support _ast _asyncio _bisect _blake2 _bootsubprocess _bz2 _codecs \
+    _codecs_cn _codecs_hk _codecs_iso2022 _codecs_jp _codecs_kr _codecs_tw _collections \
+    _collections_abc _compat_pickle _compression _contextvars _crypt _csv _ctypes _curses \
+    _curses_panel _datetime _dbm _decimal _dummy_thread _elementtree _frozen_importlib \
+    _frozen_importlib_external _functools _gdbm _hashlib _heapq _imp _io _json _locale \
+    _lsprof _lzma _markupbase _md5 _msi _multibytecodec _multiprocessing _opcode _operator \
+    _osx_support _overlapped _pickle _posixshmem _posixsubprocess _py_abc _pydatetime \
+    _pydecimal _pyio _pylong _pyrepl _queue _random _scproxy _sha1 _sha2 _sha3 _signal \
+    _sitebuiltins _socket _sqlite3 _sre _ssl _stat _statistics _string _strptime _struct \
+    _symtable _thread _threading_local _tkinter _tokenize _tracemalloc _typing _uuid \
+    _warnings _weakref _weakrefset _winapi _wmi _zoneinfo abc aifc antigravity argparse \
+    array ast asynchat asyncio asyncore atexit audioop base64 bdb binascii binhex bisect \
+    builtins bz2 calendar cgi cgitb chunk cmath cmd code codecs codeop collections colorsys \
+    compileall concurrent configparser contextlib contextvars copy copyreg cprofile crypt \
+    csv ctypes curses dataclasses datetime dbm decimal difflib dis distutils doctest \
+    dummy_threading email encodings ensurepip enum errno faulthandler fcntl filecmp \
+    fileinput fnmatch formatter fractions ftplib functools gc genericpath getopt getpass \
+    gettext glob graphlib grp gzip hashlib heapq hmac html http idlelib imaplib imghdr imp \
+    importlib inspect io ipaddress itertools json keyword lib2to3 linecache locale logging \
+    lzma macpath mailbox mailcap marshal math mimetypes mmap modulefinder msilib msvcrt \
+    multiprocessing netrc nis nntplib nt ntpath nturl2path numbers opcode operator optparse \
+    os ossaudiodev parser pathlib pdb pickle pickletools pipes pkgutil platform plistlib \
+    poplib posix posixpath pprint profile pstats pty pwd py_compile pyclbr pydoc pydoc_data \
+    pyexpat queue quopri random re readline reprlib resource rlcompleter runpy sched \
+    secrets select selectors shelve shlex shutil signal site smtpd smtplib sndhdr socket \
+    socketserver spwd sqlite3 sre_compile sre_constants sre_parse ssl stat statistics \
+    string stringprep struct subprocess sunau symbol symtable sys sysconfig syslog tabnanny \
+    tarfile telnetlib tempfile termios test textwrap this threading time timeit tkinter \
+    token tokenize tomllib trace traceback tracemalloc tty turtle turtledemo types typing \
+    unicodedata unittest urllib uu uuid venv warnings wave weakref webbrowser winreg \
+    winsound wsgiref xdrlib xml xmlrpc xxsubtype zipapp zipfile zipimport zlib zoneinfo";
+
+/// The places `python -m compileall|py_compile` writes compiled files beside (its operands), and
+/// how many it writes that cannot be read: none given (compileall: every directory on the module
+/// path; py_compile: names read from stdin), `-i` (a list read from a file), an option not known
+/// here (Python's `_python_compile_operands`).
+fn python_compile_operands(module: &str, args: &[&str]) -> (Vec<String>, usize) {
+    let (valued, flags) = if module == "compileall" {
+        ("rdspxoej", "lfqb")
+    } else {
+        ("", "q")
+    };
+    let (mut places, mut unknown, mut at) = (Vec::new(), 0, 0);
+    while at < args.len() {
+        let arg = args[at];
+        if arg == "--" {
+            places.extend(args[at + 1..].iter().map(|arg| (*arg).to_owned()));
+            break;
+        }
+        if arg == "-" {
+            unknown += 1;
+        } else if !arg.starts_with('-') {
+            places.push(arg.to_owned());
+        } else if let Some(long) = arg.strip_prefix("--") {
+            let (name, value) = match long.split_once('=') {
+                Some((name, value)) => (name, Some(value)),
+                None => (long, None),
+            };
+            let compileall = module == "compileall";
+            if compileall
+                && long_matches(name, &["invalidation-mode"])
+                && !long_matches(name, &["hardlink-dupes"])
+            {
+                if value.is_none() {
+                    at += 1;
+                }
+            } else if !(compileall && long_matches(name, &["hardlink-dupes"]) && value.is_none()) {
+                unknown += 1;
+            }
+        } else {
+            for (index, flag) in arg[1..].char_indices() {
+                if valued.contains(flag) {
+                    if arg[1 + index + flag.len_utf8()..].is_empty() {
+                        at += 1; // its value is the next word
+                    }
+                    break;
+                }
+                if !flags.contains(flag) {
+                    unknown += 1; // `-i list`, or an option not known here
+                    break;
+                }
+            }
+        }
+        at += 1;
+    }
+    if places.is_empty() {
+        unknown += 1;
+    }
+    (places, unknown)
+}
+
+/// Whether a long option's name as given (`out` of `--out=x`) is one of `names`, or ANY PREFIX OF
+/// ONE: getopt_long and git's parse-options take an unambiguous prefix (`sort --out=f` is
+/// `--output=f`, `git rebase --exe` is `--exec`), and an ambiguous one is an error, so reading
+/// every prefix as the option only ever asks more (rev2 G3; Python's `_long_matches`).
+fn long_matches(given: &str, names: &[&str]) -> bool {
+    !given.is_empty() && names.iter().any(|name| name.starts_with(given))
+}
+
+/// Whether a `--name` or `--name=value` option is given, by any prefix of its name (Python's
+/// `_long_given`).
+fn long_given(args: &[&str], names: &[&str]) -> bool {
+    args.iter().any(|arg| {
+        arg.strip_prefix("--").is_some_and(|rest| {
+            long_matches(rest.split_once('=').map_or(rest, |(name, _)| name), names)
+        })
+    })
+}
+
+/// WHETHER A RECOGNISED READER RUNS A PROGRAM OR WRITES, from its own options: the closed set
+/// read from each reader's manual (permsec 12-04). Python's `_reader_runs` holds the same.
+fn reader_runs(program: &str, args: &[&str]) -> bool {
+    let has = |valued: &str, flags: &str| {
+        short_options(args, valued)
+            .iter()
+            .any(|flag| flags.contains(*flag))
+    };
+    match program {
+        "rg" => long_given(args, &["pre", "hostname-bin"]),
+        "ag" => long_given(args, &["pager"]),
+        "fd" => long_given(args, &["exec", "exec-batch"]) || has("edtEScjo", "xX"),
+        "less" | "more" => args
+            .iter()
+            .any(|arg| (arg.starts_with('-') || arg.starts_with('+')) && *arg != "--"),
+        "tree" => has("LIPHTo", "R"),
+        "sort" => {
+            long_given(args, &["compress-program", "temporary-directory"]) || has("kotST", "T")
+        }
+        "date" => long_given(args, &["set"]) || has("dfrIs", "s"),
+        "hostname" => {
+            long_given(args, &["file", "boot"])
+                || has("F", "Fb")
+                || args.iter().any(|arg| !arg.starts_with('-'))
+        }
+        "file" => long_given(args, &["compile"]) || has("mfFeP", "C"),
+        "yq" => long_given(args, &["split-exp"]) || has("Iops", "s"),
+        "printf" => args.first().is_some_and(|arg| arg.starts_with("-v")),
+        _ => false,
+    }
+}
+
+/// WHETHER A NETWORK PROGRAM RUNS A LOCAL PROGRAM, OR CONFIGURES ITSELF FROM A FILE, from its
+/// options (Python's `_network_runs`).
+fn network_runs(program: &str, args: &[&str]) -> bool {
+    let has = |valued: &str, flags: &str| {
+        short_options(args, valued)
+            .iter()
+            .any(|flag| flags.contains(*flag))
+    };
+    match program {
+        "ssh" => has("bcDEeFIiJLlmOopQRSWwB", "oFES"),
+        "scp" => has("cFiJloPSX", "oFS"),
+        "sftp" => has("BbcDFiJloPRSs", "oFSDb"),
+        "rsync" => long_given(args, &["rsh"]) || has("eTBfM", "e"),
+        "nc" | "ncat" | "netcat" => {
+            long_given(args, &["exec", "sh-exec", "lua-exec", "output", "hex-dump"])
+                || has("ecopsiwxXqgGIm", "ecox")
+        }
+        "curl" => {
+            let (written, _) = option_values(args, &['w'], &["write-out"]);
+            written.iter().any(|value| value.contains("output")) || long_given(args, &["engine"])
+        }
+        "wget" => long_given(args, &["config"]),
+        "gh" => {
+            let words = args
+                .iter()
+                .filter(|arg| !arg.starts_with('-'))
+                .collect::<Vec<_>>();
+            words.first().is_some_and(|first| {
+                matches!(
+                    **first,
+                    "config" | "alias" | "extension" | "ext" | "auth" | "codespace" | "cs"
+                )
+            }) && !words.get(1).is_some_and(|second| {
+                matches!(**second, "get" | "list" | "ls" | "status" | "token")
+            })
+        }
+        _ => false,
+    }
+}
+
+/// WHETHER A GIT SUBCOMMAND RUNS WHAT IT IS GIVEN, or acts beyond its repository (Python's
+/// `runs` in `_git`): `rebase --exec`, `bisect run`, `grep -O`, `maintenance start`,
+/// `submodule foreach`, `--upload-pack`/`--receive-pack`/`--exec`, `apply --unsafe-paths`.
+fn git_runs(args: &[&str]) -> bool {
+    let mut at = 0;
+    while at < args.len() && args[at].starts_with('-') {
+        at += if matches!(args[at], "-c" | "-C") {
+            2
+        } else {
+            1
+        };
+    }
+    let Some(sub) = args.get(at).map(|sub| sub.to_ascii_lowercase()) else {
+        return false;
+    };
+    let rest = args.get(at + 1..).unwrap_or_default();
+    match sub.as_str() {
+        "rebase" => long_given(rest, &["exec"]) || short_options(rest, "xsXCS").contains(&'x'),
+        "bisect" => rest.first() == Some(&"run"),
+        "grep" => {
+            long_given(rest, &["open-files-in-pager"])
+                || rest.iter().any(|arg| arg.starts_with("-O"))
+                || short_options(rest, "efABCmO").contains(&'O')
+        }
+        "maintenance" => rest
+            .first()
+            .is_some_and(|first| matches!(*first, "register" | "unregister" | "start" | "stop")),
+        "apply" => long_given(rest, &["unsafe-paths"]),
+        _ => {
+            (sub == "submodule" && rest.contains(&"foreach"))
+                || matches!(
+                    sub.as_str(),
+                    "fetch" | "pull" | "push" | "ls-remote" | "archive" | "clone" | "submodule"
+                ) && long_given(rest, &["upload-pack", "receive-pack", "exec"])
+        }
+    }
+}
+
+/// A POWERSHELL COMMAND WHOSE MEANING CANNOT BE CHECKED HERE (Python's `_ps_unverifiable`):
+/// typographic quotes, a long dash starting a parameter, a provider path or static member (`::`),
+/// a variable that is a file (`${C:\x}`, `$C:x`), splatting (`@p`), or a file reader given a
+/// path built from a variable or an expression. None of it is read as allowed.
+fn powershell_unverifiable(command: &str) -> bool {
+    const SMART_QUOTES: [char; 7] = [
+        '\u{201c}', '\u{201d}', '\u{201e}', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}',
+    ];
+    if command.contains(SMART_QUOTES) || command.contains("::") {
+        return true;
+    }
+    let chars = command.chars().collect::<Vec<_>>();
+    // a long dash starting a word is a parameter; "Done — ok" is prose
+    for (at, character) in chars.iter().enumerate() {
+        if matches!(
+            character,
+            '\u{2010}'
+                | '\u{2011}'
+                | '\u{2012}'
+                | '\u{2013}'
+                | '\u{2014}'
+                | '\u{2015}'
+                | '\u{2212}'
+                | '\u{fe58}'
+                | '\u{fe63}'
+                | '\u{ff0d}'
+        ) && (at == 0 || chars[at - 1].is_whitespace())
+            && chars
+                .get(at + 1)
+                .is_some_and(|next| next.is_ascii_alphabetic())
+        {
+            return true;
+        }
+    }
+    const SCOPES: [&str; 6] = ["global", "script", "local", "private", "env", "using"];
+    let identifier = |text: &[char]| {
+        text.first()
+            .is_some_and(|first| first.is_ascii_alphabetic() || *first == '_')
+            && text.iter().all(|c| c.is_alphanumeric() || *c == '_')
+    };
+    for (at, character) in chars.iter().enumerate() {
+        if *character != '$' {
+            continue;
+        }
+        if chars.get(at + 1) == Some(&'{') {
+            let Some(close) = chars[at + 2..].iter().position(|c| *c == '}') else {
+                return true;
+            };
+            let inner = &chars[at + 2..at + 2 + close];
+            let name = match inner.iter().position(|c| *c == ':') {
+                Some(colon)
+                    if SCOPES.iter().any(|scope| {
+                        inner[..colon]
+                            .iter()
+                            .collect::<String>()
+                            .eq_ignore_ascii_case(scope)
+                    }) =>
+                {
+                    &inner[colon + 1..]
+                }
+                _ => inner,
+            };
+            if !identifier(name) {
+                return true;
+            }
+            continue;
+        }
+        let mut end = at + 1;
+        while chars
+            .get(end)
+            .is_some_and(|c| c.is_alphanumeric() || *c == '_')
+        {
+            end += 1;
+        }
+        if end > at + 1
+            && identifier(&chars[at + 1..end])
+            && chars.get(end) == Some(&':')
+            && chars.get(end + 1) != Some(&':')
+            && !SCOPES.iter().any(|scope| {
+                chars[at + 1..end]
+                    .iter()
+                    .collect::<String>()
+                    .eq_ignore_ascii_case(scope)
+            })
+        {
+            return true;
+        }
+    }
+    // single-quoted text is literal
+    let mut bare = Vec::with_capacity(chars.len());
+    let mut at = 0;
+    while at < chars.len() {
+        if chars[at] == '\''
+            && let Some(close) = chars[at + 1..].iter().position(|c| *c == '\'')
+        {
+            bare.extend(['\'', '\'']);
+            at += close + 2;
+            continue;
+        }
+        bare.push(chars[at]);
+        at += 1;
+    }
+    // SPLATTING passes parameters nobody sees here (`Get-Service @p`)
+    for (at, character) in bare.iter().enumerate() {
+        if *character == '@'
+            && (at == 0
+                || !(bare[at - 1].is_alphanumeric()
+                    || matches!(bare[at - 1], '_' | '\'' | '"' | '@')))
+            && bare
+                .get(at + 1)
+                .is_some_and(|next| next.is_ascii_alphabetic() || *next == '_')
+        {
+            return true;
+        }
+    }
+    const FILE_READERS: &[&str] = &[
+        "get-content",
+        "gc",
+        "cat",
+        "type",
+        "get-childitem",
+        "gci",
+        "ls",
+        "dir",
+        "get-item",
+        "gi",
+        "get-itemproperty",
+        "get-itempropertyvalue",
+        "select-string",
+        "sls",
+        "test-path",
+        "resolve-path",
+        "get-filehash",
+        "format-hex",
+        "get-acl",
+        "import-csv",
+        "head",
+        "tail",
+        "grep",
+        "rg",
+        "wc",
+        "sort",
+        "less",
+        "more",
+        "sha256sum",
+        "md5sum",
+        "od",
+        "xxd",
+        "nl",
+    ];
+    let lower = bare
+        .iter()
+        .map(|c| c.to_ascii_lowercase())
+        .collect::<Vec<_>>();
+    for start in 0..lower.len() {
+        if start > 0 && !matches!(lower[start - 1], ';' | '|' | '&' | '(' | '{' | '=' | '\n') {
+            continue;
+        }
+        let mut at = start;
+        while lower.get(at).is_some_and(|c| c.is_whitespace()) {
+            at += 1;
+        }
+        if lower.get(at) == Some(&'&') {
+            at += 1;
+            while lower.get(at).is_some_and(|c| c.is_whitespace()) {
+                at += 1;
+            }
+        }
+        if lower.get(at).is_some_and(|c| matches!(c, '\'' | '"')) {
+            at += 1;
+        }
+        for name in FILE_READERS.iter() {
+            let name = name.chars().collect::<Vec<_>>();
+            if lower.get(at..at + name.len()) != Some(name.as_slice()) {
+                continue;
+            }
+            let after = at + name.len();
+            if lower
+                .get(after)
+                .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
+            {
+                continue;
+            }
+            if lower[after..]
+                .iter()
+                .take_while(|c| !matches!(c, '|' | ';' | '\n' | '}'))
+                .any(|c| matches!(c, '$' | '(' | '@'))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// A PowerShell command with its block comments (`<# ... #>`, outside quotes) taken out: what
+/// follows one is read (`<# x #> Set-Content ../x y` sets content). `None` for one left open.
+fn without_block_comments(command: &str) -> Option<String> {
+    let chars = command.chars().collect::<Vec<_>>();
+    let mut out = String::with_capacity(command.len());
+    let mut quote = None;
+    let mut at = 0;
+    while at < chars.len() {
+        let character = chars[at];
+        match quote {
+            Some(held) => {
+                if character == held {
+                    quote = None;
+                }
+            }
+            None if matches!(character, '\'' | '"') => quote = Some(character),
+            None if character == '<' && chars.get(at + 1) == Some(&'#') => {
+                let close = (at + 2..chars.len().saturating_sub(1))
+                    .find(|index| chars[*index] == '#' && chars[index + 1] == '>')?;
+                out.push(' ');
+                at = close + 2;
+                continue;
+            }
+            None => {}
+        }
+        out.push(character);
+        at += 1;
+    }
+    Some(out)
+}
+
+/// A PowerShell statement's words as PowerShell binds them (Python's `_ps_words`): `-Path:x` is
+/// `-Path x`, and AN ARRAY IS ONE ARGUMENT however it is spaced (`a, b`, `a ,b`, `a , b` are
+/// `a,b`). An array is a path nobody resolves here: what it writes asks.
+fn powershell_words(words: Vec<String>) -> Vec<String> {
+    let parameter = |word: &str| {
+        word.strip_prefix('-').is_some_and(|name| {
+            name.chars()
+                .next()
+                .is_some_and(|first| first.is_ascii_alphabetic())
+                && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+        })
+    };
+    let mut merged: Vec<String> = Vec::with_capacity(words.len());
+    for word in words {
+        match merged.last_mut() {
+            Some(last)
+                if (last.ends_with(',') || word.starts_with(','))
+                    && !parameter(last)
+                    && redirect_kind(last).is_none()
+                    && redirect_kind(&word).is_none() =>
+            {
+                last.push_str(&word)
+            }
+            _ => merged.push(word),
+        }
+    }
+    let mut out = Vec::with_capacity(merged.len());
+    for word in merged {
+        match word.split_once(':') {
+            Some((name, value)) if parameter(name) && !value.is_empty() => {
+                out.push(name.to_owned());
+                out.push(value.to_owned());
+            }
+            _ => out.push(word),
+        }
+    }
+    out
+}
+
+/// PowerShell cmdlets (and aliases) that act on the items piped into them when no path is
+/// named: `Get-ChildItem .. | Move-Item -Destination .` moves the parent's files.
+fn powershell_piped_source(statement: &str) -> bool {
+    let Some(words) = simple_command_words(statement, true).map(powershell_words) else {
+        return false;
+    };
+    let Some(first) = words.first() else {
+        return false;
+    };
+    if !matches!(
+        program_name(first.trim_start_matches('&')).as_str(),
+        "remove-item"
+            | "ri"
             | "rm"
             | "del"
             | "erase"
-            | "rmdir"
             | "rd"
-            | "ln"
-            | "chmod"
-            | "unlink"
-            | "truncate"
-            | "patch"
-            | "tee"
+            | "rmdir"
+            | "move-item"
+            | "mi"
+            | "mv"
+            | "move"
+            | "copy-item"
+            | "cpi"
+            | "cp"
+            | "copy"
+            | "rename-item"
+            | "rni"
+            | "clear-content"
+            | "clc"
+            | "set-content"
+            | "sc"
+            | "add-content"
+            | "ac"
+            | "new-item"
+            | "ni"
+            | "set-item"
+            | "si"
+            | "clear-item"
+            | "cli"
+            | "set-itemproperty"
+            | "sp"
+            | "remove-itemproperty"
+            | "rp"
+            | "new-itemproperty"
+            | "rename-itemproperty"
+            | "rnp"
+            | "clear-itemproperty"
+            | "clp"
+            | "expand-archive"
+            | "compress-archive"
     ) {
-        return args
-            .iter()
-            .copied()
-            .filter(|arg| {
-                !arg.starts_with('-') && !matches!(*arg, ">" | ">>" | "2>" | "<" | "2>&1")
-            })
-            .collect();
+        return false;
     }
-    let mut targets = Vec::new();
+    // The pipe binds by property name whatever path parameter is left unnamed: WHERE IT WRITES
+    // too (`Import-Csv x.csv | Copy-Item -Path README.md` with a `Destination` column, rev2 G8).
+    // New-Item takes its path, type and link target from the pipe (Python's `_ps_piped_source`).
+    let program = program_name(first.trim_start_matches('&'));
+    if matches!(program.as_str(), "new-item" | "ni") {
+        return true;
+    }
+    let second = match program.as_str() {
+        "copy-item" | "cpi" | "cp" | "copy" | "move-item" | "mi" | "mv" | "move" => {
+            Some("destination")
+        }
+        "rename-item" | "rni" => Some("newname"),
+        "expand-archive" | "compress-archive" => Some("destinationpath"),
+        _ => None,
+    };
+    let (mut have_path, mut have_second) = (false, false);
+    let mut positionals = 0usize;
+    let args = &words[1..];
     let mut at = 0;
     while at < args.len() {
-        let name = args[at].trim_start_matches('-').to_ascii_lowercase();
-        if args[at].starts_with('-')
-            && matches!(
-                name.as_str(),
-                "path"
-                    | "literalpath"
-                    | "filepath"
-                    | "destination"
-                    | "newname"
-                    | "target"
-                    | "destinationpath"
-                    | "lp"
-                    | "pspath"
-            )
-        {
-            if let Some(target) = args.get(at + 1) {
-                targets.push(*target);
+        let arg = args[at].as_str();
+        if arg == "--" {
+            positionals += args.len() - at - 1;
+            break;
+        }
+        if arg.len() > 1 && arg.starts_with('-') && arg.as_bytes()[1].is_ascii_alphabetic() {
+            let (name, attached) = match arg[1..].split_once(':') {
+                Some((name, _)) => (name.to_ascii_lowercase(), true),
+                None => (arg[1..].to_ascii_lowercase(), false),
+            };
+            if ["path", "literalpath", "pspath", "lp"]
+                .iter()
+                .any(|known| known.starts_with(name.as_str()))
+            {
+                have_path = true;
+            } else if second.is_some_and(|second| second.starts_with(name.as_str())) {
+                have_second = true;
             }
-            at += 2;
-        } else if !args[at].starts_with('-') && targets.is_empty() {
-            targets.push(args[at]);
-            at += 1;
+            if !attached
+                && (name == "name"
+                    || POWERSHELL_PATH_PARAMETERS
+                        .iter()
+                        .chain(POWERSHELL_VALUE_PARAMETERS)
+                        .any(|known| known.starts_with(name.as_str())))
+            {
+                at += 1;
+            }
         } else {
-            at += 1;
+            // Path, then the second path, by position
+            positionals += 1;
+        }
+        at += 1;
+    }
+    if positionals > 0 && !have_path {
+        have_path = true;
+        positionals -= 1;
+    }
+    if positionals > 0 && second.is_some() && !have_second {
+        have_second = true;
+    }
+    !have_path || second.is_some() && !have_second
+}
+
+/// Whether a glob pattern matches a name (`*`, `?`, `[...]` with `!`/`^` and ranges), with no
+/// rule for a leading dot: `fnmatch.fnmatchcase`.
+fn glob_matches(name: &[char], pattern: &[char]) -> bool {
+    match pattern.first() {
+        None => name.is_empty(),
+        Some('*') => (0..=name.len()).any(|skip| glob_matches(&name[skip..], &pattern[1..])),
+        Some('?') => !name.is_empty() && glob_matches(&name[1..], &pattern[1..]),
+        Some('[') => {
+            let Some(close) = pattern
+                .iter()
+                .enumerate()
+                .skip(2)
+                .find(|(_, c)| **c == ']')
+                .map(|(at, _)| at)
+            else {
+                return name.first() == Some(&'[') && glob_matches(&name[1..], &pattern[1..]);
+            };
+            let Some(first) = name.first() else {
+                return false;
+            };
+            let mut class = &pattern[1..close];
+            let negated = matches!(class.first(), Some('!' | '^'));
+            if negated {
+                class = &class[1..];
+            }
+            let mut hit = false;
+            let mut at = 0;
+            while at < class.len() {
+                if at + 2 < class.len() && class[at + 1] == '-' {
+                    hit |= class[at] <= *first && *first <= class[at + 2];
+                    at += 3;
+                } else {
+                    hit |= class[at] == *first;
+                    at += 1;
+                }
+            }
+            hit != negated && glob_matches(&name[1..], &pattern[close + 1..])
+        }
+        Some(literal) => name.first() == Some(literal) && glob_matches(&name[1..], &pattern[1..]),
+    }
+}
+
+/// A GLOB COMPONENT THAT CAN MATCH `..` (`.?`, `.*`, `[.][.]`): a leading dot matched explicitly,
+/// which every shell expands to the parent in some version. `*` and `?` never match a leading
+/// dot.
+fn glob_climbs(path: &str) -> bool {
+    path.split(['/', '\\']).any(|component| {
+        component.contains(['*', '?', '['])
+            && !component.starts_with(['*', '?'])
+            && glob_matches(&['.', '.'], &component.chars().collect::<Vec<_>>())
+    })
+}
+
+fn short_flag(arg: &str, flags: &[char]) -> bool {
+    arg.len() > 1
+        && arg.starts_with('-')
+        && !arg.starts_with("--")
+        && arg[1..].chars().any(|flag| flags.contains(&flag))
+}
+
+/// PowerShell's named parameters (any unambiguous prefix, `-Name value` or `-Name:value`).
+struct PowerShellParameters<'a> {
+    values: Vec<String>,
+    positional: Vec<&'a str>,
+    name: Option<String>,
+    missing: usize,
+}
+
+const POWERSHELL_PATH_PARAMETERS: &[&str] = &[
+    "path",
+    "literalpath",
+    "filepath",
+    "destination",
+    "newname",
+    "target",
+    "destinationpath",
+    "pspath",
+    "lp",
+];
+
+/// Parameters that take a value that is not a path written.
+const POWERSHELL_VALUE_PARAMETERS: &[&str] = &[
+    "value",
+    "encoding",
+    "itemtype",
+    "type",
+    "include",
+    "exclude",
+    "filter",
+    "credential",
+    "stream",
+    "width",
+    "inputobject",
+    "compressionlevel",
+    "delimiter",
+    "erroraction",
+    "warningaction",
+    "errorvariable",
+    "warningvariable",
+    "informationaction",
+    "informationvariable",
+    "outvariable",
+    "outbuffer",
+    "pipelinevariable",
+    "ea",
+    "wa",
+    "ev",
+    "wv",
+    "infa",
+    "iv",
+    "ov",
+    "ob",
+    "pv",
+];
+
+fn powershell_parameters<'a>(args: &[&'a str], paths: &[&str]) -> PowerShellParameters<'a> {
+    let mut out = PowerShellParameters {
+        values: Vec::new(),
+        positional: Vec::new(),
+        name: None,
+        missing: 0,
+    };
+    let mut at = 0;
+    let mut literal = false;
+    while at < args.len() {
+        let arg = args[at];
+        if arg == "--" && !literal {
+            // `--` ENDS THE PARAMETERS: what follows is positional (`Set-Content -- ../x y`)
+            literal = true;
+        } else if !literal
+            && arg.len() > 1
+            && arg.starts_with('-')
+            && arg.as_bytes()[1].is_ascii_alphabetic()
+        {
+            let (parameter, attached) = match arg[1..].split_once(':') {
+                Some((parameter, value)) => {
+                    (parameter.to_ascii_lowercase(), Some(value.to_owned()))
+                }
+                None => (arg[1..].to_ascii_lowercase(), None),
+            };
+            let named = parameter == "name";
+            let path = paths
+                .iter()
+                .any(|known| known.starts_with(parameter.as_str()));
+            let value = POWERSHELL_VALUE_PARAMETERS
+                .iter()
+                .any(|known| known.starts_with(parameter.as_str()));
+            if named || path || value {
+                let given = match attached {
+                    Some(value) => Some(value),
+                    None => {
+                        at += 1;
+                        args.get(at).map(|value| (*value).to_owned())
+                    }
+                };
+                if named {
+                    out.name = given;
+                } else if path {
+                    match given {
+                        Some(value) => out.values.push(value),
+                        None => out.missing += 1,
+                    }
+                }
+            }
+        } else {
+            out.positional.push(arg);
+        }
+        at += 1;
+    }
+    out
+}
+
+/// A `host:path` operand of scp, sftp or rsync: on another machine, not a local write.
+fn remote_operand(arg: &str) -> bool {
+    arg.split_once(':').is_some_and(|(head, _)| {
+        !(head.len() == 1 && head.as_bytes()[0].is_ascii_alphabetic())
+            && !head.contains(['/', '\\'])
+    })
+}
+
+/// What a recognised program itself writes, beyond its redirects: resolved paths, and how many
+/// targets cannot be resolved. Readers that can write (`sort -o`, `uniq in out`, `tree -o`,
+/// `sed -i`, `yq -i`) and network programs' own output files count here as well.
+fn program_writes(
+    program: &str,
+    args: &[&str],
+    cwd: Option<&str>,
+    powershell: bool,
+) -> (Vec<String>, usize) {
+    let mut targets: Vec<String> = Vec::new();
+    let mut unknown = 0usize;
+    let positional = || {
+        args.iter()
+            .copied()
+            .filter(|arg| !arg.starts_with('-'))
+            .collect::<Vec<_>>()
+    };
+    let mut writes_here = false;
+    match program {
+        "mkdir" | "touch" | "cp" | "mv" | "rm" | "rmdir" | "ln" | "chmod" | "unlink"
+        | "truncate" | "patch" => {
+            let mut literal = false;
+            for arg in args {
+                if literal || !arg.starts_with('-') || *arg == "-" {
+                    targets.push((*arg).to_owned());
+                } else if *arg == "--" {
+                    literal = true;
+                } else if let Some((_, value)) = arg.split_once('=') {
+                    targets.push(value.to_owned());
+                } else if matches!(program, "cp" | "mv" | "ln")
+                    && !arg.starts_with("--")
+                    && arg.find('t').is_some_and(|at| at + 1 < arg.len())
+                {
+                    let at = arg.find('t').expect("found above");
+                    targets.push(arg[at + 1..].to_owned());
+                } else if arg.contains(['/', '\\']) {
+                    unknown += 1;
+                }
+            }
+            if targets.is_empty() && unknown == 0 || program == "patch" {
+                // patch writes the files its diff names
+                unknown += 1;
+            }
+        }
+        "md" | "copy" | "move" | "del" | "erase" | "rd" | "set-content" | "sc" | "add-content"
+        | "ac" | "out-file" | "new-item" | "ni" | "remove-item" | "ri" | "copy-item" | "cpi"
+        | "move-item" | "mi" | "rename-item" | "rni" | "clear-content" | "clc"
+        | "expand-archive" | "compress-archive" => {
+            let named = powershell_parameters(args, POWERSHELL_PATH_PARAMETERS);
+            unknown += named.missing;
+            targets.extend(named.values);
+            if matches!(
+                program,
+                "set-content" | "sc" | "add-content" | "ac" | "out-file"
+            ) {
+                // the second positional is the value or the encoding
+                if targets.is_empty() {
+                    targets.extend(named.positional.first().map(|path| (*path).to_owned()));
+                }
+            } else {
+                targets.extend(named.positional.iter().map(|path| (*path).to_owned()));
+            }
+            if matches!(program, "new-item" | "ni")
+                && let Some(name) = named.name
+            {
+                targets = targets
+                    .iter()
+                    .map(|target| Path::new(target).join(&name).to_string_lossy().into_owned())
+                    .collect();
+            }
+            if matches!(program, "new-item" | "ni") {
+                // A LINK'S TARGET is where later writes through it land (`New-Item -ItemType
+                // HardLink -Path l -Value ../x`): unless the item is plainly a file or a
+                // directory, its value is a path written.
+                let mut kind: Option<String> = None;
+                let mut link = Vec::new();
+                let mut at = 0;
+                while at < args.len() {
+                    let (name, attached) = match args[at].split_once(':') {
+                        Some((name, value)) => (name.to_ascii_lowercase(), Some(value.to_owned())),
+                        None => (args[at].to_ascii_lowercase(), None),
+                    };
+                    let given = |at: &mut usize| match &attached {
+                        Some(value) => Some(value.clone()),
+                        None => {
+                            *at += 1;
+                            args.get(*at).map(|value| (*value).to_owned())
+                        }
+                    };
+                    if name.len() > 2
+                        && ("-itemtype".starts_with(name.as_str())
+                            || "-type".starts_with(name.as_str()))
+                    {
+                        kind = Some(given(&mut at).unwrap_or_default());
+                    } else if name.len() > 2 && "-value".starts_with(name.as_str()) {
+                        match given(&mut at) {
+                            Some(value) => link.push(value),
+                            None => unknown += 1,
+                        }
+                    }
+                    at += 1;
+                }
+                let plain = kind.as_deref().is_none_or(|kind| {
+                    matches!(
+                        kind.to_ascii_lowercase().as_str(),
+                        "file" | "directory" | "dir"
+                    )
+                });
+                if !plain {
+                    targets.extend(link);
+                }
+            }
+            if targets.is_empty() {
+                unknown += 1;
+            }
+        }
+        "tee" => targets.extend(positional().into_iter().map(str::to_owned)),
+        "sed" => {
+            if let Some(sed) = sed_reading(args).filter(|sed| sed.in_place) {
+                if sed.files.is_empty() {
+                    unknown += 1;
+                }
+                targets.extend(sed.files.into_iter().map(str::to_owned));
+            }
+        }
+        "yq" => {
+            if long_given(args, &["inplace"])
+                || args
+                    .iter()
+                    .any(|arg| *arg == "-i" || short_flag(arg, &['i']))
+            {
+                let files = positional();
+                if files.len() < 2 {
+                    unknown += 1;
+                }
+                targets.extend(files.into_iter().skip(1).map(str::to_owned));
+            }
+        }
+        "sort" => {
+            let (values, missing) = option_values(args, &['o'], &["output"]);
+            targets.extend(values);
+            unknown += missing;
+        }
+        "python" | "python3" | "py" => {
+            let module = match python_invocation(args) {
+                PythonRun::Module(module, after) => Some((module.to_ascii_lowercase(), after)),
+                _ => None,
+            };
+            let top = module
+                .as_ref()
+                .and_then(|(module, _)| module.split('.').next())
+                .unwrap_or_default();
+            // IT WRITES THE COMPILED FILES beside what it is given (`compileall ../x` writes
+            // ../x/__pycache__), and with nothing given compiles every directory on the module
+            // path (rev2 H4)
+            if let Some((_, after)) = &module
+                && matches!(top, "compileall" | "py_compile")
+            {
+                let (places, missing) = python_compile_operands(top, after);
+                targets.extend(places);
+                unknown += missing;
+            }
+            // `json.tool IN OUT` WRITES OUT (rev2 G4): every operand past the first
+            if let Some((_, after)) = &module
+                && top == "json"
+            {
+                let mut operands = Vec::new();
+                let mut literal = false;
+                let mut at = 0;
+                while at < after.len() {
+                    let arg = after[at];
+                    if literal || !arg.starts_with('-') || arg == "-" {
+                        operands.push(arg);
+                    } else if arg == "--" {
+                        literal = true;
+                    } else if let Some(name) = arg.strip_prefix("--")
+                        && !name.contains('=')
+                        && long_matches(name, &["indent"])
+                    {
+                        at += 1;
+                    }
+                    at += 1;
+                }
+                targets.extend(operands.into_iter().skip(1).map(str::to_owned));
+            }
+        }
+        "tree" => {
+            let (values, missing) = option_values(args, &['o'], &["output"]);
+            targets.extend(values);
+            unknown += missing;
+        }
+        "uniq" | "xxd" => {
+            // `uniq in out`, `xxd in out`: the second operand is written
+            let valued: &[&str] = if program == "uniq" {
+                &["-f", "-s", "-w"]
+            } else {
+                &[
+                    "-c",
+                    "-g",
+                    "-l",
+                    "-o",
+                    "-s",
+                    "-n",
+                    "-cols",
+                    "-groupsize",
+                    "-len",
+                    "-seek",
+                    "-name",
+                ]
+            };
+            let mut operands = Vec::new();
+            let mut at = 0;
+            while at < args.len() {
+                if valued.contains(&args[at]) {
+                    at += 2;
+                    continue;
+                }
+                if !args[at].starts_with('-') {
+                    operands.push(args[at]);
+                }
+                at += 1;
+            }
+            targets.extend(operands.into_iter().skip(1).map(str::to_owned));
+        }
+        "curl" => {
+            let (values, missing) = option_values(
+                args,
+                &['o', 'D', 'c'],
+                &[
+                    "output",
+                    "output-dir",
+                    "dump-header",
+                    "cookie-jar",
+                    "trace",
+                    "trace-ascii",
+                    "stderr",
+                    "etag-save",
+                    "hsts",
+                    "alt-svc",
+                    "libcurl",
+                ],
+            );
+            targets.extend(values);
+            unknown += missing;
+            writes_here = long_given(
+                args,
+                &["remote-name", "remote-name-all", "remote-header-name"],
+            ) || args.iter().any(|arg| short_flag(arg, &['O', 'J']));
+        }
+        "wget" => {
+            let (values, missing) = option_values(
+                args,
+                &['O', 'P', 'o', 'a'],
+                &[
+                    "output-document",
+                    "directory-prefix",
+                    "output-file",
+                    "append-output",
+                ],
+            );
+            targets.extend(values);
+            unknown += missing;
+            let named = args.iter().any(|arg| short_flag(arg, &['O']))
+                || long_given(args, &["output-document"]);
+            writes_here = !named && !args.contains(&"--spider");
+        }
+        "invoke-webrequest" | "iwr" | "invoke-restmethod" | "irm" => {
+            let named = powershell_parameters(args, &["outfile"]);
+            targets.extend(named.values);
+            unknown += named.missing;
+        }
+        "start-bitstransfer" => {
+            let named = powershell_parameters(args, &["destination"]);
+            targets.extend(named.values);
+            targets.extend(
+                named
+                    .positional
+                    .iter()
+                    .skip(1)
+                    .map(|path| (*path).to_owned()),
+            );
+            unknown += named.missing;
+        }
+        "scp" | "sftp" | "rsync" => targets.extend(
+            positional()
+                .into_iter()
+                .filter(|arg| !remote_operand(arg))
+                .map(str::to_owned),
+        ),
+        "gh" => {
+            for arg in args {
+                let value = if arg.starts_with('-') {
+                    arg.split_once('=').map(|(_, value)| value)
+                } else {
+                    Some(*arg)
+                };
+                if let Some(value) = value.filter(|value| looks_like_path(value)) {
+                    targets.push(value.to_owned());
+                }
+            }
+            let (values, missing) = option_values(args, &['D'], &["dir"]);
+            targets.extend(values);
+            unknown += missing;
+        }
+        _ => {}
+    }
+    let mut writes = Vec::new();
+    if writes_here {
+        match cwd {
+            Some(cwd) => writes.push(cwd.to_owned()),
+            None => unknown += 1,
         }
     }
-    targets
+    for target in targets {
+        if neutral_target(&target) {
+            continue;
+        }
+        match resolve_command_path(&target, cwd, powershell) {
+            Some(path) => push_unique(&mut writes, path),
+            None => unknown += 1,
+        }
+    }
+    (writes, unknown)
 }
 
-fn command_directory_change(command: &str, cwd: Option<&str>) -> Option<PathBuf> {
-    let words = simple_command_words(command)?;
-    let program = words
-        .first()?
-        .trim_matches(['\'', '"'])
-        .to_ascii_lowercase();
-    if !matches!(
-        program.as_str(),
-        "cd" | "pushd" | "set-location" | "sl" | "push-location" | "chdir"
-    ) {
+/// Where a git command works (`-C <dir>`) and what it writes beyond its repository
+/// (`--work-tree`, `--git-dir`, `--output`, `worktree add|move`, `clone` and `init` targets).
+/// `None` when it runs what it is given (`--exec-path`, `--config-env`, `clone -c`,
+/// `--template`, `--upload-pack`).
+struct GitReading {
+    place: Option<String>,
+    writes: Vec<String>,
+    unknown: usize,
+}
+
+fn git_reading(args: &[&str], cwd: Option<&str>, powershell: bool) -> Option<GitReading> {
+    let mut place = cwd.map(str::to_owned);
+    let mut targets: Vec<String> = Vec::new();
+    let mut unknown = 0;
+    let mut at = 0;
+    while at < args.len() && args[at].starts_with('-') {
+        let arg = args[at];
+        if arg.starts_with("-C") && arg != "-C" {
+            // `-C` with its directory attached is not git's spelling: not read
+            return None;
+        }
+        if arg == "-C" {
+            place = args.get(at + 1).and_then(|dir| {
+                resolve_command_path(dir, place.as_deref(), powershell)
+                    .map(|path| path.to_string_lossy().into_owned())
+            });
+            at += 2;
+            continue;
+        }
+        if arg == "-c" {
+            at += 2;
+            continue;
+        }
+        let lower = arg.to_ascii_lowercase();
+        if lower.starts_with("--exec-path") || lower.starts_with("--config-env") {
+            return None;
+        }
+        for name in ["--work-tree", "--git-dir"] {
+            if let Some(value) = arg.strip_prefix(name) {
+                if let Some(value) = value.strip_prefix('=') {
+                    targets.push(value.to_owned());
+                } else if value.is_empty() {
+                    at += 1;
+                    match args.get(at) {
+                        Some(value) => targets.push((*value).to_owned()),
+                        None => unknown += 1,
+                    }
+                }
+            }
+        }
+        at += 1;
+    }
+    let sub = args
+        .get(at)
+        .map(|sub| sub.to_ascii_lowercase())
+        .unwrap_or_default();
+    let rest = args.get(at + 1..).unwrap_or_default();
+    let short: &[char] = if matches!(sub.as_str(), "format-patch" | "archive") {
+        &['o']
+    } else {
+        &[]
+    };
+    // `apply --build-fake-ancestor=<index file>` writes that file (rev2 H5)
+    let names: &[&str] = if sub == "apply" {
+        &["output", "output-directory", "build-fake-ancestor"]
+    } else {
+        &["output", "output-directory"]
+    };
+    let (outputs, missing) = option_values(rest, short, names);
+    targets.extend(outputs);
+    unknown += missing;
+    let positional = rest
+        .iter()
+        .copied()
+        .filter(|arg| !arg.starts_with('-'))
+        .collect::<Vec<_>>();
+    match sub.as_str() {
+        // THE FILES IT MOVES OR REMOVES are written where they are, which a workspace inside a
+        // larger repository may not hold (`git mv README.md ../x`)
+        "mv" | "rm" => {
+            if positional.is_empty() {
+                unknown += 1;
+            }
+            if long_given(rest, &["pathspec-from-file"]) {
+                unknown += 1;
+            }
+            targets.extend(positional.iter().map(|path| (*path).to_owned()));
+        }
+        "worktree" if matches!(positional.first().copied(), Some("add" | "move")) => {
+            if positional.len() < 2 {
+                unknown += 1;
+            }
+            targets.extend(positional.iter().skip(1).map(|path| (*path).to_owned()));
+        }
+        "clone" | "init" => {
+            if rest.iter().any(|arg| matches!(*arg, "-c" | "-u"))
+                || long_given(rest, &["config", "template", "upload-pack"])
+            {
+                return None;
+            }
+            let (separate, missing) = option_values(rest, &[], &["separate-git-dir"]);
+            targets.extend(separate);
+            unknown += missing;
+            let valued = [
+                "-b",
+                "-o",
+                "-j",
+                "--branch",
+                "--origin",
+                "--depth",
+                "--reference",
+                "--reference-if-able",
+                "--jobs",
+                "--filter",
+                "--shallow-since",
+                "--shallow-exclude",
+                "--separate-git-dir",
+                "--server-option",
+                "--bundle-uri",
+                "--object-format",
+                "--initial-branch",
+                "--shared",
+            ];
+            let mut operands = Vec::new();
+            let mut index = 0;
+            while index < rest.len() {
+                if valued.contains(&rest[index]) {
+                    index += 2;
+                    continue;
+                }
+                if !rest[index].starts_with('-') {
+                    operands.push(rest[index]);
+                }
+                index += 1;
+            }
+            // every operand past the repository: an abbreviated valued option (`--br main`) is
+            // not skipped here, so its value is read as a place written too, never instead of one
+            let operands = if sub == "clone" {
+                operands.get(1..).unwrap_or_default()
+            } else {
+                &operands[..]
+            };
+            match (operands.is_empty(), &place) {
+                (false, _) => targets.extend(operands.iter().map(|target| (*target).to_owned())),
+                (true, Some(place)) => targets.push(place.clone()),
+                (true, None) => unknown += 1,
+            }
+        }
+        _ => {}
+    }
+    let mut writes = Vec::new();
+    for target in targets {
+        match resolve_command_path(&target, place.as_deref(), powershell) {
+            Some(path) => push_unique(&mut writes, path),
+            None => unknown += 1,
+        }
+    }
+    Some(GitReading {
+        place,
+        writes,
+        unknown,
+    })
+}
+
+/// Programs read as readers whose own arguments can make them run code or write files: an awk
+/// program that runs, pipes or redirects; a sed program beyond print, delete and substitute;
+/// curl's config file; wget's `-e` commands.
+fn program_reading_is_safe(program: &str, args: &[&str]) -> bool {
+    if reader_runs(program, args)
+        || network_runs(program, args)
+        || program == "git" && git_runs(args)
+    {
+        return false;
+    }
+    match program {
+        "awk" => awk_program_safe(args),
+        "sed" => sed_reading(args)
+            .is_some_and(|sed| sed.scripts.iter().all(|script| sed_script_safe(script))),
+        "curl" => !long_given(args, &["config"]) && !args.iter().any(|arg| short_flag(arg, &['K'])),
+        "wget" => {
+            !long_given(args, &["execute"]) && !args.iter().any(|arg| short_flag(arg, &['e']))
+        }
+        _ => true,
+    }
+}
+
+fn awk_program_safe(args: &[&str]) -> bool {
+    let mut programs: Vec<&str> = Vec::new();
+    let mut explicit = false;
+    let mut at = 0;
+    while at < args.len() {
+        let arg = args[at];
+        if arg == "--" {
+            if !explicit && programs.is_empty() {
+                programs.extend(args.get(at + 1).copied());
+            }
+            break;
+        }
+        if let Some(long) = arg.strip_prefix("--") {
+            let (name, value) = match long.split_once('=') {
+                Some((name, value)) => (name, Some(value)),
+                None => (long, None),
+            };
+            match name {
+                "source" => {
+                    explicit = true;
+                    match value {
+                        Some(value) => programs.push(value),
+                        None => {
+                            at += 1;
+                            match args.get(at) {
+                                Some(value) => programs.push(value),
+                                None => return false,
+                            }
+                        }
+                    }
+                }
+                "assign" | "field-separator" => {
+                    if value.is_none() {
+                        at += 1;
+                    }
+                }
+                _ => return false,
+            }
+        } else if arg.len() > 1 && arg.starts_with('-') {
+            match arg.as_bytes()[1] {
+                b'F' | b'v' => {
+                    if arg.len() == 2 {
+                        at += 1;
+                    }
+                }
+                b'e' => {
+                    explicit = true;
+                    if arg.len() == 2 {
+                        at += 1;
+                        match args.get(at) {
+                            Some(value) => programs.push(value),
+                            None => return false,
+                        }
+                    } else {
+                        programs.push(&arg[2..]);
+                    }
+                }
+                // -f program file, -i include, -l load, -E and the rest: not read
+                _ => return false,
+            }
+        } else if !explicit && programs.is_empty() {
+            programs.push(arg);
+        }
+        at += 1;
+    }
+    // each piece, and the pieces read as ONE program: an awk that joins `-e 'BEGIN {' -e 'print
+    // 1 > "../y" }'` puts that `>` in an action (rev2 run 15; Python's `_awk_program_safe`)
+    programs.iter().all(|program| awk_text_safe(program)) && awk_text_safe(&programs.join("\n"))
+}
+
+/// An awk program that neither runs a command (`system`, `|`), reads one (`getline`) nor
+/// redirects output (`>`, `>>`): a `>` is accepted only as a comparison with a number or `>=`.
+fn awk_text_safe(program: &str) -> bool {
+    let text = program.replace("||", "");
+    // `@include`/`@load` bring in code not read here; `@f(...)` calls a function by name
+    if text.contains("system")
+        || text.contains("getline")
+        || text.contains('|')
+        || text.contains('@')
+    {
+        return false;
+    }
+    // A `>` is a comparison only where awk cannot read it as a redirect: `>=`, in a pattern
+    // (before any `{`), or inside parentheses that hold a plain expression. In an action
+    // `print 1 > 0 "/../x"` WRITES the file `0/../x` (rev2 G5): what follows a `>` there is a
+    // concatenation, never proved a number (Python's `_awk_text_safe`).
+    let bytes = text.as_bytes();
+    let first = text.find('{');
+    bytes.iter().enumerate().all(|(at, byte)| {
+        if *byte != b'>' {
+            return true;
+        }
+        match bytes.get(at + 1) {
+            Some(b'=') => return true,
+            Some(b'>') => return false,
+            _ => {}
+        }
+        first.is_none_or(|first| at < first) || awk_parenthesised(bytes, at)
+    })
+}
+
+/// Whether the byte at `at` lies in parentheses whose text is a plain expression: no string,
+/// regex, block, statement end, comment or escape in it, so neither parenthesis can be text
+/// inside a string or a regex (`/[(]/ ... /[)]/` puts a `/` in between). Python's
+/// `_awk_parenthesised`.
+fn awk_parenthesised(bytes: &[u8], at: usize) -> bool {
+    let mut depth = 0usize;
+    let mut opened = None;
+    for index in (0..at).rev() {
+        match bytes[index] {
+            b')' => depth += 1,
+            b'(' if depth == 0 => {
+                opened = Some(index);
+                break;
+            }
+            b'(' => depth -= 1,
+            _ => {}
+        }
+    }
+    let Some(opened) = opened else {
+        return false;
+    };
+    let mut depth = 0usize;
+    let mut closed = None;
+    for (index, byte) in bytes.iter().enumerate().skip(at + 1) {
+        match byte {
+            b'(' => depth += 1,
+            b')' if depth == 0 => {
+                closed = Some(index);
+                break;
+            }
+            b')' => depth -= 1,
+            _ => {}
+        }
+    }
+    let Some(closed) = closed else {
+        return false;
+    };
+    !bytes[opened + 1..closed]
+        .iter()
+        .any(|byte| b"/{};\n\"'#\\".contains(byte))
+}
+
+/// A sed command line: its scripts, the files it reads (or edits in place), and whether `-i`
+/// edits them. `None` for a script read from a file (`-f`).
+struct SedReading<'a> {
+    scripts: Vec<&'a str>,
+    files: Vec<&'a str>,
+    in_place: bool,
+}
+
+fn sed_reading<'a>(args: &[&'a str]) -> Option<SedReading<'a>> {
+    let mut scripts = Vec::new();
+    let mut positional = Vec::new();
+    let mut explicit = false;
+    let mut in_place = false;
+    let mut suffix = "";
+    let mut at = 0;
+    while at < args.len() {
+        let arg = args[at];
+        if arg == "--" {
+            positional.extend(args[at + 1..].iter().copied());
+            break;
+        }
+        if let Some(long) = arg.strip_prefix("--") {
+            let (name, value) = match long.split_once('=') {
+                Some((name, value)) => (name, Some(value)),
+                None => (long, None),
+            };
+            if long_matches(name, &["file"]) {
+                return None;
+            }
+            if long_matches(name, &["expression"]) {
+                explicit = true;
+                match value {
+                    Some(value) => scripts.push(value),
+                    None => {
+                        at += 1;
+                        scripts.push(*args.get(at)?);
+                    }
+                }
+            } else if long_matches(name, &["in-place"]) {
+                in_place = true;
+                suffix = value.unwrap_or_default();
+            } else if long_matches(name, &["line-length"]) && value.is_none() {
+                at += 1;
+            }
+        } else if arg.len() > 1 && arg.starts_with('-') {
+            let cluster = &arg[1..];
+            for (index, flag) in cluster.char_indices() {
+                let rest = &cluster[index + flag.len_utf8()..];
+                match flag {
+                    'e' => {
+                        explicit = true;
+                        if rest.is_empty() {
+                            at += 1;
+                            scripts.push(*args.get(at)?);
+                        } else {
+                            scripts.push(rest);
+                        }
+                        break;
+                    }
+                    'f' => return None,
+                    'i' => {
+                        in_place = true;
+                        suffix = rest;
+                        break;
+                    }
+                    'l' => {
+                        if rest.is_empty() {
+                            at += 1;
+                        }
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        } else {
+            positional.push(arg);
+        }
+        at += 1;
+    }
+    if !explicit && !positional.is_empty() {
+        scripts.push(positional.remove(0));
+    }
+    // A BACKUP SUFFIX WITH A `/` names the backup's directory too (`-i'../*'` writes
+    // `../README.md`): where it lands is not read here (rev2 G2)
+    if in_place && suffix.contains(['/', '\\']) {
         return None;
     }
-    words
-        .iter()
-        .skip(1)
-        .find(|word| !word.starts_with('-'))
-        .and_then(|word| resolve_command_path(word, cwd))
+    Some(SedReading {
+        scripts,
+        files: positional,
+        in_place,
+    })
 }
 
-fn recursive_search_secret(program: &str, args: &[&str], cwd: Option<&str>) -> Option<PathBuf> {
+/// A sed script of commands that only print, delete, substitute or transliterate, with plain
+/// addresses: no `w`/`W` (writes a file), `e` (runs a command), `r`/`R` (reads a file), `s`
+/// flags `w` or `e`, labels, blocks or text commands.
+fn sed_script_safe(script: &str) -> bool {
+    let chars = script.chars().collect::<Vec<_>>();
+    let mut at = 0;
+    let blank = |at: &mut usize| {
+        while *at < chars.len() && chars[*at].is_whitespace() && chars[*at] != '\n' {
+            *at += 1;
+        }
+    };
+    loop {
+        while at < chars.len() && (chars[at].is_whitespace() || chars[at] == ';') {
+            at += 1;
+        }
+        if at >= chars.len() {
+            return true;
+        }
+        if sed_address(&chars, &mut at) {
+            blank(&mut at);
+            if chars.get(at) == Some(&',') {
+                at += 1;
+                blank(&mut at);
+                if !sed_address(&chars, &mut at) {
+                    return false;
+                }
+            }
+        }
+        blank(&mut at);
+        if chars.get(at) == Some(&'!') {
+            at += 1;
+            blank(&mut at);
+        }
+        let Some(&command) = chars.get(at) else {
+            return false;
+        };
+        at += 1;
+        match command {
+            'p' | 'd' | 'D' | 'n' | 'N' | 'P' | 'g' | 'G' | 'h' | 'H' | 'x' | '=' | 'z' => {}
+            'q' | 'Q' | 'l' => {
+                blank(&mut at);
+                while chars.get(at).is_some_and(char::is_ascii_digit) {
+                    at += 1;
+                }
+            }
+            's' => {
+                if !sed_delimited(&chars, &mut at, 2) {
+                    return false;
+                }
+                while chars.get(at).is_some_and(|flag| {
+                    matches!(flag, 'g' | 'p' | 'i' | 'I' | 'm' | 'M' | '0'..='9')
+                }) {
+                    at += 1;
+                }
+            }
+            'y' => {
+                if !sed_delimited(&chars, &mut at, 2) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        blank(&mut at);
+        if at < chars.len() && !matches!(chars[at], ';' | '\n') {
+            return false;
+        }
+    }
+}
+
+fn sed_address(chars: &[char], at: &mut usize) -> bool {
+    match chars.get(*at) {
+        Some(digit) if digit.is_ascii_digit() => {
+            while chars.get(*at).is_some_and(char::is_ascii_digit) {
+                *at += 1;
+            }
+            if chars.get(*at) == Some(&'~') {
+                *at += 1;
+                while chars.get(*at).is_some_and(char::is_ascii_digit) {
+                    *at += 1;
+                }
+            }
+            true
+        }
+        Some('$') => {
+            *at += 1;
+            true
+        }
+        Some('/') => {
+            if !sed_delimited(chars, at, 1) {
+                return false;
+            }
+            while chars.get(*at).is_some_and(|flag| matches!(flag, 'I' | 'M')) {
+                *at += 1;
+            }
+            true
+        }
+        Some('\\') => {
+            *at += 1;
+            sed_delimited(chars, at, 1)
+        }
+        _ => false,
+    }
+}
+
+/// `parts` fields after the delimiter at `at`, each ended by an unescaped delimiter.
+fn sed_delimited(chars: &[char], at: &mut usize, parts: usize) -> bool {
+    let Some(&delimiter) = chars.get(*at) else {
+        return false;
+    };
+    if delimiter == '\\' || delimiter.is_whitespace() {
+        return false;
+    }
+    *at += 1;
+    for _ in 0..parts {
+        loop {
+            let Some(&character) = chars.get(*at) else {
+                return false;
+            };
+            *at += 1;
+            if character == '\\' {
+                *at += 1;
+            } else if character == delimiter {
+                break;
+            }
+        }
+    }
+    true
+}
+
+fn recursive_search_secret(
+    program: &str,
+    args: &[&str],
+    cwd: Option<&str>,
+    powershell: bool,
+) -> Option<PathBuf> {
     let recursive = program == "rg"
         || matches!(program, "grep" | "egrep" | "fgrep")
             && args.iter().any(|arg| {
@@ -2866,7 +6312,7 @@ fn recursive_search_secret(program: &str, args: &[&str], cwd: Option<&str>) -> O
         .copied()
         .filter(|arg| !arg.starts_with('-'))
         .skip(1)
-        .filter_map(|arg| resolve_command_path(arg, cwd))
+        .filter_map(|arg| resolve_command_path(arg, cwd, powershell))
         .filter(|path| path.is_dir())
         .collect::<Vec<_>>();
     if targets.is_empty() {
@@ -3049,8 +6495,8 @@ fn unreadable_command(command: String, cwd: Option<String>, shell: &str) -> Oper
     operation
 }
 
-fn unwrap_shell_wrapper(command: &str) -> Option<(String, &'static str)> {
-    let words = simple_command_words(command)?;
+fn unwrap_shell_wrapper(command: &str, powershell: bool) -> Option<(String, &'static str)> {
+    let words = simple_command_words(command, powershell)?;
     let raw_program = words.first()?.trim_matches(['\'', '"']);
     if !wrapper_program_allowed(raw_program) {
         return None;
@@ -3098,8 +6544,8 @@ fn unwrap_shell_wrapper(command: &str) -> Option<(String, &'static str)> {
     (rest.len() == 1 && !rest[0].trim().is_empty()).then(|| (rest[0].clone(), shell))
 }
 
-fn looks_like_shell_wrapper(command: &str) -> bool {
-    let words = simple_command_words(command).unwrap_or_else(|| {
+fn looks_like_shell_wrapper(command: &str, powershell: bool) -> bool {
+    let words = simple_command_words(command, powershell).unwrap_or_else(|| {
         command
             .split_whitespace()
             .map(str::to_owned)
@@ -3134,14 +6580,17 @@ fn wrapper_program_allowed(program: &str) -> bool {
 }
 
 /// Python's bounded shell token boundary, reduced to the raw simple statements needed by the
-/// native operation classifier. Quotes are retained in their statement; substitutions and
-/// here/process documents are unreadable, exactly as the oracle treats them.
-fn shell_statements(command: &str, powershell: bool) -> Option<Vec<String>> {
+/// native operation classifier, each with what joins it to its neighbours. Quotes are retained in
+/// their statement; substitutions and here/process documents are unreadable, exactly as the
+/// oracle treats them. A redirect's `&` (`2>&1`, `>&2`, `&>file`) and `>|` do not separate.
+fn shell_statements(command: &str, powershell: bool) -> Option<Vec<Statement>> {
     let bytes = command.as_bytes();
     let mut statements = Vec::new();
     let mut start = 0usize;
     let mut at = 0usize;
     let mut quote = None;
+    let mut before = Link::Start;
+    let mut groups = 0usize;
     while at < bytes.len() {
         let byte = bytes[at];
         if let Some(held) = quote {
@@ -3174,15 +6623,41 @@ fn shell_statements(command: &str, powershell: bool) -> Option<Vec<String>> {
             at += 2;
             continue;
         }
+        let redirect_amp = byte == b'&'
+            && (at > 0 && matches!(bytes[at - 1], b'>' | b'<') || bytes.get(at + 1) == Some(&b'>'));
+        let clobber = byte == b'|' && at > 0 && bytes[at - 1] == b'>';
+        if redirect_amp || clobber {
+            at += 1;
+            continue;
+        }
         let two = bytes.get(at..at + 2);
-        let separator = matches!(two, Some(b"&&" | b"||"))
-            || matches!(byte, b';' | b'|' | b'&' | b'\n' | b'{' | b'}' | b'(' | b')');
-        if separator {
-            let statement = command[start..at].trim();
-            if !statement.is_empty() {
-                statements.push(statement.to_owned());
+        let link = match (two, byte) {
+            (Some(b"&&"), _) => Some(Link::And),
+            (Some(b"||"), _) => Some(Link::Or),
+            (_, b';' | b'\n') => Some(Link::Sequence),
+            (_, b'|') => Some(Link::Pipe),
+            (_, b'&') => Some(Link::Background),
+            (_, b'{' | b'(') => Some(Link::Open),
+            (_, b'}' | b')') => Some(Link::Close),
+            _ => None,
+        };
+        if let Some(link) = link {
+            let text = command[start..at].trim();
+            if !text.is_empty() {
+                statements.push(Statement {
+                    text: text.to_owned(),
+                    before,
+                    after: link,
+                    depth: groups,
+                });
             }
-            at += if matches!(two, Some(b"&&" | b"||")) {
+            match link {
+                Link::Open => groups += 1,
+                Link::Close => groups = groups.saturating_sub(1),
+                _ => {}
+            }
+            before = link;
+            at += if matches!(link, Link::And | Link::Or) {
                 2
             } else {
                 1
@@ -3195,14 +6670,24 @@ fn shell_statements(command: &str, powershell: bool) -> Option<Vec<String>> {
     if quote.is_some() {
         return None;
     }
-    let statement = command[start..].trim();
-    if !statement.is_empty() {
-        statements.push(statement.to_owned());
+    let text = command[start..].trim();
+    if !text.is_empty() {
+        statements.push(Statement {
+            text: text.to_owned(),
+            before,
+            after: Link::End,
+            depth: groups,
+        });
     }
     Some(statements)
 }
 
-fn simple_command_words(command: &str) -> Option<Vec<String>> {
+/// One simple statement as the words its shell passes: quotes removed, Bash's backslash escapes
+/// applied (outside quotes `\x` is `x`; inside double quotes only before `$`, `` ` ``, `"`, `\`
+/// and a newline), PowerShell's doubled quotes applied, and redirect operators as their own
+/// words (`>`, `>>`, `2>`, `&>`, `*>`, `<>`, `<`, and `2>&1`-style duplicates). A backtick is
+/// not read in either shell.
+fn simple_command_words(command: &str, powershell: bool) -> Option<Vec<String>> {
     if command.is_empty()
         || ["$(", "`", "<<", "<(", ">("]
             .iter()
@@ -3212,42 +6697,161 @@ fn simple_command_words(command: &str) -> Option<Vec<String>> {
     }
     let mut words = Vec::new();
     let mut word = String::new();
+    let mut quoted = false;
     let mut quote = None;
     let characters = command.chars().collect::<Vec<_>>();
+    // AN UNQUOTED WINDOWS PATH (`C:\Work\x`, no `/`) is read in Bash too as the path its author
+    // means. Real Bash drops the backslashes and writes one file of the joined name in its own
+    // directory (Git Bash, verified 12-03); that directory is checked for every command that
+    // writes, so the path read here is the only further place the write can reach.
+    let mut windows_word = false;
+    let flush = |words: &mut Vec<String>, word: &mut String, quoted: &mut bool| {
+        if !word.is_empty() || *quoted {
+            words.push(std::mem::take(word));
+        }
+        *quoted = false;
+    };
     let mut at = 0;
     while at < characters.len() {
         let character = characters[at];
-        match (quote, character) {
-            (Some(held), current) if current == held => quote = None,
-            (Some(_), current) => word.push(current),
-            (None, '\'' | '"') => quote = Some(character),
-            (None, '>' | '<') => {
-                if !word.is_empty() {
-                    words.push(std::mem::take(&mut word));
+        let next = characters.get(at + 1).copied();
+        match quote {
+            Some('\'') => {
+                if character == '\'' {
+                    if powershell && next == Some('\'') {
+                        word.push('\'');
+                        at += 1;
+                    } else {
+                        quote = None;
+                    }
+                } else {
+                    word.push(character);
                 }
-                let mut operator = character.to_string();
-                if character == '>' && characters.get(at + 1) == Some(&'>') {
-                    operator.push('>');
+            }
+            Some(_) => {
+                if character == '"' {
+                    if powershell && next == Some('"') {
+                        word.push('"');
+                        at += 1;
+                    } else {
+                        quote = None;
+                    }
+                } else if character == '\\' && !powershell {
+                    match next {
+                        Some('\n') => at += 1,
+                        Some(escaped @ ('$' | '`' | '"' | '\\')) => {
+                            word.push(escaped);
+                            at += 1;
+                        }
+                        _ => word.push('\\'),
+                    }
+                } else {
+                    word.push(character);
+                }
+            }
+            None => match character {
+                '\'' | '"' => {
+                    quote = Some(character);
+                    quoted = true;
+                }
+                '\\' if !powershell && windows_word => word.push('\\'),
+                '\\' if !powershell => match next {
+                    Some('\n') => at += 1,
+                    Some(escaped) => {
+                        word.push(escaped);
+                        at += 1;
+                    }
+                    None => word.push('\\'),
+                },
+                '>' | '<' => {
+                    let mut operator = if !quoted
+                        && !word.is_empty()
+                        && (word.chars().all(|c| c.is_ascii_digit()) || powershell && word == "*")
+                    {
+                        std::mem::take(&mut word)
+                    } else {
+                        flush(&mut words, &mut word, &mut quoted);
+                        String::new()
+                    };
+                    operator.push(character);
+                    if character == '>' && next == Some('>') {
+                        operator.push('>');
+                        at += 1;
+                    } else if character == '>' && next == Some('|') {
+                        at += 1;
+                    } else if character == '<' && next == Some('>') {
+                        operator.push('>');
+                        at += 1;
+                    }
+                    if characters.get(at + 1) == Some(&'&') {
+                        let mut end = at + 2;
+                        while characters
+                            .get(end)
+                            .is_some_and(|c| c.is_ascii_digit() || *c == '-')
+                        {
+                            end += 1;
+                        }
+                        // a duplicate ends where another redirect starts (`2>&1>..\x` is
+                        // `2>&1` then `>..\x`: rev2 G10)
+                        let ends = characters.get(end).is_none_or(|c| {
+                            c.is_whitespace() || matches!(c, ';' | '|' | '&' | ')' | '>' | '<')
+                        });
+                        if end > at + 2 && ends {
+                            operator.extend(&characters[at + 1..end]);
+                            at = end - 1;
+                        } else {
+                            // `>&file`: both streams to that file
+                            at += 1;
+                        }
+                    }
+                    words.push(operator);
+                }
+                '&' if next == Some('>') => {
+                    flush(&mut words, &mut word, &mut quoted);
+                    let mut operator = String::from("&>");
                     at += 1;
+                    if characters.get(at + 1) == Some(&'>') {
+                        operator.push('>');
+                        at += 1;
+                    }
+                    words.push(operator);
                 }
-                words.push(operator);
-            }
-            (None, current) if current.is_whitespace() => {
-                if !word.is_empty() {
-                    words.push(std::mem::take(&mut word));
+                current if current.is_whitespace() => {
+                    flush(&mut words, &mut word, &mut quoted);
+                    windows_word = false;
                 }
-            }
-            (None, current) => word.push(current),
+                current => {
+                    if word.is_empty() && !quoted {
+                        windows_word = !powershell
+                            && current.is_ascii_alphabetic()
+                            && next == Some(':')
+                            && characters.get(at + 2) == Some(&'\\')
+                            && !characters[at..]
+                                .iter()
+                                .take_while(|c| {
+                                    !c.is_whitespace() && !matches!(c, ';' | '|' | '&' | '>' | '<')
+                                })
+                                .any(|c| matches!(c, '/' | '\'' | '"' | '$'));
+                    }
+                    word.push(current)
+                }
+            },
         }
         at += 1;
     }
     if quote.is_some() {
         return None;
     }
-    if !word.is_empty() {
-        words.push(word);
-    }
+    flush(&mut words, &mut word, &mut quoted);
     Some(words)
+}
+
+/// A read the run's grant covers: nothing protected, and where it reads is known (Python's
+/// `read_only`).
+fn read_granted(operation: &OperationEvidence) -> bool {
+    !operation.outside.iter().any(|why| {
+        why.contains("protected location") || why.contains("where it runs is not reported")
+    })
 }
 
 fn live_verdict(
@@ -3258,11 +6862,7 @@ fn live_verdict(
 ) -> Verdict {
     if option(request, "allow_once").is_some()
         && (operation.category == "mentis"
-            || operation.category == "read"
-                && !operation
-                    .outside
-                    .iter()
-                    .any(|why| why.contains("protected location"))
+            || operation.category == "read" && read_granted(operation)
             || standing_edit && operation.kind == "edit" && operation.within)
     {
         return Verdict::Allow;
@@ -3300,11 +6900,7 @@ fn authority(
     standing_edit: bool,
 ) -> &'static str {
     if operation.category == "mentis"
-        || operation.category == "read"
-            && !operation
-                .outside
-                .iter()
-                .any(|why| why.contains("protected location"))
+        || operation.category == "read" && read_granted(operation)
         || standing_edit && operation.kind == "edit" && operation.within
     {
         "grant"
@@ -3386,15 +6982,81 @@ fn absolute(path: &str, cwd: Option<&str>) -> PathBuf {
     }
 }
 
+/// A path as the filesystem resolves it, as Python's `os.path.realpath` does: on Windows the
+/// Win32 full path (`..`, trailing dots and spaces) with the longest existing part's links and
+/// junctions followed; elsewhere each existing component followed in turn, so `link/..` is the
+/// link target's parent, as the kernel reads it. A relative path is only cleaned.
+fn physical(path: &Path) -> PathBuf {
+    if !path.is_absolute() {
+        return clean_components(path);
+    }
+    #[cfg(windows)]
+    {
+        let full = std::path::absolute(path).unwrap_or_else(|_| clean_components(path));
+        let mut existing = full.clone();
+        let mut rest = Vec::new();
+        loop {
+            if let Ok(real) = std::fs::canonicalize(&existing) {
+                let mut out = plain_windows_path(real);
+                for part in rest.iter().rev() {
+                    out.push(part);
+                }
+                return out;
+            }
+            match (existing.parent(), existing.file_name()) {
+                (Some(parent), Some(name)) => {
+                    rest.push(name.to_os_string());
+                    existing = parent.to_path_buf();
+                }
+                _ => return full,
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let mut out = PathBuf::new();
+        for component in path.components() {
+            match component {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    out.pop();
+                }
+                Component::Normal(part) => {
+                    out.push(part);
+                    if let Ok(real) = std::fs::canonicalize(&out) {
+                        out = real;
+                    }
+                }
+                other => out.push(other.as_os_str()),
+            }
+        }
+        out
+    }
+}
+
+#[cfg(windows)]
+fn plain_windows_path(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path
+    }
+}
+
 fn path_within(path: &Path, root: &Path) -> bool {
-    let path = clean_components(path);
-    let root = clean_components(root);
+    let path = physical(path);
+    let root = physical(root);
     if cfg!(windows) {
         path.to_string_lossy()
             .to_ascii_lowercase()
             .starts_with(&format!(
                 "{}{}",
-                root.to_string_lossy().to_ascii_lowercase(),
+                root.to_string_lossy()
+                    .to_ascii_lowercase()
+                    .trim_end_matches(std::path::MAIN_SEPARATOR),
                 std::path::MAIN_SEPARATOR
             ))
             || path
@@ -3468,6 +7130,11 @@ fn secret_path(path: &Path) -> bool {
 }
 
 fn protected_path(path: &Path, brain: &Path) -> bool {
+    let real = physical(path);
+    protected_spelling(path, brain) || real != path && protected_spelling(&real, brain)
+}
+
+fn protected_spelling(path: &Path, brain: &Path) -> bool {
     if secret_path(path) || path_within(path, brain) {
         return true;
     }
@@ -3876,6 +7543,72 @@ mod tests {
                 {"optionId": "no", "kind": "reject_once"}
             ]
         })
+    }
+
+    /// SECURITY (permsec): under `task` or `deny` with `edit` permitted, a shell write outside the
+    /// workspaces is never answered Allow, while the same write inside it still is.
+    #[test]
+    fn task_mode_never_allows_a_shell_write_outside_the_workspace() {
+        let base = std::env::temp_dir().join(format!("permsec-unit-{}", std::process::id()));
+        let workspace = base.join("ws");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let brain = base.join("brain");
+        let shell = |command: &str, shell: &str| {
+            json!({
+                "shell_cwd": workspace,
+                "tool_call": {
+                    "kind": "execute",
+                    "title": command,
+                    "raw_input": {"command": command},
+                    "_meta": {"mars/tool": {"name": "Bash", "shell": shell}}
+                },
+                "options": [
+                    {"optionId": "yes", "kind": "allow_once"},
+                    {"optionId": "no", "kind": "reject_once"}
+                ]
+            })
+        };
+        for mode in [TASK, DENY] {
+            let mut consent = Consent::ask();
+            consent.mode = mode.into();
+            for (command, kind) in [
+                ("echo x > ../plain.txt", "bash"),
+                ("touch /etc/permsec-probe", "bash"),
+                ("cd .. && mkdir m", "bash"),
+                ("echo x > .\\./notes.txt", "bash"),
+                ("env touch ../t", "bash"),
+                ("cd $HOME; touch x", "bash"),
+                ("Set-Content -Path ../x.txt -Value y", "powershell"),
+                ("echo x > .\\./notes.txt", "shell"),
+            ] {
+                let request = shell(command, kind);
+                let operation = classify(&request, Some(&workspace), &brain, &consent);
+                assert!(!operation.within, "{command}: {operation:?}");
+                assert_ne!(
+                    live_verdict(&request, &operation, &consent, true),
+                    Verdict::Allow,
+                    "{mode}: {command}"
+                );
+            }
+            let request = shell("echo x > notes.txt", "bash");
+            let operation = classify(&request, Some(&workspace), &brain, &consent);
+            assert!(operation.within, "{operation:?}");
+            assert_eq!(
+                live_verdict(&request, &operation, &consent, true),
+                Verdict::Allow
+            );
+        }
+        // a read whose directory is not known is not granted
+        let consent = Consent::ask();
+        let request = shell("cd $X; cat notes.txt", "bash");
+        let operation = classify(&request, Some(&workspace), &brain, &consent);
+        assert_eq!(operation.category, "read");
+        assert_ne!(
+            live_verdict(&request, &operation, &consent, true),
+            Verdict::Allow,
+            "{operation:?}"
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
