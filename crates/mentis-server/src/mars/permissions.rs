@@ -2362,6 +2362,18 @@ fn directory_change(
                     target = attached.or_else(|| words.get(at + 1).cloned());
                     break;
                 }
+                // ANY OTHER PARAMETER may take a value (`-StackName s ..` goes to `..`, not
+                // `s`: rev2 G6): only the switch `-PassThru` is known
+                if name.is_empty() || !"passthru".starts_with(name.as_str()) || attached.is_some()
+                {
+                    return unknown;
+                }
+            } else if !word[1..]
+                .chars()
+                .all(|c| matches!(c, 'L' | 'P' | 'e' | '@' | 'n'))
+            {
+                // not one of cd's or pushd's own options
+                return unknown;
             }
             at += 1;
             continue;
@@ -3131,6 +3143,7 @@ fn command_category<'a>(
         }
         let sub = lower.get(at).map(String::as_str).unwrap_or_default();
         let rest = lower.get(at + 1..).unwrap_or_default();
+        let rest_words = rest.iter().map(String::as_str).collect::<Vec<_>>();
         if matches!(
             sub,
             "fetch"
@@ -3175,31 +3188,41 @@ fn command_category<'a>(
                 },
             );
         }
-        if matches!(sub, "branch" | "tag" | "stash" | "worktree")
-            && (rest.is_empty()
-                || matches!(
-                    rest[0].as_str(),
+        // WHAT ONLY LISTS: `git stash` alone is `git stash push` and `git tag -a` makes a tag
+        // (rev2 N1), so each subcommand has its own listing forms (Python's `listing`)
+        let first = rest.first().map(String::as_str);
+        let listing = match sub {
+            "branch" => matches!(
+                first,
+                None | Some(
                     "--list"
                         | "-l"
                         | "-a"
                         | "-r"
                         | "-v"
                         | "-vv"
-                        | "list"
-                        | "show"
                         | "--show-current"
                         | "--contains"
                         | "--merged"
                         | "--no-merged"
-                ))
-        {
+                )
+            ),
+            "tag" => matches!(
+                first,
+                None | Some("--list" | "-l" | "--contains" | "--merged" | "--no-merged")
+            ),
+            "stash" => matches!(first, Some("list" | "show")),
+            "worktree" => first == Some("list"),
+            _ => false,
+        };
+        if listing {
             return Some("read");
         }
         if git_read.contains(&sub) {
             return Some("read");
         }
         if git_local.contains(&sub) {
-            let destructive = sub == "reset" && rest.iter().any(|arg| arg == "--hard")
+            let destructive = sub == "reset" && long_given(&rest_words, &["hard"])
                 || sub == "clean"
                 || sub == "branch" && rest.iter().any(|arg| arg == "-d")
                 || sub == "checkout" && rest.iter().any(|arg| matches!(arg.as_str(), "--" | "."))
@@ -3210,20 +3233,21 @@ fn command_category<'a>(
                         .is_some_and(|arg| matches!(arg.as_str(), "drop" | "clear"))
                 || sub == "worktree"
                     && rest.first().is_some_and(|arg| arg == "remove")
-                    && rest.iter().any(|arg| arg == "--force");
+                    && long_given(&rest_words, &["force"]);
             return Some(if destructive { "delete" } else { "git" });
         }
         return Some("other");
     }
     if matches!(program, "python" | "python3" | "py") {
-        if lower.iter().any(|arg| matches!(arg.as_str(), "-c" | "-")) {
+        let module = python_module(args);
+        if lower.iter().any(|arg| matches!(arg.as_str(), "-c" | "-"))
+            || module.as_ref().is_some_and(|(module, _)| module == "-c")
+        {
             return Some("other");
         }
-        if let Some(at) = lower.iter().position(|arg| arg == "-m") {
-            let module = lower
-                .get(at + 1)
-                .map(|arg| arg.split('.').next().unwrap_or_default())
-                .unwrap_or_default();
+        if let Some((module, _)) = module {
+            let module = module.to_ascii_lowercase();
+            let module = module.split('.').next().unwrap_or_default();
             return Some(
                 if matches!(
                     module,
@@ -3614,10 +3638,10 @@ fn option_values(args: &[&str], short: &[char], long: &[&str]) -> (Vec<String>, 
         }
         if let Some(name) = arg.strip_prefix("--") {
             if let Some((name, value)) = name.split_once('=') {
-                if long.contains(&name) {
+                if long_matches(name, long) {
                     values.push(value.to_owned());
                 }
-            } else if long.contains(&name) {
+            } else if long_matches(name, long) {
                 match args.get(at + 1) {
                     Some(value) => {
                         values.push((*value).to_owned());
@@ -3679,13 +3703,61 @@ fn short_options(args: &[&str], valued: &str) -> Vec<char> {
     out
 }
 
-/// Whether a `--name` or `--name=value` option is given (Python's `_long_given`).
+/// The module a Python command line runs (`-m mod`, `-mmod`, `-Im mod`) and its arguments, or
+/// `-c` for inline code given in a cluster (`-Ic`); `None` when it runs a script or nothing. Only
+/// the interpreter's own options, before any script, are read: `python x.py -m json` runs x.py
+/// (Python's `_python_module`).
+fn python_module<'a>(args: &[&'a str]) -> Option<(String, Vec<&'a str>)> {
+    let mut at = 0;
+    while at < args.len() {
+        let arg = args[at];
+        if arg == "--" || !arg.starts_with('-') || arg == "-" {
+            return None;
+        }
+        if !arg.starts_with("--") {
+            let cluster = &arg[1..];
+            for (index, flag) in cluster.char_indices() {
+                let rest = &cluster[index + flag.len_utf8()..];
+                match flag {
+                    'm' if !rest.is_empty() => {
+                        return Some((rest.to_owned(), args[at + 1..].to_vec()));
+                    }
+                    'm' => {
+                        return Some(match args.get(at + 1) {
+                            Some(module) => ((*module).to_owned(), args[at + 2..].to_vec()),
+                            None => (String::new(), Vec::new()),
+                        });
+                    }
+                    'c' => return Some(("-c".to_owned(), Vec::new())),
+                    'W' | 'X' => {
+                        if rest.is_empty() {
+                            at += 1;
+                        }
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        at += 1;
+    }
+    None
+}
+
+/// Whether a long option's name as given (`out` of `--out=x`) is one of `names`, or ANY PREFIX OF
+/// ONE: getopt_long and git's parse-options take an unambiguous prefix (`sort --out=f` is
+/// `--output=f`, `git rebase --exe` is `--exec`), and an ambiguous one is an error, so reading
+/// every prefix as the option only ever asks more (rev2 G3; Python's `_long_matches`).
+fn long_matches(given: &str, names: &[&str]) -> bool {
+    !given.is_empty() && names.iter().any(|name| name.starts_with(given))
+}
+
+/// Whether a `--name` or `--name=value` option is given, by any prefix of its name (Python's
+/// `_long_given`).
 fn long_given(args: &[&str], names: &[&str]) -> bool {
     args.iter().any(|arg| {
-        names.iter().any(|name| {
-            arg.strip_prefix("--")
-                .and_then(|rest| rest.strip_prefix(name))
-                .is_some_and(|tail| tail.is_empty() || tail.starts_with('='))
+        arg.strip_prefix("--").is_some_and(|rest| {
+            long_matches(rest.split_once('=').map_or(rest, |(name, _)| name), names)
         })
     })
 }
@@ -3789,7 +3861,7 @@ fn git_runs(args: &[&str]) -> bool {
         "maintenance" => rest
             .first()
             .is_some_and(|first| matches!(*first, "register" | "unregister" | "start" | "stop")),
-        "apply" => rest.contains(&"--unsafe-paths"),
+        "apply" => long_given(rest, &["unsafe-paths"]),
         _ => {
             (sub == "submodule" && rest.contains(&"foreach"))
                 || matches!(
@@ -4460,11 +4532,11 @@ fn program_writes(
             }
         }
         "yq" => {
-            if args.iter().any(|arg| {
-                matches!(*arg, "--inplace" | "-i")
-                    || arg.starts_with("--inplace=")
-                    || short_flag(arg, &['i'])
-            }) {
+            if long_given(args, &["inplace"])
+                || args
+                    .iter()
+                    .any(|arg| *arg == "-i" || short_flag(arg, &['i']))
+            {
                 let files = positional();
                 if files.len() < 2 {
                     unknown += 1;
@@ -4476,6 +4548,35 @@ fn program_writes(
             let (values, missing) = option_values(args, &['o'], &["output"]);
             targets.extend(values);
             unknown += missing;
+        }
+        "python" | "python3" | "py" => {
+            // `json.tool IN OUT` WRITES OUT (rev2 G4): every operand past the first
+            if let Some((module, after)) = python_module(args)
+                && module
+                    .to_ascii_lowercase()
+                    .split('.')
+                    .next()
+                    .is_some_and(|module| module == "json")
+            {
+                let mut operands = Vec::new();
+                let mut literal = false;
+                let mut at = 0;
+                while at < after.len() {
+                    let arg = after[at];
+                    if literal || !arg.starts_with('-') || arg == "-" {
+                        operands.push(arg);
+                    } else if arg == "--" {
+                        literal = true;
+                    } else if let Some(name) = arg.strip_prefix("--")
+                        && !name.contains('=')
+                        && long_matches(name, &["indent"])
+                    {
+                        at += 1;
+                    }
+                    at += 1;
+                }
+                targets.extend(operands.into_iter().skip(1).map(str::to_owned));
+            }
         }
         "tree" => {
             let (values, missing) = option_values(args, &['o'], &["output"]);
@@ -4535,12 +4636,10 @@ fn program_writes(
             );
             targets.extend(values);
             unknown += missing;
-            writes_here = args.iter().any(|arg| {
-                matches!(
-                    *arg,
-                    "--remote-name" | "--remote-name-all" | "--remote-header-name"
-                ) || short_flag(arg, &['O', 'J'])
-            });
+            writes_here = long_given(
+                args,
+                &["remote-name", "remote-name-all", "remote-header-name"],
+            ) || args.iter().any(|arg| short_flag(arg, &['O', 'J']));
         }
         "wget" => {
             let (values, missing) = option_values(
@@ -4557,7 +4656,8 @@ fn program_writes(
             unknown += missing;
             let named = args
                 .iter()
-                .any(|arg| arg.starts_with("--output-document") || short_flag(arg, &['O']));
+                .any(|arg| short_flag(arg, &['O']))
+                || long_given(args, &["output-document"]);
             writes_here = !named && !args.contains(&"--spider");
         }
         "invoke-webrequest" | "iwr" | "invoke-restmethod" | "irm" => {
@@ -4696,10 +4796,7 @@ fn git_reading(args: &[&str], cwd: Option<&str>, powershell: bool) -> Option<Git
             if positional.is_empty() {
                 unknown += 1;
             }
-            if rest
-                .iter()
-                .any(|arg| arg.starts_with("--pathspec-from-file"))
-            {
+            if long_given(rest, &["pathspec-from-file"]) {
                 unknown += 1;
             }
             targets.extend(positional.iter().map(|path| (*path).to_owned()));
@@ -4711,14 +4808,9 @@ fn git_reading(args: &[&str], cwd: Option<&str>, powershell: bool) -> Option<Git
             targets.extend(positional.iter().skip(1).map(|path| (*path).to_owned()));
         }
         "clone" | "init" => {
-            if rest.iter().any(|arg| {
-                matches!(
-                    *arg,
-                    "-c" | "--config" | "--template" | "-u" | "--upload-pack"
-                ) || arg.starts_with("--config=")
-                    || arg.starts_with("--template=")
-                    || arg.starts_with("--upload-pack=")
-            }) {
+            if rest.iter().any(|arg| matches!(*arg, "-c" | "-u"))
+                || long_given(rest, &["config", "template", "upload-pack"])
+            {
                 return None;
             }
             let (separate, missing) = option_values(rest, &[], &["separate-git-dir"]);
@@ -4756,15 +4848,17 @@ fn git_reading(args: &[&str], cwd: Option<&str>, powershell: bool) -> Option<Git
                 }
                 index += 1;
             }
-            let target = if sub == "clone" {
-                operands.get(1)
+            // every operand past the repository: an abbreviated valued option (`--br main`) is
+            // not skipped here, so its value is read as a place written too, never instead of one
+            let operands = if sub == "clone" {
+                operands.get(1..).unwrap_or_default()
             } else {
-                operands.first()
+                &operands[..]
             };
-            match (target, &place) {
-                (Some(target), _) => targets.push((*target).to_owned()),
-                (None, Some(place)) => targets.push(place.clone()),
-                (None, None) => unknown += 1,
+            match (operands.is_empty(), &place) {
+                (false, _) => targets.extend(operands.iter().map(|target| (*target).to_owned())),
+                (true, Some(place)) => targets.push(place.clone()),
+                (true, None) => unknown += 1,
             }
         }
         _ => {}
@@ -4797,12 +4891,12 @@ fn program_reading_is_safe(program: &str, args: &[&str]) -> bool {
         "awk" => awk_program_safe(args),
         "sed" => sed_reading(args)
             .is_some_and(|sed| sed.scripts.iter().all(|script| sed_script_safe(script))),
-        "curl" => !args.iter().any(|arg| {
-            *arg == "--config" || arg.starts_with("--config=") || short_flag(arg, &['K'])
-        }),
-        "wget" => !args.iter().any(|arg| {
-            *arg == "--execute" || arg.starts_with("--execute=") || short_flag(arg, &['e'])
-        }),
+        "curl" => {
+            !long_given(args, &["config"]) && !args.iter().any(|arg| short_flag(arg, &['K']))
+        }
+        "wget" => {
+            !long_given(args, &["execute"]) && !args.iter().any(|arg| short_flag(arg, &['e']))
+        }
         _ => true,
     }
 }
@@ -4887,16 +4981,65 @@ fn awk_text_safe(program: &str) -> bool {
     {
         return false;
     }
+    // A `>` is a comparison only where awk cannot read it as a redirect: `>=`, in a pattern
+    // (before any `{`), or inside parentheses that hold a plain expression. In an action
+    // `print 1 > 0 "/../x"` WRITES the file `0/../x` (rev2 G5): what follows a `>` there is a
+    // concatenation, never proved a number (Python's `_awk_text_safe`).
     let bytes = text.as_bytes();
+    let first = text.find('{');
     bytes.iter().enumerate().all(|(at, byte)| {
-        *byte != b'>'
-            || matches!(
-                bytes[at + 1..]
-                    .iter()
-                    .find(|next| !next.is_ascii_whitespace()),
-                Some(b'0'..=b'9' | b'=')
-            )
+        if *byte != b'>' {
+            return true;
+        }
+        match bytes.get(at + 1) {
+            Some(b'=') => return true,
+            Some(b'>') => return false,
+            _ => {}
+        }
+        first.is_none_or(|first| at < first) || awk_parenthesised(bytes, at)
     })
+}
+
+/// Whether the byte at `at` lies in parentheses whose text is a plain expression: no string,
+/// regex, block, statement end, comment or escape in it, so neither parenthesis can be text
+/// inside a string or a regex (`/[(]/ ... /[)]/` puts a `/` in between). Python's
+/// `_awk_parenthesised`.
+fn awk_parenthesised(bytes: &[u8], at: usize) -> bool {
+    let mut depth = 0usize;
+    let mut opened = None;
+    for index in (0..at).rev() {
+        match bytes[index] {
+            b')' => depth += 1,
+            b'(' if depth == 0 => {
+                opened = Some(index);
+                break;
+            }
+            b'(' => depth -= 1,
+            _ => {}
+        }
+    }
+    let Some(opened) = opened else {
+        return false;
+    };
+    let mut depth = 0usize;
+    let mut closed = None;
+    for (index, byte) in bytes.iter().enumerate().skip(at + 1) {
+        match byte {
+            b'(' => depth += 1,
+            b')' if depth == 0 => {
+                closed = Some(index);
+                break;
+            }
+            b')' => depth -= 1,
+            _ => {}
+        }
+    }
+    let Some(closed) = closed else {
+        return false;
+    };
+    !bytes[opened + 1..closed]
+        .iter()
+        .any(|byte| b"/{};\n\"'#\\".contains(byte))
 }
 
 /// A sed command line: its scripts, the files it reads (or edits in place), and whether `-i`
@@ -4912,6 +5055,7 @@ fn sed_reading<'a>(args: &[&'a str]) -> Option<SedReading<'a>> {
     let mut positional = Vec::new();
     let mut explicit = false;
     let mut in_place = false;
+    let mut suffix = "";
     let mut at = 0;
     while at < args.len() {
         let arg = args[at];
@@ -4924,21 +5068,23 @@ fn sed_reading<'a>(args: &[&'a str]) -> Option<SedReading<'a>> {
                 Some((name, value)) => (name, Some(value)),
                 None => (long, None),
             };
-            match name {
-                "expression" => {
-                    explicit = true;
-                    match value {
-                        Some(value) => scripts.push(value),
-                        None => {
-                            at += 1;
-                            scripts.push(*args.get(at)?);
-                        }
+            if long_matches(name, &["file"]) {
+                return None;
+            }
+            if long_matches(name, &["expression"]) {
+                explicit = true;
+                match value {
+                    Some(value) => scripts.push(value),
+                    None => {
+                        at += 1;
+                        scripts.push(*args.get(at)?);
                     }
                 }
-                "file" => return None,
-                "in-place" => in_place = true,
-                "line-length" if value.is_none() => at += 1,
-                _ => {}
+            } else if long_matches(name, &["in-place"]) {
+                in_place = true;
+                suffix = value.unwrap_or_default();
+            } else if long_matches(name, &["line-length"]) && value.is_none() {
+                at += 1;
             }
         } else if arg.len() > 1 && arg.starts_with('-') {
             let cluster = &arg[1..];
@@ -4958,6 +5104,7 @@ fn sed_reading<'a>(args: &[&'a str]) -> Option<SedReading<'a>> {
                     'f' => return None,
                     'i' => {
                         in_place = true;
+                        suffix = rest;
                         break;
                     }
                     'l' => {
@@ -4976,6 +5123,11 @@ fn sed_reading<'a>(args: &[&'a str]) -> Option<SedReading<'a>> {
     }
     if !explicit && !positional.is_empty() {
         scripts.push(positional.remove(0));
+    }
+    // A BACKUP SUFFIX WITH A `/` names the backup's directory too (`-i'../*'` writes
+    // `../README.md`): where it lands is not read here (rev2 G2)
+    if in_place && suffix.contains(['/', '\\']) {
+        return None;
     }
     Some(SedReading {
         scripts,
@@ -5615,8 +5767,10 @@ fn simple_command_words(command: &str, powershell: bool) -> Option<Vec<String>> 
                         {
                             end += 1;
                         }
+                        // a duplicate ends where another redirect starts (`2>&1>..\x` is
+                        // `2>&1` then `>..\x`: rev2 G10)
                         let ends = characters.get(end).is_none_or(|c| {
-                            c.is_whitespace() || matches!(c, ';' | '|' | '&' | ')')
+                            c.is_whitespace() || matches!(c, ';' | '|' | '&' | ')' | '>' | '<')
                         });
                         if end > at + 2 && ends {
                             operator.extend(&characters[at + 1..end]);
