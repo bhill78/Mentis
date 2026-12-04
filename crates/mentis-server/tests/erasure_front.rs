@@ -7,8 +7,12 @@
 //! Python runs here at all: the upstream is a closed port, so anything forwarded would fail.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use mentis_server::conversation_erasure::Committing;
+use mentis_record::{ReadClass, ReadScope, RecordError, RecordReader};
 use mentis_server::front::{self, Config};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -95,6 +99,24 @@ async fn raw(
     (status, serde_json::from_str(body).unwrap_or(Value::Null))
 }
 
+/// The record with the work keeper's reads failing, so a model built before stays as it stood.
+struct Stuck(Arc<dyn RecordReader>);
+
+impl RecordReader for Stuck {
+    fn read_scope(&self, class: ReadClass) -> Result<Box<dyn ReadScope>, RecordError> {
+        match class {
+            ReadClass::Maintenance => Err(RecordError::Sqlite {
+                detail: "forced".into(),
+            }),
+            class => self.0.read_scope(class),
+        }
+    }
+
+    fn corpus_id(&self) -> &str {
+        self.0.corpus_id()
+    }
+}
+
 /// Every file of the Brain and its siblings that holds these words (`erasure_files.rs`'s scan).
 fn holds(root: &Path, words: &str) -> Vec<PathBuf> {
     fn walk(at: &Path, out: &mut Vec<PathBuf>) {
@@ -145,6 +167,7 @@ async fn a_brain_made_without_python_permanently_deletes_a_conversation() {
     )
     .unwrap();
     let reader = front::brain::open::<front::brain::Opener>(&root).unwrap();
+    let corpus = mentis_record::RecordReader::corpus_id(&*reader).to_owned();
     let running = front::start_with(
         Config {
             brain: root.clone(),
@@ -242,6 +265,11 @@ async fn a_brain_made_without_python_permanently_deletes_a_conversation() {
         }
     }
 
+    // the current work as it stands before the deletion, held to be asked of afterwards
+    let before_it = mentis_ops::current_work::CurrentWork::new();
+    before_it.set_projector(mentis_server::work_items::KeptItems::new(root.clone()));
+    before_it.refresh(&*reader).unwrap();
+
     // A deletion presenting another impact is refused; the impact read now deletes.
     let delete = format!("/fluid/api/conversations/{cid}/delete");
     let (status, refused) = send(
@@ -256,6 +284,40 @@ async fn a_brain_made_without_python_permanently_deletes_a_conversation() {
         (409, &json!("impact-changed")),
         "{refused}"
     );
+    // Quiet keeps asking whether anything moved while the deletion commits (the ledger line is
+    // written first, so reads are refused until the commit): every pulse is answered.
+    let (_, before) = send(address, "GET", "/api/pulse", None).await;
+    let held = before["token"].as_str().unwrap();
+    let held = held.split_once('/').unwrap().0.to_owned();
+    let done = Arc::new(AtomicBool::new(false));
+    let pulses: Vec<_> = (0..2)
+        .map(|_| {
+            let (done, path) = (done.clone(), format!("/api/pulse?since={held}"));
+            tokio::spawn(async move {
+                let mut asked = 0;
+                while !done.load(Ordering::SeqCst) {
+                    let (status, pulse) = send(address, "GET", &path, None).await;
+                    assert_eq!(status, 200, "pulse during the deletion: {pulse}");
+                    assert!(!pulse.to_string().contains("ERASEMEq8zz"), "{pulse}");
+                    asked += 1;
+                }
+                asked
+            })
+        })
+        .collect();
+    // and so is the Conversation's work, which Quiet reads for it
+    let works: Vec<_> = (0..2)
+        .map(|_| {
+            let (done, path) = (done.clone(), format!("/api/work?conversation={cid}"));
+            tokio::spawn(async move {
+                while !done.load(Ordering::SeqCst) {
+                    let (status, work) = send(address, "GET", &path, None).await;
+                    assert_eq!(status, 200, "work during the deletion: {work}");
+                    assert!(!work.to_string().contains("ERASEMEq8zz"), "{work}");
+                }
+            })
+        })
+        .collect();
     let (status, deleted) = send(
         address,
         "POST",
@@ -263,6 +325,16 @@ async fn a_brain_made_without_python_permanently_deletes_a_conversation() {
         Some(&json!({"author": owner, "token": token})),
     )
     .await;
+    done.store(true, Ordering::SeqCst);
+    let (status_after, work) =
+        send(address, "GET", &format!("/api/work?conversation={cid}"), None).await;
+    assert_eq!(status_after, 200, "work after the deletion: {work}");
+    for work in works {
+        work.await.unwrap();
+    }
+    for pulse in pulses {
+        pulse.await.unwrap();
+    }
     assert_eq!(status, 200, "{deleted}");
     assert_eq!(deleted["deleted"], true, "{deleted}");
     assert_eq!(
@@ -271,6 +343,18 @@ async fn a_brain_made_without_python_permanently_deletes_a_conversation() {
     );
     assert!(deleted["cursor"].is_string(), "{deleted}");
     assert!(deleted["erased_rows"].as_u64().unwrap() > 0, "{deleted}");
+
+    // A model brought up to before the deletion still holds what was erased: where it can't be
+    // brought past it, it is not answered from, though a model merely behind would be.
+    let work_of = format!("conversation={cid}");
+    let stuck = Stuck(reader.clone());
+    assert_eq!(
+        mentis_server::handlers::work::work_json(&stuck, &before_it, &root, &work_of),
+        None
+    );
+    assert!(
+        mentis_server::handlers::work::work_json(&*reader, &before_it, &root, &work_of).is_some()
+    );
 
     // Physical cleanup runs once after the answer; its outcome is the tombstone's.
     let tomb_path = format!("/fluid/api/conversations/{cid}/tombstone");
@@ -435,6 +519,73 @@ async fn a_brain_made_without_python_permanently_deletes_a_conversation() {
             "{held}"
         );
     }
+
+    // THE TWO REFUSALS TOLD APART. The ledger lists a deletion this Brain does not hold: as while
+    // one commits, and as on a Brain restored from before it.
+    let (status, now) = send(address, "GET", "/api/pulse", None).await;
+    assert_eq!(status, 200, "{now}");
+    let durable = now["token"].as_str().unwrap().split_once('/').unwrap().0;
+    let ledger = mentis_record::ledger_path(&root);
+    let committed = std::fs::read_to_string(&ledger).unwrap();
+    let unheld = format!(
+        "{{\"corpus_id\": \"{corpus}\", \"conversation\": \"{welcome}\", \
+         \"deletion\": \"opr-000000000001\", \"erase_set\": \"opr-000000000001.json\"}}\n"
+    );
+    // while a deletion is committing: the pulse answers the caller's own token as unchanged, with
+    // nothing of what moved, and every other read stays refused
+    let committing = Committing::begin(&root);
+    std::fs::write(&ledger, format!("{committed}{unheld}")).unwrap();
+    mentis_record::ledger_touched();
+    let since_now = format!("/api/pulse?since={durable}");
+    for (path, told) in [
+        ("/api/pulse?since=1.0.0", "1.0.0"),
+        (since_now.as_str(), durable),
+        ("/api/pulse", ""),
+    ] {
+        let (status, pulse) = send(address, "GET", path, None).await;
+        assert_eq!(status, 200, "{path}: {pulse}");
+        assert_eq!(
+            pulse["token"].as_str().unwrap().split_once('/').unwrap().0,
+            told,
+            "{path}: {pulse}"
+        );
+        assert!(pulse.get("moved").is_none(), "{path}: {pulse}");
+    }
+    let (status, other) = send(address, "GET", "/fluid/api/topics", None).await;
+    assert!(status >= 500, "{status} {other}");
+    // the Conversation's work is asked meanwhile: answered once the commit is over and the ledger
+    // is as the Brain holds it
+    let waiting = {
+        let path = format!("/api/work?conversation={welcome}");
+        tokio::spawn(async move { send(address, "GET", &path, None).await })
+    };
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!waiting.is_finished(), "answered over the ledger gate");
+    // long enough for the work's keeper to have met the gate too
+    tokio::time::sleep(Duration::from_millis(5200)).await;
+    std::fs::write(&ledger, &committed).unwrap();
+    mentis_record::ledger_touched();
+    drop(committing);
+    let (status, work) = waiting.await.unwrap();
+    assert_eq!(status, 200, "{work}");
+    std::fs::write(&ledger, format!("{committed}{unheld}")).unwrap();
+    mentis_record::ledger_touched();
+    // no deletion committing and the ledger still lists it: refused, the pulse too
+    for path in [
+        "/api/pulse?since=1.0.0",
+        "/api/pulse",
+        "/fluid/api/topics",
+        "/api/work",
+    ] {
+        let (status, refused) = send(address, "GET", path, None).await;
+        assert!(status >= 500, "{path}: {status} {refused}");
+    }
+    // the ledger as the Brain holds it: read again
+    std::fs::write(&ledger, committed).unwrap();
+    mentis_record::ledger_touched();
+    let (status, pulse) = send(address, "GET", "/api/pulse?since=1.0.0", None).await;
+    assert_eq!(status, 200, "{pulse}");
+    assert!(pulse.get("moved").is_some(), "{pulse}");
 
     serving.abort();
     // In no file of the Brain or beside it.

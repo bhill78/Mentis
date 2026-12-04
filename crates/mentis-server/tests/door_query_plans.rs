@@ -1325,6 +1325,10 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_ops::space::STATEMENTS {
         statements.entry((*sql).to_owned()).or_default();
     }
+    // `/api/work` from a model that has fallen behind: whether a deletion was written since.
+    for sql in mentis_server::handlers::work::STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
     // Manage Brain overview (`/api/brain/overview`).
     for sql in mentis_ops::brain_overview::STATEMENTS {
         statements.entry((*sql).to_owned()).or_default();
