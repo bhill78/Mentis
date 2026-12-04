@@ -694,12 +694,24 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
         ("bash", "node --loader ./l.mjs --heap-prof-dir=../y x.js"),
         ("bash", "node -C dev --cpu-prof-dir=../y x.js"),
         ("bash", "node --conditions dev --cpu-prof-dir=../y x.js"),
-        ("bash", "node --title t --heap-prof --heap-prof-dir=../h x.js"),
-        ("bash", "node --input-type module --diagnostic-dir ../y x.js"),
-        ("bash", "node --disable-warning X --redirect-warnings=../y x.js"),
+        (
+            "bash",
+            "node --title t --heap-prof --heap-prof-dir=../h x.js",
+        ),
+        (
+            "bash",
+            "node --input-type module --diagnostic-dir ../y x.js",
+        ),
+        (
+            "bash",
+            "node --disable-warning X --redirect-warnings=../y x.js",
+        ),
         ("bash", "node --env-file .env --cpu-prof-dir=../y x.js"),
         ("bash", "node --some-future-option ../y x.js"),
-        ("bash", "node --test a.test.js --test-reporter-destination=../y"),
+        (
+            "bash",
+            "node --test a.test.js --test-reporter-destination=../y",
+        ),
         ("bash", "node --inspect x.js"),
         ("bash", "node inspect x.js"),
         // K2 deno and bun: only run, a script and test are run
