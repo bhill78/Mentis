@@ -3147,6 +3147,21 @@ fn classify_args(
             };
             push_unique(&mut code, path);
         }
+        if program == "bun" {
+            let trimmed = args
+                .iter()
+                .map(|arg| arg.trim_matches(['\'', '"']))
+                .collect::<Vec<_>>();
+            if let Some(script) = bun_package_script(&trimmed) {
+                // `bun run <name>` IS THE WORKSPACE'S OWN SCRIPT only when the package.json bun
+                // reads (inside, a place) has it: otherwise it runs an installed package's program
+                let (at, has) = package_script(cwd.as_deref(), Some(script));
+                let Some(at) = at.filter(|_| has) else {
+                    return unknown_command(command.into(), cwd, shell);
+                };
+                push_unique(&mut code, PathBuf::from(at));
+            }
+        }
     }
     // T1 (run 20's enumeration): EVERY WORD of a tester's, builder's, package manager's,
     // cargo/go/dotnet line (and `python -m <tester>`'s) that names a place or code must be the
@@ -5174,6 +5189,24 @@ fn js_script_name(word: &str) -> bool {
 /// run <package script>` (as `npm run`), or `other`; with THE WORDS NAMING THE CODE IT RUNS (the
 /// script, each preloaded or imported module, test files), each of which must be inside the
 /// workspace (rev2 L2).
+/// `bun [options] run [options] [--] <name>` with a bare `<name>`: the package.json script it
+/// means. bun runs that script, or, when the package.json has none, `node_modules/.bin/<name>` (an
+/// installed package's program) or a file of that name (permsec follow-up; Python's
+/// `_bun_package_script`).
+fn bun_package_script<'a>(args: &[&'a str]) -> Option<&'a str> {
+    let mut code = Vec::new();
+    let at = js_options(args, 0, &[BUN_FLAGS], BUN_VALUED, &[], false, &mut code).ok()?;
+    if args.get(at) != Some(&"run") {
+        return None;
+    }
+    let mut at = js_options(args, at + 1, &[BUN_FLAGS], BUN_VALUED, &[], false, &mut code).ok()?;
+    if args.get(at) == Some(&"--") {
+        at += 1;
+    }
+    let script = args.get(at).copied().filter(|script| *script != "-")?;
+    (!js_script_name(script) && !script.contains(['/', '\\'])).then_some(script)
+}
+
 fn js_runtime_reading<'a>(program: &str, args: &[&'a str]) -> (&'static str, Vec<&'a str>) {
     const OTHER: (&str, Vec<&str>) = ("other", Vec::new());
     let mut code = Vec::new();

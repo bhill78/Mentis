@@ -1652,6 +1652,26 @@ def _js_runtime(prog: str, rest: list[str]) -> tuple[str, str, list[str]]:
     return "other", f"`{prog} {word}` is not read here", []
 
 
+def _bun_package_script(rest: list[str]) -> str | None:
+    """`bun [options] run [options] [--] <name>` with a bare `<name>`: the package.json script it
+    means. bun runs that script, or, when the package.json has none, `node_modules/.bin/<name>`
+    (an installed package's program) or a file of that name (permsec follow-up): None otherwise."""
+    k, bad = _js_options(rest, 0, _BUN_FLAGS, _BUN_VALUED, (), code=[])
+    if bad or k >= len(rest) or rest[k] != "run":
+        return None
+    k, bad = _js_options(rest, k + 1, _BUN_FLAGS, _BUN_VALUED, (), code=[])
+    if bad:
+        return None
+    if k < len(rest) and rest[k] == "--":
+        k += 1
+    if k >= len(rest) or rest[k] == "-":
+        return None
+    script = rest[k]
+    if script.lower().endswith(_JS_SCRIPT_EXTS) or "/" in script or "\\" in script:
+        return None
+    return script
+
+
 # ---- T1 (run 20's enumeration): EVERY WORD of a tester's, builder's, package manager's, cargo's,
 # go's or dotnet's line that can name a place or code. Such a line is `test`/`build` only when
 # (1) every piece of every word that names a place (`../y`, `--outDir=../y`, `/p:OutDir=../y`,
@@ -2887,6 +2907,16 @@ def _simple_unredirected(words: list[str], cwd: str | None,
             return part("other", why=why), cwd
         if kind in ("read", "install"):
             return part(kind), cwd
+        script = _bun_package_script(rest) if prog.split(".")[0] == "bun" else None
+        if script is not None:
+            # `bun run <name>` IS THE WORKSPACE'S OWN SCRIPT only when the package.json bun reads
+            # (inside, a place) has it: otherwise it runs an installed package's program
+            where, has = _package_script(cwd, script)
+            if not has:
+                return part("other", why=f"`{script}` is not a script of the workspace's "
+                                         f"package.json: bun runs an installed package's "
+                                         f"program or a file of that name"), cwd
+            code = [*code, where]
         # THE CODE IT RUNS must be the workspace's own: the script, each preloaded module and
         # test file is checked as a place it works (rev2 L2)
         places = []
