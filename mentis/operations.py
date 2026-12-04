@@ -1829,6 +1829,10 @@ def _tool_operands(tool: str, words: list[str], cwd: str | None) -> tuple[str, l
         return "", []
     if tool in ("npm", "yarn", "pnpm"):
         return _package_manager_words(tool, words, cwd)
+    if tool == "coverage" and "-m" in words:
+        mod = words[words.index("-m") + 1] if words.index("-m") + 1 < len(words) else ""
+        if mod.split(".")[0] not in ("pytest", "unittest", "doctest"):
+            return f"`coverage -m {mod}` runs a module not read here", []
     return "", []
 
 
@@ -2545,13 +2549,15 @@ def _simple_unredirected(words: list[str], cwd: str | None,
         kw.setdefault("reads", list(reads))
         return _Part(cat, prog, list(writes), unknown, **kw)
 
-    def tooled(p: _Part) -> tuple[_Part, str | None]:
+    def tooled(p: _Part, tool: str | None = None,
+               words: list[str] | None = None) -> tuple[_Part, str | None]:
         # T1 (run 20's enumeration): EVERY WORD of a tester's, builder's, package manager's,
         # cargo/go/dotnet line that names a place or code must be the workspace's, and so must
         # the program when it is named by a path (`../other/node_modules/.bin/jest`)
         if p.category not in ("test", "build"):
             return p, cwd
-        why, places = _tool_words(prog, rest, cwd, powershell)
+        why, places = _tool_words(tool or prog, rest if words is None else words, cwd,
+                                  powershell)
         if why:
             return part("other", why=why), cwd
         if not _the_system_program(prog_raw):
@@ -2661,7 +2667,9 @@ def _simple_unredirected(words: list[str], cwd: str | None,
                 return p, cwd
             if mod in {"pytest", "unittest", "doctest", "ruff", "mypy", "pyflakes",
                        "pylint", "black", "isort", "tox", "nox", "coverage"}:
-                return part("test", runs_in=_test_location(after_mod, cwd)), cwd
+                # read as the tool itself is (T1): `python -m pytest --basetemp=../y` asks
+                return tooled(part("test", runs_in=_test_location(after_mod, cwd)), mod,
+                              after_mod)
             if mod in {"pip", "pipx", "uv", "poetry", "ensurepip"}:
                 return part("install"), cwd
             if mod == "json":
