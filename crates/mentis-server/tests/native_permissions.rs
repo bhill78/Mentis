@@ -433,7 +433,10 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
         ("powershell", "Set-Content README.md, ../x y"),
         ("powershell", "Set-Content README.md,../x y"),
         ("powershell", "Set-Content -Path ./README.md ,../x -Value y"),
-        ("powershell", "Set-Content -Path ./README.md , ../x -Value y"),
+        (
+            "powershell",
+            "Set-Content -Path ./README.md , ../x -Value y",
+        ),
         ("bash", "sh -c 'cp README.md .?/target.txt'"),
         ("bash", "sh -c 'echo x > .?/t'"),
         ("bash", "cp README.md .?/target.txt"),

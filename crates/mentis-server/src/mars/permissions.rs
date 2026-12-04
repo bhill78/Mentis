@@ -1951,6 +1951,21 @@ fn classify_command_text(
         operation.command = Some(command.to_owned());
         return operation;
     }
+    // POWERSHELL THAT CANNOT BE CHECKED HERE is not read (Python's `_ps_unverifiable`); a block
+    // comment is taken out, so what follows it is what is read.
+    let uncommented;
+    let command = if powershell {
+        if powershell_unverifiable(command) {
+            return unreadable_command(command.into(), cwd, shell);
+        }
+        let Some(text) = without_block_comments(command) else {
+            return unreadable_command(command.into(), cwd, shell);
+        };
+        uncommented = text;
+        uncommented.as_str()
+    } else {
+        command
+    };
     let Some(statements) = shell_statements(command, powershell) else {
         return unreadable_command(command.into(), cwd, shell);
     };
@@ -1970,9 +1985,12 @@ fn classify_command_text(
         .first()
         .map(|statement| statement.text.as_str())
         .unwrap_or(command);
-    let Some(words) = simple_command_words(command, powershell) else {
+    let Some(mut words) = simple_command_words(command, powershell) else {
         return unreadable_command(command.into(), cwd, shell);
     };
+    if powershell {
+        words = powershell_words(words);
+    }
     let redirected = split_redirects(&words, cwd.as_deref(), powershell);
     classify_args(command, redirected, cwd, workspace, brain, consent, shell)
 }
@@ -2152,6 +2170,20 @@ fn classify_compound(
                 reading = merge_readings(reading, other);
             }
         }
+        // A POWERSHELL WRITER FED BY A PIPE, naming no path of its own, acts on the piped items:
+        // what it writes cannot be read here.
+        if powershell && statement.before == Link::Pipe && powershell_piped_source(&text) {
+            let reason =
+                "what it writes is held in a variable or not named, so it cannot be checked";
+            if !reading.outside.iter().any(|why| why == reason) {
+                reading.outside.push(reason.into());
+            }
+            if reading.category == "read" {
+                reading.category = "edit".into();
+                reading.parts = vec!["edit".into()];
+            }
+            reading.within = false;
+        }
         operations.push(reading);
         let intended = directory_change(&text, std::slice::from_ref(&hopeful), powershell, looping);
         match directory_change(&text, &here, powershell, looping) {
@@ -2263,10 +2295,24 @@ fn directory_change(
     let assigned = words
         .first()
         .is_some_and(|word| is_environment_assignment(word));
-    let words = words
+    let mut words = words
         .into_iter()
         .skip_while(|word| is_environment_assignment(word))
         .collect::<Vec<_>>();
+    // A CHANGE BEHIND WHAT RUNS IT IN THIS SHELL is still made: `command [-p] cd ..`,
+    // `builtin cd ..`.
+    while words
+        .first()
+        .is_some_and(|word| matches!(program_name(word).as_str(), "command" | "builtin"))
+    {
+        words.remove(0);
+        while words
+            .first()
+            .is_some_and(|word| matches!(word.as_str(), "-p" | "-P" | "--"))
+        {
+            words.remove(0);
+        }
+    }
     let program = program_name(words.first()?);
     if !matches!(
         program.as_str(),
@@ -2513,6 +2559,37 @@ fn classify_args(
             );
         }
     }
+    if program == "command" {
+        // `command [-p] program ...` RUNS that program, and is read as it; `command -v` and `-V`
+        // only say what a name is. Any other option is not read (Python's `command`).
+        let mut rest = words[1..].to_vec();
+        while rest
+            .first()
+            .is_some_and(|word| matches!(word.as_str(), "-p" | "-P"))
+        {
+            rest.remove(0);
+        }
+        match rest.first().map(String::as_str) {
+            Some("-v" | "-V" | "-pv" | "-pV") => {}
+            Some(word) if !word.starts_with('-') => {
+                return classify_args(
+                    command,
+                    Redirected {
+                        args: rest,
+                        writes,
+                        unknown,
+                        reads,
+                    },
+                    cwd,
+                    workspace,
+                    brain,
+                    consent,
+                    shell,
+                );
+            }
+            _ => return unknown_command(command.into(), cwd, shell),
+        }
+    }
     let args = words.iter().skip(1).map(String::as_str).collect::<Vec<_>>();
     let subcommand = args
         .iter()
@@ -2567,6 +2644,7 @@ fn classify_args(
         "date",
         "env",
         "printenv",
+        "command",
         "whoami",
         "hostname",
         "uname",
@@ -3403,8 +3481,20 @@ fn steering_assignment(word: &str) -> bool {
         "SHELL",
         "ZDOTDIR",
         "INPUTRC",
+        "MORE",
+        "MANPAGER",
+        "MANOPT",
+        "BROWSER",
     ];
-    const PREFIXES: &[&str] = &["LD_", "DYLD_", "GIT_", "XDG_", "SSH_", "NPM_CONFIG_"];
+    const PREFIXES: &[&str] = &[
+        "LD_",
+        "DYLD_",
+        "GIT_",
+        "XDG_",
+        "SSH_",
+        "NPM_CONFIG_",
+        "LESS",
+    ];
     const SUFFIXES: &[&str] = &[
         "PATH", "PATHEXT", "_DIR", "_HOME", "_PREFIX", "_OPTIONS", "_OPTS", "_PAGER", "_EDITOR",
         "ADDOPTS", "_CONFIG",
@@ -3431,7 +3521,12 @@ fn is_environment_assignment(word: &str) -> bool {
 /// array (`a,b`).
 fn resolve_command_path(word: &str, cwd: Option<&str>, powershell: bool) -> Option<PathBuf> {
     let word = word.trim_matches(['\'', '"']);
-    if word.is_empty() || word.contains(['$', '`', '%']) || neutral_target(word) {
+    // A GLOB COMPONENT THAT CAN MATCH `..` (`.?/x`) names a path nobody can check here.
+    if word.is_empty()
+        || word.contains(['$', '`', '%'])
+        || neutral_target(word)
+        || glob_climbs(word)
+    {
         return None;
     }
     if powershell && (word.starts_with('@') || word.contains(',')) {
@@ -3549,6 +3644,551 @@ fn option_values(args: &[&str], short: &[char], long: &[&str]) -> (Vec<String>, 
     (values, missing)
 }
 
+/// The single-letter options a POSIX-style command line gives, clusters (`-avz`) included; a
+/// letter in `valued` takes the rest of its cluster, or the next word, as its value, which is not
+/// read for options. Stops at `--` (Python's `_short_options`).
+fn short_options(args: &[&str], valued: &str) -> Vec<char> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < args.len() {
+        let arg = args[at];
+        if arg == "--" {
+            break;
+        }
+        if arg.len() > 1 && arg.starts_with('-') && !arg.starts_with("--") {
+            let cluster = arg[1..].chars().collect::<Vec<_>>();
+            for (index, flag) in cluster.iter().enumerate() {
+                out.push(*flag);
+                if valued.contains(*flag) {
+                    if index + 1 == cluster.len() {
+                        at += 1;
+                    }
+                    break;
+                }
+            }
+        }
+        at += 1;
+    }
+    out
+}
+
+/// Whether a `--name` or `--name=value` option is given (Python's `_long_given`).
+fn long_given(args: &[&str], names: &[&str]) -> bool {
+    args.iter().any(|arg| {
+        names.iter().any(|name| {
+            arg.strip_prefix("--")
+                .and_then(|rest| rest.strip_prefix(name))
+                .is_some_and(|tail| tail.is_empty() || tail.starts_with('='))
+        })
+    })
+}
+
+/// WHETHER A RECOGNISED READER RUNS A PROGRAM OR WRITES, from its own options: the closed set
+/// read from each reader's manual (permsec 12-04). Python's `_reader_runs` holds the same.
+fn reader_runs(program: &str, args: &[&str]) -> bool {
+    let has = |valued: &str, flags: &str| {
+        short_options(args, valued)
+            .iter()
+            .any(|flag| flags.contains(*flag))
+    };
+    match program {
+        "rg" => long_given(args, &["pre", "hostname-bin"]),
+        "ag" => long_given(args, &["pager"]),
+        "fd" => long_given(args, &["exec", "exec-batch"]) || has("edtEScjo", "xX"),
+        "less" | "more" => args
+            .iter()
+            .any(|arg| (arg.starts_with('-') || arg.starts_with('+')) && *arg != "--"),
+        "tree" => has("LIPHTo", "R"),
+        "sort" => {
+            long_given(args, &["compress-program", "temporary-directory"]) || has("kotST", "T")
+        }
+        "date" => long_given(args, &["set"]) || has("dfrIs", "s"),
+        "hostname" => {
+            long_given(args, &["file", "boot"])
+                || has("F", "Fb")
+                || args.iter().any(|arg| !arg.starts_with('-'))
+        }
+        "file" => long_given(args, &["compile"]) || has("mfFeP", "C"),
+        "yq" => long_given(args, &["split-exp"]) || has("Iops", "s"),
+        "printf" => args.first().is_some_and(|arg| arg.starts_with("-v")),
+        _ => false,
+    }
+}
+
+/// WHETHER A NETWORK PROGRAM RUNS A LOCAL PROGRAM, OR CONFIGURES ITSELF FROM A FILE, from its
+/// options (Python's `_network_runs`).
+fn network_runs(program: &str, args: &[&str]) -> bool {
+    let has = |valued: &str, flags: &str| {
+        short_options(args, valued)
+            .iter()
+            .any(|flag| flags.contains(*flag))
+    };
+    match program {
+        "ssh" => has("bcDEeFIiJLlmOopQRSWwB", "oFES"),
+        "scp" => has("cFiJloPSX", "oFS"),
+        "sftp" => has("BbcDFiJloPRSs", "oFSDb"),
+        "rsync" => long_given(args, &["rsh"]) || has("eTBfM", "e"),
+        "nc" | "ncat" | "netcat" => {
+            long_given(args, &["exec", "sh-exec", "lua-exec", "output", "hex-dump"])
+                || has("ecopsiwxXqgGIm", "ecox")
+        }
+        "curl" => {
+            let (written, _) = option_values(args, &['w'], &["write-out"]);
+            written.iter().any(|value| value.contains("output")) || long_given(args, &["engine"])
+        }
+        "wget" => long_given(args, &["config"]),
+        "gh" => {
+            let words = args
+                .iter()
+                .filter(|arg| !arg.starts_with('-'))
+                .collect::<Vec<_>>();
+            words.first().is_some_and(|first| {
+                matches!(
+                    **first,
+                    "config" | "alias" | "extension" | "ext" | "auth" | "codespace" | "cs"
+                )
+            }) && !words.get(1).is_some_and(|second| {
+                matches!(**second, "get" | "list" | "ls" | "status" | "token")
+            })
+        }
+        _ => false,
+    }
+}
+
+/// WHETHER A GIT SUBCOMMAND RUNS WHAT IT IS GIVEN, or acts beyond its repository (Python's
+/// `runs` in `_git`): `rebase --exec`, `bisect run`, `grep -O`, `maintenance start`,
+/// `submodule foreach`, `--upload-pack`/`--receive-pack`/`--exec`, `apply --unsafe-paths`.
+fn git_runs(args: &[&str]) -> bool {
+    let mut at = 0;
+    while at < args.len() && args[at].starts_with('-') {
+        at += if matches!(args[at], "-c" | "-C") {
+            2
+        } else {
+            1
+        };
+    }
+    let Some(sub) = args.get(at).map(|sub| sub.to_ascii_lowercase()) else {
+        return false;
+    };
+    let rest = args.get(at + 1..).unwrap_or_default();
+    match sub.as_str() {
+        "rebase" => long_given(rest, &["exec"]) || short_options(rest, "xsXCS").contains(&'x'),
+        "bisect" => rest.first() == Some(&"run"),
+        "grep" => {
+            long_given(rest, &["open-files-in-pager"])
+                || rest.iter().any(|arg| arg.starts_with("-O"))
+                || short_options(rest, "efABCmO").contains(&'O')
+        }
+        "maintenance" => rest
+            .first()
+            .is_some_and(|first| matches!(*first, "register" | "unregister" | "start" | "stop")),
+        "apply" => rest.contains(&"--unsafe-paths"),
+        _ => {
+            (sub == "submodule" && rest.contains(&"foreach"))
+                || matches!(
+                    sub.as_str(),
+                    "fetch" | "pull" | "push" | "ls-remote" | "archive" | "clone" | "submodule"
+                ) && long_given(rest, &["upload-pack", "receive-pack", "exec"])
+        }
+    }
+}
+
+/// A POWERSHELL COMMAND WHOSE MEANING CANNOT BE CHECKED HERE (Python's `_ps_unverifiable`):
+/// typographic quotes, a long dash starting a parameter, a provider path or static member (`::`),
+/// a variable that is a file (`${C:\x}`, `$C:x`), splatting (`@p`), or a file reader given a
+/// path built from a variable or an expression. None of it is read as allowed.
+fn powershell_unverifiable(command: &str) -> bool {
+    const SMART_QUOTES: [char; 7] = [
+        '\u{201c}', '\u{201d}', '\u{201e}', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}',
+    ];
+    if command.contains(SMART_QUOTES) || command.contains("::") {
+        return true;
+    }
+    let chars = command.chars().collect::<Vec<_>>();
+    // a long dash starting a word is a parameter; "Done — ok" is prose
+    for (at, character) in chars.iter().enumerate() {
+        if matches!(character, '\u{2013}' | '\u{2014}' | '\u{2015}')
+            && (at == 0 || chars[at - 1].is_whitespace())
+            && chars
+                .get(at + 1)
+                .is_some_and(|next| next.is_ascii_alphabetic())
+        {
+            return true;
+        }
+    }
+    const SCOPES: [&str; 6] = ["global", "script", "local", "private", "env", "using"];
+    let identifier = |text: &[char]| {
+        text.first()
+            .is_some_and(|first| first.is_ascii_alphabetic() || *first == '_')
+            && text.iter().all(|c| c.is_alphanumeric() || *c == '_')
+    };
+    for (at, character) in chars.iter().enumerate() {
+        if *character != '$' {
+            continue;
+        }
+        if chars.get(at + 1) == Some(&'{') {
+            let Some(close) = chars[at + 2..].iter().position(|c| *c == '}') else {
+                return true;
+            };
+            let inner = &chars[at + 2..at + 2 + close];
+            let name = match inner.iter().position(|c| *c == ':') {
+                Some(colon)
+                    if SCOPES.iter().any(|scope| {
+                        inner[..colon]
+                            .iter()
+                            .collect::<String>()
+                            .eq_ignore_ascii_case(scope)
+                    }) =>
+                {
+                    &inner[colon + 1..]
+                }
+                _ => inner,
+            };
+            if !identifier(name) {
+                return true;
+            }
+            continue;
+        }
+        let mut end = at + 1;
+        while chars
+            .get(end)
+            .is_some_and(|c| c.is_alphanumeric() || *c == '_')
+        {
+            end += 1;
+        }
+        if end > at + 1
+            && identifier(&chars[at + 1..end])
+            && chars.get(end) == Some(&':')
+            && chars.get(end + 1) != Some(&':')
+            && !SCOPES.iter().any(|scope| {
+                chars[at + 1..end]
+                    .iter()
+                    .collect::<String>()
+                    .eq_ignore_ascii_case(scope)
+            })
+        {
+            return true;
+        }
+    }
+    // single-quoted text is literal
+    let mut bare = Vec::with_capacity(chars.len());
+    let mut at = 0;
+    while at < chars.len() {
+        if chars[at] == '\'' {
+            if let Some(close) = chars[at + 1..].iter().position(|c| *c == '\'') {
+                bare.extend(['\'', '\'']);
+                at += close + 2;
+                continue;
+            }
+        }
+        bare.push(chars[at]);
+        at += 1;
+    }
+    // SPLATTING passes parameters nobody sees here (`Get-Service @p`)
+    for (at, character) in bare.iter().enumerate() {
+        if *character == '@'
+            && (at == 0
+                || !(bare[at - 1].is_alphanumeric()
+                    || matches!(bare[at - 1], '_' | '\'' | '"' | '@')))
+            && bare
+                .get(at + 1)
+                .is_some_and(|next| next.is_ascii_alphabetic() || *next == '_')
+        {
+            return true;
+        }
+    }
+    const FILE_READERS: &[&str] = &[
+        "get-content",
+        "gc",
+        "cat",
+        "type",
+        "get-childitem",
+        "gci",
+        "ls",
+        "dir",
+        "get-item",
+        "gi",
+        "get-itemproperty",
+        "get-itempropertyvalue",
+        "select-string",
+        "sls",
+        "test-path",
+        "resolve-path",
+        "get-filehash",
+        "format-hex",
+        "get-acl",
+        "import-csv",
+        "head",
+        "tail",
+        "grep",
+        "rg",
+        "wc",
+        "sort",
+        "less",
+        "more",
+        "sha256sum",
+        "md5sum",
+        "od",
+        "xxd",
+        "nl",
+    ];
+    let lower = bare
+        .iter()
+        .map(|c| c.to_ascii_lowercase())
+        .collect::<Vec<_>>();
+    for start in 0..lower.len() {
+        if start > 0 && !matches!(lower[start - 1], ';' | '|' | '&' | '(' | '{' | '=' | '\n') {
+            continue;
+        }
+        let mut at = start;
+        while lower.get(at).is_some_and(|c| c.is_whitespace()) {
+            at += 1;
+        }
+        if lower.get(at) == Some(&'&') {
+            at += 1;
+            while lower.get(at).is_some_and(|c| c.is_whitespace()) {
+                at += 1;
+            }
+        }
+        if lower.get(at).is_some_and(|c| matches!(c, '\'' | '"')) {
+            at += 1;
+        }
+        for name in FILE_READERS.iter() {
+            let name = name.chars().collect::<Vec<_>>();
+            if lower.get(at..at + name.len()) != Some(name.as_slice()) {
+                continue;
+            }
+            let after = at + name.len();
+            if lower
+                .get(after)
+                .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
+            {
+                continue;
+            }
+            if lower[after..]
+                .iter()
+                .take_while(|c| !matches!(c, '|' | ';' | '\n' | '}'))
+                .any(|c| matches!(c, '$' | '(' | '@'))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// A PowerShell command with its block comments (`<# ... #>`, outside quotes) taken out: what
+/// follows one is read (`<# x #> Set-Content ../x y` sets content). `None` for one left open.
+fn without_block_comments(command: &str) -> Option<String> {
+    let chars = command.chars().collect::<Vec<_>>();
+    let mut out = String::with_capacity(command.len());
+    let mut quote = None;
+    let mut at = 0;
+    while at < chars.len() {
+        let character = chars[at];
+        match quote {
+            Some(held) => {
+                if character == held {
+                    quote = None;
+                }
+            }
+            None if matches!(character, '\'' | '"') => quote = Some(character),
+            None if character == '<' && chars.get(at + 1) == Some(&'#') => {
+                let close = (at + 2..chars.len().saturating_sub(1))
+                    .find(|index| chars[*index] == '#' && chars[index + 1] == '>')?;
+                out.push(' ');
+                at = close + 2;
+                continue;
+            }
+            None => {}
+        }
+        out.push(character);
+        at += 1;
+    }
+    Some(out)
+}
+
+/// A PowerShell statement's words as PowerShell binds them (Python's `_ps_words`): `-Path:x` is
+/// `-Path x`, and AN ARRAY IS ONE ARGUMENT however it is spaced (`a, b`, `a ,b`, `a , b` are
+/// `a,b`). An array is a path nobody resolves here: what it writes asks.
+fn powershell_words(words: Vec<String>) -> Vec<String> {
+    let parameter = |word: &str| {
+        word.strip_prefix('-').is_some_and(|name| {
+            name.chars()
+                .next()
+                .is_some_and(|first| first.is_ascii_alphabetic())
+                && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+        })
+    };
+    let mut merged: Vec<String> = Vec::with_capacity(words.len());
+    for word in words {
+        match merged.last_mut() {
+            Some(last)
+                if (last.ends_with(',') || word.starts_with(','))
+                    && !parameter(last)
+                    && redirect_kind(last).is_none()
+                    && redirect_kind(&word).is_none() =>
+            {
+                last.push_str(&word)
+            }
+            _ => merged.push(word),
+        }
+    }
+    let mut out = Vec::with_capacity(merged.len());
+    for word in merged {
+        match word.split_once(':') {
+            Some((name, value)) if parameter(name) && !value.is_empty() => {
+                out.push(name.to_owned());
+                out.push(value.to_owned());
+            }
+            _ => out.push(word),
+        }
+    }
+    out
+}
+
+/// PowerShell cmdlets (and aliases) that act on the items piped into them when no path is
+/// named: `Get-ChildItem .. | Move-Item -Destination .` moves the parent's files.
+fn powershell_piped_source(statement: &str) -> bool {
+    let Some(words) = simple_command_words(statement, true).map(powershell_words) else {
+        return false;
+    };
+    let Some(first) = words.first() else {
+        return false;
+    };
+    if !matches!(
+        program_name(first.trim_start_matches('&')).as_str(),
+        "remove-item"
+            | "ri"
+            | "rm"
+            | "del"
+            | "erase"
+            | "rd"
+            | "rmdir"
+            | "move-item"
+            | "mi"
+            | "mv"
+            | "move"
+            | "copy-item"
+            | "cpi"
+            | "cp"
+            | "copy"
+            | "rename-item"
+            | "rni"
+            | "clear-content"
+            | "clc"
+            | "set-content"
+            | "sc"
+            | "add-content"
+            | "ac"
+            | "new-item"
+            | "ni"
+            | "set-item"
+            | "si"
+            | "clear-item"
+            | "cli"
+            | "set-itemproperty"
+            | "sp"
+            | "remove-itemproperty"
+            | "rp"
+            | "new-itemproperty"
+            | "rename-itemproperty"
+            | "rnp"
+            | "clear-itemproperty"
+            | "clp"
+            | "expand-archive"
+            | "compress-archive"
+    ) {
+        return false;
+    }
+    let args = &words[1..];
+    let mut at = 0;
+    while at < args.len() {
+        let arg = args[at].as_str();
+        if arg == "--" {
+            return at + 1 >= args.len();
+        }
+        if arg.len() > 1 && arg.starts_with('-') && arg.as_bytes()[1].is_ascii_alphabetic() {
+            let (name, attached) = match arg[1..].split_once(':') {
+                Some((name, _)) => (name.to_ascii_lowercase(), true),
+                None => (arg[1..].to_ascii_lowercase(), false),
+            };
+            if ["path", "literalpath", "pspath", "lp"]
+                .iter()
+                .any(|known| known.starts_with(name.as_str()))
+            {
+                return false;
+            }
+            if !attached
+                && (name == "name"
+                    || POWERSHELL_PATH_PARAMETERS
+                        .iter()
+                        .chain(POWERSHELL_VALUE_PARAMETERS)
+                        .any(|known| known.starts_with(name.as_str())))
+            {
+                at += 1;
+            }
+        } else {
+            return false;
+        }
+        at += 1;
+    }
+    true
+}
+
+/// Whether a glob pattern matches a name (`*`, `?`, `[...]` with `!`/`^` and ranges), with no
+/// rule for a leading dot: `fnmatch.fnmatchcase`.
+fn glob_matches(name: &[char], pattern: &[char]) -> bool {
+    match pattern.first() {
+        None => name.is_empty(),
+        Some('*') => (0..=name.len()).any(|skip| glob_matches(&name[skip..], &pattern[1..])),
+        Some('?') => !name.is_empty() && glob_matches(&name[1..], &pattern[1..]),
+        Some('[') => {
+            let Some(close) = pattern
+                .iter()
+                .enumerate()
+                .skip(2)
+                .find(|(_, c)| **c == ']')
+                .map(|(at, _)| at)
+            else {
+                return name.first() == Some(&'[') && glob_matches(&name[1..], &pattern[1..]);
+            };
+            let Some(first) = name.first() else {
+                return false;
+            };
+            let mut class = &pattern[1..close];
+            let negated = matches!(class.first(), Some('!' | '^'));
+            if negated {
+                class = &class[1..];
+            }
+            let mut hit = false;
+            let mut at = 0;
+            while at < class.len() {
+                if at + 2 < class.len() && class[at + 1] == '-' {
+                    hit |= class[at] <= *first && *first <= class[at + 2];
+                    at += 3;
+                } else {
+                    hit |= class[at] == *first;
+                    at += 1;
+                }
+            }
+            hit != negated && glob_matches(&name[1..], &pattern[close + 1..])
+        }
+        Some(literal) => name.first() == Some(literal) && glob_matches(&name[1..], &pattern[1..]),
+    }
+}
+
+/// A GLOB COMPONENT THAT CAN MATCH `..` (`.?`, `.*`, `[.][.]`): a leading dot matched explicitly,
+/// which every shell expands to the parent in some version. `*` and `?` never match a leading
+/// dot.
+fn glob_climbs(path: &str) -> bool {
+    path.split(['/', '\\']).any(|component| {
+        component.contains(['*', '?', '['])
+            && !component.starts_with(['*', '?'])
+            && glob_matches(&['.', '.'], &component.chars().collect::<Vec<_>>())
+    })
+}
+
 fn short_flag(arg: &str, flags: &[char]) -> bool {
     arg.len() > 1
         && arg.starts_with('-')
@@ -3619,9 +4259,17 @@ fn powershell_parameters<'a>(args: &[&'a str], paths: &[&str]) -> PowerShellPara
         missing: 0,
     };
     let mut at = 0;
+    let mut literal = false;
     while at < args.len() {
         let arg = args[at];
-        if arg.len() > 1 && arg.starts_with('-') && arg.as_bytes()[1].is_ascii_alphabetic() {
+        if arg == "--" && !literal {
+            // `--` ENDS THE PARAMETERS: what follows is positional (`Set-Content -- ../x y`)
+            literal = true;
+        } else if !literal
+            && arg.len() > 1
+            && arg.starts_with('-')
+            && arg.as_bytes()[1].is_ascii_alphabetic()
+        {
             let (parameter, attached) = match arg[1..].split_once(':') {
                 Some((parameter, value)) => {
                     (parameter.to_ascii_lowercase(), Some(value.to_owned()))
@@ -3707,7 +4355,8 @@ fn program_writes(
                     unknown += 1;
                 }
             }
-            if targets.is_empty() && unknown == 0 {
+            if targets.is_empty() && unknown == 0 || program == "patch" {
+                // patch writes the files its diff names
                 unknown += 1;
             }
         }
@@ -3736,6 +4385,48 @@ fn program_writes(
                     .iter()
                     .map(|target| Path::new(target).join(&name).to_string_lossy().into_owned())
                     .collect();
+            }
+            if matches!(program, "new-item" | "ni") {
+                // A LINK'S TARGET is where later writes through it land (`New-Item -ItemType
+                // HardLink -Path l -Value ../x`): unless the item is plainly a file or a
+                // directory, its value is a path written.
+                let mut kind: Option<String> = None;
+                let mut link = Vec::new();
+                let mut at = 0;
+                while at < args.len() {
+                    let (name, attached) = match args[at].split_once(':') {
+                        Some((name, value)) => (name.to_ascii_lowercase(), Some(value.to_owned())),
+                        None => (args[at].to_ascii_lowercase(), None),
+                    };
+                    let given = |at: &mut usize| match &attached {
+                        Some(value) => Some(value.clone()),
+                        None => {
+                            *at += 1;
+                            args.get(*at).map(|value| (*value).to_owned())
+                        }
+                    };
+                    if name.len() > 2
+                        && ("-itemtype".starts_with(name.as_str())
+                            || "-type".starts_with(name.as_str()))
+                    {
+                        kind = Some(given(&mut at).unwrap_or_default());
+                    } else if name.len() > 2 && "-value".starts_with(name.as_str()) {
+                        match given(&mut at) {
+                            Some(value) => link.push(value),
+                            None => unknown += 1,
+                        }
+                    }
+                    at += 1;
+                }
+                let plain = kind.as_deref().is_none_or(|kind| {
+                    matches!(
+                        kind.to_ascii_lowercase().as_str(),
+                        "file" | "directory" | "dir"
+                    )
+                });
+                if !plain {
+                    targets.extend(link);
+                }
             }
             if targets.is_empty() {
                 unknown += 1;
@@ -3963,7 +4654,11 @@ fn git_reading(args: &[&str], cwd: Option<&str>, powershell: bool) -> Option<Git
         .map(|sub| sub.to_ascii_lowercase())
         .unwrap_or_default();
     let rest = args.get(at + 1..).unwrap_or_default();
-    let short: &[char] = if sub == "format-patch" { &['o'] } else { &[] };
+    let short: &[char] = if matches!(sub.as_str(), "format-patch" | "archive") {
+        &['o']
+    } else {
+        &[]
+    };
     let (outputs, missing) = option_values(rest, short, &["output", "output-directory"]);
     targets.extend(outputs);
     unknown += missing;
@@ -4056,6 +4751,12 @@ fn git_reading(args: &[&str], cwd: Option<&str>, powershell: bool) -> Option<Git
 /// program that runs, pipes or redirects; a sed program beyond print, delete and substitute;
 /// curl's config file; wget's `-e` commands.
 fn program_reading_is_safe(program: &str, args: &[&str]) -> bool {
+    if reader_runs(program, args)
+        || network_runs(program, args)
+        || program == "git" && git_runs(args)
+    {
+        return false;
+    }
     match program {
         "awk" => awk_program_safe(args),
         "sed" => sed_reading(args)
