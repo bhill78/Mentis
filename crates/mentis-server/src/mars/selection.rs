@@ -1589,9 +1589,10 @@ mod tests {
             },
         )
         .unwrap_err();
+        // The node's own reason names the directory: outside its declared workspaces (or, where
+        // this machine's temporary directory is not a Windows path, not one of its paths at all).
         assert!(
-            refused.contains("node node-legion")
-                && refused.contains("outside execution node node-legion's declared workspaces"),
+            refused.contains("node node-legion: ") && refused.contains(&format!("{repository:?}")),
             "{refused}"
         );
         // No node holds it: refused, each node's reason said.
@@ -1599,12 +1600,12 @@ mod tests {
             &[legion],
             &Request {
                 runtime: Some("codex".into()),
-                repository: Some(repository),
+                repository: Some(repository.clone()),
                 ..Request::default()
             },
         )
         .unwrap_err();
-        assert!(refused.contains("declared workspaces"), "{refused}");
+        assert!(refused.contains(&format!("{repository:?}")), "{refused}");
         // Without a declared repository, placement is unchanged (the node's own workspace).
         let got = select(
             &offers[1..],
