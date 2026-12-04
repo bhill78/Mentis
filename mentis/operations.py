@@ -418,12 +418,23 @@ def tokens(command: str, powershell: bool = False) -> list[str] | None:
 
     while i < n:
         c = command[i]
+        if powershell and c == "@" and i + 1 < n and command[i + 1] in "'\"":
+            # A POWERSHELL HERE-STRING `@'...'@` / `@"..."@` holds its quotes literally to a
+            # closing `'@` at a line start: not modelled, not read (rev2 run 32 F6).
+            return None
+        if not powershell and command.startswith("$'", i):
+            # BASH ANSI-C QUOTING `$'...'`: a backslash escapes inside it, `\'` too, so its
+            # quotes pair differently (`echo $'a\' #'; rm ../v` removes): not modelled, not
+            # read (rev2 run 32 F5).
+            return None
         if c in "'\"":
             j = i + 1
             while j < n and command[j] != c:
                 # a backslash escapes inside double quotes in Bash only: in PowerShell `"x\"`
-                # ends there (permsec follow-up 3)
-                if c == '"' and command[j] == "\\" and not powershell and j + 1 < n:
+                # ends there (permsec follow-up 3), and a backtick escapes there instead
+                # (`` "a`" #" ; Remove-Item ..\v `` removes: permsec F5 round)
+                if c == '"' and j + 1 < n and (
+                        command[j] == "`" if powershell else command[j] == "\\"):
                     j += 1
                 j += 1
             if j >= n:
@@ -975,6 +986,11 @@ def _ps_unverifiable(command: str) -> bool:
     it is read as allowed: refuse what cannot be verified, rather than
     recognise each way of saying it."""
     if any(q in command for q in _PS_SMART_QUOTES):
+        return True
+    # THE STOP-PARSING TOKEN `--%` passes the rest of its segment as it stands: a `#`, `<#` or
+    # quote after it opens nothing (`echo --% # | % { Remove-Item ..\v }` removes; permsec F5
+    # round). Any dash pair, as PowerShell reads its dashes.
+    if re.search(r"[-" + _PS_DASHES + r"]{2}%", command):
         return True
     # a long dash starting a word is a parameter; "Done — ok" is prose
     if re.search(r"(?:^|\s)[" + _PS_DASHES + r"][A-Za-z]", command):
