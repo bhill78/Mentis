@@ -195,6 +195,12 @@ def test_compiled_rules_never_allow_what_mentis_would_not(ws, classes):
                     m = decide(req, workspace=ws["repo"], consent=consent, pending=pending)
                     assert m.outcome == "allow", (classes, consent["mode"], tool, paths,
                                                   pending, m.op.outside)
+    if classes == {"file-edits"} and not R.host_folds_case():
+        # Claude would match the rule ignoring case, so none is written here
+        # (Approve All, which allows everything, aside)
+        for consent in _consents(ws):
+            if consent["mode"] != "all":
+                assert R.compile_claude(consent, workspace=ws["repo"], classes=classes) is None
     assert allowed, "the class compiled nothing at all"
 
 
@@ -610,7 +616,8 @@ def test_a_carriers_workflow_change_leaves_no_compiled_edit_standing(ws):
                 assert decide(_file("edit", path, tool), workspace=ws["repo"],
                               consent=consent, pending=change).outcome == "allow"
             else:
-                assert consent["mode"] == "ask"
+                # no Edit rule under `ask`, nor where the host tells case apart
+                assert consent["mode"] == "ask" or not R.host_folds_case()
 
 
 def test_narrower_reads_what_mars_applies():
