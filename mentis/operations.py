@@ -503,6 +503,13 @@ def tokens(command: str, powershell: bool = False) -> list[str] | None:
     return out
 
 
+def _keyword(word: str) -> bool:
+    """A word a statement starts with that is the shell's, not a program: `time` only in Bash
+    (rev2 run 23, N2): in PowerShell `time "rm" "..\\victim"` RUNS a program named `time`."""
+    low = word.lower()
+    return low in _KEYWORDS and not (low == "time" and _READING_POWERSHELL.get())
+
+
 def statements(toks: list[str]) -> list[list[str]]:
     """The simple commands in a token list, with redirections kept on the
     command they belong to and loop keywords stripped."""
@@ -513,7 +520,7 @@ def statements(toks: list[str]) -> list[list[str]]:
                 out.append(cur)
             cur = []
             continue
-        if not cur and t.lower() in _KEYWORDS:
+        if not cur and _keyword(t):
             continue
         cur.append(t)
     if cur:
@@ -820,6 +827,9 @@ _PS_NATIVE_PROGRAMS = frozenset({
     "tar", "zip", "unzip", "7z", "gh", "ssh", "scp", "sftp", "rsync", "docker", "kubectl",
     "tree", "yq", "jq", "sed", "awk", "gawk", "grep", "egrep", "head", "tail", "wc", "find",
     "touch", "ln", "chmod", "truncate", "patch", "uniq", "xxd",
+    # CARRIERS read as the program they run (rev2 run 23, N2): `env "rm" "..\victim"` passes
+    # `rm` as plain text, so their words are unquoted and the carried program is read
+    "env", "command", "time",
 })
 
 
@@ -2104,7 +2114,7 @@ def _linked_statements(toks: list[str]) -> list[tuple[list[str], str | None, str
                 groups = max(0, groups - 1)
             cur, negated, before = [], False, t
             continue
-        if not cur and t.lower() in _KEYWORDS:
+        if not cur and _keyword(t):
             negated = negated or t == "!"
             continue
         cur.append(t)
@@ -3126,9 +3136,14 @@ def _unreadable(op: Operation) -> bool:
 def _describe_command_as(command, *, kind, cwd, says, workspaces, categories, roots,
                          shell_name, run_workspace) -> Operation:
     toks = tokens(command, powershell=shell_name.lower() == "powershell")
-    if toks is None or (shell_name.lower() == "powershell" and (
+    reading = _READING_POWERSHELL.set(shell_name.lower() == "powershell")
+    try:
+        unreadable = toks is None or (shell_name.lower() == "powershell" and (
             _ps_unverifiable(command)
-            or any(_ps_quoted_parameter(s[0]) for s in _linked_statements(toks)))):
+            or any(_ps_quoted_parameter(s[0]) for s in _linked_statements(toks))))
+    finally:
+        _READING_POWERSHELL.reset(reading)
+    if unreadable:
         return _cannot_read(command, kind=kind, cwd=cwd, says=says,
                             shell_name=shell_name)
     # POWERSHELL EXPRESSIONS ARE READ AS ONLY COMPUTING only in PowerShell,
