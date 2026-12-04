@@ -94,6 +94,7 @@ def test_every_deploy_records_the_sequence_version_and_the_preflight_it_passed(m
     for f in ("off_integration", "tool_differs", "integration_dropped"):
         monkeypatch.setattr(me, f, lambda *a, **k: None)
     monkeypatch.setattr(me, "acceptance_gate", lambda *a, **k: [])
+    monkeypatch.setattr(me, "qualification_gate", lambda *a, **k: ([], ""))
     monkeypatch.setattr(me, "dropped_tests", lambda *a, **k: [])
     seen = {}
     monkeypatch.setattr(me, "switch", lambda cfg, name, rid, **k: seen.update(k) or {"ok": True})
@@ -109,4 +110,6 @@ def test_every_deploy_records_the_sequence_version_and_the_preflight_it_passed(m
     d = seen["extra"]["deployment"]
     assert d["sequence_version"] == me.SEQUENCE_VERSION and d["sequence"] == list(me.SEQUENCE)
     assert "reviewer acceptance and local CI" in d["preflight_passed"]
+    assert d["preflight_passed"] == list(me.PREFLIGHT["deploy test"])
+    assert d["preflight_version"] == me.PREFLIGHT_VERSION
     assert d["preflight_passed"][-1] == "no integrated work removed"
