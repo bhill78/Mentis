@@ -835,6 +835,7 @@ def routes(st, path, query, body, method, presented=None):
                             "proposed_body": b.get("wording") or entry["body"],
                             "current_body": replaced[0]["body"] if replaced else None},
                 "because": next((n.get("body", {}).get("text") for n in corpus.read([link["link"]["from"]])), None),
+                "presentation": b.get("presentation"),
                 "replaces": [{"id": e["id"], "text": _said(e),
                               "since": e.get("recorded_at")} for e in replaced],
                 "scope": b.get("scope"), "limits": item["limits"], "evidence": evidence,

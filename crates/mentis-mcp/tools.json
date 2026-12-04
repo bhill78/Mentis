@@ -4163,7 +4163,7 @@
   },
   {
    "name": "request_adoption",
-   "description": "Request adoption only when material should change future behaviour. Name entry, or of plus the whole revision body. Only the owner adopts; recording and requesting are separate acts.",
+   "description": "Request adoption only when material should change future behaviour. Name entry, or of plus the whole revision body. Only the owner adopts; recording and requesting are separate acts. It is an owner decision: give a presentation (summary, group, recommended) so it reads at a glance in Needs You.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -4187,6 +4187,45 @@
      },
      "because": {
       "type": "string"
+     },
+     "presentation": {
+      "type": "object",
+      "description": "How the owner sees this request in Needs You: summary (one line: what adopting it means), group (shared by related requests and decisions; each is still decided on its own), recommended {answer: adopt|decline, because}.",
+      "properties": {
+       "summary": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+       },
+       "group": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120
+       },
+       "recommended": {
+        "type": "object",
+        "properties": {
+         "answer": {
+          "type": "string",
+          "enum": [
+           "adopt",
+           "decline"
+          ]
+         },
+         "because": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+         }
+        },
+        "required": [
+         "answer",
+         "because"
+        ],
+        "additionalProperties": false
+       }
+      },
+      "additionalProperties": false
      },
      "op_key": {
       "type": "string",

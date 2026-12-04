@@ -353,6 +353,48 @@ const REQUIRES_BASIS_TAIL: &str = "declares requires_basis: recording one needs 
 const BLANK_REASON: &str = "say why in `because`; a blank reason records nothing";
 const EVIDENCE_SHAPE: &str = "evidence must be a list of held references";
 const REPLACES_SHAPE: &str = "replaces must be a list of held references";
+/// `ladder_writes.ADOPTION_PRESENTATION`.
+const ADOPTION_PRESENTATION: &str = "presentation is an object of summary (at most 200 \
+     characters), group (at most 120) and recommended {answer: \"adopt\" or \"decline\", because \
+     (at most 1000)}, each optional and non-blank";
+
+/// `ladder_writes.adoption_presentation(value)`: the presentation as kept, or `None` where Python
+/// raises `ValueError(ADOPTION_PRESENTATION)`.
+fn adoption_presentation(value: &Py) -> Option<Py> {
+    let text = |v: Option<&Py>, limit: usize| -> Option<String> {
+        let t = v?.as_str()?.trim_matches(is_py_space);
+        (!t.is_empty() && t.chars().count() <= limit).then(|| t.to_owned())
+    };
+    let Py::Dict(items) = value else { return None };
+    if items.iter().any(|(k, _)| !matches!(k.as_str(), "summary" | "group" | "recommended")) {
+        return None;
+    }
+    let mut out = Vec::new();
+    for (k, limit) in [("summary", 200), ("group", 120)] {
+        if value.get(k).is_some() {
+            out.push((k.to_owned(), Py::str(text(value.get(k), limit)?)));
+        }
+    }
+    if let Some(r) = value.get("recommended") {
+        let Py::Dict(fields) = r else { return None };
+        let mut keys: Vec<&str> = fields.iter().map(|(k, _)| k.as_str()).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        if keys != ["answer", "because"] {
+            return None;
+        }
+        let answer = text(r.get("answer"), 20)?.to_lowercase();
+        if !matches!(answer.as_str(), "adopt" | "decline") {
+            return None;
+        }
+        let because = text(r.get("because"), 1000)?;
+        out.push((
+            "recommended".to_owned(),
+            pyjson::dict([("answer", Py::str(answer)), ("because", Py::str(because))]),
+        ));
+    }
+    Some(Py::Dict(out))
+}
 const NAME_THE_DISPUTE: &str = "name the challenge to withdraw: a `disputes` link id";
 const NAME_THE_LINK: &str = "name the challenge: a `disputes` link recorded against this entry";
 
@@ -1416,6 +1458,11 @@ fn adoption_or_revision_diagnosed(
             return Ok(Some(ladder_value_error(OP, "scope must be an object".into())));
         }
     }
+    if let Some(shown) = args.get("presentation").filter(|v| !matches!(v, Py::None))
+        && adoption_presentation(shown).is_none()
+    {
+        return Ok(Some(ladder_value_error(OP, ADOPTION_PRESENTATION.into())));
+    }
     match args.get("replaces") {
         None | Some(Py::None) => {}
         Some(Py::List(items)) => {
@@ -1730,12 +1777,22 @@ fn adoption(
     }
 
     let note = established_note(rec, world, because, &w.actor, &w.wrote)?;
-    let request = ladder_link(rec, world, &note, entry, PROPOSES, pyjson::dict([
+    let mut proposes = pyjson::dict([
         ("scope", args.get("scope").cloned().unwrap_or(Py::None)),
         ("replaces", Py::List(replacements.iter().map(Py::str).collect())),
         ("wording", args.get("wording").cloned().unwrap_or(Py::None)),
         ("requested_by", Py::str(&w.actor)),
-    ]), &w.actor, &w.wrote)?;
+    ]);
+    // `**({"presentation": shown} if shown else {})`: kept only where something was given.
+    if let Some(shown) = args.get("presentation").filter(|v| !matches!(v, Py::None)) {
+        let Some(shown) = adoption_presentation(shown) else {
+            return fwd("a presentation Python diagnoses");
+        };
+        if shown.truthy() {
+            proposes.set("presentation", shown);
+        }
+    }
+    let request = ladder_link(rec, world, &note, entry, PROPOSES, proposes, &w.actor, &w.wrote)?;
     let words = adoption_words(kind, &material.body, entry, because);
     let turn = say(rec, world, &conversation, &w.actor, vec![pyjson::dict([
         ("type", Py::str("text")), ("text", Py::str(words)),
@@ -1764,4 +1821,34 @@ fn adoption(
         ("act", Py::str(requested)), ("stands", Py::Bool(false)),
         ("status", Py::str("adoption_requested")),
     ]) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// As `ladder_writes.adoption_presentation` keeps it, or refuses it with one sentence.
+    #[test]
+    fn adoption_presentation_as_python_keeps_it() {
+        let kept = adoption_presentation(&pyjson::loads(
+            r#"{"summary":" Rust-first ","group":"Adopt standing requirements","recommended":{"answer":"Adopt","because":" You called it standing. "}}"#,
+        ).unwrap())
+        .unwrap();
+        assert_eq!(
+            kept.dumps(),
+            r#"{"summary": "Rust-first", "group": "Adopt standing requirements", "recommended": {"answer": "adopt", "because": "You called it standing."}}"#
+        );
+        for bad in [
+            r#"{"x":1}"#,
+            r#"{"summary":""}"#,
+            r#"{"recommended":{"answer":"maybe","because":"x"}}"#,
+            r#"{"recommended":{"answer":"adopt"}}"#,
+            r#"[]"#,
+            r#"{"summary":"s","group":7}"#,
+        ] {
+            assert!(adoption_presentation(&pyjson::loads(bad).unwrap()).is_none(), "{bad}");
+        }
+        let long = format!(r#"{{"group":"{}"}}"#, "g".repeat(121));
+        assert!(adoption_presentation(&pyjson::loads(&long).unwrap()).is_none());
+    }
 }

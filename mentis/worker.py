@@ -5087,9 +5087,22 @@ _LADDER_SCHEMAS = {
     "request_adoption": ({"entry": {"type": "string"}, "of": {"type": "string"},
         "body": {"type": "object"}, "scope": {"type": "object"},
         "replaces": {"type": "array", "items": {"type": "string"}},
-        "because": {"type": "string"}}, ["because"],
+        "because": {"type": "string"},
+        "presentation": {"type": "object", "description": (
+            "How the owner sees this request in Needs You: summary (one line: what adopting it "
+            "means), group (shared by related requests and decisions; each is still decided on "
+            "its own), recommended {answer: adopt|decline, because}."),
+            "properties": {"summary": {"type": "string", "minLength": 1, "maxLength": 200},
+                           "group": {"type": "string", "minLength": 1, "maxLength": 120},
+                           "recommended": {"type": "object", "properties": {
+                               "answer": {"type": "string", "enum": ["adopt", "decline"]},
+                               "because": {"type": "string", "minLength": 1, "maxLength": 1000}},
+                               "required": ["answer", "because"], "additionalProperties": False}},
+            "additionalProperties": False}}, ["because"],
         "Request adoption only when material should change future behaviour. Name entry, or of plus "
-        "the whole revision body. Only the owner adopts; recording and requesting are separate acts."),
+        "the whole revision body. Only the owner adopts; recording and requesting are separate acts. "
+        "It is an owner decision: give a presentation (summary, group, recommended) so it reads "
+        "at a glance in Needs You."),
     "challenge": ({"target": {"type": "string"}, "because": {"type": "string"},
         "evidence": {"type": "array", "items": {"type": "string"}},
         "regarding": {"type": "array", "items": {"type": "string"},
@@ -8388,7 +8401,7 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
                 result = ladder.request(cv, entry=args.get("entry"), of=args.get("of"),
                     body=args.get("body"), scope=args.get("scope"), replaces=args.get("replaces"),
                     because=args.get("because"), by=actor, writer=wrote, context=context,
-                    persona=grant.get("persona"))
+                    persona=grant.get("persona"), presentation=args.get("presentation"))
                 if args.get("of"):
                     result.update(revision_of=args["of"], of_stands=surface.corpus.stands(args["of"])["stands"])
                 evidence = []
