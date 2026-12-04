@@ -420,7 +420,9 @@ def tokens(command: str, powershell: bool = False) -> list[str] | None:
         if c in "'\"":
             j = i + 1
             while j < n and command[j] != c:
-                if c == '"' and command[j] == "\\" and j + 1 < n:
+                # a backslash escapes inside double quotes in Bash only: in PowerShell `"x\"`
+                # ends there (permsec follow-up 3)
+                if c == '"' and command[j] == "\\" and not powershell and j + 1 < n:
                     j += 1
                 j += 1
             if j >= n:
@@ -654,7 +656,8 @@ def _unquoted(word: str, posix: bool) -> str | None:
         if c == '"':
             j, k = i + 1, i + 1
             while word[k] != '"':
-                k += 2 if word[k] == "\\" else 1
+                # a backslash escapes in Bash only (permsec follow-up 3)
+                k += 2 if word[k] == "\\" and posix else 1
             j = k
             body = word[i + 1:j]
             if "$" in body or "`" in body:
@@ -1256,11 +1259,30 @@ def _network_writes(prog: str, rest: list[str]) -> tuple[list[str], int, bool]:
     return [], 0, False
 
 
+def _windows_sort_writes(rest: list[str]) -> tuple[list[str], int]:
+    """WINDOWS `sort.exe` WRITES what its `/O[UTPUT]` names, and its working files where
+    `/T[EMPORARY]` says: any prefix, any case, the value the next word (permsec follow-up 4;
+    `sort.exe README.md /o ..\\s` wrote ..\\s). Read for every `sort`: which one runs is the
+    PATH's choice."""
+    named, missing = [], 0
+    for i, a in enumerate(rest):
+        low = a.strip("'\"").lower()
+        if len(low) > 1 and low[0] == "/" and (
+                "output".startswith(low[1:]) or "temporary".startswith(low[1:])):
+            if i + 1 < len(rest):
+                named.append(rest[i + 1])
+            else:
+                missing += 1
+    return named, missing
+
+
 def _reader_writes(prog: str, rest: list[str]) -> tuple[list[str], int]:
     """What a reader writes: `sort -o f`, `tree -o f`, `uniq in out`, `xxd in out`,
     `yq -i expr f`."""
     if prog == "sort":
-        return _option_values(rest, "o", ("output",))
+        named, unnamed = _option_values(rest, "o", ("output",))
+        windows, missing = _windows_sort_writes(rest)
+        return named + windows, unnamed + missing
     if prog == "tree":
         return _option_values(rest, "o", ("output",))
     if prog in ("uniq", "xxd"):
