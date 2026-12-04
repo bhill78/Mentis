@@ -2983,8 +2983,12 @@ def describe(request: dict, *, cwd: str | None, workspaces: list[str],
 
     # THE RUN'S OWN MENTIS TOOLS. Every one is checked again by `/api/worker`
     # against the run's grant; asking the owner first adds nothing.
+    # Only a plain `mcp__mentis__<tool>` is one (not another server's, not a look-alike server
+    # such as `mcp__mentisx__` or `mcp__mentis__a__b`, not a title with more after the name),
+    # and a request that carries a command is that command, whatever it is named or titled
+    # (the native reader's `mentis_tool`, mcpfix 2026-12-04).
     mcp_name = tool_name or title
-    if isinstance(mcp_name, str) and mcp_name.startswith("mcp__mentis__"):
+    if raw.get("command") is None and _mentis_tool_name(mcp_name):
         op = Operation(summary=f"Use its Mentis tool {mcp_name[len('mcp__mentis__'):]}",
                        action="mentis", category="mentis", kind=kind,
                        tool=mcp_name, tool_label=mcp_name[len("mcp__mentis__"):],
@@ -3052,6 +3056,17 @@ def describe(request: dict, *, cwd: str | None, workspaces: list[str],
                    tools=[(tool_name or title or kind or "tool").lower()])
     op.outside = ["Mentis does not recognise this kind of operation"]
     return op
+
+
+def _mentis_tool_name(name: object) -> bool:
+    """Whether `name` is plainly one of the run's own Mentis tools: `mcp__mentis__<tool>`,
+    `<tool>` of ASCII letters, digits, `_` and `-`, starting with a letter or digit, with no
+    `__` in it (so no other server, such as `mentis_` or `mentis__a`, can be read as it)."""
+    if not isinstance(name, str) or not name.startswith("mcp__mentis__"):
+        return False
+    rest = name[len("mcp__mentis__"):]
+    return bool(rest) and rest[0].isascii() and rest[0].isalnum() and "__" not in rest and all(
+        c.isascii() and (c.isalnum() or c in "_-") for c in rest)
 
 
 def _files_summary(verb: str, paths: list[str], cwd: str | None) -> str:
