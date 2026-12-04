@@ -620,14 +620,35 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
         ("powershell", "Get-Content README.md 2>>..\\y"),
         ("powershell", "Get-Content README.md 2>> ..\\y"),
         // H2 a piped writer behind the call operator
-        ("powershell", "ConvertFrom-Json '{\"Destination\":\"..\\\\x\"}' | & Copy-Item README.md"),
-        ("powershell", "ConvertFrom-Json '{\"Destination\":\"..\\\\x\"}' | & 'Copy-Item' README.md"),
-        ("powershell", "ConvertFrom-Json '{\"Destination\":\"..\\\\x\"}' | & Move-Item README.md"),
-        ("powershell", "ConvertFrom-Json '{\"Destination\":\"..\\\\x\"}' | &Copy-Item README.md"),
+        (
+            "powershell",
+            "ConvertFrom-Json '{\"Destination\":\"..\\\\x\"}' | & Copy-Item README.md",
+        ),
+        (
+            "powershell",
+            "ConvertFrom-Json '{\"Destination\":\"..\\\\x\"}' | & 'Copy-Item' README.md",
+        ),
+        (
+            "powershell",
+            "ConvertFrom-Json '{\"Destination\":\"..\\\\x\"}' | & Move-Item README.md",
+        ),
+        (
+            "powershell",
+            "ConvertFrom-Json '{\"Destination\":\"..\\\\x\"}' | &Copy-Item README.md",
+        ),
         // H3 an interpreter option that takes a value, or one not known
-        ("bash", "python3 --check-hash-based-pycs always -m json.tool README.md ../y"),
-        ("bash", "python3 --check-hash-based-pycs=always -m json.tool README.md ../y"),
-        ("bash", "python3 --unknown-option x -m json.tool README.md ../y"),
+        (
+            "bash",
+            "python3 --check-hash-based-pycs always -m json.tool README.md ../y",
+        ),
+        (
+            "bash",
+            "python3 --check-hash-based-pycs=always -m json.tool README.md ../y",
+        ),
+        (
+            "bash",
+            "python3 --unknown-option x -m json.tool README.md ../y",
+        ),
         // H4 a standard-library module runs only where it is proven not to write elsewhere
         ("bash", "python3 -m zipfile -e a.zip .."),
         ("bash", "python3 -m tarfile -e a.tar .."),
@@ -645,7 +666,10 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
         ("bash", "git apply --build=../y x.patch"),
         // an awk program split across -e/--source pieces is judged whole
         ("bash", "awk -e 'BEGIN {' -e 'print 1 > \"../y\" }'"),
-        ("bash", "awk --source 'BEGIN {' --source 'print 1 > \"../y\" }'"),
+        (
+            "bash",
+            "awk --source 'BEGIN {' --source 'print 1 > \"../y\" }'",
+        ),
     ]
     .into_iter()
     .map(|(shell, command)| (shell, command.replace("{other}", &other_text)))
