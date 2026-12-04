@@ -306,7 +306,7 @@ fn python_operations(
 ) -> Vec<Value> {
     let script = r#"import json,sys
 from mentis.operations import describe
-workspace,brain,categories,commands=sys.argv[1],sys.argv[2],json.loads(sys.argv[3]),json.loads(sys.argv[4])
+workspace,brain,categories,commands=sys.argv[1],sys.argv[2],json.loads(sys.argv[3]),json.loads(sys.stdin.buffer.read())
 out=[]
 for shell,command in commands:
     name="PowerShell" if shell=="powershell" else "Bash"
@@ -326,8 +326,20 @@ print(json.dumps(out,separators=(",",":")))"#;
     .arg(workspace)
     .arg(brain)
     .arg(serde_json::to_string(categories).unwrap())
-    .arg(serde_json::to_string(commands).unwrap())
-    .output()
+    // the cases go on stdin: as one argument they pass Windows' 32K command-line limit
+    .stdin(std::process::Stdio::piped())
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::piped())
+    .spawn()
+    .and_then(|mut child| {
+        use std::io::Write as _;
+        child
+            .stdin
+            .take()
+            .expect("piped stdin")
+            .write_all(serde_json::to_string(commands).unwrap().as_bytes())?;
+        child.wait_with_output()
+    })
     .unwrap();
     assert!(
         oracle.status.success(),
