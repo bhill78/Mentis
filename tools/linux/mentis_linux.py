@@ -31,7 +31,8 @@ symlink over `current`. The unit (packaging/linux/mentis@.service) resolves `cur
 start, so a switch takes effect at the next restart and never under a running server.
 
 UPDATE (one release to another, systemd user unit `mentis@<instance>`): verify the new release;
-refuse while a run this server holds is open (`/api/working`, as the Windows updater asks); stop
+refuse while a run this server holds is open, or that can't be read (`/api/working`, with
+`MENTIS_OWNER_TOKEN` where the instance asks for it); stop
 the unit (the front drains, Python closes the Brain); back the Brain up with the CURRENT release
 (`python -m mentis.brain backup`, `--portable` with --full-backup); plan and apply the new
 release's migrations (`python -m mentis.migrate`); switch; start (systemd returns once both
@@ -49,6 +50,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -418,32 +420,50 @@ def recovery_status(instance: str) -> dict:
             **unit_show(unit), "log": str(log), "recent": lines}
 
 
+#: `_get`'s code when nothing is listening, and when the request failed any other way.
+NOT_LISTENING, NO_ANSWER = 0, -1
+
+
 def _get(url: str, timeout: float = 10.0) -> tuple[int, bytes]:
-    req = urllib.request.Request(url, headers={"X-Mentis-Client": "1"})
+    headers = {"X-Mentis-Client": "1"}
+    # an exposed instance gates every read on an owner session (`mentis.owner_auth`)
+    if os.environ.get("MENTIS_OWNER_TOKEN"):
+        headers["Authorization"] = "Bearer " + os.environ["MENTIS_OWNER_TOKEN"]
+    req = urllib.request.Request(url, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return r.status, r.read()
     except urllib.error.HTTPError as e:
         return e.code, e.read()
-    except OSError as e:
-        return 0, str(e).encode()
+    except (OSError, http.client.HTTPException) as e:
+        refused = isinstance(getattr(e, "reason", e), ConnectionRefusedError)
+        return (NOT_LISTENING if refused else NO_ANSWER), str(e).encode()
 
 
 def held_runs(base: str) -> list | None:
-    """Runs this server holds that haven't ended, as the Windows updater asks (`_drain`). None
-    when nothing answers: a stopped server holds nothing."""
+    """Runs this server holds that haven't ended, as the Windows updater asks (`_open_rows`).
+    None when nothing is listening: a stopped server holds nothing. Every other way of not
+    getting the list refuses: an unread list is not an empty one."""
     code, body = _get(f"{base}/api/working")
-    if code == 0:
+    if code == NOT_LISTENING:
         return None
-    if code == 404:
-        return []
+    unread = f"can't tell what is running, so nothing was changed: {base}/api/working"
+    if code in (401, 403):
+        raise Refused(f"{unread} refused the read (HTTP {code}). This instance asks for the "
+                      "owner's session: put a token in MENTIS_OWNER_TOKEN (`python -m "
+                      "mentis.owner_auth token --brain <brain>`) and run this again")
+    if code != 200:
+        raise Refused(f"{unread} " + (f"answered HTTP {code}" if code != NO_ANSWER else
+                                      f"did not answer ({body.decode(errors='replace')[:200]})"))
     try:
         doc = json.loads(body)
     except ValueError:
-        raise Refused(f"{base}/api/working did not answer in JSON (HTTP {code})") from None
-    if doc.get("why_not"):
-        raise Refused(f"can't tell what is running: {doc['why_not']}")
-    return [r for r in doc.get("open") or []
+        raise Refused(f"{unread} did not answer in JSON") from None
+    if isinstance(doc, dict) and doc.get("why_not"):
+        raise Refused(f"{unread} says {doc['why_not']}")
+    if not isinstance(doc, dict) or not isinstance(doc.get("open"), list):
+        raise Refused(f"{unread} answered without a list of open runs")
+    return [r for r in doc["open"]
             if r.get("held_here") and r.get("state") != "runtime-ended"]
 
 
@@ -511,17 +531,32 @@ def start(unit: str) -> subprocess.CompletedProcess:
     return systemctl("start", unit, check=False)
 
 
+def local_base(env: dict) -> str:
+    """Where this instance answers from its own machine: the address it is bound to
+    (`MENTIS_HOST`, as the unit passes it), or loopback when it is bound to every address."""
+    host = env.get("MENTIS_HOST") or "127.0.0.1"
+    if host in ("0.0.0.0", "::"):
+        host = "127.0.0.1"
+    return f"http://{f'[{host}]' if ':' in host else host}:{env['MENTIS_PORT']}"
+
+
 def move(root: Root, a, rid: str, *, migrate: bool) -> int:
     env = instance_env(a.instance)
     brain = env["MENTIS_BRAIN"]
-    base = f"http://127.0.0.1:{env['MENTIS_PORT']}"
+    base = local_base(env)
     old = root.current()
     if rid == old:
         raise Refused(f"{rid} is already current")
     problems = verify(root, rid)
     if problems:
         raise Refused(f"release {rid} is damaged: {problems[:5]}")
+    unit = unit_name(a.instance)
     held = held_runs(base)
+    if held is None:
+        state = unit_show(unit).get("ActiveState")
+        if state not in ("inactive", "failed"):
+            raise Refused(f"nothing listens at {base} but {unit} is {state or 'in an unread state'}, "
+                          "so what it is running is not known; nothing was changed")
     if held:
         raise Refused(f"{len(held)} run(s) this server holds are still open; nothing was changed. "
                       "Let them finish (or stop them) and run this again")
@@ -533,7 +568,6 @@ def move(root: Root, a, rid: str, *, migrate: bool) -> int:
     # before anything is stopped, from the target release's own plan (read-only)
     refuse_unrepaired_index(root, rid, migrate_plan(root, rid, brain)["doc"], migrate,
                             getattr(a, "accept_incomplete_erasure", None))
-    unit = unit_name(a.instance)
     say(f"stopping {unit} (the front drains, then Python closes the Brain)")
     systemctl("stop", unit)
     wait_closed(brain)
