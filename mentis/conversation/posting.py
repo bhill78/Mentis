@@ -1665,7 +1665,7 @@ def continuation(cv, spec, *, author, replying_to) -> dict:
     (to nothing, with an empty list) or broadens, and it settles an ambiguity.
     `continues` names one of the candidates this reply offered.
     """
-    from mentis.worker import AUTHORITY, COORDINATE, HANDS_OFF
+    from mentis.worker import AUTHORITY, AUTHORITY_ALLOWED, COORDINATE, HANDS_OFF
     who = spec["participant"]
     # THE OWNER SAYING WHAT THE WORK MAY DO on a reply continues that work,
     # authorised or not: their authorization is about the work they reply to,
@@ -1702,11 +1702,11 @@ def continuation(cv, spec, *, author, replying_to) -> dict:
                              f"pick up discovered work -- name "
                              f"{COORDINATE!r}",
                     "organising": list(AUTHORITY)}
-        unknown = [o for o in explicit if o not in AUTHORITY]
+        unknown = [o for o in explicit if o not in AUTHORITY_ALLOWED]
         if unknown:
             return {"error": f"authority names operations that are not "
                              f"organising operations: {unknown}",
-                    "organising": list(AUTHORITY)}
+                    "organising": list(AUTHORITY_ALLOWED)}
     chosen_one = None
     if spec.get("continues"):
         chosen_one = next((c for c in candidates

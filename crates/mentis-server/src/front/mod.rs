@@ -37,6 +37,7 @@ mod perspective_grounded;
 mod perspective_evidence;
 pub mod post;
 mod probe;
+mod release;
 mod server;
 mod session_door;
 pub mod snapshot;

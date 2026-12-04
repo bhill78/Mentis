@@ -21,7 +21,7 @@ use super::durable::StartCheck;
 const EXPECTATION: &str = "expectation-recorded";
 const WITHDRAWN: &str = "expectation-met";
 const ROUTED: &str = "agent-request-routed";
-const AUTHORITY: [&str; 7] = [
+const AUTHORITY: [&str; 8] = [
     "open_topic",
     "open_conversation",
     "summon_participant",
@@ -29,6 +29,7 @@ const AUTHORITY: [&str; 7] = [
     "respond",
     "write_source",
     "coordinate",
+    "initiate_release",
 ];
 
 /// A prepared policy fence. `from_start` binds it to the exact causal identity and authority the
