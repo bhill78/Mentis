@@ -477,7 +477,7 @@ fn a_relaunched_lost_continuation_is_not_told_a_run_was_interrupted() {
     eprintln!("NOTICE: {notice}");
     assert!(!notice.contains("interrupted"), "told a false interruption: {notice}");
     assert!(
-        notice.contains("its bounded continuation was recorded but no run of it started"),
+        notice.contains("Its bounded continuation was recorded but no run of it started."),
         "{notice}"
     );
     drop(writer);

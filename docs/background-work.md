@@ -207,7 +207,9 @@ spent rediscovering that it still waits.
   request over all passes and restarts (`work-supervised` acts with `action: relaunch`). The
   relaunched run is told so first (`admission::restarted`): the liveness pass continued it, why,
   and that it checks the record for what earlier runs did before repeating a step (S5 on TEST:
-  without it the agent began its interrupted 1500 s step again). After
+  without it the agent began its interrupted 1500 s step again). It is told a run was interrupted
+  only when the basis is an abandoned start or a failed end; a lost bounded continuation is told
+  its continuation was recorded but no run of it started. After
   that, one question per stall (`work-supervised` `action: asked`, never twice for one basis): to
   the Work's coordinator, else the owner.
 - **What it may not do**: decide scope, change a Workflow, consent, grants or coordination,

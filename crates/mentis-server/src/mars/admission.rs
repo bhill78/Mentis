@@ -1072,9 +1072,26 @@ fn restarted(
             .as_deref()
             .and_then(|b| b.strip_prefix("liveness pass: "))
             .unwrap_or("an earlier run of it did not finish");
+        // What the basis says happened, read from the basis act's own kind (`supervision::Stall`):
+        // only an abandoned start or a failed end was an interrupted run; a lost bounded
+        // continuation or resumption never started a run.
+        let basis_act = match basis_id.as_deref() {
+            Some(id) => rec.act(Some(id)).map_err(policy_read)?,
+            None => None,
+        };
+        let earlier = match basis_act {
+            Some(a) if a.is("execution-started") || a.is("delivery-failed") => {
+                "An earlier run of it was interrupted before it finished."
+            }
+            Some(a) if a.is(crate::dependency::CONTINUED) => {
+                "Its bounded continuation was recorded but no run of it started."
+            }
+            Some(a) if a.is("work-resumed") => "It was resumed but no run of it started.",
+            _ => "An earlier run of it did not finish.",
+        };
         return Ok(Some(Restarted {
             notice: format!(
-                "This work was continued by Mentis's liveness pass ({}{basis}): {why}. An earlier run of it was interrupted before it finished. You start in a fresh session: check in the record what earlier runs of this work already did (their acts, replies and changes) before you repeat any step, and do not repeat a step whose effect is already there. End your run with a written report.",
+                "This work was continued by Mentis's liveness pass ({}{basis}): {why}. {earlier} You start in a fresh session: check in the record what earlier runs of this work already did (their acts, replies and changes) before you repeat any step, and do not repeat a step whose effect is already there. End your run with a written report.",
                 relaunch.id
             ),
             shown: Vec::new(),
