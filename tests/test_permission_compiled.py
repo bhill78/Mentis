@@ -195,7 +195,30 @@ def test_compiled_rules_never_allow_what_mentis_would_not(ws, classes):
                     m = decide(req, workspace=ws["repo"], consent=consent, pending=pending)
                     assert m.outcome == "allow", (classes, consent["mode"], tool, paths,
                                                   pending, m.op.outside)
+    if classes == {"file-edits"} and not R.host_folds_case():
+        # Claude would match the rule ignoring case, so none is written here
+        # (Approve All, which allows everything, aside)
+        for consent in _consents(ws):
+            if consent["mode"] != "all":
+                assert R.compile_claude(consent, workspace=ws["repo"], classes=classes) is None
     assert allowed, "the class compiled nothing at all"
+
+
+def test_no_edit_rule_where_the_host_tells_names_apart_by_case(ws, monkeypatch):
+    """Claude Code matches a `//` allow rule ignoring case on every OS. Where
+    the host tells `repo` from `REPO`, `Edit(//.../repo/**)` would also allow
+    edits in a different, unapproved directory, so no Edit allow rule is
+    written there and every edit reaches Mentis."""
+    monkeypatch.setattr(R, "host_folds_case", lambda: False)
+    consent = _consent("task", [ws["repo"]])
+    assert R.compile_claude(consent, workspace=ws["repo"], classes={"file-edits"}) is None
+    rules = R.compile_claude(consent, workspace=ws["repo"], classes=R.ALL_CLASSES)
+    assert not [r for r in rules["allow"] if r.startswith("Edit(")]
+    # reads stay compiled: Mentis allows a read outside the workspaces too
+    assert [r for r in rules["allow"] if r.startswith("Read(")]
+    path = os.path.join(ws["repo"], "src", "app.py")
+    for tool in R.EDIT_TOOLS:
+        assert R.claude_verdict(rules, tool, [path]) == "deny"   # sent as ask: reaches Mentis
 
 
 def test_protected_and_guarded_are_denied_before_any_allow(ws):
@@ -593,7 +616,8 @@ def test_a_carriers_workflow_change_leaves_no_compiled_edit_standing(ws):
                 assert decide(_file("edit", path, tool), workspace=ws["repo"],
                               consent=consent, pending=change).outcome == "allow"
             else:
-                assert consent["mode"] == "ask"
+                # no Edit rule under `ask`, nor where the host tells case apart
+                assert consent["mode"] == "ask" or not R.host_folds_case()
 
 
 def test_narrower_reads_what_mars_applies():

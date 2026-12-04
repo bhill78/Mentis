@@ -34,7 +34,9 @@ Defined but NOT compiled (a class kept for the replay only):
   Mentis resolves real paths and Claude matches literal ones, so a symlink,
   junction or 8.3 name inside a workspace that leads to a protected location
   would pass a path rule where Mentis asks. The recorded history cannot show
-  equivalence for that, so these classes stay per-operation.
+  equivalence for that, so these classes stay per-operation. Where the host
+  tells names apart by case (`host_folds_case`), `file-edits` writes no Edit
+  rule at all outside Approve All: Claude would match it ignoring case.
 
 
 Shell commands are not compiled. Claude matches `Bash(prefix:*)` against a
@@ -59,6 +61,11 @@ syntax, created with its default `ignorecase: true`):
     MultiEdit, NotebookEdit).
   * a path pattern starting `//` is an absolute filesystem path; Windows
     paths are matched in POSIX form, `C:\\Work\\x` as `/c/Work/x`.
+  * such an allow pattern is matched IGNORING CASE ON EVERY OS (read in the
+    2.1.332 native binary: `//p` is rooted at `/`; root and target are
+    case-folded beforehand only on Windows or for non-allow rules, but the
+    pattern is tested by the bundled gitignore class with its default
+    `ignorecase: true`, whatever the platform).
   * gitignore syntax: `*` and `?` do not cross `/`, `**` crosses any number
     of directories (including none), and a pattern that matches a directory
     matches everything beneath it.
@@ -228,6 +235,14 @@ def _ci(pattern: str) -> str:
     return "".join(f"[{c.lower()}{c.upper()}]" if c.isalpha() else c for c in pattern)
 
 
+def host_folds_case() -> bool:
+    """Whether paths on this host ignore case (Windows). Elsewhere `repo` and
+    `REPO` may be different directories while Claude's allow rules still match
+    both, so no path rule that grants more than reading can be written.
+    macOS, whose volumes may be either, counts as telling them apart."""
+    return os.path.normcase("A") == "a"
+
+
 def compile_claude(consent: dict, *, workspace: str | None,
                    classes=COMPILED_CLASSES, roots: list[str] | None = None) -> dict | None:
     """The run's consent (`consent.of_run`) as Claude permission rules:
@@ -257,8 +272,12 @@ def compile_claude(consent: dict, *, workspace: str | None,
             rp = rule_path(w) if w else None
             if rp and rp not in read_roots:
                 read_roots.append(rp)
+    # EDITS only where the host folds case: Claude would match the rule against
+    # `REPO/...` too, which Mentis asks about where that is another directory.
+    # (Reads need no such limit: Mentis allows them outside the workspaces, and
+    # the deny rules below name every case.)
     if "file-edits" in classes and mode in ("task", "deny") \
-            and "edit" in (consent.get("categories") or ()):
+            and "edit" in (consent.get("categories") or ()) and host_folds_case():
         for w in consent.get("workspaces") or ():
             rp = rule_path(w)
             if rp and rp not in edit_roots:
