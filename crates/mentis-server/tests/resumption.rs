@@ -1068,6 +1068,45 @@ fn the_owner_stopping_awaited_work_resumes_what_waited_once() {
     assert!(conn.contains("awaited-changed") && conn.contains("owner-stopped"), "{conn}");
 }
 
+/// The same stop as the waiter's other readers see it (native `outstanding`: restart, standing,
+/// contracts, the liveness pass): restarting the waiter is refused while it waits on the awaited
+/// work, and accepted once the owner has stopped that work.
+#[test]
+fn work_waiting_only_on_stopped_work_may_be_restarted() {
+    let (base, ids) = seeded("parked_restart");
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let id = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let restart = json!({"action": "restart", "because": "e2e: what it waited on was stopped"});
+    let fresh = || -> Box<dyn FnMut(&str) -> String + Send> {
+        Box::new(|prefix| format!("{prefix}-parkrs-{}", uuid_like()))
+    };
+    let refused = mentis_server::dependency::owner_coordinate(&writer, &base, id("aw_park"), &restart, T0, fresh())
+        .expect("read");
+    let Err((status, why)) = refused else {
+        panic!("it still waits on aw_park_o, so a restart is refused");
+    };
+    assert_eq!(status, 409, "{why}");
+    assert!(why.to_string().contains("still waits on"), "{why}");
+    mentis_server::mars::stop::NativeOwnerStop {
+        writer: writer.clone(),
+        control: mentis_server::mars::control::Control::default(),
+        root: base.clone(),
+        request: id("aw_park_o"),
+        at: T0 + 1.0,
+        because: "e2e: not wanted".into(),
+        new_id: fresh(),
+    }
+    .commit()
+    .expect("the owner's stop");
+    let done = mentis_server::dependency::owner_coordinate(&writer, &base, id("aw_park"), &restart, T0 + 2.0, fresh())
+        .expect("read");
+    if let Err((status, why)) = &done {
+        panic!("restart once what it waited on is stopped: {status} {why}");
+    }
+    drop(writer);
+    task.join();
+}
+
 fn uuid_like() -> String {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static N: AtomicUsize = AtomicUsize::new(0);

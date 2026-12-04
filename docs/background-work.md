@@ -147,14 +147,20 @@ spent rediscovering that it still waits.
   - a claim of met on the dependency reconciled after its run ended -- by a review verdict, the
     owner's answer, or the reconciliation every commit already triggers
     (`resumption::after_change`, `Change::ClaimReconciled`);
-  - the owner stopping the dependency (`after_change`, `Change::OwnerStopped`).
+  - the owner stopping the dependency (`after_change`, `Change::OwnerStopped`). Awaited work the
+    owner stopped, with no run of it going, holds nobody (`Reading::stopped_awaited`), even with a
+    question of its own still open (which keeps it from reading as ended as Python reads it); the
+    waiter is told the change `owner-stopped`, and it may be restarted. Found by the e2e on TEST
+    (S2b, 2026-12-03): before this, such a waiter stayed suspended for good.
 - **Bound**: one claim per (waiting work, changed request) through the existing `claim` guard: the
   `work-resumed` act is written at most once, whoever else asks; a waiter that still waits on
   something else is not resumed and nothing is written for it. Each event asks once; nothing
   retries. `context: invalidated` on the hold makes the released run start in a fresh runtime
   session (`mars::continuity`), composed from the record as it then is.
 - **Tests**: `tests/resumption.rs`
-  `a_dependency_changing_outside_a_run_resumes_what_waited_once`.
+  `a_dependency_changing_outside_a_run_resumes_what_waited_once`,
+  `the_owner_stopping_awaited_work_resumes_what_waited_once`,
+  `work_waiting_only_on_stopped_work_may_be_restarted`.
 
 ### 2. Routing a suspension to the coordinator (once per wait)
 
