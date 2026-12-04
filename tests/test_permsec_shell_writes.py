@@ -419,6 +419,70 @@ if os.name == "nt":
                                            '\\npm\\bin\\npm-cli.js" install -g foo'))
 OUTSIDE += REVIEW19_OUTSIDE
 
+#: rev2 run 21 (M1, each family confirmed writing outside in a real shell): a quoted or escaped
+#: option, subcommand or program word is the word the shell passes, and is read as that word.
+REVIEW21_OUTSIDE = [
+    ("bash", "node \"-e\" \"require('fs').writeFileSync('../y','x')\""),
+    ("bash", "node \\-e \"require('fs').writeFileSync('../y','x')\""),
+    ("bash", "node '-p' \"require('fs').writeFileSync('../y','x')\""),
+    ("bash", "node \"--eval\" \"require('fs').writeFileSync('../y','x')\""),
+    ("bash", "node \"--eval=require('fs').writeFileSync('../y','x')\""),
+    ("bash", "node \"--import\" data:text/javascript,x x.js"),
+    ("bash", "node '--import' data:text/javascript,x x.js"),
+    ("bash", "node \\--import data:text/javascript,x x.js"),
+    ("bash", "node \"--loader\" data:text/javascript,x x.js"),
+    ("bash", "node \"--test\" --test-reporter=data:text/javascript,x"),
+    ("bash", "node \"-r\" ../m.js x.js"),
+    ("bash", "node \\-r ../m.js x.js"),
+    ("bash", "node \"--require=../m.js\" x.js"),
+    ("bash", "node \"--test\" ../t.test.js"),
+    ("bash", "bun run \"-r\" ../m.ts x.ts"),
+    ("bash", "deno run \"-A\" ../x.ts"),
+    ("bash", "python \"-c\" \"open('../y','w')\""),
+    ("bash", "python \\-c \"open('../y','w')\""),
+    ("bash", "python \"-i\" script.py"),
+    ("bash", "python \"-m\" json.tool README.md ../y"),
+    ("bash", "python \\-m json.tool README.md ../y"),
+    ("bash", "python -\"m\" json.tool README.md ../y"),
+    ("bash", "python \"-m\" wheel unpack -d ../y x.whl"),
+    ("bash", "python \"-m\" zipfile -e a.zip .."),
+    ("bash", "sort README.md \"-o../s\""),
+    ("bash", "sort README.md \"-mo\" ../s"),
+    ("bash", "find . \"-exec\" cp {} ../y \\;"),
+    ("bash", "find . \\-exec cp {} ../y \\;"),
+    ("bash", "find . -''exec cp {} ../y \\;"),
+    ("bash", "find . \"-delete\""),
+    ("bash", "git format-patch \"-o\" .. HEAD~1"),
+    ("bash", "git show \"--output=../x\" HEAD"),
+    ("bash", "git worktree \"add\" ../wt"),
+    ("bash", "git diff -\"-output\" ../x"),
+    ("bash", "cd \"--\" .. && touch x"),
+    ("bash", "cd \\-P .. && touch x"),
+    ("bash", "cd \\-L ..; touch x"),
+    ("bash", "cd \\-Pe ..; touch x"),
+    ("bash", "cd -P \\-- ..; touch x"),
+    ("bash", "cd \\-x ..; touch x"),
+    ("bash", "pushd \"--\" .. && touch x"),
+    ("bash", "cp \\-t.. README.md"),
+    ("bash", "cp \\-at.. README.md"),
+    ("bash", "cp README.md \\--target-directory=.."),
+    ("bash", "cp \\--tar=.. README.md"),
+    ("bash", "cp -b \\--suffix=../x README.md y"),
+    ("bash", "cp README.md \\-S../ x"),
+    ("bash", "mv \"-t..\" README.md"),
+    ("bash", "mv \\--targ=.. README.md"),
+    ("bash", "ln \\-S/../x -b README.md y"),
+    ("bash", "tree \"-o\" ../t"),
+    ("bash", "yq \"-i\" .a=1 ../x"),
+    ("bash", "npm \"config\" set prefix ../p"),
+    ("bash", "npm \"install\" --prefix .."),
+    ("bash", "w\\sl touch ../x"),
+    ("powershell", "node \"-e\" \"require('fs').writeFileSync('../y','x')\""),
+    ("powershell", "python '-c' \"open('../y','w')\""),
+    ("powershell", "git format-patch \"-o\" .. HEAD~1"),
+]
+OUTSIDE += REVIEW21_OUTSIDE
+
 OPTIONAL_OUTSIDE = [
     ("bash", "curl -o ../page.html https://example.com"),
     ("bash", "curl --output=../page.html https://example.com"),
@@ -663,3 +727,38 @@ NOT_READ = [
 def test_what_changes_the_work_tree_is_not_a_read(places, shell, command):
     op = _describe(places, shell, command, DEFAULT_CATEGORIES)
     assert op.category != "read" and not read_only(op), (op.category, op.resources)
+
+
+def _respelt(word: str) -> list[str]:
+    """The same word as Bash passes it, spelt with quotes or escapes: the whole word and
+    inside it (rev2 run 21, M1)."""
+    out = [f'"{word}"', f"'{word}'", "\\" + word]
+    if len(word) > 1:
+        out += [f'{word[0]}"{word[1:]}"', f"{word[0]}''{word[1:]}", word[0] + "\\" + word[1:]]
+    return out
+
+
+def _option_respellings(command: str) -> list[str]:
+    """Every outside Bash case with one option word quoted or escaped (a command holding a
+    quote or escape of its own is left as it is: its words are not split on spaces here)."""
+    if any(c in command for c in "'\"\\`"):
+        return []
+    words = command.split(" ")
+    out = []
+    for i, word in enumerate(words):
+        if len(word) > 1 and word.startswith("-") and not any(c in word for c in ";&|<>()"):
+            out += [" ".join([*words[:i], v, *words[i + 1:]]) for v in _respelt(word)]
+    return out
+
+
+@pytest.mark.parametrize("shell,command",
+                         [c for c in OUTSIDE if c[0] == "bash" and _option_respellings(c[1])])
+def test_a_quoted_or_escaped_option_reads_as_the_option(places, shell, command):
+    """A shell removes quotes and escapes before the program sees a word: an outside case
+    stays outside with any one of its options quoted or escaped (rev2 run 21, M1)."""
+    wrong = []
+    for variant in _option_respellings(command):
+        op = _describe(places, shell, variant, DEFAULT_CATEGORIES)
+        if op.within or read_only(op):
+            wrong.append((variant, op.category, op.resources))
+    assert not wrong, wrong
