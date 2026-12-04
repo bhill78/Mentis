@@ -291,6 +291,7 @@ pub(super) async fn answer_control(
                                 because: Some(because),
                                 work: None,
                                 question: None,
+                                deadline_s: None,
                             },
                         );
                     }
@@ -980,6 +981,7 @@ fn supervise_with(
                         because: Some(because.clone()),
                         work: None,
                         question: None,
+                        deadline_s: None,
                     },
                     format!("{request} ({because})"),
                 );
@@ -1015,6 +1017,7 @@ fn dispatch_asked(
                 because: Some(because.clone()),
                 work: None,
                 question: None,
+                deadline_s: None,
             },
             format!("{request} ({because})"),
         );
@@ -1293,6 +1296,7 @@ async fn coordinate_after(
                 because: Some(because.clone()),
                 work: None,
                 question: None,
+                deadline_s: None,
             },
             format!("{request} ({because})"),
         );
@@ -1310,6 +1314,7 @@ async fn coordinate_after(
                     because: Some(because.clone()),
                     work: None,
                     question: None,
+                    deadline_s: None,
                 },
                 format!("{request} ({because})"),
             );
