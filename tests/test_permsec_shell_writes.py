@@ -621,7 +621,7 @@ INSIDE = [
     ('bash', 'cat README.md # "quoted'),
     ('powershell', "Get-Content README.md # don't"),
     ('powershell', "Get-Content README.md <# it's #>"),
-    ('powershell', 'Write-Host "x\\"'),
+    ('powershell', 'echo "x\\"'),
     ('powershell', 'sort.exe README.md /o sorted.txt'),
     ('bash', 'sort README.md -o sorted.txt'),
     ("bash", "sed -i 's/x/y/' README.md"),
