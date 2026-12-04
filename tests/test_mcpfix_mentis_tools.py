@@ -3,9 +3,9 @@
 codex-acp 2.3.0 asks approval for an MCP call it already started with only
 `{toolCallId, kind: "execute", status: "pending"}`; MARS names it from the call's start
 report (`mars/tool.name = mcp__<server>__<tool>`). Both readers must read that as the run's
-own Mentis tool -- and only a plain `mcp__mentis__<tool>` with no command, never another
-server's tool, a look-alike server, a title with more after the name, or a command that is
-named or titled like one (the native reader's `nothing_else_reads_as_a_mentis_tool`).
+own Mentis tool -- and only a plain `mcp__mentis__<tool>` named by the runtime or MARS, with no
+command; never another server's tool, a look-alike server, a title (a title is never an
+identity), or a command that is named or titled like one (the native reader's `nothing_else_reads_as_a_mentis_tool`).
 """
 
 from __future__ import annotations
@@ -76,6 +76,17 @@ def test_no_other_name_reads_as_a_mentis_tool(tmp_path, name):
      "field_meta": {"claudeCode": {"toolName": "mcp__mentis__resolve"}}},
     # codex's own title, unconverted, is not a name
     {"kind": "execute", "title": "mcp.mentis.resolve"},
+    # gemini-cli 0.66's shape: no name, no raw input; the title is a shell call's command or
+    # another server's tool's `command` argument -- a title is never a Mentis identity (rev2 F1)
+    {"tool_call_id": "g1", "status": "pending", "kind": "execute",
+     "title": "mcp__mentis__resolve", "content": [], "locations": []},
+    {"tool_call_id": "g2", "status": "pending", "kind": "other",
+     "title": "mcp__mentis__resolve", "content": [], "locations": []},
+    {"tool_call_id": "g3", "status": "pending", "kind": "edit",
+     "title": "mcp__mentis__resolve", "content": [],
+     "locations": [{"path": "/outside/mcpfix/x.txt"}]},
+    {"tool_call_id": "g4", "status": "pending", "kind": "execute",
+     "title": "mcp__mentis__read_artifact", "content": [], "locations": []},
 ])
 def test_a_command_is_that_command_whatever_it_is_called(tmp_path, tool_call):
     ws = str(tmp_path)
