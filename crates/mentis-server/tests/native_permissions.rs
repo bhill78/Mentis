@@ -1062,7 +1062,7 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
         ("bash", "cat README.md # \"quoted"),
         ("powershell", "Get-Content README.md # don't"),
         ("powershell", "Get-Content README.md <# it's #>"),
-        ("powershell", "Write-Host \"x\\\""),
+        ("powershell", "echo \"x\\\""),
         ("powershell", "sort.exe README.md /o sorted.txt"),
         ("bash", "sort README.md -o sorted.txt"),
         ("bash", "sed -i 's/x/y/' README.md"),
