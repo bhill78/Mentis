@@ -31,6 +31,10 @@ pub struct Request {
     /// A fixed runtime.  It may still be placed on any eligible node unless `node` is fixed too.
     pub runtime: Option<String>,
     pub requires: Vec<String>,
+    /// The repository directory the work declares. Only a node that holds it is offered
+    /// ([`super::workspace::holds`]): the work is placed where the repository is, or refused
+    /// with each node's reason, never started on a node that then refuses the directory.
+    pub repository: Option<String>,
     /// Runtime that authored reviewed work.  Avoided only when another eligible runtime exists.
     pub avoid_runtime: Option<String>,
     /// A Participant's standing default. It binds only when an eligible, non-exhausted placement
@@ -1494,6 +1498,107 @@ mod tests {
                 "{name}: a node declared a runtime capability"
             );
         }
+    }
+
+    /// accept6 D5: a delegation that declares its repository and names a runtime was placed on a
+    /// linked node that does not hold that directory (and continued there), so the start was
+    /// refused although this machine's runtime could run it. Only a node holding the repository is
+    /// offered; a named node without it is refused with that reason, before anything starts.
+    #[test]
+    fn a_declared_repository_places_the_work_only_where_the_repository_is() {
+        let here = std::env::temp_dir();
+        let repository = here.to_string_lossy().into_owned();
+        let mut legion = offer(
+            "node-legion",
+            2,
+            json!([{"id": "codex", "available": true, "capabilities": ["write_unattended"]}]),
+            json!({"codex": {"state": "available"}}),
+        );
+        legion.facts = Some(json!({
+            "flavour": "windows",
+            "workspaces": [r"Q:\MentisTest\node-test\workspace"],
+        }));
+        let offers = vec![
+            offer(
+                "local",
+                1,
+                json!([{"id": "codex", "available": true, "capabilities": ["write_unattended"]}]),
+                json!({"codex": {"state": "available"}}),
+            ),
+            legion.clone(),
+        ];
+        // The continued placement (the retry's) and the plain selection both go where it is.
+        for prefer in [
+            None,
+            Some(Placement {
+                node: "node-legion".into(),
+                generation: 2,
+                runtime: "codex".into(),
+            }),
+        ] {
+            for _ in 0..3 {
+                let got = select(
+                    &offers,
+                    &Request {
+                        runtime: Some("codex".into()),
+                        repository: Some(repository.clone()),
+                        prefer: prefer.clone(),
+                        ..Request::default()
+                    },
+                )
+                .unwrap();
+                assert_eq!(got.placement.node, "local", "{:?}", got.because);
+            }
+        }
+        // A repository within the node's declared workspace goes to the node that holds it.
+        let on_node = r"Q:\MentisTest\node-test\workspace\repo".to_owned();
+        let got = select(
+            &offers,
+            &Request {
+                runtime: Some("codex".into()),
+                repository: Some(on_node.clone()),
+                ..Request::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(got.placement.node, "node-legion", "{:?}", got.because);
+        // A named node without the repository is refused with the reason, not started.
+        let refused = select(
+            &offers,
+            &Request {
+                node: Some("node-legion".into()),
+                runtime: Some("codex".into()),
+                repository: Some(repository.clone()),
+                ..Request::default()
+            },
+        )
+        .unwrap_err();
+        assert!(
+            refused.contains("node node-legion")
+                && refused.contains("outside execution node node-legion's declared workspaces"),
+            "{refused}"
+        );
+        // No node holds it: refused, each node's reason said.
+        let refused = select(
+            &[legion],
+            &Request {
+                runtime: Some("codex".into()),
+                repository: Some(repository),
+                ..Request::default()
+            },
+        )
+        .unwrap_err();
+        assert!(refused.contains("declared workspaces"), "{refused}");
+        // Without a declared repository, placement is unchanged (the node's own workspace).
+        let got = select(
+            &offers[1..],
+            &Request {
+                runtime: Some("codex".into()),
+                ..Request::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(got.placement.node, "node-legion");
     }
 
     /// rev2's probe (F1 on 5c4b6082): a node's declaration never stands in for what a RUNTIME
