@@ -7,9 +7,12 @@
 //! the workspace opens `corpus.db*` except through SQLite.
 
 mod backup;
+mod beside;
 mod chain;
 mod deletions;
+mod health;
 mod inspect;
+pub mod ledger;
 mod lock;
 mod migration;
 mod new_brain;
@@ -26,14 +29,15 @@ pub mod write;
 
 pub use backup::{
     BackupCheck, BackupCreated, BackupKind, BackupListed, BackupListing, BackupPruned,
-    BackupRefused, BackupReleased, RetainedBackup, create_backup, list_backups, prune_backups,
-    release_backup, verify_backup,
+    BackupRefused, BackupReleased, PORTABLE_AUX, RetainedBackup, backup_skips_name, create_backup,
+    list_backups, prune_backups, release_backup, verify_backup,
 };
 pub use chain::{
     Chains, CodecRefused, DELETION_ACT, canonical, erasure_digest, erasure_marker,
     is_erasure_marker, python_float, row_hash, sha256_hex,
 };
-pub use deletions::{LEDGER_SUFFIX, Signature, erase_set_dir, ledger_path};
+pub use deletions::{LEDGER_SUFFIX, Signature, erase_set_dir, ledger_path, ledger_touched};
+pub use health::{Inspection, NoAnswer, abspath, brain_inspect, brain_status, brain_verify};
 pub use inspect::{EVIDENCE_SQL, SchemaState, SchemaStatus, required_triggers};
 pub use migration::{MigratedBrain, MigrationRefused, migrate};
 pub use new_brain::{CreateRefused, CreatedBrain};
@@ -70,6 +74,13 @@ pub const OPEN_PRAGMAS: &str = "PRAGMA query_only=ON; PRAGMA busy_timeout=5000;"
 
 /// The Brain's files this crate reads by name. Lock files are opened for locking only.
 pub const CORPUS_DB: &str = "corpus.db";
+/// The live record file followed by SQLite's two live sidecars, for read-only physical reporting.
+pub const RECORD_FILE_NAMES: [&str; 3] = [CORPUS_DB, "corpus.db-wal", "corpus.db-shm"];
+
+/// Whether a directory entry is one of SQLite's transient live-record sidecars.
+pub fn is_record_sidecar_name(name: &str) -> bool {
+    name.ends_with("-wal") || name.ends_with("-shm")
+}
 pub const OPEN_LOCK: &str = ".mentis.lock";
 pub const RESTORING: &str = ".mentis.restoring";
 

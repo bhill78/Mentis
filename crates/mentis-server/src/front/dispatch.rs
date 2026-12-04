@@ -291,6 +291,7 @@ pub(super) async fn answer_control(
                                 because: Some(because),
                                 work: None,
                                 question: None,
+                                deadline_s: None,
                             },
                         );
                     }
@@ -411,6 +412,7 @@ pub(super) async fn answer_control(
             );
             answers::send_json(200, &value.to_string(), false, true)
         }
+        Ok(Err(error)) if error.ends_with(" is not a recorded run") => bad_request(400, &error),
         Ok(Err(error)) => refuse(400, &error),
         Err(error) => {
             say(&format!("native stop task panicked: {error}"));
@@ -691,10 +693,20 @@ pub(super) async fn answer(
     else {
         return refuse(400, "because, work and question are each absent or text");
     };
+    // `deadline_s` as the caller's `dispatch_soon` was given it; only a positive number becomes
+    // the run's `hard_s`.
+    let deadline_s = match request.as_ref().and_then(|value| value.get("deadline_s")) {
+        None | Some(Value::Null) => None,
+        Some(value) => match mentis_record::pyjson::loads(&value.to_string()) {
+            Some(said) => Some(said),
+            None => return refuse(400, "deadline_s is absent or a JSON value"),
+        },
+    };
     let said = CallerSaid {
         because,
         work,
         question,
+        deadline_s,
     };
     let Some(writer) = shared.writer() else {
         return refuse(503, "the native dispatcher could not open the Brain writer");
@@ -819,6 +831,7 @@ pub(super) fn recover_startup(shared: &std::sync::Arc<Shared>) {
             because: Some(prepared.start.because.clone()),
             work: Some(prepared.start.work.clone()),
             question: None,
+            deadline_s: None,
         };
         spawn_from_shared(
             &shared_for_start,
@@ -968,6 +981,7 @@ fn supervise_with(
                         because: Some(because.clone()),
                         work: None,
                         question: None,
+                        deadline_s: None,
                     },
                     format!("{request} ({because})"),
                 );
@@ -1003,6 +1017,7 @@ fn dispatch_asked(
                 because: Some(because.clone()),
                 work: None,
                 question: None,
+                deadline_s: None,
             },
             format!("{request} ({because})"),
         );
@@ -1130,6 +1145,44 @@ pub(super) fn hand_off_asked(
     );
 }
 
+/// The requests this process is dispatching now: handed on and not yet finished
+/// (`fluid.commands.dispatching_now`, what Trash's check reads as R6). One entry per hand-off.
+static DISPATCHING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// One hand-off held in [`DISPATCHING`] until it is dropped.
+struct Handed(String);
+
+impl Handed {
+    fn on(expectation: &str) -> Handed {
+        DISPATCHING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(expectation.to_owned());
+        Handed(expectation.to_owned())
+    }
+}
+
+impl Drop for Handed {
+    fn drop(&mut self) {
+        let mut held = DISPATCHING
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(at) = held.iter().position(|e| *e == self.0) {
+            held.swap_remove(at);
+        }
+    }
+}
+
+/// The requests this process is dispatching now.
+pub(crate) fn dispatching_now() -> std::collections::HashSet<String> {
+    DISPATCHING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .cloned()
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn(
     writer: mentis_record::write::Writer,
@@ -1141,6 +1194,7 @@ fn spawn(
     logged: String,
 ) {
     let triggered_at = epoch();
+    let handed = Handed::on(&expectation);
     tokio::spawn(async move {
         let result = perform(
             writer,
@@ -1152,6 +1206,7 @@ fn spawn(
             triggered_at,
         )
         .await;
+        drop(handed);
         if let Err(error) = result {
             say(&format!("native dispatch {logged} refused: {error}"));
         }
@@ -1241,6 +1296,7 @@ async fn coordinate_after(
                 because: Some(because.clone()),
                 work: None,
                 question: None,
+                deadline_s: None,
             },
             format!("{request} ({because})"),
         );
@@ -1258,6 +1314,7 @@ async fn coordinate_after(
                     because: Some(because.clone()),
                     work: None,
                     question: None,
+                    deadline_s: None,
                 },
                 format!("{request} ({because})"),
             );
@@ -1336,6 +1393,7 @@ async fn learn(
                     because: Some(logged.clone()),
                     work: Some(opened.words),
                     question: None,
+                    deadline_s: None,
                 };
                 spawn(
                     writer,
@@ -1712,4 +1770,12 @@ fn brain_key(
 
 fn refuse(status: u16, error: &str) -> Written {
     answers::send_json(status, &json!({"error": error}).to_string(), false, true)
+}
+
+fn bad_request(status: u16, error: &str) -> Written {
+    let body = mentis_record::pyjson::dict([
+        ("error", mentis_record::pyjson::Py::str(error)),
+        ("kind", mentis_record::pyjson::Py::str("_BadRequest")),
+    ]);
+    answers::send_json(status, &body.dumps(), false, true)
 }

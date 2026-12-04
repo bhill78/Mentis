@@ -23,7 +23,7 @@ const FTS_UPKEEP: &str = include_str!("migration_0006.sql");
 const RECALL_INDEX: &str = include_str!("migration_0007.sql");
 const FIND_GRAMS: &str = include_str!("migration_0008.sql");
 const FIND_GRAMS_SPLIT: &str = include_str!("migration_0009.sql");
-const MIGRATIONS: [(&str, i64, i64, &str, i64); 9] = [
+const MIGRATIONS: [(&str, i64, i64, &str, i64); 10] = [
     ("0001-adopt", 0, 1, "additive", 1),
     ("0002-erasure", 1, 2, "additive", 2),
     ("0003-operational-act-index", 2, 3, "additive", 2),
@@ -33,6 +33,7 @@ const MIGRATIONS: [(&str, i64, i64, &str, i64); 9] = [
     ("0007-recall-index", 6, 7, "additive", 2),
     ("0008-find-grams", 7, 8, "additive", 2),
     ("0009-find-grams-split", 8, 9, "additive", 2),
+    ("0010-delivery-conversation-index", 9, 10, "additive", 2),
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -217,6 +218,12 @@ fn apply_pending(
             }
             9 => {
                 conn.execute_batch(FIND_GRAMS_SPLIT).map_err(failed)?;
+            }
+            10 => {
+                conn.execute_batch(
+                    "CREATE INDEX IF NOT EXISTS idx_delivery_conversation ON delivery(conversation);",
+                )
+                .map_err(failed)?;
             }
             _ => {
                 return Err(MigrationRefused::Unsupported {

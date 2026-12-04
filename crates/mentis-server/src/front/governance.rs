@@ -12,16 +12,23 @@ use super::Shared;
 use super::door::{self, read_body};
 use super::grants::BODY_LOOK;
 use super::head::Head;
-use super::post::{Ended, another_brain, brain_changed, response, write_refused};
+use super::post::{
+    Ended, another_brain, brain_changed, response, unsupported_type, write_refused,
+};
+use crate::entry_governance_writes;
 use crate::governance_writes::{self, Decision};
+use crate::entry_writes;
 use crate::summary_writes;
 
 /// The `MENTIS_RUST_WRITES` family that opts a front with Python attached into this door.
 const FAMILY: &str = "governance";
+const ENTRY_FAMILY: &str = entry_writes::FAMILY;
 
 /// Which of the owner's writes the request is.
 enum Write {
+    Entry(entry_writes::Asked),
     Governance(governance_writes::Asked),
+    EntryGovernance(entry_governance_writes::Asked),
     Summary(summary_writes::Asked),
 }
 
@@ -42,23 +49,23 @@ pub async fn post(
 ) -> Ended {
     // Python reads the path without its query.
     let path = target.split(['?', '#']).next().unwrap_or(target);
-    if !(core || shared.writes(FAMILY))
+    if !(core || shared.writes(FAMILY) || shared.writes(ENTRY_FAMILY))
         || head.get("Expect").is_some()
         || head.has_value("Transfer-Encoding")
         || !head.has_value("Content-Length")
         || head.content_length() > BODY_LOOK
-        // A body is JSON by its declared type; no body is `{}`.
-        || (head.content_length() > 0
-            && head
-                .get("Content-Type")
-                .and_then(|value| value.split(';').next())
-                .is_none_or(|value| !value.trim().eq_ignore_ascii_case("application/json")))
     {
         return Ended::NotOwned;
     }
     let length = head.content_length() as usize;
     if !read_body(client, buffer, length).await {
         return Ended::ClientGone;
+    }
+    // A body is JSON by its declared type; no body is `{}`.
+    if let Some(refusal) = unsupported_type(head, length) {
+        buffer.drain(..length);
+        *still_unread = false;
+        return response(415, &refusal, client_closes);
     }
     let body = if length == 0 {
         Some(Py::Dict(Vec::new()))
@@ -70,11 +77,17 @@ pub async fn post(
     let Some(body) = body else {
         return Ended::NotOwned;
     };
-    let asked = match summary_writes::asked(path, &body) {
-        Some(summary) => Write::Summary(summary),
-        None => match governance_writes::asked(path, &body) {
-            Some(decision) => Write::Governance(decision),
-            None => return Ended::NotOwned,
+    let asked = match entry_writes::asked(path, &body) {
+        Some(entry) => Write::Entry(entry),
+        None => match entry_governance_writes::asked(path, &body) {
+            Some(entry) => Write::EntryGovernance(entry),
+            None => match summary_writes::asked(path, &body) {
+                Some(summary) => Write::Summary(summary),
+                None => match governance_writes::asked(path, &body) {
+                    Some(decision) => Write::Governance(decision),
+                    None => return Ended::NotOwned,
+                },
+            },
         },
     };
     let Some(writer) = shared.writer() else {
@@ -84,25 +97,34 @@ pub async fn post(
         response(409, &brain_changed(), client_closes)
     } else {
         let root = shared.mirror.brain().to_path_buf();
+        let window = shared.context.window.clone();
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0.0, |elapsed| elapsed.as_secs_f64());
         let ran = tokio::task::spawn_blocking(move || match asked {
-            Write::Governance(asked) => {
-                governance_writes::run(&writer, asked, root, now, Box::new(door::new_id))
-            }
+            Write::Entry(asked) => entry_writes::run(
+                &writer, asked, root, window, now, Box::new(door::new_id),
+            ).map(|decision| (decision, true)),
+            Write::Governance(asked) => governance_writes::run(
+                &writer, asked, root, now, Box::new(door::new_id),
+            ).map(|decision| (decision, false)),
+            Write::EntryGovernance(asked) => entry_governance_writes::run(
+                &writer, asked, root, now, Box::new(door::new_id),
+            ).map(|decision| (decision, true)),
             Write::Summary(asked) => {
                 summary_writes::run(&writer, asked, root, now).map(|ended| match ended {
-                    summary_writes::Decision::Answered(answer) => Decision::Answered(answer),
-                    summary_writes::Decision::Forward(why) => Decision::Forward(why),
+                    summary_writes::Decision::Answered(answer) => (Decision::Answered(answer), false),
+                    summary_writes::Decision::Forward(why) => (Decision::Forward(why), false),
                 })
             }
         })
         .await;
         match ran {
-            Ok(Ok(Decision::Answered(answer))) => response(200, &answer, client_closes),
-            Ok(Ok(Decision::Refused(refused))) => response(400, &refused, client_closes),
-            Ok(Ok(Decision::Forward(_))) => return Ended::NotOwned,
+            Ok(Ok((Decision::Answered(answer), _))) => response(200, &answer, client_closes),
+            // Python's generic entry route returns diagnostics normally (HTTP 200).
+            Ok(Ok((Decision::Refused(refused), entry))) =>
+                response(if entry { 200 } else { 400 }, &refused, client_closes),
+            Ok(Ok((Decision::Forward(_), _))) => return Ended::NotOwned,
             Ok(Err(error)) => write_refused(error, client_closes),
             Err(_) => return Ended::NotOwned,
         }

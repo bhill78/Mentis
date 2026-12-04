@@ -612,6 +612,37 @@ def work(brain, runtime=None):
     print(json.dumps(out))
 
 
+def standing(brain):
+    """`GET /api/work` for the owner from a model that failed and has fallen behind: built, then a
+    new request recorded in one Conversation, then answered from the model as it stood, with its
+    `standing`. `{query: body}`, Brain-wide, that Conversation and another."""
+    import urllib.parse
+    from mentis.operational import read_model as rm
+    from mentis.operational import result_destinations as rd
+    cv = _cv(brain)
+    viewer = wo.owner_of(cv)
+    reading = rm.PythonReadModel(cv)
+    kept = reading._kept
+    kept.refresh()
+    held = kept._model
+    cids = sorted({a.get("conversation") for a in held.trunks.values()
+                   if a.get("conversation")})
+    turn = cv.say(cids[0], viewer, [text("please do this too")])
+    cv.expect(turn, of=None, kind="result", by=viewer, conversation=cids[0])
+    kept.current = lambda **_: held
+    kept.failed = "forced"
+    out = {}
+    for q in [{}, {"conversation": cids[0]}, {"conversation": cids[-1]}]:
+        view = reading.work_items(rm.Scope(conversation=q.get("conversation")))
+        got = wo.overview(cv, viewer=viewer, runtime=view.runtime,
+                          conversation=q.get("conversation"), kept=view)
+        got = rd.overview(cv, got)
+        if view.standing:
+            got = {**got, "standing": view.standing}
+        out[urllib.parse.urlencode(q)] = json.dumps(got, default=str)
+    print(json.dumps(out))
+
+
 def detail(brain, runtime=None):
     """`GET /api/work/<id>` as Python's route answers the owner (`wo.detail`, then the owner binding
     `result_destinations.detail`), for every trunk, plain and with the owner named. `{id?query: body}`;
@@ -696,6 +727,8 @@ if __name__ == "__main__":
         op(args[2], rt)
     elif what == "work":
         work(args[2], rt)
+    elif what == "standing":
+        standing(args[2])
     elif what == "detail":
         detail(args[2], rt)
     elif what == "grow":

@@ -244,3 +244,41 @@ fn a_writer_that_dies_inside_the_erasure_changes_nothing_and_the_next_one_remove
     erase(&s, false);
     gone_everywhere(&s);
 }
+
+/// `erasure._verify_erased`: rows the deletion did not plan, found when it reads its own work
+/// back, roll the whole deletion back.
+#[test]
+fn a_deletion_whose_rows_do_not_verify_deletes_nothing() {
+    let s = seeded("erase-unverified");
+    let count = |what: &str| -> i64 {
+        Connection::open(s.root.join("corpus.db"))
+            .unwrap()
+            .query_row(&format!("SELECT COUNT(*) FROM {what}"), [], |r| r.get(0))
+            .unwrap()
+    };
+    let other = "(SELECT id FROM entry WHERE id NOT IN (SELECT row_id FROM erasure) \
+                 ORDER BY seq LIMIT 1)";
+    // one more erasure row under this deletion, which nobody planned
+    Connection::open(s.root.join("corpus.db"))
+        .unwrap()
+        .execute_batch(&format!(
+            "CREATE TRIGGER unplanned AFTER INSERT ON erasure WHEN NEW.row_id = '{}' BEGIN \
+             INSERT INTO erasure (deletion, tbl, row_id, row_hash, residual) \
+             SELECT NEW.deletion, 'entry', id, COALESCE(hash, ''), 'unplanned' FROM entry \
+             WHERE id = {other}; END;",
+            s.targets[0].1
+        ))
+        .unwrap();
+    let acts = count("operational");
+    let (writer, task) = Writer::open(&s.root, WriterConfig::default()).unwrap();
+    let (record, targets) = (deletion(&s), s.targets.clone());
+    let refused = writer.run(move |tx| tx.erase(&record, &targets).map(|done| done.rows));
+    assert!(
+        matches!(&refused, Err(e) if e.to_string().contains("did not verify")),
+        "{refused:?}"
+    );
+    drop(writer);
+    task.join();
+    assert_eq!(count("erasure"), 0);
+    assert_eq!(count("operational"), acts);
+}

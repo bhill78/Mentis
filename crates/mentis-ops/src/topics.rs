@@ -51,6 +51,7 @@ fn python_says(what: &str) -> OpError {
 }
 
 impl ReadOp for Topics {
+    const READS_ERASED: bool = true;
     type Args = TopicsArgs;
     type Row = TopicsPage;
 

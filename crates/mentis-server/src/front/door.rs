@@ -137,6 +137,7 @@ fn asked(head: &Head, shared: &Shared, body: &[u8]) -> Result<Asked, &'static st
             if MOVED.contains(&op.as_str())
                 || object_worker_reads::MOVED.contains(&op.as_str())
                 || brief_op::MOVED.contains(&op.as_str())
+                || op == "work_overview"
                 || source_reads::MOVED.contains(&op.as_str())
                 || (op == source_write::OP && shared.writes(source_write::FAMILY))
                 || orient::MOVED.contains(&op.as_str())
@@ -323,6 +324,20 @@ pub(super) async fn answer(
             Some(&granted.grant().scope),
             granted.grant().operations.as_deref(),
         );
+        // THE AUTHORITY IN FORCE, BEFORE THE OPERATION'S SHAPE: Python's door refuses an
+        // organising operation here, in the effective scope's exact words. The write job still
+        // asks again at its own record position before it writes anything.
+        let authority_refusal = if turns::admits_in_job(&op) {
+            match authority_now(&granted, shared).await {
+                Ok((scope, held)) if !held.contains(&op.as_str()) => {
+                    Some((403, rules::not_permitted_body(&op, Some(&scope), &held)))
+                }
+                Ok(_) => None,
+                Err(why) => return forward_or_busy(why),
+            }
+        } else {
+            None
+        };
         // (A Magnet exchange's write is confined in its own job, inside its op key: `turns`,
         // `artifacts`.)
         let confined = if magnet
@@ -337,7 +352,9 @@ pub(super) async fn answer(
         } else {
             None
         };
-        if let Some(refused) = confined {
+        if let Some(refused) = authority_refusal {
+            refused
+        } else if let Some(refused) = confined {
             refused
         } else if magnet_refuses {
             (403, rules::not_permitted_body(&op, Some(&granted.grant().scope), &allowed))
@@ -648,6 +665,39 @@ async fn magnet_confined(
 /// `orient` of the whole Brain. What the caller may do is answered under the authority in force:
 /// a dispatched run's is read from the record (`web._authority_now`), any other grant's is the
 /// grant's own.
+/// The door's `_authority_now`: the existing writer-backed authority reading, including the
+/// effective scope Python uses to word a refusal. A session has no request authority to refresh.
+async fn authority_now(
+    granted: &DoorGrant,
+    shared: &Shared,
+) -> Result<(String, Vec<&'static str>), &'static str> {
+    let grant = granted.grant();
+    let scope = grant.scope.clone();
+    let operations = grant.operations.clone();
+    let expectation = grant.identity.as_ref()
+        .and_then(|identity| identity.expectation.clone())
+        .filter(|expectation| !expectation.is_empty())
+        .filter(|_| matches!(scope.as_str(), "organising" | "worker"));
+    let Some(expectation) = expectation else {
+        let held = rules::permitted(Some(&scope), operations.as_deref());
+        return Ok((scope, held));
+    };
+    let writer = shared.writer().ok_or("no writer")?;
+    let brain = shared.mirror.brain().to_path_buf();
+    let read = tokio::task::spawn_blocking(move || {
+        crate::mars::authority::permitted_now(&writer, brain, scope, operations, expectation)
+    }).await;
+    match read {
+        Ok(Ok(now)) => Ok(now),
+        Ok(Err(error)) if writer_busy(&error) => Err(WRITER_BUSY),
+        Ok(Err(_)) => Err("record unreadable"),
+        Err(panicked) => {
+            say(&format!("authority read panicked: {panicked}"));
+            Err("record unreadable")
+        }
+    }
+}
+
 async fn whole_orientation(
     granted: &DoorGrant,
     shared: &Shared,
@@ -684,7 +734,7 @@ async fn whole_orientation(
                     operations,
                     expectation,
                 ) {
-                    Ok(may) => may,
+                    Ok((_, may)) => may,
                     Err(error) if writer_busy(&error) => return Err(WRITER_BUSY),
                     Err(error) => {
                         say(&format!("orient forwards: {error}"));
@@ -945,6 +995,37 @@ fn forward_or_busy(why: &'static str) -> Door {
 /// Whether `op` is a Turn op whose family `MENTIS_RUST_WRITES` names.
 fn turn_writes(shared: &Shared, op: &str) -> bool {
     turns::family(op).is_some_and(|f| shared.writes(f) || shared.writes(op))
+}
+
+/// Whether this front names every family this door writes (as TEST and DAY-TO-DAY do), so that
+/// a request whose op is not yet read is one this door would answer whatever its op (the agent
+/// door's retired reasons met before the op, `forwards::RETIRED_BEFORE_OP`).
+pub(super) fn names_every_family(shared: &Shared) -> bool {
+    every_family(&|family| shared.writes(family))
+}
+
+fn every_family(writes: &dyn Fn(&str) -> bool) -> bool {
+    ["leases", "artifacts", source_write::FAMILY].iter().all(|family| writes(family))
+        && turns::MOVED
+            .iter()
+            .all(|op| turns::family(op).is_none_or(|family| writes(family) || writes(op)))
+}
+
+#[cfg(test)]
+mod every_family_tests {
+    use super::every_family;
+
+    #[test]
+    fn the_core_writes_name_every_family_the_agent_door_writes_and_one_less_does_not() {
+        let core: Vec<&str> = mentis_install::runtime::CORE_WRITES.split(',').collect();
+        assert!(every_family(&|family| core.contains(&family)));
+        assert!(!every_family(&|_| false));
+        for missing in ["leases", "artifacts", "write_source", "respond", "fills", "posting"] {
+            let named = |family: &str| family != missing && core.contains(&family);
+            // `posting` is the post door's, not this door's.
+            assert_eq!(every_family(&named), missing == "posting", "{missing}");
+        }
+    }
 }
 
 /// A Turn op through the M2 writer, as [`artifact_answer`] does an artifact op: the grant's

@@ -19,28 +19,28 @@ use crate::window::reads::{number, text};
 use crate::{OpError, act_columns, python};
 
 const ENTRIES: &str = "SELECT id, family, def_name, def_version, body, attributed_to, written_by, \
-     recorded_at, link_from, link_to, link_relation, seq FROM entry \
+     recorded_at, origin, link_from, link_to, link_relation, seq FROM entry \
      WHERE id IN (SELECT value FROM json_each(?1))";
 
 /// Every link to any of these, of every relation.
 const LINKS_TO: &str = "SELECT id, family, def_name, def_version, body, attributed_to, written_by, \
-     recorded_at, link_from, link_to, link_relation, seq FROM entry \
+     recorded_at, origin, link_from, link_to, link_relation, seq FROM entry \
      WHERE link_to IN (SELECT value FROM json_each(?1)) AND link_relation IS NOT NULL";
 
 /// Every link from any of these, of every relation.
 const LINKS_FROM: &str = "SELECT id, family, def_name, def_version, body, attributed_to, \
-     written_by, recorded_at, link_from, link_to, link_relation, seq FROM entry \
+     written_by, recorded_at, origin, link_from, link_to, link_relation, seq FROM entry \
      WHERE link_from IN (SELECT value FROM json_each(?1)) AND link_relation IS NOT NULL";
 
 /// `entries_of_kind`.
 const OF_KIND: &str = "SELECT id, family, def_name, def_version, body, attributed_to, written_by, \
-     recorded_at, link_from, link_to, link_relation, seq FROM entry \
+     recorded_at, origin, link_from, link_to, link_relation, seq FROM entry \
      WHERE def_name = ?1 AND +family = 'entry' AND link_relation IS NULL ORDER BY seq";
 
 /// Every link of one relation: `corpus.links(relation=)`. A link is written against the
 /// Relation's own definition, so the definition index finds them.
 const OF_RELATION: &str = "SELECT id, family, def_name, def_version, body, attributed_to, written_by, \
-     recorded_at, link_from, link_to, link_relation, seq FROM entry \
+     recorded_at, origin, link_from, link_to, link_relation, seq FROM entry \
      WHERE def_name = ?1 AND +link_relation = ?1 ORDER BY seq";
 
 const ACTS_BY_ID: &str = concat!(
@@ -83,6 +83,7 @@ pub(crate) struct Entry {
     /// `recorded_at`, as Python hands it on.
     pub at: Py,
     pub recorded_at: f64,
+    pub origin: Option<String>,
     pub from: Option<String>,
     pub to: Option<String>,
     pub relation: Option<String>,
@@ -148,10 +149,11 @@ fn entry_row(row: &dyn Row) -> Result<(Entry, Option<String>), mentis_record::Re
         written_by: text(row, 6)?,
         at: number(row, 7)?,
         recorded_at: 0.0,
-        from: text(row, 8)?,
-        to: text(row, 9)?,
-        relation: text(row, 10)?,
-        seq: match row.value(11)? {
+        origin: text(row, 8)?,
+        from: text(row, 9)?,
+        to: text(row, 10)?,
+        relation: text(row, 11)?,
+        seq: match row.value(12)? {
             Value::Integer(seq) => seq,
             _ => 0,
         },
@@ -173,7 +175,8 @@ fn read_entries(
         .map(|(mut entry, body)| {
             entry.recorded_at = crate::window::reads::as_f64(&entry.at);
             if let Some(body) = body {
-                entry.body = loads(&body).ok_or_else(|| python_says("a body that is not JSON"))?;
+                let parsed = loads(&body).ok_or_else(|| python_says("a body that is not JSON"))?;
+                entry.body = crate::erased_shape(entry.kind.as_deref(), &body, parsed);
             }
             Ok(Rc::new(entry))
         })
@@ -538,33 +541,46 @@ impl<'a> Records<'a> {
         }
     }
 
+    /// Preload `governance._alias` for a set of proposal authors in one versioned read.
+    pub fn load_shown_aliases(&mut self, ids: &[String]) -> Result<(), OpError> {
+        let missing: Vec<String> = missing(&self.shown, ids)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let asked: Vec<Id> = missing.iter().cloned().map(Id).collect();
+        let seen = mentis_rules::reads(self.scope, &asked, Versioned::All)?;
+        for who in missing {
+            let alias = match seen.get(&Id(who.clone())) {
+                None => Py::str(&who),
+                Some(one) => {
+                    if one.reading.python_says {
+                        return Err(python_says("somebody this can't read"));
+                    }
+                    let body = loads(&one.reading.body_json).unwrap_or(Py::None);
+                    if body.truthy() && !body.is_dict() {
+                        return Err(python_says("a body that is not an object"));
+                    }
+                    match body.get("alias") {
+                        Some(alias) if alias.truthy() => alias.clone(),
+                        _ => Py::str(&who),
+                    }
+                }
+            };
+            self.shown.insert(who, alias);
+        }
+        Ok(())
+    }
+
     /// `governance._alias`: whoever it is as they now read, or their own id; `None` for nobody.
     pub fn shown_alias(&mut self, who: Option<&str>) -> Result<Py, OpError> {
         let Some(who) = who.filter(|who| !who.is_empty()) else {
             return Ok(Py::None);
         };
-        if let Some(held) = self.shown.get(who) {
-            return Ok(held.clone());
-        }
-        let seen = mentis_rules::reads(self.scope, &[Id(who.to_owned())], Versioned::All)?;
-        let alias = match seen.get(&Id(who.to_owned())) {
-            None => Py::str(who),
-            Some(one) => {
-                if one.reading.python_says {
-                    return Err(python_says("somebody this can't read"));
-                }
-                let body = loads(&one.reading.body_json).unwrap_or(Py::None);
-                if body.truthy() && !body.is_dict() {
-                    return Err(python_says("a body that is not an object"));
-                }
-                match body.get("alias") {
-                    Some(alias) if alias.truthy() => alias.clone(),
-                    _ => Py::str(who),
-                }
-            }
-        };
-        self.shown.insert(who.to_owned(), alias.clone());
-        Ok(alias)
+        self.load_shown_aliases(&[who.to_owned()])?;
+        Ok(self.shown.get(who).cloned().unwrap_or_else(|| Py::str(who)))
     }
 
     /// `Conversations.conversation_name`: a Conversation's current name, or `None`.
@@ -584,6 +600,8 @@ impl<'a> Records<'a> {
                     return Err(python_says("a Conversation this can't read"));
                 }
                 let body = loads(&one.reading.body_json).unwrap_or(Py::None);
+                // A permanently deleted Conversation is named as every Python reader is handed it.
+                let body = crate::erased_shape(Some("conversation"), &one.reading.body_json, body);
                 if body.truthy() && !body.is_dict() {
                     return Err(python_says("a body that is not an object"));
                 }
@@ -678,7 +696,7 @@ pub(crate) fn str_of(value: &Py) -> String {
 }
 
 /// `repr(value)` of a value `json.loads` gives.
-pub(crate) fn repr_of(value: &Py) -> String {
+pub fn repr_of(value: &Py) -> String {
     match value {
         Py::None => "None".to_owned(),
         Py::Bool(true) => "True".to_owned(),

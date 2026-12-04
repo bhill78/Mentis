@@ -23,6 +23,40 @@ const CHAINED: [&str; 3] = ["entry", "operational", "delivery"];
 /// Statements known to scan, each with why, and the increment that removes it.
 const ALLOWED: &[(&str, &str)] = &[
     (
+        // Adopt/decline preserve Python's exact context fallback: the latest act of any kind
+        // whose JSON `about` array names the material and which has a Conversation. SQLite has
+        // no normalized operational-about index. Removal: normalize/index operational `about`,
+        // then select the latest row for this entry through that index.
+        "SELECT conversation FROM operational WHERE conversation IS NOT NULL AND EXISTS (SELECT 1 FROM json_each(about) WHERE value = ?1) ORDER BY seq DESC LIMIT 1",
+        "entry governance, latest decision context for material",
+    ),
+    (
+        // `_answered_asks` is Python's `asks_about`: every expectation whose JSON `material`
+        // array names the entry is considered, then already-met ones are excluded. The act index
+        // bounds this to expectations, but no normalized material index exists. Removal: normalize
+        // and index expectation material, then point-read the matching expectation ids.
+        concat!(
+            "SELECT e.id, e.actor, e.conversation, e.turn, json_extract(e.about, '$[0]') ",
+            "FROM operational e WHERE e.act = 'expectation-recorded' AND EXISTS ",
+            "(SELECT 1 FROM json_each(e.detail, '$.material') WHERE value = ?1) AND NOT EXISTS ",
+            "(SELECT 1 FROM operational m WHERE m.caused_by = e.id AND m.act = 'expectation-met') ",
+            "ORDER BY e.seq"
+        ),
+        "entry governance, open expectations naming material",
+    ),
+    (
+        "SELECT COUNT(*),COALESCE(MAX(seq),0),(SELECT hash FROM entry ORDER BY seq DESC LIMIT 1) FROM entry",
+        "export manifest, entry chain head and exact count",
+    ),
+    (
+        "SELECT COUNT(*),COALESCE(MAX(seq),0),(SELECT hash FROM operational ORDER BY seq DESC LIMIT 1) FROM operational",
+        "export manifest, operational chain head and exact count",
+    ),
+    (
+        "SELECT COUNT(*),COALESCE(MAX(seq),0),(SELECT hash FROM delivery ORDER BY seq DESC LIMIT 1) FROM delivery",
+        "export manifest, delivery chain head and exact count",
+    ),
+    (
         // `history` with no Conversation, Turn or participant: Python's answer counts every act
         // (`total`), so reading them all is its definition, not an accident. Removal: when
         // `history` gets the working-view cursor (M4/M5), or drops the unfiltered form.
@@ -42,6 +76,10 @@ const ALLOWED: &[(&str, &str)] = &[
     (
         "SELECT link_relation, COUNT(*) FROM entry WHERE family = 'entry' AND link_relation IS NOT NULL",
         "kinds, links per Relation",
+    ),
+    (
+        mentis_ops::space::ALL_LINKS,
+        "space, whole-Brain edges (3D Brain reads every standing link by definition)",
     ),
 ];
 
@@ -1030,6 +1068,10 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_server::governance_writes::STATEMENTS {
         statements.entry(sql.to_string()).or_default();
     }
+    // The generic owner entry decisions (`entry_governance_writes::STATEMENTS`).
+    for sql in mentis_server::entry_governance_writes::STATEMENTS {
+        statements.entry(sql.to_string()).or_default();
+    }
     // What a summary write reads of the record (`summary_writes::STATEMENTS`).
     for sql in mentis_server::summary_writes::STATEMENTS {
         statements.entry(sql.to_string()).or_default();
@@ -1037,6 +1079,19 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     // The owner's governance reads (`governance::statements`).
     for sql in mentis_ops::governance::statements() {
         statements.entry(sql.to_owned()).or_default();
+    }
+    // The activity/Needs You reads added for the Python-free owner surface: exact requested
+    // references through `ref_index`, and a run's acts through execution/caused-by indexes.
+    for sql in mentis_server::INSPECT_STATEMENTS
+        .iter()
+        .chain(&[
+            mentis_ops::working::ACT_BY_ID,
+            mentis_ops::working::ACTS_BY_EXECUTION,
+            mentis_ops::working::ENDS_CAUSED_BY,
+            mentis_ops::working_views::RUN_ACTS_SINCE,
+        ])
+    {
+        statements.entry((*sql).to_owned()).or_default();
     }
     // Whether the run a draft is checked for has asked a decision (`render_report::STATEMENTS`).
     for sql in mentis_ops::render_report::STATEMENTS {
@@ -1103,6 +1158,7 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_server::anchors::STATEMENTS
         .into_iter()
         .chain(mentis_server::versions::STATEMENTS)
+        .chain(mentis_server::entry_writes::STATEMENTS)
     {
         statements.entry(sql.to_owned()).or_default();
     }
@@ -1141,6 +1197,11 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_server::handlers::magnet_perspective::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
+    // Exchange closure reads are point-, relation-, act- or conversation-indexed. The three
+    // chain-head counts above are whole-chain because Python's manifest defines them that way.
+    for sql in mentis_server::handlers::export::STATEMENTS {
+        statements.entry((*sql).to_owned()).or_default();
+    }
     for sql in mentis_server::front::perspective::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
@@ -1161,6 +1222,26 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
         statements.entry(sql.to_owned()).or_default();
     }
     for sql in mentis_server::fluid_commands::STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
+    for sql in mentis_server::RESPONSE_WRITE_STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
+    // The owner's Conversation commands: one Conversation's state, provisional-name and work acts.
+    for sql in mentis_server::conversation_commands::STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
+    // The owner's permanent deletion: its inventory, impact, tombstone and cleanup reads.
+    for sql in mentis_ops::erasure::STATEMENTS
+        .into_iter()
+        .chain(mentis_server::conversation_erasure::STATEMENTS)
+    {
+        statements.entry(sql.to_owned()).or_default();
+    }
+    for sql in mentis_server::operation_void::STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
+    for sql in mentis_server::handlers::form_reads::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
     for sql in [
@@ -1222,6 +1303,11 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     {
         statements.entry((*sql).to_owned()).or_default();
     }
+    // `work_overview`'s direct Conversation-kind lookup. Its kept model's indexed build and tail
+    // statements are registered below with the rest of `current_work`.
+    for sql in mentis_server::work_overview_op::STATEMENTS {
+        statements.entry((*sql).to_owned()).or_default();
+    }
     // `history`'s posts view.
     for sql in mentis_ops::history_posts::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
@@ -1252,11 +1338,27 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_ops::lineage::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
+    // 3D Brain reads (`/api/space` and `/api/space/said`).
+    for sql in mentis_ops::space::STATEMENTS {
+        statements.entry((*sql).to_owned()).or_default();
+    }
+    // `/api/work` from a model that has fallen behind: whether a deletion was written since.
+    for sql in mentis_server::handlers::work::STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
+    // Manage Brain overview (`/api/brain/overview`).
+    for sql in mentis_ops::brain_overview::STATEMENTS {
+        statements.entry((*sql).to_owned()).or_default();
+    }
     // CurrentWork's kept substrate refreshes one Conversation's expectation tail by its scoped
     // sequence index; register it before a public brief can rely on the view.
     statements
         .entry(mentis_ops::working_views::CONVERSATION_WORK_SINCE.to_owned())
         .or_default();
+    // Personas, conversation instructions, and participant management reads in the writer job.
+    for sql in mentis_server::persona_writes::STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
     // And the op key's look, which every keyed write asks, and `contribute` asks of the Brain's
     // Contributions Conversation (`opkeys::find`).
     statements

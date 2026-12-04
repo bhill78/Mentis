@@ -25,8 +25,29 @@ const PINS: &str = "RESTORES";
 const RESTORE_INTENT: &str = "RESTORE.json";
 const KEEP_DAYS: f64 = 30.0;
 const KEEP_NEWEST: usize = 5;
-pub(crate) const AUX: [&str; 3] = ["instances", "mentis-corpus.json", "presentation"];
+/// Brain-root items carried by a portable backup, in Python's order.
+pub const PORTABLE_AUX: [&str; 3] = ["instances", "mentis-corpus.json", "presentation"];
 pub(crate) const STORE: [&str; 2] = ["artifacts", "sha256"];
+
+/// Whether Python's backup walker omits this name at any depth.
+///
+/// Kept here with the backup implementation so physical-reporting readers cannot drift from what
+/// a portable backup actually copies.
+pub fn backup_skips_name(name: &str) -> bool {
+    const LOCKS_AND_CACHES: [&str; 10] = [
+        ".mentis.lock",
+        ".mentis.serve.lock",
+        ".mentis.serve.json",
+        ".mentis.restoring",
+        ".mentis.sole.lock",
+        ".mentis.owner.lock",
+        ".mentis.claim",
+        ".mentis.writer.lock",
+        ".pytest_cache",
+        "__pycache__",
+    ];
+    LOCKS_AND_CACHES.contains(&name) || crate::is_record_sidecar_name(name)
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BackupKind {
@@ -176,14 +197,13 @@ pub fn create_backup(
     fs::create_dir_all(parent).map_err(failed)?;
     fs::create_dir(&partial).map_err(failed)?;
     let made = (|| {
-        let (writer, task) =
-            Writer::open_for_backup(root, WriterConfig::default())
-                .map_err(|why| failed(why.to_string()))?;
+        let (writer, task) = Writer::open_for_backup(root, WriterConfig::default())
+            .map_err(|why| failed(why.to_string()))?;
         let corpus_id = writer.corpus_id().to_owned();
         writer
             .backup_to(&partial.join(CORPUS_DB))
             .map_err(|why| failed(why.to_string()))?;
-        for name in AUX {
+        for name in PORTABLE_AUX {
             let source = root.join(name);
             if source.exists() {
                 copy_item(&source, &partial.join(name))?;
@@ -1029,7 +1049,7 @@ fn store_contents(root: &Path) -> Result<Vec<StoreItem>, BackupRefused> {
 
 fn item_manifest(root: &Path) -> Result<BTreeMap<String, FileFact>, BackupRefused> {
     let mut out = BTreeMap::new();
-    for name in AUX {
+    for name in PORTABLE_AUX {
         let top = root.join(name);
         if top.is_file() {
             out.insert(name.into(), file_fact(&top)?);
@@ -1073,15 +1093,7 @@ fn skipped(path: &Path) -> bool {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("");
-    matches!(
-        name,
-        ".mentis.lock"
-            | ".mentis.writer.lock"
-            | ".mentis.serve.lock"
-            | "__pycache__"
-            | ".pytest_cache"
-    ) || name.ends_with("-wal")
-        || name.ends_with("-shm")
+    backup_skips_name(name)
 }
 
 pub(crate) fn copy_item(source: &Path, target: &Path) -> Result<(), BackupRefused> {
@@ -1161,7 +1173,7 @@ fn file_fact(path: &Path) -> Result<FileFact, BackupRefused> {
 
 fn carried_items(root: &Path) -> Vec<&'static str> {
     std::iter::once(CORPUS_DB)
-        .chain(AUX)
+        .chain(PORTABLE_AUX)
         .filter(|name| root.join(name).exists())
         .collect()
 }

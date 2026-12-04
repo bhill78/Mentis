@@ -111,7 +111,7 @@ pub const SESSION_SERVED: [&str; 21] = [
 /// refuse them from the mirror's operations; the job reads the authority in force and forwards
 /// what it doesn't admit, so Python words the refusal.
 pub fn admits_in_job(op: &str) -> bool {
-    matches!(op, "respond" | "open_conversation" | "open_topic" | "summon_participant" | "propose_material" | "attach_follow_up" | "change_workflow" | "deep_dive" | "resume_intake")
+    matches!(op, "respond" | "open_conversation" | "open_topic" | "summon_participant" | "propose_material" | "attach_follow_up" | "change_workflow" | "deep_dive" | "resume_intake" | "delegate" | "workspace_objects")
 }
 
 /// The `MENTIS_RUST_WRITES` family each op is opted into by.
@@ -1824,7 +1824,7 @@ pub(crate) fn authority_for_start(rec: &mut Rec<'_, '_>, expectation: &str) -> R
 /// the operations the record holds now. Never from the mirror: the owner may have widened or
 /// narrowed the work since the grant was minted.
 pub(crate) fn admitted(rec: &mut Rec<'_, '_>, grant: &Grant, op: &str) -> R<bool> {
-    let held = permitted_now(
+    let (_, held) = permitted_now(
         rec,
         &grant.scope,
         grant.operations.as_deref(),
@@ -1833,13 +1833,15 @@ pub(crate) fn admitted(rec: &mut Rec<'_, '_>, grant: &Grant, op: &str) -> R<bool
     Ok(held.contains(&op))
 }
 
-/// Everything [`admitted`] admits of a grant, in `permitted`'s order.
+/// The effective scope and everything [`admitted`] admits, in `permitted`'s order. The scope is
+/// the one Python's `_authority_now` puts in a refusal after a later owner word narrows or widens
+/// a dispatched request.
 pub(crate) fn permitted_now(
     rec: &mut Rec<'_, '_>,
     scope: &str,
     operations: Option<&[String]>,
     expectation: Option<&str>,
-) -> R<Vec<&'static str>> {
+) -> R<(String, Vec<&'static str>)> {
     use mentis_ops::rules::permitted::permitted;
     if let Some(exp) = expectation.filter(|e| !e.is_empty())
         && matches!(scope, "organising" | "worker")
@@ -1847,10 +1849,10 @@ pub(crate) fn permitted_now(
         let now = authority_in_force(rec, exp)?;
         if now.as_slice() != operations.unwrap_or_default() {
             let scope = if now.is_empty() { "worker" } else { "organising" };
-            return Ok(permitted(Some(scope), Some(&now)));
+            return Ok((scope.to_owned(), permitted(Some(scope), Some(&now))));
         }
     }
-    Ok(permitted(Some(scope), operations))
+    Ok((scope.to_owned(), permitted(Some(scope), operations)))
 }
 
 /// Open one established Conversation, join its opener, and record where the work went.
@@ -1920,11 +1922,10 @@ fn open_topic(
         else {
             return fwd("a session Topic with no Conversation");
         };
-        let opened = rec.of_execution(grant.execution.as_deref().unwrap_or(""))?
-            .into_iter().any(|a| a.is("conversation-opened")
-                && a.conversation.as_deref() == Some(asked));
-        if !opened {
-            return fwd("a Conversation this session did not open");
+        if let Err(refused) = crate::conversation_interactions::check_where(
+            rec, grant, Some(asked), true, &w, "open_topic",
+        )? {
+            return Ok(refused);
         }
         asked.to_owned()
     } else {
@@ -2781,7 +2782,7 @@ pub fn job(
 pub use crate::leases::{forwarded, unwritten};
 
 /// One start an op asked the door for once its write is durable.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Dispatch {
     /// The request to run.
     pub expectation: String,
@@ -2819,6 +2820,7 @@ pub fn take_dispatches(body: &mut Py) -> Vec<Dispatch> {
                     because: text(one, "because"),
                     work: text(one, "work"),
                     question: text(one, "question"),
+                    deadline_s: one.get("deadline_s").filter(|said| **said != Py::None).cloned(),
                 },
             })
         })
@@ -2829,8 +2831,9 @@ pub fn take_dispatches(body: &mut Py) -> Vec<Dispatch> {
 const HANDOFF_MOST: usize = 1024 * 1024;
 
 /// `dispatch._handoff_body(expectation, None, said)` of one `dispatch_soon(**kw)`: the request,
-/// no `work-resumed` hand-off, and the caller's `because`/`work`/`question` where each is a
-/// non-empty string; past the hand-off's bound the words are left to the record's.
+/// no `work-resumed` hand-off, the caller's `because`/`work`/`question` where each is a
+/// non-empty string and its `deadline_s` where it said one; past the hand-off's bound the words
+/// are left to the record's.
 fn handoff_body(kw: &Py) -> Py {
     let mut body = vec![
         ("expectation".to_owned(), kw.get("expectation").cloned().unwrap_or(Py::None)),
@@ -2840,6 +2843,9 @@ fn handoff_body(kw: &Py) -> Py {
         if let Some(v) = kw.get(key).and_then(Py::as_str).filter(|v| !v.is_empty()) {
             body.push((key.to_owned(), Py::str(v)));
         }
+    }
+    if let Some(deadline) = kw.get("deadline_s").filter(|said| **said != Py::None) {
+        body.push(("deadline_s".to_owned(), deadline.clone()));
     }
     let mut body = Py::Dict(body);
     if body.dumps().len() > HANDOFF_MOST

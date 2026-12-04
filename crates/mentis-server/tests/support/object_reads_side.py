@@ -332,6 +332,17 @@ def declare(brain):
     corpus.close()
 
 
+def declared_references(brain):
+    """`/api/references` on a Brain with a Source declared: Python's bytes for each question."""
+    corpus, cv = python_side._open(brain)
+    surface = worker.Surface(brain, corpus=corpus)
+    out = {}
+    for q in ["needle", "1", "ent-000000000000", "r1", "zzz-no-such", "%20", "budget"]:
+        out[q] = _references(surface, f"q={q}")
+    print(json.dumps(out))
+    corpus.close()
+
+
 def grow(brain, count):
     corpus, cv = python_side._open(brain)
     owner = cv.resolve_participant("@r1-owner")
@@ -1007,7 +1018,7 @@ if __name__ == "__main__":
     if what == "letters":
         letters()
     else:
-        {"change": change, "wire": wire, "declare": declare, "grow": grow, "asks": asks,
+        {"change": change, "wire": wire, "declare": declare, "declared-references": declared_references, "grow": grow, "asks": asks,
          "grow-unrelated": grow_unrelated,
          "foundation": foundation,
          "prepared": prepared,

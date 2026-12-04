@@ -127,6 +127,7 @@ pub struct ConversationSecondary<'w> {
 }
 
 impl ReadOp for ConversationSecondary<'_> {
+    const READS_ERASED: bool = true;
     type Args = ConversationSecondaryArgs;
     type Row = ViewRow;
     const NAME: &'static str = "conversation-secondary";
@@ -369,6 +370,7 @@ pub struct TurnFields<'w> {
 }
 
 impl ReadOp for TurnFields<'_> {
+    const READS_ERASED: bool = true;
     type Args = TurnFieldsArgs;
     type Row = ViewRow;
     const NAME: &'static str = "turn-fields";
@@ -441,7 +443,10 @@ pub(crate) fn read_turns(
             odd.push((id, "an id that is not a Turn"));
             return Ok(Flow::Continue);
         }
-        let body = reads::text(row, 5)?.as_deref().and_then(loads);
+        let body = reads::text(row, 5)?.as_deref().and_then(|raw| {
+            // A permanently deleted Turn reads as its Kind's empty shape.
+            loads(raw).map(|body| crate::erased_shape(Some(reads::CONTRIBUTION), raw, body))
+        });
         let lists = body.as_ref().and_then(|body| {
             let parts = matches!(body.get("parts"), Some(Py::List(_)));
             let Some(Py::List(to)) = body.get("addressed_to") else {

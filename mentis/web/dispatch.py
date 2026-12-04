@@ -4573,7 +4573,8 @@ def dispatch_soon(st, **kw) -> None:
             "Python dispatch is retired; launch with MENTIS_DISPATCH=rust")
     _native_dispatch_soon(st, kw.get("expectation"), kw.get("resumed_from"),
                           **{k: kw.get(k)
-                             for k in ("because", "work", "question")})
+                             for k in ("because", "work", "question",
+                                       "deadline_s")})
 
 
 def dispatch_oracle_soon(st, **kw) -> None:
@@ -4669,8 +4670,11 @@ _HANDOFF_MOST = 1024 * 1024
 def _native_dispatch_soon(st, expectation, resumed_from=None, **said) -> None:
     """Hand one already-durable request to the Rust owner selected at launch,
     with what this caller says of it: why (`because`), the words the run is
-    told as its task (`work`) and what material is matched against
-    (`question`). Words past the hand-off's bound are left to the record's."""
+    told as its task (`work`), what material is matched against
+    (`question`) and the run's deadline as the author said it (`deadline_s`,
+    which the native dispatcher reads as MARS `hard_s` exactly as
+    `agents_perform` does). Words past the hand-off's bound are left to the
+    record's."""
     if not expectation:
         raise ValueError("a native dispatch hand-off needs its durable expectation")
     from mentis.web import BOOT_SECRET_HEADER, _Handler
@@ -4691,8 +4695,14 @@ def _native_dispatch_soon(st, expectation, resumed_from=None, **said) -> None:
 
 
 def _handoff_body(expectation, resumed_from, said) -> bytes:
+    deadline = said.get("deadline_s")
     body = {"expectation": expectation, "resumed_from": resumed_from,
-            **{k: v for k, v in said.items() if isinstance(v, str) and v}}
+            **{k: v for k, v in said.items()
+               if k != "deadline_s" and isinstance(v, str) and v},
+            # A DEADLINE ONLY WHERE SOMEBODY ASKED FOR ONE, carried as said
+            # (`posting` hands `dispatch[].deadline_s` on as given).
+            **({"deadline_s": deadline}
+               if deadline is not None and deadline is not Ellipsis else {})}
     data = json.dumps(body).encode("utf-8")
     if len(data) > _HANDOFF_MOST:
         data = json.dumps({k: v for k, v in body.items()

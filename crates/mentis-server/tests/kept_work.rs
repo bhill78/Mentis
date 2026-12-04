@@ -8,7 +8,7 @@
 mod support;
 
 use mentis_ops::current_work::CurrentWork;
-use mentis_record::{Brain, BrainOpener, ReadClass, RecordReader};
+use mentis_record::{Brain, BrainOpener, ReadClass, ReadScope, RecordError, RecordReader};
 use mentis_server::work_items::KeptItems;
 use serde_json::Value as Json;
 
@@ -393,6 +393,61 @@ fn kept_items_are_a_fresh_build_after_every_transition_and_pythons() {
 #[test]
 fn kept_items_follow_what_is_observed_of_runs_and_answer_as_python() {
     run(9, true);
+}
+
+/// The record with the keeper's reads failing, so a model built before stays as it stood.
+struct Stuck(std::sync::Arc<dyn RecordReader>);
+
+impl RecordReader for Stuck {
+    fn read_scope(&self, class: ReadClass) -> Result<Box<dyn ReadScope>, RecordError> {
+        match class {
+            ReadClass::Maintenance => Err(RecordError::Sqlite {
+                detail: "forced".into(),
+            }),
+            class => self.0.read_scope(class),
+        }
+    }
+
+    fn corpus_id(&self) -> &str {
+        self.0.corpus_id()
+    }
+}
+
+/// `"failed"`'s words are each side's own error text.
+fn unworded(body: &str) -> String {
+    let key = "\"failed\": \"";
+    let Some(at) = body.find(key) else {
+        return body.to_owned();
+    };
+    let rest = &body[at + key.len()..];
+    format!("{}{key}WHY{}", &body[..at], &rest[rest.find('"').unwrap_or(0)..])
+}
+
+/// A model that failed and has fallen behind is answered as it stands, with `standing`, byte for
+/// byte Python's: the request recorded since is named there and nowhere else.
+#[test]
+fn a_model_that_failed_and_fell_behind_is_answered_as_pythons_with_how_it_stands() {
+    let dir = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "kept-work-standing");
+    let brain_dir = dir.to_string_lossy().into_owned();
+    let state = dir.with_file_name("work.pickle");
+    let state = state.to_string_lossy().into_owned();
+    assert_eq!(side(&["step", &brain_dir, &state, "5", "init"]).trim(), "true");
+    let kept = kept_model(&dir, None);
+    kept.refresh(&Brain::open(&dir).unwrap()).unwrap();
+    let said: serde_json::Map<String, Json> =
+        serde_json::from_str(&side(&["standing", &brain_dir])).unwrap();
+    let brain = Stuck(std::sync::Arc::new(Brain::open(&dir).unwrap()));
+    let mut named = 0;
+    for (query, python) in &said {
+        let python = python.as_str().unwrap();
+        let rust = mentis_server::handlers::work::work_json(&brain, &kept, &dir, query)
+            .unwrap_or_else(|| panic!("/api/work?{query} not answered: {python:.300}"));
+        assert_eq!(unworded(&timeless(&rust)), unworded(&timeless(python)), "/api/work?{query}");
+        assert!(rust.contains("\"behind\": true"), "{rust:.300}");
+        let body: Json = serde_json::from_str(&rust).unwrap();
+        named += body["standing"]["recorded_since"].as_array().unwrap().len();
+    }
+    assert!(said.len() >= 3 && named >= 2, "{} answers, {named} named", said.len());
 }
 
 /// How long the kept current work takes to build on R1's master Brain copy, and to answer

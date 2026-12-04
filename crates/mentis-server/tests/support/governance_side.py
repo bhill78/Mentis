@@ -27,8 +27,8 @@ sys.path.insert(0, str(HERE.parent))
 import agent_reads_side  # noqa: E402
 import object_reads_side  # noqa: E402
 import python_side  # noqa: E402
-from mentis import web, worker  # noqa: E402
-from mentis.conversation import ladder_writes, register, versions  # noqa: E402
+from mentis import artifacts, web, worker  # noqa: E402
+from mentis.conversation import erasure, ladder_writes, posting, register, versions  # noqa: E402
 
 
 _text = agent_reads_side._text
@@ -81,8 +81,51 @@ def change(brain):
                  link={"from": later, "to": earlier, "relation": corpus.superseding_relation()})
     corpus.write(kind="gov-no-about", attributed_to=owner, body={"text": "no subject field"})
     _ladder(corpus, cv, owner)
+    _governs(corpus, cv, owner)
     _history(corpus, cv, owner)
 
+
+def _governs(corpus, cv, owner):
+    """Every standing bucket and both placement scopes used by Conversation.governs."""
+    agent = cv.resolve_participant("@r1-agent-renamed")
+    known = python_side._named(corpus, "conversation", "R1 known conversation")
+
+    current = corpus.create_and_establish(
+        kind="conversation-instruction", attributed_to=owner,
+        body={"text": "Current local instruction", "about": "governs fixture"})
+    cv.place(current, known, by=owner, because="local direction")
+    proposal = corpus.write(
+        kind="conversation-instruction", attributed_to=agent,
+        body={"text": "Proposed replacement", "about": "governs fixture"})
+    corpus.propose_supersession(proposal, [current], attributed_to=agent,
+                                reason="make the direction clearer")
+
+    candidate = corpus.write(
+        kind="conversation-instruction", attributed_to=agent,
+        body={"text": "Candidate local instruction"})
+    cv.place(candidate, known, by=agent, because="candidate direction")
+
+    ended = corpus.create_and_establish(
+        kind="conversation-instruction", attributed_to=owner,
+        body={"text": "Ended local instruction"})
+    cv.place(ended, known, by=owner, because="formerly directed work")
+    ended_successor = corpus.write(
+        kind="conversation-instruction", attributed_to=owner,
+        body={"text": "Successor to ended instruction"})
+    corpus.write(body={"reason": "ended"}, attributed_to=owner,
+                 link={"from": ended_successor, "to": ended,
+                       "relation": corpus.superseding_relation()})
+
+    replaced = corpus.write(
+        kind="conversation-instruction", attributed_to=agent,
+        body={"text": "Replaced candidate instruction"})
+    cv.place(replaced, known, by=agent, because="candidate direction")
+    replaced_successor = corpus.write(
+        kind="conversation-instruction", attributed_to=owner,
+        body={"text": "Successor to replaced candidate"})
+    corpus.write(body={"reason": "replaced"}, attributed_to=owner,
+                 link={"from": replaced_successor, "to": replaced,
+                       "relation": corpus.superseding_relation()})
 
 def _ladder(corpus, cv, owner):
     """Material at every place on the Ladder, with everything an item's detail reads: basis,
@@ -143,6 +186,24 @@ def _ladder(corpus, cv, owner):
     cv.place(wide, whole_brain=True, by=owner, because="everywhere")
     carried = corpus.create_and_establish(kind="discipline", attributed_to=owner,
                                           body={"name": "Carried", "about": "ladder", "text": "c " * 300})
+    required = corpus.create_and_establish(
+        kind="discipline", attributed_to=owner,
+        body={"name": "Required", "about": "workflow", "text": "do it",
+              "requires": ["call_mentis_tools"]})
+    corpus.create_and_establish(
+        kind="workflow", attributed_to=owner,
+        body={"name": "Release workflow", "about": "shipping", "text": "coordinate it",
+              "carrier": agent, "persona": persona,
+              "activities": [
+                  {"key": "build", "what": "Build the release",
+                   "who": {"participant": agent, "persona": persona, "role": "builder"},
+                   "disciplines": [required], "done_when": "the build passes",
+                   "coordinates": True, "default_tier": "high",
+                   "authority_sensitive": True},
+                  {"key": "check", "what": "Check it", "who": {},
+                   "disciplines": [], "done_when": "checked"}],
+              "decisions": ["whether to ship", 7], "done_when": "released",
+              "requires": ["write_workspace"]})
     cv.place(carried, persona, by=owner, because="carried")
     cv.place(carried, known, by=owner, because="and here")
     old = corpus.create_and_establish(kind="decision", attributed_to=owner,
@@ -312,7 +373,21 @@ def _history(corpus, cv, owner):
 def _state(brain):
     corpus, cv = python_side._open(brain)
     surface = worker.Surface(brain, corpus=corpus)
-    return types.SimpleNamespace(corpus=corpus, cv=cv, brain=surface.brain, agents=None)
+    return types.SimpleNamespace(corpus=corpus, cv=cv, brain=surface.brain, agents=None,
+                                 path=brain)
+
+
+class _Runtimes:
+    """`MentisService.runtime_names()` of a MARS that lists three; asked for the runs it holds,
+    it fails in the words a server with no agents does, so nothing else of the answer moves."""
+
+    NAMES = ["antigravity", "claude", "codex"]
+
+    def runtime_names(self):
+        return list(self.NAMES)
+
+    def agents_runs(self):
+        raise AttributeError("'NoneType' object has no attribute 'agents_runs'")
 
 
 def _api(st, path, query):
@@ -336,6 +411,8 @@ def wire(brain):
             cases.append({"route": route, "path": path, "query": query, "sort": sort,
                           **_api(st, path, query)})
 
+    api.cases = cases
+
     def fluid(route, rest, sort, *queries):
         for query in queries:
             cases.append({"route": route, "path": "/fluid/api/" + rest, "query": query,
@@ -355,13 +432,44 @@ def wire(brain):
     api("governed", "/api/governed", "garbled", "q=%ff", "limit=%C2%B9")
     fluid("fluid-governed", "governed", "register", *register)
     fluid("fluid-governed", "governed", "refused", *refused)
+    api("kinds", "/api/kinds", "definitions", "")
     api("governance-authoring", "/api/governance/authoring", "listing", "", "kind=rule")
     fluid("fluid-governance-authoring", "governance/authoring", "listing", "")
     api("governance-subjects", "/api/governance/subjects", "subjects", "", "x=1")
+    known = python_side._named(st.corpus, "conversation", "R1 known conversation")
+    api("conversation-governs", f"/api/conversations/{known}/governs", "governs", "", "x=1")
+    api("conversation-governs", "/api/conversations/ent-000000000000/governs",
+        "governs", "")
     _ladder_cases(st, api)
     _history_cases(st, api)
+    _operational_cases(st, api)
     api("suitability", "/api/suitability", "suitability", "", "x=1")
     print(json.dumps({"cases": cases}))
+
+
+def _operational_cases(st, api):
+    db = sqlite3.connect(f"file:{st.corpus.root}/corpus.db?mode=ro", uri=True)
+    conversations = [r[0] for r in db.execute(
+        "SELECT conversation FROM operational WHERE conversation IS NOT NULL "
+        "GROUP BY conversation ORDER BY count(*) DESC LIMIT 3")]
+    actors = [r[0] for r in db.execute(
+        "SELECT actor FROM operational WHERE actor IS NOT NULL GROUP BY actor "
+        "ORDER BY count(*) DESC LIMIT 3")]
+    turns = [r[0] for r in db.execute(
+        "SELECT turn FROM operational WHERE turn IS NOT NULL GROUP BY turn "
+        "ORDER BY count(*) DESC LIMIT 3")]
+    acts = [r[0] for r in db.execute(
+        "SELECT act FROM operational WHERE act IS NOT NULL GROUP BY act "
+        "ORDER BY count(*) DESC LIMIT 3")]
+    db.close()
+    queries = ["", "limit=0", "limit=1", "limit=-1", "newest=1", "limit=3&newest=1"]
+    queries += [f"conversation={urllib.parse.quote(v)}" for v in conversations]
+    queries += [f"actor={urllib.parse.quote(v)}" for v in actors]
+    queries += [f"turn={urllib.parse.quote(v)}" for v in turns]
+    queries += [f"act={urllib.parse.quote(v)}" for v in acts]
+    if conversations and acts:
+        queries.append(f"conversation={urllib.parse.quote(conversations[0])}&act={urllib.parse.quote(acts[0])}")
+    api("record-operational", "/api/operational", "operational", *queries)
 
 
 def _ladder_cases(st, api):
@@ -377,6 +485,9 @@ def _ladder_cases(st, api):
         "link_relation IS NULL ORDER BY 1")]
     turns = [r[0] for r in db.execute(
         "SELECT link_from FROM entry WHERE link_relation = 'in-conversation' ORDER BY seq LIMIT 8")]
+    admissions = [r[0] for r in db.execute(
+        "SELECT id FROM entry WHERE family = 'admission' AND id GLOB 'adm-[0-9a-f]*' "
+        "AND length(id) = 16 ORDER BY seq LIMIT 4")]
     db.close()
     for eid in material:
         api("ladder-item", f"/api/ladder/items/{eid}", "item", "")
@@ -427,6 +538,15 @@ def _ladder_cases(st, api):
     api("ladder-adoption", "/api/ladder/adoption", "cards", "")
     for eid in material[-30:] + others + turns:
         api("ladder-resolve", "/api/ladder/resolve", "id", f"ref={eid}")
+        api("record-provenance", "/api/provenance", "provenance", f"entry={eid}")
+    for eid in dict.fromkeys(material + others + turns + admissions):
+        api("record-entry", f"/api/entries/{eid}", "entry", "")
+        api("record-entry-activities", f"/api/entries/{eid}/activities", "activities", "")
+    api("record-entry", "/api/entries/ent-000000000000", "missing", "")
+    api("record-entry-activities", "/api/entries/ent-000000000000/activities", "missing", "")
+    for admission in admissions:
+        api("ladder-resolve", "/api/ladder/resolve", "artifact", f"ref={admission}",
+            f"ref={admission}%40000000000000%5B0%3A1%5D")
     api("ladder-resolve", "/api/ladder/resolve", "post", f"conversation={known}&number=1",
         f"conversation={known}&number=3", f"conversation={known}&number=9999",
         f"conversation={known}&number=0", f"conversation={known}&number=x",
@@ -434,6 +554,30 @@ def _ladder_cases(st, api):
         "conversation=ent-000000000000&number=1")
     api("ladder-resolve", "/api/ladder/resolve", "refused", "", "ref=nothing", "ref=ent-12",
         "ref=ent-000000000000", "ref=+ent-000000000000+", "ref=ENT-000000000000")
+    api("record-provenance", "/api/provenance", "provenance", "", "entry=ent-000000000000")
+    for eid in material[-12:] + others[-6:]:
+        api("record-neighborhood", "/api/neighborhood", "neighborhood",
+            f"entry={eid}", f"entry={eid}&limit=1", f"entry={eid}&closure=1",
+            f"entry={eid}&closure=1&cap=2")
+    api("record-neighborhood", "/api/neighborhood", "neighborhood",
+        "", "entry=ent-000000000000", "entry=ent-000000000000&closure=1")
+    owner = st.cv.resolve_participant("@r1-owner")
+    agent = st.cv.resolve_participant("@r1-agent-renamed")
+    for participant in (owner, agent, "ent-000000000000"):
+        api("record-who", f"/api/who/{participant}", "who", "")
+    # A server that holds MARS says which runtimes it knows how to run (`runtime_names`).
+    knowing = types.SimpleNamespace(**{**vars(st), "agents": _Runtimes()})
+    for participant in (owner, agent, "ent-000000000000"):
+        answer = _api(knowing, f"/api/who/{participant}", "")
+        api.cases.append({"route": "record-who", "path": f"/api/who/{participant}", "query": "",
+                      "sort": "who runtimes", "runtimes": _Runtimes.NAMES, **answer})
+    assert '"runtimes_known": ["antigravity", "claude", "codex"]' in api.cases[-3]["body"]
+    # Whatever follows the prefix is the id asked about, as Python reads it.
+    for rest in ("", "a/b", "ent-000000000000/", "ent-000000000000/history", "%20"):
+        api("record-entry-rest", f"/api/entries/{rest}", "rest", "")
+    for path in ("/api/entries//activities", "/api/entries/a/b/activities",
+                 "/api/entries/activities"):
+        api("record-entry-rest", path, "rest", "")
 
 
 def _history_cases(st, api):
@@ -531,6 +675,7 @@ def real(brain):
         "ORDER BY count(*) DESC LIMIT 3")]
     db.close()
     api("governed", "/api/governed", "register", "", "limit=1000", "q=the", "state=standing")
+    api("kinds", "/api/kinds", "definitions", "")
     api("governance-authoring", "/api/governance/authoring", "listing", "")
     api("governance-subjects", "/api/governance/subjects", "subjects", "")
     api("ladder-browse", "/api/ladder/browse", "browse", "", "limit=200", "limit=200&offset=200",
@@ -547,6 +692,10 @@ def real(brain):
     for eid in material[::3]:
         api("governance-history", "/api/governance/history", "history", f"entry={eid}")
         api("ladder-resolve", "/api/ladder/resolve", "id", f"ref={eid}")
+        api("record-provenance", "/api/provenance", "provenance", f"entry={eid}")
+        api("record-neighborhood", "/api/neighborhood", "neighborhood", f"entry={eid}")
+        api("record-entry", f"/api/entries/{eid}", "entry", "")
+        api("record-entry-activities", f"/api/entries/{eid}/activities", "activities", "")
     api("governance-applies", "/api/governance/applies", "applies", "",
         "&".join(f"entry={e}" for e in delivered))
     api("governance-conditions", "/api/governance/conditions", "conditions",
@@ -561,12 +710,72 @@ def real(brain):
         *[f"question=changed&conversation={c}" for c in conversations])
     api("governance-since", "/api/governance/since", "since",
         *[f"participant={p}" for p in who])
+    for participant in who:
+        api("record-who", f"/api/who/{participant}", "who", "")
     api("suitability", "/api/suitability", "suitability", "")
     print(json.dumps({"cases": cases}))
 
 
 def grow_unrelated(brain, count):
     object_reads_side.grow_unrelated(brain, count)
+
+
+def seed_erasure(brain):
+    corpus, cv = python_side._open(brain)
+    owner = cv.resolve_participant("@r1-owner")
+    conversation = cv.open_conversation("Erased governs fixture", attributed_to=owner)
+    instruction = corpus.create_and_establish(
+        kind="conversation-instruction", attributed_to=owner,
+        body={"text": "ERASED-GOVERNS-SECRET"})
+    cv.place(instruction, conversation, by=owner, because="temporary direction")
+    corpus.write(body={"reason": "fixture conversation material"}, attributed_to=owner,
+                 link={"from": instruction, "to": conversation,
+                       "relation": "in-conversation"})
+    staged = artifacts.stage(corpus.root, b"ERASED-GOVERNS-SECRET in a file", "text/plain")
+    posted, _ = posting.post(cv, corpus, conversation, {"author": owner, "parts": [
+        {"type": "text", "text": "ERASED-GOVERNS-SECRET said with a file"},
+        {"type": "file", "ref": staged["staged"], "alt": "ERASED-GOVERNS-SECRET.txt",
+         "media_type": "text/plain"}]}, written_by=lambda: None)
+    post = posted.get("turn") or posted.get("id")
+    admission = next(p["ref"] for p in corpus.read([post])[0]["body"]["parts"]
+                     if p.get("type") == "file")
+    cv.change_conversation_state(conversation, "trash", by=owner)
+    impact = erasure.impact(cv, conversation)
+    erasure.delete(cv, conversation, by=owner, token=impact["token"])
+    print(json.dumps({"conversation": conversation, "instruction": instruction,
+                      "owner": owner, "post": post, "admission": admission,
+                      "digest": staged["digest"]}))
+
+
+def wire_erasure(brain, conversation, instruction, owner, post, admission, digest):
+    path = f"/api/conversations/{conversation}/governs"
+    state = _state(brain)
+    answer = _api(state, path, "")
+    assert "ERASED-GOVERNS-SECRET" not in answer.get("body", ""), answer
+    cases = [
+        ("record-entry", f"/api/entries/{instruction}", ""),
+        ("record-entry-activities", f"/api/entries/{instruction}/activities", ""),
+        ("record-provenance", "/api/provenance", f"entry={instruction}"),
+        ("record-neighborhood", "/api/neighborhood", f"entry={instruction}"),
+        ("record-operational", "/api/operational",
+         f"conversation={urllib.parse.quote(conversation)}"),
+        ("record-who", f"/api/who/{owner}", ""),
+    ]
+    for gone in (admission, post):
+        cases += [("record-entry", f"/api/entries/{gone}", ""),
+                  ("record-entry-activities", f"/api/entries/{gone}/activities", ""),
+                  ("record-provenance", "/api/provenance", f"entry={gone}"),
+                  ("record-neighborhood", "/api/neighborhood", f"entry={gone}")]
+    cases += [("ladder-resolve", "/api/ladder/resolve", query) for query in (
+        f"ref={admission}", f"ref={admission}%40{digest[:12]}%5B0%3A1%5D", f"ref={post}",
+        f"ref={instruction}", f"ref={conversation}", f"conversation={conversation}&number=1")]
+    erased = []
+    for route, case_path, query in cases:
+        case = {"route": route, "path": case_path, "query": query,
+                **_api(state, case_path, query)}
+        assert "ERASED-GOVERNS-SECRET" not in case.get("body", ""), case
+        erased.append(case)
+    print(json.dumps({"path": path, **answer, "erased": erased}))
 
 
 if __name__ == "__main__":
@@ -579,5 +788,9 @@ if __name__ == "__main__":
         real(brain)
     elif command == "grow-unrelated":
         grow_unrelated(brain, int(sys.argv[3]))
+    elif command == "seed-erasure":
+        seed_erasure(brain)
+    elif command == "wire-erasure":
+        wire_erasure(brain, *sys.argv[3:9])
     else:
         raise SystemExit(f"no command {command}")

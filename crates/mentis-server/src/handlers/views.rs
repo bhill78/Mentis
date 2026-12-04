@@ -2,8 +2,8 @@
 
 use mentis_ops::annotations::ConversationOrigin;
 use mentis_ops::conversation_live::{
-    ConversationInstructions, ConversationLinked, ConversationLinkedArgs, ConversationResponses,
-    ConversationResponsesArgs, ResponseField,
+    ConversationGoverns, ConversationInstructions, ConversationLinked, ConversationLinkedArgs,
+    ConversationResponses, ConversationResponsesArgs, ResponseField,
 };
 use mentis_ops::conversation_secondary::{self, ConversationSecondary, ConversationSecondaryArgs};
 use mentis_ops::conversation_secondary::{TurnFields, TurnFieldsArgs};
@@ -33,6 +33,11 @@ pub const CONVERSATION_FIELDS: Route = Route {
     door: Door::Api,
     answer: conversation_fields,
 };
+pub const CONVERSATION_GOVERNS: Route = Route {
+    name: "conversation-governs",
+    door: Door::Api,
+    answer: conversation_governs,
+};
 pub const TURN_VIEW: Route = Route {
     name: "turn-view",
     door: Door::Api,
@@ -57,6 +62,16 @@ pub const DECISIONS: Route = Route {
     name: "decisions",
     door: Door::FluidGet,
     answer: decisions,
+};
+pub const NEEDS_YOU_DECISIONS: Route = Route {
+    name: "needs-you-decisions",
+    door: Door::FluidGet,
+    answer: needs_you_decisions,
+};
+pub const NEEDS_YOU_ABOUT: Route = Route {
+    name: "needs-you-about",
+    door: Door::FluidGet,
+    answer: needs_you_about,
 };
 
 /// A read that can't finish in its time, or at all just now, even after [`read`]'s patience, is
@@ -246,6 +261,104 @@ fn thread_view(context: &Context, ask: &Ask) -> Reply {
 }
 
 fn decisions(context: &Context, ask: &Ask) -> Reply {
+    decisions_reply(context, ask, false)
+}
+
+fn needs_you_decisions(context: &Context, ask: &Ask) -> Reply {
+    if ask.path != "/fluid/api/needs-you/decisions" {
+        return Reply::NotOwned;
+    }
+    decisions_reply(context, ask, true)
+}
+
+fn needs_you_about(context: &Context, ask: &Ask) -> Reply {
+    if ask.path != "/fluid/api/needs-you/about" {
+        return Reply::NotOwned;
+    }
+    let Some(query) = Query::parse(&ask.query) else {
+        return Reply::NotOwned;
+    };
+    if query.first("items") == Some("1") {
+        let live = context.snapshots.for_read();
+        let asked = mentis_ops::needs_you::NeedsYouArgs {
+            mode: mentis_ops::needs_you::NeedsYouMode::Items,
+            views: context.needs_you.clone(),
+            overlay: live.overlay.clone(),
+        };
+        let mut listed_read = match read(context, &mentis_ops::needs_you::NeedsYou, &asked, None) {
+            Ok(done) => done,
+            Err(error) => return super::r41::failed(error),
+        };
+        let mut listed = listed_read.rows.pop().expect("needs-you items row").0;
+        let cursor = mentis_ops::window::reads::change_cursor(listed_read.as_of);
+        listed.set("cursor", cursor);
+        let asks: Vec<String> = listed
+            .get("items")
+            .and_then(Py::as_list)
+            .into_iter()
+            .flatten()
+            .filter_map(|item| {
+                let first_ask = match item.get("asks").and_then(Py::as_list) {
+                    Some(asks) if !asks.is_empty() => asks.first().and_then(Py::as_str),
+                    _ => {
+                        item.get("key")
+                            .and_then(Py::as_str)
+                            .filter(|s| !s.is_empty())
+                    }
+                };
+                first_ask
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            })
+            .collect();
+        let brain = match crate::front::brain::of_key(&context.brain_key) {
+            Ok(brain) => brain,
+            Err(_) => return Reply::Unavailable,
+        };
+        let mut scope = match context.record.read_scope(mentis_ops::ReadClass::Foreground) {
+            Ok(scope) => scope,
+            Err(mentis_record::RecordError::ScopeExpired) => return Reply::Busy,
+            Err(_) => return Reply::Unavailable,
+        };
+        let about = match crate::inspect::about_rows(scope.as_mut(), &context.brain, &asks) {
+            Ok(rows) => rows,
+            Err(crate::artifacts::Stop::Forward(_)) => return Reply::NotOwned,
+            Err(crate::artifacts::Stop::Write(_)) => return Reply::Unavailable,
+        };
+        listed.set("about", Py::List(about));
+        listed.set("brain", brain);
+        return answer_live(listed, &live);
+    }
+
+    let ids = match ids_named(query.first("ids"), "ids") {
+        Ok(ids) => ids,
+        Err(reply) => return reply,
+    };
+    let brain = match crate::front::brain::of_key(&context.brain_key) {
+        Ok(brain) => brain,
+        Err(_) => return Reply::Unavailable,
+    };
+    let mut scope = match context.record.read_scope(mentis_ops::ReadClass::Foreground) {
+        Ok(scope) => scope,
+        Err(mentis_record::RecordError::ScopeExpired) => return Reply::Busy,
+        Err(_) => return Reply::Unavailable,
+    };
+    let as_of = scope.position();
+    let about = match crate::inspect::about_rows(scope.as_mut(), &context.brain, &ids) {
+        Ok(rows) => rows,
+        Err(crate::artifacts::Stop::Forward(_)) => return Reply::NotOwned,
+        Err(crate::artifacts::Stop::Write(_)) => return Reply::Unavailable,
+    };
+    let out = dict([
+        ("about", Py::List(about)),
+        ("limit", Py::int(64)),
+        ("brain", brain),
+        ("cursor", mentis_ops::window::reads::change_cursor(as_of)),
+    ]);
+    answer(out)
+}
+
+fn decisions_reply(context: &Context, ask: &Ask, with_brain: bool) -> Reply {
     let Some(query) = Query::parse(&ask.query) else {
         return Reply::NotOwned;
     };
@@ -265,9 +378,23 @@ fn decisions(context: &Context, ask: &Ask) -> Reply {
         ids,
         overlay: live.overlay.clone(),
     };
-    match read(context, &DecisionsView { window: Some(&*context.window) }, &asked, None) {
+    match read(
+        context,
+        &DecisionsView {
+            window: Some(&*context.window),
+        },
+        &asked,
+        None,
+    ) {
         Ok(mut read) => {
             let mut row = read.rows.pop().unwrap().0;
+            if with_brain {
+                let brain = match crate::front::brain::of_key(&context.brain_key) {
+                    Ok(brain) => brain,
+                    Err(_) => return Reply::Unavailable,
+                };
+                row.set("brain", brain);
+            }
             row.set(
                 "cursor",
                 mentis_ops::window::reads::change_cursor(read.as_of),
@@ -309,6 +436,24 @@ fn personas(context: &Context, ask: &Ask) -> Reply {
     }
     match read(context, &Personas, &(), None) {
         Ok(mut read) => answer(read.rows.pop().expect("personas answers one row").0),
+        Err(error) => failed(error),
+    }
+}
+
+fn conversation_governs(context: &Context, ask: &Ask) -> Reply {
+    if Query::parse(&ask.query).is_none() {
+        return Reply::NotOwned;
+    }
+    let Some(conversation) = ask
+        .path
+        .strip_prefix("/api/conversations/")
+        .and_then(|rest| rest.strip_suffix("/governs"))
+        .filter(|conversation| plain_id(conversation))
+    else {
+        return Reply::NotOwned;
+    };
+    match read(context, &ConversationGoverns, &conversation.to_owned(), None) {
+        Ok(mut result) => answer(result.rows.pop().expect("governs answers one row").0),
         Err(error) => failed(error),
     }
 }

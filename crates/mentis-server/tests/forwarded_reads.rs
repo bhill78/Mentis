@@ -135,16 +135,22 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-/// A front on the table in the binary, which owns `/api/conversations/{}`. A `window=` it does not
+/// A front on the table in the binary with its Python handlers restored (retired routes forward
+/// nothing), which owns `/api/conversations/{}`. A `window=` it does not
 /// name is Python's, so every such read forwards. (Until M5 these asked the whole Conversation, and
 /// until M0 Turn views on a stale snapshot; a stale snapshot forwards nothing now.)
 async fn front(name: &str, upstream: SocketAddr, routes: Option<&str>) -> SocketAddr {
     let scratch = scratch(name);
-    let route_table = routes.map(|routes| {
-        let file = scratch.join("routes.json");
-        std::fs::write(&file, routes).unwrap();
-        file
-    });
+    let routes = routes.map_or_else(
+        || {
+            let shipped = include_str!("../route-table.default.json");
+            shipped.replace(", \"python_handler\": false", "")
+        },
+        str::to_owned,
+    );
+    let file = scratch.join("routes.json");
+    std::fs::write(&file, routes).unwrap();
+    let route_table = Some(file);
     let config = Config {
         brain: scratch.clone(),
         workspace: scratch.clone(),

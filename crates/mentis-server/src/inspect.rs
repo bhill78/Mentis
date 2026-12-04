@@ -109,19 +109,24 @@ fn is_post(family: Option<&str>, def: Option<&str>, link: bool) -> bool {
     family == Some("entry") && !link && def == Some("contribution")
 }
 
-/// The resolver for one answer. Whether a request is discovered work is the kept model's
-/// (`work-discovered` acts; the record has no index on `about`).
+/// The resolver for one answer. Whether a request is discovered work is read through the record's
+/// reference index (`act:work-discovered`).
 pub(crate) struct Resolver<'a> {
     got: HashMap<String, Py>,
-    found: &'a dyn Fn(&str) -> bool,
+    found: Option<&'a dyn Fn(&str) -> bool>,
 }
 
 impl<'a> Resolver<'a> {
     pub(crate) fn new(found: &'a dyn Fn(&str) -> bool) -> Self {
         Resolver {
             got: HashMap::new(),
-            found,
+            found: Some(found),
         }
+    }
+
+    /// Resolve finding status from the index for every id encountered while rendering.
+    pub(crate) fn indexed() -> Self {
+        Resolver { got: HashMap::new(), found: None }
     }
 
     /// `of(ref)`.
@@ -129,10 +134,668 @@ impl<'a> Resolver<'a> {
         if let Some(got) = self.got.get(r) {
             return Ok(got.clone());
         }
-        let got = read(rec, r, self.found)?;
+        // Python contains a bad reference as `unreadable`; one reference never hides the rest.
+        let got = read(rec, r, self.found)
+            .unwrap_or_else(|_| gone(r, "unreadable", "unknown", vec![]));
         self.got.insert(r.to_owned(), got.clone());
         Ok(got)
     }
+
+    /// `response_set(sid)`: the response set an input waits on, by its own id.
+    pub(crate) fn response_set(&mut self, rec: &mut Rec<'_, '_>, sid: Option<&str>) -> R<Py> {
+        let sid = sid.unwrap_or("");
+        if sid.is_empty() {
+            return Ok(gone("", "missing", "form", vec![]));
+        }
+        let Some(e) = rec.entry(sid)? else {
+            return Ok(gone(sid, "missing", "form", vec![]));
+        };
+        if erased(&e.body) {
+            return Ok(gone(sid, "erased", "form", vec![]));
+        }
+        let post_id = e
+            .body
+            .get("post")
+            .and_then(Py::as_str)
+            .filter(|s| !s.is_empty());
+        let block = e
+            .body
+            .get("block")
+            .and_then(Py::as_str)
+            .filter(|s| !s.is_empty());
+        if e.def_name.as_deref() != Some("response-set") || post_id.is_none() || block.is_none() {
+            let mut out = gone(sid, "unreadable", "form", vec![]);
+            out.set("why", Py::str("This is not a set of answers to a form."));
+            return Ok(out);
+        }
+        let post_id = post_id.unwrap();
+        let block = block.unwrap();
+        let Some(post_entry) = rec.entry(post_id)? else {
+            let mut out = gone(sid, "unreadable", "form", vec![]);
+            out.set("why", Py::str("The post this form is in could not be read."));
+            return Ok(out);
+        };
+        let post_is_post = is_post(
+            post_entry.family.as_deref(),
+            post_entry.def_name.as_deref(),
+            link_of(rec, post_id)?.is_some(),
+        );
+        if !post_is_post {
+            let mut out = gone(sid, "unreadable", "form", vec![]);
+            out.set("why", Py::str("The post this form is in could not be read."));
+            return Ok(out);
+        }
+        let mut at = post(
+            rec,
+            post_id,
+            &post_entry.body,
+            post_entry.attributed_to.as_deref(),
+            "form",
+            None,
+        )?;
+        let part = e
+            .body
+            .get("part")
+            .filter(|v| v.truthy())
+            .cloned()
+            .unwrap_or_else(|| Py::int(0));
+        let ok_state = at.get("state").and_then(Py::as_str) == Some("ok");
+        at.set("id", Py::str(sid));
+        at.set("label", if ok_state { Py::str(block) } else { Py::None });
+        at.set("block", Py::str(block));
+        at.set("part", part);
+        at.set("set", Py::str(sid));
+        at.set("anchor", Py::Str(format!("block:{block}")));
+        Ok(at)
+    }
+}
+
+/// `MENTIONS_MAX`: at most this many ids read out of a request's words.
+const MENTIONS_MAX: usize = 24;
+/// `BASIS_MAX`: at most this many of what a record rests on.
+const BASIS_MAX: usize = 8;
+/// Which of these requests a `work-discovered` act names, through `idx_ref_index_target`.
+pub const WORK_DISCOVERED_NAMING: &str = "SELECT target FROM ref_index \
+     WHERE target IN (SELECT value FROM json_each(?1)) AND kind = 'act:work-discovered'";
+/// This module's added SQL, registered in `door_query_plans`.
+pub const STATEMENTS: &[&str] = &[WORK_DISCOVERED_NAMING];
+
+/// `(?<![0-9A-Za-z_-])((?:ent|opr|adm)-[0-9a-f]{6,})(?![0-9A-Za-z_-])`, once each in order.
+fn mentions(texts: &[Option<&str>]) -> Vec<String> {
+    let is_id_byte = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
+    let is_lower_hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+    let mut out: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for text in texts.iter().flatten() {
+        let bytes = text.as_bytes();
+        let mut i = 0;
+        while i + 10 <= bytes.len() {
+            let prefix = &bytes[i..i + 4];
+            if matches!(prefix, b"ent-" | b"opr-" | b"adm-")
+                && (i == 0 || !is_id_byte(bytes[i - 1]))
+            {
+                let mut end = i + 4;
+                while end < bytes.len() && is_lower_hex(bytes[end]) {
+                    end += 1;
+                }
+                if end - (i + 4) >= 6 && (end == bytes.len() || !is_id_byte(bytes[end])) {
+                    let found = std::str::from_utf8(&bytes[i..end]).unwrap().to_owned();
+                    if seen.insert(found.clone()) {
+                        out.push(found);
+                    }
+                    i = end;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Load which requested expectation ids are named by `work-discovered` acts.
+fn found_ids(
+    scope: &mut dyn mentis_record::ReadScope,
+    ids: &[String],
+) -> R<std::collections::HashSet<String>> {
+    let mut out = std::collections::HashSet::new();
+    if ids.is_empty() {
+        return Ok(out);
+    }
+    let asked = serde_json::to_string(ids)
+        .map_err(|_| crate::artifacts::Stop::Forward("work-discovered ids failed to encode"))?;
+    scope
+        .query(WORK_DISCOVERED_NAMING, &[Param::Text(&asked)], &mut |row| {
+            if let Some(id) = text_col(row, 0)? {
+                out.insert(id);
+            }
+            Ok(Flow::Continue)
+        })
+        .map_err(|_| crate::artifacts::Stop::Forward("work-discovered query failed"))?;
+    Ok(out)
+}
+
+fn permission_form(rec: &mut Rec<'_, '_>, form: &str) -> R<bool> {
+    let Some(act) = rec.act(Some(form))? else {
+        return Ok(false);
+    };
+    Ok(act.is(DECISION_FORM) && act.detail.get("permission").is_some_and(Py::truthy))
+}
+
+fn kind_of(rec: &mut Rec<'_, '_>, act: &Act) -> R<&'static str> {
+    if let Some(Py::Str(form)) = act.detail.get("form")
+        && !form.is_empty()
+    {
+        if permission_form(rec, form)? {
+            return Ok("permission");
+        }
+        return Ok("form");
+    }
+    if act.detail.get("form").is_some_and(Py::truthy) {
+        return fwd("a form id that isn't text");
+    }
+    if act.detail.get("reconsideration").is_some_and(Py::truthy) {
+        return Ok("findings");
+    }
+    if act.detail.get("adoption_request").is_some_and(Py::truthy) {
+        return Ok("adoption");
+    }
+    match act.detail.get("expects").and_then(Py::as_str) {
+        Some("input") => Ok("input"),
+        Some("decision") => Ok("decision"),
+        _ => Ok("request"),
+    }
+}
+
+fn dedup_by_id(rows: Vec<Py>) -> Vec<Py> {
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        let key = row
+            .get("id")
+            .and_then(Py::as_str)
+            .unwrap_or("")
+            .to_owned();
+        if seen.insert(key) {
+            out.push(row);
+        }
+    }
+    out
+}
+
+fn declared_ref(resolver: &mut Resolver<'_>, rec: &mut Rec<'_, '_>, reference: &Py) -> R<Py> {
+    if reference.is_dict()
+        && reference.get("kind").and_then(Py::as_str) == Some("record")
+        && let Some(id) = reference.get("id").and_then(Py::as_str)
+    {
+        let mut out = reference.clone();
+        out.set("availability", resolver.of(rec, id)?);
+        return Ok(out);
+    }
+    Ok(reference.clone())
+}
+
+fn with_relation(mut resolved: Py, relation: &str) -> Py {
+    resolved.set("relation", Py::str(relation));
+    resolved
+}
+
+fn lower_first(s: &str) -> String {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    let mut out: String = first.to_lowercase().collect();
+    out.push_str(chars.as_str());
+    out
+}
+
+/// `mentis.fluid.inspect._about(r, act)`.
+fn about_one(resolver: &mut Resolver<'_>, rec: &mut Rec<'_, '_>, act: &Act) -> R<Py> {
+    // Python immediately calls `.get` on a truthy detail. Preserve its row-local
+    // AttributeError for malformed legacy acts instead of treating the value as `{}`.
+    let _ = act.detail_get("form")?;
+    let d = &act.detail;
+    let kind = kind_of(rec, act)?;
+    let by = crate::resumption::status::alias_text(rec, act.actor.as_deref())?
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Somebody".to_owned());
+
+    let form_id = match d.get("form") {
+        Some(Py::Str(f)) if !f.is_empty() => Some(f.as_str()),
+        _ => None,
+    };
+    let form_act = match form_id {
+        Some(fid) => rec.act(Some(fid))?.filter(|a| a.is(DECISION_FORM)),
+        None => None,
+    };
+    let questions: Vec<Act> = if let (Some(fid), Some(fa)) = (form_id, &form_act) {
+        let mut exps: Vec<Act> = match fa.caused_by.as_deref().filter(|c| !c.is_empty()) {
+            Some(parent) => rec
+                .children(parent)?
+                .into_iter()
+                .filter(|a| {
+                    a.is("expectation-recorded")
+                        && a.detail.get("form").and_then(Py::as_str) == Some(fid)
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        exps.sort_by_key(|a| match a.detail.get("index") {
+            Some(Py::Int(n)) => n.parse::<i64>().unwrap_or(0),
+            _ => 0,
+        });
+        exps
+    } else {
+        vec![act.clone()]
+    };
+
+    let turn = match form_id {
+        Some(fid) => form_post(rec, fid)?,
+        None => act.turn.clone(),
+    };
+    let post_words = if let Some(t) = turn.as_deref().filter(|t| !t.is_empty())
+        && let Some(e) = rec.entry(t)?
+        && is_post(
+            e.family.as_deref(),
+            e.def_name.as_deref(),
+            link_of(rec, t)?.is_some(),
+        ) {
+        if erased(&e.body) {
+            String::new()
+        } else if let Some(now) = rec.presented(t)? {
+            mentis_ops::post_search::flow_text(&now.body).unwrap_or_default()
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
+    let lead = line(Some(&post_words));
+
+    let mut subject: Vec<Py> = Vec::new();
+    let mut evidence: Vec<Py> = Vec::new();
+    let mut context: Vec<Py> = Vec::new();
+    let mut operation: Option<Py> = None;
+
+    if let Some(t) = turn.as_deref().filter(|t| !t.is_empty()) {
+        context.push(with_relation(resolver.of(rec, t)?, "where it was asked"));
+    }
+
+    let mut material: Vec<String> = Vec::new();
+    for q in &questions {
+        if let Some(Py::List(mats)) = q.detail.get("material") {
+            for m in mats {
+                if let Some(ms) = m.as_str()
+                    && !material.iter().any(|seen| seen == ms)
+                {
+                    material.push(ms.to_owned());
+                }
+            }
+        }
+    }
+
+    let says = match kind {
+        "adoption" => {
+            let link = match d.get("adoption_request").and_then(Py::as_str) {
+                Some(lid) => rec.entry(lid)?,
+                None => None,
+            };
+            for m in &material {
+                subject.push(with_relation(
+                    resolver.of(rec, m)?,
+                    "the record you would adopt",
+                ));
+                let basis_refs = {
+                    let mut scope = rec.scope();
+                    shared(mentis_ops::governance::basis_refs_of(
+                        &mut scope, m, BASIS_MAX,
+                    ))?
+                };
+                for b in basis_refs {
+                    evidence.push(with_relation(
+                        resolver.of(rec, &b)?,
+                        "what the record rests on",
+                    ));
+                }
+            }
+            if let Some(link) = &link
+                && let Some(Py::List(replaces)) = link.body.get("replaces")
+            {
+                for old in replaces {
+                    if let Some(old_id) = old.as_str() {
+                        context.push(with_relation(
+                            resolver.of(rec, old_id)?,
+                            "the record it would replace",
+                        ));
+                    }
+                }
+            }
+            let named = subject.first();
+            let kind_word = named
+                .and_then(|n| n.get("kind").and_then(Py::as_str))
+                .filter(|s| !s.is_empty())
+                .unwrap_or("record");
+            let label = named
+                .and_then(|n| n.get("label").and_then(Py::as_str))
+                .filter(|s| !s.is_empty());
+            match label {
+                Some(label) => {
+                    format!("{by} asks you to adopt this {kind_word}: \u{201c}{label}\u{201d}")
+                }
+                None => format!("{by} asks you to adopt this {kind_word}."),
+            }
+        }
+        "findings" => {
+            let rec_obj = d.get("reconsideration");
+            if let Some(Py::List(findings)) = rec_obj.and_then(|r| r.get("findings")) {
+                for f in findings {
+                    if let Some(fid) = f.as_str() {
+                        subject.push(with_relation(
+                            resolver.of(rec, fid)?,
+                            "a finding to decide",
+                        ));
+                    }
+                }
+            }
+            if let Some(ot) = rec_obj
+                .and_then(|r| r.get("originating_turn"))
+                .and_then(Py::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                context.push(with_relation(
+                    resolver.of(rec, ot)?,
+                    "the work they were found during",
+                ));
+            }
+            let n = subject.len();
+            if n == 1 {
+                format!("{by} asks what should happen to the one thing found along the way.")
+            } else {
+                format!("{by} asks what should happen to the {n} things found along the way.")
+            }
+        }
+        "permission" => {
+            let asked = form_act.as_ref();
+            let fd = asked.map(|a| &a.detail);
+            let op = fd.and_then(|f| f.get("operation"));
+            let mut op_fields: Vec<(String, Py)> = Vec::new();
+            for key in [
+                "summary",
+                "command",
+                "cwd",
+                "tool",
+                "tool_label",
+                "resources",
+                "workspace",
+                "within",
+                "outside",
+                "why",
+                "agent_says",
+            ] {
+                if let Some(val) = op.and_then(|o| o.get(key))
+                    && !matches!(val, Py::None)
+                {
+                    op_fields.push((key.to_owned(), val.clone()));
+                }
+            }
+            operation = Some(Py::Dict(op_fields));
+            if let Some(run) = fd
+                .and_then(|f| f.get("run"))
+                .and_then(Py::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                context.push(with_relation(resolver.of(rec, run)?, "the run that asks"));
+            }
+            if let Some(cb) = asked
+                .and_then(|a| a.caused_by.as_deref())
+                .filter(|s| !s.is_empty())
+                && let Some(req) = rec.act(Some(cb))?
+                && let Some(req_turn) = req.turn.as_deref().filter(|s| !s.is_empty())
+                && turn.as_deref() != Some(req_turn)
+            {
+                context.push(with_relation(
+                    resolver.of(rec, req_turn)?,
+                    "the request this run is working on",
+                ));
+            }
+            match op
+                .and_then(|o| o.get("summary"))
+                .and_then(Py::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                Some(summary) => format!("{by} asks permission to {}.", lower_first(summary)),
+                None => format!("{by} asks permission for an operation."),
+            }
+        }
+        "input" => {
+            let sid = d.get("response_set").and_then(Py::as_str);
+            let form_ref = with_relation(resolver.response_set(rec, sid)?, "the form to fill in");
+            let form_post_id = form_ref.get("post").and_then(Py::as_str).map(str::to_owned);
+            let block = form_ref
+                .get("block")
+                .and_then(Py::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            subject.push(form_ref);
+            if form_post_id.is_some() && form_post_id == turn {
+                context.clear();
+            }
+            match block {
+                Some(b) => format!("{by} waits for you to fill in the form \u{201c}{b}\u{201d}."),
+                None => format!("{by} waits for you to fill in a form."),
+            }
+        }
+        _ => {
+            for m in &material {
+                subject.push(with_relation(resolver.of(rec, m)?, "what this is about"));
+            }
+            if let Some(req_id) = form_act
+                .as_ref()
+                .and_then(|fa| fa.caused_by.as_deref())
+                .filter(|s| !s.is_empty())
+                && let Some(req) = rec.act(Some(req_id))?
+                && let Some(req_turn) = req.turn.as_deref().filter(|s| !s.is_empty())
+                && turn.as_deref() != Some(req_turn)
+            {
+                context.push(with_relation(
+                    resolver.of(rec, req_turn)?,
+                    "the request this work answers",
+                ));
+            }
+            let n = questions.len();
+            let expects = d.get("expects").and_then(Py::as_str);
+            if kind == "form" && n > 1 {
+                format!("{by} asks you to decide {n} questions.")
+            } else if expects == Some("decision") {
+                let q_text = d
+                    .get("question")
+                    .and_then(Py::as_str)
+                    .filter(|s| !s.is_empty())
+                    .or(lead.as_deref())
+                    .unwrap_or("see the asking post");
+                format!("{by} asks you to decide: {q_text}")
+            } else if expects == Some("clarification")
+                && let Some(lead_text) = lead.as_deref()
+            {
+                format!("{by} asks you: {lead_text}")
+            } else {
+                let exp_word = expects.filter(|s| !s.is_empty()).unwrap_or("reply");
+                match lead.as_deref() {
+                    Some(lead_text) => format!("{by} waits on you for a {exp_word}: {lead_text}"),
+                    None => format!("{by} waits on you for a {exp_word}."),
+                }
+            }
+        }
+    };
+
+    for q in &questions {
+        if let Some(Py::List(evs)) = q.detail.get("evidence") {
+            for ev in evs {
+                if let Some(eid) = ev.as_str() {
+                    evidence.push(with_relation(
+                        resolver.of(rec, eid)?,
+                        "recorded as its evidence",
+                    ));
+                }
+            }
+        }
+    }
+
+    // Collect words for mention extraction in exact Python order.
+    let mut words: Vec<Option<&str>> = vec![
+        Some(post_words.as_str()),
+        form_act.as_ref().and_then(|fa| fa.because.as_deref()),
+    ];
+    for q in &questions {
+        words.push(q.detail.get("question").and_then(Py::as_str));
+        words.push(q.because.as_deref());
+        if let Some(Py::List(opts)) = q.detail.get("options") {
+            for o in opts {
+                if o.is_dict() {
+                    words.push(o.get("label").and_then(Py::as_str));
+                    words.push(o.get("consequence").and_then(Py::as_str));
+                    if let Some(Py::List(findings)) = o.get("findings") {
+                        for f in findings {
+                            if f.is_dict() {
+                                words.push(f.get("label").and_then(Py::as_str));
+                                words.push(f.get("why").and_then(Py::as_str));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let placed: std::collections::HashSet<String> = subject
+        .iter()
+        .chain(&evidence)
+        .chain(&context)
+        .filter_map(|x| x.get("id").and_then(Py::as_str).map(str::to_owned))
+        .collect();
+    let mut referenced: Vec<Py> = Vec::new();
+    for id in mentions(&words).into_iter().take(MENTIONS_MAX) {
+        if !placed.contains(&id) {
+            referenced.push(with_relation(
+                resolver.of(rec, &id)?,
+                "named in the request's words",
+            ));
+        }
+    }
+
+    let q_ids: Vec<String> = questions.iter().map(|q| q.id.clone()).collect();
+    let pres_map = {
+        let mut scope = rec.scope();
+        shared(mentis_ops::needs_you::presentation_fields_of(&mut scope, &q_ids))?
+    };
+    let mut question_references: Vec<Py> = Vec::with_capacity(questions.len());
+    for q in &questions {
+        let mut mapping = pyjson::dict([("expectation", Py::str(&q.id))]);
+        if let Some(pres) = pres_map.get(&q.id) {
+            for k in ["presentation", "presentation_status", "unheld"] {
+                if let Some(val) = pres.get(k) {
+                    mapping.set(k, val.clone());
+                }
+            }
+        }
+        if let Some(meta) = q.detail.get("presentation").filter(|v| v.is_dict()) {
+            let primary = match meta.get("primary") {
+                Some(p) => declared_ref(resolver, rec, p)?,
+                None => Py::None,
+            };
+            let supporting = match meta.get("supporting") {
+                Some(Py::List(items)) => {
+                    let mut list = Vec::with_capacity(items.len());
+                    for x in items {
+                        list.push(declared_ref(resolver, rec, x)?);
+                    }
+                    Py::List(list)
+                }
+                _ => Py::List(Vec::new()),
+            };
+            mapping.set("primary", primary);
+            mapping.set("supporting", supporting);
+        }
+        question_references.push(mapping);
+    }
+
+    let mut out = pyjson::dict([
+        ("id", Py::str(&act.id)),
+        ("kind", Py::str(kind)),
+        ("form", d.get("form").cloned().unwrap_or(Py::None)),
+        ("question_references", Py::List(question_references)),
+        ("says", Py::Str(says)),
+        ("asked_by_name", Py::Str(by)),
+        ("subject", Py::List(dedup_by_id(subject))),
+        ("evidence", Py::List(dedup_by_id(evidence))),
+        ("context", Py::List(dedup_by_id(context))),
+        ("referenced", Py::List(dedup_by_id(referenced))),
+    ]);
+    if let Some(op) = operation {
+        out.set("operation", op);
+    }
+    Ok(out)
+}
+
+/// `mentis.fluid.inspect.about(st, ids)["about"]`: each requested act as `_about` reads it, in
+/// the order asked.
+pub(crate) fn about_rows(
+    scope: &mut dyn mentis_record::ReadScope,
+    brain_root: &std::path::Path,
+    ids: &[String],
+) -> R<Vec<Py>> {
+    let mut rec = Rec::reading(scope, brain_root);
+    let mut acts = Vec::with_capacity(ids.len());
+    for id in ids {
+        let act = if id.starts_with("opr-") {
+            rec.act(Some(id))?
+        } else {
+            None
+        };
+        acts.push(act);
+    }
+    let mut resolver = Resolver::indexed();
+    let mut out = Vec::with_capacity(ids.len());
+    for (id, act) in ids.iter().zip(acts) {
+        match act {
+            Some(act) if act.is("expectation-recorded") => {
+                match about_one(&mut resolver, &mut rec, &act) {
+                    Ok(row) => out.push(row),
+                    Err(crate::artifacts::Stop::Forward(why)) => out.push(pyjson::dict([
+                        ("id", Py::str(id)),
+                        (
+                            "error",
+                            Py::str(if why == "an act whose `detail` isn't an object" {
+                                "what this request is about could not be read (AttributeError)"
+                            } else {
+                                "what this request is about could not be read (TypeError)"
+                            }),
+                        ),
+                    ])),
+                    Err(crate::artifacts::Stop::Write(_)) => out.push(pyjson::dict([
+                        ("id", Py::str(id)),
+                        (
+                            "error",
+                            Py::str("what this request is about could not be read (RuntimeError)"),
+                        ),
+                    ])),
+                }
+            }
+            Some(_) => {
+                out.push(pyjson::dict([
+                    ("id", Py::str(id)),
+                    ("error", Py::str("not a request")),
+                ]));
+            }
+            None => {
+                out.push(pyjson::dict([
+                    ("id", Py::str(id)),
+                    ("error", Py::str("the record holds no such act")),
+                ]));
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn link_of(rec: &mut Rec<'_, '_>, id: &str) -> R<Option<Option<String>>> {
@@ -255,9 +918,13 @@ fn ok(id: &str, ty: &str, more: Vec<(&str, Py)>, label: Py, opens: Py) -> Py {
 }
 
 /// `_read(ref)`.
-fn read(rec: &mut Rec<'_, '_>, r: &str, found: &dyn Fn(&str) -> bool) -> R<Py> {
+fn read(
+    rec: &mut Rec<'_, '_>,
+    r: &str,
+    preloaded_found: Option<&dyn Fn(&str) -> bool>,
+) -> R<Py> {
     if r.starts_with("opr-") {
-        return act(rec, r, found);
+        return act(rec, r, preloaded_found);
     }
     let Some(e) = rec.entry(r)? else {
         return Ok(gone(r, "missing", "unknown", vec![]));
@@ -422,7 +1089,11 @@ fn form_post(rec: &mut Rec<'_, '_>, form: &str) -> R<Option<String>> {
 }
 
 /// `_act(ref)`.
-fn act(rec: &mut Rec<'_, '_>, r: &str, found: &dyn Fn(&str) -> bool) -> R<Py> {
+fn act(
+    rec: &mut Rec<'_, '_>,
+    r: &str,
+    preloaded_found: Option<&dyn Fn(&str) -> bool>,
+) -> R<Py> {
     let Some(a) = rec.act(Some(r))? else {
         return Ok(gone(r, "missing", "unknown", vec![]));
     };
@@ -441,7 +1112,15 @@ fn act(rec: &mut Rec<'_, '_>, r: &str, found: &dyn Fn(&str) -> bool) -> R<Py> {
         a.turn.clone()
     };
     let (ty, words) = if a.is("expectation-recorded") {
-        let found = found(r);
+        // Python asks `operational(about=ref)` for every expectation encountered, including ids
+        // discovered only while walking request words, material, and evidence.
+        let found = match preloaded_found {
+            Some(found) => found(r),
+            None => {
+                let mut scope = rec.scope();
+                found_ids(&mut scope, &[r.to_owned()])?.contains(r)
+            }
+        };
         let words = match a.detail_get("question")? {
             Some(Py::Str(q)) => Some(q.clone()),
             Some(v) if v.truthy() => return fwd("a question that isn't text"),
