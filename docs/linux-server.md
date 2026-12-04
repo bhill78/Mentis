@@ -58,9 +58,8 @@ then Python closes the Brain (up to 30 s); systemd then SIGKILLs anything still 
 cgroup, so nothing survives a stop. A stop ends live runs: the next start ends them `interrupted`,
 as on Windows.
 
-**Restart policy is the owner's decision.** AGENTS.md says nothing restarts Python by itself, so
-the unit ships with `Restart=no`: a server that stopped, for any reason, stays stopped until the
-owner starts it. Bounded automatic recovery is an OPT-IN (owner decision 2026-11-28):
+**Restart policy is the owner's decision.** The unit ships with `Restart=no`: a server that
+stopped, for any reason, stays stopped until the owner starts it. Bounded automatic recovery is an OPT-IN (owner decision 2026-11-28):
 `mentis_linux.py service-install ... --recovery bounded` installs `packaging/linux/recovery.conf`
 as a drop-in, and `--recovery off` removes it. With it:
 
@@ -120,9 +119,11 @@ python3 tools/linux/mentis_linux.py --root ~/mentis build --mars-bin ...      # 
 ... rollback --instance main
 ```
 
-`update`: refuses while a run this server holds is open (`/api/working`); stops the unit; backs the
-Brain up with the current release (`python -m mentis.brain backup [--portable]`, into
-`~/mentis/backups`); applies the new release's migrations (`python -m mentis.migrate --apply`);
+`update`: refuses while a run this server holds is open (`/api/working`), and whenever it can't
+read that list. An exposed instance asks for the owner's session for it: set `MENTIS_OWNER_TOKEN`
+(`python -m mentis.owner_auth token --brain <brain>`) for the `update` or `rollback`. It then stops
+the unit; backs the Brain up with the current release (`python -m mentis.brain backup [--portable]`,
+into `~/mentis/backups`); applies the new release's migrations (`python -m mentis.migrate --apply`);
 points `current` at the new release and `previous` at the old; starts; checks `/api/server` names
 the new release. If that fails it goes back to the old release, unless a migration it applied
 can't be read by the old one: then it stops and says the `restore-plan` command. `rollback` is the

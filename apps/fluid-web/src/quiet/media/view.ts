@@ -103,10 +103,24 @@ function nameKind(name: string): ViewKind | undefined {
   return ext ? BY_EXTENSION[ext] : undefined
 }
 
+/** Claims that say nothing against a `.svg` name. */
+const SVG_LOOSE = new Set(['', 'application/octet-stream', 'text/xml', 'application/xml'])
+
+/** AN SVG IS A PICTURE (`artifacts.pictured`). `treatment.view` reads it as
+ *  the text it also is; `/api/artifacts/<ref>` serves it to the owner as an
+ *  image, sandboxed, where its root element is `<svg` and it was claimed as
+ *  one, or named `.svg` under no telling claim. Drawn only through an
+ *  `<img>`, which runs and fetches nothing. */
+export function saidSvg(claimed: string | null | undefined, name: string | null | undefined): boolean {
+  const claim = (claimed || '').split(';')[0].trim().toLowerCase()
+  return claim === 'image/svg+xml' || (SVG_LOOSE.has(claim) && /\.svg$/i.test(name || ''))
+}
+
 /** How this part is drawn. */
 export function viewKindOf(part: Part): ViewKind {
   const view = part.artifact?.treatment?.view
   const claimed = claimOf(part)
+  if (view === 'text' && saidSvg(claimed, part.artifact?.name || part.alt)) return 'image'
   if (view !== undefined) {
     const known = BY_TREATMENT[view]
     if (known) return known
@@ -181,7 +195,7 @@ export function returnedItemOf(a: HeldBytes): ViewerItem | null {
   const claimed = (a.claimed_media_type || '').split(';')[0].trim().toLowerCase()
   const name = a.name || a.ref
   const view = a.treatment?.view ?? undefined
-  const kind: ViewKind = view !== undefined
+  const kind: ViewKind = (view === undefined || view === 'text') && saidSvg(claimed, a.name) ? 'image' : view !== undefined
     ? (BY_TREATMENT[view] ?? playable(claimed) ?? 'file')
     : (claimKind(claimed) ?? nameKind(name) ?? 'file')
   return {

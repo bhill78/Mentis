@@ -538,9 +538,20 @@ pub fn artifact_served(
         };
         match data {
             Some(data) => {
-                let (treated, as_dict) =
+                let (mut treated, mut as_dict) =
                     crate::treatment::treatment(&data, about.get("claimed_media_type").unwrap_or(&Py::None))
                         .map_err(|undecided| python_says(undecided.0))?;
+                // `artifacts.pictured`: the owner is shown an SVG as the picture it is.
+                let claim = as_dict.get("claimed").and_then(Py::as_str).map(str::to_owned);
+                let name = about.get("name").and_then(Py::as_str);
+                if let Some(drawn) = crate::treatment::picture(&data, treated, claim.as_deref(), name) {
+                    treated = drawn;
+                    as_dict.set("content_type", Py::str(drawn.content_type));
+                    as_dict.set("view", Py::str(drawn.view));
+                    as_dict.set("disposition", Py::str(drawn.disposition));
+                    as_dict.set("ext", Py::str(drawn.ext));
+                    as_dict.set("agrees", Py::Bool(claim.as_deref() == Some(drawn.content_type)));
+                }
                 about.set("treatment", as_dict);
                 bytes = Some((data, treated));
             }

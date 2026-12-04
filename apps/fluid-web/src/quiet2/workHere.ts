@@ -24,7 +24,12 @@
  * again -- as the status marks already were (they read with this rule).
  *
  * A failed read leaves what was read last standing; it is tried again on the
- * next such move, or when a reader next arrives. Read-only. */
+ * next such move, or when a reader next arrives. A read the server answered
+ * BUSY (503) is not a failure to wait on a move for: for the first moments
+ * after a start the server's current work is still being built, and a
+ * conversation nobody writes in would never be asked again. It is asked again
+ * after what the server said (`Retry-After`, BUSY_SPACING at least), BUSY_TRIES
+ * times in a row at most, while somebody reads. Read-only. */
 import { useCallback, useEffect, useSyncExternalStore } from 'react'
 import { CLIENT_HEADERS } from '../api'
 import { hearPulse, type Where } from '../fluid/identity/activity'
@@ -36,6 +41,19 @@ import type { Id } from './sample'
 /** No two reads of one conversation's work begin closer together (ms): the
  *  read is a projection over the record, as for Fluid's pills (PILL_SPACING). */
 export const WORK_SPACING = 15000
+
+/** A busy answer is asked again no sooner than this (ms), and this many times
+ *  in a row: a few minutes, past which a move or a new reader asks. */
+export const BUSY_SPACING = 3000
+export const BUSY_TRIES = 20
+
+export class WorkBusy extends Error {
+  readonly after: number
+  constructor(message: string, retryAfterSeconds: number) {
+    super(message)
+    this.after = Math.min(60000, Math.max(BUSY_SPACING, (retryAfterSeconds || 0) * 1000))
+  }
+}
 
 /** What the holder needs from its surroundings; tests hand it their own. */
 export interface WorkWorld {
@@ -53,6 +71,8 @@ interface Held {
   began: number
   out: Promise<void> | null
   again: boolean
+  /** busy answers in a row */
+  busy: number
   timer: number
   waiting: (() => void) | null
   readers: number
@@ -70,7 +90,7 @@ export function workHolder(world: WorkWorld) {
 
   const of = (c: Id): Held => {
     let h = held.get(c)
-    if (!h) held.set(c, (h = { body: null, began: 0, out: null, again: false, timer: 0, waiting: null, readers: 0, ver: 0, heard: new Set() }))
+    if (!h) held.set(c, (h = { body: null, began: 0, out: null, again: false, busy: 0, timer: 0, waiting: null, readers: 0, ver: 0, heard: new Set() }))
     return h
   }
   const tell = (h: Held) => { h.ver++; for (const fn of [...h.heard]) fn() }
@@ -80,11 +100,23 @@ export function workHolder(world: WorkWorld) {
     if (h.out) { h.again = true; return }
     h.again = false
     h.began = world.now()
-    h.out = world.read(c).then((body) => { h.body = body; tell(h) }, () => { /* what was read last stands */ })
+    let after = 0
+    h.out = world.read(c).then((body) => { h.busy = 0; h.body = body; tell(h) }, (e: unknown) => {
+      /* what was read last stands */
+      if (e instanceof WorkBusy && h.busy < BUSY_TRIES) { h.busy++; after = e.after } else h.busy = 0
+    })
       .finally(() => {
         h.out = null
-        if (h.again && h.readers > 0) soon(c)
+        if (h.readers <= 0) return
+        if (after) retry(c, after)
+        else if (h.again) soon(c)
       })
+  }
+
+  function retry(c: Id, ms: number) {
+    const h = of(c)
+    if (h.timer || h.waiting || h.out) return
+    h.timer = world.setTimer(() => { h.timer = 0; if (h.readers > 0) readNow(c) }, ms)
   }
 
   function soon(c: Id) {
@@ -110,7 +142,8 @@ export function workHolder(world: WorkWorld) {
     if (!h.began && !h.out && !h.waiting) {
       /* first asked: once the conversation is drawn */
       h.waiting = world.later(() => { h.waiting = null; if (h.readers > 0) readNow(c) })
-    } else if (h.began && !h.out && world.now() - h.began >= WORK_SPACING) soon(c)
+    } else if (h.began && !h.out && h.busy) retry(c, BUSY_SPACING)
+    else if (h.began && !h.out && world.now() - h.began >= WORK_SPACING) soon(c)
     let left = false
     return () => {
       if (left) return
@@ -134,7 +167,9 @@ export function workHolder(world: WorkWorld) {
 async function readOverview(conversation: Id): Promise<WorkOverview> {
   const res = await fetch(workOverviewPath({ viewer: null, conversation }), { headers: CLIENT_HEADERS })
   const body = await res.json().catch(() => null) as (WorkOverview & { error?: string }) | null
-  if (!res.ok || !body || body.error) throw new Error(body?.error || res.statusText || 'the work overview did not answer')
+  const why = body?.error || res.statusText || 'the work overview did not answer'
+  if (res.status === 503) throw new WorkBusy(why, Number(res.headers.get('Retry-After')))
+  if (!res.ok || !body || body.error) throw new Error(why)
   return body
 }
 

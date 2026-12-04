@@ -36,7 +36,8 @@ registerHooks({
 import { readFileSync as readSource } from 'node:fs'
 
 const { isImage, formatSize } = await import('../src/quiet/media/MediaPart.tsx')
-const { viewKindOf, itemOf, kindWords } = await import('../src/quiet/media/view.ts')
+const { viewKindOf, itemOf, returnedItemOf, kindWords } = await import('../src/quiet/media/view.ts')
+const { isPicture } = await import('../src/surfaces/sources/AcquiredChip.tsx')
 
 const src = (file) => readSource(fileURLToPath(new URL('../src/' + file, import.meta.url)), 'utf8')
 
@@ -100,6 +101,23 @@ test('a turn read carries no treatment, so the claim and the name read the rest'
   // and wrote it into the part's type.
   assert.equal(viewKindOf(sent('mislabelled.txt', 'image/png')), 'file')
   assert.equal(isImage(sent('mislabelled.txt', 'image/png')), false)
+})
+
+test('an SVG the record reads as text is drawn as the picture the artifact route serves', () => {
+  assert.equal(viewKindOf(held('text', { claimed_media_type: 'image/svg+xml' })), 'image')
+  assert.equal(viewKindOf(held('text', { claimed_media_type: 'application/octet-stream', name: 'Map.SVG' })), 'image')
+  assert.equal(viewKindOf(held('text', { claimed_media_type: 'text/plain', name: 'map.svg' })), 'text')
+  assert.equal(viewKindOf(held('html', { claimed_media_type: 'text/html', name: 'map.svg' })), 'html')
+  const returned = returnedItemOf({ ref: 'adm-1', state: 'held', url: '/api/artifacts/adm-1', name: 'map.svg', claimed_media_type: 'application/octet-stream' })
+  assert.equal(returned.kind, 'image')
+})
+
+test('a reference to a returned SVG is a picture, though no signature says so', () => {
+  const of = (claim, name, what = 'a held artifact') => ({ known: true, what, artifact: { state: 'held', view: 'other', claimed_media_type: claim, name } })
+  assert.equal(isPicture(of('image/svg+xml', 'route')), true)
+  assert.equal(isPicture(of('application/octet-stream', 'route.svg')), true)
+  assert.equal(isPicture(of('text/plain', 'route.svg')), false)
+  assert.equal(isPicture(of('image/svg+xml', 'route.svg', 'a Turn')), false)
 })
 
 test('film and sound have no signature to read, so the claim is all there is', () => {
