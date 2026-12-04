@@ -341,7 +341,7 @@ def oidc_callback(h, query: dict) -> None:
     if pending.link:
         from mentis.auth import bindings as _bindings
         import json as _json
-        with cred._lock:
+        with cred._write_lock:
             d = _json.loads(_json.dumps(cred.data()))
             cred._write(_bindings.bind(d, subject.provider, subject.subject,
                                        label=str(who)[:80], at=owner_auth._iso(owner_auth._now())))

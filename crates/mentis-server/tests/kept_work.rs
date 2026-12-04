@@ -391,6 +391,27 @@ fn kept_items_are_a_fresh_build_after_every_transition_and_pythons() {
 }
 
 #[test]
+fn a_cold_keeper_answers_the_small_fixture_within_the_request_budget() {
+    let dir = support::changed_seed(env!("CARGO_TARGET_TMPDIR").as_ref(), "kept-work-cold-budget");
+    let brain_dir = dir.to_string_lossy().into_owned();
+    let state = dir.with_file_name("cold-budget.pickle");
+    assert_eq!(side(&["step", &brain_dir, &state.to_string_lossy(), "17", "init"]).trim(), "true");
+    let kept = kept_model(&dir, None);
+    let reader: std::sync::Arc<dyn RecordReader> = std::sync::Arc::new(Brain::open(&dir).unwrap());
+    kept.start(reader.clone());
+    let queries: serde_json::Map<String, Json> =
+        serde_json::from_str(&side(&["work", &brain_dir])).unwrap();
+    let query = queries.keys().next().expect("the fixture has a work query");
+    let began = std::time::Instant::now();
+    let answer = mentis_server::handlers::work::work_json_wait(
+        reader.as_ref(), &kept, &dir, query, std::time::Duration::from_secs(5));
+    let elapsed = began.elapsed();
+    println!("cold small-fixture first answer: {elapsed:?}");
+    assert!(answer.is_some(), "the first answer was forwarded after {elapsed:?}");
+    assert!(elapsed < std::time::Duration::from_secs(5), "the first answer took {elapsed:?}");
+}
+
+#[test]
 fn kept_items_follow_what_is_observed_of_runs_and_answer_as_python() {
     run(9, true);
 }

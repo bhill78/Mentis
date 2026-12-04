@@ -185,13 +185,14 @@ pub fn read(
 
     // -- the kept items in scope, as the overview orders them -------------------------------------
     let observes = kept.observes();
+    kept.prioritize_conversation(cid.as_deref());
     let mut got = kept.current(record, WAIT, |model| {
         kept_items(model, cid.as_deref(), observes)
     });
     // A busy first build or tail pass used to turn this read into a Python forward. Finish one
     // pass through the same kept model and its indexed tail updater; this neither creates a
     // second model nor scans history in the ordinary caught-up case.
-    if !matches!(got, Ok(Some(_))) && kept.is_kept() && kept.refresh(record).is_ok() {
+    if !matches!(got, Ok(Some(_))) && kept.is_kept() && kept.refresh_bounded(record).is_ok() {
         got = kept.current(record, std::time::Duration::ZERO, |model| {
             kept_items(model, cid.as_deref(), observes)
         });
