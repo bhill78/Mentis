@@ -284,6 +284,61 @@ REVIEW15_OUTSIDE = [
 ]
 OUTSIDE += REVIEW15_OUTSIDE
 
+#: rev2's run 17 (K1-K4, 12-04): a JavaScript runtime or `python -m` is run only in the forms
+#: positively known (a closed list); every other form asks
+REVIEW17_OUTSIDE = [
+    # K1 node: an option before the script is run only when known (a closed list)
+    ("bash", "node -r ./m.js --cpu-prof --cpu-prof-dir=../y x.js"),
+    ("bash", "node --require ./m.js --cpu-prof-dir=../y x.js"),
+    ("bash", "node --import ./m.mjs --cpu-prof-dir=../y x.js"),
+    ("bash", "node --loader ./l.mjs --heap-prof-dir=../y x.js"),
+    ("bash", "node -C dev --cpu-prof-dir=../y x.js"),
+    ("bash", "node --conditions dev --cpu-prof-dir=../y x.js"),
+    ("bash", "node --title t --heap-prof --heap-prof-dir=../h x.js"),
+    ("bash", "node --input-type module --diagnostic-dir ../y x.js"),
+    ("bash", "node --disable-warning X --redirect-warnings=../y x.js"),
+    ("bash", "node --env-file .env --cpu-prof-dir=../y x.js"),
+    ("bash", "node --some-future-option ../y x.js"),
+    ("bash", "node --test a.test.js --test-reporter-destination=../y"),
+    ("bash", "node --inspect x.js"),
+    ("bash", "node inspect x.js"),
+    # K2 deno and bun: only run, a script and test are run
+    ("bash", "deno fmt ../x.ts"),
+    ("bash", "deno lint --fix ../x.ts"),
+    ("bash", "deno init ../y"),
+    ("bash", "deno bundle x.ts ../y.js"),
+    ("bash", "deno upgrade"),
+    ("bash", "deno x foo"),
+    ("bash", "deno install -g x.ts"),
+    ("bash", "deno run --lock=../y x.ts"),
+    ("bash", "deno run npm:cowsay"),
+    ("bash", "deno run https://example.com/x.ts"),
+    ("bash", "deno test --coverage=../y"),
+    ("bash", "deno test x_test.ts --junit-path=../y"),
+    ("bash", "bun create foo ../y"),
+    ("bash", "bun upgrade"),
+    ("bash", "bun x foo"),
+    ("bash", "bun run --cwd ../y x.ts"),
+    ("bash", "bun test --coverage --coverage-dir ../y"),
+    ("bash", "bun dev"),
+    ("bash", "bun install -g x"),
+    ("bash", "bun add ../y"),
+    # K3 python -m: a module not the standard library's is run only when it is the workspace's own
+    ("bash", "python3 -m wheel unpack -d ../y x.whl"),
+    ("bash", "python -m notinws"),
+    ("bash", "python -I -m mypkg.cli"),
+    ("bash", "python -P -m mypkg"),
+    ("bash", "python -Im mypkg"),
+    # K4 settings and options that write a profiler map
+    ("bash", "PYTHONPERFSUPPORT=1 python3 script.py"),
+    ("bash", "PYTHON_PERF_JIT_SUPPORT=1 python3 script.py"),
+    ("bash", "node --perf-basic-prof x.js"),
+    ("bash", "node --perf-prof x.js"),
+    ("bash", "NODE_V8_COVERAGE=../y node x.js"),
+    ("bash", "NODE_COMPILE_CACHE=../y node x.js"),
+]
+OUTSIDE += REVIEW17_OUTSIDE
+
 OPTIONAL_OUTSIDE = [
     ("bash", "curl -o ../page.html https://example.com"),
     ("bash", "curl --output=../page.html https://example.com"),
@@ -379,6 +434,21 @@ INSIDE = [
     ("bash", "python -X dev script.py"),
     ("bash", "python -X utf8 -m json.tool README.md out.json"),
     ("bash", "node --max-old-space-size=4096 x.js"),
+    # rev2 run 17: still routine
+    ("bash", "node x.js"),
+    ("bash", "node -r ./m.js x.js"),
+    ("bash", "node --enable-source-maps --no-warnings x.js"),
+    ("bash", "node --test"),
+    ("bash", "node --test --test-name-pattern foo test/"),
+    ("bash", "node --version"),
+    ("bash", "deno run -A x.ts"),
+    ("bash", "deno run --allow-read=. x.ts"),
+    ("bash", "deno x.ts"),
+    ("bash", "deno test -A"),
+    ("bash", "bun run x.ts"),
+    ("bash", "bun x.ts"),
+    ("bash", "bun test"),
+    ("bash", "python -m mypkg"),
 ]
 
 
@@ -387,6 +457,10 @@ def places(tmp_path):
     ws = tmp_path / "ws"
     (ws / "src" / "deep").mkdir(parents=True)
     (ws / "README.md").write_text("read me\n")
+    # the workspace's own package, which `python -m mypkg` runs (rev2 K3)
+    (ws / "mypkg").mkdir()
+    for name in ("__init__.py", "__main__.py", "cli.py"):
+        (ws / "mypkg" / name).write_text("")
     other = tmp_path / "other"
     other.mkdir()
     return str(ws), str(other)
