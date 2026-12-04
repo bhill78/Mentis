@@ -179,10 +179,8 @@ fn from_request(rec: &mut Rec<'_, '_>, asked: &mut Asked<'_>, participant: &str)
     if asked.workflow.is_some() {
         return Ok(());
     }
-    let session = act.detail.get("manual_session").is_some_and(Py::truthy)
-        || (act.is("expectation-recorded")
-            && crate::session_work::taken_up_by(rec, &act, participant)?);
-    if session {
+    // `_session_carries`: the session's own request, work it took up, or owner Work granted to it.
+    if crate::session_work::session_carries(rec, &id, participant)? {
         let named = crate::change_workflow::governed_named(rec, &act)?;
         asked.workflow = crate::change_workflow::workflows_of(rec, &named)?.pop();
     }
