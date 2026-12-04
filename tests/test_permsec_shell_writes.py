@@ -271,6 +271,16 @@ REVIEW15_OUTSIDE = [
     # an awk program split across -e/--source pieces is judged whole
     ("bash", "awk -e 'BEGIN {' -e 'print 1 > \"../y\" }'"),
     ("bash", "awk --source 'BEGIN {' --source 'print 1 > \"../y\" }'"),
+    # H3's class: an interpreter option or setting whose value is a place it writes
+    ("bash", "python -X pycache_prefix=../y script.py"),
+    ("bash", "python -Xpycache_prefix=../y script.py"),
+    ("bash", "PYTHONPYCACHEPREFIX=../y python script.py"),
+    ("bash", "node --redirect-warnings=../y x.js"),
+    ("bash", "node --cpu-prof --cpu-prof-dir=../y x.js"),
+    ("bash", "node --diagnostic-dir ../y x.js"),
+    ("bash", "node --test-reporter-destination=../y --test"),
+    ("bash", "bun build x.ts --outdir ../y"),
+    ("bash", "deno compile -o ../y x.ts"),
 ]
 OUTSIDE += REVIEW15_OUTSIDE
 
@@ -366,6 +376,9 @@ INSIDE = [
     ("bash", "git branch --list 'x*'"),
     ("bash", "git branch --contains HEAD"),
     ("bash", "git tag -l 'v*'"),
+    ("bash", "python -X dev script.py"),
+    ("bash", "python -X utf8 -m json.tool README.md out.json"),
+    ("bash", "node --max-old-space-size=4096 x.js"),
 ]
 
 
