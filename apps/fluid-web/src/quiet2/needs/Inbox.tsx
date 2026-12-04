@@ -167,8 +167,10 @@ function selectionKey(ds: Decision[]): string {
 
 /* -------------------------------------------------------------- the inbox */
 
-export default function Inbox({ items, go, readOnly, stale }: {
+export default function Inbox({ items, listed = true, go, readOnly, stale }: {
   items: NeedsItem[]; go: Go; readOnly: boolean
+  /** whether `items` is the list as read, not the empty list before the first read */
+  listed?: boolean
   /** the server now serves another Brain: list only */
   stale?: boolean
 }) {
@@ -184,13 +186,15 @@ export default function Inbox({ items, go, readOnly, stale }: {
   const [busy, setBusy] = useState(false)
   const answering = !readOnly && !stale
 
-  /* WHAT IS KEPT FOR A DECISION NO LONGER ASKED is dropped, once every form is read */
-  const openIds = useMemo(() => new Set(all.map((d) => d.id)), [all])
+  /* WHAT IS KEPT FOR A DECISION NO LONGER ASKED is dropped: once the list itself has been read
+     (before that it is empty, and everything would look gone), and by what the list says is
+     asked, never by what this view has finished reading about it */
+  const openIds = useMemo(() => new Set(items.flatMap((it) => it.asks)), [items])
   useEffect(() => {
-    if (!loaded || reading || failed || !answering) return
+    if (!listed || !loaded || reading || failed || !answering) return
     const gone = staleOf(kept, openIds)
     if (gone.length) forget(gone)
-  }, [loaded, reading, failed, openIds, kept, forget, answering])
+  }, [listed, loaded, reading, failed, openIds, kept, forget, answering])
 
   const active = all.filter((d) => !kept.decisions[d.id]?.deferred)
   const deferred = all.filter((d) => kept.decisions[d.id]?.deferred)
@@ -215,6 +219,11 @@ export default function Inbox({ items, go, readOnly, stale }: {
       const me = await store.loadMe()
       const made = await store.createConversation(me, undefined, title.slice(0, 120))
       const conv = made.conversation
+      /* the ask waits in the composer, wherever this Conversation opens it: on the Conversation
+         (kept before anything can show it, so its composer starts with it), or (as Quiet opens
+         a Conversation of one post) in that post's thread */
+      const ask = { ...emptyDraft(), text: discussAsk(ds) }
+      saveDraft(`conversation:${conv}`, ask)
       const context = queueText(ds, kept, title)
       const got = await D.postAsOwner(conv, {
         author: me, text: context, parts: [{ type: 'text', text: context }], addressed_to: [], topics: [],
@@ -222,8 +231,11 @@ export default function Inbox({ items, go, readOnly, stale }: {
         op: typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `needs-discuss-${conv}-${Date.now()}`,
       })
       if (got.status >= 400) throw new Error(String(got.body?.error ?? got.status))
-      saveDraft(`conversation:${conv}`, { ...emptyDraft(), text: discussAsk(ds) })
+      const posted = typeof got.body?.turn === 'string' ? got.body.turn : null
+      if (posted) saveDraft(`thread:${conv}:${posted}`, ask)
       discussed(key, conv)
+      /* the page opens only Conversations its list holds: read it with this one in first */
+      await store.loadList().catch(() => {})
       go(conv)
     } catch (e) {
       tell(`Could not open a discussion: ${String((e as Error)?.message ?? e)}`)
@@ -281,7 +293,7 @@ export default function Inbox({ items, go, readOnly, stale }: {
       {said && <p className="q2-nyi-said" role="status">{said}</p>}
       {keptError && <p className="q2-nyi-said" role="alert">Progress is not being kept beside the Brain just now ({keptError}); it stays on this page.</p>}
 
-      {reviewing && <Review ds={recommendable} busy={busy} onApprove={(ds) => void approve(ds)} onClose={() => setReviewing(false)} />}
+      {reviewing && <Review ds={recommendable} initial={selected.filter(approvable).map((d) => d.id)} busy={busy} onApprove={(ds) => void approve(ds)} onClose={() => setReviewing(false)} />}
 
       {selected.length > 0 && (
         <div className="q2-nyi-selbar" data-selection>
@@ -475,8 +487,9 @@ function Detail({ d, kept, answering, change, you, go, onDiscuss, onCopy, tell, 
 
 /* ------------------------------------------- review recommended answers */
 
-function Review({ ds, busy, onApprove, onClose }: { ds: Decision[]; busy: boolean; onApprove: (ds: Decision[]) => void; onClose: () => void }) {
-  const [ticked, setTicked] = useState<Set<string>>(() => new Set())
+/** What the owner selected starts ticked; nothing else is approved unless ticked here. */
+function Review({ ds, initial, busy, onApprove, onClose }: { ds: Decision[]; initial: string[]; busy: boolean; onApprove: (ds: Decision[]) => void; onClose: () => void }) {
+  const [ticked, setTicked] = useState<Set<string>>(() => new Set(initial))
   const chosen = ds.filter((d) => ticked.has(d.id))
   const flip = (id: string) => setTicked((t) => { const n = new Set(t); if (n.has(id)) n.delete(id); else n.add(id); return n })
   return (

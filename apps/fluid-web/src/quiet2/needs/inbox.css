@@ -3,7 +3,8 @@
    language. While the inbox is listed, the Activity panel is wider and taller
    (it is a place to work, not a glance); in a working column it takes the
    column. Works at 390px wide. */
-.q2-gdock-panel:has([data-needs-inbox]) {
+/* (beats the one-column placement's own width, `.q2-arr-one .q2-gdock-panel`) */
+.q2-gdock .q2-gdock-panel:has([data-needs-inbox]) {
   width: min(620px, calc(100vw - var(--q2-gdock-right, 16px) - 60px));
   max-height: min(82vh, calc(100vh - var(--q2-top-h, 52px) - var(--q2-gdock-bottom, 16px) - 40px));
 }

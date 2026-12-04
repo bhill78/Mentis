@@ -400,7 +400,7 @@ function NeedsBody({ go, beside, openers, remember }: { go: OpenConversation; be
       <LegacySent />
       {/* DECISIONS ARE AN INBOX, one line per decision (needs/Inbox.tsx); inputs and
           other requests stay rows, each going to where it is answered */}
-      <Inbox items={items.filter((it) => it.kind === 'decision')} go={go} readOnly={READ_ONLY} stale={about.brainChanged} />
+      <Inbox items={items.filter((it) => it.kind === 'decision')} listed={!about.first && !!(shown || got) && !error} go={go} readOnly={READ_ONLY} stale={about.brainChanged} />
       {otherWords(items) && <li className="q2-gdock-sum">{otherWords(items)}</li>}
       {items.filter((it) => it.kind !== 'decision').map((it) => <NeedsItemRow key={it.key} it={it} about={about.of(it)} aboutError={about.errorOf(it)}
         go={go} beside={beside} openers={openers} remember={remember} rereading={about.reading && !!shown} stale={about.brainChanged} />)}
