@@ -318,169 +318,181 @@ pub fn open_owner_question(
     let operation = operation.clone();
     let question = question.clone();
     writer
-        .run(move |tx| {
-            let mut request = None;
-            tx.query(
-                "SELECT r.caused_by, e.actor FROM operational r \
-                 JOIN operational e ON e.id = r.caused_by AND e.act = 'expectation-recorded' \
-                 WHERE r.id = ?1 AND r.act = 'execution-started' AND r.at = ?2 \
-                   AND r.actor = ?3 AND r.conversation = ?4 AND r.turn = ?5 \
-                   AND r.execution = ?6 AND r.runtime = ?7 LIMIT 1",
-                &[
-                    Param::Text(&run.run),
-                    Param::Real(run.at),
-                    Param::Text(&run.actor),
-                    Param::Text(&run.conversation),
-                    Param::Text(&run.turn),
-                    Param::Text(&run.execution),
-                    Param::Text(&run.runtime),
-                ],
-                &mut |row| {
-                    request = Some((
-                        row.value(0)?.text().map(str::to_owned),
-                        row.value(1)?.text().map(str::to_owned),
-                    ));
-                    Ok(Flow::Stop)
-                },
-            )?;
-            let Some((Some(request), Some(requester))) = request else {
-                return Err(WriteError::Refused {
-                    detail: "permission question does not name an exact committed run and request"
-                        .into(),
-                });
-            };
-            let owner = {
-                let mut rec = Rec::new(tx, &root);
-                crate::turns::owner(&mut rec).map_err(|stop| match stop {
-                    Stop::Write(error) => error,
-                    Stop::Forward(detail) => WriteError::Refused {
-                        detail: format!("the Brain owner could not be read: {detail}"),
-                    },
-                })?
-            };
-            let asked_of = owner.unwrap_or_else(|| requester.clone());
-            let form = permission_id()?;
-            let expectation = permission_id()?;
-            let requested = permission_id()?;
-            let (summary, _) = redact(&operation.summary);
-            let (command, _) = operation
-                .command
-                .as_deref()
-                .map(redact)
-                .unwrap_or_else(|| (String::new(), false));
-            let options = Py::List(
-                question
-                    .options
-                    .iter()
-                    .map(|option| {
-                        pyjson::dict([
-                            ("label", Py::str(&option.label)),
-                            ("consequence", Py::str(&option.consequence)),
-                        ])
-                    })
-                    .collect(),
-            );
-            let operation_detail = pyjson::dict([
-                ("summary", Py::str(&summary)),
-                ("kind", Py::str(&operation.kind)),
-                ("category", Py::str(&operation.category)),
-                ("tool", Py::str(&operation.tool)),
-                ("tool_label", Py::str(&operation.tool_label)),
-                ("within", Py::Bool(operation.within)),
-                (
-                    "outside",
-                    Py::List(operation.outside.iter().map(Py::str).collect()),
-                ),
-                (
-                    "resources",
-                    Py::List(operation.resources.iter().map(Py::str).collect()),
-                ),
-                (
-                    "command",
-                    if command.is_empty() {
-                        Py::None
-                    } else {
-                        Py::str(command)
-                    },
-                ),
-                ("cwd", operation.cwd.as_deref().map_or(Py::None, Py::str)),
-                (
-                    "offers",
-                    Py::List(question.offers.iter().map(Py::str).collect()),
-                ),
-            ]);
-            tx.append_act(&ActRecord {
-                id: form.clone(),
-                at,
-                actor: run.actor.clone(),
-                act: "decision-form".into(),
-                conversation: Some(run.conversation.clone()),
-                turn: Some(run.turn.clone()),
-                execution: Some(run.execution.clone()),
-                runtime: Some(run.runtime.clone()),
-                because: Some("the agent asked permission for this while it works".into()),
-                caused_by: Some(request.clone()),
-                detail: Some(pyjson::dict([
-                    ("questions", Py::int(1)),
-                    ("on", Py::str(&run.turn)),
-                    ("requester", Py::str(&requester)),
-                    ("permission", Py::Bool(true)),
-                    ("run", Py::str(&run.run)),
-                    (
-                        "tool",
-                        pyjson::dict([
-                            ("title", Py::str(&summary)),
-                            ("kind", Py::str(&operation.kind)),
-                        ]),
-                    ),
-                    ("operation", operation_detail),
-                ])),
-                ..ActRecord::default()
-            })?;
-            tx.append_act(&ActRecord {
-                id: expectation.clone(),
-                at,
-                actor: run.actor.clone(),
-                act: "expectation-recorded".into(),
-                conversation: Some(run.conversation.clone()),
-                turn: Some(run.turn.clone()),
-                because: Some(
-                    "the agent asked permission for this while it works; it waits for your answer"
-                        .into(),
-                ),
-                caused_by: Some(request.clone()),
-                about: Some(Py::List(vec![Py::str(asked_of)])),
-                detail: Some(pyjson::dict([
-                    ("options", options),
-                    ("form", Py::str(&form)),
-                    ("index", Py::int(0)),
-                    ("question", Py::str(question.question.trim())),
-                    ("requester", Py::str(&requester)),
-                    ("expects", Py::str("decision")),
-                ])),
-                ..ActRecord::default()
-            })?;
-            tx.append_act(&ActRecord {
-                id: requested.clone(),
-                at,
-                actor: run.actor.clone(),
-                act: "decision-requested".into(),
-                conversation: Some(run.conversation.clone()),
-                turn: Some(run.turn.clone()),
-                execution: Some(run.execution.clone()),
-                runtime: Some(run.runtime.clone()),
-                caused_by: Some(request.clone()),
-                about: Some(Py::List(vec![Py::str(&expectation), Py::str(&form)])),
-                detail: Some(pyjson::dict([("form", Py::str(&form))])),
-                ..ActRecord::default()
-            })?;
-            Ok(OpenedQuestion {
-                form,
-                expectation,
-                requested,
-            })
-        })
+        .run(move |tx| open_owner_question_in(tx, &root, at, &run, &operation, &question))
         .map_err(|error| format!("owner permission question was not committed: {error}"))
+}
+
+/// [`open_owner_question`] inside a writer job that is already open: the question is committed
+/// with whatever else that job writes, or not at all (a node job held for the owner, `jobs.rs`).
+pub(crate) fn open_owner_question_in(
+    tx: &mut mentis_record::write::Txn<'_>,
+    root: &Path,
+    at: f64,
+    run: &RunIdentity,
+    operation: &OperationEvidence,
+    question: &OwnerQuestion,
+) -> Result<OpenedQuestion, WriteError> {
+    let root = root.to_path_buf();
+    let mut request = None;
+    tx.query(
+        "SELECT r.caused_by, e.actor FROM operational r \
+         JOIN operational e ON e.id = r.caused_by AND e.act = 'expectation-recorded' \
+         WHERE r.id = ?1 AND r.act = 'execution-started' AND r.at = ?2 \
+           AND r.actor = ?3 AND r.conversation = ?4 AND r.turn = ?5 \
+           AND r.execution = ?6 AND r.runtime = ?7 LIMIT 1",
+        &[
+            Param::Text(&run.run),
+            Param::Real(run.at),
+            Param::Text(&run.actor),
+            Param::Text(&run.conversation),
+            Param::Text(&run.turn),
+            Param::Text(&run.execution),
+            Param::Text(&run.runtime),
+        ],
+        &mut |row| {
+            request = Some((
+                row.value(0)?.text().map(str::to_owned),
+                row.value(1)?.text().map(str::to_owned),
+            ));
+            Ok(Flow::Stop)
+        },
+    )?;
+    let Some((Some(request), Some(requester))) = request else {
+        return Err(WriteError::Refused {
+            detail: "permission question does not name an exact committed run and request"
+                .into(),
+        });
+    };
+    let owner = {
+        let mut rec = Rec::new(tx, &root);
+        crate::turns::owner(&mut rec).map_err(|stop| match stop {
+            Stop::Write(error) => error,
+            Stop::Forward(detail) => WriteError::Refused {
+                detail: format!("the Brain owner could not be read: {detail}"),
+            },
+        })?
+    };
+    let asked_of = owner.unwrap_or_else(|| requester.clone());
+    let form = permission_id()?;
+    let expectation = permission_id()?;
+    let requested = permission_id()?;
+    let (summary, _) = redact(&operation.summary);
+    let (command, _) = operation
+        .command
+        .as_deref()
+        .map(redact)
+        .unwrap_or_else(|| (String::new(), false));
+    let options = Py::List(
+        question
+            .options
+            .iter()
+            .map(|option| {
+                pyjson::dict([
+                    ("label", Py::str(&option.label)),
+                    ("consequence", Py::str(&option.consequence)),
+                ])
+            })
+            .collect(),
+    );
+    let operation_detail = pyjson::dict([
+        ("summary", Py::str(&summary)),
+        ("kind", Py::str(&operation.kind)),
+        ("category", Py::str(&operation.category)),
+        ("tool", Py::str(&operation.tool)),
+        ("tool_label", Py::str(&operation.tool_label)),
+        ("within", Py::Bool(operation.within)),
+        (
+            "outside",
+            Py::List(operation.outside.iter().map(Py::str).collect()),
+        ),
+        (
+            "resources",
+            Py::List(operation.resources.iter().map(Py::str).collect()),
+        ),
+        (
+            "command",
+            if command.is_empty() {
+                Py::None
+            } else {
+                Py::str(command)
+            },
+        ),
+        ("cwd", operation.cwd.as_deref().map_or(Py::None, Py::str)),
+        (
+            "offers",
+            Py::List(question.offers.iter().map(Py::str).collect()),
+        ),
+    ]);
+    tx.append_act(&ActRecord {
+        id: form.clone(),
+        at,
+        actor: run.actor.clone(),
+        act: "decision-form".into(),
+        conversation: Some(run.conversation.clone()),
+        turn: Some(run.turn.clone()),
+        execution: Some(run.execution.clone()),
+        runtime: Some(run.runtime.clone()),
+        because: Some("the agent asked permission for this while it works".into()),
+        caused_by: Some(request.clone()),
+        detail: Some(pyjson::dict([
+            ("questions", Py::int(1)),
+            ("on", Py::str(&run.turn)),
+            ("requester", Py::str(&requester)),
+            ("permission", Py::Bool(true)),
+            ("run", Py::str(&run.run)),
+            (
+                "tool",
+                pyjson::dict([
+                    ("title", Py::str(&summary)),
+                    ("kind", Py::str(&operation.kind)),
+                ]),
+            ),
+            ("operation", operation_detail),
+        ])),
+        ..ActRecord::default()
+    })?;
+    tx.append_act(&ActRecord {
+        id: expectation.clone(),
+        at,
+        actor: run.actor.clone(),
+        act: "expectation-recorded".into(),
+        conversation: Some(run.conversation.clone()),
+        turn: Some(run.turn.clone()),
+        because: Some(
+            "the agent asked permission for this while it works; it waits for your answer"
+                .into(),
+        ),
+        caused_by: Some(request.clone()),
+        about: Some(Py::List(vec![Py::str(asked_of)])),
+        detail: Some(pyjson::dict([
+            ("options", options),
+            ("form", Py::str(&form)),
+            ("index", Py::int(0)),
+            ("question", Py::str(question.question.trim())),
+            ("requester", Py::str(&requester)),
+            ("expects", Py::str("decision")),
+        ])),
+        ..ActRecord::default()
+    })?;
+    tx.append_act(&ActRecord {
+        id: requested.clone(),
+        at,
+        actor: run.actor.clone(),
+        act: "decision-requested".into(),
+        conversation: Some(run.conversation.clone()),
+        turn: Some(run.turn.clone()),
+        execution: Some(run.execution.clone()),
+        runtime: Some(run.runtime.clone()),
+        caused_by: Some(request.clone()),
+        about: Some(Py::List(vec![Py::str(&expectation), Py::str(&form)])),
+        detail: Some(pyjson::dict([("form", Py::str(&form))])),
+        ..ActRecord::default()
+    })?;
+    Ok(OpenedQuestion {
+        form,
+        expectation,
+        requested,
+    })
 }
 
 /// Read what became of the exact permission question. A similarly shaped decision form cannot be
@@ -1539,7 +1551,7 @@ impl Consent {
         }
     }
 
-    fn from_projection(value: Option<&Py>) -> Result<Self, String> {
+    pub(crate) fn from_projection(value: Option<&Py>) -> Result<Self, String> {
         let value = value.ok_or("the run has no durable consent projection")?;
         let Py::Dict(fields) = value else {
             return Err("the run's durable consent is not an object".into());
@@ -1868,6 +1880,34 @@ pub fn describe_request(
     consent: &Consent,
 ) -> OperationEvidence {
     classify(request, workspace, brain, consent)
+}
+
+/// A shell command judged exactly as the run's own shell call would be: the same reader, the
+/// same consent, inside `workspace`, starting in `cwd` (a node job's step, `jobs.rs`). The request
+/// offers a one-time allow, so the verdict is what [`LivePolicy`] would decide before asking.
+pub(crate) fn judge_shell(
+    command: &str,
+    cwd: &Path,
+    workspace: &Path,
+    brain: &Path,
+    consent: &Consent,
+) -> (OperationEvidence, Verdict) {
+    let request = json!({
+        "tool_call": {
+            "kind": "execute",
+            "title": command,
+            "raw_input": {"command": command, "cwd": cwd.to_string_lossy()},
+            "_meta": {"mars/tool": {"shell": "bash"}},
+        },
+        "options": [
+            {"kind": "allow_once", "optionId": "allow"},
+            {"kind": "reject_once", "optionId": "reject"},
+        ],
+    });
+    let operation = classify(&request, Some(workspace), brain, consent);
+    // No standing edit: a job's step is a command, never the run's own file edit.
+    let verdict = live_verdict(&request, &operation, consent, false);
+    (operation, verdict)
 }
 
 fn classify_command(

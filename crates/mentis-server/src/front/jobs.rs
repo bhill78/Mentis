@@ -8,6 +8,11 @@
 //! A job no linked node could ever take (no node declares its repository, capability, cpus or
 //! memory) is reported `failed` at once with why, so the waiting work resumes and can decide.
 //!
+//! A job some of whose steps the submitting run's consent would ask about (`jobs/judged.rs`) is
+//! **held** until the owner answers the one question its submission opened: the wait is on the
+//! writer's commits ([`crate::mars::permissions::wait_for_owner_answer`]), at most [`OWNER_WAIT`];
+//! allowed, it joins the queue; refused, lapsed or unanswered, it is reported `failed`, not run.
+//!
 //! The queue is this process's: a restart forgets what is queued or running, and
 //! [`recover`] reports each such job `unknown` (its request resumes and may submit it again).
 
@@ -28,6 +33,9 @@ pub const RETRY: Duration = Duration::from_secs(60);
 pub const MOST_TRIES: u32 = 30;
 /// What a job's answer may take beyond its own wall-clock limit (its node's placement and report).
 const ANSWER_GRACE: Duration = Duration::from_secs(300);
+/// How long a held job waits for the owner's answer before it is reported not run (inside the
+/// queue allowance of its detached deadline, `jobs.rs`).
+pub const OWNER_WAIT: Duration = Duration::from_secs(3600);
 
 /// What a node's hello says it takes (`node_jobs::JobsConfig::facts`), and its capabilities.
 #[derive(Debug, Clone, PartialEq)]
@@ -175,6 +183,8 @@ pub struct Jobs {
 
 #[derive(Default)]
 struct State {
+    /// Held for the owner's answer: operation -> (request, what the submission opened).
+    held: HashMap<String, (Option<String>, Value)>,
     queued: VecDeque<Queued>,
     running: HashMap<String, Running>,
     tries: HashMap<String, u32>,
@@ -201,6 +211,35 @@ impl Jobs {
             job,
             tries,
         });
+    }
+
+    /// `operation` waits for the owner's answer (`held`: the question its submission opened).
+    pub fn hold(&self, operation: &str, expectation: Option<&str>, held: Value) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state
+            .held
+            .insert(operation.to_owned(), (expectation.map(str::to_owned), held));
+    }
+
+    /// `operation` is no longer held; `false` if it wasn't (a stop already reported it).
+    pub fn unhold(&self, operation: &str) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.held.remove(operation).is_some()
+    }
+
+    /// The owner stopped `requests`: their held jobs, with what each opened (to be retired and
+    /// reported), taken out of the hold.
+    pub fn held_of_requests(&self, requests: &[String]) -> Vec<(String, Value)> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let ops: Vec<String> = state
+            .held
+            .iter()
+            .filter(|(_, (e, _))| e.as_ref().is_some_and(|e| requests.contains(e)))
+            .map(|(op, _)| op.clone())
+            .collect();
+        ops.into_iter()
+            .filter_map(|op| state.held.remove(&op).map(|(_, held)| (op, held)))
+            .collect()
     }
 
     /// The owner stopped `requests`: their queued jobs leave the queue (returned, to be reported),
@@ -323,6 +362,7 @@ impl Jobs {
     pub fn view(&self) -> Value {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         json!({
+            "held_for_owner": state.held.iter().map(|(op, (_, held))| json!({"operation": op, "form": held.get("form")})).collect::<Vec<_>>(),
             "queued": state.queued.iter().map(|q| json!({"operation": q.operation, "what": q.job.get("what"), "tries": q.tries})).collect::<Vec<_>>(),
             "running": state.running.iter().map(|(op, r)| json!({"operation": op, "node": r.node, "cpus": r.cpus, "memory_mb": r.memory_mb})).collect::<Vec<_>>(),
         })
@@ -467,6 +507,96 @@ impl Runner {
         self.pump();
     }
 
+    /// Waits (on the writer's commits, not by polling) for the owner's answer to the question a
+    /// held job's submission opened; queues the job if allowed, else reports it not run.
+    pub(super) fn await_owner(
+        &self,
+        operation: String,
+        expectation: Option<String>,
+        job: Value,
+        held: Value,
+    ) {
+        use crate::mars::permissions::{OwnerQuestionState, wait_for_owner_answer};
+        let Some((opened, _)) = question_of(&held) else {
+            say(&format!("job {operation}: its permission question is unreadable; not run"));
+            self.jobs.unhold(&operation);
+            self.report(operation, refused_end("its permission question could not be read"));
+            return;
+        };
+        let runner = self.clone();
+        tokio::spawn(async move {
+            let writer = runner.writer.clone();
+            let waited = opened.clone();
+            let state = tokio::task::spawn_blocking(move || {
+                wait_for_owner_answer(&writer, &waited, OWNER_WAIT)
+            })
+            .await
+            .unwrap_or_else(|_| Err("the wait panicked".into()));
+            let state = match state {
+                Ok(OwnerQuestionState::Open) => runner.retire(&held, "timed-out"),
+                Err(_) => runner.retire(&held, "wait-failed"),
+                answered => answered,
+            };
+            if !runner.jobs.unhold(&operation) {
+                return; // the owner stopped its request: already retired and reported
+            }
+            match state {
+                Ok(OwnerQuestionState::Answered { label })
+                    if label.eq_ignore_ascii_case(crate::jobs::ALLOW) =>
+                {
+                    say(&format!("job {operation}: the owner allowed it; queued"));
+                    runner
+                        .jobs
+                        .enqueue_for(&operation, expectation.as_deref(), job);
+                    runner.pump();
+                }
+                Ok(OwnerQuestionState::Answered { .. }) => runner.report(
+                    operation,
+                    refused_end("the owner refused the steps it asked permission for"),
+                ),
+                Ok(OwnerQuestionState::Open) | Ok(OwnerQuestionState::Lapsed { .. }) => runner
+                    .report(
+                        operation,
+                        refused_end("the owner did not answer its permission question in time"),
+                    ),
+                Ok(_) => runner.report(
+                    operation,
+                    refused_end("its permission question was closed without an answer"),
+                ),
+                Err(e) => runner.report(
+                    operation,
+                    refused_end(&format!("its permission question could not be read ({e})")),
+                ),
+            }
+        });
+    }
+
+    /// Retires a held job's question (nothing will consume its answer), returning what became of
+    /// it: an answer the owner committed first stands.
+    fn retire(
+        &self,
+        held: &Value,
+        reason: &str,
+    ) -> Result<crate::mars::permissions::OwnerQuestionState, String> {
+        let Some((opened, run)) = question_of(held) else {
+            return Err("unreadable permission question".into());
+        };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0.0, |s| s.as_secs_f64());
+        crate::mars::permissions::retire_owner_question(&self.writer, &opened, &run, now, reason)
+    }
+
+    /// [`Runner::retire`] off the async workers, then the job's report.
+    fn retire_and_report(&self, operation: String, held: Value, reason: &'static str, end: JobEnd) {
+        let runner = self.clone();
+        tokio::spawn(async move {
+            let r = runner.clone();
+            let _ = tokio::task::spawn_blocking(move || r.retire(&held, reason)).await;
+            runner.report(operation, end);
+        });
+    }
+
     /// Writes the report of `operation` and hands on the work it resumes.
     fn report(&self, operation: String, end: JobEnd) {
         let runner = self.clone();
@@ -523,6 +653,42 @@ impl Runner {
             }
         });
     }
+}
+
+/// A held job that was not run, and why.
+fn refused_end(why: &str) -> JobEnd {
+    JobEnd {
+        result: "failed",
+        summary: format!("The job was not run: {why}."),
+        node: None,
+        said: Value::Null,
+    }
+}
+
+/// The question a held job's submission opened, and the run that asked it (`jobs.rs` `Held`).
+fn question_of(
+    held: &Value,
+) -> Option<(
+    crate::mars::permissions::OpenedQuestion,
+    crate::mars::permissions::RunIdentity,
+)> {
+    let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
+    let opened = crate::mars::permissions::OpenedQuestion {
+        form: text(held, "form")?,
+        expectation: text(held, "expectation")?,
+        requested: text(held, "requested")?,
+    };
+    let run = held.get("run")?;
+    let run = crate::mars::permissions::RunIdentity {
+        run: text(run, "run")?,
+        at: run.get("at").and_then(Value::as_f64)?,
+        actor: text(run, "actor")?,
+        conversation: text(run, "conversation")?,
+        turn: text(run, "turn")?,
+        execution: text(run, "execution")?,
+        runtime: text(run, "runtime")?,
+    };
+    Some((opened, run))
 }
 
 /// How a job MARS ran ended, in a verdict and a sentence.
@@ -630,7 +796,18 @@ pub(super) fn submit(shared: &Shared, writer: mentis_record::write::Writer, runs
             (run.get("operation").and_then(Value::as_str), run.get("job"))
         {
             let expectation = run.get("expectation").and_then(Value::as_str);
-            shared.jobs.enqueue_for(operation, expectation, job.clone());
+            match run.get("held") {
+                Some(held) if held.is_object() => {
+                    shared.jobs.hold(operation, expectation, held.clone());
+                    Runner::of(shared, writer.clone()).await_owner(
+                        operation.to_owned(),
+                        expectation.map(str::to_owned),
+                        job.clone(),
+                        held.clone(),
+                    );
+                }
+                _ => shared.jobs.enqueue_for(operation, expectation, job.clone()),
+            }
         }
     }
     Runner::of(shared, writer).pump();
@@ -644,6 +821,28 @@ pub(super) fn stop_requests(shared: &Shared, requests: &[String]) {
         return;
     }
     let (dropped, running) = shared.jobs.of_requests(requests);
+    let held = shared.jobs.held_of_requests(requests);
+    if !held.is_empty() {
+        if let Some(writer) = shared.writer() {
+            let runner = Runner::of(shared, writer);
+            for (operation, opened) in held {
+                say(&format!(
+                    "job {operation}: its request was stopped while it waited for the owner; not run"
+                ));
+                runner.retire_and_report(
+                    operation,
+                    opened,
+                    "run-stopped",
+                    JobEnd {
+                        result: "unknown",
+                        summary: "The owner stopped this request while the job waited for permission, so it was not run.".into(),
+                        node: None,
+                        said: Value::Null,
+                    },
+                );
+            }
+        }
+    }
     for (operation, node) in &running {
         say(&format!(
             "job {operation}: its request was stopped; cancelling it on node {node}"

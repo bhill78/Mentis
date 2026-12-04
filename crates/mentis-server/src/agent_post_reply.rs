@@ -46,7 +46,7 @@ const ORGANISING: [&str; 7] = [
 ];
 
 /// Operations that only a Work-specific explicit grant may carry.
-const GOVERNED: [&str; 1] = ["initiate_release"];
+const GOVERNED: [&str; 2] = ["initiate_release", "submit_job"];
 
 /// What the author's spec says about what the work may do.
 #[derive(Clone, Copy)]

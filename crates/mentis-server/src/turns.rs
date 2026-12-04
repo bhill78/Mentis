@@ -1798,8 +1798,9 @@ pub(crate) fn authority_for_start(rec: &mut Rec<'_, '_>, expectation: &str) -> R
             "several authority records for one request; which applies is a person's decision".to_owned(),
             many.iter().map(|grant| grant.id.clone()).collect()),
     };
-    const AUTHORITY: [&str; 8] = ["open_topic", "open_conversation", "summon_participant",
-        "propose_material", "respond", "write_source", "coordinate", "initiate_release"];
+    const AUTHORITY: [&str; 9] = ["open_topic", "open_conversation", "summon_participant",
+        "propose_material", "respond", "write_source", "coordinate", "initiate_release",
+        "submit_job"];
     let current = authority_in_force(rec, expectation)?;
     let organising: Vec<String> = AUTHORITY.iter()
         .filter(|operation| current.iter().any(|held| held == **operation))

@@ -260,3 +260,34 @@ fn a_stopped_requests_jobs_leave_the_queue_or_are_named_for_cancelling() {
     let (dropped, _) = jobs.of_requests(&["req-stopped".to_owned()]);
     assert_eq!(dropped, ["runs"]);
 }
+
+/// rev2 F1: a job the owner is asked about is held, not queued: no node is given it until the
+/// owner allows it; a stop of its request takes it out of the hold (to be retired and reported),
+/// and once out of the hold the waiter does nothing more with it.
+#[test]
+fn a_job_held_for_the_owner_is_never_placed_until_allowed() {
+    let jobs = Jobs::default();
+    let held = json!({"form": "opr-f", "expectation": "opr-q", "requested": "opr-r",
+                      "run": {"run": "opr-run", "at": 1.5, "actor": "ent-a", "conversation": "ent-c",
+                              "turn": "ent-t", "execution": "exe-1", "runtime": "claude"}});
+    jobs.hold("opr-j1", Some("opr-req"), held.clone());
+    let n = [node("n", 2, 8, 0, &[], &[])];
+    assert_eq!(jobs.decide(&n), Decided::default(), "a held job is not placed");
+    assert_eq!(jobs.view()["held_for_owner"][0]["form"], "opr-f");
+    let (opened, run) = question_of(&held).expect("the question reads back");
+    assert_eq!((opened.form.as_str(), run.run.as_str(), run.at), ("opr-f", "opr-run", 1.5));
+    assert!(question_of(&json!({"form": "opr-f"})).is_none());
+
+    // Allowed: out of the hold and queued, then placed.
+    assert!(jobs.unhold("opr-j1"));
+    jobs.enqueue_for("opr-j1", Some("opr-req"), job(json!({})));
+    assert_eq!(jobs.decide(&n).start.len(), 1);
+
+    // A stopped request's held job is taken out for retiring; its waiter then finds nothing.
+    jobs.hold("opr-j2", Some("opr-req2"), held.clone());
+    jobs.hold("opr-j3", Some("opr-other"), held);
+    let stopped = jobs.held_of_requests(&["opr-req2".to_owned()]);
+    assert_eq!(stopped.iter().map(|(op, _)| op.as_str()).collect::<Vec<_>>(), vec!["opr-j2"]);
+    assert!(!jobs.unhold("opr-j2"));
+    assert!(jobs.unhold("opr-j3"));
+}

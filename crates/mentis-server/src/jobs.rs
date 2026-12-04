@@ -229,6 +229,14 @@ pub(crate) fn submit_job(
     world: &mut World<'_>,
 ) -> R<Answer> {
     const PLACING: &str = "submit a job of this request from it";
+    // HELD ONLY ON AN EXPLICIT WORK GRANT (rev2 F1): the owner's grant on the Work is the consent
+    // to submit at all; the authority in force is re-read, never the mirror's.
+    if !crate::turns::admitted(rec, grant, "submit_job")? {
+        return Ok(refused(
+            "submit_job is held only where the owner's authority on this Work names it \
+             (granted on the Work, as initiate_release); ask the owner, or run the step in your own shell",
+        ));
+    }
     let armed = match detached::arming(rec, grant, "submit_job")? {
         Ok(armed) => armed,
         Err(refusal) => return Ok(refusal),
@@ -250,6 +258,11 @@ pub(crate) fn submit_job(
         Ok(armed) => armed,
         Err(refusal) => return Ok(refusal),
     };
+    // EVERY STEP JUDGED AS THE RUN'S OWN SHELL CALL WOULD BE (rev2 F1, `jobs/judged.rs`).
+    let held = match judged_for(rec, &job, &arming_run, world)? {
+        Ok(held) => held,
+        Err(refusal) => return Ok(refusal),
+    };
     let wall = job["wall_clock_s"].as_u64().unwrap_or(WALL_MOST_S);
     let most = f64::from(detached::DEADLINE_MOST_S);
     let expires_at = world.now + ((wall + QUEUE_ALLOWANCE_S) as f64).min(most);
@@ -269,6 +282,7 @@ pub(crate) fn submit_job(
             ("job", job_py),
         ]
         .into_iter()
+        .chain(held.as_ref().map(|h| ("permission", h.detail.clone())))
         .map(|(k, v)| (k.to_owned(), v))
         .collect(),
     );
@@ -285,8 +299,11 @@ pub(crate) fn submit_job(
         vec![Py::str(&parent), Py::str(&post)],
         detail,
     )?;
-    let run = json!({"operation": operation, "expectation": parent, "job": job});
-    let body = vec![
+    let mut run = json!({"operation": operation, "expectation": parent, "job": job});
+    if let Some(h) = &held {
+        run["held"] = h.run.clone();
+    }
+    let mut body = vec![
         ("ok", Py::Bool(true)),
         ("operation", Py::str(&operation)),
         ("expectation", Py::str(&parent)),
@@ -295,11 +312,135 @@ pub(crate) fn submit_job(
         ("note", Py::str(NOTE)),
         (RUN_JOBS, Py::List(vec![to_py(&run)?])),
     ];
+    if let Some(h) = &held {
+        body.push(("held_for_owner", Py::str(HELD_NOTE)));
+        body.push(("permission", h.detail.clone()));
+    }
     Ok(Answer {
         status: 200,
         body: Py::Dict(body.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()),
     })
 }
+
+/// Told to the run whose job waits for the owner.
+const HELD_NOTE: &str = "Some steps need the owner's permission, as they would in your own shell: \
+    the owner is asked once for this job (Needs You). It is queued once allowed; if refused or not \
+    answered within the hour, its report says so and your request resumes.";
+
+/// A job held for the owner: the question asked, as recorded on the job and handed to the
+/// scheduler (the run's identity, to retire the question if nothing will consume its answer).
+struct Held {
+    detail: Py,
+    run: Value,
+}
+
+/// `job` judged against the consent the record holds now for the run that submits it: `None`
+/// when every step is allowed; the question opened (in this transaction) when the owner is asked;
+/// a refusal when the run's never-wait consent refuses a step, or the run's consent can't be read.
+fn judged_for(
+    rec: &mut Rec<'_, '_>,
+    job: &Value,
+    arming_run: &Py,
+    world: &mut World<'_>,
+) -> R<Result<Option<Held>, Answer>> {
+    use crate::mars::permissions::{
+        Consent, OwnerOption, OwnerQuestion, RunIdentity, open_owner_question_in,
+    };
+    let no_consent = |why: &str| {
+        Ok(Err(refused(format!(
+            "this job's steps are judged against your run's consent, which {why}; nothing was submitted"
+        ))))
+    };
+    let Some(run_id) = arming_run.as_str() else {
+        return no_consent("is not recorded for this execution");
+    };
+    const START: &str = concat!(
+        "SELECT ",
+        mentis_ops::act_columns!(),
+        " FROM operational WHERE id = ?1 AND act = 'execution-started' LIMIT 1"
+    );
+    let mut start = None;
+    rec.tx.query(START, &[mentis_record::Param::Text(run_id)], &mut |row| {
+        start = Some(mentis_ops::acts::Act::read(row, 0)?);
+        Ok(mentis_record::Flow::Stop)
+    })?;
+    let Some(start) = start else {
+        return no_consent("is not recorded for this execution");
+    };
+    let projected = {
+        let mut scope = rec.scope();
+        mentis_ops::asked::asked_with(&mut scope, &start)
+    };
+    let Ok(asked) = projected else {
+        return no_consent("could not be read");
+    };
+    let Ok(consent) = Consent::from_projection(asked.get("consent")) else {
+        return no_consent("could not be read");
+    };
+    let root = rec.root.clone();
+    let found = judged::judge(job, &root, &consent);
+    if !found.denied.is_empty() {
+        let steps: Vec<String> = found
+            .denied
+            .iter()
+            .map(|(i, op)| format!("step {} ({})", i + 1, op.summary))
+            .collect();
+        return Ok(Err(refused(format!(
+            "refused by the owner's never-wait consent: {} would need permission; nothing was submitted",
+            steps.join("; ")
+        ))));
+    }
+    if found.asked.is_empty() {
+        return Ok(Ok(None));
+    }
+    let text = |v: &Option<String>| v.clone().unwrap_or_default();
+    let run = RunIdentity {
+        run: start.id.clone(),
+        at: start.at,
+        actor: text(&start.actor),
+        conversation: text(&start.conversation),
+        turn: text(&start.turn),
+        execution: text(&start.execution),
+        runtime: text(&start.runtime),
+    };
+    let what = job["what"].as_str().unwrap_or_default();
+    let operation = judged::asked_operation(what, &found.asked);
+    let question = OwnerQuestion {
+        alias: "the agent".into(),
+        question: format!(
+            "The agent asks to {}?",
+            operation.summary[..1].to_lowercase() + &operation.summary[1..]
+        ),
+        options: vec![
+            OwnerOption {
+                label: ALLOW.into(),
+                consequence: "Only this job, once: it is queued and its steps run on a linked node; a later job is judged again.".into(),
+            },
+            OwnerOption {
+                label: "Deny".into(),
+                consequence: "The job is not run; the agent is told it was refused.".into(),
+            },
+        ],
+        offers: vec!["once".into(), "deny".into()],
+    };
+    let opened = open_owner_question_in(&mut rec.tx, &root, world.now, &run, &operation, &question)?;
+    let steps: Vec<Py> = found.asked.iter().map(|(i, _)| Py::int(*i as i64 + 1)).collect();
+    let detail = pyjson::dict([
+        ("form", Py::str(&opened.form)),
+        ("expectation", Py::str(&opened.expectation)),
+        ("requested", Py::str(&opened.requested)),
+        ("steps", Py::List(steps)),
+    ]);
+    let run_json = json!({
+        "form": opened.form, "expectation": opened.expectation, "requested": opened.requested,
+        "run": {"run": run.run, "at": run.at, "actor": run.actor, "conversation": run.conversation,
+                "turn": run.turn, "execution": run.execution, "runtime": run.runtime},
+    });
+    Ok(Ok(Some(Held { detail, run: run_json })))
+}
+
+/// The owner's answer that lets a held job be queued.
+pub const ALLOW: &str = "Allow once";
 
 /// The jobs an answer asks the door to run, taken out of it.
 pub fn take_runs(body: &mut Py) -> Vec<Value> {
@@ -574,6 +715,8 @@ pub(crate) fn unreported(rec: &mut Rec<'_, '_>) -> R<Vec<String>> {
     out.reverse();
     Ok(out)
 }
+
+mod judged;
 
 #[cfg(test)]
 mod tests;

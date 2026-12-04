@@ -32,7 +32,7 @@ const SOURCE_READS: [&str; 5] = [
 ];
 
 /// `worker.ASKS`, `LADDER_ACTS` included.
-const ASKS: [&str; 21] = [
+const ASKS: [&str; 20] = [
     "request_decision",
     "request_input",
     "answer",
@@ -42,7 +42,6 @@ const ASKS: [&str; 21] = [
     "read_artifact",
     "await_work",
     "arm_detached",
-    "submit_job",
     "propose_revision",
     "record_verdict",
     "propose_suitability",
@@ -77,7 +76,7 @@ const ORGANISES: [&str; 6] = [
 
 /// Operations exposed only when the carried Work's authority names them. They are deliberately
 /// absent from ordinary organising authority and from hand-started sessions' default authority.
-const GOVERNED: [&str; 1] = ["initiate_release"];
+const GOVERNED: [&str; 2] = ["initiate_release", "submit_job"];
 
 /// `worker.DEEP_DIVE`, `RESUME_INTAKE`, `ATTACH_FOLLOW_UP`, `COORDINATE`.
 const DEEP_DIVE: &str = "deep_dive";
@@ -107,7 +106,7 @@ const SESSION_ACTS: [&str; 4] = [
 ];
 
 /// `worker.SESSION_CARRIED`.
-const SESSION_CARRIED: [&str; 13] = [
+const SESSION_CARRIED: [&str; 12] = [
     "respond",
     "request_decision",
     "request_input",
@@ -115,7 +114,6 @@ const SESSION_CARRIED: [&str; 13] = [
     "timer",
     "await_work",
     "arm_detached",
-    "submit_job",
     "return_artifact",
     "propose_revision",
     "read_artifact",
@@ -400,5 +398,18 @@ mod tests {
         assert!(release.contains(&"initiate_release"));
         assert!(!permitted(Some(SESSION_SCOPE), None).contains(&"initiate_release"));
         assert!(!permitted(Some("worker"), None).contains(&"initiate_release"));
+    }
+
+    /// rev2 F1: a node job runs commands on a node, so it is held only on the Work's explicit
+    /// authority, never by every dispatched run or a hand-started session.
+    #[test]
+    fn a_node_job_is_only_on_a_carried_work_s_explicit_authority() {
+        assert!(!permitted(Some("worker"), None).contains(&"submit_job"));
+        assert!(!permitted(Some("organising"), Some(&["respond".into()])).contains(&"submit_job"));
+        assert!(!permitted(Some("organising"), None).contains(&"submit_job"));
+        assert!(!permitted(Some(SESSION_SCOPE), None).contains(&"submit_job"));
+        assert!(
+            permitted(Some("organising"), Some(&["submit_job".into()])).contains(&"submit_job")
+        );
     }
 }

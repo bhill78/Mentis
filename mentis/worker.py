@@ -213,13 +213,13 @@ WORKSPACE_READ = "workspace_objects"
 ASKS = ("request_decision", "request_input", "answer", "timer",
         "record_discovered_work",
         "return_artifact", "read_artifact", "await_work", "arm_detached",
-        "submit_job", "propose_revision", "record_verdict", "propose_suitability", "change_workflow",
+        "propose_revision", "record_verdict", "propose_suitability", "change_workflow",
         "transfer_coordination", "coordinate_work", WORKSPACE_READ) + LADDER_ACTS
 
 # Operations whose tool is offered only when the carried Work's authority names it. They are not
 # part of ordinary organising authority and a hand-started session does not receive them merely by
 # existing. The native door re-reads the authority in force before acting.
-GOVERNED = ("initiate_release",)
+GOVERNED = ("initiate_release", "submit_job")
 
 #: WHAT ORGANISING WORK REQUIRES, AND WHY IT IS A SEPARATE SET. These are
 #: admissible only for an execution dispatched to carry an unaddressed request
@@ -508,7 +508,7 @@ def session_tools(tools: list[dict]) -> list[dict]:
 #: than a smaller one (`serve`).
 SESSION_CARRIED = ("respond", "request_decision", "request_input", "answer",
                    "timer",
-                   "await_work", "arm_detached", "submit_job", "return_artifact",
+                   "await_work", "arm_detached", "return_artifact",
                    "propose_revision", "read_artifact", "record_verdict",
                    WORKSPACE_READ)
 
@@ -4192,7 +4192,11 @@ ACT_TOOLS = [
             "16 KiB each) whose text comes back in the report. platform: <os>-<arch> a node "
             "must declare (windows-x86_64, linux-x86_64). requires / node / cpus / memory_mb: "
             "where it may run and what it needs; it waits for room on a busy node and is never "
-            "refused for being busy."),
+            "refused for being busy. Offered only where the owner's authority on the Work names "
+            "submit_job. Each step (with env) is judged as your own shell command would be, "
+            "inside the job's workspace: a step your consent would ask about goes to the owner "
+            "once for the job, and the job runs only if allowed; env other than output and "
+            "locale settings, and words naming places outside the workspace, are asked about."),
         "inputSchema": {"type": "object", "properties": {
             "what": {"type": "string"},
             "arming_post": {"type": "string"},
