@@ -268,7 +268,11 @@ fn native_operation(
     shell: &str,
     command: &str,
 ) -> OperationEvidence {
-    let name = if shell == "powershell" { "PowerShell" } else { "Bash" };
+    let name = if shell == "powershell" {
+        "PowerShell"
+    } else {
+        "Bash"
+    };
     let request = json!({
         "shell_cwd": workspace,
         "shell": shell,
@@ -320,6 +324,7 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
         ("bash", "mv README.md ../moved.md"),
         ("bash", "cp -t {other} README.md"),
         ("bash", "cp --target-directory={other} README.md"),
+        ("bash", "cp -t{other} README.md"),
         ("bash", "ln -s README.md ../link"),
         ("bash", "tee ../tee.txt"),
         ("bash", "cat README.md | tee {other}/t.txt"),
@@ -328,6 +333,14 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
         // readers that write or run
         ("bash", "env touch {other}/t"),
         ("bash", "env -i touch {other}/t"),
+        ("bash", "env cat README.md > ../copy.txt"),
+        ("bash", "awk '{print | \"sh\"}' README.md"),
+        ("bash", "awk -f prog.awk README.md"),
+        ("bash", "sed -Ei 's/a/b/' ../x.txt"),
+        ("bash", "sed --in-place=.bak 's/a/b/' ../x.txt"),
+        ("bash", "git --work-tree=../other checkout -- ."),
+        ("bash", "git worktree add -b feature ../wt"),
+        ("bash", "git init ../fresh"),
         ("bash", "awk 'BEGIN{print 1 > \"../awk.txt\"}'"),
         ("bash", "awk 'BEGIN{system(\"touch ../x\")}'"),
         ("bash", "sort -o ../sorted.txt README.md"),
@@ -348,8 +361,13 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
         ("bash", "(cd src) && touch ../x"),
         ("bash", "true || cd src && touch ../x"),
         ("bash", "! cd src/missing && touch ../../x"),
-        ("bash", "cd src/deep; for i in 1 2 3; do cd ..; done; touch x"),
+        (
+            "bash",
+            "cd src/deep; for i in 1 2 3; do cd ..; done; touch x",
+        ),
         ("bash", "pushd src && popd && popd; touch x"),
+        ("bash", "if false; then cd src; fi; touch ../x"),
+        ("bash", "echo x > a*/../../x"),
         // escapes and quotes
         ("bash", "echo x > .\\./escape.txt"),
         ("bash", "mkdir .\\./m"),
@@ -360,7 +378,10 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
         // wrappers
         ("bash", "bash -c 'echo x > ../wrapped.txt'"),
         ("bash", "bash -lc 'touch {other}/w'"),
-        ("bash", "powershell -NoProfile -Command 'Set-Content -Path ../w.txt -Value x'"),
+        (
+            "bash",
+            "powershell -NoProfile -Command 'Set-Content -Path ../w.txt -Value x'",
+        ),
         // PowerShell
         ("powershell", "Set-Content -Path ../ps.txt -Value x"),
         ("powershell", "Set-Content ../ps.txt x"),
@@ -369,7 +390,10 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
         ("powershell", "New-Item -Path . -Name ../n.txt"),
         ("powershell", "Copy-Item README.md ../c.md"),
         ("powershell", "Copy-Item README.md -Dest ../c.md"),
-        ("powershell", "Move-Item -Path README.md -Destination {other}/m.md"),
+        (
+            "powershell",
+            "Move-Item -Path README.md -Destination {other}/m.md",
+        ),
         ("powershell", "Set-Content -Path:../colon.txt -Value x"),
         ("powershell", "Remove-Item README.md,../x.txt"),
         ("powershell", "Expand-Archive a.zip ../out"),
@@ -378,6 +402,7 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
         ("powershell", "Set-Location src; Set-Content ../../x.txt y"),
         ("powershell", "Set-Content Env:\\PERMSEC x"),
         ("powershell", "Copy-Item @p"),
+        ("powershell", "New-Item -Path HKCU:\\Software\\Permsec"),
         ("powershell", "echo x > ../ps-redirect.txt"),
         ("powershell", "Get-Content README.md | Out-File ../out.txt"),
     ]
@@ -399,6 +424,9 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
         ("bash", "cd src && touch x.py"),
         ("bash", "cd src; touch x.py"),
         ("bash", "sed -i 's/x/y/' README.md"),
+        ("bash", "sed -n '1,5p;/x/d' README.md"),
+        ("bash", "awk '$1 > 5 {print $2}' README.md"),
+        ("bash", "git worktree add wt"),
         ("bash", "cat README.md | tee out.txt"),
         ("bash", "cargo test > test.log 2>&1"),
         ("bash", "sort -o sorted.txt README.md"),
@@ -406,7 +434,10 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
         ("bash", "echo x > \"{ws}/notes.txt\""),
         ("bash", "git status"),
         ("powershell", "Set-Content -Path notes.txt -Value x"),
-        ("powershell", "Set-Content -Path \"{ws}\\notes.txt\" -Value ../x"),
+        (
+            "powershell",
+            "Set-Content -Path \"{ws}\\notes.txt\" -Value ../x",
+        ),
         ("powershell", "Copy-Item README.md src/c.md"),
         ("powershell", "echo x > notes.txt"),
     ]
@@ -434,7 +465,11 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
         ("bash", "wget -P {other} https://example.com"),
         ("bash", "git clone https://example.com/r.git {other}/clone"),
         ("bash", "rm -rf ../gone"),
-        ("powershell", "Invoke-WebRequest https://example.com -OutFile ../page.html"),
+        ("bash", "scp host:/etc/passwd ../passwd"),
+        (
+            "powershell",
+            "Invoke-WebRequest https://example.com -OutFile ../page.html",
+        ),
         ("powershell", "Remove-Item -Recurse ../gone"),
     ]
     .into_iter()
@@ -446,8 +481,18 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
     let mut all_consent = Consent::ask();
     all_consent.categories = all.iter().map(|category| category.to_string()).collect();
     for (cases, categories, consent, expect_within) in [
-        (&outside, &default_consent.categories, &default_consent, false),
-        (&optional_outside, &all_consent.categories, &all_consent, false),
+        (
+            &outside,
+            &default_consent.categories,
+            &default_consent,
+            false,
+        ),
+        (
+            &optional_outside,
+            &all_consent.categories,
+            &all_consent,
+            false,
+        ),
         (&inside, &default_consent.categories, &default_consent, true),
     ] {
         let categories = categories.iter().map(String::as_str).collect::<Vec<_>>();
@@ -1431,7 +1476,10 @@ fn owner_routine_task_choice_is_committed_before_the_runtime_answer() {
 /// work: `mode` set on the request (`consent-set`, as `consent.set_task` records it), then the
 /// stamp the posting doors move after such a commit. Returns what the run was answered with, the
 /// question's closing (`lapsed.reason`, nobody's answer) and the audited authority.
-fn asked_then_mode_changed(mode: &str, then_answer: bool) -> (Value, Option<String>, Option<String>) {
+fn asked_then_mode_changed(
+    mode: &str,
+    then_answer: bool,
+) -> (Value, Option<String>, Option<String>) {
     let root = brain();
     let workspace = root.with_file_name(format!("native-permission-mode-{mode}-{then_answer}"));
     std::fs::create_dir_all(&workspace).unwrap();
@@ -1519,10 +1567,7 @@ fn asked_then_mode_changed(mode: &str, then_answer: bool) -> (Value, Option<Stri
                 conversation: Some(run.conversation.clone()),
                 turn: Some("ent-owner-answer-turn".into()),
                 caused_by: Some(asked.clone()),
-                detail: Some(mentis_record::pyjson::dict([(
-                    "label",
-                    Py::str("Deny"),
-                )])),
+                detail: Some(mentis_record::pyjson::dict([("label", Py::str("Deny"))])),
                 ..ActRecord::default()
             })
             .unwrap();
@@ -1586,7 +1631,10 @@ fn a_mode_that_still_asks_leaves_the_question_to_the_owner() {
 
 #[test]
 fn a_question_whose_run_ended_stops_being_asked() {
-    for (act, reason) in [("result-returned", "run-ended"), ("execution-stop-asked", "run-stopped")] {
+    for (act, reason) in [
+        ("result-returned", "run-ended"),
+        ("execution-stop-asked", "run-stopped"),
+    ] {
         let root = brain();
         let workspace = root.with_file_name(format!("native-permission-over-{act}"));
         std::fs::create_dir_all(&workspace).unwrap();
@@ -1646,7 +1694,10 @@ fn a_question_whose_run_ended_stops_being_asked() {
             .unwrap();
         let began = std::time::Instant::now();
         let answer = asking.join().unwrap();
-        assert!(began.elapsed() < Duration::from_secs(30), "not after the whole wait");
+        assert!(
+            began.elapsed() < Duration::from_secs(30),
+            "not after the whole wait"
+        );
         assert_eq!(answer.result["outcome"]["optionId"], "reject-it", "{act}");
         let lapsed = writer
             .run(|tx| {
