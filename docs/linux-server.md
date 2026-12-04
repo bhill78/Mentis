@@ -58,9 +58,8 @@ then Python closes the Brain (up to 30 s); systemd then SIGKILLs anything still 
 cgroup, so nothing survives a stop. A stop ends live runs: the next start ends them `interrupted`,
 as on Windows.
 
-**Restart policy is the owner's decision.** AGENTS.md says nothing restarts Python by itself, so
-the unit ships with `Restart=no`: a server that stopped, for any reason, stays stopped until the
-owner starts it. Bounded automatic recovery is an OPT-IN (owner decision 2026-11-28):
+**Restart policy is the owner's decision.** The unit ships with `Restart=no`: a server that
+stopped, for any reason, stays stopped until the owner starts it. Bounded automatic recovery is an OPT-IN (owner decision 2026-11-28):
 `mentis_linux.py service-install ... --recovery bounded` installs `packaging/linux/recovery.conf`
 as a drop-in, and `--recovery off` removes it. With it:
 
