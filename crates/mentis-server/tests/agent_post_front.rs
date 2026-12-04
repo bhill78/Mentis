@@ -175,6 +175,7 @@ async fn the_python_free_front_records_an_agent_post_and_runs_it() {
 
     // This integration-test binary contains one test, so its launch setting cannot race another.
     unsafe { std::env::set_var("MENTIS_DISPATCH", "rust") };
+    unsafe { std::env::set_var("MENTIS_STAND_IN_ECHO_PROMPT", "1") };
     let running = front::start_with(
         Config {
             brain: root.clone(),

@@ -68,13 +68,15 @@ class NativeDispatchAgent(ScriptedAgent):
         text = "".join(getattr(block, "text", "") for block in prompt)
         if not text.startswith("# Your task"):
             raise acp.RequestError.invalid_params({"prompt": text})
+        echoed = f"prompt received:\n{text}\n\n" if os.environ.get("MENTIS_STAND_IN_ECHO_PROMPT") else ""
         asked = ""
         if os.environ.get("MENTIS_STAND_IN_ASK_MENTIS_TOOLS"):
             asked = await self._ask_mentis_tools(session_id)
         await self.conn.session_update(
             session_id=session_id,
             update=update_agent_message_text(
-                asked
+                echoed
+                + asked
                 + "native stand-in answer\n\n"
                 "```outcome\n"
                 "result: met\n"
