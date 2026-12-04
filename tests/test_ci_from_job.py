@@ -30,7 +30,8 @@ def ci_record(**over):
 
 
 def judge_repo(tmp: pathlib.Path) -> tuple:
-    """A clone holding two commits: the accepted CI script, then a candidate's changed one."""
+    """A clone holding the accepted CI script, then a candidate's changed one, then the commit under
+    test (tracking nothing at the record path)."""
     repo = tmp / "mars-clone"
     (repo / "ci").mkdir(parents=True)
 
@@ -45,21 +46,35 @@ def judge_repo(tmp: pathlib.Path) -> tuple:
         git("add", "-A")
         git("commit", "-qm", "ci")
         shas.append(git("rev-parse", "HEAD"))
-    return repo, shas[0], shas[1]
+    (repo / "src.rs").write_text("fn main() {}\n")
+    git("add", "-A")
+    git("commit", "-qm", "under test")
+    return repo, shas[0], shas[1], git("rev-parse", "HEAD")
 
 
-def pinned_steps(judge_commit, *, tree=".", extra=()):
+def commit_in(repo: pathlib.Path, path: str, text: str) -> str:
+    """A further commit in `repo` adding `path` (force-added: .gitignore never stops a commit)."""
+    git = lambda *a: subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *a],  # noqa: E731
+                                    check=True, capture_output=True, text=True).stdout.strip()
+    (repo / path).parent.mkdir(parents=True, exist_ok=True)
+    (repo / path).write_text(text)
+    git("add", "-f", path)
+    git("commit", "-qm", "tracks " + path)
+    return git("rev-parse", "HEAD")
+
+
+def pinned_steps(judge_commit, *, tree=".", extra=(), py=("python",), cwd="."):
     return [{"argv": ["git", "worktree", "add", "--detach", JUDGE, judge_commit], "cwd": "."},
-            {"argv": ["python", f"{JUDGE}/ci/local_ci.py", "run", "--tree", tree, "--work",
+            {"argv": [*py, f"{JUDGE}/ci/local_ci.py", "run", "--tree", tree, "--work",
                       "${MENTIS_JOB_CACHE}/local-ci", "--target-dir", "${CARGO_TARGET_DIR}",
-                      "--records", ".local-ci/ci-record.jsonl", *extra], "cwd": "."}]
+                      "--records", ".local-ci/ci-record.jsonl", *extra], "cwd": cwd}]
 
 
 class Brain:
     def __init__(self, tmp: pathlib.Path):
         self.dir = tmp / "brain"
         self.dir.mkdir()
-        self.clone, self.accepted_commit, self.candidate_commit = judge_repo(tmp)
+        self.clone, self.accepted_commit, self.candidate_commit, self.under_test = judge_repo(tmp)
         # The gate's acceptance section: a verdict record in which rev2 accepted the first commit.
         self.verdicts = tmp / "verdicts.jsonl"
         self.config = tmp / "environments.json"
@@ -85,13 +100,18 @@ class Brain:
         self.db.commit()
 
     def job(self, *, text=None, platform="windows-x86_64", commit="58dab6a", repo="mars", result="succeeded",
-            reported_by="mentis-job", digest=None, path=".local-ci/ci-record.jsonl", steps=None):
+            reported_by="mentis-job", digest=None, path=".local-ci/ci-record.jsonl", steps=None, env=None):
+        """A job and its report; the fixture's COMMIT stands for the clone's commit under test."""
         self.n += 1
+        commit = self.under_test[:7] if commit == COMMIT[:7] else commit
         op = f"op-{self.n}"
         steps = pinned_steps(self.accepted_commit) if steps is None else steps
-        self.act(op, "detached-armed", {"job": {"workspace": {"repo": repo, "commit": commit},
-                                                "platform": platform, "records": [path], "steps": steps}})
-        text = ci_record() if text is None else text
+        job = {"workspace": {"repo": repo, "commit": commit}, "platform": platform, "records": [path],
+               "steps": steps}
+        if env is not None:
+            job["env"] = env
+        self.act(op, "detached-armed", {"job": job})
+        text = (ci_record() if text is None else text).replace(COMMIT, self.under_test)
         carried = {"path": path, "bytes": len(text.encode()),
                    "sha256": digest or hashlib.sha256(text.encode()).hexdigest(), "text": text}
         self.act(f"rep-{self.n}", "detached-reported",
@@ -119,7 +139,7 @@ def test_a_matching_job_record_is_appended_once_with_where_it_came_from(world):
     op = brain.job()
     assert run(brain, records) == 0
     (doc,) = lines(records)
-    assert doc["commit"] == COMMIT and doc["result"] == "passed" and doc["platform"] == "x86_64-pc-windows-msvc"
+    assert doc["commit"] == brain.under_test and doc["result"] == "passed" and doc["platform"] == "x86_64-pc-windows-msvc"
     assert doc["via"]["operation"] == op and doc["via"]["node"] == "node-legion"
     assert doc["via"]["report_act"] == "rep-1" and doc["via"]["job_result"] == "succeeded"
     assert doc["via"]["judge_commit"] == brain.accepted_commit
@@ -168,7 +188,8 @@ def test_a_record_the_candidates_own_script_wrote_never_counts(world, capsys):
     err = capsys.readouterr().err
     assert err.count("REFUSED") == 7, err
     for why in ("not the pinned-judge form", "names script " + ACCEPTED_SHA[:12],
-                f"({CANDIDATE_SHA[:12]}) is not ci/local_ci.py at any MARS head with a current reviewer ACCEPT", "--tree .", "--allow-dirty", "cannot be read here"):
+                f"({CANDIDATE_SHA[:12]}) is not ci/local_ci.py at any MARS head with a current reviewer ACCEPT",
+                "is not exactly `python", "cannot be read here"):
         assert why in err, (why, err)
     assert lines(records) == []
 
@@ -288,3 +309,81 @@ def test_the_gate_reads_an_imported_line_as_a_ci_result(world):
     run(brain, records)
     (doc,) = lines(records)
     assert len(doc["commit"]) == 40 and doc["platform"] and doc["steps"]
+
+
+# rev2 r33b F1: local_ci.py's argparse takes abbreviations and a --python, and a "python" with a
+# path can be the checkout's own program, so the judge step must be the documented form word for word.
+JUDGE_FORMS_REFUSED = {
+    # the judge writes its record elsewhere; the carried file is one the candidate committed
+    "records_redirected_by_abbreviation": dict(extra=("--rec", "elsewhere.jsonl")),
+    "records_given_twice": dict(extra=("--records", "elsewhere.jsonl")),
+    "records_by_equals": dict(extra=("--records=elsewhere.jsonl",)),
+    # a "python" from the candidate's checkout runs instead of a real Python
+    "python_from_the_checkout": dict(py=("tools/python.exe",)),
+    "python_from_the_checkout_backslash": dict(py=("tools\\python.exe",)),
+    "python_by_absolute_path": dict(py=("/usr/bin/python3",)),
+    "not_a_python": dict(py=("bash",)),
+    # the judge's venv made from a candidate-supplied interpreter
+    "venv_python_from_the_checkout": dict(extra=("--python", "tools/fake-python.exe")),
+    "venv_python_abbreviated": dict(extra=("--py", "tools/fake-python.exe")),
+    # --allow-dirty, whole or by abbreviation
+    "allow_dirty": dict(extra=("--allow-dirty",)),
+    "allow_dirty_abbreviated": dict(extra=("--allow-d",)),
+    # an interpreter option before the script (-c, -m, -X ..., or an earlier script)
+    "interpreter_option": dict(py=("python", "-X", "importtime")),
+    "py_other_version": dict(py=("py", "-3.11")),
+    "py_option_after_version": dict(py=("py", "-3.12", "-I")),
+    # the judge step run outside the checkout
+    "cwd_elsewhere": dict(cwd=".."),
+}
+
+
+@pytest.mark.parametrize("name", sorted(JUDGE_FORMS_REFUSED))
+def test_a_judge_step_not_word_for_word_the_pinned_form_is_refused(world, capsys, name):
+    brain, records = world
+    brain.job(steps=pinned_steps(brain.accepted_commit, **JUDGE_FORMS_REFUSED[name]))
+    assert run(brain, records) == 1
+    assert "REFUSED" in capsys.readouterr().err
+    assert lines(records) == []
+
+
+@pytest.mark.parametrize("py", [("python",), ("python3",), ("python3.12",), ("python.exe",), ("py", "-3.12"),
+                                ("py.exe", "-3.12")])
+def test_the_documented_interpreters_are_accepted(world, py):
+    """rev2 r33b F2: docs/node-jobs.md's Windows form `py -3.12` (two arguments) is imported."""
+    brain, records = world
+    brain.job(steps=pinned_steps(brain.accepted_commit, py=py))
+    assert run(brain, records) == 0
+    assert len(lines(records)) == 1
+
+
+def test_env_steering_the_judge_is_refused_quiet_env_is_not(world, capsys):
+    brain, records = world
+    brain.job(env={"PYTHONPATH": "tools"})
+    brain.job(env={"PATH": "tools"})
+    assert run(brain, records) == 1
+    err = capsys.readouterr().err
+    assert "sets PYTHONPATH" in err and "sets PATH" in err
+    assert lines(records) == []
+    brain.job(env={"CI": "1", "RUST_BACKTRACE": "1", "PYTHONUTF8": "1"})
+    assert run(brain, records) == 1  # the two above stay refused
+    assert len(lines(records)) == 1
+
+
+def test_a_candidate_that_commits_its_own_record_file_is_refused(world, capsys):
+    """A file tracked at the record path survives `git clean -fdx` and .gitignore."""
+    brain, records = world
+    tracking = commit_in(brain.clone, ".local-ci/ci-record.jsonl", "")
+    brain.job(commit=tracking[:7], text=ci_record(commit=tracking))
+    assert run(brain, records) == 1
+    assert "tracks .local-ci/ci-record.jsonl itself" in capsys.readouterr().err
+    assert lines(records) == []
+
+
+def test_a_candidate_commit_the_clone_lacks_is_refused(world, capsys):
+    brain, records = world
+    other = "1234567" + "0" * 33
+    brain.job(commit=other[:7], text=ci_record(commit=other))
+    assert run(brain, records) == 1
+    assert "is not in the local clone of MARS" in capsys.readouterr().err
+    assert lines(records) == []

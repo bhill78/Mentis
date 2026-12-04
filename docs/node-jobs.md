@@ -181,8 +181,9 @@ Both steps are judged inside the job's workspace (a local `git` write and a buil
 under task consent the job runs without asking. The judge's checkout is per job (its id), in the
 slot's cache folder, which the disk floor removes only while the slot is idle.
 
-(`python` is whatever runs Python 3.12 on that node, e.g. `py -3.12` split into two arguments on
-Windows.) The script's virtual environment and run folders stay in the slot's cache folder and its
+(`python` is a bare interpreter name the node finds on its own PATH -- `python`, `python3`,
+`python3.12`, `py`, with or without `.exe` -- or `py -3.12` as two arguments on Windows; never a path,
+so never a program from the checkout.) The script's virtual environment and run folders stay in the slot's cache folder and its
 cargo target in the slot's build cache between jobs; `.local-ci/` is ignored by MARS's `.gitignore`,
 so the record file in the checkout leaves the tree clean, and the checkout's `git clean -fdx` makes
 it new for each job (exactly one record).
@@ -193,8 +194,13 @@ The acceptance gate reads a records file on the release machine (`acceptance.ci.
 (`reported_by: mentis-job`), the text matches the size and SHA-256 the node reported, the record's
 commit is the commit the job checked out, its repo the job's repository, and its platform the
 target triple of the platform the job was placed on (`windows-x86_64` = `x86_64-pc-windows-msvc`).
-It also requires the pinned-judge form exactly (the two steps above, nothing before the judge, the
-judge checking `--tree .`, no `--allow-dirty`) and reads the script at `<J>` from a local clone
+It also requires the pinned-judge form word for word (rev2 r33b F1: `local_ci.py`'s argparse takes
+abbreviations such as `--rec` or `--allow-d`, and a `--python`): the two steps above and nothing else,
+the second exactly `<python> <judge>/ci/local_ci.py run --tree . --work ${MENTIS_JOB_CACHE}/local-ci
+--target-dir ${CARGO_TARGET_DIR} --records <record path>` with `<python>` as above, both steps in the
+checkout (`cwd` `.`), the job's `env` only the quiet settings `jobs/judged.rs` lets through unasked,
+and the candidate commit -- which must be in the local clone -- tracking no file at the record path
+(a committed file there survives `git clean -fdx` and `.gitignore`). It reads the script at `<J>` from a local clone
 (`--judge-repo mars=<dir>` or `acceptance.ci.repos[].judge_repo`): its SHA-256 must be the record's
 `script_sha256` (over LF line endings) and that of the repository's CI script
 (`acceptance.ci.repos[].script`) at a head with a current reviewer ACCEPT -- the gate's own judge,
@@ -205,6 +211,11 @@ is appended as "failed". Each line keeps `via` (operation, report act, node, job
 SHA-256, judge commit, accepted head); an operation already imported is skipped. `--operation <id>` imports named jobs; `--dry-run` shows what it would append.
 
 ## Not in this release
+
+- A verification job runs the candidate's own build and test code (that is what it checks), on the
+  node as on the R11 runner: code that outlives its step could still touch the record file the judge
+  wrote. The import checks hold the job to the accepted judge and its exact form; the reviewer's
+  ACCEPT of the candidate head stays the gate's second requirement for that reason.
 
 - Artifacts are reported by digest, not carried back: a later job on that slot, or the node's
   owner, reads them there. Only small text records come back whole.

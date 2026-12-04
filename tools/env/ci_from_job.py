@@ -27,9 +27,14 @@ newest 500 job reports when none is named), and appends the record it carried to
   job's steps are exactly the PINNED-JUDGE form
 
       git worktree add --detach ${MENTIS_JOB_CACHE}/judge/${MENTIS_JOB_ID} <J>
-      python ${MENTIS_JOB_CACHE}/judge/${MENTIS_JOB_ID}/<script> run --tree . ... --records <record-path>
+      python ${MENTIS_JOB_CACHE}/judge/${MENTIS_JOB_ID}/<script> run --tree .           --work ${MENTIS_JOB_CACHE}/local-ci --target-dir ${CARGO_TARGET_DIR} --records <record-path>
 
-  (J a 40-hex commit; nothing else runs before the judge); the script at J, read here from a
+  word for word (rev2 r33b F1: the script's argparse takes abbreviations and a --python, so no
+  other word is let through): J a 40-hex commit, `python` a bare interpreter name the node finds on
+  its own PATH (python, python3, python3.12, py, with or without .exe) or `py -3.12`, both steps in
+  the checkout (cwd .), the job's env only the quiet settings judged.rs lets through unasked, and
+  the candidate commit (which must be in the local clone) tracking no file at the record path (a
+  committed file there survives `git clean -fdx`); the script at J, read here from a
   local clone of the repository (--judge-repo, or `acceptance.ci.repos[<repo>].judge_repo`), has
   the SHA-256 the record names (`script_sha256`, over LF line endings), and that script is the
   repository's CI script (`acceptance.ci.repos[<repo>].script`) as it is at a head with a CURRENT
@@ -63,7 +68,20 @@ REPORTED_BY = "mentis-job"
 DEFAULT_RECORD_PATH = ".local-ci/ci-record.jsonl"
 RECENT_REPORTS = 500
 JUDGE_DIR = "${MENTIS_JOB_CACHE}/judge/${MENTIS_JOB_ID}"
-PYTHONS = {"python", "python3", "py", "python.exe", "python3.exe", "py.exe"}
+# The judge step's interpreter: a bare name the node resolves on its own PATH (no path, so never a
+# program from the checkout under test), or the Windows launcher asked for 3.12.
+INTERPRETERS = {(name,) for name in ("python", "python3", "python3.12", "py", "python.exe", "python3.exe",
+                                     "py.exe")} | {("py", "-3.12"), ("py.exe", "-3.12")}
+# A job's env may only carry what judged.rs lets a step set without asking (QUIET_ENV there).
+QUIET_ENV = {"CI", "NO_COLOR", "TERM", "LANG", "LC_ALL", "TZ", "RUST_BACKTRACE", "RUST_LOG", "RUST_TEST_THREADS",
+             "RUST_MIN_STACK", "CARGO_TERM_COLOR", "CARGO_INCREMENTAL", "CARGO_BUILD_JOBS", "PYTHONUNBUFFERED",
+             "PYTHONDONTWRITEBYTECODE", "PYTHONIOENCODING", "PYTHONUTF8"}
+
+
+def judge_flags(record_path: str) -> list:
+    """What follows the judge's script in the pinned-judge form, word for word."""
+    return ["run", "--tree", ".", "--work", "${MENTIS_JOB_CACHE}/local-ci", "--target-dir",
+            "${CARGO_TARGET_DIR}", "--records", record_path]
 
 # A node's declared platform (`<os>-<arch>` of its build) -> the Rust target triple CI names.
 TRIPLES = {
@@ -169,6 +187,19 @@ class Judge:
                 raise Refused(f"the verdict record cannot say which {self.script(repo)} is accepted: {exc}")
         return self._accepted[key]
 
+    def tracks(self, repo: str, commit: str, record_path: str):
+        """Why the candidate cannot be shown NOT to commit a file at the record path (a tracked file
+        there survives `git clean -fdx` and `.gitignore`, so the carried file could be the
+        candidate's own), or None."""
+        clone = self.clone(repo)
+        git = lambda *a: subprocess.run(["git", "-C", str(clone), *a], capture_output=True)  # noqa: E731
+        if git("cat-file", "-e", f"{commit}^{{commit}}").returncode != 0:
+            return (f"the candidate commit {commit[:12]} is not in the local clone of {repo}, so it "
+                    f"cannot be shown not to commit its own {record_path}")
+        if git("cat-file", "-e", f"{commit}:{record_path}").returncode == 0:
+            return f"the candidate commit {commit[:12]} tracks {record_path} itself"
+        return None
+
     def script_sha256(self, repo: str, commit: str, script: str):
         clone = self.clone(repo)
         if not clone:
@@ -201,27 +232,30 @@ def judged_by_accepted_script(op: str, job: dict, record: dict, record_path: str
     if len(argvs) != 2 or not all(isinstance(a, list) and all(isinstance(w, str) for w in a) for a in argvs):
         raise Refused(f"{op}: the job is not the pinned-judge form (exactly: git worktree add of the "
                       f"judge, then the judge's script); a script from the checkout under test is its own judge")
+    if any(str(s.get("cwd", ".")) != "." for s in steps):
+        raise Refused(f"{op}: a pinned-judge step runs somewhere other than the job's checkout (cwd .)")
+    env = job.get("env") or {}
+    steering = sorted(k for k in env if str(k).upper() not in QUIET_ENV) if isinstance(env, dict) else ["env"]
+    if steering:
+        raise Refused(f"{op}: the job sets {', '.join(steering)} for the judge (only {', '.join(sorted(QUIET_ENV))})")
     add, run_ = argvs
     if (add[:4] != ["git", "worktree", "add", "--detach"] or len(add) != 6 or add[4] != JUDGE_DIR
             or not re.fullmatch(r"[0-9a-f]{40}", add[5])):
         raise Refused(f"{op}: the job's first step is not `git worktree add --detach {JUDGE_DIR} <40-hex>`")
     judge_commit = add[5]
-    if (len(run_) < 3 or pathlib.PurePath(run_[0]).name.lower() not in PYTHONS
-            or run_[1] != f"{JUDGE_DIR}/{script}" or run_[2] != "run"):
-        raise Refused(f"{op}: the job's CI step does not run {JUDGE_DIR}/{script}")
-    rest = run_[3:]
-
-    def given(flag):
-        vals = [rest[i + 1] for i, w in enumerate(rest[:-1]) if w == flag]
-        vals += [w.split("=", 1)[1] for w in rest if w.startswith(flag + "=")]
-        return vals
-
-    if given("--tree") not in ([".", ], ["${MENTIS_JOB_WORKSPACE}"]):
-        raise Refused(f"{op}: the judge must check the job's checkout (--tree .)")
-    if given("--records") != [record_path]:
-        raise Refused(f"{op}: the judge's --records is not {record_path}")
-    if "--allow-dirty" in rest:
-        raise Refused(f"{op}: the judge ran with --allow-dirty")
+    # The judge's command line EXACTLY (rev2 r33b F1): local_ci.py's argparse takes abbreviations
+    # (`--rec`, `--allow-d`) and a `--python`, and a "python" with a path may be the checkout's own
+    # program, so nothing but this form counts: a bare interpreter name (resolved on the node's own
+    # PATH, never a file in the checkout) or the Windows launcher's `py -3.12`, then the script and
+    # each flag once, in this order, with nothing else.
+    expected = [f"{JUDGE_DIR}/{script}", *judge_flags(record_path)]
+    interpreter = next((run_[:n] for n in (1, 2) if run_[n:] == expected), None)
+    if interpreter is None or tuple(w.lower() for w in interpreter) not in INTERPRETERS:
+        raise Refused(f"{op}: the job's CI step is not exactly `python {' '.join(expected)}` "
+                      f"(python: one of {', '.join(' '.join(i) for i in sorted(INTERPRETERS))})")
+    tracked = judge.tracks(repo, str(record["commit"]), record_path)
+    if tracked:
+        raise Refused(f"{op}: {tracked}")
     named = str(record.get("script_sha256") or "")
     real = judge.script_sha256(repo, judge_commit, script)
     if real is None:
