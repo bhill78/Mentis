@@ -507,8 +507,15 @@ impl CurrentWork {
             .spawn(move || {
                 loop {
                     // KEPT IN `failed` and said to readers; the next refresh rebuilds
-                    if me.refresh(reader.as_ref()).is_err() {
-                        std::thread::sleep(MAINTAIN);
+                    match me.refresh(reader.as_ref()) {
+                        // REFUSED AT THE LEDGER GATE (a permanent deletion committing): the pass
+                        // read nothing and cost nothing, so it is tried again as soon as a reader
+                        // asks, not after the pause a failed read of the record earns
+                        Ok(())
+                        | Err(OpError::Record(mentis_record::RecordError::DeletionsNotHeld {
+                            ..
+                        })) => {}
+                        Err(_) => std::thread::sleep(MAINTAIN),
                     }
                     let (gate, wake) = &me.wanted;
                     let mut wanted = gate.lock().unwrap_or_else(|e| e.into_inner());

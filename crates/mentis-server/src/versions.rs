@@ -23,6 +23,30 @@ const REACTION: &str = "reaction";
 const PARTICIPANT: &str = "participant";
 const REACTS_TO: &str = "reacts-to";
 const ESTABLISHES: &str = "establishes";
+const PERSONA: &str = "persona";
+const SCOPED_TO: &str = "scoped-to";
+
+const NOT_DELETABLE_HERE: [&str; 12] = [
+    CONVERSATION,
+    PARTICIPANT,
+    TOPIC,
+    DELETION,
+    ANCHOR,
+    "response-set",
+    "answer",
+    "marked-ready",
+    "own-words",
+    "interpretation",
+    "interpretation-reply",
+    "timer-mark",
+];
+
+/// Kinds whose entries only their form operation may write. This is
+/// `conversation.versions.generic_write_refusal`, shared by generic doors.
+const GENERIC_WRITE_CLOSED: [&str; 7] = [
+    "response-set", "answer", "marked-ready", "own-words", "interpretation",
+    "interpretation-reply", "timer-mark",
+];
 
 const ENTRY_ROW: &str = "SELECT family, def_name, link_from, link_relation, body, \
     attributed_to, written_by, recorded_at FROM entry WHERE id = ?1";
@@ -31,7 +55,7 @@ const SUPERSEDES_REASON: &str = "SELECT body FROM entry WHERE link_from = ?1 AND
       WHERE family = 'definition' AND json_extract(body, '$.substrate_role') = 'supersedes' \
       ORDER BY seq LIMIT 1) ORDER BY seq LIMIT 1";
 
-pub const STATEMENTS: [&str; 2] = [ENTRY_ROW, SUPERSEDES_REASON];
+pub const STATEMENTS: [&str; 3] = [ENTRY_ROW, SUPERSEDES_REASON, LINKS_TO];
 
 fn py_strip(s: &str) -> &str {
     s.trim_matches(is_py_space)
@@ -160,6 +184,47 @@ pub(crate) fn keeps_root_identity(kind: Option<&str>) -> bool {
         kind,
         Some(CONTRIBUTION | TOPIC | CONVERSATION | PARTICIPANT)
     )
+}
+
+pub(crate) fn generic_write_refusal(kind: &str) -> Option<Py> {
+    GENERIC_WRITE_CLOSED.contains(&kind).then(|| dict([
+        ("error", Py::str(format!("a {kind} is written only by its own operation (filling in the block it belongs to), never by a generic door"))),
+        ("kind", Py::str(kind)),
+    ]))
+}
+
+/// `versions.conversation_line_refusal(corpus, *ids)`.
+///
+/// Participant and Conversation versions are names, and only their dedicated rename writers may
+/// make them. A generic supersession at either end would otherwise merge two identities.
+pub(crate) fn conversation_line_refusal(
+    rec: &mut Rec<'_, '_>,
+    ids: &[Option<&str>],
+) -> R<Option<Py>> {
+    for eid in ids.iter().copied().flatten() {
+        if eid.is_empty() {
+            continue;
+        }
+        let Some(row) = entry_row(rec, eid)? else {
+            continue;
+        };
+        let Some(kind @ (CONVERSATION | PARTICIPANT)) =
+            row.is_node().then_some(row.def_name.as_deref()).flatten()
+        else {
+            continue;
+        };
+        return Ok(Some(dict([
+            (
+                "error",
+                Py::str(format!(
+                    "a {kind}'s next version is its new name, written only by renaming it; a generic supersede, revise or proposal does not write one"
+                )),
+            ),
+            ("entry", Py::str(eid)),
+            ("kind", Py::str(kind)),
+        ])));
+    }
+    Ok(None)
 }
 
 /// A deletion record: its id, when it was made and by whom.
@@ -425,6 +490,83 @@ pub(crate) fn append_link(
         link_relation_version: Some(version),
     })?;
     Ok(id)
+}
+
+const LINKS_TO: &str = "SELECT id, link_from FROM entry WHERE link_to = ?1 AND link_relation = ?2 \
+    ORDER BY seq";
+
+fn standing_links_to(rec: &mut Rec<'_, '_>, to: &str, relation: &str) -> R<Vec<(String, String)>> {
+    let mut found = Vec::new();
+    rec.tx
+        .query(LINKS_TO, &[Param::Text(to), Param::Text(relation)], &mut |row| {
+            if let (Some(id), Some(from)) = (text_col(row, 0)?, text_col(row, 1)?) {
+                found.push((id, from));
+            }
+            Ok(Flow::Continue)
+        })?;
+    Ok(found)
+}
+
+/// `Conversations.carry_intake_forward`: a Persona replaced by another Persona takes what was
+/// placed on it (`carry_placements_forward`) and its `carries-intake` and `designated-as` links
+/// with it. Anything else writes nothing. Asked wherever a supersession takes effect, inside
+/// that act's transaction.
+pub(crate) fn carry_intake_forward(
+    rec: &mut Rec<'_, '_>,
+    world: &mut World<'_>,
+    predecessor: &str,
+    replacement: &str,
+    by: &str,
+    written_by: Option<&str>,
+) -> R<()> {
+    if predecessor == replacement {
+        return Ok(());
+    }
+    for end in [predecessor, replacement] {
+        if !entry_row(rec, end)?.is_some_and(|row| row.is_node() && row.is_kind(PERSONA)) {
+            return Ok(());
+        }
+    }
+    const CARRIED: &str = "carried forward to the Persona's new version";
+    let mut placed = Vec::new();
+    for (id, from) in standing_links_to(rec, predecessor, SCOPED_TO)? {
+        if standing_of(rec, &id)?.superseded_by.is_empty() {
+            placed.push((id, from));
+        }
+    }
+    for (old, from) in placed {
+        let link = append_link(
+            rec,
+            world,
+            &from,
+            replacement,
+            SCOPED_TO,
+            "carried by the Persona's new version",
+            by,
+            written_by,
+        )?;
+        append_link(rec, world, &link, &old, SUPERSEDES, CARRIED, by, written_by)?;
+        rec.forget();
+    }
+    let mut designations = Vec::new();
+    for relation in ["carries-intake", "designated-as"] {
+        for (id, from) in standing_links_to(rec, predecessor, relation)? {
+            designations.push((relation, id, from));
+        }
+    }
+    const REPLACED: &str = "the designated Persona was replaced by this version";
+    for (relation, old, from) in designations {
+        if !standing_of(rec, &old)?.stands {
+            continue;
+        }
+        let link = append_link(
+            rec, world, &from, replacement, relation, REPLACED, by, written_by,
+        )?;
+        append_link(rec, world, &link, &link, ESTABLISHES, REPLACED, by, written_by)?;
+        append_link(rec, world, &link, &old, SUPERSEDES, CARRIED, by, written_by)?;
+        rec.forget();
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -761,6 +903,34 @@ pub(crate) fn delete(
         ])));
     };
     let kind = root.def_name.clone().unwrap_or_default();
+    if !root.is_node() {
+        return Ok(Err(dict([
+            (
+                "error",
+                Py::str(
+                    "only an entry of a Kind can be deleted; a definition, an admission or a link is not one. Held artifact bytes have their own door, purge.",
+                ),
+            ),
+            ("entry", Py::str(eid)),
+        ])));
+    }
+    if NOT_DELETABLE_HERE.contains(&kind.as_str()) {
+        let tail = if kind == DELETION {
+            "a deletion record is itself the record of an act"
+        } else if kind == ANCHOR {
+            "an anchor is a place other things point at, and asserts nothing to take back"
+        } else {
+            "what should become of everything filed under or taking part in it is undecided"
+        };
+        return Ok(Err(dict([
+            (
+                "error",
+                Py::str(format!("deleting a {kind} is not offered: {tail}")),
+            ),
+            ("entry", Py::str(eid)),
+            ("kind", Py::str(&kind)),
+        ])));
+    }
     let is_reaction_occurrence =
         root.is_kind(REACTION) && !links_from(rec, eid, REACTS_TO)?.is_empty();
     let own = if is_reaction_occurrence {

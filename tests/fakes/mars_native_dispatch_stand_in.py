@@ -26,7 +26,14 @@ class NativeDispatchAgent(ScriptedAgent):
         # a runtime that cannot be started, as MARS says it (an adapter that fails to spawn)
         if os.environ.get("MENTIS_STAND_IN_REFUSE_SESSION"):
             raise acp.RequestError.internal_error({"details": "spawn EFTYPE"})
-        return await super().new_session(cwd, mcp_servers, **kwargs)
+        made = await super().new_session(cwd, mcp_servers, **kwargs)
+        # THE RUN'S LIMITS AS MARS RECEIVED THEM, said back in the answer so a test can see that
+        # an asked deadline arrived as `mars/limits.hard_s`.
+        meta = dict(kwargs.get("field_meta") or kwargs)
+        limits = meta.get("mars/limits")
+        if isinstance(limits, dict) and "hard_s" in limits:
+            self.sessions[made.session_id]["hard_s"] = limits["hard_s"]
+        return made
 
     async def ext_method(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         if method == "mars/backends":
@@ -74,7 +81,9 @@ class NativeDispatchAgent(ScriptedAgent):
                 "summary: native production dispatch completed\n"
                 "evidence:\n"
                 "- local ACP stand-in answered\n"
-                "```"
+                + (f"- mars/limits hard_s {self.sessions[session_id]['hard_s']}\n"
+                   if "hard_s" in self.sessions[session_id] else "")
+                + "```"
             ),
         )
         return PromptResponse(stop_reason="end_turn")

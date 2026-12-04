@@ -214,6 +214,31 @@ async fn the_python_free_front_records_an_agent_post_and_runs_it() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
+    assert!(
+        !completed(reader.as_ref(), &request).unwrap().contains("hard_s"),
+        "no deadline was asked, so the run has no hard limit"
+    );
+
+    // AN ASKED DEADLINE (`dispatch[].deadline_s`) is accepted natively and reaches MARS as
+    // `mars/limits.hard_s`, as Python's `agents_perform` sends it.
+    let mut timed = body.clone();
+    timed["op"] = json!("front-deadline");
+    timed["dispatch"][0]["deadline_s"] = json!(120);
+    let (status, asked) = post(address, &brain, &timed).await;
+    assert_eq!(status, 200, "{asked}");
+    let timed_request = asked["expectations"][0].as_str().unwrap().to_owned();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while completed(reader.as_ref(), &timed_request).is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "the deadline's request never returned a result: {:#?}",
+            under(reader.as_ref(), &timed_request)
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let said = completed(reader.as_ref(), &timed_request).unwrap();
+    assert!(said.contains("mars/limits hard_s 120.0"), "{said}");
+
     // A resend is answered from the record and starts nothing again.
     let starts = |acts: &[String]| acts.iter().filter(|a| a.starts_with("execution-started")).count();
     let before = starts(&under(reader.as_ref(), &request));

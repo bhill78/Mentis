@@ -77,10 +77,10 @@ pub(crate) const AUTHORITY_SORTED: [&str; 7] = [
 ];
 
 /// The open request a reply may continue (`continuation_candidates`).
-struct Candidate {
-    expectation: String,
+pub(crate) struct Candidate {
+    pub(crate) expectation: String,
     turn: Option<String>,
-    number: Option<i64>,
+    pub(crate) number: Option<i64>,
     operations: Vec<String>,
     via: Option<String>,
 }
@@ -128,7 +128,7 @@ fn strings(items: &[String]) -> Py {
 }
 
 /// `cv.turn_number(turn)`: its place in its own Conversation.
-fn turn_number(rec: &mut Rec<'_, '_>, turn: &str) -> R<Option<i64>> {
+pub(crate) fn turn_number(rec: &mut Rec<'_, '_>, turn: &str) -> R<Option<i64>> {
     let Some(home) = conversation_of(rec, turn)? else {
         return Ok(None);
     };
@@ -195,8 +195,8 @@ fn consider(
     Ok(())
 }
 
-/// `Conversations.continuation_candidates`.
-fn candidates(
+/// `Conversations.continuation_candidates`. `asked`: (requester, carrier, ordinary).
+pub(crate) fn candidates(
     rec: &mut Rec<'_, '_>,
     replying_to: &str,
     asked: (&str, &str, bool),

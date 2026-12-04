@@ -259,6 +259,34 @@ pub struct DescribedArtifact {
     pub byte_len: Option<u64>,
 }
 
+/// `re.fullmatch(r"(adm-[0-9a-f]{12})(?:@([0-9a-f]{12,64})\\[(\\d+):(\\d+)\\])?", ref)`:
+/// the Admission id and an optional byte-range citation.  The material writer and the owner's
+/// exact-reference reader share this parser so a reference can never be offered by one door and
+/// refused as malformed by the other.
+pub fn artifact_citation(reference: &str) -> Option<(&str, Option<(&str, &str, &str)>)> {
+    let lower_hex = |text: &str| {
+        text.bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    };
+    let base = reference.get(..16)?;
+    if !base.starts_with("adm-") || !lower_hex(&base[4..]) {
+        return None;
+    }
+    let rest = &reference[16..];
+    if rest.is_empty() {
+        return Some((base, None));
+    }
+    let rest = rest.strip_prefix('@')?;
+    let (digest, range) = rest.split_once('[')?;
+    let range = range.strip_suffix(']')?;
+    let (start, end) = range.split_once(':')?;
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    if !(12..=64).contains(&digest.len()) || !lower_hex(digest) || !digits(start) || !digits(end) {
+        return None;
+    }
+    Some((base, Some((digest, start, end))))
+}
+
 impl DescribedArtifact {
     /// Whether `state == "held"`: the Admission is held, not purged, and its bytes are present
     /// (and hash-verified under [`Verify::Cached`] / [`Verify::Full`]).

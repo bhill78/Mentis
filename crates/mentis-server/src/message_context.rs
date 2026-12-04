@@ -35,7 +35,7 @@ pub const FIRST_ACTIVATION: &str = "SELECT at FROM operational \
      WHERE act = 'magnet-managed-routing-activated' ORDER BY seq LIMIT 1";
 
 /// Every statement this module adds (`door_query_plans`).
-pub const STATEMENTS: [&str; 3] = [CORPUS_ID, LAST_RESTORE, FIRST_ACTIVATION];
+pub const STATEMENTS: [&str; 4] = [CORPUS_ID, LAST_RESTORE, FIRST_ACTIVATION, ACTIVATION_ID];
 
 /// What `accepted` answered.
 pub(crate) enum Accepted {
@@ -211,6 +211,12 @@ fn gate(body: &Py) -> Check {
     Ok(())
 }
 
+/// The Send-back adapter applies the managed door's retained intent gate before it builds the
+/// server-authored request body.
+pub(crate) fn gate_intent(body: &Py) -> R<Result<(), Answer>> {
+    answered(gate(body))
+}
+
 /// `inspect.brain_of(corpus)`'s instance, of the id, the folder served and the last restore.
 pub(crate) fn brain_instance(corpus_id: &str, root: &Path, last: &str) -> Result<String, String> {
     let canonical = std::fs::canonicalize(root).map_err(|error| error.to_string())?;
@@ -249,6 +255,27 @@ fn brain_key(rec: &mut Rec<'_, '_>) -> R<String> {
     match brain_instance(&corpus, &rec.root, &last) {
         Ok(key) => Ok(key),
         Err(_) => fwd("a Brain folder this can't resolve"),
+    }
+}
+
+/// The managed door's serving-Brain confirmation, also needed before replay where Python does not
+/// rebuild (and therefore does not revalidate) the frozen selection.
+pub(crate) fn confirm_brain(
+    rec: &mut Rec<'_, '_>,
+    supplied: Option<&str>,
+) -> R<Result<String, Answer>> {
+    let key = brain_key(rec)?;
+    match supplied.filter(|b| !b.is_empty()) {
+        Some(brain) if brain == key => Ok(Ok(key)),
+        said => {
+            let kind = if said.is_none() { "BrainUnconfirmed" } else { "BrainChanged" };
+            answered(Err(refuse(
+                "wrong-brain",
+                "confirm this serving Brain before sending",
+                409,
+                vec![("kind", Py::str(kind))],
+            )))
+        }
     }
 }
 
@@ -1007,4 +1034,821 @@ fn selections(
         }
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// THE CONSTRUCTOR: `message_context.prepare`, `bind` and `activate`, and the one validated
+// definition snapshot they are made from (`mentis.magnet.snapshot.take`). Every native writer of
+// a managed (`agent-request-routed` v1) request builds its frozen context here and nowhere else;
+// `accepted` above and `mars::managed` verify what these build.
+// ---------------------------------------------------------------------------------------------
+
+const VERSION: i64 = 1;
+const ACTIVATED: &str = "magnet-managed-routing-activated";
+const SELECTOR_MAX: usize = 16 * 1024;
+const CONTEXT_MAX: usize = 64 * 1024;
+const REFERENCES_MAX: usize = 16;
+
+/// `activate`'s read: the first activation's id, which every later accepted request is fenced by.
+pub const ACTIVATION_ID: &str = "SELECT id FROM operational \
+     WHERE act = 'magnet-managed-routing-activated' ORDER BY seq LIMIT 1";
+
+/// A refusal as the managed request door answers it (`agent_request`'s exception mapping): its
+/// status and body. Nothing was written for it.
+#[cfg_attr(not(test), allow(dead_code, reason = "the managed Send back (npforms) is its first native caller"))]
+pub(crate) type Answer = (u16, Py);
+
+/// `snapshot.Snapshot`: one validated definition, frozen.
+#[cfg_attr(not(test), allow(dead_code, reason = "the managed Send back (npforms) is its first native caller"))]
+#[derive(Clone, Debug)]
+pub(crate) struct Snapshot {
+    pub(crate) magnet: String,
+    /// The whole validated config as the file has it (`Snapshot.definition`).
+    pub(crate) definition: Py,
+    /// The canonical bytes of its durable part (`Snapshot.canonical`).
+    pub(crate) canonical: String,
+    /// `configuration_digest`, which is also the revision.
+    pub(crate) digest: String,
+    /// The exact bytes on disk, hashed (`Snapshot.file_sha256`).
+    pub(crate) file_sha256: String,
+}
+
+/// `snapshot.take(root, mid)` as the managed door meets it: the snapshot, or the door's answer
+/// where Python's take raises (`Unreadable` 409, `NotCanonical` 422). A Magnet with no definition,
+/// or one only Python reads, forwards.
+#[cfg_attr(not(test), allow(dead_code, reason = "the managed Send back (npforms) is its first native caller"))]
+pub(crate) fn snapshot(root: &Path, mid: &str) -> R<Result<Snapshot, Answer>> {
+    use crate::magnet_scope::Definition as Read;
+    let (read, raw) = crate::magnet_scope::read_definition_bytes(root, mid);
+    let config = match read {
+        Read::Config(config) => config,
+        Read::Unreadable(words) => {
+            return Ok(Err((
+                409,
+                pyjson::dict([("error", Py::str(words)), ("kind", Py::str("Unreadable"))]),
+            )));
+        }
+        Read::Missing => return fwd("a managed request to a Magnet with no definition"),
+        Read::NotAnId | Read::OnlyPython => {
+            return fwd("a Magnet definition only Python reads");
+        }
+    };
+    let mut durable = config.clone();
+    if let Py::Dict(members) = &mut durable {
+        members.retain(|(k, _)| k != "conversation" && k != "schema_version");
+    }
+    let Some(canonical) = crate::mars::managed::definition_json(&durable) else {
+        // `_plain` refuses it in words this doesn't reproduce: Python's.
+        return fwd("a Magnet definition Python calls not canonical");
+    };
+    if canonical.len() > crate::front::activate::DEFINITION_MOST {
+        return fwd("a Magnet definition whose canonical form is past the bound");
+    }
+    let digest = mentis_record::sha256_hex(canonical.as_bytes());
+    Ok(Ok(Snapshot {
+        magnet: mid.to_owned(),
+        definition: config,
+        canonical,
+        digest,
+        file_sha256: mentis_record::sha256_hex(&raw),
+    }))
+}
+
+/// `message_context.canonical(value)`, refusing in Python's words what it refuses: an integer
+/// JavaScript can't hold, any float.
+fn canonical_checked(value: &Py) -> Result<String, No> {
+    fn check(value: &Py) -> Check {
+        match value {
+            Py::Int(n) => {
+                let fits = n
+                    .trim_start_matches('-')
+                    .parse::<u64>()
+                    .is_ok_and(|n| n <= 9_007_199_254_740_991);
+                if !fits {
+                    return Err(refuse(
+                        "invalid-json",
+                        "managed canonical integers must be exactly representable in JavaScript",
+                        422,
+                        Vec::new(),
+                    ));
+                }
+            }
+            Py::Float(_) => {
+                return Err(refuse(
+                    "invalid-json",
+                    "managed canonical numbers must be integers",
+                    422,
+                    Vec::new(),
+                ));
+            }
+            Py::Dict(members) => {
+                for (_, child) in members {
+                    check(child)?;
+                }
+            }
+            Py::List(items) => {
+                for child in items {
+                    check(child)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    check(value)?;
+    Ok(canonical(value))
+}
+
+/// `message_context.digest(value)`.
+fn digest_checked(value: &Py) -> Result<String, No> {
+    Ok(mentis_record::sha256_hex(canonical_checked(value)?.as_bytes()))
+}
+
+/// `submitted_digest` of the managed door: the body, with a server-built input handover beside
+/// it where there is one.
+#[cfg_attr(not(test), allow(dead_code, reason = "the managed Send back (npforms) is its first native caller"))]
+pub(crate) fn submitted_digest(body: &Py, input_handover: Option<&Py>) -> R<Result<String, Answer>> {
+    let value = match input_handover {
+        None => body.clone(),
+        Some(handover) => {
+            pyjson::dict([("body", body.clone()), ("input_handover", handover.clone())])
+        }
+    };
+    answered(digest_checked(&value))
+}
+
+/// What a check raised, as the managed door answers it.
+fn answered<T>(got: Result<T, No>) -> R<Result<T, Answer>> {
+    match got {
+        Ok(value) => Ok(Ok(value)),
+        Err(No::Refused(body, _)) => {
+            let status = match body.get("status") {
+                Some(Py::Int(n)) => n.parse().unwrap_or(422),
+                _ => 422,
+            };
+            Ok(Err((status, body)))
+        }
+        Err(No::Raised("Unreadable", error)) => Ok(Err((
+            409,
+            pyjson::dict([("error", Py::str(error)), ("kind", Py::str("Unreadable"))]),
+        ))),
+        Err(No::Raised(..)) => fwd("a raise the managed door answers only in Python"),
+        Err(No::Stop(stop)) => Err(stop),
+    }
+}
+
+fn matches_id(value: &Py, prefix: &str) -> bool {
+    value.as_str().is_some_and(|v| {
+        v.len() <= 128
+            && v.strip_prefix(prefix).is_some_and(|rest| {
+                (6..=40).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_alphanumeric())
+            })
+    })
+}
+
+fn is_sha(value: &Py) -> bool {
+    value.as_str().is_some_and(|v| {
+        v.len() == 64 && v.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+fn keys_are(value: &Py, wanted: &[&str]) -> bool {
+    match value {
+        Py::Dict(members) => {
+            members.len() == wanted.len()
+                && wanted.iter().all(|k| members.iter().any(|(m, _)| m == k))
+        }
+        _ => false,
+    }
+}
+
+/// `message_context.selector(value)`.
+fn selector(value: &Py) -> Check {
+    if canonical_checked(value)?.len() > SELECTOR_MAX {
+        return Err(refuse("context-too-large", "Magnet selectors exceed 16 KiB", 422, Vec::new()));
+    }
+    let complete = keys_are(
+        value,
+        &["version", "mode", "configuration_digest", "perspective", "references"],
+    ) && matches!(value.get("version"), Some(Py::Int(n)) if n == "1")
+        && value.get("mode").and_then(Py::as_str) == Some("ordinary")
+        && value.get("configuration_digest").is_some_and(is_sha);
+    if !complete {
+        return Err(refuse(
+            "invalid-context",
+            "use the complete version 1 ordinary Magnet selector",
+            422,
+            Vec::new(),
+        ));
+    }
+    let p = field(value, "perspective");
+    if !matches!(p, Py::None)
+        && !(keys_are(&p, &["id", "question_ref", "question_digest"])
+            && matches_id(&field(&p, "id"), "ent-")
+            && matches_id(&field(&p, "question_ref"), "adm-")
+            && is_sha(&field(&p, "question_digest")))
+    {
+        return Err(refuse(
+            "invalid-perspective",
+            "select an exact saved Perspective question",
+            422,
+            Vec::new(),
+        ));
+    }
+    let refs = match value.get("references") {
+        Some(Py::List(refs)) if refs.len() <= REFERENCES_MAX => refs,
+        _ => {
+            return Err(refuse(
+                "invalid-references",
+                "select at most 16 references",
+                422,
+                Vec::new(),
+            ));
+        }
+    };
+    let mut seen = Vec::new();
+    for r in refs {
+        let kind = r.get("kind").and_then(Py::as_str);
+        let well_formed = keys_are(r, &["kind", "ref", "version", "digest"])
+            && matches!(kind, Some("post" | "artifact" | "collected_item"))
+            && is_sha(&field(r, "digest"))
+            && r.get("ref").and_then(Py::as_str).is_some_and(|s| s.chars().count() <= 128);
+        if !well_formed {
+            return Err(refuse(
+                "invalid-reference",
+                "references must name exact object identities",
+                422,
+                Vec::new(),
+            ));
+        }
+        let valid = match kind {
+            Some("artifact") => {
+                matches_id(&field(r, "ref"), "adm-") && matches!(field(r, "version"), Py::None)
+            }
+            Some("post") => {
+                matches_id(&field(r, "ref"), "ent-") && matches_id(&field(r, "version"), "ent-")
+            }
+            _ => matches_id(&field(r, "version"), "adm-"),
+        };
+        let identity = canonical(r);
+        if !valid || seen.contains(&identity) {
+            return Err(refuse(
+                "invalid-reference",
+                "a reference is malformed or selected twice",
+                422,
+                Vec::new(),
+            ));
+        }
+        seen.push(identity);
+    }
+    Ok(())
+}
+
+/// `_selections(cv, mid, cid, selected)` with what it hydrates: the saved question and the
+/// references, as the context freezes them. A selected collected record is hydrated only by
+/// Python's `collection.hydrated`: it forwards.
+fn hydrated(
+    rec: &mut Rec<'_, '_>,
+    magnet: &str,
+    conversation: Option<&str>,
+    selected: &Py,
+) -> Result<(Py, Py), No> {
+    let refs = selected.get("references").and_then(Py::as_list).unwrap_or(&[]);
+    if refs
+        .iter()
+        .any(|r| r.get("kind").and_then(Py::as_str) == Some("collected_item"))
+    {
+        return forward("a selected collected record, which only Python hydrates");
+    }
+    // Every refusal `_selections` makes is the checking reader's.
+    selections(rec, &Py::str(magnet), conversation, selected, None)?;
+    let question = match selected.get("perspective") {
+        Some(p) if p.is_dict() => {
+            let home = magnet_home(rec, &Py::str(magnet))?;
+            let topic = p.get("id").and_then(Py::as_str).unwrap_or("");
+            let Some((_, event)) = last_event(rec, &home, magnet, topic, "question")? else {
+                return forward("a saved question that vanished between its check and its read");
+            };
+            let Some(text) = event.get("data").and_then(|d| d.get("text")).cloned() else {
+                return forward("a saved question event without its text");
+            };
+            let mut question = p.clone();
+            question.set("question", text);
+            question
+        }
+        _ => Py::None,
+    };
+    let mut references = Vec::with_capacity(refs.len());
+    for r in refs {
+        if r.get("kind").and_then(Py::as_str) == Some("post") {
+            let named = r.get("ref").and_then(Py::as_str).unwrap_or("");
+            let Some(now) = rec.presented(named)? else {
+                return forward("a selected post that vanished between its check and its read");
+            };
+            let parts = match now.body.get("parts") {
+                Some(v) if v.truthy() => v.clone(),
+                _ => Py::List(Vec::new()),
+            };
+            let mut hydrated = r.clone();
+            hydrated.set("parts", parts);
+            references.push(hydrated);
+        } else {
+            references.push(r.clone());
+        }
+    }
+    Ok((question, Py::List(references)))
+}
+
+/// `_claimed(st, "magnet", mid)`: the Conversation the record holds as the Magnet's own.
+fn claimed(rec: &mut Rec<'_, '_>, mid: &str) -> R<Option<String>> {
+    let mut got = None;
+    rec.tx.query(
+        crate::handlers::magnet_collection::CLAIMED,
+        &[mentis_record::Param::Text(mid)],
+        &mut |row| {
+            got = row.value(0)?.text().map(str::to_owned);
+            Ok(Flow::Stop)
+        },
+    )?;
+    Ok(got.filter(|c| !c.is_empty()))
+}
+
+/// `message_context.prepare(st, mid, body, definition, brain, destination_conversation=..,
+/// input_handover=..)`: the frozen v1 context of one managed request, before its Turn exists.
+/// `body` is the request as the door holds it (the author already resolved).
+#[cfg_attr(not(test), allow(dead_code, reason = "the managed Send back (npforms) is its first native caller"))]
+pub(crate) fn prepare(
+    rec: &mut Rec<'_, '_>,
+    definition: &Snapshot,
+    body: &Py,
+    brain: Option<&str>,
+    destination_conversation: Option<&str>,
+    input_handover: Option<&Py>,
+) -> R<Result<Py, Answer>> {
+    let brain = match confirm_brain(rec, brain)? {
+        Ok(brain) => brain,
+        Err(answer) => return Ok(Err(answer)),
+    };
+    let owner = crate::turns::owner(rec)?;
+    if !same(&field(body, "author"), &Py::opt_str(owner.as_deref())) {
+        return answered(Err(refuse(
+            "owner-required",
+            "managed requests are authored by the recorded owner",
+            403,
+            Vec::new(),
+        )));
+    }
+    answered(prepare_checked(rec, definition, body, brain, destination_conversation, input_handover))
+}
+
+fn prepare_checked(
+    rec: &mut Rec<'_, '_>,
+    definition: &Snapshot,
+    body: &Py,
+    brain: String,
+    destination_conversation: Option<&str>,
+    input_handover: Option<&Py>,
+) -> Result<Py, No> {
+    let mid = definition.magnet.as_str();
+    let config = &definition.definition;
+    gate(body)?;
+    let parts = match body.get("parts") {
+        None | Some(Py::None) => Py::List(vec![pyjson::dict([
+            ("type", Py::str("text")),
+            ("text", body.get("text").cloned().unwrap_or_else(|| Py::str(""))),
+        ])]),
+        Some(parts) => parts.clone(),
+    };
+    let disagree = || {
+        refuse(
+            "text-parts-disagree",
+            "text must equal the exact authored parts projection",
+            422,
+            Vec::new(),
+        )
+    };
+    let Some(text) = body.get("text").and_then(Py::as_str) else {
+        return Err(disagree());
+    };
+    match &parts {
+        Py::List(items) if items.iter().all(Py::is_dict) => {}
+        _ => return Err(disagree()),
+    }
+    if flow_text(&parts)? != text {
+        return Err(disagree());
+    }
+    let cd = definition.digest.as_str();
+    let submitted = body.get("magnet_context");
+    let selected = match submitted {
+        Some(value) if !matches!(value, Py::None) => {
+            selector(value)?;
+            value.clone()
+        }
+        _ => pyjson::dict([
+            ("version", Py::int(VERSION)),
+            ("mode", Py::str("ordinary")),
+            ("configuration_digest", Py::str(cd)),
+            ("perspective", Py::None),
+            ("references", Py::List(Vec::new())),
+        ]),
+    };
+    if selected.get("configuration_digest").and_then(Py::as_str) != Some(cd) {
+        return Err(refuse(
+            "stale-configuration",
+            "the Magnet configuration changed; send a new explicit request",
+            409,
+            Vec::new(),
+        ));
+    }
+    let cid = match claimed(rec, mid)? {
+        Some(cid) => Some(cid),
+        None => destination_conversation
+            .filter(|c| !c.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                config
+                    .get("conversation")
+                    .and_then(Py::as_str)
+                    .filter(|c| !c.is_empty())
+                    .map(str::to_owned)
+            }),
+    };
+    if let Some(cid) = &cid {
+        let sources = match config.get("sources") {
+            Some(Py::List(sources)) => sources.as_slice(),
+            _ => &[],
+        };
+        if sources
+            .iter()
+            .any(|s| s.get("conversation").and_then(Py::as_str) == Some(cid.as_str()))
+        {
+            return Err(refuse(
+                "conflicting-magnet",
+                "a configured source cannot be this Magnet's own Conversation",
+                409,
+                Vec::new(),
+            ));
+        }
+    }
+    let (question, references) = hydrated(rec, mid, cid.as_deref(), &selected)?;
+    let items = parts.as_list().unwrap_or(&[]);
+    let attaches = |kinds: &[&str]| {
+        items
+            .iter()
+            .any(|p| p.get("type").and_then(Py::as_str).is_some_and(|t| kinds.contains(&t)))
+    };
+    if input_handover.is_none()
+        && text.trim().is_empty()
+        && matches!(field(&selected, "perspective"), Py::None)
+        && selected.get("references").and_then(Py::as_list).is_none_or(<[Py]>::is_empty)
+        && !attaches(&["file", "image", "object"])
+    {
+        return Err(refuse(
+            "empty-message",
+            "write a message or attach an intentional reference or file",
+            422,
+            Vec::new(),
+        ));
+    }
+    for p in items {
+        if !matches!(p.get("type").and_then(Py::as_str), Some("file" | "image")) {
+            continue;
+        }
+        let named = p.get("ref").and_then(Py::as_str).unwrap_or("");
+        if named.starts_with("sha256:") {
+            return forward("a staged attachment on a managed request");
+        }
+        if !rec.held_exact(named, None)? {
+            return Err(refuse(
+                "unavailable-attachment",
+                "the intentional attachment is unavailable",
+                409,
+                Vec::new(),
+            ));
+        }
+        if let Some(made) = crate::artifacts::producing_act(rec, named)?
+            && let Some(cause) = made.caused_by.filter(|c| !c.is_empty())
+            && crate::artifacts::restriction_of(rec, Some(&cause))?.is_some()
+        {
+            return Err(refuse(
+                "restricted-reference",
+                "this attachment was returned under restricted work",
+                403,
+                Vec::new(),
+            ));
+        }
+    }
+    let Some(configuration) = pyjson::loads(&definition.canonical) else {
+        return forward("canonical definition bytes this can't read back");
+    };
+    let parts_digest = digest_checked(&parts)?;
+    let submitted_form = match submitted {
+        None => "omitted",
+        Some(Py::None) => "null",
+        Some(_) => "explicit",
+    };
+    let mut context = pyjson::dict([
+        ("managed_context_version", Py::int(VERSION)),
+        ("policy", Py::str(POLICY)),
+        ("policy_version", Py::str(POLICY)),
+        ("brain", Py::str(&brain)),
+        ("corpus", Py::str(brain.split('@').next().unwrap_or(""))),
+        ("magnet", Py::str(mid)),
+        ("brain_instance", Py::str(&brain)),
+        ("configuration_digest", Py::str(cd)),
+        ("configuration", configuration),
+        ("definition_digest", Py::str(cd)),
+        ("definition_revision", Py::str(cd)),
+        ("definition_file_sha256", Py::str(&definition.file_sha256)),
+        ("conversation", Py::opt_str(cid.as_deref())),
+        ("selector", selected.clone()),
+        ("question", question),
+        ("references", references),
+        ("submitted_form", Py::str(submitted_form)),
+        ("selections", selected),
+        ("author", field(body, "author")),
+        ("action", field(body, "action")),
+        ("authored_parts_digest", Py::str(&parts_digest)),
+        ("submitted_parts_digest", Py::str(&parts_digest)),
+        ("text_digest", Py::str(mentis_record::sha256_hex(text.as_bytes()))),
+    ]);
+    if let Some(handover) = input_handover {
+        context.set("input_handover", handover.clone());
+    }
+    if canonical_checked(&context)?.len() > CONTEXT_MAX {
+        return Err(refuse(
+            "context-too-large",
+            "hydrated Magnet context exceeds 64 KiB",
+            422,
+            Vec::new(),
+        ));
+    }
+    Ok(context)
+}
+
+/// Where a managed request was started and, from a workspace, where it was sent: `(kind, ref)`.
+#[cfg_attr(not(test), allow(dead_code, reason = "the managed Send back (npforms) is its first native caller"))]
+pub(crate) type Named<'a> = (&'a str, &'a str);
+
+fn named(value: Option<Named<'_>>) -> Py {
+    value.map_or(Py::None, |(kind, r)| Py::List(vec![Py::str(kind), Py::str(r)]))
+}
+
+/// What [`bind`] binds a prepared context to: the Turn this transaction wrote and how.
+#[cfg_attr(not(test), allow(dead_code, reason = "the managed Send back (npforms) is its first native caller"))]
+pub(crate) struct Binding<'a> {
+    pub(crate) turn: &'a str,
+    pub(crate) conversation: &'a str,
+    pub(crate) writer: Option<&'a str>,
+    pub(crate) op: &'a str,
+    pub(crate) origin: Named<'a>,
+    pub(crate) destination: Option<Named<'a>>,
+    /// The activation act ([`activate`]).
+    pub(crate) fence: &'a str,
+    /// The parts the Turn was stored with.
+    pub(crate) authored_parts: &'a Py,
+}
+
+/// `message_context.bind(context, ..)`: the prepared context bound to the Turn written for it,
+/// with its `asking` identity and `context_digest`. Inside the writing transaction.
+#[cfg_attr(not(test), allow(dead_code, reason = "the managed Send back (npforms) is its first native caller"))]
+pub(crate) fn bind(context: &Py, b: &Binding<'_>) -> R<Result<Py, Answer>> {
+    answered(bind_checked(context, b))
+}
+
+fn bind_checked(context: &Py, b: &Binding<'_>) -> Result<Py, No> {
+    let mut value = context.clone();
+    let parts_digest = digest_checked(b.authored_parts)?;
+    for (name, said) in [
+        ("turn", Py::str(b.turn)),
+        ("authored_version", Py::str(b.turn)),
+        ("conversation", Py::str(b.conversation)),
+        ("writer", Py::opt_str(b.writer)),
+        ("op", Py::str(b.op)),
+        ("observed_writer", Py::opt_str(b.writer)),
+        ("operation", Py::str(b.op)),
+        (
+            "route",
+            Py::str(if b.destination.is_some() { "destination" } else { b.origin.0 }),
+        ),
+        ("origin", named(Some(b.origin))),
+        ("destination", named(b.destination)),
+        ("activation", Py::str(b.fence)),
+        ("authored_parts_digest", Py::str(&parts_digest)),
+    ] {
+        value.set(name, said);
+    }
+    let asking = pyjson::dict([
+        ("turn", Py::str(b.turn)),
+        ("revision", Py::str(b.turn)),
+        ("parts_digest", Py::str(&parts_digest)),
+        ("text_digest", field(context, "text_digest")),
+    ]);
+    value.set("asking", asking);
+    let projected = mentis_record::sha256_hex(flow_text(b.authored_parts)?.as_bytes());
+    if context.get("text_digest").and_then(Py::as_str) != Some(projected.as_str()) {
+        return Err(refuse(
+            "text-parts-disagree",
+            "stored parts changed the authored text projection",
+            422,
+            Vec::new(),
+        ));
+    }
+    let context_digest = digest_checked(&value)?;
+    value.set("context_digest", Py::str(context_digest));
+    if canonical_checked(&value)?.len() > CONTEXT_MAX {
+        return Err(refuse(
+            "context-too-large",
+            "hydrated Magnet context exceeds 64 KiB",
+            422,
+            Vec::new(),
+        ));
+    }
+    Ok(value)
+}
+
+/// `message_context.activate(cv, by)`: the first activation's id, recorded now by `by` if managed
+/// routing was never switched on. Inside the first accepted transaction, before its Turn exists.
+#[cfg_attr(not(test), allow(dead_code, reason = "the managed Send back (npforms) is its first native caller"))]
+pub(crate) fn activate(
+    rec: &mut Rec<'_, '_>,
+    world: &mut crate::agent_post::World<'_>,
+    by: &str,
+) -> R<String> {
+    if let Some(id) = one_text(rec, ACTIVATION_ID)? {
+        return Ok(id);
+    }
+    crate::versions::append_act(
+        rec,
+        world,
+        by,
+        ACTIVATED,
+        None,
+        None,
+        None,
+        None,
+        Vec::new(),
+        Some(pyjson::dict([
+            ("managed_context_version", Py::int(VERSION)),
+            ("policy", Py::str(POLICY)),
+        ])),
+    )
+}
+
+#[cfg(test)]
+mod constructor_tests {
+    use super::*;
+    use mentis_record::write::{Writer, WriterConfig};
+
+    fn repo() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    }
+
+    fn said(stop: crate::artifacts::Stop) -> String {
+        match stop {
+            crate::artifacts::Stop::Forward(why) => format!("forwarded: {why}"),
+            crate::artifacts::Stop::Write(error) => format!("write error: {error}"),
+        }
+    }
+
+    /// The native constructor answers every case exactly as Python's `prepare` and `bind` do over
+    /// the same Brain: the same frozen context byte for byte (key order included, as the routed
+    /// act stores it), the same binding and context digest, the same submitted digest, and the
+    /// same refusal with its status. Run with the oracle (`MENTIS_PARITY_PYTHON`).
+    #[test]
+    fn prepare_and_bind_are_python_s() {
+        let Some(exe) = std::env::var_os("MENTIS_PARITY_PYTHON") else {
+            return;
+        };
+        let root = std::env::temp_dir().join(format!(
+            "mentis-managed-prepare-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let made = std::process::Command::new(exe)
+            .arg(repo().join("crates/mentis-server/tests/support/managed_prepare_side.py"))
+            .arg(&root)
+            .current_dir(repo())
+            .env("PYTHONPATH", repo())
+            .env("PYTHONDONTWRITEBYTECODE", "1")
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+        let seeded = pyjson::loads(std::str::from_utf8(&made.stdout).unwrap()).unwrap();
+        let text = |v: &Py, k: &str| v.get(k).and_then(Py::as_str).unwrap().to_owned();
+        let (owner, conversation, magnet) = (
+            text(&seeded, "owner"),
+            text(&seeded, "conversation"),
+            text(&seeded, "magnet"),
+        );
+        let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
+        let cases = seeded.get("cases").and_then(Py::as_list).unwrap().to_vec();
+        assert_eq!(cases.len(), 17);
+        for case in cases {
+            let name = text(&case, "name");
+            let (root, owner, conversation, magnet) =
+                (root.clone(), owner.clone(), conversation.clone(), magnet.clone());
+            let asked = case.clone();
+            let got = writer
+                .run(move |tx| {
+                    let mut rec = Rec::new(tx, &root);
+                    let run = |rec: &mut Rec<'_, '_>| -> R<Result<(Py, Py, String), Answer>> {
+                        let definition = match snapshot(&root, &magnet)? {
+                            Ok(definition) => definition,
+                            Err(answer) => return Ok(Err(answer)),
+                        };
+                        let body = asked.get("body").unwrap();
+                        let handover = asked.get("handover").filter(|h| h.truthy());
+                        let context = match prepare(
+                            rec,
+                            &definition,
+                            body,
+                            asked.get("brain").and_then(Py::as_str),
+                            asked.get("destination").and_then(Py::as_str),
+                            handover,
+                        )? {
+                            Ok(context) => context,
+                            Err(answer) => return Ok(Err(answer)),
+                        };
+                        let parts = match body.get("parts") {
+                            Some(parts) => parts.clone(),
+                            None => Py::List(vec![pyjson::dict([
+                                ("type", Py::str("text")),
+                                ("text", field(body, "text")),
+                            ])]),
+                        };
+                        let op = body.get("op").and_then(Py::as_str).unwrap_or("op-none");
+                        let bound = match bind(
+                            &context,
+                            &Binding {
+                                turn: "ent-boundturn01",
+                                conversation: &conversation,
+                                writer: Some(&owner),
+                                op,
+                                origin: ("conversation", &conversation),
+                                destination: None,
+                                fence: "opr-fence000001",
+                                authored_parts: &parts,
+                            },
+                        )? {
+                            Ok(bound) => bound,
+                            Err(answer) => return Ok(Err(answer)),
+                        };
+                        let submitted = match submitted_digest(body, handover)? {
+                            Ok(digest) => digest,
+                            Err(answer) => return Ok(Err(answer)),
+                        };
+                        Ok(Ok((context, bound, submitted)))
+                    };
+                    Ok(run(&mut rec).map_err(said))
+                })
+                .unwrap();
+            match (got, case.get("refused")) {
+                (Ok(Ok((context, bound, submitted))), None) => {
+                    assert_eq!(context.dumps(), case.get("context").unwrap().dumps(), "{name}");
+                    assert_eq!(bound.dumps(), case.get("bound").unwrap().dumps(), "{name}");
+                    assert_eq!(submitted, text(&case, "submitted"), "{name}");
+                }
+                (Ok(Err((status, body))), Some(refused)) => {
+                    assert_eq!(body.dumps(), refused.dumps(), "{name}");
+                    let wanted: u16 = match refused.get("status") {
+                        Some(Py::Int(n)) => n.parse().unwrap(),
+                        _ => 422,
+                    };
+                    assert_eq!(status, wanted, "{name}");
+                }
+                (got, refused) => panic!("{name}: native {got:?}, Python refused {refused:?}"),
+            }
+        }
+
+        // `activate`: the first accepted transaction records the fence once; every later one
+        // reads the same act.
+        let by = owner.clone();
+        let root_for = root.clone();
+        let ids = writer
+            .run(move |tx| {
+                let mut rec = Rec::new(tx, &root_for);
+                let mut n = 0;
+                let mut new_id = |prefix: &str| {
+                    n += 1;
+                    format!("{prefix}-fence{n:07}")
+                };
+                let mut world = crate::agent_post::World {
+                    root: &root_for,
+                    now: 1_796_400_000.0,
+                    new_id: &mut new_id,
+                    offers: None,
+                };
+                let first = activate(&mut rec, &mut world, &by);
+                let again = activate(&mut rec, &mut world, &by);
+                Ok(first.and_then(|a| again.map(|b| (a, b))).map_err(said))
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(ids.0, "opr-fence0000001");
+        assert_eq!(ids.0, ids.1, "the fence is recorded once");
+        drop(writer);
+        task.join();
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

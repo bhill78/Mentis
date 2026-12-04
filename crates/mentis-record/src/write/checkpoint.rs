@@ -161,7 +161,7 @@ pub(crate) struct Checkpointer {
 }
 
 /// One `PRAGMA wal_checkpoint(...)`'s answer: (busy, log frames, frames checkpointed).
-fn run(conn: &Connection, truncate: bool, counts: &CheckpointCounts) -> Option<(i64, i64, i64)> {
+pub(crate) fn run(conn: &Connection, truncate: bool, counts: &CheckpointCounts) -> Option<(i64, i64, i64)> {
     let sql = if truncate {
         "PRAGMA wal_checkpoint(TRUNCATE)"
     } else {

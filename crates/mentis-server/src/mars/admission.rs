@@ -1024,18 +1024,86 @@ fn entries_of_kind(rec: &mut Rec<'_, '_>, kind: &str) -> Result<Vec<String>, Wri
 
 /// The restart this hand-off is, when the newest `work-restarted` has had no run or refusal since
 /// (`compiled_runs.restart_if_asked`): the same context the stopped run was given, in a fresh
-/// session. A stopped resumption is told its resume facts again.
+/// session. A stopped resumption is told its resume facts again. A continuation by the liveness
+/// pass (`work-supervised` `action: relaunch`, newer than any restart and with no run or refusal
+/// since) is told as one too: an earlier run did not finish, so the run checks the record before
+/// it repeats a step.
 fn restarted(
     rec: &mut Rec<'_, '_>,
     children: &[Act],
     resume_detail: &mut Option<Py>,
     resumption: &mut Option<String>,
 ) -> Result<Option<Restarted>, WriteError> {
-    let Some(act) = children
+    let relaunch = children
+        .iter()
+        .filter(|act| {
+            act.is(crate::supervision::SUPERVISED)
+                && act
+                    .detail_get("action")
+                    .ok()
+                    .flatten()
+                    .and_then(Py::as_str)
+                    == Some("relaunch")
+        })
+        .max_by_key(|act| act.seq);
+    let act = children
         .iter()
         .filter(|act| act.is(super::stale::RESTARTED))
-        .max_by_key(|act| act.seq)
-    else {
+        .max_by_key(|act| act.seq);
+    if let Some(relaunch) = relaunch.filter(|r| act.is_none_or(|a| r.seq > a.seq)) {
+        if children.iter().any(|later| {
+            later.seq > relaunch.seq
+                && (later.is("execution-started") || later.is("delivery-failed"))
+        }) {
+            return Ok(None);
+        }
+        let basis_id = relaunch
+            .detail_get("basis")
+            .ok()
+            .flatten()
+            .and_then(Py::as_str)
+            .map(str::to_owned);
+        let basis = basis_id
+            .as_deref()
+            .map(|basis| format!(", basis {basis}"))
+            .unwrap_or_default();
+        let why = relaunch
+            .because
+            .as_deref()
+            .and_then(|b| b.strip_prefix("liveness pass: "))
+            .unwrap_or("an earlier run of it did not finish");
+        // What the basis says happened, read from the basis act's own kind (`supervision::Stall`):
+        // only an abandoned start or a failed end was an interrupted run; a lost bounded
+        // continuation or resumption never started a run.
+        let basis_act = match basis_id.as_deref() {
+            Some(id) => rec.act(Some(id)).map_err(policy_read)?,
+            None => None,
+        };
+        let earlier = match basis_act {
+            Some(a) if a.is("execution-started") || a.is("delivery-failed") => {
+                "An earlier run of it was interrupted before it finished."
+            }
+            Some(a) if a.is(crate::dependency::CONTINUED) => {
+                "Its bounded continuation was recorded but no run of it started."
+            }
+            Some(a) if a.is("work-resumed") => "It was resumed but no run of it started.",
+            _ => "An earlier run of it did not finish.",
+        };
+        return Ok(Some(Restarted {
+            notice: format!(
+                "This work was continued by Mentis's liveness pass ({}{basis}): {why}. {earlier} You start in a fresh session: check in the record what earlier runs of this work already did (their acts, replies and changes) before you repeat any step, and do not repeat a step whose effect is already there. End your run with a written report.",
+                relaunch.id
+            ),
+            shown: Vec::new(),
+            // As the pass's own dispatch says it (`supervise_with`): its words, then the basis.
+            because: match (relaunch.because.as_deref(), basis_id.as_deref()) {
+                (Some(said), Some(basis)) => format!("{said} ({basis})"),
+                (Some(said), None) => said.to_owned(),
+                (None, _) => format!("liveness pass: continued ({})", relaunch.id),
+            },
+        }));
+    }
+    let Some(act) = act else {
         return Ok(None);
     };
     if children.iter().any(|later| {

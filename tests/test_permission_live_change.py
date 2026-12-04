@@ -13,6 +13,7 @@ applied (`permissions.change_effect`).
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 
@@ -44,7 +45,12 @@ def _question(world, form):
 
 def _in_ws(ws, name="probe"):
     """Routine inside the run's workspace: asked under `ask`, allowed under `task`."""
-    return _shell(f"mkdir {ws['repo']}\\{name}")
+    return _shell(f"mkdir {os.path.join(ws['repo'], name)}")
+
+
+def _out_of_ws(ws):
+    """A write into the other repository: asked under `ask` and under `task`."""
+    return _shell(f"echo x > {os.path.join(ws['other'], 'notes.txt')}")
 
 
 def test_a_waiting_request_is_answered_by_the_new_mode(world, ws):
@@ -71,7 +77,7 @@ def test_a_waiting_request_is_answered_by_the_new_mode(world, ws):
 def test_never_wait_refuses_a_waiting_request(world, ws):
     cid, turn, exp, run, policy = _policy_world(world, ws)
     obs: dict = {}
-    outside = _shell(f"echo x > {ws['other']}\\notes.txt")
+    outside = _out_of_ws(ws)
     t, got, form = _ask(policy, run, outside, obs)
     post(world, f"/api/runs/{run}/consent", {"mode": "deny"})
     t.join(10)
@@ -84,7 +90,7 @@ def test_never_wait_refuses_a_waiting_request(world, ws):
 def test_a_request_the_new_mode_still_asks_keeps_waiting(world, ws):
     cid, turn, exp, run, policy = _policy_world(world, ws)
     obs: dict = {}
-    outside = _shell(f"echo x > {ws['other']}\\notes.txt")      # outside the task
+    outside = _out_of_ws(ws)                                    # outside the task
     t, got, form = _ask(policy, run, outside, obs)
     answer = post(world, f"/api/runs/{run}/consent", {"mode": "task"})
     assert answer["effect"]["answered_now"] == []

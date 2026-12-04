@@ -28,6 +28,8 @@ pub(crate) mod status;
 mod words;
 pub use words::Told;
 pub(crate) use words::{referenced_posts_block, reply_target_block, repr as quoted_repr};
+pub(crate) use words::{handed_answer_words, resumed_words as handed_handover_words};
+pub(crate) use words::words as told_in;
 pub(crate) use words::words as resume_words;
 pub(crate) use words::raised as resume_raised;
 pub(crate) use words::raised_refusal as resume_refused;
@@ -407,6 +409,37 @@ pub(crate) fn outstanding(rec: &mut Rec<'_, '_>, id: &str) -> R<Vec<String>> {
 /// The work that declared it waits on `id` (`work-awaited` naming it), by the reference index.
 pub(crate) fn awaiting(rec: &mut Rec<'_, '_>, id: &str) -> R<Vec<String>> {
     Reading::new(rec).awaited_by(id)
+}
+
+/// `continuation_pending(continuation)`, for a reader outside resuming (Trash's check).
+pub(crate) fn continuation_pending(rec: &mut Rec<'_, '_>, id: &str) -> R<bool> {
+    Reading::new(rec).continuation_pending(id)
+}
+
+/// Whether what this work declared it waits on is still outstanding as Trash's check reads
+/// `waiting_on(parent)` (`Conversations._flight`, P1 and P2): a decision or input not answered and
+/// owed by somebody other than the owner, awaited work not ended, or a detached operation with no
+/// report that has not passed its deadline (`detached.expired` at `now`).
+pub(crate) fn pending_for_trash(
+    rec: &mut Rec<'_, '_>,
+    parent: &str,
+    owner: Option<&str>,
+    now: f64,
+) -> R<bool> {
+    let mut r = Reading::new(rec);
+    let w = r.waiting(parent)?;
+    if w.decisions.iter().any(|d| !d.answered && d.owed_by.as_deref() != owner) {
+        return Ok(true);
+    }
+    for i in &w.inputs {
+        if !i.answered && r.state(&i.expectation)?.carrier.as_deref() != owner {
+            return Ok(true);
+        }
+    }
+    if w.awaited.iter().any(|a| !a.ended) {
+        return Ok(true);
+    }
+    Ok(w.detached.iter().any(|d| d.report.is_none() && now <= d.deadline))
 }
 
 /// Where one request stands, as far as running it again asks.

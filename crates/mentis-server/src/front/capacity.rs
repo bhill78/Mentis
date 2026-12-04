@@ -7,17 +7,27 @@
 //! readers queued on. Now the probe runs in the background, one at a time, and a reader is given
 //! the last reading whatever its age, or, before the first, the answer of a MARS that offers
 //! nothing (`{"capacity": {}}`), at once. Python's route does the same (`get_soon`).
+//!
+//! The capacity report that probe read is also what this front HOLDS, as Python's service holds
+//! the last `_mars/capacity` answer: `GET /api/execution` lays it over the runtimes' contracts for
+//! up to `CAPACITY_STALE_S` and never asks MARS for one (`capacity_view`, cached only).
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use serde_json::Value;
+
 pub(super) const HANDLER: &str = "capacity";
 const FRESH: Duration = Duration::from_secs(60);
+/// `core.service.CAPACITY_STALE_S`.
+const STALE: Duration = Duration::from_secs(600);
 
 #[derive(Default)]
 struct Held {
     reading: Option<(Instant, Arc<Vec<u8>>)>,
     probing: bool,
+    /// The capacity report the last probe read.
+    report: Option<(Instant, Arc<Value>)>,
 }
 
 #[derive(Default)]
@@ -69,11 +79,13 @@ impl Reading {
             let mars = mars.clone();
             tokio::spawn(async move {
                 let probing = Probing(state.clone());
-                let body = said(&mars.local_offer().await);
-                state
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .reading = Some((Instant::now(), body));
+                let offer = mars.local_offer().await;
+                let body = said(&offer);
+                {
+                    let mut held = state.lock().unwrap_or_else(PoisonError::into_inner);
+                    held.reading = Some((Instant::now(), body));
+                    held.report = Some((Instant::now(), Arc::new(offer.capacity)));
+                }
                 drop(probing);
             });
         }
@@ -81,5 +93,16 @@ impl Reading {
             Some((_, body)) => body.clone(),
             None => not_yet_read(),
         }
+    }
+
+    /// The capacity report held, if one was read within `CAPACITY_STALE_S`.
+    pub(super) fn held_report(&self) -> Option<Arc<Value>> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .report
+            .as_ref()
+            .filter(|(at, _)| at.elapsed() < STALE)
+            .map(|(_, report)| report.clone())
     }
 }

@@ -5182,6 +5182,28 @@ fn propose_material_is_held_to_the_authority_in_force_not_the_minted_grant() {
     assert!(turns::admits_in_job("propose_material"));
 }
 
+/// Every R-class authority site reconB named is stopped by the same pre-shape door gate. The
+/// operation modules still repeat this check at the writer's record position; this list prevents
+/// any one of those forwards becoming a compatibility/availability answer at the front again.
+#[test]
+fn every_r_class_authority_site_is_admitted_at_the_native_door() {
+    for op in [
+        "open_conversation",
+        "open_topic",
+        "respond",
+        "summon_participant",
+        "propose_material",
+        "deep_dive",
+        "resume_intake",
+        "change_workflow",
+        "delegate",
+        "attach_follow_up",
+        "workspace_objects",
+    ] {
+        assert!(turns::admits_in_job(op), "R-class site omitted: {op}");
+    }
+}
+
 /// SECVERIFY (area 2, narrowing by what a run was delivered): a dispatched run proposes successors
 /// only to material it was delivered -- by `of` (a revision) or by `replaces` -- so a run can
 /// improve the Discipline it worked under and reach no other (`worker.py`, "ONE GATE FOR BOTH
@@ -5617,4 +5639,238 @@ fn coordinate_work_holds_restarts_and_routes_only_as_the_record_allows() {
     assert_eq!(count("assignment-unbounded"), 1);
     drop(writer);
     task.join();
+}
+
+/// `ladder_writes.outcome_refs` on any Kind (non-contextual and contextual): happy paths
+/// (`in_context` naming a held Conversation or Turn, `outcome_of` naming a held entry, both
+/// together with and without `basis`, falsy values ignored, `propose_material` with omitted
+/// `because` defaulting to `"proposed for owner adoption"`), refusals (missing ref, non-string
+/// truthy ref, non-Turn/Conversation `in_context`, inert targets: deleted Turn/note, earlier
+/// version, deletion record, deletion link, anchor into deleted Turn, blank `because` rollback,
+/// check ordering vs `basis` and declared fields), and missing `in-context` / `outcome-of`
+/// vocabulary on Brains predating the ladder.
+#[test]
+fn outcome_refs_on_any_kind_match_python() {
+    let run_pair = |label: &str, missing_rel: Option<&str>, build: &dyn Fn(&Value) -> Vec<Value>| {
+        let dir = scratch(label);
+        let base = dir.join("base");
+        let mut seed_args = vec!["seed-context", base.to_str().unwrap()];
+        if let Some(rel) = missing_rel {
+            seed_args.push(rel);
+        }
+        let ids: Value = serde_json::from_str(&side(&seed_args)).unwrap();
+        let script = build(&ids);
+        let py_copy = dir.join("python");
+        let rs_copy = dir.join("rust");
+        copy(&base, &py_copy);
+        copy(&base, &rs_copy);
+        let file = dir.join("steps.json");
+        std::fs::write(&file, Value::from(script.clone()).to_string()).unwrap();
+        let python_says: Vec<Value> = serde_json::from_str(&side(&[
+            "run",
+            py_copy.to_str().unwrap(),
+            file.to_str().unwrap(),
+        ]))
+        .unwrap();
+
+        let rs_w = window(&rs_copy);
+        let (writer, task) = Writer::open(&rs_copy, WriterConfig::default()).unwrap();
+        let rust_says: Vec<Value> = script.iter().map(|st| rust_answer(&writer, &rs_w, st)).collect();
+        drop(writer);
+        task.join();
+
+        for (i, (py, rs)) in python_says.iter().zip(rust_says.iter()).enumerate() {
+            assert!(
+                rs.get("forwarded").is_none(),
+                "{label} step {i} forwarded: {rs}"
+            );
+            assert_eq!(rs, py, "{label} step {i} differs");
+        }
+        assert_eq!(rows(&rs_copy), rows(&py_copy), "{label} database rows differ");
+    };
+
+    run_pair("outcome-refs-full", None, &|ids| {
+        let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+        let session = session_grant(ids, "S-ctx", Some("devbox"));
+        let mut run = grant(&s("coach"), "E-ctx", Some(&s("exp")), &s("c1"));
+        run["scope"] = json!("organising");
+        run["operations"] = json!(["propose_material", "record_material"]);
+        let c1 = s("c1");
+        let turn = s("turn");
+        let lesson = s("lesson");
+
+        let mut steps = Vec::new();
+        let mut push = |g: &Value, op: &str, args: Value| {
+            let i = steps.len();
+            steps.push(json!({
+                "grant": g,
+                "op": op,
+                "args": args,
+                "at": T0 + (i as f64),
+                "ids": (0..24).map(|n| format!("ctx-{i:02}-{n}")).collect::<Vec<_>>(),
+            }));
+        };
+
+        // Happy paths on non-contextual Kinds (including the exact `agent-bridge` flow:
+        // session `propose_material` of a `rule` with `in_context` and no `because`).
+        push(&session, "propose_material", json!({
+            "kind": "rule", "body": {"text": "Count waders at low water."},
+            "in_context": c1, "op_key": "oc1"
+        }));
+        push(&session, "propose_material", json!({
+            "kind": "rule", "body": {"text": "Count waders at the turn."},
+            "in_context": turn, "because": "observed on the turn", "op_key": "oc2"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "note", "body": {"text": "note in conversation"},
+            "in_context": c1, "op_key": "oc3"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "note", "body": {"text": "note on turn"},
+            "in_context": turn, "op_key": "oc4"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "note", "body": {"text": "note as outcome_of"},
+            "outcome_of": lesson, "op_key": "oc5"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "note", "body": {"text": "note with both links"},
+            "outcome_of": lesson, "in_context": c1, "op_key": "oc6"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "lesson", "body": {"text": "lesson with basis and context"},
+            "basis": [turn], "outcome_of": lesson, "in_context": c1, "op_key": "oc7"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "note", "body": {"text": "falsy links ignored"},
+            "outcome_of": "", "in_context": false, "op_key": "oc8"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "note", "body": {"text": "live anchor as outcome_of"},
+            "outcome_of": s("live_anchor"), "op_key": "oc9"
+        }));
+
+        // Refusals: missing refs, non-string truthy refs, wrong kind for `in_context`,
+        // inert targets, check ordering, and blank `because` rollback on `propose_material`.
+        push(&session, "propose_material", json!({
+            "kind": "rule", "body": {"text": "Count waders at high water."},
+            "in_context": "ent-000000000000", "op_key": "or1"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "note", "body": {"text": "in_context not turn or conv"},
+            "in_context": lesson, "op_key": "or2"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "note", "body": {"text": "missing outcome_of"},
+            "outcome_of": "ent-000000000000", "op_key": "or3"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "note", "body": {"text": "int outcome_of"},
+            "outcome_of": 42, "op_key": "or4"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "note", "body": {"text": "bool in_context"},
+            "in_context": true, "op_key": "or5"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "note", "body": {"text": "outcome_of checked before in_context"},
+            "outcome_of": "ent-111111111111", "in_context": "ent-222222222222", "op_key": "or6"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "lesson", "body": {"text": "requires_basis before outcome_refs"},
+            "in_context": "ent-000000000000", "op_key": "or7"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "note", "body": {"text": "basis ref before outcome_refs"},
+            "basis": ["ent-333333333333"], "in_context": "ent-000000000000", "op_key": "or8"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "note", "body": {"text": "outcome_refs before extra body fields", "bogus": 1},
+            "in_context": lesson, "op_key": "or9"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "note", "body": {"text": "deleted turn as in_context"},
+            "in_context": s("deleted_turn"), "op_key": "or10"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "note", "body": {"text": "deleted note as outcome_of"},
+            "outcome_of": s("deleted_note"), "op_key": "or11"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "note", "body": {"text": "earlier version of deleted note"},
+            "outcome_of": s("earlier_version"), "op_key": "or12"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "note", "body": {"text": "deletion record as outcome_of"},
+            "outcome_of": s("deletion_record"), "op_key": "or13"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "note", "body": {"text": "deletion link as outcome_of"},
+            "outcome_of": s("deletion_link"), "op_key": "or14"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "note", "body": {"text": "anchor into deleted turn"},
+            "outcome_of": s("dead_anchor"), "op_key": "or15"
+        }));
+        push(&session, "propose_material", json!({
+            "kind": "rule", "body": {"text": "whitespace because rolls back"},
+            "in_context": c1, "because": "   ", "op_key": "or16"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "outcome", "body": {"text": "contextual non-string outcome_of",
+                                        "result": "worked", "attempted": true},
+            "outcome_of": 7, "in_context": c1, "op_key": "or17"
+        }));
+        push(&run, "record_material", json!({
+            "kind": "outcome", "body": {"text": "contextual deleted in_context",
+                                        "result": "worked", "attempted": true},
+            "outcome_of": lesson, "in_context": s("deleted_turn"), "op_key": "or18"
+        }));
+        steps
+    });
+
+    // Missing `in-context` relation vocabulary: refused in `outcome_refs` BEFORE held/kind/body-field checks.
+    run_pair("outcome-refs-no-in-context", Some("in-context"), &|ids| {
+        let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+        let session = session_grant(ids, "S-ctx", Some("devbox"));
+        let c1 = s("c1");
+        let lesson = s("lesson");
+        vec![
+            json!({"grant": session.clone(), "op": "propose_material",
+                   "args": {"kind": "rule", "body": {"text": "needs in-context"}, "in_context": c1, "op_key": "vi1"},
+                   "at": T0 + 1.0, "ids": (0..24).map(|n| format!("vi1-{n}")).collect::<Vec<_>>()}),
+            json!({"grant": session.clone(), "op": "record_material",
+                   "args": {"kind": "note", "body": {"text": "vocab before held and extra", "bogus": 1},
+                            "in_context": "ent-000000000000", "op_key": "vi2"},
+                   "at": T0 + 2.0, "ids": (0..24).map(|n| format!("vi2-{n}")).collect::<Vec<_>>()}),
+            // `outcome_of` alone still succeeds when only `in-context` is absent.
+            json!({"grant": session, "op": "record_material",
+                   "args": {"kind": "note", "body": {"text": "outcome_of still works"},
+                            "outcome_of": lesson, "op_key": "vi3"},
+                   "at": T0 + 3.0, "ids": (0..24).map(|n| format!("vi3-{n}")).collect::<Vec<_>>()}),
+        ]
+    });
+
+    // Missing `outcome-of` relation vocabulary: refused in `write_grounds` AFTER declared-fields check.
+    run_pair("outcome-refs-no-outcome-of", Some("outcome-of"), &|ids| {
+        let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+        let session = session_grant(ids, "S-ctx", Some("devbox"));
+        let c1 = s("c1");
+        let lesson = s("lesson");
+        vec![
+            json!({"grant": session.clone(), "op": "record_material",
+                   "args": {"kind": "note", "body": {"text": "missing outcome-of vocab"},
+                            "outcome_of": lesson, "op_key": "vo1"},
+                   "at": T0 + 1.0, "ids": (0..24).map(|n| format!("vo1-{n}")).collect::<Vec<_>>()}),
+            json!({"grant": session.clone(), "op": "record_material",
+                   "args": {"kind": "note", "body": {"text": "extra field before outcome-of vocab", "bogus": 1},
+                            "outcome_of": lesson, "op_key": "vo2"},
+                   "at": T0 + 2.0, "ids": (0..24).map(|n| format!("vo2-{n}")).collect::<Vec<_>>()}),
+            // `in_context` alone still succeeds when only `outcome-of` is absent.
+            json!({"grant": session, "op": "propose_material",
+                   "args": {"kind": "rule", "body": {"text": "in_context still works"},
+                            "in_context": c1, "op_key": "vo3"},
+                   "at": T0 + 3.0, "ids": (0..24).map(|n| format!("vo3-{n}")).collect::<Vec<_>>()}),
+        ]
+    });
 }

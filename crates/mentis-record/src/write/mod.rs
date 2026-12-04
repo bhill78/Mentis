@@ -23,6 +23,8 @@ mod checkpoint;
 mod guard;
 pub mod opkeys;
 pub(crate) mod refs;
+mod lag;
+pub use lag::{LAG_STATEMENTS, LagRow, lagging};
 mod txn;
 
 use std::fmt;
@@ -158,6 +160,17 @@ pub struct Appended {
     pub seq: i64,
     pub prev_hash: String,
     pub hash: String,
+}
+
+/// What [`Writer::checkpoint_truncate`] did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checkpointed {
+    /// The log was truncated (its last result's `busy` was 0).
+    pub truncated: bool,
+    /// The last result: (busy, log frames, frames checkpointed).
+    pub result: Vec<i64>,
+    /// The log file's size afterwards (0 when absent).
+    pub wal_bytes: u64,
 }
 
 /// What [`Txn::erase`] did: `Store.erase`'s answer.
@@ -683,6 +696,29 @@ impl Writer {
                 return Ok(done);
             }
         }
+    }
+
+    /// `Store.checkpoint`: a truncating checkpoint between jobs, tried again briefly (`tries`
+    /// times, `wait` apart) while readers hold snapshots, and the log's size after it.
+    pub fn checkpoint_truncate(&self, tries: u32, wait: Duration) -> Result<Checkpointed, WriteError> {
+        let mut result = Vec::new();
+        let mut truncated = false;
+        for _ in 0..tries.max(1) {
+            let (busy, log, done) = self.between(|state| state.checkpoint_truncate())?;
+            result = vec![busy, log, done];
+            if busy == 0 {
+                truncated = true;
+                break;
+            }
+            std::thread::sleep(wait);
+        }
+        let log = self.between(|state| Ok(state.root().join(format!("{CORPUS_DB}-wal"))))?;
+        let wal_bytes = std::fs::metadata(log).map_or(0, |m| m.len());
+        Ok(Checkpointed {
+            truncated,
+            result,
+            wal_bytes,
+        })
     }
 
     /// `submit` and wait.

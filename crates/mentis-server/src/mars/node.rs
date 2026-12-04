@@ -412,6 +412,7 @@ async fn carry(stream: TcpStream, already: Vec<u8>, config: &NodeConfig) -> Stri
     // What the node answers on a session it opened with the secret-file deny, by request id.
     let denied = Denied::default();
     let asked = denied.clone();
+    let bridge = Bridge::beside_this_binary(&config.server);
     let up = async move {
         let from_server = std::io::Cursor::new(already).chain(reader);
         let mut lines = tokio::io::BufReader::new(from_server);
@@ -422,7 +423,11 @@ async fn carry(stream: TcpStream, already: Vec<u8>, config: &NodeConfig) -> Stri
                 Ok(0) | Err(_) => break,
                 Ok(_) => {}
             }
-            let sent = asked.apply(std::mem::take(&mut line)).await;
+            let mut sent = std::mem::take(&mut line);
+            if let Some(bridge) = &bridge {
+                sent = bridge.apply(sent);
+            }
+            let sent = asked.apply(sent).await;
             if to_mars.write_all(&sent).await.is_err() || to_mars.flush().await.is_err() {
                 break;
             }
@@ -461,6 +466,95 @@ async fn carry(stream: TcpStream, already: Vec<u8>, config: &NodeConfig) -> Stri
         }
     }
     how.into()
+}
+
+/// This node's own `mentis-mcp`. A run's Mentis tools are started on the machine that runs it,
+/// and the server names the program by its own path, which is no path here.
+struct Bridge {
+    program: String,
+    /// The server as this node reaches it.
+    origin: String,
+}
+
+impl Bridge {
+    /// The bridge installed beside this program; none leaves what the server sent, and MARS then
+    /// says that the tool server did not start.
+    fn beside_this_binary(server: &str) -> Option<Bridge> {
+        let path = std::env::current_exe()
+            .ok()?
+            .with_file_name(format!("mentis-mcp{}", std::env::consts::EXE_SUFFIX));
+        if !path.is_file() {
+            say(&format!(
+                "node: no {} here: runs placed on this node get no Mentis tools",
+                path.display()
+            ));
+            return None;
+        }
+        Some(Bridge {
+            program: path.to_str()?.to_owned(),
+            origin: server.trim_end_matches('/').to_owned(),
+        })
+    }
+
+    /// A line from the server: where a session is given the server's `mentis-mcp`, it gets this
+    /// node's, dialling the server as this node does. Only the entry `mentis` running a program
+    /// of that name with a run grant is rewritten; every other line passes byte for byte.
+    fn apply(&self, line: Vec<u8>) -> Vec<u8> {
+        if !line.windows(10).any(|part| part == b"mentis-mcp") {
+            return line;
+        }
+        let Ok(mut message) = serde_json::from_slice::<Value>(&line) else {
+            return line;
+        };
+        if !message
+            .get("method")
+            .and_then(Value::as_str)
+            .is_some_and(|method| method.starts_with("session/"))
+        {
+            return line;
+        }
+        let Some(servers) = message
+            .pointer_mut("/params/mcpServers")
+            .and_then(Value::as_array_mut)
+        else {
+            return line;
+        };
+        let mut rewritten = false;
+        for server in servers {
+            if server.get("name").and_then(Value::as_str) != Some("mentis") {
+                continue;
+            }
+            // The server's path may be of the other flavour.
+            let is_bridge = server
+                .get("command")
+                .and_then(Value::as_str)
+                .and_then(|command| command.rsplit(['/', '\\']).next())
+                .is_some_and(|name| matches!(name, "mentis-mcp" | "mentis-mcp.exe"));
+            let Some(args) = server.get_mut("args").and_then(Value::as_array_mut) else {
+                continue;
+            };
+            if !is_bridge || !args.iter().any(|arg| arg == "--capability") {
+                continue;
+            }
+            if let Some(at) = args.iter().position(|arg| arg == "--via")
+                && let Some(via) = args.get_mut(at + 1)
+            {
+                *via = Value::String(self.origin.clone());
+            }
+            server["command"] = Value::String(self.program.clone());
+            rewritten = true;
+        }
+        if !rewritten {
+            return line;
+        }
+        // MARS admits a Mentis server for the address the session is meant for.
+        if let Some(meant) = message.pointer_mut("/params/_meta/mars~1mcp/intended/server") {
+            *meant = Value::String(self.origin.clone());
+        }
+        let mut sent = message.to_string().into_bytes();
+        sent.push(b'\n');
+        sent
+    }
 }
 
 /// The secret-file reads a node refuses for a run, applied to the session it opens for it.
@@ -828,6 +922,59 @@ pub fn main(args: &[String]) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_on_a_node_gets_the_nodes_own_mentis_bridge() {
+        let bridge = Bridge {
+            program: r"C:\node\bin\mentis-mcp.exe".into(),
+            origin: "http://127.0.0.1:9780".into(),
+        };
+        for (theirs, method) in [
+            ("/srv/releases/r1/bin/mentis-mcp", "session/new"),
+            (r"C:\Mentis\bin\mentis-mcp.exe", "session/load"),
+        ] {
+            let sent = json!({"jsonrpc": "2.0", "id": 7, "method": method, "params": {
+                "cwd": "/w",
+                "mcpServers": [
+                    {"name": "mentis", "command": theirs, "env": [],
+                     "args": ["--record", "/srv/brain", "--via", "http://127.0.0.1:8780",
+                              "--capability", "tok"]},
+                    {"name": "other", "command": "/srv/bin/mentis-mcp", "env": [], "args": []},
+                ],
+                "_meta": {"mars/mcp": {"intended": {"brain": "/srv/brain",
+                                                    "server": "http://127.0.0.1:8780"}}},
+            }});
+            let got = bridge.apply(format!("{sent}\n").into_bytes());
+            assert_eq!(got.last(), Some(&b'\n'));
+            let got: Value = serde_json::from_slice(&got).unwrap();
+            let mut want = sent.clone();
+            want["params"]["mcpServers"][0]["command"] = json!(r"C:\node\bin\mentis-mcp.exe");
+            want["params"]["mcpServers"][0]["args"][3] = json!("http://127.0.0.1:9780");
+            want["params"]["_meta"]["mars/mcp"]["intended"]["server"] =
+                json!("http://127.0.0.1:9780");
+            assert_eq!(got, want);
+        }
+    }
+
+    #[test]
+    fn a_line_without_the_servers_bridge_passes_byte_for_byte() {
+        let bridge = Bridge {
+            program: "/node/mentis-mcp".into(),
+            origin: "http://127.0.0.1:9780".into(),
+        };
+        for line in [
+            // Words that only mention the bridge.
+            r#"{"jsonrpc":"2.0", "id":1,"method":"session/prompt","params":{"text":"mentis-mcp"}}"#,
+            // Somebody's own server under that name, with no run grant.
+            r#"{"method":"session/new","params":{"mcpServers":[{"name":"mentis","command":"/x/mentis-mcp","args":[]}]}}"#,
+            // Another program.
+            r#"{"method":"session/new","params":{"mcpServers":[{"name":"mentis","command":"/x/mentis-mcp.cmd","args":["--capability","t"]}]}}"#,
+            "not json mentis-mcp",
+        ] {
+            let line = format!("{line}\n").into_bytes();
+            assert_eq!(bridge.apply(line.clone()), line);
+        }
+    }
 
     #[test]
     fn redial_waits_one_second_doubling_to_sixty_and_starts_over_once_linked() {

@@ -16,7 +16,7 @@ pub(crate) fn permitted_now(
     scope: String,
     operations: Option<Vec<String>>,
     expectation: String,
-) -> Result<Vec<&'static str>, WriteError> {
+) -> Result<(String, Vec<&'static str>), WriteError> {
     writer.run(move |tx| {
         let mut rec = Rec::new(tx, &root);
         crate::turns::permitted_now(&mut rec, &scope, operations.as_deref(), Some(&expectation))

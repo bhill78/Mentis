@@ -799,6 +799,7 @@ impl Unfinished {
 }
 
 impl ReadOp for ConversationWindow {
+    const READS_ERASED: bool = true;
     type Args = ConversationWindowArgs;
     type Row = Prepared<Unfinished>;
     const NAME: &'static str = "conversation-window";
