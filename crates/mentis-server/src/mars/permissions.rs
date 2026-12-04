@@ -2881,6 +2881,15 @@ fn classify_args(
     let Some(mut category) = category else {
         return unknown_command(command.into(), cwd, shell);
     };
+    // AN INSTALLED PACKAGE'S TOOL (`python -m wheel unpack -d ../y`) is read as nothing here: only
+    // the workspace's own module is run (rev2 K3)
+    if category == "run" && matches!(program.as_str(), "python" | "python3" | "py") {
+        if let PythonRun::Module(module, _) = python_invocation(&args) {
+            if !python_workspace_module(&module, &args, cwd.as_deref()) {
+                return unknown_command(command.into(), cwd, shell);
+            }
+        }
+    }
     if !program_reading_is_safe(&program, &args) {
         return unknown_command(command.into(), cwd, shell);
     }
@@ -3355,27 +3364,11 @@ fn command_category<'a>(
         });
     }
     if matches!(program, "node" | "deno" | "bun") {
-        if lower
+        let words = args
             .iter()
-            .any(|arg| matches!(arg.as_str(), "-e" | "-p" | "--eval" | "--print"))
-            || node_names_a_place(program, &lower)
-        {
-            return Some("other");
-        }
-        if lower.iter().any(|arg| arg == "--test") {
-            return Some("test");
-        }
-        if lower
-            .first()
-            .is_some_and(|arg| matches!(arg.as_str(), "--version" | "-v"))
-        {
-            return Some("read");
-        }
-        return Some(if lower.iter().any(|arg| !arg.starts_with('-')) {
-            "run"
-        } else {
-            "other"
-        });
+            .map(|arg| arg.trim_matches(['\'', '"']))
+            .collect::<Vec<_>>();
+        return Some(js_runtime_reading(program, &words));
     }
     if matches!(program, "npm" | "pnpm" | "yarn" | "npx") {
         if program == "npx" {
@@ -3564,6 +3557,15 @@ fn steering_assignment(word: &str) -> bool {
         "LESSCLOSE",
         "PYTHONSTARTUP",
         "PYTHONPYCACHEPREFIX",
+        // profiler maps, coverage and compile caches written where the setting says (rev2 K4)
+        "PYTHONPERFSUPPORT",
+        "PYTHON_PERF_JIT_SUPPORT",
+        "NODE_V8_COVERAGE",
+        "NODE_COMPILE_CACHE",
+        "NODE_REPL_HISTORY",
+        "DENO_INSTALL_ROOT",
+        "BUN_INSTALL",
+        "PYTHONUSERBASE",
         "PERL5OPT",
         "PERL5LIB",
         "RUBYOPT",
@@ -3843,42 +3845,332 @@ fn git_only_lists(sub: &str, rest: &[String]) -> bool {
     operands == 0 || implied
 }
 
-/// Whether a node/deno/bun command line (lower case) has an option that may name A PLACE IT
-/// WRITES (`--redirect-warnings=../y`, `--cpu-prof-dir`, `--diagnostic-dir`,
-/// `--test-reporter-destination`, `bun build --outdir`, `deno compile -o`), by the words such names
-/// are made of: node's own options (before its script), every option of deno's and bun's
-/// subcommands -- rev2 H3's class (Python's `_node_names_a_place`).
-fn node_names_a_place(program: &str, args: &[String]) -> bool {
-    const WORDS: &[&str] = &[
-        "dir",
-        "file",
-        "destination",
-        "prefix",
-        "pattern",
-        "blob",
-        "redirect",
-        "out",
-        "name",
-        "config",
-        "root",
-        "path",
-    ];
-    for arg in args {
-        if program == "node" && !arg.starts_with('-') {
+/// A JAVASCRIPT RUNTIME'S COMMAND LINE IS READ FROM A CLOSED LIST (rev2 K1/K2; Python's
+/// `_js_runtime`): only the forms positively known run a workspace script or its tests; every
+/// other option, subcommand or script ASKS -- an option not known may take a value (`node -r
+/// ./m.js --cpu-prof-dir=../y`) or name a place written (`--heap-prof-dir`, `--perf-basic-prof`'s
+/// map), a subcommand may change operands or the runtime itself (`deno fmt ../x.ts`, `bun
+/// create`, `deno upgrade`, `bun x`). Each option is spelt exactly; one taking a value takes the
+/// next word unless written `--name=value`.
+const NODE_FLAGS: &[&str] = &[
+    "--no-warnings",
+    "--trace-warnings",
+    "--trace-deprecation",
+    "--trace-uncaught",
+    "--trace-exit",
+    "--throw-deprecation",
+    "--no-deprecation",
+    "--pending-deprecation",
+    "--enable-source-maps",
+    "--preserve-symlinks",
+    "--preserve-symlinks-main",
+    "--experimental-strip-types",
+    "--experimental-transform-types",
+    "--no-experimental-strip-types",
+    "--experimental-vm-modules",
+    "--experimental-require-module",
+    "--experimental-detect-module",
+    "--no-experimental-detect-module",
+    "--expose-gc",
+    "--frozen-intrinsics",
+    "--no-addons",
+    "--disallow-code-generation-from-strings",
+    "--zero-fill-buffers",
+    "--watch",
+    "--watch-preserve-output",
+    "--test",
+    "--test-only",
+];
+const NODE_VALUED: &[&str] = &[
+    "-r",
+    "--require",
+    "--import",
+    "--loader",
+    "--experimental-loader",
+    "-C",
+    "--conditions",
+    "--title",
+    "--input-type",
+    "--disable-warning",
+    "--stack-size",
+    "--max-old-space-size",
+    "--max-semi-space-size",
+    "--unhandled-rejections",
+    "--watch-path",
+    "--test-name-pattern",
+    "--test-skip-pattern",
+    "--test-reporter",
+    "--test-concurrency",
+    "--test-timeout",
+];
+/// deno's options for `run`, a script and `test`; `--allow-*`/`--deny-*`/`--unstable-*` take
+/// their value only as `=value`.
+const DENO_FLAGS: &[&str] = &[
+    "-A",
+    "-R",
+    "-W",
+    "-N",
+    "-E",
+    "-S",
+    "-q",
+    "--quiet",
+    "--no-check",
+    "--check",
+    "--unstable",
+    "--no-prompt",
+    "--no-remote",
+    "--no-npm",
+    "--cached-only",
+    "--no-lock",
+    "--no-config",
+    "--watch",
+    "--no-clear-screen",
+];
+const DENO_PREFIXES: &[&str] = &["--allow-", "--deny-", "--unstable-"];
+const DENO_TEST_FLAGS: &[&str] = &["--fail-fast", "--parallel", "--doc"];
+const DENO_TEST_VALUED: &[&str] = &["--filter"];
+/// bun's options for `run` and a script, and for `test`.
+const BUN_FLAGS: &[&str] = &[
+    "--bun",
+    "--silent",
+    "--smol",
+    "--watch",
+    "--hot",
+    "--no-install",
+    "--if-present",
+];
+const BUN_VALUED: &[&str] = &["-r", "--preload"];
+const BUN_TEST_FLAGS: &[&str] = &["--bail", "--only", "--todo", "--watch"];
+const BUN_TEST_VALUED: &[&str] = &["--timeout", "-t", "--test-name-pattern", "--rerun-each"];
+/// bun's package-manager subcommands: `install`, as npm's are.
+const BUN_INSTALL: &[&str] = &[
+    "install", "i", "add", "a", "remove", "rm", "update", "link", "unlink",
+];
+/// A script file a runtime runs by its name alone (`bun x.ts`, `deno x.ts`).
+const JS_SCRIPT_EXTS: &[&str] = &[".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"];
+
+/// Known options read from `args[at]` on (Python's `_js_options`): `Ok(index of the first
+/// operand)` or `Err(())` for an option not known. `--` and `-` are operands. With `whole`, every
+/// word is read (a test runner's options may follow its operands).
+fn js_options(
+    args: &[&str],
+    mut at: usize,
+    flags: &[&[&str]],
+    valued: &[&str],
+    prefixes: &[&str],
+    whole: bool,
+) -> Result<usize, ()> {
+    while at < args.len() {
+        let arg = args[at];
+        if arg == "--" {
+            return Ok(if whole { args.len() } else { at });
+        }
+        if arg == "-" || !arg.starts_with('-') {
+            if !whole {
+                return Ok(at);
+            }
+            at += 1;
+            continue;
+        }
+        let (name, value) = match arg.split_once('=') {
+            Some((name, _)) => (name, true),
+            None => (arg, false),
+        };
+        if valued.contains(&name) {
+            if !value {
+                at += 1; // its value is the next word
+            }
+        } else if !(flags.iter().any(|list| list.contains(&arg))
+            || prefixes.iter().any(|prefix| name.starts_with(prefix)))
+        {
+            return Err(());
+        }
+        at += 1;
+    }
+    Ok(at)
+}
+
+/// A script named by a local path, not a URL or a package specifier (`npm:x`, `jsr:x`,
+/// `https://...`, `data:`): only a Windows drive may hold a colon.
+fn js_local_script(word: &str) -> bool {
+    let bytes = word.as_bytes();
+    !word.contains(':')
+        || bytes.len() > 2
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'\\' | b'/')
+            && !word[2..].contains(':')
+}
+
+fn js_script_name(word: &str) -> bool {
+    let lower = word.to_ascii_lowercase();
+    JS_SCRIPT_EXTS.iter().any(|ext| lower.ends_with(ext))
+}
+
+/// What a node/deno/bun command line does (Python's `_js_runtime`): `run` for a local script,
+/// `test`, `read` for the version, `install` for bun's package manager, `build`/`test` for `bun
+/// run <package script>` (as `npm run`), or `other`.
+fn js_runtime_reading(program: &str, args: &[&str]) -> &'static str {
+    if args
+        .first()
+        .is_some_and(|arg| matches!(*arg, "--version" | "-v"))
+    {
+        return "read";
+    }
+    if args
+        .iter()
+        .any(|arg| matches!(*arg, "-e" | "-p" | "--eval" | "--print"))
+    {
+        return "other";
+    }
+    let local = |script: &str| {
+        if js_local_script(script) {
+            "run"
+        } else {
+            "other"
+        }
+    };
+    if program == "node" {
+        if args.contains(&"--test") {
+            return match js_options(args, 0, &[NODE_FLAGS], NODE_VALUED, &[], true) {
+                Ok(_) => "test",
+                Err(()) => "other",
+            };
+        }
+        let Ok(mut at) = js_options(args, 0, &[NODE_FLAGS], NODE_VALUED, &[], false) else {
+            return "other";
+        };
+        if args.get(at) == Some(&"--") {
+            at += 1;
+        }
+        return match args.get(at) {
+            None | Some(&"-") | Some(&"inspect") | Some(&"debug") => "other",
+            Some(script) => local(script),
+        };
+    }
+    let deno = program == "deno";
+    let (flags, valued, prefixes): (&[&str], &[&str], &[&str]) = if deno {
+        (DENO_FLAGS, &[], DENO_PREFIXES)
+    } else {
+        (BUN_FLAGS, BUN_VALUED, &[])
+    };
+    let Ok(at) = js_options(args, 0, &[flags], valued, prefixes, false) else {
+        return "other";
+    };
+    let Some(word) = args
+        .get(at)
+        .copied()
+        .filter(|word| !matches!(*word, "-" | "--"))
+    else {
+        return "other";
+    };
+    if word == "test" {
+        let (test_flags, test_valued, test_prefixes): (&[&str], &[&str], &[&str]) = if deno {
+            (DENO_TEST_FLAGS, DENO_TEST_VALUED, DENO_PREFIXES)
+        } else {
+            (BUN_TEST_FLAGS, BUN_TEST_VALUED, &[])
+        };
+        let lists: &[&[&str]] = if deno {
+            &[DENO_FLAGS, test_flags]
+        } else {
+            &[test_flags]
+        };
+        return match js_options(args, at + 1, lists, test_valued, test_prefixes, true) {
+            Ok(_) => "test",
+            Err(()) => "other",
+        };
+    }
+    if !deno && BUN_INSTALL.contains(&word) {
+        return "install";
+    }
+    if word == "run" {
+        let Ok(mut at) = js_options(args, at + 1, &[flags], valued, prefixes, false) else {
+            return "other";
+        };
+        if args.get(at) == Some(&"--") {
+            at += 1;
+        }
+        let Some(script) = args.get(at).copied().filter(|script| *script != "-") else {
+            return "other";
+        };
+        if !deno && !js_script_name(script) && !script.contains(['/', '\\']) {
+            // a package.json script or a package's program, as `npm run` reads it
+            return if script.starts_with("build") {
+                "build"
+            } else {
+                "test"
+            };
+        }
+        return local(script);
+    }
+    if js_script_name(word) && js_local_script(word) {
+        return "run";
+    }
+    "other"
+}
+
+/// Whether `python -m <module>` runs THE WORKSPACE'S OWN MODULE (Python's
+/// `_python_workspace_module`, rev2 K3): the directory it runs in is first on the module path
+/// (not with `-I`/`-P`, which leave it off), and holds `<top>.py` or the regular package
+/// `<top>/__init__.py`, spelt exactly (a namespace directory yields to an installed package of the
+/// same name). Anything else is an installed package's tool (`python -m wheel unpack -d ../y`).
+fn python_workspace_module(module: &str, args: &[&str], cwd: Option<&str>) -> bool {
+    let Some(cwd) = cwd else {
+        return false;
+    };
+    let mut at = 0;
+    'options: while at < args.len() {
+        let arg = args[at];
+        if matches!(arg, "-" | "--") || !arg.starts_with('-') {
             break;
         }
-        let name = arg
-            .strip_prefix("--")
-            .map(|long| long.split('=').next().unwrap_or_default())
-            .unwrap_or_default();
-        if WORDS.iter().any(|word| name.contains(word))
-            || arg == "-o"
-            || program != "node" && arg.starts_with("-o")
-        {
-            return true;
+        if arg.starts_with("--") {
+            if arg == "--check-hash-based-pycs" {
+                at += 1; // its value is the next word
+            }
+            at += 1;
+            continue;
         }
+        let cluster = &arg[1..];
+        for (index, flag) in cluster.char_indices() {
+            match flag {
+                'I' | 'P' => return false, // the directory is left off the module path
+                'W' | 'X' => {
+                    if cluster[index + 1..].is_empty() {
+                        at += 1; // its value is the next word
+                    }
+                    break;
+                }
+                'm' | 'c' => break 'options,
+                _ => {}
+            }
+        }
+        at += 1;
     }
-    false
+    let top = module.split('.').next().unwrap_or_default();
+    if top.is_empty() || top.starts_with('.') || top.contains(['/', '\\']) {
+        return false;
+    }
+    let names = |dir: &Path| -> Vec<String> {
+        std::fs::read_dir(dir)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let dir = Path::new(cwd);
+    let file = format!("{top}.py");
+    if names(dir).contains(&file) {
+        return dir.join(&file).is_file();
+    }
+    names(dir).iter().any(|name| name == top)
+        && names(&dir.join(top))
+            .iter()
+            .any(|name| name == "__init__.py")
+        && dir.join(top).join("__init__.py").is_file()
 }
 
 /// The values of `-X` that only change how the interpreter runs, not what it writes or where
