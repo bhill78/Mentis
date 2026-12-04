@@ -31,7 +31,8 @@ use serde::{Deserialize, Serialize};
 
 /// As the bench's own limit: a large Brain's start is slow.
 const PYTHON_LIMIT: Duration = Duration::from_secs(240);
-const FRONT_LIMIT: Duration = Duration::from_secs(30);
+// A healthy large Brain can answer 503 while its bounded current-work warm-up is starting.
+const FRONT_LIMIT: Duration = Duration::from_secs(120);
 const WAIT_STEP: Duration = Duration::from_millis(100);
 const ASK_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long `stop` waits past the front's own limit, for it to exit having drained.
@@ -2463,5 +2464,11 @@ mod tests {
         assert_eq!(answers_at("::1", 8871), "http://[::1]:8871");
         assert_eq!(reachable_host("0.0.0.0"), "127.0.0.1");
         assert_eq!(reachable_host("10.0.0.5"), "10.0.0.5");
+    }
+
+    #[test]
+    fn front_start_allows_the_measured_cold_work_warmup_but_stays_bounded() {
+        assert!(FRONT_LIMIT >= Duration::from_secs(60));
+        assert!(FRONT_LIMIT < PYTHON_LIMIT);
     }
 }
