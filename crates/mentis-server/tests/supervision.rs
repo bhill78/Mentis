@@ -435,7 +435,7 @@ fn a_relaunched_run_is_told_its_earlier_run_was_interrupted() {
     assert!(restarted.notice.contains("before you repeat any step"), "{}", restarted.notice);
     assert_eq!(restarted.because, because);
     let prompt = mentis_server::mars::prompt::compose(&authored).unwrap();
-    let text = format!("{prompt:?}");
+    let text = prompt.full;
     assert!(text.contains("continued by Mentis's liveness pass"), "{text}");
     // A run of it starts: the relaunch has been told, and is not told again.
     append(&writer, &fresh("opr"), now + 1.0, "execution-started", &fresh("exe"), &request,
