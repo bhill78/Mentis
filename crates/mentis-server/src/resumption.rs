@@ -390,9 +390,18 @@ pub(crate) fn is_waiting(rec: &mut Rec<'_, '_>, id: &str) -> R<bool> {
     Ok(!Reading::new(rec).waiting(id)?.outstanding.is_empty())
 }
 
-/// What one request still waits on that it declared (`waiting_on`'s `outstanding`), in order.
+/// What one request still waits on that it declared (`waiting_on`'s `outstanding`), in order,
+/// less awaited work the owner stopped ([`Reading::stopped_awaited`]): native readers only (hold,
+/// restart, standing, contracts, the liveness pass); Python's `waiting_on` is [`is_waiting`]'s.
 pub(crate) fn outstanding(rec: &mut Rec<'_, '_>, id: &str) -> R<Vec<String>> {
-    Ok(Reading::new(rec).waiting(id)?.outstanding)
+    let mut r = Reading::new(rec);
+    let waiting = r.waiting(id)?;
+    let stopped = r.stopped_awaited(&waiting)?;
+    Ok(waiting
+        .outstanding
+        .into_iter()
+        .filter(|x| !stopped.iter().any(|(s, _)| s == x))
+        .collect())
 }
 
 /// The work that declared it waits on `id` (`work-awaited` naming it), by the reference index.
@@ -1033,6 +1042,23 @@ impl<'r, 't, 's> Reading<'r, 't, 's> {
             return Ok(!self.child(awaited)?.moving());
         }
         Ok(self.stopped(awaited)?.0)
+    }
+
+    /// AWAITED WORK THE OWNER STOPPED, with when (native only): parked, with no run of it going,
+    /// and not otherwise ended. Nothing under it starts again, so it holds nobody that waited on
+    /// it. An open question of the stopped work keeps it from reading as ended in `awaited` (as
+    /// Python reads it), which is why this is its own reading. A run of it still going ends on
+    /// its own (its stop was asked), and that end resumes the waiter.
+    fn stopped_awaited(&mut self, waiting: &Waiting) -> R<Vec<(String, f64)>> {
+        let mut out = Vec::new();
+        for w in waiting.awaited.iter().filter(|w| !w.ended) {
+            if let Some(park) = crate::session_work::parked_over(self.rec, &w.expectation)?
+                && self.state(&w.expectation)?.live.is_empty()
+            {
+                out.push((w.expectation.clone(), park.at));
+            }
+        }
+        Ok(out)
     }
 
     /// `awaited_state(awaited)`.
@@ -2035,10 +2061,14 @@ pub(crate) fn claim(
         .filter(|d| !d.answered)
         .map(|d| d.expectation.as_str())
         .collect();
+    // Awaited work the owner stopped is over for whoever waited on it, and its stop is the change
+    // the waiter is told of (`after_change(OwnerStopped)`).
+    let stopped_awaited = r.stopped_awaited(&waiting)?;
     let holding: Vec<String> = waiting
         .outstanding
         .iter()
         .filter(|x| !asked.contains(x.as_str()))
+        .filter(|x| !stopped_awaited.iter().any(|(s, _)| s == *x))
         .cloned()
         .collect();
     // A continuation is this work running.
@@ -2166,6 +2196,7 @@ pub(crate) fn claim(
         .any(|(form, closed, at)| *closed && !kids_given.contains(form) && after(*at));
     if !(waiting.required.iter().any(|c| after(c.ended_at))
         || waiting.awaited.iter().any(|w| after(w.ended_at))
+        || stopped_awaited.iter().any(|(_, at)| after(Some(*at)))
         || fresh_input
         || closed_form
         || kids_closed
@@ -2194,6 +2225,10 @@ pub(crate) fn claim(
     } else if !holding.is_empty() {
         "work delegated to be acted on alone returned, and other work it waits on is still \
          outstanding"
+            .to_owned()
+    } else if asked.is_empty() && !stopped_awaited.is_empty() {
+        "the owner stopped work this work waited on; nothing else it declared it was waiting on \
+         is outstanding"
             .to_owned()
     } else if asked.is_empty() {
         "nothing this work declared it was waiting on is outstanding".to_owned()

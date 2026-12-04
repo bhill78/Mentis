@@ -65,6 +65,9 @@ pub struct OwnerStopped {
     pub request: String,
     pub parked: String,
     pub requests_held: usize,
+    /// Every request the stop holds (the stopped request and all work under it): each is a
+    /// dependency that changed, so what awaited any of them is asked whether it resumes.
+    pub held: Vec<String>,
     pub runs: Vec<StoppedRun>,
     /// Secondary `execution-stop-asked` evidence failed; the park and cancellation still happened.
     pub evidence_error: Option<String>,
@@ -122,6 +125,7 @@ impl NativeOwnerStop {
                 request: self.request,
                 parked,
                 requests_held: committed.requests.len(),
+                held: committed.requests.clone(),
                 runs: stopped_runs_many(&prepared, &[]),
                 evidence_error: Some(
                     "the owner stop id factory returned an empty stop-evidence id".into(),
@@ -164,6 +168,7 @@ impl NativeOwnerStop {
             request: self.request,
             parked,
             requests_held: committed.requests.len(),
+            held: committed.requests.clone(),
             runs: stopped_runs_many(&prepared, &recorded),
             evidence_error,
         })

@@ -100,8 +100,8 @@ Agent op `coordinate_work(action, expectation?, on?, context?, because, deadline
 pause_s?)`; the owner's `POST /api/work/<request>/coordinate` takes the same body. Code:
 `crates/mentis-server/src/dependency.rs`; Python refuses the op (answered natively).
 
-- `affected`: what depends on a request -- work that declared it waits on it, work raised under
-  it -- each with its state (`met`, `live`, `suspended`, `owner-stopped`, `withdrawn`, `open`).
+- `affected`: what depends on a request (named in `expectation` or `on`, once; default the one
+  the run carries) -- work that declared it waits on it, work raised under it -- each with its state (`met`, `live`, `suspended`, `owner-stopped`, `withdrawn`, `open`).
 - `hold`: the request waits on `on` (a `work-awaited` act, as `await_work` writes); its live runs
   are asked to stop (`execution-stop-asked` by the holder; the door cancels them once durable).
   `context: valid` resumes its session when released; `invalidated` releases it into a fresh

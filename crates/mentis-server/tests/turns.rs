@@ -5529,6 +5529,14 @@ fn coordinate_work_holds_restarts_and_routes_only_as_the_record_allows() {
     let got = ask(&builder, "coordinate_work", json!({"action": "affected", "expectation": dep, "op_key": "a2"}));
     let awaiting = got["body"]["awaiting"].as_array().unwrap();
     assert!(awaiting.iter().any(|a| a["expectation"] == json!(work)), "{got}");
+    // "affected on X" reads X, named in `on` as in `expectation` (e2e S4 on TEST: it read the
+    // carried request instead); naming two different requests is refused.
+    let got = ask(&builder, "coordinate_work", json!({"action": "affected", "on": dep, "op_key": "a3"}));
+    assert_eq!(got["body"]["expectation"]["expectation"], json!(dep), "{got}");
+    assert!(got["body"]["awaiting"].as_array().unwrap().iter().any(|a| a["expectation"] == json!(work)), "{got}");
+    let got = ask(&builder, "coordinate_work", json!({"action": "affected", "on": dep, "expectation": other, "op_key": "a4"}));
+    assert_eq!(boundary(&got).as_deref(), Some("arguments"), "{got}");
+    assert!(got["body"].to_string().contains("affected reads one request"), "{got}");
     // It still waits, so it is not restarted now: it is released when the dependency changes.
     let got = ask(&builder, "coordinate_work", json!({"action": "restart", "on": dep, "because": "b", "op_key": "r1"}));
     assert_eq!(boundary(&got).as_deref(), Some("state"), "{got}");
