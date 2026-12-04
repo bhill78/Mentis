@@ -135,6 +135,8 @@ pub const STATEMENTS: [&str; 10] = [
 #[derive(Clone, Debug)]
 pub struct Spec {
     participant: String,
+    /// The words this addressee is asked, when they differ from the post's shared text.
+    work: Option<String>,
     runtime: Option<String>,
     /// The execution node the author named: that node or a refusal, never another.
     node: Option<String>,
@@ -247,7 +249,10 @@ pub struct Posted {
 pub enum Decision {
     Posted(Box<Posted>),
     /// Python's refusal, status and body; nothing written.
-    Refused { status: u16, body: Py },
+    Refused {
+        status: u16,
+        body: Py,
+    },
     /// A declared default runtime must be judged: nothing written; run again with the offers.
     NeedsOffers,
     /// Not a case this owns: nothing written.
@@ -300,8 +305,9 @@ fn optional_bool(object: &Map<String, Json>, key: &str) -> Result<bool, ()> {
 }
 
 fn spec(value: &Json) -> Option<Spec> {
-    const ALLOWED: [&str; 29] = [
+    const ALLOWED: [&str; 30] = [
         "participant",
+        "work",
         "node",
         "runtime",
         "model",
@@ -351,6 +357,7 @@ fn spec(value: &Json) -> Option<Spec> {
     };
     Some(Spec {
         participant: non_empty(object, "participant").ok()??,
+        work: optional_text(object, "work").ok()?,
         runtime: non_empty(object, "runtime").ok()?,
         node: non_empty(object, "node").ok()?,
         model: non_empty(object, "model").ok()?,
@@ -411,9 +418,7 @@ pub(crate) fn follow_up_value(raw: &Py) -> Result<Py, &'static str> {
     match raw {
         Py::Str(word) if word == "ask" || word == "unrestricted" => Ok(raw.clone()),
         Py::Dict(_) => match raw.get("depth") {
-            Some(Py::Int(depth))
-                if !depth.starts_with('-') && depth.chars().any(|c| c != '0') =>
-            {
+            Some(Py::Int(depth)) if !depth.starts_with('-') && depth.chars().any(|c| c != '0') => {
                 Ok(dict([("depth", Py::Int(depth.clone()))]))
             }
             _ => Err(FOLLOW_UP_WORDS),
@@ -451,7 +456,9 @@ fn staged_part(object: &Map<String, Json>) -> Option<Py> {
     for name in ["type", "ref", "media_type", "alt", "text"] {
         match object.get(name) {
             None => {}
-            Some(value @ (Json::Null | Json::String(_))) => fields.push((name.to_owned(), json_py(value)?)),
+            Some(value @ (Json::Null | Json::String(_))) => {
+                fields.push((name.to_owned(), json_py(value)?))
+            }
             Some(_) => return None,
         }
     }
@@ -481,13 +488,15 @@ fn part(value: &Json) -> Option<Py> {
             .then(|| dict([("type", Py::str("text")), ("text", Py::str(text))]));
     }
     let reference = object.get("ref")?.as_str()?;
-    (REFERENCES.contains(&kind) && object.len() == 3 && !reference.starts_with("staged:")).then(|| {
-        dict([
-            ("type", Py::str(kind)),
-            ("ref", Py::str(reference)),
-            ("text", Py::str(text)),
-        ])
-    })
+    (REFERENCES.contains(&kind) && object.len() == 3 && !reference.starts_with("staged:")).then(
+        || {
+            dict([
+                ("type", Py::str(kind)),
+                ("ref", Py::str(reference)),
+                ("text", Py::str(text)),
+            ])
+        },
+    )
 }
 
 /// The body of a post, when it is the shape this module owns.
@@ -541,9 +550,11 @@ fn asked_shape(body: &Json, wordless: bool) -> Option<Asked> {
     // Work with no words is refused at admission; Python's words for it are its own.
     if !wordless
         && action != RECORD_ONLY
-        && parts
-            .iter()
-            .all(|part| part.get("text").and_then(Py::as_str).is_none_or(|t| t.trim().is_empty()))
+        && parts.iter().all(|part| {
+            part.get("text")
+                .and_then(Py::as_str)
+                .is_none_or(|t| t.trim().is_empty())
+        })
     {
         return None;
     }
@@ -650,10 +661,23 @@ pub(crate) fn asked_with_dispatch_work(body: &Json) -> Option<Asked> {
     let object = body.as_object()?;
     let mut keyed = Map::new();
     keyed.insert("route".into(), Json::String("turn".into()));
-    keyed.insert("conversation".into(), Json::String(asked.conversation.clone()));
+    keyed.insert(
+        "conversation".into(),
+        Json::String(asked.conversation.clone()),
+    );
     for key in [
-        "parts", "text", "replies_to", "addressed_to", "action", "dispatch", "chose",
-        "topics", "because", "requires", "ask_mentis", "governed",
+        "parts",
+        "text",
+        "replies_to",
+        "addressed_to",
+        "action",
+        "dispatch",
+        "chose",
+        "topics",
+        "because",
+        "requires",
+        "ask_mentis",
+        "governed",
     ] {
         keyed.insert(key.into(), object.get(key).cloned().unwrap_or(Json::Null));
     }
@@ -673,8 +697,7 @@ pub(crate) fn asked_managed(body: &Json) -> Option<Asked> {
     if let Some(Json::Array(parts)) = accepted_object.get_mut("parts") {
         for part in parts {
             let part = part.as_object_mut()?;
-            if part.get("type").and_then(Json::as_str) == Some("turn")
-                && !part.contains_key("text")
+            if part.get("type").and_then(Json::as_str) == Some("turn") && !part.contains_key("text")
             {
                 part.insert("text".into(), Json::String(String::new()));
             }
@@ -716,7 +739,9 @@ fn found(rec: &mut Rec<'_, '_>, sql: &'static str, params: &[Param<'_>]) -> R<bo
 }
 
 fn stands(rec: &mut Rec<'_, '_>, id: &str) -> R<bool> {
-    Ok(standings(rec, &[id.to_owned()])?.get(id).is_some_and(|s| s.0))
+    Ok(standings(rec, &[id.to_owned()])?
+        .get(id)
+        .is_some_and(|s| s.0))
 }
 
 /// Whether a Magnet claims this Conversation, so a request in it is a managed one.
@@ -725,10 +750,7 @@ pub(crate) fn claimed_by_a_magnet(rec: &mut Rec<'_, '_>, conversation: &str) -> 
 }
 
 /// The Magnet whose durable claim makes this Conversation managed.
-pub(crate) fn claimed_magnet(
-    rec: &mut Rec<'_, '_>,
-    conversation: &str,
-) -> R<Option<String>> {
+pub(crate) fn claimed_magnet(rec: &mut Rec<'_, '_>, conversation: &str) -> R<Option<String>> {
     magnet_of(rec, conversation)
 }
 
@@ -740,18 +762,16 @@ pub(crate) fn claimed_magnet(
 /// already asked (`chose`, which `posting.chosen` then checks). (The intent keys `gate` reads and
 /// `magnet_context` are not in a body this module owns.)
 fn managed_door_refusal(rec: &mut Rec<'_, '_>, asked: &Asked) -> R<Option<Decision>> {
-    let door = || {
-        Decision::Refused {
-            status: 422,
-            body: dict([
-                (
-                    "error",
-                    Py::str("send managed Magnet messages through /fluid/api/requests"),
-                ),
-                ("code", Py::str("managed-request-door")),
-                ("refused", Py::Bool(true)),
-            ]),
-        }
+    let door = || Decision::Refused {
+        status: 422,
+        body: dict([
+            (
+                "error",
+                Py::str("send managed Magnet messages through /fluid/api/requests"),
+            ),
+            ("code", Py::str("managed-request-door")),
+            ("refused", Py::Bool(true)),
+        ]),
     };
     let ignored = match &asked.action {
         Action::RecordOnly(ignored) => ignored,
@@ -793,15 +813,16 @@ fn magnet_of(rec: &mut Rec<'_, '_>, conversation: &str) -> R<Option<String>> {
     let mut magnets = BTreeSet::new();
     let mut odd = false;
     for sql in [CLAIMED, ROUTED] {
-        rec.tx.query(sql, &[Param::Text(conversation)], &mut |row| {
-            match text_col(row, 0)? {
-                Some(magnet) if !magnet.is_empty() => {
-                    magnets.insert(magnet);
+        rec.tx
+            .query(sql, &[Param::Text(conversation)], &mut |row| {
+                match text_col(row, 0)? {
+                    Some(magnet) if !magnet.is_empty() => {
+                        magnets.insert(magnet);
+                    }
+                    _ => odd = true,
                 }
-                _ => odd = true,
-            }
-            Ok(Flow::Continue)
-        })?;
+                Ok(Flow::Continue)
+            })?;
     }
     if odd || magnets.len() > 1 {
         return fwd("Magnet claims Python words");
@@ -895,7 +916,6 @@ fn addressed_persona(
     }
 }
 
-
 /// What `resolve_runtime` binds new work to.
 struct Binding {
     runtime: Option<String>,
@@ -908,30 +928,27 @@ struct Binding {
 // -- what a declared default is judged by ----------------------------------------------------------
 
 /// The delivery the newest live placement of `entry` at any of `at` declares.
-fn delivery_at(
-    rec: &mut Rec<'_, '_>,
-    entry: &str,
-    at: &[String],
-) -> R<(bool, Option<String>)> {
+fn delivery_at(rec: &mut Rec<'_, '_>, entry: &str, at: &[String]) -> R<(bool, Option<String>)> {
     let mut rows = Vec::new();
     let mut odd = false;
-    rec.tx.query(PLACEMENTS, &[Param::Text(entry)], &mut |row| {
-        let at = match row.value(3)? {
-            mentis_record::Value::Real(at) => at,
-            mentis_record::Value::Integer(at) => at as f64,
-            _ => 0.0,
-        };
-        match text_col(row, 2)?.and_then(|body| pyjson::loads(&body)) {
-            Some(body) => rows.push((
-                text_col(row, 0)?.unwrap_or_default(),
-                text_col(row, 1)?.unwrap_or_default(),
-                body,
-                at,
-            )),
-            None => odd = true,
-        }
-        Ok(Flow::Continue)
-    })?;
+    rec.tx
+        .query(PLACEMENTS, &[Param::Text(entry)], &mut |row| {
+            let at = match row.value(3)? {
+                mentis_record::Value::Real(at) => at,
+                mentis_record::Value::Integer(at) => at as f64,
+                _ => 0.0,
+            };
+            match text_col(row, 2)?.and_then(|body| pyjson::loads(&body)) {
+                Some(body) => rows.push((
+                    text_col(row, 0)?.unwrap_or_default(),
+                    text_col(row, 1)?.unwrap_or_default(),
+                    body,
+                    at,
+                )),
+                None => odd = true,
+            }
+            Ok(Flow::Continue)
+        })?;
     if odd {
         return fwd("a placement body this can't read");
     }
@@ -946,7 +963,11 @@ fn delivery_at(
         .max_by(|(i, left), (j, right)| left.3.total_cmp(&right.3).then(i.cmp(j)));
     let delivery = newest.and_then(|(_, row)| {
         row.2.get("delivery").map(|level| {
-            level.as_str().filter(|l| !l.is_empty()).unwrap_or("full").to_owned()
+            level
+                .as_str()
+                .filter(|l| !l.is_empty())
+                .unwrap_or("full")
+                .to_owned()
         })
     });
     Ok((placed, delivery))
@@ -960,9 +981,7 @@ pub(crate) fn fields_with_input(rec: &mut Rec<'_, '_>, kind: &str, input: &str) 
     Ok(match body.get("form") {
         Some(Py::Dict(fields)) => fields
             .iter()
-            .filter(|(_, declared)| {
-                declared.get("input").and_then(Py::as_str) == Some(input)
-            })
+            .filter(|(_, declared)| declared.get("input").and_then(Py::as_str) == Some(input))
             .map(|(name, _)| name.clone())
             .collect(),
         _ => Vec::new(),
@@ -1446,12 +1465,13 @@ fn planned(
         }
     }
     if let Some(auth_raw) = &spec.authority_sensitive
-        && !matches!(auth_raw, Py::Bool(_)) {
-            return refused(dict([(
-                "error",
-                Py::str("authority_sensitive is true or false"),
-            )]));
-        }
+        && !matches!(auth_raw, Py::Bool(_))
+    {
+        return refused(dict([(
+            "error",
+            Py::str("authority_sensitive is true or false"),
+        )]));
+    }
     if let Some(named) = &spec.governed
         && let Some(refusal) = governed_refusal(rec, named)?
     {
@@ -1530,10 +1550,15 @@ fn planned(
                     return refused(dict([
                         (
                             "error",
-                            Py::str("unrestricted host execution needs the owner's acknowledgement of the current notice (unrestricted-host/v1)"),
+                            Py::str(
+                                "unrestricted host execution needs the owner's acknowledgement of the current notice (unrestricted-host/v1)",
+                            ),
                         ),
                         ("kind", Py::str("ExecutionModeNotAcknowledged")),
-                        ("why", Py::str("execution_mode_ack must be 'unrestricted-host/v1'")),
+                        (
+                            "why",
+                            Py::str("execution_mode_ack must be 'unrestricted-host/v1'"),
+                        ),
                     ]));
                 }
             }
@@ -1551,10 +1576,9 @@ fn planned(
                 let Some(offers) = world.offers else {
                     return Ok(PlannedResult::NeedsOffers);
                 };
-                let backend = offers
-                    .iter()
-                    .flat_map(|offer| &offer.backends)
-                    .find(|b| b.get("id").and_then(serde_json::Value::as_str) == Some(named_rt.as_str()));
+                let backend = offers.iter().flat_map(|offer| &offer.backends).find(|b| {
+                    b.get("id").and_then(serde_json::Value::as_str) == Some(named_rt.as_str())
+                });
                 let contract = backend.and_then(|b| b.get("contract"));
                 let execution_modes = contract.and_then(|c| c.get("execution_modes"));
                 let fact = execution_modes
@@ -1607,9 +1631,7 @@ fn planned(
                 (
                     "ack",
                     if mode == "unrestricted-host" {
-                        spec.execution_mode_ack
-                            .as_ref()
-                            .map_or(Py::None, Py::clone)
+                        spec.execution_mode_ack.as_ref().map_or(Py::None, Py::clone)
                     } else {
                         Py::None
                     },
@@ -1863,7 +1885,12 @@ fn owe(
     }
     // What it corrects, linked when it is made (`dispatch.corrective_regards`): a revision names
     // what it revises, and a reply to a post of work in another Conversation regards that work.
-    let references: Vec<String> = asked.replies_to.iter().filter(|r| !r.is_empty()).cloned().collect();
+    let references: Vec<String> = asked
+        .replies_to
+        .iter()
+        .filter(|r| !r.is_empty())
+        .cloned()
+        .collect();
     let regarding = crate::work_routing::corrective_regards(
         rec,
         planned.requirements.as_ref(),
@@ -1915,6 +1942,7 @@ pub(crate) fn owe_addressed(
     };
     let spec = Spec {
         participant: participant.to_owned(),
+        work: None,
         runtime: None,
         node: None,
         model: None,
@@ -2003,11 +2031,7 @@ fn refusal(mut body: Py) -> Decision {
 }
 
 /// `post`'s checks of an `ask-mentis` submission, in its order.
-fn intake_plan(
-    rec: &mut Rec<'_, '_>,
-    asked: &Asked,
-    said: &Intake,
-) -> R<Result<IntakePlan, Py>> {
+fn intake_plan(rec: &mut Rec<'_, '_>, asked: &Asked, said: &Intake) -> R<Result<IntakePlan, Py>> {
     let worded = |words: &str| Ok(Err(dict([("error", Py::str(words))])));
     let permissions = match &said.permissions {
         None => Vec::new(),
@@ -2349,7 +2373,10 @@ fn ask_mentis(
     let operations: Vec<Py> = if declined {
         Vec::new()
     } else {
-        reply::AUTHORITY_SORTED.iter().map(|op| Py::str(*op)).collect()
+        reply::AUTHORITY_SORTED
+            .iter()
+            .map(|op| Py::str(*op))
+            .collect()
     };
     act(
         rec,
@@ -2401,11 +2428,7 @@ fn ask_mentis(
     })
 }
 
-pub(crate) fn decide(
-    rec: &mut Rec<'_, '_>,
-    asked: &Asked,
-    world: &mut World<'_>,
-) -> R<Decision> {
+pub(crate) fn decide(rec: &mut Rec<'_, '_>, asked: &Asked, world: &mut World<'_>) -> R<Decision> {
     decide_post(rec, asked, world, false)
 }
 
@@ -2574,8 +2597,7 @@ fn decide_post(
     // An object reference names one object in a post that stands, at a version where it is
     // (`objectref.refusal`), asked before anything is written.
     if asked.parts.iter().any(crate::objectref::is_object)
-        && let Some(body) =
-            crate::objectref::refusal(rec, &asked.parts, asked.exact.as_ref())?
+        && let Some(body) = crate::objectref::refusal(rec, &asked.parts, asked.exact.as_ref())?
     {
         return Ok(refusal(body));
     }
@@ -2663,7 +2685,16 @@ fn decide_post(
     for topic in &asked.topics {
         // `assign_topic` files once: a Topic named twice is one filing.
         if !filed.contains(&topic.as_str()) {
-            link(rec, world, &turn, topic, ABOUT_TOPIC, "about this topic", "human", None)?;
+            link(
+                rec,
+                world,
+                &turn,
+                topic,
+                ABOUT_TOPIC,
+                "about this topic",
+                "human",
+                None,
+            )?;
             filed.push(topic);
         }
     }
@@ -2733,14 +2764,16 @@ fn decide_post(
         // carried here, so a follow-up about it is handed over, not carried twice.
         let said = CallerSaid {
             because: Some("the author addressed this work to them here".into()),
-            work: Some(asked_words(
-                rec,
-                asked,
-                asked.text.as_deref(),
-                &expectation,
-                &turn,
-                planned.plan.continues.as_deref(),
-            )),
+            work: spec.work.clone().or_else(|| {
+                Some(asked_words(
+                    rec,
+                    asked,
+                    asked.text.as_deref(),
+                    &expectation,
+                    &turn,
+                    planned.plan.continues.as_deref(),
+                ))
+            }),
             question: None,
             deadline_s: spec.deadline_s.clone(),
         };
@@ -2754,10 +2787,7 @@ fn decide_post(
         ("number", Py::int(number)),
         ("action", Py::str(asked.action())),
         ("dispatched", Py::int(asked.specs.len())),
-        (
-            "expectations",
-            Py::List(owed.iter().map(Py::str).collect()),
-        ),
+        ("expectations", Py::List(owed.iter().map(Py::str).collect())),
     ]);
     if let Action::RecordOnly(ignored) = &asked.action {
         // Recording stops here, explicitly: a note is never an instruction.
@@ -2922,11 +2952,7 @@ pub fn answer(conversation: &str, posted: &Posted, cursor: Option<Py>) -> Py {
 
 /// One post, decided and written in one writer job. Anything but [`Decision::Posted`] leaves
 /// nothing written: the job rolls back, whatever it had appended.
-pub fn job(
-    tx: &mut Txn<'_>,
-    asked: &Asked,
-    world: &mut World<'_>,
-) -> Result<Decision, WriteError> {
+pub fn job(tx: &mut Txn<'_>, asked: &Asked, world: &mut World<'_>) -> Result<Decision, WriteError> {
     let mut rec = Rec::new(tx, world.root);
     match decide(&mut rec, asked, world) {
         Ok(decision) => Ok(decision),
@@ -2957,7 +2983,9 @@ pub fn run(
             posted @ Decision::Posted(_) => Ok(posted),
             // An error rolls the job back; what it decided is carried out beside it.
             other => {
-                *said.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(other);
+                *said
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(other);
                 Err(WriteError::Refused {
                     detail: "agent post: nothing to write".into(),
                 })
@@ -2995,10 +3023,27 @@ mod deadline_tests {
             parsed(serde_json::json!({"participant": "ent-a", "deadline_s": "soon"})),
             Some(Some(Py::str("soon")))
         );
-        assert_eq!(parsed(serde_json::json!({"participant": "ent-a"})), Some(None));
+        assert_eq!(
+            parsed(serde_json::json!({"participant": "ent-a"})),
+            Some(None)
+        );
         assert!(
             parsed(serde_json::json!({"participant": "ent-a", "deadline": 120})).is_none(),
             "a key Python's dispatch never reads is still not this module's case"
         );
+    }
+
+    #[test]
+    fn a_spec_carries_its_own_work_words() {
+        let parsed = |body: Json| spec(&body).map(|spec| spec.work);
+        assert_eq!(
+            parsed(serde_json::json!({"participant": "ent-a", "work": "the precise job"})),
+            Some(Some("the precise job".into()))
+        );
+        assert_eq!(
+            parsed(serde_json::json!({"participant": "ent-a"})),
+            Some(None)
+        );
+        assert!(parsed(serde_json::json!({"participant": "ent-a", "work": 3})).is_none());
     }
 }

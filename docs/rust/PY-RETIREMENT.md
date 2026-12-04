@@ -1,7 +1,8 @@
 # Python compatibility retirement (lane pyretire, 2026-12-04)
 
 Owner direction 2026-12-01 item 1 and 2026-12-04 07:05 item C. A **compatibility path** is retired once
-(a) no-Python acceptance holds at the head and (b) the TEST forward counter for that path is zero. A path whose
+(a) no-Python acceptance holds at the head, (b) the TEST forward counter for that path is zero, and (c) TEST has
+successfully exercised the corresponding native operation (or npaccept exercises it). A path whose
 counter is not zero, or cannot be measured, stays, with its evidence. **Obsolete** paths are removed only with a
 test showing nothing reaches them. **Optional capabilities** (`pdf-text`, `source-web-survey`, `source-web-check`
 and the rest of the capability host) stay in Python behind `MENTIS_CAPABILITY_HOST`; nothing here touches them.
@@ -102,7 +103,7 @@ Per route (`front/forwards.rs::retired_route_answered_here`, called from `front/
 | `working`, `activity` | `MENTIS_DISPATCH=rust` | `handlers/working.rs::unheld`: a drain Python's dispatcher reports is Python's to word |
 | `pulse`, `conversation-fields`, `latest`, `turns`, `thread-view`, `needs-you-items`, `fluid-conversations`, `changes`, `anchors`, `api-participants`, `brain-identity`, `ladder-adopted`, `ladder-items`, `fluid-participants`, `magnet-collection-new` | always | record-only reads: their handlers see no family, dispatcher or MARS (`handlers::Context`), so a case they leave is a request shape |
 
-No retired route goes through `conversations` (`POST /api/conversations[/<id>/topics]`), `entry_writes` (entry
+No round-1 retired route goes through `conversations` (`POST /api/conversations[/<id>/topics]`), `entry_writes` (entry
 governance writes) or `erasure` (Trash/permanent deletion), the families TEST's and DAY-TO-DAY's environments do not
 name. A route not in this list keeps Python by default, even if a table marks it `python_handler: false`. Under
 TEST's and DAY-TO-DAY's environment (`tools/env/environments.json`: dispatcher, write door, the 28 `CORE_WRITES`
@@ -123,28 +124,74 @@ Tests: `tests/agent_lane.rs::a_retired_route_whose_family_is_not_enabled_here_st
 `forwards::tests::a_retired_route_is_answered_here_only_where_its_family_and_dispatcher_are`,
 `door::every_family_tests::the_core_writes_name_every_family_the_agent_door_writes_and_one_less_does_not`.
 
+## Round 2: batch B native-exercise evidence (migration finish)
+
+**Source and span:** the same read-only `C:\Work\Mentis-env\test\run\front.log`, from TEST's first start of
+`20261204-f17124c-f746b468` at 12:04 through the file's end at **2026-12-04 13:50 EST**, including the later
+`20261204-551f5be-ca269560` starts. Counts are the sum of each process segment's maximum cumulative latency count.
+TEST serves the Python-attached `test/integration` line. This second table applies the owner's additional rule:
+zero forwards alone is insufficient; `native` must also be non-zero.
+
+| Route(s) | TEST native / forward | Decision |
+|---|---:|---|
+| `posts` | 27 / 0 | retire |
+| `fluid-conversation-open-compat` | 3 / 0 | retire, gated by write door + `conversation_writes` |
+| `artifact-stage-compat` | 7 / 0 | retire, gated by write door + `artifacts` |
+| `artifact-serve`, `execution` | 57 / 0; 27 / 0 | retire |
+| `magnet-collection`, `magnet-perspectives`, `magnet-perspective`, `magnet-perspective-history`, `magnet-perspective-intent` | 4/0; 8/0; 12/0; 8/0; 12/0 | retire; these Fluid-named reads are Quiet's native surface |
+| `references`, `api-conversations` | 9 / 0; 2 / 0 | retire |
+| `needs-you-brain`, `needs-you-about` | 93 / 0; 8 / 0 | retire |
+| `conversation-participants-compat` | 2 / 0 | retire, gated by write door + `participants` |
+| `fluid-runs`, `work`, `record-who` | 1 / 0; 40 / 0; 1 / 0 | retire |
+| `presentation`, `presentation-picture` | 30 / 0; 21 / 0 | retire; exact native presentation routes were exercised |
+| `magnet-perspective-write` | 12 / 0 | **stays**: zero alone does not erase its functional reuse/read-ahead compatibility case, proved by `magnet_perspective_front::forwarded_prepare_reaches_python_with_its_whole_body` |
+| `record-only-post-compat`, `conversation-open-compat` | 16 / 4; 0 / 15 | **stay**: non-zero forwards |
+| `server`, `source-list` | 0 / 33; 0 / 4 | **stay**: non-zero forwards and no native exercise |
+| `api`, `fluid-api`, `static` catch-alls | 11/0; 17/0; 496/0 | **stay**: genuine classic/API and page compatibility; these are catch-alls, not one demonstrated native operation |
+
+The native-grant bridge also **stays**: its new direct telemetry recorded
+`forwarded:/api/worker:forward:compat:not owned:granted = 20` in this span.
+
+## Required-operation and conformance closure
+
+- The owner's verdict-with-causes operation is native on this base: `review_writes::record_verdict` validates the
+  cause shape with `evidence::validated_causes` and records it on `review-verdict`; the causes parity cases are in
+  `tests/turns.rs`. It arrived in `b702fb3b` and is therefore not reimplemented here.
+- F1 is closed: the worker door now reads current authority for an organising operation absent from the minted
+  grant, admits it when the widened authority does, and refuses it natively otherwise. F2 is closed by classing
+  the three record-read/panic reasons as availability. F4 is closed with the front's exact 421 Host refusal and a
+  Python-attached regression proving Python is not called. F3 remains closed by the synchronized release table.
+- `dispatch[].work` is now accepted on the public native owner post and becomes that addressee's MARS work words;
+  Magnet-managed validation remains separate. A native integration assertion sends different shared and dispatch
+  words. `deadline_s`'s stale Python-oracle test is rebound to the native rig. Native execution-mode resolution
+  failures now record stage `execution-mode` and the Python-compatible `PermissionError:` prefix.
+- The no-Python conformance rig now opens owner Conversations through native `POST /api/conversations`; its former
+  worker-session workaround and the recorded owner-Conversation migration defect are gone.
+- Nativecoord Q follows the owner's explicit decision: a named runtime is an explicit override of discretionary
+  reserve, but not of exhaustion, provider limits, capabilities or authentication. Lane longrun owns the live
+  acceptance for that selection-policy change; this lane does not duplicate it.
+
 ## Obsolete paths
 
 | Path | Evidence nothing reaches it | Decision |
 |---|---|---|
 | Quick Ask `transient-read` scope (`door.rs` "transient scope", `artifacts.rs` transient banner, `worker.TRANSIENT_SCOPE`) | Quick Ask (`Foundation.answer_once`) removed in `9ec81cff`; no native grant writer mints it (`front/native_grants.rs`, `session_grant.rs`); Python's scopes come from `authority._shape` and no caller sets `transient-read`. Door counter 0. | Door forward **retired** (above). The scope itself stays defined: it is in `mentis-rules`' permitted matrix, Python's `worker.py` and parity tests on both sides; removing it is Python cleanup outside this lane's scope. |
 
-## Findings (not retired; for the coordinator)
+## Findings (closed in the migration-finish pass)
 
-- **F1 `an organising op the minted grant lacks` is a core dependency, not compatibility.** The door forwards an
+- **F1 `an organising op the minted grant lacks` was a core dependency, not compatibility.** The door formerly forwarded an
   organising op the minted grant lacks so Python's `_authority_now` can admit it under authority the owner widened
   since the grant was minted. In the no-Python table this is a 422: work the owner authorised is refused. The door
   already reads the authority in force natively for `turns::admits_in_job` ops (`authority_now`); the same read
-  should admit these. Kept forwarding until that is native.
+  should admit these. It now does so natively.
 - **F2 three read failures are classed compatibility.** `the authority in force could not be read`, `the objects a
   reply references could not be read`, `the Source step panicked` are the core failing to read, i.e. availability;
   in the no-Python table they answer 422 `UnsupportedShape` instead of the retryable 503 availability gives. Not
-  retired; `forwards::AVAILABILITY` should name them.
+  retired; `forwards::AVAILABILITY` now names them.
 - **F3 the release route table lags the binary's default on this line.** `tools/release_modernize/route-table.json`
   (104 routes) is not the default (196) plus the owner pages, so
   `tests/test_owner_auth.py::test_the_release_route_table_is_the_binary_default_plus_the_login_page` fails at
-  3b0f3f52. A Python-attached release of this line would route 92 native routes to Python and would not carry any
-  retirement made in the default table. Corrected here (separate commit).
+  3b0f3f52. Corrected here; round-2 retirements update both tables together.
 - **F4 the agent door's `host` reason should be answered natively.** `door::asked` forwards a disallowed Host for
   Python's 421; the front's own doors already answer exactly that (`answers::refused_host`). In the no-Python table it
-  is a 422 today. Answering it with `refused_host` in the door would retire it correctly in both tables.
+  was a 422. The door now answers it with the exact native `refused_host` response.
