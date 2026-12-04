@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import contextvars
 import fnmatch
+import json
 import os
 import re
 from dataclasses import asdict, dataclass, field
@@ -1058,9 +1059,15 @@ _STEERING_NAMES = {
     "PYTHON_HISTORY", "NODE_REDIRECT_WARNINGS", "DENO_V8_FLAGS", "DENO_WEBGPU_TRACE",
     "DENO_REPL_HISTORY", "BUN_INSPECT", "BUN_INSPECT_CONNECT_TO", "BUN_INSPECT_PRELOAD",
     "COMSPEC", "GNUPGHOME", "SHELL", "ZDOTDIR", "INPUTRC", "MORE", "MANPAGER", "MANOPT",
-    "BROWSER"}
+    "BROWSER",
+    # compilers, wrappers and flags a build tool runs or passes on (run 20's enumeration, T1)
+    "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "RUSTC", "RUSTDOC", "RUSTFLAGS", "RUSTDOCFLAGS",
+    "GOFLAGS", "GOTOOLCHAIN", "GOPROXY", "GOENV", "GOROOT", "GOBIN", "GOCACHE", "GOMODCACHE",
+    "GOEXPERIMENT", "CC", "CXX", "CPP", "LD", "AR", "AS", "FC", "CFLAGS", "CXXFLAGS",
+    "CPPFLAGS", "LDFLAGS", "MAKEFLAGS", "GNUMAKEFLAGS", "MFLAGS", "MAKEFILES", "PYTEST_PLUGINS",
+    "MAVEN_ARGS"}
 _STEERING_PREFIXES = ("LD_", "DYLD_", "GIT_", "XDG_", "SSH_", "NPM_CONFIG_", "LESS",
-                      "BUN_CONFIG_")
+                      "BUN_CONFIG_", "CARGO_", "CMAKE_", "DOTNET_", "NUGET_", "MSBUILD", "CGO_")
 _STEERING_SUFFIXES = ("PATH", "PATHEXT", "_DIR", "_HOME", "_PREFIX", "_OPTIONS", "_OPTS",
                       "_PAGER", "_EDITOR", "ADDOPTS", "_CONFIG")
 
@@ -1643,6 +1650,345 @@ def _js_runtime(prog: str, rest: list[str]) -> tuple[str, str, list[str]]:
     if word.lower().endswith(_JS_SCRIPT_EXTS) and _js_local_script(word):
         return "run", "", [*code, word]
     return "other", f"`{prog} {word}` is not read here", []
+
+
+# ---- T1 (run 20's enumeration): EVERY WORD of a tester's, builder's, package manager's, cargo's,
+# go's or dotnet's line that can name a place or code. Such a line is `test`/`build` only when
+# (1) every piece of every word that names a place (`../y`, `--outDir=../y`, `/p:OutDir=../y`,
+# `--inject:../x.js`, `@../args.rsp`, `$OUT`) resolves inside the workspace, as where it runs
+# must; (2) no option that runs other code, inline code or acts remotely is given (the lists
+# below), and a code-naming option's value is a built-in name or a local path (checked by 1);
+# (3) a package manager runs the workspace's own package.json script. Anything else asks.
+
+#: What separates the pieces of a word: an option's value, a list, a quoted part.
+_PIECES = re.compile(r"[=;,\s\"'()\[\]{}<>|]+")
+#: Options (as spelt before `=`/`:`) that run code from elsewhere, inline code, or act remotely:
+#: the line asks, whatever their value.
+_TOOL_ASK_OPTIONS = {
+    "make": {"--eval", "-E"},
+    "cmake": {"-E", "-P", "--install"},
+    "ctest": {"-D", "--dashboard", "-M", "--test-model", "-T", "--test-action", "--extra-submit",
+              "--submit-index", "-S", "-SP", "--script", "--script-new-process",
+              "--build-and-test", "--build-generator"},
+    "go": {"-exec", "-toolexec", "-vettool", "--exec", "--toolexec", "--vettool"},
+    "cargo": {"--config"},
+    "pylint": {"--init-hook", "--load-plugins"},
+    "mypy": {"--python-executable"},
+    "tox": {"-x", "--override"},
+    "mocha": {"--node-option", "-n"},
+    "msbuild": {"-logger", "/logger", "-l", "/l", "-distributedlogger", "/distributedlogger",
+                "-dl", "/dl"},
+    "npm": {"--node-options", "--script-shell", "--userconfig", "--globalconfig", "--prefix",
+            "-C", "--dir", "--cwd", "--cache", "-g", "--global", "--location"},
+}
+_TOOL_ASK_OPTIONS["dotnet"] = _TOOL_ASK_OPTIONS["msbuild"]
+_TOOL_ASK_OPTIONS["yarn"] = _TOOL_ASK_OPTIONS["pnpm"] = _TOOL_ASK_OPTIONS["npm"]
+_TOOL_ASK_OPTIONS["py.test"] = _TOOL_ASK_OPTIONS.get("pytest", set())
+#: Options whose VALUE IS CODE the tool loads: a built-in name (listed) or a local path (which
+#: (1) checks); an installed package's name or inline code asks. A configuration file option
+#: (`-c`, `--config`, `--rulesdir`) names a file or folder, which (1) checks as a place.
+_TOOL_CODE_OPTIONS = {
+    "pytest": ({"-p"}, set()),          # `-p no:x` only disables a plugin: allowed below
+    "mocha": ({"-r", "--require", "-u", "--ui", "-R", "--reporter", "--loader"},
+              {"bdd", "tdd", "qunit", "exports", "spec", "dot", "nyan", "tap", "landing", "list",
+               "progress", "json", "json-stream", "min", "doc", "markdown", "xunit", "base"}),
+    "jest": ({"--testRunner", "--testEnvironment", "--env", "--reporters", "--setupFiles",
+              "--setupFilesAfterEnv", "--globalSetup", "--globalTeardown", "--transform",
+              "--resolver", "--snapshotResolver", "--testSequencer", "--watchPlugins", "--preset",
+              "--runner", "--testResultsProcessor", "--moduleLoader", "--dependencyExtractor"},
+             {"node", "jsdom", "default", "summary", "github-actions"}),
+    "vitest": ({"--reporter", "--environment", "--globalSetup", "--setupFiles", "--pool",
+                "--typecheck.checker"},
+               {"default", "verbose", "dot", "json", "junit", "html", "tap", "tap-flat", "basic",
+                "hanging-process", "github-actions", "blob", "node", "jsdom", "happy-dom",
+                "edge-runtime", "threads", "forks", "vmThreads", "vmForks", "tsc", "vue-tsc"}),
+    "eslint": ({"--plugin", "--parser", "-f", "--format"},
+               {"stylish", "json", "json-with-metadata", "html", "compact", "unix", "tap",
+                "checkstyle", "junit", "visualstudio", "table", "codeframe"}),
+    "prettier": ({"--plugin", "--parser"},
+                 {"babel", "babel-flow", "babel-ts", "flow", "typescript", "espree", "meriyah",
+                  "acorn", "css", "less", "scss", "json", "json5", "jsonc", "json-stringify",
+                  "graphql", "markdown", "mdx", "vue", "yaml", "glimmer", "html", "angular",
+                  "lwc"}),
+    "rollup": ({"-p", "--plugin", "--configPlugin"}, set()),
+    "dotnet": ({"--logger"}, {"trx", "console", "html"}),
+}
+_TOOL_CODE_OPTIONS["py.test"] = _TOOL_CODE_OPTIONS["pytest"]
+#: yarn's and pnpm's own commands (any other word runs a package.json script of that name, or an
+#: installed package's program when there is none): those not read as test/build/read/install ask.
+_YARN_PNPM_COMMANDS = frozenset({
+    "add", "audit", "autoclean", "bin", "cache", "cat-file", "cat-index", "check", "ci",
+    "clean-install", "completion", "config", "constraints", "create", "dedupe", "deploy", "dlx",
+    "doctor", "env", "exec", "explain", "fetch", "find-hash", "generate-lock-entry", "global",
+    "help", "i", "ignored-builds", "approve-builds", "import", "info", "init", "install",
+    "install-test", "it", "licenses", "link", "list", "login", "logout", "ls", "node", "npm",
+    "outdated", "owner", "pack", "patch", "patch-commit", "patch-remove", "plugin", "policies",
+    "prune", "publish", "rb", "rebuild", "recursive", "remove", "rm", "root", "run", "sbom",
+    "search", "self-update", "server", "set", "setup", "stage", "start", "store", "tag", "team",
+    "test", "t", "tst", "unlink", "unplug", "up", "update", "upgrade", "upgrade-interactive",
+    "version", "versions", "why", "workspace", "workspaces", "restart", "stop", "x"})
+#: maven's lifecycle phases a build runs (`install` publishes to the user's local repository:
+#: read as installing; `deploy`/`site-deploy` and every plugin goal `x:y` ask).
+_MVN_PHASES = frozenset({
+    "validate", "initialize", "generate-sources", "process-sources", "generate-resources",
+    "process-resources", "compile", "process-classes", "generate-test-sources",
+    "process-test-sources", "generate-test-resources", "process-test-resources", "test-compile",
+    "process-test-classes", "test", "prepare-package", "package", "pre-integration-test",
+    "integration-test", "post-integration-test", "verify", "clean", "pre-clean", "post-clean"})
+#: go's build and test flags that take the next word as their value.
+_GO_VALUED = frozenset({
+    "o", "p", "C", "asmflags", "buildmode", "buildvcs", "compiler", "gccgoflags", "gcflags",
+    "installsuffix", "ldflags", "mod", "modfile", "overlay", "pgo", "pkgdir", "tags", "covermode",
+    "coverpkg", "coverprofile", "cpuprofile", "memprofile", "memprofilerate", "blockprofile",
+    "blockprofilerate", "mutexprofile", "mutexprofilefraction", "trace", "outputdir", "run",
+    "skip", "bench", "benchtime", "count", "cpu", "list", "parallel", "timeout", "shuffle",
+    "fuzz", "fuzztime", "fuzzminimizetime", "fuzzcachedir", "testlogfile", "exec", "toolexec",
+    "vettool", "json"})
+
+
+def _option_name(word: str, prog: str) -> str | None:
+    """The option a word spells (before `=`, or `:` for msbuild/esbuild switches), or None for
+    an operand."""
+    if word.startswith("-") and word not in ("-", "--"):
+        return re.split(r"[=:]", word, 1)[0]
+    if prog in ("msbuild", "dotnet") and re.match(r"^/[A-Za-z][\w.-]*(?:[:=]|$)", word):
+        return re.split(r"[=:]", word, 1)[0]
+    return None
+
+
+def _place_pieces(word: str, prog: str) -> tuple[list[str], bool]:
+    """The pieces of one (unquoted) word that name a place, and whether the word is read at all
+    (False: an option with a path attached to its name, `-I../x`, `-C../other`)."""
+    name = _option_name(word, prog)
+    body = word
+    if name is not None:
+        if re.search(r"[\\/~]|\.\.", name[1:]):
+            return [], False
+        body = word[len(name) + 1:] if len(word) > len(name) else ""
+    elif body.startswith("@"):
+        body = body[1:]                     # a response file
+    out = []
+    for piece in _PIECES.split(body):
+        parts = piece.split(":")
+        merged: list[str] = []
+        for part in parts:
+            if merged and re.fullmatch(r"[A-Za-z]", merged[-1]) and part[:1] in ("\\", "/") \
+                    and len(merged) == 1:
+                merged[-1] += ":" + part    # a drive: `C:\x`
+            else:
+                merged.append(part)
+        for p in merged:
+            if not p:
+                continue
+            if p in ("..", "~") or p.startswith(("../", "..\\", "~")) or "/" in p \
+                    or "\\" in p or "$" in p or "`" in p or re.search(r"%\w+%", p) \
+                    or re.match(r"^[A-Za-z]:[\\/]", p):
+                out.append(p)
+    return out, True
+
+
+def _package_script(cwd: str | None, name: str | None) -> tuple[str | None, bool]:
+    """The directory whose package.json a package manager reads (the nearest above `cwd` holding
+    a package.json or node_modules, as npm finds it), and whether it has the script `name`."""
+    d = cwd
+    while d:
+        if os.path.isfile(os.path.join(d, "package.json")) \
+                or os.path.isdir(os.path.join(d, "node_modules")):
+            if name is None:
+                return d, True
+            try:
+                with open(os.path.join(d, "package.json"), encoding="utf-8") as f:
+                    scripts = json.load(f).get("scripts") or {}
+            except (OSError, ValueError, AttributeError):
+                return d, False
+            return d, isinstance(scripts, dict) and name in scripts
+        parent = os.path.dirname(d)
+        if parent == d:
+            break
+        d = parent
+    return None, False
+
+
+#: maven and gradle options that take the next word as their value (not a goal or task).
+_MVN_VALUED = frozenset({"-pl", "--projects", "-P", "--activate-profiles", "-f", "--file", "-s",
+                         "--settings", "-gs", "--global-settings", "-t", "--toolchains", "-gt",
+                         "--global-toolchains", "-T", "--threads", "-rf", "--resume-from", "-l",
+                         "--log-file", "-b", "--builder", "-D", "--define"})
+_GRADLE_VALUED = frozenset({"-x", "--exclude-task", "-P", "--project-prop", "-D",
+                            "--system-prop", "-p", "--project-dir", "-b", "--build-file", "-c",
+                            "--settings-file", "-g", "--gradle-user-home", "-I", "--init-script",
+                            "--project-cache-dir", "--max-workers", "--priority", "--console",
+                            "--warning-mode", "--include-build", "-M", "--write-verification-metadata"})
+
+
+def _tool_words(prog: str, rest: list[str], cwd: str | None,
+                powershell: bool) -> tuple[str, list[str]]:
+    """T1: `(why it asks, [])`, or `("", the place words that must be inside the workspace)`, for
+    a tester's/builder's/package manager's/cargo/go/dotnet line already read as test/build."""
+    words = []
+    for raw in rest:
+        w = shell_word(raw, powershell)
+        if w is None:
+            return f"the word `{raw}` is not read here", []
+        words.append(w)
+    tool = prog
+    if prog == "npx":
+        k = 0
+        while k < len(words) and words[k].startswith("-"):
+            if words[k] not in ("-y", "--yes", "--no", "-q", "--quiet", "--no-install",
+                                "--prefer-offline", "--offline"):
+                return f"the npx option `{words[k]}` is not read here", []
+            k += 1
+        spec = words[k] if k < len(words) else ""
+        if not re.fullmatch(r"(?:@[\w.-]+/)?[\w.-]+(?:@[\w.^~<>=*-]+)?", spec):
+            return f"`npx {spec}` is not a plain tool name", []
+        tool = spec[:spec.index("@", 1)] if "@" in spec[1:] else spec
+        tool = tool.lower()
+        words = words[k + 1:]
+    ask = _TOOL_ASK_OPTIONS.get(tool, set())
+    code_opts, builtins = _TOOL_CODE_OPTIONS.get(tool, (set(), set()))
+    colon_switches = tool in ("msbuild", "dotnet")
+    places: list[str] = []
+    k = 0
+    while k < len(words):
+        w = words[k]
+        name = _option_name(w, tool)
+        if name is not None:
+            # a short option with its value attached (`-pevil`, `-Ex`) is that option
+            attached = None
+            if not colon_switches and not w.startswith("--"):
+                attached = next((s for s in (*ask, *code_opts) if len(s) == 2
+                                 and w.startswith(s) and len(w) > 2), None)
+            if name in ask or attached in ask:
+                return f"`{tool} {name}` runs other code or acts elsewhere", []
+            opt = name if name in code_opts else attached if attached in code_opts else None
+            if opt is not None:
+                if opt == attached and opt != name:
+                    value = w[2:].lstrip("=")
+                elif "=" in w:
+                    value = w.split("=", 1)[1]
+                elif colon_switches and ":" in w:
+                    value = w.split(":", 1)[1]
+                else:
+                    value = words[k + 1] if k + 1 < len(words) else ""
+                if tool == "dotnet":
+                    value = value.split(";", 1)[0]
+                if not (value in builtins or tool in ("pytest", "py.test")
+                        and value.startswith("no:") or _js_module_path(value)):
+                    return f"`{tool} {opt} {value}` loads code that is not the workspace's", []
+            if tool == "jest" and name in ("--config", "-c"):
+                value = w.split("=", 1)[1] if "=" in w else \
+                    (words[k + 1] if k + 1 < len(words) else "")
+                if value.lstrip().startswith("{"):
+                    return "`jest --config` with inline settings", []
+            if tool == "rollup" and name in ("-c", "--config"):
+                value = w.split("=", 1)[1] if "=" in w else \
+                    (words[k + 1] if k + 1 < len(words) else "")
+                if value.startswith("node:"):
+                    return "`rollup --config node:` loads a package's configuration", []
+        elif tool == "make" and re.match(r"^[A-Za-z_.][\w.]*[+:?!]?=", w):
+            var, value = w.split("=", 1)
+            if var.rstrip("+:?!") in ("SHELL", "MAKESHELL", ".SHELLFLAGS", "MAKEFLAGS",
+                                      "MAKEFILES", "GNUMAKEFLAGS", "MFLAGS") \
+                    or re.search(r"[\s$`;&|()<>{}'\"\\]", value):
+                return f"`make {var}=...` sets a command", []
+        pieces, readable = _place_pieces(w, tool)
+        if not readable:
+            return f"the option `{w}` is not read here", []
+        places += pieces
+        k += 1
+    why, more = _tool_operands(tool, words, cwd)
+    if why:
+        return why, []
+    return "", places + more
+
+
+def _plain_operands(words: list[str], valued: frozenset) -> list[str]:
+    """The words that are not options nor an option's value (the next word of a `valued` one)."""
+    out, k = [], 0
+    while k < len(words):
+        w = words[k]
+        if w.startswith("-"):
+            if "=" not in w and w in valued:
+                k += 1
+        else:
+            out.append(w)
+        k += 1
+    return out
+
+
+def _tool_operands(tool: str, words: list[str], cwd: str | None) -> tuple[str, list[str]]:
+    """The per-tool reading of what a line asks the tool to do (T1 (2)-(3)): `("", more places)`
+    or `(why it asks, [])`."""
+    if tool == "go":
+        k = 0
+        while k < len(words):
+            w = words[k]
+            if w in ("-args", "--args"):
+                break                         # what follows goes to the test binary
+            if w.startswith("-"):
+                if "=" not in w and w.lstrip("-") in _GO_VALUED:
+                    k += 1
+            elif "@" in w or w in ("all", "std", "cmd") \
+                    or not w.startswith((".", "/", "\\")) and "/" in w \
+                    and "." in w.split("/", 1)[0]:
+                return f"`go ... {w}` names a module that is not the workspace's", []
+            k += 1
+        return "", []
+    if tool == "mvn":
+        if any(w.startswith("-Dexec.") for w in words) \
+                or any(a == "-D" and b.startswith("exec.") for a, b in zip(words, words[1:])):
+            return "`mvn -Dexec.*` names a program", []
+        for w in _plain_operands(words, _MVN_VALUED):
+            if w == "install":
+                return "`mvn install` installs into the user's repository", []
+            if w not in _MVN_PHASES:
+                return f"the maven goal `{w}` is not read here", []
+        return "", []
+    if tool == "gradle":
+        for w in _plain_operands(words, _GRADLE_VALUED):
+            if re.search(r"(?i)publish|upload|deploy|release|wrapper", w):
+                return f"the gradle task `{w}` publishes or downloads", []
+        return "", []
+    if tool == "webpack":
+        ops = _plain_operands(words, frozenset({"-c", "--config", "--env", "--mode", "-o",
+                                                "--output-path", "--entry", "--name"}))
+        if ops[:1] and ops[0] in ("init", "loader", "plugin", "create", "new", "c", "n",
+                                  "l", "p", "i"):
+            return f"`webpack {ops[0]}` generates from a template", []
+        return "", []
+    if tool in ("npm", "yarn", "pnpm"):
+        return _package_manager_words(tool, words, cwd)
+    if tool == "coverage" and "-m" in words:
+        mod = words[words.index("-m") + 1] if words.index("-m") + 1 < len(words) else ""
+        if mod.split(".")[0] not in ("pytest", "unittest", "doctest"):
+            return f"`coverage -m {mod}` runs a module not read here", []
+    return "", []
+
+
+def _package_manager_words(tool: str, words: list[str], cwd: str | None) -> tuple[str, list[str]]:
+    """npm/yarn/pnpm: only a run of the workspace's own package.json script (`test`, `start`,
+    `run <name>`, yarn's/pnpm's `<name>`) is test/build, and the package.json it reads must be
+    inside (a place). Every other command of theirs asks (run 20's enumeration: `npm explore`,
+    `npm unpublish`, `yarn global add`, `yarn create`, `npm pack --pack-destination`, ...)."""
+    operands = [w for w in words if not w.startswith("-")]
+    sub = operands[0] if operands else ""
+    if sub in ("test", "t", "tst", "start", "restart", "stop"):
+        name = None if tool == "npm" else {"t": "test", "tst": "test"}.get(sub, sub)
+    elif sub in ("run", "run-script"):
+        name = operands[1] if len(operands) > 1 else ""
+        if not name:
+            return f"`{tool} {sub}` without a script", []
+        if tool == "npm":
+            name = None
+    elif tool != "npm" and sub and sub not in _YARN_PNPM_COMMANDS:
+        name = sub
+    else:
+        return f"`{tool} {sub}` is not a run of the workspace's script", []
+    where, has = _package_script(cwd, name)
+    if name is not None and not has:
+        return f"`{name}` is not a script of the workspace's package.json", []
+    return "", [where] if where else []
 
 
 #: The values of `-X` that only change how the interpreter runs, not what it writes or where
@@ -2368,6 +2714,31 @@ def _simple_unredirected(words: list[str], cwd: str | None,
         kw.setdefault("reads", list(reads))
         return _Part(cat, prog, list(writes), unknown, **kw)
 
+    def tooled(p: _Part, tool: str | None = None,
+               words: list[str] | None = None) -> tuple[_Part, str | None]:
+        # T1 (run 20's enumeration): EVERY WORD of a tester's, builder's, package manager's,
+        # cargo/go/dotnet line that names a place or code must be the workspace's, and so must
+        # the program when it is named by a path (`../other/node_modules/.bin/jest`)
+        if p.category not in ("test", "build"):
+            return p, cwd
+        why, places = _tool_words(tool or prog, rest if words is None else words, cwd,
+                                  powershell)
+        if why:
+            return part("other", why=why), cwd
+        if not _the_system_program(prog_raw):
+            places = [prog_raw, *places]
+        for word in places:
+            spellings = [word] + ([word.replace("\\", "/")] if "\\" in word else [])
+            for spelt in spellings:
+                if "'" in spelt and not powershell:
+                    return part("other", why=f"where `{word}` is is not known"), cwd
+                r = resolve("'" + spelt.replace("'", "''") + "'", cwd)
+                if r is None:
+                    return part("other", why=f"where `{word}` is is not known"), cwd
+                if r not in p.code:
+                    p.code.append(r)
+        return p, cwd
+
     def carried(inner: tuple[_Part, str | None]) -> tuple[_Part, str | None]:
         # A COMMAND READ AS THE ONE IT RUNS (`env`, `uv run`, `$x = ...`) KEEPS ITS OWN
         # REDIRECTS: `env cat a > ../b` still writes ../b.
@@ -2461,7 +2832,9 @@ def _simple_unredirected(words: list[str], cwd: str | None,
                 return p, cwd
             if mod in {"pytest", "unittest", "doctest", "ruff", "mypy", "pyflakes",
                        "pylint", "black", "isort", "tox", "nox", "coverage"}:
-                return part("test", runs_in=_test_location(after_mod, cwd)), cwd
+                # read as the tool itself is (T1): `python -m pytest --basetemp=../y` asks
+                return tooled(part("test", runs_in=_test_location(after_mod, cwd)), mod,
+                              after_mod)
             if mod in {"pip", "pipx", "uv", "poetry", "ensurepip"}:
                 return part("install"), cwd
             if mod == "json":
@@ -2530,17 +2903,17 @@ def _simple_unredirected(words: list[str], cwd: str | None,
         if prog == "npx":
             tool = sub.split("@")[0].lower()
             if tool in TESTERS:
-                return part("test", runs_in=cwd), cwd
+                return tooled(part("test", runs_in=cwd))
             if tool in BUILDERS:
-                return part("build", runs_in=cwd), cwd
+                return tooled(part("build", runs_in=cwd))
             return part("other", why=f"`npx {sub}` may download and run a package"), cwd
         if sub in ("test", "t", "tst"):
-            return part("test", runs_in=cwd), cwd
+            return tooled(part("test", runs_in=cwd))
         if sub in ("run", "run-script"):
             script = next((a for a in rest[rest.index(sub) + 1:]
                            if not a.startswith("-")), "")
             cat = "build" if script.startswith("build") else "test"
-            return part(cat, runs_in=cwd), cwd
+            return tooled(part(cat, runs_in=cwd))
         if sub in ("ls", "list", "outdated", "view", "why", "explain",
                    "--version", "-v", "config"):
             return part("read") if sub != "config" else part("other", why="npm config"), cwd
@@ -2549,7 +2922,7 @@ def _simple_unredirected(words: list[str], cwd: str | None,
             return part("install"), cwd
         if sub in ("exec", "x", "dlx", "publish", "login", "adduser"):
             return part("other", why=f"`{prog} {sub}`"), cwd
-        return part("build", runs_in=cwd), cwd
+        return tooled(part("build", runs_in=cwd))
 
     if prog in {"pip", "pip3", "uv", "poetry", "pipx", "conda", "choco",
                 "winget", "scoop", "apt", "apt-get", "brew", "cargo-install"}:
@@ -2562,17 +2935,17 @@ def _simple_unredirected(words: list[str], cwd: str | None,
     if prog in {"cargo", "go", "dotnet"}:
         sub = rest[0] if rest else ""
         if sub in ("test", "check", "vet", "clippy", "fmt"):
-            return part("test", runs_in=cwd), cwd
+            return tooled(part("test", runs_in=cwd))
         if sub in ("build", "run"):
-            return part("build", runs_in=cwd), cwd
+            return tooled(part("build", runs_in=cwd))
         if sub in ("install", "get", "add", "restore"):
             return part("install"), cwd
         return part("other", why=f"`{prog} {sub}`"), cwd
 
     if prog in TESTERS:
-        return part("test", runs_in=_test_location(rest, cwd)), cwd
+        return tooled(part("test", runs_in=_test_location(rest, cwd)))
     if prog in BUILDERS:
-        return part("build", runs_in=cwd), cwd
+        return tooled(part("build", runs_in=cwd))
     if prog in NETWORK:
         runs = _network_runs(prog, plain)
         if runs:
