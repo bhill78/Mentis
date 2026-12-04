@@ -2364,8 +2364,7 @@ fn directory_change(
                 }
                 // ANY OTHER PARAMETER may take a value (`-StackName s ..` goes to `..`, not
                 // `s`: rev2 G6): only the switch `-PassThru` is known
-                if name.is_empty() || !"passthru".starts_with(name.as_str()) || attached.is_some()
-                {
+                if name.is_empty() || !"passthru".starts_with(name.as_str()) || attached.is_some() {
                     return unknown;
                 }
             } else if word != "--"
@@ -2405,6 +2404,56 @@ fn directory_change(
         }
     }
     Some(targets)
+}
+
+/// Whether a program word is the system's own program: a bare name, or a path into a folder
+/// only an administrator writes (System32's own files, SysWOW64, Program Files, `/usr/bin`,
+/// `/bin`, `/mingw64/bin`), with no `.`, `..` or `~` in it (Python's `_the_system_program`).
+fn system_program(word: &str) -> bool {
+    let raw = word
+        .trim_start_matches('&')
+        .trim_matches(['\'', '"'])
+        .replace('\\', "/");
+    if !raw.contains('/') {
+        return true;
+    }
+    if raw.split('/').any(|part| matches!(part, "." | "..")) || raw.contains('~') {
+        return false;
+    }
+    let low = raw.to_ascii_lowercase();
+    let folder = format!("{}/", low.rsplit_once('/').map_or("", |(folder, _)| folder));
+    let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+    let mut roots = vec![
+        format!("{system_root}/System32"),
+        format!("{system_root}/SysWOW64"),
+        std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".to_owned()),
+        std::env::var("ProgramFiles(x86)").unwrap_or_else(|_| r"C:\Program Files (x86)".to_owned()),
+    ];
+    roots.extend(
+        [
+            "/usr/bin",
+            "/bin",
+            "/mingw64/bin",
+            "/c/windows/system32",
+            "/c/program files",
+        ]
+        .map(str::to_owned),
+    );
+    let roots = roots
+        .iter()
+        .map(|root| {
+            format!(
+                "{}/",
+                root.replace('\\', "/")
+                    .to_ascii_lowercase()
+                    .trim_end_matches('/')
+            )
+        })
+        .collect::<Vec<_>>();
+    roots.contains(&folder)
+        || roots
+            .iter()
+            .any(|root| root.contains("program files") && low.starts_with(root.as_str()))
 }
 
 /// A program word as a name: its file name, lower case, without `.exe`.
@@ -2805,6 +2854,14 @@ fn classify_args(
         "expand-archive",
         "compress-archive",
     ];
+    // A READER NAMED BY A PATH outside the system's own folders runs whatever that file holds
+    // (`./cat`, `tools\grep`, `x\Get-Content`): not read as the reader (Python's
+    // `_the_system_program`).
+    if READERS.contains(&program.as_str())
+        && words.first().is_some_and(|word| !system_program(word))
+    {
+        return unknown_command(command.into(), cwd, shell);
+    }
     let category = if words.is_empty() {
         Some("read")
     } else {
@@ -4192,12 +4249,30 @@ fn powershell_piped_source(statement: &str) -> bool {
     ) {
         return false;
     }
+    // The pipe binds by property name whatever path parameter is left unnamed: WHERE IT WRITES
+    // too (`Import-Csv x.csv | Copy-Item -Path README.md` with a `Destination` column, rev2 G8).
+    // New-Item takes its path, type and link target from the pipe (Python's `_ps_piped_source`).
+    let program = program_name(first.trim_start_matches('&'));
+    if matches!(program.as_str(), "new-item" | "ni") {
+        return true;
+    }
+    let second = match program.as_str() {
+        "copy-item" | "cpi" | "cp" | "copy" | "move-item" | "mi" | "mv" | "move" => {
+            Some("destination")
+        }
+        "rename-item" | "rni" => Some("newname"),
+        "expand-archive" | "compress-archive" => Some("destinationpath"),
+        _ => None,
+    };
+    let (mut have_path, mut have_second) = (false, false);
+    let mut positionals = 0usize;
     let args = &words[1..];
     let mut at = 0;
     while at < args.len() {
         let arg = args[at].as_str();
         if arg == "--" {
-            return at + 1 >= args.len();
+            positionals += args.len() - at - 1;
+            break;
         }
         if arg.len() > 1 && arg.starts_with('-') && arg.as_bytes()[1].is_ascii_alphabetic() {
             let (name, attached) = match arg[1..].split_once(':') {
@@ -4208,7 +4283,9 @@ fn powershell_piped_source(statement: &str) -> bool {
                 .iter()
                 .any(|known| known.starts_with(name.as_str()))
             {
-                return false;
+                have_path = true;
+            } else if second.is_some_and(|second| second.starts_with(name.as_str())) {
+                have_second = true;
             }
             if !attached
                 && (name == "name"
@@ -4220,11 +4297,19 @@ fn powershell_piped_source(statement: &str) -> bool {
                 at += 1;
             }
         } else {
-            return false;
+            // Path, then the second path, by position
+            positionals += 1;
         }
         at += 1;
     }
-    true
+    if positionals > 0 && !have_path {
+        have_path = true;
+        positionals -= 1;
+    }
+    if positionals > 0 && second.is_some() && !have_second {
+        have_second = true;
+    }
+    !have_path || second.is_some() && !have_second
 }
 
 /// Whether a glob pattern matches a name (`*`, `?`, `[...]` with `!`/`^` and ranges), with no
@@ -4655,9 +4740,7 @@ fn program_writes(
             );
             targets.extend(values);
             unknown += missing;
-            let named = args
-                .iter()
-                .any(|arg| short_flag(arg, &['O']))
+            let named = args.iter().any(|arg| short_flag(arg, &['O']))
                 || long_given(args, &["output-document"]);
             writes_here = !named && !args.contains(&"--spider");
         }
@@ -4892,9 +4975,7 @@ fn program_reading_is_safe(program: &str, args: &[&str]) -> bool {
         "awk" => awk_program_safe(args),
         "sed" => sed_reading(args)
             .is_some_and(|sed| sed.scripts.iter().all(|script| sed_script_safe(script))),
-        "curl" => {
-            !long_given(args, &["config"]) && !args.iter().any(|arg| short_flag(arg, &['K']))
-        }
+        "curl" => !long_given(args, &["config"]) && !args.iter().any(|arg| short_flag(arg, &['K'])),
         "wget" => {
             !long_given(args, &["execute"]) && !args.iter().any(|arg| short_flag(arg, &['e']))
         }
