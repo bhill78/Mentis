@@ -16,7 +16,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import acp  # noqa: E402
 from acp import update_agent_message_text  # noqa: E402
-from acp.schema import PromptResponse  # noqa: E402
+from acp.schema import PermissionOption, PromptResponse, ToolCallUpdate  # noqa: E402
 
 from mars_acp_agent import ScriptedAgent  # noqa: E402
 
@@ -61,10 +61,14 @@ class NativeDispatchAgent(ScriptedAgent):
         text = "".join(getattr(block, "text", "") for block in prompt)
         if not text.startswith("# Your task"):
             raise acp.RequestError.invalid_params({"prompt": text})
+        asked = ""
+        if os.environ.get("MENTIS_STAND_IN_ASK_MENTIS_TOOLS"):
+            asked = await self._ask_mentis_tools(session_id)
         await self.conn.session_update(
             session_id=session_id,
             update=update_agent_message_text(
-                "native stand-in answer\n\n"
+                asked
+                + "native stand-in answer\n\n"
                 "```outcome\n"
                 "result: met\n"
                 "summary: native production dispatch completed\n"
@@ -74,6 +78,29 @@ class NativeDispatchAgent(ScriptedAgent):
             ),
         )
         return PromptResponse(stop_reason="end_turn")
+
+    async def _ask_mentis_tools(self, session_id: str) -> str:
+        """Asks approval for the run's own Mentis tools as MARS forwards each runtime's request
+        (mcpfix): codex-acp 2.3.0's MCP call (`kind: execute`, no command, named by MARS's
+        `mars/tool`) and Claude's (named by `claudeCode.toolName`). Says what each got."""
+        shapes = [
+            ("codex-call-1", "execute", {"mars/tool": {"name": "mcp__mentis__resolve"}}),
+            ("claude-call-1", None, {"claudeCode": {"toolName": "mcp__mentis__read_artifact"}}),
+        ]
+        said = []
+        for call_id, kind, meta in shapes:
+            response = await self.conn.request_permission(
+                session_id=session_id,
+                tool_call=ToolCallUpdate(tool_call_id=call_id, kind=kind, status="pending",
+                                         field_meta=meta),
+                options=[
+                    PermissionOption(option_id="allow_once", name="Allow", kind="allow_once"),
+                    PermissionOption(option_id="cancel", name="Cancel", kind="reject_once"),
+                ],
+            )
+            said.append(f"permission {call_id}: {response.outcome.outcome}:"
+                        f"{getattr(response.outcome, 'option_id', None)}\n")
+        return "".join(said)
 
 
 def main() -> None:
