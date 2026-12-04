@@ -5781,6 +5781,30 @@ fn powershell_unverifiable(command: &str) -> bool {
         return true;
     }
     let chars = command.chars().collect::<Vec<_>>();
+    // THE STOP-PARSING TOKEN `--%` passes the rest of its segment as it stands: a `#`, `<#` or
+    // quote after it opens nothing (`echo --% # | % { Remove-Item ..\v }` removes; permsec F5
+    // round). Any dash pair, as PowerShell reads its dashes.
+    let dash = |c: char| {
+        matches!(
+            c,
+            '-' | '\u{2010}'
+                | '\u{2011}'
+                | '\u{2012}'
+                | '\u{2013}'
+                | '\u{2014}'
+                | '\u{2015}'
+                | '\u{2212}'
+                | '\u{fe58}'
+                | '\u{fe63}'
+                | '\u{ff0d}'
+        )
+    };
+    if chars
+        .windows(3)
+        .any(|w| dash(w[0]) && dash(w[1]) && w[2] == '%')
+    {
+        return true;
+    }
     // a long dash starting a word is a parameter; "Done — ok" is prose
     for (at, character) in chars.iter().enumerate() {
         if matches!(
@@ -5987,10 +6011,22 @@ fn without_comments(command: &str, powershell: bool) -> Option<String> {
     let mut at = 0;
     while at < chars.len() {
         let character = chars[at];
+        // A POWERSHELL HERE-STRING `@'...'@` / `@"..."@` holds its quotes literally to a closing
+        // `'@` at a line start, and BASH ANSI-C QUOTING `$'...'` lets a backslash escape its
+        // quote (`echo $'a\' #'; rm ../v` removes): neither is modelled, so neither is read
+        // (rev2 run 32 F5/F6).
+        if powershell && character == '@' && matches!(chars.get(at + 1), Some('\'' | '"'))
+            || !powershell && character == '$' && chars.get(at + 1) == Some(&'\'')
+        {
+            return None;
+        }
         if matches!(character, '\'' | '"') {
             let mut end = at + 1;
+            // inside double quotes Bash escapes with a backslash, PowerShell with a backtick
+            // (`` "a`" #" ; Remove-Item ..\v `` removes: permsec F5 round)
+            let escape = if powershell { '`' } else { '\\' };
             while end < chars.len() && chars[end] != character {
-                if character == '"' && chars[end] == '\\' && !powershell && end + 1 < chars.len() {
+                if character == '"' && chars[end] == escape && end + 1 < chars.len() {
                     end += 1;
                 }
                 end += 1;
@@ -6005,7 +6041,14 @@ fn without_comments(command: &str, powershell: bool) -> Option<String> {
         }
         if character == '$' && chars.get(at + 1) == Some(&'{') {
             let close = (at + 2..chars.len()).find(|index| chars[*index] == '}')?;
-            if powershell && chars[at + 2..close].contains(&'`') {
+            // A Bash expansion holding a quote, an escape, a `$` or a `{` may end at a later `}`
+            // (`${x:-'}'}`): not read, as Python's `tokens` (permsec F5 round).
+            if powershell && chars[at + 2..close].contains(&'`')
+                || !powershell
+                    && chars[at + 2..close]
+                        .iter()
+                        .any(|c| matches!(c, '$' | '`' | '{' | '\'' | '"' | '\\'))
+            {
                 return None;
             }
             out.extend(&chars[at..=close]);
@@ -7638,9 +7681,12 @@ fn shell_statements(command: &str, powershell: bool) -> Option<Vec<Statement>> {
         if let Some(held) = quote {
             if byte == held {
                 quote = None;
-            } else if held == b'"' && byte == b'\\' && !powershell && at + 1 < bytes.len() {
+            } else if held == b'"'
+                && byte == (if powershell { b'`' } else { b'\\' })
+                && at + 1 < bytes.len()
+            {
                 // a backslash escapes inside double quotes in Bash only: in PowerShell `"x\"`
-                // ends there (permsec follow-up 3)
+                // ends there (permsec follow-up 3), and a backtick escapes there instead
                 at += 1;
             } else if held == b'"'
                 && (bytes[at..].starts_with(b"$(") || byte == b'`' && !powershell)
