@@ -1107,6 +1107,56 @@ fn work_waiting_only_on_stopped_work_may_be_restarted() {
     task.join();
 }
 
+/// rev2 F1: the owner stops the PARENT of awaited work. The stop holds the child too, so the
+/// owner-stop route asks after every request the stop holds (`OwnerStopped::held`), as
+/// front/dispatch.rs does: the waiter outside the stopped work resumes once; a waiter under the
+/// stopped work stays held.
+#[test]
+fn the_owner_stopping_the_parent_of_awaited_work_resumes_what_waited_once() {
+    let (base, ids) = seeded("parent_stop");
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let id = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let mut n = 0;
+    let mut fresh = |_: &str| {
+        n += 1;
+        format!("opr-pstop{n:04}")
+    };
+    let change = resumption::Change::OwnerStopped;
+    let stopped = mentis_server::mars::stop::NativeOwnerStop {
+        writer: writer.clone(),
+        control: mentis_server::mars::control::Control::default(),
+        root: base.clone(),
+        request: id("aw_pk2_p"),
+        at: T0 + 1.0,
+        because: "e2e: the parent is not wanted".into(),
+        new_id: Box::new(|prefix| format!("{prefix}-pstop-{}", uuid_like())),
+    }
+    .commit()
+    .expect("the owner's stop");
+    assert_eq!(stopped.held.len(), stopped.requests_held, "{stopped:?}");
+    assert_eq!(stopped.held.first(), Some(&id("aw_pk2_p")), "{stopped:?}");
+    assert!(stopped.held.contains(&id("aw_pk2_c")), "the stop holds the awaited child: {stopped:?}");
+    let mut resumed = Vec::new();
+    for request in &stopped.held {
+        let after = resumption::after_change(&writer, &base, request, change, &mut || T0 + 2.0, &mut fresh)
+            .expect("read");
+        assert!(after.unread.is_empty() && after.raised.is_none(), "{after:?}");
+        resumed.extend(after.resumed);
+    }
+    let waiter: Vec<_> = resumed.iter().filter(|(w, _)| *w == id("aw_pk2")).collect();
+    assert_eq!(waiter.len(), 1, "the waiter outside the stopped work resumes once: {resumed:?}");
+    assert!(
+        !resumed.iter().any(|(w, _)| stopped.held.contains(w)),
+        "nothing under the stopped work resumes: {resumed:?}"
+    );
+    // Asked again (another stop of the same parent, a repeated event), nothing more is written.
+    let again = resumption::after_change(&writer, &base, &id("aw_pk2_c"), change, &mut || T0 + 3.0, &mut fresh)
+        .expect("read");
+    assert!(!again.resumed.iter().any(|(w, _)| *w == id("aw_pk2")), "{again:?}");
+    drop(writer);
+    task.join();
+}
+
 fn uuid_like() -> String {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static N: AtomicUsize = AtomicUsize::new(0);

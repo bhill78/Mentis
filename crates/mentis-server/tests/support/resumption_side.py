@@ -270,6 +270,14 @@ def seed(root, raising=False):
     work("aw_park_o")
     ask(out["aw_park_o"], "aw_park_q")
     awaiting("aw_park", out["aw_park_o"])
+    # The owner stops the PARENT of awaited work (rev2 F1): aw_pk2 waits on a child of it;
+    # aw_pk2_w waits on the same child but is itself under the stopped work.
+    child(work("aw_pk2_p"), "aw_pk2_c", how="unstarted")
+    ask(out["aw_pk2_c"], "aw_pk2_q")
+    work("aw_pk2")
+    awaiting("aw_pk2", out["aw_pk2_c"])
+    child(out["aw_pk2_p"], "aw_pk2_w", how="unstarted")
+    awaiting("aw_pk2_w", out["aw_pk2_c"])
 
     # The owner's follow-up handed to work with a child out; and to work whose first run has
     # not started.

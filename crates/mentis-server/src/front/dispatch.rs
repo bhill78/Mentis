@@ -357,12 +357,12 @@ pub(super) async fn answer_control(
             }
             .commit()
             .map(|stopped| {
-                // What waited on the stopped work is asked once whether it resumes: no run of
-                // it may end to ask (`resumption::after_change`).
+                // What waited on the stopped work, or on any work under it, is asked once
+                // whether it resumes: no run of it may end to ask (`resumption::after_change`).
                 let resumed = release_changed(
                     &changed_writer,
                     &changed_root,
-                    std::slice::from_ref(&stopped.request),
+                    &stopped.held,
                     crate::resumption::Change::OwnerStopped,
                 );
                 (json!({
