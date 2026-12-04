@@ -1057,11 +1057,14 @@ fn restarted(
         }) {
             return Ok(None);
         }
-        let basis = relaunch
+        let basis_id = relaunch
             .detail_get("basis")
             .ok()
             .flatten()
             .and_then(Py::as_str)
+            .map(str::to_owned);
+        let basis = basis_id
+            .as_deref()
             .map(|basis| format!(", basis {basis}"))
             .unwrap_or_default();
         let why = relaunch
@@ -1075,10 +1078,12 @@ fn restarted(
                 relaunch.id
             ),
             shown: Vec::new(),
-            because: relaunch
-                .because
-                .clone()
-                .unwrap_or_else(|| format!("liveness pass: continued ({})", relaunch.id)),
+            // As the pass's own dispatch says it (`supervise_with`): its words, then the basis.
+            because: match (relaunch.because.as_deref(), basis_id.as_deref()) {
+                (Some(said), Some(basis)) => format!("{said} ({basis})"),
+                (Some(said), None) => said.to_owned(),
+                (None, _) => format!("liveness pass: continued ({})", relaunch.id),
+            },
         }));
     }
     let Some(act) = act else {
