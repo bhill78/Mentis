@@ -401,6 +401,8 @@ class Config:
         self._releases = pathlib.Path(doc["releases"]) if doc.get("releases") else None
         #: who has accepted which commits (tools/env/acceptance.py); None: no gate configured
         self.acceptance_doc = doc.get("acceptance")
+        #: machine limits: disk floors, how many backups each environment keeps
+        self.resources = doc.get("resources") or {}
         self._validate()
 
     def _validate(self) -> None:
@@ -653,10 +655,29 @@ def acceptance_blockers(cfg: "Config", rid: str) -> list[str]:
         s = acc_mod.Settings(cfg.acceptance_doc, str(cfg.path))
     except acc_mod.NotCovered as exc:
         return [f"acceptance: {exc}"]
-    commit = str((cfg.release(rid).get("source") or {}).get("commit") or "")
+    rel = cfg.release(rid)
+    commit = str((rel.get("source") or {}).get("commit") or "")
     if not commit:
         return [f"acceptance: release {rid} names no source commit"]
-    return [f"acceptance: {w}" for w in acc_mod.uncovered(s, cfg.repo, commit)]
+    # the release's own commit, and the commit each component was built from (MARS from its own
+    # repository; a reused front from an earlier Mentis commit): every one is covered
+    wanted = [("mentis", commit)]
+    known = binaries(cfg)
+    for comp, src in components_of(rel.get("components") or {}).items():
+        if comp not in (rel.get("components") or {}):
+            continue                     # a missing component is verify_release's to refuse
+        entry = known.get(str(((rel.get("components") or {}).get(comp) or {}).get("sha256")).lower()) or {}
+        if src != "mentis" and not entry.get("commit"):
+            return [f"acceptance: release {rid}'s {comp} binary has no recorded commit "
+                    f"(build-binaries or attest-binary records it), so its acceptance cannot be checked"]
+        if entry.get("commit") and (src, entry["commit"]) not in wanted:
+            wanted.append((src, entry["commit"]))
+    out = []
+    for src, c in wanted:
+        where = (cfg.sources.get(src) or {}).get("repo") or str(cfg.repo)
+        out += [f"acceptance ({src} {c[:12]}): {w}" for w in acc_mod.uncovered(s, where, c)]
+        out += [f"local CI ({src} {c[:12]}): {w}" for w in acc_mod.ci_blockers(s, where, c)]
+    return out
 
 
 def acceptance_gate(cfg: "Config", rid: str, what: str, override: str | None) -> list[str]:
@@ -1281,7 +1302,10 @@ def cmd_production(cfg: "Config", a) -> int:
         lifecycle_log(cfg, rid, "checks before promotion", "passed", None)
         result = switch(cfg, prod, rid, why="promoted from TEST (full lifecycle)", approved=a.owner_approved,
                         interrupt_runs=False, migrate=a.migrate,
-                        extra={"main_ahead_ok": a.main_ahead_ok} if a.main_ahead_ok else None,
+                        extra={**({"main_ahead_ok": a.main_ahead_ok} if a.main_ahead_ok else {}),
+                               "deployment": deployment_record(
+                                   ["release folder intact", "reviewer acceptance and local CI",
+                                    "integrated and pushed to main", "promotion gates"])},
                         wait_for_runs=getattr(a, "wait_for_runs", 0.0))
         lifecycle_log(cfg, rid, "promote", "done", result)
     except Refused as exc:
@@ -2476,8 +2500,10 @@ def switch(cfg: Config, name: str, rid: str, *, why: str, approved: str | None,
         # how long the whole stop took, from before the stopping answer was asked for
         drain["stop_took_seconds"] = round(time.monotonic() - stop_asked, 1)
     migrated = False
+    backup = None
     try:
         if needs:
+            backup = _backup_before_migration(cfg, env, rid)
             breaking = ["--allow-breaking"] if planned["plan"].get("breaking") else []
             run([cfg.python, "-B", "-X", "utf8", "-m", "mentis.migrate", env["brain"], "--apply",
                  *breaking], cwd=cfg.release_dir(rid) / "code")
@@ -2506,6 +2532,7 @@ def switch(cfg: Config, name: str, rid: str, *, why: str, approved: str | None,
             ended, unsure = [], []
         entry = {"release": rid, "since": stamp, "why": why, "approved": approved,
                  "previous": before, "migrated": migrated, "gap_seconds": gap,
+                 "backup_before_migration": backup,
                  "runs_in_flight": runs, "runs_ended_by_restart": ended,
                  # WITH A DRAIN, a run that was open and unheld before the stop cannot have been
                  # about to be taken hold of: the server held no dispatch and started none. It
@@ -2589,12 +2616,53 @@ def switch(cfg: Config, name: str, rid: str, *, why: str, approved: str | None,
                     back = f"going back to {before} failed too: {exc3}. {name} may be DOWN"
             elif before:
                 back = (f"the Brain was migrated, so {before} was NOT started over it: {name} is DOWN "
-                        f"and needs a forward fix")
+                        f"and needs a forward fix, or the Brain restored from the backup made before "
+                        f"the migration ({(backup or {}).get('backup')}: bounded_backup.py restore "
+                        f"<backup> <new folder>, then move it into place with the server stopped)")
         raise Failed(f"{name} did not come up on {rid}: {type(exc).__name__}: {exc}. {back}"
                      + ("".join(f". {u}" for u in undone))) from exc
     return {"environment": name, "now_serves": rid, "was": before, "gap_seconds": gap,
-            "migrated": migrated, "stop": said, "runs_ended_by_restart": ended,
+            "migrated": migrated, "backup_before_migration": backup, "stop": said, "runs_ended_by_restart": ended,
             "drain": entry["drain"]}
+
+
+#: THE deployment sequence (tools/env/README.md "The deployment sequence"), versioned: every
+#: deploy/promote/production records the version and the preflight checks it passed in its
+#: serving.json entry (`deployment`), so what a release went through can be read back.
+SEQUENCE_VERSION = 1
+SEQUENCE = ("preflight", "drain", "stop", "backup when migrating", "migration", "start and verify",
+            "record", "recovery on failure")
+
+
+def deployment_record(preflight: list[str]) -> dict:
+    return {"sequence_version": SEQUENCE_VERSION, "sequence": list(SEQUENCE), "preflight_passed": list(preflight)}
+
+
+BOUNDED_BACKUP = HERE.parent / "release_modernize" / "bounded_backup.py"
+#: how many of this tool's own pre-migration backups each environment keeps (resources.backups_keep)
+BACKUPS_KEEP = 3
+
+
+def _backup_before_migration(cfg: Config, env: dict, rid: str) -> dict:
+    """THE BACKUP STEP (opsmech item 4, 2026-12-04): before a release migrates an environment's
+    Brain, with the server already stopped, a BOUNDED backup (tools/release_modernize/
+    bounded_backup.py: corpus.db through SQLite's backup API, artifacts hard-linked, small folders
+    copied) is made in the environment's own `backups/`, its restore is verified, and this tool's
+    backups beyond `resources.backups_keep` are removed (never fewer than two verified ones; never
+    another helper's). Any failure raises before the migration, so the switch goes back to the
+    release that was running, on the Brain as it was."""
+    root = cfg.state(env["name"]) / "backups"
+    root.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    dest = root / f"pre-{rid}-{stamp}"
+    keep = int(cfg.resources.get("backups_keep") or BACKUPS_KEEP)
+    py = [cfg.python, "-I", str(BOUNDED_BACKUP)]
+    made = run([*py, "backup", env["brain"], str(dest), "--label", f"before {rid} on {env['name']}"],
+               timeout=3600)
+    run([*py, "verify-restore", str(dest), str(root / f".restore-check-{stamp}")], timeout=3600)
+    kept = run([*py, "retain", str(root), "pre-", str(keep)], check=False, timeout=600)
+    return {"backup": str(dest), "restore_verified": True, "made": (made.stdout or "").strip()[-600:],
+            "retain": (kept.stdout or kept.stderr or "").strip()[-600:]}
 
 
 def _repoint_start_script(cfg: Config, env: dict, rid: str):
@@ -2853,6 +2921,7 @@ def cmd_deploy(cfg: Config, a) -> int:
 
 
 def _deploy_locked(cfg: Config, env: dict, a) -> int:
+    passed = ["release folder intact"]
     if env["role"] == "test":
         # the integration check fetches the branch, so the tool check reads it fresh
         for check in (lambda: off_integration(cfg, a.environment, a.release),
@@ -2868,6 +2937,10 @@ def _deploy_locked(cfg: Config, env: dict, a) -> int:
                           f"covered by current reviewer ACCEPTs: " + "; ".join(unaccepted)
                           + ". Nothing was changed. Only the owner's words override this: "
                             "--acceptance-override \"the owner's words\" (recorded)")
+        passed += ["on the pushed integration branch", "this branch's release tool",
+                   "reviewer acceptance and local CI" + (" (OWNER OVERRIDE recorded)"
+                                                          if (getattr(a, "acceptance_override", None) or "").strip()
+                                                          else "")]
         removes_tests = [x.strip() for x in (getattr(a, "removes_test", None) or []) if x.strip()]
         serving_now = (cfg.serving(a.environment).get("current") or {}).get("release")
         gone = dropped_tests(cfg, a.release, serving_now, removes_tests)
@@ -2879,6 +2952,7 @@ def _deploy_locked(cfg: Config, env: dict, a) -> int:
         if removes_tests:
             lifecycle_log(cfg, a.release, f"deploy {a.environment}", "REMOVES TESTS",
                           {"tests": removes_tests})
+        passed.append("no dropped tests" + (" (removals named)" if removes_tests else ""))
     dropped = integration_dropped(cfg, a.environment, a.release)
     replaces = (getattr(a, "replaces_integration", None) or "").strip()
     if dropped and not (replaces and (a.owner_approved or "").strip()):
@@ -2893,7 +2967,8 @@ def _deploy_locked(cfg: Config, env: dict, a) -> int:
     if dropped:
         lifecycle_log(cfg, a.release, f"deploy {a.environment}", "REPLACES INTEGRATED WORK, on the owner's words",
                       {"dropped": dropped, "said": replaces, "approved": a.owner_approved})
-    print(json.dumps(switch(cfg, a.environment, a.release,
+    passed.append("no integrated work removed" + (" (owner's words)" if dropped else ""))
+    print(json.dumps(switch(cfg, a.environment, a.release, extra={"deployment": deployment_record(passed)},
                             why="candidate deployed for testing"
                                 + (f" (REPLACES integrated work: {replaces})" if dropped else ""),
                             approved=a.owner_approved, interrupt_runs=a.interrupt_runs,
@@ -2925,6 +3000,9 @@ def cmd_promote(cfg: Config, a) -> int:
         # next promotion all keep saying so until the source is on its remote main
         extra["emergency"] = {"words": emergency, "at": now(), "waived": [
             f["text"] for f in contract_findings(cfg, a.release) if f["kind"] in ("main", "ahead")]}
+    extra["deployment"] = deployment_record(
+        ["release folder intact", "reviewer acceptance and local CI", "promotion gates (review, tests, browser, owner, "
+         "TEST verification, deployment contract)" + (" (EMERGENCY EXCEPTION)" if extra.get("emergency") else "")])
     result = switch(cfg, name, a.release, why="promoted from TEST" + (" (EMERGENCY EXCEPTION)" if extra.get("emergency") else ""),
                     approved=a.owner_approved, interrupt_runs=False, migrate=a.migrate, extra=extra or None,
                     wait_for_runs=getattr(a, "wait_for_runs", 0.0))

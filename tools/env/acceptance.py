@@ -2,7 +2,8 @@
 
     python tools/env/acceptance.py record --head SHA --lane LANE --reviewer REV --verdict ACCEPT|"CHANGES NEEDED" \
         --evidence PATH [--note TEXT] [--supersedes SHA]        a reviewer's verdict, appended to the record
-    python tools/env/acceptance.py check COMMIT [--exclude REF]...   is COMMIT covered by current ACCEPTs? (exit 0/2)
+    python tools/env/acceptance.py check COMMIT [--exclude REF]... [--ci]   is COMMIT covered by current ACCEPTs? (exit 0/2)
+    python tools/env/acceptance.py ci COMMIT                          its local CI results; do they satisfy the gate?
     python tools/env/acceptance.py verdicts [--head SHA]              the current verdict per head
     python tools/env/acceptance.py install-hook                       install the fixed pre-push hook
     python tools/env/acceptance.py pre-push REMOTE URL < refs         what the installed hook runs
@@ -22,7 +23,8 @@ earlier ACCEPT. A STATUS line alone does not count. Only a reviewer assigned to 
 
 WHAT "COVERED" MEANS for a commit C, with the commits already accepted excluded (the remote's
 old head on a push; the configured `baseline` always — the line as it stood when this gate was
-installed):
+installed, one commit per repository: Mentis and MARS are both gated, a repository with no
+baseline commit is refused):
   1. every commit in C's history that is not excluded is an ancestor-or-equal of a head whose
      current verdict is ACCEPT (an accepted lane head covers its branch; a batch head accepted
      as a whole covers the batch), OR is a clean merge: two parents, and re-merging them gives
@@ -44,6 +46,21 @@ owner's words>"` for a push, `--acceptance-override "<the owner's words>"` for t
 tool, each appended to the overrides record before anything happens; when it cannot be
 recorded, nothing happens. `git push --no-verify` skips any client hook: the release tool's
 own check still refuses to deploy what the hook would have refused.
+
+LOCAL CI (owner, 2026-12-04: no GitHub-hosted compute, no other CI service; coverage preserved,
+never waived). The `ci` section names, per repository, the platforms whose local CI result is
+REQUIRED and the steps a pass must contain:
+
+    "ci": {"records": "...ci-records.jsonl",
+           "repos": [{"name": "MARS", "has": "<a commit only MARS has>", "required": ["x86_64-pc-windows-msvc"],
+                      "steps": ["toolchain", "build", ...], "how": "<the command that produces a record>"}]}
+
+The record is what the repository's own script appends (MARS: `ci/local_ci.py`): one JSON object
+per run with commit, platform, result, clean, steps [{name, exit, log}]. The LAST record for
+(commit, platform) is current. A push of a protected ref, and a release's component built from
+that repository, needs a current "passed" record, clean, with every named step exit 0, for the
+EXACT commit on every required platform. Readiness platforms are shown (`ci COMMIT`), not
+required; "not run: no machine" is never a pass. The same owner override applies, recorded.
 
 Standard library only.
 """
@@ -179,7 +196,9 @@ def record(s: Settings, repo, head: str, lane: str, reviewer: str, verdict: str,
     if not full:
         raise NotCovered(f"{head} is not a commit in {repo} (fetch it first)")
     prior = current(s, read_verdicts(s)).get(full)
-    doc = {"time": now(), "head": full, "lane": lane, "reviewer": reviewer, "verdict": verdict,
+    top = _git(repo, "rev-parse", "--show-toplevel").stdout.strip()
+    doc = {"time": now(), "head": full, "repo": os.path.basename(top) or str(repo),
+           "lane": lane, "reviewer": reviewer, "verdict": verdict,
            "supersedes": supersedes or (f"{prior['verdict']} of {prior['time']}" if prior else None),
            "evidence": evidence, "note": note}
     s.verdicts.parent.mkdir(parents=True, exist_ok=True)
@@ -219,10 +238,12 @@ def uncovered(s: Settings, repo, commit: str, exclude=()) -> list:
     except NotCovered as exc:
         return [str(exc)]
     cur = current(s, verdicts)
-    known = [x for x in (_resolve(repo, e) for e in [*exclude, *s.baseline] if e and e != ZERO) if x]
-    for b in s.baseline:
-        if not _resolve(repo, b):
-            return [f"the acceptance baseline {b[:12]} is not in {repo} (fetch it): nothing can be checked"]
+    # `baseline` may name one commit per repository (Mentis, MARS): this repository's are those it has
+    bases = [x for x in (_resolve(repo, b) for b in s.baseline) if x]
+    if s.baseline and not bases:
+        return [f"no acceptance baseline of {repo} is configured (the baseline names none of its commits; "
+                f"fetch, or add this repository's): nothing can be checked"]
+    known = [x for x in (_resolve(repo, e) for e in exclude if e and e != ZERO) if x] + bases
     out = []
     # 2. a current CHANGES NEEDED anywhere in the history, not answered by a later ACCEPT of a
     #    head that contains it and is itself in this history
@@ -255,6 +276,80 @@ def uncovered(s: Settings, repo, commit: str, exclude=()) -> list:
             subject = _git(repo, "log", "-1", "--format=%s", c).stdout.strip()[:80]
             out.append(f"{c[:12]} \"{subject}\" has no current ACCEPT (on it or a head containing it) "
                        f"and is not a clean merge")
+    return out
+
+
+# -- local CI records (owner, 2026-12-04: no hosted CI; coverage preserved, never waived) ---
+
+def ci_rules(s: Settings, repo) -> list:
+    """The `ci` entries that apply to `repo` (an entry names a commit only that repository has)."""
+    sec = s.doc.get("ci") or {}
+    return [r for r in (sec.get("repos") or []) if r.get("has") and _resolve(repo, r["has"])]
+
+
+def read_ci_records(s: Settings) -> list:
+    path = pathlib.Path((s.doc.get("ci") or {}).get("records") or s.verdicts.with_name("ci-records.jsonl"))
+    if not path.exists():
+        return []
+    out = []
+    for n, line in enumerate(path.read_text("utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            r = json.loads(line)
+        except ValueError:
+            raise NotCovered(f"{path} line {n} is not JSON: the CI record cannot be read")
+        if not isinstance(r, dict) or len(str(r.get("commit", ""))) != 40:
+            raise NotCovered(f"{path} line {n} is not a CI result (commit): the CI record cannot be read")
+        if r.get("platform"):            # a run that failed before it knew its platform counts for none
+            out.append(r)
+    return out
+
+
+def ci_status(s: Settings, repo, commit: str) -> dict:
+    """{platform: its last CI record for exactly `commit`} (any platform recorded)."""
+    full = _resolve(repo, commit) or commit
+    last = {}
+    for r in read_ci_records(s):
+        if r["commit"] == full:
+            last[r["platform"]] = r
+    return last
+
+
+def ci_blockers(s: Settings, repo, commit: str) -> list:
+    """Why `commit` lacks a passing local CI result on a required platform, in words; [] when it
+    has one (or no CI is configured for this repository). The LAST record for (commit, platform)
+    is the current one: a later failure withdraws an earlier pass. A pass is: result "passed", a
+    clean tree, and every step the configuration names present with exit 0. "not run" never
+    passes."""
+    rules = ci_rules(s, repo)
+    if not rules:
+        return []
+    full = _resolve(repo, commit)
+    if not full:
+        return [f"{commit} is not a commit in {repo}"]
+    try:
+        last = ci_status(s, repo, full)
+    except NotCovered as exc:
+        return [str(exc)]
+    out = []
+    for rule in rules:
+        name = rule.get("name") or "this repository"
+        needed = list(rule.get("steps") or [])
+        how = rule.get("how") or "run its local CI and append the record"
+        for plat in rule.get("required") or []:
+            r = last.get(plat)
+            if r is None:
+                out.append(f"{full[:12]} has no local CI result on required platform {plat} ({name}: {how})")
+                continue
+            steps = {st.get("name"): st for st in r.get("steps") or []}
+            bad = [n for n in needed if n not in steps or steps[n].get("exit") != 0]
+            if r.get("result") != "passed" or r.get("clean") is not True or bad:
+                why = r.get("reason") or (f"steps not passed: {', '.join(bad)}" if bad else
+                                          "tree not clean" if r.get("clean") is not True else "")
+                out.append(f"{full[:12]}'s current local CI result on required platform {plat} is "
+                           f"{r.get('result')!r} ({why}; {r.get('finished') or r.get('time')}, "
+                           f"{r.get('run_dir') or '-'})")
     return out
 
 
@@ -323,6 +418,7 @@ def pre_push(s: Settings, repo, lines) -> int:
             refused.append((rref, lsha, [f"deleting {rref} is not an accepted change"]))
             continue
         why = uncovered(s, repo, lsha, exclude=[rsha] if rsha != ZERO and _resolve(repo, rsha) else [])
+        why += ci_blockers(s, repo, lsha)
         if why:
             refused.append((rref, lsha, why))
     if not refused:
@@ -340,7 +436,9 @@ def pre_push(s: Settings, repo, lines) -> int:
         return 0
     print("ACCEPTANCE GATE: push refused, nothing was pushed. " + text
           + f". Each head needs a current ACCEPT by its assigned reviewer in {s.verdicts}"
-          + " (tools/env/acceptance.py record). Owner override only: MENTIS_ACCEPTANCE_OVERRIDE.", file=sys.stderr)
+          + " (tools/env/acceptance.py record), and a repository with local CI configured needs a passing"
+          + " required-platform CI result for the pushed commit (tools/env/acceptance.py ci COMMIT)."
+          + " Owner override only: MENTIS_ACCEPTANCE_OVERRIDE.", file=sys.stderr)
     return 1
 
 
@@ -363,6 +461,9 @@ def main(argv=None) -> int:
     c = sub.add_parser("check")
     c.add_argument("commit")
     c.add_argument("--exclude", action="append", default=[])
+    c.add_argument("--ci", action="store_true", help="also require the local CI result (what a protected push requires)")
+    ci = sub.add_parser("ci", help="the local CI results recorded for COMMIT, and whether they satisfy the gate")
+    ci.add_argument("commit")
     v = sub.add_parser("verdicts")
     v.add_argument("--head")
     i = sub.add_parser("install-hook")
@@ -387,10 +488,20 @@ def main(argv=None) -> int:
                                     a.note, a.supersedes)))
             return 0
         if a.cmd == "check":
-            why = uncovered(s, repo, a.commit, a.exclude)
+            why = uncovered(s, repo, a.commit, a.exclude) + (ci_blockers(s, repo, a.commit) if a.ci else [])
             for w in why:
                 print(w)
             print(("NOT COVERED: " if why else "covered: ") + a.commit)
+            return 2 if why else 0
+        if a.cmd == "ci":
+            for plat, r in sorted(ci_status(s, repo, a.commit).items()):
+                print(f"{plat:<28} {r.get('result'):<8} {r.get('gate', '?'):<10} {r.get('finished') or r.get('time')} "
+                      f"{r.get('reason') or r.get('run_dir') or ''}")
+            why = ci_blockers(s, repo, a.commit)
+            for w in why:
+                print(w)
+            print(("CI NOT SATISFIED: " if why else "CI satisfied: ") + a.commit
+                  + ("" if ci_rules(s, repo) else " (no local CI configured for this repository)"))
             return 2 if why else 0
         if a.cmd == "verdicts":
             for head, v in current(s, read_verdicts(s)).items():

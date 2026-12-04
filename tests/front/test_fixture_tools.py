@@ -32,6 +32,39 @@ def test_a_brain_copy_refuses_to_start_below_the_disk_floor(tmp_path, monkeypatc
         copy_brain.fresh(tmp_path / "copy", master, tmp_path / "manifest.json")
 
 
+def test_a_brain_copy_links_the_artifact_payload_and_copies_the_rest(tmp_path, monkeypatch):
+    """opsmech item 2 (2026-12-04): a test copy shares the master's content-addressed held files by
+    hard link; corpus.db and every other file is the copy's own."""
+    master = tmp_path / "master"
+    (master / "artifacts" / "sha256" / "ab").mkdir(parents=True)
+    held = master / "artifacts" / "sha256" / "ab" / ("ab" + "0" * 62)
+    held.write_bytes(b"held bytes")
+    (master / "corpus.db").write_bytes(b"db")
+    (master / "presentation").mkdir()
+    (master / "presentation" / "p.json").write_text("{}")
+    for f in (held, master / "corpus.db", master / "presentation" / "p.json"):
+        f.chmod(0o444)
+    monkeypatch.setattr(copy_brain, "check", lambda brain, manifest: None)
+    dest = copy_brain.fresh(tmp_path / "copy", master, tmp_path / "manifest.json")
+    linked = dest / "artifacts" / "sha256" / "ab" / held.name
+    assert os.stat(linked).st_ino == os.stat(held).st_ino and os.stat(held).st_nlink == 2
+    assert os.stat(dest / "corpus.db").st_ino != os.stat(master / "corpus.db").st_ino
+    assert os.stat(dest / "presentation" / "p.json").st_ino != os.stat(master / "presentation" / "p.json").st_ino
+    (dest / "corpus.db").write_bytes(b"changed")                 # the copy's own database is writable
+    assert (master / "corpus.db").read_bytes() == b"db"
+    linked.unlink()                                               # an erasure drops only the copy's link
+    assert held.read_bytes() == b"held bytes"
+
+
+def test_the_copy_floor_comes_from_the_configuration(tmp_path):
+    import json as _json
+    cfg = _json.loads((copy_brain.pathlib.Path(copy_brain.__file__).resolve().parents[2]
+                       / "tools" / "env" / "environments.json").read_text(encoding="utf-8"))
+    drive = os.path.splitdrive(str(tmp_path))[0].rstrip(":").upper()
+    want = cfg["resources"]["disk_floors"].get(drive, {}).get("stop_gb", copy_brain.COPY_FLOOR_GB)
+    assert copy_brain._floor_gb(tmp_path) == float(want)
+
+
 def test_ledger_format_and_version(tmp_path):
     path = tmp_path / "run.ledger"
     book = ledger.Ledger(path)

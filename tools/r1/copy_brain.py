@@ -42,22 +42,45 @@ CHAINED = ("entry", "operational", "delivery")
 # Windows front acceptance has a 30 GB preflight and a live 10 GB guard; keeping the same floor
 # here protects direct or focused invocations that bypass that driver.
 COPY_FLOOR_GB = 10
+#: the payload every copy shares with the master by hard link instead of by copy (opsmech item 2,
+#: 2026-12-04: 60 kill tests x 3.4 GB filled the disk DAY-TO-DAY runs from). Held files are
+#: content-addressed and never rewritten in place: product code writes them through a temporary
+#: and a rename and removes them by unlink (tests/front/test_wrote_nothing.py's inventory), so a
+#: copy's write or deletion makes or drops its own link. Linked files are made writable like the
+#: rest (a Windows deletion of a read-only file fails, unlike a real Brain), which clears the
+#: master's read-only attribute too; `check` re-reads every artifact's digest on each copy, so a
+#: changed master byte cannot go unnoticed.
+LINKED_DIRS = ("artifacts",)
+
+
+def _floor_gb(dest: pathlib.Path) -> float:
+    """The configured stop floor for the destination's drive (tools/env/environments.json
+    resources.disk_floors), else COPY_FLOOR_GB."""
+    drive = (os.path.splitdrive(str(dest.absolute()))[0] or "").rstrip(":").upper()
+    try:
+        cfg = json.loads((pathlib.Path(__file__).resolve().parents[2] / "tools" / "env"
+                          / "environments.json").read_text(encoding="utf-8"))
+        return float(cfg["resources"]["disk_floors"][drive]["stop_gb"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return COPY_FLOOR_GB
 
 
 class Mismatch(Exception):
     """A copy that isn't what its manifest says."""
 
 
-def require_copy_space(dest: pathlib.Path, floor_gb: int = COPY_FLOOR_GB) -> None:
+def require_copy_space(dest: pathlib.Path, floor_gb: "float | None" = None) -> None:
     """Refuse before copying a Brain when its destination volume is below the disk floor."""
+    if floor_gb is None:
+        floor_gb = _floor_gb(dest)
     probe = dest.absolute()
     while not probe.exists() and probe != probe.parent:
         probe = probe.parent
     free = shutil.disk_usage(probe).free
-    floor = floor_gb * (1 << 30)
+    floor = int(floor_gb * (1 << 30))
     if free < floor:
         raise OSError(
-            f"Brain copy refuses to start below the {floor_gb} GB free-space floor at {probe}: "
+            f"Brain copy refuses to start below the {floor_gb:g} GB free-space floor at {probe}: "
             f"{free / (1 << 30):.1f} GB free")
 
 
@@ -197,7 +220,17 @@ def fresh(dest: pathlib.Path, master: pathlib.Path, manifest: pathlib.Path) -> p
     if not (master / "corpus.db").is_file():
         raise Mismatch(f"no master at {master}. Build it: R1-acceptance.md, Fixtures")
     require_copy_space(dest)
-    shutil.copytree(master, dest, copy_function=shutil.copyfile)
+    linked = [str((master / d).absolute()) for d in LINKED_DIRS]
+
+    def link_or_copy(src, dst):
+        if any(os.path.abspath(src).startswith(top + os.sep) for top in linked):
+            try:
+                os.link(src, dst)
+                return dst
+            except OSError:          # another volume, or links unsupported: a plain copy
+                pass
+        return shutil.copyfile(src, dst)
+    shutil.copytree(master, dest, copy_function=link_or_copy)
     for root, _dirs, files in os.walk(dest):
         for name in files:
             os.chmod(os.path.join(root, name), stat.S_IREAD | stat.S_IWRITE)
