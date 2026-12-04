@@ -1708,6 +1708,21 @@ async fn native_wait(
     .await
 }
 
+/// Runs `wait`, which may block for as long as the owner takes to answer (the permission
+/// callback waits on the record), without stranding the runtime worker's other work: on a
+/// multi-thread runtime the worker's queued tasks, its LIFO slot included, are handed to another
+/// thread for the wait (`block_in_place`). Otherwise (a current-thread runtime, no runtime) it is
+/// called as it stands. A blocking wait called in place left the task its worker had just woken
+/// unrun: on Linux the owner's own answer to the question never returned (mcpfix, 2026-12-04).
+fn waiting_off_the_runtime<T>(wait: impl FnOnce() -> T) -> T {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(wait)
+        }
+        _ => wait(),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::type_complexity)]
 async fn native_wait_optional(
@@ -1805,7 +1820,7 @@ async fn native_wait_optional(
                     Some(message),
                 ));
             };
-            let decision = permission(&message);
+            let decision = waiting_off_the_runtime(|| permission(&message));
             let Value::Object(answer) = json!({
                 "jsonrpc": "2.0", "id": id,
                 "result": decision.result
