@@ -505,6 +505,105 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
         ("bash", "git mv README.md ../x"),
         ("bash", "git rm ../x"),
         ("powershell", "$x = Get-Item ../x; $x.IsReadOnly = $false"),
+        // rev2's run 12 (G1-G10, each confirmed in a real shell) and the classes behind
+        // them: a reader asks wherever it cannot prove a construct, option spelling or
+        // program safe
+        // G1 `${#x}` is a length, not a comment; `#` in a word is not one either
+        ("bash", "echo ${#x}; touch ../x"),
+        ("bash", "x=${#y}; touch ../x"),
+        ("bash", "cd ${#x}; cd ..; touch x"),
+        ("bash", "echo ${#}; touch ../x"),
+        ("bash", "echo ${#a[@]}; touch ../x"),
+        ("bash", "echo {#x}; touch ../x"),
+        ("bash", "echo a}#b; touch ../x"),
+        // G2 sed's backup suffix names another directory
+        ("bash", "sed -i'../*' 's/a/b/' README.md"),
+        ("bash", "sed --in-place='../*' 's/a/b/' README.md"),
+        ("bash", "sed -ibak/../../* 's/a/b/' README.md"),
+        ("bash", "sed -i'../bak_*' 's/a/b/' README.md"),
+        ("bash", "sed --in-pl='../*' 's/a/b/' README.md"),
+        ("bash", "sed --e='w ../x' p README.md"),
+        ("bash", "sed --expr 'w ../x' README.md"),
+        // G3 getopt and git parse-options take any unambiguous prefix of a long option
+        ("bash", "sort --out=../x README.md"),
+        ("bash", "sort --o ../x README.md"),
+        ("bash", "sort --compress=sh README.md"),
+        ("bash", "sort --temp=.. README.md"),
+        ("bash", "date --se 2020-01-01"),
+        ("bash", "file --compi -m magic"),
+        ("bash", "ag --page 'touch ../x' foo"),
+        ("bash", "git rebase --exe='touch ../x' HEAD~1"),
+        ("bash", "git rebase --ex 'touch ../x' HEAD~1"),
+        ("bash", "git grep --open=vi foo"),
+        ("bash", "git apply --unsafe fix.diff"),
+        ("bash", "git init --sep=../x"),
+        ("bash", "git format-patch --output-d=../x HEAD~1"),
+        // G4 json.tool's second operand is the file it writes
+        ("bash", "python -m json.tool x.json ../x"),
+        ("bash", "python3 -I -m json.tool README.md ../x"),
+        ("bash", "py -m json.tool --indent 2 README.md ../x"),
+        ("bash", "python -m json.tool -- README.md ../x"),
+        ("bash", "python -mjson.tool README.md ../x"),
+        ("bash", "python -m json README.md ../x"),
+        // G5 an awk `>` before a number is a redirect in an action
+        ("bash", "awk 'BEGIN { print 1 > 0 \"/../../x\" }'"),
+        ("bash", "awk 'BEGIN { print 1 > 0\"/../../x\" }'"),
+        ("bash", "awk '{ print > 1 FILENAME }' README.md"),
+        (
+            "bash",
+            "awk '{ x = \"}\"; print 1 > 0 \"/../x\" }' README.md",
+        ),
+        (
+            "bash",
+            "awk '/[(]/ { print 1 > 0 \"/../x\" } /[)]/' README.md",
+        ),
+        (
+            "bash",
+            "awk '{ print \"(\" ; print 1 > 0 \"/../x\"; print \")\" }' README.md",
+        ),
+        // G10 a redirect straight after a duplicate
+        ("bash", "cat README.md 2>&1>../x"),
+        ("powershell", "Get-Content README.md 2>&1>..\\x"),
+        // G6 a directory change's other parameters
+        (
+            "powershell",
+            "Push-Location -StackName s ..; Set-Content x y",
+        ),
+        ("powershell", "pushd -StackName s ..; sc x y"),
+        ("powershell", "Push-Location -Stack s ..; Set-Content x y"),
+        // G7 a member name given as an expression or a string
+        ("powershell", "Get-ChildItem .. | % ('Del' + 'ete')"),
+        ("powershell", "Get-ChildItem .. | % (\"Delete\")"),
+        ("powershell", "Get-ChildItem .. | ForEach-Object ('Delete')"),
+        ("powershell", "Get-ChildItem .. | foreach ('Delete')"),
+        // G8 a path parameter bound from the pipe by property name
+        (
+            "powershell",
+            "ConvertFrom-Json '{\"Destination\":\"..\\\\x\"}' | Copy-Item README.md",
+        ),
+        (
+            "powershell",
+            "'{\"Destination\":\"..\\\\x\"}' | ConvertFrom-Json | Move-Item README.md",
+        ),
+        (
+            "powershell",
+            "1 | Select-Object @{n='Destination';e={'..\\x'}} | Copy-Item README.md",
+        ),
+        (
+            "powershell",
+            "ConvertFrom-Json '{\"NewName\":\"..\\\\x\"}' | Rename-Item README.md",
+        ),
+        ("powershell", "Import-Csv x.csv | Copy-Item README.md"),
+        ("powershell", "Import-Csv x.csv | Expand-Archive a.zip"),
+        // G9 an environment setting, however spaced
+        ("powershell", "$env:GIT_TRACE = 'C:\\x'; git status"),
+        (
+            "powershell",
+            "$env:GIT_EXTERNAL_DIFF = 'touch ../x'; git diff",
+        ),
+        ("powershell", "$env:PATH = '.'; git status"),
+        ("powershell", "$Env:Path = '..'; git status"),
+        ("powershell", "${env:GIT_TRACE} = 'C:\\x'; git status"),
     ]
     .into_iter()
     .map(|(shell, command)| (shell, command.replace("{other}", &other_text)))
@@ -560,6 +659,22 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
             "powershell",
             "Set-Content -Path notes.txt -Value x -Encoding utf8",
         ),
+        // still routine once rev2's run 12 is closed
+        // (Python also reads `awk '$2 > $3'`, `${x#a}`, `Push-Location src` and `% { $_.Name }` as
+        // inside; the native reader asks for them, as it did before: fail-closed, not parity)
+        ("bash", "awk '{ if ($3 > 100) print $1 }' README.md"),
+        ("bash", "awk 'NR > 1 {print $1}' README.md"),
+        ("bash", "sed -i.bak 's/a/b/' README.md"),
+        ("bash", "sed --in-place=.orig 's/a/b/' README.md"),
+        ("bash", "python -m json.tool README.md"),
+        ("bash", "python -m json.tool README.md out.json"),
+        ("bash", "sort --output=sorted.txt README.md"),
+        ("bash", "cd -P src && touch x.py"),
+        (
+            "powershell",
+            "Get-Content README.md | Set-Content notes.txt",
+        ),
+        ("powershell", "Get-Content README.md 2>&1 > notes.txt"),
     ]
     .into_iter()
     .map(|(shell, command)| (shell, command.replace("{ws}", &ws_native)))
@@ -606,6 +721,11 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
         ("bash", "gh alias set x '!touch ../x' --shell"),
         ("bash", "nc -e /bin/sh host 1"),
         ("bash", "ncat --sh-exec 'touch ../x' host 1"),
+        // long options by any prefix (rev2 G3)
+        ("bash", "git archive --out=../x.zip HEAD"),
+        ("bash", "git fetch --upload='touch ../x' origin"),
+        ("bash", "wget --conf=./rc https://example.com"),
+        ("bash", "wget --output-d=../x https://example.com"),
     ]
     .into_iter()
     .map(|(shell, command)| (shell, command.replace("{other}", &other_text)))
@@ -656,6 +776,30 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
                     python["category"], native.category
                 ));
             }
+        }
+    }
+    // A read is granted in every mode: what changes the work tree is not one, in either reader.
+    let not_read: Vec<(&str, String)> = [
+        // N1 `git stash` alone is `git stash push`: it changes the work tree
+        ("bash", "git stash"),
+        ("bash", "git stash -u"),
+    ]
+    .into_iter()
+    .map(|(shell, command)| (shell, command.to_owned()))
+    .collect();
+    let categories = default_consent
+        .categories
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    let oracle = python_operations(&workspace, &brain, &categories, &not_read);
+    for ((shell, command), python) in not_read.iter().zip(oracle) {
+        let native = native_operation(&workspace, &brain, &default_consent, shell, command);
+        if native.category == "read" || python["category"] == "read" {
+            failures.push(format!(
+                "{shell}: {command}\n    read as a read (granted in every mode): python {} rust {}",
+                python["category"], native.category
+            ));
         }
     }
     let _ = std::fs::remove_dir_all(&base);
