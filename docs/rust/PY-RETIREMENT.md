@@ -49,7 +49,8 @@ here: they are the core failing to read or write, not Python answering for it.
 | `not owned` (a read's `python_says(`, 441 sites in `mentis-ops`) | **3,891** | 5,302 | C | **stays** |
 | `op` (an op name no native family claims) | **90** | 2,279 | C | **stays** |
 | `the write job forwarded` (every writer `fwd(`: ~1,150 C/R/U sites in `mentis-server`) | 0 | 2,391 | C/R/U | **retired** |
-| `framing`, `body not whole`, `host`, `no grant`, `content type`, `json`, `args`, `repr`, `arguments pyjson can't hold`, `a write with no op_key` | 0 each | 0 | C (shape) | **retired** |
+| `framing`, `body not whole`, `no grant`, `content type`, `json`, `args`, `repr`, `arguments pyjson can't hold`, `a write with no op_key` | 0 each | 0 | C (shape) | **retired** |
+| `host` (a Host this front does not answer for) | 0 | 0 | C (refusal) | **stays**: Python's answer is the 421 `refused_host` the front's other doors already give; a 422 would change a security refusal's status (finding F4) |
 | `transient scope` (Quick Ask, retired in `9ec81cff`; nothing mints the scope) | 0 | 0 | C (obsolete) | **retired** (door forward); scope removal see below |
 | `a session's grant`, `a scope whose reach is Python's`, `no participant`, `no identity mirrored`, mirror/grant-shape reasons | 0 | 10,759 / 946 / 0 / 0 | G | **stays** with the grant bridge |
 | `corpus` (a corpus Python resolves; the same label is the unparsable corpus) | 0 | 0 | functional | **stays**: Python may *answer* (another spelling of the same Brain), not only refuse |
@@ -104,3 +105,6 @@ next span can count the bridge itself. It retires with the last `not owned` / `o
   `tests/test_owner_auth.py::test_the_release_route_table_is_the_binary_default_plus_the_login_page` fails at
   3b0f3f52. A Python-attached release of this line would route 92 native routes to Python and would not carry any
   retirement made in the default table. Corrected here (separate commit).
+- **F4 the agent door's `host` reason should be answered natively.** `door::asked` forwards a disallowed Host for
+  Python's 421; the front's own doors already answer exactly that (`answers::refused_host`). In the no-Python table it
+  is a 422 today. Answering it with `refused_host` in the door would retire it correctly in both tables.

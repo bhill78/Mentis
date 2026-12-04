@@ -67,7 +67,6 @@ pub const RETIRED_AT_WORKER: &[&str] = &[
     // the request's own shape (`front/door.rs::answer`, `asked`, the write doors)
     "framing",
     "body not whole",
-    "host",
     "no grant",
     "content type",
     "json",
@@ -167,6 +166,8 @@ mod tests {
         for kept in [
             "not owned",
             "op",
+            // Python's answer is the 421 the front's own doors give (`answers::refused_host`).
+            "host",
             "corpus",
             "a Magnet scope Python confines",
             "an organising op the minted grant lacks",
