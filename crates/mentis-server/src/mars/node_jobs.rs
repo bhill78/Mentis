@@ -19,8 +19,12 @@
 //! - **Containment:** MARS runs the steps in the job's own process group (`_mars/job`), killed at
 //!   the wall-clock limit, on cancel and when the link ends.
 //!
-//! The answer comes back with `result.node`: the slot, the log's place on this node, and the
-//! size and SHA-256 of each artifact the job declared (the bytes stay in the slot's workspace).
+//! The answer comes back with `result.node`: the slot, the log's place on this node, the size and
+//! SHA-256 of each artifact the job declared (the bytes stay in the slot's workspace), and the text
+//! of each small record it declared (a verification's result file: carried back whole).
+//!
+//! The hello declares the node's `platform` (`<os>-<arch>` of this build, e.g. `windows-x86_64`),
+//! so a job that must run on one platform (a required Windows check) is placed only there.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
@@ -34,6 +38,10 @@ pub const JOB_METHOD: &str = "_mars/job";
 pub const JOB_META: &str = "mentis/job";
 /// The most artifacts a job may declare.
 pub const MOST_ARTIFACTS: usize = 20;
+/// The most records a job may declare, the most bytes of each, and of all together.
+pub const MOST_RECORDS: usize = 4;
+pub const RECORD_MOST_BYTES: u64 = 16 * 1024;
+const RECORDS_MOST_BYTES: u64 = 48 * 1024;
 /// Files larger than this are reported by size alone.
 const MOST_HASHED: u64 = 256 * 1024 * 1024;
 const GIB: u64 = 1024 * 1024 * 1024;
@@ -128,8 +136,14 @@ impl JobsConfig {
             "memoryMb": self.memory_mb,
             "diskFloorGb": self.disk_floor_gb,
             "repos": self.repos.keys().collect::<Vec<_>>(),
+            "platform": platform(),
         })
     }
+}
+
+/// This build's platform, `<os>-<arch>` (`windows-x86_64`, `linux-x86_64`, `macos-aarch64`).
+pub fn platform() -> String {
+    format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
 }
 
 /// What to do with a line from the server.
@@ -148,6 +162,7 @@ struct Taken {
     workspace: Option<PathBuf>,
     log: PathBuf,
     artifacts: Vec<String>,
+    records: Vec<String>,
 }
 
 /// What reads the free space of a volume.
@@ -348,6 +363,19 @@ impl Placer {
                 )));
             }
         };
+        let records: Vec<String> = match wants.get("records") {
+            None | Some(Value::Null) => vec![],
+            Some(Value::Array(a)) if a.len() <= MOST_RECORDS && a.iter().all(Value::is_string) => {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            }
+            Some(_) => {
+                return Err(bad(format!(
+                    "records are at most {MOST_RECORDS} relative paths"
+                )));
+            }
+        };
         // A slot, and the floor, under the one lock: two jobs never take the same slot.
         let slot = {
             let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
@@ -492,6 +520,7 @@ impl Placer {
                     workspace: work.or(Some(here)),
                     log,
                     artifacts,
+                    records,
                 },
             );
         let mut sent = message.to_string().into_bytes();
@@ -596,7 +625,55 @@ fn report(taken: &Taken) -> Value {
         "log": taken.log.display().to_string(),
         "workspace": taken.workspace.as_ref().map(|w| w.display().to_string()),
         "artifacts": artifacts,
+        "records": records(taken),
     })
+}
+
+/// Each declared record carried back: its text when it is a UTF-8 file of at most
+/// `RECORD_MOST_BYTES` (and all of them together at most `RECORDS_MOST_BYTES`), else why not.
+fn records(taken: &Taken) -> Vec<Value> {
+    use sha2::Digest;
+    let mut carried = 0u64;
+    let mut out = Vec::new();
+    for rel in &taken.records {
+        let Some(path) = taken.workspace.as_ref().and_then(|ws| within(ws, rel)) else {
+            out.push(json!({"path": rel, "missing": "the path leaves the job's workspace"}));
+            continue;
+        };
+        let size = match std::fs::metadata(&path) {
+            Ok(meta) if meta.is_file() => meta.len(),
+            Ok(_) => {
+                out.push(json!({"path": rel, "missing": "not a file"}));
+                continue;
+            }
+            Err(_) => {
+                out.push(json!({"path": rel, "missing": "not found"}));
+                continue;
+            }
+        };
+        if size > RECORD_MOST_BYTES || carried + size > RECORDS_MOST_BYTES {
+            let why = format!(
+                "larger than a record is carried ({RECORD_MOST_BYTES} bytes each, \
+                 {RECORDS_MOST_BYTES} together)"
+            );
+            out.push(json!({"path": rel, "bytes": size, "missing": why}));
+            continue;
+        }
+        match std::fs::read(&path).map(String::from_utf8) {
+            Ok(Ok(text)) => {
+                carried += text.len() as u64;
+                out.push(json!({
+                    "path": rel,
+                    "bytes": text.len(),
+                    "sha256": hex(&sha2::Sha256::digest(text.as_bytes())),
+                    "text": text,
+                }));
+            }
+            Ok(Err(_)) => out.push(json!({"path": rel, "bytes": size, "missing": "not UTF-8 text"})),
+            Err(_) => out.push(json!({"path": rel, "missing": "could not be read"})),
+        }
+    }
+    out
 }
 
 #[cfg(test)]

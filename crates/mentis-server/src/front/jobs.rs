@@ -38,6 +38,8 @@ pub struct NodeJobs {
     pub memory_mb: u64,
     pub repos: Vec<String>,
     pub capabilities: Vec<String>,
+    /// `<os>-<arch>` the node's hello declares; `None` from a node that does not say.
+    pub platform: Option<String>,
 }
 
 impl NodeJobs {
@@ -60,6 +62,10 @@ impl NodeJobs {
             memory_mb: jobs.get("memoryMb").and_then(Value::as_u64).unwrap_or(0),
             repos: names(jobs.get("repos")),
             capabilities: names(facts.get("capabilities")),
+            platform: jobs
+                .get("platform")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
         })
         .filter(|n| n.slots > 0)
     }
@@ -76,6 +82,15 @@ impl NodeJobs {
             && !self.repos.iter().any(|r| r == repo)
         {
             return Err(format!("{node} declares no repository {repo}"));
+        }
+        if let Some(asked) = job.get("platform").and_then(Value::as_str) {
+            match self.platform.as_deref() {
+                Some(declared) if declared == asked => {}
+                Some(declared) => {
+                    return Err(format!("{node} is {declared}, the job needs {asked}"));
+                }
+                None => return Err(format!("{node} declares no platform, the job needs {asked}")),
+            }
         }
         for needed in job
             .get("requires")
@@ -378,6 +393,7 @@ impl Runner {
             "_meta": {crate::mars::node_jobs::JOB_META: {
                 "workspace": job.get("workspace"),
                 "artifacts": job.get("artifacts"),
+                "records": job.get("records"),
             }},
         });
         let asked = self

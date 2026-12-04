@@ -150,6 +150,27 @@ pub fn spec(args: &Map<String, Value>) -> Result<Value, String> {
         Some(_) => return Err("workspace is {repo, commit}".into()),
     };
     let artifacts = strings(args.get("artifacts"), 20, "artifacts")?;
+    let records = strings(
+        args.get("records"),
+        crate::mars::node_jobs::MOST_RECORDS,
+        "records",
+    )?;
+    let platform = match args.get("platform") {
+        None | Some(Value::Null) => Value::Null,
+        Some(Value::String(p))
+            if p.contains('-')
+                && p.len() <= 64
+                && p.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) =>
+        {
+            json!(p.to_ascii_lowercase())
+        }
+        Some(_) => {
+            return Err(
+                "platform is <os>-<arch> as a node declares it (windows-x86_64, linux-x86_64)"
+                    .into(),
+            );
+        }
+    };
     let requires = strings(args.get("requires"), 20, "requires")?;
     if let Some(bad) = requires.iter().find(|r| !plain_name(r)) {
         return Err(format!("requires names capabilities; {bad} is not one"));
@@ -180,6 +201,8 @@ pub fn spec(args: &Map<String, Value>) -> Result<Value, String> {
         "steps": steps,
         "workspace": workspace,
         "artifacts": artifacts,
+        "records": records,
+        "platform": platform,
         "requires": requires,
         "env": env,
         "node": node,
@@ -384,7 +407,29 @@ fn words(operation: &str, parent: &str, end: &JobEnd, kept: &Value) -> String {
             }
         }
     }
+    for record in records(end) {
+        let path = record["path"].as_str().unwrap_or("?");
+        match (record["text"].as_str(), record["missing"].as_str()) {
+            (Some(text), _) => out.push_str(&format!(
+                "\nRecord {path} (sha256 {}):\n{text}\n",
+                record["sha256"].as_str().unwrap_or("?")
+            )),
+            (None, missing) => out.push_str(&format!(
+                "\nRecord {path}: not carried back ({})\n",
+                missing.unwrap_or("no text")
+            )),
+        }
+    }
     out
+}
+
+/// The records the node carried back whole (`node_jobs::records`).
+fn records(end: &JobEnd) -> Vec<Value> {
+    end.said
+        .pointer("/node/records")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
 }
 
 fn evidence(end: &JobEnd) -> Vec<String> {
@@ -392,6 +437,15 @@ fn evidence(end: &JobEnd) -> Vec<String> {
     let node = end.node.as_deref().unwrap_or("(none)");
     if let Some(log) = end.said.pointer("/node/log").and_then(Value::as_str) {
         out.push(format!("job log on node {node}: {log}"));
+    }
+    for record in records(end) {
+        if let Some(digest) = record["sha256"].as_str() {
+            out.push(format!(
+                "record {} from node {node}: sha256 {digest}, {} bytes (its text is in the report)",
+                record["path"].as_str().unwrap_or("?"),
+                record["bytes"]
+            ));
+        }
     }
     for artifact in end
         .said

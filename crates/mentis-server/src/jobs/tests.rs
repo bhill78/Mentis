@@ -26,6 +26,14 @@ fn a_job_is_normalized() {
     assert_eq!(job["memory_mb"], 0);
     assert_eq!(job["wall_clock_s"], 600);
     assert_eq!(job["node"], Value::Null);
+    assert_eq!(job["platform"], Value::Null);
+    assert_eq!(job["records"], json!([]));
+    let ci = spec(&asked(
+        json!({"platform": "Windows-X86_64", "records": ["ci/result.json"]}),
+    ))
+    .unwrap();
+    assert_eq!(ci["platform"], "windows-x86_64");
+    assert_eq!(ci["records"], json!(["ci/result.json"]));
     let default_wall = spec(&asked(json!({"wall_clock_s": null}))).unwrap();
     assert_eq!(default_wall["wall_clock_s"], 1800);
 }
@@ -48,6 +56,9 @@ fn what_a_job_may_not_ask_is_refused() {
         json!({"requires": ["fine", "-bad"]}),
         json!({"cpus": 0}),
         json!({"node": "../x"}),
+        json!({"platform": "windows"}),
+        json!({"platform": "linux-x86_64 && x"}),
+        json!({"records": ["a", "b", "c", "d", "e"]}),
     ];
     for case in cases {
         assert!(spec(&asked(case.clone())).is_err(), "accepted {case}");
@@ -94,6 +105,35 @@ fn the_record_keeps_exits_and_the_last_steps_tail_only() {
     assert_eq!(evidence[0], "job log on node node-a: /srv/jobs/logs/j.log");
     assert!(evidence[1].contains("sha256 ab, 9 bytes"));
     assert!(evidence[2].contains("not found"));
+}
+
+#[test]
+fn records_carried_back_are_in_the_reply_and_named_in_the_evidence() {
+    let record = r#"{"commit":"abc","platform":"windows-x86_64","passed":true}"#;
+    let end = JobEnd {
+        result: "succeeded",
+        summary: "the job succeeded".into(),
+        node: Some("legion".into()),
+        said: json!({
+            "outcome": "succeeded",
+            "steps": [{"name": "ci", "exitCode": 0, "durationMs": 5,
+                       "stdout": {"tail": "", "bytes": 0}, "stderr": {"tail": "", "bytes": 0}}],
+            "node": {"slot": 1, "log": "L", "artifacts": [],
+                     "records": [{"path": "ci/result.json", "bytes": record.len(), "sha256": "cd", "text": record},
+                                 {"path": "big.json", "bytes": 99999, "missing": "larger than a record is carried"}]},
+        }),
+    };
+    let kept = kept(&end);
+    assert_eq!(
+        kept["placed"]["records"][0]["text"], record,
+        "the act keeps the record's text"
+    );
+    let said = words("opr-2", "exp-2", &end, &kept);
+    assert!(said.contains(&format!("Record ci/result.json (sha256 cd):\n{record}\n")));
+    assert!(said.contains("Record big.json: not carried back (larger"));
+    let evidence = evidence(&end);
+    assert!(evidence[1].starts_with("record ci/result.json from node legion: sha256 cd"));
+    assert_eq!(evidence.len(), 2, "a record not carried is named in the reply only");
 }
 
 #[test]

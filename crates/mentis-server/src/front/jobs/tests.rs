@@ -80,6 +80,36 @@ fn what_a_node_could_ever_take() {
 }
 
 #[test]
+fn a_job_needing_a_platform_goes_only_to_a_node_declaring_it() {
+    let declared = |platform: &str| {
+        NodeJobs::of(
+            "n",
+            &json!({"jobs": {"slots": 1, "cpus": 4, "memoryMb": 0, "repos": [], "platform": platform}}),
+        )
+        .unwrap()
+    };
+    let windows = job(json!({"platform": "windows-x86_64"}));
+    assert!(declared("windows-x86_64").could_take(&windows).is_ok());
+    assert!(
+        declared("linux-x86_64")
+            .could_take(&windows)
+            .unwrap_err()
+            .contains("is linux-x86_64, the job needs windows-x86_64")
+    );
+    let silent = node("old", 1, 4, 0, &[], &[]);
+    assert!(
+        silent
+            .could_take(&windows)
+            .unwrap_err()
+            .contains("declares no platform")
+    );
+    assert!(
+        silent.could_take(&job(json!({}))).is_ok(),
+        "a job naming no platform runs on any"
+    );
+}
+
+#[test]
 fn never_more_at_once_than_a_node_declares_and_the_rest_wait() {
     let jobs = Jobs::default();
     let nodes = [node("devbox", 2, 6, 0, &["mentis"], &[])];

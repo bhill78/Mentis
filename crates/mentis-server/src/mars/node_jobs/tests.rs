@@ -105,6 +105,8 @@ fn flags_declare_jobs_or_none() {
     assert_eq!(jobs.repos.len(), 2);
     let facts = jobs.facts();
     assert_eq!(facts["repos"], json!(["mars", "mentis"]));
+    assert_eq!(facts["platform"], json!(platform()));
+    assert!(platform().contains('-') && !platform().contains(' '));
     assert!(
         !facts.to_string().contains("jobs\""),
         "no path in the facts: {facts}"
@@ -252,6 +254,48 @@ async fn a_job_is_placed_in_a_slot_workspace_with_its_checkout_first() {
             .unwrap()
             .contains("slot-0")
     );
+}
+
+#[tokio::test]
+async fn small_records_come_back_whole_and_the_rest_say_why_not() {
+    let root = Root::new("records");
+    let placer = Placer::new(config(&root, 1)).with_free(plenty);
+    let wants = json!({"records": ["ci/result.json", "big.json", "bin.dat", "gone.json", "../out.json"]});
+    // Five is more than a job may declare.
+    let too_many = refused(
+        placer
+            .apply(asked(1, "j0", wants, json!([{"argv": ["x"]}])))
+            .await,
+    );
+    assert_eq!(too_many["error"]["data"]["mentis/job"], "invalid");
+    let wants = json!({"records": ["ci/result.json", "big.json", "bin.dat", "../out.json"]});
+    forwarded(
+        placer
+            .apply(asked(2, "j1", wants, json!([{"argv": ["x"]}])))
+            .await,
+    );
+    let scratch = root.0.join("slot-0").join("scratch");
+    std::fs::create_dir_all(scratch.join("ci")).unwrap();
+    let record = r#"{"commit":"abc","platform":"windows-x86_64","steps":[{"name":"test","exit":0}]}"#;
+    std::fs::write(scratch.join("ci").join("result.json"), record).unwrap();
+    std::fs::write(
+        scratch.join("big.json"),
+        vec![b'x'; RECORD_MOST_BYTES as usize + 1],
+    )
+    .unwrap();
+    std::fs::write(scratch.join("bin.dat"), [0xffu8, 0xfe, 0x00]).unwrap();
+    let answer = json!({"jsonrpc": "2.0", "id": 2, "result": {"outcome": "succeeded"}}).to_string();
+    let answered: Value =
+        serde_json::from_slice(&placer.answer(answer.into_bytes()).await).unwrap();
+    let records = answered["result"]["node"]["records"].as_array().unwrap().clone();
+    assert_eq!(records.len(), 4);
+    assert_eq!(records[0]["text"], record);
+    use sha2::Digest;
+    assert_eq!(records[0]["sha256"], hex(&sha2::Sha256::digest(record.as_bytes())));
+    assert!(records[1]["missing"].as_str().unwrap().contains("larger"));
+    assert!(records[1].get("text").is_none());
+    assert_eq!(records[2]["missing"], "not UTF-8 text");
+    assert_eq!(records[3]["missing"], "the path leaves the job's workspace");
 }
 
 #[tokio::test]
