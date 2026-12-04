@@ -7391,12 +7391,12 @@ fn mentis_tool(request: &Value) -> Option<String> {
     ];
     // Python takes the name of the first `claudeCode` object it meets in the metas; only when
     // that says none does it read the call's, then the request's, own `claudeCode`.
-    let named_by = |claude: Option<&'_ Value>| {
+    fn named_by(claude: Option<&Value>) -> Option<&Value> {
         claude
             .filter(|claude| claude.is_object())
             .and_then(|claude| claude.get("toolName"))
             .filter(|name| !name.is_null())
-    };
+    }
     let claude = metas
         .iter()
         .flatten()
