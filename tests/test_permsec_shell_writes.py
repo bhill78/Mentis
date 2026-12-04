@@ -413,6 +413,10 @@ REVIEW19_OUTSIDE = [
 if os.name == "nt":
     # a UNC path, as Git Bash reads an unquoted Windows path (on Linux it names a file here)
     REVIEW19_OUTSIDE.append(("bash", "node \\\\server\\share\\x.js"))
+    # an installed tool by its quoted drive path (rev2 run 19: native read it `run`); on Linux
+    # a `C:\...` word is a relative name in the workspace
+    REVIEW19_OUTSIDE.append(("powershell", 'node "C:\\Program Files\\nodejs\\node_modules'
+                                           '\\npm\\bin\\npm-cli.js" install -g foo'))
 OUTSIDE += REVIEW19_OUTSIDE
 
 OPTIONAL_OUTSIDE = [
