@@ -237,6 +237,30 @@ Stops TEST, starts it from the release folder, checks that what answers **is** t
 records it. If it does not verify, TEST goes back to the release it was on. It never touches
 TEST's data. A release that would migrate the Brain is refused without `--migrate`.
 
+## The deployment sequence (every `deploy`, `promote`, `production`; one order)
+
+1. **Preflight — refusals before anything changes:** the release folder is intact; production has
+   the owner's words; (test) the commit is on the pushed integration branch and this is that
+   branch's copy of the tool; reviewer acceptance covers the release commit and every component's
+   build commit (below); no dropped tests; no integrated work removed; (production) the gates,
+   TEST verification and the deployment contract; runs in flight readable; the migration plan
+   reads and the search-index/erasure guard holds; a migration needs `--migrate`.
+2. **Drain** (`--wait-for-runs SECONDS`): the server starts no new run and is stopped while it
+   holds none.
+3. **Stop.**
+4. **Backup, when migrating** (`tools/release_modernize/bounded_backup.py`): corpus.db through
+   SQLite's backup API, artifacts hard-linked, into the environment's own `backups/`; its restore
+   is verified; this tool's older backups beyond `resources.backups_keep` go. A failed backup
+   migrates nothing and the previous release is started again.
+5. **Migration** (`mentis.migrate --apply`).
+6. **Start** from the release folder, and **verify** that what answers IS that release.
+7. **Record** serving.json, the acceptance record, the start-after-reboot script.
+8. **Recovery:** any failure after the stop goes back to the release observed before it,
+   verified; after a migration the previous release is not started over the migrated Brain: the
+   environment is down and the failure names the backup to restore.
+
+The integration scripts run `tools/env/test_smoke.py` after a TEST deploy.
+
 ## Reviewer acceptance is mechanical (owner, 2026-12-04)
 
 A commit reaches `test/integration`, `main`, TEST or DAY-TO-DAY only when it is covered by

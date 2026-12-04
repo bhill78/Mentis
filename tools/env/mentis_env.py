@@ -401,6 +401,8 @@ class Config:
         self._releases = pathlib.Path(doc["releases"]) if doc.get("releases") else None
         #: who has accepted which commits (tools/env/acceptance.py); None: no gate configured
         self.acceptance_doc = doc.get("acceptance")
+        #: machine limits: disk floors, how many backups each environment keeps
+        self.resources = doc.get("resources") or {}
         self._validate()
 
     def _validate(self) -> None:
@@ -2494,8 +2496,10 @@ def switch(cfg: Config, name: str, rid: str, *, why: str, approved: str | None,
         # how long the whole stop took, from before the stopping answer was asked for
         drain["stop_took_seconds"] = round(time.monotonic() - stop_asked, 1)
     migrated = False
+    backup = None
     try:
         if needs:
+            backup = _backup_before_migration(cfg, env, rid)
             breaking = ["--allow-breaking"] if planned["plan"].get("breaking") else []
             run([cfg.python, "-B", "-X", "utf8", "-m", "mentis.migrate", env["brain"], "--apply",
                  *breaking], cwd=cfg.release_dir(rid) / "code")
@@ -2524,6 +2528,7 @@ def switch(cfg: Config, name: str, rid: str, *, why: str, approved: str | None,
             ended, unsure = [], []
         entry = {"release": rid, "since": stamp, "why": why, "approved": approved,
                  "previous": before, "migrated": migrated, "gap_seconds": gap,
+                 "backup_before_migration": backup,
                  "runs_in_flight": runs, "runs_ended_by_restart": ended,
                  # WITH A DRAIN, a run that was open and unheld before the stop cannot have been
                  # about to be taken hold of: the server held no dispatch and started none. It
@@ -2607,12 +2612,41 @@ def switch(cfg: Config, name: str, rid: str, *, why: str, approved: str | None,
                     back = f"going back to {before} failed too: {exc3}. {name} may be DOWN"
             elif before:
                 back = (f"the Brain was migrated, so {before} was NOT started over it: {name} is DOWN "
-                        f"and needs a forward fix")
+                        f"and needs a forward fix, or the Brain restored from the backup made before "
+                        f"the migration ({(backup or {}).get('backup')}: bounded_backup.py restore "
+                        f"<backup> <new folder>, then move it into place with the server stopped)")
         raise Failed(f"{name} did not come up on {rid}: {type(exc).__name__}: {exc}. {back}"
                      + ("".join(f". {u}" for u in undone))) from exc
     return {"environment": name, "now_serves": rid, "was": before, "gap_seconds": gap,
-            "migrated": migrated, "stop": said, "runs_ended_by_restart": ended,
+            "migrated": migrated, "backup_before_migration": backup, "stop": said, "runs_ended_by_restart": ended,
             "drain": entry["drain"]}
+
+
+BOUNDED_BACKUP = HERE.parent / "release_modernize" / "bounded_backup.py"
+#: how many of this tool's own pre-migration backups each environment keeps (resources.backups_keep)
+BACKUPS_KEEP = 3
+
+
+def _backup_before_migration(cfg: Config, env: dict, rid: str) -> dict:
+    """THE BACKUP STEP (opsmech item 4, 2026-12-04): before a release migrates an environment's
+    Brain, with the server already stopped, a BOUNDED backup (tools/release_modernize/
+    bounded_backup.py: corpus.db through SQLite's backup API, artifacts hard-linked, small folders
+    copied) is made in the environment's own `backups/`, its restore is verified, and this tool's
+    backups beyond `resources.backups_keep` are removed (never fewer than two verified ones; never
+    another helper's). Any failure raises before the migration, so the switch goes back to the
+    release that was running, on the Brain as it was."""
+    root = cfg.state(env["name"]) / "backups"
+    root.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    dest = root / f"pre-{rid}-{stamp}"
+    keep = int(cfg.resources.get("backups_keep") or BACKUPS_KEEP)
+    py = [cfg.python, "-I", str(BOUNDED_BACKUP)]
+    made = run([*py, "backup", env["brain"], str(dest), "--label", f"before {rid} on {env['name']}"],
+               timeout=3600)
+    run([*py, "verify-restore", str(dest), str(root / f".restore-check-{stamp}")], timeout=3600)
+    kept = run([*py, "retain", str(root), "pre-", str(keep)], check=False, timeout=600)
+    return {"backup": str(dest), "restore_verified": True, "made": (made.stdout or "").strip()[-600:],
+            "retain": (kept.stdout or kept.stderr or "").strip()[-600:]}
 
 
 def _repoint_start_script(cfg: Config, env: dict, rid: str):
