@@ -1254,7 +1254,7 @@ mod tests {
             1,
             json!([{"id": "codex", "available": true}]),
             json!({"codex": {"windows": [{"label": "weekly", "usedFraction": 0.95,
-                "resetsAt": epoch() + 3600.0}]}}),
+                "windowSeconds": 604800, "resetsAt": epoch() + 3600.0}]}}),
         )];
         let reserve = super::super::capacity_policy::Policy::parse(
             &json!({"reserve": {"codex": 0.1}}),
