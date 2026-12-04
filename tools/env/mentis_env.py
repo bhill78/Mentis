@@ -399,12 +399,15 @@ class Config:
             self.sources["mars"] = {"remote": "origin", "branch": "main", **said["mars"]}
         #: a rehearsal's own state beside the real releases: same artifacts, separate records
         self._releases = pathlib.Path(doc["releases"]) if doc.get("releases") else None
+        #: who has accepted which commits (tools/env/acceptance.py); None: no gate configured
+        self.acceptance_doc = doc.get("acceptance")
         self._validate()
 
     def _validate(self) -> None:
         for value in (str(self.root), str(self.python), str(self.releases), str(self.repo),
                       str(self.mars_local_python or ""),
-                      *(str(v) for src in self.sources.values() for v in src.values())):
+                      *(str(v) for src in self.sources.values() for v in src.values()),
+                      *(str((self.acceptance_doc or {}).get(k) or "") for k in ("verdicts", "overrides"))):
             if UNSAFE_IN_PATH & set(value):
                 raise Refused(f"{self.path}: {value!r} is not safe in a generated command line")
         for value in (str(self.root), str(self.releases)):
@@ -628,9 +631,56 @@ def _launch_settings_changes(expected: dict, actual: dict) -> str:
     return "; ".join(changed)
 
 
+def _acceptance_module():
+    """tools/env/acceptance.py beside this file (also when this file was imported as a module)."""
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
+    import acceptance
+    return acceptance
+
+
+def acceptance_blockers(cfg: "Config", rid: str) -> list[str]:
+    """Why release `rid`'s commit is not covered by current reviewer ACCEPTs (owner, 2026-12-04:
+    a rejected or unaccepted candidate is never deployed; an agent's judgment does not substitute
+    for this). [] when it is covered. With no acceptance section configured (a rehearsal's own
+    environments file) nothing is required, and that is said on stderr every time."""
+    if getattr(cfg, "acceptance_doc", None) is None:
+        print(f"note: {cfg.path} configures no acceptance gate: reviewer acceptance is not checked",
+              file=sys.stderr)
+        return []
+    acc_mod = _acceptance_module()
+    try:
+        s = acc_mod.Settings(cfg.acceptance_doc, str(cfg.path))
+    except acc_mod.NotCovered as exc:
+        return [f"acceptance: {exc}"]
+    commit = str((cfg.release(rid).get("source") or {}).get("commit") or "")
+    if not commit:
+        return [f"acceptance: release {rid} names no source commit"]
+    return [f"acceptance: {w}" for w in acc_mod.uncovered(s, cfg.repo, commit)]
+
+
+def acceptance_gate(cfg: "Config", rid: str, what: str, override: str | None) -> list[str]:
+    """acceptance_blockers, unless the owner's override words are given: then they are recorded
+    (before anything is done; a failure to record refuses) and the blockers are returned as
+    waived on the record."""
+    why = acceptance_blockers(cfg, rid)
+    if not why or not (override or "").strip():
+        return why
+    acc_mod = _acceptance_module()
+    try:
+        acc_mod.record_override(acc_mod.Settings(cfg.acceptance_doc, str(cfg.path)), what,
+                                str(cfg.release(rid)["source"]["commit"]), override, " | ".join(why))
+    except acc_mod.NotCovered as exc:
+        return [f"acceptance: {exc}"]
+    lifecycle_log(cfg, rid, what, "ACCEPTANCE OVERRIDDEN on the owner's recorded words",
+                  {"words": override, "waived": why})
+    print(f"ACCEPTANCE OVERRIDDEN on the owner's recorded words: {'; '.join(why)}", file=sys.stderr)
+    return []
+
+
 def promotion_blockers(cfg: "Config", rid: str, seen: dict | None = None, *,
                        main_ahead_ok: str | None = None, emergency: str | None = None,
-                       before_integration: bool = False) -> list[str]:
+                       before_integration: bool = False, acceptance_checked: bool = False) -> list[str]:
     """Everything that stands between release `rid` and production, in words. `status` and
     `promote` both read THIS, so status never says ready when promote would refuse.
 
@@ -638,12 +688,14 @@ def promotion_blockers(cfg: "Config", rid: str, seen: dict | None = None, *,
     `emergency` is the owner's words for an emergency exception: it waives ONLY that a source
     commit is not yet on its remote main, never an artifact, a gate or TEST.
     `before_integration` is `production` asking whether everything ELSE holds, so that nothing
-    is pushed to main for a release that could not be promoted anyway."""
-    out = []
+    is pushed to main for a release that could not be promoted anyway.
+    `acceptance_checked`: the caller has already applied `acceptance_gate` (with the owner's
+    override, if any); otherwise reviewer acceptance of the commit is one of the blockers."""
+    out = [] if acceptance_checked else acceptance_blockers(cfg, rid)
     acc = cfg.acceptance(rid)
     verified = [s for s in acc.get("served_in", []) if s["role"] == "test" and s.get("verified")]
     if not verified:
-        return [f"release {rid} was never served and verified in a test environment"]
+        return out + [f"release {rid} was never served and verified in a test environment"]
     first = verified[0]["at"]
     gates = gate_state(acc)
     for gate in GATES:
@@ -1183,7 +1235,11 @@ def cmd_production(cfg: "Config", a) -> int:
                 wanted.append((name, entry["commit"]))
         # everything else first: nothing is pushed to main for a release that could not be
         # promoted anyway (an artifact, a gate, TEST), or while production has work in flight
-        early = promotion_blockers(cfg, rid, main_ahead_ok=a.main_ahead_ok, before_integration=True)
+        unaccepted = acceptance_gate(cfg, rid, "production", getattr(a, "acceptance_override", None))
+        if unaccepted:
+            raise Refused(f"release {rid} is not accepted, and nothing was pushed: " + "; ".join(unaccepted))
+        early = promotion_blockers(cfg, rid, main_ahead_ok=a.main_ahead_ok, before_integration=True,
+                                   acceptance_checked=True)
         if early:
             raise Refused(f"release {rid} is not ready, and nothing was pushed: " + "; ".join(early))
         prod_env = cfg.env(prod)
@@ -1219,7 +1275,7 @@ def cmd_production(cfg: "Config", a) -> int:
                         + f"; then {name} failed: {exc}. Nothing was switched") from exc
                 raise
             lifecycle_log(cfg, rid, "integrate and push", "done", done[-1])
-        blockers = promotion_blockers(cfg, rid, main_ahead_ok=a.main_ahead_ok)
+        blockers = promotion_blockers(cfg, rid, main_ahead_ok=a.main_ahead_ok, acceptance_checked=True)
         if blockers:
             raise Refused(f"release {rid} is not ready: " + "; ".join(blockers))
         lifecycle_log(cfg, rid, "checks before promotion", "passed", None)
@@ -2805,6 +2861,13 @@ def _deploy_locked(cfg: Config, env: dict, a) -> int:
             if why:
                 raise Refused(f"release {a.release} is not deployed to {a.environment}: {why}. "
                               f"Nothing was changed")
+        unaccepted = acceptance_gate(cfg, a.release, f"deploy {a.environment}",
+                                     getattr(a, "acceptance_override", None))
+        if unaccepted:
+            raise Refused(f"release {a.release} is not deployed to {a.environment}: its commit is not "
+                          f"covered by current reviewer ACCEPTs: " + "; ".join(unaccepted)
+                          + ". Nothing was changed. Only the owner's words override this: "
+                            "--acceptance-override \"the owner's words\" (recorded)")
         removes_tests = [x.strip() for x in (getattr(a, "removes_test", None) or []) if x.strip()]
         serving_now = (cfg.serving(a.environment).get("current") or {}).get("release")
         gone = dropped_tests(cfg, a.release, serving_now, removes_tests)
@@ -2848,7 +2911,9 @@ def cmd_promote(cfg: Config, a) -> int:
     if a.interrupt_runs:
         raise Refused("a promotion never interrupts runs: wait until production has none in flight")
     main_ahead_ok, emergency = getattr(a, "main_ahead_ok", None), getattr(a, "emergency", None)
-    blockers = promotion_blockers(cfg, a.release, main_ahead_ok=main_ahead_ok, emergency=emergency)
+    blockers = acceptance_gate(cfg, a.release, "promote", getattr(a, "acceptance_override", None))
+    blockers += promotion_blockers(cfg, a.release, main_ahead_ok=main_ahead_ok, emergency=emergency,
+                                   acceptance_checked=True)
     if blockers:
         lifecycle_log(cfg, a.release, "promote", "refused, nothing was switched", blockers)
         raise Refused(f"release {a.release} is not ready: " + "; ".join(blockers))
@@ -3072,6 +3137,8 @@ def main(argv=None) -> int:
     d.add_argument("--migrate", action="store_true")
     d.add_argument("--removes-test", action="append",
                    help="a test (FILE or FILE::NAME) this release removes on purpose (repeatable); recorded")
+    d.add_argument("--acceptance-override", help="the owner's words for deploying a release whose "
+                   "commit is not covered by current reviewer ACCEPTs; recorded before anything is done")
     d.add_argument("--replaces-integration",
                    help="what integrated work this deploy removes from the test environment, and why; "
                         "needs --owner-approved with the owner's words")
@@ -3081,6 +3148,8 @@ def main(argv=None) -> int:
     switching(p, env=False)
     p.add_argument("--migrate", action="store_true")
     p.add_argument("--main-ahead-ok", help="why a commit that main has moved past is the one to run")
+    p.add_argument("--acceptance-override", help="the owner's words: promote although the commit is "
+                   "not covered by current reviewer ACCEPTs; recorded")
     p.add_argument("--emergency", help="the owner's words for an emergency exception: the source "
                                        "is not on its remote main yet, and main is reconciled after")
     pr = sub.add_parser("production")
@@ -3089,6 +3158,8 @@ def main(argv=None) -> int:
     pr.add_argument("--migrate", action="store_true")
     pr.add_argument("--main-ahead-ok")
     pr.add_argument("--wait-for-runs", type=float, default=0.0, metavar="SECONDS")
+    pr.add_argument("--acceptance-override", help="the owner's words: deploy to production although "
+                    "the commit is not covered by current reviewer ACCEPTs; recorded")
     lc = sub.add_parser("lifecycle")
     lc.add_argument("release")
     lc.add_argument("--json", action="store_true")
