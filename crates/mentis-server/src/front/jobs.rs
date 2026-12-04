@@ -571,7 +571,7 @@ pub(super) fn recover(shared: &Shared, writer: mentis_record::write::Writer) {
                 crate::jobs::unreported(&mut rec).map_err(|e| match e {
                     crate::artifacts::Stop::Write(e) => e,
                     crate::artifacts::Stop::Forward(why) => {
-                        mentis_record::write::WriteError::Refused { detail: why }
+                        mentis_record::write::WriteError::Refused { detail: why.to_string() }
                     }
                 })
             })
