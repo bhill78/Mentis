@@ -829,6 +829,13 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
     // a UNC path, as Git Bash reads an unquoted Windows path (on Linux it names a file here)
     #[cfg(windows)]
     outside.push(("bash", "node \\\\server\\share\\x.js".into()));
+    // an installed tool by its quoted drive path (rev2 run 19: native read it `run`)
+    #[cfg(windows)]
+    outside.push((
+        "powershell",
+        "node \"C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js\" install -g foo"
+            .into(),
+    ));
     let inside: Vec<(&str, String)> = [
         ("bash", "echo x > notes.txt"),
         ("bash", "echo hello ../world > notes.txt"),
