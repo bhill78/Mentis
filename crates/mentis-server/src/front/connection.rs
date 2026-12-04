@@ -623,6 +623,9 @@ async fn request(
             }
             Door::Forward(why) => {
                 let class = forwards::of_door(why);
+                // A REASON RETIRED AT THIS DOOR is answered here even with Python attached
+                // (`docs/rust/PY-RETIREMENT.md`).
+                let python_handler = python_handler && !forwards::retired_at_worker(why);
                 if let Some(next) = terminal_compat(
                     client, &head, buffer, still_unread, python_handler, class, why,
                 ).await {
@@ -630,6 +633,9 @@ async fn request(
                 }
                 shared.forwards.forwarded(class);
                 probe::trace(0, &format!("door-forward:{why}"));
+                // THE GRANT BRIDGE, COUNTED: a forward that hands Python a native run's grant
+                // (`X-Mentis-Native-Grant`) is filed `:granted`, so its retirement can be measured.
+                let granted = if handed_over(&head, shared).is_some() { ":granted" } else { "" };
                 // In the agents' lane: a place in Python's hands, or a sure "nothing was done".
                 let Some(_place) = shared.flights.lanes().admit(Lane::Agent).await else {
                     discard(client, buffer, &head, still_unread).await;
@@ -646,7 +652,7 @@ async fn request(
                     still_unread,
                 )
                 .await;
-                (next, format!("{filed}:{}:{why}", class.label()))
+                (next, format!("{filed}:{}:{why}{granted}", class.label()))
             }
         };
     }

@@ -50,6 +50,40 @@ const AVAILABILITY: &[&str] = &[
     "watch ended",
 ];
 
+/// The agent door's (`POST /api/worker`) compatibility reasons that are RETIRED: answered here,
+/// terminally (`answers::unsupported_shape`, nothing done), even where a Python upstream is
+/// attached -- the answer the no-Python table already gives them. Each had no forward on TEST in
+/// the counted span (27 releases, 12-02 to 12-04, 67,782 agent-door calls, every writer family
+/// native) and the no-Python acceptance holds at the head; `docs/rust/PY-RETIREMENT.md` has the
+/// counts. A reason is added here only with its counter evidence there.
+///
+/// Not here, deliberately: `not owned` and `op` (still forwarded on TEST); grant-shape reasons,
+/// which go with the `X-Mentis-Native-Grant` bridge; reasons where Python may *answer* where Rust
+/// would refuse (`corpus`, `a Magnet scope Python confines`, `an organising op the minted grant
+/// lacks`); and failures to read, which are availability in all but name.
+pub const RETIRED_AT_WORKER: &[&str] = &[
+    // every writer `fwd(` (`front/door.rs::job_answered`)
+    "the write job forwarded",
+    // the request's own shape (`front/door.rs::answer`, `asked`, the write doors)
+    "framing",
+    "body not whole",
+    "host",
+    "no grant",
+    "content type",
+    "json",
+    "args",
+    "repr",
+    "arguments pyjson can't hold",
+    "a write with no op_key",
+    // obsolete: Quick Ask's scope, which nothing mints since `9ec81cff`
+    "transient scope",
+];
+
+/// Whether the agent door answers `why` itself rather than handing it to Python.
+pub fn retired_at_worker(why: &str) -> bool {
+    RETIRED_AT_WORKER.contains(&why)
+}
+
 /// A door's reason, classed.
 pub fn of_door(why: &str) -> Class {
     if AVAILABILITY.contains(&why) {
@@ -119,6 +153,34 @@ mod tests {
             super::super::door::READ_BUSY,
         ] {
             assert!(!AVAILABILITY.contains(&busy), "{busy}");
+        }
+    }
+
+    #[test]
+    fn retired_agent_door_reasons_are_compatibility_and_the_measured_ones_stay() {
+        for why in RETIRED_AT_WORKER {
+            // Availability is never retired: it is the core failing to read or write.
+            assert_eq!(of_door(why), Class::Compat, "{why}");
+            assert!(retired_at_worker(why), "{why}");
+        }
+        // Still forwarded on TEST, or functional, or the grant bridge's: they stay.
+        for kept in [
+            "not owned",
+            "op",
+            "corpus",
+            "a Magnet scope Python confines",
+            "an organising op the minted grant lacks",
+            "a session's grant",
+            "a scope whose reach is Python's",
+            "no participant",
+            "no identity mirrored",
+            "the authority in force could not be read",
+            "the objects a reply references could not be read",
+            "the Source step panicked",
+            "no writer",
+            "record unreadable",
+        ] {
+            assert!(!retired_at_worker(kept), "{kept}");
         }
     }
 
