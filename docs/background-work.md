@@ -204,7 +204,10 @@ spent rediscovering that it still waits.
 - **What it may do, per pass at most `ACT_MOST` = 5 requests, one decision each**: record an
   abandoned run's end (`delivery-failed`, `terminal: interrupted`, cause `environment`), and
   continue the work through the native dispatch door, at most `RELAUNCH_ATTEMPTS` = **2** times per
-  request over all passes and restarts (`work-supervised` acts with `action: relaunch`). After
+  request over all passes and restarts (`work-supervised` acts with `action: relaunch`). The
+  relaunched run is told so first (`admission::restarted`): the liveness pass continued it, why,
+  and that it checks the record for what earlier runs did before repeating a step (S5 on TEST:
+  without it the agent began its interrupted 1500 s step again). After
   that, one question per stall (`work-supervised` `action: asked`, never twice for one basis): to
   the Work's coordinator, else the owner.
 - **What it may not do**: decide scope, change a Workflow, consent, grants or coordination,
