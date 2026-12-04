@@ -447,6 +447,12 @@ def tokens(command: str, powershell: bool = False) -> list[str] | None:
                     out.append("2>&1")
                     i = j + 2
                     continue
+                if command.startswith(">", j):
+                    # `2>>` APPENDS the stream to a file: the word after it is written, not
+                    # a file named `>` (rev2 H1)
+                    out.append(">>")
+                    i = j + 1
+                    continue
                 out.append("2>")
                 i = j
                 continue
@@ -1324,30 +1330,142 @@ def _ps_piped_source(words: list[str]) -> bool:
     return not have_path or bool(second) and not have_second
 
 
-def _python_module(rest: list[str]) -> tuple[str, list[str]] | None:
-    """The module a Python command line runs (`-m mod`, `-mmod`, `-Im mod`) and its arguments;
-    None when it runs a script or nothing. Only the interpreter's own options, before any
-    script, are read: `python x.py -m json` runs x.py."""
+#: The interpreter's own one-letter options that take no value (CPython 3.8-3.14).
+_PYTHON_FLAGS = set("bBdEhiIOPqRsSuvVx?")
+#: Its long options: those that take no value, and the one that takes a value.
+_PYTHON_LONG_FLAGS = ("version", "help", "help-env", "help-xoptions", "help-all")
+_PYTHON_LONG_VALUED = ("check-hash-based-pycs",)
+
+
+def _python_invocation(rest: list[str]) -> tuple[str, str, list[str]]:
+    """What a Python command line runs, read from the interpreter's own options only, as
+    CPython reads them: `("module", name, its arguments)`, `("script", path, its
+    arguments)`, `("code", "", [])` for inline code (`-c`, `-Ic`, `-` = stdin), `("none",
+    "", [])` for an interactive interpreter (or only `--version`/`--help`), and
+    `("unknown", option, [])` for an option not known here. An option that takes a value
+    takes it (`-X dev`, `--check-hash-based-pycs always`: never read as the script, rev2
+    H3); `python x.py -m json` runs x.py."""
     k = 0
     while k < len(rest):
         a = rest[k]
-        if a == "--" or not a.startswith("-") or a == "-":
-            return None
-        if not a.startswith("--"):
-            cluster = a[1:]
-            for j, flag in enumerate(cluster):
-                if flag == "m":
-                    if cluster[j + 1:]:
-                        return cluster[j + 1:], rest[k + 1:]
-                    return (rest[k + 1], rest[k + 2:]) if k + 1 < len(rest) else ("", [])
-                if flag == "c":
-                    return "-c", []               # inline code (`-Ic "..."`)
-                if flag in "WX":
-                    if not cluster[j + 1:]:
+        if a == "-":
+            return "code", "", []
+        if a == "--":
+            return ("script", rest[k + 1], rest[k + 2:]) if k + 1 < len(rest) \
+                else ("none", "", [])
+        if not a.startswith("-"):
+            return "script", a, rest[k + 1:]
+        if a.startswith("--"):
+            name, eq, _ = a[2:].partition("=")
+            if name in _PYTHON_LONG_VALUED:
+                if not eq:
+                    k += 1                    # its value is the next word
+            elif name not in _PYTHON_LONG_FLAGS or eq:
+                return "unknown", a, []
+            k += 1
+            continue
+        cluster = a[1:]
+        for j, flag in enumerate(cluster):
+            tail = cluster[j + 1:]
+            if flag == "m":
+                if tail:
+                    return "module", tail, rest[k + 1:]
+                if k + 1 < len(rest):
+                    return "module", rest[k + 1], rest[k + 2:]
+                return "unknown", a, []
+            if flag == "c":
+                return "code", "", []
+            if flag in "WX":
+                if not tail:
+                    k += 1                    # its value is the next word
+                break
+            if flag not in _PYTHON_FLAGS:
+                return "unknown", a, []
+        k += 1
+    return "none", "", []
+
+
+def _python_compile_operands(mod: str, args: list[str]) -> tuple[list[str], int]:
+    """The places `python -m compileall|py_compile` writes compiled files beside (its operands)
+    and how many it writes that cannot be read: none given (compileall: every directory on
+    the module path; py_compile: names read from stdin), `-i` (a list read from a file), an
+    option not known here."""
+    valued, flags = ("rdspxoej", "lfqb") if mod == "compileall" else ("", "q")
+    places, unknown, k = [], 0, 0
+    while k < len(args):
+        a = args[k]
+        if a == "--":
+            places += args[k + 1:]
+            break
+        if a == "-" or not a.startswith("-"):
+            if a == "-":
+                unknown += 1
+            else:
+                places.append(a)
+        elif a.startswith("--"):
+            name, eq, _ = a[2:].partition("=")
+            if mod == "compileall" and _long_matches(name, ("invalidation-mode",)) \
+                    and not _long_matches(name, ("hardlink-dupes",)):
+                if not eq:
+                    k += 1
+            elif not (mod == "compileall" and _long_matches(name, ("hardlink-dupes",))
+                      and not eq):
+                unknown += 1
+        else:
+            for j, flag in enumerate(a[1:]):
+                if flag in valued:
+                    if not a[j + 2:]:
                         k += 1                # its value is the next word
                     break
+                if flag not in flags:
+                    unknown += 1              # `-i list`, or an option not known here
+                    break
         k += 1
-    return None
+    if not places:
+        unknown += 1
+    return places, unknown
+
+
+#: THE STANDARD LIBRARY'S TOP-LEVEL MODULES (`sys.stdlib_module_names` of CPython 3.12, with
+#: those removed in 3.12-3.13 and the packages it leaves out, lower case). `python -m <one of
+#: these>` runs a tool whose behaviour is known: it is read only where it is proven not to
+#: write elsewhere (`_PYTHON_MODULE_*` below), and asked for otherwise -- `zipfile -e a.zip ..`,
+#: `pickletools -o ../y`, `cProfile -o`, `trace -C`, `timeit` (inline code) (rev2 H4). Any
+#: other module is the workspace's own or an installed package's code, run as a script is.
+#: The native reader holds the same list (`PYTHON_STDLIB`).
+_PYTHON_STDLIB = frozenset(
+    "__future__ _abc _aix_support _ast _asyncio _bisect _blake2 _bootsubprocess _bz2 _codecs "
+    "_codecs_cn _codecs_hk _codecs_iso2022 _codecs_jp _codecs_kr _codecs_tw _collections "
+    "_collections_abc _compat_pickle _compression _contextvars _crypt _csv _ctypes _curses "
+    "_curses_panel _datetime _dbm _decimal _dummy_thread _elementtree _frozen_importlib "
+    "_frozen_importlib_external _functools _gdbm _hashlib _heapq _imp _io _json _locale "
+    "_lsprof _lzma _markupbase _md5 _msi _multibytecodec _multiprocessing _opcode _operator "
+    "_osx_support _overlapped _pickle _posixshmem _posixsubprocess _py_abc _pydatetime "
+    "_pydecimal _pyio _pylong _pyrepl _queue _random _scproxy _sha1 _sha2 _sha3 _signal "
+    "_sitebuiltins _socket _sqlite3 _sre _ssl _stat _statistics _string _strptime _struct "
+    "_symtable _thread _threading_local _tkinter _tokenize _tracemalloc _typing _uuid "
+    "_warnings _weakref _weakrefset _winapi _wmi _zoneinfo abc aifc antigravity argparse "
+    "array ast asynchat asyncio asyncore atexit audioop base64 bdb binascii binhex bisect "
+    "builtins bz2 cprofile calendar cgi cgitb chunk cmath cmd code codecs codeop collections "
+    "colorsys compileall concurrent configparser contextlib contextvars copy copyreg crypt "
+    "csv ctypes curses dataclasses datetime dbm decimal difflib dis distutils doctest "
+    "dummy_threading email encodings ensurepip enum errno faulthandler fcntl filecmp "
+    "fileinput fnmatch formatter fractions ftplib functools gc genericpath getopt getpass "
+    "gettext glob graphlib grp gzip hashlib heapq hmac html http idlelib imaplib imghdr imp "
+    "importlib inspect io ipaddress itertools json keyword lib2to3 linecache locale logging "
+    "lzma macpath mailbox mailcap marshal math mimetypes mmap modulefinder msilib msvcrt "
+    "multiprocessing netrc nis nntplib nt ntpath nturl2path numbers opcode operator optparse "
+    "os ossaudiodev parser pathlib pdb pickle pickletools pipes pkgutil platform plistlib "
+    "poplib posix posixpath pprint profile pstats pty pwd py_compile pyclbr pydoc pydoc_data "
+    "pyexpat queue quopri random re readline reprlib resource rlcompleter runpy sched "
+    "secrets select selectors shelve shlex shutil signal site smtpd smtplib sndhdr socket "
+    "socketserver spwd sqlite3 sre_compile sre_constants sre_parse ssl stat statistics "
+    "string stringprep struct subprocess sunau symbol symtable sys sysconfig syslog tabnanny "
+    "tarfile telnetlib tempfile termios test textwrap this threading time timeit tkinter "
+    "token tokenize tomllib trace traceback tracemalloc tty turtle turtledemo types typing "
+    "unicodedata unittest urllib uu uuid venv warnings wave weakref webbrowser winreg "
+    "winsound wsgiref xdrlib xml xmlrpc xxsubtype zipapp zipfile zipimport zlib "
+    "zoneinfo".split())
 
 
 def _awk_program_safe(rest: list[str]) -> bool:
@@ -1394,7 +1512,10 @@ def _awk_program_safe(rest: list[str]) -> bool:
         elif not explicit and not programs:
             programs.append(a)
         i += 1
-    return all(_awk_text_safe(x) for x in programs)
+    # each piece, and the pieces read as ONE program: an awk that joins `-e 'BEGIN {' -e 'print
+    # 1 > "../y" }'` puts that `>` in an action (rev2 run 15)
+    return all(_awk_text_safe(x) for x in programs) \
+        and _awk_text_safe("\n".join(programs))
 
 
 def _awk_text_safe(program: str) -> bool:
@@ -1631,6 +1752,10 @@ def _linked_statements(toks: list[str]) -> list[tuple[list[str], str | None, str
     end), whether `!` negates it, and how many groups (`(`, `{`) it is inside."""
     out, cur, before, negated, groups = [], [], None, False, 0
     for t in toks:
+        if t == "&" and not cur and before == "|":
+            # PowerShell's call operator (`a | & Copy-Item x`, rev2 H2) and Bash's `|&` both
+            # leave the next command at the receiving end of the pipe
+            continue
         if t in _SEPARATORS:
             if cur:
                 out.append((cur, before, t, negated, groups))
@@ -1900,15 +2025,29 @@ def _simple_unredirected(words: list[str], cwd: str | None,
 
     if prog in PYTHONS:
         flags = [a for a in rest if a.startswith("-")]
-        module = _python_module(rest)
-        if "-c" in flags or "-" in rest or (module is not None and module[0] == "-c"):
+        kind, name, after_mod = _python_invocation(rest)
+        if "-c" in flags or "-" in rest or kind == "code":
             return part("other", why="inline Python code"), cwd
-        if module is not None:
-            mod, after_mod = module
-            mod = mod.split(".")[0].lower()
+        if kind == "unknown":
+            return part("other", why=f"the interpreter option `{name}` is not read here"), cwd
+        if kind == "module":
+            mod = name.split(".")[0].lower()
+            if mod in ("compileall", "py_compile"):
+                # IT WRITES THE COMPILED FILES beside what it is given (`compileall ../x`
+                # writes ../x/__pycache__), and with nothing given compiles every directory on
+                # the module path (rev2 H4)
+                places, unknown = _python_compile_operands(mod, after_mod)
+                p = part("test", runs_in=_test_location(after_mod, cwd))
+                p.unknown_writes += unknown
+                for t in places:
+                    r = resolve(t, cwd)
+                    if r is None:
+                        p.unknown_writes += 1
+                    elif r not in p.writes:
+                        p.writes.append(r)
+                return p, cwd
             if mod in {"pytest", "unittest", "doctest", "ruff", "mypy", "pyflakes",
-                       "pylint", "black", "isort", "compileall", "py_compile",
-                       "tox", "nox", "coverage"}:
+                       "pylint", "black", "isort", "tox", "nox", "coverage"}:
                 return part("test", runs_in=_test_location(after_mod, cwd)), cwd
             if mod in {"pip", "pipx", "uv", "poetry", "ensurepip"}:
                 return part("install"), cwd
@@ -1939,13 +2078,13 @@ def _simple_unredirected(words: list[str], cwd: str | None,
                 return part("read"), cwd
             if mod in {"http", "venv", "virtualenv", "build", "twine", "webbrowser"}:
                 return part("other", why=f"`python -m {mod}`"), cwd
+            if not mod or mod in _PYTHON_STDLIB:
+                return part("other", why=f"`python -m {mod}` is a standard-library tool whose "
+                                         "writes are not read here"), cwd
             return part("run", runs_in=cwd), cwd
-        script = next((a for a in rest if not a.startswith("-")), None)
-        if script is None:
+        if kind == "none":
             return part("other", why="an interactive interpreter"), cwd
-        if script in ("--version", "-V"):
-            return part("read"), cwd
-        r = resolve(script, cwd)
+        r = resolve(name, cwd)
         if r is None:
             return part("other", why="the script's path is not known"), cwd
         return part("run", runs_in=cwd, reads=[*reads, r]), cwd
@@ -2148,6 +2287,44 @@ def _simple_unredirected(words: list[str], cwd: str | None,
     return part("other", why=f"`{prog}` is not a program Mentis recognises"), cwd
 
 
+#: The options with which `git branch` and `git tag` only list (exactly spelt): those that take
+#: no value, those that take one (`--sort=x` or `--sort x`), and those that make the command
+#: list whatever else it is given (its operands are then patterns).
+_GIT_LIST_FLAGS = {
+    "branch": {"-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose", "--show-current",
+               "-i", "--ignore-case", "--column", "--no-column", "--color", "--no-color",
+               "--omit-empty", "--no-abbrev", "-l", "--list"},
+    "tag": {"-i", "--ignore-case", "--column", "--no-column", "--color", "--no-color",
+            "--omit-empty", "-l", "--list"},
+}
+_GIT_LIST_VALUED = ("--contains", "--no-contains", "--merged", "--no-merged", "--points-at",
+                    "--sort", "--format")
+_GIT_LIST_IMPLIED = {"-l", "--list", "--contains", "--no-contains", "--merged", "--no-merged",
+                     "--points-at"}
+
+
+def _git_only_lists(sub: str, args: list[str]) -> bool:
+    """Whether `git branch|tag <args>` ONLY LISTS: every option is a listing one, and an operand
+    is a pattern only beside an option that makes it list -- `git branch -v x` CREATES branch
+    x, `git tag -l -a x` is refused or makes a tag (N1's class)."""
+    implied, operands, k = False, 0, 0
+    while k < len(args):
+        a = args[k]
+        name = a.split("=", 1)[0]
+        if a in _GIT_LIST_FLAGS[sub] or (sub == "tag" and re.fullmatch(r"-n\d*", a)):
+            implied = implied or a in _GIT_LIST_IMPLIED or a.startswith("-n")
+        elif name in _GIT_LIST_VALUED:
+            implied = implied or name in _GIT_LIST_IMPLIED
+            if "=" not in a and name in ("--sort", "--format"):
+                k += 1                        # its value
+        elif a.startswith("-"):
+            return False
+        else:
+            operands += 1
+        k += 1
+    return not operands or implied
+
+
 def _git(rest, cwd, part) -> _Part:
     # `git -C <dir>` and other global options before the subcommand
     where = cwd
@@ -2218,9 +2395,10 @@ def _git(rest, cwd, part) -> _Part:
     if runs:
         return part("other", why=f"`git {sub}` runs a program or acts beyond its repository")
     # FILES A COMMAND WRITES BESIDES ITS REPOSITORY: `--output`, `format-patch -o`,
-    # `archive -o`
+    # `archive -o`, `apply --build-fake-ancestor=<index file>` (rev2 H5)
     outputs, unnamed = _option_values(args, "o" if sub in ("format-patch", "archive") else "",
-                                      ("output", "output-directory"))
+                                      ("output", "output-directory")
+                                      + (("build-fake-ancestor",) if sub == "apply" else ()))
     written(extra + outputs, missing + unnamed)
     if sub in ("clone", "init"):
         if any(a in ("-c", "-u") for a in args) \
@@ -2265,22 +2443,26 @@ def _git(rest, cwd, part) -> _Part:
     # WHAT ONLY LISTS: `git stash` alone is `git stash push` and `git tag -a` makes a tag (N1),
     # so each subcommand has its own listing forms
     listing = {
-        "branch": (None, "--list", "-l", "-a", "-r", "-v", "-vv", "--show-current",
-                   "--contains", "--merged", "--no-merged"),
-        "tag": (None, "--list", "-l", "--contains", "--merged", "--no-merged"),
         "stash": ("list", "show"),
         "worktree": ("list",),
     }
     if sub in listing and (args[0] if args else None) in listing[sub]:
         return p
-    if sub in _GIT_READ:
+    if sub in ("branch", "tag") and _git_only_lists(sub, args):
         return p
-    if sub in _GIT_LOCAL:
+    # `git reflog` shows, unless told to expire, delete or drop entries; a word that may be a
+    # subcommand not known here is not read as a reference
+    reflog_shows = sub == "reflog" and not any(a in ("expire", "delete", "drop") for a in args) \
+        and (not args or args[0] in ("show", "list", "exists") or args[0].startswith("-"))
+    if sub in _GIT_READ and (sub != "reflog" or reflog_shows):
+        return p
+    if sub in _GIT_LOCAL or sub == "reflog":
         destructive = (sub == "reset" and _long_given(args, "hard")) or sub == "clean" \
             or (sub == "branch" and any(a in ("-D", "--delete --force") for a in args)) \
             or (sub == "checkout" and ("--" in args or "." in args)) \
             or (sub == "restore") or (sub == "stash" and args[:1] in (["drop"], ["clear"])) \
-            or (sub == "worktree" and args[:1] == ["remove"] and _long_given(args, "force"))
+            or (sub == "worktree" and args[:1] == ["remove"] and _long_given(args, "force")) \
+            or (sub == "reflog" and any(a in ("expire", "delete", "drop") for a in args))
         p.category = "delete" if destructive else "git"
         p.runs_in = where
         if where is None:
