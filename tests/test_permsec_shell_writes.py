@@ -586,6 +586,15 @@ REVIEW20_OUTSIDE = [
     ("powershell", "pytest ..\\tests"),
     ("powershell", "msbuild /p:OutDir=..\\y x.sln"),
     ("powershell", "dotnet build -o {other}/y"),
+    # `python -m <tester>` is read as the tool itself is
+    ("bash", "python -m pytest --basetemp=../y"),
+    ("bash", "python -m pytest -p evilmod"),
+    ("bash", "python -m pytest ../tests"),
+    ("bash", "python -m unittest discover -s .."),
+    ("bash", "python -m doctest ../x.py"),
+    ("bash", "python -m black ../x.py"),
+    ("bash", "python -m coverage run -m evilmod"),
+    ("bash", "python -m coverage run ../x.py"),
 ]
 OUTSIDE += REVIEW20_OUTSIDE
 
@@ -723,6 +732,12 @@ INSIDE = [
     ("powershell", "node .\\x.js"),
     ("powershell", "python src\\x.py"),
     # run 20 (T1): still routine -- the workspace's own build, tests and tools
+    ("bash", "python -m pytest -q tests"),
+    ("bash", "python -m pytest -p no:cacheprovider"),
+    ("bash", "python -m unittest discover -s tests"),
+    ("bash", "python -m coverage run -m pytest"),
+    ("bash", "python -m black src"),
+    ("bash", "python -m mypy src"),
     ("bash", "pytest tests/test_x.py::test_a -k \"a and b\""),
     ("bash", "pytest -p no:cacheprovider -q"),
     ("bash", "pytest -o cache_dir=.cache tests"),
