@@ -7439,11 +7439,12 @@ impl SessionFacts {
 const MENTIS_TOOL_PREFIX: &str = "mcp__mentis__";
 
 /// The run's own Mentis tool this request asks for, by the name Python's `describe` reads
-/// (`claudeCode.toolName`, else the call's `name`, else MARS's `mars/tool` name, else its title),
-/// or `None`. Only a plain `mcp__mentis__<tool>` counts: another server's tool, a look-alike
-/// server (`mcp__mentisx__`, `mcp__mentis__a__b`, `mcp__mentis___x`) or a title with anything
-/// after the name is not
-/// one; and a request that carries a command is that command, whatever it is named.
+/// (`claudeCode.toolName`, else the call's `name`, else MARS's `mars/tool` name), or `None`.
+/// The identity comes only from what the runtime or MARS names; a title is never one (gemini-cli
+/// titles a shell call with its command and another server's tool with its `command` argument).
+/// Only a plain `mcp__mentis__<tool>` counts: another server's tool or a look-alike server
+/// (`mcp__mentisx__`, `mcp__mentis__a__b`, `mcp__mentis___x`) is not one; and a request that
+/// carries a command is that command, whatever it is named.
 fn mentis_tool(request: &Value) -> Option<String> {
     let tool = request.get("tool_call")?.as_object()?;
     let raw = tool.get("raw_input").or_else(|| tool.get("rawInput"));
@@ -7493,22 +7494,13 @@ fn mentis_tool(request: &Value) -> Option<String> {
                 .and_then(|named| named.get("name"))
                 .filter(|name| name.is_string())
         });
-    let title = tool
-        .get("title")
-        .map(|title| match title {
-            Value::String(text) => text.split_whitespace().collect::<Vec<_>>().join(" "),
-            Value::Null => String::new(),
-            other => other.to_string(),
-        })
-        .unwrap_or_default();
     let named = claude
         .filter(truthy)
         .or_else(|| tool.get("name").filter(truthy))
         .or_else(|| mars.filter(truthy));
     let name = match named {
         Some(Value::String(name)) => name.as_str(),
-        Some(_) => return None,
-        None => title.as_str(),
+        _ => return None,
     };
     let rest = name.strip_prefix(MENTIS_TOOL_PREFIX)?;
     (rest.starts_with(|c: char| c.is_ascii_alphanumeric())

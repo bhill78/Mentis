@@ -3005,11 +3005,13 @@ def describe(request: dict, *, cwd: str | None, workspaces: list[str],
 
     # THE RUN'S OWN MENTIS TOOLS. Every one is checked again by `/api/worker`
     # against the run's grant; asking the owner first adds nothing.
+    # The identity comes only from what the runtime or MARS names (claudeCode.toolName, the
+    # call's `name`, `mars/tool`), never from a title: gemini-cli titles a shell call with its
+    # command and another server's tool with its `command` argument.
     # Only a plain `mcp__mentis__<tool>` is one (not another server's, not a look-alike server
-    # such as `mcp__mentisx__` or `mcp__mentis__a__b`, not a title with more after the name),
-    # and a request that carries a command is that command, whatever it is named or titled
-    # (the native reader's `mentis_tool`, mcpfix 2026-12-04).
-    mcp_name = tool_name or title
+    # such as `mcp__mentisx__` or `mcp__mentis__a__b`), and a request that carries a command is
+    # that command, whatever it is named (the native reader's `mentis_tool`, mcpfix 2026-12-04).
+    mcp_name = tool_name
     if raw.get("command") is None and _mentis_tool_name(mcp_name):
         op = Operation(summary=f"Use its Mentis tool {mcp_name[len('mcp__mentis__'):]}",
                        action="mentis", category="mentis", kind=kind,
