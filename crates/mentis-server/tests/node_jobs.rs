@@ -263,19 +263,13 @@ fn a_job_is_armed_by_its_carrier_and_reported_once_by_this_server() {
     assert_eq!(not_a_job["status"], 403, "{not_a_job}");
     // And after a restart only the unreported job is found: none here.
     let found = brain
-        .with_world(|tx, root, _| {
-            let mut rec = mentis_server::artifacts::Rec::new(tx, root);
-            jobs::unreported(&mut rec).map_err(|_| mentis_record::write::WriteError::Refused { detail: "read".into() })
-        })
+        .with_world(|tx, root, _| jobs::unreported_in(tx, root))
         .unwrap();
     assert!(!found.contains(&operation), "{found:?}");
     let second = brain.op(&grant, "submit_job", submitted(&ids, "nj6"));
     let pending = second["body"]["operation"].as_str().unwrap().to_owned();
     let found = brain
-        .with_world(|tx, root, _| {
-            let mut rec = mentis_server::artifacts::Rec::new(tx, root);
-            jobs::unreported(&mut rec).map_err(|_| mentis_record::write::WriteError::Refused { detail: "read".into() })
-        })
+        .with_world(|tx, root, _| jobs::unreported_in(tx, root))
         .unwrap();
     assert_eq!(found, vec![pending]);
 }

@@ -488,7 +488,17 @@ pub const STATEMENTS: [&str; 1] = [RECENT_ARMED];
 
 /// The jobs among the newest armed operations that have not reported: after a restart, each
 /// was queued or running in the process that ended.
-pub fn unreported(rec: &mut Rec<'_, '_>) -> R<Vec<String>> {
+pub fn unreported_in(tx: &mut Txn<'_>, root: &Path) -> Result<Vec<String>, WriteError> {
+    let mut rec = Rec::new(tx, root);
+    match unreported(&mut rec) {
+        Ok(found) => Ok(found),
+        Err(Stop::Write(e)) => Err(e),
+        Err(Stop::Forward(why)) => Err(WriteError::Refused { detail: why.to_string() }),
+    }
+}
+
+/// [`unreported_in`] on a record already open.
+pub(crate) fn unreported(rec: &mut Rec<'_, '_>) -> R<Vec<String>> {
     let mut ids = Vec::new();
     rec.tx.query(RECENT_ARMED, &[], &mut |row| {
         if let Some(id) = row.value(0)?.text() {

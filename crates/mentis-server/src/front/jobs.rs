@@ -566,15 +566,7 @@ pub(super) fn recover(shared: &Shared, writer: mentis_record::write::Writer) {
     tokio::spawn(async move {
         let root = runner.root.clone();
         let found = tokio::task::spawn_blocking(move || {
-            writer.run(move |tx| {
-                let mut rec = crate::artifacts::Rec::new(tx, &root);
-                crate::jobs::unreported(&mut rec).map_err(|e| match e {
-                    crate::artifacts::Stop::Write(e) => e,
-                    crate::artifacts::Stop::Forward(why) => {
-                        mentis_record::write::WriteError::Refused { detail: why.to_string() }
-                    }
-                })
-            })
+            writer.run(move |tx| crate::jobs::unreported_in(tx, &root))
         })
         .await;
         let operations = match found {
