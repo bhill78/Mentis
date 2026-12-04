@@ -100,9 +100,9 @@ async fn raw(
 }
 
 /// The record with the work keeper's reads failing, so a model built before stays as it stood.
-struct Stuck<'a>(&'a dyn RecordReader);
+struct Stuck(Arc<dyn RecordReader>);
 
-impl RecordReader for Stuck<'_> {
+impl RecordReader for Stuck {
     fn read_scope(&self, class: ReadClass) -> Result<Box<dyn ReadScope>, RecordError> {
         match class {
             ReadClass::Maintenance => Err(RecordError::Sqlite {
@@ -347,7 +347,7 @@ async fn a_brain_made_without_python_permanently_deletes_a_conversation() {
     // A model brought up to before the deletion still holds what was erased: where it can't be
     // brought past it, it is not answered from, though a model merely behind would be.
     let work_of = format!("conversation={cid}");
-    let stuck = Stuck(&*reader);
+    let stuck = Stuck(reader.clone());
     assert_eq!(
         mentis_server::handlers::work::work_json(&stuck, &before_it, &root, &work_of),
         None

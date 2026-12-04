@@ -385,9 +385,9 @@ fn kept_items_follow_what_is_observed_of_runs_and_answer_as_python() {
 }
 
 /// The record with the keeper's reads failing, so a model built before stays as it stood.
-struct Stuck<'a>(&'a Brain);
+struct Stuck(Brain);
 
-impl RecordReader for Stuck<'_> {
+impl RecordReader for Stuck {
     fn read_scope(&self, class: ReadClass) -> Result<Box<dyn ReadScope>, RecordError> {
         match class {
             ReadClass::Maintenance => Err(RecordError::Sqlite {
@@ -425,11 +425,11 @@ fn a_model_that_failed_and_fell_behind_is_answered_as_pythons_with_how_it_stands
     kept.refresh(&Brain::open(&dir).unwrap()).unwrap();
     let said: serde_json::Map<String, Json> =
         serde_json::from_str(&side(&["standing", &brain_dir])).unwrap();
-    let brain = Brain::open(&dir).unwrap();
+    let brain = Stuck(Brain::open(&dir).unwrap());
     let mut named = 0;
     for (query, python) in &said {
         let python = python.as_str().unwrap();
-        let rust = mentis_server::handlers::work::work_json(&Stuck(&brain), &kept, &dir, query)
+        let rust = mentis_server::handlers::work::work_json(&brain, &kept, &dir, query)
             .unwrap_or_else(|| panic!("/api/work?{query} not answered: {python:.300}"));
         assert_eq!(unworded(&timeless(&rust)), unworded(&timeless(python)), "/api/work?{query}");
         assert!(rust.contains("\"behind\": true"), "{rust:.300}");
