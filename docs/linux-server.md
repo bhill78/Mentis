@@ -120,9 +120,11 @@ python3 tools/linux/mentis_linux.py --root ~/mentis build --mars-bin ...      # 
 ... rollback --instance main
 ```
 
-`update`: refuses while a run this server holds is open (`/api/working`); stops the unit; backs the
-Brain up with the current release (`python -m mentis.brain backup [--portable]`, into
-`~/mentis/backups`); applies the new release's migrations (`python -m mentis.migrate --apply`);
+`update`: refuses while a run this server holds is open (`/api/working`), and whenever it can't
+read that list. An exposed instance asks for the owner's session for it: set `MENTIS_OWNER_TOKEN`
+(`python -m mentis.owner_auth token --brain <brain>`) for the `update` or `rollback`. It then stops
+the unit; backs the Brain up with the current release (`python -m mentis.brain backup [--portable]`,
+into `~/mentis/backups`); applies the new release's migrations (`python -m mentis.migrate --apply`);
 points `current` at the new release and `previous` at the old; starts; checks `/api/server` names
 the new release. If that fails it goes back to the old release, unless a migration it applied
 can't be read by the old one: then it stops and says the `restore-plan` command. `rollback` is the

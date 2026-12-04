@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { read, shortId, useApi, when } from '../../api'
 import { anchored, Floating } from '../../bits'
+import { saidSvg } from '../../quiet/media/view'
 import AcquiredPicture from './AcquiredPicture'
 import { mayOpen, stateWords, useArtifactOpener } from './artifactOpener'
 import { bytes, openInSources, reveal, type Provenance } from './route'
@@ -61,6 +62,9 @@ const HELD = 'a held artifact'
 export const isPicture = (r: Resolved | null | undefined): boolean => {
   if (!r) return false
   const a = r.artifact
+  /* an SVG has no signature, so the record's `view` cannot say it is one */
+  if (a?.state === 'held' && (chipKind(r) === 'acquired' || r.what === HELD) &&
+    saidSvg(a.claimed_media_type ?? r.payload_type, a.name ?? r.object)) return true
   if (chipKind(r) === 'acquired')
     return a?.state === 'held' ? a?.view === 'image' : (r.payload_type ?? '').startsWith('image/')
   if (r.what !== HELD || !a?.state) return false

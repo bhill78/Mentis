@@ -8237,11 +8237,12 @@ class _Handler(BaseHTTPRequestHandler):
                 403, {"error": "a worker grant authorises /api/worker and "
                                "nothing else"})
         if describe:
-            d = _artifacts.public(_artifacts.describe(
-                self.state.corpus, urllib.parse.unquote(ref)))
+            d = _artifacts.public(_artifacts.pictured(_artifacts.describe(
+                self.state.corpus, urllib.parse.unquote(ref))))
             d.pop("source", None)
             return self._artifact_send(200, d)
-        d = _artifacts.describe(self.state.corpus, urllib.parse.unquote(ref))
+        d = _artifacts.pictured(_artifacts.describe(
+            self.state.corpus, urllib.parse.unquote(ref)))
         data = d.pop("_bytes", None)
         if data is None:
             code = {"unknown": 404, "not-an-artifact": 409, "not-held": 409,
