@@ -26,7 +26,8 @@
         {"name": "MARS", "has": "fd722f5912afd2b5e5df218ba42140f9366bafe9",
          "required": ["x86_64-pc-windows-msvc"],
          "steps": ["toolchain", "build", "test", "clippy", "python-dev", "probe-python", "conformance-python", "probe-rust", "conformance-rust", "python-local", "unit-contract", "cargo-deny"],
-         "how": "python ci/local_ci.py run --records <this records file> in a clean checkout of that commit, on Windows x64 (R11 via builders\\opsmech-localci-win.cmd under win-heavy, or Legion Windows); ci.yml describes the steps"}
+         "script": "ci/local_ci.py",
+         "how": "the INSTALLED runner (ci/local_ci.py exactly as at a MARS head with a current reviewer ACCEPT, never the candidate's own copy) run --records <this records file> on a clean checkout of that commit, on Windows x64 (R11: builders\\opsmech-localci-win.cmd under win-heavy; or Legion Windows); ci.yml describes the steps"}
       ],
       "mentis": "the Mentis repository has no hosted CI workflow (none existed to replace): its checks are the release gate (tools/acceptance) and the integration gates"
     }

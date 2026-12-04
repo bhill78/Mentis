@@ -290,7 +290,12 @@ release whose MARS component was built from a commit both need, for that exact c
 "passed" record from a clean tree with every configured step exit 0 on each required platform
 (Windows x64). Linux x64 and macOS arm64 are readiness: shown by `acceptance.py ci <commit>`, not
 required; a platform with no machine is recorded `local_ci.py not-run --reason "no machine"`, never
-as passed. On R11: `win-heavy.ps1 builders\opsmech-localci-win.cmd <MARS checkout>`. The Mentis
+as passed. The commit under test never supplies its own judge: a pass counts only when its
+`script_sha256` is `ci/local_ci.py` exactly as at a MARS head with a current reviewer ACCEPT
+(`ci.repos[].script`), and the R11 runner always runs an installed copy
+(`C:\Work\Mentis-env\local-ci\runner\local_ci.py`, never the checkout's):
+`win-heavy.ps1 builders\opsmech-localci-win.cmd <clean MARS checkout>`. Each run builds a fresh
+Python environment and a fresh user profile, as a hosted runner does. The Mentis
 repository never had a hosted CI workflow; its checks are this release tool's gates.
 
     acceptance.py --repo C:\Work\MARS ci <commit>     the results recorded for it, and whether the gate is satisfied

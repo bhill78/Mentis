@@ -156,23 +156,34 @@ local CI script that runs its former `ci.yml` steps per platform) runs as a job.
 out the exact commit (`workspace`), names the platform the check is required on (`platform`),
 runs the script as its step, and declares the script's result record as a `record`, so the
 record (commit, platform, each step's exit) comes back as evidence on the Work, digest included.
-Build caches persist per slot (`CARGO_TARGET_DIR`), as for any job. The step is the repository's
-own script: Mentis adds no CI logic of its own.
+Build caches persist per slot (`CARGO_TARGET_DIR`), as for any job. The script is the repository's
+own: Mentis adds no CI logic of its own. But the commit under test never supplies its own judge
+(rev2 r33 F2, the same rule the local runner follows): the job checks out an ACCEPTED commit of
+the script beside the candidate (`git worktree add` into the slot's cache) and runs that copy
+against the candidate's checkout.
 
-For MARS (`ci/local_ci.py`, branch `mars-local-ci` onwards; a commit must contain the script), on a
-node started with `--job-repo mars=<fetch URL>` and a Python 3.12 the node's own:
+For MARS (`ci/local_ci.py`, branch `mars-local-ci` onwards), on a node started with
+`--job-repo mars=<fetch URL>` and a Python 3.12 the node's own; `<J>` is the 40-hex commit of the
+accepted script (it must be on a branch or tag the node fetches):
 
 ```
 submit_job {what: "MARS local CI <commit>", workspace: {repo: "mars", commit: "<40-hex>"},
   platform: "windows-x86_64",                       # the required platform; linux-x86_64 = readiness
-  steps: [{name: "local-ci", argv: ["python", "ci/local_ci.py", "run", "--tree", ".",
-          "--work", "${MENTIS_JOB_CACHE}/local-ci", "--target-dir", "${CARGO_TARGET_DIR}",
+  steps: [{name: "judge", argv: ["git", "worktree", "add", "--detach",
+                                 "${MENTIS_JOB_CACHE}/judge/${MENTIS_JOB_ID}", "<J>"]},
+          {name: "local-ci", argv: ["python", "${MENTIS_JOB_CACHE}/judge/${MENTIS_JOB_ID}/ci/local_ci.py",
+          "run", "--tree", ".", "--work", "${MENTIS_JOB_CACHE}/local-ci", "--target-dir", "${CARGO_TARGET_DIR}",
           "--records", ".local-ci/ci-record.jsonl"]}],
   records: [".local-ci/ci-record.jsonl"], wall_clock_s: 5400, cpus: 6}
 ```
 
-(`python` is whatever runs Python 3.12 on that node, e.g. `py -3.12` split into two arguments on
-Windows.) The script's virtual environment and run folders stay in the slot's cache folder and its
+Both steps are judged inside the job's workspace (a local `git` write and a build/test script), so
+under task consent the job runs without asking. The judge's checkout is per job (its id), in the
+slot's cache folder, which the disk floor removes only while the slot is idle.
+
+(`python` is a bare interpreter name the node finds on its own PATH -- `python`, `python3`,
+`python3.12`, `py`, with or without `.exe` -- or `py -3.12` as two arguments on Windows; never a path,
+so never a program from the checkout.) The script's virtual environment and run folders stay in the slot's cache folder and its
 cargo target in the slot's build cache between jobs; `.local-ci/` is ignored by MARS's `.gitignore`,
 so the record file in the checkout leaves the tree clean, and the checkout's `git clean -fdx` makes
 it new for each job (exactly one record).
@@ -183,11 +194,28 @@ The acceptance gate reads a records file on the release machine (`acceptance.ci.
 (`reported_by: mentis-job`), the text matches the size and SHA-256 the node reported, the record's
 commit is the commit the job checked out, its repo the job's repository, and its platform the
 target triple of the platform the job was placed on (`windows-x86_64` = `x86_64-pc-windows-msvc`).
-A record saying "passed" from a job that did not succeed is appended as "failed". Each line keeps
-`via` (operation, report act, node, job result, record SHA-256); an operation already imported is
-skipped. `--operation <id>` imports named jobs; `--dry-run` shows what it would append.
+It also requires the pinned-judge form word for word (rev2 r33b F1: `local_ci.py`'s argparse takes
+abbreviations such as `--rec` or `--allow-d`, and a `--python`): the two steps above and nothing else,
+the second exactly `<python> <judge>/ci/local_ci.py run --tree . --work ${MENTIS_JOB_CACHE}/local-ci
+--target-dir ${CARGO_TARGET_DIR} --records <record path>` with `<python>` as above, both steps in the
+checkout (`cwd` `.`), the job's `env` only the quiet settings `jobs/judged.rs` lets through unasked,
+and the candidate commit -- which must be in the local clone -- tracking no file at the record path
+(a committed file there survives `git clean -fdx` and `.gitignore`). It reads the script at `<J>` from a local clone
+(`--judge-repo mars=<dir>` or `acceptance.ci.repos[].judge_repo`): its SHA-256 must be the record's
+`script_sha256` (over LF line endings) and that of the repository's CI script
+(`acceptance.ci.repos[].script`) at a head with a current reviewer ACCEPT -- the gate's own judge,
+`acceptance.accepted_scripts`, so a job-run record and an R11-run record pass the same test and
+withdrawing the ACCEPT withdraws the script. With no script named or no accepted head nothing is
+imported, so a record the candidate's own script wrote never counts. A record saying "passed" from a job that did not succeed
+is appended as "failed". Each line keeps `via` (operation, report act, node, job result, record
+SHA-256, judge commit, accepted head); an operation already imported is skipped. `--operation <id>` imports named jobs; `--dry-run` shows what it would append.
 
 ## Not in this release
+
+- A verification job runs the candidate's own build and test code (that is what it checks), on the
+  node as on the R11 runner: code that outlives its step could still touch the record file the judge
+  wrote. The import checks hold the job to the accepted judge and its exact form; the reviewer's
+  ACCEPT of the candidate head stays the gate's second requirement for that reason.
 
 - Artifacts are reported by digest, not carried back: a later job on that slot, or the node's
   owner, reads them there. Only small text records come back whole.

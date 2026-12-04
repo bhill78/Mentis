@@ -319,6 +319,23 @@ mod tests {
             judged.asked.is_empty() && judged.denied.is_empty(),
             "{judged:?}"
         );
+        // The pinned-judge form (rev2 r33 F2): an accepted commit of the script checked out in
+        // the slot's cache, run against the checkout under test.
+        let pinned = job(
+            json!([
+                {"argv": ["git", "worktree", "add", "--detach",
+                          "${MENTIS_JOB_CACHE}/judge/${MENTIS_JOB_ID}", "b930139a".repeat(5)], "cwd": "."},
+                {"argv": ["python", "${MENTIS_JOB_CACHE}/judge/${MENTIS_JOB_ID}/ci/local_ci.py", "run",
+                          "--tree", ".", "--work", "${MENTIS_JOB_CACHE}/local-ci", "--target-dir",
+                          "${CARGO_TARGET_DIR}", "--records", ".local-ci/ci-record.jsonl"], "cwd": "."},
+            ]),
+            json!({}),
+        );
+        let judged = judge(&pinned, &brain(), &consent(permissions::TASK));
+        assert!(
+            judged.asked.is_empty() && judged.denied.is_empty(),
+            "{judged:?}"
+        );
     }
 
     #[test]
