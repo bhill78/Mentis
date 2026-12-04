@@ -166,14 +166,36 @@ class Test:
         finally:
             db.close()
 
+    def withdraw(self, expectation: str, conversation: str) -> int:
+        """Withdraw a question this run's work left unanswered: the reply answers the Turn that asked it, which the
+        server names when a withdrawal replies to none."""
+        words = "accept6: the scenario ended; withdrawing this question."
+        body = {"author": OWNER, "text": words, "parts": [{"type": "text", "text": words}], "addressed_to": [],
+                "action": "record-only", "dispatch": [], "replies_to": None,
+                "chose": {"expectation": expectation, "withdraw": True},
+                "because": f"withdrawing expectation {expectation}"}
+        path = f"/api/conversations/{conversation}/turns"
+        status, got = self.call("POST", path, {**body, "op": "accept6:" + uuid.uuid4().hex})
+        if status == 422 and isinstance(got, dict) and got.get("asked_in"):
+            status, got = self.call("POST", path, {**body, "replies_to": got["asked_in"],
+                                                  "op": "accept6:" + uuid.uuid4().hex})
+        return status
+
     def leave_nothing_waiting(self) -> list[str]:
-        """Stop what this run asked for and did not see end: an unanswered permission question blocks deploys."""
+        """Withdraw what this run's work asked and stop what it asked for and did not see end: an unanswered question
+        blocks deploys and stands in the owner's Needs You."""
         stopped = []
         for conversation in self.made:
             self.conversation_runs(conversation)  # adds what intake or a delegation started there
+        withdrawn = False
+        for decision in self.open_decisions():
+            expectation, conversation = decision.split(" in ")
+            stopped.append(f"withdrew {decision} -> {self.withdraw(expectation, conversation)}")
+            withdrawn = True
         for request in self.asked:
             seen = [a["act"] for a in self.acts(request)]
-            if not {"result-returned", "expectation-met", "execution-failed", "delivery-failed", "execution-stop-asked"} & set(seen):
+            ended = {"result-returned", "expectation-met", "execution-failed", "delivery-failed", "execution-stop-asked"}
+            if withdrawn or not ended & set(seen):  # a withdrawal resumes the work that asked
                 status, _ = self.call("POST", f"/api/work/{request}/stop",
                                       {"why": "accept6: the scenario ended", "because": "accept6 cleanup"})
                 stopped.append(f"{request} -> {status}")
