@@ -6180,7 +6180,8 @@ fn powershell_unverifiable(command: &str) -> bool {
 /// <<'EOF'` NEWLINE, the message lines, a line `EOF`, then `)"`. A quoted delimiter makes the
 /// lines literal, and the message is data git stores; nothing in it runs or names a place. Only
 /// this exact form is read: no line of the message may start with the delimiter (an older Bash
-/// ends the here-doc at `EOF)`), no carriage return, nothing else on the closing line.
+/// ends the here-doc at `EOF)`), the message is safe under Bash 3.2's pre-here-doc parenthesis
+/// scan, no carriage return, nothing else on the closing line.
 const COMMIT_MESSAGE: &str = "'(message)'";
 const COMMIT_HEREDOC_OPEN: &str = "\"$(cat <<'";
 /// The `git commit` options that may stand before `-m`: none takes a value.
@@ -6199,6 +6200,33 @@ const COMMIT_FLAGS: [&str; 13] = [
     "-n",
     "--no-verify",
 ];
+
+/// Bash 3.2 scans the command substitution's parentheses before it recognises the quoted
+/// here-doc body. A body without `)` cannot close it. With parentheses, accept only a plain
+/// balanced sequence: quotes, backticks and escapes change which parentheses that old scanner
+/// counts, so those combinations fail closed.
+fn bash32_commit_body_safe(body: &str) -> bool {
+    if !body.contains(')') {
+        return true;
+    }
+    if body.contains(['"', '\'', '`', '\\']) {
+        return false;
+    }
+    let mut depth = 0_i32;
+    for character in body.chars() {
+        match character {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth < 0 {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    depth == 0
+}
 
 /// The end of the commit here-doc starting at `at`, if one does.
 fn commit_heredoc_end(command: &str, at: usize) -> Option<usize> {
@@ -6219,14 +6247,19 @@ fn commit_heredoc_end(command: &str, at: usize) -> Option<usize> {
     let blanks = rest.len() - rest.trim_start_matches([' ', '\t']).len();
     rest[blanks..].strip_prefix('\n')?;
     pos += blanks + 1;
+    let body_start = pos;
     loop {
-        let line_end = pos + command[pos..].find('\n')?;
-        let line = &command[pos..line_end];
+        let line_start = pos;
+        let line_end = line_start + command[line_start..].find('\n')?;
+        let line = &command[line_start..line_end];
         if line.contains('\r') {
             return None;
         }
         pos = line_end + 1;
         if line == delimiter {
+            if !bash32_commit_body_safe(&command[body_start..line_start]) {
+                return None;
+            }
             break;
         }
         if line.trim_start_matches([' ', '\t']).starts_with(delimiter) {

@@ -476,7 +476,8 @@ def repository_root(path: str) -> str | None:
 #: message lines, a line `EOF`, then `)"`. A quoted delimiter makes the lines literal, and the
 #: message is data git stores: nothing in it runs or names a place. Only this exact form is
 #: read: no line of the message may start with the delimiter (an older Bash ends the here-doc
-#: at `EOF)`), no carriage return, nothing glued after the closing `)"`.
+#: at `EOF)`), the message must be safe under Bash 3.2's pre-here-doc parenthesis scan, no
+#: carriage return, nothing glued after the closing `)"`.
 _COMMIT_HEREDOC = re.compile(
     r"\"\$\(cat <<'(?P<d>[A-Za-z_][A-Za-z0-9_]*)'[ \t]*\n"
     r"(?P<body>(?:(?![ \t]*(?P=d))[^\r\n]*\n)*)"
@@ -486,6 +487,29 @@ _COMMIT_FLAGS = {"-a", "--all", "--amend", "-q", "--quiet", "-s", "--signoff", "
                  "--no-edit", "-v", "--verbose", "-n", "--no-verify"}
 #: What such a message reads as: one plain word.
 COMMIT_MESSAGE = "'(message)'"
+
+
+def _bash32_commit_body_safe(body: str) -> bool:
+    """Whether Bash 3.2 cannot end the surrounding ``$(...)`` inside *body*.
+
+    Bash 3.2 scans the command substitution's parentheses before it recognises the quoted
+    here-doc body.  A body without ``)`` cannot close it.  With parentheses, accept only a
+    plain balanced sequence: quotes, backticks and escapes change which parentheses Bash's
+    old scanner counts, so those combinations fail closed.
+    """
+    if ")" not in body:
+        return True
+    if any(c in body for c in "\"'`\\"):
+        return False
+    depth = 0
+    for c in body:
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth < 0:
+                return False
+    return depth == 0
 
 
 def commit_heredocs(command: str) -> str:
@@ -498,7 +522,8 @@ def commit_heredocs(command: str) -> str:
     at = 0
     while (m := _COMMIT_HEREDOC.search(command, at)) is not None:
         start = m.start()
-        if _commit_message_place(command[:start]):
+        if (_commit_message_place(command[:start])
+                and _bash32_commit_body_safe(m.group("body"))):
             command = command[:start] + COMMIT_MESSAGE + command[m.end():]
             at = start + len(COMMIT_MESSAGE)
         else:

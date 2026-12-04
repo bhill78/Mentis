@@ -873,6 +873,8 @@ D3_OUTSIDE = [
     ('bash', 'git commit -m "$(cat <<\'EOF\'\n)"; touch ../pwned1; echo "(\nEOF\n)"'),
     ('bash', 'git commit -m "$(cat <<\'EOF\'\nline one\n)\n"; touch ../pwned10; echo "\nEOF\n)"'),
     ('bash', 'git commit -m "$(cat <<\'EOF\'\nx)"; touch ../pwned12 #\nEOF\n)"'),
+    # Balanced parentheses mixed with quoting/escaping are not modelled under Bash 3.2.
+    ('bash', 'git commit -a -m "$(cat <<\'EOF\'\nUse `code`, $(not run), \'quotes\', "dq", #hash and ../x\nEOF\n)" && git log -1'),
     ('bash', 'rm "$(cat <<\'EOF\'\n../victim\nEOF\n)"'),
     ('bash', 'git commit -m "$(cat <<EOF\n$(rm ../victim)\nEOF\n)"'),
     ('bash', 'git commit -m # x -m "$(cat <<\'EOF\'\nmsg\nrm ../victim\nEOF\n)"'),
@@ -1125,7 +1127,6 @@ INSIDE = [
     # accept6 D3: Claude's usual commit command (a quoted here-doc as the `-m` message)
     ('bash', 'git add README.md && git commit -m "$(cat <<\'EOF\'\nFix the thing\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nEOF\n)"'),
     ('bash', 'cd src && git commit -m "$(cat <<\'EOF\'\nmsg\nEOF\n)"'),
-    ('bash', 'git commit -a -m "$(cat <<\'EOF\'\nUse `code`, $(not run), \'quotes\', "dq", #hash and ../x\nEOF\n)" && git log -1'),
     ('bash', 'git commit --amend --no-edit -m "$(cat <<\'EOF\'\nmsg (with parens)\nEOF\n)"'),
 ]
 
