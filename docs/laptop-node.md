@@ -45,6 +45,18 @@ only forward to the preview's port). The laptop must be on the home LAN.
 | 6. Pair | laptop | `powershell -ExecutionPolicy Bypass -File .\node.ps1 join -Code <code>` |
 | 7. Link | laptop | `powershell -ExecutionPolicy Bypass -File .\node.ps1 start` (`status` shows it linked) |
 
+A node that offers claude or codex needs their pinned ACP adapters: `node.ps1 start` runs
+`mars adapters install` (with npm on PATH), which puts them in MARS's own adapters folder
+(`MARS_ADAPTERS_DIR`, else `%LOCALAPPDATA%\mars\adapters`; on Linux `~/.local/state/mars/adapters`).
+A node started otherwise runs that once, with the same `mars`. Without it MARS falls back to
+`npx`, which installs during the first probe and fails for good on a half-written npx cache entry
+("'codex-acp' is not recognized"; distaccept, 12-04).
+
+Make the node's folders (workspace, MARS data) in the session the node runs in. A folder made
+over SSH by an administrator account is owned by Administrators, and Codex's sandbox, running
+in the interactive session, cannot grant itself access to it: every shell command then fails
+"setup refresh had errors" in `~\.codex\.sandbox`.
+
 A run placed on the node gets its Mentis tools from the `mentis-mcp` beside the node's own
 `mentis-server`, dialling the server as the node does; keep the two together in one folder.
 
@@ -60,6 +72,17 @@ name: the `--label` given there is not a name a request can use. Expect, in the 
 `expectation-met`. Words containing `OFFLINE_OWNER_STOP_HOLD` keep the run open until the owner
 stops it: it must show as running, and Stop must end it. Pulling the network or `node.ps1 stop`
 during such a run must record it interrupted, not finished.
+
+## A Linux node (a Linux machine, or WSL on the laptop)
+
+The same three binaries built for Linux (`mentis-server`, `mentis-mcp`, `mars`), together in one
+folder: `mentis-server node join <code> --token-file <file>`, then `mars adapters install` if it
+offers claude or codex (Node.js on PATH; each runtime signed in by its owner on that machine), then
+`mentis-server node --server http://127.0.0.1:<port> --token-file <file> --mars "<mars> --data-dir <dir> stdio"
+--workspace <dir> [--capability <name>]...`. The server must be reachable on the node's loopback (or
+the tailnet). WSL 2 in its default NAT networking does not see the Windows host's loopback, so a
+tunnel that ends on Windows is not reachable from WSL: use WSL's mirrored networking or the tailnet
+(distaccept used a test-only relay, `distaccept-evidence/wsl_relay.py` in the programme's evidence).
 
 ## Afterwards
 
