@@ -260,7 +260,8 @@ async fn a_job_is_placed_in_a_slot_workspace_with_its_checkout_first() {
 async fn small_records_come_back_whole_and_the_rest_say_why_not() {
     let root = Root::new("records");
     let placer = Placer::new(config(&root, 1)).with_free(plenty);
-    let wants = json!({"records": ["ci/result.json", "big.json", "bin.dat", "gone.json", "../out.json"]});
+    let wants =
+        json!({"records": ["ci/result.json", "big.json", "bin.dat", "gone.json", "../out.json"]});
     // Five is more than a job may declare.
     let too_many = refused(
         placer
@@ -276,7 +277,8 @@ async fn small_records_come_back_whole_and_the_rest_say_why_not() {
     );
     let scratch = root.0.join("slot-0").join("scratch");
     std::fs::create_dir_all(scratch.join("ci")).unwrap();
-    let record = r#"{"commit":"abc","platform":"windows-x86_64","steps":[{"name":"test","exit":0}]}"#;
+    let record =
+        r#"{"commit":"abc","platform":"windows-x86_64","steps":[{"name":"test","exit":0}]}"#;
     std::fs::write(scratch.join("ci").join("result.json"), record).unwrap();
     std::fs::write(
         scratch.join("big.json"),
@@ -287,11 +289,17 @@ async fn small_records_come_back_whole_and_the_rest_say_why_not() {
     let answer = json!({"jsonrpc": "2.0", "id": 2, "result": {"outcome": "succeeded"}}).to_string();
     let answered: Value =
         serde_json::from_slice(&placer.answer(answer.into_bytes()).await).unwrap();
-    let records = answered["result"]["node"]["records"].as_array().unwrap().clone();
+    let records = answered["result"]["node"]["records"]
+        .as_array()
+        .unwrap()
+        .clone();
     assert_eq!(records.len(), 4);
     assert_eq!(records[0]["text"], record);
     use sha2::Digest;
-    assert_eq!(records[0]["sha256"], hex(&sha2::Sha256::digest(record.as_bytes())));
+    assert_eq!(
+        records[0]["sha256"],
+        hex(&sha2::Sha256::digest(record.as_bytes()))
+    );
     assert!(records[1]["missing"].as_str().unwrap().contains("larger"));
     assert!(records[1].get("text").is_none());
     assert_eq!(records[2]["missing"], "not UTF-8 text");

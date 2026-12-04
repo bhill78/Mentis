@@ -365,11 +365,10 @@ impl Placer {
         };
         let records: Vec<String> = match wants.get("records") {
             None | Some(Value::Null) => vec![],
-            Some(Value::Array(a)) if a.len() <= MOST_RECORDS && a.iter().all(Value::is_string) => {
-                a.iter()
-                    .filter_map(|v| v.as_str().map(str::to_owned))
-                    .collect()
-            }
+            Some(Value::Array(a)) if a.len() <= MOST_RECORDS && a.iter().all(Value::is_string) => a
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect(),
             Some(_) => {
                 return Err(bad(format!(
                     "records are at most {MOST_RECORDS} relative paths"
@@ -669,7 +668,9 @@ fn records(taken: &Taken) -> Vec<Value> {
                     "text": text,
                 }));
             }
-            Ok(Err(_)) => out.push(json!({"path": rel, "bytes": size, "missing": "not UTF-8 text"})),
+            Ok(Err(_)) => {
+                out.push(json!({"path": rel, "bytes": size, "missing": "not UTF-8 text"}))
+            }
             Err(_) => out.push(json!({"path": rel, "missing": "could not be read"})),
         }
     }

@@ -160,7 +160,8 @@ pub fn spec(args: &Map<String, Value>) -> Result<Value, String> {
         Some(Value::String(p))
             if p.contains('-')
                 && p.len() <= 64
-                && p.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) =>
+                && p.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) =>
         {
             json!(p.to_ascii_lowercase())
         }
@@ -547,7 +548,9 @@ pub fn unreported_in(tx: &mut Txn<'_>, root: &Path) -> Result<Vec<String>, Write
     match unreported(&mut rec) {
         Ok(found) => Ok(found),
         Err(Stop::Write(e)) => Err(e),
-        Err(Stop::Forward(why)) => Err(WriteError::Refused { detail: why.to_string() }),
+        Err(Stop::Forward(why)) => Err(WriteError::Refused {
+            detail: why.to_string(),
+        }),
     }
 }
 

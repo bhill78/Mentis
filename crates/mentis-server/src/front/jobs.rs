@@ -89,7 +89,11 @@ impl NodeJobs {
                 Some(declared) => {
                     return Err(format!("{node} is {declared}, the job needs {asked}"));
                 }
-                None => return Err(format!("{node} declares no platform, the job needs {asked}")),
+                None => {
+                    return Err(format!(
+                        "{node} declares no platform, the job needs {asked}"
+                    ));
+                }
             }
         }
         for needed in job

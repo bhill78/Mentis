@@ -133,7 +133,11 @@ fn records_carried_back_are_in_the_reply_and_named_in_the_evidence() {
     assert!(said.contains("Record big.json: not carried back (larger"));
     let evidence = evidence(&end);
     assert!(evidence[1].starts_with("record ci/result.json from node legion: sha256 cd"));
-    assert_eq!(evidence.len(), 2, "a record not carried is named in the reply only");
+    assert_eq!(
+        evidence.len(),
+        2,
+        "a record not carried is named in the reply only"
+    );
 }
 
 #[test]
