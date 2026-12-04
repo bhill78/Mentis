@@ -595,6 +595,18 @@ REVIEW20_OUTSIDE = [
     ("bash", "python -m black ../x.py"),
     ("bash", "python -m coverage run -m evilmod"),
     ("bash", "python -m coverage run ../x.py"),
+    # settings in front that name a compiler, wrapper or flags a build tool runs
+    ("bash", "RUSTC_WRAPPER=../evil cargo build"),
+    ("bash", "RUSTFLAGS=-Clinker=../evil cargo build"),
+    ("bash", "CARGO_TARGET_DIR=../t cargo build"),
+    ("bash", "CARGO_BUILD_RUSTC_WRAPPER=../w cargo test"),
+    ("bash", "GOFLAGS=-toolexec=../evil go build"),
+    ("bash", "CC=../evil make"),
+    ("bash", "CFLAGS=-fplugin=../x.so make"),
+    ("bash", "MAKEFLAGS=--eval=x make"),
+    ("bash", "CMAKE_C_COMPILER_LAUNCHER=../evil cmake --build build"),
+    ("bash", "PYTEST_PLUGINS=evilmod pytest"),
+    ("bash", "DOTNET_ROOT=../d dotnet build"),
 ]
 OUTSIDE += REVIEW20_OUTSIDE
 
