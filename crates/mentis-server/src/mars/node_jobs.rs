@@ -150,6 +150,9 @@ struct Taken {
     artifacts: Vec<String>,
 }
 
+/// What reads the free space of a volume.
+type FreeSpace = dyn Fn(&Path) -> Result<u64, String> + Send + Sync;
+
 /// One link's jobs: which slot each holds, by the server's request id.
 #[derive(Clone)]
 pub struct Placer {
@@ -157,7 +160,7 @@ pub struct Placer {
     slots: Arc<Mutex<Vec<Option<String>>>>,
     taken: Arc<Mutex<HashMap<String, Taken>>>,
     /// Free space on the root's volume (a test may say otherwise).
-    free: Arc<dyn Fn(&Path) -> Result<u64, String> + Send + Sync>,
+    free: Arc<FreeSpace>,
 }
 
 /// An error answer to request `id`, with the kind the server reads.
