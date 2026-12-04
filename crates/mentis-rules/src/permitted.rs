@@ -75,6 +75,10 @@ const ORGANISES: [&str; 6] = [
     "write_source",
 ];
 
+/// Operations exposed only when the carried Work's authority names them. They are deliberately
+/// absent from ordinary organising authority and from hand-started sessions' default authority.
+const GOVERNED: [&str; 1] = ["initiate_release"];
+
 /// `worker.DEEP_DIVE`, `RESUME_INTAKE`, `ATTACH_FOLLOW_UP`, `COORDINATE`.
 const DEEP_DIVE: &str = "deep_dive";
 const RESUME_INTAKE: &str = "resume_intake";
@@ -188,10 +192,15 @@ fn organising(operations: Option<&[&str]>) -> Vec<&'static str> {
         .into_iter()
         .filter(|name| operations.contains(name))
         .collect();
+    let governed: Vec<&'static str> = GOVERNED
+        .into_iter()
+        .filter(|name| operations.contains(name))
+        .collect();
     let dives = held.contains(&"open_conversation");
     let coordinates = operations.contains(&COORDINATE);
     base()
         .chain(held)
+        .chain(governed)
         .chain(dives.then_some(DEEP_DIVE))
         .chain(coordinates.then_some(RESUME_INTAKE))
         .collect()
@@ -378,5 +387,18 @@ mod tests {
             refused_body("a\"b\\c\u{e9}"),
             "{\"error\": \"a\\\"b\\\\c\\u00e9\", \"kind\": \"PermissionError\"}"
         );
+    }
+
+    #[test]
+    fn release_is_only_on_a_carried_work_s_explicit_authority() {
+        let plain = permitted(Some("organising"), Some(&["coordinate".into()]));
+        assert!(!plain.contains(&"initiate_release"));
+        let release = permitted(
+            Some("organising"),
+            Some(&["coordinate".into(), "initiate_release".into()]),
+        );
+        assert!(release.contains(&"initiate_release"));
+        assert!(!permitted(Some(SESSION_SCOPE), None).contains(&"initiate_release"));
+        assert!(!permitted(Some("worker"), None).contains(&"initiate_release"));
     }
 }

@@ -309,6 +309,7 @@ pub(super) async fn answer(
                 && op != "resources"
                 && shared.writes("leases"))
             || op == source_write::OP
+            || op == super::release::OP
             || turn_writes(shared, &op));
     if writes && granted.of_this_brain()
         && let Err(why) = check_grant(&granted, shared) {
@@ -376,6 +377,10 @@ pub(super) async fn answer(
                 Ok(answered) => answered,
                 Err(why) => return forward_or_busy(why),
             }
+        } else if op == super::release::OP
+            && (allowed.contains(&op.as_str()) || turns::admits_in_job(&op))
+        {
+            super::release::answer(&args)
         } else if turns::MOVED.contains(&op.as_str())
             && (allowed.contains(&op.as_str()) || turns::admits_in_job(&op))
         {

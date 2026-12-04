@@ -45,6 +45,9 @@ const ORGANISING: [&str; 7] = [
     "coordinate",
 ];
 
+/// Operations that only a Work-specific explicit grant may carry.
+const GOVERNED: [&str; 1] = ["initiate_release"];
+
 /// What the author's spec says about what the work may do.
 #[derive(Clone, Copy)]
 pub(crate) struct Said<'a> {
@@ -60,7 +63,7 @@ fn authority_refusal(words: String) -> Py {
         ("error", Py::str(words)),
         (
             "organising",
-            Py::List(ORGANISING.iter().map(|op| Py::str(*op)).collect()),
+            Py::List(ORGANISING.iter().chain(GOVERNED.iter()).map(|op| Py::str(*op)).collect()),
         ),
     ])
 }
@@ -274,7 +277,7 @@ pub(crate) fn plan(
         }
         let unknown: Vec<&String> = named
             .iter()
-            .filter(|op| !ORGANISING.contains(&op.as_str()))
+            .filter(|op| !ORGANISING.contains(&op.as_str()) && !GOVERNED.contains(&op.as_str()))
             .collect();
         if !unknown.is_empty() {
             return Ok(Err(authority_refusal(format!(

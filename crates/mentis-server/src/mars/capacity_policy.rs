@@ -397,7 +397,7 @@ impl Policy {
     /// or `None` when the policy admits it. `names` are the model's id and aliases (empty when the
     /// model is unknown); `left` is the runtime's shared window still unused, where established.
     pub fn judge(&self, live: &[Live], runtime: &str, names: &[&str], left: Option<f64>) -> Option<String> {
-        judge(self, live, runtime, names, None, left)
+        judge(self, live, runtime, names, None, left, false)
     }
 }
 
@@ -424,6 +424,7 @@ fn judge(
     names: &[&str],
     weight: Option<f64>,
     left: Option<f64>,
+    ignore_reserve: bool,
 ) -> Option<String> {
     let (w, basis) = match weight {
         Some(w) => (w, None),
@@ -474,7 +475,8 @@ fn judge(
             ));
         }
     }
-    if let (Some(reserve), Some(left)) = (policy.reserve.get(runtime), left)
+    if !ignore_reserve
+        && let (Some(reserve), Some(left)) = (policy.reserve.get(runtime), left)
         && *reserve > 0.0
         && left < reserve * w
     {
@@ -603,6 +605,19 @@ fn left_of(offers: &[NodeOffer], runtime: &str, now: f64) -> Option<f64> {
 /// The holds the policy lays on what the nodes offer now: a runtime-wide hold when even its
 /// cheapest model is not admitted, else one per model that is not.
 pub fn holds(policy: &Policy, offers: &[NodeOffer], live: &[Live], now: f64) -> Vec<Hold> {
+    holds_for(policy, offers, live, now, false)
+}
+
+/// Capacity-policy holds for one selection. An explicitly named runtime may spend the owner's
+/// discretionary reserve, but it still meets every concurrency cap. Provider quota and actual
+/// exhaustion are separate inputs and are never changed here.
+pub fn holds_for(
+    policy: &Policy,
+    offers: &[NodeOffer],
+    live: &[Live],
+    now: f64,
+    ignore_reserve: bool,
+) -> Vec<Hold> {
     if policy.is_empty() {
         return Vec::new();
     }
@@ -642,13 +657,13 @@ pub fn holds(policy: &Policy, offers: &[NodeOffer], live: &[Live], now: f64) -> 
             })
             .collect();
         let cheapest = weights.iter().copied().fold(1.0_f64, f64::min);
-        if let Some(why) = judge(policy, live, &runtime, &[], Some(cheapest), left) {
+        if let Some(why) = judge(policy, live, &runtime, &[], Some(cheapest), left, ignore_reserve) {
             out.push(hold(&runtime, None, why));
             continue;
         }
         for names in &models {
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
-            if let Some(why) = judge(policy, live, &runtime, &names, None, left) {
+            if let Some(why) = judge(policy, live, &runtime, &names, None, left, ignore_reserve) {
                 for name in &names {
                     out.push(hold(&runtime, Some(name), why.clone()));
                 }

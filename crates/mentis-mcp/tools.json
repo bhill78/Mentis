@@ -2548,6 +2548,62 @@
    }
   },
   {
+   "name": "initiate_release",
+   "description": "Initiate an existing mechanical release deployment from this run. The carried Work must hold the explicit `initiate_release` authority in the record. Only TEST deployment is available: it invokes tools/env/mentis_env.py deploy test and lets that versioned tool perform every preflight, drain, switch, smoke and recovery check. Production promotion is owner-only and is always refused here. This starts the mechanical process and returns its process id; inspect the release lifecycle record for its outcome.",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "release": {
+      "type": "string",
+      "description": "existing release id"
+     },
+     "environment": {
+      "type": "string",
+      "enum": [
+       "test",
+       "production"
+      ]
+     },
+     "wait_for_runs_s": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 3600
+     },
+     "op_key": {
+      "type": "string",
+      "description": "a key you generate once per write (a uuid); sending the same write again with it returns the first answer and does nothing twice"
+     },
+     "authorized_by": {
+      "type": "object",
+      "description": "hand-started session only: who authorized this write, apart from you who executed it",
+      "properties": {
+       "source": {
+        "type": "string",
+        "enum": [
+         "owner-in-chat",
+         "request",
+         "none"
+        ]
+       },
+       "note": {
+        "type": "string"
+       },
+       "request": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "source"
+      ]
+     }
+    },
+    "required": [
+     "release",
+     "environment"
+    ]
+   }
+  },
+  {
    "name": "change_workflow",
    "description": "Change the Workflow that governs a request you carry, when what the work turned out to be no longer fits it (a bug that is a gap in the requirements, research the owner approved building). Say why in `because` and cite what it rests on in `evidence` (ent-/opr- references: a finding, a result, a decision). The next run of the request is given the new Workflow; the old one and this change stay in the record. It changes the Workflow only: it grants nothing and authorises no further work, so the request's authority, consent and Task Gravity stay as they were. A dispatched run may use it only on the request it carries and only with organising authority (coordinate). The evidence must include something learned since the request was asked, not only the request itself. A change outside the request's scope (a Workflow written for other projects than its repository) is refused -- ask the owner with request_decision instead, as you should whenever the new Workflow would do more than the owner asked for (research the owner has not approved building).",
    "inputSchema": {

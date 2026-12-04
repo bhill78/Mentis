@@ -216,6 +216,11 @@ ASKS = ("request_decision", "request_input", "answer", "timer",
         "submit_job", "propose_revision", "record_verdict", "propose_suitability", "change_workflow",
         "transfer_coordination", "coordinate_work", WORKSPACE_READ) + LADDER_ACTS
 
+# Operations whose tool is offered only when the carried Work's authority names it. They are not
+# part of ordinary organising authority and a hand-started session does not receive them merely by
+# existing. The native door re-reads the authority in force before acting.
+GOVERNED = ("initiate_release",)
+
 #: WHAT ORGANISING WORK REQUIRES, AND WHY IT IS A SEPARATE SET. These are
 #: admissible only for an execution dispatched to carry an unaddressed request
 #: -- the scope the grant carries. A specialist that such an execution delegates
@@ -316,6 +321,11 @@ COORDINATE = "coordinate"
 #: EVERY NAME A GRANT ON A REQUEST MAY RECORD: the organising operations and
 #: the authority to coordinate. Never `delegate`.
 AUTHORITY = ORGANISES + (COORDINATE,)
+
+#: EVERY NAME AN EXPLICIT GRANT MAY RECORD. Governed operations are deliberately
+#: absent from AUTHORITY: ordinary organising work and hand-started sessions must
+#: not receive them by default.
+AUTHORITY_ALLOWED = AUTHORITY + GOVERNED
 
 #: ANCHORED INTERACTION (`mentis.conversation.anchors`). Anchoring a place in
 #: a Turn and reacting to it are attributed interactions that confer nothing,
@@ -600,7 +610,8 @@ def permitted(scope: str | None, operations=None) -> tuple[str, ...]:
         if operations is None:
             return OPERATIONS
         organising = tuple(o for o in ORGANISES if o in operations)
-        return (base + organising
+        governed = tuple(o for o in GOVERNED if o in operations)
+        return (base + organising + governed
                 + ((DEEP_DIVE,) if "open_conversation" in organising else ())
                 + ((RESUME_INTAKE,) if COORDINATE in operations else ()))
     return base
@@ -2644,16 +2655,16 @@ class Surface:
         if expectation and (persona in (None, "") or workflow in (None, "")):
             detail_of = (self.cv._act(str(expectation).strip()) or {}).get("detail") or {}
             persona = persona or detail_of.get("persona")
-            # A SESSION'S REQUEST, OR WORK IT TOOK UP (`take_up`), IS BRIEFED
-            # WITH THE WORKFLOW IT IS GOVERNED BY NOW: resolved newest-first, as
+            # WORK A SESSION CARRIES -- its own request, work it took up, or
+            # owner Work explicitly granted to it -- IS BRIEFED WITH THE
+            # WORKFLOW IT IS GOVERNED BY NOW: resolved newest-first, as
             # dispatch resolves it
             # (`governed_named`), so a changed Workflow replaces the one it
             # recorded. Only a session's: a dispatched run is composed by
             # dispatch itself, and its brief stays exactly as it was (found by
             # the independent re-review).
-            if not workflow and (detail_of.get("manual_session") or
-                                 _taken_up_by(self.cv, str(expectation).strip(),
-                                              participant)):
+            if not workflow and _session_carries(
+                    self.cv, str(expectation).strip(), participant):
                 from mentis.conversation.workflow_change import workflows_of
                 now = workflows_of(self.cv, self.cv.governed_named(
                     str(expectation).strip()))
@@ -2674,6 +2685,8 @@ class Surface:
         effective_scope = scope or getattr(self, "read_scope", "brain")
         cid = str(conversation or "").strip()
         work = str(work or "").strip() or None
+        authority_context = (self.cv.authority_in_force(str(expectation).strip())
+                             if expectation else None)
         # WHO AND WHAT FIRST, refused before anything is composed: the same
         # Conversation, Participant, Persona and Workflow questions the
         # detailed brief asks.
@@ -2716,6 +2729,8 @@ class Surface:
                     **({"persona": wearing, "persona_note": PERSONA_NOTE}
                        if wearing else {}),
                     **({"workflow": named} if named else {}),
+                    **({"authority": authority_context}
+                       if authority_context is not None else {}),
                     "task_gravity": mine.get("task_gravity"),
                     # THE TEXT ONCE: `rendered` is the three blocks in order,
                     # and each block says its tier, digest and length, which
@@ -2742,7 +2757,10 @@ class Surface:
             deps=deps, with_meta=True)
         if base.get("refused"):
             return base
-        return {**base, "prepared": {
+        return {**base,
+                **({"authority": authority_context}
+                   if authority_context is not None else {}),
+                "prepared": {
                     "foundation": shared, "agent": mine, "blocks": parts,
                     "rendered": rendered, "ids": identifiers(shared, mine)},
                 "cache": meta}
@@ -4344,6 +4362,27 @@ ACT_TOOLS = [
                 "runs_most": {"type": "integer"},
                 "pause_s": {"type": "number"}},
             "required": ["action"],
+        },
+    },
+    {
+        "name": "initiate_release",
+        "description": (
+            "Initiate an existing mechanical release deployment from this run. The carried "
+            "Work must hold the explicit `initiate_release` authority in the record. Only TEST "
+            "deployment is available: it invokes tools/env/mentis_env.py deploy test and lets "
+            "that versioned tool perform every preflight, drain, switch, smoke and recovery "
+            "check. Production promotion is owner-only and is always refused here. This starts "
+            "the mechanical process and returns its process id; inspect the release lifecycle "
+            "record for its outcome."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "release": {"type": "string", "description": "existing release id"},
+                "environment": {"type": "string", "enum": ["test", "production"]},
+                "wait_for_runs_s": {"type": "integer", "minimum": 0, "maximum": 3600},
+            },
+            "required": ["release", "environment"],
         },
     },
     {

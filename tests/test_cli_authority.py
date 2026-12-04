@@ -7,6 +7,9 @@ already pinned by WS-I tests are named in docs/modernization/CONTRACT.md
 
 from __future__ import annotations
 
+import json
+import urllib.request
+
 from mentis import web
 from mentis.operational import session_grants
 from mentis.worker import SESSION_SCOPE, permitted
@@ -121,6 +124,66 @@ def test_a_granted_request_is_closed_and_claimed_by_the_session(world):
     claim = cv._act(out["claim"])
     assert claim["actor"] == grant["participant"]
     assert claim["execution"] == grant["execution"]
+
+
+def test_quiet_work_continues_in_cli_and_is_visible_back_in_quiet(world, monkeypatch):
+    """The real Quiet post door and the real CLI worker door share one Work record.
+
+    Its explicit authority and standing Workflow remain attached while the CLI carries and
+    completes it, and the owner-facing HTTP read immediately sees that completion.
+    """
+    monkeypatch.setattr(web, "dispatch_soon", lambda st, **kw: None)
+    st, cv, url = world["st"], world["st"].cv, world["url"]
+    grant, op = _start(world, "claude", host="ALPHA")
+    status, opened = _post(url + "/api/conversations", {"name": "Across Quiet and CLI"}, OWNER)
+    assert status == 200, opened
+    cid = opened["conversation"]
+    workflow = st.corpus.create_and_establish(
+        kind="workflow",
+        body={"name": "Continuity", "about": "cross-surface work", "text": "keep the record",
+              "activities": [], "decisions": [], "done_when": "the result is recorded",
+              "requires": []},
+        attributed_to=world["owner"],
+    )
+    words = "carry this from Quiet through the terminal"
+    status, posted = _post(url + "/fluid/api/posts", {
+        "conversation": cid,
+        "author": world["owner"],
+        "text": words,
+        "parts": [{"type": "text", "text": words}],
+        "addressed_to": [grant["participant"]],
+        "topics": [],
+        "dispatch": [{"participant": grant["participant"], "work": words,
+                      "authority": ["coordinate", "initiate_release"],
+                      "governed": [workflow]}],
+        "op": "quiet-cli-continuity",
+    }, OWNER)
+    assert status == 200, posted
+    exp = posted["operation"]["expectations"][0]
+    assert "coordinate" in cv.authority_in_force(exp)["operations"]
+    assert "initiate_release" in cv.authority_in_force(exp)["operations"]
+    assert cv.governed_named(exp) == [workflow]
+
+    status, carried = _post(url + "/api/session-grants", {
+        "participant": grant["participant"], "request": exp,
+        "because": "continue this Work in the CLI",
+    }, OWNER)
+    assert status == 200, carried
+    status, brief = op("brief", conversation=cid, expectation=exp, detail=True)
+    assert status == 200, brief
+    assert words in json.dumps(brief)
+    assert "keep the record" in json.dumps(brief)
+    assert brief["authority"]["operations"] == ["coordinate", "initiate_release"]
+    status, outcome = op("record_outcome", expectation=exp, result="done",
+                         outcome="completed from the CLI")
+    assert status == 200, outcome
+
+    with urllib.request.urlopen(url + f"/api/work/{exp}") as response:
+        back_in_quiet = json.loads(response.read())
+    assert back_in_quiet["expectation"] == exp
+    assert "completed from the CLI" in json.dumps(back_in_quiet)
+    assert cv.governed_named(exp) == [workflow]
+    assert "coordinate" in cv.authority_in_force(exp)["operations"]
 
 
 def test_the_grant_route_records_what_it_observed_and_never_grants_the_caller(world):

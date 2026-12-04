@@ -112,7 +112,7 @@ pub const SESSION_SERVED: [&str; 21] = [
 /// refuse them from the mirror's operations; the job reads the authority in force and forwards
 /// what it doesn't admit, so Python words the refusal.
 pub fn admits_in_job(op: &str) -> bool {
-    matches!(op, "respond" | "open_conversation" | "open_topic" | "summon_participant" | "propose_material" | "attach_follow_up" | "change_workflow" | "deep_dive" | "resume_intake" | "delegate" | "workspace_objects")
+    matches!(op, "respond" | "open_conversation" | "open_topic" | "summon_participant" | "propose_material" | "attach_follow_up" | "change_workflow" | "deep_dive" | "resume_intake" | "delegate" | "workspace_objects" | "initiate_release")
 }
 
 /// The `MENTIS_RUST_WRITES` family each op is opted into by.
@@ -1798,8 +1798,8 @@ pub(crate) fn authority_for_start(rec: &mut Rec<'_, '_>, expectation: &str) -> R
             "several authority records for one request; which applies is a person's decision".to_owned(),
             many.iter().map(|grant| grant.id.clone()).collect()),
     };
-    const AUTHORITY: [&str; 7] = ["open_topic", "open_conversation", "summon_participant",
-        "propose_material", "respond", "write_source", "coordinate"];
+    const AUTHORITY: [&str; 8] = ["open_topic", "open_conversation", "summon_participant",
+        "propose_material", "respond", "write_source", "coordinate", "initiate_release"];
     let current = authority_in_force(rec, expectation)?;
     let organising: Vec<String> = AUTHORITY.iter()
         .filter(|operation| current.iter().any(|held| held == **operation))

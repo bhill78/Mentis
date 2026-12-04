@@ -73,7 +73,13 @@ fn with_policy<'a>(offers: &[NodeOffer], request: &'a Request, now: f64) -> Cow<
         None => Cow::Borrowed(request),
         Some(policy) => {
             let mut held = request.clone();
-            held.holds.extend(super::capacity_policy::holds(policy, offers, &request.live, now));
+            held.holds.extend(super::capacity_policy::holds_for(
+                policy,
+                offers,
+                &request.live,
+                now,
+                request.runtime.is_some(),
+            ));
             Cow::Owned(held)
         }
     }
@@ -278,9 +284,9 @@ fn named_node(offers: &[NodeOffer], named: &str) -> Result<String, String> {
 
 /// Choose an execution node and a runtime on it.
 ///
-/// Catalogue availability and authentication are authoritative.  Capacity excludes automatic
-/// choices but cannot override an explicit runtime/node request; when every placement of a named
-/// runtime is exhausted it runs as named and the disclosure is recorded.
+/// Catalogue availability, authentication, capability requirements, provider limits and actual
+/// exhaustion are authoritative. An explicit runtime may override only the owner's discretionary
+/// reserve; it is never substituted and is refused when none of its placements can run now.
 pub fn select(offers: &[NodeOffer], request: &Request) -> Result<Decision, String> {
     select_with(offers, request, &mut chooser::Memory::default())
 }
@@ -558,6 +564,33 @@ fn select_with(
         return Err(refusal(&fixed_node, request, &considered));
     }
 
+    // A name is a constraint, not permission to ask a provider for work it has already said it
+    // cannot take. The policy reserve was removed above for an explicit runtime; anything still
+    // exhausted here is an actual/provider limit, a recorded provider hold, or a
+    // non-discretionary capacity-policy cap.
+    if request.runtime.is_some()
+        && !places.iter().enumerate().any(|(index, place)| {
+            wanted(place)
+                && !blocked.contains(&index)
+                && view_of(place, request.model.as_deref(), &request.holds, now).state
+                    != State::Exhausted
+        })
+    {
+        for (index, place) in places.iter().enumerate() {
+            if wanted(place) && !blocked.contains(&index) {
+                let view = view_of(place, request.model.as_deref(), &request.holds, now);
+                considered.push(Considered {
+                    node: place.node.clone(),
+                    runtime: place.runtime.clone(),
+                    outcome: "excluded",
+                    why: view.why,
+                    capacity: view.state.word(),
+                });
+            }
+        }
+        return Err(refusal(&fixed_node, request, &considered));
+    }
+
     // The place a held handle runs on. One not offered now is still named, so the account says it
     // was not continued; one whose node has since reconnected is not that handle's place.
     let continuing = request.prefer.as_ref().and_then(|prefer| {
@@ -705,13 +738,8 @@ fn select_with(
         .flatten()
         .filter_map(Py::as_str)
         .collect();
-    // Whether a named runtime had no placement with capacity, so it runs as named, disclosed.
-    let mut exhausted_named = request.runtime.is_some();
     for (index, place) in places.iter().enumerate() {
         let view = view_of(place, request.model.as_deref(), &request.holds, now);
-        if wanted(place) && view.state != State::Exhausted {
-            exhausted_named = false;
-        }
         let (outcome, why) = if index == chosen.place {
             (
                 "selected",
@@ -761,12 +789,7 @@ fn select_with(
     }
 
     // The node-then-runtime facts first, then the selector's own account.
-    let mut because = vec![if exhausted_named {
-        "every placement of the named runtime is exhausted; run as named, not substituted"
-            .to_owned()
-    } else {
-        format!("execution node {} chosen before its runtime", selected.node)
-    }];
+    let mut because = vec![format!("execution node {} chosen before its runtime", selected.node)];
     because.extend(native);
     if let Some(avoid) = request.avoid_runtime.as_deref()
         && runtime.is_none()
@@ -1035,7 +1058,7 @@ mod tests {
     }
 
     #[test]
-    fn automatic_exhaustion_refuses_but_a_named_runtime_is_not_substituted() {
+    fn actual_exhaustion_refuses_an_automatic_or_explicit_runtime() {
         let offers = vec![offer(
             "node-a",
             1,
@@ -1047,16 +1070,15 @@ mod tests {
                 .unwrap_err()
                 .contains("exhausted")
         );
-        let got = select(
+        let error = select(
             &offers,
             &Request {
                 runtime: Some("codex".into()),
                 ..Request::default()
             },
         )
-        .unwrap();
-        assert_eq!(got.placement.runtime, "codex");
-        assert!(got.because[0].contains("run as named"));
+        .unwrap_err();
+        assert!(error.contains("exhausted"), "{error}");
     }
 
     #[test]
@@ -1085,6 +1107,35 @@ mod tests {
         assert_eq!(got.placement.runtime, "codex");
         assert!(!got.preferred_used);
         assert!(got.because.iter().any(|why| why.contains("fell through")));
+    }
+
+    #[test]
+    fn an_automatic_continuation_reassigns_when_its_previous_runtime_is_exhausted() {
+        let offers = vec![offer(
+            "node-a",
+            1,
+            json!([
+                {"id": "claude", "available": true},
+                {"id": "codex", "available": true}
+            ]),
+            json!({
+                "claude": {"state": "available"},
+                "codex": {"windows": [{"label": "five_hour", "usedFraction": 1.0}]}
+            }),
+        )];
+        let got = select(
+            &offers,
+            &Request {
+                prefer: Some(Placement {
+                    node: "node-a".into(),
+                    runtime: "codex".into(),
+                    generation: 1,
+                }),
+                ..Request::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(got.placement.runtime, "claude");
     }
 
     #[test]
@@ -1163,7 +1214,7 @@ mod tests {
     }
 
     #[test]
-    fn a_recorded_quota_hold_never_substitutes_an_explicit_runtime() {
+    fn a_recorded_provider_quota_hold_refuses_an_explicit_runtime() {
         let offers = vec![offer(
             "node-a",
             1,
@@ -1184,7 +1235,7 @@ mod tests {
             basis: "opr-rate-limit".into(),
             why: "held".into(),
         };
-        let got = select(
+        let error = select(
             &offers,
             &Request {
                 runtime: Some("claude".into()),
@@ -1192,8 +1243,64 @@ mod tests {
                 ..Request::default()
             },
         )
+        .unwrap_err();
+        assert!(error.contains("held"), "{error}");
+    }
+
+    #[test]
+    fn explicit_runtime_overrides_only_the_discretionary_reserve() {
+        let offers = vec![offer(
+            "node-a",
+            1,
+            json!([{"id": "codex", "available": true}]),
+            json!({"codex": {"windows": [{"label": "weekly", "usedFraction": 0.95,
+                "windowSeconds": 604800, "resetsAt": epoch() + 3600.0}]}}),
+        )];
+        let reserve = super::super::capacity_policy::Policy::parse(
+            &json!({"reserve": {"codex": 0.1}}),
+        )
         .unwrap();
-        assert_eq!(got.placement.runtime, "claude");
+        assert!(
+            select(
+                &offers,
+                &Request {
+                    capacity_policy: Some(reserve.clone()),
+                    ..Request::default()
+                },
+            )
+            .is_err(),
+            "automatic selection keeps the discretionary reserve"
+        );
+        let named = select(
+            &offers,
+            &Request {
+                runtime: Some("codex".into()),
+                capacity_policy: Some(reserve),
+                ..Request::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(named.placement.runtime, "codex");
+
+        let capped = super::super::capacity_policy::Policy::parse(
+            &json!({"concurrency": {"total": 1}}),
+        )
+        .unwrap();
+        let error = select(
+            &offers,
+            &Request {
+                runtime: Some("codex".into()),
+                capacity_policy: Some(capped),
+                live: vec![super::super::capacity_policy::Live {
+                    runtime: "claude".into(),
+                    node: "local".into(),
+                    names: Vec::new(),
+                }],
+                ..Request::default()
+            },
+        )
+        .unwrap_err();
+        assert!(error.contains("at most 1 runs at once across all Work"), "{error}");
     }
 
     #[test]
