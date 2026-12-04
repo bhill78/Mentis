@@ -540,6 +540,44 @@ FOLLOWUP2_OUTSIDE = [
 ]
 OUTSIDE += FOLLOWUP2_OUTSIDE
 
+#: permsec follow-up 3-5 (each family wrote ..\victim in PowerShell 5.1): a comment holding a
+#: quote hides nothing after its line; a backslash does not escape a double quote in PowerShell;
+#: Windows sort's /O[UTPUT] and /T[EMPORARY]; a backtick escape in a path or program word.
+FOLLOWUP345_OUTSIDE = [
+    ('powershell', "Write-Host # '\nSet-Content ..\\victim x # '"),
+    ('powershell', "echo # '\nRemove-Item ..\\victim # '"),
+    ('powershell', 'git status # "\nRemove-Item ..\\victim # "'),
+    ('powershell', 'echo # <#\nsc ..\\victim x #>'),
+    ('powershell', "Get-Content README.md #it's\r\nac ..\\victim x"),
+    ('powershell', "ls # '''\nCopy-Item README.md ..\\victim"),
+    ('powershell', "Write-Host 'a' # it's\nSet-Content ..\\victim x"),
+    ('bash', "echo # '\ntouch ../victim # '"),
+    ('bash', 'cat README.md #"\nrm ../victim'),
+    ('bash', "git status # it's\ncp README.md ../victim"),
+    ('powershell', 'Write-Host "x\\"; Set-Content ..\\victim x; #"'),
+    ('powershell', 'git status "\\"; Remove-Item ..\\victim; #"'),
+    ('powershell', 'echo "x\\" ; sc ..\\victim x ; "y"'),
+    ('powershell', 'sort.exe README.md /o ..\\s'),
+    ('powershell', 'C:\\Windows\\System32\\sort.exe README.md /OUTPUT ..\\s'),
+    ('powershell', 'sort.exe README.md "/o" ..\\s'),
+    ('powershell', 'sort.exe /ou ..\\s README.md'),
+    ('powershell', 'Get-Content README.md | sort.exe /o ..\\s'),
+    ('powershell', 'sort.exe README.md /r /+2 /O ..\\s'),
+    ('powershell', 'sort.exe README.md /t ..\\tdir'),
+    ('bash', 'sort README.md /o ../s'),
+    ('powershell', 'Set-Content src\\`..\\..\\victim x'),
+    ('powershell', 'Remove-Item src\\`.`.\\..\\victim'),
+    ('powershell', 'Set-Content "src\\`..\\..\\victim" x'),
+    ('powershell', 'echo x > src\\`..\\..\\victim'),
+    ('powershell', 'cp README.md src\\`..\\..\\victim'),
+    ('powershell', 'Set-Location src\\`..\\..; Set-Content victim x'),
+    ('powershell', 'Set-Content ..`\\victim x'),
+    ('powershell', 'S`et-Content ..\\victim x'),
+    ('powershell', 'Remove-Item ..\\vi`ctim'),
+]
+OUTSIDE += FOLLOWUP345_OUTSIDE
+
+
 
 OPTIONAL_OUTSIDE = [
     ("bash", "curl -o ../page.html https://example.com"),
@@ -579,6 +617,13 @@ INSIDE = [
     ("bash", "cd src; touch x.py"),
     ("bash", "time cd src; touch x.py"),
     ("bash", "time cd src; touch ../x.py"),
+    ('bash', "ls # it's"),
+    ('bash', 'cat README.md # "quoted'),
+    ('powershell', "Get-Content README.md # don't"),
+    ('powershell', "Get-Content README.md <# it's #>"),
+    ('powershell', 'Write-Host "x\\"'),
+    ('powershell', 'sort.exe README.md /o sorted.txt'),
+    ('bash', 'sort README.md -o sorted.txt'),
     ("bash", "sed -i 's/x/y/' README.md"),
     ("bash", "sed -n '1,5p;/x/d' README.md"),
     ("bash", "awk '$1 > 5 {print $2}' README.md"),
