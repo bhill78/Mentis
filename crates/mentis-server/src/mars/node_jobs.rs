@@ -1,0 +1,588 @@
+//! A node's side of bounded build, test and verification jobs (`docs/node-jobs.md`).
+//!
+//! The server asks for a job as MARS's `_mars/job` with `_meta["mentis/job"]` saying what the job
+//! needs from this node (a repository at a commit, artifacts to report); it never names a path
+//! here. This node places it, as it applies the secret-file deny to a session (`node.rs`):
+//!
+//! - **Opt-in:** only a node started with `--job-root <dir>` takes jobs, and only repositories it
+//!   declares (`--job-repo <name>=<source>`) are checked out for them.
+//! - **Slots:** `--job-slots N` (default 1) jobs at once; each slot keeps its own workspace and
+//!   build cache under the root (`slot-<k>/ws/<repo>`, `slot-<k>/target/<repo>`) and reuses them,
+//!   as `/build` targets are reused. The server never sends more than the node declares; a job
+//!   that finds no free slot here is refused (`busy`) and the server queues it again.
+//! - **Disk floor:** before a job starts, free space on the root's volume must be at least
+//!   `--job-disk-floor-gb` (default 10). Below it, build caches of idle slots are removed, oldest
+//!   first, never an active slot's; still below it, the job is refused (`disk_floor`).
+//! - **Workspace:** a job with a repository gets `git clone` (once per slot), `fetch`, a detached
+//!   checkout of the commit and `clean` as its first steps; its own steps run in the checkout, at
+//!   relative directories only. Its log goes to `logs/<job>.log` under the root.
+//! - **Containment:** MARS runs the steps in the job's own process group (`_mars/job`), killed at
+//!   the wall-clock limit, on cancel and when the link ends.
+//!
+//! The answer comes back with `result.node`: the slot, the log's place on this node, and the
+//! size and SHA-256 of each artifact the job declared (the bytes stay in the slot's workspace).
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use serde_json::{Map, Value, json};
+
+/// The request a job is asked with (MARS's own method).
+pub const JOB_METHOD: &str = "_mars/job";
+/// The `_meta` member that says what a job needs from the node.
+pub const JOB_META: &str = "mentis/job";
+/// The most artifacts a job may declare.
+pub const MOST_ARTIFACTS: usize = 20;
+/// Files larger than this are reported by size alone.
+const MOST_HASHED: u64 = 256 * 1024 * 1024;
+const GIB: u64 = 1024 * 1024 * 1024;
+
+/// What `--job-*` declared.
+#[derive(Debug, Clone, PartialEq)]
+pub struct JobsConfig {
+    pub root: PathBuf,
+    pub slots: u32,
+    pub cpus: u32,
+    pub memory_mb: u64,
+    pub disk_floor_gb: u64,
+    /// Repository name -> where this node fetches it from (a URL or a path of this machine).
+    pub repos: BTreeMap<String, String>,
+}
+
+/// Whether `name` is a plain name: a job id, a repository name.
+fn plain(name: &str, longest: usize) -> bool {
+    !name.is_empty()
+        && name.len() <= longest
+        && !name.starts_with(['.', '-'])
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+fn number<T: std::str::FromStr>(
+    flag: &str,
+    value: Option<&String>,
+    default: T,
+) -> Result<T, String> {
+    match value {
+        None => Ok(default),
+        Some(v) => v
+            .parse::<T>()
+            .map_err(|_| format!("{flag} {v} is not a whole number")),
+    }
+}
+
+impl JobsConfig {
+    /// The `--job-*` flags, or `None` where no `--job-root` was given (the node takes no jobs).
+    pub fn from_flags(named: &HashMap<&str, Vec<String>>) -> Result<Option<JobsConfig>, String> {
+        let one = |flag: &str| named.get(flag).and_then(|values| values.last());
+        let Some(root) = one("--job-root") else {
+            if named.keys().any(|flag| flag.starts_with("--job-")) {
+                return Err(
+                    "--job-slots, --job-repo and the other --job- flags need --job-root".into(),
+                );
+            }
+            return Ok(None);
+        };
+        let root = PathBuf::from(root);
+        if !root.is_absolute() {
+            return Err(format!(
+                "--job-root {} is not an absolute path",
+                root.display()
+            ));
+        }
+        let cpus_here = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
+        let slots: u32 = number("--job-slots", one("--job-slots"), 1)?;
+        let cpus: u32 = number("--job-cpus", one("--job-cpus"), cpus_here)?;
+        if slots == 0 || slots > 16 || cpus == 0 {
+            return Err("--job-slots is 1 to 16 and --job-cpus at least 1".into());
+        }
+        let mut repos = BTreeMap::new();
+        for given in named.get("--job-repo").into_iter().flatten() {
+            let Some((name, source)) = given.split_once('=') else {
+                return Err(format!("--job-repo {given} is not <name>=<source>"));
+            };
+            if !plain(name, 64) || source.is_empty() || source.starts_with('-') {
+                return Err(format!(
+                    "--job-repo {given}: a plain name and a source are needed"
+                ));
+            }
+            repos.insert(name.to_owned(), source.to_owned());
+        }
+        Ok(Some(JobsConfig {
+            root,
+            slots,
+            cpus,
+            memory_mb: number("--job-memory-mb", one("--job-memory-mb"), 0)?,
+            disk_floor_gb: number("--job-disk-floor-gb", one("--job-disk-floor-gb"), 10)?,
+            repos,
+        }))
+    }
+
+    /// What the node's hello says of its jobs: capacity and repository names, never a path.
+    pub fn facts(&self) -> Value {
+        json!({
+            "slots": self.slots,
+            "cpus": self.cpus,
+            "memoryMb": self.memory_mb,
+            "diskFloorGb": self.disk_floor_gb,
+            "repos": self.repos.keys().collect::<Vec<_>>(),
+        })
+    }
+}
+
+/// What to do with a line from the server.
+pub enum Placed {
+    /// Not a job: on to MARS byte for byte.
+    Pass(Vec<u8>),
+    /// A job placed here: on to MARS as rewritten.
+    Forward(Vec<u8>),
+    /// Refused here: this answer goes back to the server, and nothing to MARS.
+    Answer(Vec<u8>),
+}
+
+struct Taken {
+    slot: usize,
+    job: String,
+    workspace: Option<PathBuf>,
+    log: PathBuf,
+    artifacts: Vec<String>,
+}
+
+/// One link's jobs: which slot each holds, by the server's request id.
+#[derive(Clone)]
+pub struct Placer {
+    config: Arc<JobsConfig>,
+    slots: Arc<Mutex<Vec<Option<String>>>>,
+    taken: Arc<Mutex<HashMap<String, Taken>>>,
+    /// Free space on the root's volume (a test may say otherwise).
+    free: Arc<dyn Fn(&Path) -> Result<u64, String> + Send + Sync>,
+}
+
+/// An error answer to request `id`, with the kind the server reads.
+fn refusal(id: &Value, kind: &str, message: &str) -> Vec<u8> {
+    let mut line = json!({"jsonrpc": "2.0", "id": id, "error": {
+        "code": -32603, "message": message, "data": {"mars": {"kind": kind}, "mentis/job": kind},
+    }})
+    .to_string()
+    .into_bytes();
+    line.push(b'\n');
+    line
+}
+
+/// `rel` under `base`, or `None` when it would leave it.
+fn within(base: &Path, rel: &str) -> Option<PathBuf> {
+    let rel = Path::new(rel);
+    if rel.is_absolute() || rel.has_root() {
+        return None;
+    }
+    let mut out = base.to_path_buf();
+    for part in rel.components() {
+        match part {
+            Component::Normal(p) => out.push(p),
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+fn step(name: &str, argv: &[&str], cwd: &Path) -> Value {
+    json!({"name": name, "argv": argv, "cwd": cwd.display().to_string()})
+}
+
+impl Placer {
+    pub fn new(config: JobsConfig) -> Placer {
+        let slots = config.slots as usize;
+        Placer {
+            config: Arc::new(config),
+            slots: Arc::new(Mutex::new(vec![None; slots])),
+            taken: Arc::new(Mutex::new(HashMap::new())),
+            free: Arc::new(crate::source_service::free_space),
+        }
+    }
+
+    #[cfg(test)]
+    fn with_free(
+        mut self,
+        free: impl Fn(&Path) -> Result<u64, String> + Send + Sync + 'static,
+    ) -> Placer {
+        self.free = Arc::new(free);
+        self
+    }
+
+    fn slot_dir(&self, slot: usize) -> PathBuf {
+        self.config.root.join(format!("slot-{slot}"))
+    }
+
+    /// Keeps the disk floor: idle slots' build caches go, oldest first, until it holds.
+    fn keep_floor(&self, active: &[bool]) -> Result<(), String> {
+        let floor = self.config.disk_floor_gb.saturating_mul(GIB);
+        let free = || (self.free)(&self.config.root);
+        if free()? >= floor {
+            return Ok(());
+        }
+        let mut idle: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+        for (slot, busy) in active.iter().enumerate() {
+            if *busy {
+                continue;
+            }
+            let Ok(targets) = std::fs::read_dir(self.slot_dir(slot).join("target")) else {
+                continue;
+            };
+            for target in targets.flatten() {
+                let modified = target
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::UNIX_EPOCH);
+                idle.push((modified, target.path()));
+            }
+        }
+        idle.sort();
+        for (_, cache) in idle {
+            crate::front::say(&format!(
+                "node: below the job disk floor; removing the idle build cache {}",
+                cache.display()
+            ));
+            let _ = std::fs::remove_dir_all(&cache);
+            if free()? >= floor {
+                return Ok(());
+            }
+        }
+        let have = free()?;
+        (have >= floor).then_some(()).ok_or_else(|| {
+            format!(
+                "{:.1} GiB free where jobs run, under this node's floor of {} GiB, with no idle build cache left to remove",
+                have as f64 / GIB as f64,
+                self.config.disk_floor_gb
+            )
+        })
+    }
+
+    /// A line from the server: a job is placed here (or refused), anything else passes.
+    pub async fn apply(&self, line: Vec<u8>) -> Placed {
+        if !line
+            .windows(JOB_METHOD.len())
+            .any(|part| part == JOB_METHOD.as_bytes())
+        {
+            return Placed::Pass(line);
+        }
+        let Ok(message) = serde_json::from_slice::<Value>(&line) else {
+            return Placed::Pass(line);
+        };
+        if message.get("method").and_then(Value::as_str) != Some(JOB_METHOD) {
+            return Placed::Pass(line);
+        }
+        let id = message.get("id").cloned().unwrap_or(Value::Null);
+        let this = self.clone();
+        let placed = tokio::task::spawn_blocking(move || this.place(message)).await;
+        match placed {
+            Ok(Ok(sent)) => Placed::Forward(sent),
+            Ok(Err((kind, why))) => {
+                crate::front::say(&format!("node: a job was refused here ({kind}): {why}"));
+                Placed::Answer(refusal(&id, kind, &why))
+            }
+            Err(e) => Placed::Answer(refusal(
+                &id,
+                "protocol_error",
+                &format!("the job could not be placed: {e}"),
+            )),
+        }
+    }
+
+    fn place(&self, mut message: Value) -> Result<Vec<u8>, (&'static str, String)> {
+        let bad = |why: String| ("invalid", why);
+        let params = message
+            .get_mut("params")
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| bad("a job's params are an object".into()))?;
+        let wants = params
+            .get("_meta")
+            .and_then(|m| m.get(JOB_META))
+            .cloned()
+            .ok_or_else(|| {
+                bad("this node runs only jobs it places itself (_meta mentis/job)".into())
+            })?;
+        let job = params
+            .get("jobId")
+            .and_then(Value::as_str)
+            .filter(|j| plain(j, 128))
+            .ok_or_else(|| bad("the jobId is no plain name".into()))?
+            .to_owned();
+        let repo = match wants.pointer("/workspace/repo") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(name)) => {
+                let source = self.config.repos.get(name).ok_or_else(|| {
+                    (
+                        "unplaceable",
+                        format!("this node declares no repository {name}"),
+                    )
+                })?;
+                let commit = wants
+                    .pointer("/workspace/commit")
+                    .and_then(Value::as_str)
+                    .filter(|c| {
+                        (7..=40).contains(&c.len()) && c.chars().all(|ch| ch.is_ascii_hexdigit())
+                    })
+                    .ok_or_else(|| bad("the workspace commit is no hex commit id".into()))?;
+                Some((name.clone(), source.clone(), commit.to_owned()))
+            }
+            Some(_) => return Err(bad("workspace.repo is a name".into())),
+        };
+        let artifacts: Vec<String> = match wants.get("artifacts") {
+            None | Some(Value::Null) => vec![],
+            Some(Value::Array(a))
+                if a.len() <= MOST_ARTIFACTS && a.iter().all(Value::is_string) =>
+            {
+                a.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            }
+            Some(_) => {
+                return Err(bad(format!(
+                    "artifacts are at most {MOST_ARTIFACTS} relative paths"
+                )));
+            }
+        };
+        // A slot, and the floor, under the one lock: two jobs never take the same slot.
+        let slot = {
+            let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+            let active: Vec<bool> = slots.iter().map(Option::is_some).collect();
+            let Some(slot) = active.iter().position(|busy| !busy) else {
+                return Err((
+                    "busy",
+                    format!("all {} job slots of this node are in use", slots.len()),
+                ));
+            };
+            std::fs::create_dir_all(&self.config.root).map_err(|e| {
+                (
+                    "protocol_error",
+                    format!("the job root cannot be made: {e}"),
+                )
+            })?;
+            self.keep_floor(&active)
+                .map_err(|why| ("disk_floor", why))?;
+            slots[slot] = Some(job.clone());
+            slot
+        };
+        let free_slot = |why: (&'static str, String)| {
+            self.slots.lock().unwrap_or_else(PoisonError::into_inner)[slot] = None;
+            why
+        };
+        let base = self.slot_dir(slot);
+        let mut steps: Vec<Value> = Vec::new();
+        let mut env = params
+            .get("env")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        let work = match &repo {
+            Some((name, source, commit)) => {
+                let checkouts = base.join("ws");
+                let ws = checkouts.join(name);
+                std::fs::create_dir_all(&checkouts).map_err(|e| {
+                    free_slot((
+                        "protocol_error",
+                        format!("the workspace cannot be made: {e}"),
+                    ))
+                })?;
+                if !ws.join(".git").exists() {
+                    let _ = std::fs::remove_dir_all(&ws);
+                    let to = ws.display().to_string();
+                    steps.push(step(
+                        "workspace: clone",
+                        &[
+                            "git",
+                            "clone",
+                            "--quiet",
+                            "--no-checkout",
+                            "--",
+                            source,
+                            &to,
+                        ],
+                        &checkouts,
+                    ));
+                }
+                steps.push(step(
+                    "workspace: fetch",
+                    &["git", "fetch", "--quiet", "--force", "--tags", "origin"],
+                    &ws,
+                ));
+                steps.push(step(
+                    "workspace: checkout",
+                    &[
+                        "git",
+                        "-c",
+                        "advice.detachedHead=false",
+                        "checkout",
+                        "--quiet",
+                        "--force",
+                        "--detach",
+                        commit,
+                    ],
+                    &ws,
+                ));
+                steps.push(step("workspace: clean", &["git", "clean", "-fdxq"], &ws));
+                let target = base.join("target").join(name);
+                env.insert(
+                    "CARGO_TARGET_DIR".into(),
+                    json!(target.display().to_string()),
+                );
+                Some(ws)
+            }
+            None => None,
+        };
+        let here = match &work {
+            Some(ws) => ws.clone(),
+            None => {
+                let scratch = base.join("scratch");
+                std::fs::create_dir_all(&scratch).map_err(|e| {
+                    free_slot((
+                        "protocol_error",
+                        format!("the scratch directory cannot be made: {e}"),
+                    ))
+                })?;
+                scratch
+            }
+        };
+        let given = params
+            .get("steps")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        for (i, mut asked) in given.into_iter().enumerate() {
+            let rel = asked
+                .get("cwd")
+                .and_then(Value::as_str)
+                .unwrap_or(".")
+                .to_owned();
+            let cwd = within(&here, &rel).ok_or_else(|| {
+                free_slot(bad(format!(
+                    "steps[{i}].cwd {rel} leaves the job's workspace"
+                )))
+            })?;
+            if let Some(step) = asked.as_object_mut() {
+                step.insert("cwd".into(), json!(cwd.display().to_string()));
+            }
+            steps.push(asked);
+        }
+        env.insert("MENTIS_JOB_ID".into(), json!(job));
+        env.insert(
+            "MENTIS_JOB_WORKSPACE".into(),
+            json!(here.display().to_string()),
+        );
+        let log = self.config.root.join("logs").join(format!("{job}.log"));
+        params.insert("steps".into(), Value::Array(steps));
+        params.insert("env".into(), Value::Object(env));
+        params.insert("logFile".into(), json!(log.display().to_string()));
+        params.remove("_meta");
+        let key = message.get("id").map(Value::to_string).unwrap_or_default();
+        self.taken
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                key,
+                Taken {
+                    slot,
+                    job,
+                    workspace: work.or(Some(here)),
+                    log,
+                    artifacts,
+                },
+            );
+        let mut sent = message.to_string().into_bytes();
+        sent.push(b'\n');
+        Ok(sent)
+    }
+
+    /// A line from MARS: the answer to a job placed here frees its slot and says where it ran.
+    pub async fn answer(&self, line: Vec<u8>) -> Vec<u8> {
+        if self
+            .taken
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
+        {
+            return line;
+        }
+        let Ok(mut message) = serde_json::from_slice::<Value>(&line) else {
+            return line;
+        };
+        if message.get("method").is_some() {
+            return line;
+        }
+        let Some(taken) = message.get("id").and_then(|id| {
+            self.taken
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&id.to_string())
+        }) else {
+            return line;
+        };
+        let (slot, job) = (taken.slot, taken.job.clone());
+        let reported = tokio::task::spawn_blocking(move || report(&taken))
+            .await
+            .unwrap_or(Value::Null);
+        {
+            let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+            if slots
+                .get(slot)
+                .is_some_and(|held| held.as_deref() == Some(job.as_str()))
+            {
+                slots[slot] = None;
+            }
+        }
+        if let Some(result) = message.get_mut("result").and_then(Value::as_object_mut) {
+            result.insert("node".into(), reported);
+        } else if let Some(error) = message.get_mut("error").and_then(Value::as_object_mut) {
+            let data = error
+                .entry("data")
+                .or_insert_with(|| Value::Object(Map::new()));
+            if let Some(data) = data.as_object_mut() {
+                data.insert("node".into(), reported);
+            }
+        }
+        let mut sent = message.to_string().into_bytes();
+        sent.push(b'\n');
+        sent
+    }
+}
+
+/// Where a job ran and what it left: the slot, the log, each declared artifact's size and digest.
+fn report(taken: &Taken) -> Value {
+    use sha2::Digest;
+    let mut artifacts = Vec::new();
+    for rel in &taken.artifacts {
+        let found = taken.workspace.as_ref().and_then(|ws| within(ws, rel));
+        let Some(path) = found else {
+            artifacts.push(json!({"path": rel, "missing": "the path leaves the job's workspace"}));
+            continue;
+        };
+        match std::fs::metadata(&path) {
+            Ok(meta) if meta.is_file() => {
+                let mut entry = json!({"path": rel, "bytes": meta.len()});
+                if meta.len() <= MOST_HASHED
+                    && let Ok(mut file) = std::fs::File::open(&path)
+                {
+                    let mut hasher = sha2::Sha256::new();
+                    if std::io::copy(&mut file, &mut hasher).is_ok() {
+                        entry["sha256"] = json!(format!("{:x}", hasher.finalize()));
+                    }
+                }
+                artifacts.push(entry);
+            }
+            Ok(_) => artifacts.push(json!({"path": rel, "missing": "not a file"})),
+            Err(_) => artifacts.push(json!({"path": rel, "missing": "not found"})),
+        }
+    }
+    json!({
+        "slot": taken.slot,
+        "log": taken.log.display().to_string(),
+        "workspace": taken.workspace.as_ref().map(|w| w.display().to_string()),
+        "artifacts": artifacts,
+    })
+}
+
+#[cfg(test)]
+mod tests;

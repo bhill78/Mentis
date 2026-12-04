@@ -45,7 +45,7 @@ fn source_cache(brain: &Path) -> PathBuf {
 }
 
 #[cfg(unix)]
-fn free_space(path: &Path) -> Result<u64, String> {
+pub(crate) fn free_space(path: &Path) -> Result<u64, String> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(path.as_os_str().as_bytes())
         .map_err(|_| "the Source cache path contains a zero byte".to_string())?;
@@ -58,7 +58,7 @@ fn free_space(path: &Path) -> Result<u64, String> {
 }
 
 #[cfg(windows)]
-fn free_space(path: &Path) -> Result<u64, String> {
+pub(crate) fn free_space(path: &Path) -> Result<u64, String> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     let wide = path

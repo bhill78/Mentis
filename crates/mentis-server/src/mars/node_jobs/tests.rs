@@ -1,0 +1,407 @@
+//! Placing jobs on a node: slots, the disk floor, workspaces and what the answer says.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde_json::{Value, json};
+
+use super::*;
+
+struct Root(PathBuf);
+
+impl Root {
+    fn new(tag: &str) -> Root {
+        static N: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "mentis-node-jobs-{tag}-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        Root(dir)
+    }
+}
+
+impl Drop for Root {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn config(root: &Root, slots: u32) -> JobsConfig {
+    JobsConfig {
+        root: root.0.clone(),
+        slots,
+        cpus: 4,
+        memory_mb: 8192,
+        disk_floor_gb: 10,
+        repos: [(
+            "mentis".to_string(),
+            "https://example.invalid/mentis.git".to_string(),
+        )]
+        .into(),
+    }
+}
+
+/// Free space as the test says: plenty.
+fn plenty(_: &Path) -> Result<u64, String> {
+    Ok(1 << 50)
+}
+
+fn asked(id: u64, job: &str, wants: Value, steps: Value) -> Vec<u8> {
+    let mut line = json!({"jsonrpc": "2.0", "id": id, "method": JOB_METHOD, "params": {
+        "jobId": job, "steps": steps, "limits": {"wallClockSeconds": 60},
+        "env": {"RUSTFLAGS": "-Dwarnings"},
+        "_meta": {JOB_META: wants},
+    }})
+    .to_string()
+    .into_bytes();
+    line.push(b'\n');
+    line
+}
+
+fn forwarded(placed: Placed) -> Value {
+    match placed {
+        Placed::Forward(line) => serde_json::from_slice(&line).unwrap(),
+        Placed::Pass(_) => panic!("passed through unplaced"),
+        Placed::Answer(line) => panic!("refused: {}", String::from_utf8_lossy(&line)),
+    }
+}
+
+fn refused(placed: Placed) -> Value {
+    match placed {
+        Placed::Answer(line) => serde_json::from_slice(&line).unwrap(),
+        _ => panic!("not refused"),
+    }
+}
+
+#[test]
+fn flags_declare_jobs_or_none() {
+    let mut named: HashMap<&str, Vec<String>> = HashMap::new();
+    assert_eq!(JobsConfig::from_flags(&named).unwrap(), None);
+    named.insert("--job-slots", vec!["2".into()]);
+    assert!(
+        JobsConfig::from_flags(&named)
+            .unwrap_err()
+            .contains("--job-root")
+    );
+    let root = if cfg!(windows) {
+        "C:\\jobs"
+    } else {
+        "/srv/jobs"
+    };
+    named.insert("--job-root", vec![root.into()]);
+    named.insert(
+        "--job-repo",
+        vec![
+            "mentis=https://example.invalid/m.git".into(),
+            "mars=/src/mars".into(),
+        ],
+    );
+    let jobs = JobsConfig::from_flags(&named).unwrap().unwrap();
+    assert_eq!(jobs.slots, 2);
+    assert_eq!(jobs.disk_floor_gb, 10);
+    assert_eq!(jobs.repos.len(), 2);
+    let facts = jobs.facts();
+    assert_eq!(facts["repos"], json!(["mars", "mentis"]));
+    assert!(
+        !facts.to_string().contains("jobs\""),
+        "no path in the facts: {facts}"
+    );
+    assert!(
+        !facts.to_string().contains(root.trim_start_matches("C:")),
+        "no path in the facts: {facts}"
+    );
+    named.insert("--job-repo", vec!["../x=/src".into()]);
+    assert!(JobsConfig::from_flags(&named).is_err());
+    named.insert("--job-repo", vec!["ok=-upload-pack=evil".into()]);
+    assert!(JobsConfig::from_flags(&named).is_err());
+    named.remove("--job-repo");
+    named.insert("--job-root", vec!["relative".into()]);
+    assert!(
+        JobsConfig::from_flags(&named)
+            .unwrap_err()
+            .contains("absolute")
+    );
+    named.insert("--job-root", vec![root.into()]);
+    named.insert("--job-slots", vec!["0".into()]);
+    assert!(JobsConfig::from_flags(&named).is_err());
+}
+
+#[tokio::test]
+async fn other_lines_pass_untouched() {
+    let root = Root::new("pass");
+    let placer = Placer::new(config(&root, 1)).with_free(plenty);
+    let line =
+        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"session/new\",\"params\":{}}\n".to_vec();
+    match placer.apply(line.clone()).await {
+        Placed::Pass(same) => assert_eq!(same, line),
+        _ => panic!("a session was taken for a job"),
+    }
+    assert_eq!(placer.answer(line.clone()).await, line);
+}
+
+#[tokio::test]
+async fn a_job_is_placed_in_a_slot_workspace_with_its_checkout_first() {
+    let root = Root::new("place");
+    let placer = Placer::new(config(&root, 2)).with_free(plenty);
+    let wants = json!({"workspace": {"repo": "mentis", "commit": "551f5be8"}, "artifacts": ["out/report.txt"]});
+    let steps = json!([{"name": "test", "argv": ["cargo", "test"], "cwd": "crates/mentis-ops"}]);
+    let sent = forwarded(placer.apply(asked(7, "job-a", wants, steps)).await);
+    let p = &sent["params"];
+    assert!(
+        p.get("_meta").is_none(),
+        "the node's own meta is not MARS's: {p}"
+    );
+    let names: Vec<&str> = p["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "workspace: clone",
+            "workspace: fetch",
+            "workspace: checkout",
+            "workspace: clean",
+            "test"
+        ]
+    );
+    let ws = root.0.join("slot-0").join("ws").join("mentis");
+    assert_eq!(
+        p["steps"][4]["cwd"],
+        json!(ws.join("crates").join("mentis-ops").display().to_string())
+    );
+    assert_eq!(
+        p["steps"][2]["argv"].as_array().unwrap().last().unwrap(),
+        "551f5be8"
+    );
+    assert_eq!(
+        p["steps"][0]["argv"][4], "--",
+        "the source can never be read as an option"
+    );
+    assert_eq!(p["env"]["RUSTFLAGS"], "-Dwarnings");
+    assert_eq!(
+        p["env"]["CARGO_TARGET_DIR"],
+        json!(
+            root.0
+                .join("slot-0")
+                .join("target")
+                .join("mentis")
+                .display()
+                .to_string()
+        )
+    );
+    assert_eq!(
+        p["logFile"],
+        json!(root.0.join("logs").join("job-a.log").display().to_string())
+    );
+    // The second job takes the other slot.
+    let wants = json!({"workspace": {"repo": "mentis", "commit": "551f5be8"}});
+    let other = forwarded(
+        placer
+            .apply(asked(8, "job-b", wants.clone(), json!([{"argv": ["x"]}])))
+            .await,
+    );
+    assert!(
+        other["params"]["steps"][1]["cwd"]
+            .as_str()
+            .unwrap()
+            .contains("slot-1")
+    );
+    // A third finds none free.
+    let busy = refused(
+        placer
+            .apply(asked(9, "job-c", wants.clone(), json!([{"argv": ["x"]}])))
+            .await,
+    );
+    assert_eq!(busy["id"], 9);
+    assert_eq!(busy["error"]["data"]["mentis/job"], "busy");
+    // The first ends: its answer says where it ran, and its slot is free again.
+    let ws_file = ws.join("out").join("report.txt");
+    std::fs::create_dir_all(ws_file.parent().unwrap()).unwrap();
+    std::fs::write(&ws_file, b"all green").unwrap();
+    let answer =
+        json!({"jsonrpc": "2.0", "id": 7, "result": {"jobId": "job-a", "outcome": "succeeded"}})
+            .to_string();
+    let answered: Value =
+        serde_json::from_slice(&placer.answer(answer.into_bytes()).await).unwrap();
+    let node = &answered["result"]["node"];
+    assert_eq!(node["slot"], 0);
+    assert_eq!(node["artifacts"][0]["bytes"], 9);
+    use sha2::Digest;
+    assert_eq!(
+        node["artifacts"][0]["sha256"],
+        format!("{:x}", sha2::Sha256::digest(b"all green"))
+    );
+    assert_eq!(
+        node["log"],
+        json!(root.0.join("logs").join("job-a.log").display().to_string())
+    );
+    let again = forwarded(
+        placer
+            .apply(asked(10, "job-d", wants, json!([{"argv": ["x"]}])))
+            .await,
+    );
+    assert!(
+        again["params"]["steps"][1]["cwd"]
+            .as_str()
+            .unwrap()
+            .contains("slot-0")
+    );
+}
+
+#[tokio::test]
+async fn a_slot_keeps_its_checkout_and_clones_only_once() {
+    let root = Root::new("reuse");
+    let placer = Placer::new(config(&root, 1)).with_free(plenty);
+    std::fs::create_dir_all(root.0.join("slot-0").join("ws").join("mentis").join(".git")).unwrap();
+    let wants = json!({"workspace": {"repo": "mentis", "commit": "abcdef1"}});
+    let sent = forwarded(
+        placer
+            .apply(asked(1, "j", wants, json!([{"argv": ["x"]}])))
+            .await,
+    );
+    assert_eq!(sent["params"]["steps"][0]["name"], "workspace: fetch");
+}
+
+#[tokio::test]
+async fn what_a_job_may_not_ask_is_refused_here() {
+    let root = Root::new("refuse");
+    let placer = Placer::new(config(&root, 1)).with_free(plenty);
+    let ok_steps = json!([{"argv": ["x"]}]);
+    let cases = [
+        (
+            json!({"workspace": {"repo": "secret", "commit": "abcdef1"}}),
+            ok_steps.clone(),
+            "unplaceable",
+        ),
+        (
+            json!({"workspace": {"repo": "mentis", "commit": "--upload-pack=x"}}),
+            ok_steps.clone(),
+            "invalid",
+        ),
+        (
+            json!({"workspace": {"repo": "mentis", "commit": "abcdef1"}}),
+            json!([{"argv": ["x"], "cwd": "../.."}]),
+            "invalid",
+        ),
+        (
+            json!({}),
+            json!([{"argv": ["x"], "cwd": "/etc"}]),
+            "invalid",
+        ),
+    ];
+    for (n, (wants, steps, kind)) in cases.into_iter().enumerate() {
+        let answer = refused(placer.apply(asked(n as u64, "j", wants, steps)).await);
+        assert_eq!(
+            answer["error"]["data"]["mentis/job"], kind,
+            "case {n}: {answer}"
+        );
+    }
+    // A job with no meta is not run at a path the server chose.
+    let raw = json!({"jsonrpc": "2.0", "id": 99, "method": JOB_METHOD, "params": {
+        "jobId": "raw", "steps": [{"argv": ["x"], "cwd": "/"}], "limits": {"wallClockSeconds": 5}}})
+    .to_string();
+    let answer = refused(placer.apply(raw.into_bytes()).await);
+    assert_eq!(answer["error"]["data"]["mentis/job"], "invalid");
+    // Every refusal left the slot free.
+    let fine = forwarded(placer.apply(asked(100, "fine", json!({}), ok_steps)).await);
+    assert!(
+        fine["params"]["steps"][0]["cwd"]
+            .as_str()
+            .unwrap()
+            .ends_with("scratch")
+    );
+}
+
+#[tokio::test]
+async fn the_disk_floor_removes_idle_caches_and_never_an_active_slots() {
+    let root = Root::new("floor");
+    let tight = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // Free space: plenty, until the test tightens it; then under the floor while more than one
+    // idle cache is left.
+    let caches = root.0.clone();
+    let tightened = tight.clone();
+    let free = move |_: &Path| {
+        if !tightened.load(Ordering::Relaxed) {
+            return Ok(1 << 50);
+        }
+        let left = ["slot-1", "slot-2"]
+            .iter()
+            .flat_map(|s| {
+                std::fs::read_dir(caches.join(s).join("target"))
+                    .into_iter()
+                    .flatten()
+            })
+            .count() as u64;
+        Ok(if left <= 1 { 20 * GIB } else { 5 * GIB })
+    };
+    let placer = Placer::new(config(&root, 3)).with_free(free);
+    for (slot, repo) in [(0, "mentis"), (1, "old"), (1, "newer"), (2, "older")] {
+        std::fs::create_dir_all(
+            root.0
+                .join(format!("slot-{slot}"))
+                .join("target")
+                .join(repo),
+        )
+        .unwrap();
+    }
+    // Slot 0 is busy with a job.
+    let first = forwarded(
+        placer
+            .apply(asked(1, "busy", json!({}), json!([{"argv": ["x"]}])))
+            .await,
+    );
+    assert!(
+        first["params"]["steps"][0]["cwd"]
+            .as_str()
+            .unwrap()
+            .contains("slot-0")
+    );
+    tight.store(true, Ordering::Relaxed);
+    let second = forwarded(
+        placer
+            .apply(asked(2, "next", json!({}), json!([{"argv": ["x"]}])))
+            .await,
+    );
+    assert!(
+        second["params"]["steps"][0]["cwd"]
+            .as_str()
+            .unwrap()
+            .contains("slot-1")
+    );
+    assert!(
+        root.0.join("slot-0").join("target").join("mentis").exists(),
+        "an active slot's cache was removed"
+    );
+    let left: usize = ["slot-1", "slot-2"]
+        .iter()
+        .map(|s| std::fs::read_dir(root.0.join(s).join("target")).map_or(0, |d| d.count()))
+        .sum();
+    assert_eq!(
+        left, 1,
+        "idle caches are removed only until the floor holds"
+    );
+}
+
+#[tokio::test]
+async fn below_the_floor_with_nothing_idle_a_job_is_refused() {
+    let root = Root::new("full");
+    let placer = Placer::new(config(&root, 1)).with_free(|_: &Path| Ok(GIB));
+    let answer = refused(
+        placer
+            .apply(asked(1, "j", json!({}), json!([{"argv": ["x"]}])))
+            .await,
+    );
+    assert_eq!(answer["error"]["data"]["mentis/job"], "disk_floor");
+    assert!(
+        answer["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("floor of 10 GiB")
+    );
+}

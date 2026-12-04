@@ -51,6 +51,7 @@ pub mod managed;
 pub mod mode;
 pub mod model;
 pub mod node;
+pub mod node_jobs;
 pub mod outcome;
 pub mod owed;
 pub mod permissions;
