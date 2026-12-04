@@ -824,6 +824,18 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
         ("bash", "deno run --allow-everything-new x.ts"),
         // run 20's enumeration (T1): every word of a tester's, builder's, package manager's,
         // cargo/go/dotnet line that names a place or code
+        // settings in front that name a compiler, wrapper or flags a build tool runs
+        ("bash", "RUSTC_WRAPPER=../evil cargo build"),
+        ("bash", "RUSTFLAGS=-Clinker=../evil cargo build"),
+        ("bash", "CARGO_TARGET_DIR=../t cargo build"),
+        ("bash", "CARGO_BUILD_RUSTC_WRAPPER=../w cargo test"),
+        ("bash", "GOFLAGS=-toolexec=../evil go build"),
+        ("bash", "CC=../evil make"),
+        ("bash", "CFLAGS=-fplugin=../x.so make"),
+        ("bash", "MAKEFLAGS=--eval=x make"),
+        ("bash", "CMAKE_C_COMPILER_LAUNCHER=../evil cmake --build build"),
+        ("bash", "PYTEST_PLUGINS=evilmod pytest"),
+        ("bash", "DOTNET_ROOT=../d dotnet build"),
         ("bash", "python -m pytest --basetemp=../y"),
         ("bash", "python -m pytest -p evilmod"),
         ("bash", "python -m pytest ../tests"),
