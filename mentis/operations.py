@@ -3296,11 +3296,15 @@ def _git(rest, cwd, part) -> _Part:
             p.unknown_writes += 1
         elif where not in p.writes:
             p.writes.append(where)
-        if sub in ("mv", "rm"):
-            # THE FILES IT MOVES OR REMOVES are written where they are, which a workspace inside
-            # a larger repository may not hold (`git mv README.md ../x`)
+        if sub in ("mv", "rm", "checkout", "restore", "clean"):
+            # THE FILES IT MOVES, REMOVES, CHECKS OUT, RESTORES OR CLEANS are written where they
+            # are, which a workspace inside a larger repository may not hold (`git mv README.md
+            # ../x`, `git checkout -- ../x`); a pathspec with magic (`:/x`, `:(top)x`) names its
+            # place from the repository's root: where is not known here (permsec follow-up, N1)
             operands = [a for a in args if not a.startswith("-")]
-            written(operands, 0 if operands else 1)
+            magic = [a for a in operands if a.strip("'\"").startswith(":")]
+            written([a for a in operands if a not in magic],
+                    len(magic) + (0 if operands or sub not in ("mv", "rm") else 1))
             if _long_given(args, "pathspec-from-file"):
                 p.unknown_writes += 1
         if sub == "worktree" and args[:1] in (["add"], ["move"]):

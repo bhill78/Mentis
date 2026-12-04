@@ -6766,16 +6766,24 @@ fn git_reading(args: &[&str], cwd: Option<&str>, powershell: bool) -> Option<Git
         .filter(|arg| !arg.starts_with('-'))
         .collect::<Vec<_>>();
     match sub.as_str() {
-        // THE FILES IT MOVES OR REMOVES are written where they are, which a workspace inside a
-        // larger repository may not hold (`git mv README.md ../x`)
-        "mv" | "rm" => {
-            if positional.is_empty() {
+        // THE FILES IT MOVES, REMOVES, CHECKS OUT, RESTORES OR CLEANS are written where they are,
+        // which a workspace inside a larger repository may not hold (`git mv README.md ../x`,
+        // `git checkout -- ../x`); a pathspec with magic (`:/x`, `:(top)x`) names its place from the
+        // repository's root: where is not known here (permsec follow-up, N1)
+        "mv" | "rm" | "checkout" | "restore" | "clean" => {
+            if positional.is_empty() && matches!(sub.as_str(), "mv" | "rm") {
                 unknown += 1;
             }
-            if long_given(rest, &["pathspec-from-file"]) {
+            if long_given(rest, &["pathspec-from-file"]) && matches!(sub.as_str(), "mv" | "rm") {
                 unknown += 1;
             }
-            targets.extend(positional.iter().map(|path| (*path).to_owned()));
+            for path in &positional {
+                if path.trim_matches(['\'', '"']).starts_with(':') {
+                    unknown += 1;
+                } else {
+                    targets.push((*path).to_owned());
+                }
+            }
         }
         "worktree" if matches!(positional.first().copied(), Some("add" | "move")) => {
             if positional.len() < 2 {
