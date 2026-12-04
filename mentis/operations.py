@@ -1705,7 +1705,7 @@ def _directory_change(words: list[str], here: list[str | None],
                 # rev2 G6): only the switch `-PassThru` is known
                 if not (name and "passthru".startswith(name.lower()) and not colon):
                     return [None]
-            elif not re.match(r"^-[LPe@n]+$", a):
+            elif not re.match(r"^(?:-[LPe@n]+|--)$", a):
                 return [None]                 # not one of cd's or pushd's own options
             i += 1
             continue

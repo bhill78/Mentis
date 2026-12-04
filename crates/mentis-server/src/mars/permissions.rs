@@ -2368,9 +2368,10 @@ fn directory_change(
                 {
                     return unknown;
                 }
-            } else if !word[1..]
-                .chars()
-                .all(|c| matches!(c, 'L' | 'P' | 'e' | '@' | 'n'))
+            } else if word != "--"
+                && !word[1..]
+                    .chars()
+                    .all(|c| matches!(c, 'L' | 'P' | 'e' | '@' | 'n'))
             {
                 // not one of cd's or pushd's own options
                 return unknown;

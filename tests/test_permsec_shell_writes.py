@@ -307,6 +307,7 @@ INSIDE = [
     ("bash", "echo ${x#a} > notes.txt"),
     ("bash", "echo ${#x} > notes.txt"),
     ("bash", "cd -P src && touch x.py"),
+    ("bash", "cd -- src && touch x.py"),
     ("powershell", "Push-Location src; Set-Content x y"),
     ("powershell", "Get-ChildItem | % { $_.Name }"),
     ("powershell", "Get-Content README.md | Set-Content notes.txt"),
