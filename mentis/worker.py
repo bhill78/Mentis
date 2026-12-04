@@ -3882,7 +3882,19 @@ ACT_TOOLS = [
             "remaining item as a new open "
             "expectation. Include references and the runtimes that did the "
             "work. Record findings and lessons separately with "
-            "record_material, using the returned outcome Turn as basis."
+            "record_material, using the returned outcome Turn as basis. "
+            "OWNER DECISIONS (`approval` mode create, shown in Needs You): "
+            "first check whether existing governance, the owner's earlier "
+            "directions (`owner_decisions`, `find`) or ordinary engineering "
+            "discretion already settle it; ask only what is genuinely "
+            "unresolved and the owner's. One question per entry of "
+            "`questions`: never several questions, or answers lettered "
+            "(a), (b), in one text (refused). Give each a one-line "
+            "presentation.summary, a presentation.group shared by related "
+            "decisions, `options` where the answer is a choice, and "
+            "presentation.recommended {answer, because}. A decision you "
+            "asked that is no longer needed or is replaced: "
+            "`withdraw_decision`."
         ),
         "inputSchema": {"type": "object", "properties": {
             "expectation": {"type": "string"},
@@ -3936,7 +3948,16 @@ ACT_TOOLS = [
             "leave it out and the form goes on your answer post when that "
             "is written, and until then it is shown only in the owner's "
             "Needs You. Work that waits on the form resumes by itself, "
-            "once, when its last question is answered or withdrawn."
+            "once, when its last question is answered or withdrawn. "
+            "ONE QUESTION PER DECISION: a question or `because` asking "
+            "several things, or answers lettered (a), (b) in the text, is "
+            "refused; split them, with `options` where the answer is a "
+            "choice. Give each a one-line presentation.summary, a "
+            "presentation.group shared by related decisions (they are "
+            "still answered one by one), and presentation.recommended "
+            "{answer, because}: the option you recommend and why. To "
+            "replace or drop a decision you asked that is still open, "
+            "`withdraw_decision` (the original stays in the record)."
         ),
         "inputSchema": {
             "type": "object",

@@ -123,6 +123,9 @@ fn complete(d: &Py, because: Option<&str>, meta: &Py) -> bool {
         "supporting",
         "applies_when",
         "steps",
+        "summary",
+        "group",
+        "recommended",
     ];
     if items.iter().any(|(k, _)| !keys.contains(&k.as_str())) {
         return false;
@@ -189,6 +192,26 @@ fn complete(d: &Py, because: Option<&str>, meta: &Py) -> bool {
             return false;
         }
     }
+    // The concise summary and the group the owner sees the decision under.
+    for (key, limit) in [("summary", 200), ("group", 120)] {
+        if meta.get(key).is_some() && !valid_text(meta.get(key), limit) {
+            return false;
+        }
+    }
+    // The recommended answer and why: only `answer` and `because`, both non-blank text.
+    let recommended = match meta.get("recommended") {
+        None => None,
+        Some(rec @ Py::Dict(items)) => {
+            if items.iter().any(|(k, _)| !matches!(k.as_str(), "answer" | "because"))
+                || !valid_text(rec.get("answer"), 200)
+                || !valid_text(rec.get("because"), 1000)
+            {
+                return false;
+            }
+            Some(python::strip(rec.get("answer").and_then(Py::as_str).unwrap()).to_owned())
+        }
+        Some(_) => return false,
+    };
     // What the owner must do, in order (C2): 1 to 20 non-blank steps of at most 600 characters.
     if let Some(steps) = meta.get("steps") {
         let Some(steps) = steps.as_list() else {
@@ -209,6 +232,10 @@ fn complete(d: &Py, because: Option<&str>, meta: &Py) -> bool {
     if matches!(opts, Py::None) {
         return typ != "choice";
     }
+    // A recommended answer among options is one of their labels; Python casefolds Unicode.
+    if recommended.as_deref().is_some_and(|a| !a.is_ascii()) {
+        return false;
+    }
     let Some(opts) = opts.as_list() else {
         return false;
     };
@@ -226,7 +253,7 @@ fn complete(d: &Py, because: Option<&str>, meta: &Py) -> bool {
             return false;
         }
     }
-    true
+    recommended.is_none_or(|a| labels.contains(&a.to_ascii_lowercase()))
 }
 
 pub fn fields(detail: &Object, because: Option<&str>, generated: bool) -> Result<Fields, OpError> {
