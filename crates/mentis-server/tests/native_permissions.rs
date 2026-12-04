@@ -876,6 +876,20 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
         ("powershell", r#"node "-e" "require('fs').writeFileSync('../y','x')""#),
         ("powershell", r#"python '-c' "open('../y','w')""#),
         ("powershell", r#"git format-patch "-o" .. HEAD~1"#),
+        // rev2 run 22 (N1, each confirmed writing ..ictim in PowerShell 5.1): a quoted word given
+        // to a cmdlet or its alias is an argument, not a parameter
+        ("powershell", r#"sc ..\victim "-Path:README.md""#),
+        ("powershell", r#"sc ..\victim '-Path:README.md'"#),
+        ("powershell", r#"ac ..\victim "-Path:README.md""#),
+        ("powershell", r#"sc ..\victim "-LiteralPath:README.md""#),
+        ("powershell", r#"sc ..\victim "-Pa:README.md""#),
+        ("powershell", r#"sc ..\victim -"Path:README.md""#),
+        ("powershell", r#"sc ..\victim "-Path" -Encoding ascii"#),
+        ("powershell", r#"sc ..\victim "-Path:README.md" -Encoding ascii"#),
+        ("powershell", r#"ac ..\victim "-LiteralPath:README.md""#),
+        ("powershell", r#"Set-Content ..\victim "-Path:README.md""#),
+        ("powershell", r#"Add-Content ..\victim "-Path:README.md""#),
+        ("powershell", r#"& sc ..\victim "-Path:README.md""#),
     ]
     .into_iter()
     .map(|(shell, command)| (shell, command.replace("{other}", &other_text)))
