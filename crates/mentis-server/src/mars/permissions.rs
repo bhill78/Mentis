@@ -2883,12 +2883,12 @@ fn classify_args(
     };
     // AN INSTALLED PACKAGE'S TOOL (`python -m wheel unpack -d ../y`) is read as nothing here: only
     // the workspace's own module is run (rev2 K3)
-    if category == "run" && matches!(program.as_str(), "python" | "python3" | "py") {
-        if let PythonRun::Module(module, _) = python_invocation(&args) {
-            if !python_workspace_module(&module, &args, cwd.as_deref()) {
-                return unknown_command(command.into(), cwd, shell);
-            }
-        }
+    if category == "run"
+        && matches!(program.as_str(), "python" | "python3" | "py")
+        && let PythonRun::Module(module, _) = python_invocation(&args)
+        && !python_workspace_module(&module, &args, cwd.as_deref())
+    {
+        return unknown_command(command.into(), cwd, shell);
     }
     if !program_reading_is_safe(&program, &args) {
         return unknown_command(command.into(), cwd, shell);
