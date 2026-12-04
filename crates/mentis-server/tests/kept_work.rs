@@ -385,7 +385,7 @@ fn kept_items_follow_what_is_observed_of_runs_and_answer_as_python() {
 }
 
 /// The record with the keeper's reads failing, so a model built before stays as it stood.
-struct Stuck(Brain);
+struct Stuck(std::sync::Arc<dyn RecordReader>);
 
 impl RecordReader for Stuck {
     fn read_scope(&self, class: ReadClass) -> Result<Box<dyn ReadScope>, RecordError> {
@@ -425,7 +425,7 @@ fn a_model_that_failed_and_fell_behind_is_answered_as_pythons_with_how_it_stands
     kept.refresh(&Brain::open(&dir).unwrap()).unwrap();
     let said: serde_json::Map<String, Json> =
         serde_json::from_str(&side(&["standing", &brain_dir])).unwrap();
-    let brain = Stuck(Brain::open(&dir).unwrap());
+    let brain = Stuck(std::sync::Arc::new(Brain::open(&dir).unwrap()));
     let mut named = 0;
     for (query, python) in &said {
         let python = python.as_str().unwrap();
