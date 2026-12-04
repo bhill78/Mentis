@@ -1734,9 +1734,102 @@ pub(crate) fn authority_in_force(
     rec: &mut Rec<'_, '_>,
     expectation: &str,
 ) -> R<Vec<String>> {
+    Ok(in_force(rec, expectation)?.0)
+}
+
+/// `Conversations.authority_in_force(expectation)` whole, as `brief` answers it: `authority_of`'s
+/// answer with the operations in force, `changed_by` and `narrowed_by`.
+pub(crate) fn authority_in_force_answer(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Py> {
+    let (ops, changed_by, narrowed_by) = in_force(rec, expectation)?;
+    let mut out = authority_of_answer(rec, expectation)?;
+    out.set("operations", Py::List(ops.iter().map(Py::str).collect()));
+    out.set("changed_by", Py::opt_str(changed_by.as_deref()));
+    out.set("narrowed_by", Py::opt_str(narrowed_by.as_deref()));
+    Ok(out)
+}
+
+/// `Conversations.authority_of(expectation)`: the three answers, in Python's keys and order.
+fn authority_of_answer(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Py> {
+    let empty = |because: &str, unresolved: Option<Vec<String>>| {
+        let mut out = pyjson::dict([
+            ("operations", Py::List(Vec::new())),
+            ("source", Py::None),
+            ("origin", Py::None),
+            ("act", Py::None),
+        ]);
+        if let Some(ids) = unresolved {
+            out.set("unresolved", Py::List(ids.iter().map(Py::str).collect()));
+        }
+        out.set("because", Py::str(because));
+        out
+    };
+    let exp = if expectation.is_empty() { None } else { rec.act(Some(expectation))? };
+    let Some(exp) = exp else {
+        return Ok(empty("this run carries no request", None));
+    };
+    let acts: Vec<Act> = rec
+        .children(expectation)?
+        .into_iter()
+        .filter(|a| a.is(AUTHORITY_GRANTED) && a.actor == exp.actor)
+        .collect();
+    let a = match acts.as_slice() {
+        [] => {
+            return Ok(empty(
+                "no organising authority was recorded for this request, so it is ordinary work",
+                None,
+            ));
+        }
+        [a] => a,
+        many => {
+            return Ok(empty(
+                "several authority records for one request; which applies is a person's decision",
+                Some(many.iter().map(|a| a.id.clone()).collect()),
+            ));
+        }
+    };
+    let (ops, source) = authority_of(rec, expectation)?;
+    let origin = match a.detail_get("origin")? {
+        None | Some(Py::None) => None,
+        Some(Py::Str(value)) => Some(value.clone()),
+        Some(_) => return fwd("an authority origin that isn't text"),
+    };
+    let mut legacy: Vec<&str> = Vec::new();
+    if let Some(Py::List(items)) = a.detail_get("operations")? {
+        for (old, _) in LEGACY_AUTHORITY {
+            if items.iter().any(|o| o.as_str() == Some(old)) {
+                legacy.push(old);
+            }
+        }
+    }
+    legacy.sort_unstable();
+    let mut out = pyjson::dict([
+        ("operations", Py::List(ops.iter().map(Py::str).collect())),
+        ("source", Py::opt_str(source.as_deref())),
+        ("origin", Py::opt_str(origin.as_deref())),
+        ("act", Py::str(&a.id)),
+        ("because", Py::opt_str(a.because.as_deref())),
+    ]);
+    if !legacy.is_empty() {
+        let mut read_as = pyjson::dict([]);
+        for old in legacy {
+            let new = LEGACY_AUTHORITY.iter().find(|(o, _)| *o == old).map_or(old, |(_, n)| *n);
+            read_as.set(old, Py::str(new));
+        }
+        out.set("read_as", read_as);
+    }
+    Ok(out)
+}
+
+/// What `authority_in_force` computes: the operations in force, and the owner's words that
+/// changed (`changed_by`) and narrowed (`narrowed_by`) them.
+fn in_force(
+    rec: &mut Rec<'_, '_>,
+    expectation: &str,
+) -> R<(Vec<String>, Option<String>, Option<String>)> {
     let (mut ops, _) = authority_of(rec, expectation)?;
+    let mut narrowed_by: Option<String> = None;
     let Some(owner) = owner(rec)? else {
-        return Ok(ops);
+        return Ok((ops, None, None));
     };
     let mut changed_by: Option<String> = None;
     if let Some((id, said)) = owner_word(rec, expectation, &owner)?
@@ -1763,15 +1856,16 @@ pub(crate) fn authority_in_force(
                 said = None;
             }
         }
-        if let Some((_, words)) = said {
+        if let Some((sid, words)) = said {
             let kept: Vec<String> = ops.iter().filter(|o| words.contains(o)).cloned().collect();
             if kept != ops {
                 ops = kept;
+                narrowed_by = Some(sid);
             }
         }
         cur = a.caused_by;
     }
-    Ok(ops)
+    Ok((ops, changed_by, narrowed_by))
 }
 
 /// `dispatch.authority_for`: the complete authority statement recorded on a native start.

@@ -217,6 +217,8 @@ struct Own {
     /// Whether there is a request, whose repository declaration then says where the work is.
     of_request: bool,
     repository: Option<Py>,
+    /// `authority_in_force` of the stripped request, wherever one was named (`Surface.brief`).
+    authority: Option<Py>,
 }
 
 fn follow_up_py(held: &FollowUp) -> Py {
@@ -229,6 +231,10 @@ fn follow_up_py(held: &FollowUp) -> Py {
 
 fn own(rec: &mut Rec<'_, '_>, expectation: Option<&str>, said: Option<Py>) -> R<Own> {
     let expectation = expectation.map(python::strip);
+    let authority = match expectation {
+        Some(id) => Some(crate::turns::authority_in_force_answer(rec, id)?),
+        None => None,
+    };
     let mut given = said;
     let mut generation = 0;
     let mut in_reply_to = String::new();
@@ -270,6 +276,7 @@ fn own(rec: &mut Rec<'_, '_>, expectation: Option<&str>, said: Option<Py>) -> R<
         in_reply_to,
         of_request: expectation.is_some(),
         repository,
+        authority,
     })
 }
 
@@ -608,6 +615,7 @@ pub fn answered(
     let carried = brief::Carried {
         persona: worn.as_ref().map(|(_, wearing)| wearing),
         workflow: named.as_ref().map(|(_, named)| named),
+        authority: own.authority.as_ref(),
     };
     if !asked.detail {
         return brief::compact(&shared, &mine, &participant, &alias, carried);
@@ -621,6 +629,10 @@ pub fn answered(
         asked.work.as_deref(),
         carried,
     )?;
+    let mut parts = parts;
+    if let Some(authority) = own.authority {
+        parts.push(("authority", authority));
+    }
     brief::whole(parts, &shared, &mine, &participant, &alias)
 }
 
