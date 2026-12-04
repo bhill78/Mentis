@@ -220,6 +220,82 @@ print(json.dumps(out,separators=(",",":")))"#;
     std::fs::remove_dir_all(workspace).unwrap();
 }
 
+/// SECURITY (permsec follow-up, rev2 run 25): a recursive search run through another program
+/// (`env`, `command`, `time env`, `uv run`, an environment setting in front, a PowerShell
+/// assignment or call) reads the secrets it finds as a bare search does: outside, in both readers.
+#[test]
+fn a_recursive_secret_search_run_through_another_program_is_outside_in_both_readers() {
+    let base = std::env::temp_dir().join(format!("native-permsec-secret-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let workspace = base.join("ws");
+    let brain = base.join("brain");
+    std::fs::create_dir_all(workspace.join("sub")).unwrap();
+    std::fs::create_dir_all(workspace.join("src")).unwrap();
+    std::fs::write(workspace.join(".env"), "FAKE=1\n").unwrap();
+    std::fs::write(workspace.join("sub").join("id_rsa"), "FAKE\n").unwrap();
+    std::fs::write(workspace.join("src").join("a.py"), "FAKE\n").unwrap();
+    let mut cases: Vec<(&str, String)> = Vec::new();
+    for shell in ["bash", "powershell"] {
+        for pre in [
+            "env ",
+            "env A=1 ",
+            "env env ",
+            "command ",
+            "command -p ",
+            "LANG=C ",
+            "uv run ",
+            "poetry run ",
+            "time env ",
+        ] {
+            for search in [
+                "grep -r FAKE .",
+                "grep -r \"FAKE\" .",
+                "grep -rn FAKE",
+                "rg FAKE",
+                "egrep -R FAKE .",
+                "\"grep\" -r FAKE .",
+            ] {
+                cases.push((shell, format!("{pre}{search}")));
+            }
+        }
+        for command in [
+            "echo a | env grep -r FAKE .",
+            "env grep -r FAKE . | head",
+            "cd sub; env grep -r FAKE ..",
+            "git status; env grep -r FAKE .",
+        ] {
+            cases.push((shell, command.to_owned()));
+        }
+    }
+    for command in ["$x = grep -r FAKE .", "$x = env rg FAKE", "& env grep -r FAKE ."] {
+        cases.push(("powershell", command.to_owned()));
+    }
+    let consent = Consent::ask();
+    let categories = consent
+        .categories
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    let oracle = python_operations(&workspace, &brain, &categories, &cases);
+    let mut failures = Vec::new();
+    for ((shell, command), python) in cases.iter().zip(oracle) {
+        let native = native_operation(&workspace, &brain, &consent, shell, command);
+        if native.within || python["within"].as_bool().unwrap() {
+            failures.push(format!(
+                "{shell}: {command}\n    within: python {} rust {}",
+                python["within"], native.within
+            ));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&base);
+    assert!(
+        failures.is_empty(),
+        "{} secret searches read as within:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
 /// What the Python operation oracle says for each `(shell, command)`, run in `workspace` under
 /// `categories`: `[{"category", "within", "outside"}]`.
 fn python_operations(
