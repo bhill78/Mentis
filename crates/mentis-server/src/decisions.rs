@@ -2186,7 +2186,7 @@ mod tests {
 
     fn said_of(q: &str, authoring: bool) -> String {
         let raw = pyjson::loads(q).expect("a question");
-        match validate_question(&raw, None, "question", authoring).unwrap() {
+        match validate_question(&raw, None, "question", authoring).unwrap_or_else(|_| panic!("forwarded: {q}")) {
             Ok(v) => v.dumps(),
             Err(p) => invalid_words(&p),
         }
