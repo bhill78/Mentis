@@ -3,11 +3,12 @@
 //! was done; and the person's own requests are answered all the while.
 
 use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use mentis_record::{ReadClass, ReadScope, RecordError, RecordReader};
+use mentis_record::{Brain, BrainOpener, ReadClass, ReadScope, RecordError, RecordReader};
 use mentis_server::front::{self, Config};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -423,4 +424,67 @@ async fn a_case_a_kept_route_declines_reaches_python_and_is_never_called_unsuppo
     assert!(said.starts_with("HTTP/1.1 422 "), "{said}");
     let _ = std::fs::remove_dir_all(dir);
     let _ = std::fs::remove_file(credential);
+}
+
+/// The same on a readable record (a Brain made as `mentis brain create` makes it): the Work read's
+/// declines -- another viewer, a limit Python refuses -- are cases this front reads the record for
+/// and leaves to Python. With Python attached Python answers them (on the preview Brain every
+/// Brain-wide `/api/work` declined this way ended 422). A read retired with nothing to decline
+/// (`/api/presentation`) is still answered here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_work_read_s_declines_on_a_real_record_reach_python() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let upstream = python(Duration::ZERO, calls.clone()).await;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("kept-routes-brain-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("dist")).unwrap();
+    std::fs::write(dir.join("dist/index.html"), "<index>").unwrap();
+    let root = dir.join("brain");
+    Brain::create(&root).unwrap();
+    mentis_install::initialize_new_brain(&root).unwrap();
+    std::fs::write(
+        dir.join("brain.owner-auth.json"),
+        r#"{"format":1,"install":"native","mode":"trusted-local","sessions":[]}"#,
+    )
+    .unwrap();
+    let reader = front::brain::open::<front::brain::Opener>(&root).unwrap();
+    let brain = front::brain::key(&root, &*reader).unwrap().unwrap();
+    let config = Config {
+        brain: root.clone(),
+        workspace: root.clone(),
+        host: "127.0.0.1".into(),
+        port: 0,
+        upstream,
+        dist: dir.join("dist"),
+        route_table: None,
+        secret: "s".into(),
+        drain_limit: Duration::from_secs(2),
+        mars: Vec::new(),
+        lanes: None,
+        public_origin: None,
+    };
+    let running = front::start_with(config, reader).await.unwrap();
+    let front = running.address;
+    tokio::spawn(running.serve());
+    let port = front.port();
+    let get = |target: &str| {
+        format!(
+            "GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Mentis-Client: 1\r\n\
+             X-Mentis-Brain: {brain}\r\nConnection: close\r\n\r\n"
+        )
+    };
+    // The owner's own read is never called unsupported (here or by Python, as the model stands).
+    let said = exchange(front, get("/api/work")).await;
+    assert!(!said.contains("UnsupportedShape"), "{said}");
+    for target in ["/api/work?viewer=someone-else", "/api/work?limit=-1"] {
+        let said = exchange(front, get(target)).await;
+        assert!(!said.contains("UnsupportedShape"), "{target}: {said}");
+        assert!(said.starts_with("HTTP/1.1 200"), "{target}: {said}");
+        assert!(said.ends_with("{\"ok\": true}"), "Python answered {target}: {said}");
+    }
+    let said = exchange(front, get("/api/presentation")).await;
+    assert!(said.starts_with("HTTP/1.1 200"), "{said}");
+    assert!(!said.ends_with("{\"ok\": true}"), "answered here: {said}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
