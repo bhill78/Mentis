@@ -596,38 +596,6 @@ pub(crate) fn enforced_requires(
     requires
 }
 
-#[cfg(test)]
-mod enforce_tests {
-    use super::*;
-
-    #[test]
-    fn work_whose_consent_asks_requires_a_runtime_that_enforces_it_unless_the_owner_chose_host() {
-        let base = vec!["build_ui".to_owned()];
-        assert_eq!(
-            enforced_requires(&base, true, None),
-            ["build_ui", "enforce_consent"]
-        );
-        assert_eq!(enforced_requires(&base, false, None), ["build_ui"]);
-        let mode = |name: &str| super::super::mode::Selection {
-            mode: name.into(),
-            ack: None,
-            selected_by: None,
-            request: "exp".into(),
-            by_owner: true,
-        };
-        assert_eq!(
-            enforced_requires(&base, true, Some(&mode("unrestricted-host"))),
-            ["build_ui"]
-        );
-        assert_eq!(
-            enforced_requires(&base, true, Some(&mode("sandboxed"))),
-            ["build_ui", "enforce_consent"]
-        );
-        let already = vec!["enforce_consent".to_owned()];
-        assert_eq!(enforced_requires(&already, true, None), ["enforce_consent"]);
-    }
-}
-
 /// The runtime binding and tier routing a refusal after binding records.
 struct Bound {
     source: Option<String>,
@@ -721,4 +689,36 @@ fn now() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0.0, |duration| duration.as_secs_f64())
+}
+
+#[cfg(test)]
+mod enforce_tests {
+    use super::*;
+
+    #[test]
+    fn work_whose_consent_asks_requires_a_runtime_that_enforces_it_unless_the_owner_chose_host() {
+        let base = vec!["build_ui".to_owned()];
+        assert_eq!(
+            enforced_requires(&base, true, None),
+            ["build_ui", "enforce_consent"]
+        );
+        assert_eq!(enforced_requires(&base, false, None), ["build_ui"]);
+        let mode = |name: &str| super::super::mode::Selection {
+            mode: name.into(),
+            ack: None,
+            selected_by: None,
+            request: "exp".into(),
+            by_owner: true,
+        };
+        assert_eq!(
+            enforced_requires(&base, true, Some(&mode("unrestricted-host"))),
+            ["build_ui"]
+        );
+        assert_eq!(
+            enforced_requires(&base, true, Some(&mode("sandboxed"))),
+            ["build_ui", "enforce_consent"]
+        );
+        let already = vec!["enforce_consent".to_owned()];
+        assert_eq!(enforced_requires(&already, true, None), ["enforce_consent"]);
+    }
 }
