@@ -102,7 +102,11 @@ gone, and "no run was interrupted" rests on that answer and on the stop having f
 it; the record says so in words (`runs_interrupted_rests_on`). Anything else, and the drain is cleared, work
 goes on, and the switch is refused with nothing stopped. `--wait-for-runs SECONDS` waits that
 long for held runs to finish (default 0: refuse at once); if they have not finished, the drain is
-cleared, the switch refused, and no run is ended. (`production` without a wait still refuses,
+cleared, the switch refused, and no run is ended. The wait holds new work for `DRAIN_HOLD_MAX_S`
+(180 s) at most: until its last 180 s it holds nothing and only looks at the runs in flight,
+draining as soon as none is (owner 12-05: a production deploy's drain had held new owner work for
+30 min). Every "runs in flight" refusal lists them with their runtime, state and last activity, so
+the owner or the agent can decide. (`production` without a wait still refuses,
 before it pushes anything, when runs are in flight at its start; with `--wait-for-runs` it goes on
 and its switch waits.) Runs already going are never stopped by a drain: only `--interrupt-runs`
 with the owner's words ends them.

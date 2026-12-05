@@ -773,3 +773,137 @@ def test_the_tool_drains_a_real_server_through_its_owner_route(world):
     now = drain.read(st)["draining"]
     assert now["phase"] == "stopping" and me.STOP_BEFORE_KILL_MAX_S < now["lasts_s"] <= me.STOP_DRAIN_S
     assert me._drain_clear(env, token) == "cleared" and drain.read(st)["draining"] is None
+
+
+# -- E-22: a governed deploy's record names the run that initiated it -------------------------
+
+RUN = {"execution": "exe-carrier-1", "participant": "ent-carrier", "runtime": "claude",
+       "work": "opr-work-1", "conversation": "ent-conv-1"}
+
+
+def test_a_governed_deploy_records_the_run_that_initiated_it_not_the_owner(w, monkeypatch, capsys):
+    """demoE E-22: the deploy record said the drain was `by: "the owner"` although a run started
+    the deploy through initiate_release. The server's drain route is the owner's route (the release
+    tool authenticates as the owner to use it); WHO initiated the deploy is the run, and the record
+    says so: in the drain the server holds, in the drain record and on the serving entry."""
+    rid = w.release(head(w), "r1")
+    server = Draining(w, monkeypatch)
+    assert _deploy(w, rid, initiated_by=json.dumps(RUN)) == 0
+    cur = w.cfg.serving("test")["current"]
+    assert cur["initiated_by"] == {**RUN, "through": "initiate_release"}
+    d = cur["drain"]
+    assert "exe-carrier-1" in d["by"] and "ent-carrier" in d["by"] and "opr-work-1" in d["by"]
+    assert "owner" not in d["by"]
+    assert d["route_by"] == "@brian", "what the server said of its route is kept, under its own name"
+    # the server is told whose deployment it drains for (its standing drain says so to anyone asking)
+    assert "exe-carrier-1" in server.reason and "initiate_release" in server.reason
+    assert json.loads(capsys.readouterr().out)["drain"]["by"] == d["by"]
+
+
+def test_a_deploy_nobody_initiated_through_a_run_keeps_the_servers_words(w, monkeypatch):
+    rid = w.release(head(w), "r1")
+    Draining(w, monkeypatch)
+    assert _deploy(w, rid) == 0
+    cur = w.cfg.serving("test")["current"]
+    assert "initiated_by" not in cur and cur["drain"]["by"] == "@brian" and "route_by" not in cur["drain"]
+
+
+@pytest.mark.parametrize("given, why", [
+    ("not json", "a JSON object"),
+    ("[1]", "a JSON object"),
+    (json.dumps({"execution": "e", "owner_words": "yes"}), "owner_words"),
+    (json.dumps({"execution": 7}), "text"),
+    (json.dumps({"runtime": "claude"}), "names the run"),
+    (json.dumps({"execution": "x" * 201}), "at most 200"),
+])
+def test_an_initiator_the_tool_cannot_read_refuses_and_changes_nothing(w, monkeypatch, given, why):
+    rid = w.release(head(w), "r1")
+    server = Draining(w, monkeypatch)
+    with pytest.raises(me.Refused, match=why):
+        _deploy(w, rid, initiated_by=given)
+    assert server.calls == [] and not w.cfg.serving("test").get("current")
+
+
+def test_the_initiator_is_test_only_and_the_check_only_preflight_takes_it(w, monkeypatch, capsys):
+    rid = w.release(head(w), "r1")
+    server = Draining(w, monkeypatch)
+    assert _deploy(w, rid, initiated_by=json.dumps(RUN), check_only=True) == 0
+    assert server.calls == [] and not w.cfg.serving("test").get("current")
+
+
+# -- the hold is bounded; a refusal lists what is in flight (owner 12-05 09:20) --------------
+# A production deploy waited 30 min for a stale run while its drain held every new owner post.
+# A wait now holds nothing until its last DRAIN_HOLD_MAX_S, and a refusal names each run in
+# flight with its last activity, so the owner or the agent can decide.
+
+STALE = {"run": "opr-c01d5560", "runtime": "claude", "held_here": True, "state": "working",
+         "words": "working · last event 10 h ago", "at": 1764900000.0, "started_at": 1764890000.0}
+
+
+def test_a_long_wait_holds_new_work_only_for_its_last_minutes(w, monkeypatch):
+    rid = w.release(head(w), "r1")
+    w.serves["test"] = "before"
+    w.runs["test"] = 1
+    w.rows["test"] = [STALE, {**STALE, "run": "opr-unheld", "held_here": False}]
+    monkeypatch.setattr(me, "DRAIN_HOLD_MAX_S", 0.2)
+    monkeypatch.setattr(me, "QUIET_LOOK_EVERY_S", 0.01)
+    server = Draining(w, monkeypatch, held=[1])
+    t0 = time.monotonic()
+    asked = []
+    real = me._drain_ask
+
+    def ask(env, on, reason="", **kw):
+        if on:
+            asked.append(time.monotonic() - t0)
+        return real(env, on, reason, **kw)
+    monkeypatch.setattr(me, "_drain_ask", ask)
+    with pytest.raises(me.Refused) as exc:
+        _deploy(w, rid, wait_for_runs=0.8)
+    assert asked and asked[0] >= 0.55, f"the drain began holding at {asked[0]:.2f} s of a 0.8 s wait"
+    assert asked[-1] - asked[0] <= 0.2 + 0.1, "held for longer than DRAIN_HOLD_MAX_S"
+    msg = str(exc.value)
+    assert "opr-c01d5560" in msg and "last activity" in msg and "opr-unheld" not in msg, msg
+    assert server.calls[-1] == "clear" and w.started == [] and w.serves["test"] == "before"
+
+
+def test_runs_that_end_during_the_unheld_wait_are_drained_and_switched_at_once(w, monkeypatch):
+    rid = w.release(head(w), "r1")
+    w.runs["test"] = 1
+    monkeypatch.setattr(me, "DRAIN_HOLD_MAX_S", 0.2)
+    monkeypatch.setattr(me, "QUIET_LOOK_EVERY_S", 0.01)
+    server = Draining(w, monkeypatch, held=[0])
+    looks = []
+    real_runs = me._open_runs
+
+    def runs(env):
+        looks.append(1)
+        if len(looks) == 3:
+            w.runs["test"] = 0                       # the run ends while nothing is held
+        return real_runs(env)
+    monkeypatch.setattr(me, "_open_runs", runs)
+    assert _deploy(w, rid, wait_for_runs=600) == 0
+    assert server.calls == ["drain", "stopping", "stop(draining=True)"], "drained only once quiet"
+
+
+def test_the_hold_never_outlasts_its_bound_even_when_the_wait_is_longer(w, monkeypatch):
+    rid = w.release(head(w), "r1")
+    w.runs["test"] = 0                               # quiet at first look: drained at once
+    monkeypatch.setattr(me, "DRAIN_HOLD_MAX_S", 0.15)
+    server = Draining(w, monkeypatch, held=[1])      # but the server holds one at the drain
+    t0 = time.monotonic()
+    with pytest.raises(me.Refused, match=r"1 run.s. are in flight"):
+        _deploy(w, rid, wait_for_runs=600)
+    assert time.monotonic() - t0 < 5, "a 600 s wait held new work beyond DRAIN_HOLD_MAX_S"
+    assert server.calls[-1] == "clear"
+
+
+def test_without_a_wait_the_refusal_lists_the_runs_in_flight_and_their_last_activity(w, monkeypatch):
+    rid = w.release(head(w), "r1")
+    w.runs["test"] = 1
+    w.rows["test"] = [STALE]
+    with pytest.raises(me.Refused, match=r"opr-c01d5560 .*claude.*last activity"):
+        _deploy(w, rid)
+
+
+def test_a_hold_of_a_few_minutes_at_most():
+    assert 60 <= me.DRAIN_HOLD_MAX_S <= 300

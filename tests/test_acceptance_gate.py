@@ -290,7 +290,7 @@ def test_no_acceptance_section_is_said_not_silent(world, capsys):
 
 def test_real_environments_file_configures_the_gate():
     cfg_doc = json.loads((pathlib.Path(me.HERE) / "environments.json").read_text("utf-8"))
-    s = ac.Settings(cfg_doc["acceptance"], "environments.json")
+    s = ac.Settings(ac.resolve_section(cfg_doc), "environments.json")
     assert "refs/heads/test/integration" in s.protected and "refs/heads/main" in s.protected
     assert s.assigned("anything") and s.baseline
 
@@ -495,3 +495,349 @@ def test_real_environments_file_pins_the_ci_script_to_accepted_heads():
     doc = json.loads((pathlib.Path(me.HERE) / "environments.json").read_text("utf-8"))["acceptance"]
     (mars,) = [r for r in doc["ci"]["repos"] if r["name"] == "MARS"]
     assert mars["script"] == "ci/local_ci.py"
+
+
+# -- E-7: Mentis's own review verdicts, read from the Brain the environment serves --------------
+
+OPERATIONAL = """CREATE TABLE operational (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, at REAL NOT NULL,
+    actor TEXT NOT NULL, act TEXT NOT NULL, conversation TEXT, turn TEXT, execution TEXT,
+    runtime TEXT, because TEXT, caused_by TEXT, about TEXT NOT NULL, detail TEXT NOT NULL,
+    prev_hash TEXT, hash TEXT)"""
+
+
+class Brain:
+    """A Brain's operational record as `record_review_verdict` and delegation leave it: an
+    enclosing Work (the carrier's), a Builder's Work inside it, and review requests that declare
+    which Work they review, asked of a Reviewer."""
+
+    def __init__(self, folder):
+        import sqlite3
+        import time
+        folder.mkdir()
+        self.folder, self.t = folder, time.time() - 3600
+        con = sqlite3.connect(folder / "corpus.db")
+        con.execute(OPERATIONAL)
+        con.commit()
+        con.close()
+        self.n = 0
+        self.act("E", "expectation-recorded", "owner", about=["p-carrier"],
+                 detail={"constraints": {"runtime": "claude"}})
+        self.act("W", "expectation-recorded", "p-carrier", caused_by="E", about=["p-builder"],
+                 detail={"constraints": {"runtime": "claude"}, "repository": {"path": "x"}})
+        self.act("W-run", "execution-started", "p-builder", caused_by="W", execution="x-builder", runtime="claude")
+        self.act("W-claim", "outcome-claimed", "p-builder", caused_by="W", execution="x-builder", runtime="claude")
+
+    def act(self, i, act, actor, caused_by=None, about=(), detail=None, execution=None, runtime=None):
+        import sqlite3
+        self.n += 1
+        con = sqlite3.connect(self.folder / "corpus.db")
+        con.execute("INSERT INTO operational (id, at, actor, act, execution, runtime, caused_by, about, detail) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (i, self.t + self.n, actor, act, execution, runtime, caused_by, json.dumps(list(about)),
+                     json.dumps(detail or {})))
+        con.commit()
+        con.close()
+        return i
+
+    checkout = "x"
+
+    def review(self, rid, of="W", asked="p-rev", under="E", checkout=None):
+        return self.act(rid, "expectation-recorded", "p-carrier", caused_by=under, about=[asked],
+                        detail={"repository": {"path": checkout or self.checkout, "review_of": of}})
+
+    def verdict(self, vid, commit, verdict="pass", request="R1", actor="p-rev", execution="x-rev",
+                runtime="codex", caused_by=None):
+        return self.act(vid, "review-verdict", actor, caused_by=caused_by or request, about=[request],
+                        execution=execution, runtime=runtime,
+                        detail={"verdict": verdict, "commit": commit, "runtime": runtime, "summary": "s"})
+
+
+@pytest.fixture
+def mworld(world):
+    world.brain = Brain(world.tmp / "brain")
+    world.brain.checkout = str(world.repo)                       # the reviews declare this checkout
+    # "mentis" is an assignable reviewer: Brain verdicts count only where `reviewers` lets them
+    doc = {**world.doc, "reviewers": {"*": ["rev2", "mentis"]},
+           "mentis_reviews": {"environment": "test", "brain": str(world.brain.folder)}}
+    world.s = ac.Settings(doc, "test")
+    ac.install_hook(world.s, world.repo, sys.executable)        # the hook reads the Brain too
+    world.brain.review("R1")
+    return world
+
+
+def test_a_mentis_review_pass_by_the_assigned_reviewer_lets_the_push_through_the_installed_hook(mworld):
+    h = mworld.lane("lane1")
+    m = mworld.merge(h)
+    assert mworld.push().returncode != 0, "nothing accepted it yet"
+    mworld.brain.verdict("V1", h[:12])                           # a short commit, as agents write it
+    assert ac.uncovered(mworld.s, mworld.repo, m, exclude=[mworld.base]) == []
+    r = mworld.push()
+    assert r.returncode == 0, r.stderr
+    assert _remote_head(mworld) == m
+    v = ac.current(mworld.s, ac.verdicts_for(mworld.s, mworld.repo))[h]
+    assert v["verdict"] == "ACCEPT" and v["lane"] == "mentis:E" and v["reviewer"] == "mentis:p-rev"
+    assert "V1" in v["evidence"] and "W" in v["evidence"]
+
+
+def test_a_mentis_block_refuses_until_a_later_pass_of_the_correction_in_the_same_work(mworld):
+    h = mworld.lane("lane1")
+    mworld.brain.verdict("V1", h, verdict="block")
+    m = mworld.merge(h)
+    r = mworld.push()
+    assert r.returncode != 0 and "CHANGES NEEDED" in r.stderr and "mentis:p-rev" in r.stderr
+    # the correction: a second Work in the same enclosing Work, reviewed by a second request
+    _git(mworld.repo, "reset", "-q", "--hard", mworld.base)
+    _git(mworld.repo, "checkout", "-q", "lane1")
+    (mworld.repo / "a.txt").write_text("fixed\n")
+    _git(mworld.repo, "commit", "-qam", "correction")
+    fixed = _git(mworld.repo, "rev-parse", "HEAD").stdout.strip()
+    _git(mworld.repo, "checkout", "-q", "test/integration")
+    mworld.brain.act("W2", "expectation-recorded", "p-carrier", caused_by="E", about=["p-builder"],
+                     detail={"constraints": {"runtime": "claude"}})
+    mworld.brain.review("R2", of="W2")
+    mworld.brain.verdict("V2", fixed, request="R2", execution="x-rev-2")
+    m = mworld.merge(fixed)
+    r = mworld.push()
+    assert r.returncode == 0, r.stderr
+
+
+@pytest.mark.parametrize("case", ["author", "author-runtime", "carrier", "not-asked", "undeclared",
+                                  "outside-the-run", "no-commit", "builder-run"])
+def test_a_review_that_is_not_the_assigned_independent_reviewers_does_not_count(mworld, case):
+    h = mworld.lane("lane1")
+    b = mworld.brain
+    if case == "author":
+        b.review("R9", asked="p-builder")
+        b.verdict("V", h, request="R9", actor="p-builder")
+    elif case == "author-runtime":
+        b.verdict("V", h, runtime="claude")                      # same runtime as the Work's runs
+    elif case == "carrier":
+        b.review("R9", asked="p-carrier")
+        b.verdict("V", h, request="R9", actor="p-carrier")
+    elif case == "not-asked":
+        b.verdict("V", h, actor="p-other")
+    elif case == "undeclared":
+        b.act("R9", "expectation-recorded", "p-carrier", caused_by="E", about=["p-rev"],
+              detail={"persona": "Reviewer"})
+        b.verdict("V", h, request="R9")
+    elif case == "outside-the-run":
+        b.verdict("V", h, caused_by="E")
+    elif case == "no-commit":
+        b.verdict("V", "")
+    elif case == "builder-run":
+        b.verdict("V", h, execution="x-builder")
+    mworld.merge(h)
+    assert mworld.push().returncode != 0
+    assert h not in ac.current(mworld.s, ac.verdicts_for(mworld.s, mworld.repo))
+
+
+def test_incomplete_withdraws_an_earlier_pass_of_that_head(mworld):
+    h = mworld.lane("lane1")
+    mworld.brain.verdict("V1", h)
+    mworld.brain.verdict("V2", h, verdict="incomplete")
+    mworld.merge(h)
+    assert mworld.push().returncode != 0
+
+
+def test_an_assigned_reviewers_changes_needed_is_not_superseded_by_a_mentis_pass(mworld):
+    """rev2 run 61 G1 (replaces test_the_latest_verdict_for_a_head_decides_across_the_file_and_the_brain):
+    a later Mentis pass of a head the assigned reviewer rejected in the verdicts file does not turn
+    it ACCEPT, from the same Work's reviewer or an unrelated Work's. Only the assigned reviewer's own
+    later verdict (or the correction, reviewed as such) answers it."""
+    h = mworld.lane("lane1")
+    mworld.brain.verdict("V1", h)                    # an hour ago (the fixture's clock)
+    mworld.verdict(h, "CHANGES NEEDED")              # rev2, now
+    m = mworld.merge(h)
+    r = mworld.push()
+    assert r.returncode != 0 and "CHANGES NEEDED" in r.stderr
+    b = mworld.brain
+    b.t += 7200                                      # later Mentis passes of the same head
+    b.verdict("V2", h, execution="x-rev-2")
+    b.act("U", "expectation-recorded", "p-carrier", caused_by="E", about=["p-other-builder"],
+          detail={"constraints": {"runtime": "claude"}})
+    b.review("RU", of="U", asked="p-rev")
+    b.verdict("VU", h, request="RU", execution="x-rev-u")
+    cur = ac.current(mworld.s, ac.verdicts_for(mworld.s, mworld.repo))[h]
+    assert cur["verdict"] == "CHANGES NEEDED" and cur["reviewer"] == "rev2"
+    assert mworld.push().returncode != 0
+    assert _remote_head(mworld) == mworld.base
+    mworld.verdict(h, "ACCEPT")                      # the assigned reviewer's own later word does
+    assert mworld.push().returncode == 0
+
+
+def test_a_mentis_block_then_pass_does_not_launder_an_assigned_reviewers_changes_needed(mworld):
+    """A Mentis block of a head the file already rejects does not become the head's current verdict,
+    so that Work's later pass cannot answer the file's rejection through it."""
+    h = mworld.lane("lane1")
+    mworld.merge(h)
+    mworld.verdict(h, "CHANGES NEEDED")              # rev2
+    b = mworld.brain
+    b.t = __import__("time").time() + 5
+    b.verdict("V1", h, verdict="block")
+    b.verdict("V2", h, execution="x-rev-2")
+    cur = ac.current(mworld.s, ac.verdicts_for(mworld.s, mworld.repo))[h]
+    assert cur["verdict"] == "CHANGES NEEDED" and cur["reviewer"] == "rev2"
+    assert mworld.push().returncode != 0
+
+
+def test_a_mentis_block_is_not_superseded_by_another_works_pass(mworld):
+    """The same rule inside the Brain: a block by one Work's reviewer is answered by a later pass in
+    that Work (the correction), never by the reviewer of an unrelated Work passing the same head."""
+    h = mworld.lane("lane1")
+    b = mworld.brain
+    b.verdict("V1", h, verdict="block")
+    b.act("E2", "expectation-recorded", "owner", about=["p-carrier2"], detail={})
+    b.act("U", "expectation-recorded", "p-carrier2", caused_by="E2", about=["p-other-builder"], detail={})
+    b.review("RU", of="U", asked="p-rev3", under="E2")
+    b.verdict("VU", h, request="RU", actor="p-rev3", execution="x-rev-u", caused_by="RU")
+    cur = ac.current(mworld.s, ac.verdicts_for(mworld.s, mworld.repo))[h]
+    assert cur["verdict"] == "CHANGES NEEDED" and cur["lane"] == "mentis:E"
+    mworld.merge(h)
+    assert mworld.push().returncode != 0
+
+
+def test_mentis_verdicts_count_only_where_the_reviewers_assignment_names_mentis(mworld):
+    """rev2 run 61 G2: `reviewers` decides for Brain verdicts too ("mentis" is the assignable name).
+    Not assigned -> they count nowhere; a lane the owner assigned to a named reviewer keeps only that
+    reviewer's verdicts, also when "*" includes mentis and the head is that lane's (the file says so)."""
+    h = mworld.lane("lane1")
+    mworld.merge(h)                                  # the reviews' declared checkout holds h
+    mworld.brain.verdict("V1", h)
+    mworld.s = ac.Settings({**mworld.s.doc, "reviewers": {"lane1": ["rev3"], "*": ["rev2"]}}, "test")
+    assert h not in ac.current(mworld.s, ac.verdicts_for(mworld.s, mworld.repo))
+    mworld.s = ac.Settings({**mworld.s.doc, "reviewers": {"lane1": ["rev3"], "*": ["rev2", "mentis"]}}, "test")
+    assert ac.current(mworld.s, ac.verdicts_for(mworld.s, mworld.repo))[h]["verdict"] == "ACCEPT"
+    # the head is lane1's (a verdict on it in the file names the lane): only rev3 decides it
+    ac.record(mworld.s, mworld.repo, h, "lane1", "rev3", "CHANGES NEEDED", evidence="e")
+    mworld.brain.t += 7200
+    mworld.brain.verdict("V2", h, execution="x-rev-2")
+    cur = ac.current(mworld.s, ac.verdicts_for(mworld.s, mworld.repo))[h]
+    assert cur["verdict"] == "CHANGES NEEDED" and cur["reviewer"] == "rev3"
+    # a Mentis-specific assignment: mentis:<Work> keys work like lanes
+    mworld.s = ac.Settings({**mworld.s.doc, "reviewers": {"*": ["rev2"], "mentis:E": ["mentis"]}}, "test")
+    h2 = mworld.lane("lane2", files=("b.txt",))
+    mworld.merge(h2)
+    mworld.brain.verdict("V3", h2, execution="x-rev-3")
+    assert ac.current(mworld.s, ac.verdicts_for(mworld.s, mworld.repo))[h2]["verdict"] == "ACCEPT"
+
+
+def test_a_mentis_pass_counts_only_for_a_commit_in_the_reviewed_works_checkout(mworld, tmp_path):
+    """rev2 run 61: the verdict's commit is bound to the Work under review: it must be in the history
+    of the checkout the review request declares (a checkout of this repository), full id or short.
+    A pass of a commit that checkout never held does not count."""
+    h = mworld.lane("lane1")
+    work = tmp_path / "work-checkout"
+    _git(mworld.repo, "worktree", "add", "-q", "--detach", str(work), mworld.base)
+    mworld.brain.review("R5", checkout=str(work))
+    mworld.brain.verdict("V5", h, request="R5")                  # the full id: not in that checkout
+    assert h not in ac.current(mworld.s, ac.verdicts_for(mworld.s, mworld.repo))
+    _git(work, "checkout", "-q", "--detach", h)                  # the Work's checkout holds h
+    assert ac.current(mworld.s, ac.verdicts_for(mworld.s, mworld.repo))[h]["verdict"] == "ACCEPT"
+
+
+def test_the_verdicts_file_keeps_working_with_a_brain_configured(mworld):
+    h = mworld.lane("lane1")
+    mworld.verdict(h, "ACCEPT")
+    m = mworld.merge(h)
+    assert mworld.push().returncode == 0
+    assert _remote_head(mworld) == m
+
+
+def test_a_file_line_cannot_pose_as_a_mentis_review(mworld):
+    h = mworld.lane("lane1")
+    with open(mworld.doc["verdicts"], "a", encoding="utf-8") as f:
+        f.write(json.dumps({"time": "2026-12-05T08:00:00-05:00", "head": h, "lane": "mentis:E",
+                            "reviewer": "mentis:p-rev", "verdict": "ACCEPT", ac.BRAIN_MARK: "V1"}) + "\n")
+    mworld.merge(h)
+    assert mworld.push().returncode != 0
+
+
+def test_a_configured_brain_that_cannot_be_read_refuses_everything(mworld):
+    h = mworld.lane("lane1")
+    mworld.verdict(h, "ACCEPT")
+    mworld.merge(h)
+    (mworld.brain.folder / "corpus.db").rename(mworld.brain.folder / "moved.db")
+    r = mworld.push()
+    assert r.returncode != 0 and "cannot be read" in r.stderr.replace("has no database: its verdicts cannot be read",
+                                                                         "cannot be read")
+
+
+def test_the_brain_is_the_one_the_named_environment_serves_and_is_opened_read_only(world, tmp_path):
+    b = Brain(tmp_path / "served")
+    doc = {"acceptance": {**world.doc, "mentis_reviews": {"environment": "test"}},
+           "environments": {"test": {"brain": str(b.folder)}, "day-to-day": {"brain": "elsewhere"}}}
+    sec = ac.resolve_section(doc)
+    assert sec["mentis_reviews"]["brain"] == str(b.folder)
+    assert "brain" not in doc["acceptance"]["mentis_reviews"], "the configuration itself is not changed"
+    s = ac.Settings(sec, "t")
+    con = ac._brain(s.brain)
+    import sqlite3
+    with pytest.raises(sqlite3.OperationalError):
+        con.execute("INSERT INTO operational (id, at, actor, act, about, detail) VALUES ('x', 1, 'a', 'b', '[]', '{}')")
+    con.close()
+    with pytest.raises(ac.NotCovered, match="names no Brain"):
+        ac.Settings({**world.doc, "mentis_reviews": {"environment": "nowhere"}}, "t")
+
+
+def test_real_environments_file_counts_the_reviews_test_records():
+    doc = json.loads((pathlib.Path(me.__file__).parent / "environments.json").read_text("utf-8"))
+    assert doc["acceptance"]["mentis_reviews"] == {"environment": "test"}
+    assert "mentis" in doc["acceptance"]["reviewers"]["*"], "Mentis's reviews count only where assigned"
+    sec = ac.resolve_section(doc)
+    assert sec["mentis_reviews"]["brain"] == doc["environments"]["test"]["brain"]
+    assert me.Config(pathlib.Path(me.__file__).parent / "environments.json").acceptance_doc["mentis_reviews"]["brain"] \
+        == doc["environments"]["test"]["brain"]
+
+
+def test_a_short_commit_counts_only_in_the_repository_its_review_declares(mworld, tmp_path):
+    """A Brain holds reviews of many repositories, and agents write short commit ids: another
+    repository's 7-character prefix could name a commit here by chance. A short id counts only when
+    the review's declared checkout is a checkout of this repository holding it."""
+    other = tmp_path / "other"
+    subprocess.run(["git", "init", "-q", str(other)], check=True)
+    h = mworld.lane("lane1")
+    mworld.brain.review("R8", checkout=str(other))
+    mworld.brain.verdict("V8", h[:12], request="R8")
+    mworld.brain.review("R7", checkout=str(tmp_path / "gone"))
+    mworld.brain.verdict("V7", h[:12], request="R7", execution="x-rev-7")
+    assert h not in ac.current(mworld.s, ac.verdicts_for(mworld.s, mworld.repo))
+    # a full id names one commit anywhere, but a pass still counts only when the review's declared
+    # checkout holds it (rev2 run 61: bound to the reviewed Work)
+    mworld.brain.verdict("V9", h, request="R8", execution="x-rev-9")
+    assert h not in ac.current(mworld.s, ac.verdicts_for(mworld.s, mworld.repo))
+    mworld.merge(h)                                                         # R1's checkout holds h
+    mworld.brain.verdict("V10", h, request="R1", execution="x-rev-10")
+    assert ac.current(mworld.s, ac.verdicts_for(mworld.s, mworld.repo))[h]["verdict"] == "ACCEPT"
+
+
+def test_a_mentis_block_is_answered_by_its_works_pass_of_the_correction_also_accepted_in_the_file(mworld):
+    """The demonstration's shape (fa96b881 blocked, 3b6ee60c passed by the same Work's reviewer, then
+    rev2 accepted 3b6ee60c too): the file's later ACCEPT of the correction does not hide the Work's
+    own pass that answers the block."""
+    h = mworld.lane("lane1")
+    mworld.merge(h)
+    b = mworld.brain
+    b.verdict("V1", h, verdict="block")
+    fixed = mworld.lane("lane1", start="lane1")
+    m = mworld.merge(fixed)
+    b.verdict("V2", fixed, execution="x-rev-2")
+    mworld.verdict(fixed, "ACCEPT")                  # rev2, later: the current verdict of `fixed`
+    assert ac.current(mworld.s, ac.verdicts_for(mworld.s, mworld.repo))[fixed]["reviewer"] == "rev2"
+    assert ac.uncovered(mworld.s, mworld.repo, m, exclude=[mworld.base]) == []
+    assert mworld.push().returncode == 0
+
+
+def test_mentis_reviews_of_the_accepted_baseline_line_decide_nothing(mworld):
+    """The Brain holds Mentis's reviews from before the gate counted them; a block of a commit already
+    in the configured baseline line (accepted by definition) does not refuse every later push."""
+    old = mworld.lane("old")
+    mworld.merge(old)
+    line = _git(mworld.repo, "rev-parse", "HEAD").stdout.strip()
+    mworld.brain.verdict("V0", old, verdict="block")
+    mworld.s = ac.Settings({**mworld.s.doc, "baseline": line}, "test")
+    assert old not in ac.current(mworld.s, ac.verdicts_for(mworld.s, mworld.repo))
+    h = mworld.lane("lane1")
+    m = mworld.merge(h)
+    mworld.verdict(h, "ACCEPT")
+    assert ac.uncovered(mworld.s, mworld.repo, m, exclude=[line]) == []
