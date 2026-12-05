@@ -135,7 +135,11 @@ pub fn build_differs(node: &str, facts: Option<&Value>) -> Option<String> {
     build_differs_from(build_commit(), node, facts)
 }
 
-fn build_differs_from(server: Option<&str>, node: &str, facts: Option<&Value>) -> Option<String> {
+pub(crate) fn build_differs_from(
+    server: Option<&str>,
+    node: &str,
+    facts: Option<&Value>,
+) -> Option<String> {
     if node == LOCAL {
         return None;
     }

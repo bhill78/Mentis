@@ -48,11 +48,19 @@ pub struct NodeJobs {
     pub capabilities: Vec<String>,
     /// `<os>-<arch>` the node's hello declares; `None` from a node that does not say.
     pub platform: Option<String>,
+    /// Why the node's binaries cannot take this server's work (`mars::build_differs`: another
+    /// release, or one too old to say its commit); `None` when they are this server's own.
+    pub build_differs: Option<String>,
 }
 
 impl NodeJobs {
     /// What node `node`'s hello `facts` declare of jobs; `None` where it takes none.
     pub fn of(node: &str, facts: &Value) -> Option<NodeJobs> {
+        Self::of_server(crate::mars::build_commit(), node, facts)
+    }
+
+    /// [`NodeJobs::of`] for a server built from `server` (`None`: built without a checkout).
+    fn of_server(server: Option<&str>, node: &str, facts: &Value) -> Option<NodeJobs> {
         let jobs = facts.get("jobs").filter(|j| j.is_object())?;
         let names = |v: Option<&Value>| -> Vec<String> {
             v.and_then(Value::as_array)
@@ -74,6 +82,7 @@ impl NodeJobs {
                 .get("platform")
                 .and_then(Value::as_str)
                 .map(str::to_owned),
+            build_differs: crate::mars::build_differs_from(server, node, Some(facts)),
         })
         .filter(|n| n.slots > 0)
     }
@@ -85,6 +94,10 @@ impl NodeJobs {
             && asked != node
         {
             return Err(format!("{node} is not the node asked for ({asked})"));
+        }
+        // accept6 D8, as for runs: a node of another release is given nothing, and says why.
+        if let Some(why) = &self.build_differs {
+            return Err(why.clone());
         }
         if let Some(repo) = job.pointer("/workspace/repo").and_then(Value::as_str)
             && !self.repos.iter().any(|r| r == repo)
@@ -783,7 +796,7 @@ pub(super) fn view(shared: &Shared) -> Value {
             Some(
                 json!({"node": jobs.node, "slots": jobs.slots, "cpus": jobs.cpus,
                         "memory_mb": jobs.memory_mb, "repos": jobs.repos,
-                        "capabilities": jobs.capabilities}),
+                        "capabilities": jobs.capabilities, "build_differs": jobs.build_differs}),
             )
         })
         .collect();
