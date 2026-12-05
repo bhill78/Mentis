@@ -418,6 +418,12 @@ def _enforce_consent(act: dict, out: list) -> None:
                     "native": {"requires": requires, "eligibility": judged}})
         return
     requires.remove("enforce_consent")
+    # The same member inside the list an "unestablished capability" disclosure names; a disclosure
+    # about that requirement alone has no Python counterpart and is left to show.
+    disclosed = inputs.get("disclosed") or []
+    for i, line in enumerate(disclosed):
+        if isinstance(line, str):
+            disclosed[i] = line.replace("', 'enforce_consent']", "']").replace("['enforce_consent', '", "['")
     for v in judged.values():
         del v["enforce_consent"]
     if not any(judged.values()):
