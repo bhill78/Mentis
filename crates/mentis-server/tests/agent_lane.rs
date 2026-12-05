@@ -413,8 +413,9 @@ async fn a_case_a_kept_route_declines_reaches_python_and_is_never_called_unsuppo
         assert!(!said.contains("UnsupportedShape"), "{path}: {said}");
         assert!(!said.starts_with("HTTP/1.1 422 "), "{path}: {said}");
     }
-    // The three production forwards, and the preview's Brain-wide Work read, are Python's answer.
-    for path in ["/api/work", "/api/work?limit=x", "/api/references?x=%ff", "/api/conversations?x=%ff"] {
+    // Two of production's forwards are Python's answer (the Work read's need a readable record:
+    // `the_work_read_s_declines_on_a_real_record_reach_python`).
+    for path in ["/api/references?x=%ff", "/api/conversations?x=%ff"] {
         let said = exchange(front, get(path)).await;
         assert!(said.starts_with("HTTP/1.1 200"), "{path}: {said}");
         assert!(said.ends_with("{\"ok\": true}"), "Python answered {path}: {said}");
