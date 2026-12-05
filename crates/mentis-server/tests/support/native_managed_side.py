@@ -266,7 +266,13 @@ def seed(root: str) -> None:
             "repository": {"review_of": reviewed_request},
         })
     continued = None
-    if mode in {"continues-ran-elsewhere", "continues-ran-here"}:
+    ran_modes = {
+        "continues-ran-elsewhere",
+        "continues-ran-here",
+        "continues-reviewed-elsewhere",
+        "continues-as-review-elsewhere",
+    }
+    if mode in ran_modes:
         # THE WORK THIS CONTINUES RAN BEFORE (distaccept E-15): the agent's run of the earlier
         # request started in a workspace, on a linked node that is gone now or on this machine.
         earlier_turn = cv.say(
@@ -276,8 +282,19 @@ def seed(root: str) -> None:
             addressed_to=[agent],
             written_by=owner,
         )
-        continued = cv.expect(earlier_turn, of=agent, kind="result", by=owner)
-        if mode == "continues-ran-elsewhere":
+        # A review's repository metadata (`{review_of: ...}`) names no place (rev3): on the earlier
+        # request, or on the continuation itself, it must not hide where the Work ran.
+        review_metadata = {"repository": {"review_of": "exp-reviewed-elsewhere"}}
+        continued = cv.expect(
+            earlier_turn,
+            of=agent,
+            kind="result",
+            by=owner,
+            detail=review_metadata if mode == "continues-reviewed-elsewhere" else None,
+        )
+        if mode == "continues-as-review-elsewhere":
+            request_detail.update(review_metadata)
+        if mode != "continues-ran-here":
             ran = {"workspace": "/srv/work/checkout", "node": "node-gone"}
         else:
             here = Path(root) / "earlier-checkout"
