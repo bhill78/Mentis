@@ -118,13 +118,16 @@ enum Stall {
     Unstarted(Act),
     /// The bounded continuation (`work-continued`) nobody started.
     Continuation(Act),
+    /// A credential failure cannot be repaired by silently retrying the same runtime.
+    NeedsAttention(Act),
 }
 
 impl Stall {
     /// The act the stall is read from: one decision per basis, ever.
     fn basis(&self) -> &str {
         match self {
-            Stall::Abandoned(a) | Stall::Ended(a) | Stall::Unstarted(a) | Stall::Continuation(a) => &a.id,
+            Stall::Abandoned(a) | Stall::Ended(a) | Stall::Unstarted(a) | Stall::Continuation(a)
+            | Stall::NeedsAttention(a) => &a.id,
         }
     }
 }
@@ -146,6 +149,25 @@ fn continuable(end: &Act) -> bool {
         .to_owned();
     terminal == "interrupted"
         || matches!(kind.as_str(), "interrupted" | "rate_limited" | "quota" | "capacity")
+}
+
+fn needs_attention(end: &Act) -> bool {
+    let kind = end
+        .detail_get("error")
+        .ok()
+        .flatten()
+        .and_then(|error| error.get("kind"))
+        .and_then(Py::as_str)
+        .unwrap_or_default();
+    let evidence_kind = end
+        .detail_get("runtime_evidence")
+        .ok()
+        .flatten()
+        .and_then(|evidence| evidence.get("error_kind"))
+        .and_then(Py::as_str)
+        .unwrap_or_default();
+    matches!(kind, "auth_required" | "authentication" | "credential")
+        || evidence_kind == "auth_required"
 }
 
 fn stall_of(
@@ -239,8 +261,13 @@ fn stall_of(
     if own.iter().any(|a| a.seq > end.seq && !a.is(SUPERVISED)) {
         return Ok(None);
     }
-    if end.is(FAILED) && continuable(&end) {
-        return Ok(Some(Stall::Ended(end)));
+    if end.is(FAILED) {
+        if needs_attention(&end) {
+            return Ok(Some(Stall::NeedsAttention(end)));
+        }
+        if continuable(&end) {
+            return Ok(Some(Stall::Ended(end)));
+        }
     }
     Ok(None)
 }
@@ -392,7 +419,7 @@ fn act_on(
         .iter()
         .filter(|a| says(a, "action").as_deref() == Some("relaunch"))
         .count();
-    let (basis, what, resumed_from) = match &stall {
+    let (basis, what, resumed_from, ask_now) = match &stall {
         Stall::Abandoned(start) => {
             // Its end, recorded once: the process that held it has ended.
             act_at(
@@ -417,22 +444,30 @@ fn act_on(
                 ]),
             )?;
             out.acted += 1;
-            (start.id.clone(), "its run was abandoned", None)
+            (start.id.clone(), "its run was abandoned", None, false)
         }
-        Stall::Ended(end) => (end.id.clone(), "its last run was interrupted", None),
+        Stall::Ended(end) => (end.id.clone(), "its last run was interrupted", None, false),
         Stall::Unstarted(resumed) => (
             resumed.id.clone(),
             "it was resumed and no run of it started",
             Some(resumed.id.clone()),
+            false,
         ),
         Stall::Continuation(continued) => (
             continued.id.clone(),
             "its bounded continuation was recorded and no run of it started",
             None,
+            false,
+        ),
+        Stall::NeedsAttention(end) => (
+            end.id.clone(),
+            "its run could not authenticate and cannot continue until its credential is repaired or another placement is chosen",
+            None,
+            true,
         ),
     };
     // A Work this server is draining for would only be held; the dispatch door decides that.
-    if relaunched < RELAUNCH_ATTEMPTS {
+    if !ask_now && relaunched < RELAUNCH_ATTEMPTS {
         record(
             rec,
             request,

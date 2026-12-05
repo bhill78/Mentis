@@ -23,8 +23,14 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use mentis_record::write::WriteError;
 use serde_json::{Map, Value, json};
+
+use super::Shared;
+use super::door::DoorGrant;
 
 pub const OP: &str = "initiate_release";
 const WAIT_DEFAULT_S: u64 = 600;
@@ -55,6 +61,29 @@ if os.name == "nt":
 else:
     p = subprocess.Popen(argv, start_new_session=True, **kw)
 print(p.pid, flush=True)
+"#;
+
+/// Runs outside the front's process tree. The deploy's exit is the event: a switch reports to the
+/// replacement front at TEST's stable address; a refusal reports to the front which stayed up.
+const SUPERVISE: &str = r#"import json, subprocess, sys, urllib.request
+cwd, report_url, token, release, log, argv = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6:]
+print('starting mechanical TEST deploy:', ' '.join(argv), flush=True)
+try:
+    child = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL)
+    print('mechanical TEST deploy pid', child.pid, flush=True)
+    code = child.wait()
+    result = 'succeeded' if code == 0 else 'failed'
+    disposition = 'switched' if code == 0 else ('refused' if code == 2 else 'failed')
+    summary = 'TEST release %s %s (deployment tool exit %s)' % (release, disposition, code)
+except BaseException as exc:
+    result, summary = 'failed', 'TEST release %s could not run: %s' % (release, exc)
+payload = json.dumps({'token': token, 'result': result, 'summary': summary, 'evidence': [log]}).encode('utf-8')
+request = urllib.request.Request(report_url, data=payload, headers={'Content-Type': 'application/json', 'X-Mentis-Client': '1'}, method='POST')
+try:
+    with urllib.request.urlopen(request, timeout=60) as response:
+        print('Mentis accepted deployment completion:', response.status, response.read().decode('utf-8', 'replace'), flush=True)
+except BaseException as exc:
+    print('Mentis could not accept deployment completion:', exc, flush=True)
 "#;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -359,7 +388,7 @@ pub fn start_detached(
     }
 }
 
-fn launch(call: &Invocation) -> Result<(u32, PathBuf), String> {
+fn release_log(call: &Invocation) -> Result<PathBuf, String> {
     std::fs::create_dir_all(&call.tooling.logs).map_err(|error| {
         format!(
             "its log folder {} could not be made: {error}",
@@ -370,25 +399,167 @@ fn launch(call: &Invocation) -> Result<(u32, PathBuf), String> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|since| since.as_millis())
         .unwrap_or(0);
-    let log = call
+    Ok(call
         .tooling
         .logs
-        .join(format!("deploy-test-{}-{stamp}.log", call.release));
-    let mut program: Vec<OsString> = vec![
+        .join(format!("deploy-test-{}-{stamp}.log", call.release)))
+}
+
+fn launch(call: &Invocation, log: &Path, arm: &crate::detached::ReleaseArm) -> Result<u32, String> {
+    let root = tool_root(&call.tooling.tool);
+    let mut deploy: Vec<OsString> = vec![
         call.tooling.python.clone().into(),
         call.tooling.tool.clone().into(),
     ];
-    program.extend(call.args.iter().map(OsString::from));
-    let pid = start_detached(
-        &call.tooling.python,
-        &program,
-        &tool_root(&call.tooling.tool),
-        &log,
-    )?;
-    Ok((pid, log))
+    deploy.extend(call.args.iter().map(OsString::from));
+    let mut program: Vec<OsString> = vec![
+        call.tooling.python.clone().into(),
+        "-I".into(),
+        "-c".into(),
+        SUPERVISE.into(),
+        root.clone().into(),
+        arm.report_url.clone().into(),
+        arm.token.clone().into(),
+        call.release.clone().into(),
+        log.into(),
+    ];
+    program.extend(deploy);
+    let pid = start_detached(&call.tooling.python, &program, &root, log)?;
+    Ok(pid)
 }
 
-pub async fn answer(args: &Map<String, Value>) -> (u16, String) {
+async fn arm(
+    call: &Invocation,
+    log: &Path,
+    granted: &DoorGrant,
+    shared: &Shared,
+) -> Result<crate::detached::ReleaseArm, (u16, String)> {
+    super::door::check_grant(granted, shared).map_err(|why| {
+        let (status, body) = refusal(
+            403,
+            "governance",
+            format!("the run's grant no longer stands: {why}. Nothing was started"),
+        );
+        (status, body.to_string())
+    })?;
+    let (_, allowed) = super::door::authority_now(granted, shared)
+        .await
+        .map_err(|why| {
+            let (status, body) = refusal(
+                503,
+                "record",
+                format!(
+                    "the Work's release authority could not be read: {why}. Nothing was started"
+                ),
+            );
+            (status, body.to_string())
+        })?;
+    if !allowed.contains(&OP) {
+        let (status, body) = refusal(
+            403,
+            "governance",
+            "the Work no longer has initiate_release authority. Nothing was started".into(),
+        );
+        return Err((status, body.to_string()));
+    }
+    let identity = granted.grant().identity.clone().ok_or_else(|| {
+        let (status, body) = refusal(
+            403,
+            "governance",
+            "the run has no Work identity. Nothing was started".into(),
+        );
+        (status, body.to_string())
+    })?;
+    let grant = crate::artifacts::Grant {
+        scope: granted.grant().scope.clone(),
+        participant: identity.participant,
+        execution: identity.instance,
+        runtime: identity.runtime,
+        expectation: identity.expectation,
+        conversation: identity.conversation,
+        delivered: granted.grant().delivered.clone(),
+        operations: granted.grant().operations.clone(),
+        run: identity.run,
+        persona: identity.persona,
+        host: identity.host,
+    };
+    let window = Arc::clone(&shared.context.window);
+    let bundle = window.bundle().map_err(|why| {
+        let (status, body) = refusal(
+            503,
+            "record",
+            format!("the release event could not be rendered: {why}. Nothing was started"),
+        );
+        (status, body.to_string())
+    })?;
+    let writer = shared.writer().ok_or_else(|| {
+        let (status, body) = refusal(
+            503,
+            "record",
+            "there is no writer to record the release event. Nothing was started".into(),
+        );
+        (status, body.to_string())
+    })?;
+    let root = shared.mirror.brain().to_path_buf();
+    let report_at = shared.native_via.clone();
+    let release = call.release.clone();
+    let location = log.to_string_lossy().into_owned();
+    let ran = tokio::task::spawn_blocking(move || {
+        writer.run(move |tx| {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0.0, |since| since.as_secs_f64());
+            let mut next = super::door::new_id;
+            let token = || crate::session_grant::token().ok();
+            let mut world = crate::turns::World {
+                now,
+                new_id: &mut next,
+                window: &window,
+                bundle: &bundle,
+                report_at: Some(&report_at),
+                token: &token,
+                offers: None,
+                exact: None,
+                job_nodes: None,
+            };
+            let mut rec = crate::artifacts::Rec::new(tx, &root);
+            match crate::detached::arm_release(&mut rec, &grant, &release, &location, &mut world) {
+                Ok(answer) => Ok(answer),
+                Err(crate::artifacts::Stop::Write(error)) => Err(error),
+                Err(crate::artifacts::Stop::Forward(why)) => Err(WriteError::Refused {
+                    detail: format!("release event forwarded: {why}"),
+                }),
+            }
+        })
+    })
+    .await;
+    match ran {
+        Ok(Ok(Ok(arm))) => Ok(arm),
+        Ok(Ok(Err(answer))) => Err((answer.status, answer.body.dumps())),
+        Ok(Err(error)) => {
+            let (status, body) = refusal(
+                503,
+                "record",
+                format!("the release event could not be recorded: {error}. Nothing was started"),
+            );
+            Err((status, body.to_string()))
+        }
+        Err(error) => {
+            let (status, body) = refusal(
+                503,
+                "record",
+                format!("the release event job failed: {error}. Nothing was started"),
+            );
+            Err((status, body.to_string()))
+        }
+    }
+}
+
+pub async fn answer(
+    args: &Map<String, Value>,
+    granted: &DoorGrant,
+    shared: &Shared,
+) -> (u16, String) {
     let (call, key) = match invocation(args) {
         Ok(called) => called,
         Err((status, body)) => return (status, body.to_string()),
@@ -437,12 +608,32 @@ pub async fn answer(args: &Map<String, Value>) -> (u16, String) {
             .to_string(),
         );
     }
+    let log = match release_log(&call) {
+        Ok(log) => log,
+        Err(error) => {
+            if let Some(kept) = &kept {
+                kept.forget();
+            }
+            return (503, refusal(503, "deployment-tool", error).1.to_string());
+        }
+    };
+    let arm = match arm(&call, &log, granted, shared).await {
+        Ok(arm) => arm,
+        Err(answer) => {
+            if let Some(kept) = &kept {
+                kept.forget();
+            }
+            return answer;
+        }
+    };
+    let waiting_on = arm.operation.clone();
     let started = call.clone();
-    let launched = tokio::task::spawn_blocking(move || launch(&started))
+    let launch_log = log.clone();
+    let launched = tokio::task::spawn_blocking(move || launch(&started, &launch_log, &arm))
         .await
         .unwrap_or_else(|error| Err(error.to_string()));
     match launched {
-        Ok((pid, log)) => {
+        Ok(pid) => {
             let body = json!({
                 "ok": true,
                 "operation": OP,
@@ -450,7 +641,8 @@ pub async fn answer(args: &Map<String, Value>) -> (u16, String) {
                 "release": call.release,
                 "pid": pid,
                 "log": log.to_string_lossy(),
-                "note": "the existing mechanical deployment tool was started outside this server's process tree; it repeats every check under the environment's lock, waits for runs as the tool's rules say, and its lifecycle record is the outcome",
+                "waiting_on": waiting_on,
+                "note": "the existing mechanical deployment tool was started outside this server's process tree; its switched or refused completion reports once to Mentis and resumes this waiting Work",
             });
             if let Some(kept) = &kept {
                 // When this fails the key stays "starting": a resend is refused, never repeated.

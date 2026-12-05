@@ -1104,6 +1104,25 @@ fn record_material_as(
         Ok(pairs) => pairs,
         Err(said) => return say(said),
     };
+    // A Conversation is the container in which work happened, not the material whose efficacy
+    // ordinary work may evaluate. An explicitly organising run can still use the generic ladder.
+    let mut evaluates_conversation = false;
+    for (relation, reference) in &context {
+        if *relation == "outcome-of"
+            && rec
+                .entry(reference)?
+                .is_some_and(|entry| entry.def_name.as_deref() == Some("conversation"))
+        {
+            evaluates_conversation = true;
+            break;
+        }
+    }
+    if evaluates_conversation && !crate::turns::admitted(rec, grant, "coordinate")? {
+        return say(
+            "recording an outcome of a Conversation is organising: ordinary work records the Conversation as in_context and names the adopted material in outcome_of"
+                .to_owned(),
+        );
+    }
     // `corpus.write`: a body may carry only the fields its Kind declares. Written after the
     // basis and outcome checks, before any link is.
     if let Some(Py::List(allowed)) = declared.get("fields") {

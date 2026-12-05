@@ -268,6 +268,30 @@ fn append(writer: &Writer, id: &str, at: f64, act: &str, exe: &str, caused_by: &
         .unwrap();
 }
 
+/// E-7b: authentication is not a transient interruption. Once quiet, it is shown in Activity and
+/// asked of the coordinator/owner immediately; retrying the same unusable credential is forbidden.
+#[test]
+fn a_credential_failure_is_reported_instead_of_silently_retried() {
+    let (base, ids) = seeded("credential-failure");
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    // A late seeded request, guaranteed to be inside the pass's bounded RECENT window.
+    let work = ids["held_c"].as_str().unwrap().to_owned();
+    let at = 1_700_100_000.0;
+    append(&writer, "opr-auth-start", at, "execution-started", "E-auth", &work,
+        serde_json::json!({}));
+    append(&writer, "opr-auth-end", at + 1.0, "delivery-failed", "E-auth", "opr-auth-start",
+        serde_json::json!({"error": {"kind": "auth_required", "message": "OAuth expired"},
+                           "runtime_evidence": {"error_kind": "auth_required"}}));
+    let now = at + supervision::QUIET_S + 2.0;
+    let done = supervision::pass(&writer, &base, now, now, &[], &fresh).unwrap();
+    assert!(done.relaunch.iter().all(|(request, _, _)| request != &work), "{done:?}");
+    assert!(done.dispatch.iter().any(|(_, why)| why.contains(&work)), "{done:?}");
+    assert!(supervised(&writer).iter().any(|(request, action)|
+        request == &work && action == "asked"));
+    drop(writer);
+    task.join();
+}
+
 /// rev2 F2: a bounded continuation whose start was lost (the server restarted during its pause)
 /// is seen by the liveness pass once its pause and the quiet time have passed, and continued once
 /// -- never sooner, and never twice for the same continuation.

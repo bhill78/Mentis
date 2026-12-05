@@ -20,6 +20,9 @@ with (top / "release-invocations.jsonl").open("a", encoding="utf-8") as out:
     out.write(json.dumps({"args": args, "cwd": os.getcwd()}) + "\n")
 
 if args[-1:] == ["--check-only"]:
+    if "slow-ready" in args:
+        # Longer than the bridge's ordinary 30 s ask timeout.
+        time.sleep(31)
     if "missing-gate" in args:
         print(
             "refused: release missing-gate is not deployed to test: it is not qualified: "

@@ -61,7 +61,7 @@ async fn call(front: std::net::SocketAddr, token: &str, args: Value) -> (u16, Va
     let mut stream = TcpStream::connect(front).await.unwrap();
     stream.write_all(request.as_bytes()).await.unwrap();
     let mut answer = Vec::new();
-    tokio::time::timeout(Duration::from_secs(30), stream.read_to_end(&mut answer))
+    tokio::time::timeout(Duration::from_secs(90), stream.read_to_end(&mut answer))
         .await
         .expect("the real door answers")
         .unwrap();
@@ -75,6 +75,7 @@ struct Front {
     address: std::net::SocketAddr,
     grants: NativeGrants,
     brain: PathBuf,
+    work: Value,
     serving: tokio::task::JoinHandle<()>,
     upstream: TcpListener,
     _reader: std::sync::Arc<dyn mentis_record::RecordReader>,
@@ -86,9 +87,25 @@ async fn start_front(scratch: &Path) -> Front {
     let brain = scratch.join("brain");
     mentis_record::Brain::create(&brain).unwrap();
     mentis_install::initialize_new_brain(&brain).unwrap();
+    let seeded = std::process::Command::new(
+        std::env::var_os("MENTIS_PARITY_PYTHON").expect("the fixture Python"),
+    )
+    .current_dir(repo_root())
+    .env("PYTHONPATH", repo_root())
+    .arg(repo_root().join("crates/mentis-server/tests/support/release_front_side.py"))
+    .arg(&brain)
+    .output()
+    .unwrap();
+    assert!(seeded.status.success(), "{}", String::from_utf8_lossy(&seeded.stderr));
+    let work: Value = serde_json::from_slice(&seeded.stdout).unwrap();
     let dist = scratch.join("dist");
     std::fs::create_dir_all(&dist).unwrap();
     std::fs::write(dist.join("index.html"), "<index>").unwrap();
+    std::fs::copy(
+        repo_root().join("apps/fluid-web/dist/render-check.js"),
+        dist.join("render-check.js"),
+    )
+    .expect("the UI fixture build provides render-check.js");
     std::fs::write(
         scratch.join("brain.owner-auth.json"),
         r#"{"format":1,"mode":"trusted-local"}"#,
@@ -122,6 +139,7 @@ async fn start_front(scratch: &Path) -> Front {
         address,
         grants,
         brain,
+        work,
         serving,
         upstream,
         _reader: reader,
@@ -129,6 +147,7 @@ async fn start_front(scratch: &Path) -> Front {
 }
 
 fn grant(front: &Front, operations: Vec<String>, execution: &str) -> String {
+    let governed = operations.iter().any(|op| op == "initiate_release");
     let prepared = front
         .grants
         .prepare(Grant {
@@ -137,11 +156,11 @@ fn grant(front: &Front, operations: Vec<String>, execution: &str) -> String {
             operations: Some(operations),
             identity: Some(Identity {
                 instance: Some(execution.into()),
-                participant: None,
+                participant: governed.then(|| front.work["agent"].as_str().unwrap().into()),
                 runtime: Some("release-test".into()),
-                expectation: None,
-                conversation: None,
-                run: None,
+                expectation: governed.then(|| front.work["expectation"].as_str().unwrap().into()),
+                conversation: governed.then(|| front.work["conversation"].as_str().unwrap().into()),
+                run: governed.then(|| front.work["run"].as_str().unwrap().into()),
                 persona: None,
                 host: None,
             }),
@@ -169,7 +188,8 @@ async fn governed_release_is_test_only_refuses_in_words_and_detaches_through_the
     let scratch = scratch("front");
     let tooling = tooling(&scratch);
     unsafe {
-        std::env::set_var("MENTIS_RUST_WRITES", "");
+        std::env::set_var("MENTIS_RUST_WRITES", "detached_report");
+        std::env::set_var("MENTIS_DISPATCH", "rust");
         std::env::set_var("MENTIS_RELEASE_STUB_DIR", &scratch);
         for var in TOOLING {
             std::env::remove_var(var);
@@ -268,8 +288,6 @@ async fn governed_release_is_test_only_refuses_in_words_and_detaches_through_the
     let log = PathBuf::from(body["log"].as_str().unwrap());
     assert!(log.starts_with(scratch.join("governed-releases")), "{body}");
 
-    // Ending the front's serving task stands in for the asking run going away.
-    front.serving.abort();
     std::fs::write(scratch.join("proceed"), "").unwrap();
     // (the pid is the started program's; a Windows virtual-environment python.exe is a
     // redirector whose interpreter has its own)
@@ -308,6 +326,24 @@ async fn governed_release_is_test_only_refuses_in_words_and_detaches_through_the
     assert_eq!(ready[1]["args"], expected(&[]), "{calls:#?}");
     let log = std::fs::read_to_string(&log).unwrap();
     assert!(log.contains("stub deploy finished"), "{log}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let resumed = loop {
+        let counted = std::process::Command::new(
+            std::env::var_os("MENTIS_PARITY_PYTHON").expect("the fixture Python"),
+        )
+        .current_dir(repo_root())
+        .env("PYTHONPATH", repo_root())
+        .arg(repo_root().join("crates/mentis-server/tests/support/release_front_side.py"))
+        .arg(&front.brain)
+        .arg("count-resumed")
+        .arg(front.work["expectation"].as_str().unwrap())
+        .output()
+        .unwrap();
+        let count: i64 = String::from_utf8_lossy(&counted.stdout).trim().parse().unwrap();
+        if count > 0 || Instant::now() >= deadline { break count; }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(resumed, 1, "the deploy completion resumes its waiting Work once");
 
     // No governed call was forwarded to the Python compatibility server. The mirror may have
     // made its own private grant-pull connection, so inspect everything the stand-in received.
@@ -328,6 +364,7 @@ async fn governed_release_is_test_only_refuses_in_words_and_detaches_through_the
             .all(|request| !request.starts_with("POST /api/worker ")),
         "{upstream_requests:#?}"
     );
+    front.serving.abort();
     drop(front);
     let _ = std::fs::remove_dir_all(scratch);
 }
@@ -342,7 +379,8 @@ async fn the_deploy_survives_a_kill_of_the_whole_tree_of_the_front_that_started_
         .args(["helper_front", "--exact", "--ignored", "--nocapture"])
         .env(HELPER, &scratch)
         .env("MENTIS_RELEASE_STUB_DIR", &scratch)
-        .env("MENTIS_RUST_WRITES", "")
+        .env("MENTIS_RUST_WRITES", "detached_report")
+        .env("MENTIS_DISPATCH", "rust")
         .stdin(std::process::Stdio::null());
     for (var, value) in tooling(&scratch) {
         helper.env(var, value);

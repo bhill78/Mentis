@@ -8449,6 +8449,13 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
                                       # execution: only `sandboxed` (`execution.mode`).
                                       **({"execution_mode": child_mode}
                                          if child_mode else {})})
+            inherited = cv.authority_in_force(parent).get("operations") or []
+            if inherited:
+                cv.grant_authority(
+                    child, inherited, by=actor, source="delegated",
+                    because=("inherited from the explicit governed grant on "
+                             "the Work that delegated this task"),
+                    origin=parent)
             if args.get("restricted"):
                 from mentis import artifacts
                 artifacts.restrict(cv, child, by=actor,
@@ -8516,6 +8523,14 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
                                            here=here, actor=actor)
             if misplaced:
                 raise NotPermitted(misplaced)
+            outcome_of = args.get("outcome_of")
+            target = surface.corpus.read([outcome_of]) if outcome_of else []
+            authority = (cv.authority_in_force(parent).get("operations") or [])
+            if (target and (target[0].get("definition") or {}).get("name") == "conversation"
+                    and "coordinate" not in authority):
+                raise NotPermitted(
+                    "recording an outcome of a Conversation is organising: ordinary work "
+                    "records the Conversation as in_context and names the adopted material in outcome_of")
         try:
             with surface.corpus.atomic():
                 if name in ("record_material", "propose_material"):

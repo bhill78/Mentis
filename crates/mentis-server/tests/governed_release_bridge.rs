@@ -32,6 +32,7 @@ struct Front {
     address: std::net::SocketAddr,
     grants: NativeGrants,
     brain: PathBuf,
+    work: Value,
     _upstream: TcpListener,
     _reader: std::sync::Arc<dyn mentis_record::RecordReader>,
 }
@@ -40,9 +41,25 @@ async fn start_front(scratch: &Path) -> Front {
     let brain = scratch.join("brain");
     mentis_record::Brain::create(&brain).unwrap();
     mentis_install::initialize_new_brain(&brain).unwrap();
+    let seeded = Command::new(
+        std::env::var_os("MENTIS_PARITY_PYTHON").expect("the fixture Python"),
+    )
+    .current_dir(repo_root())
+    .env("PYTHONPATH", repo_root())
+    .arg(repo_root().join("crates/mentis-server/tests/support/release_front_side.py"))
+    .arg(&brain)
+    .output()
+    .unwrap();
+    assert!(seeded.status.success(), "{}", String::from_utf8_lossy(&seeded.stderr));
+    let work: Value = serde_json::from_slice(&seeded.stdout).unwrap();
     let dist = scratch.join("dist");
     std::fs::create_dir_all(&dist).unwrap();
     std::fs::write(dist.join("index.html"), "<index>").unwrap();
+    std::fs::copy(
+        repo_root().join("apps/fluid-web/dist/render-check.js"),
+        dist.join("render-check.js"),
+    )
+    .expect("the UI fixture build provides render-check.js");
     std::fs::write(
         scratch.join("brain.owner-auth.json"),
         r#"{"format":1,"mode":"trusted-local"}"#,
@@ -77,6 +94,7 @@ async fn start_front(scratch: &Path) -> Front {
         address,
         grants,
         brain,
+        work,
         _upstream: upstream,
         _reader: reader,
     }
@@ -91,11 +109,11 @@ fn grant(front: &Front, execution: &str) -> String {
             operations: Some(vec!["initiate_release".into()]),
             identity: Some(Identity {
                 instance: Some(execution.into()),
-                participant: None,
+                participant: Some(front.work["agent"].as_str().unwrap().into()),
                 runtime: Some("release-test".into()),
-                expectation: None,
-                conversation: None,
-                run: None,
+                expectation: Some(front.work["expectation"].as_str().unwrap().into()),
+                conversation: Some(front.work["conversation"].as_str().unwrap().into()),
+                run: Some(front.work["run"].as_str().unwrap().into()),
                 persona: None,
                 host: None,
             }),
@@ -195,7 +213,8 @@ async fn a_real_runs_bridge_reaches_initiate_release_and_one_key_starts_one_depl
         .unwrap();
     let logs = scratch.join("governed-releases");
     unsafe {
-        std::env::set_var("MENTIS_RUST_WRITES", "");
+        std::env::set_var("MENTIS_RUST_WRITES", "detached_report");
+        std::env::set_var("MENTIS_DISPATCH", "rust");
         std::env::set_var("MENTIS_RELEASE_STUB_DIR", &scratch);
         std::env::set_var(TOOLING[0], &python);
         std::env::set_var(TOOLING[1], &stub);
@@ -206,11 +225,12 @@ async fn a_real_runs_bridge_reaches_initiate_release_and_one_key_starts_one_depl
     let token = grant(&front, "exe-bridge");
 
     let ready = json!({"release": "ready", "environment": "test", "wait_for_runs_s": 37});
+    let slow = json!({"release": "slow-ready", "environment": "test", "wait_for_runs_s": 37});
     let mut keyed = ready.clone();
     keyed["op_key"] = json!("agent-key-1");
     let mut authorized = ready.clone();
     authorized["authorized_by"] = json!({"source": "owner-in-chat", "note": "go"});
-    let calls = vec![ready.clone(), keyed.clone(), keyed.clone(), authorized];
+    let calls = vec![slow, keyed.clone(), keyed.clone(), authorized];
     let results = {
         let token = token.clone();
         let front = &front;
@@ -275,4 +295,6 @@ async fn a_real_runs_bridge_reaches_initiate_release_and_one_key_starts_one_depl
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(marker.is_file(), "the stub deploys never finished");
+    // Let both exit-triggered reports finish before this test drops the front's writer task.
+    tokio::time::sleep(Duration::from_secs(1)).await;
 }

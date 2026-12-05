@@ -181,13 +181,13 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-enum DoorGrant {
+pub(super) enum DoorGrant {
     Native(native_grants::Granted),
     Mirrored(Granted<ProcessWatch, BrainFile>),
 }
 
 impl DoorGrant {
-    fn grant(&self) -> &super::grants::Grant {
+    pub(super) fn grant(&self) -> &super::grants::Grant {
         match self {
             Self::Native(g) => &g.grant,
             Self::Mirrored(g) => &g.grant,
@@ -212,7 +212,7 @@ impl DoorGrant {
     }
 }
 
-fn check_grant(granted: &DoorGrant, shared: &Shared) -> Result<(), &'static str> {
+pub(super) fn check_grant(granted: &DoorGrant, shared: &Shared) -> Result<(), &'static str> {
     match granted {
         DoorGrant::Native(granted) => match tail::Barrier::check(granted) {
             Ok(hold) => {
@@ -420,7 +420,7 @@ pub(super) async fn answer(
         } else if op == super::release::OP
             && (allowed.contains(&op.as_str()) || turns::admits_in_job(&op))
         {
-            super::release::answer(&args).await
+            super::release::answer(&args, &granted, shared).await
         } else if turns::MOVED.contains(&op.as_str())
             && (allowed.contains(&op.as_str()) || turns::admits_in_job(&op))
         {
@@ -735,7 +735,7 @@ async fn magnet_confined(
 /// grant's own.
 /// The door's `_authority_now`: the existing writer-backed authority reading, including the
 /// effective scope Python uses to word a refusal. A session has no request authority to refresh.
-async fn authority_now(
+pub(super) async fn authority_now(
     granted: &DoorGrant,
     shared: &Shared,
 ) -> Result<(String, Vec<&'static str>), &'static str> {

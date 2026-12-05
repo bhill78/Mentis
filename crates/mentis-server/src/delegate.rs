@@ -628,6 +628,10 @@ pub(crate) fn delegate(
     let Some(asked) = rec.expectation(Some(&parent))? else {
         return fwd("a run whose request the record does not hold");
     };
+    // A governed grant belongs to the Work. A task this Work delegates receives exactly what is
+    // in force here; the ordinary ancestor narrowing prevents a later parent word from leaving
+    // the child with more authority than its parent.
+    let inherited_authority = crate::turns::authority_in_force(rec, &parent)?;
     // THE OWNER'S LATER WORD COMES FIRST. A follow-up handed to this work since this run was
     // given its instructions is shown here, once, instead of the delegation; nothing is
     // delegated, and asking again proceeds (`_show_follow_ups`). Marked seen with the op key, in
@@ -2069,6 +2073,25 @@ pub(crate) fn delegate(
         vec![Py::str(&target)],
         detail,
     )?;
+    if !inherited_authority.is_empty() {
+        act(
+            rec,
+            world,
+            &w.actor,
+            "authority-granted",
+            Some(&conversation),
+            Some(&turn),
+            Some((&grant.execution, &grant.runtime)),
+            Py::str("inherited from the explicit governed grant on the Work that delegated this task"),
+            Some(&child),
+            vec![Py::str(&child), Py::str(&parent)],
+            pyjson::dict([
+                ("operations", Py::List(inherited_authority.iter().map(Py::str).collect())),
+                ("source", Py::str("delegated")),
+                ("origin", Py::str(&parent)),
+            ]),
+        )?;
+    }
     if restricted {
         let id = (world.new_id)("opr");
         crate::artifacts::restrict(rec, &child, &w.actor, &restricted_because, world.now, id)?;

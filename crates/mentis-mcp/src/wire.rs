@@ -13,6 +13,20 @@ use std::time::Duration;
 
 use crate::pyjson::{self, V};
 
+/// A release preflight may legitimately include a cold build. The server does not start the
+/// deploy until that preflight has answered, so this one operation must keep waiting for the
+/// server's definite started/refused answer instead of turning the ordinary 30 s agent-door
+/// patience into an OwnerError with an unknown result.
+const RELEASE_ANSWER_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+
+fn answer_timeout(operation: &str, ordinary: Duration) -> Duration {
+    if operation == "initiate_release" {
+        ordinary.max(RELEASE_ANSWER_TIMEOUT)
+    } else {
+        ordinary
+    }
+}
+
 /// What `_over` raises, by Python class name.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Failure {
@@ -206,8 +220,9 @@ impl Door {
             (u("op"), name.clone()),
             (u("args"), args.clone()),
         ]));
-        let secs = self.timeout.as_secs_f64();
-        let secs = trim_g(secs);
+        let ordinary_secs = trim_g(self.timeout.as_secs_f64());
+        let answer_timeout = answer_timeout(&op_name, self.timeout);
+        let answer_secs = trim_g(answer_timeout.as_secs_f64());
         let via = &self.via;
         // Connecting and sending: what urllib wraps in URLError.
         let mut stream = match self.connect() {
@@ -215,7 +230,7 @@ impl Door {
             Err(e)
                 if e.kind() == io::ErrorKind::TimedOut || e.kind() == io::ErrorKind::WouldBlock =>
             {
-                return Err(did_not_take(via, &op_name, &secs));
+                return Err(did_not_take(via, &op_name, &ordinary_secs));
             }
             Err(e) => {
                 return Err(Failure::NoOwner(format!(
@@ -241,7 +256,7 @@ impl Door {
         request.extend_from_slice(body.as_bytes());
         if let Err(e) = stream.write_all(&request).and_then(|_| stream.flush()) {
             if e.kind() == io::ErrorKind::TimedOut || e.kind() == io::ErrorKind::WouldBlock {
-                return Err(did_not_take(via, &op_name, &secs));
+                return Err(did_not_take(via, &op_name, &ordinary_secs));
             }
             return Err(Failure::NoOwner(format!(
                 "no Mentis is answering at {via} for corpus {}: <urlopen error {}>. The record can \
@@ -252,12 +267,19 @@ impl Door {
             )));
         }
         // Waiting for the answer: past here the whole request was sent.
+        if let Err(e) = stream.set_read_timeout(Some(answer_timeout)) {
+            return Err(Failure::NoOwner(format!(
+                "no Mentis is answering at {via} for corpus {}: <urlopen error {}>",
+                pyjson::repr(record),
+                os_words(&e)
+            )));
+        }
         let reply = match read_reply(&mut stream) {
             Ok(r) => r,
             Err(Cut::TimedOut) => {
                 return Err(Failure::Owner {
                     words: format!(
-                        "Mentis at {via} did not answer {} within {secs} s. It may still have done \
+                        "Mentis at {via} did not answer {} within {answer_secs} s. It may still have done \
                          it: do not report it as not done. Check the record, or call it again if it \
                          is safe to repeat.",
                         pyjson::repr(&op_name)
@@ -377,6 +399,23 @@ impl Door {
             }
         }
         Err(last)
+    }
+}
+
+#[cfg(test)]
+mod timeout_tests {
+    use super::*;
+
+    #[test]
+    fn a_release_waits_for_the_servers_definite_preflight_answer() {
+        assert_eq!(
+            answer_timeout("initiate_release", Duration::from_secs(30)),
+            RELEASE_ANSWER_TIMEOUT
+        );
+        assert_eq!(
+            answer_timeout("respond", Duration::from_secs(30)),
+            Duration::from_secs(30)
+        );
     }
 }
 

@@ -746,6 +746,12 @@ _ENTRY_ID = re.compile(r"\bent-[0-9a-f]{12}\b")
 
 def _adopted_before(cv, eid, at) -> bool:
     """Was `eid` standing, by an establishing link recorded before `at`?"""
+    entry = cv.corpus.read([eid])
+    if (not entry or
+            (entry[0].get("definition") or {}).get("name") == "conversation"):
+        # A Conversation is context, never adopted guidance. Its ent-* id in an
+        # outcome must not open an effectiveness evaluation about the Conversation.
+        return False
     standing = cv.corpus.stands(eid)
     if not standing["stands"]:
         return False

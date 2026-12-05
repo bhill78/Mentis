@@ -474,6 +474,12 @@ fn steps(ids: &Value) -> Vec<Value> {
                            "body": {"text": "tried the cache", "result": "partial",
                                     "attempted": true},
                            "outcome_of": s("workflow"), "in_context": c1, "op_key": "m4"}));
+    // A Conversation is where an outcome happened, never the material ordinary work evaluated.
+    step(&plain, op, json!({"kind": "outcome",
+                           "body": {"text": "tried the conversation", "result": "partial",
+                                    "attempted": true},
+                           "outcome_of": c1, "in_context": ids["runs"]["r1"]["turn"],
+                           "op_key": "m-conversation"}));
 
     // `propose_suitability`: validation, held evidence and caller provenance are decided in the
     // same keyed writer transaction. A proposal never establishes suitability.
@@ -1632,6 +1638,11 @@ empty:
     step(&waiter, op, awaited(json!(s("fu_child")), "aw_running_piece"));
     // `delegate`: a run hands part of the work it carries to another Participant.
     let op = "delegate";
+    let mut coordinating = grant(&s("coach"), "E-coord", Some(&s("coord_req")), &c1);
+    coordinating["scope"] = json!("organising");
+    coordinating["operations"] = json!(["coordinate"]);
+    step(&coordinating, op, json!({"participant": s("builder"),
+        "work": "Carry the governed part", "op_key": "dl_governed"}));
     let mut handing = answering(ids, "dg");
     handing["delivered"] = json!([s("build_workflow")]);
     let builder = s("builder");
