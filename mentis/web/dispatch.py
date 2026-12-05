@@ -1943,6 +1943,8 @@ def _failed_before_start(cv, *, participant, conversation, turn, expectation,
               **({"withdrawal": withdrawal} if withdrawal else {}),
               "traceback": traceback.format_exc()[-600:]}
     because = f"{type(exc).__name__}: {exc}"
+    # WHY IT NEVER STARTED, in the act's own evidence too (B3b), not only `because`.
+    detail["reason"] = because
     from mentis.evidence import terminal_causes as _terminal_causes
     causes = _terminal_causes({"because": because, "detail": detail},
                               evidence=expectation)
