@@ -1672,6 +1672,20 @@ def review_signal_of(cv, persona, repository) -> tuple[bool, str | None, str]:
     return True, ran, f"review work ({label}) of {author}, which ran on {ran}{by}"
 
 
+def review_author_of(cv, repository) -> dict | None:
+    """The latest run that authored a declared review's work.
+
+    Runtime and Participant separation must be read from the same lineage row;
+    callers must not infer either from aliases, defaults, or the carrier that
+    coordinated delegated work.
+    """
+    author = (repository["review_of"] if isinstance(repository, dict)
+              and isinstance(repository.get("review_of"), str)
+              and repository["review_of"] else None)
+    runs = _authoring_runs(cv, author) if author else []
+    return max(runs, key=lambda a: a["at"]) if runs else None
+
+
 def _authoring_runs(cv, author) -> list[dict]:
     """The runs that AUTHORED the reviewed work: not only the reviewed
     request's own runs but those of the work it delegated, since a carrier
@@ -1685,6 +1699,10 @@ def _authoring_runs(cv, author) -> list[dict]:
 
     def authoring(a):
         if a["act"] != "execution-started" or not a.get("runtime"):
+            return False
+        request = declared(cv, a.get("caused_by"))
+        if (isinstance(request, dict) and
+                request.get("review_of")):
             return False
         persona = (a.get("detail") or {}).get("persona")
         if persona and persona not in names:

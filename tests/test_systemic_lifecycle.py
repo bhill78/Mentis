@@ -345,6 +345,8 @@ def test_review_of_says_an_unnamed_review_works_where_the_work_was_done():
     delegate = next(t for t in ACT_TOOLS if t["name"] == "delegate")
     words = delegate["inputSchema"]["properties"]["review_of"]["description"]
     assert "works where the reviewed work was done" in words
+    assert "defaults this to the Work being delegated" in words
+    assert "verdict counts for that Work" in words
     assert "never works in the checkout" not in words
 
 

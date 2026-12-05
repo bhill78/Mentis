@@ -4871,7 +4871,11 @@ ACT_TOOLS = [
                 "review_of": {"type": "string",
                               "description": "for a review: the request "
                                              "(this work, or work you "
-                                             "delegated) it reviews. Without "
+                                             "delegated) it reviews. A review "
+                                             "activity or Reviewer Persona "
+                                             "defaults this to the Work being "
+                                             "delegated, so its verdict counts "
+                                             "for that Work. Without "
                                              "`repository` the review works "
                                              "where the reviewed work was "
                                              "done and reads the exact "
@@ -8120,6 +8124,20 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
             named = (repository or {}).get("path")
             where = named or path
             repository = {"review_of": reviewed, **({"path": where} if where else {})}
+        # A REVIEWER-PERSONA / REVIEW ACTIVITY reviews the Work it is handed
+        # even when the caller did not repeat `review_of`. Make that lineage
+        # explicit on the child so delegation and every later dispatch apply
+        # the same participant and runtime separation.
+        from mentis.web.dispatch import review_signal_of as _review_signal_of
+        if not reviewed and parent and _review_signal_of(cv, persona, repository)[0]:
+            reviewed = parent
+            theirs = _declared(cv, reviewed)
+            path = (theirs if isinstance(theirs, str) else
+                    theirs.get("path") if isinstance(theirs, dict) else None)
+            named = (repository or {}).get("path")
+            where = named or path
+            repository = {"review_of": reviewed,
+                          **({"path": where} if where else {})}
         # HOW FAR THE CHILD REACHES. Bounded by default: it receives what this
         # delegation hands it. Widening it to the Conversation is explicit,
         # and only work that reaches the Conversation itself can pass that on.
@@ -8183,13 +8201,19 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
         # A DECLARED DEFAULT IS A CONSTRAINT TOO, resolved here so it is on
         # the child's request from the start -- visible before anything runs,
         # and what every later run of it reads. Never derived from the name.
-        from mentis.web.dispatch import (field_sources_of, review_conflict,
-                                         review_signal_of, resolve_runtime,
+        from mentis.web.dispatch import (field_sources_of, review_author_of,
+                                         review_conflict, review_signal_of, resolve_runtime,
                                          routing_inputs, yield_to_review,
                                          yields_to)
         # WHOSE RUNTIME A REVIEW WOULD AVOID, read as its run will read it
         # (`review_signal`): the Persona it wears and the work it reviews.
-        _, author, _ = review_signal_of(cv, persona, repository)
+        is_review, author, _ = review_signal_of(cv, persona, repository)
+        authored = review_author_of(cv, repository)
+        if (is_review and authored
+                and authored.get("actor") == who):
+            raise NotPermitted(
+                "independent review must be delegated to a Participant other "
+                "than the Participant whose run authored the reviewed work")
         # WHAT THE WORK NEEDS, stated structurally and recorded on the request
         # (a pick-up's assignment for discovered work), which every run of it
         # reads. Advice from whoever delegates: any run may give it, it fills
