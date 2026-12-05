@@ -123,6 +123,22 @@ def test_recorded_tests_on_the_tree_qualify_it_and_the_deploy_records_the_prefli
     assert d["preflight_notes"] == {}
 
 
+def test_governed_release_check_uses_the_real_preflight_but_never_switches(world, capsys):
+    rid = world.release("r1", world.c1)
+    with pytest.raises(me.Refused, match="run the gate and `mentis_env.py record"):
+        _deploy(world, rid, check_only=True)
+    assert world.switched == []
+
+    me.cmd_record(world.cfg, R(rid, "tests", "pass", "integrate.coord.sh",
+                               world.log("governed-gate.log", world.tree1)))
+    assert _deploy(world, rid, check_only=True) == 0
+    assert world.switched == []
+    output = capsys.readouterr().out
+    checked = json.loads(output[output.rfind('{\n "ok"'):])
+    assert checked == {"ok": True, "release": rid, "environment": "test",
+                       "preflight": "deploy test"}
+
+
 def test_a_log_that_does_not_name_the_tree_is_no_evidence(world):
     rid = world.release("r2", world.c2)
     with pytest.raises(me.Refused, match="does not name tree"):

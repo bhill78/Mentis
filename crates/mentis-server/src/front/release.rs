@@ -5,7 +5,7 @@
 //! switch, verification and recovery. Authority is checked by the worker door before this module
 //! is called. Production is deliberately unreachable from a run.
 
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 
 use serde_json::{Map, Value, json};
 
@@ -68,19 +68,12 @@ fn invocation_with(
         .get("environment")
         .and_then(Value::as_str)
         .unwrap_or("");
-    if environment == "production" {
+    if environment != "test" {
         return refused(
             403,
             "owner-only",
-            "production promotion is owner-only; a run may initiate only the mechanical TEST deploy"
+            "only the mechanical TEST deploy may be initiated by a run; DAY-TO-DAY and production release are owner-only"
                 .into(),
-        );
-    }
-    if environment != "test" {
-        return refused(
-            400,
-            "arguments",
-            "environment is `test` or `production`".into(),
         );
     }
     let release = args
@@ -127,17 +120,80 @@ fn invocation_with(
     })
 }
 
-pub fn answer(args: &Map<String, Value>) -> (u16, String) {
+fn tool_words(output: &Output) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    [stderr.trim(), stdout.trim()]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn preflight(call: &Invocation) -> Result<(), (u16, Value)> {
+    let output = Command::new(&call.program)
+        .args(&call.args)
+        .arg("--check-only")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|error| {
+            (
+                503,
+                json!({
+                    "error": format!("the mechanical deployment tool could not be checked: {error}"),
+                    "refusal": {"boundary": "deployment-tool"},
+                }),
+            )
+        })?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let words = tool_words(&output);
+    let refused = output.status.code() == Some(2);
+    Err((
+        if refused { 409 } else { 503 },
+        json!({
+            "error": if words.is_empty() {
+                format!("the mechanical deployment preflight exited with {}", output.status)
+            } else {
+                words
+            },
+            "refusal": {"boundary": if refused { "release-preflight" } else { "deployment-tool" }},
+        }),
+    ))
+}
+
+pub async fn answer(args: &Map<String, Value>) -> (u16, String) {
     let call = match invocation(args) {
         Ok(call) => call,
         Err((status, body)) => return (status, body.to_string()),
     };
+    let checked = call.clone();
+    match tokio::task::spawn_blocking(move || preflight(&checked)).await {
+        Ok(Ok(())) => {}
+        Ok(Err((status, body))) => return (status, body.to_string()),
+        Err(error) => {
+            return (
+                503,
+                json!({
+                    "error": format!("the mechanical deployment preflight failed: {error}"),
+                    "refusal": {"boundary": "deployment-tool"},
+                })
+                .to_string(),
+            );
+        }
+    }
     let mut command = Command::new(&call.program);
     command
         .args(&call.args)
         .stdin(Stdio::null())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit());
+        // The child may outlive this front while it switches the installation. Its standard
+        // handles must not keep it tied to the serving process; the lifecycle record is the
+        // durable outcome after the preflight words above have been returned to the caller.
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -207,5 +263,11 @@ mod tests {
         .unwrap_err();
         assert_eq!(status, 403);
         assert_eq!(body["refusal"]["boundary"], "owner-only");
+        assert!(
+            body["error"]
+                .as_str()
+                .unwrap()
+                .contains("only the mechanical TEST deploy")
+        );
     }
 }

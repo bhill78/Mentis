@@ -149,6 +149,9 @@ fn asked(head: &Head, shared: &Shared, body: &[u8]) -> Result<Asked, &'static st
                 || ((artifacts::MOVED.contains(&op.as_str())
                     || workspace_objects::MOVED.contains(&op.as_str()))
                     && shared.writes("artifacts"))
+                // The release operation has no Python implementation and no write family: it
+                // delegates to the versioned mechanical tool, so the native door always owns it.
+                || op == super::release::OP
                 || turn_writes(shared, op) =>
         {
             op.clone()
@@ -417,7 +420,7 @@ pub(super) async fn answer(
         } else if op == super::release::OP
             && (allowed.contains(&op.as_str()) || turns::admits_in_job(&op))
         {
-            super::release::answer(&args)
+            super::release::answer(&args).await
         } else if turns::MOVED.contains(&op.as_str())
             && (allowed.contains(&op.as_str()) || turns::admits_in_job(&op))
         {
@@ -1625,5 +1628,56 @@ pub(super) async fn push(
         answers::send_json(200, "{\"ok\": true}", false, true)
     } else {
         refused(shared)
+    }
+}
+
+#[cfg(test)]
+mod governed_tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    #[test]
+    fn every_governed_worker_tool_has_a_reachable_door_route() {
+        let python = include_str!("../../../../mentis/worker.py");
+        let governed_line = python
+            .lines()
+            .find(|line| line.starts_with("GOVERNED = "))
+            .expect("worker.py declares GOVERNED");
+        let governed = governed_line
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .collect::<Vec<_>>();
+        assert!(!governed.is_empty(), "GOVERNED was not parsed");
+
+        let catalogue: Value = serde_json::from_str(include_str!("../../../mentis-mcp/tools.json"))
+            .expect("tools.json is JSON");
+        let tools = catalogue["tools"]
+            .as_array()
+            .expect("tools is an array")
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect::<BTreeSet<_>>();
+
+        for op in governed {
+            assert!(
+                tools.contains(op),
+                "governed operation {op} has no worker tool"
+            );
+            let native = op == super::super::release::OP || turns::family(op).is_some();
+            let compatibility = python.contains(&format!("if name == \"{op}\""));
+            assert!(
+                native || compatibility,
+                "governed worker tool {op} is neither admitted by the native door nor handled by Python"
+            );
+            if !compatibility {
+                assert_eq!(
+                    op,
+                    super::super::release::OP,
+                    "a governed operation with no Python handler must be the door's unconditional native operation"
+                );
+            }
+        }
     }
 }
