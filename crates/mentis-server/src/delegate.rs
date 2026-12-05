@@ -2164,3 +2164,17 @@ pub(crate) fn delegate(
     rec.rendered_after = Some(work);
     Ok(Answer { status: 200, body })
 }
+
+#[cfg(test)]
+mod needs_ui_tests {
+    use super::needs_ui;
+
+    #[test]
+    fn a_capital_k_is_an_ordinary_letter_and_only_pythons_own_folds_forward() {
+        assert_eq!(needs_ui("OK, tidy the Keys module"), Some(false));
+        assert_eq!(needs_ui("OK: run the Playwright tests"), Some(true));
+        for folded in ['\u{17f}', '\u{131}', '\u{130}', '\u{212a}'] {
+            assert_eq!(needs_ui(&format!("a brief with {folded}")), None);
+        }
+    }
+}
