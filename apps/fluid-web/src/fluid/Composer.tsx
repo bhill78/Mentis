@@ -64,6 +64,7 @@ import TimerDialog from './composer/TimerDialog'
 import FormDialog from './composer/FormDialog'
 import Settings, { useDesignations, usePersonaNames } from './composer/Settings'
 import Operations, { pillWarnings, type Inherited } from './composer/Operations'
+import type { Continuation } from './composer/grants'
 import { MARKS, markOf } from './composer/marks'
 import { dropDraft, keptDraft, loadDraft, saveDraft } from './composer/drafts'
 /* ONE SAVED PERMISSION CONFIGURATION, IN THIS BROWSER (permissionDefault.ts):
@@ -785,23 +786,40 @@ export default function Composer({ conversation, start, asking, replyTo, onClear
   /* WHAT THE WORK THIS REPLY WOULD CONTINUE CARRIES NOW, read from the server
      that enforces it, so the panel shows that instead of blank defaults and a
      choice reads as a change from it. Only for one unambiguous candidate. */
-  const [inherited, setInherited] = useState<Inherited | null>(null)
+  /* THE READ IS STATE OF ITS OWN (rev3): not read yet, read (with how many
+     Works it could continue), or failed -- never "nothing", which looked
+     like new Work while the read was pending or after it failed, so an
+     authority choice made then replaced what the work holds. Kept against
+     the read it answers (`key`), so a stale answer for another addressee or
+     reply is never taken for this one's. */
+  const whose = askPerm ? 'ask-mentis' : who?.dispatch ? who.participant : null
+  const [reread, setReread] = useState(0)
+  const contKey = replyTo && whose && operations ? `${replyTo}|${whose}|${reread}` : null
+  const [contRead, setContRead] = useState<{ key: string; got: Continuation } | null>(null)
   useEffect(() => {
-    setInherited(null)
     /* an Ask Mentis reply is handed to the one open request it follows up */
-    const whose = askPerm ? 'ask-mentis' : who?.dispatch ? who.participant : null
-    if (!replyTo || !whose || !operations) return
+    if (!contKey || !replyTo || !whose) return
     let live = true
     void read<{ candidates: { number: number; coordinate: boolean; authority?: string[]; consent: { mode: Inherited['consentMode'] };
       follow_up: 'ask' | 'unrestricted' | { depth: number }; live: boolean }[] }>(
       `/api/continuation?replies_to=${encodeURIComponent(replyTo)}&participant=${encodeURIComponent(whose)}`)
       .then((got) => {
+        if (!live) return
         const c = got.candidates.length === 1 ? got.candidates[0] : null
-        if (live && c) setInherited({ number: c.number, coordinate: c.coordinate, authority: c.authority, consentMode: c.consent.mode, live: c.live,
-          followUp: c.follow_up === 'ask' ? undefined : c.follow_up === 'unrestricted' ? 'unrestricted' : c.follow_up.depth })
-      }).catch(() => { /* nothing shown is the old behaviour: the server still decides */ })
+        setContRead({ key: contKey, got: { kind: 'read', candidates: got.candidates.length, inherited: c && {
+          number: c.number, coordinate: c.coordinate, authority: c.authority, consentMode: c.consent.mode, live: c.live,
+          followUp: c.follow_up === 'ask' ? undefined : c.follow_up === 'unrestricted' ? 'unrestricted' : c.follow_up.depth } } })
+      }).catch((e: unknown) => {
+        /* other rows show nothing inherited, as before (the server still
+           decides); an authority choice is refused and says why */
+        if (live) setContRead({ key: contKey, got: { kind: 'failed', why: e instanceof Error ? e.message : String(e) } })
+      })
     return () => { live = false }
-  }, [replyTo, who?.participant, who?.dispatch, operations, askPerm])
+  }, [contKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  const continuation: Continuation = freshWork ? { kind: 'new' }
+    : !contKey ? { kind: 'unknown' }
+    : contRead?.key === contKey ? contRead.got : { kind: 'reading' }
+  const inherited: Inherited | null = continuation.kind === 'read' ? continuation.inherited : null
   /* ORDINARY ASK MENTIS'S OWN PERMISSIONS. Ask Mentis names nobody, so there
      is no pill to open and, until now, no way to say what the work it
      assigns may do. One compact entry on the top line opens the SAME
@@ -1253,7 +1271,7 @@ export default function Composer({ conversation, start, asking, replyTo, onClear
         <Float at={section.current} width={380} align="end" className="fc-ops-float" label={`Operations for ${who.alias}`}
           onClose={closeOps}>
           <Operations key={who.participant} who={who} declared={declared} execution={ex} capacity={cap}
-            preference={preferenceFor(savedOf(who))} inherited={inherited}
+            preference={preferenceFor(savedOf(who))} inherited={inherited} continuation={continuation} onReread={() => setReread((n) => n + 1)}
             onClose={() => closeOps('escape')}
             onChange={(next) => setDraft((d) => ({ ...withAddressee(d, next), action: d.action === 'record-only' && next.dispatch ? undefined : d.action }))} />
         </Float>
@@ -1267,7 +1285,7 @@ export default function Composer({ conversation, start, asking, replyTo, onClear
            absence ("Ask", "asks before side work") is not filled in either. */
         <Float at={section.current} width={380} align="end" className="fc-ops-float" label="Permissions for Ask Mentis"
           onClose={() => { setAskPerm(false); box.current?.focus() }}>
-          <Operations ask who={askWho} declared={declared} execution={ex} capacity={cap} inherited={inherited}
+          <Operations ask who={askWho} declared={declared} execution={ex} capacity={cap} inherited={inherited} continuation={continuation}
             preference={preferenceFor(draft.askMentis ?? {})}
             onClose={() => { setAskPerm(false); askAt.current?.focus() }}
             onChange={(next) => setDraft((d) => ({ ...d, seeded: true, seededIn: scope ?? undefined, askMentis: askOf(next) }))} />

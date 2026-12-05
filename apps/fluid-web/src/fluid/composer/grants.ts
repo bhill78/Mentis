@@ -24,6 +24,7 @@
 
 import { grantedAuthority, type Addressee } from '../../composer/draft'
 import { useApi } from '../../api'
+import type { Inherited } from './Operations'
 
 export { grantedAuthority }
 
@@ -52,15 +53,56 @@ export function heldGoverned(authority: string[] | undefined, catalogue: Authori
   return catalogue.governed.map((g) => g.operation).filter((op) => authority.includes(op))
 }
 
-/** Tick or untick one governed operation. `inherited` is what the work a reply
- *  continues holds now (its governed operations and whether it coordinates);
- *  absent for new Work. Returns the addressee as the owner left it. */
-export function toggleGrant(
-  who: Addressee,
-  op: string,
-  catalogue: AuthorityCatalogue,
-  inherited?: { governed: string[]; coordinate: boolean; coordinateDecided: boolean } | null,
-): Addressee {
+/* -- what the work a send continues holds now ------------------------------ */
+
+/** WHAT THE COMPOSER KNOWS OF THE WORK A SEND CONTINUES, as its own state:
+ *  `new` is a send that starts new Work; a reply is `reading` until
+ *  `/api/continuation` answers, then `read` (how many Works it could continue,
+ *  and the one it does when there is exactly one) or `failed`. `unknown` is a
+ *  continuing send whose work is not read at all. Kept explicit so "not read
+ *  yet" can never look like new Work (rev3). */
+export type Continuation =
+  | { kind: 'new' }
+  | { kind: 'reading' }
+  | { kind: 'failed'; why: string }
+  | { kind: 'unknown' }
+  | { kind: 'read'; candidates: number; inherited: Inherited | null }
+
+/** What an authority choice is made against: new Work (nothing to keep), what
+ *  the one continued Work holds, or not settled -- then nothing that changes
+ *  authority is taken, and `why` says what is awaited or what failed. */
+export type HeldAuthority =
+  | { kind: 'new' }
+  | { kind: 'held'; governed: string[]; coordinate: boolean; coordinateDecided: boolean }
+  | { kind: 'unsettled'; why: string }
+
+/** AN EXPLICIT AUTHORITY REPLACES THE WORK'S, so it is built only against
+ *  what the work holds now, known for certain: the continuation read settled
+ *  on one Work that reported its authority, and the catalogue read (which
+ *  tells its governed operations from the organising set). Anything else on a
+ *  reply fails closed. */
+export function authorityHeld(c: Continuation, catalogue: AuthorityCatalogue | null, coordinateDecided: boolean): HeldAuthority {
+  switch (c.kind) {
+    case 'new': return { kind: 'new' }
+    case 'reading': return { kind: 'unsettled', why: 'Reading what the work this reply continues may do now. Its authority can be changed once that is known.' }
+    case 'failed': return { kind: 'unsettled', why: `Could not read what the work this reply continues may do now (${c.why}). Nothing about its authority can be changed until it is read: send without changing it, or read it again.` }
+    case 'unknown': return { kind: 'unsettled', why: 'What this send continues is not known here, so what its work may do cannot be changed from it.' }
+    case 'read': {
+      if (c.candidates === 0) return { kind: 'new' }
+      if (c.candidates > 1 || !c.inherited) return { kind: 'unsettled', why: 'This reply could continue more than one Work. Reply to the message of the Work whose authority you want to change.' }
+      if (!c.inherited.authority) return { kind: 'unsettled', why: `The server did not say what #${c.inherited.number} may do now, so it cannot be changed here without dropping something.` }
+      if (!catalogue) return { kind: 'unsettled', why: 'Asking the server which operations are governed.' }
+      return { kind: 'held', governed: heldGoverned(c.inherited.authority, catalogue), coordinate: c.inherited.coordinate, coordinateDecided }
+    }
+  }
+}
+
+/** Tick or untick one governed operation against what the work holds
+ *  (`authorityHeld`). Returns the addressee as the owner left it, or null --
+ *  the choice is not taken -- while that is not settled. */
+export function toggleGrant(who: Addressee, op: string, catalogue: AuthorityCatalogue, held: HeldAuthority): Addressee | null {
+  if (!held || held.kind === 'unsettled') return null
+  const inherited = held.kind === 'held' ? held : null
   const base = who.grants ?? inherited?.governed ?? []
   const next = base.includes(op) ? base.filter((x) => x !== op) : [...base, op]
   const ordered = catalogue.governed.map((g) => g.operation).filter((x) => next.includes(x))
@@ -79,10 +121,12 @@ export function toggleGrant(
 
 /** Choosing whether a reply's work coordinates must not drop the governed
  *  operations it holds: an explicit authority replaces the work's. Carries
- *  them into the choice where nothing was said about them yet. */
-export function keepGrants(next: Addressee, catalogue: AuthorityCatalogue | null, inheritedGoverned: string[]): Addressee {
-  if (next.grants !== undefined || !catalogue || inheritedGoverned.length === 0) return next
-  return { ...next, grants: [...inheritedGoverned], organising: [...catalogue.organising] }
+ *  them into the choice where nothing was said about them yet; null -- the
+ *  choice is not taken -- while what the work holds is not settled. */
+export function keepGrants(next: Addressee, catalogue: AuthorityCatalogue | null, held: HeldAuthority): Addressee | null {
+  if (!held || held.kind === 'unsettled') return null
+  if (held.kind === 'new' || next.grants !== undefined || !catalogue || held.governed.length === 0) return next
+  return { ...next, grants: [...held.governed], organising: [...catalogue.organising] }
 }
 
 /** The row's value: the names of what is granted. */

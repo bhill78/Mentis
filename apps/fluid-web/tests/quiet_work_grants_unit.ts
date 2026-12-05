@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import { bodyOf, emptyDraft, type Addressee } from '../src/composer/draft'
 import { grantedAuthority, grantsWords, heldGoverned, keepGrants, nodeNote, nodeWords, repositoryOf, toggleGrant,
-  type AuthorityCatalogue } from '../src/fluid/composer/grants'
+  type AuthorityCatalogue, type HeldAuthority } from '../src/fluid/composer/grants'
 
 const ORG = ['open_topic', 'open_conversation', 'summon_participant', 'propose_material', 'respond', 'write_source', 'coordinate']
 const cat: AuthorityCatalogue = { organising: ORG, governed: [
@@ -14,6 +14,8 @@ const cat: AuthorityCatalogue = { organising: ORG, governed: [
   { operation: 'submit_job', name: 'Run jobs on linked machines', allows: 'Run build, test or verification jobs ...' },
 ] }
 const who: Addressee = { participant: 'p1', alias: '@Caretaker', dispatch: true }
+const NEW: HeldAuthority = { kind: 'new' }
+const held = (governed: string[], coordinate: boolean): HeldAuthority => ({ kind: 'held', governed, coordinate, coordinateDecided: false })
 const spec = (a: Addressee, continuing = false) =>
   bodyOf({ ...emptyDraft(), text: 'go', to: [a] }, 'p-me', [], 'ask-mentis', { continuing }).dispatch[0] as Record<string, unknown>
 
@@ -21,16 +23,16 @@ const spec = (a: Addressee, continuing = false) =>
 for (const k of ['authority', 'node', 'repository']) assert.equal(k in spec(who), false, k)
 
 // E-1, new Work: granting one governed operation sends it, alone without coordination ...
-const jobs = toggleGrant(who, 'submit_job', cat)
+const jobs = toggleGrant(who, 'submit_job', cat, NEW)!
 assert.deepEqual(jobs.grants, ['submit_job'])
 assert.deepEqual(spec(jobs).authority, ['submit_job'])
 // ... and after the organising set when the Work may coordinate (the demo's grant, chosen in the page)
-const both = toggleGrant({ ...jobs, coordinate: true }, 'initiate_release', cat)
+const both = toggleGrant({ ...jobs, coordinate: true }, 'initiate_release', cat, NEW)!
 assert.deepEqual(both.grants, ['initiate_release', 'submit_job'])
 assert.deepEqual(spec(both).authority, [...ORG, 'initiate_release', 'submit_job'])
 assert.equal(spec(both).coordinate, true)
 // unticking the last on new Work says nothing again, never an explicit empty authority
-const none = toggleGrant(jobs, 'submit_job', cat)
+const none = toggleGrant(jobs, 'submit_job', cat, NEW)!
 assert.equal(none.grants, undefined)
 assert.equal('authority' in spec(none), false)
 
@@ -38,25 +40,25 @@ assert.equal('authority' in spec(none), false)
 const holds = [...ORG, 'submit_job']
 const governedNow = heldGoverned(holds, cat)
 assert.deepEqual(governedNow, ['submit_job'])
-const inh = { governed: governedNow, coordinate: true, coordinateDecided: false }
+const inh = held(governedNow, true)
 // adding a grant keeps what it holds, coordination included
-const added = toggleGrant(who, 'initiate_release', cat, inh)
+const added = toggleGrant(who, 'initiate_release', cat, inh)!
 assert.deepEqual(spec(added, true).authority, [...ORG, 'initiate_release', 'submit_job'])
 // revoking: unticking the one it holds takes it back, coordination kept
-const revoked = toggleGrant(who, 'submit_job', cat, inh)
+const revoked = toggleGrant(who, 'submit_job', cat, inh)!
 assert.deepEqual(revoked.grants, [])
 assert.deepEqual(spec(revoked, true).authority, ORG)
 // revoking everything on a work that does not coordinate is an explicit empty authority
-const bare = toggleGrant(who, 'submit_job', cat, { governed: ['submit_job'], coordinate: false, coordinateDecided: false })
+const bare = toggleGrant(who, 'submit_job', cat, held(['submit_job'], false))!
 assert.deepEqual(spec(bare, true).authority, [])
 // "Does this work only" on a reply keeps its governed grants (was: authority [] dropped them)
-const only = keepGrants({ ...who, coordinate: false, decided: ['coordinate'] }, cat, governedNow)
+const only = keepGrants({ ...who, coordinate: false, decided: ['coordinate'] }, cat, inh)!
 assert.deepEqual(spec(only, true).authority, ['submit_job'])
 // "May coordinate" on a reply keeps them too (was: the organising set alone)
-const coord = keepGrants({ ...who, coordinate: true, decided: ['coordinate'] }, cat, governedNow)
+const coord = keepGrants({ ...who, coordinate: true, decided: ['coordinate'] }, cat, inh)!
 assert.deepEqual(spec(coord, true).authority, [...ORG, 'submit_job'])
 // nothing held: the coordinate choice is sent as before
-assert.deepEqual(spec(keepGrants({ ...who, coordinate: false, decided: ['coordinate'] }, cat, []), true).authority, [])
+assert.deepEqual(spec(keepGrants({ ...who, coordinate: false, decided: ['coordinate'] }, cat, held([], false))!, true).authority, [])
 assert.equal(grantedAuthority(who), undefined)
 // the row's words
 assert.equal(grantsWords([], cat), 'None')

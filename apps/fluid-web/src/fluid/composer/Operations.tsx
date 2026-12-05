@@ -24,8 +24,8 @@ import { OPTIONAL, executionSpec, type Addressee, type PermissionField } from '.
 import { EXECUTION_MODES, capacityMeters, capacityWords, modelFacts, modelSays, partialNotice, runnable,
   type ExecutionInfo, type ExecutionMode, type RuntimeCapacity } from '../../composer/execution'
 import { useApi, type Id } from '../../api'
-import { LOCAL_NODE, grantsWords, heldGoverned, keepGrants, nodeNote, nodeWords, repositoryOf, toggleGrant,
-  useAuthorityCatalogue, type NodeChoice } from './grants'
+import { LOCAL_NODE, authorityHeld, grantsWords, keepGrants, nodeNote, nodeWords, repositoryOf, toggleGrant,
+  useAuthorityCatalogue, type Continuation, type NodeChoice } from './grants'
 import { whereOf, type Declared } from './words'
 import { GRAVITY_TIP, followUpOf, gravityWords } from '../runs/gravity'
 import { APPROVE_ALL_RISK, CONSENT_MODES, CONSENT_TIP, notAbsolute, workspacesOf } from '../runs/consent'
@@ -98,6 +98,8 @@ interface Opt {
   on: boolean
   /** dimmed, not refused: a reading beside it (no capacity left, not available) */
   off?: boolean
+  /** refused: not choosable now (the fly's `why` says why); drawn disabled */
+  refused?: boolean
   /** the note on its own line under the name, so a long id never squeezes it away */
   stack?: boolean
   warn?: boolean
@@ -154,7 +156,7 @@ export function shownAs<T>(mine: boolean, chosen: T, inherited: T | undefined, w
   return { value: chosen, says: chosen === inherited ? words(chosen) : `${words(chosen)} · was ${words(inherited)}` }
 }
 
-export default function Operations({ who, declared, execution, capacity, onChange, onClose, ask, preference, inherited }: {
+export default function Operations({ who, declared, execution, capacity, onChange, onClose, ask, preference, inherited, continuation, onReread }: {
   who: Addressee
   declared: Declared[]
   onChange: (next: Addressee) => void
@@ -171,6 +173,13 @@ export default function Operations({ who, declared, execution, capacity, onChang
   preference?: Preference
   /** What the work this reply continues carries now; see `Inherited`. */
   inherited?: Inherited | null
+  /** WHAT IS KNOWN OF THE WORK THIS SEND CONTINUES (rev3): an authority
+   *  choice replaces the work's, so it is taken only once this has settled.
+   *  Absent is not known -- authority choices are then refused, never
+   *  treated as new Work. */
+  continuation?: Continuation
+  /** read the continued work again, after its read failed */
+  onReread?: () => void
 }) {
   const { personas, why: personasWhy } = usePersonaChoices(!ask)
   const designationOf = useDesignations(ask ? [] : [who.participant])
@@ -204,7 +213,15 @@ export default function Operations({ who, declared, execution, capacity, onChang
   const cat = catalogue.data
   const security = useApi<{ nodes: NodeChoice[] }>(named ? '/api/owner/security' : null, { live: false })
   const nodes = (security.data?.nodes ?? []).filter((n) => n.node)
-  const inheritedGoverned = heldGoverned(inherited?.authority, cat)
+  /* What an authority choice is made against (rev3): new Work, what the one
+     continued Work holds, or unsettled -- then it is refused and says why. */
+  const held = authorityHeld(continuation ?? { kind: 'unknown' }, cat, decidedOn(who, 'coordinate'))
+  const inheritedGoverned = held.kind === 'held' ? held.governed : []
+  const unsettled = held.kind === 'unsettled' ? held.why : null
+  const reread = unsettled ? <div className="fc-ops-pad">
+    <p className="fc-ops-why" role="status">{unsettled}</p>
+    {continuation?.kind === 'failed' && onReread && <button type="button" className="fc-ops-accept" onClick={onReread}>Read it again</button>}
+  </div> : null
   const [repoTyped, setRepoTyped] = useState(who.repository ?? '')
 
   const list = useRef<HTMLUListElement>(null)
@@ -372,16 +389,21 @@ export default function Operations({ who, declared, execution, capacity, onChang
       value: auth.says, title: AUTHORITY_TIP,
       fly: () => ({
         title: 'Authority', opts: [
-          { key: 'only', name: 'Does this work only', on: !auth.value, pick: () => choose(keepGrants(decided({ ...who, coordinate: false }, 'coordinate'), cat, inheritedGoverned)) },
+          { key: 'only', name: 'Does this work only', on: !auth.value, refused: !!unsettled,
+            pick: () => { const next = keepGrants(decided({ ...who, coordinate: false }, 'coordinate'), cat, held); if (next) choose(next) } },
           { key: 'coordinate', name: 'May coordinate this work', note: inherited ? 'this work from now on' : 'this request only', title: AUTHORITY_TIP, on: auth.value,
-            pick: () => choose(keepGrants(decided({ ...who, coordinate: true }, 'coordinate'), cat, inheritedGoverned)) },
+            refused: !!unsettled,
+            pick: () => { const next = keepGrants(decided({ ...who, coordinate: true }, 'coordinate'), cat, held); if (next) choose(next) } },
         ],
+        extra: reread,
       }),
     })
     /* GOVERNED OPERATIONS (E-1): each one the server offers, with what it
        allows; ticking grants it to this Work, unticking takes it back. */
     const granted = who.grants ?? inheritedGoverned
-    const grantsSaid = who.grants === undefined && inherited ? `${grantsWords(granted, cat)} · as #${inherited.number} has it` : grantsWords(granted, cat)
+    const grantsSaid = who.grants === undefined && unsettled
+      ? continuation?.kind === 'reading' ? 'Reading what the work holds…' : 'Not known: cannot be changed here'
+      : who.grants === undefined && inherited ? `${grantsWords(granted, cat)} · as #${inherited.number} has it` : grantsWords(granted, cat)
     rows.push({
       key: 'governed', label: 'Governed', title: GOVERNED_TIP, changed: granted.length ? 'warn' : undefined,
       value: grantsSaid,
@@ -389,11 +411,13 @@ export default function Operations({ who, declared, execution, capacity, onChang
         title: 'Governed operations',
         why: catalogue.loading && !cat ? 'asking the server what may be granted' : catalogue.error && !cat ? 'could not ask the server: ' + catalogue.error
           : cat && cat.governed.length === 0 ? 'this server offers no governed operations' : null,
+        /* NOT CHOOSABLE UNTIL WHAT THE WORK HOLDS IS SETTLED (rev3): the
+           catalogue usually answers first, and a tick then would send an
+           authority without what the work already holds. */
         opts: (cat?.governed ?? []).map((g) => ({ key: g.operation, name: g.name, note: g.allows, stack: true, title: g.allows,
-          on: granted.includes(g.operation), warn: true,
-          pick: () => onChange(toggleGrant(who, g.operation, cat!, inherited
-            ? { governed: inheritedGoverned, coordinate: inherited.coordinate, coordinateDecided: decidedOn(who, 'coordinate') } : null)) })),
-        extra: <p className="fc-ops-why fc-ops-pad">{GOVERNED_TIP}</p>,
+          on: granted.includes(g.operation), warn: true, refused: !!unsettled,
+          pick: () => { const next = toggleGrant(who, g.operation, cat!, held); if (next) onChange(next) } })),
+        extra: <>{reread}<p className="fc-ops-why fc-ops-pad">{GOVERNED_TIP}</p></>,
       }),
     })
     /* WHERE IT RUNS (E-16). */
@@ -738,7 +762,7 @@ export default function Operations({ who, declared, execution, capacity, onChang
                     <button type="button" role={shownRow.key === 'default' ? 'menuitem' : shownRow.key === 'also' || shownRow.key === 'governed' ? 'menuitemcheckbox' : 'menuitemradio'}
                       aria-checked={shownRow.key === 'default' ? undefined : o.on}
                       className={'fc-ops-o' + (o.on ? ' on' : '') + (o.off ? ' off' : '') + (o.warn ? ' warn' : '') + (o.stack ? ' stack' : '')}
-                      title={o.title ?? o.note} onClick={o.pick}>
+                      title={o.title ?? o.note} onClick={o.pick} disabled={o.refused} aria-disabled={o.refused || undefined}>
                       <span className="fc-ops-tick" aria-hidden="true">{o.on ? '✓' : ''}</span>
                       <span className="fc-ops-on">{o.name}</span>
                       <span className="fc-ops-note">{o.note ?? ''}</span>
