@@ -143,12 +143,14 @@ fn build_differs_from(server: Option<&str>, node: &str, facts: Option<&Value>) -
     match facts.get("commit").and_then(Value::as_str) {
         Some(theirs) if theirs.eq_ignore_ascii_case(server) => None,
         Some(theirs) => Some(format!(
-            "execution node {node} runs build {} but this server is build {}: update the node's              binaries with this release (or unlink it)",
+            "execution node {node} runs build {} but this server is build {}: update the node's \
+             binaries with this release (or unlink it)",
             short(theirs),
             short(server)
         )),
         None => Some(format!(
-            "execution node {node} runs an older build that does not report its commit (this              server is build {}): update the node's binaries with this release (or unlink it)",
+            "execution node {node} runs an older build that does not report its commit (this \
+             server is build {}): update the node's binaries with this release (or unlink it)",
             short(server)
         )),
     }
