@@ -315,7 +315,7 @@ mod tests {
     /// the record-only reads are, and each gate opens exactly its own routes.
     #[test]
     fn a_retired_route_is_answered_here_only_where_its_family_and_dispatcher_are() {
-        const RETIRED: [&str; 39] = [
+        const RETIRED: [&str; 21] = [
             "pulse",
             "conversation-fields",
             "capacity",
@@ -335,6 +335,10 @@ mod tests {
             "fluid-participants",
             "magnet-collection-new",
             "working",
+            "presentation",
+            "presentation-picture",
+        ];
+        const KEPT_FOR_PYTHON: [&str; 18] = [
             "posts",
             "fluid-conversation-open-compat",
             "artifact-stage-compat",
@@ -353,8 +357,6 @@ mod tests {
             "fluid-runs",
             "work",
             "record-who",
-            "presentation",
-            "presentation-picture",
         ];
         let core: Vec<&str> = mentis_install::runtime::CORE_WRITES.split(',').collect();
         let core_writes = |family: &str| core.contains(&family);
@@ -373,9 +375,6 @@ mod tests {
             "capacity",
             "working",
             "activity",
-            "fluid-conversation-open-compat",
-            "artifact-stage-compat",
-            "conversation-participants-compat",
         ];
         let bare = Natively {
             dispatch: false,
@@ -435,6 +434,13 @@ mod tests {
         assert!(!retired_route_answered_here("capacity", &post));
         // A route not retired by evidence is never answered here by this rule.
         for id in ["work-detail", "worker", "personas", "source-list"] {
+            assert!(!retired_route_answered_here(id, &configured), "{id}");
+        }
+        // KEPT FOR PYTHON (coordinator 12-05 00:25, R2 blocker): each of these handlers can still
+        // decline a case on a real record (production's front.log forwards `work`, `references`,
+        // `api-conversations`), so with Python attached such a case reaches Python, never a
+        // terminal "not supported" answer. `docs/rust/PY-RETIREMENT.md`, "R2 correction".
+        for id in KEPT_FOR_PYTHON {
             assert!(!retired_route_answered_here(id, &configured), "{id}");
         }
     }

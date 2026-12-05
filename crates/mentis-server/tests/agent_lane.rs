@@ -348,3 +348,79 @@ async fn a_retired_route_whose_family_is_not_enabled_here_still_reaches_python()
     let _ = std::fs::remove_dir_all(dir);
     let _ = std::fs::remove_file(credential);
 }
+
+/// THE R2 BLOCKER (coordinator, 12-05 00:25): round 2 retired Python's handler for routes whose
+/// native handler can still decline a case on a real record (production's front.log forwards
+/// `work`, `references` and `api-conversations` cases; on the preview Brain every Brain-wide
+/// `/api/work` ended "This request shape is not supported"). With Python attached, a case such a
+/// route declines reaches Python again; it is never a terminal "not supported" answer. Each route
+/// is asked a query only Python reads (`%ff`), which every one of these handlers declines.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_case_a_kept_route_declines_reaches_python_and_is_never_called_unsupported() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let upstream = python(Duration::ZERO, calls.clone()).await;
+    let dir = std::env::temp_dir().join(format!("mentis-kept-routes-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("dist")).unwrap();
+    std::fs::write(dir.join("dist/index.html"), "<index>").unwrap();
+    let credential = dir.parent().unwrap().join(format!(
+        "{}.owner-auth.json",
+        dir.file_name().unwrap().to_string_lossy()
+    ));
+    std::fs::write(&credential, r#"{"format":1,"mode":"trusted-local"}"#).unwrap();
+    let config = Config {
+        brain: dir.clone(),
+        workspace: dir.clone(),
+        host: "127.0.0.1".into(),
+        port: 0,
+        upstream,
+        dist: dir.join("dist"),
+        route_table: None,
+        secret: "s".into(),
+        drain_limit: Duration::from_secs(2),
+        mars: Vec::new(),
+        lanes: None,
+        public_origin: None,
+    };
+    let running = front::start_with(config, Arc::new(NoRecord)).await.unwrap();
+    let front = running.address;
+    tokio::spawn(running.serve());
+    let port = front.port();
+    let get = |target: &str| {
+        format!(
+            "GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Mentis-Client: 1\r\n\
+             Connection: close\r\n\r\n"
+        )
+    };
+    for path in [
+        "/fluid/api/posts",
+        "/api/artifacts/sha256/ab",
+        "/api/execution",
+        "/fluid/api/magnets/m-1/collection",
+        "/fluid/api/magnets/m-1/perspectives",
+        "/fluid/api/magnets/m-1/perspectives/p-1",
+        "/fluid/api/magnets/m-1/perspectives/p-1/history",
+        "/fluid/api/magnets/m-1/perspectives/p-1/intents/i-1",
+        "/api/references",
+        "/api/conversations",
+        "/fluid/api/needs-you/brain",
+        "/fluid/api/needs-you/about",
+        "/fluid/api/runs",
+        "/api/work",
+        "/api/who/ent-1",
+    ] {
+        let said = exchange(front, get(&format!("{path}?x=%ff"))).await;
+        assert!(!said.contains("UnsupportedShape"), "{path}: {said}");
+        assert!(!said.starts_with("HTTP/1.1 422 "), "{path}: {said}");
+    }
+    // The three production forwards, and the preview's Brain-wide Work read, are Python's answer.
+    for path in ["/api/work", "/api/work?limit=x", "/api/references?x=%ff", "/api/conversations?x=%ff"] {
+        let said = exchange(front, get(path)).await;
+        assert!(said.starts_with("HTTP/1.1 200"), "{path}: {said}");
+        assert!(said.ends_with("{\"ok\": true}"), "Python answered {path}: {said}");
+    }
+    // A read retired with nothing left to decline still ends here.
+    let said = exchange(front, get("/api/pulse?since=1%ff")).await;
+    assert!(said.starts_with("HTTP/1.1 422 "), "{said}");
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_file(credential);
+}
