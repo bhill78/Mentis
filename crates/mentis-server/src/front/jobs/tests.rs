@@ -8,7 +8,7 @@ fn node(id: &str, slots: u64, cpus: u64, memory: u64, repos: &[&str], caps: &[&s
     NodeJobs::of(
         id,
         &json!({"jobs": {"slots": slots, "cpus": cpus, "memoryMb": memory, "repos": repos, "diskFloorGb": 10},
-                "capabilities": caps}),
+                "capabilities": caps, "commit": crate::mars::build_commit()}),
     )
     .unwrap()
 }
@@ -84,7 +84,8 @@ fn a_job_needing_a_platform_goes_only_to_a_node_declaring_it() {
     let declared = |platform: &str| {
         NodeJobs::of(
             "n",
-            &json!({"jobs": {"slots": 1, "cpus": 4, "memoryMb": 0, "repos": [], "platform": platform}}),
+            &json!({"jobs": {"slots": 1, "cpus": 4, "memoryMb": 0, "repos": [], "platform": platform},
+                    "commit": crate::mars::build_commit()}),
         )
         .unwrap()
     };
@@ -303,4 +304,67 @@ fn a_job_held_for_the_owner_is_never_placed_until_allowed() {
     );
     assert!(!jobs.unhold("opr-j2"));
     assert!(jobs.unhold("opr-j3"));
+}
+
+/// accept6 D8 for jobs: a node whose binaries are another release's, or too old to say their
+/// commit, is given no job, and the job that only it could take is reported with the reason.
+#[test]
+fn a_node_of_another_release_takes_no_job() {
+    let server = "a".repeat(40);
+    let hello = |commit: Option<&str>| json!({"jobs": {"slots": 2, "cpus": 4, "memoryMb": 0, "repos": ["mentis"]}, "commit": commit});
+    let same = NodeJobs::of_server(Some(&server), "same", &hello(Some(&server))).unwrap();
+    let other = NodeJobs::of_server(Some(&server), "other", &hello(Some(&"b".repeat(40)))).unwrap();
+    let silent = NodeJobs::of_server(Some(&server), "silent", &hello(None)).unwrap();
+    let any = job(json!({}));
+    assert!(same.could_take(&any).is_ok());
+    assert!(same.build_differs.is_none());
+    let why = other.could_take(&any).unwrap_err();
+    assert!(
+        why.contains("runs build bbbbbbbbbbbb but this server is build aaaaaaaaaaaa"),
+        "{why}"
+    );
+    assert!(
+        why.contains("update the node's binaries with this release"),
+        "{why}"
+    );
+    let why = silent.could_take(&any).unwrap_err();
+    assert!(why.contains("does not report its commit"), "{why}");
+    // A server built without a checkout has nothing to compare.
+    assert!(
+        NodeJobs::of_server(None, "other", &hello(Some("b")))
+            .unwrap()
+            .could_take(&any)
+            .is_ok()
+    );
+
+    // Beside a node of this release, the job goes there; alone, it is not run, and says why.
+    let jobs = Jobs::default();
+    jobs.enqueue("op-1", any.clone());
+    let started = jobs.decide(&[other.clone(), same.clone()]).start;
+    assert_eq!(
+        started
+            .iter()
+            .map(|(_, n, _)| n.as_str())
+            .collect::<Vec<_>>(),
+        vec!["same"]
+    );
+    jobs.enqueue("op-2", any.clone());
+    let decided = jobs.decide(&[other.clone()]);
+    assert!(decided.start.is_empty());
+    assert!(
+        decided.unplaceable[0]
+            .1
+            .contains("update the node's binaries"),
+        "{:?}",
+        decided.unplaceable
+    );
+    // Named, it is refused with the reason, never put elsewhere.
+    jobs.enqueue("op-3", job(json!({"node": "other"})));
+    let decided = jobs.decide(&[other, same]);
+    assert!(decided.start.is_empty());
+    assert!(
+        decided.unplaceable[0].1.contains("runs build bbbbbbbbbbbb"),
+        "{:?}",
+        decided.unplaceable
+    );
 }

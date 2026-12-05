@@ -687,7 +687,9 @@ fn native_handoff_never_starts_a_node_run_without_its_secret_read_deny() {
     let (root, seeded) = seed_brain(None);
     let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
     let grants = NativeGrants::default();
-    let compose = |facts: Value| {
+    let compose = |mut facts: Value| {
+        // A node of this server's release (accept6 D8: another release is offered nothing).
+        facts["commit"] = json!(mentis_server::mars::build_commit());
         let offer = NodeOffer {
             node: "node-remote".into(),
             generation: 7,

@@ -1635,11 +1635,16 @@ async fn node_private(
             } else {
                 mars.remote(&id).is_some()
             };
+            let facts = mars.remote(&id).and_then(|link| link.facts());
+            // Whether it runs this server's release: a node that does not is offered no work.
+            let build_differs = crate::mars::build_differs(&id, facts.as_ref());
             let mut row = serde_json::json!({
                 "node": id,
                 "linked": linked,
                 "known": known,
-                "facts": mars.remote(&id).and_then(|link| link.facts()),
+                "facts": facts,
+                "server_commit": crate::mars::build_commit(),
+                "build_differs": build_differs,
                 "sessions": mars.runs().sessions_on(&id),
             });
             if param("ask").as_deref() == Some("capacity") && (linked && id != crate::mars::LOCAL) {

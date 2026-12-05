@@ -119,6 +119,48 @@ pub fn local_facts() -> Option<Value> {
         }
     }
 }
+/// The commit this server was built from (`build.rs`), `None` when the build had no checkout.
+/// A linked node's hello carries its own (`commit`), so the two releases can be compared.
+pub fn build_commit() -> Option<&'static str> {
+    option_env!("MENTIS_BUILD_COMMIT")
+}
+
+/// Why a linked node's binaries cannot take this server's work: they were built from another
+/// commit than the server's, or are older than the hello's `commit` and say none. A release moves
+/// the server and the bridge it hands every run together, so a node still on the previous release
+/// would run fixed behaviour silently old (accept6 D8: `return_artifact` refused on such a node).
+/// `None` when the node is this server's own, has said no hello yet, or the server's own build is
+/// unknown (nothing to compare against).
+pub fn build_differs(node: &str, facts: Option<&Value>) -> Option<String> {
+    build_differs_from(build_commit(), node, facts)
+}
+
+pub(crate) fn build_differs_from(
+    server: Option<&str>,
+    node: &str,
+    facts: Option<&Value>,
+) -> Option<String> {
+    if node == LOCAL {
+        return None;
+    }
+    let (server, facts) = (server?, facts?);
+    let short = |commit: &str| commit.chars().take(12).collect::<String>();
+    match facts.get("commit").and_then(Value::as_str) {
+        Some(theirs) if theirs.eq_ignore_ascii_case(server) => None,
+        Some(theirs) => Some(format!(
+            "execution node {node} runs build {} but this server is build {}: update the node's \
+             binaries with this release (or unlink it)",
+            short(theirs),
+            short(server)
+        )),
+        None => Some(format!(
+            "execution node {node} runs an older build that does not report its commit (this \
+             server is build {}): update the node's binaries with this release (or unlink it)",
+            short(server)
+        )),
+    }
+}
+
 /// Where `session/new`'s `_meta`, or a sessionless request's `params`, names the node it goes to.
 pub const NODE_META: &str = "mentis/node";
 /// A node's hello (node to server), and the server's word of a node to relay clients.
@@ -169,6 +211,9 @@ impl NodeOffer {
     /// started to die at delivery. Capacity is selection evidence, not authority to reject an
     /// explicit node/runtime placement; MARS owns the definitive admission decision.
     pub fn place(&self, runtime: &str) -> Result<Placement, String> {
+        if let Some(why) = build_differs(&self.node, self.facts.as_ref()) {
+            return Err(why);
+        }
         let backend = self
             .backends
             .iter()
@@ -2845,6 +2890,27 @@ impl Link {
 
 #[cfg(test)]
 mod tests {
+    /// accept6 D8: what is compared, and what is not judged.
+    #[test]
+    fn a_node_build_is_judged_against_the_server_build_only_when_both_are_known() {
+        let ours = "a".repeat(40);
+        let hello = |commit: Value| json!({"build": "0.1.0", "commit": commit});
+        let judge = |server: Option<&str>, node: &str, facts: Option<Value>| {
+            build_differs_from(server, node, facts.as_ref())
+        };
+        assert_eq!(judge(Some(&ours), "node-x", Some(hello(json!(ours.to_ascii_uppercase())))), None);
+        let other = judge(Some(&ours), "node-x", Some(hello(json!("b".repeat(40))))).unwrap();
+        assert!(other.contains("node-x runs build bbbbbbbbbbbb but this server is build aaaaaaaaaaaa"), "{other}");
+        for older in [json!(null), json!(7)] {
+            let why = judge(Some(&ours), "node-x", Some(hello(older))).unwrap();
+            assert!(why.contains("older build that does not report its commit"), "{why}");
+        }
+        // The server's own node, a node that has said no hello, an unknown server build: no judgement.
+        assert_eq!(judge(Some(&ours), LOCAL, Some(hello(json!(null)))), None);
+        assert_eq!(judge(Some(&ours), "node-x", None), None);
+        assert_eq!(judge(None, "node-x", Some(hello(json!("b".repeat(40))))), None);
+    }
+
     use super::*;
 
     #[test]

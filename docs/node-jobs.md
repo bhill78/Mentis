@@ -91,7 +91,9 @@ A node takes jobs only when started with `--job-root`; its hello then declares `
 `platform` is the node build's own `<os>-<arch>`, never configured). The scheduler
 places each job, in submission order, on a linked node that could ever take it (its repository,
 its `platform`, its `requires` among the node's capabilities, its cpus and memory within what the node declares,
-the `node` asked for) and has room now (fewer jobs than its slots, their cpus and memory within
+the `node` asked for, and the node's binaries of this server's own release: a node whose hello
+carries another `commit`, or none, takes no job, and a job only it could take is reported with
+"update the node's binaries with this release", as for runs) and has room now (fewer jobs than its slots, their cpus and memory within
 its declaration), preferring the node with most free slots. A job that has to wait is **queued,
 not refused**: the queue moves when a job is submitted and when one ends. A job no linked node
 could ever take is reported `failed` at once with each node's reason. A job a node turns away for
