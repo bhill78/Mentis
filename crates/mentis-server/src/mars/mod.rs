@@ -2995,6 +2995,74 @@ mod tests {
         assert_eq!(offers[0].place("ready").unwrap().runtime, "ready");
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn silent_remote_nodes_do_not_delay_an_answering_local_offer() {
+        async fn answer(
+            link: &Link,
+            sent: &mut mpsc::UnboundedReceiver<String>,
+            method: &str,
+            result: Value,
+        ) {
+            let line = sent.recv().await.unwrap();
+            let asked: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(asked["method"], method);
+            link.from_mars(
+                json!({"jsonrpc": "2.0", "id": asked["id"], "result": result})
+                    .to_string()
+                    .as_bytes(),
+            );
+        }
+
+        let mars = Arc::new(Mars::new(vec!["unused".into()], Arc::new(Runs::new())));
+        let (local, mut local_sent) = Link::wire(LOCAL, None, mars.runs().clone());
+        *mars.link.lock().await = Some(local.clone());
+        let (silent_a, _silent_a_sent) = Link::wire("node-a", None, mars.runs().clone());
+        let (silent_b, _silent_b_sent) = Link::wire("node-b", None, mars.runs().clone());
+        {
+            let mut nodes = mars.nodes.lock().unwrap();
+            nodes.insert("node-a".into(), silent_a);
+            nodes.insert("node-b".into(), silent_b);
+        }
+
+        let began = tokio::time::Instant::now();
+        let asking = {
+            let mars = mars.clone();
+            tokio::spawn(async move { mars.offers().await })
+        };
+        answer(
+            &local,
+            &mut local_sent,
+            "initialize",
+            json!({"protocolVersion": 1}),
+        )
+        .await;
+        answer(
+            &local,
+            &mut local_sent,
+            "_mars/backends",
+            json!({"backends": [{"id": "local-ready", "available": true}]}),
+        )
+        .await;
+        answer(
+            &local,
+            &mut local_sent,
+            "_mars/capacity",
+            json!({"capacity": {}}),
+        )
+        .await;
+
+        let offers = asking.await.unwrap();
+        assert!(
+            began.elapsed() <= std::time::Duration::from_secs(6),
+            "silent nodes held the usable local offer for {:?}",
+            began.elapsed()
+        );
+        assert_eq!(offers.len(), 3);
+        assert_eq!(offers[0].place("local-ready").unwrap().node, LOCAL);
+        assert!(offers[1].backends_error.is_some());
+        assert!(offers[2].backends_error.is_some());
+    }
+
     #[tokio::test]
     async fn native_local_operations_initialize_before_any_other_request() {
         async fn request(sent: &mut mpsc::UnboundedReceiver<String>, method: &str) -> Value {
