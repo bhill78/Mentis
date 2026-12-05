@@ -1068,7 +1068,9 @@ mod tests {
             )
             .unwrap_err();
             assert!(
-                refused.contains("enforce_consent") && refused.contains("does not report"),
+                refused.contains("does not report")
+                    && refused.contains("permission_enforcement.unasked")
+                    && refused.contains("not known to enforce"),
                 "{runtime}: {refused}"
             );
         }

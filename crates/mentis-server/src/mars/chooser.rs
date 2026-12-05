@@ -593,10 +593,12 @@ pub fn eligibility(
     }
     // WHAT THE RUNTIME RUNS WITHOUT ASKING (R1.1), as MARS reports it in its contract: such a
     // runtime cannot enforce a consent that asks or refuses what those tools do. Read from the
-    // reported capability, never from the runtime's name; a contract that reports none (or a
-    // MARS that reports no contract) leaves the runtime as it was.
-    match unasked_tools(backend) {
-        Some(tools) => {
+    // reported capability, never from the runtime's name. A report of none holds it; no report
+    // at all (a MARS, or a node's MARS, older than the report) leaves it not known, so work whose
+    // consent asks is kept off it too (N3): a declaration never stands in for the report.
+    let reported = unasked_report(backend);
+    match reported.as_deref() {
+        Some(tools) if !tools.is_empty() => {
             // What the runtime is reported to run unasked wins over any declaration of it.
             declared.remove(ENFORCE_CONSENT);
             lacks.insert(
@@ -608,13 +610,25 @@ pub fn eligibility(
                 ),
             );
         }
-        None => {
+        Some(_) => {
             declared.insert(ENFORCE_CONSENT);
+        }
+        None => {
+            declared.remove(ENFORCE_CONSENT);
         }
     }
     let mut out: Vec<(String, &'static str, String)> = Vec::new();
     for name in requires {
-        let (verdict, evidence) = if declared.contains(name.as_str()) {
+        let (verdict, evidence) = if name == ENFORCE_CONSENT && reported.is_none() {
+            (
+                "unknown",
+                format!(
+                    "MARS does not report which of {runtime}'s own tools run without a permission \
+                     request (no permission_enforcement.unasked in its contract), so {runtime} is \
+                     not known to enforce a consent that asks or refuses"
+                ),
+            )
+        } else if declared.contains(name.as_str()) {
             ("supported", format!("MARS lists {runtime} with {name}"))
         } else if let Some(why) = lacks.get(name) {
             let why = if why.is_empty() {
@@ -652,14 +666,22 @@ pub fn eligibility(
 /// (`contract.capabilities.permission_enforcement.unasked`), each as `tool (does)`; `None` when
 /// it reports none.
 pub fn unasked_tools(backend: &Value) -> Option<Vec<String>> {
-    let tools: Vec<String> = array(
-        backend
-            .get("contract")
-            .and_then(|c| c.get("capabilities"))
-            .and_then(|c| c.get("permission_enforcement"))
-            .and_then(|p| p.get("unasked")),
-    )
-    .map(|tool| {
+    unasked_report(backend).filter(|tools| !tools.is_empty())
+}
+
+/// What the runtime's contract reports it runs with no permission request: `Some` of the tools
+/// (empty when it reports none), `None` when it does not report it at all (no contract, or a
+/// `permission_enforcement` without an `unasked` list).
+pub fn unasked_report(backend: &Value) -> Option<Vec<String>> {
+    let listed = backend
+        .get("contract")
+        .and_then(|c| c.get("capabilities"))
+        .and_then(|c| c.get("permission_enforcement"))
+        .and_then(|p| p.get("unasked"))
+        .and_then(Value::as_array)?;
+    let tools: Vec<String> = listed
+        .iter()
+        .map(|tool| {
         let name = tool.get("tool").and_then(Value::as_str);
         let does = tool.get("does").and_then(Value::as_str);
         match (name, does) {
@@ -670,7 +692,7 @@ pub fn unasked_tools(backend: &Value) -> Option<Vec<String>> {
         }
     })
     .collect();
-    (!tools.is_empty()).then_some(tools)
+    Some(tools)
 }
 
 /// Whether this verdict keeps work requiring `name` off a runtime (`_blocks`).
