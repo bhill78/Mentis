@@ -210,7 +210,9 @@ fn is_word(c: char) -> bool {
 /// `dispatch._NEEDS_UI.search(work)`: a brief that mentions Playwright or browser tests, a UI
 /// build or the render check. `None` where Python's case folding could differ from Rust's.
 fn needs_ui(work: &str) -> Option<bool> {
-    if work.chars().any(|c| matches!(c, 'ſ' | 'ı' | 'İ' | 'K')) {
+    // Long s, dotless i, dotted I and the Kelvin sign: written as escapes, because a Kelvin sign
+    // saved as an ASCII K refused every brief that held a capital K.
+    if work.chars().any(|c| matches!(c, '\u{17f}' | '\u{131}' | '\u{130}' | '\u{212a}')) {
         return None;
     }
     let text: Vec<char> = work.chars().flat_map(char::to_lowercase).collect();
