@@ -60,6 +60,7 @@ FILE_DOORS = {
     "mentis-server/src/session_grant.rs": (1, "`/dev/urandom`, read-only, on unix, for a session grant's token bytes"),
     "mentis-server/src/route_table.rs": (2, "`--route-table`'s file"),
     "mentis-server/src/front/mod.rs": (1, "the digest of `--route-table`'s file"),
+    "mentis-server/src/front/release.rs": (4, "`initiate_release`'s kept op_keys (E-19): `<MENTIS_RELEASE_LOGS>/op-keys/<sha256 of the key>.json` (read, written to a `.partial-<pid>` beside it and renamed, removed when the deploy could not start), in the test environment's governed-releases folder, never in the Brain"),
     "mentis-server/src/handlers/brain.rs": (1, "`mentis-corpus.json`, the manifest beside the record, `root.join(MARKER)`, read-only"),
     "mentis-server/src/handlers/presentation.rs": (
         2, "`presentation/looks.json` and a selected look's lowercase SHA-256-named file under "
