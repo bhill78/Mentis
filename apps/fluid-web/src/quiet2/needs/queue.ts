@@ -262,11 +262,21 @@ export async function readKept(): Promise<Kept> {
   return { decisions: got.decisions ?? {}, discussions: got.discussions ?? {}, unreadable: got.unreadable }
 }
 
+/** What is sent for one decision: its progress without `at`, which the server sets when it keeps it. */
+export function sendable(p: Progress | null): Progress | null {
+  if (p === null) return null
+  const { at: _at, ...rest } = p
+  return rest
+}
+
 export async function keep(change: { decisions?: Record<string, Progress | null>; discussions?: Record<string, string | null> }): Promise<Kept> {
+  const body = change.decisions
+    ? { ...change, decisions: Object.fromEntries(Object.entries(change.decisions).map(([id, p]) => [id, sendable(p)])) }
+    : change
   const r = await fluidFetch(PROGRESS_PATH, {
     method: 'POST',
     headers: { ...CLIENT_HEADERS, 'Content-Type': 'application/json' },
-    body: JSON.stringify(change),
+    body: JSON.stringify(body),
   })
   const got = await r.json().catch(() => null)
   if (!r.ok || !got || got.error) throw new Error(got?.error ?? (r.statusText || String(r.status)))
