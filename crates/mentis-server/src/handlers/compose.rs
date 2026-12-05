@@ -44,7 +44,7 @@ pub const EXECUTION: Route = Route {
 
 /// `GET /api/authority` (batch E, E-1): what an owner may grant a Work, as the server enforces it --
 /// the organising set "May coordinate this work" grants (`worker.AUTHORITY`) and each governed
-/// operation with the words that say what it allows ([`mentis_rules::permitted::governed`]). Quiet
+/// operation with the words that say what it allows ([`mentis_ops::rules::permitted::governed`]). Quiet
 /// offers exactly these, so an operation added to the governed set appears there with its words
 /// and needs no change in the page. Reads nothing from the record.
 pub const AUTHORITY: Route = Route {
@@ -65,7 +65,7 @@ fn authority(_: &Context, ask: &Ask) -> Reply {
 }
 
 fn authority_body() -> String {
-    use mentis_rules::permitted;
+    use mentis_ops::rules::permitted;
     dict([
         (
             "organising",
