@@ -12,6 +12,7 @@ on the serving entry.
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -137,6 +138,52 @@ def test_governed_release_check_uses_the_real_preflight_but_never_switches(world
     checked = json.loads(output[output.rfind('{\n "ok"'):])
     assert checked == {"ok": True, "release": rid, "environment": "test",
                        "preflight": "deploy test"}
+
+
+def test_check_only_through_main_reclaims_logs_and_switches_nothing(world, monkeypatch, capsys):
+    """rev2 F1: the governed operation's preflight is `deploy test RID --check-only` through the
+    tool's own command line. It must stop at the checks: no reclaim sweep, no lifecycle entry, no
+    switch -- refused or passing."""
+    rid = world.release("r1", world.c1)
+    reclaimed, logged = [], []
+    monkeypatch.setattr(me, "reclaim_after_switch", lambda cfg, what: reclaimed.append(what))
+    monkeypatch.setattr(me, "lifecycle_log", lambda *a, **k: logged.append(a))
+    argv = ["--config", str(world.cfg.path), "deploy", "test", rid, "--wait-for-runs", "5", "--check-only"]
+    assert me.main(argv) == 2                                          # not qualified: refused in words
+    assert "run the gate and `mentis_env.py record" in capsys.readouterr().err
+    me.cmd_record(world.cfg, R(rid, "tests", "pass", "integrate.coord.sh",
+                               world.log("governed-gate.log", world.tree1)))
+    logged.clear()
+    assert me.main(argv) == 0
+    assert (reclaimed, logged, world.switched) == ([], [], [])
+    # it carries no owner's words, so there is nothing it could record
+    for extra in (["--qualification-override", "words"], ["--acceptance-override", "words"],
+                  ["--owner-approved", "words"], ["--interrupt-runs"]):
+        assert me.main(argv + extra) == 2
+        assert "--check-only only checks" in capsys.readouterr().err
+    assert (reclaimed, logged, world.switched) == ([], [], [])
+    # the real deploy, unchanged, still reclaims after its switch
+    assert me.main(argv[:-1]) == 0
+    assert len(world.switched) == 1 and reclaimed == [f"deploy test {rid}"]
+
+
+def test_only_a_test_environments_launcher_names_the_release_tooling(world):
+    """rev2 F3: the governed deploy runs the release tool, Python and environments file that
+    started TEST, written into TEST's launcher -- never PATH's Python or the serving release's
+    bundled tool and config. Every other environment's launcher empties them."""
+    rid = world.release("r1", world.c1)
+    cfg = world.cfg
+    text = me._launch_cmd(cfg, cfg.env("test"), rid).read_text("utf-8")
+    want = {"MENTIS_RELEASE_PYTHON": os.path.abspath(cfg.python),
+            "MENTIS_RELEASE_TOOL": os.path.abspath(me.__file__),
+            "MENTIS_RELEASE_CONFIG": os.path.abspath(cfg.path),
+            "MENTIS_RELEASE_LOGS": os.path.abspath(cfg.state("test") / "governed-releases")}
+    for var, value in want.items():
+        assert f'set "{var}={value}"' in text, var
+    assert str(cfg.release_dir(rid)) not in "".join(want.values())
+    prod = me._launch_cmd(cfg, cfg.env("prod"), rid).read_text("utf-8")
+    for var in me.RELEASE_TOOLING_VARS:
+        assert f'set "{var}="' in prod, var
 
 
 def test_a_log_that_does_not_name_the_tree_is_no_evidence(world):

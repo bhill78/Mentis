@@ -5,13 +5,50 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use mentis_server::front::grants::{Grant, Identity};
+use mentis_server::front::native_grants::NativeGrants;
 use mentis_server::front::{self, Config};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
+const TOOLING: [&str; 4] = [
+    "MENTIS_RELEASE_PYTHON",
+    "MENTIS_RELEASE_TOOL",
+    "MENTIS_RELEASE_CONFIG",
+    "MENTIS_RELEASE_LOGS",
+];
+/// Set only in the helper process the tree-kill test starts (see `helper_front`).
+const HELPER: &str = "GOVERNED_RELEASE_HELPER_DIR";
+
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("governed-release-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    scratch
+}
+
+/// The values a test environment's launcher would set, pointing at the stub release tool.
+fn tooling(scratch: &Path) -> [(&'static str, PathBuf); 4] {
+    let config = scratch.join("environments.json");
+    std::fs::write(&config, "{}").unwrap();
+    let python = std::env::var("MENTIS_PARITY_PYTHON").expect("the fixture Python");
+    [
+        (TOOLING[0], PathBuf::from(python)),
+        (
+            TOOLING[1],
+            repo_root()
+                .join("crates/mentis-server/tests/support/release_tool_stub.py")
+                .canonicalize()
+                .unwrap(),
+        ),
+        (TOOLING[2], config),
+        (TOOLING[3], scratch.join("governed-releases")),
+    ]
 }
 
 async fn call(front: std::net::SocketAddr, token: &str, args: Value) -> (u16, Value) {
@@ -24,7 +61,7 @@ async fn call(front: std::net::SocketAddr, token: &str, args: Value) -> (u16, Va
     let mut stream = TcpStream::connect(front).await.unwrap();
     stream.write_all(request.as_bytes()).await.unwrap();
     let mut answer = Vec::new();
-    tokio::time::timeout(Duration::from_secs(10), stream.read_to_end(&mut answer))
+    tokio::time::timeout(Duration::from_secs(30), stream.read_to_end(&mut answer))
         .await
         .expect("the real door answers")
         .unwrap();
@@ -34,11 +71,18 @@ async fn call(front: std::net::SocketAddr, token: &str, args: Value) -> (u16, Va
     (status, serde_json::from_str(body).unwrap())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn governed_release_is_test_only_refuses_in_words_and_detaches_through_the_real_door() {
-    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("governed-release-front-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&scratch);
+struct Front {
+    address: std::net::SocketAddr,
+    grants: NativeGrants,
+    brain: PathBuf,
+    serving: tokio::task::JoinHandle<()>,
+    upstream: TcpListener,
+    _reader: std::sync::Arc<dyn mentis_record::RecordReader>,
+}
+
+/// A real front over a fresh fixture Brain. Anything forwarded reaches `upstream`, which never
+/// answers: a governed op must never need Python.
+async fn start_front(scratch: &Path) -> Front {
     let brain = scratch.join("brain");
     mentis_record::Brain::create(&brain).unwrap();
     mentis_install::initialize_new_brain(&brain).unwrap();
@@ -50,29 +94,15 @@ async fn governed_release_is_test_only_refuses_in_words_and_detaches_through_the
         r#"{"format":1,"mode":"trusted-local"}"#,
     )
     .unwrap();
-    let invocations = scratch.join("release-invocations.jsonl");
-    let marker = scratch.join("detached-finished.txt");
-    let oracle = std::env::var("MENTIS_PARITY_PYTHON").expect("the fixture Python");
-    let stub = repo_root().join("crates/mentis-server/tests/support/release_tool_stub.py");
-    unsafe {
-        std::env::set_var("MENTIS_RUST_WRITES", "");
-        std::env::set_var("MENTIS_RELEASE_PYTHON", oracle);
-        std::env::set_var("MENTIS_RELEASE_TOOL", stub);
-        std::env::set_var("MENTIS_RELEASE_STUB_LOG", &invocations);
-        std::env::set_var("MENTIS_RELEASE_STUB_MARKER", &marker);
-    }
-
-    // Anything forwarded reaches this listener. A governed op must never need Python.
     let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let upstream_at = upstream.local_addr().unwrap();
     let reader = front::brain::open::<front::brain::Opener>(&brain).unwrap();
     let running = front::start_with(
         Config {
             brain: brain.clone(),
-            workspace: scratch.clone(),
+            workspace: scratch.to_path_buf(),
             host: "127.0.0.1".into(),
             port: 0,
-            upstream: upstream_at,
+            upstream: upstream.local_addr().unwrap(),
             dist,
             route_table: None,
             secret: "governed-release-front".into(),
@@ -85,38 +115,73 @@ async fn governed_release_is_test_only_refuses_in_words_and_detaches_through_the
     )
     .await
     .unwrap();
-    let front_at = running.address;
+    let address = running.address;
     let grants = running.native_grants();
     let serving = tokio::spawn(running.serve());
+    Front {
+        address,
+        grants,
+        brain,
+        serving,
+        upstream,
+        _reader: reader,
+    }
+}
 
-    let grant = |operations: Vec<String>, execution: &str| {
-        let prepared = grants
-            .prepare(Grant {
-                corpus: brain.to_string_lossy().into_owned(),
-                scope: "organising".into(),
-                operations: Some(operations),
-                identity: Some(Identity {
-                    instance: Some(execution.into()),
-                    participant: None,
-                    runtime: Some("release-test".into()),
-                    expectation: None,
-                    conversation: None,
-                    run: None,
-                    persona: None,
-                    host: None,
-                }),
-                delivered: Some(Vec::new()),
-            })
-            .unwrap();
-        prepared.activate().unwrap();
-        prepared
-    };
-    let denied = grant(vec!["respond".into()], "exe-denied");
-    let allowed = grant(vec!["initiate_release".into()], "exe-allowed");
+fn grant(front: &Front, operations: Vec<String>, execution: &str) -> String {
+    let prepared = front
+        .grants
+        .prepare(Grant {
+            corpus: front.brain.to_string_lossy().into_owned(),
+            scope: "organising".into(),
+            operations: Some(operations),
+            identity: Some(Identity {
+                instance: Some(execution.into()),
+                participant: None,
+                runtime: Some("release-test".into()),
+                expectation: None,
+                conversation: None,
+                run: None,
+                persona: None,
+                host: None,
+            }),
+            delivered: Some(Vec::new()),
+        })
+        .unwrap();
+    prepared.activate().unwrap();
+    let token = prepared.token().to_string();
+    prepared.keep();
+    token
+}
+
+/// Waits for the stub deploy's marker and returns its whole content.
+async fn finished(top: &Path) -> String {
+    let marker = top.join("detached-finished.txt");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !marker.is_file() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    std::fs::read_to_string(&marker).unwrap_or_default()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn governed_release_is_test_only_refuses_in_words_and_detaches_through_the_real_door() {
+    let scratch = scratch("front");
+    let tooling = tooling(&scratch);
+    unsafe {
+        std::env::set_var("MENTIS_RUST_WRITES", "");
+        std::env::set_var("MENTIS_RELEASE_STUB_DIR", &scratch);
+        for var in TOOLING {
+            std::env::remove_var(var);
+        }
+    }
+    let front = start_front(&scratch).await;
+    let denied = grant(&front, vec!["respond".into()], "exe-denied");
+    let allowed = grant(&front, vec!["initiate_release".into()], "exe-allowed");
 
     let (status, body) = call(
-        front_at,
-        denied.token(),
+        front.address,
+        &denied,
         json!({"release":"ready", "environment":"test"}),
     )
     .await;
@@ -124,10 +189,31 @@ async fn governed_release_is_test_only_refuses_in_words_and_detaches_through_the
     assert_eq!(body["refusal"]["boundary"], "scope", "{body}");
     assert_eq!(body["refusal"]["op"], "initiate_release", "{body}");
 
+    // A server whose launcher did not name the release tooling (anything but a test
+    // environment's) refuses in words: no PATH Python, no tool in the serving release's folder.
+    let (status, body) = call(
+        front.address,
+        &allowed,
+        json!({"release":"ready", "environment":"test"}),
+    )
+    .await;
+    assert_eq!(status, 503, "{body}");
+    let words = body["error"].as_str().unwrap();
+    assert!(
+        words.contains("MENTIS_RELEASE_PYTHON is not set") && words.contains("Nothing was started"),
+        "{words}"
+    );
+    assert!(!scratch.join("release-invocations.jsonl").exists());
+    unsafe {
+        for (var, value) in &tooling {
+            std::env::set_var(var, value);
+        }
+    }
+
     for environment in ["production", "DAY-TO-DAY", "staging"] {
         let (status, body) = call(
-            front_at,
-            allowed.token(),
+            front.address,
+            &allowed,
             json!({"release":"ready", "environment":environment}),
         )
         .await;
@@ -137,25 +223,25 @@ async fn governed_release_is_test_only_refuses_in_words_and_detaches_through_the
             "{environment}: {body}"
         );
     }
-    let (status, body) = call(
-        front_at,
-        allowed.token(),
-        json!({
-            "release":"ready", "environment":"test",
-            "qualification_override":"agent-supplied words"
-        }),
-    )
-    .await;
-    assert_eq!(status, 400, "{body}");
-    assert!(
-        body.to_string()
-            .contains("not an initiate_release argument"),
-        "{body}"
-    );
+    for (args, why) in [
+        (
+            json!({"release":"ready", "environment":"test",
+                   "qualification_override":"agent-supplied words"}),
+            "not an initiate_release argument",
+        ),
+        (
+            json!({"release":"--help", "environment":"test"}),
+            "a letter or digit",
+        ),
+    ] {
+        let (status, body) = call(front.address, &allowed, args).await;
+        assert_eq!(status, 400, "{body}");
+        assert!(body.to_string().contains(why), "{body}");
+    }
 
     let (status, body) = call(
-        front_at,
-        allowed.token(),
+        front.address,
+        &allowed,
         json!({"release":"missing-gate", "environment":"test"}),
     )
     .await;
@@ -171,38 +257,63 @@ async fn governed_release_is_test_only_refuses_in_words_and_detaches_through_the
     );
 
     let (status, body) = call(
-        front_at,
-        allowed.token(),
+        front.address,
+        &allowed,
         json!({"release":"ready", "environment":"test", "wait_for_runs_s":37}),
     )
     .await;
     assert_eq!(status, 202, "{body}");
     assert_eq!(body["environment"], "test");
-    assert!(body["pid"].as_u64().is_some(), "{body}");
+    let pid = body["pid"].as_u64().expect("the deploy's pid");
+    let log = PathBuf::from(body["log"].as_str().unwrap());
+    assert!(log.starts_with(scratch.join("governed-releases")), "{body}");
 
-    // Ending the front's serving task stands in for the asking run going away. The release child
-    // belongs to the persistent front, not the run's process containment, and keeps running.
-    serving.abort();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !marker.is_file() && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert_eq!(
-        std::fs::read_to_string(&marker).unwrap().trim(),
-        "detached release tool survived"
-    );
-    let calls = std::fs::read_to_string(&invocations).unwrap();
-    assert!(calls.contains("--check-only"), "{calls}");
+    // Ending the front's serving task stands in for the asking run going away.
+    front.serving.abort();
+    std::fs::write(scratch.join("proceed"), "").unwrap();
+    // (the pid is the started program's; a Windows virtual-environment python.exe is a
+    // redirector whose interpreter has its own)
+    assert!(pid > 0);
     assert!(
-        calls.contains("--wait-for-runs") && calls.contains("37"),
-        "{calls}"
+        finished(&scratch)
+            .await
+            .starts_with("detached release tool survived"),
+        "the detached deploy did not finish"
     );
+    let calls: Vec<Value> = std::fs::read_to_string(scratch.join("release-invocations.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let config = tooling[2].1.to_string_lossy().into_owned();
+    let expected = |extra: &[&str]| {
+        let mut args = vec![
+            "--config",
+            config.as_str(),
+            "deploy",
+            "test",
+            "ready",
+            "--wait-for-runs",
+            "37",
+        ];
+        args.extend_from_slice(extra);
+        json!(args)
+    };
+    let ready: Vec<&Value> = calls
+        .iter()
+        .filter(|call| call["args"].to_string().contains("\"ready\""))
+        .collect();
+    assert_eq!(ready.len(), 2, "{calls:#?}");
+    assert_eq!(ready[0]["args"], expected(&["--check-only"]), "{calls:#?}");
+    assert_eq!(ready[1]["args"], expected(&[]), "{calls:#?}");
+    let log = std::fs::read_to_string(&log).unwrap();
+    assert!(log.contains("stub deploy finished"), "{log}");
 
     // No governed call was forwarded to the Python compatibility server. The mirror may have
     // made its own private grant-pull connection, so inspect everything the stand-in received.
     let mut upstream_requests = Vec::new();
     while let Ok(Ok((mut connection, _))) =
-        tokio::time::timeout(Duration::from_millis(100), upstream.accept()).await
+        tokio::time::timeout(Duration::from_millis(100), front.upstream.accept()).await
     {
         let mut bytes = vec![0; 4096];
         if let Ok(Ok(got)) =
@@ -217,6 +328,93 @@ async fn governed_release_is_test_only_refuses_in_words_and_detaches_through_the
             .all(|request| !request.starts_with("POST /api/worker ")),
         "{upstream_requests:#?}"
     );
-    drop(reader);
+    drop(front);
     let _ = std::fs::remove_dir_all(scratch);
+}
+
+/// rev2 F2: the deploy stops the very front that started it, and the release tool's stop may end
+/// in a kill of the front's whole process tree. The deploy must not be in that tree.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_deploy_survives_a_kill_of_the_whole_tree_of_the_front_that_started_it() {
+    let scratch = scratch("tree-kill");
+    let mut helper = std::process::Command::new(std::env::current_exe().unwrap());
+    helper
+        .args(["helper_front", "--exact", "--ignored", "--nocapture"])
+        .env(HELPER, &scratch)
+        .env("MENTIS_RELEASE_STUB_DIR", &scratch)
+        .env("MENTIS_RUST_WRITES", "")
+        .stdin(std::process::Stdio::null());
+    for (var, value) in tooling(&scratch) {
+        helper.env(var, value);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        helper.process_group(0);
+    }
+    let mut helper = helper.spawn().unwrap();
+    let ready = scratch.join("front.json");
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while !ready.is_file() {
+        assert!(Instant::now() < deadline, "the helper front never started");
+        assert!(
+            helper.try_wait().unwrap().is_none(),
+            "the helper front exited"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let ready: Value = serde_json::from_str(&std::fs::read_to_string(ready).unwrap()).unwrap();
+    let (status, body) = call(
+        ready["address"].as_str().unwrap().parse().unwrap(),
+        ready["token"].as_str().unwrap(),
+        json!({"release":"ready", "environment":"test", "wait_for_runs_s":0}),
+    )
+    .await;
+    assert_eq!(status, 202, "{body}");
+    let pid = body["pid"].as_u64().unwrap();
+
+    // What `stop_env` falls back to: the whole tree of the front, by force.
+    #[cfg(windows)]
+    let killed = std::process::Command::new("taskkill")
+        .args(["/PID", &helper.id().to_string(), "/T", "/F"])
+        .output()
+        .unwrap();
+    #[cfg(unix)]
+    let killed = std::process::Command::new("kill")
+        .args(["-KILL", "--", &format!("-{}", helper.id())])
+        .output()
+        .unwrap();
+    assert!(killed.status.success(), "{killed:?}");
+    let gone = helper.wait().unwrap();
+    assert!(!gone.success(), "the helper front was killed: {gone:?}");
+
+    std::fs::write(scratch.join("proceed"), "").unwrap();
+    assert!(pid > 0);
+    assert!(
+        finished(&scratch)
+            .await
+            .starts_with("detached release tool survived"),
+        "the deploy died with the front's process tree"
+    );
+    let _ = std::fs::remove_dir_all(scratch);
+}
+
+/// Not a test of its own: the front that `the_deploy_survives_...` starts in a separate process
+/// (and then kills with its whole tree). Without its environment it does nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "run only as the helper process of the tree-kill test"]
+async fn helper_front() {
+    let Some(scratch) = std::env::var_os(HELPER).map(PathBuf::from) else {
+        return;
+    };
+    let front = start_front(&scratch).await;
+    let token = grant(&front, vec!["initiate_release".into()], "exe-tree-kill");
+    let partial = scratch.join("front.partial");
+    std::fs::write(
+        &partial,
+        json!({"address": front.address.to_string(), "token": token}).to_string(),
+    )
+    .unwrap();
+    std::fs::rename(partial, scratch.join("front.json")).unwrap();
+    tokio::time::sleep(Duration::from_secs(300)).await;
 }
