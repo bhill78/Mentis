@@ -940,7 +940,7 @@ mod tests {
         let offers = vec![offer(
             "local",
             1,
-            json!([{"id": "webby", "available": true, "contract": unasked},
+            json!([{"id": "webby", "available": true, "contract": unasked.clone()},
                    {"id": "codex", "available": true}]),
             json!({"webby": {"state": "available"}, "codex": {"state": "available"}}),
         )];
@@ -972,6 +972,24 @@ mod tests {
         assert!(declines(&offers, "webby", &Request { requires: asks.clone(), ..Request::default() }, 0.0)
             .is_some_and(|why| why.contains("search_web")));
         assert!(declines(&offers, "codex", &Request { requires: asks, ..Request::default() }, 0.0).is_none());
+        // a declaration never outweighs what MARS reports it runs unasked
+        let declared = vec![offer(
+            "local",
+            1,
+            json!([{"id": "webby", "available": true, "contract": unasked,
+                    "capabilities": ["enforce_consent"]}]),
+            json!({"webby": {"state": "available"}}),
+        )];
+        assert!(
+            select(
+                &declared,
+                &Request {
+                    requires: vec!["enforce_consent".into()],
+                    ..Request::default()
+                }
+            )
+            .is_err()
+        );
         // work that asks nothing may still be named there
         let got = select(
             &offers,

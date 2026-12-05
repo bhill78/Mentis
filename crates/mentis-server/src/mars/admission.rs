@@ -103,6 +103,10 @@ pub struct Authored {
     pub constraints: Option<Py>,
     pub repository: Option<Py>,
     pub execution_mode: Option<mode::Selection>,
+    /// Whether the consent this work stands under asks or refuses anything (every mode but
+    /// `all`; a consent that cannot be read counts as asking): such work goes only to a runtime
+    /// that enforces it (`chooser::ENFORCE_CONSENT`, R1.1).
+    pub consent_asks: bool,
     pub managed: Option<Py>,
     /// What the owner opened for this one managed exchange, each as the run is told it
     /// (`message_context.authorized`).
@@ -379,6 +383,10 @@ fn read_in(
         None => Vec::new(),
     };
     let execution_mode = execution_mode(&mut rec, expectation, owner.as_deref())?;
+    let consent_asks = match super::workflow::request_consent(&mut rec, expectation) {
+        Ok(consent) => consent.get("mode").and_then(Py::as_str) != Some("all"),
+        Err(_) => true,
+    };
     let governing = governing_components(&mut rec, &conversation, persona.as_deref(), &governed)?;
     let standing = model::standing(&mut rec.tx)?;
     let quota_holds = quota::read(&mut rec.tx, now())?;
@@ -539,6 +547,7 @@ fn read_in(
         constraints,
         repository,
         execution_mode,
+        consent_asks,
         managed,
         managed_opens,
         need,

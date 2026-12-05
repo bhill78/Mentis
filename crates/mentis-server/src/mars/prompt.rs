@@ -590,6 +590,7 @@ mod tests {
             constraints: None,
             repository: None,
             execution_mode: None,
+            consent_asks: true,
             managed: None,
             managed_opens: Vec::new(),
             need: model::Need {

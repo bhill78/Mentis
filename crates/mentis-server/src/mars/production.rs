@@ -639,6 +639,9 @@ impl PreparedDispatch {
         let mut facts = self.tooling;
         facts.consent = serde_json::from_str(&consent_projection.dumps())
             .map_err(|error| format!("the run's consent is not readable: {error}"))?;
+        if let Some(why) = super::tooling::unenforced(&facts, &consent.mode) {
+            return Err(why);
+        }
         let consent_options = super::tooling::consent_options(&facts);
         if let Some(options) = self
             .run

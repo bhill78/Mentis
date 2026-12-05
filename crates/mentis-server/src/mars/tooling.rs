@@ -130,6 +130,24 @@ impl Facts {
     }
 }
 
+/// Why this run must not start (R1.1): its consent (`consent_mode`) asks or refuses, the owner
+/// did not choose unrestricted host execution, and its runtime's contract reports tools of its
+/// own that run with no permission request. Selection already keeps such work off such a
+/// runtime (`handoff::enforced_requires`); this is the same rule where the run is bound.
+pub fn unenforced(facts: &Facts, consent_mode: &str) -> Option<String> {
+    if consent_mode == super::permissions::ALL || host_requested(facts) {
+        return None;
+    }
+    let backend = json!({"contract": facts.contract.clone()});
+    let tools = super::chooser::unasked_tools(&backend)?;
+    Some(format!(
+        "{} cannot enforce this work's consent ({consent_mode}): MARS reports it runs {} without \
+         a permission request",
+        facts.backend,
+        tools.join(", ")
+    ))
+}
+
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or_default()
 }
@@ -1027,6 +1045,32 @@ mod tests {
     fn consent(mode: &str, categories: &[&str]) -> Value {
         json!({"mode": mode, "categories": categories, "workspaces": [], "source": "request",
                "label": mode})
+    }
+
+    /// R1.1: the bound run is refused, with the reason, where its consent asks or refuses and
+    /// its runtime's contract reports tools it runs unasked; Approve All and the owner's own
+    /// host execution ask nothing.
+    #[test]
+    fn a_run_whose_consent_asks_is_refused_on_a_runtime_that_runs_tools_unasked() {
+        let unasked = enforcement(
+            "pre-turn",
+            json!({"unasked": [{"tool": "search_web", "does": "searches the web"}]}),
+        );
+        for mode in ["ask", "task", "deny"] {
+            let why = unenforced(&facts(unasked.clone(), consent(mode, &[])), mode)
+                .expect("refused");
+            assert!(why.contains("search_web (searches the web)") && why.contains(mode), "{why}");
+        }
+        assert!(unenforced(&facts(unasked.clone(), consent("all", &[])), "all").is_none());
+        let mut host = facts(unasked.clone(), consent("task", &[]));
+        host.execution_mode = json!({"requested": "unrestricted-host", "effective": "unrestricted-host"});
+        assert!(unenforced(&host, "task").is_none());
+        // a runtime default of host, not the owner's choice, still asks
+        let mut default_host = facts(unasked, consent("task", &[]));
+        default_host.execution_mode = json!({"requested": null, "effective": "unrestricted-host"});
+        assert!(unenforced(&default_host, "task").is_some());
+        let enforced = enforcement("forwarded", json!({}));
+        assert!(unenforced(&facts(enforced, consent("ask", &[])), "ask").is_none());
     }
 
     #[test]

@@ -27,13 +27,17 @@ pub const NAMED_ONLY: [&str; 1] = ["gemini"];
 const GUARD_SUBSTANTIAL: f64 = 0.50;
 /// Requirements work may be tried without when nobody has established them.
 const TRIABLE: [&str; 2] = ["build_ui", "drive_browser"];
-pub const KNOWN_CAPABILITIES: [&str; 18] = [
+/// Whether a runtime enforces a consent that asks or refuses (R1.1): it lacks this when MARS
+/// reports tools of its own that run with no permission request (`permission_enforcement.unasked`).
+pub const ENFORCE_CONSENT: &str = "enforce_consent";
+pub const KNOWN_CAPABILITIES: [&str; 19] = [
     "build_ui",
     "call_mentis_tools",
     "deliver_at_start",
     "deliver_to_live",
     "discover",
     "drive_browser",
+    ENFORCE_CONSENT,
     "invoke_headless",
     "isolate_from_machine_config",
     "list_models",
@@ -587,6 +591,27 @@ pub fn eligibility(
         }
         None => {}
     }
+    // WHAT THE RUNTIME RUNS WITHOUT ASKING (R1.1), as MARS reports it in its contract: such a
+    // runtime cannot enforce a consent that asks or refuses what those tools do. Read from the
+    // reported capability, never from the runtime's name; a contract that reports none (or a
+    // MARS that reports no contract) leaves the runtime as it was.
+    match unasked_tools(backend) {
+        Some(tools) => {
+            // What the runtime is reported to run unasked wins over any declaration of it.
+            declared.remove(ENFORCE_CONSENT);
+            lacks.insert(
+                ENFORCE_CONSENT.into(),
+                format!(
+                    "MARS reports {runtime} runs {} without a permission request, so a consent \
+                     that asks or refuses is not enforced there",
+                    tools.join(", ")
+                ),
+            );
+        }
+        None => {
+            declared.insert(ENFORCE_CONSENT);
+        }
+    }
     let mut out: Vec<(String, &'static str, String)> = Vec::new();
     for name in requires {
         let (verdict, evidence) = if declared.contains(name.as_str()) {
@@ -621,6 +646,31 @@ pub fn eligibility(
         }
     }
     out
+}
+
+/// The tools a runtime's contract says it runs with no permission request
+/// (`contract.capabilities.permission_enforcement.unasked`), each as `tool (does)`; `None` when
+/// it reports none.
+pub fn unasked_tools(backend: &Value) -> Option<Vec<String>> {
+    let tools: Vec<String> = array(
+        backend
+            .get("contract")
+            .and_then(|c| c.get("capabilities"))
+            .and_then(|c| c.get("permission_enforcement"))
+            .and_then(|p| p.get("unasked")),
+    )
+    .map(|tool| {
+        let name = tool.get("tool").and_then(Value::as_str);
+        let does = tool.get("does").and_then(Value::as_str);
+        match (name, does) {
+            (Some(name), Some(does)) => format!("{name} ({does})"),
+            (Some(name), None) => name.to_owned(),
+            // An entry it cannot name is still a tool it runs unasked.
+            _ => "a tool it does not name".to_owned(),
+        }
+    })
+    .collect();
+    (!tools.is_empty()).then_some(tools)
 }
 
 /// Whether this verdict keeps work requiring `name` off a runtime (`_blocks`).
