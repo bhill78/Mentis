@@ -2878,6 +2878,24 @@ def _runner_inner(prog: str, rest: list[str]) -> tuple[str, list[str] | str] | N
     return "inner", after
 
 
+def _leading_words(words: list[str]) -> list[str]:
+    """A SCRIPT'S SUBCOMMAND, and each word before it that may be an option's value: `ship.py
+    --env prod deploy` deploys (rev2 run 61, the class of F2). A word straight after an option
+    written without `=` may be its value, so the next word is read too; the first word that
+    cannot be a value ends it. Both readers read the same (the native `leading_words`)."""
+    out: list[str] = []
+    valued = False
+    for a in words:
+        if a.startswith("-") and a != "-":
+            valued = a != "--" and "=" not in a
+            continue
+        out.append(a)
+        if not valued:
+            break
+        valued = False
+    return out
+
+
 def _env_tool_reserved(after: list[str]) -> str | None:
     """MENTIS'S OWN RELEASE TOOL (`tools/env/mentis_env.py`) is read by what it does, as its
     argparse parser reads `after` (its words): its help and its reads (`RESERVED_ENV_READS`)
@@ -2960,10 +2978,9 @@ def _reserved(prog: str, rest: list[str]) -> str | None:
             return _env_tool_reserved(after)
         if kind != "script":
             return None
-        sub = next((a for a in after if not a.startswith("-")), None)
         if os.path.basename(script.replace("\\", "/")).lower() == "mentis_env.py":
             return _env_tool_reserved(after)
-        named = [script] + ([sub] if sub is not None else [])
+        named = [script] + _leading_words(after)
     elif prog in NODES:
         named = positional[:2]
     elif prog in PACKAGERS:

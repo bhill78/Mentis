@@ -3586,6 +3586,8 @@ fn what_no_task_consents_to_asks_in_both_readers_whatever_the_task_consents() {
         ("bash", r#"python -m tools.env.mentis_env deploy R test"#),
         ("powershell", r#"python tools/env/mentis_env.py --config status deploy R test"#),
         ("powershell", r#".\tools\env\mentis_env.py deploy R test"#),
+        ("bash", r#"python scripts/ship.py --env prod deploy"#),
+        ("bash", r#"python scripts/ship.py -e prod deploy"#),
         ("bash", r#"uv run schtasks /create /tn x /tr y /sc once /st 23:59"#),
         ("bash", r#"uv run nohup sleep 100"#),
         ("bash", r#"uv run sc create x binPath= y"#),
@@ -3621,6 +3623,13 @@ fn what_no_task_consents_to_asks_in_both_readers_whatever_the_task_consents() {
         ("bash", r#"pipx run --spec x schtasks /create"#),
         ("bash", r#"uv run env -u X schtasks /create"#),
         ("bash", r#"uv run bash -c 'schtasks /create'"#),
+        ("bash", r#"git --config-env x=Y push origin main"#),
+        ("bash", r#"git --attr-source HEAD push origin main"#),
+        ("bash", r#"npm --prefix . run deploy"#),
+        ("bash", r#"npm -w pkg run deploy"#),
+        ("bash", r#"yarn --cwd x deploy"#),
+        ("bash", r#"pnpm --filter x run deploy"#),
+        ("bash", r#"bun --cwd x run deploy"#),
     ]);
     // with every category granted these stay inside in both readers
     let inside_rev2 = owned(&[

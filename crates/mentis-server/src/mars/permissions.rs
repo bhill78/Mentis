@@ -3180,6 +3180,27 @@ fn push_reserved(args: &[&str]) -> Option<String> {
 /// `_reserved`, which reads the same): execution that outlives the run, a deploy or publication
 /// of an environment, a push to a shared branch or one not named, a merge or release on the
 /// remote.
+/// A SCRIPT'S SUBCOMMAND, and each word before it that may be an option's value: `ship.py --env
+/// prod deploy` deploys (rev2 run 61, the class of F2). A word straight after an option written
+/// without `=` may be its value, so the next word is read too; the first word that cannot be a
+/// value ends it. Python's `_leading_words`.
+fn leading_words<'a>(words: &[&'a str]) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    let mut valued = false;
+    for word in words {
+        if word.starts_with('-') && *word != "-" {
+            valued = *word != "--" && !word.contains('=');
+            continue;
+        }
+        out.push(*word);
+        if !valued {
+            break;
+        }
+        valued = false;
+    }
+    out
+}
+
 /// MENTIS'S OWN RELEASE TOOL (`tools/env/mentis_env.py`) is read by what it does, as its argparse
 /// parser reads `after` (its words): its help and its reads ([`RESERVED_ENV_READS`]) stay the
 /// task's; any other subcommand changes an environment. Before the subcommand the tool takes only
@@ -3337,7 +3358,6 @@ fn reserved(program: &str, args: &[&str]) -> Option<String> {
                 .position(|arg| std::ptr::eq(*arg, script))
                 .map(|at| &args[at + 1..])
                 .unwrap_or_default();
-            let sub = after.iter().copied().find(|arg| !arg.starts_with('-'));
             let base = script
                 .replace('\\', "/")
                 .rsplit('/')
@@ -3347,7 +3367,7 @@ fn reserved(program: &str, args: &[&str]) -> Option<String> {
             if base == "mentis_env.py" {
                 return env_tool_reserved(after);
             }
-            std::iter::once(script).chain(sub).collect()
+            std::iter::once(script).chain(leading_words(after)).collect()
         }
         "node" | "deno" | "bun" => positional.iter().copied().take(2).collect(),
         "npm" | "npx" | "pnpm" | "yarn" => {

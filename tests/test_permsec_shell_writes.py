@@ -1515,6 +1515,9 @@ RESERVED_REV2 = [
     ("bash", "python -m tools.env.mentis_env deploy R test"),
     ("powershell", "python tools/env/mentis_env.py --config status deploy R test"),
     ("powershell", r".\tools\env\mentis_env.py deploy R test"),
+    # the class of F2: a script's option value is not its subcommand
+    ("bash", "python scripts/ship.py --env prod deploy"),
+    ("bash", "python scripts/ship.py -e prod deploy"),
 ]
 #: F3 and the same class: a program run behind a runner that runs any command (`uv run`,
 #: `uv tool run`, `uvx`, `poetry/pipenv/pdm/rye/hatch run`, `pipx run`, `conda/mamba run`)
@@ -1556,6 +1559,14 @@ UNREAD_BEHIND_RUNNER = [
     ("bash", "pipx run --spec x schtasks /create"),
     ("bash", "uv run env -u X schtasks /create"),
     ("bash", "uv run bash -c 'schtasks /create'"),
+    # the class of F2 elsewhere: a global option's value before the subcommand
+    ("bash", "git --config-env x=Y push origin main"),
+    ("bash", "git --attr-source HEAD push origin main"),
+    ("bash", "npm --prefix . run deploy"),
+    ("bash", "npm -w pkg run deploy"),
+    ("bash", "yarn --cwd x deploy"),
+    ("bash", "pnpm --filter x run deploy"),
+    ("bash", "bun --cwd x run deploy"),
 ]
 #: with every category consented these stay inside: the release tool's reads behind its
 #: `--config`, a runner running a test, an install
