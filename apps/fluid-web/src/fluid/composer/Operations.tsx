@@ -61,7 +61,7 @@ export function pillWarnings(a: Addressee): string[] {
   if (!a.dispatch) return []
   const out: string[] = []
   if (a.coordinate) out.push('coordinates')
-  if (a.grants?.length) out.push(...a.grants)
+  if (a.grants?.length) out.push(a.grants.length === 1 ? '1 governed operation' : `${a.grants.length} governed operations`)
   if (a.consent) out.push(permissionShort(a.consent.mode))
   const chosen = executionSpec(a).execution_mode
   if (chosen) out.push(EXECUTION_SHORT[chosen])
@@ -408,7 +408,7 @@ export default function Operations({ who, declared, execution, capacity, onChang
           { key: LOCAL_NODE, name: 'This machine', note: "the server's own", on: who.node === LOCAL_NODE, pick: () => choose({ ...who, node: LOCAL_NODE }) },
           ...nodes.map((n) => {
             const said = nodeNote(n)
-            return { key: n.node!, name: n.label || n.node!, note: said.note, off: said.off, title: `${n.label} (${n.node})`,
+            return { key: n.node!, name: n.label || n.node!, note: said.note, off: said.off, title: [`${n.label} (${n.node})`, n.build_differs].filter(Boolean).join(': '),
               on: who.node === n.node, pick: () => choose({ ...who, node: n.node! }) }
           }),
         ],
