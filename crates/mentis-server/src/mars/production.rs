@@ -28,8 +28,8 @@ use super::selection;
 use super::start::{self, StartContext, StartDecision, StartIdentity};
 use super::workspace;
 use super::{
-    Cancellation, Mars, NativeOpen, NativeOutcome, NodeOffer, Placement, PromptSpec, RunSpec,
-    TimedUpdate,
+    Cancellation, Mars, NativeErrorKind, NativeOpen, NativeOutcome, NodeOffer, Placement,
+    PromptSpec, RunSpec, TimedUpdate,
 };
 
 pub enum GrantContext {
@@ -112,6 +112,8 @@ pub struct PreparedDispatch {
     charge: super::control::Charge,
     /// The caller's `deadline_s`, as sent, which a held start keeps for its release.
     said_deadline: Option<Py>,
+    /// Automatic placement may replace one unreachable remote node only when no node was fixed.
+    replacement_allowed: bool,
 }
 
 /// Everything the production caller may open and perform. Its prompt has the concrete permission
@@ -124,6 +126,7 @@ pub struct PreparedLifecycle {
     continuity: super::continuity::Decision,
     after_start_steps: Vec<(String, Py)>,
     tooling: (super::tooling::Facts, super::tooling::ConsentOptions),
+    replacement_allowed: bool,
     /// Set for a run whose session is sent rules a narrowed consent would leave stale.
     watch: Option<(LivePolicy, super::stale::Compiled)>,
     /// The server's Window, whose render engine checks the reply the run's end writes.
@@ -146,6 +149,13 @@ pub enum DispatchOutcome {
 }
 
 impl PreparedLifecycle {
+    /// The caller owns the offer catalogue and disables replacement on the second attempt.
+    #[must_use]
+    pub fn replacement_allowed(mut self, allowed: bool) -> Self {
+        self.replacement_allowed = self.replacement_allowed && allowed;
+        self
+    }
+
     /// Check the reply this run's end writes with `window`'s render engine, ask any choice
     /// written into it, and say both on the end act (`rendering`). The server always does.
     #[must_use]
@@ -227,6 +237,7 @@ impl PreparedLifecycle {
         let run = start.id.clone();
         let request = start.caused_by.clone().unwrap_or_default();
         let workspace = self.run.cwd.clone();
+        let replacement_allowed = self.replacement_allowed;
         match mars.open(self.run, cancellation.clone()).await {
             NativeOpen::Ready(session) => {
                 let resumed = session
@@ -242,7 +253,7 @@ impl PreparedLifecycle {
                     let Some(continuation) = self.continuation_prompt else {
                         let error = "MARS resumed a runtime session but native composition has no continuation payload".to_owned();
                         let outcome = session.refuse(error.clone(), None).await;
-                        return before_start_outcome(writer, &start, outcome, error);
+                        return before_start_outcome(writer, &start, outcome, error, false);
                     };
                     prompt.prompt = continuation;
                 }
@@ -259,7 +270,7 @@ impl PreparedLifecycle {
                     .and_then(|meta| meta.get(super::tooling::NODE_DENY_META));
                 if let Err(error) = options.applied_on_node(report) {
                     let outcome = session.refuse(error.clone(), None).await;
-                    return before_start_outcome(writer, &start, outcome, error);
+                    return before_start_outcome(writer, &start, outcome, error, false);
                 }
                 let reported = super::tooling::reported(
                     session
@@ -310,7 +321,7 @@ impl PreparedLifecycle {
                     Ok(end) => end,
                     Err(error) => {
                         let outcome = session.refuse(error.clone(), None).await;
-                        return before_start_outcome(writer, &start, outcome, error);
+                        return before_start_outcome(writer, &start, outcome, error, false);
                     }
                 };
                 let halt = cancellation.clone();
@@ -323,7 +334,7 @@ impl PreparedLifecycle {
                     Ok(controlled) => controlled,
                     Err(error) => {
                         let outcome = session.refuse(error.clone(), None).await;
-                        return before_start_outcome(writer, &start, outcome, error);
+                        return before_start_outcome(writer, &start, outcome, error, false);
                     }
                 };
                 let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -377,7 +388,7 @@ impl PreparedLifecycle {
                     .as_ref()
                     .map(|error| format!("{:?}: {}", error.kind, error.message))
                     .unwrap_or_else(|| "MARS ended while opening without an error".into());
-                before_start_outcome(writer, &start, outcome, error)
+                before_start_outcome(writer, &start, outcome, error, replacement_allowed)
             }
         }
     }
@@ -470,6 +481,7 @@ fn before_start_outcome(
     start: &ActRecord,
     outcome: NativeOutcome,
     error: String,
+    replacement_allowed: bool,
 ) -> super::coordinator::CoordinatedOutcome {
     let raw = outcome
         .error
@@ -488,32 +500,84 @@ fn before_start_outcome(
             format!("; MARS: {}", raw.chars().take(600).collect::<String>())
         }
     );
-    let audit = failure::record(
-        FailureIdentity {
-            id: fresh_operation_id(),
-            at: now(),
-            participant: start.actor.clone(),
-            conversation: start.conversation.clone().unwrap_or_default(),
-            turn: start.turn.clone().unwrap_or_default(),
-            request: start.caused_by.clone().unwrap_or_default(),
-        },
-        "selection-or-summon",
-        &error,
-        requested(start),
-        None,
-        raw,
-    )
-    .and_then(|record| {
-        BeforeStartFailure::new(writer, start.caused_by.clone().unwrap_or_default(), record)
-            .commit()
-            .map(|_| ())
-    });
+    let retrying = replacement_allowed && replacement_node(&outcome).is_some();
+    let audit = if retrying {
+        record_replacement_attempt(writer, start, &outcome, &error, raw)
+    } else {
+        failure::record(
+            FailureIdentity {
+                id: fresh_operation_id(),
+                at: now(),
+                participant: start.actor.clone(),
+                conversation: start.conversation.clone().unwrap_or_default(),
+                turn: start.turn.clone().unwrap_or_default(),
+                request: start.caused_by.clone().unwrap_or_default(),
+            },
+            "selection-or-summon",
+            &error,
+            requested(start),
+            None,
+            raw,
+        )
+        .and_then(|record| {
+            BeforeStartFailure::new(writer, start.caused_by.clone().unwrap_or_default(), record)
+                .commit()
+                .map(|_| ())
+        })
+    };
     super::coordinator::CoordinatedOutcome {
         outcome,
         start: None,
         end: None,
         record_error: audit.err(),
     }
+}
+
+/// A remote placement that disappeared or did not answer before the session opened may be
+/// replaced. Runtime/provider/auth refusals are decisions, and a local failure is not hidden by
+/// silently moving the work elsewhere.
+pub(crate) fn replacement_node(outcome: &NativeOutcome) -> Option<&str> {
+    let error = outcome.error.as_ref()?;
+    (outcome.session.is_none()
+        && outcome.placement.node != super::LOCAL
+        && matches!(
+            error.kind,
+            NativeErrorKind::Timeout | NativeErrorKind::Transport | NativeErrorKind::StalePlacement
+        ))
+    .then_some(outcome.placement.node.as_str())
+}
+
+fn record_replacement_attempt(
+    writer: Writer,
+    start: &ActRecord,
+    outcome: &NativeOutcome,
+    error: &str,
+    traceback: String,
+) -> Result<(), String> {
+    let record = ActRecord {
+        id: fresh_operation_id(),
+        at: now(),
+        actor: start.actor.clone(),
+        act: "dispatch-attempt-failed".into(),
+        conversation: start.conversation.clone(),
+        turn: start.turn.clone(),
+        caused_by: start.caused_by.clone(),
+        because: Some(error.to_owned()),
+        detail: Some(pyjson::dict([
+            ("stage", Py::str("selection-or-summon")),
+            ("before_execution_started", Py::Bool(true)),
+            ("requested", requested(start)),
+            ("failed_node", Py::str(&outcome.placement.node)),
+            ("failed_runtime", Py::str(&outcome.placement.runtime)),
+            ("replacement_pending", Py::Bool(true)),
+            ("traceback", Py::str(traceback)),
+        ])),
+        ..ActRecord::default()
+    };
+    writer
+        .run(move |tx| tx.append_act(&record))
+        .map(|_| ())
+        .map_err(|error| format!("replacement attempt was not recorded: {error}"))
 }
 
 impl PreparedDispatch {
@@ -776,6 +840,7 @@ impl PreparedDispatch {
             continuity,
             after_start_steps: self.after_start_steps,
             tooling: (facts, consent_options),
+            replacement_allowed: self.replacement_allowed,
             watch,
             window: None,
         })
@@ -825,6 +890,7 @@ pub fn compose_decided(
             "native production composition owns mars/options, mars/mcp and mars/consent".into(),
         );
     }
+    let replacement_allowed = request.selection.node.is_none();
     let offer = offers
         .iter()
         .find(|offer| {
@@ -1102,6 +1168,7 @@ pub fn compose_decided(
         continuity_previous: request.continuity_previous,
         resumed_from: request.resumed_from,
         after_start_steps: request.after_start_steps,
+        replacement_allowed,
     })
 }
 
@@ -1369,9 +1436,9 @@ mod tests {
     fn before_start_evidence_keeps_the_authored_constraints() {
         let workspace = std::env::temp_dir();
         let grants = NativeGrants::default();
-        let mut request = request(workspace);
-        request.context.requires = vec!["call_mentis_tools".into()];
-        let prepared = compose(&[offer()], &grants, request).unwrap();
+        let mut authored_request = request(workspace);
+        authored_request.context.requires = vec!["call_mentis_tools".into()];
+        let prepared = compose(&[offer()], &grants, authored_request).unwrap();
         assert_eq!(
             requested(&prepared.start),
             pyjson::dict([
@@ -1380,6 +1447,16 @@ mod tests {
                 ("effort", Py::None),
                 ("requires", Py::List(vec![Py::str("call_mentis_tools")])),
             ])
+        );
+        assert!(prepared.replacement_allowed);
+
+        let grants = NativeGrants::default();
+        let mut fixed = request(std::env::temp_dir());
+        fixed.selection.node = Some(LOCAL.into());
+        let fixed = compose(&[offer()], &grants, fixed).unwrap();
+        assert!(
+            !fixed.replacement_allowed,
+            "a node the request fixed is never substituted"
         );
     }
 

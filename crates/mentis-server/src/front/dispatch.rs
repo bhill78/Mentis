@@ -1257,16 +1257,30 @@ async fn perform(
     said: CallerSaid,
     triggered_at: f64,
 ) -> Result<(), String> {
-    let ended = run_once(
+    let mut ended = run_once(
         writer.clone(),
         expectation.clone(),
         launch.clone(),
-        child_of,
+        child_of.clone(),
         resumed_from.clone(),
-        said,
+        said.clone(),
         triggered_at,
+        None,
     )
     .await;
+    if let Ok(Ran::Replacement(node)) = &ended {
+        ended = run_once(
+            writer.clone(),
+            expectation.clone(),
+            launch.clone(),
+            child_of,
+            resumed_from.clone(),
+            said,
+            triggered_at,
+            Some(node),
+        )
+        .await;
+    }
     if let Err(error) = &ended {
         if let Some(act) = resumed_from {
             record_unstarted(&writer, &launch.root, &expectation, act, error).await;
@@ -1292,6 +1306,7 @@ async fn perform(
             coordinate_after(writer.clone(), launch.clone(), expectation.clone()).await;
             learn(writer, launch, expectation.clone(), started.clone()).await;
         }
+        Ok(Ran::Replacement(_)) => unreachable!("the one replacement cannot request another"),
         Err(_) => {
             resume_waiting(writer.clone(), launch.clone(), expectation.clone()).await;
             coordinate_after(writer.clone(), launch.clone(), expectation.clone()).await;
@@ -1324,6 +1339,124 @@ async fn record_unstarted_dispatch(
         Err(error) => say(&format!(
             "recording an accepted dispatch's before-start failure panicked: {error}"
         )),
+    }
+}
+
+fn replacement_node(outcome: &crate::mars::NativeOutcome, already_replaced: bool) -> Option<&str> {
+    (!already_replaced)
+        .then(|| production::replacement_node(outcome))
+        .flatten()
+}
+
+#[cfg(test)]
+mod replacement_tests {
+    use super::*;
+    use crate::mars::{
+        DeliveryEvidence, DeliveryState, NativeError, NativeErrorKind, NativeOutcome, OutcomeClock,
+        NodeOffer, Placement, selection,
+    };
+    use serde_json::json;
+
+    fn failed(kind: NativeErrorKind, node: &str) -> NativeOutcome {
+        NativeOutcome {
+            instance: "attempt-one".into(),
+            placement: Placement {
+                node: node.into(),
+                runtime: "codex".into(),
+                generation: 1,
+            },
+            session: None,
+            opened: None,
+            updates: Vec::new(),
+            folded: Default::default(),
+            answer: None,
+            delivery: DeliveryEvidence {
+                state: DeliveryState::Failed,
+                reservation: None,
+                detail: None,
+                acknowledged: false,
+                sent_at: None,
+                acknowledged_at: None,
+                acknowledged_by: None,
+            },
+            error: Some(NativeError {
+                kind,
+                phase: "open",
+                message: "node did not answer".into(),
+                raw: None,
+            }),
+            cleanup_error: None,
+            acknowledged: false,
+            channel_truncated: 0,
+            retention_truncated: 0,
+            clock: OutcomeClock::default(),
+            tooling: None,
+        }
+    }
+
+    #[test]
+    fn only_an_unstarted_remote_transport_failure_gets_one_replacement() {
+        let timed_out = failed(NativeErrorKind::Timeout, "node-silent");
+        assert_eq!(replacement_node(&timed_out, false), Some("node-silent"));
+        assert_eq!(
+            replacement_node(&timed_out, true),
+            None,
+            "one replacement only"
+        );
+        assert_eq!(
+            replacement_node(&failed(NativeErrorKind::Timeout, crate::mars::LOCAL), false),
+            None,
+            "the local runtime is not silently replaced"
+        );
+        assert_eq!(
+            replacement_node(&failed(NativeErrorKind::AuthRequired, "node-silent"), false),
+            None,
+            "runtime/provider refusal is not a node reachability failure"
+        );
+        let mut opened = failed(NativeErrorKind::Transport, "node-silent");
+        opened.session = Some("session-already-open".into());
+        assert_eq!(
+            replacement_node(&opened, false),
+            None,
+            "a session that opened is never replaced"
+        );
+    }
+
+    #[test]
+    fn a_silent_preferred_node_is_excluded_and_the_eligible_local_place_is_selected() {
+        let offer = |node: &str| NodeOffer {
+            node: node.into(),
+            generation: 1,
+            facts: None,
+            backends: vec![json!({
+                "id": "codex", "available": true, "authenticated": true,
+                "capabilities": ["call_mentis_tools"]
+            })],
+            capacity: json!({"codex": {"state": "available"}}),
+            backends_error: None,
+            capacity_error: None,
+        };
+        let mut offers = vec![offer("node-silent"), offer(crate::mars::LOCAL)];
+        let request = selection::Request {
+            runtime: Some("codex".into()),
+            prefer: Some(Placement {
+                node: "node-silent".into(),
+                runtime: "codex".into(),
+                generation: 1,
+            }),
+            ..Default::default()
+        };
+        let first = selection::select(&offers, &request).unwrap();
+        assert_eq!(first.placement.node, "node-silent");
+        assert!(replacement_node(
+            &failed(NativeErrorKind::Timeout, "node-silent"),
+            false
+        )
+        .is_some());
+
+        offers.retain(|offer| offer.node != "node-silent");
+        let replacement = selection::select(&offers, &request).unwrap();
+        assert_eq!(replacement.placement.node, crate::mars::LOCAL);
     }
 }
 
@@ -1419,6 +1552,8 @@ async fn record_unstarted(
 enum Ran {
     /// The start was held for a deployment: nothing ran.
     Held,
+    /// A remote node failed before start; select once more without that node.
+    Replacement(String),
     /// How it ended, and the run's `execution-started` act where one was committed.
     Ended(Restart, Option<String>),
 }
@@ -1574,6 +1709,7 @@ async fn run_once(
     resumed_from: Option<String>,
     said: CallerSaid,
     triggered_at: f64,
+    excluded_node: Option<&str>,
 ) -> Result<Ran, String> {
     let dispatch_began = epoch();
     if launch.drain.read().1.is_some() {
@@ -1598,7 +1734,10 @@ async fn run_once(
     // linked node is unavailable without delaying an answering node or losing the whole catalogue.
     // The larger whole-catalogue bound is only a backstop beyond the longest per-node bound.
     const CATALOGUE_BACKSTOP_S: u64 = 55;
-    let offers = bounded_catalogue(mars.offers(), CATALOGUE_BACKSTOP_S).await?;
+    let mut offers = bounded_catalogue(mars.offers(), CATALOGUE_BACKSTOP_S).await?;
+    if let Some(node) = excluded_node {
+        offers.retain(|offer| offer.node != node);
+    }
     let asked = handoff::Asked {
         triggered_at: Some(triggered_at),
         dispatch_began: Some(dispatch_began),
@@ -1676,7 +1815,8 @@ async fn run_once(
     })
     .await
     .map_err(|error| format!("binding the native lifecycle panicked: {error}"))??
-    .checking_replies(window.clone());
+    .checking_replies(window.clone())
+    .replacement_allowed(excluded_node.is_none());
     let run = lifecycle.start.record.id.clone();
     let outcome = lifecycle
         .dispatch(
@@ -1694,6 +1834,12 @@ async fn run_once(
                 return Err(format!(
                     "the run ended but its evidence did not commit: {error}"
                 ));
+            }
+            if authored.node.is_none()
+                && outcome.start.is_none()
+                && let Some(node) = replacement_node(&outcome.outcome, excluded_node.is_some())
+            {
+                return Ok(Ran::Replacement(node.to_owned()));
             }
             // WHAT CROSSED TO THE RUN, recorded once it has ended (`record_delivery`): only for a
             // run whose agent session opened (Python's `outcome.started`; a managed exchange, one
