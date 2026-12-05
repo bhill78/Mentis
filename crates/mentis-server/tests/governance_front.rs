@@ -747,6 +747,7 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
     let mut compat_entries = Vec::new();
     for (key, text) in [
         ("npgov-compat-native", "native on the compatibility route"),
+        ("npgov-compat-decline", "decline on the compatibility route"),
         ("npgov-compat-edited", "edited wording stays compatible"),
     ] {
         let (status, answer) = propose(key, text).await;
@@ -793,8 +794,24 @@ async fn a_brain_served_without_python_answers_and_records_governance() {
     assert_eq!(adopted["standing"]["stands"], true, "{adopted}");
     assert_eq!(entry_posts.load(Ordering::SeqCst), 0, "{adopted}");
 
+    let (path, body) = owner_act(&compat_entries[1], "decline", json!({}));
+    let (status, declined) = tokio::time::timeout(
+        Duration::from_secs(2),
+        send(address, "POST", &path, Some(&body), &signed),
+    )
+    .await
+    .expect("a TEST-sized decline has a two-second ceiling");
+    assert_eq!(status, 200, "{declined}");
+    assert!(
+        declined["declined"]
+            .as_array()
+            .is_some_and(|links| !links.is_empty()),
+        "{declined}"
+    );
+    assert_eq!(entry_posts.load(Ordering::SeqCst), 0, "{declined}");
+
     let (path, body) = owner_act(
-        &compat_entries[1],
+        &compat_entries[2],
         "adopt",
         json!({"body": {"text": "edited by the classic route"}}),
     );
