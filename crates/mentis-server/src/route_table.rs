@@ -498,8 +498,9 @@ mod tests {
             ("working", "GET", "/api/working"),
             // Round 2 (pyretire 40cfed8f): native exercise and zero forwards on batch-B TEST, the
             // span and counts in docs/rust/PY-RETIREMENT.md "Round 2". After the R2 correction only
-            // the two reads below that decline nothing but another path remain, with the Needs You
+            // the three reads below that decline nothing but another path (or availability) remain, with the Needs You
             // progress pair, which Python never had a handler for.
+            ("needs-you-brain", "GET", "/fluid/api/needs-you/brain"),
             ("needs-you-progress", "GET", "/fluid/api/needs-you/progress"),
             ("fluid-needs-progress", "POST", "/fluid/api/needs-you/progress"),
             ("presentation", "GET", "/api/presentation"),
@@ -540,7 +541,6 @@ mod tests {
             ("GET", "/fluid/api/magnets/m-1/perspectives/p-1/intents/i-1"),
             ("GET", "/api/references"),
             ("GET", "/api/conversations"),
-            ("GET", "/fluid/api/needs-you/brain"),
             ("GET", "/fluid/api/needs-you/about"),
             ("POST", "/api/conversations/c-1/participants"),
             ("GET", "/fluid/api/runs"),

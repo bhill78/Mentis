@@ -152,6 +152,49 @@ zero forwards alone is insufficient; `native` must also be non-zero.
 The native-grant bridge also **stays**: its new direct telemetry recorded
 `forwarded:/api/worker:forward:compat:not owned:granted = 20` in this span.
 
+### R2 correction (coordinator 12-05 00:25, release blocker): 17 of the round-2 routes keep Python
+
+Zero forwards in one span did not show that a route's native handler **cannot** decline. Production
+(e425b033, Python attached; its front.log read only) still forwards `work:forward:compat:case` (19+1),
+`references:forward:compat:case` (4; `references:forwarded` 78) and `api-conversations:forwarded` (2). On the
+preview Brain (5db83ce8) every Brain-wide `/api/work` ended `422 UnsupportedShape "case"` because the route's
+Python handler was retired. Under R2 those would be terminal "not supported" answers in the owner's Work view.
+Rule applied: a route stays retired only where its handler declines nothing but another path, or where
+Python has no handler. Every other route keeps its Python fallback while Python is attached (both route
+tables; `forwards::retired_route_answered_here` no longer lists them).
+
+| Route | Why it can still decline on a real record → **keeps Python** |
+|---|---|
+| `work` | `work_api` `fwd(...)`: an obligation or item Python words, a trunk with no item kept, held files, result groups (27 sites); another viewer; a model still warming |
+| `references` | `object_reads.rs`: a source read `source_reads` leaves (`Acquired::NotOwned`), a missing object; production forwards |
+| `api-conversations` | `lists.rs`: an operation error other than a failed read is Python's; production forwards |
+| `posts` | `window.rs` via `mentis_ops::window`: a post the window can't be sure of is `OpError::NotOwned` (one post's ends the whole read) |
+| `artifact-serve` | `artifact_serve.rs::failed`: a non-record operation error; a held artifact with no digest or file name |
+| `execution` | `compose.rs`: candidates it can't read (`Err(_)`) |
+| `magnet-collection` | `magnet_collection.rs`: a Magnet whose configuration only Python reads (`Config::Python`) |
+| `magnet-perspectives`, `magnet-perspective`, `-history`, `-intent` | `magnet_perspective.rs`: a perspective row without its topic, an id it can't read |
+| `needs-you-about` | `views.rs`: a missing item (`NotFound`), an artifact read Python must answer (`Stop::Forward`) |
+| `fluid-runs` | `working.rs`: a drain Python's dispatcher reports, a count it can't be sure of (`PythonInt::Unsure`) |
+| `record-who` | `r41.rs::failed`: an unknown participant or other operation error |
+| `fluid-conversation-open-compat`, `conversation-participants-compat`, `artifact-stage-compat` | the write door's `Ended::NotOwned`: body cases the native write leaves to Python |
+
+**Still retired**: `presentation`, `presentation-picture` (decline only a different path; every other case
+is answered: 200 or the exact 404), `needs-you-brain` (declines only a different path; a Brain key it can't
+read is availability, which still reaches an attached Python), and `needs-you-progress` / `fluid-needs-progress`, which Python never
+had a handler for (`front/needs_progress.rs` declines only a non-`Content-Length` framing or `Expect`).
+The 19 first-round routes are unchanged (in production since R1).
+
+**No-Python wording.** Without Python any declined case is the terminal unsupported-shape answer, as
+before; the one transient decline found, a Work model still warming past the lane's patience, is now
+availability (`Reply::Unavailable`): Python answers it where attached (as before), and without Python it is
+the retryable "nothing was done" 503, never "not supported".
+
+Tests: `tests/agent_lane.rs::a_case_a_kept_route_declines_reaches_python_and_is_never_called_unsupported`
+and `::the_work_read_s_declines_on_a_real_record_reach_python` (both failed first, with the preview's exact
+422); `forwards::tests::a_retired_route_is_answered_here_only_where_its_family_and_dispatcher_are` and
+`route_table::tests::the_shipped_default_retires_python_only_for_the_measured_routes` (same names, lists
+moved into the kept set).
+
 ## Required-operation and conformance closure
 
 - The owner's verdict-with-causes operation is native on this base: `review_writes::record_verdict` validates the

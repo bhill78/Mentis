@@ -455,7 +455,8 @@
       "id": "needs-you-brain",
       "method": "GET",
       "path": "/fluid/api/needs-you/brain",
-      "owner": "rust"
+      "owner": "rust",
+      "python_handler": false
     },
     {
       "id": "needs-you-items",

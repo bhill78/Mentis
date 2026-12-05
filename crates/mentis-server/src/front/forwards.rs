@@ -137,7 +137,7 @@ pub struct Natively<'a> {
 /// MARS (`handlers::Context`), so every case they leave is a request shape. The write routes above
 /// state their exact family gates; no retired route goes through `entry_writes` or `erasure`.
 ///
-/// NOT HERE, deliberately (coordinator 12-05 00:25, the R2 blocker): the 18 round-2 routes whose
+/// NOT HERE, deliberately (coordinator 12-05 00:25, the R2 blocker): the 17 round-2 routes whose
 /// handlers can still decline a case on a real record (`work`'s items Python words, `references`'
 /// and `api-conversations`' forwards in production's front.log, and the like). Zero forwards on
 /// one span did not show they cannot decline; with Python attached such a case goes to Python.
@@ -166,6 +166,7 @@ pub fn retired_route_answered_here(id: &str, here: &Natively<'_>) -> bool {
         | "ladder-items"
         | "fluid-participants"
         | "magnet-collection-new"
+        | "needs-you-brain"
         | "presentation"
         | "presentation-picture" => true,
         _ => false,
@@ -301,7 +302,7 @@ mod tests {
     /// the record-only reads are, and each gate opens exactly its own routes.
     #[test]
     fn a_retired_route_is_answered_here_only_where_its_family_and_dispatcher_are() {
-        const RETIRED: [&str; 21] = [
+        const RETIRED: [&str; 22] = [
             "pulse",
             "conversation-fields",
             "capacity",
@@ -321,10 +322,11 @@ mod tests {
             "fluid-participants",
             "magnet-collection-new",
             "working",
+            "needs-you-brain",
             "presentation",
             "presentation-picture",
         ];
-        const KEPT_FOR_PYTHON: [&str; 18] = [
+        const KEPT_FOR_PYTHON: [&str; 17] = [
             "posts",
             "fluid-conversation-open-compat",
             "artifact-stage-compat",
@@ -337,7 +339,6 @@ mod tests {
             "magnet-perspective-intent",
             "references",
             "api-conversations",
-            "needs-you-brain",
             "needs-you-about",
             "conversation-participants-compat",
             "fluid-runs",
