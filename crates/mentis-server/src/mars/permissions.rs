@@ -3180,6 +3180,63 @@ fn push_reserved(args: &[&str]) -> Option<String> {
 /// `_reserved`, which reads the same): execution that outlives the run, a deploy or publication
 /// of an environment, a push to a shared branch or one not named, a merge or release on the
 /// remote.
+/// MENTIS'S OWN RELEASE TOOL (`tools/env/mentis_env.py`) is read by what it does, as its argparse
+/// parser reads `after` (its words): its help and its reads ([`RESERVED_ENV_READS`]) stay the
+/// task's; any other subcommand changes an environment. Before the subcommand the tool takes only
+/// `--config VALUE` / `--config=VALUE` (any prefix of `--config`) and its help; any other word
+/// there is not read and is the owner's (rev2 run 61, F2: `--config status deploy` deploys).
+/// `-h`/`--help` is help only before `--` (after it, a positional: N2). Python's
+/// `_env_tool_reserved`.
+fn env_tool_reserved(after: &[&str]) -> Option<String> {
+    let not_read = |word: &str| {
+        Some(format!(
+            "it runs Mentis's release tool with an option not read here (`{word}`)"
+        ))
+    };
+    let mut at = 0;
+    while at < after.len() {
+        let word = after[at];
+        if word == "--" || !word.starts_with('-') {
+            break;
+        }
+        let (name, eq) = match word.strip_prefix("--") {
+            Some(long) => match long.split_once('=') {
+                Some((name, _)) => (name, true),
+                None => (long, false),
+            },
+            None => ("", false),
+        };
+        if word == "-h" || (!name.is_empty() && !eq && "help".starts_with(name)) {
+            return None;
+        }
+        if !name.is_empty() && "config".starts_with(name) {
+            if eq {
+                at += 1;
+                continue;
+            }
+            if after.get(at + 1).is_some_and(|value| !value.starts_with('-')) {
+                at += 2;
+                continue;
+            }
+        }
+        return not_read(word);
+    }
+    if after.get(at) == Some(&"--") {
+        return not_read("--");
+    }
+    let sub = *after.get(at)?;
+    let words = &after[at + 1..];
+    let words = &words[..words.iter().position(|word| *word == "--").unwrap_or(words.len())];
+    if RESERVED_ENV_READS.contains(&sub.to_ascii_lowercase().as_str())
+        || words.iter().any(|word| matches!(*word, "-h" | "--help"))
+    {
+        return None;
+    }
+    Some(format!(
+        "it changes a Mentis environment with its release tool (`{sub}`): a deploy goes through initiate_release"
+    ))
+}
+
 fn reserved(program: &str, args: &[&str]) -> Option<String> {
     if RESERVED_OUTLIVING.contains(&program) {
         return Some(format!(
@@ -3257,10 +3314,23 @@ fn reserved(program: &str, args: &[&str]) -> Option<String> {
     if !program.starts_with(['$', '(']) && deploy_word(program) {
         return Some(format!("it deploys, releases or publishes (`{program}`)"));
     }
+    if program == "mentis_env.py" {
+        // the release tool run by its path (a file association runs it in PowerShell and cmd)
+        return env_tool_reserved(args);
+    }
     let named: Vec<&str> = match program {
         "python" | "python3" | "py" => {
-            let PythonRun::Script(script) = python_invocation(args) else {
-                return None;
+            let script = match python_invocation(args) {
+                PythonRun::Script(script) => script,
+                PythonRun::Module(module, after)
+                    if module
+                        .rsplit('.')
+                        .next()
+                        .is_some_and(|last| last.eq_ignore_ascii_case("mentis_env")) =>
+                {
+                    return env_tool_reserved(&after);
+                }
+                _ => return None,
             };
             let after = args
                 .iter()
@@ -3275,16 +3345,7 @@ fn reserved(program: &str, args: &[&str]) -> Option<String> {
                 .unwrap_or_default()
                 .to_ascii_lowercase();
             if base == "mentis_env.py" {
-                // MENTIS'S OWN RELEASE TOOL is read by what it does: its help and its reads
-                let sub = sub?;
-                if RESERVED_ENV_READS.contains(&sub.to_ascii_lowercase().as_str())
-                    || after.iter().any(|arg| matches!(*arg, "-h" | "--help"))
-                {
-                    return None;
-                }
-                return Some(format!(
-                    "it changes a Mentis environment with its release tool (`{sub}`): a deploy goes through initiate_release"
-                ));
+                return env_tool_reserved(after);
             }
             std::iter::once(script).chain(sub).collect()
         }
@@ -3310,6 +3371,58 @@ fn reserved(program: &str, args: &[&str]) -> Option<String> {
         .into_iter()
         .find(|word| deploy_word(word))
         .map(|word| format!("it deploys, releases or publishes (`{word}`)"))
+}
+
+/// rev2 run 61 (F3): RUNNERS THAT RUN ANY COMMAND they are given, after these words (none: the
+/// runner itself). What they run is reserved as that command is, whatever the runner's own
+/// category (`install`) the task grants. (`npx`, `npm exec`, `pnpm dlx`, `yarn dlx`, `bun x` run
+/// only a tester or builder inside a task; `cargo run` runs the workspace's own binary.)
+/// Python's `RUNNERS`.
+const RUNNERS: &[(&str, &[&[&str]])] = &[
+    ("uv", &[&["run"], &["tool", "run"]]),
+    ("uvx", &[&[]]),
+    ("poetry", &[&["run"]]),
+    ("pipenv", &[&["run"]]),
+    ("pdm", &[&["run"]]),
+    ("rye", &[&["run"]]),
+    ("hatch", &[&["run"]]),
+    ("pipx", &[&["run"]]),
+    ("conda", &[&["run"]]),
+    ("mamba", &[&["run"]]),
+    ("micromamba", &[&["run"]]),
+];
+
+/// What a runner ([`RUNNERS`]) runs.
+enum Running<'a> {
+    /// the command it runs
+    Inner(&'a [&'a str]),
+    /// the runner's own options come before it (`uv run --with x git push`, `uv --quiet run ...`,
+    /// `conda run -n x ...`): whether a word is an option's value is not read
+    Unread,
+}
+
+/// Python's `_runner_inner`: what a runner runs, None for anything else.
+fn runner_inner<'a>(program: &str, args: &'a [&'a str]) -> Option<Running<'a>> {
+    let (_, forms) = RUNNERS.iter().find(|(name, _)| *name == program)?;
+    let low = args.iter().map(|arg| arg.to_ascii_lowercase()).collect::<Vec<_>>();
+    let after = forms.iter().find_map(|form| {
+        (low.len() >= form.len() && low.iter().zip(form.iter()).all(|(word, part)| word == part))
+            .then(|| &args[form.len()..])
+    });
+    let Some(mut after) = after else {
+        if low.first().is_some_and(|word| word.starts_with('-')) && low.iter().any(|word| word == "run") {
+            return Some(Running::Unread);
+        }
+        return None;
+    };
+    if after.first() == Some(&"--") {
+        after = &after[1..];
+    }
+    let first = after.first()?;
+    if first.starts_with('-') {
+        return Some(Running::Unread);
+    }
+    Some(Running::Inner(after))
 }
 
 /// Marks a statement's reading as reserved to the owner: outside the task, whatever it consents,
@@ -3352,6 +3465,45 @@ fn classify_args(
         };
         reserved(&program_name(program), args)
     });
+    // A RUNNER THAT RUNS ANY COMMAND ([`RUNNERS`]; rev2 run 61, F3): what it runs behind its own
+    // options is not read; what it runs is reserved as it would be alone, and what is not read
+    // alone is not read behind it (Python reads `uv run`/`poetry run` as what they run).
+    let mut why = why;
+    if why.is_none() {
+        let (program, args) = match words.first().map(|first| first.trim_start_matches('&')) {
+            Some("") => (words.get(1).copied().unwrap_or_default(), words.get(2..).unwrap_or_default()),
+            Some(first) => (first, &words[1..]),
+            None => ("", &words[..0]),
+        };
+        match runner_inner(&program_name(program), args) {
+            Some(Running::Unread) => return unknown_command(command.into(), cwd, shell),
+            Some(Running::Inner(inner)) => {
+                let inner = classify_args(
+                    command,
+                    Redirected {
+                        args: inner.iter().map(|word| (*word).to_owned()).collect(),
+                        writes: Vec::new(),
+                        unknown: 0,
+                        reads: Vec::new(),
+                    },
+                    cwd.clone(),
+                    workspace,
+                    brain,
+                    consent,
+                    shell,
+                );
+                why = inner
+                    .outside
+                    .iter()
+                    .find_map(|reason| reason.strip_suffix(&format!(": {RESERVED_SUFFIX}")))
+                    .map(str::to_owned);
+                if why.is_none() && inner.category == "other" {
+                    return unknown_command(command.into(), cwd, shell);
+                }
+            }
+            None => {}
+        }
+    }
     let mut operation =
         classify_args_read(command, redirected, cwd, workspace, brain, consent, shell);
     if let Some(why) = why {

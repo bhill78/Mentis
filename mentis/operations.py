@@ -587,6 +587,15 @@ def tokens(command: str, powershell: bool = False) -> list[str] | None:
             j = command.find("\n", i)
             i = n if j < 0 else j
             continue
+        if not powershell and command.startswith("&>", i):
+            # BASH'S `&>` / `&>>` (ADJACENT) redirect both outputs: the redirect itself, no
+            # background job. `cmd & > f` (apart) is a background job and then a redirect
+            # (rev2 run 61, F1); PowerShell has no `&>`.
+            push()
+            appends = command.startswith("&>>", i)
+            out.append(">>" if appends else ">")
+            i += 3 if appends else 2
+            continue
         two = command[i:i + 2]
         if two in ("&&", "||", "2>", ">>"):
             if two == "2>":
@@ -2829,6 +2838,82 @@ def _push_reserved(args: list[str]) -> str | None:
     return None
 
 
+#: rev2 run 61 (F3): RUNNERS THAT RUN ANY COMMAND they are given, after these words (none: the
+#: runner itself). What they run is reserved as that command is, whatever the runner's own
+#: category (`install`) the task grants. (`npx`, `npm exec`, `pnpm dlx`, `yarn dlx`, `bun x` run
+#: only a tester or builder inside a task; `cargo run` runs the workspace's own binary.)
+RUNNERS: dict[str, tuple[tuple[str, ...], ...]] = {
+    "uv": (("run",), ("tool", "run")), "uvx": ((),),
+    "poetry": (("run",),), "pipenv": (("run",),), "pdm": (("run",),), "rye": (("run",),),
+    "hatch": (("run",),), "pipx": (("run",),),
+    "conda": (("run",),), "mamba": (("run",),), "micromamba": (("run",),),
+}
+
+
+def _runner_inner(prog: str, rest: list[str]) -> tuple[str, list[str] | str] | None:
+    """WHAT A RUNNER (`RUNNERS`) RUNS: `("inner", words)` (the command it runs), `("unread",
+    why)` when the runner's own options come before it (`uv run --with x git push`, `uv --quiet
+    run ...`, `conda run -n x ...`: whether a word is an option's value is not read), None for
+    anything else. Both readers read the same (the native `runner_inner`)."""
+    forms = RUNNERS.get(prog)
+    if forms is None:
+        return None
+    low = [a.lower() for a in rest]
+    after: list[str] | None = None
+    for form in forms:
+        if tuple(low[:len(form)]) == form:
+            after = rest[len(form):]
+            break
+    if after is None:
+        if low[:1] and low[0].startswith("-") and "run" in low:
+            return "unread", f"what `{prog} ... run` runs behind its own options is not read"
+        return None
+    if after[:1] == ["--"]:
+        after = after[1:]
+    if not after:
+        return None
+    if after[0].startswith("-"):
+        return "unread", (f"what `{prog}` runs behind its own options (`{after[0]}`) is not "
+                          f"read")
+    return "inner", after
+
+
+def _env_tool_reserved(after: list[str]) -> str | None:
+    """MENTIS'S OWN RELEASE TOOL (`tools/env/mentis_env.py`) is read by what it does, as its
+    argparse parser reads `after` (its words): its help and its reads (`RESERVED_ENV_READS`)
+    stay the task's; any other subcommand changes an environment. Before the subcommand the
+    tool takes only `--config VALUE` / `--config=VALUE` (any prefix of `--config`) and its help;
+    any other word there is not read and is the owner's (rev2 run 61, F2: `--config status
+    deploy` deploys). `-h`/`--help` is help only before `--` (after it, a positional: N2)."""
+    k = 0
+    while k < len(after):
+        a = after[k]
+        if a == "--" or not a.startswith("-"):
+            break
+        name, eq, _ = a[2:].partition("=") if a.startswith("--") else ("", "", "")
+        if a == "-h" or (name and not eq and "help".startswith(name)):
+            return None
+        if name and "config".startswith(name):
+            if eq:
+                k += 1
+                continue
+            if k + 1 < len(after) and not after[k + 1].startswith("-"):
+                k += 2
+                continue
+        return f"it runs Mentis's release tool with an option not read here (`{a}`)"
+    if k < len(after) and after[k] == "--":
+        return "it runs Mentis's release tool with an option not read here (`--`)"
+    if k >= len(after):
+        return None                                  # no subcommand: argparse refuses it
+    sub, words = after[k], after[k + 1:]
+    if "--" in words:
+        words = words[:words.index("--")]
+    if sub.lower() in RESERVED_ENV_READS or any(a in ("-h", "--help") for a in words):
+        return None
+    return (f"it changes a Mentis environment with its release tool (`{sub}`): a deploy goes "
+            f"through initiate_release")
+
+
 def _reserved(prog: str, rest: list[str]) -> str | None:
     """BATCH E (demoE E-17, E-13, E-18; permsec 2026-12-05): WHY NO TASK'S CONSENT COVERS
     this statement, read from its program (`prog`, lower case, no `.exe`) and its words as
@@ -2866,18 +2951,18 @@ def _reserved(prog: str, rest: list[str]) -> str | None:
         return None
     if not prog.startswith(("$", "(")) and _deploy_word(prog):
         return f"it deploys, releases or publishes (`{prog}`)"
+    if prog == "mentis_env.py":
+        # the release tool run by its path (a file association runs it in PowerShell and cmd)
+        return _env_tool_reserved(rest)
     if prog in PYTHONS:
         kind, script, after = _python_invocation(rest)
+        if kind == "module" and script.lower().rsplit(".", 1)[-1] == "mentis_env":
+            return _env_tool_reserved(after)
         if kind != "script":
             return None
         sub = next((a for a in after if not a.startswith("-")), None)
         if os.path.basename(script.replace("\\", "/")).lower() == "mentis_env.py":
-            # MENTIS'S OWN RELEASE TOOL is read by what it does: its help and its reads
-            if sub is None or sub.lower() in RESERVED_ENV_READS \
-                    or any(a in ("-h", "--help") for a in after):
-                return None
-            return (f"it changes a Mentis environment with its release tool (`{sub}`): a "
-                    f"deploy goes through initiate_release")
+            return _env_tool_reserved(after)
         named = [script] + ([sub] if sub is not None else [])
     elif prog in NODES:
         named = positional[:2]
@@ -3065,6 +3150,26 @@ def _simple_unredirected(words: list[str], cwd: str | None,
         if p.category == "read" and (p.writes or p.unknown_writes):
             p.category = "edit"
         return p, after
+
+    # A RUNNER THAT RUNS ANY COMMAND (`RUNNERS`; rev2 run 61, F3): what it runs behind its own
+    # options is not read; what it runs is reserved as it would be alone. `uv run` and `poetry
+    # run` are read as what they run; the others keep their own reading.
+    running = _runner_inner(prog, rest)
+    if running is not None and running[0] == "unread":
+        return part("other", why=running[1]), cwd
+    if running is not None:
+        if prog in ("uv", "poetry") and rest[0].lower() == "run":
+            return carried(_simple(running[1], cwd, powershell))
+        collecting = _SECRET_SEARCHES.set(None)
+        try:
+            inner, _ = _simple(running[1], cwd, powershell)
+        finally:
+            _SECRET_SEARCHES.reset(collecting)
+        if inner.reserved:
+            if holder is not None:
+                holder.append(inner.reserved)
+        elif inner.category == "other":
+            return part("other", why=inner.why), cwd
 
     # A RECOGNISED READER'S OWN ARGUMENTS MAY RUN CODE OR WRITE (an awk program that runs,
     # pipes or redirects; a sed program beyond print, delete and substitute; curl's config
@@ -3954,9 +4059,9 @@ def _describe_command_as(command, *, kind, cwd, says, workspaces, categories, ro
     try:
         linked = list(_linked_statements(toks))
         for k, (words, before, after, negated, groups) in enumerate(linked):
-            # `&>` and `&>>` redirect both outputs: no background job
-            background = after == "&" and not (
-                k + 1 < len(linked) and linked[k + 1][0][:1] in ([">"], [">>"]))
+            # `&>` and `&>>` (adjacent) are read as the redirects they are by `tokens`: an `&`
+            # left as a separator is a background job, `cmd & > f` too (rev2 run 61, F1)
+            background = after == "&"
             continues = after == "&&"
             here_set = chain if chain is not None else base
             remote = None
