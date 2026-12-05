@@ -505,6 +505,8 @@ mod tests {
             ("fluid-needs-progress", "POST", "/fluid/api/needs-you/progress"),
             ("presentation", "GET", "/api/presentation"),
             ("presentation-picture", "GET", "/api/presentation/pictures/x-1"),
+            // Batch E (E-1): what a Work may be granted. Native from the start; Python never had it.
+            ("authority", "GET", "/api/authority"),
         ];
         let t = RouteTable::parse(DEFAULT_TABLE, crate::HANDLERS).unwrap();
         assert!(t.python_upstream());

@@ -79,6 +79,40 @@ const ORGANISES: [&str; 6] = [
 /// absent from ordinary organising authority and from hand-started sessions' default authority.
 const GOVERNED: [&str; 2] = ["initiate_release", "submit_job"];
 
+/// WHAT EACH GOVERNED OPERATION ALLOWS, in the owner's words: what Quiet says beside the grant
+/// (`GET /api/authority`). Every name in [`GOVERNED`] has its words here, so an operation added
+/// there cannot be offered to the owner unexplained (the test below refuses it).
+const GOVERNED_ALLOWS: [(&str, &str, &str); 2] = [
+    (
+        "initiate_release",
+        "Deploy releases to TEST",
+        "Deploy an existing release to TEST through the release tool, which runs every \
+         preflight, drain, switch, smoke and recovery check itself. Never DAY-TO-DAY or \
+         production: promoting a release stays yours.",
+    ),
+    (
+        "submit_job",
+        "Run jobs on linked machines",
+        "Run build, test or verification jobs on your linked machines (execution nodes): a \
+         pushed commit is checked out there and the job's steps run, each checked against this \
+         Work's Permission Mode.",
+    ),
+];
+
+/// The governed operations an owner may grant a Work -- (operation, short name, what it allows) --
+/// in [`GOVERNED`]'s order. An operation without words is left out (and fails this crate's tests).
+pub fn governed() -> Vec<(&'static str, &'static str, &'static str)> {
+    GOVERNED
+        .into_iter()
+        .filter_map(|name| {
+            GOVERNED_ALLOWS
+                .iter()
+                .find(|(op, _, _)| *op == name)
+                .copied()
+        })
+        .collect()
+}
+
 /// `worker.DEEP_DIVE`, `RESUME_INTAKE`, `ATTACH_FOLLOW_UP`, `COORDINATE`.
 const DEEP_DIVE: &str = "deep_dive";
 const RESUME_INTAKE: &str = "resume_intake";
@@ -399,6 +433,21 @@ mod tests {
         assert!(release.contains(&"initiate_release"));
         assert!(!permitted(Some(SESSION_SCOPE), None).contains(&"initiate_release"));
         assert!(!permitted(Some("worker"), None).contains(&"initiate_release"));
+    }
+
+    /// batch E (E-1): the owner is offered every governed operation, each with what it allows.
+    #[test]
+    fn every_governed_operation_says_what_it_allows() {
+        let offered = governed();
+        assert_eq!(
+            offered.iter().map(|(op, _, _)| *op).collect::<Vec<_>>(),
+            GOVERNED.to_vec()
+        );
+        assert!(
+            offered
+                .iter()
+                .all(|(_, name, allows)| !name.is_empty() && allows.len() > 40)
+        );
     }
 
     /// rev2 F1: a node job runs commands on a node, so it is held only on the Work's explicit

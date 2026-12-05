@@ -190,6 +190,7 @@ pub const HANDLERS: &[&str] = &[
     "artifact-serve",
     "result-ref",
     "continuation",
+    "authority",
     "execution",
     "static",
     "posts",
