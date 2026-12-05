@@ -3495,33 +3495,81 @@ fn classify_args(
             Some(first) => (first, &words[1..]),
             None => ("", &words[..0]),
         };
-        match runner_inner(&program_name(program), args) {
-            Some(Running::Unread) => return unknown_command(command.into(), cwd, shell),
-            Some(Running::Inner(inner)) => {
-                let inner = classify_args(
-                    command,
-                    Redirected {
-                        args: inner.iter().map(|word| (*word).to_owned()).collect(),
-                        writes: Vec::new(),
-                        unknown: 0,
-                        reads: Vec::new(),
-                    },
-                    cwd.clone(),
-                    workspace,
-                    brain,
-                    consent,
-                    shell,
-                );
-                why = inner
-                    .outside
-                    .iter()
-                    .find_map(|reason| reason.strip_suffix(&format!(": {RESERVED_SUFFIX}")))
-                    .map(str::to_owned);
-                if why.is_none() && inner.category == "other" {
-                    return unknown_command(command.into(), cwd, shell);
+        // A KNOWN RUNNER EXECUTED AS A PYTHON MODULE runs the same command as its executable
+        // form (`python -m uv run git ...`; rev2 H1). Re-read the module invocation through this
+        // same runner path, retaining Python's `install` category below while carrying out the
+        // reservation (or failing closed) from what it launches.
+        let module_runner =
+            if matches!(program_name(program).as_str(), "python" | "python3" | "py") {
+                match python_invocation(args) {
+                    PythonRun::Module(module, after) => {
+                        let runner = module.to_ascii_lowercase();
+                        RUNNERS
+                            .iter()
+                            .any(|(name, _)| *name == runner)
+                            .then(|| {
+                                std::iter::once(runner)
+                                    .chain(after.into_iter().map(str::to_owned))
+                                    .collect::<Vec<_>>()
+                            })
+                    }
+                    _ => None,
                 }
+            } else {
+                None
+            };
+        if let Some(module_runner) = module_runner {
+            let inner = classify_args(
+                command,
+                Redirected {
+                    args: module_runner,
+                    writes: Vec::new(),
+                    unknown: 0,
+                    reads: Vec::new(),
+                },
+                cwd.clone(),
+                workspace,
+                brain,
+                consent,
+                shell,
+            );
+            why = inner
+                .outside
+                .iter()
+                .find_map(|reason| reason.strip_suffix(&format!(": {RESERVED_SUFFIX}")))
+                .map(str::to_owned);
+            if why.is_none() && inner.category == "other" {
+                return unknown_command(command.into(), cwd, shell);
             }
-            None => {}
+        } else {
+            match runner_inner(&program_name(program), args) {
+                Some(Running::Unread) => return unknown_command(command.into(), cwd, shell),
+                Some(Running::Inner(inner)) => {
+                    let inner = classify_args(
+                        command,
+                        Redirected {
+                            args: inner.iter().map(|word| (*word).to_owned()).collect(),
+                            writes: Vec::new(),
+                            unknown: 0,
+                            reads: Vec::new(),
+                        },
+                        cwd.clone(),
+                        workspace,
+                        brain,
+                        consent,
+                        shell,
+                    );
+                    why = inner
+                        .outside
+                        .iter()
+                        .find_map(|reason| reason.strip_suffix(&format!(": {RESERVED_SUFFIX}")))
+                        .map(str::to_owned);
+                    if why.is_none() && inner.category == "other" {
+                        return unknown_command(command.into(), cwd, shell);
+                    }
+                }
+                None => {}
+            }
         }
     }
     let mut operation =

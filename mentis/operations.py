@@ -3254,6 +3254,25 @@ def _simple_unredirected(words: list[str], cwd: str | None,
             return part("other", why=f"the interpreter option `{name}` is not read here"), cwd
         if kind == "module":
             mod = name.split(".")[0].lower()
+            # A KNOWN RUNNER EXECUTED AS A MODULE runs the same command as its executable form
+            # (`python -m uv run git ...`; rev2 H1). Keep the interpreter's `install` category,
+            # but reserve (or fail closed on) what the runner launches exactly as `_runner_inner`
+            # does for `uv run`, `poetry run`, and the other forms in `RUNNERS`.
+            running = _runner_inner(name.lower(), after_mod)
+            if name.lower() in RUNNERS and running is not None:
+                if running[0] == "unread":
+                    return part("other", why=running[1]), cwd
+                collecting = _SECRET_SEARCHES.set(None)
+                try:
+                    inner, _ = _simple(running[1], cwd, powershell)
+                finally:
+                    _SECRET_SEARCHES.reset(collecting)
+                if inner.reserved:
+                    if holder is not None:
+                        holder.append(inner.reserved)
+                elif inner.category == "other":
+                    return part("other", why=inner.why), cwd
+                return part("install"), cwd
             if mod in ("compileall", "py_compile"):
                 # IT WRITES THE COMPILED FILES beside what it is given (`compileall ../x`
                 # writes ../x/__pycache__), and with nothing given compiles every directory on
