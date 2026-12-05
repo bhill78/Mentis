@@ -9040,10 +9040,15 @@ def _read_for_return(args: dict, workroot: str, also=()) -> dict:
         raise NotPermitted(f"{asked!r} is {size} bytes; the cap is {MAX_BYTES}")
     with open(real, "rb") as fh:
         data = fh.read(MAX_BYTES + 1)
-    return {"claimed_path": real, "claimed_name": os.path.basename(real),
+    sent = {"claimed_path": real, "claimed_name": os.path.basename(real),
             "media_type": args.get("media_type"), "because": args.get("because"),
             "sha256": hashlib.sha256(data).hexdigest(),
             "bytes_b64": base64.b64encode(data).decode("ascii")}
+    # The key the bridge gave this write goes with it: a return is a keyed write,
+    # and the door refuses one without its key ("a write with no op_key").
+    if "op_key" in args:
+        sent["op_key"] = args["op_key"]
+    return sent
 
 
 def _materialise(got: dict, workroot: str) -> tuple[dict, bytes]:
