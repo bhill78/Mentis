@@ -102,7 +102,15 @@ pub struct Authored {
     pub routing: Option<Py>,
     pub constraints: Option<Py>,
     pub repository: Option<Py>,
+    /// The workspaces the request's consent approves (`consent.of_request`), each of which the
+    /// chosen node's MARS must have: selection offers only a node holding all (distaccept F9).
+    /// Unreadable here, none: the start's own consent read still decides, as before.
+    pub consent_workspaces: Vec<String>,
     pub execution_mode: Option<mode::Selection>,
+    /// Whether the consent this work stands under asks or refuses anything (every mode but
+    /// `all`; a consent that cannot be read counts as asking): such work goes only to a runtime
+    /// that enforces it (`chooser::ENFORCE_CONSENT`, R1.1).
+    pub consent_asks: bool,
     pub managed: Option<Py>,
     /// What the owner opened for this one managed exchange, each as the run is told it
     /// (`message_context.authorized`).
@@ -379,6 +387,10 @@ fn read_in(
         None => Vec::new(),
     };
     let execution_mode = execution_mode(&mut rec, expectation, owner.as_deref())?;
+    let consent_asks = match super::workflow::request_consent(&mut rec, expectation) {
+        Ok(consent) => consent.get("mode").and_then(Py::as_str) != Some("all"),
+        Err(_) => true,
+    };
     let governing = governing_components(&mut rec, &conversation, persona.as_deref(), &governed)?;
     let standing = model::standing(&mut rec.tx)?;
     let quota_holds = quota::read(&mut rec.tx, now())?;
@@ -401,6 +413,24 @@ fn read_in(
         }
     } else {
         None
+    };
+    let consent_workspaces = {
+        let mut scope = crate::artifacts::InTxn {
+            tx: &mut rec.tx,
+            n: 0,
+        };
+        mentis_ops::asked::request_consent(&mut scope, expectation)
+            .ok()
+            .and_then(|consent| {
+                consent.get("workspaces").and_then(Py::as_list).map(|workspaces| {
+                    workspaces
+                        .iter()
+                        .filter_map(Py::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+            })
+            .unwrap_or_default()
     };
     let mut capacity_policy = super::capacity_policy::read(&mut rec.tx, owner.as_deref())?;
     // MEASURED WEIGHTS where the owner's policy is in force and states none for a model (evidsel
@@ -538,7 +568,9 @@ fn read_in(
         routing,
         constraints,
         repository,
+        consent_workspaces,
         execution_mode,
+        consent_asks,
         managed,
         managed_opens,
         need,

@@ -40,7 +40,7 @@ FILE_DOORS = {
     "mentis-install/src/bootstrap.rs": (2, "`brain bootstrap`'s screenshots, written as held files `artifacts/sha256/<2>/<digest>` under the Brain through a temporary beside them and a rename; the digest is of the built-in bytes"),
     "mentis-install/src/lib.rs": (19, "installer configuration and package manifests, staged application payloads, release activation/rollback paths, node configuration (and, read only, its token, to keep it out of the service log), payload digests and atomic state files; application and configuration roots are separate from every Brain"),
     "mentis-install/src/logs.rs": (3, "the installed Windows service's log, `service.log` and its numbered earlier files in `<data>/logs`, beside the Brain and never in it: written, moved back and removed"),
-    "mentis-install/src/owner_auth.rs": (8, "the owner credential and one-time setup-code files beside the Brain, written through private temporaries and removed only after successful setup or failed replacement"),
+    "mentis-install/src/owner_auth.rs": (9, "the owner credential and one-time setup-code files beside the Brain, written through private temporaries and removed only after successful setup or failed replacement, and the credential's own lock file `<credential file>.lock` beside it (created 0600 on POSIX, opened only to hold a lock across a credential write)"),
     "mentis-install/src/runtime.rs": (1, "the optional agent runtime's declarations, `etc/runtime.env` and `etc/local-model.env` in the runtime directory the installation's configuration names, read only"),
     "mentis-install/src/service.rs": (
         11,"the generated platform service unit and its atomic temporary, plus the Windows "
@@ -54,6 +54,7 @@ FILE_DOORS = {
     "mentis-record/src/probe.rs": (3, "`ROW_H_PROBE_DIR`'s own files, with `row-h-probe`"),
     "mentis-record/src/trace.rs": (1, "`trace-<pid>.log` in `WORKLOAD_TRACE_DIR`, with `sql-trace`"),
     "mentis-server/src/summary_writes.rs": (5, "`presentation/record-summaries.json` under the Brain, the owner's kept record summaries: read, copied aside when it can't be read, and replaced whole through a new `.incoming-*.json` temporary beside it and a rename; the path is `root.join(\"presentation\")` and a fixed name, never the database"),
+    "mentis-server/src/needs_progress.rs": (4, "`presentation/needs-progress.json` under the Brain, the owner's kept Needs You progress (drafts, deferrals, selections, discussions): read, and replaced whole through a `needs-progress.<pid>.tmp` temporary beside it and a rename (removed if the write fails); the path is `root.join(\"presentation\")` and a fixed name, never the database"),
     "mentis-server/src/front/held.rs": (1, "`.mentis.claim`, `.mentis.serve.lock` and `.mentis.owner.lock`, by name in `grants.rs` and `tail.rs`, read-only, never created"),
     "mentis-server/src/front/probe.rs": (7, "`trace.jsonl`, the stops and the limits, all in `MENTIS_TAIL_DIR`, with `tail-probe`"),
     "mentis-server/src/session_grant.rs": (1, "`/dev/urandom`, read-only, on unix, for a session grant's token bytes"),
@@ -127,6 +128,8 @@ FILE_DOORS = {
     "mentis-server/src/session_grant.rs": (1, "`/dev/urandom`, for a session grant's token, read-only"),
     "mentis-server/src/mars/permissions.rs": (1, "the `package.json`, by that fixed name, of a directory at or above a run's working directory, read only, to see whether a package manager's `run <name>` names a script of it"),
     "mentis-server/src/mars/links.rs": (5, "the owner credential file (`MENTIS_OWNER_AUTH_FILE`, else `<brain>.owner-auth.json`): its stamp and text read, and node pairing written by a temporary beside it (created 0600 on POSIX, as Python's `owner_auth._write`) and a rename, the temporary removed on a failed write or rename"),
+    "mentis-server/src/mars/node_jobs.rs": (2, "a finished job's declared artifacts and records, read only, each a file inside that job's own checkout under the node's `--job-root` (a path leaving the checkout is refused, never read): an artifact hashed, a small UTF-8 record carried back in the report"),
+    "mentis-server/src/mars/node_jobs/tests.rs": (4, "the job tests' scratch files, written inside a temporary job root the test makes and removes: a workspace file, a CI result record, a text record and a binary one"),
     "mentis-server/src/mars/node.rs": (2, "a node's own `--token-file`: read, and written once at `node join` (mode 0600 on POSIX)"),
     "mentis-extract/src/lib.rs": (1, "`Bundle::read`: `render-check.js` under `--dist`, joined in `window/mod.rs`, read-only"),
     "mentis-ops/src/window/objects.rs": (1, "`artifacts/sha256/<2>/<digest>` under the Brain, the name checked by `is_digest`, read-only"),

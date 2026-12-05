@@ -396,6 +396,13 @@ async fn request(
         };
     }
 
+    // The job queue (`jobs.rs`): what is queued and running where, and what each node declares.
+    if method == "GET" && shared.native_dispatch() && path == super::jobs::VIEW_PATH {
+        let body = super::jobs::view(shared);
+        let answer = answers::send_json(200, &body.to_string(), false, true);
+        return (give(client, answer).await, "native-jobs".into());
+    }
+
     if method == "GET" && shared.native_dispatch() && path == super::dispatch::POLICY_PATH {
         let answer = super::dispatch::answer_policy_read(shared).await;
         return (give(client, answer).await, "native-capacity-policy".into());
@@ -919,6 +926,7 @@ async fn request(
                 | "fluid-conversation-members-compat"
                 | "fluid-conversation-group"
                 | "fluid-conversation-group-compat"
+                | "fluid-needs-progress"
         )
         && method == "POST"
         && (path == "/fluid/api/posts"
@@ -1008,8 +1016,12 @@ async fn request(
                 | "fluid-conversation-cleanup"
                 | "fluid-conversation-members"
                 | "fluid-conversation-group"
+                | "fluid-needs-progress"
         ) || ((governance || persona_write) && !handler.ends_with("-compat"));
-        let ended = if handler == "operation-void" || handler.starts_with("timer-mark") {
+        let ended = if handler == "fluid-needs-progress" {
+            super::needs_progress::post(client, &head, &target, buffer, still_unread, shared,
+                                        client_closes).await
+        } else if handler == "operation-void" || handler.starts_with("timer-mark") {
             super::owner_operations::post(client, &head, &target, buffer, still_unread, shared,
                                           client_closes).await
         } else if persona_write {
@@ -1042,7 +1054,9 @@ async fn request(
                 return (Next::End, format!("{filed}:client gone")),
             super::post::Ended::NotOwned if core => {
                 discard(client, buffer, &head, still_unread).await;
-                let capability = if handler == "operation-void" {
+                let capability = if handler == "fluid-needs-progress" {
+                    "needs-progress-shape"
+                } else if handler == "operation-void" {
                     "operation-void-shape"
                 } else if handler == "timer-mark" {
                     "timer-mark-shape"
@@ -1621,11 +1635,16 @@ async fn node_private(
             } else {
                 mars.remote(&id).is_some()
             };
+            let facts = mars.remote(&id).and_then(|link| link.facts());
+            // Whether it runs this server's release: a node that does not is offered no work.
+            let build_differs = crate::mars::build_differs(&id, facts.as_ref());
             let mut row = serde_json::json!({
                 "node": id,
                 "linked": linked,
                 "known": known,
-                "facts": mars.remote(&id).and_then(|link| link.facts()),
+                "facts": facts,
+                "server_commit": crate::mars::build_commit(),
+                "build_differs": build_differs,
                 "sessions": mars.runs().sessions_on(&id),
             });
             if param("ask").as_deref() == Some("capacity") && (linked && id != crate::mars::LOCAL) {

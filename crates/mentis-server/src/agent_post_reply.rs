@@ -46,7 +46,7 @@ const ORGANISING: [&str; 7] = [
 ];
 
 /// Operations that only a Work-specific explicit grant may carry.
-const GOVERNED: [&str; 1] = ["initiate_release"];
+const GOVERNED: [&str; 2] = ["initiate_release", "submit_job"];
 
 /// What the author's spec says about what the work may do.
 #[derive(Clone, Copy)]
@@ -57,13 +57,16 @@ pub(crate) struct Said<'a> {
     pub(crate) permissions: bool,
 }
 
-/// A refusal of an `authority` list, naming what may be organised.
-fn authority_refusal(words: String) -> Py {
+/// A refusal of an `authority` list, naming what may be organised: `list(AUTHORITY)` where the
+/// list names a capability, `list(AUTHORITY_ALLOWED)` (the governed operations too) where it names
+/// an operation that is not one (`posting.owe`).
+fn authority_refusal(words: String, allowed: bool) -> Py {
+    let governed: &[&str] = if allowed { &GOVERNED } else { &[] };
     dict([
         ("error", Py::str(words)),
         (
             "organising",
-            Py::List(ORGANISING.iter().chain(GOVERNED.iter()).map(|op| Py::str(*op)).collect()),
+            Py::List(ORGANISING.iter().chain(governed.iter()).map(|op| Py::str(*op)).collect()),
         ),
     ])
 }
@@ -273,7 +276,7 @@ pub(crate) fn plan(
                  runtime, model, effort and participant. To let this work organise work beyond \
                  what it carries -- pick up discovered work -- name 'coordinate'",
                 listed(&capability)?
-            ))));
+            ), false)));
         }
         let unknown: Vec<&String> = named
             .iter()
@@ -283,7 +286,7 @@ pub(crate) fn plan(
             return Ok(Err(authority_refusal(format!(
                 "authority names operations that are not organising operations: {}",
                 listed(&unknown)?
-            ))));
+            ), true)));
         }
     }
     if found.len() > 1 && explicit.is_none() {

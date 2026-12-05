@@ -30,7 +30,10 @@ fn run_python(args: &[&std::ffi::OsStr]) -> Vec<u8> {
         .env("PYTHONPATH", repo_root())
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .env("PYTHONIOENCODING", "utf-8")
-        .env("MENTIS_FLUID_DIST", fixtures.join("py-b8e324c/apps/fluid-web/dist"))
+        .env(
+            "MENTIS_FLUID_DIST",
+            fixtures.join("py-b8e324c/apps/fluid-web/dist"),
+        )
         .args(args)
         .output()
         .unwrap();
@@ -114,7 +117,12 @@ fn under(reader: &dyn RecordReader, request: &str) -> Vec<String> {
     acts
 }
 
-async fn post_to(path: &str, address: std::net::SocketAddr, brain: &str, body: &Value) -> (u16, Value) {
+async fn post_to(
+    path: &str,
+    address: std::net::SocketAddr,
+    brain: &str,
+    body: &Value,
+) -> (u16, Value) {
     let body = body.to_string();
     let mut stream = TcpStream::connect(address).await.unwrap();
     stream
@@ -141,7 +149,10 @@ async fn post_to(path: &str, address: std::net::SocketAddr, brain: &str, body: &
         .unwrap()
         .parse()
         .unwrap();
-    (status, serde_json::from_slice(&response[split + 4..]).unwrap())
+    (
+        status,
+        serde_json::from_slice(&response[split + 4..]).unwrap(),
+    )
 }
 
 async fn post(address: std::net::SocketAddr, brain: &str, body: &Value) -> (u16, Value) {
@@ -164,6 +175,7 @@ async fn the_python_free_front_records_an_agent_post_and_runs_it() {
 
     // This integration-test binary contains one test, so its launch setting cannot race another.
     unsafe { std::env::set_var("MENTIS_DISPATCH", "rust") };
+    unsafe { std::env::set_var("MENTIS_STAND_IN_ECHO_PROMPT", "1") };
     let running = front::start_with(
         Config {
             brain: root.clone(),
@@ -215,7 +227,9 @@ async fn the_python_free_front_records_an_agent_post_and_runs_it() {
     }
 
     assert!(
-        !completed(reader.as_ref(), &request).unwrap().contains("hard_s"),
+        !completed(reader.as_ref(), &request)
+            .unwrap()
+            .contains("hard_s"),
         "no deadline was asked, so the run has no hard limit"
     );
 
@@ -239,8 +253,33 @@ async fn the_python_free_front_records_an_agent_post_and_runs_it() {
     let said = completed(reader.as_ref(), &timed_request).unwrap();
     assert!(said.contains("mars/limits hard_s 120.0"), "{said}");
 
+    // Public owner dispatch may give one addressee words distinct from the post's shared text.
+    let mut worded = body.clone();
+    worded["op"] = json!("front-work-override");
+    worded["dispatch"][0]["work"] = json!("Use the dispatch-specific words.");
+    let (status, asked) = post(address, &brain, &worded).await;
+    assert_eq!(status, 200, "{asked}");
+    let worded_request = asked["expectations"][0].as_str().unwrap().to_owned();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while completed(reader.as_ref(), &worded_request).is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "the worded request never returned"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let said = completed(reader.as_ref(), &worded_request).unwrap();
+    assert!(
+        said.starts_with("prompt received:\n# Your task\n\nUse the dispatch-specific words.\n\n---"),
+        "the dispatch override is the task at the top of the prompt: {said}"
+    );
+
     // A resend is answered from the record and starts nothing again.
-    let starts = |acts: &[String]| acts.iter().filter(|a| a.starts_with("execution-started")).count();
+    let starts = |acts: &[String]| {
+        acts.iter()
+            .filter(|a| a.starts_with("execution-started"))
+            .count()
+    };
     let before = starts(&under(reader.as_ref(), &request));
     let (status, replayed) = post(address, &brain, &body).await;
     assert_eq!(status, 200, "{replayed}");
@@ -279,7 +318,10 @@ async fn the_python_free_front_records_an_agent_post_and_runs_it() {
     assert_eq!(status, 200, "{carried}");
     assert_eq!(carried["operation"]["assigned"], true, "{carried}");
     assert_eq!(carried["operation"]["carrier"], ids["intake"]);
-    let intake = carried["operation"]["expectation"].as_str().unwrap().to_owned();
+    let intake = carried["operation"]["expectation"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let deadline = Instant::now() + Duration::from_secs(60);
     while completed(reader.as_ref(), &intake).is_none() {
         assert!(
@@ -322,7 +364,10 @@ async fn the_python_free_front_records_an_agent_post_and_runs_it() {
     prod_body.as_object_mut().unwrap().remove("conversation");
     let (prod_status, prod_resp) = post_to(&turns_path, address, &brain, &prod_body).await;
     assert_eq!(prod_status, 200, "{prod_resp}");
-    assert!(prod_resp["turn"].is_string(), "production door returns operation directly: {prod_resp}");
+    assert!(
+        prod_resp["turn"].is_string(),
+        "production door returns operation directly: {prod_resp}"
+    );
     assert_eq!(prod_resp["action"], "ask-participant");
     assert_eq!(prod_resp["dispatched"], 1);
 
@@ -333,7 +378,10 @@ async fn the_python_free_front_records_an_agent_post_and_runs_it() {
     let (status, mode_resp) = post(address, &brain, &mode_body).await;
     assert_eq!(status, 200, "{mode_resp}");
     let mode_exp = mode_resp["operation"]["expectations"][0].as_str().unwrap();
-    assert_eq!(mode_resp["operation"]["authority"][mode_exp]["execution_mode"]["mode"], "sandboxed");
+    assert_eq!(
+        mode_resp["operation"]["authority"][mode_exp]["execution_mode"]["mode"],
+        "sandboxed"
+    );
 
     // A shape this core doesn't own yet says so, and writes nothing.
     let mut richer = body.clone();

@@ -12,6 +12,7 @@ import base64
 import hashlib
 import http.client
 import json
+import os
 import threading
 import time
 import urllib.parse
@@ -92,6 +93,28 @@ def _add_rows(c, *rows, key="sessions"):
     d = json.loads(c.path.read_text())
     d.setdefault(key, []).extend(rows)
     c.path.write_text(json.dumps(d))
+
+
+def test_python_and_native_style_writers_cannot_lose_each_others_update(cred):
+    read_before_write = threading.Event()
+    def native_style_write():
+        with owner_auth._CredentialWriteLock(cred.path, threading.RLock()):
+            data = json.loads(cred.path.read_text())
+            read_before_write.set()
+            time.sleep(0.2)
+            data["node_pairing"] = [{"node": "node-concurrent", "sha256": "ab" * 32}]
+            temporary = cred.path.with_name(cred.path.name + ".native")
+            temporary.write_text(json.dumps(data))
+            os.replace(temporary, cred.path)
+    writer = threading.Thread(target=native_style_write)
+    writer.start()
+    assert read_before_write.wait(2)
+    token, _ = cred.issue(kind="cookie")
+    writer.join(2)
+    assert not writer.is_alive()
+    data = json.loads(cred.path.read_text())
+    assert data["node_pairing"][0]["node"] == "node-concurrent"
+    assert cred.check(token) is not None
 
 
 def test_the_local_provider_is_the_passphrase_bound_to_the_owner(cred):

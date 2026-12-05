@@ -214,12 +214,13 @@ ASKS = ("request_decision", "request_input", "answer", "timer",
         "record_discovered_work",
         "return_artifact", "read_artifact", "await_work", "arm_detached",
         "propose_revision", "record_verdict", "propose_suitability", "change_workflow",
-        "transfer_coordination", "coordinate_work", WORKSPACE_READ) + LADDER_ACTS
+        "transfer_coordination", "coordinate_work", WORKSPACE_READ) + LADDER_ACTS + (
+        "withdraw_decision",)
 
 # Operations whose tool is offered only when the carried Work's authority names it. They are not
 # part of ordinary organising authority and a hand-started session does not receive them merely by
 # existing. The native door re-reads the authority in force before acting.
-GOVERNED = ("initiate_release",)
+GOVERNED = ("initiate_release", "submit_job")
 
 #: WHAT ORGANISING WORK REQUIRES, AND WHY IT IS A SEPARATE SET. These are
 #: admissible only for an execution dispatched to carry an unaddressed request
@@ -295,7 +296,8 @@ CONTENT_KEYED = ("delegate", "record_material", "propose_material",
                  "propose_suitability",
                  "propose_revision", "record_discovered_work", "respond",
                  "request_decision", "open_topic", "open_conversation",
-                 "deep_dive", "attach_follow_up", "arm_detached")
+                 "deep_dive", "attach_follow_up", "arm_detached",
+                 "submit_job")
 
 #: The most posts one delegation may reference (`delegate`'s `references`).
 #: A bound, not a budget: a part of the work answers to a handful of posts.
@@ -817,6 +819,56 @@ def _named_runtime_lacks(svc, runtime, requires) -> str | None:
             + (", ".join(eligible) if eligible else "none")
             + ". Name one of them, or name no runtime and let selection "
               "choose; nothing was recorded")
+
+
+WITHDRAW_DECISION_SHAPE = (
+    "questions is a list of 1 to 20 decision ids (opr-...), because says why, "
+    "and superseded_by (optional) is a list of at most 20 ids")
+
+
+def _withdraw_decision(cv, args, *, actor, act, where):
+    """Whoever asked an owner decision takes it back while it is open. Written
+    as the record closes a question nobody will answer (`expectation-met` with
+    `lapsed`), saying who withdrew it, why, and what replaces it; every
+    earlier record stays as it was.
+
+    ONLY WHERE THIS RUN MAY ACT (rev2 F1). The asker is a participant, and one
+    participant runs in many pieces of work: the question's Conversation must
+    pass `where` (the run's `_where`: the Conversation it was dispatched into,
+    or one this execution opened), as every other act on an existing
+    expectation does. Otherwise a run in one Conversation could close the
+    owner's open decision in another."""
+    questions, because = args.get("questions"), args.get("because")
+    replaced_by = args.get("superseded_by") or []
+    if (not isinstance(questions, list) or not 1 <= len(questions) <= 20
+            or not all(isinstance(q, str) and q.strip() for q in questions)
+            or not isinstance(because, str) or not because.strip() or len(because.strip()) > 2000
+            or not isinstance(replaced_by, list) or len(replaced_by) > 20
+            or not all(isinstance(r, str) and r.strip() for r in replaced_by)):
+        raise NotPermitted(WITHDRAW_DECISION_SHAPE)
+    questions = list(dict.fromkeys(questions))
+    asked = []
+    for q in questions:
+        row = cv._act(q)
+        detail = (row or {}).get("detail") or {}
+        if (not row or row.get("act") != "expectation-recorded"
+                or detail.get("expects") != "decision" or detail.get("adoption_request")):
+            raise NotPermitted(f"{q} is not a decision asked of the owner")
+        if row.get("actor") != actor:
+            raise NotPermitted(f"{q} was asked by somebody else; only whoever asked a "
+                               "decision withdraws it")
+        where(row.get("conversation"))
+        if any(c.get("act") == "expectation-met" for c in cv._children(q)):
+            raise NotPermitted(f"{q} is already closed")
+        asked.append(row)
+    written = []
+    for row in asked:
+        written.append(act("expectation-met", conversation=row.get("conversation"),
+                           turn=row.get("turn"), caused_by=row["id"], because=because.strip(),
+                           detail={"lapsed": {"reason": "withdrawn-by-asker", "by": actor,
+                                              "superseded_by": list(replaced_by)}}))
+    return {"withdrawn": [r["id"] for r in asked], "superseded_by": list(replaced_by),
+            "acts": written, "kept": "every question, its form and this withdrawal stay in the record"}
 
 
 def _activity_label(surface, grant, said) -> str | None:
@@ -3900,7 +3952,19 @@ ACT_TOOLS = [
             "remaining item as a new open "
             "expectation. Include references and the runtimes that did the "
             "work. Record findings and lessons separately with "
-            "record_material, using the returned outcome Turn as basis."
+            "record_material, using the returned outcome Turn as basis. "
+            "OWNER DECISIONS (`approval` mode create, shown in Needs You): "
+            "first check whether existing governance, the owner's earlier "
+            "directions (`owner_decisions`, `find`) or ordinary engineering "
+            "discretion already settle it; ask only what is genuinely "
+            "unresolved and the owner's. One question per entry of "
+            "`questions`: never several questions, or answers lettered "
+            "(a), (b), in one text (refused). Give each a one-line "
+            "presentation.summary, a presentation.group shared by related "
+            "decisions, `options` where the answer is a choice, and "
+            "presentation.recommended {answer, because}. A decision you "
+            "asked that is no longer needed or is replaced: "
+            "`withdraw_decision`."
         ),
         "inputSchema": {"type": "object", "properties": {
             "expectation": {"type": "string"},
@@ -3954,7 +4018,16 @@ ACT_TOOLS = [
             "leave it out and the form goes on your answer post when that "
             "is written, and until then it is shown only in the owner's "
             "Needs You. Work that waits on the form resumes by itself, "
-            "once, when its last question is answered or withdrawn."
+            "once, when its last question is answered or withdrawn. "
+            "ONE QUESTION PER DECISION: a question or `because` asking "
+            "several things, or answers lettered (a), (b) in the text, is "
+            "refused; split them, with `options` where the answer is a "
+            "choice. Give each a one-line presentation.summary, a "
+            "presentation.group shared by related decisions (they are "
+            "still answered one by one), and presentation.recommended "
+            "{answer, because}: the option you recommend and why. To "
+            "replace or drop a decision you asked that is still open, "
+            "`withdraw_decision` (the original stays in the record)."
         ),
         "inputSchema": {
             "type": "object",
@@ -4175,6 +4248,47 @@ ACT_TOOLS = [
                                           "counts as continuing this request; "
                                           "at most and by default 21600 (6 h)"}},
             "required": ["what", "result_location", "arming_post"]},
+    },
+    {
+        "name": "submit_job",
+        "description": (
+            "Run a bounded build, test or verification job on a linked execution node, as a "
+            "detached operation of the request you carry; Mentis places it, runs it and "
+            "reports it under your promise post (arming_post), and that report resumes this "
+            "request, so you may end your run after submitting. steps: up to 28 of "
+            "{argv, cwd?, name?}, run in order until one fails; cwd is relative to the job's "
+            "workspace. workspace: {repo, commit} checks out that pushed commit of a repository "
+            "the node declares, with a persistent build cache. wall_clock_s: the job is stopped "
+            "there (at most 14400). artifacts: relative paths whose size and SHA-256 are "
+            "reported. records: up to 4 small UTF-8 files (a verification's result record, "
+            "16 KiB each) whose text comes back in the report. platform: <os>-<arch> a node "
+            "must declare (windows-x86_64, linux-x86_64). requires / node / cpus / memory_mb: "
+            "where it may run and what it needs; it waits for room on a busy node and is never "
+            "refused for being busy. Offered only where the owner's authority on the Work names "
+            "submit_job. Each step (with env) is judged as your own shell command would be, "
+            "inside the job's workspace: a step your consent would ask about goes to the owner "
+            "once for the job, and the job runs only if allowed; env other than output and "
+            "locale settings, and words naming places outside the workspace, are asked about."),
+        "inputSchema": {"type": "object", "properties": {
+            "what": {"type": "string"},
+            "arming_post": {"type": "string"},
+            "steps": {"type": "array", "items": {"type": "object", "properties": {
+                "argv": {"type": "array", "items": {"type": "string"}},
+                "cwd": {"type": "string"}, "name": {"type": "string"}},
+                "required": ["argv"]}},
+            "workspace": {"type": "object", "properties": {
+                "repo": {"type": "string"}, "commit": {"type": "string"}},
+                "required": ["repo", "commit"]},
+            "wall_clock_s": {"type": "integer"},
+            "artifacts": {"type": "array", "items": {"type": "string"}},
+            "records": {"type": "array", "items": {"type": "string"}},
+            "platform": {"type": "string"},
+            "env": {"type": "object"},
+            "requires": {"type": "array", "items": {"type": "string"}},
+            "node": {"type": "string"},
+            "cpus": {"type": "integer"},
+            "memory_mb": {"type": "integer"}},
+            "required": ["what", "arming_post", "steps", "wall_clock_s"]},
     },
     {
         "name": "await_work",
@@ -5105,9 +5219,22 @@ _LADDER_SCHEMAS = {
     "request_adoption": ({"entry": {"type": "string"}, "of": {"type": "string"},
         "body": {"type": "object"}, "scope": {"type": "object"},
         "replaces": {"type": "array", "items": {"type": "string"}},
-        "because": {"type": "string"}}, ["because"],
+        "because": {"type": "string"},
+        "presentation": {"type": "object", "description": (
+            "How the owner sees this request in Needs You: summary (one line: what adopting it "
+            "means), group (shared by related requests and decisions; each is still decided on "
+            "its own), recommended {answer: adopt|decline, because}."),
+            "properties": {"summary": {"type": "string", "minLength": 1, "maxLength": 200},
+                           "group": {"type": "string", "minLength": 1, "maxLength": 120},
+                           "recommended": {"type": "object", "properties": {
+                               "answer": {"type": "string", "enum": ["adopt", "decline"]},
+                               "because": {"type": "string", "minLength": 1, "maxLength": 1000}},
+                               "required": ["answer", "because"], "additionalProperties": False}},
+            "additionalProperties": False}}, ["because"],
         "Request adoption only when material should change future behaviour. Name entry, or of plus "
-        "the whole revision body. Only the owner adopts; recording and requesting are separate acts."),
+        "the whole revision body. Only the owner adopts; recording and requesting are separate acts. "
+        "It is an owner decision: give a presentation (summary, group, recommended) so it reads "
+        "at a glance in Needs You."),
     "challenge": ({"target": {"type": "string"}, "because": {"type": "string"},
         "evidence": {"type": "array", "items": {"type": "string"}},
         "regarding": {"type": "array", "items": {"type": "string"},
@@ -5130,6 +5257,28 @@ for _tool in ACT_TOOLS:
         _tool["inputSchema"]["properties"]["because"] = {"type": "string"}
     elif _tool["name"] == "propose_revision":
         _tool["description"] = "Compatibility alias for request_adoption(of, body). " + _tool["description"]
+
+#: `withdraw_decision` (Needs You, 2026-12-04): whoever asked an owner decision
+#: takes it back -- no longer needed, or replaced by a clearer one -- with the
+#: original and its provenance kept. Only its asker; only while it is open.
+ACT_TOOLS.append({
+    "name": "withdraw_decision",
+    "description": (
+        "Withdraw decisions YOU asked the owner that are still open: no longer "
+        "needed, settled by existing governance or an earlier owner direction, "
+        "or replaced by clearer ones (name them in superseded_by). Each leaves "
+        "Needs You; the question, its form and this withdrawal all stay in the "
+        "record. Only whoever asked a decision may withdraw it, and never one "
+        "already answered."),
+    "inputSchema": {"type": "object", "properties": {
+        "questions": {"type": "array", "minItems": 1, "maxItems": 20,
+                      "items": {"type": "string"},
+                      "description": "the decisions' own ids (opr-...), as Needs You and `resolve` list them"},
+        "because": {"type": "string", "minLength": 1, "maxLength": 2000},
+        "superseded_by": {"type": "array", "maxItems": 20, "items": {"type": "string"},
+                          "description": "what replaces them: decisions, adoption requests or posts (ids)"}},
+        "required": ["questions", "because"]},
+})
 
 #: `contribute` (WS-I): a hand-started session's attributed contribution.
 ACT_TOOLS.append({
@@ -6568,6 +6717,9 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
                    if learned.get("dispatches") else {})}
 
 
+    if name == "withdraw_decision":
+        return _withdraw_decision(cv, args, actor=actor, act=_act, where=_where)
+
     if name == "request_decision":
         """Say that a decision is the owner's, as a fact rather than as prose.
 
@@ -7045,6 +7197,11 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
         return {"ok": True, **got,
                 "note": "marked on the owner's timer, under your name, with "
                         "the owner's direction (this run's request) on it"}
+
+    if name == "submit_job":
+        # Bounded jobs on linked nodes are the native server's alone (crates/mentis-server
+        # src/jobs.rs, front/jobs.rs): this Python worker has no node to run one on.
+        raise NotPermitted("submit_job is served by the native Mentis server only")
 
     if name == "arm_detached":
         from mentis.operational import detached
@@ -8406,7 +8563,7 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
                 result = ladder.request(cv, entry=args.get("entry"), of=args.get("of"),
                     body=args.get("body"), scope=args.get("scope"), replaces=args.get("replaces"),
                     because=args.get("because"), by=actor, writer=wrote, context=context,
-                    persona=grant.get("persona"))
+                    persona=grant.get("persona"), presentation=args.get("presentation"))
                 if args.get("of"):
                     result.update(revision_of=args["of"], of_stands=surface.corpus.stands(args["of"])["stands"])
                 evidence = []
@@ -8883,10 +9040,15 @@ def _read_for_return(args: dict, workroot: str, also=()) -> dict:
         raise NotPermitted(f"{asked!r} is {size} bytes; the cap is {MAX_BYTES}")
     with open(real, "rb") as fh:
         data = fh.read(MAX_BYTES + 1)
-    return {"claimed_path": real, "claimed_name": os.path.basename(real),
+    sent = {"claimed_path": real, "claimed_name": os.path.basename(real),
             "media_type": args.get("media_type"), "because": args.get("because"),
             "sha256": hashlib.sha256(data).hexdigest(),
             "bytes_b64": base64.b64encode(data).decode("ascii")}
+    # The key the bridge gave this write goes with it: a return is a keyed write,
+    # and the door refuses one without its key ("a write with no op_key").
+    if "op_key" in args:
+        sent["op_key"] = args["op_key"]
+    return sent
 
 
 def _materialise(got: dict, workroot: str) -> tuple[dict, bytes]:

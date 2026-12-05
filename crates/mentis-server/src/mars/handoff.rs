@@ -139,8 +139,7 @@ pub fn compose_with_objects(
     objects: Option<crate::objectref::Prepared>,
 ) -> Result<Prepared, String> {
     let composing = now();
-    let authored =
-        admission::read_with_objects(writer, environment.root, expectation, objects)?;
+    let authored = admission::read_with_objects(writer, environment.root, expectation, objects)?;
     let admission_read = now();
     if authored.resumed_from.as_deref() != environment.resumed_from {
         return Err("the native continuation hand-off does not match the record's unconsumed work-resumed act".into());
@@ -280,7 +279,13 @@ pub fn compose_with_objects(
                 .as_ref()
                 .map(|(_, declaration, _)| declaration.clone()),
             preference_existing_binding: preference.and_then(|(_, _, binding)| binding),
-            requires: authored.requires.clone(),
+            requires: enforced_requires(
+                &authored.requires,
+                authored.consent_asks,
+                authored.execution_mode.as_ref(),
+            ),
+            repository: declared_workspace.clone(),
+            consent_workspaces: authored.consent_workspaces.clone(),
             model: authored.model.clone(),
             effort: authored.effort.clone(),
             need: Some(need),
@@ -348,7 +353,13 @@ pub fn compose_with_objects(
     ) {
         Ok(selected) => selected,
         Err(refusal) => {
-            let _ = record_before_start_failure(writer, &authored, Some(&bound), "selection-or-summon", &refusal);
+            let _ = record_before_start_failure(
+                writer,
+                &authored,
+                Some(&bound),
+                "selection-or-summon",
+                &refusal,
+            );
             return Err(refusal);
         }
     };
@@ -376,7 +387,8 @@ pub fn compose_with_objects(
     let mut after_start = vec![("composition_began".to_owned(), Py::Float(composition_began))];
     if let Some(widened) = authored.workflow_widened.as_deref() {
         let because = format!("PermissionError: {widened}");
-        let _ = record_before_start_failure(writer, &authored, None, "workflow-authority", &because);
+        let _ =
+            record_before_start_failure(writer, &authored, None, "workflow-authority", &because);
         return Err(because);
     }
     // THE CALLER'S WORDS stand for the request's post on a first run only: a resumed or a
@@ -427,7 +439,13 @@ pub fn compose_with_objects(
     let prompt = match prompt::compose_with(&prompted, governance.as_ref()) {
         Ok(prompt) => prompt,
         Err(error) => {
-            let _ = record_before_start_failure(writer, &authored, Some(&bound), "selection-or-summon", &error);
+            let _ = record_before_start_failure(
+                writer,
+                &authored,
+                Some(&bound),
+                "selection-or-summon",
+                &error,
+            );
             return Err(error);
         }
     };
@@ -447,6 +465,7 @@ pub fn compose_with_objects(
         ("started_recorded", Py::Float(started_recorded)),
     ]));
     let disciplines = delivered_disciplines(&authored);
+    let resolving_execution_mode = request.execution_mode.is_some();
     let dispatch = match production::compose_decided(
         environment.offers,
         environment.grants,
@@ -458,12 +477,24 @@ pub fn compose_with_objects(
             .with_said_work(said.work.clone())
             .with_said_deadline(said),
         Err(error) => {
-            let _ = record_before_start_failure(writer, &authored, Some(&bound), "selection-or-summon", &error);
+            let (stage, because) =
+                if resolving_execution_mode && super::mode::is_resolution_refusal(&error) {
+                    ("execution-mode", format!("PermissionError: {error}"))
+                } else {
+                    ("selection-or-summon", error.clone())
+                };
+            let _ = record_before_start_failure(writer, &authored, Some(&bound), stage, &because);
             return Err(error);
         }
     };
     if let Some(refusal) = dispatch.node_refusal(writer)? {
-        let _ = record_before_start_failure(writer, &authored, Some(&bound), "selection-or-summon", &refusal);
+        let _ = record_before_start_failure(
+            writer,
+            &authored,
+            Some(&bound),
+            "selection-or-summon",
+            &refusal,
+        );
         return Err(refusal);
     }
     Ok(Prepared {
@@ -572,6 +603,26 @@ fn delivered_disciplines(authored: &Authored) -> Vec<super::tooling::Discipline>
         .collect()
 }
 
+/// What selection requires of a runtime: what the request requires, and, where the work's
+/// consent asks or refuses anything, a runtime that enforces it (`chooser::ENFORCE_CONSENT`,
+/// R1.1: never one MARS reports runs tools of its own unasked), for a named runtime and an
+/// automatic choice alike. The owner's own unrestricted host execution asks nothing, so it
+/// needs none.
+pub(crate) fn enforced_requires(
+    requires: &[String],
+    consent_asks: bool,
+    execution_mode: Option<&super::mode::Selection>,
+) -> Vec<String> {
+    let mut requires = requires.to_vec();
+    let host_by_owner =
+        execution_mode.is_some_and(|selection| selection.mode == super::mode::UNRESTRICTED_HOST);
+    let enforce = super::chooser::ENFORCE_CONSENT;
+    if consent_asks && !host_by_owner && !requires.iter().any(|name| name == enforce) {
+        requires.push(enforce.to_owned());
+    }
+    requires
+}
+
 /// The runtime binding and tier routing a refusal after binding records.
 struct Bound {
     source: Option<String>,
@@ -665,4 +716,36 @@ fn now() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0.0, |duration| duration.as_secs_f64())
+}
+
+#[cfg(test)]
+mod enforce_tests {
+    use super::*;
+
+    #[test]
+    fn work_whose_consent_asks_requires_a_runtime_that_enforces_it_unless_the_owner_chose_host() {
+        let base = vec!["build_ui".to_owned()];
+        assert_eq!(
+            enforced_requires(&base, true, None),
+            ["build_ui", "enforce_consent"]
+        );
+        assert_eq!(enforced_requires(&base, false, None), ["build_ui"]);
+        let mode = |name: &str| super::super::mode::Selection {
+            mode: name.into(),
+            ack: None,
+            selected_by: None,
+            request: "exp".into(),
+            by_owner: true,
+        };
+        assert_eq!(
+            enforced_requires(&base, true, Some(&mode("unrestricted-host"))),
+            ["build_ui"]
+        );
+        assert_eq!(
+            enforced_requires(&base, true, Some(&mode("sandboxed"))),
+            ["build_ui", "enforce_consent"]
+        );
+        let already = vec!["enforce_consent".to_owned()];
+        assert_eq!(enforced_requires(&already, true, None), ["enforce_consent"]);
+    }
 }

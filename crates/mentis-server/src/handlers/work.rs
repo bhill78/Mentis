@@ -117,6 +117,21 @@ pub fn work_json(
     }
 }
 
+/// The same read with a real request's bounded patience (a cold-start regression/measurement).
+#[doc(hidden)]
+pub fn work_json_wait(
+    record: &dyn mentis_record::RecordReader,
+    current_work: &mentis_ops::current_work::CurrentWork,
+    brain_root: &std::path::Path,
+    query: &str,
+    wait: std::time::Duration,
+) -> Option<String> {
+    match read_work(record, current_work, brain_root, query, Instant::now() + wait) {
+        Read::Answered(body) => Some(body),
+        Read::NotOwned | Read::NotYet => None,
+    }
+}
+
 /// The overview of one moment of the model, with what its page's binding reads.
 type Overviewed = (Py, std::sync::Arc<mentis_ops::current_work::relations::Relations>);
 
@@ -183,9 +198,14 @@ fn from_model(
     patience: Instant,
 ) -> Read {
     let read = |model: &Model| overview(model, asked).map(|a| (a, model.relations.clone()));
+    current_work.prioritize_conversation(asked.conversation);
     loop {
         let why = match current_work.current(record, WAIT, read) {
             Ok(Ok(got)) => return bound(record, brain_root, got, None),
+            Ok(Err(_)) if current_work.is_warming() && Instant::now() < patience => {
+                if current_work.refresh_bounded(record).is_ok() { continue; }
+                return Read::NotOwned;
+            }
             Ok(Err(_)) => return Read::NotOwned,
             Err(why) => why,
         };

@@ -28,6 +28,7 @@ mod oidc;
 pub mod owner;
 mod owner_http;
 mod owner_operations;
+mod needs_progress;
 mod participants;
 mod persona;
 pub mod artifact_serve;
@@ -46,6 +47,7 @@ mod governance;
 pub mod tail;
 pub mod write_door;
 mod dispatch;
+pub mod jobs;
 mod erasure;
 
 use std::io::Write as _;
@@ -284,6 +286,8 @@ pub struct Shared {
     source_runs: Arc<crate::source_runs::Runs>,
     /// The `write_source` calls being answered now, one per operation key.
     source_writes: Arc<crate::source_write::InFlight>,
+    /// Bounded build/test jobs queued and running on linked nodes (`jobs.rs`).
+    pub(crate) jobs: Arc<jobs::Jobs>,
 }
 
 impl Shared {
@@ -711,6 +715,7 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
         )),
         source_runs: Arc::new(crate::source_runs::Runs::production()),
         source_writes: Arc::default(),
+        jobs: Arc::default(),
     });
     // THE KEPT CURRENT WORK (`mentis_ops::current_work`): built from the record now, on a thread of
     // its own, and brought up to date as readers ask or every `MAINTAIN` -- Python's approved
@@ -741,6 +746,10 @@ pub async fn start_with(config: Config, record: Arc<dyn RecordReader>) -> Result
     if shared.native_dispatch {
         say("dispatch: native production owner");
         dispatch::recover_startup(&shared);
+        // Jobs queued or running when this server last stopped are reported unknown.
+        if let Some(writer) = shared.writer() {
+            jobs::recover(&shared, writer);
+        }
     }
     if let Some(gate) = &shared.owner {
         say(&format!(

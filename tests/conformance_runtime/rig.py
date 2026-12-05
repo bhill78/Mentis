@@ -692,29 +692,13 @@ class Rig:
 
     # the owner ------------------------------------------------------------------------------
     def conversation(self, name: str) -> str:
-        """Open a fresh Conversation and join `@brian`.
-
-        Workaround for Python-free core (`route-table.no-python.json`): both owner doors
-        `POST /api/conversations` and `POST /fluid/api/conversations` currently answer
-        `503 CapabilityUnavailable` in no-Python core, so the rig opens the Conversation
-        through a native worker session (`POST /api/worker` `open_conversation`) and joins
-        the owner (`@brian`) via native `POST /api/conversations/{cid}/participants`.
-        """
-        grant = self._ensure_setup_grant()
+        """Open a fresh Conversation through the native production owner door."""
         opened = self.post(
-            "/api/worker",
-            {"op": "open_conversation",
-             "args": {"name": name, "op_key": f"conv-{secrets.token_hex(8)}"}},
-            owner=False,
-            grant=grant,
+            "/api/conversations",
+            {"name": name, "author": self.owner,
+             "op": f"conv-{secrets.token_hex(8)}"},
         )
-        cid = opened["conversation"]
-        # Join the owner (`@brian`) natively so owner posts/decisions belong here.
-        self.post(
-            f"/api/conversations/{cid}/participants",
-            {"alias": "@brian", "author": self.owner},
-        )
-        return cid
+        return opened["conversation"]
 
     def participant(self, cid: str, alias: str) -> str:
         out = self.post(

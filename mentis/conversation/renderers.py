@@ -37,7 +37,8 @@ _SYNTAX = {
 #: decisions"). The tool's own description says which choices are the owner's.
 ASK_LINE = ('New decisions need a specific question, context, consequences for every choice, and presentation declaring scope, stage and primary source (or an explicit reason for none). Never infer authorization from references or generic approval text. Ask the owner a choice only they can make with request_decision, '
             'never as text or a checklist; a choice already settled, or '
-            'reversible and within the work, is yours: make it and say so. ')
+            'reversible and within the work, is yours: make it and say so. '
+            "Before asking, check governance (governed, owner_decisions) and the owner's earlier directions (recall); ask one question per decision, with your recommendation and why. ")
 
 RENDERER_GUIDE = (
     'Answer in Markdown. Use these blocks only where they genuinely help, not by default: '

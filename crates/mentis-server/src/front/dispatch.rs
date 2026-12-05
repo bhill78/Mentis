@@ -366,6 +366,7 @@ pub(super) async fn answer_control(
                     &stopped.held,
                     crate::resumption::Change::OwnerStopped,
                 );
+                let held = stopped.held.clone();
                 (json!({
                     "ok": true,
                     "request": stopped.request,
@@ -376,7 +377,7 @@ pub(super) async fn answer_control(
                     })).collect::<Vec<_>>(),
                     "evidence_error": stopped.evidence_error,
                     "note": "stopped: nothing under this request starts, resumes or is delegated until the owner records a new request continuing it."
-                }), resumed)
+                }), resumed, held)
             })
         } else {
             crate::mars::stop::NativeRunStop {
@@ -397,13 +398,15 @@ pub(super) async fn answer_control(
                     "asked_act": stopped.asked_act,
                     "evidence_error": stopped.evidence_error,
                     "note": "the session is asked to stop; the work it was doing is not marked done"
-                }), Vec::new())
+                }), Vec::new(), Vec::new())
             })
         }
     })
     .await;
     match result {
-        Ok(Ok((value, resumed))) => {
+        Ok(Ok((value, resumed, held))) => {
+            // Jobs of the stopped work stop with it (`jobs.rs`).
+            super::jobs::stop_requests(shared, &held);
             dispatch_resumed(
                 &resume_writer,
                 &ReleaseLaunch::from_shared(shared),
@@ -1143,6 +1146,33 @@ pub(super) fn hand_off_asked(
         asked.said,
         logged,
     );
+}
+
+/// Hands on resumed work after the request that caused it has been answered (a job's report,
+/// `jobs.rs`), as [`hand_off_asked`] does.
+#[derive(Clone)]
+pub(super) struct Resumer(ReleaseLaunch);
+
+impl Resumer {
+    pub(super) fn of(shared: &Shared) -> Resumer {
+        Resumer(ReleaseLaunch::from_shared(shared))
+    }
+
+    pub(super) fn hand_off(&self, writer: mentis_record::write::Writer, asked: crate::turns::Dispatch) {
+        let logged = match &asked.resumed_from {
+            Some(act) => format!("resume {} ({act})", asked.expectation),
+            None => asked.expectation.clone(),
+        };
+        spawn(
+            writer,
+            asked.expectation,
+            self.0.clone(),
+            asked.child_of.into_iter().collect(),
+            asked.resumed_from,
+            asked.said,
+            logged,
+        );
+    }
 }
 
 /// The requests this process is dispatching now: handed on and not yet finished

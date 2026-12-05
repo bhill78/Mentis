@@ -32,10 +32,11 @@ use crate::artifacts::{
 use crate::leases::{Answer, Forward, is_py_space, plain_refusal, structured};
 
 /// The ops this module answers.
-pub const MOVED: [&str; 32] = [
+pub const MOVED: [&str; 34] = [
     "record_discovered_work",
     "respond",
     "request_decision",
+    "withdraw_decision",
     "contribute",
     "record_material",
     "challenge",
@@ -60,6 +61,7 @@ pub const MOVED: [&str; 32] = [
     "react",
     "deep_dive",
     "arm_detached",
+    "submit_job",
     "await_work",
     "delegate",
     "resume_intake",
@@ -83,8 +85,9 @@ pub const MAGNET_SERVED: [&str; 7] = [
 /// The ops this module answers for a hand-started session (`manual-session`) too, with the
 /// session's annotations on every act (`_session_annotations`).
 /// (`request_input` is not among them: `permitted` gives a session no wait of its own.)
-pub const SESSION_SERVED: [&str; 21] = [
+pub const SESSION_SERVED: [&str; 22] = [
     "record_discovered_work",
+    "withdraw_decision",
     "contribute",
     "record_material",
     "challenge",
@@ -119,7 +122,7 @@ pub fn family(op: &str) -> Option<&'static str> {
     match op {
         "record_discovered_work" => Some("discovered_work"),
         "respond" => Some("respond"),
-        "request_decision" => Some("decisions"),
+        "request_decision" | "withdraw_decision" => Some("decisions"),
         "contribute" => Some("contribute"),
         "record_material"
         | "challenge"
@@ -132,7 +135,7 @@ pub fn family(op: &str) -> Option<&'static str> {
         "record_verdict" => Some("review_evidence"),
         "summon_participant" => Some("summon_participant"),
         "attach_follow_up" => Some("follow_ups"),
-        "arm_detached" => Some("detached"),
+        "arm_detached" | "submit_job" => Some("detached"),
         "await_work" => Some("waits"),
         "delegate" => Some("delegation"),
         "resume_intake" => Some("resume_intake"),
@@ -1733,9 +1736,102 @@ pub(crate) fn authority_in_force(
     rec: &mut Rec<'_, '_>,
     expectation: &str,
 ) -> R<Vec<String>> {
+    Ok(in_force(rec, expectation)?.0)
+}
+
+/// `Conversations.authority_in_force(expectation)` whole, as `brief` answers it: `authority_of`'s
+/// answer with the operations in force, `changed_by` and `narrowed_by`.
+pub(crate) fn authority_in_force_answer(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Py> {
+    let (ops, changed_by, narrowed_by) = in_force(rec, expectation)?;
+    let mut out = authority_of_answer(rec, expectation)?;
+    out.set("operations", Py::List(ops.iter().map(Py::str).collect()));
+    out.set("changed_by", Py::opt_str(changed_by.as_deref()));
+    out.set("narrowed_by", Py::opt_str(narrowed_by.as_deref()));
+    Ok(out)
+}
+
+/// `Conversations.authority_of(expectation)`: the three answers, in Python's keys and order.
+fn authority_of_answer(rec: &mut Rec<'_, '_>, expectation: &str) -> R<Py> {
+    let empty = |because: &str, unresolved: Option<Vec<String>>| {
+        let mut out = pyjson::dict([
+            ("operations", Py::List(Vec::new())),
+            ("source", Py::None),
+            ("origin", Py::None),
+            ("act", Py::None),
+        ]);
+        if let Some(ids) = unresolved {
+            out.set("unresolved", Py::List(ids.iter().map(Py::str).collect()));
+        }
+        out.set("because", Py::str(because));
+        out
+    };
+    let exp = if expectation.is_empty() { None } else { rec.act(Some(expectation))? };
+    let Some(exp) = exp else {
+        return Ok(empty("this run carries no request", None));
+    };
+    let acts: Vec<Act> = rec
+        .children(expectation)?
+        .into_iter()
+        .filter(|a| a.is(AUTHORITY_GRANTED) && a.actor == exp.actor)
+        .collect();
+    let a = match acts.as_slice() {
+        [] => {
+            return Ok(empty(
+                "no organising authority was recorded for this request, so it is ordinary work",
+                None,
+            ));
+        }
+        [a] => a,
+        many => {
+            return Ok(empty(
+                "several authority records for one request; which applies is a person's decision",
+                Some(many.iter().map(|a| a.id.clone()).collect()),
+            ));
+        }
+    };
+    let (ops, source) = authority_of(rec, expectation)?;
+    let origin = match a.detail_get("origin")? {
+        None | Some(Py::None) => None,
+        Some(Py::Str(value)) => Some(value.clone()),
+        Some(_) => return fwd("an authority origin that isn't text"),
+    };
+    let mut legacy: Vec<&str> = Vec::new();
+    if let Some(Py::List(items)) = a.detail_get("operations")? {
+        for (old, _) in LEGACY_AUTHORITY {
+            if items.iter().any(|o| o.as_str() == Some(old)) {
+                legacy.push(old);
+            }
+        }
+    }
+    legacy.sort_unstable();
+    let mut out = pyjson::dict([
+        ("operations", Py::List(ops.iter().map(Py::str).collect())),
+        ("source", Py::opt_str(source.as_deref())),
+        ("origin", Py::opt_str(origin.as_deref())),
+        ("act", Py::str(&a.id)),
+        ("because", Py::opt_str(a.because.as_deref())),
+    ]);
+    if !legacy.is_empty() {
+        let mut read_as = pyjson::dict([]);
+        for old in legacy {
+            let new = LEGACY_AUTHORITY.iter().find(|(o, _)| *o == old).map_or(old, |(_, n)| *n);
+            read_as.set(old, Py::str(new));
+        }
+        out.set("read_as", read_as);
+    }
+    Ok(out)
+}
+
+/// What `authority_in_force` computes: the operations in force, and the owner's words that
+/// changed (`changed_by`) and narrowed (`narrowed_by`) them.
+fn in_force(
+    rec: &mut Rec<'_, '_>,
+    expectation: &str,
+) -> R<(Vec<String>, Option<String>, Option<String>)> {
     let (mut ops, _) = authority_of(rec, expectation)?;
+    let mut narrowed_by: Option<String> = None;
     let Some(owner) = owner(rec)? else {
-        return Ok(ops);
+        return Ok((ops, None, None));
     };
     let mut changed_by: Option<String> = None;
     if let Some((id, said)) = owner_word(rec, expectation, &owner)?
@@ -1762,15 +1858,16 @@ pub(crate) fn authority_in_force(
                 said = None;
             }
         }
-        if let Some((_, words)) = said {
+        if let Some((sid, words)) = said {
             let kept: Vec<String> = ops.iter().filter(|o| words.contains(o)).cloned().collect();
             if kept != ops {
                 ops = kept;
+                narrowed_by = Some(sid);
             }
         }
         cur = a.caused_by;
     }
-    Ok(ops)
+    Ok((ops, changed_by, narrowed_by))
 }
 
 /// `dispatch.authority_for`: the complete authority statement recorded on a native start.
@@ -1797,8 +1894,9 @@ pub(crate) fn authority_for_start(rec: &mut Rec<'_, '_>, expectation: &str) -> R
             "several authority records for one request; which applies is a person's decision".to_owned(),
             many.iter().map(|grant| grant.id.clone()).collect()),
     };
-    const AUTHORITY: [&str; 8] = ["open_topic", "open_conversation", "summon_participant",
-        "propose_material", "respond", "write_source", "coordinate", "initiate_release"];
+    const AUTHORITY: [&str; 9] = ["open_topic", "open_conversation", "summon_participant",
+        "propose_material", "respond", "write_source", "coordinate", "initiate_release",
+        "submit_job"];
     let current = authority_in_force(rec, expectation)?;
     let organising: Vec<String> = AUTHORITY.iter()
         .filter(|operation| current.iter().any(|held| held == **operation))
@@ -2495,6 +2593,7 @@ fn run(rec: &mut Rec<'_, '_>, op: &str, grant: &Grant, args: &Py, world: &mut Wo
         "record_discovered_work" => record_discovered_work(rec, grant, args, world),
         "respond" => respond(rec, grant, args, world),
         "request_decision" => crate::decisions::request_decision(rec, grant, args, world),
+        "withdraw_decision" => crate::withdraw_decision::withdraw_decision(rec, grant, args, world),
         "contribute" => crate::contribute::contribute(rec, grant, args, world),
         "record_material" => crate::ladder_writes::record_material(rec, grant, args, world),
         "challenge" => crate::ladder_writes::challenge(rec, grant, args, world),
@@ -2523,6 +2622,7 @@ fn run(rec: &mut Rec<'_, '_>, op: &str, grant: &Grant, args: &Py, world: &mut Wo
         "react" => crate::conversation_interactions::react(rec, grant, args, world),
         "deep_dive" => crate::conversation_interactions::deep_dive(rec, grant, args, world),
         "arm_detached" => crate::detached::arm_detached(rec, grant, args, world),
+        "submit_job" => crate::jobs::submit_job(rec, grant, args, world),
         "await_work" => crate::waits::await_work(rec, grant, args, world),
         "delegate" => crate::delegate::delegate(rec, grant, args, world),
         "resume_intake" => crate::resume_intake::resume_intake(rec, grant, args, world),

@@ -1146,6 +1146,8 @@ pub struct Carried<'a> {
     pub persona: Option<&'a Py>,
     /// The Workflow named, as the answer names it.
     pub workflow: Option<&'a Py>,
+    /// The authority in force of the request named (`authority_in_force`), where one was.
+    pub authority: Option<&'a Py>,
 }
 
 /// `PERSONA_NOTE`: said wherever a Persona is worn through the bridge.
@@ -1204,6 +1206,9 @@ pub fn compact(
     }
     if let Some(workflow) = carried.workflow {
         out.set("workflow", workflow.clone());
+    }
+    if let Some(authority) = carried.authority {
+        out.set("authority", authority.clone());
     }
     out.set(
         "task_gravity",

@@ -53,6 +53,7 @@ const MARS_ENDS_S: u64 = 10;
 const MOST_ANSWER: usize = 16 * 1024;
 
 const USAGE: &str = "mentis-server node --server <http://host:port> --token-file <file> [--mars <command>] [--workspace <dir>]... [--capability <name>]...\n\
+     \x20   [--job-root <dir> [--job-slots N] [--job-cpus N] [--job-memory-mb N] [--job-disk-floor-gb N] [--job-repo <name>=<source>]...]\n\
      mentis-server node join <code> --token-file <file>\n\
      mentis-server node pair (--brain <brain> | --credential <file>) --origin <http://host:port> [--label <words>]\n\
      mentis-server node revoke (--brain <brain> | --credential <file>) <node-id>";
@@ -223,6 +224,9 @@ pub struct NodeConfig {
     /// build toolchain, Brain data...). A request that `requires` one is placed only on a node
     /// declaring it.
     pub capabilities: Vec<String>,
+    /// Bounded build/test jobs this node takes (`--job-root` and the other `--job-` flags;
+    /// `node_jobs.rs`); `None`: none.
+    pub jobs: Option<super::node_jobs::JobsConfig>,
     pub first_redial: Duration,
     pub most_redial: Duration,
     /// Dials made so far (each is also logged).
@@ -350,7 +354,9 @@ pub fn capabilities(given: Vec<String>) -> Result<Vec<String>, String> {
         }
     }
     if out.len() > CAPABILITIES_MOST {
-        return Err(format!("a node declares at most {CAPABILITIES_MOST} capabilities"));
+        return Err(format!(
+            "a node declares at most {CAPABILITIES_MOST} capabilities"
+        ));
     }
     Ok(out)
 }
@@ -362,8 +368,12 @@ fn hello(config: &NodeConfig) -> String {
         "flavour": if cfg!(windows) { "windows" } else { "posix" },
         "workspaces": config.workspaces,
         "capabilities": config.capabilities,
+        "jobs": config.jobs.as_ref().map(super::node_jobs::JobsConfig::facts),
         "mars": config.mars.first(),
         "build": env!("CARGO_PKG_VERSION"),
+        // The commit this node was built from: the server places work only on a node of its own
+        // release (`build_differs`).
+        "commit": super::build_commit(),
         super::tooling::NODE_DENY_FACT: true,
     }})
     .to_string()
@@ -413,6 +423,13 @@ async fn carry(stream: TcpStream, already: Vec<u8>, config: &NodeConfig) -> Stri
     let denied = Denied::default();
     let asked = denied.clone();
     let bridge = Bridge::beside_this_binary(&config.server);
+    // The jobs this link placed here, by request id (`node_jobs.rs`).
+    let placer = config.jobs.clone().map(super::node_jobs::Placer::new);
+    let placing = placer.clone();
+    // Everything for the server goes through one writer: MARS's lines, and the node's own
+    // answers to a job it refused.
+    let (to_server, mut for_server) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let refusals = to_server.clone();
     let up = async move {
         let from_server = std::io::Cursor::new(already).chain(reader);
         let mut lines = tokio::io::BufReader::new(from_server);
@@ -427,12 +444,31 @@ async fn carry(stream: TcpStream, already: Vec<u8>, config: &NodeConfig) -> Stri
             if let Some(bridge) = &bridge {
                 sent = bridge.apply(sent);
             }
-            let sent = asked.apply(sent).await;
+            let mut sent = asked.apply(sent).await;
+            // A job the server asks for is placed here, or refused here; no other node's MARS
+            // is asked to run anything at a path the server chose.
+            if sent
+                .windows(super::node_jobs::JOB_METHOD.len())
+                .any(|part| part == super::node_jobs::JOB_METHOD.as_bytes())
+            {
+                let placed = match &placing {
+                    Some(placer) => placer.apply(sent).await,
+                    None => no_jobs_here(sent),
+                };
+                sent = match placed {
+                    super::node_jobs::Placed::Pass(line)
+                    | super::node_jobs::Placed::Forward(line) => line,
+                    super::node_jobs::Placed::Answer(answer) => {
+                        let _ = refusals.send(answer);
+                        continue;
+                    }
+                };
+            }
             if to_mars.write_all(&sent).await.is_err() || to_mars.flush().await.is_err() {
                 break;
             }
         }
-        // The server's end: MARS's stdin ends, and MARS closes its sessions.
+        // The server's end: MARS's stdin ends, and MARS closes its sessions and stops its jobs.
         drop(to_mars);
     };
     let down = async move {
@@ -444,17 +480,29 @@ async fn carry(stream: TcpStream, already: Vec<u8>, config: &NodeConfig) -> Stri
                 Ok(0) | Err(_) => break,
                 Ok(_) => {}
             }
-            let sent = denied.answer(std::mem::take(&mut line));
-            if writer.write_all(&sent).await.is_err() {
+            let mut sent = denied.answer(std::mem::take(&mut line));
+            if let Some(placer) = &placer {
+                sent = placer.answer(sent).await;
+            }
+            if to_server.send(sent).is_err() {
+                break;
+            }
+        }
+    };
+    let writing = async move {
+        while let Some(line) = for_server.recv().await {
+            if writer.write_all(&line).await.is_err() {
                 break;
             }
         }
         let _ = writer.shutdown().await;
     };
+    tokio::pin!(writing);
     tokio::pin!(up, down);
     let how = tokio::select! {
         () = &mut up => "the server ended the link",
         () = &mut down => "MARS ended",
+        () = &mut writing => "the link could not be written",
     };
     match tokio::time::timeout(Duration::from_secs(MARS_ENDS_S), child.wait()).await {
         Ok(status) => say(&format!("node: MARS exited ({status:?})")),
@@ -466,6 +514,25 @@ async fn carry(stream: TcpStream, already: Vec<u8>, config: &NodeConfig) -> Stri
         }
     }
     how.into()
+}
+
+/// A job asked of a node that takes none: refused here, never handed to MARS.
+fn no_jobs_here(line: Vec<u8>) -> super::node_jobs::Placed {
+    let Ok(message) = serde_json::from_slice::<Value>(&line) else {
+        return super::node_jobs::Placed::Pass(line);
+    };
+    if message.get("method").and_then(Value::as_str) != Some(super::node_jobs::JOB_METHOD) {
+        return super::node_jobs::Placed::Pass(line);
+    }
+    let mut answer = json!({"jsonrpc": "2.0", "id": message.get("id"), "error": {
+        "code": -32603,
+        "message": "this node takes no jobs (it was started without --job-root)",
+        "data": {"mars": {"kind": "unplaceable"}, "mentis/job": "unplaceable"},
+    }})
+    .to_string()
+    .into_bytes();
+    answer.push(b'\n');
+    super::node_jobs::Placed::Answer(answer)
 }
 
 /// This node's own `mentis-mcp`. A run's Mentis tools are started on the machine that runs it,
@@ -805,8 +872,21 @@ pub fn main(args: &[String]) -> ExitCode {
     let mut given = args.iter();
     while let Some(arg) = given.next() {
         match arg.as_str() {
-            flag @ ("--server" | "--token-file" | "--mars" | "--workspace" | "--brain"
-            | "--credential" | "--origin" | "--label" | "--capability") => match given.next() {
+            flag @ ("--server"
+            | "--token-file"
+            | "--mars"
+            | "--workspace"
+            | "--brain"
+            | "--credential"
+            | "--origin"
+            | "--label"
+            | "--capability"
+            | "--job-root"
+            | "--job-slots"
+            | "--job-cpus"
+            | "--job-memory-mb"
+            | "--job-disk-floor-gb"
+            | "--job-repo") => match given.next() {
                 Some(value) => named.entry(flag).or_default().push(value.clone()),
                 None => return refused(&format!("{flag} needs a value.\n{USAGE}")),
             },
@@ -897,8 +977,14 @@ pub fn main(args: &[String]) -> ExitCode {
                 token,
                 mars: command_words(&mars),
                 workspaces: named.get("--workspace").cloned().unwrap_or_default(),
-                capabilities: match capabilities(named.get("--capability").cloned().unwrap_or_default()) {
+                capabilities: match capabilities(
+                    named.get("--capability").cloned().unwrap_or_default(),
+                ) {
                     Ok(declared) => declared,
+                    Err(why) => return refused(&why),
+                },
+                jobs: match super::node_jobs::JobsConfig::from_flags(&named) {
+                    Ok(jobs) => jobs,
                     Err(why) => return refused(&why),
                 },
                 first_redial: FIRST_REDIAL,
@@ -1036,12 +1122,15 @@ mod tests {
             server: "http://127.0.0.1:1".into(),
             token: "token".into(),
             mars: if cfg!(windows) {
-                ["cmd.exe", "/d", "/c", "exit", "127"].map(String::from).to_vec()
+                ["cmd.exe", "/d", "/c", "exit", "127"]
+                    .map(String::from)
+                    .to_vec()
             } else {
                 vec!["/bin/false".to_owned()]
             },
             workspaces: Vec::new(),
             capabilities: Vec::new(),
+            jobs: None,
             first_redial: FIRST_REDIAL,
             most_redial: MOST_REDIAL,
             attempts: Default::default(),

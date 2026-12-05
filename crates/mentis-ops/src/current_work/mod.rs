@@ -26,6 +26,7 @@ pub mod tail;
 pub mod text;
 pub mod trunks;
 
+use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -111,6 +112,7 @@ pub struct CurrentWork {
     kept: AtomicBool,
     stats: Mutex<Stats>,
     projector: RwLock<Option<Arc<dyn Projector>>>,
+    warming: Mutex<VecDeque<Arc<crate::acts::Act>>>,
     /// Passes begun, and passes finished: one keeper, so pass n begins after pass n-1 ends.
     began: std::sync::atomic::AtomicU64,
     passes: std::sync::atomic::AtomicU64,
@@ -234,6 +236,27 @@ impl CurrentWork {
         self.with(|model| model.map(|m| m.cursor))
     }
 
+    pub fn is_warming(&self) -> bool {
+        !self.warming.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+    }
+
+    pub fn prioritize_conversation(&self, conversation: Option<&str>) {
+        if let Some(conversation) = conversation {
+            let wanted: HashSet<String> = self.with(|model| model.into_iter()
+                .flat_map(|model| model.trunks.in_order())
+                .filter(|act| act.conversation.as_deref() == Some(conversation))
+                .map(|act| act.id.clone()).collect());
+            let mut queue = self.warming.lock().unwrap_or_else(|e| e.into_inner());
+            let (mut first, mut rest) = (VecDeque::new(), VecDeque::new());
+            while let Some(act) = queue.pop_front() {
+                if wanted.contains(&act.id) { first.push_back(act); } else { rest.push_back(act); }
+            }
+            first.append(&mut rest);
+            *queue = first;
+        }
+        self.want();
+    }
+
     /// A whole build from the record.
     fn build(&self, reader: &dyn RecordReader, why: &str) -> Result<(), OpError> {
         // EACH PART IN A SCOPE OF ITS OWN: together they can outlast one on a loaded machine, and
@@ -253,27 +276,46 @@ impl CurrentWork {
         };
         let read_obligations = began.elapsed();
         let held = obligations.len() as u64;
-        let observed = self.projector().and_then(|p| p.observation());
-        let mut items = Items::default();
-        let every: Vec<Arc<crate::acts::Act>> = trunks.in_order().cloned().collect();
+        let projector = self.projector();
+        let observed = projector.as_ref().and_then(|p| p.observation());
+        let every: VecDeque<Arc<crate::acts::Act>> = if projector.is_some() {
+            trunks.in_order().cloned().collect()
+        } else { VecDeque::new() };
         let started = wall();
-        // kept a batch at a time: what a batch's items read is compacted before the next is read
-        self.project_each(reader, &every, started, &relations, &mut |batch| {
-            items.apply(batch)
-        })?;
         *self.model.write().unwrap_or_else(|e| e.into_inner()) = Some(Model {
             cursor,
             obligations,
             trunks,
-            items,
+            items: Items::default(),
             observed,
             git_at: started,
             relations,
         });
+        *self.warming.lock().unwrap_or_else(|e| e.into_inner()) = every;
         let mut stats = self.stats.lock().unwrap_or_else(|e| e.into_inner());
         stats.rebuilt(why);
         stats.obligations += held;
         stats.built_in = [read_trunks, read_relations, read_obligations, began.elapsed()];
+        Ok(())
+    }
+
+    fn warm(&self, reader: &dyn RecordReader) -> Result<(), OpError> {
+        let batch: Vec<_> = {
+            let mut queue = self.warming.lock().unwrap_or_else(|e| e.into_inner());
+            (0..PROJECT_BATCH).filter_map(|_| queue.pop_front()).collect()
+        };
+        if batch.is_empty() { return Ok(()); }
+        let relations = self.with(|model| model.expect("core model").relations.clone());
+        let projected = match self.project(reader, &batch, wall(), &relations) {
+            Ok(projected) => projected,
+            Err(error) => {
+                let mut queue = self.warming.lock().unwrap_or_else(|e| e.into_inner());
+                for act in batch.into_iter().rev() { queue.push_front(act); }
+                return Err(error);
+            }
+        };
+        self.model.write().unwrap_or_else(|e| e.into_inner()).as_mut()
+            .expect("core model").items.apply(projected);
         Ok(())
     }
 
@@ -427,12 +469,13 @@ impl CurrentWork {
 
     /// `refresh`: bring the model to the record now. A failed pass is not retried as an update:
     /// the next refresh rebuilds, and the failure is kept and said until one succeeds.
-    pub fn refresh(&self, reader: &dyn RecordReader) -> Result<(), OpError> {
+    pub fn refresh_bounded(&self, reader: &dyn RecordReader) -> Result<(), OpError> {
         let _one = self.updating.lock().unwrap_or_else(|e| e.into_inner());
         self.began.fetch_add(1, Ordering::AcqRel);
         let got = match self.cursor() {
             None => self.build(reader, "first"),
             Some(_) if self.broken.load(Ordering::Acquire) => self.build(reader, "after a failure"),
+            Some(_) if self.is_warming() => self.warm(reader),
             Some(cursor) => self.update(reader, cursor),
         };
         match &got {
@@ -451,6 +494,12 @@ impl CurrentWork {
         *gate.lock().unwrap_or_else(|e| e.into_inner()) += 1;
         changed.notify_all();
         got
+    }
+
+    pub fn refresh(&self, reader: &dyn RecordReader) -> Result<(), OpError> {
+        self.refresh_bounded(reader)?;
+        while self.is_warming() { self.refresh_bounded(reader)?; }
+        Ok(())
     }
 
     /// Make the pass that asks git again due now (a test, a measurement).
@@ -472,6 +521,7 @@ impl CurrentWork {
         let _one = self.updating.lock().unwrap_or_else(|e| e.into_inner());
         let kept = self.with(|model| model.cloned());
         self.build(reader, "reconcile")?;
+        while self.is_warming() { self.warm(reader)?; }
         let Some(kept) = kept else {
             return Ok(Vec::new());
         };
@@ -507,7 +557,7 @@ impl CurrentWork {
             .spawn(move || {
                 loop {
                     // KEPT IN `failed` and said to readers; the next refresh rebuilds
-                    match me.refresh(reader.as_ref()) {
+                    match me.refresh_bounded(reader.as_ref()) {
                         // REFUSED AT THE LEDGER GATE (a permanent deletion committing): the pass
                         // read nothing and cost nothing, so it is tried again as soon as a reader
                         // asks, not after the pause a failed read of the record earns
@@ -517,6 +567,7 @@ impl CurrentWork {
                         })) => {}
                         Err(_) => std::thread::sleep(MAINTAIN),
                     }
+                    if me.is_warming() { continue; }
                     let (gate, wake) = &me.wanted;
                     let mut wanted = gate.lock().unwrap_or_else(|e| e.into_inner());
                     if !*wanted {

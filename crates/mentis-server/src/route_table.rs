@@ -496,6 +496,30 @@ mod tests {
             ("fluid-participants", "GET", "/fluid/api/participants"),
             ("magnet-collection-new", "GET", "/fluid/api/magnets/m-1/collection/new"),
             ("working", "GET", "/api/working"),
+            // Round 2 (pyretire 40cfed8f): native exercise and zero forwards on batch-B TEST, the
+            // span and counts in docs/rust/PY-RETIREMENT.md "Round 2".
+            ("posts", "GET", "/fluid/api/posts"),
+            ("fluid-conversation-open-compat", "POST", "/fluid/api/conversations"),
+            ("artifact-stage-compat", "POST", "/api/artifacts"),
+            ("artifact-serve", "GET", "/api/artifacts/sha256/ab"),
+            ("execution", "GET", "/api/execution"),
+            ("magnet-collection", "GET", "/fluid/api/magnets/m-1/collection"),
+            ("magnet-perspectives", "GET", "/fluid/api/magnets/m-1/perspectives"),
+            ("magnet-perspective", "GET", "/fluid/api/magnets/m-1/perspectives/p-1"),
+            ("magnet-perspective-history", "GET", "/fluid/api/magnets/m-1/perspectives/p-1/history"),
+            ("magnet-perspective-intent", "GET", "/fluid/api/magnets/m-1/perspectives/p-1/intents/i-1"),
+            ("references", "GET", "/api/references"),
+            ("api-conversations", "GET", "/api/conversations"),
+            ("needs-you-brain", "GET", "/fluid/api/needs-you/brain"),
+            ("needs-you-about", "GET", "/fluid/api/needs-you/about"),
+            ("needs-you-progress", "GET", "/fluid/api/needs-you/progress"),
+            ("fluid-needs-progress", "POST", "/fluid/api/needs-you/progress"),
+            ("conversation-participants-compat", "POST", "/api/conversations/c-1/participants"),
+            ("fluid-runs", "GET", "/fluid/api/runs"),
+            ("work", "GET", "/api/work"),
+            ("record-who", "GET", "/api/who/ent-1"),
+            ("presentation", "GET", "/api/presentation"),
+            ("presentation-picture", "GET", "/api/presentation/pictures/x-1"),
         ];
         let t = RouteTable::parse(DEFAULT_TABLE, crate::HANDLERS).unwrap();
         assert!(t.python_upstream());
@@ -514,13 +538,13 @@ mod tests {
         expected.sort_unstable();
         got.sort_unstable();
         assert_eq!(got, expected, "only the measured routes are retired");
-        // Still handed to Python: forwarded on TEST, too little traffic, or not measured there.
+        // Still handed to Python: forwarded on TEST, too little traffic, not measured there, or (the
+        // Magnet perspective write) a compatibility case zero forwards does not erase.
         for (method, path) in [
-            ("GET", "/api/work"),
             ("GET", "/api/work/w-1"),
-            ("GET", "/api/references"),
-            ("GET", "/fluid/api/magnets/m-1/perspectives"),
             ("POST", "/fluid/api/magnets/m-1/perspectives/p-1/prepare"),
+            ("POST", "/fluid/api/posts"),
+            ("POST", "/api/conversations"),
             ("GET", "/api/personas"),
             ("POST", "/api/worker"),
             ("GET", "/"),

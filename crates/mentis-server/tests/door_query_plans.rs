@@ -1060,6 +1060,10 @@ fn every_statement_the_rust_door_runs_is_scoped_by_an_index() {
     for sql in mentis_server::turns::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();
     }
+    // And the job scheduler's restart read (`jobs::STATEMENTS`).
+    for sql in mentis_server::jobs::STATEMENTS {
+        statements.entry(sql.to_owned()).or_default();
+    }
     // The lease writer's (`leases::STATEMENTS`): a run's end, a session's end, a newest run.
     for sql in mentis_server::leases::STATEMENTS {
         statements.entry(sql.to_owned()).or_default();

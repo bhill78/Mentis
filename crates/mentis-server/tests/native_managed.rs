@@ -69,6 +69,12 @@ fn seed_brain(mode: Option<&str>) -> (PathBuf, Value) {
     (root, serde_json::from_slice(&made.stdout).unwrap())
 }
 
+/// A MARS contract reporting that the runtime runs nothing unasked (N3): without it a runtime
+/// is not known to enforce a consent that asks, and such work is not given to it.
+fn reports_none() -> Value {
+    json!({"capabilities": {"permission_enforcement": {"unasked": []}}})
+}
+
 fn text(value: &Value, name: &str) -> String {
     value[name].as_str().unwrap().to_owned()
 }
@@ -615,8 +621,8 @@ fn native_handoff_separates_review_from_the_recorded_author_runtime() {
         generation: 20,
         facts: None,
         backends: vec![
-            json!({"id": "codex", "available": true}),
-            json!({"id": "claude", "available": true}),
+            json!({"id": "codex", "available": true, "contract": reports_none()}),
+            json!({"id": "claude", "available": true, "contract": reports_none()}),
         ],
         capacity: json!({
             "codex": {"state": "available"},
@@ -687,14 +693,16 @@ fn native_handoff_never_starts_a_node_run_without_its_secret_read_deny() {
     let (root, seeded) = seed_brain(None);
     let (writer, task) = Writer::open(&root, WriterConfig::default()).unwrap();
     let grants = NativeGrants::default();
-    let compose = |facts: Value| {
+    let compose = |mut facts: Value| {
+        // A node of this server's release (accept6 D8: another release is offered nothing).
+        facts["commit"] = json!(mentis_server::mars::build_commit());
         let offer = NodeOffer {
             node: "node-remote".into(),
             generation: 7,
             facts: Some(facts),
             backends: vec![
                 json!({"id": "agy", "available": true, "contract": {"capabilities": {
-                "permission_enforcement": {"state": "supported", "kind": "pre-turn",
+                "permission_enforcement": {"state": "supported", "kind": "pre-turn", "unasked": [],
                     "secret_read_deny": {"option": "deny_read"}}}}}),
             ],
             capacity: json!({"agy": {"state": "available"}}),
@@ -830,8 +838,8 @@ fn native_handoff_binds_an_usable_participant_default_in_the_start_transaction()
         generation: 21,
         facts: None,
         backends: vec![
-            json!({"id": "codex", "available": true}),
-            json!({"id": "claude", "available": true}),
+            json!({"id": "codex", "available": true, "contract": reports_none()}),
+            json!({"id": "claude", "available": true, "contract": reports_none()}),
         ],
         capacity: json!({
             "codex": {"state": "available"},
@@ -910,8 +918,8 @@ fn native_handoff_binds_an_usable_participant_default_in_the_start_transaction()
         generation: 22,
         facts: None,
         backends: vec![
-            json!({"id": "codex", "available": true}),
-            json!({"id": "claude", "available": true}),
+            json!({"id": "codex", "available": true, "contract": reports_none()}),
+            json!({"id": "claude", "available": true, "contract": reports_none()}),
         ],
         capacity: json!({
             "codex": {"state": "available"},
@@ -1019,8 +1027,8 @@ fn native_handoff_matches_python_quota_holds_and_avoids_a_held_runtime() {
         generation: 22,
         facts: None,
         backends: vec![
-            json!({"id": "claude", "available": true}),
-            json!({"id": "codex", "available": true}),
+            json!({"id": "claude", "available": true, "contract": reports_none()}),
+            json!({"id": "codex", "available": true, "contract": reports_none()}),
         ],
         capacity: json!({}),
         backends_error: None,
@@ -1045,9 +1053,10 @@ fn native_handoff_matches_python_quota_holds_and_avoids_a_held_runtime() {
         generation: 23,
         facts: None,
         backends: vec![
-            json!({"id": "claude", "available": true}),
+            json!({"id": "claude", "available": true, "contract": reports_none()}),
             // Its default is not the held model, so its hold leaves it open.
-            json!({"id": "codex", "available": true, "effectiveDefaultModel": "open-model"}),
+            json!({"id": "codex", "available": true, "effectiveDefaultModel": "open-model",
+                   "contract": reports_none()}),
         ],
         capacity: json!({
             "claude": {"state": "available"},
@@ -1114,7 +1123,8 @@ fn production_handoff_composes_selection_and_start_only_from_the_request() {
             "id": "codex",
             "available": true,
             "capabilities": ["call_mentis_tools"],
-            "contract": {"execution_modes": {
+            "contract": {"capabilities": {"permission_enforcement": {"unasked": []}},
+                         "execution_modes": {
                 "default": "sandboxed",
                 "modes": {"sandboxed": {"state": "supported", "mechanism": "workspace-write"}}
             }}
@@ -2073,7 +2083,8 @@ fn production_composition_owns_the_managed_gate_permission_and_delivery_hooks() 
             "id": "codex",
             "available": true,
             "capabilities": ["call_mentis_tools"],
-            "contract": {"execution_modes": {
+            "contract": {"capabilities": {"permission_enforcement": {"unasked": []}},
+                         "execution_modes": {
                 "default": "sandboxed",
                 "modes": {"sandboxed": {"state": "supported", "mechanism": "workspace-write"}}
             }}

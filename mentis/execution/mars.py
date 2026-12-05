@@ -62,6 +62,11 @@ class _RunState:
     #: where each shell command starts, as MARS declared it ("session": every
     #: command starts in the session's cwd; "per-call"; or None)
     command_cwd: str | None = None
+    #: THE SESSION'S OWN FILES (accept6 D2): the directories its runtime saves
+    #: this session's own oversize tool results in, as MARS declared them
+    #: (`mars/tooling.own_files`, `own_files`); the reader lets the run read
+    #: inside them, nothing more.
+    own_files: list[str] = field(default_factory=list)
     #: THIS RUN'S SEND, once its prompt has been handed over: what the first
     #: session update acknowledges (`execution.send`). None until then.
     boundary: SendBoundary | None = None
@@ -72,6 +77,20 @@ class _RunState:
     said_text: bool = False
     said_message: str | None = None
     tool_since_text: bool = False
+
+
+def own_files(reported: Any) -> list[str]:
+    """THE SESSION'S OWN FILES, as MARS declared them for the session
+    (`mars/tooling.own_files = {"paths": [...], "how": "declared"}`): where its
+    runtime saves the session's own oversize tool results for the agent to read
+    back. Anything else -- not declared, not a list, not text -- is none."""
+    fact = reported.get("own_files") if isinstance(reported, dict) else None
+    if not isinstance(fact, dict) or fact.get("how") != "declared":
+        return []
+    paths = fact.get("paths")
+    if not isinstance(paths, list):
+        return []
+    return [p for p in paths if isinstance(p, str) and p]
 
 
 def shell_cwd(state: "_RunState", call_id: str | None) -> str | None:
@@ -799,7 +818,8 @@ class MarsExecution:
                                      else None),
                               command_cwd=((reported or {}).get("command_cwd")
                                            if (reported or {}).get("command_cwd")
-                                           in ("session", "per-call") else None))
+                                           in ("session", "per-call") else None),
+                              own_files=own_files(reported))
             self._states[session_id] = state
             with self._lock:
                 self._sessions[spec.run_id] = session_id
@@ -1050,7 +1070,10 @@ class MarsExecution:
                        # MARS declared that every command starts there
                        # (`command_cwd: "session"`, round 2).
                        "shell": state.shell,
-                       "shell_cwd": shell_cwd(state, call_id)}
+                       "shell_cwd": shell_cwd(state, call_id),
+                       # WHERE ITS RUNTIME SAVES THE SESSION'S OWN TOOL RESULTS
+                       # (accept6 D2), as MARS declared it: a read there is its own.
+                       "own_files": list(state.own_files)}
             loop = asyncio.get_running_loop()
             try:
                 chosen = await loop.run_in_executor(self._permission_pool(),

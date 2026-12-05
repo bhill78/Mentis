@@ -23,6 +23,7 @@ mod inspect;
 pub use inspect::STATEMENTS as INSPECT_STATEMENTS;
 mod inputs;
 pub mod operation_void;
+pub mod needs_progress;
 pub mod timer_writes;
 mod ladder_writes;
 mod response_writes;
@@ -59,6 +60,7 @@ mod summon_participant;
 mod follow_ups;
 mod delegate;
 pub mod detached;
+pub mod jobs;
 pub mod entry_governance_writes;
 pub mod thread_placement;
 mod regarding;
@@ -90,6 +92,7 @@ pub mod source_service;
 pub mod source_sweep;
 pub mod source_write;
 pub mod turns;
+pub(crate) mod withdraw_decision;
 pub mod work_api;
 pub mod work_items;
 pub mod work_overview_op;
@@ -251,6 +254,8 @@ pub const HANDLERS: &[&str] = &[
     "home-activity",
     "capacity",
     "server",
+    "needs-you-progress",
+    "fluid-needs-progress",
     "presentation",
     "presentation-picture",
     "conversation-export",

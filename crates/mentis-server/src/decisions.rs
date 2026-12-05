@@ -50,7 +50,7 @@ const STAGES: [&str; 5] = [
     "deployment",
     "other",
 ];
-const PRESENTATION_KEYS: [&str; 9] = [
+const PRESENTATION_KEYS: [&str; 12] = [
     "version",
     "type",
     "scope",
@@ -60,7 +60,12 @@ const PRESENTATION_KEYS: [&str; 9] = [
     "supporting",
     "applies_when",
     "steps",
+    "summary",
+    "group",
+    "recommended",
 ];
+/// `RECOMMENDED_KEYS`: `presentation.recommended`, the answer the asker recommends and why.
+const RECOMMENDED_KEYS: [&str; 2] = ["answer", "because"];
 const STEPS_MAX: usize = 20;
 const STEP_MAX: usize = 600;
 const UNHELD_MAX: usize = 12;
@@ -77,6 +82,19 @@ fn says(code: &str) -> Option<&'static str> {
         "steps_array_1_to_20" => Some(
             "presentation.steps is a list of 1 to 20 steps, each a non-blank string of at most \
              600 characters, in the order the owner does them",
+        ),
+        "one_question_per_decision" => Some(
+            "ask one question per decision: this text asks several. Put each independent \
+             question in its own entry of `questions`, with its own options and recommendation, \
+             and keep `because` an explanation",
+        ),
+        "options_belong_in_options" => Some(
+            "the answers to choose from are written into the text as (a), (b), ...: give them \
+             as `options` (each a label and its consequence) with presentation.type \"choice\", \
+             so the owner can pick one",
+        ),
+        "recommended_not_an_option" => Some(
+            "presentation.recommended.answer must be the label of one of the question's options",
         ),
         _ => None,
     }
@@ -373,6 +391,28 @@ fn self_contained(question: &str) -> bool {
     false
 }
 
+/// `several_questions(text)`: two or more `\?(?=\s|$)`, question marks that end a sentence.
+fn several_questions(text: &str) -> bool {
+    let cs: Vec<char> = text.chars().collect();
+    let ends = (0..cs.len())
+        .filter(|&i| cs[i] == '?' && cs.get(i + 1).is_none_or(|c| is_py_space(*c)))
+        .count();
+    ends >= 2
+}
+
+/// `lettered_answers(text)`: `(a)` and `(b)` both in it, either case (`re.I`).
+fn lettered_answers(text: &str) -> bool {
+    let lower: String = text
+        .chars()
+        .map(|c| match c {
+            'A' => 'a',
+            'B' => 'b',
+            c => c,
+        })
+        .collect();
+    lower.contains("(a)") && lower.contains("(b)")
+}
+
 /// `_LOCAL.finditer(text)`'s matches.
 fn local_paths(text: &str) -> Vec<String> {
     let cs: Vec<char> = text.chars().collect();
@@ -550,6 +590,18 @@ pub(crate) fn validate_question(
             "self_contained_question_required",
         );
     }
+    if authoring
+        && let Some(q) = &question
+        && several_questions(q)
+    {
+        c.bad(&format!("{path}.question"), "one_question_per_decision");
+    }
+    if authoring
+        && let Some(b) = &because
+        && several_questions(b)
+    {
+        c.bad(&format!("{path}.because"), "one_question_per_decision");
+    }
     // `json.loads(opts)` of text, kept as text where it raises.
     let opts: Option<Py> = match raw.get("options") {
         Some(Py::Str(t)) => Some(json_text(t)?.unwrap_or_else(|| Py::Str(t.clone()))),
@@ -674,6 +726,48 @@ pub(crate) fn validate_question(
                     c.bad(&format!("{p}.steps"), "steps_array_1_to_20");
                 }
             }
+            for (k, limit) in [("summary", 200), ("group", 120)] {
+                if has(m, k) {
+                    c.text(m.get(k), &format!("{p}.{k}"), limit, true);
+                }
+            }
+            if let Some(rec) = m.get("recommended") {
+                if rec.is_dict() {
+                    c.unknown_keys(rec, &RECOMMENDED_KEYS, &format!("{p}.recommended"))?;
+                    let answer =
+                        c.text(rec.get("answer"), &format!("{p}.recommended.answer"), 200, true);
+                    c.text(rec.get("because"), &format!("{p}.recommended.because"), 1000, true);
+                    let labels: Vec<String> = match &options {
+                        Some(Py::List(os)) => os
+                            .iter()
+                            .filter_map(|o| o.get("label").and_then(Py::as_str))
+                            .map(pyunicode::casefold)
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                    if let Some(a) = &answer
+                        && !labels.is_empty()
+                        && !labels.contains(&pyunicode::casefold(a))
+                    {
+                        c.bad(
+                            &format!("{p}.recommended.answer"),
+                            "recommended_not_an_option",
+                        );
+                    }
+                } else {
+                    c.bad(&format!("{p}.recommended"), "object");
+                }
+            }
+            if authoring && opts.is_none() && typ != Some("choice") {
+                let both = format!(
+                    "{} {}",
+                    question.as_deref().unwrap_or(""),
+                    because.as_deref().unwrap_or("")
+                );
+                if lettered_answers(&both) {
+                    c.bad(&format!("{path}.options"), "options_belong_in_options");
+                }
+            }
             if typ == Some("free_response") && has(raw, "options") {
                 c.bad(&format!("{path}.options"), "omit_for_free_response");
             }
@@ -687,8 +781,15 @@ pub(crate) fn validate_question(
                 );
             }
             let mut copy = m.clone();
-            for k in ["scope", "primary_reason", "applies_when"] {
+            for k in ["scope", "primary_reason", "applies_when", "summary", "group"] {
                 strip_in(&mut copy, k);
+            }
+            if let Py::Dict(items) = &mut copy
+                && let Some((_, rec)) = items.iter_mut().find(|(k, _)| k == "recommended")
+                && rec.is_dict()
+            {
+                strip_in(rec, "answer");
+                strip_in(rec, "because");
             }
             if let Some(Py::List(steps)) = copy.get("steps") {
                 let stripped = steps
@@ -2060,6 +2161,100 @@ mod tests {
 
     fn got_is_some(t: &str) -> bool {
         matches!(json_text(t), Ok(Some(_)))
+    }
+
+    /// Needs You structure (12-04): one question per decision, choices as options, a recommended
+    /// answer among them; the summary, group and recommendation kept stripped.
+    fn needs_you_questions() -> Vec<String> {
+        let base = r#""presentation":{"version":1,"scope":"s","stages":["other"],"primary":null,"primary_reason":"none""#;
+        let choice = format!(r#"{base},"type":"choice""#);
+        let free = format!(r#"{base},"type":"free_response""#);
+        let opts = r#""options":[{"label":"Establish all","consequence":"x"},{"label":"Some","consequence":"y"}]"#;
+        vec![
+            format!(r#"{{"question":"Should Mentis hold them?","because":"They are written only in AGENTS.md.",{opts},{choice},"summary":" Hold five requirements ","group":" Standing ","recommended":{{"answer":" establish ALL ","because":" You called them standing. "}}}}}}"#),
+            format!(r#"{{"question":"Keep it? Or drop it?","because":"b",{opts},{choice}}}}}"#),
+            format!(r#"{{"question":"Keep it?","because":"Is it used? Is it right?",{opts},{choice}}}}}"#),
+            format!(r#"{{"question":"Where is the file? https://x.org/a?b=1 now","because":"b",{opts},{choice}}}}}"#),
+            format!(r#"{{"question":"Which applies to cleanup","because":"(a) keep (B) drop",{free}}}}}"#),
+            format!(r#"{{"question":"Which applies to cleanup","because":"(a) keep (B) drop",{opts},{choice}}}}}"#),
+            format!(r#"{{"question":"Which one","because":"b",{opts},{choice},"recommended":{{"answer":"nope","x":1}}}}}}"#),
+            format!(r#"{{"question":"Which one","because":"b",{opts},{choice},"recommended":"Some"}}}}"#),
+            format!(r#"{{"question":"Which one","because":"b",{opts},{choice},"summary":"","group":"{}"}}}}"#, "g".repeat(121)),
+            format!(r#"{{"question":"What should it say","because":"b",{free},"recommended":{{"answer":"Anything","because":"why"}}}}}}"#),
+        ]
+    }
+
+    fn said_of(q: &str, authoring: bool) -> String {
+        let raw = pyjson::loads(q).expect("a question");
+        match validate_question(&raw, None, "question", authoring).unwrap_or_else(|_| panic!("forwarded: {q}")) {
+            Ok(v) => v.dumps(),
+            Err(p) => invalid_words(&p),
+        }
+    }
+
+    #[test]
+    fn one_question_per_decision_and_its_recommendation() {
+        let qs = needs_you_questions();
+        let first = pyjson::loads(&said_of(&qs[0], true)).unwrap();
+        let p = first.get("presentation").unwrap();
+        assert_eq!(p.get("summary").and_then(Py::as_str), Some("Hold five requirements"));
+        assert_eq!(p.get("group").and_then(Py::as_str), Some("Standing"));
+        let rec = p.get("recommended").unwrap();
+        assert_eq!(rec.get("answer").and_then(Py::as_str), Some("establish ALL"));
+        assert_eq!(rec.get("because").and_then(Py::as_str), Some("You called them standing."));
+        assert!(said_of(&qs[1], true).starts_with("question.question: one_question_per_decision ("));
+        assert!(said_of(&qs[2], true).starts_with("question.because: one_question_per_decision ("));
+        assert!(said_of(&qs[3], true).starts_with("{"), "a ? inside an address is not a question");
+        assert!(said_of(&qs[4], true).starts_with("question.options: options_belong_in_options ("));
+        assert!(said_of(&qs[5], true).starts_with("{"), "lettered words with options are allowed");
+        assert_eq!(
+            said_of(&qs[6], true),
+            "question.presentation.recommended.x: unknown_key; question.presentation.recommended.because: \
+             required; question.presentation.recommended.answer: recommended_not_an_option (presentation.\
+             recommended.answer must be the label of one of the question's options)"
+        );
+        assert_eq!(said_of(&qs[7], true), "question.presentation.recommended: object");
+        assert_eq!(
+            said_of(&qs[8], true),
+            "question.presentation.summary: nonblank_string; question.presentation.group: max_length_120"
+        );
+        assert!(said_of(&qs[9], true).starts_with("{"), "free text recommends any words");
+        // A stored question is read as it was asked: the authoring checks never change its standing.
+        assert!(said_of(&qs[1], false).starts_with("{"));
+        assert!(said_of(&qs[4], false).starts_with("{"));
+    }
+
+    /// The same, through Python's own `validate_question`, when the oracle is named
+    /// (`MENTIS_PARITY_PYTHON`): byte for byte, accepted or refused.
+    #[test]
+    fn needs_you_structure_agrees_with_python() {
+        let Some(exe) = std::env::var_os("MENTIS_PARITY_PYTHON") else {
+            return;
+        };
+        let mut texts = Vec::new();
+        for q in needs_you_questions() {
+            texts.push(format!("1{q}"));
+            texts.push(format!("0{q}"));
+        }
+        let script = "from mentis.decision_presentation import validate_question, InvalidDecision\n\
+            out = []\n\
+            for t in take():\n\
+            \x20   try:\n\
+            \x20       out.append([json.dumps(validate_question(json.loads(t[1:]), authoring=t[0] == '1'))])\n\
+            \x20   except InvalidDecision as e:\n\
+            \x20       out.append([str(e)])\n\
+            give(out)";
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let said: Vec<(String,)> = crate::oracle::exchange(&exe, Some(&root), script, &texts);
+        assert_eq!(said.len(), texts.len());
+        for (t, (want,)) in texts.iter().zip(said) {
+            let got = said_of(&t[1..], t.starts_with('1'));
+            let want = match pyjson::loads(&want) {
+                Some(v) if want.starts_with('{') => v.dumps(),
+                _ => want,
+            };
+            assert_eq!(got, want, "{t}");
+        }
     }
 
     #[test]
