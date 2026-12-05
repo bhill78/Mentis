@@ -218,9 +218,14 @@ def test_the_boundary_is_said_in_words(ws, monkeypatch):
     unknown = describe(_shell("cp a.py $TARGET"), cwd=ws["repo"], workspaces=inside)
     assert not unknown.within and "variable" in " ".join(unknown.outside)
     # a category the owner did not permit
-    allowed = describe(_shell("git push"), cwd=ws["repo"], workspaces=inside,
+    allowed = describe(_shell("git push origin feature/x"), cwd=ws["repo"], workspaces=inside,
                        categories=("read", "git", "git-remote"))
     assert allowed.within
+    # BATCH E (demoE E-18): a push that does not name its branch may update a shared one: no
+    # task's consent covers it
+    unnamed = describe(_shell("git push"), cwd=ws["repo"], workspaces=inside,
+                       categories=("read", "git", "git-remote"))
+    assert not unnamed.within and "no task's consent covers this" in " ".join(unnamed.outside)
 
 
 def test_codex_argv_and_its_own_cwd(ws):

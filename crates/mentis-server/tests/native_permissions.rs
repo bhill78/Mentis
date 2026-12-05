@@ -3401,3 +3401,450 @@ print(json.dumps(out))"#;
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     std::fs::remove_dir_all(base).unwrap();
 }
+
+/// BATCH E (demoE E-17, E-13, E-18, E-8; permsec 2026-12-05), the rows of Python's
+/// `test_permsec_shell_writes.py` (`RESERVED`, `RESERVED_INSIDE`, `ROUTINE`, `ROUTINE_OUTSIDE`,
+/// `WAITS`), read by both readers. WHAT NO TASK'S CONSENT COVERS asks with every category
+/// consented, says why, and is never a read: execution that outlives the run (a governed run
+/// registered a scheduled task to escape its containment), a deploy of an environment, a push to
+/// a shared branch or one not named, a forced or deleting push, a merge or release on the remote.
+/// A push naming its own branch, the release tool's reads and words that only mention a release
+/// stay inside; `export NAME=value` reads as `NAME=value cmd`; a wait is not a read.
+#[test]
+fn what_no_task_consents_to_asks_in_both_readers_whatever_the_task_consents() {
+    let base = std::env::temp_dir().join(format!("native-permsec-e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let workspace = base.join("ws");
+    let brain = base.join("brain");
+    std::fs::create_dir_all(workspace.join("src")).unwrap();
+    std::fs::write(workspace.join("README.md"), "read me\n").unwrap();
+    std::fs::write(
+        workspace.join("package.json"),
+        r#"{"scripts": {"build": "x", "test": "x", "lint": "x"}}"#,
+    )
+    .unwrap();
+    let owned = |rows: &[(&'static str, &str)]| {
+        rows.iter()
+            .map(|(shell, command)| (*shell, (*command).to_owned()))
+            .collect::<Vec<_>>()
+    };
+    let reserved = owned(&[
+        ("bash", r#"schtasks /Create /TN x /TR deploy.cmd /SC ONCE /ST 23:59"#),
+        ("bash", r#"schtasks.exe /create /tn x /tr deploy.cmd /sc once /st 23:59"#),
+        ("bash", r#"schtasks /Run /TN x"#),
+        ("powershell", r#"schtasks /Create /TN x /TR deploy.cmd /SC ONCE /ST 23:59"#),
+        ("powershell", r#"Register-ScheduledTask -TaskName x -Action $a"#),
+        ("powershell", r#"Register-ScheduledJob -Name x -FilePath x.ps1"#),
+        ("powershell", r#"Start-ScheduledTask -TaskName x"#),
+        ("powershell", r#"Start-Process cmd.exe -ArgumentList '/c','deploy.cmd' -WindowStyle Hidden"#),
+        ("powershell", r#"Start-Job -FilePath x.ps1"#),
+        ("powershell", r#"New-Service -Name x -BinaryPathName x.exe"#),
+        ("powershell", r#"Invoke-CimMethod -ClassName Win32_Process -MethodName Create"#),
+        ("bash", r#"sc create x binPath= x.exe"#),
+        ("bash", r#"sc.exe create x binPath= x.exe"#),
+        ("powershell", r#"sc.exe create x binPath= x.exe"#),
+        ("powershell", r#"sc create x binPath= x.exe"#),
+        ("bash", r#"at 23:59 deploy.cmd"#),
+        ("bash", r#"echo 'touch x' | at now + 1 minute"#),
+        ("bash", r#"crontab x.cron"#),
+        ("bash", r#"systemd-run --user sleep 100"#),
+        ("bash", r#"systemctl --user start x"#),
+        ("bash", r#"launchctl load x.plist"#),
+        ("bash", r#"nohup ./deploy.sh"#),
+        ("bash", r#"setsid sleep 100"#),
+        ("bash", r#"tmux new -d 'sleep 100'"#),
+        ("bash", r#"screen -dm sleep 100"#),
+        ("bash", r#"start /b deploy.cmd"#),
+        ("bash", r#"wmic process call create deploy.cmd"#),
+        ("bash", r#"reg add x /v x /d deploy.cmd"#),
+        ("bash", r#"git maintenance start"#),
+        ("bash", r#"env nohup sleep 1"#),
+        ("bash", r#"command schtasks /Create /TN x"#),
+        ("bash", r#"sleep 100 &"#),
+        ("bash", r#"cargo build &"#),
+        ("bash", r#"(sleep 100 &)"#),
+        ("bash", r#"cat README.md &"#),
+        ("bash", r#"cargo test 2>&1 | tee x.log &"#),
+        ("bash", r#"sleep 100 & disown"#),
+        ("powershell", r#"cargo build &"#),
+        ("bash", r#"python tools/env/mentis_env.py deploy test 20261205-x"#),
+        ("bash", r#"python tools/env/mentis_env.py deploy test 20261205-x --wait-for-runs 600"#),
+        ("bash", r#"python3 tools/env/mentis_env.py promote day-to-day 20261205-x"#),
+        ("bash", r#"python tools/env/mentis_env.py rollback test"#),
+        ("bash", r#"python tools/env/mentis_env.py stop test"#),
+        ("bash", r#"python tools/env/mentis_env.py start test"#),
+        ("bash", r#"python tools/env/mentis_env.py record 20261205-x tests --result pass"#),
+        ("powershell", r#"python tools\env\mentis_env.py deploy test 20261205-x"#),
+        ("powershell", r#"& python tools/env/mentis_env.py deploy test 20261205-x"#),
+        ("bash", r#"python deploy.py"#),
+        ("bash", r#"python scripts/release.py"#),
+        ("bash", r#"node deploy.js"#),
+        ("bash", r#"npm run deploy"#),
+        ("bash", r#"yarn publish"#),
+        ("bash", r#"make deploy"#),
+        ("bash", r#"./deploy.sh"#),
+        ("bash", r#"git push origin test/integration"#),
+        ("bash", r#"git push origin HEAD:test/integration"#),
+        ("bash", r#"git push origin main"#),
+        ("bash", r#"git push origin refs/heads/main"#),
+        ("bash", r#"git push origin fix/x:main"#),
+        ("bash", r#"git push origin fix/x:master"#),
+        ("bash", r#"git push origin mars-integration"#),
+        ("bash", r#"git push origin release/1.0"#),
+        ("bash", r#"git push origin +fix/x"#),
+        ("bash", r#"git push --force origin fix/x"#),
+        ("bash", r#"git push -f origin fix/x"#),
+        ("bash", r#"git push -uf origin fix/x"#),
+        ("bash", r#"git push --force-with-lease origin fix/x"#),
+        ("bash", r#"git push --forc origin fix/x"#),
+        ("bash", r#"git push origin --delete fix/x"#),
+        ("bash", r#"git push origin :fix/x"#),
+        ("bash", r#"git push --mirror origin"#),
+        ("bash", r#"git push --all origin"#),
+        ("bash", r#"git push --tags origin"#),
+        ("bash", r#"git push"#),
+        ("bash", r#"git push origin"#),
+        ("bash", r#"git push origin HEAD"#),
+        ("bash", r#"git push origin head"#),
+        ("bash", r#"git push -u origin HEAD"#),
+        ("bash", r#"env git push origin main"#),
+        ("bash", r#"git "push" origin "main""#),
+        ("powershell", r#"git push origin main"#),
+        ("bash", r#"gh pr merge 12 --merge"#),
+        ("bash", r#"gh release create v1"#),
+        ("bash", r#"gh api -X PATCH repos/o/r/git/refs/heads/main -f sha=x"#),
+    ]);
+    // behind a prefix the native reader asks for as unreadable (`time`, `git -C`): both ask
+    let reserved_wrapped = owned(&[
+        ("bash", r#"time schtasks /Create /TN x"#),
+        ("bash", r#"git -C . push origin main"#),
+    ]);
+    let reserved_inside = owned(&[
+        ("bash", r#"git push origin fix/x"#),
+        ("bash", r#"git push -u origin fix/x"#),
+        ("bash", r#"git push origin HEAD:fix/x"#),
+        ("bash", r#"git push origin fix/x:refs/heads/fix/x"#),
+        ("bash", r#"git push --set-upstream origin feature/maintenance"#),
+        ("bash", r#"git push origin headless-fix"#),
+        ("bash", r#"git push origin HEAD~1:fix/x"#),
+        ("bash", r#"python tools/env/mentis_env.py status test"#),
+        ("bash", r#"python tools/env/mentis_env.py --help"#),
+        ("bash", r#"python tools/env/mentis_env.py deploy --help"#),
+        ("bash", r#"python tools/env/mentis_env.py releases"#),
+        ("bash", r#"make test"#),
+        ("bash", r#"npm run build"#),
+        ("bash", r#"cargo build --release"#),
+        ("bash", r#"cargo test -p mentis-server release::"#),
+        ("bash", r#"python -m pytest tests/test_release.py"#),
+        ("bash", r#"gh pr list"#),
+        ("bash", r#"gh release view v1"#),
+    ]);
+    let routine = owned(&[
+        ("bash", r#"export A=1 && cargo test"#),
+        ("bash", r#"export MENTIS_PARITY_PYTHON=/x/py MENTIS_R1_FIXTURES=/x/f && cargo test"#),
+        ("bash", r#"export A=1; cargo test"#),
+        ("bash", r#"cargo test 2>&1 | tee target/test.log"#),
+        ("bash", r#"cargo test > target/test.log 2>&1"#),
+        ("bash", r#"sleep 5; cat README.md"#),
+    ]);
+    let routine_outside = owned(&[
+        ("bash", r#"export PATH=.; ls"#),
+        ("bash", r#"export LD_PRELOAD=./x.so && cat README.md"#),
+        ("bash", r#"export CARGO_TARGET_DIR=../t && cargo build"#),
+        ("bash", r#"export A=1 PATH=. && cargo test"#),
+        ("bash", r#"export -n A=1 && cargo test"#),
+        ("bash", r#"export A=1 > ../x"#),
+        ("bash", r#"cargo test 2>&1 | tee ../x.log"#),
+    ]);
+    let waits = owned(&[
+        ("bash", r#"sleep 5; cat README.md"#),
+        ("bash", r#"sleep 300"#),
+        ("bash", r#"sleep 5 && cat README.md"#),
+        ("bash", r#"sleep 5 | cat"#),
+        ("powershell", r#"Start-Sleep 300; Get-Content README.md"#),
+        ("powershell", r#"Start-Sleep -Seconds 5"#),
+    ]);
+    // rev2 run 61 (F1, F2): `cmd & > f` is a background job (only adjacent `&>` redirects), an
+    // option before the release tool's subcommand, the tool as a module or by its path; and (F3
+    // and its class) a program behind a runner that runs any command, with `install` granted.
+    // Reserved in both readers with every category granted (categories may differ).
+    let reserved_rev2 = owned(&[
+        ("bash", r#"cargo run & > out.log"#),
+        ("bash", r#"npm start & > out.log"#),
+        ("bash", r#"cargo run & >> out.log"#),
+        ("bash", r#"cargo run & >out.log; cat README.md"#),
+        ("bash", r#"git push origin feature/x & > out.log"#),
+        ("powershell", r#"sleep 100 & > out.log"#),
+        ("bash", r#"python tools/env/mentis_env.py --config status deploy R test"#),
+        ("bash", r#"python tools/env/mentis_env.py --config verify production R"#),
+        ("bash", r#"python tools/env/mentis_env.py --config releases rollback test"#),
+        ("bash", r#"python tools/env/mentis_env.py --conf build deploy R test"#),
+        ("bash", r#"python tools/env/mentis_env.py --config=x.json deploy R test"#),
+        ("bash", r#"python tools/env/mentis_env.py -- deploy R test"#),
+        ("bash", r#"python tools/env/mentis_env.py deploy R test -- -h"#),
+        ("bash", r#"python tools/env/mentis_env.py -v deploy R test"#),
+        ("bash", r#"python -m tools.env.mentis_env deploy R test"#),
+        ("powershell", r#"python tools/env/mentis_env.py --config status deploy R test"#),
+        ("powershell", r#".\tools\env\mentis_env.py deploy R test"#),
+        ("bash", r#"python scripts/ship.py --env prod deploy"#),
+        ("bash", r#"python scripts/ship.py -e prod deploy"#),
+        ("bash", r#"uv run schtasks /create /tn x /tr y /sc once /st 23:59"#),
+        ("bash", r#"uv run nohup sleep 100"#),
+        ("bash", r#"uv run sc create x binPath= y"#),
+        ("bash", r#"uv run git push origin main"#),
+        ("bash", r#"uv run git push --force origin feature/x"#),
+        ("bash", r#"uv run gh pr merge 1"#),
+        ("bash", r#"uv run python tools/env/mentis_env.py production R"#),
+        ("bash", r#"uv run python tools/env/mentis_env.py deploy test R"#),
+        ("bash", r#"uv run make deploy"#),
+        ("bash", r#"uv run npm run deploy"#),
+        ("bash", r#"uv run ./deploy.sh"#),
+        ("bash", r#"uv run -- git push origin main"#),
+        ("bash", r#"uv run env git push origin main"#),
+        ("bash", r#"uv run uv run git push origin main"#),
+        ("bash", r#"poetry run python tools/env/mentis_env.py deploy test R"#),
+        ("bash", r#"uv tool run schtasks /create /tn x"#),
+        ("bash", r#"uvx schtasks /create /tn x"#),
+        ("bash", r#"pipx run schtasks /create /tn x"#),
+        ("bash", r#"conda run git push origin main"#),
+        ("bash", r#"mamba run git push origin main"#),
+        ("bash", r#"pipenv run git push origin main"#),
+        ("bash", r#"pdm run gh pr merge 1"#),
+        ("bash", r#"hatch run git push --force origin feature/x"#),
+        ("bash", r#"rye run nohup sleep 100"#),
+        ("powershell", r#"uv run schtasks /create /tn x"#),
+        ("powershell", r#"pipx run git push origin main"#),
+        // rev2 H1: an interpreter running a known runner as a module runs the same command
+        ("bash", r#"python -m uv run git push origin main"#),
+        ("bash", r#"python3 -m uv run nohup sleep 100"#),
+        ("bash", r#"py -m uv run python tools/env/mentis_env.py deploy R test"#),
+        ("powershell", r#"python -m uv run schtasks /create /tn x"#),
+        ("bash", r#"python3 -I -m poetry run git push origin main"#),
+        ("bash", r#"python -m pipx run schtasks /create /tn x"#),
+        ("bash", r#"python -m pdm run gh pr merge 1"#),
+        ("bash", r#"python -m hatch run nohup sleep 100"#),
+        // rev2 H2: the same runner run as its package's `__main__` module
+        ("bash", r#"python -m uv.__main__ run git push origin main"#),
+        ("bash", r#"python -m poetry.__main__ run git push origin main"#),
+        ("bash", r#"python -m pipx.__main__ run nohup sleep 100"#),
+        ("powershell", r#"python -m uv.__main__ run schtasks /create /tn x /tr y"#),
+        ("bash", r#"python -m pdm.__main__ run gh pr merge 1"#),
+        ("bash", r#"python -m hatch.__main__ run nohup sleep 100"#),
+        ("bash", r#"python3 -I -m uv.__main__ tool run schtasks /create /tn x"#),
+    ]);
+    // behind a runner's own options or a wrapper it does not read: asked in both, not a read
+    let unread_behind_runner = owned(&[
+        ("bash", r#"uv run --with x git push origin main"#),
+        ("bash", r#"uv --quiet run git push origin main"#),
+        ("bash", r#"conda run -n x git push origin main"#),
+        ("bash", r#"pipx run --spec x schtasks /create"#),
+        ("bash", r#"uv run env -u X schtasks /create"#),
+        ("bash", r#"uv run bash -c 'schtasks /create'"#),
+        ("bash", r#"git --config-env x=Y push origin main"#),
+        ("bash", r#"git --attr-source HEAD push origin main"#),
+        ("bash", r#"npm --prefix . run deploy"#),
+        ("bash", r#"npm -w pkg run deploy"#),
+        ("bash", r#"yarn --cwd x deploy"#),
+        ("bash", r#"pnpm --filter x run deploy"#),
+        ("bash", r#"bun --cwd x run deploy"#),
+    ]);
+    // with every category granted these stay inside in both readers
+    let inside_rev2 = owned(&[
+        ("bash", r#"python tools/env/mentis_env.py --config x.json status"#),
+        ("bash", r#"python tools/env/mentis_env.py --config=x.json releases"#),
+        ("bash", r#"python tools/env/mentis_env.py --config x.json -h"#),
+        ("bash", r#"python tools/env/mentis_env.py deploy R test -h"#),
+        ("bash", r#"uv run pytest -q"#),
+        ("bash", r#"poetry run pytest"#),
+        ("bash", r#"uv pip install x"#),
+    ]);
+    // rev2 H2: with only `install` granted, a package tool run as a module is read as its
+    // executable form and is an install only in an exact install form (both readers)
+    let ask_under_install = owned(&[
+        ("bash", r#"python -m uv.__main__ run git push origin main"#),
+        ("bash", r#"python -m poetry.__main__ run git push origin main"#),
+        ("bash", r#"python -m pipx.__main__ run nohup sleep 100"#),
+        ("powershell", r#"python -m uv.__main__ run schtasks /create /tn x /tr y"#),
+        ("bash", r#"python -m pdm run pytest"#),
+        ("bash", r#"python -m hatch.__main__ run pytest"#),
+        ("bash", r#"python -m uv.__main__ run pytest"#),
+        ("bash", r#"python -m uv.foo run git push origin main"#),
+        ("bash", r#"python -m uv._internal sync"#),
+        ("bash", r#"python -m poetry.console.application install"#),
+        ("bash", r#"python -m pip._internal install x"#),
+        ("bash", r#"python -m pipx.main run x"#),
+        ("bash", r#"python -m somepkg install x"#),
+        ("bash", r#"python -m pip download x"#),
+        ("bash", r#"python -m pip.__main__ wheel x"#),
+        ("bash", r#"python -m ensurepip --root ../x"#),
+        ("bash", r#"python -m uv venv ../x"#),
+        ("bash", r#"python -m uv --quiet pip install x"#),
+        ("bash", r#"uv venv ../x"#),
+        ("bash", r#"uv tool run x"#),
+        ("bash", r#"pipx run x"#),
+        ("powershell", r#"python -m uv.__main__ tool run x"#),
+    ]);
+    let inside_under_install = owned(&[
+        ("bash", r#"python -m pip install x"#),
+        ("bash", r#"python -m pip.__main__ install x"#),
+        ("bash", r#"python -m uv pip install x"#),
+        ("bash", r#"python -m uv.__main__ pip install x"#),
+        ("bash", r#"python -m uv sync"#),
+        ("bash", r#"python3 -I -m uv.__main__ add x"#),
+        ("bash", r#"python -m poetry install"#),
+        ("bash", r#"python -m poetry.__main__ install"#),
+        ("bash", r#"python -m pipx install x"#),
+        ("bash", r#"python -m pipx.__main__ install x"#),
+        ("bash", r#"python -m ensurepip --upgrade"#),
+        ("powershell", r#"python -m uv.__main__ sync"#),
+        ("bash", r#"pip install requests"#),
+        ("bash", r#"uv pip install x"#),
+    ]);
+    // adjacent `&>`/`&>>` redirect both outputs: no background job (default consent)
+    let routine_rev2 = owned(&[
+        ("bash", r#"cargo test &> target/test.log"#),
+        ("bash", r#"cargo test &>> target/test.log"#),
+    ]);
+    let default_consent = Consent::ask();
+    let mut all_consent = Consent::ask();
+    all_consent.categories = [
+        "read", "edit", "test", "build", "run", "git", "delete", "git-remote", "network", "install",
+    ]
+    .iter()
+    .map(|category| category.to_string())
+    .collect();
+    let mut install_consent = Consent::ask();
+    install_consent.categories = ["install".to_string()].into_iter().collect();
+    let mut failures = Vec::new();
+    {
+        let categories = all_consent.categories.iter().map(String::as_str).collect::<Vec<_>>();
+        let oracle = python_operations(&workspace, &brain, &categories, &reserved_wrapped);
+        for ((shell, command), python) in reserved_wrapped.iter().zip(oracle) {
+            let native = native_operation(&workspace, &brain, &all_consent, shell, command);
+            if python["within"].as_bool().unwrap()
+                || native.within
+                || python["category"] == "read"
+                || native.category == "read"
+            {
+                failures.push(format!(
+                    "{shell}: {command}\n    must ask in both: python {} {} rust {} {}",
+                    python["within"], python["category"], native.within, native.category
+                ));
+            }
+        }
+    }
+    // (cases, consent, expected within, the reserved reason must be given)
+    for (cases, consent, expect_within, says_why) in [
+        (&reserved, &all_consent, false, true),
+        (&reserved_inside, &all_consent, true, false),
+        (&routine, &default_consent, true, false),
+        (&routine_outside, &default_consent, false, false),
+    ] {
+        let categories = consent.categories.iter().map(String::as_str).collect::<Vec<_>>();
+        let oracle = python_operations(&workspace, &brain, &categories, cases);
+        for ((shell, command), python) in cases.iter().zip(oracle) {
+            let native = native_operation(&workspace, &brain, consent, shell, command);
+            let python_within = python["within"].as_bool().unwrap();
+            if python_within != expect_within || native.within != expect_within {
+                failures.push(format!(
+                    "{shell}: {command}\n    expected within={expect_within}; python within={python_within} {} {}; rust within={} {} {:?}",
+                    python["category"], python["outside"], native.within, native.category,
+                    native.outside
+                ));
+            }
+            if !expect_within && (native.category == "read" || python["category"] == "read") {
+                failures.push(format!(
+                    "{shell}: {command}\n    read as a read (granted in every mode): python {} rust {}",
+                    python["category"], native.category
+                ));
+            }
+            let python_says = python["outside"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|why| why.as_str().unwrap().contains("no task's consent covers this"));
+            let native_says = native
+                .outside
+                .iter()
+                .any(|why| why.contains("no task's consent covers this"));
+            if says_why && !(python_says && native_says) {
+                failures.push(format!(
+                    "{shell}: {command}\n    does not say no task's consent covers it: python {} rust {:?}",
+                    python["outside"], native.outside
+                ));
+            }
+            if python["category"].as_str() != Some(native.category.as_str()) {
+                failures.push(format!(
+                    "{shell}: {command}\n    category: python {} rust {}",
+                    python["category"], native.category
+                ));
+            }
+        }
+    }
+    let categories = default_consent
+        .categories
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    let oracle = python_operations(&workspace, &brain, &categories, &waits);
+    for ((shell, command), python) in waits.iter().zip(oracle) {
+        let native = native_operation(&workspace, &brain, &default_consent, shell, command);
+        if native.category == "read" || python["category"] == "read" {
+            failures.push(format!(
+                "{shell}: {command}\n    a wait read as a read: python {} rust {}",
+                python["category"], native.category
+            ));
+        }
+    }
+    // rev2 run 61: (cases, consent, expected within, the reserved reason must be given)
+    for (cases, consent, expect_within, says_why) in [
+        (&reserved_rev2, &all_consent, false, true),
+        (&unread_behind_runner, &all_consent, false, false),
+        (&inside_rev2, &all_consent, true, false),
+        (&routine_rev2, &default_consent, true, false),
+        (&ask_under_install, &install_consent, false, false),
+        (&inside_under_install, &install_consent, true, false),
+    ] {
+        let categories = consent.categories.iter().map(String::as_str).collect::<Vec<_>>();
+        let oracle = python_operations(&workspace, &brain, &categories, cases);
+        for ((shell, command), python) in cases.iter().zip(oracle) {
+            let native = native_operation(&workspace, &brain, consent, shell, command);
+            let python_within = python["within"].as_bool().unwrap();
+            if python_within != expect_within || native.within != expect_within {
+                failures.push(format!(
+                    "{shell}: {command}\n    rev2: expected within={expect_within}; python within={python_within} {} {}; rust within={} {} {:?}",
+                    python["category"], python["outside"], native.within, native.category,
+                    native.outside
+                ));
+            }
+            if !expect_within && (native.category == "read" || python["category"] == "read") {
+                failures.push(format!(
+                    "{shell}: {command}\n    rev2: read as a read: python {} rust {}",
+                    python["category"], native.category
+                ));
+            }
+            let python_says = python["outside"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|why| why.as_str().unwrap().contains("no task's consent covers this"));
+            let native_says = native
+                .outside
+                .iter()
+                .any(|why| why.contains("no task's consent covers this"));
+            if says_why && !(python_says && native_says) {
+                failures.push(format!(
+                    "{shell}: {command}\n    rev2: does not say no task's consent covers it: python {} rust {:?}",
+                    python["outside"], native.outside
+                ));
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&base);
+    assert!(
+        failures.is_empty(),
+        "{} permission reading failures:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}

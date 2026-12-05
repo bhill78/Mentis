@@ -2209,7 +2209,11 @@ fn classify_command_text(
     let Some(statements) = shell_statements(command, powershell) else {
         return unreadable_command(command.into(), cwd, shell);
     };
-    if statements.len() > 1 {
+    if statements.len() > 1
+        || statements
+            .iter()
+            .any(|statement| statement.after == Link::Background)
+    {
         return classify_compound(
             command,
             &statements,
@@ -2426,6 +2430,10 @@ fn classify_compound(
                 reading.parts = vec!["edit".into()];
             }
             reading.within = false;
+        }
+        // BATCH E (demoE E-17): A BACKGROUND JOB outlives the command that starts it
+        if statement.after == Link::Background {
+            reserve(&mut reading, RESERVED_BACKGROUND);
         }
         operations.push(reading);
         let intended = directory_change(&text, std::slice::from_ref(&hopeful), powershell, looping);
@@ -2988,9 +2996,673 @@ fn push_unique(paths: &mut Vec<String>, path: PathBuf) {
     }
 }
 
+/// BATCH E (demoE E-17, 2026-12-05): PROGRAMS THAT MAKE EXECUTION OUTLIVE THE RUN, or manage what
+/// does: a scheduled task, cron or `at` job, service, systemd or launchd unit, detached session,
+/// background job or process started apart from the command (Python's `RESERVED_OUTLIVING`). A
+/// governed run escaped its containment through one; no task's consent covers it, in any shell.
+const RESERVED_OUTLIVING: &[&str] = &[
+    "schtasks",
+    "at",
+    "batch",
+    "crontab",
+    "systemd-run",
+    "systemctl",
+    "service",
+    "launchctl",
+    "nohup",
+    "setsid",
+    "disown",
+    "daemonize",
+    "start-stop-daemon",
+    "tmux",
+    "screen",
+    "start",
+    "start-process",
+    "saps",
+    "sc",
+    "wmic",
+    "reg",
+    "register-scheduledtask",
+    "set-scheduledtask",
+    "start-scheduledtask",
+    "enable-scheduledtask",
+    "register-scheduledjob",
+    "set-scheduledjob",
+    "add-jobtrigger",
+    "new-jobtrigger",
+    "start-job",
+    "sajb",
+    "start-threadjob",
+    "new-service",
+    "set-service",
+    "start-service",
+    "sasv",
+    "restart-service",
+    "invoke-cimmethod",
+    "invoke-wmimethod",
+];
+/// A statement run in the background (`cmd &`) keeps running after the command ends.
+const RESERVED_BACKGROUND: &str =
+    "it starts a program in the background that keeps running after the command ends (`&`)";
+/// BATCH E (demoE E-13): words that name a deploy, release or publication.
+const RESERVED_DEPLOY_WORDS: &[&str] = &[
+    "deploy", "redeploy", "undeploy", "release", "publish", "promote", "rollback", "rollout",
+];
+/// What Mentis's own release tool does without changing an environment.
+const RESERVED_ENV_READS: &[&str] = &[
+    "status",
+    "releases",
+    "verify",
+    "lifecycle",
+    "build",
+    "build-binaries",
+    "attest-binary",
+];
+/// BATCH E (demoE E-18): branches shared by convention, which a push from a task never updates.
+const RESERVED_BRANCHES: &[&str] = &[
+    "main",
+    "master",
+    "trunk",
+    "develop",
+    "development",
+    "dev",
+    "prod",
+    "production",
+    "stable",
+    "staging",
+    "live",
+    "gh-pages",
+];
+const RESERVED_BRANCH_PREFIXES: &[&str] = &["release/", "releases/", "release-", "integrate/"];
+/// What the owner is told, after the reason, for every reserved statement.
+const RESERVED_SUFFIX: &str = "no task's consent covers this, so the owner decides it each time";
+
+fn deploy_word(word: &str) -> bool {
+    let word = word.trim_matches(['\'', '"']).replace('\\', "/");
+    let base = word.rsplit('/').next().unwrap_or_default().to_ascii_lowercase();
+    base.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|piece| RESERVED_DEPLOY_WORDS.contains(&piece) || piece.starts_with("deploy"))
+}
+
+fn reserved_branch(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    let low = low.strip_prefix("refs/heads/").unwrap_or(&low);
+    RESERVED_BRANCHES.contains(&low)
+        || RESERVED_BRANCH_PREFIXES
+            .iter()
+            .any(|prefix| low.starts_with(prefix))
+        || low.contains("integration")
+}
+
+/// WHY A `git push` IS THE OWNER'S (Python's `_push_reserved`): it forces, deletes, mirrors or
+/// pushes every branch, or updates a shared branch, or a branch it does not name.
+fn push_reserved(args: &[&str]) -> Option<String> {
+    let forcing = |word: &str| {
+        format!("it force-pushes, deletes or replaces remote branches (`{word}`)")
+    };
+    let mut positional: Vec<&str> = Vec::new();
+    let mut at = 0;
+    while at < args.len() {
+        let arg = args[at];
+        if arg == "--" {
+            positional.extend(&args[at + 1..]);
+            break;
+        }
+        if let Some(long) = arg.strip_prefix("--") {
+            let (name, value) = long.split_once('=').map_or((long, None), |(n, v)| (n, Some(v)));
+            if long_matches(
+                name,
+                &[
+                    "force",
+                    "force-with-lease",
+                    "force-if-includes",
+                    "delete",
+                    "mirror",
+                    "all",
+                    "branches",
+                    "prune",
+                    "tags",
+                ],
+            ) {
+                return Some(forcing(arg));
+            }
+            at += if value.is_none()
+                && long_matches(name, &["push-option", "repo", "receive-pack", "exec"])
+            {
+                2
+            } else {
+                1
+            };
+            continue;
+        }
+        if arg.len() > 1 && arg.starts_with('-') {
+            if short_flag(arg, &['f', 'd']) {
+                return Some(forcing(arg));
+            }
+            at += if arg == "-o" { 2 } else { 1 };
+            continue;
+        }
+        positional.push(arg);
+        at += 1;
+    }
+    if positional.len() < 2 {
+        return Some("it pushes a branch it does not name (`git push`)".into());
+    }
+    for spec in &positional[1..] {
+        if spec.starts_with('+') {
+            return Some(forcing(spec));
+        }
+        let target = match spec.split_once(':') {
+            Some(("", _)) => return Some(forcing(spec)),
+            Some((_, dst)) => dst,
+            None => *spec,
+        };
+        let upper = target.to_ascii_uppercase();
+        if target.is_empty()
+            || spec.contains('*')
+            || upper == "HEAD"
+            || upper.starts_with("HEAD~")
+            || upper.starts_with("HEAD^")
+            || upper.starts_with("HEAD@")
+            || target.starts_with('@')
+        {
+            return Some(format!("it pushes a branch it does not name (`{spec}`)"));
+        }
+        if reserved_branch(target) {
+            return Some(format!("it pushes to a shared branch (`{target}`)"));
+        }
+    }
+    None
+}
+
+/// BATCH E (demoE E-17, E-13, E-18; permsec 2026-12-05): WHY NO TASK'S CONSENT COVERS this
+/// statement, from its program (as [`program_name`] reads it) and its words (Python's
+/// `_reserved`, which reads the same): execution that outlives the run, a deploy or publication
+/// of an environment, a push to a shared branch or one not named, a merge or release on the
+/// remote.
+/// A SCRIPT'S SUBCOMMAND, and each word before it that may be an option's value: `ship.py --env
+/// prod deploy` deploys (rev2 run 61, the class of F2). A word straight after an option written
+/// without `=` may be its value, so the next word is read too; the first word that cannot be a
+/// value ends it. Python's `_leading_words`.
+fn leading_words<'a>(words: &[&'a str]) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    let mut valued = false;
+    for word in words {
+        if word.starts_with('-') && *word != "-" {
+            valued = *word != "--" && !word.contains('=');
+            continue;
+        }
+        out.push(*word);
+        if !valued {
+            break;
+        }
+        valued = false;
+    }
+    out
+}
+
+/// MENTIS'S OWN RELEASE TOOL (`tools/env/mentis_env.py`) is read by what it does, as its argparse
+/// parser reads `after` (its words): its help and its reads ([`RESERVED_ENV_READS`]) stay the
+/// task's; any other subcommand changes an environment. Before the subcommand the tool takes only
+/// `--config VALUE` / `--config=VALUE` (any prefix of `--config`) and its help; any other word
+/// there is not read and is the owner's (rev2 run 61, F2: `--config status deploy` deploys).
+/// `-h`/`--help` is help only before `--` (after it, a positional: N2). Python's
+/// `_env_tool_reserved`.
+fn env_tool_reserved(after: &[&str]) -> Option<String> {
+    let not_read = |word: &str| {
+        Some(format!(
+            "it runs Mentis's release tool with an option not read here (`{word}`)"
+        ))
+    };
+    let mut at = 0;
+    while at < after.len() {
+        let word = after[at];
+        if word == "--" || !word.starts_with('-') {
+            break;
+        }
+        let (name, eq) = match word.strip_prefix("--") {
+            Some(long) => match long.split_once('=') {
+                Some((name, _)) => (name, true),
+                None => (long, false),
+            },
+            None => ("", false),
+        };
+        if word == "-h" || (!name.is_empty() && !eq && "help".starts_with(name)) {
+            return None;
+        }
+        if !name.is_empty() && "config".starts_with(name) {
+            if eq {
+                at += 1;
+                continue;
+            }
+            if after.get(at + 1).is_some_and(|value| !value.starts_with('-')) {
+                at += 2;
+                continue;
+            }
+        }
+        return not_read(word);
+    }
+    if after.get(at) == Some(&"--") {
+        return not_read("--");
+    }
+    let sub = *after.get(at)?;
+    let words = &after[at + 1..];
+    let words = &words[..words.iter().position(|word| *word == "--").unwrap_or(words.len())];
+    if RESERVED_ENV_READS.contains(&sub.to_ascii_lowercase().as_str())
+        || words.iter().any(|word| matches!(*word, "-h" | "--help"))
+    {
+        return None;
+    }
+    Some(format!(
+        "it changes a Mentis environment with its release tool (`{sub}`): a deploy goes through initiate_release"
+    ))
+}
+
+fn reserved(program: &str, args: &[&str]) -> Option<String> {
+    if RESERVED_OUTLIVING.contains(&program) {
+        return Some(format!(
+            "it schedules or starts execution that outlives this run (`{program}`)"
+        ));
+    }
+    let positional = args
+        .iter()
+        .copied()
+        .filter(|arg| !arg.starts_with('-'))
+        .collect::<Vec<_>>();
+    if program == "git" {
+        let mut at = 0;
+        while at < args.len() && args[at].starts_with('-') {
+            at += if matches!(
+                args[at],
+                "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace"
+            ) {
+                2
+            } else {
+                1
+            };
+        }
+        let sub = args.get(at).map(|sub| sub.to_ascii_lowercase()).unwrap_or_default();
+        let after = args.get(at + 1..).unwrap_or_default();
+        if sub == "push" {
+            return push_reserved(after);
+        }
+        if sub == "maintenance"
+            && after
+                .first()
+                .is_some_and(|word| matches!(word.to_ascii_lowercase().as_str(), "start" | "register"))
+        {
+            return Some(
+                "it schedules or starts execution that outlives this run (`git maintenance`)"
+                    .into(),
+            );
+        }
+        return None;
+    }
+    if program == "gh" {
+        let low = positional
+            .iter()
+            .map(|word| word.to_ascii_lowercase())
+            .collect::<Vec<_>>();
+        let pairs = low.windows(2).collect::<Vec<_>>();
+        if pairs.iter().any(|pair| pair[0] == "pr" && pair[1] == "merge") {
+            return Some(
+                "it merges a pull request into a shared branch on the remote (`gh pr merge`)"
+                    .into(),
+            );
+        }
+        if pairs.iter().any(|pair| {
+            pair[0] == "release"
+                && matches!(
+                    pair[1].as_str(),
+                    "create" | "delete" | "edit" | "upload" | "delete-asset"
+                )
+        }) {
+            return Some("it publishes or changes a release on the remote (`gh release`)".into());
+        }
+        if low.first().is_some_and(|word| word == "api") {
+            let (method, _) = option_values(args, &['X'], &["method"]);
+            if method.iter().any(|method| !method.eq_ignore_ascii_case("GET"))
+                || long_given(args, &["field", "raw-field", "input"])
+                || args.iter().any(|arg| short_flag(arg, &['f', 'F']))
+            {
+                return Some(
+                    "it changes something on the remote through its API (`gh api`)".into(),
+                );
+            }
+        }
+        return None;
+    }
+    if !program.starts_with(['$', '(']) && deploy_word(program) {
+        return Some(format!("it deploys, releases or publishes (`{program}`)"));
+    }
+    if program == "mentis_env.py" {
+        // the release tool run by its path (a file association runs it in PowerShell and cmd)
+        return env_tool_reserved(args);
+    }
+    let named: Vec<&str> = match program {
+        "python" | "python3" | "py" => {
+            let script = match python_invocation(args) {
+                PythonRun::Script(script) => script,
+                PythonRun::Module(module, after)
+                    if module
+                        .rsplit('.')
+                        .next()
+                        .is_some_and(|last| last.eq_ignore_ascii_case("mentis_env")) =>
+                {
+                    return env_tool_reserved(&after);
+                }
+                _ => return None,
+            };
+            let after = args
+                .iter()
+                .position(|arg| std::ptr::eq(*arg, script))
+                .map(|at| &args[at + 1..])
+                .unwrap_or_default();
+            let base = script
+                .replace('\\', "/")
+                .rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if base == "mentis_env.py" {
+                return env_tool_reserved(after);
+            }
+            std::iter::once(script).chain(leading_words(after)).collect()
+        }
+        "node" | "deno" | "bun" => positional.iter().copied().take(2).collect(),
+        "npm" | "npx" | "pnpm" | "yarn" => {
+            if positional
+                .first()
+                .is_some_and(|word| matches!(word.to_ascii_lowercase().as_str(), "run" | "run-script"))
+            {
+                positional.iter().copied().skip(1).take(1).collect()
+            } else {
+                positional.iter().copied().take(1).collect()
+            }
+        }
+        "make" | "gmake" | "just" => positional
+            .iter()
+            .copied()
+            .filter(|word| !word.contains('='))
+            .collect(),
+        _ => return None,
+    };
+    named
+        .into_iter()
+        .find(|word| deploy_word(word))
+        .map(|word| format!("it deploys, releases or publishes (`{word}`)"))
+}
+
+/// rev2 run 61 (F3): RUNNERS THAT RUN ANY COMMAND they are given, after these words (none: the
+/// runner itself). What they run is reserved as that command is, whatever the runner's own
+/// category (`install`) the task grants. (`npx`, `npm exec`, `pnpm dlx`, `yarn dlx`, `bun x` run
+/// only a tester or builder inside a task; `cargo run` runs the workspace's own binary.)
+/// Python's `RUNNERS`.
+const RUNNERS: &[(&str, &[&[&str]])] = &[
+    ("uv", &[&["run"], &["tool", "run"]]),
+    ("uvx", &[&[]]),
+    ("poetry", &[&["run"]]),
+    ("pipenv", &[&["run"]]),
+    ("pdm", &[&["run"]]),
+    ("rye", &[&["run"]]),
+    ("hatch", &[&["run"]]),
+    ("pipx", &[&["run"]]),
+    ("conda", &[&["run"]]),
+    ("mamba", &[&["run"]]),
+    ("micromamba", &[&["run"]]),
+];
+
+/// What a runner ([`RUNNERS`]) runs.
+enum Running<'a> {
+    /// the command it runs
+    Inner(&'a [&'a str]),
+    /// the runner's own options come before it (`uv run --with x git push`, `uv --quiet run ...`,
+    /// `conda run -n x ...`): whether a word is an option's value is not read
+    Unread,
+}
+
+/// Python's `_runner_inner`: what a runner runs, None for anything else.
+fn runner_inner<'a>(program: &str, args: &'a [&'a str]) -> Option<Running<'a>> {
+    let (_, forms) = RUNNERS.iter().find(|(name, _)| *name == program)?;
+    let low = args.iter().map(|arg| arg.to_ascii_lowercase()).collect::<Vec<_>>();
+    let after = forms.iter().find_map(|form| {
+        (low.len() >= form.len() && low.iter().zip(form.iter()).all(|(word, part)| word == part))
+            .then(|| &args[form.len()..])
+    });
+    let Some(mut after) = after else {
+        if low.first().is_some_and(|word| word.starts_with('-')) && low.iter().any(|word| word == "run") {
+            return Some(Running::Unread);
+        }
+        return None;
+    };
+    if after.first() == Some(&"--") {
+        after = &after[1..];
+    }
+    let first = after.first()?;
+    if first.starts_with('-') {
+        return Some(Running::Unread);
+    }
+    Some(Running::Inner(after))
+}
+
+/// rev2 H2: THE PACKAGE MANAGERS' EXACT INSTALL FORMS. A package manager is read as `install`
+/// only when its leading words are one of these (no option before them, nothing it runs after
+/// them), as `read` for a listing, and as nothing otherwise (asked). `[]` = any arguments.
+/// Python's `INSTALL_FORMS`.
+const INSTALL_FORMS: &[(&str, &[&[&str]])] = &[
+    ("pip", &[&["install"], &["uninstall"]]),
+    ("pip3", &[&["install"], &["uninstall"]]),
+    (
+        "uv",
+        &[
+            &["sync"],
+            &["add"],
+            &["remove"],
+            &["lock"],
+            &["pip", "install"],
+            &["pip", "uninstall"],
+            &["pip", "sync"],
+        ],
+    ),
+    ("poetry", &[&["install"], &["add"], &["remove"], &["lock"], &["sync"], &["update"]]),
+    ("pipx", &[&["install"], &["uninstall"], &["upgrade"]]),
+    ("conda", &[&["install"], &["remove"], &["update"]]),
+    ("choco", &[&["install"], &["uninstall"], &["upgrade"]]),
+    ("winget", &[&["install"], &["uninstall"], &["upgrade"]]),
+    ("scoop", &[&["install"], &["uninstall"], &["update"]]),
+    ("apt", &[&["install"], &["remove"], &["update"], &["upgrade"]]),
+    ("apt-get", &[&["install"], &["remove"], &["update"], &["upgrade"]]),
+    ("brew", &[&["install"], &["uninstall"], &["upgrade"], &["update"]]),
+    ("cargo-install", &[&[]]),
+    ("ensurepip", &[&[]]),
+];
+
+/// What a package manager lists (`pip list`): a read. Python's `INSTALL_READS`.
+const INSTALL_READS: &[&str] = &["list", "show", "freeze", "--version"];
+
+/// ensurepip's own options: it installs pip into the running interpreter and nothing else.
+/// Python's `ENSUREPIP_OPTIONS`.
+const ENSUREPIP_OPTIONS: &[&str] = &[
+    "--upgrade",
+    "--default-pip",
+    "--user",
+    "--altinstall",
+    "-v",
+    "--verbose",
+];
+
+/// Python's `_install_form`: `install` for an exact install form, `read` for a listing, None for
+/// anything else (not read).
+fn install_form(program: &str, args: &[&str]) -> Option<&'static str> {
+    let (_, forms) = INSTALL_FORMS.iter().find(|(name, _)| *name == program)?;
+    let low = args.iter().map(|arg| arg.to_ascii_lowercase()).collect::<Vec<_>>();
+    if program == "ensurepip" {
+        return low
+            .iter()
+            .all(|arg| ENSUREPIP_OPTIONS.contains(&arg.as_str()))
+            .then_some("install");
+    }
+    if low.first().is_some_and(|word| INSTALL_READS.contains(&word.as_str())) {
+        return Some("read");
+    }
+    forms
+        .iter()
+        .any(|form| {
+            low.len() >= form.len() && low.iter().zip(form.iter()).all(|(word, part)| word == part)
+        })
+        .then_some("install")
+}
+
+/// rev2 H1/H2: whether a package tool's module (`uv`, `uv.__main__`, `pip`, `ensurepip`) is run.
+/// Python's `PACKAGE_MODULES`: the module's first part is a runner, `pip` or `ensurepip`.
+fn package_module_tool(module: &str) -> Option<(String, bool)> {
+    let module = module.to_ascii_lowercase();
+    let (first, rest) = module.split_once('.').unwrap_or((module.as_str(), ""));
+    (RUNNERS.iter().any(|(name, _)| *name == first) || matches!(first, "pip" | "ensurepip"))
+        .then(|| (first.to_owned(), matches!(rest, "" | "__main__")))
+}
+
+/// `python -m <package tool> ...` read as the tool's executable form: `Some(Some(words))` (any
+/// environment assignments in front kept), `Some(None)` for a part of the package not read, None
+/// for anything else.
+fn package_module(args: &[String]) -> Option<Option<Vec<String>>> {
+    let assignments = args.iter().take_while(|word| is_environment_assignment(word)).count();
+    let words = args[assignments..].iter().map(String::as_str).collect::<Vec<_>>();
+    let first = words.first()?.trim_start_matches('&');
+    let (program, rest) = if first.is_empty() {
+        (*words.get(1)?, words.get(2..).unwrap_or_default())
+    } else {
+        (first, &words[1..])
+    };
+    if !matches!(program_name(program).as_str(), "python" | "python3" | "py") {
+        return None;
+    }
+    let PythonRun::Module(module, after) = python_invocation(rest) else {
+        return None;
+    };
+    let (tool, read) = package_module_tool(&module)?;
+    if !read {
+        return Some(None);
+    }
+    Some(Some(
+        args[..assignments]
+            .iter()
+            .cloned()
+            .chain(std::iter::once(tool))
+            .chain(after.into_iter().map(str::to_owned))
+            .collect(),
+    ))
+}
+
+/// Marks a statement's reading as reserved to the owner: outside the task, whatever it consents,
+/// and never a read (which every mode grants).
+fn reserve(operation: &mut OperationEvidence, why: &str) {
+    let reason = format!("{why}: {RESERVED_SUFFIX}");
+    if !operation.outside.contains(&reason) {
+        operation.outside.push(reason);
+    }
+    operation.within = false;
+    if operation.category == "read" {
+        operation.category = "run".into();
+        operation.parts = vec!["run".into()];
+    }
+}
+
+/// One simple command, its redirects already taken out, with what no task's consent covers
+/// ([`reserved`]) laid over its reading.
+fn classify_args(
+    command: &str,
+    redirected: Redirected,
+    cwd: Option<String>,
+    workspace: Option<&Path>,
+    brain: &Path,
+    consent: &Consent,
+    shell: &str,
+) -> OperationEvidence {
+    // A PACKAGE TOOL RUN AS A MODULE IS THAT TOOL (rev2 H1/H2): `python -m uv ...` and `python
+    // -m uv.__main__ ...` run exactly what `uv ...` runs, so they are read as the executable form
+    // is (what a runner launches reserved; `install` only for an exact install form). Any other
+    // part of such a package (`uv.foo`) is not read. Python's `PACKAGE_MODULES`.
+    match package_module(&redirected.args) {
+        Some(None) => return unknown_command(command.into(), cwd, shell),
+        Some(Some(args)) => {
+            return classify_args(
+                command,
+                Redirected { args, ..redirected },
+                cwd,
+                workspace,
+                brain,
+                consent,
+                shell,
+            );
+        }
+        None => {}
+    }
+    let words = redirected
+        .args
+        .iter()
+        .skip_while(|word| is_environment_assignment(word))
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    let why = words.first().and_then(|first| {
+        let first = first.trim_start_matches('&');
+        let (program, args) = if first.is_empty() {
+            (words.get(1).copied().unwrap_or_default(), words.get(2..).unwrap_or_default())
+        } else {
+            (first, &words[1..])
+        };
+        reserved(&program_name(program), args)
+    });
+    // A RUNNER THAT RUNS ANY COMMAND ([`RUNNERS`]; rev2 run 61, F3): what it runs behind its own
+    // options is not read; what it runs is reserved as it would be alone, and what is not read
+    // alone is not read behind it (Python reads `uv run`/`poetry run` as what they run).
+    let mut why = why;
+    if why.is_none() {
+        let (program, args) = match words.first().map(|first| first.trim_start_matches('&')) {
+            Some("") => (words.get(1).copied().unwrap_or_default(), words.get(2..).unwrap_or_default()),
+            Some(first) => (first, &words[1..]),
+            None => ("", &words[..0]),
+        };
+        match runner_inner(&program_name(program), args) {
+            Some(Running::Unread) => return unknown_command(command.into(), cwd, shell),
+            Some(Running::Inner(inner)) => {
+                let inner = classify_args(
+                    command,
+                    Redirected {
+                        args: inner.iter().map(|word| (*word).to_owned()).collect(),
+                        writes: Vec::new(),
+                        unknown: 0,
+                        reads: Vec::new(),
+                    },
+                    cwd.clone(),
+                    workspace,
+                    brain,
+                    consent,
+                    shell,
+                );
+                why = inner
+                    .outside
+                    .iter()
+                    .find_map(|reason| reason.strip_suffix(&format!(": {RESERVED_SUFFIX}")))
+                    .map(str::to_owned);
+                if why.is_none() && inner.category == "other" {
+                    return unknown_command(command.into(), cwd, shell);
+                }
+            }
+            None => {}
+        }
+    }
+    let mut operation =
+        classify_args_read(command, redirected, cwd, workspace, brain, consent, shell);
+    if let Some(why) = why {
+        reserve(&mut operation, &why);
+    }
+    operation
+}
+
 /// One simple command, its redirects already taken out: what it is, what it writes and reads,
 /// and whether that stays inside the task (Python's `_simple` with `_check`).
-fn classify_args(
+fn classify_args_read(
     command: &str,
     redirected: Redirected,
     cwd: Option<String>,
@@ -3019,6 +3691,19 @@ fn classify_args(
     {
         words.remove(0);
     }
+    // BATCH E (demoE E-8): `export NAME=value ...` sets what a setting in front of a command sets
+    // (`NAME=value cmd`), for the rest of the command: one that steers what runs or where it
+    // writes is not read, as there; any other is routine (Python's `export`).
+    if !powershell
+        && words.len() > 1
+        && program_name(&words[0]) == "export"
+        && words[1..].iter().all(|word| is_environment_assignment(word))
+    {
+        if words[1..].iter().any(|word| steering_assignment(word)) {
+            return unknown_command(command.into(), cwd, shell);
+        }
+        words.clear();
+    }
     let program = words
         .first()
         .map(|word| program_name(word))
@@ -3042,6 +3727,29 @@ fn classify_args(
             return unknown_command(command.into(), cwd, shell);
         }
         if !rest.is_empty() {
+            return classify_args(
+                command,
+                Redirected {
+                    args: rest,
+                    writes,
+                    unknown,
+                    reads,
+                },
+                cwd,
+                workspace,
+                brain,
+                consent,
+                shell,
+            );
+        }
+    }
+    if matches!(program.as_str(), "uv" | "poetry")
+        && words.get(1).is_some_and(|word| word.eq_ignore_ascii_case("run"))
+    {
+        // `uv run X` and `poetry run X` are read as X (Python's `carried`)
+        let args = words[1..].iter().map(String::as_str).collect::<Vec<_>>();
+        if let Some(Running::Inner(inner)) = runner_inner(&program, &args) {
+            let rest = inner.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>();
             return classify_args(
                 command,
                 Redirected {
@@ -3886,8 +4594,9 @@ fn command_category<'a>(
                         | "coverage"
                 ) {
                     "test"
-                } else if matches!(module, "pip" | "pipx" | "uv" | "poetry" | "ensurepip") {
-                    "install"
+                } else if package_module_tool(module).is_some() {
+                    // read as the tool itself before this (`package_module`)
+                    "other"
                 } else if matches!(
                     module,
                     "json" | "tabnanny" | "this" | "site" | "platform" | "sysconfig"
@@ -3975,27 +4684,10 @@ fn command_category<'a>(
         }
         return Some("build");
     }
-    if matches!(
-        program,
-        "pip"
-            | "pip3"
-            | "uv"
-            | "poetry"
-            | "pipx"
-            | "conda"
-            | "choco"
-            | "winget"
-            | "scoop"
-            | "apt"
-            | "apt-get"
-            | "brew"
-            | "cargo-install"
-    ) {
-        return Some(if matches!(sub, "list" | "show" | "freeze" | "--version") {
-            "read"
-        } else {
-            "install"
-        });
+    if INSTALL_FORMS.iter().any(|(name, _)| *name == program) {
+        // rev2 H2: `install` only in an exact install form
+        let lower = lower.iter().map(String::as_str).collect::<Vec<_>>();
+        return Some(install_form(program, &lower).unwrap_or("other"));
     }
     if matches!(program, "cargo" | "go" | "dotnet") {
         return Some(
@@ -4035,6 +4727,11 @@ fn command_category<'a>(
         } else {
             "edit"
         });
+    }
+    if matches!(program, "sleep" | "start-sleep") {
+        // BATCH E (demoE E-8): A WAIT IS NOT A READ. It reads nothing, but it keeps the run going
+        // (a deploy waits for the run that holds it, E-20): a program run where it is.
+        return Some("run");
     }
     if readers.contains(&program) {
         if program == "sed"
