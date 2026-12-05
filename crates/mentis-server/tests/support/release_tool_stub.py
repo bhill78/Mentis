@@ -1,18 +1,23 @@
-"""A non-deploying release-tool stand-in for governed_release_front.rs."""
+"""A non-deploying release-tool stand-in for governed_release_front.rs.
+
+Everything it keeps goes in MENTIS_RELEASE_STUB_DIR: one line per invocation (its arguments and
+working folder), and -- for the deploy itself -- a marker written only after the test has created
+`proceed` there, so the deploy demonstrably outlives whatever the test did in between (ending the
+front's serving task, or killing the front's whole process tree). The marker is written to a
+temporary name and renamed, so a reader never sees it half-written.
+"""
 
 import json
 import os
 import pathlib
-import subprocess
 import sys
 import time
 
 
-log = pathlib.Path(os.environ["MENTIS_RELEASE_STUB_LOG"])
-marker = pathlib.Path(os.environ["MENTIS_RELEASE_STUB_MARKER"])
+top = pathlib.Path(os.environ["MENTIS_RELEASE_STUB_DIR"])
 args = sys.argv[1:]
-with log.open("a", encoding="utf-8") as out:
-    out.write(json.dumps(args) + "\n")
+with (top / "release-invocations.jsonl").open("a", encoding="utf-8") as out:
+    out.write(json.dumps({"args": args, "cwd": os.getcwd()}) + "\n")
 
 if args[-1:] == ["--check-only"]:
     if "missing-gate" in args:
@@ -26,6 +31,13 @@ if args[-1:] == ["--check-only"]:
         raise SystemExit(2)
     raise SystemExit(0)
 
-# The actual deploy stand-in deliberately outlives the HTTP exchange and front serving task.
-time.sleep(0.8)
-marker.write_text("detached release tool survived\n", encoding="utf-8")
+print("stub deploy started", flush=True)
+deadline = time.monotonic() + 60
+while not (top / "proceed").exists():
+    if time.monotonic() > deadline:
+        raise SystemExit("the test never said proceed")
+    time.sleep(0.05)
+partial = top / "detached-finished.partial"
+partial.write_text(f"detached release tool survived {os.getpid()}\n", encoding="utf-8")
+os.replace(partial, top / "detached-finished.txt")
+print("stub deploy finished", flush=True)

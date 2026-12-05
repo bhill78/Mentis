@@ -1889,6 +1889,21 @@ def cmd_status(cfg: Config, a) -> int:
 
 # -- starting and stopping ------------------------------------------------------------
 
+#: what a test environment's front needs to start the governed TEST deploy (front/release.rs)
+RELEASE_TOOLING_VARS = ("MENTIS_RELEASE_PYTHON", "MENTIS_RELEASE_TOOL", "MENTIS_RELEASE_CONFIG",
+                        "MENTIS_RELEASE_LOGS")
+
+
+def _release_tooling(cfg: Config, env: dict) -> dict:
+    """The release tool, Python, environments file and log folder the governed TEST deploy uses,
+    for a test environment's launcher; empty values for every other role."""
+    if env.get("role") != "test":
+        return {var: "" for var in RELEASE_TOOLING_VARS}
+    return dict(zip(RELEASE_TOOLING_VARS, (
+        os.path.abspath(cfg.python), os.path.abspath(__file__), os.path.abspath(cfg.path),
+        os.path.abspath(cfg.state(env["name"]) / "governed-releases"))))
+
+
 def _launch_cmd(cfg: Config, env: dict, rid: str) -> pathlib.Path:
     rdir = cfg.release_dir(rid)
     run_dir = env["run_dir"]
@@ -1902,6 +1917,15 @@ def _launch_cmd(cfg: Config, env: dict, rid: str) -> pathlib.Path:
         lines.append(f'set "{var}={value}"')
     for var in env.get("unset") or ():
         lines.append(f'set "{var}="')
+    # THE GOVERNED TEST DEPLOY (`initiate_release`, front/release.rs) runs exactly this release
+    # tool, with this Python and this environments file -- the ones every other deploy of TEST
+    # uses, so the environment it relaunches is the one this launcher describes -- and keeps its
+    # output in the environment's own state folder. They are written here, by the tool that
+    # starts the environment, never found on PATH or in the serving release's folder. Only a
+    # test environment's front may start that deploy; every other front has them explicitly
+    # empty, so the operation refuses there in words.
+    for var, value in _release_tooling(cfg, env).items():
+        lines.append(f'set "{var}={value}"')
     if env.get("agents", False):
         lines += [f'set "MARS_BACKENDS_FILE={env["backends"]}"',
                   f"set MENTIS_MARS_COMMAND={mars} stdio"]
@@ -3065,9 +3089,23 @@ def cmd_deploy(cfg: Config, a) -> int:
     if env["role"] == "production":
         raise Refused("production takes releases through `promote`, which checks the gates")
     cfg.release(a.release)
+    check_only = getattr(a, "check_only", False)
+    if check_only:
+        # CHECKS ONLY: the governed operation's preflight. It carries no owner's words (nothing
+        # it could record) and is never followed by the reclaim sweep: it changes nothing.
+        given = [flag for flag, value in (
+            ("--acceptance-override", getattr(a, "acceptance_override", None)),
+            ("--qualification-override", getattr(a, "qualification_override", None)),
+            ("--owner-approved", getattr(a, "owner_approved", None)),
+            ("--replaces-integration", getattr(a, "replaces_integration", None)),
+            ("--removes-test", getattr(a, "removes_test", None)),
+            ("--interrupt-runs", getattr(a, "interrupt_runs", False)),
+            ("--migrate", getattr(a, "migrate", False))) if value]
+        if given:
+            raise Refused(f"--check-only only checks: it takes none of {', '.join(given)}. Nothing was changed")
     with _EnvLock(cfg, a.environment, f"deploy {a.release}"):
         rc = _deploy_locked(cfg, env, a)
-    if rc == 0:
+    if rc == 0 and not check_only:
         reclaim_after_switch(cfg, f"deploy {a.environment} {a.release}")
     return rc
 
