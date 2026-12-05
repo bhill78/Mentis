@@ -1207,7 +1207,7 @@ pub(crate) fn delegate(
             }
             Some(pyjson::dict([(
                 "path",
-                Py::str(crate::pypath::normpath(named)),
+                Py::str(crate::pypath::declared_normpath(named)),
             )]))
         }
         Some(_) => {

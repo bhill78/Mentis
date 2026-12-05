@@ -8079,7 +8079,8 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
                     raise NotPermitted(
                         f"{named!r} is not an absolute directory for the "
                         "child to work in")
-                repository = {"path": os.path.normpath(named)}
+                from mentis.conversation.posting import declared_normpath
+                repository = {"path": declared_normpath(named)}
             else:
                 mine = _declared(cv, parent) if parent else None
                 path = (mine if isinstance(mine, str) else
