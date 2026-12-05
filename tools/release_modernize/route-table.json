@@ -231,6 +231,13 @@
       "owner": "rust"
     },
     {
+      "id": "authority",
+      "method": "GET",
+      "path": "/api/authority",
+      "owner": "rust",
+      "python_handler": false
+    },
+    {
       "id": "execution",
       "method": "GET",
       "path": "/api/execution",

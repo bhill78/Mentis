@@ -136,6 +136,7 @@ pub const ROUTES: &[Route] = &[
     record_post::ARTIFACT_SERVE,
     compose::RESULT_REF,
     compose::CONTINUATION,
+    compose::AUTHORITY,
     compose::EXECUTION,
     static_files::ROUTE,
     window::POSTS,

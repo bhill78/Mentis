@@ -197,6 +197,7 @@
     {"id": "artifact-serve", "method": "GET", "path": "/api/artifacts/*", "owner": "rust"},
     {"id": "result-ref", "method": "GET", "path": "/fluid/api/result-ref", "owner": "rust"},
     {"id": "continuation", "method": "GET", "path": "/api/continuation", "owner": "rust"},
+    {"id": "authority", "method": "GET", "path": "/api/authority", "owner": "rust", "python_handler": false},
     {"id": "execution", "method": "GET", "path": "/api/execution", "owner": "rust"},
     {"id": "python-capability-host-api", "method": "*", "path": "/api/*", "owner": "unavailable"},
     {"id": "python-capability-host-fluid", "method": "*", "path": "/fluid/api/*", "owner": "unavailable"},

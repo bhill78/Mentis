@@ -42,6 +42,54 @@ pub const EXECUTION: Route = Route {
     answer: |_, _| Reply::NotOwned,
 };
 
+/// `GET /api/authority` (batch E, E-1): what an owner may grant a Work, as the server enforces it --
+/// the organising set "May coordinate this work" grants (`worker.AUTHORITY`) and each governed
+/// operation with the words that say what it allows ([`mentis_rules::permitted::governed`]). Quiet
+/// offers exactly these, so an operation added to the governed set appears there with its words
+/// and needs no change in the page. Reads nothing from the record.
+pub const AUTHORITY: Route = Route {
+    name: "authority",
+    door: Door::Api,
+    answer: authority,
+};
+
+fn authority(_: &Context, ask: &Ask) -> Reply {
+    if ask.path != "/api/authority" || ask.method != "GET" {
+        return Reply::NotOwned;
+    }
+    Reply::Answer {
+        status: 200,
+        content_type: "application/json",
+        body: authority_body().into_bytes(),
+    }
+}
+
+fn authority_body() -> String {
+    use mentis_rules::permitted;
+    dict([
+        (
+            "organising",
+            Py::List(permitted::authority().iter().map(Py::str).collect()),
+        ),
+        (
+            "governed",
+            Py::List(
+                permitted::governed()
+                    .into_iter()
+                    .map(|(op, name, allows)| {
+                        dict([
+                            ("operation", Py::str(op)),
+                            ("name", Py::str(name)),
+                            ("allows", Py::str(allows)),
+                        ])
+                    })
+                    .collect(),
+            ),
+        ),
+    ])
+    .dumps()
+}
+
 pub const RESULT_REF: Route = Route {
     name: "result-ref",
     door: Door::FluidGet,
@@ -211,6 +259,29 @@ fn candidates_of(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// batch E (E-1): the page is told the organising set and every governed operation with its
+    /// words, so it can grant one without naming operations itself.
+    #[test]
+    fn the_authority_catalogue_names_the_organising_set_and_each_governed_operation() {
+        let body: serde_json::Value = serde_json::from_str(&authority_body()).unwrap();
+        let organising: Vec<&str> = body["organising"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(organising.contains(&"coordinate") && organising.contains(&"respond"));
+        assert!(!organising.contains(&"submit_job"));
+        let governed: Vec<&str> = body["governed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v["operation"].as_str())
+            .collect();
+        assert_eq!(governed, ["initiate_release", "submit_job"]);
+        assert!(body["governed"][0]["allows"].as_str().unwrap().contains("TEST"));
+    }
 
     #[test]
     fn the_brain_is_named_as_brain_of_names_it() {
