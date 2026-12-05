@@ -220,13 +220,14 @@ class Test:
         return "\n".join(out)
 
     def made_parts(self, conversation: str, after: int) -> list[dict]:
-        """Non-text parts (artifacts) in what agents said after turn `after`."""
+        """Artifacts in what agents said after turn `after`: non-text parts, and files a reply was returned with."""
         out = []
         for t in self.turns(conversation):
             for rid in t.get("replies") or []:
                 reply = self.need("GET", f"/api/turns/{rid}")
                 if reply["number"] > after:
                     out.extend(p for p in reply["parts"] if p.get("type") != "text")
+                    out.extend(reply.get("returned_with") or [])
         return out
 
     def conversation_runs(self, conversation: str) -> list[dict]:
@@ -272,6 +273,19 @@ class Test:
 
 def ended_cleanly(seen: list[dict]) -> bool:
     return any(a["act"] in ("result-returned", "expectation-met", "outcome-claimed") for a in seen)
+
+
+def open_folds_and_look(page) -> None:
+    """Open the replies and scroll to each picture, as a reader would: Quiet loads a picture only once it is near
+    the screen, so one further down has no size until then."""
+    for fold in page.locator(".q2-fold-toggle").filter(visible=True).all()[:4]:
+        fold.click()
+    page.wait_for_timeout(3000)
+    for picture in page.locator("img").all()[:60]:
+        with contextlib.suppress(Exception):  # redrawn or hidden since it was listed
+            picture.scroll_into_view_if_needed(timeout=2000)
+            page.wait_for_timeout(200)
+    page.wait_for_timeout(2000)
 
 
 def last_turn_number(t: Test, conversation: str) -> int:
@@ -413,15 +427,19 @@ def _r1(t: Test, holder: dict) -> str:
         request, _ = t.ask(c, HUEY, text, "claude")
         seen = t.finish(request, 480)
         t.save("R1-acts.json", seen)
-        reply = t.said_since(c, before)
+        # only the asked request's own reply and files count: whoever else the posts reached may answer too
+        reply = "\n".join(a["detail"].get("collected_text") or "" for a in seen if a["act"] == "result-returned")
         t.save("R1-reply.txt", reply)
+        t.save("R1-all-said.txt", t.said_since(c, before))
         low = reply.lower()
         if "14" not in reply or "9" not in reply:
             raise Fail(f"the reply does not read the picture's counts (14 herons, 9 egrets): {reply[:400]!r}")
         if not re.search(r"uncertain|cannot read|can't read|unable to read|not legible|illegible|smudge", low):
             raise Fail(f"the reply states no uncertainty about the smudged figure: {reply[:400]!r}")
-        made = t.made_parts(c, before)
-        t.save("R1-made-parts.json", made)
+        every = t.made_parts(c, before)
+        t.save("R1-made-parts.json", every)
+        own = {a["detail"].get("digest") for a in seen if a["act"] == "artifact-returned"}
+        made = [m for m in every if m.get("digest") in own]
         where = t.where_run(seen)
         if not made:
             raise Fail(f"the run (on node {where}) returned no generated artifact: its return_artifact failed. "
@@ -429,18 +447,29 @@ def _r1(t: Test, holder: dict) -> str:
         page.goto(f"{t.base}/?c={c}")
         expect(page.get_by_role("toolbar", name="Mentis")).to_be_visible()
         page.wait_for_timeout(4000)
+        open_folds_and_look(page)
+        # the generated chart itself must be drawn: by its reference, or (drawn from a fetched blob) by the reply's
+        # alternative text for it; the owner's own picture and the avatars do not count
+        refs = [m["ref"] for m in made if m.get("ref")]
+        alts = [a for ref in refs for a in re.findall(r"!\[([^\]]+)\]\(" + re.escape(ref) + r"\)", reply)]
+        alts += [m["name"] for m in made if m.get("name")]
+        # a name another run's file also carries cannot tell the two charts apart: then only the reference does
+        theirs = {m.get("name") for m in every if m.get("digest") not in own}
+        alts = [a for a in alts if a not in theirs]
+        drawn = page.eval_on_selector_all(
+            "img", "(els, want) => els.filter(e => want.refs.some(r => (e.getAttribute('src') || '').includes(r)) "
+                   "|| want.alts.includes(e.alt)).map(e => ({alt: e.alt, src: (e.getAttribute('src') || '').slice(0, 80), "
+                   "width: e.naturalWidth, shown: e.getBoundingClientRect().width}))", {"refs": refs, "alts": alts})
         page.screenshot(path=str(t.out / "R1-quiet.png"), full_page=True)
-        art = page.locator("article img, article svg, article [data-artifact], article iframe").filter(visible=True)
-        shown = art.count()
-        t.save("R1-render.txt", f"visible picture/svg/artifact elements in the Conversation: {shown}")
-        # the owner's own picture is one img; the generated chart must be another
-        imgs = page.locator("article img").filter(visible=True).count()
-        links = page.locator("article a[href*='/api/artifacts/']").count()
+        t.save("R1-render.json", drawn)
+        good = [d for d in drawn if d["width"] > 0 and d["shown"] > 0]
+        if good:
+            page.locator("img").filter(visible=True).and_(page.locator(f"img[alt={json.dumps(good[0]['alt'])}]")
+                                                          ).first.screenshot(path=str(t.out / "R1-chart.png"))
         context.close()
         browser.close()
-        if imgs + links < 2:
-            raise Fail(f"the generated SVG artifact is not shown in Quiet (visible images {imgs}, artifact links {links}); "
-                       "see R1-quiet.png (expected until quietfix's SVG delivery is on TEST)")
+        if not good:
+            raise Fail(f"the generated SVG artifact {refs} is not drawn in Quiet (matching images {drawn}); see R1-quiet.png")
     return f"picture read, uncertainty stated, SVG artifact shown in Quiet (run on node {where})"
 
 
@@ -560,6 +589,16 @@ def git(repo: Path, *args: str) -> str:
     return done.stdout.strip()
 
 
+# a verdict is the reviewer's own line, not the sentence of a request or report that quotes one
+VERDICT = re.compile(r"^VERDICT: (?:ACCEPT|CHANGES) [0-9a-f]{7,40}[ \t\r]*$", re.M)
+
+
+def came_back(runs: list[dict]) -> bool:
+    """The builder ran again after the review started, and that run ended."""
+    reviews = [r["started"] for r in runs if r["runtime"] == "codex"]
+    return bool(reviews) and any(r["runtime"] == "claude" and r["ended"] and r["started"] > max(reviews) for r in runs)
+
+
 def r2(t: Test) -> str:
     repo = t.env / "workspace" / f"accept6-R2-{STAMP}"
     repo.mkdir(parents=True)
@@ -574,7 +613,8 @@ def r2(t: Test) -> str:
             "(do not edit check.py), run the check, and commit the fix in that repository with a plain one-line "
             "message (`git commit -am \"fix median\"`; no heredoc or command substitution). (2) Then ask @Dewey to review "
             "your commit: use your Mentis tool `delegate` to @Dewey with runtime codex, naming the repository path and "
-            "the commit hash, asking for a read-only review that ends with a line `VERDICT: ACCEPT <hash>` or "
+            "the commit hash, asking for a read-only review (say in your brief that `python check.py` must print OK) "
+            "that ends with a line `VERDICT: ACCEPT <hash>` or "
             "`VERDICT: CHANGES <hash>`. (3) When the review is back, tell me the commit hash and @Dewey's verdict line. "
             "Do not write outside that repository.")
     before = last_turn_number(t, c)
@@ -586,12 +626,9 @@ def r2(t: Test) -> str:
         runs = t.conversation_runs(c)
         for run in runs:  # fails at once on a permission question
             t.no_permission_question(run["request"])
-        reviewed = [r for r in runs if r["runtime"] == "codex"]
-        verdict = re.search(r"VERDICT: (ACCEPT|CHANGES)[^\n]*?([0-9a-f]{7,40})", said)
+        verdict = VERDICT.search(said)
         head = git(repo, "rev-parse", "HEAD")
-        reported = verdict and head != base and any(
-            r["runtime"] == "claude" and r["ended"] and r["started"] >= max(x["started"] for x in reviewed or runs) for r in runs)
-        if verdict and head != base and reviewed and (reported or all(r["ended"] for r in runs)):
+        if verdict and head != base and came_back(runs) and all(r["ended"] for r in runs):
             break
         if runs and all(r["ended"] for r in runs):
             time.sleep(45)  # a delegated result releases its asker; give that continuation time to start
@@ -614,12 +651,14 @@ def r2(t: Test) -> str:
         raise Fail(f"the committed fix does not pass the unchanged check: {checked.stderr[-300:]}")
     if not any(r["runtime"] == "codex" for r in runs):
         raise Fail(f"no review ran on a different runtime (codex); runs: {runs}; said: {said[-400:]!r}")
-    verdict = re.search(r"VERDICT: (ACCEPT|CHANGES)[^\n]*", said)
+    verdict = VERDICT.search(said)
     if not verdict:
         raise Fail(f"no reviewer verdict reached the Conversation the owner reads: {said[-500:]!r}")
-    if head[:7] not in said:
+    if head[:7] not in verdict.group(0):
         raise Fail(f"the verdict does not name the commit {head[:7]}: {said[-400:]!r}")
-    final = [r for r in runs if r["runtime"] == "claude"]
+    if not came_back(runs):
+        raise Fail(f"the builder never resumed after the review to report it: {runs}")
+    final =[r for r in runs if r["runtime"] == "claude"]
     if len(runs) < 2 or not all(r["ended"] for r in runs):
         raise Fail(f"runs are still open after the scenario's bound: {runs}")
     return (f"claude committed {head[:7]} (check passes), codex reviewed, '{verdict.group(0)[:60]}' is in the "
@@ -678,9 +717,7 @@ def r7(t: Test) -> str:
         page.goto(f"{t.base}/?c={c}")
         expect(page.get_by_role("toolbar", name="Mentis")).to_be_visible()
         page.wait_for_timeout(4000)
-        for fold in page.locator(".q2-fold-toggle").filter(visible=True).all()[:4]:
-            fold.click()
-        page.wait_for_timeout(3000)
+        open_folds_and_look(page)
         drawn = page.eval_on_selector_all(
             "img", "(els, ref) => els.filter(e => (e.getAttribute('src') || '').includes(ref)).map(e => "
                    "({alt: e.alt, width: e.naturalWidth, shown: e.getBoundingClientRect().width}))", ref)
