@@ -1564,11 +1564,9 @@ async fn run_once(
         record,
     } = launch;
     let resumed = resumed_from.is_some();
-    // Offer discovery is pre-start work. Each MARS question has its own timeout, but a linked
-    // node set used to be walked serially with no aggregate bound. Under concurrent node
-    // acceptance that could leave an accepted request with no durable next act for minutes.
-    const CATALOGUE_BOUND: std::time::Duration = std::time::Duration::from_secs(60);
-    let offers = bounded_catalogue(mars.offers(), CATALOGUE_BOUND).await?;
+    // Offer discovery is pre-start work. Mars bounds and asks each node concurrently, so a silent
+    // linked node is unavailable without delaying an answering node or losing the whole catalogue.
+    let offers = mars.offers().await;
     let asked = handoff::Asked {
         triggered_at: Some(triggered_at),
         dispatch_began: Some(dispatch_began),
@@ -1740,28 +1738,6 @@ async fn run_once(
         .await?;
     }
     Ok(ran)
-}
-
-async fn bounded_catalogue<F, T>(catalogue: F, bound: std::time::Duration) -> Result<T, String>
-where
-    F: std::future::Future<Output = T>,
-{
-    tokio::time::timeout(bound, catalogue).await.map_err(|_| format!(
-        "runtime catalogue did not answer within {} s", bound.as_secs_f64()
-    ))
-}
-
-#[cfg(test)]
-mod dispatch_bound_tests {
-    use super::bounded_catalogue;
-
-    #[tokio::test(start_paused = true)]
-    async fn an_offer_scan_that_never_answers_has_one_aggregate_bound() {
-        let result = bounded_catalogue(
-            std::future::pending::<()>(), std::time::Duration::from_secs(60),
-        ).await;
-        assert_eq!(result.unwrap_err(), "runtime catalogue did not answer within 60 s");
-    }
 }
 
 fn fresh(prefix: &str) -> String {

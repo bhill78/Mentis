@@ -130,6 +130,12 @@ const NODE_ASK_PREFIX: &str = "mentis-node:";
 /// while a backend is still starting, and waiting exactly that long lost the whole listing, so the
 /// first dispatch found no runtime at all.
 const OWN_ASK_S: u64 = 15;
+/// A linked node is already initialized when it joins. It must not hold every other node's offer
+/// for the full per-question MARS deadline when it stops answering without dropping its link.
+const REMOTE_OFFER_S: u64 = 5;
+/// Starting the local MARS may legitimately consume each of initialize, catalogue and capacity's
+/// own bound. It is still bounded independently of every linked node.
+const LOCAL_OFFER_S: u64 = OWN_ASK_S * 3 + 5;
 const NATIVE_EVENT_CHANNEL: usize = 256;
 const NATIVE_EVENT_RETAINED: usize = 128;
 static NEXT_LINK_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -1257,6 +1263,25 @@ impl Mars {
         }
     }
 
+    async fn bounded_offer(&self, node: &str) -> NodeOffer {
+        let bound_s = if node == LOCAL { LOCAL_OFFER_S } else { REMOTE_OFFER_S };
+        match tokio::time::timeout(std::time::Duration::from_secs(bound_s), self.offer(node)).await {
+            Ok(offer) => offer,
+            Err(_) => {
+                let error = format!("execution node {node} offer did not answer within {bound_s} s");
+                NodeOffer {
+                    node: node.to_owned(),
+                    generation: self.remote(node).map_or(0, |link| link.generation()),
+                    facts: self.remote(node).and_then(|link| link.facts()),
+                    backends: Vec::new(),
+                    capacity: json!({}),
+                    backends_error: Some(error.clone()),
+                    capacity_error: Some(error),
+                }
+            }
+        }
+    }
+
     /// What the server's own MARS offers: the local node alone.
     pub async fn local_offer(&self) -> NodeOffer {
         self.offer(LOCAL).await
@@ -1297,11 +1322,27 @@ impl Mars {
     pub async fn offers(&self) -> Vec<NodeOffer> {
         let mut nodes = vec![LOCAL.to_owned()];
         nodes.extend(self.linked());
-        let mut offers = Vec::with_capacity(nodes.len());
-        for node in nodes {
-            offers.push(self.offer(&node).await);
-        }
-        offers
+        // Poll every node together. A silent linked node becomes an unavailable offer at its own
+        // bound; it cannot spend that bound once per node before an answering node is considered.
+        let mut pending: Vec<_> = nodes.iter()
+            .map(|node| Some(Box::pin(self.bounded_offer(node))))
+            .collect();
+        let mut answered: Vec<Option<NodeOffer>> = vec![None; pending.len()];
+        std::future::poll_fn(|cx| {
+            let mut waiting = false;
+            for (index, slot) in pending.iter_mut().enumerate() {
+                let Some(future) = slot.as_mut() else { continue };
+                match std::future::Future::poll(future.as_mut(), cx) {
+                    std::task::Poll::Ready(offer) => {
+                        answered[index] = Some(offer);
+                        *slot = None;
+                    }
+                    std::task::Poll::Pending => waiting = true,
+                }
+            }
+            if waiting { std::task::Poll::Pending } else { std::task::Poll::Ready(()) }
+        }).await;
+        answered.into_iter().flatten().collect()
     }
 
     /// Validate a runtime after its node has been chosen.
