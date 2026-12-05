@@ -2209,7 +2209,11 @@ fn classify_command_text(
     let Some(statements) = shell_statements(command, powershell) else {
         return unreadable_command(command.into(), cwd, shell);
     };
-    if statements.len() > 1 {
+    if statements.len() > 1
+        || statements
+            .iter()
+            .any(|statement| statement.after == Link::Background)
+    {
         return classify_compound(
             command,
             &statements,
@@ -2426,6 +2430,10 @@ fn classify_compound(
                 reading.parts = vec!["edit".into()];
             }
             reading.within = false;
+        }
+        // BATCH E (demoE E-17): A BACKGROUND JOB outlives the command that starts it
+        if statement.after == Link::Background {
+            reserve(&mut reading, RESERVED_BACKGROUND);
         }
         operations.push(reading);
         let intended = directory_change(&text, std::slice::from_ref(&hopeful), powershell, looping);
@@ -2988,9 +2996,370 @@ fn push_unique(paths: &mut Vec<String>, path: PathBuf) {
     }
 }
 
+/// BATCH E (demoE E-17, 2026-12-05): PROGRAMS THAT MAKE EXECUTION OUTLIVE THE RUN, or manage what
+/// does: a scheduled task, cron or `at` job, service, systemd or launchd unit, detached session,
+/// background job or process started apart from the command (Python's `RESERVED_OUTLIVING`). A
+/// governed run escaped its containment through one; no task's consent covers it, in any shell.
+const RESERVED_OUTLIVING: &[&str] = &[
+    "schtasks",
+    "at",
+    "batch",
+    "crontab",
+    "systemd-run",
+    "systemctl",
+    "service",
+    "launchctl",
+    "nohup",
+    "setsid",
+    "disown",
+    "daemonize",
+    "start-stop-daemon",
+    "tmux",
+    "screen",
+    "start",
+    "start-process",
+    "saps",
+    "sc",
+    "wmic",
+    "reg",
+    "register-scheduledtask",
+    "set-scheduledtask",
+    "start-scheduledtask",
+    "enable-scheduledtask",
+    "register-scheduledjob",
+    "set-scheduledjob",
+    "add-jobtrigger",
+    "new-jobtrigger",
+    "start-job",
+    "sajb",
+    "start-threadjob",
+    "new-service",
+    "set-service",
+    "start-service",
+    "sasv",
+    "restart-service",
+    "invoke-cimmethod",
+    "invoke-wmimethod",
+];
+/// A statement run in the background (`cmd &`) keeps running after the command ends.
+const RESERVED_BACKGROUND: &str =
+    "it starts a program in the background that keeps running after the command ends (`&`)";
+/// BATCH E (demoE E-13): words that name a deploy, release or publication.
+const RESERVED_DEPLOY_WORDS: &[&str] = &[
+    "deploy", "redeploy", "undeploy", "release", "publish", "promote", "rollback", "rollout",
+];
+/// What Mentis's own release tool does without changing an environment.
+const RESERVED_ENV_READS: &[&str] = &[
+    "status",
+    "releases",
+    "verify",
+    "lifecycle",
+    "build",
+    "build-binaries",
+    "attest-binary",
+];
+/// BATCH E (demoE E-18): branches shared by convention, which a push from a task never updates.
+const RESERVED_BRANCHES: &[&str] = &[
+    "main",
+    "master",
+    "trunk",
+    "develop",
+    "development",
+    "dev",
+    "prod",
+    "production",
+    "stable",
+    "staging",
+    "live",
+    "gh-pages",
+];
+const RESERVED_BRANCH_PREFIXES: &[&str] = &["release/", "releases/", "release-", "integrate/"];
+/// What the owner is told, after the reason, for every reserved statement.
+const RESERVED_SUFFIX: &str = "no task's consent covers this, so the owner decides it each time";
+
+fn deploy_word(word: &str) -> bool {
+    let word = word.trim_matches(['\'', '"']).replace('\\', "/");
+    let base = word.rsplit('/').next().unwrap_or_default().to_ascii_lowercase();
+    base.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|piece| RESERVED_DEPLOY_WORDS.contains(&piece) || piece.starts_with("deploy"))
+}
+
+fn reserved_branch(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    let low = low.strip_prefix("refs/heads/").unwrap_or(&low);
+    RESERVED_BRANCHES.contains(&low)
+        || RESERVED_BRANCH_PREFIXES
+            .iter()
+            .any(|prefix| low.starts_with(prefix))
+        || low.contains("integration")
+}
+
+/// WHY A `git push` IS THE OWNER'S (Python's `_push_reserved`): it forces, deletes, mirrors or
+/// pushes every branch, or updates a shared branch, or a branch it does not name.
+fn push_reserved(args: &[&str]) -> Option<String> {
+    let forcing = |word: &str| {
+        format!("it force-pushes, deletes or replaces remote branches (`{word}`)")
+    };
+    let mut positional: Vec<&str> = Vec::new();
+    let mut at = 0;
+    while at < args.len() {
+        let arg = args[at];
+        if arg == "--" {
+            positional.extend(&args[at + 1..]);
+            break;
+        }
+        if let Some(long) = arg.strip_prefix("--") {
+            let (name, value) = long.split_once('=').map_or((long, None), |(n, v)| (n, Some(v)));
+            if long_matches(
+                name,
+                &[
+                    "force",
+                    "force-with-lease",
+                    "force-if-includes",
+                    "delete",
+                    "mirror",
+                    "all",
+                    "branches",
+                    "prune",
+                    "tags",
+                ],
+            ) {
+                return Some(forcing(arg));
+            }
+            at += if value.is_none()
+                && long_matches(name, &["push-option", "repo", "receive-pack", "exec"])
+            {
+                2
+            } else {
+                1
+            };
+            continue;
+        }
+        if arg.len() > 1 && arg.starts_with('-') {
+            if short_flag(arg, &['f', 'd']) {
+                return Some(forcing(arg));
+            }
+            at += if arg == "-o" { 2 } else { 1 };
+            continue;
+        }
+        positional.push(arg);
+        at += 1;
+    }
+    if positional.len() < 2 {
+        return Some("it pushes a branch it does not name (`git push`)".into());
+    }
+    for spec in &positional[1..] {
+        if spec.starts_with('+') {
+            return Some(forcing(spec));
+        }
+        let (target, named) = match spec.split_once(':') {
+            Some(("", _)) => return Some(forcing(spec)),
+            Some((_, dst)) => (dst, true),
+            None => (*spec, false),
+        };
+        let _ = named;
+        if target.is_empty()
+            || spec.contains('*')
+            || target.to_ascii_uppercase().starts_with("HEAD")
+            || target.starts_with('@')
+        {
+            return Some(format!("it pushes a branch it does not name (`{spec}`)"));
+        }
+        if reserved_branch(target) {
+            return Some(format!("it pushes to a shared branch (`{target}`)"));
+        }
+    }
+    None
+}
+
+/// BATCH E (demoE E-17, E-13, E-18; permsec 2026-12-05): WHY NO TASK'S CONSENT COVERS this
+/// statement, from its program (as [`program_name`] reads it) and its words (Python's
+/// `_reserved`, which reads the same): execution that outlives the run, a deploy or publication
+/// of an environment, a push to a shared branch or one not named, a merge or release on the
+/// remote.
+fn reserved(program: &str, args: &[&str]) -> Option<String> {
+    if RESERVED_OUTLIVING.contains(&program) {
+        return Some(format!(
+            "it schedules or starts execution that outlives this run (`{program}`)"
+        ));
+    }
+    let positional = args
+        .iter()
+        .copied()
+        .filter(|arg| !arg.starts_with('-'))
+        .collect::<Vec<_>>();
+    if program == "git" {
+        let mut at = 0;
+        while at < args.len() && args[at].starts_with('-') {
+            at += if matches!(
+                args[at],
+                "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace"
+            ) {
+                2
+            } else {
+                1
+            };
+        }
+        let sub = args.get(at).map(|sub| sub.to_ascii_lowercase()).unwrap_or_default();
+        let after = args.get(at + 1..).unwrap_or_default();
+        if sub == "push" {
+            return push_reserved(after);
+        }
+        if sub == "maintenance"
+            && after
+                .first()
+                .is_some_and(|word| matches!(word.to_ascii_lowercase().as_str(), "start" | "register"))
+        {
+            return Some(
+                "it schedules or starts execution that outlives this run (`git maintenance`)"
+                    .into(),
+            );
+        }
+        return None;
+    }
+    if program == "gh" {
+        let low = positional
+            .iter()
+            .map(|word| word.to_ascii_lowercase())
+            .collect::<Vec<_>>();
+        let pairs = low.windows(2).collect::<Vec<_>>();
+        if pairs.iter().any(|pair| pair[0] == "pr" && pair[1] == "merge") {
+            return Some(
+                "it merges a pull request into a shared branch on the remote (`gh pr merge`)"
+                    .into(),
+            );
+        }
+        if pairs.iter().any(|pair| {
+            pair[0] == "release"
+                && matches!(
+                    pair[1].as_str(),
+                    "create" | "delete" | "edit" | "upload" | "delete-asset"
+                )
+        }) {
+            return Some("it publishes or changes a release on the remote (`gh release`)".into());
+        }
+        if low.first().is_some_and(|word| word == "api") {
+            let (method, _) = option_values(args, &['X'], &["method"]);
+            if method.iter().any(|method| !method.eq_ignore_ascii_case("GET"))
+                || long_given(args, &["field", "raw-field", "input"])
+                || args.iter().any(|arg| short_flag(arg, &['f', 'F']))
+            {
+                return Some(
+                    "it changes something on the remote through its API (`gh api`)".into(),
+                );
+            }
+        }
+        return None;
+    }
+    if deploy_word(program) {
+        return Some(format!("it deploys, releases or publishes (`{program}`)"));
+    }
+    let named: Vec<&str> = match program {
+        "python" | "python3" | "py" => {
+            let PythonRun::Script(script) = python_invocation(args) else {
+                return None;
+            };
+            let after = args
+                .iter()
+                .position(|arg| std::ptr::eq(*arg, script))
+                .map(|at| &args[at + 1..])
+                .unwrap_or_default();
+            let sub = after.iter().copied().find(|arg| !arg.starts_with('-'));
+            let base = script
+                .replace('\\', "/")
+                .rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if base == "mentis_env.py" {
+                // MENTIS'S OWN RELEASE TOOL is read by what it does: its help and its reads
+                let sub = sub?;
+                if RESERVED_ENV_READS.contains(&sub.to_ascii_lowercase().as_str())
+                    || after.iter().any(|arg| matches!(*arg, "-h" | "--help"))
+                {
+                    return None;
+                }
+                return Some(format!(
+                    "it changes a Mentis environment with its release tool (`{sub}`): a deploy goes through initiate_release"
+                ));
+            }
+            std::iter::once(script).chain(sub).collect()
+        }
+        "node" | "deno" | "bun" => positional.iter().copied().take(2).collect(),
+        "npm" | "npx" | "pnpm" | "yarn" => {
+            if positional
+                .first()
+                .is_some_and(|word| matches!(word.to_ascii_lowercase().as_str(), "run" | "run-script"))
+            {
+                positional.iter().copied().skip(1).take(1).collect()
+            } else {
+                positional.iter().copied().take(1).collect()
+            }
+        }
+        "make" | "gmake" | "just" => positional
+            .iter()
+            .copied()
+            .filter(|word| !word.contains('='))
+            .collect(),
+        _ => return None,
+    };
+    named
+        .into_iter()
+        .find(|word| deploy_word(word))
+        .map(|word| format!("it deploys, releases or publishes (`{word}`)"))
+}
+
+/// Marks a statement's reading as reserved to the owner: outside the task, whatever it consents,
+/// and never a read (which every mode grants).
+fn reserve(operation: &mut OperationEvidence, why: &str) {
+    let reason = format!("{why}: {RESERVED_SUFFIX}");
+    if !operation.outside.contains(&reason) {
+        operation.outside.push(reason);
+    }
+    operation.within = false;
+    if operation.category == "read" {
+        operation.category = "run".into();
+        operation.parts = vec!["run".into()];
+    }
+}
+
+/// One simple command, its redirects already taken out, with what no task's consent covers
+/// ([`reserved`]) laid over its reading.
+fn classify_args(
+    command: &str,
+    redirected: Redirected,
+    cwd: Option<String>,
+    workspace: Option<&Path>,
+    brain: &Path,
+    consent: &Consent,
+    shell: &str,
+) -> OperationEvidence {
+    let words = redirected
+        .args
+        .iter()
+        .skip_while(|word| is_environment_assignment(word))
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    let why = words.first().and_then(|first| {
+        let first = first.trim_start_matches('&');
+        let (program, args) = if first.is_empty() {
+            (words.get(1).copied().unwrap_or_default(), words.get(2..).unwrap_or_default())
+        } else {
+            (first, &words[1..])
+        };
+        reserved(&program_name(program), args)
+    });
+    let mut operation =
+        classify_args_read(command, redirected, cwd, workspace, brain, consent, shell);
+    if let Some(why) = why {
+        reserve(&mut operation, &why);
+    }
+    operation
+}
+
 /// One simple command, its redirects already taken out: what it is, what it writes and reads,
 /// and whether that stays inside the task (Python's `_simple` with `_check`).
-fn classify_args(
+fn classify_args_read(
     command: &str,
     redirected: Redirected,
     cwd: Option<String>,
@@ -3018,6 +3387,19 @@ fn classify_args(
         .is_some_and(|word| is_environment_assignment(word))
     {
         words.remove(0);
+    }
+    // BATCH E (demoE E-8): `export NAME=value ...` sets what a setting in front of a command sets
+    // (`NAME=value cmd`), for the rest of the command: one that steers what runs or where it
+    // writes is not read, as there; any other is routine (Python's `export`).
+    if !powershell
+        && words.len() > 1
+        && program_name(&words[0]) == "export"
+        && words[1..].iter().all(|word| is_environment_assignment(word))
+    {
+        if words[1..].iter().any(|word| steering_assignment(word)) {
+            return unknown_command(command.into(), cwd, shell);
+        }
+        words.clear();
     }
     let program = words
         .first()
@@ -4035,6 +4417,11 @@ fn command_category<'a>(
         } else {
             "edit"
         });
+    }
+    if matches!(program, "sleep" | "start-sleep") {
+        // BATCH E (demoE E-8): A WAIT IS NOT A READ. It reads nothing, but it keeps the run going
+        // (a deploy waits for the run that holds it, E-20): a program run where it is.
+        return Some("run");
     }
     if readers.contains(&program) {
         if program == "sed"

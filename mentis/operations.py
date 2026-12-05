@@ -303,6 +303,10 @@ _BASH_WINDOWS_PLACES: contextvars.ContextVar[list | None] = contextvars.ContextV
 #: `command`, `time`, `uv run`, `$x = ...`), is checked by `secret_search` (permsec follow-up).
 _SECRET_SEARCHES: contextvars.ContextVar[list | None] = contextvars.ContextVar(
     "_SECRET_SEARCHES", default=None)
+#: WHY THE STATEMENT BEING READ IS RESERVED to the owner (`_reserved`), found where its
+#: program and words are known (`_simple_unredirected`) and kept on its part (`_simple`).
+_RESERVED: contextvars.ContextVar[list | None] = contextvars.ContextVar(
+    "_RESERVED", default=None)
 _WINDOWS_WORD = re.compile(r"^[A-Za-z]:\\[^/'\"$\s]*$")
 
 
@@ -862,6 +866,9 @@ class _Part:
     #: THE CODE IT RUNS, resolved (a script, a preloaded module, test files): each must be
     #: inside a workspace, as where it runs must (rev2 L2)
     code: list = field(default_factory=list)
+    #: WHAT NO TASK'S CONSENT COVERS (`_reserved`; demoE E-17, E-13, E-18): why the owner
+    #: decides this statement each time, whatever categories the task was given
+    reserved: str | None = None
 
 
 def _test_location(args: list[str], cwd: str | None) -> str | None:
@@ -2723,6 +2730,7 @@ def _merge_parts(intended: _Part, others: list[_Part]) -> _Part:
                    intended.unknown_writes, list(intended.reads), intended.runs_in,
                    intended.why or heaviest.why, intended.reads_unplaced)
     merged.code = list(intended.code)
+    merged.reserved = intended.reserved or next((p.reserved for p in others if p.reserved), None)
     for p in others:
         merged.code += [c for c in p.code if c not in merged.code]
         merged.writes += [w for w in p.writes if w not in merged.writes]
@@ -2730,6 +2738,160 @@ def _merge_parts(intended: _Part, others: list[_Part]) -> _Part:
         if p.category in ("test", "build", "run", "git", "other") or p.program == "git":
             merged.more_runs_in.append(p.runs_in)
     return merged
+
+
+#: BATCH E (demoE E-17, 2026-12-05): PROGRAMS THAT MAKE EXECUTION OUTLIVE THE RUN, or manage
+#: what does: a scheduled task, cron or `at` job, service, systemd or launchd unit, detached
+#: session, background job or process started apart from the command. A governed run escaped
+#: its containment through one; no task's consent covers it, in any shell.
+RESERVED_OUTLIVING = frozenset({
+    "schtasks", "at", "batch", "crontab", "systemd-run", "systemctl", "service", "launchctl",
+    "nohup", "setsid", "disown", "daemonize", "start-stop-daemon", "tmux", "screen",
+    "start", "start-process", "saps", "sc", "wmic", "reg",
+    "register-scheduledtask", "set-scheduledtask", "start-scheduledtask",
+    "enable-scheduledtask", "register-scheduledjob", "set-scheduledjob", "add-jobtrigger",
+    "new-jobtrigger", "start-job", "sajb", "start-threadjob",
+    "new-service", "set-service", "start-service", "sasv", "restart-service",
+    "invoke-cimmethod", "invoke-wmimethod",
+})
+#: A statement run in the background (`cmd &`) keeps running after the command ends.
+RESERVED_BACKGROUND = ("it starts a program in the background that keeps running after the "
+                       "command ends (`&`)")
+#: BATCH E (demoE E-13): words that name a deploy, release or publication, in a script's or
+#: target's name or the subcommand given to a script
+RESERVED_DEPLOY_WORDS = frozenset({"deploy", "redeploy", "undeploy", "release", "publish",
+                                   "promote", "rollback", "rollout"})
+#: What Mentis's own release tool does without changing an environment
+RESERVED_ENV_READS = frozenset({"status", "releases", "verify", "lifecycle", "build",
+                                "build-binaries", "attest-binary"})
+#: BATCH E (demoE E-18): branches shared by convention, which a push from a task never updates
+RESERVED_BRANCHES = frozenset({"main", "master", "trunk", "develop", "development", "dev",
+                               "prod", "production", "stable", "staging", "live", "gh-pages"})
+RESERVED_BRANCH_PREFIXES = ("release/", "releases/", "release-", "integrate/")
+#: What the owner is told, after the reason, for every reserved statement
+RESERVED_SUFFIX = "no task's consent covers this, so the owner decides it each time"
+
+
+def _deploy_word(word: str) -> bool:
+    base = os.path.basename(word.strip("'\"").replace("\\", "/")).lower()
+    return any(piece in RESERVED_DEPLOY_WORDS or piece.startswith("deploy")
+               for piece in re.split(r"[^a-z0-9]+", base))
+
+
+def _reserved_branch(name: str) -> bool:
+    low = name.lower()
+    if low.startswith("refs/heads/"):
+        low = low[len("refs/heads/"):]
+    return low in RESERVED_BRANCHES or low.startswith(RESERVED_BRANCH_PREFIXES) \
+        or "integration" in low
+
+
+def _push_reserved(args: list[str]) -> str | None:
+    """WHY A `git push` IS THE OWNER'S: it forces, deletes, mirrors or pushes every branch, or
+    updates a shared branch (`RESERVED_BRANCHES`), or a branch it does not name (`git push`,
+    `git push origin HEAD`: the current branch may be one). A long option by any prefix."""
+    positional: list[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            positional += args[i + 1:]
+            break
+        if a.startswith("--"):
+            name, eq, _ = a[2:].partition("=")
+            if _long_matches(name, ("force", "force-with-lease", "force-if-includes", "delete",
+                                    "mirror", "all", "branches", "prune", "tags")):
+                return f"it force-pushes, deletes or replaces remote branches (`{a}`)"
+            i += 2 if not eq and _long_matches(name, ("push-option", "repo", "receive-pack",
+                                                      "exec")) else 1
+            continue
+        if a.startswith("-") and len(a) > 1:
+            if _short_flag(a, "fd"):
+                return f"it force-pushes, deletes or replaces remote branches (`{a}`)"
+            i += 2 if a == "-o" else 1
+            continue
+        positional.append(a)
+        i += 1
+    if len(positional) < 2:
+        return "it pushes a branch it does not name (`git push`)"
+    for spec in positional[1:]:
+        if spec.startswith("+"):
+            return f"it force-pushes, deletes or replaces remote branches (`{spec}`)"
+        src, colon, dst = spec.partition(":")
+        if colon and not src:
+            return f"it force-pushes, deletes or replaces remote branches (`{spec}`)"
+        target = dst if colon else src
+        if not target or "*" in spec or target.upper().startswith("HEAD") \
+                or target.startswith("@"):
+            return f"it pushes a branch it does not name (`{spec}`)"
+        if _reserved_branch(target):
+            return f"it pushes to a shared branch (`{target}`)"
+    return None
+
+
+def _reserved(prog: str, rest: list[str]) -> str | None:
+    """BATCH E (demoE E-17, E-13, E-18; permsec 2026-12-05): WHY NO TASK'S CONSENT COVERS
+    this statement, read from its program (`prog`, lower case, no `.exe`) and its words as
+    the program receives them: execution that outlives the run, a deploy or publication of
+    an environment, a push to a shared branch or one not named, a merge or release on the
+    remote. The native `reserved` reads the same."""
+    if prog in RESERVED_OUTLIVING:
+        return f"it schedules or starts execution that outlives this run (`{prog}`)"
+    positional = [a for a in rest if not a.startswith("-")]
+    if prog == "git":
+        i = 0
+        while i < len(rest) and rest[i].startswith("-"):
+            i += 2 if rest[i] in ("-C", "-c", "--git-dir", "--work-tree", "--namespace") else 1
+        sub = rest[i].lower() if i < len(rest) else ""
+        after = rest[i + 1:]
+        if sub == "push":
+            return _push_reserved(after)
+        if sub == "maintenance" and after[:1] and after[0].lower() in ("start", "register"):
+            return "it schedules or starts execution that outlives this run (`git maintenance`)"
+        return None
+    if prog == "gh":
+        low = [a.lower() for a in positional]
+        pairs = list(zip(low, low[1:]))
+        if ("pr", "merge") in pairs:
+            return "it merges a pull request into a shared branch on the remote (`gh pr merge`)"
+        if any(a == "release" and b in ("create", "delete", "edit", "upload", "delete-asset")
+               for a, b in pairs):
+            return "it publishes or changes a release on the remote (`gh release`)"
+        if low[:1] == ["api"]:
+            method, _ = _option_values(rest, "X", ("method",))
+            if any(m.upper() != "GET" for m in method) or _long_given(
+                    rest, "field", "raw-field", "input") \
+                    or any(_short_flag(a, "fF") for a in rest):
+                return "it changes something on the remote through its API (`gh api`)"
+        return None
+    if _deploy_word(prog):
+        return f"it deploys, releases or publishes (`{prog}`)"
+    if prog in PYTHONS:
+        kind, script, after = _python_invocation(rest)
+        if kind != "script":
+            return None
+        sub = next((a for a in after if not a.startswith("-")), None)
+        if os.path.basename(script.replace("\\", "/")).lower() == "mentis_env.py":
+            # MENTIS'S OWN RELEASE TOOL is read by what it does: its help and its reads
+            if sub is None or sub.lower() in RESERVED_ENV_READS \
+                    or any(a in ("-h", "--help") for a in after):
+                return None
+            return (f"it changes a Mentis environment with its release tool (`{sub}`): a "
+                    f"deploy goes through initiate_release")
+        named = [script] + ([sub] if sub is not None else [])
+    elif prog in NODES:
+        named = positional[:2]
+    elif prog in PACKAGERS:
+        named = positional[1:2] if positional[:1] and positional[0].lower() in (
+            "run", "run-script") else positional[:1]
+    elif prog in ("make", "gmake", "just"):
+        named = [a for a in positional if "=" not in a]
+    else:
+        return None
+    word = next((w for w in named if _deploy_word(w)), None)
+    if word is not None:
+        return f"it deploys, releases or publishes (`{word}`)"
+    return None
 
 
 def _simple(words: list[str], cwd: str | None,
@@ -2752,7 +2914,17 @@ def _simple(words: list[str], cwd: str | None,
         searched = _search(lead, cwd)
         if searched is not None:
             searches.append(searched)
-    p, after = _simple_unredirected(words, cwd, powershell)
+    found: list[str] = []
+    reserving = _RESERVED.set(found)
+    try:
+        p, after = _simple_unredirected(words, cwd, powershell)
+    finally:
+        _RESERVED.reset(reserving)
+    if found and not p.reserved:
+        p.reserved = found[0]
+    if p.reserved and p.category == "read":
+        # WHAT IS RESERVED IS NOT A READ, which every mode grants
+        p.category = "run"
     if p.category == "read" and (p.writes or p.unknown_writes):
         p.category = "edit"
     # WHAT MENTIS CANNOT CLASSIFY RUNS WHERE IT IS RUN, and is checked there.
@@ -2839,6 +3011,20 @@ def _simple_unredirected(words: list[str], cwd: str | None,
         # are not a command's
         rest = [as_passed(a, passed_powershell) for a in rest]
     paths = [a for a in rest if _looks_like_path(a)]
+    reserved = _reserved(prog, rest)
+    holder = _RESERVED.get()
+    if reserved and holder is not None:
+        holder.append(reserved)
+    # BATCH E (demoE E-8): `export NAME=value ...` sets what a setting in front of a command
+    # sets (`NAME=value cmd`), for the rest of the command: one that steers what runs or
+    # where it writes is not read, as there; any other is routine.
+    if prog == "export" and not passed_powershell and rest \
+            and all(re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", a) for a in rest):
+        if any(_steering(a) for a in rest):
+            return _Part("other", "export", writes, unknown, reads, runs_in=cwd,
+                         why="an environment setting changes what it runs or where it "
+                             "writes"), cwd
+        return _Part("read", "", writes, unknown, reads), cwd
 
     def part(cat, **kw):
         kw.setdefault("reads", list(reads))
@@ -3123,6 +3309,10 @@ def _simple_unredirected(words: list[str], cwd: str | None,
         cat = "delete" if deleting and recursive else "edit"
         return _Part(cat, prog, res, unk, list(reads)), cwd
 
+    if prog in ("sleep", "start-sleep") and _the_system_program(prog_raw):
+        # BATCH E (demoE E-8): A WAIT IS NOT A READ. It reads nothing, but it keeps the run
+        # going (a deploy waits for the run that holds it, E-20): a program run where it is.
+        return part("run"), cwd
     if (prog in READERS or (powershell and prog in PS_READERS)) \
             and _the_system_program(prog_raw):
         lower = [a.lower() for a in rest]
@@ -3762,7 +3952,11 @@ def _describe_command_as(command, *, kind, cwd, says, workspaces, categories, ro
     reading = _READING_POWERSHELL.set(shell_name.lower() == "powershell")
     windows = _BASH_WINDOWS_PLACES.set(windows_places)
     try:
-        for words, before, after, negated, groups in _linked_statements(toks):
+        linked = list(_linked_statements(toks))
+        for k, (words, before, after, negated, groups) in enumerate(linked):
+            # `&>` and `&>>` redirect both outputs: no background job
+            background = after == "&" and not (
+                k + 1 < len(linked) and linked[k + 1][0][:1] in ([">"], [">>"]))
             continues = after == "&&"
             here_set = chain if chain is not None else base
             remote = None
@@ -3798,6 +3992,11 @@ def _describe_command_as(command, *, kind, cwd, says, workspaces, categories, ro
                     parts[-1].unknown_writes += 1
                     if parts[-1].category == "read":
                         parts[-1].category = "edit"
+            if background:
+                # BATCH E (demoE E-17): A BACKGROUND JOB outlives the command that starts it
+                parts[-1].reserved = parts[-1].reserved or RESERVED_BACKGROUND
+                if parts[-1].category == "read":
+                    parts[-1].category = "run"
             intended = _directory_change(words, [hopeful], looping)
             targets = _directory_change(words, here_set, looping)
             if targets is not None:
@@ -3940,6 +4139,11 @@ def _check(op: Operation, *, writes, unknown, runs_in, reads, workspaces, catego
     if guarded:
         outside.append(f"it changes {guarded[0]}, which can run code or change "
                        f"permissions later")
+    # WHAT NO TASK'S CONSENT COVERS (`_reserved`): the owner decides it, in every mode
+    # that asks, whatever categories the task was given
+    reserved = next((p.reserved for p in (parts or []) if p.reserved), None)
+    if reserved:
+        outside.append(f"{reserved}: {RESERVED_SUFFIX}")
     cats = list(dict.fromkeys(parts and [p.category for p in parts] or [op.category]))
     blocked = [c for c in cats if c not in ("read", "mentis") and c not in categories]
     other_parts = [p for p in (parts or []) if p.category == "other"]
