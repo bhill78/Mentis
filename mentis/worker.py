@@ -5338,7 +5338,10 @@ for _tool in ACT_TOOLS:
     _props = _tool.setdefault("inputSchema", {"type": "object"}).setdefault(
         "properties", {})
     _props.setdefault("op_key", dict(_OP_KEY_SCHEMA))
-    _props.setdefault("authorized_by", dict(_AUTHORIZED_BY_SCHEMA))
+    # initiate_release records no act and is authorized only by the Work's
+    # grant: it takes no `authorized_by` (E-19; front/release.rs refuses it).
+    if _tool["name"] != "initiate_release":
+        _props.setdefault("authorized_by", dict(_AUTHORIZED_BY_SCHEMA))
     if _tool["name"] in SESSION_COORDINATION:
         _props.setdefault("under", dict(_UNDER_SCHEMA))
 
