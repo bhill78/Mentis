@@ -185,7 +185,9 @@ fn deploy_lines(scratch: &Path) -> Vec<Value> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_real_runs_bridge_reaches_initiate_release_and_one_key_starts_one_deploy() {
-    let _serial = SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let scratch = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("governed-release-bridge-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
@@ -321,7 +323,9 @@ async fn fixture(name: &str) -> (PathBuf, PathBuf, Front) {
 /// later run verifies; the default wait is long enough for that run to end.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_initiate_release_is_not_resent_and_the_answer_says_end_your_run() {
-    let _serial = SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let (scratch, logs, front) = fixture("once").await;
     let token = grant(&front, "exe-bridge");
 
@@ -342,8 +346,14 @@ async fn a_failed_initiate_release_is_not_resent_and_the_answer_says_end_your_ru
         failed.contains("the stub release tool broke this once"),
         "{failed}"
     );
-    assert!(failed.contains("is NOT kept and NOT sent again"), "{failed}");
-    assert!(!failed.contains("KEPT BY THIS RUN'S MENTIS BRIDGE"), "{failed}");
+    assert!(
+        failed.contains("is NOT kept and NOT sent again"),
+        "{failed}"
+    );
+    assert!(
+        !failed.contains("KEPT BY THIS RUN'S MENTIS BRIDGE"),
+        "{failed}"
+    );
 
     // E-20: the started deploy's answer says the caller's own run holds it, to end now, and how a
     // later run verifies; the default wait is the one for a run to end.
@@ -352,17 +362,26 @@ async fn a_failed_initiate_release_is_not_resent_and_the_answer_says_end_your_ru
     assert_eq!(started["ok"], true, "{started}");
     assert_eq!(started["wait_for_runs_s"], 900, "{started}");
     let holds = started["your_run_holds_it"].as_str().unwrap_or_default();
-    assert!(holds.contains("YOUR OWN RUN HOLDS THIS DEPLOY"), "{started}");
+    assert!(
+        holds.contains("YOUR OWN RUN HOLDS THIS DEPLOY"),
+        "{started}"
+    );
     assert!(holds.contains("this one included"), "{started}");
     let next = started["next"].as_str().unwrap_or_default();
     assert!(next.contains("End this run now"), "{started}");
-    assert!(next.contains("Do not wait, sleep, or watch the log"), "{started}");
+    assert!(
+        next.contains("Do not wait, sleep, or watch the log"),
+        "{started}"
+    );
     let later = started["verify_later"].as_str().unwrap_or_default();
     assert!(
         later.contains(started["log"].as_str().unwrap()),
         "{started}"
     );
-    assert!(later.contains("coordinate_work action='bound'"), "{started}");
+    assert!(
+        later.contains("coordinate_work action='bound'"),
+        "{started}"
+    );
 
     // ... and the tool's description, as every run's bridge lists it, says the same.
     let listed: Value = serde_json::from_str(
@@ -376,7 +395,10 @@ async fn a_failed_initiate_release_is_not_resent_and_the_answer_says_end_your_ru
         .find(|tool| tool["name"] == "initiate_release")
         .unwrap();
     let described = tool["description"].as_str().unwrap();
-    assert!(described.contains("YOUR OWN RUN HOLDS THE DEPLOY"), "{described}");
+    assert!(
+        described.contains("YOUR OWN RUN HOLDS THE DEPLOY"),
+        "{described}"
+    );
     assert!(described.contains("END YOUR RUN AT ONCE"), "{described}");
     assert!(described.contains("default 900"), "{described}");
     assert!(
@@ -415,7 +437,9 @@ async fn a_failed_initiate_release_is_not_resent_and_the_answer_says_end_your_ru
     let deploys = of("ready", false);
     assert_eq!(deploys.len(), 1, "{calls:#?}");
     assert!(
-        deploys[0]["args"].to_string().contains(r#""--wait-for-runs","900""#),
+        deploys[0]["args"]
+            .to_string()
+            .contains(r#""--wait-for-runs","900""#),
         "{calls:#?}"
     );
     // Nothing of the failed one is kept: a resend by the agent with its op_key checks again.
