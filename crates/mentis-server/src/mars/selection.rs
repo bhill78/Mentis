@@ -927,6 +927,63 @@ mod tests {
         assert!(got.because[0].contains("chosen before"));
     }
 
+    /// R1.1 (owner, 2026-12-04): work whose consent asks or refuses requires
+    /// `enforce_consent`, which a runtime lacks when MARS reports tools of its own that run
+    /// with no permission request. Read from the reported capability, never the runtime's
+    /// name: automatic selection passes it over, a named one is refused with the reason, and
+    /// work that asks nothing may still go to it.
+    #[test]
+    fn work_whose_consent_asks_never_goes_to_a_runtime_that_runs_tools_unasked() {
+        let unasked = json!({"capabilities": {"permission_enforcement": {
+            "state": "supported", "kind": "pre-turn",
+            "unasked": [{"tool": "search_web", "does": "searches the web", "evidence": "live"}]}}});
+        let offers = vec![offer(
+            "local",
+            1,
+            json!([{"id": "webby", "available": true, "contract": unasked},
+                   {"id": "codex", "available": true}]),
+            json!({"webby": {"state": "available"}, "codex": {"state": "available"}}),
+        )];
+        let asks = vec!["enforce_consent".to_owned()];
+        // automatic: never the runtime that runs tools unasked, whatever the order
+        let got = select(
+            &offers,
+            &Request {
+                requires: asks.clone(),
+                ..Request::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(got.placement.runtime, "codex");
+        // named: refused, saying what it runs unasked
+        let refused = select(
+            &offers,
+            &Request {
+                runtime: Some("webby".into()),
+                requires: asks.clone(),
+                ..Request::default()
+            },
+        )
+        .unwrap_err();
+        assert!(
+            refused.contains("search_web") && refused.contains("enforce_consent"),
+            "{refused}"
+        );
+        assert!(declines(&offers, "webby", &Request { requires: asks.clone(), ..Request::default() }, 0.0)
+            .is_some_and(|why| why.contains("search_web")));
+        assert!(declines(&offers, "codex", &Request { requires: asks, ..Request::default() }, 0.0).is_none());
+        // work that asks nothing may still be named there
+        let got = select(
+            &offers,
+            &Request {
+                runtime: Some("webby".into()),
+                ..Request::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(got.placement.runtime, "webby");
+    }
+
     #[test]
     fn capacity_and_capabilities_are_scoped_to_each_node() {
         let offers = vec![
