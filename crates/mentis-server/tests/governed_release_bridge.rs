@@ -24,6 +24,9 @@ const TOOLING: [&str; 4] = [
     "MENTIS_RELEASE_LOGS",
 ];
 
+/// The release tooling is read from this process's environment: one test at a time sets it.
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
 }
@@ -182,6 +185,7 @@ fn deploy_lines(scratch: &Path) -> Vec<Value> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_real_runs_bridge_reaches_initiate_release_and_one_key_starts_one_deploy() {
+    let _serial = SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let scratch = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("governed-release-bridge-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&scratch);
@@ -275,4 +279,156 @@ async fn a_real_runs_bridge_reaches_initiate_release_and_one_key_starts_one_depl
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(marker.is_file(), "the stub deploys never finished");
+}
+
+/// The fixture environment for one test: its scratch folder (the stub's), the release tooling
+/// pointed at the stub, a front. Returns (scratch, logs folder, front).
+async fn fixture(name: &str) -> (PathBuf, PathBuf, Front) {
+    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("governed-release-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    std::fs::create_dir_all(&scratch).unwrap();
+    let config = scratch.join("environments.json");
+    std::fs::write(&config, "{}").unwrap();
+    let python = std::env::var("MENTIS_PARITY_PYTHON").expect("the fixture Python");
+    let stub = repo_root()
+        .join("crates/mentis-server/tests/support/release_tool_stub.py")
+        .canonicalize()
+        .unwrap();
+    let logs = scratch.join("governed-releases");
+    unsafe {
+        std::env::set_var("MENTIS_RUST_WRITES", "");
+        std::env::set_var("MENTIS_RELEASE_STUB_DIR", &scratch);
+        std::env::set_var(TOOLING[0], &python);
+        std::env::set_var(TOOLING[1], &stub);
+        std::env::set_var(TOOLING[2], &config);
+        std::env::set_var(TOOLING[3], &logs);
+    }
+    let front = start_front(&scratch).await;
+    (scratch, logs, front)
+}
+
+/// rev2 N9 and E-20, through the built bridge.
+///
+/// N9: a 5xx answer to initiate_release (here: the release tool failed its check once) used to be
+/// KEPT by the bridge and sent again by itself before the agent's next call -- where the check
+/// now passed and the deploy started, its 202 never shown to the agent. Now it is sent once: the
+/// agent sees the tool's own words, and the next call starts nothing of it.
+///
+/// E-20 (live on TEST): the run that called initiate_release waited to watch its deploy, and the
+/// deploy waited for that very run until its wait ran out, twice. The answer (and the tool's
+/// description) now say that the caller's own run holds the deploy, that it ends now, and how a
+/// later run verifies; the default wait is long enough for that run to end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_initiate_release_is_not_resent_and_the_answer_says_end_your_run() {
+    let _serial = SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (scratch, logs, front) = fixture("once").await;
+    let token = grant(&front, "exe-bridge");
+
+    let broken = json!({"release": "tool-broken-once", "environment": "test"});
+    let ready = json!({"release": "ready", "environment": "test"});
+    let calls = vec![broken, ready];
+    let results = {
+        let token = token.clone();
+        let front = &front;
+        tokio::task::block_in_place(move || through_the_bridge(front, &token, &calls))
+    };
+
+    // N9 (1): the agent sees the real failure, in the tool's own words, and is told it is not
+    // kept or resent -- not "KEPT BY THIS RUN'S MENTIS BRIDGE ... sent again".
+    let failed = text(&results[0]);
+    assert_eq!(results[0]["isError"], true, "{failed}");
+    assert!(
+        failed.contains("the stub release tool broke this once"),
+        "{failed}"
+    );
+    assert!(failed.contains("is NOT kept and NOT sent again"), "{failed}");
+    assert!(!failed.contains("KEPT BY THIS RUN'S MENTIS BRIDGE"), "{failed}");
+
+    // E-20: the started deploy's answer says the caller's own run holds it, to end now, and how a
+    // later run verifies; the default wait is the one for a run to end.
+    assert_ne!(results[1]["isError"], true, "{}", text(&results[1]));
+    let started: Value = serde_json::from_str(&text(&results[1])).unwrap();
+    assert_eq!(started["ok"], true, "{started}");
+    assert_eq!(started["wait_for_runs_s"], 900, "{started}");
+    let holds = started["your_run_holds_it"].as_str().unwrap_or_default();
+    assert!(holds.contains("YOUR OWN RUN HOLDS THIS DEPLOY"), "{started}");
+    assert!(holds.contains("this one included"), "{started}");
+    let next = started["next"].as_str().unwrap_or_default();
+    assert!(next.contains("End this run now"), "{started}");
+    assert!(next.contains("Do not wait, sleep, or watch the log"), "{started}");
+    let later = started["verify_later"].as_str().unwrap_or_default();
+    assert!(
+        later.contains(started["log"].as_str().unwrap()),
+        "{started}"
+    );
+    assert!(later.contains("coordinate_work action='bound'"), "{started}");
+
+    // ... and the tool's description, as every run's bridge lists it, says the same.
+    let listed: Value = serde_json::from_str(
+        &std::fs::read_to_string(repo_root().join("crates/mentis-mcp/tools.json")).unwrap(),
+    )
+    .unwrap();
+    let tool = listed["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "initiate_release")
+        .unwrap();
+    let described = tool["description"].as_str().unwrap();
+    assert!(described.contains("YOUR OWN RUN HOLDS THE DEPLOY"), "{described}");
+    assert!(described.contains("END YOUR RUN AT ONCE"), "{described}");
+    assert!(described.contains("default 900"), "{described}");
+    assert!(
+        listed["not_resent"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("initiate_release")),
+        "{listed:?}"
+    );
+
+    // N9 (2): the failed release was checked once and never started; the next call started only
+    // its own deploy, with the default wait.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while deploy_lines(&scratch).len() < 3 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let calls = deploy_lines(&scratch);
+    let of = |release: &str, check: bool| {
+        calls
+            .iter()
+            .filter(|call| {
+                let args: Vec<&str> = call["args"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect();
+                args.contains(&release) && args.contains(&"--check-only") == check
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(of("tool-broken-once", true).len(), 1, "{calls:#?}");
+    assert_eq!(of("tool-broken-once", false).len(), 0, "{calls:#?}");
+    assert_eq!(of("ready", true).len(), 1, "{calls:#?}");
+    let deploys = of("ready", false);
+    assert_eq!(deploys.len(), 1, "{calls:#?}");
+    assert!(
+        deploys[0]["args"].to_string().contains(r#""--wait-for-runs","900""#),
+        "{calls:#?}"
+    );
+    // Nothing of the failed one is kept: a resend by the agent with its op_key checks again.
+    let kept = std::fs::read_dir(logs.join("op-keys"))
+        .map(|entries| entries.count())
+        .unwrap_or(0);
+    assert_eq!(kept, 1);
+
+    std::fs::write(scratch.join("proceed"), "").unwrap();
+    let marker = scratch.join("detached-finished.txt");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !marker.is_file() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(marker.is_file(), "the stub deploy never finished");
 }
