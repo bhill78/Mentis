@@ -244,7 +244,7 @@ async fn a_request_naming_its_node_runs_there_or_is_refused_in_the_record() {
     // refused before anything starts, and the act says why; it never starts to fail on
     // `auth_required` after the run began.
     unsafe { std::env::set_var("MENTIS_STAND_IN_SIGNED_OUT", "1") };
-    let signed_out = dispatched("named-node-local").await;
+    let signed_out = dispatched("named-node-signed-out").await;
     unsafe { std::env::remove_var("MENTIS_STAND_IN_SIGNED_OUT") };
     assert!(
         signed_out.iter().all(|(act, _, _)| act != "execution-started"),
