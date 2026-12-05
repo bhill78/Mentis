@@ -274,8 +274,9 @@ fn append(writer: &Writer, id: &str, at: f64, act: &str, exe: &str, caused_by: &
 fn a_credential_failure_is_reported_instead_of_silently_retried() {
     let (base, ids) = seeded("credential-failure");
     let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
-    // A late seeded request, guaranteed to be inside the pass's bounded RECENT window.
-    let work = ids["held_c"].as_str().unwrap().to_owned();
+    // The fixture keeps this otherwise untouched request newest, so the bounded pass must inspect
+    // this real request before spending its action budget on older abandoned work.
+    let work = ids["credential"].as_str().unwrap().to_owned();
     let at = 1_700_100_000.0;
     append(&writer, "opr-auth-start", at, "execution-started", "E-auth", &work,
         serde_json::json!({}));
@@ -284,8 +285,9 @@ fn a_credential_failure_is_reported_instead_of_silently_retried() {
                            "runtime_evidence": {"error_kind": "auth_required"}}));
     let now = at + supervision::QUIET_S + 2.0;
     let done = supervision::pass(&writer, &base, now, now, &[], &fresh).unwrap();
-    assert!(done.relaunch.iter().all(|(request, _, _)| request != &work), "{done:?}");
-    assert!(done.dispatch.iter().any(|(_, why)| why.contains(&work)), "{done:?}");
+    assert!(done.relaunch.iter().all(|(request, _, _)| request != &work), "{work}: {done:?}");
+    // A question to an agent coordinator is dispatched; this request has none, so its question
+    // goes to the human owner as Needs You and intentionally is not in `done.dispatch`.
     assert!(supervised(&writer).iter().any(|(request, action)|
         request == &work && action == "asked"));
     drop(writer);
