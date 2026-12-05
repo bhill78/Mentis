@@ -1904,6 +1904,7 @@ mod tests {
         legion.facts = Some(json!({
             "flavour": "windows",
             "workspaces": [r"Q:\MentisTest\node-test\workspace"],
+            "commit": super::super::build_commit(),
         }));
         let offers = vec![
             offer(
@@ -2007,6 +2008,7 @@ mod tests {
         legion.facts = Some(json!({
             "flavour": "windows",
             "workspaces": [r"Q:\MentisTest\node-test\workspace"],
+            "commit": super::super::build_commit(),
         }));
         let offers = vec![
             offer(
