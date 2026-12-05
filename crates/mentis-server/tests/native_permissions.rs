@@ -1104,7 +1104,6 @@ fn shell_writes_outside_the_workspace_are_outside_in_both_readers() {
         ("", "echo \"a`\" #\" ; Remove-Item ..\\victim"),
         ("", "echo \"`\"#\" ; Remove-Item ..\\victim"),
         ("", "Write-Output \"x`\" #\" ; Set-Content ..\\victim x"),
-        // accept6 D3 (deferred): a here-doc commit message is not read, so each of these asks, as at ee09d832
         // accept6 D3 DEFERRED (owner 12-04 19:30): Claude's heredoc commit command is not read;
         // it asks, as at ee09d832 (workaround: Allow once)
         ("bash", "git add README.md && git commit -m \"$(cat <<'EOF'\nFix the thing\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nEOF\n)\""),

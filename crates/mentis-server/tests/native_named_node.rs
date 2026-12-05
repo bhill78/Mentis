@@ -189,6 +189,8 @@ async fn a_request_naming_its_node_runs_there_or_is_refused_in_the_record() {
         "execution node laptop is not linked to this server now (linked: local)"
     );
     assert_eq!(failure.2["before_execution_started"], true);
+    // The words are the act's own evidence too (B3b), not only its `because` and the log.
+    assert_eq!(failure.2["reason"], failure.1.as_str(), "{failure:?}");
     assert_eq!(failure.2["stage"], "selection-or-summon");
     assert_eq!(failure.2["requested"]["node"], "laptop");
     assert_eq!(failure.2["requested"]["runtime"], "native-stand-in");
@@ -223,6 +225,7 @@ async fn a_request_naming_its_node_runs_there_or_is_refused_in_the_record() {
             "{mode}: {failure:?}"
         );
         assert_eq!(failure.2["before_execution_started"], true, "{mode}");
+        assert_eq!(failure.2["reason"], failure.1.as_str(), "{mode}: {failure:?}");
     }
     // ...and runs in its earlier workspace when that is on this machine.
     let here = dispatched("continues-ran-here").await;

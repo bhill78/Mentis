@@ -3148,6 +3148,14 @@ def import_qualification_job(cfg: Config, rid: str, op: str, env: dict, who: dic
         raise Refused(f"{op}: the job checked out {ws.get('repo')!r}, the gate is of {spec['repo']!r}")
     if spec.get("platform") and job.get("platform") != spec["platform"]:
         raise Refused(f"{op}: the job asked for platform {job.get('platform')!r}, the gate runs on {spec['platform']!r}")
+    # B7a (2026-12-05): what the gate's tests need of the node (R1's Brain-data fixtures) is a
+    # capability only a node holding it declares; a job that did not require it may have been placed
+    # where those tests cannot pass, so it is not the configured gate.
+    asked_req = job.get("requires") if isinstance(job.get("requires"), list) else []
+    for need in spec.get("requires") or []:
+        if need not in asked_req:
+            raise Refused(f"{op}: the job does not require {need} (qualification.job.requires): it may have run on "
+                          f"a node without what the gate's tests need")
     asked = str(ws.get("commit") or "")
     r = _gitr(cfg.repo, "rev-parse", "--verify", "--quiet", f"{asked}^{{tree}}") if re.fullmatch(
         r"[0-9a-f]{7,40}", asked) else None

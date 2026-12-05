@@ -47,7 +47,8 @@ def rt(world, tmp_path, monkeypatch):
     con.close()
     doc = _doc(tmp_path / "env", repo=str(world.repo), acceptance=world.doc,
                qualification={"records": str(tmp_path / "qual"), "required_for": ["test"],
-                              "job": {"repo": "mentis", "platform": "linux-x86_64", "steps": GATE}})
+                              "job": {"repo": "mentis", "platform": "linux-x86_64", "steps": GATE,
+                                      "requires": ["fixtures:brain-data"]}})
     doc["environments"]["test"]["brain"] = str(brain)
     path = tmp_path / "environments.json"
     path.write_text(json.dumps(doc), "utf-8")
@@ -72,10 +73,12 @@ def rt(world, tmp_path, monkeypatch):
     monkeypatch.setattr(me, "verify_release", lambda c, rid: [])
     world.cfg, world.config, world.brain, world.built, world.binaries = cfg, path, brain / "corpus.db", built, binaries
 
-    def job(op, commit, *, steps=GATE, result="succeeded", exits=(0,), platform="linux-x86_64", repo="mentis", env=None):
+    def job(op, commit, *, steps=GATE, result="succeeded", exits=(0,), platform="linux-x86_64", repo="mentis", env=None,
+            requires=("os:linux", "fixtures:brain-data")):
         _act(world.brain, op, "detached-armed", {"job": {"steps": [{**s, "cwd": "."} for s in steps],
                                                          "workspace": {"repo": repo, "commit": commit},
-                                                         "platform": platform, "env": env or {}}})
+                                                         "platform": platform, "env": env or {},
+                                                         "requires": list(requires)}})
         _act(world.brain, f"rep-{op}", "detached-reported", {
             "operation": op, "reported_by": "mentis-job", "result": result,
             "job": {"node": "node-legion-wsl", "outcome": result, "durationMs": 1234,
@@ -141,6 +144,9 @@ def test_a_commit_not_on_the_pushed_line_or_not_accepted_is_never_built(rt, caps
     ({"repo": "mars"}, "the gate is of"),
     ({"env": {"CARGO_TARGET_DIR": "/elsewhere"}}, "CARGO_TARGET_DIR"),
     ({"commit": "BASE"}, "a gate is evidence only for the tree it ran on"),
+    # B7a (12-05): placed on a node without the Brain-data fixtures the gate's tests read
+    ({"requires": ()}, "does not require fixtures:brain-data"),
+    ({"requires": ("os:linux",)}, "does not require fixtures:brain-data"),
 ])
 def test_a_job_that_is_not_the_configured_gate_on_this_tree_does_not_qualify(rt, capsys, bad, why):
     c = _integrated(rt)
@@ -193,6 +199,9 @@ def test_the_real_configuration_names_a_qualification_gate():
     cfg = me.Config(pathlib.Path(me.__file__).parent / "environments.json")
     spec = me.qualification_job_spec(cfg)
     assert spec["repo"] == "mentis" and spec["steps"][0]["argv"][:2] == ["cargo", "test"]
+    # B7a: the workspace's Brain-data tests (chain_verifier, erasure_differential, writer_stress,
+    # door_query_plans, work_status) pass only where R1's Brain fixtures are: a node declares that.
+    assert "fixtures:brain-data" in spec["requires"]
 
 
 def test_the_governed_preflight_checks_and_builds_nothing(rt, capsys):

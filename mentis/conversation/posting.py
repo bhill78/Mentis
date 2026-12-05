@@ -29,6 +29,22 @@ import os
 from mentis.conversation import text as text_part
 from mentis.core.routing import TIERS
 
+
+def declared_normpath(path: str, flavour=os.path) -> str:
+    """A directory a request declares, as Mentis records it. Work may run on
+    another node: a POSIX-absolute path (one leading ``/``, not ``//``, no
+    backslash) is a Linux or macOS node's and is ``posixpath.normpath``-ed
+    whatever this server runs on -- a Windows server must not record
+    ``/home/dev/repo`` with backslashes, which that node refuses.
+    Anything else is ``flavour.normpath`` (this platform's ``os.path``).
+    ``mentis_server::pypath::declared_normpath`` says the same."""
+    import posixpath
+    if (path.startswith("/") and not path.startswith("//")
+            and "\\" not in path):
+        return posixpath.normpath(path)
+    return flavour.normpath(path)
+
+
 #: THE THREE AUTHORED ACTIONS. Vocabulary, not a state machine: nothing
 #: branches on these beyond the one intake rule, and a Turn carrying none
 #: behaves exactly as Turns did before they existed.
@@ -233,7 +249,7 @@ def post(cv, corpus, cid, body, *, agents=None, written_by, _managed=False,
                                          "directory: {\"repository\": "
                                          "{\"path\": \"<directory>\"}}"}, []
                     plan = {**plan, "repository": {
-                        "path": os.path.normpath(path.strip())}}
+                        "path": declared_normpath(path.strip())}}
                 elif isinstance(base, str) and base.strip():
                     plan = {**plan, "repository": {"base": base.strip()}}
                 else:

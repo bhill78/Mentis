@@ -79,6 +79,10 @@ pub fn record(
     if let Some(withdrawal) = withdrawal {
         detail.set("withdrawal", Py::str(withdrawal));
     }
+    // WHY IT NEVER STARTED, in the act's own evidence (B3b): a placement refusal's words
+    // ("execution node X runs build ...") were only `because` and the front's log, while a
+    // reader of the detail saw `causes: environment` and an empty traceback.
+    detail.set("reason", Py::str(&error));
     let causes = mentis_ops::evidence::terminal_causes(
         Some(&error), &detail, &identity.request,
     );
