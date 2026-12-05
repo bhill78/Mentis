@@ -704,11 +704,19 @@ def authority_for(cv, expectation) -> dict:
     grant as `authority_of` reads it -- the one place a grant from before
     `coordinate` existed is read as one -- and nothing here maps any name.
     """
-    from mentis.worker import AUTHORITY, permitted
+    from mentis.worker import AUTHORITY_ALLOWED, permitted
     # IN FORCE, not only as recorded: the owner's later explicit word on
     # this line of work narrows it (`authority_in_force`).
     got = cv.authority_in_force(expectation)
-    organising = [o for o in AUTHORITY if o in got["operations"]]
+    # EVERY NAME AN EXPLICIT GRANT MAY RECORD, governed operations included
+    # (`AUTHORITY_ALLOWED`, in the order Rust's native start reads,
+    # `turns::authority_for_start`). Narrowing through `AUTHORITY` dropped a
+    # governed grant here, so a run whose Work holds `initiate_release` --
+    # granted by the owner or handed down by a delegation -- was minted without
+    # it. What reaches the record is already bounded: a request records only
+    # what its grant named, and a delegation passes on only the governed
+    # operations its parent holds (`worker._operation`, `delegate`).
+    organising = [o for o in AUTHORITY_ALLOWED if o in got["operations"]]
     scope = "organising" if organising else "worker"
     return {"scope": scope,
             "permitted": list(permitted(scope, organising)),
