@@ -248,6 +248,13 @@ pub(crate) fn submit_job(
         Ok(job) => job,
         Err(why) => return Ok(refused(why)),
     };
+    // A JOB NO LINKED NODE COULD EVER TAKE NEEDS NO OWNER QUESTION (F-L2, `docs/node-jobs.md`):
+    // the owner's answer could not matter, since the job is reported failed by the scheduler
+    // whatever it is. `world.job_nodes` is the door's synchronous MARS catalogue, given only for
+    // `submit_job` (`front::jobs::linked_node_jobs`); `None` elsewhere never skips the judgement.
+    let unplaceable = world
+        .job_nodes
+        .and_then(|nodes| crate::front::jobs::unplaceable_reason(nodes, &job));
     let Arming {
         actor,
         parent,
@@ -258,10 +265,15 @@ pub(crate) fn submit_job(
         Ok(armed) => armed,
         Err(refusal) => return Ok(refusal),
     };
-    // EVERY STEP JUDGED AS THE RUN'S OWN SHELL CALL WOULD BE (rev2 F1, `jobs/judged.rs`).
-    let held = match judged_for(rec, &job, &arming_run, world)? {
-        Ok(held) => held,
-        Err(refusal) => return Ok(refusal),
+    // EVERY STEP JUDGED AS THE RUN'S OWN SHELL CALL WOULD BE (rev2 F1, `jobs/judged.rs`), unless
+    // no node could ever take the job: the question would never matter, so none is opened.
+    let held = if unplaceable.is_some() {
+        None
+    } else {
+        match judged_for(rec, &job, &arming_run, world)? {
+            Ok(held) => held,
+            Err(refusal) => return Ok(refusal),
+        }
     };
     let wall = job["wall_clock_s"].as_u64().unwrap_or(WALL_MOST_S);
     let most = f64::from(detached::DEADLINE_MOST_S);

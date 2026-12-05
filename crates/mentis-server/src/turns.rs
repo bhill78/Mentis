@@ -224,6 +224,10 @@ pub struct World<'a> {
     /// What the render engine said of the exact addresses a reply's object references name, read
     /// before the job (`objectref::wanted`); `None` when it carries none.
     pub exact: Option<&'a crate::objectref::Readings>,
+    /// The linked nodes' declared job capacities, given synchronously by the door for
+    /// `submit_job` so it can tell an unplaceable job apart from one that needs the owner's
+    /// consent, before any question is opened.
+    pub job_nodes: Option<&'a [crate::front::jobs::NodeJobs]>,
 }
 
 /// The forward that asks the door for the catalogues and a second job (nothing was written).
@@ -2675,8 +2679,8 @@ fn decide(
         .map(|an| Py::Dict(an.extra.clone()));
     let now = world.now;
     let (window, bundle) = (world.window, world.bundle);
-    let (report_at, token, offers, exact) =
-        (world.report_at, world.token, world.offers, world.exact);
+    let (report_at, token, offers, exact, job_nodes) =
+        (world.report_at, world.token, world.offers, world.exact, world.job_nodes);
     let ids = std::cell::RefCell::new(&mut *world.new_id);
     let mut forwarded: Option<Forward> = None;
     let mut status = 200;
@@ -2710,6 +2714,7 @@ fn decide(
             token,
             offers,
             exact,
+            job_nodes,
         };
         // A MAGNET-SCOPED CALL IS CONFINED FIRST, inside the key's transaction and after its look
         // (`_operation`'s `_magnet_confined`, run by `keyed`): a resend of a recorded write replays

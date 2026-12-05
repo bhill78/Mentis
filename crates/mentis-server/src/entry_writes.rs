@@ -920,6 +920,7 @@ fn owner_ladder_job(
         token: &token,
         offers: None,
         exact: None,
+        job_nodes: None,
     };
     let answer = match action {
         OwnerLadderAct::WithdrawChallenge => {

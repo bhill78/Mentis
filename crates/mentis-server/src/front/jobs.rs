@@ -188,6 +188,42 @@ pub struct Decided {
     pub unplaceable: Vec<(String, String)>,
 }
 
+/// Why no node in `nodes` could ever take `job`, each node's reason joined; `None` when at least
+/// one could (whether or not it has room now).
+pub(crate) fn unplaceable_reason(nodes: &[NodeJobs], job: &Value) -> Option<String> {
+    let mut reasons = Vec::new();
+    for node in nodes {
+        match node.could_take(job) {
+            Ok(()) => return None,
+            Err(why) => reasons.push(why),
+        }
+    }
+    Some(if nodes.is_empty() {
+        "no linked node takes jobs (a node takes them when started with --job-root)".to_owned()
+    } else {
+        format!("no linked node can take it: {}", reasons.join("; "))
+    })
+}
+
+/// The nodes `mars` links now that take jobs.
+fn nodes_of(mars: &Mars) -> Vec<NodeJobs> {
+    mars.linked()
+        .iter()
+        .filter_map(|id| {
+            let facts = mars.remote(id)?.facts()?;
+            NodeJobs::of(id, &facts)
+        })
+        .collect()
+}
+
+/// The nodes `shared`'s linked MARS catalogue declares for jobs now, computed synchronously (no
+/// two-phase round trip, unlike `offers`/`NEEDS_OFFERS`): the door's basis for telling an
+/// unplaceable `submit_job` apart from one that needs the owner's consent, before any question is
+/// opened (`crate::jobs::submit_job`).
+pub(crate) fn linked_node_jobs(shared: &super::Shared) -> Vec<NodeJobs> {
+    nodes_of(&shared.mars)
+}
+
 /// The queue and what runs, by operation.
 #[derive(Default)]
 pub struct Jobs {
@@ -284,24 +320,14 @@ impl Jobs {
         let mut decided = Decided::default();
         let mut waiting = VecDeque::new();
         while let Some(queued) = state.queued.pop_front() {
-            let mut reasons = Vec::new();
-            let mut able: Vec<&NodeJobs> = Vec::new();
-            for node in nodes {
-                match node.could_take(&queued.job) {
-                    Ok(()) => able.push(node),
-                    Err(why) => reasons.push(why),
-                }
-            }
-            if able.is_empty() {
-                let why = if nodes.is_empty() {
-                    "no linked node takes jobs (a node takes them when started with --job-root)"
-                        .to_owned()
-                } else {
-                    format!("no linked node can take it: {}", reasons.join("; "))
-                };
+            if let Some(why) = unplaceable_reason(nodes, &queued.job) {
                 decided.unplaceable.push((queued.operation, why));
                 continue;
             }
+            let able: Vec<&NodeJobs> = nodes
+                .iter()
+                .filter(|node| node.could_take(&queued.job).is_ok())
+                .collect();
             // The node with the most free slots that has room.
             let mut best: Option<(&NodeJobs, u64)> = None;
             for node in able {
@@ -407,14 +433,7 @@ impl Runner {
 
     /// The nodes linked now that take jobs.
     fn nodes(&self) -> Vec<NodeJobs> {
-        self.mars
-            .linked()
-            .iter()
-            .filter_map(|id| {
-                let facts = self.mars.remote(id)?.facts()?;
-                NodeJobs::of(id, &facts)
-            })
-            .collect()
+        nodes_of(&self.mars)
     }
 
     /// Moves the queue: starts what has room, reports what no node can take.
@@ -647,6 +666,7 @@ impl Runner {
                         token: &token,
                         offers: None,
                         exact: None,
+                        job_nodes: None,
                     };
                     crate::jobs::report_job(tx, &root, &op, &end, &mut world)
                 })

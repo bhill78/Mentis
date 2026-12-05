@@ -170,6 +170,32 @@ fn a_job_no_node_could_take_is_reported_not_queued() {
     assert_eq!(jobs.view()["queued"], json!([]));
 }
 
+/// F-L2: `unplaceable_reason` is `decide`'s own basis (above) and `submit_job`'s, read ahead of
+/// any owner question (`jobs.rs::submit_job`), so it must agree with `decide` on the same nodes.
+#[test]
+fn unplaceable_reason_says_each_nodes_reason_or_none_if_one_could_take_it() {
+    let declared = |platform: &str| {
+        NodeJobs::of(
+            "n",
+            &json!({"jobs": {"slots": 1, "cpus": 4, "memoryMb": 0, "repos": [], "platform": platform},
+                    "commit": crate::mars::build_commit()}),
+        )
+        .unwrap()
+    };
+    let needs_mac = job(json!({"platform": "macos-aarch64"}));
+    let nodes = [declared("linux-x86_64"), declared("windows-x86_64")];
+    let why = unplaceable_reason(&nodes, &needs_mac).expect("no node declares macos-aarch64");
+    assert!(why.contains("no linked node can take it"), "{why}");
+    assert!(why.contains("is linux-x86_64, the job needs macos-aarch64"), "{why}");
+    assert!(why.contains("is windows-x86_64, the job needs macos-aarch64"), "{why}");
+    assert!(unplaceable_reason(&[], &needs_mac).unwrap().contains("--job-root"));
+
+    // One of two nodes could take it: no reason at all, whether or not it has room now.
+    let mixed = [declared("macos-aarch64"), declared("linux-x86_64")];
+    assert_eq!(unplaceable_reason(&mixed, &needs_mac), None);
+    assert_eq!(unplaceable_reason(&mixed, &job(json!({}))), None);
+}
+
 #[test]
 fn a_job_turned_away_for_room_goes_first_and_gives_up_in_the_end() {
     let jobs = Jobs::default();

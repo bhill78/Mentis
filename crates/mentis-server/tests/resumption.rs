@@ -446,6 +446,7 @@ fn rust_answer(writer: &Writer, root: &Path, s: &Value) -> Value {
                     token: &token,
                     offers: None,
                     exact: None,
+                    job_nodes: None,
                 };
                 detached::report(tx, &root, &operation, &body, &mut world)
             });
