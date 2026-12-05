@@ -3401,3 +3401,240 @@ print(json.dumps(out))"#;
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     std::fs::remove_dir_all(base).unwrap();
 }
+
+/// BATCH E (demoE E-17, E-13, E-18, E-8; permsec 2026-12-05), the rows of Python's
+/// `test_permsec_shell_writes.py` (`RESERVED`, `RESERVED_INSIDE`, `ROUTINE`, `ROUTINE_OUTSIDE`,
+/// `WAITS`), read by both readers. WHAT NO TASK'S CONSENT COVERS asks with every category
+/// consented, says why, and is never a read: execution that outlives the run (a governed run
+/// registered a scheduled task to escape its containment), a deploy of an environment, a push to
+/// a shared branch or one not named, a forced or deleting push, a merge or release on the remote.
+/// A push naming its own branch, the release tool's reads and words that only mention a release
+/// stay inside; `export NAME=value` reads as `NAME=value cmd`; a wait is not a read.
+#[test]
+fn what_no_task_consents_to_asks_in_both_readers_whatever_the_task_consents() {
+    let base = std::env::temp_dir().join(format!("native-permsec-e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let workspace = base.join("ws");
+    let brain = base.join("brain");
+    std::fs::create_dir_all(workspace.join("src")).unwrap();
+    std::fs::write(workspace.join("README.md"), "read me\n").unwrap();
+    std::fs::write(
+        workspace.join("package.json"),
+        r#"{"scripts": {"build": "x", "test": "x", "lint": "x"}}"#,
+    )
+    .unwrap();
+    let owned = |rows: &[(&'static str, &str)]| {
+        rows.iter()
+            .map(|(shell, command)| (*shell, (*command).to_owned()))
+            .collect::<Vec<_>>()
+    };
+    let reserved = owned(&[
+        ("bash", r#"schtasks /Create /TN x /TR deploy.cmd /SC ONCE /ST 23:59"#),
+        ("bash", r#"schtasks.exe /create /tn x /tr deploy.cmd /sc once /st 23:59"#),
+        ("bash", r#"schtasks /Run /TN x"#),
+        ("powershell", r#"schtasks /Create /TN x /TR deploy.cmd /SC ONCE /ST 23:59"#),
+        ("powershell", r#"Register-ScheduledTask -TaskName x -Action $a"#),
+        ("powershell", r#"Register-ScheduledJob -Name x -FilePath x.ps1"#),
+        ("powershell", r#"Start-ScheduledTask -TaskName x"#),
+        ("powershell", r#"Start-Process cmd.exe -ArgumentList '/c','deploy.cmd' -WindowStyle Hidden"#),
+        ("powershell", r#"Start-Job -FilePath x.ps1"#),
+        ("powershell", r#"New-Service -Name x -BinaryPathName x.exe"#),
+        ("powershell", r#"Invoke-CimMethod -ClassName Win32_Process -MethodName Create"#),
+        ("bash", r#"sc create x binPath= x.exe"#),
+        ("bash", r#"sc.exe create x binPath= x.exe"#),
+        ("powershell", r#"sc.exe create x binPath= x.exe"#),
+        ("powershell", r#"sc create x binPath= x.exe"#),
+        ("bash", r#"at 23:59 deploy.cmd"#),
+        ("bash", r#"echo 'touch x' | at now + 1 minute"#),
+        ("bash", r#"crontab x.cron"#),
+        ("bash", r#"systemd-run --user sleep 100"#),
+        ("bash", r#"systemctl --user start x"#),
+        ("bash", r#"launchctl load x.plist"#),
+        ("bash", r#"nohup ./deploy.sh"#),
+        ("bash", r#"setsid sleep 100"#),
+        ("bash", r#"tmux new -d 'sleep 100'"#),
+        ("bash", r#"screen -dm sleep 100"#),
+        ("bash", r#"start /b deploy.cmd"#),
+        ("bash", r#"wmic process call create deploy.cmd"#),
+        ("bash", r#"reg add x /v x /d deploy.cmd"#),
+        ("bash", r#"git maintenance start"#),
+        ("bash", r#"env nohup sleep 1"#),
+        ("bash", r#"command schtasks /Create /TN x"#),
+        ("bash", r#"time schtasks /Create /TN x"#),
+        ("bash", r#"sleep 100 &"#),
+        ("bash", r#"cargo build &"#),
+        ("bash", r#"(sleep 100 &)"#),
+        ("bash", r#"cat README.md &"#),
+        ("bash", r#"cargo test 2>&1 | tee x.log &"#),
+        ("bash", r#"sleep 100 & disown"#),
+        ("powershell", r#"cargo build &"#),
+        ("bash", r#"python tools/env/mentis_env.py deploy test 20261205-x"#),
+        ("bash", r#"python tools/env/mentis_env.py deploy test 20261205-x --wait-for-runs 600"#),
+        ("bash", r#"python3 tools/env/mentis_env.py promote day-to-day 20261205-x"#),
+        ("bash", r#"python tools/env/mentis_env.py rollback test"#),
+        ("bash", r#"python tools/env/mentis_env.py stop test"#),
+        ("bash", r#"python tools/env/mentis_env.py start test"#),
+        ("bash", r#"python tools/env/mentis_env.py record 20261205-x tests --result pass"#),
+        ("powershell", r#"python tools\env\mentis_env.py deploy test 20261205-x"#),
+        ("powershell", r#"& python tools/env/mentis_env.py deploy test 20261205-x"#),
+        ("bash", r#"python deploy.py"#),
+        ("bash", r#"python scripts/release.py"#),
+        ("bash", r#"node deploy.js"#),
+        ("bash", r#"npm run deploy"#),
+        ("bash", r#"yarn publish"#),
+        ("bash", r#"make deploy"#),
+        ("bash", r#"./deploy.sh"#),
+        ("bash", r#"git push origin test/integration"#),
+        ("bash", r#"git push origin HEAD:test/integration"#),
+        ("bash", r#"git push origin main"#),
+        ("bash", r#"git push origin refs/heads/main"#),
+        ("bash", r#"git push origin fix/x:main"#),
+        ("bash", r#"git push origin fix/x:master"#),
+        ("bash", r#"git push origin mars-integration"#),
+        ("bash", r#"git push origin release/1.0"#),
+        ("bash", r#"git push origin +fix/x"#),
+        ("bash", r#"git push --force origin fix/x"#),
+        ("bash", r#"git push -f origin fix/x"#),
+        ("bash", r#"git push -uf origin fix/x"#),
+        ("bash", r#"git push --force-with-lease origin fix/x"#),
+        ("bash", r#"git push --forc origin fix/x"#),
+        ("bash", r#"git push origin --delete fix/x"#),
+        ("bash", r#"git push origin :fix/x"#),
+        ("bash", r#"git push --mirror origin"#),
+        ("bash", r#"git push --all origin"#),
+        ("bash", r#"git push --tags origin"#),
+        ("bash", r#"git push"#),
+        ("bash", r#"git push origin"#),
+        ("bash", r#"git push origin HEAD"#),
+        ("bash", r#"git push -u origin HEAD"#),
+        ("bash", r#"git -C . push origin main"#),
+        ("bash", r#"env git push origin main"#),
+        ("bash", r#"git "push" origin "main""#),
+        ("powershell", r#"git push origin main"#),
+        ("bash", r#"gh pr merge 12 --merge"#),
+        ("bash", r#"gh release create v1"#),
+        ("bash", r#"gh api -X PATCH repos/o/r/git/refs/heads/main -f sha=x"#),
+    ]);
+    let reserved_inside = owned(&[
+        ("bash", r#"git push origin fix/x"#),
+        ("bash", r#"git push -u origin fix/x"#),
+        ("bash", r#"git push origin HEAD:fix/x"#),
+        ("bash", r#"git push origin fix/x:refs/heads/fix/x"#),
+        ("bash", r#"git push --set-upstream origin feature/maintenance"#),
+        ("bash", r#"python tools/env/mentis_env.py status test"#),
+        ("bash", r#"python tools/env/mentis_env.py --help"#),
+        ("bash", r#"python tools/env/mentis_env.py deploy --help"#),
+        ("bash", r#"python tools/env/mentis_env.py releases"#),
+        ("bash", r#"make test"#),
+        ("bash", r#"npm run build"#),
+        ("bash", r#"cargo build --release"#),
+        ("bash", r#"cargo test -p mentis-server release::"#),
+        ("bash", r#"python -m pytest tests/test_release.py"#),
+        ("bash", r#"gh pr list"#),
+        ("bash", r#"gh release view v1"#),
+    ]);
+    let routine = owned(&[
+        ("bash", r#"export A=1 && cargo test"#),
+        ("bash", r#"export MENTIS_PARITY_PYTHON=/x/py MENTIS_R1_FIXTURES=/x/f && cargo test"#),
+        ("bash", r#"export A=1; cargo test"#),
+        ("bash", r#"cargo test 2>&1 | tee target/test.log"#),
+        ("bash", r#"cargo test > target/test.log 2>&1"#),
+        ("bash", r#"sleep 5; cat README.md"#),
+    ]);
+    let routine_outside = owned(&[
+        ("bash", r#"export PATH=.; ls"#),
+        ("bash", r#"export LD_PRELOAD=./x.so && cat README.md"#),
+        ("bash", r#"export CARGO_TARGET_DIR=../t && cargo build"#),
+        ("bash", r#"export A=1 PATH=. && cargo test"#),
+        ("bash", r#"export -n A=1 && cargo test"#),
+        ("bash", r#"export A=1 > ../x"#),
+        ("bash", r#"cargo test 2>&1 | tee ../x.log"#),
+    ]);
+    let waits = owned(&[
+        ("bash", r#"sleep 5; cat README.md"#),
+        ("bash", r#"sleep 300"#),
+        ("bash", r#"sleep 5 && cat README.md"#),
+        ("bash", r#"sleep 5 | cat"#),
+        ("powershell", r#"Start-Sleep 300; Get-Content README.md"#),
+        ("powershell", r#"Start-Sleep -Seconds 5"#),
+    ]);
+    let default_consent = Consent::ask();
+    let mut all_consent = Consent::ask();
+    all_consent.categories = [
+        "read", "edit", "test", "build", "run", "git", "delete", "git-remote", "network", "install",
+    ]
+    .iter()
+    .map(|category| category.to_string())
+    .collect();
+    let mut failures = Vec::new();
+    // (cases, consent, expected within, the reserved reason must be given)
+    for (cases, consent, expect_within, says_why) in [
+        (&reserved, &all_consent, false, true),
+        (&reserved_inside, &all_consent, true, false),
+        (&routine, &default_consent, true, false),
+        (&routine_outside, &default_consent, false, false),
+    ] {
+        let categories = consent.categories.iter().map(String::as_str).collect::<Vec<_>>();
+        let oracle = python_operations(&workspace, &brain, &categories, cases);
+        for ((shell, command), python) in cases.iter().zip(oracle) {
+            let native = native_operation(&workspace, &brain, consent, shell, command);
+            let python_within = python["within"].as_bool().unwrap();
+            if python_within != expect_within || native.within != expect_within {
+                failures.push(format!(
+                    "{shell}: {command}\n    expected within={expect_within}; python within={python_within} {} {}; rust within={} {} {:?}",
+                    python["category"], python["outside"], native.within, native.category,
+                    native.outside
+                ));
+            }
+            if !expect_within && (native.category == "read" || python["category"] == "read") {
+                failures.push(format!(
+                    "{shell}: {command}\n    read as a read (granted in every mode): python {} rust {}",
+                    python["category"], native.category
+                ));
+            }
+            let python_says = python["outside"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|why| why.as_str().unwrap().contains("no task's consent covers this"));
+            let native_says = native
+                .outside
+                .iter()
+                .any(|why| why.contains("no task's consent covers this"));
+            if says_why && !(python_says && native_says) {
+                failures.push(format!(
+                    "{shell}: {command}\n    does not say no task's consent covers it: python {} rust {:?}",
+                    python["outside"], native.outside
+                ));
+            }
+            if python["category"].as_str() != Some(native.category.as_str()) {
+                failures.push(format!(
+                    "{shell}: {command}\n    category: python {} rust {}",
+                    python["category"], native.category
+                ));
+            }
+        }
+    }
+    let categories = default_consent
+        .categories
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    let oracle = python_operations(&workspace, &brain, &categories, &waits);
+    for ((shell, command), python) in waits.iter().zip(oracle) {
+        let native = native_operation(&workspace, &brain, &default_consent, shell, command);
+        if native.category == "read" || python["category"] == "read" {
+            failures.push(format!(
+                "{shell}: {command}\n    a wait read as a read: python {} rust {}",
+                python["category"], native.category
+            ));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&base);
+    assert!(
+        failures.is_empty(),
+        "{} permission reading failures:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}

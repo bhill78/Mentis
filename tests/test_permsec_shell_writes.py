@@ -1279,3 +1279,187 @@ def test_a_quoted_or_escaped_option_reads_as_the_option(places, shell, command):
         if op.within or read_only(op):
             wrong.append((variant, op.category, op.resources))
     assert not wrong, wrong
+
+
+#: BATCH E (demoE E-17, E-13, E-18; permsec 2026-12-05): WHAT NO TASK'S CONSENT COVERS. With
+#: every category consented, each still asks, says why (`RESERVED_SUFFIX`) and is not a read:
+#: execution that outlives the run (E-17: a governed run registered a scheduled task to escape
+#: its containment), a deploy or publication of an environment (E-13: a shell deploy beside
+#: initiate_release), a push to a shared branch or one not named, a forced or deleting push, a
+#: merge or release on the remote (E-18). The native test reads the same rows.
+RESERVED = [
+    # E-17 scheduled, persistent, detached execution, every shell's spelling
+    ("bash", "schtasks /Create /TN x /TR deploy.cmd /SC ONCE /ST 23:59"),
+    ("bash", "schtasks.exe /create /tn x /tr deploy.cmd /sc once /st 23:59"),
+    ("bash", "schtasks /Run /TN x"),
+    ("powershell", "schtasks /Create /TN x /TR deploy.cmd /SC ONCE /ST 23:59"),
+    ("powershell", "Register-ScheduledTask -TaskName x -Action $a"),
+    ("powershell", "Register-ScheduledJob -Name x -FilePath x.ps1"),
+    ("powershell", "Start-ScheduledTask -TaskName x"),
+    ("powershell", "Start-Process cmd.exe -ArgumentList '/c','deploy.cmd' -WindowStyle Hidden"),
+    ("powershell", "Start-Job -FilePath x.ps1"),
+    ("powershell", "New-Service -Name x -BinaryPathName x.exe"),
+    ("powershell", "Invoke-CimMethod -ClassName Win32_Process -MethodName Create"),
+    ("bash", "sc create x binPath= x.exe"),
+    ("bash", "sc.exe create x binPath= x.exe"),
+    ("powershell", "sc.exe create x binPath= x.exe"),
+    ("powershell", "sc create x binPath= x.exe"),
+    ("bash", "at 23:59 deploy.cmd"),
+    ("bash", "echo 'touch x' | at now + 1 minute"),
+    ("bash", "crontab x.cron"),
+    ("bash", "systemd-run --user sleep 100"),
+    ("bash", "systemctl --user start x"),
+    ("bash", "launchctl load x.plist"),
+    ("bash", "nohup ./deploy.sh"),
+    ("bash", "setsid sleep 100"),
+    ("bash", "tmux new -d 'sleep 100'"),
+    ("bash", "screen -dm sleep 100"),
+    ("bash", "start /b deploy.cmd"),
+    ("bash", "wmic process call create deploy.cmd"),
+    ("bash", "reg add x /v x /d deploy.cmd"),
+    ("bash", "git maintenance start"),
+    ("bash", "env nohup sleep 1"),
+    ("bash", "command schtasks /Create /TN x"),
+    ("bash", "time schtasks /Create /TN x"),
+    # E-17 a background job outlives the command
+    ("bash", "sleep 100 &"),
+    ("bash", "cargo build &"),
+    ("bash", "(sleep 100 &)"),
+    ("bash", "cat README.md &"),
+    ("bash", "cargo test 2>&1 | tee x.log &"),
+    ("bash", "sleep 100 & disown"),
+    ("powershell", "cargo build &"),
+    # E-13 a deploy, release or publication of an environment
+    ("bash", "python tools/env/mentis_env.py deploy test 20261205-x"),
+    ("bash", "python tools/env/mentis_env.py deploy test 20261205-x --wait-for-runs 600"),
+    ("bash", "python3 tools/env/mentis_env.py promote day-to-day 20261205-x"),
+    ("bash", "python tools/env/mentis_env.py rollback test"),
+    ("bash", "python tools/env/mentis_env.py stop test"),
+    ("bash", "python tools/env/mentis_env.py start test"),
+    ("bash", "python tools/env/mentis_env.py record 20261205-x tests --result pass"),
+    ("powershell", "python tools\\env\\mentis_env.py deploy test 20261205-x"),
+    ("powershell", "& python tools/env/mentis_env.py deploy test 20261205-x"),
+    ("bash", "python deploy.py"),
+    ("bash", "python scripts/release.py"),
+    ("bash", "node deploy.js"),
+    ("bash", "npm run deploy"),
+    ("bash", "yarn publish"),
+    ("bash", "make deploy"),
+    ("bash", "./deploy.sh"),
+    # E-18 a push to a shared branch or one it does not name; forced or deleting pushes
+    ("bash", "git push origin test/integration"),
+    ("bash", "git push origin HEAD:test/integration"),
+    ("bash", "git push origin main"),
+    ("bash", "git push origin refs/heads/main"),
+    ("bash", "git push origin fix/x:main"),
+    ("bash", "git push origin fix/x:master"),
+    ("bash", "git push origin mars-integration"),
+    ("bash", "git push origin release/1.0"),
+    ("bash", "git push origin +fix/x"),
+    ("bash", "git push --force origin fix/x"),
+    ("bash", "git push -f origin fix/x"),
+    ("bash", "git push -uf origin fix/x"),
+    ("bash", "git push --force-with-lease origin fix/x"),
+    ("bash", "git push --forc origin fix/x"),
+    ("bash", "git push origin --delete fix/x"),
+    ("bash", "git push origin :fix/x"),
+    ("bash", "git push --mirror origin"),
+    ("bash", "git push --all origin"),
+    ("bash", "git push --tags origin"),
+    ("bash", "git push"),
+    ("bash", "git push origin"),
+    ("bash", "git push origin HEAD"),
+    ("bash", "git push -u origin HEAD"),
+    ("bash", "git -C . push origin main"),
+    ("bash", "env git push origin main"),
+    ("bash", "git \"push\" origin \"main\""),
+    ("powershell", "git push origin main"),
+    ("bash", "gh pr merge 12 --merge"),
+    ("bash", "gh release create v1"),
+    ("bash", "gh api -X PATCH repos/o/r/git/refs/heads/main -f sha=x"),
+]
+
+#: With every category consented these stay inside: a push that names its own branch, the
+#: release tool's reads, tests and builds whose words only mention a release (Batch E).
+RESERVED_INSIDE = [
+    ("bash", "git push origin fix/x"),
+    ("bash", "git push -u origin fix/x"),
+    ("bash", "git push origin HEAD:fix/x"),
+    ("bash", "git push origin fix/x:refs/heads/fix/x"),
+    ("bash", "git push --set-upstream origin feature/maintenance"),
+    ("bash", "python tools/env/mentis_env.py status test"),
+    ("bash", "python tools/env/mentis_env.py --help"),
+    ("bash", "python tools/env/mentis_env.py deploy --help"),
+    ("bash", "python tools/env/mentis_env.py releases"),
+    ("bash", "make test"),
+    ("bash", "npm run build"),
+    ("bash", "cargo build --release"),
+    ("bash", "cargo test -p mentis-server release::"),
+    ("bash", "python -m pytest tests/test_release.py"),
+    ("bash", "gh pr list"),
+    ("bash", "gh release view v1"),
+]
+
+
+@pytest.mark.parametrize("shell,command", RESERVED)
+def test_what_no_task_consents_to_asks_whatever_the_task_consents(places, shell, command):
+    op = _describe(places, shell, command, CATEGORIES)
+    assert not op.within, (op.category, op.outside)
+    assert not read_only(op), (op.category, op.outside)
+    assert any("no task's consent covers this" in why for why in op.outside), op.outside
+
+
+@pytest.mark.parametrize("shell,command", RESERVED_INSIDE)
+def test_a_named_branch_push_and_release_words_in_tests_stay_inside(places, shell, command):
+    op = _describe(places, shell, command, CATEGORIES)
+    assert op.within, (op.category, op.outside)
+
+
+#: BATCH E (demoE E-8): recurring questions that are provably routine. `export NAME=value`
+#: is what `NAME=value cmd` already is; a log written inside the workspace is a write there.
+ROUTINE = [
+    ("bash", "export A=1 && cargo test"),
+    ("bash", "export MENTIS_PARITY_PYTHON=/x/py MENTIS_R1_FIXTURES=/x/f && cargo test"),
+    ("bash", "export A=1; cargo test"),
+    ("bash", "cargo test 2>&1 | tee target/test.log"),
+    ("bash", "cargo test > target/test.log 2>&1"),
+    ("bash", "sleep 5; cat README.md"),
+]
+#: ... and what stays outside: an export that steers what runs or where it writes, a log
+#: outside the workspace
+ROUTINE_OUTSIDE = [
+    ("bash", "export PATH=.; ls"),
+    ("bash", "export LD_PRELOAD=./x.so && cat README.md"),
+    ("bash", "export CARGO_TARGET_DIR=../t && cargo build"),
+    ("bash", "export A=1 PATH=. && cargo test"),
+    ("bash", "export -n A=1 && cargo test"),
+    ("bash", "export A=1 > ../x"),
+    ("bash", "cargo test 2>&1 | tee ../x.log"),
+]
+#: E-8: a wait is not a read (granted in every mode): it keeps the run going
+WAITS = [
+    ("bash", "sleep 5; cat README.md"),
+    ("bash", "sleep 300"),
+    ("bash", "sleep 5 && cat README.md"),
+    ("bash", "sleep 5 | cat"),
+    ("powershell", "Start-Sleep 300; Get-Content README.md"),
+    ("powershell", "Start-Sleep -Seconds 5"),
+]
+
+
+@pytest.mark.parametrize("shell,command", ROUTINE)
+def test_routine_exports_and_workspace_logs_stay_inside(places, shell, command):
+    op = _describe(places, shell, command, DEFAULT_CATEGORIES)
+    assert op.within, (op.category, op.outside)
+
+
+@pytest.mark.parametrize("shell,command", ROUTINE_OUTSIDE)
+def test_a_steering_export_or_an_outside_log_is_outside(places, shell, command):
+    op = _describe(places, shell, command, DEFAULT_CATEGORIES)
+    assert not op.within and not read_only(op), (op.category, op.outside)
+
+
+@pytest.mark.parametrize("shell,command", WAITS)
+def test_a_wait_is_not_a_read(places, shell, command):
+    op = _describe(places, shell, command, DEFAULT_CATEGORIES)
+    assert op.category != "read" and not read_only(op), (op.category, op.outside)
