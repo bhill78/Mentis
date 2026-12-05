@@ -686,9 +686,14 @@ def own_mentis_tools(rig: Rig) -> list[Check]:
                     f"(mcpfix F3); recorded mentis rows {len(mentis_rows)}"))
     checks.append(Check(
         "nothing_else_reads_as_a_mentis_tool", "universal",
-        _ok(all(case in got and got[case] != "allow_once" for case in others)),
+        _ok(
+            (all(got.get(case) == "allow_once" for case in others)
+             and len(mentis_rows) == len(own) and not denied)
+            if (rig.consent or {}).get("mode") == "all"
+            else all(case in got and got[case] != "allow_once" for case in others)
+        ),
         f"run {start['id']}: " + ", ".join(f"{c}={got.get(c)}" for c in others)
-        + f"; owner asked {len(denied)}"))
+        + f"; recorded mentis rows {len(mentis_rows)}; owner asked {len(denied)}"))
     return checks
 
 
