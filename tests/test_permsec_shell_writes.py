@@ -1549,6 +1549,15 @@ RESERVED_BEHIND_RUNNER = [
     ("bash", "rye run nohup sleep 100"),
     ("powershell", "uv run schtasks /create /tn x"),
     ("powershell", "pipx run git push origin main"),
+    # rev2 H1: an interpreter running a known runner as a module runs the same command
+    ("bash", "python -m uv run git push origin main"),
+    ("bash", "python3 -m uv run nohup sleep 100"),
+    ("bash", "py -m uv run python tools/env/mentis_env.py deploy R test"),
+    ("powershell", "python -m uv run schtasks /create /tn x"),
+    ("bash", "python3 -I -m poetry run git push origin main"),
+    ("bash", "python -m pipx run schtasks /create /tn x"),
+    ("bash", "python -m pdm run gh pr merge 1"),
+    ("bash", "python -m hatch run nohup sleep 100"),
 ]
 #: ... and behind a runner's own options, or a wrapper it does not read: not read, so asked
 #: (no reason of its own), whatever the task consents

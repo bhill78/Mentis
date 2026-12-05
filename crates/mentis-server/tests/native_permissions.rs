@@ -3614,6 +3614,15 @@ fn what_no_task_consents_to_asks_in_both_readers_whatever_the_task_consents() {
         ("bash", r#"rye run nohup sleep 100"#),
         ("powershell", r#"uv run schtasks /create /tn x"#),
         ("powershell", r#"pipx run git push origin main"#),
+        // rev2 H1: an interpreter running a known runner as a module runs the same command
+        ("bash", r#"python -m uv run git push origin main"#),
+        ("bash", r#"python3 -m uv run nohup sleep 100"#),
+        ("bash", r#"py -m uv run python tools/env/mentis_env.py deploy R test"#),
+        ("powershell", r#"python -m uv run schtasks /create /tn x"#),
+        ("bash", r#"python3 -I -m poetry run git push origin main"#),
+        ("bash", r#"python -m pipx run schtasks /create /tn x"#),
+        ("bash", r#"python -m pdm run gh pr merge 1"#),
+        ("bash", r#"python -m hatch run nohup sleep 100"#),
     ]);
     // behind a runner's own options or a wrapper it does not read: asked in both, not a read
     let unread_behind_runner = owned(&[
