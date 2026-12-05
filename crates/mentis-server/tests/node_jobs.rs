@@ -799,7 +799,10 @@ fn a_run_granted_only_submit_job_arms_on_the_request_it_carries() {
     // A null arming_post is no name either.
     let mut null = unnamed("u2");
     null["arming_post"] = Value::Null;
-    assert_eq!(brain.op(&grant, "submit_job", null)["status"], 200);
+    let second = brain.op(&grant, "submit_job", null);
+    assert_eq!(second["status"], 200, "{second}");
+    let second = second["body"]["operation"].as_str().unwrap().to_owned();
+    assert_eq!(brain.turn_of(&second), brain.turn_of(&operation));
 
     // What is named is checked as before: another request's post, or the agent's pick of a
     // post it did not write, is refused and nothing is armed.
@@ -824,18 +827,19 @@ fn a_run_granted_only_submit_job_arms_on_the_request_it_carries() {
     );
     assert_eq!(helper["status"], 403, "{helper}");
 
-    // The report lands on the request and resumes it.
-    let (reported, resumed) = brain.report(
-        &operation,
-        JobEnd {
-            result: "succeeded",
-            summary: "The job succeeded on node legion after 3 s.".into(),
-            node: Some("legion".into()),
-            said: json!({"outcome": "succeeded", "durationMs": 3000, "steps": []}),
-        },
-    );
-    assert_eq!(reported["status"], 200, "{reported}");
-    assert!(resumed, "the report resumes the request: {reported}");
+    // The reports land on the request; the last one outstanding resumes it.
+    let end = || JobEnd {
+        result: "succeeded",
+        summary: "The job succeeded on node legion after 3 s.".into(),
+        node: Some("legion".into()),
+        said: json!({"outcome": "succeeded", "durationMs": 3000, "steps": []}),
+    };
+    let (first, _) = brain.report(&second, end());
+    assert_eq!(first["status"], 200, "{first}");
+    assert_eq!(first["body"]["expectation"], ids["runs"]["r1"]["exp"]);
+    let (last, resumed) = brain.report(&operation, end());
+    assert_eq!(last["status"], 200, "{last}");
+    assert!(resumed, "the last report resumes the request: {last}");
 }
 
 fn acts(root: &Path, act: &str) -> Vec<Value> {
