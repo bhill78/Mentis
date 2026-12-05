@@ -4103,7 +4103,7 @@ fn a_delegation_that_continues_another_inherits_from_it() {
         .expect("the delegated Work inherits its parent's governed grant");
     assert_eq!(
         inherited["operations"],
-        json!(["submit_job", "initiate_release"]),
+        json!(["initiate_release", "submit_job"]),
         "the child receives exactly the parent's in-force authority: {inherited}"
     );
     let second = rust_answer(&writer, &w, &step("second", 2, json!({})));
