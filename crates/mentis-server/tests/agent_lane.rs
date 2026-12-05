@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use mentis_record::{Brain, BrainOpener, ReadClass, ReadScope, RecordError, RecordReader};
+use mentis_record::{Brain, ReadClass, ReadScope, RecordError, RecordReader};
 use mentis_server::front::{self, Config};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
