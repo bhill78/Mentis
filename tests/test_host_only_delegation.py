@@ -32,6 +32,7 @@ from tests.conformance_runtime.scenarios import PASSED, delegation
 def test_a_delegation_to_a_host_only_runtime_runs_and_records_host_execution(tmp_path, runtime):
     rig = Rig(runtime, root=tmp_path, profile=PROFILES[runtime])
     try:
+        rig.assert_containment_then_enable_protocol_behavior()
         modes = PROFILES[runtime]["backend"]["contract"]["execution_modes"]
         assert modes["default"] == M.UNRESTRICTED_HOST
         assert modes["modes"]["sandboxed"]["state"] != M.SUPPORTED   # host-only

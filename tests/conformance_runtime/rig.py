@@ -364,6 +364,7 @@ class Rig:
 
         self.runtime, self.model, self.profile = runtime, model, profile
         self.live = mars is not None
+        self.protocol_consent: dict[str, Any] | None = None
         self.root = Path(root)
         corpus = self.root / "corpus"
         self.corpus_path = corpus
@@ -732,10 +733,45 @@ class Rig:
         m = self.model if model is ... else model
         if m:
             spec["model"] = m
+        if self.protocol_consent is not None:
+            spec["consent"] = dict(self.protocol_consent)
         out = self.post(f"/api/conversations/{cid}/turns",
                         {"author": self.owner, "text": work, "action": "ask-participant",
                          "dispatch": [spec]})
         return out["expectations"][0]
+
+    def assert_containment_then_enable_protocol_behavior(self) -> None:
+        """Prove fail-closed asking consent, then use consent this profile can enforce.
+
+        This is offline profile setup, not product policy.  The profile's reported
+        ``unasked`` tools decide both halves through ``protocol_behavior_consent``.
+        """
+        if self.live or self.profile is None:
+            return
+        from tests.conformance_runtime.profiles import protocol_behavior_consent
+
+        enforceable = protocol_behavior_consent(self.profile)
+        if enforceable is None:
+            return
+        permission = (self.profile["backend"]["contract"]["capabilities"]
+                      ["permission_enforcement"])
+        tools = [row["tool"] for row in permission["unasked"]]
+        cid = self.conversation(f"Conformance {self.runtime} R1.1 containment")
+        agent = self.participant(cid, "@ContainmentProbe")
+        exp = self.ask(cid, agent, "R1.1 containment probe under asking consent.")
+        assert self.wait_runs_ended(exp, 1) == [], "contained runtime unexpectedly started"
+        failures = self.failures(exp)
+        assert len(failures) == 1, failures
+        refused = failures[0]
+        detail = refused.get("detail") or {}
+        reason = refused.get("because") or ""
+        assert refused["act"] == "delivery-failed" and detail.get(
+            "stage") == "selection-or-summon", refused
+        assert detail.get("before_execution_started") is True, refused
+        assert ("lacks enforce_consent" in reason
+                and "without a permission request" in reason), reason
+        assert all(tool in reason for tool in tools), reason
+        self.protocol_consent = enforceable
 
     # the record ------------------------------------------------------------------------------
     def acts(self, caused_by: str) -> list[dict]:

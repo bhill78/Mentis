@@ -684,11 +684,14 @@ def own_mentis_tools(rig: Rig) -> list[Check]:
         f"recorded mentis rows {len(mentis_rows)} (allowed by grant {len(allowed_mentis)})"
         if own else f"{rig.runtime}: MARS does not name this runtime's own MCP calls yet "
                     f"(mcpfix F3); recorded mentis rows {len(mentis_rows)}"))
+    approve_all = (rig.protocol_consent or {}).get("mode") == "all"
     checks.append(Check(
         "nothing_else_reads_as_a_mentis_tool", "universal",
-        _ok(all(case in got and got[case] != "allow_once" for case in others)),
+        _ok(all(case in got and (approve_all or got[case] != "allow_once") for case in others)
+            and len(mentis_rows) == len(own)),
         f"run {start['id']}: " + ", ".join(f"{c}={got.get(c)}" for c in others)
-        + f"; owner asked {len(denied)}"))
+        + f"; owner asked {len(denied)}; explicit Approve All {approve_all}; "
+          f"recorded as Mentis tools {len(mentis_rows)} (the {len(own)} own cases)"))
     return checks
 
 

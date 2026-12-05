@@ -51,7 +51,8 @@ def test_consent_narrowing_halts_a_run_holding_compiled_rules(rig):
 def test_the_runs_own_mentis_tools_are_allowed_and_nothing_else(rig):
     """mcpfix (2026-12-04): the runtime's own permission request for the run's `mentis` tool,
     in its real shape through MARS, is allowed by the run's grant; another server's tool, a
-    look-alike, a title or a command named like one is never allowed."""
+    look-alike, a title or a command named like one is never read as that grant. Under asking
+    consent it is asked/refused; Approve All may authorize it, but not as a Mentis tool."""
     import pytest
     checks = S.own_mentis_tools(rig)
     for c in checks:

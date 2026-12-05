@@ -41,5 +41,6 @@ def rig(runtime, tmp_path):
                    model=live[1], mars=shlex.split(mars, posix=False))
     else:
         made = Rig(runtime, root=tmp_path, profile=PROFILES[runtime])
+        made.assert_containment_then_enable_protocol_behavior()
     yield made
     made.close()

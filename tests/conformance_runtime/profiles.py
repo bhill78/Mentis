@@ -111,6 +111,20 @@ for _rt, _unasked in UNASKED_TOOLS.items():
     PROFILES[_rt]["backend"]["contract"]["capabilities"]["permission_enforcement"]["unasked"] = [
         {"tool": t, "does": d, "evidence": "profile: unasked"} for t, d in _unasked]
 
+
+def protocol_behavior_consent(profile: dict) -> dict | None:
+    """Consent under which this profile can honestly exercise protocol behaviour.
+
+    R1.1 temporarily contains a runtime whose own tools bypass permission requests: an
+    asking consent must be refused, while Approve All is enforceable because it has
+    nothing to ask.  Keep that test-only choice in one place so a later owner-supplied
+    runtime exception can replace the blanket containment without changing scenarios.
+    """
+    permission = (profile["backend"]["contract"]["capabilities"]
+                  ["permission_enforcement"])
+    return {"mode": "all"} if permission.get("unasked") else None
+
+
 #: MARS (round 2 E, `consent::client_review`): how a client becomes the reviewer of a
 #: consented codex session's requests to leave its sandbox, declared in the contract.
 PROFILES["codex"]["backend"]["contract"]["capabilities"]["permission_enforcement"]["client_review"] = {
