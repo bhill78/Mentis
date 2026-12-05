@@ -32,6 +32,12 @@ if args[-1:] == ["--check-only"]:
             file=sys.stderr,
         )
         raise SystemExit(2)
+    if "tool-broken-once" in args and not (top / "broken-once-seen").exists():
+        # N9: a tool failure (exit 1 -> the front's 503) the first time, a pass after: a bridge
+        # that resends the call by itself would start this deploy during a later call.
+        (top / "broken-once-seen").write_text("", encoding="utf-8")
+        print("the stub release tool broke this once (exit 1)", file=sys.stderr)
+        raise SystemExit(1)
     raise SystemExit(0)
 
 print("stub deploy started", flush=True)

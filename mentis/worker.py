@@ -299,6 +299,28 @@ CONTENT_KEYED = ("delegate", "record_material", "propose_material",
                  "deep_dive", "attach_follow_up", "arm_detached",
                  "submit_job")
 
+#: WRITES A BRIDGE NEVER KEEPS OR SENDS AGAIN BY ITSELF (rev2 N9, E-19/E-20).
+#: Their effect is outside the record -- `initiate_release` starts a TEST
+#: deploy -- so a bridge's own resend of an unanswered one (before the agent's
+#: next call, whatever it is) could start it during some later, unrelated call,
+#: its answer never seen. Such a write is keyed as any other (the agent's
+#: op_key, else a fresh one) and sent ONCE; whatever comes back -- an answer, a
+#: refusal, a failure, or no answer -- goes to the agent as it is, with
+#: `NOT_RESENT_WORDS`. Sending it again is the agent's decision, and the same
+#: op_key keeps that safe: a key that already started it answers its first
+#: answer and starts nothing.
+NOT_RESENT = ("initiate_release",)
+
+#: Added to a NOT_RESENT write's failure, `{op}` and `{key}` filled in.
+NOT_RESENT_WORDS = (
+    "-- {op} under op_key {key} is NOT kept and NOT sent again by this "
+    "bridge: whether it starts is yours to decide. Where Mentis answered in "
+    "words, those words are what happened. Where the answer was lost (no "
+    "answer, timed out, cut), it may or may not have started: to find out, "
+    "send the same call again with op_key {key} -- if that key already "
+    "started it, the answer is its first answer (replayed: true) and nothing "
+    "starts twice; if it did not, it is checked and started then.")
+
 #: The most posts one delegation may reference (`delegate`'s `references`).
 #: A bound, not a budget: a part of the work answers to a handful of posts.
 MAX_REFERENCES = 20
@@ -4447,16 +4469,35 @@ ACT_TOOLS = [
             "Work must hold the explicit `initiate_release` authority in the record. Only TEST "
             "deployment is available: it invokes tools/env/mentis_env.py deploy test and lets "
             "that versioned tool perform every preflight, drain, switch, smoke and recovery "
-            "check. Production promotion is owner-only and is always refused here. This starts "
-            "the mechanical process and returns its process id; inspect the release lifecycle "
-            "record for its outcome."
+            "check. Production promotion is owner-only and is always refused here; so is a "
+            "release without a recorded passing gate, in words saying what is missing. This "
+            "starts the mechanical process and returns its process id and log. YOUR OWN RUN "
+            "HOLDS THE DEPLOY: the tool switches TEST only when no run is in flight there, and "
+            "this run is in flight until it ends; it waits at most wait_for_runs_s (default 900) "
+            "for every run, yours included, and otherwise refuses, stopping nothing. So once it "
+            "has started, record in your answer what you asked (release, op_key, pid, log) "
+            "without claiming the request met, and END YOUR RUN AT ONCE: do not wait, sleep or "
+            "watch the log. A later run verifies the outcome: the log's last lines say TEST "
+            "switched or what refused it, and `mentis_env.py status` / the release lifecycle "
+            "record say what TEST serves. Mentis starts that later run by itself only when the "
+            "request carries a continuation contract (coordinate_work action='bound', recorded "
+            "by its Work's coordinator or the owner, pause_s at least 600); otherwise say in your "
+            "answer that the verification is owed. Your bridge does not resend this call by "
+            "itself; to learn whether a call whose answer was lost started, send it again with "
+            "the same op_key."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "release": {"type": "string", "description": "existing release id"},
                 "environment": {"type": "string", "enum": ["test", "production"]},
-                "wait_for_runs_s": {"type": "integer", "minimum": 0, "maximum": 3600},
+                "wait_for_runs_s": {
+                    "type": "integer", "minimum": 0, "maximum": 3600,
+                    "description": (
+                        "how long the tool waits for every run on TEST -- yours included -- "
+                        "to end before it refuses; default 900. Leave it out: a shorter wait "
+                        "refuses when your run has not ended in time"),
+                },
             },
             "required": ["release", "environment"],
         },
@@ -9635,6 +9676,23 @@ def serve(corpus_path: str, *, via: str | None = None,
             # ON THE NEXT CALL, whatever it is: what was kept goes first.
             flush()
             return _call(name, args)
+        if name in NOT_RESENT:
+            # SENT ONCE, never kept (N9): what was kept goes first, as before
+            # any call; this one's answer, whatever it is, is the agent's.
+            flush()
+            from mentis.outbox import new_key
+            args = dict(args)
+            if not (isinstance(args.get("op_key"), str) and args["op_key"]):
+                args["op_key"] = new_key()
+            try:
+                return _call(name, args)
+            except Exception as exc:                  # noqa: BLE001
+                if not _answer_lost(exc):
+                    raise
+                raise OwnerError(
+                    f"{exc} " + NOT_RESENT_WORDS.format(
+                        op=name, key=args["op_key"]),
+                    status=getattr(exc, "status", None)) from exc
         args, how = write_key(name, args, box, dispatched=dispatched,
                               execution=execution)
         key = box.put(name, args)
