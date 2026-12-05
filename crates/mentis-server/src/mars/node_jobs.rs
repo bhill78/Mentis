@@ -261,10 +261,8 @@ impl Placer {
     }
 
     /// Keeps the disk floor: idle slots' build caches and cache folders go, oldest first, until
-    /// it holds; then finished jobs' logs, oldest first (a report names its log but never reads
-    /// it back, and nothing else prunes `logs/`). Never a running job's cache or log.
-    fn keep_floor(&self, running: &[Option<String>]) -> Result<(), String> {
-        let active: Vec<bool> = running.iter().map(Option::is_some).collect();
+    /// it holds.
+    fn keep_floor(&self, active: &[bool]) -> Result<(), String> {
         let floor = self.config.disk_floor_gb.saturating_mul(GIB);
         let free = || (self.free)(&self.config.root);
         if free()? >= floor {
@@ -299,39 +297,10 @@ impl Placer {
                 return Ok(());
             }
         }
-        let mut logs: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
-        if let Ok(entries) = std::fs::read_dir(self.config.root.join("logs")) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                let running_here = path
-                    .file_stem()
-                    .and_then(|stem| stem.to_str())
-                    .is_some_and(|stem| running.iter().flatten().any(|job| job == stem));
-                if running_here || !entry.file_type().is_ok_and(|t| t.is_file()) {
-                    continue;
-                }
-                let modified = entry
-                    .metadata()
-                    .and_then(|m| m.modified())
-                    .unwrap_or(std::time::UNIX_EPOCH);
-                logs.push((modified, path));
-            }
-        }
-        logs.sort();
-        for (_, log) in logs {
-            crate::front::say(&format!(
-                "node: below the job disk floor; removing the finished job's log {}",
-                log.display()
-            ));
-            let _ = std::fs::remove_file(&log);
-            if free()? >= floor {
-                return Ok(());
-            }
-        }
         let have = free()?;
         (have >= floor).then_some(()).ok_or_else(|| {
             format!(
-                "{:.1} GiB free where jobs run, under this node's floor of {} GiB, with no idle build cache or finished job's log left to remove",
+                "{:.1} GiB free where jobs run, under this node's floor of {} GiB, with no idle build cache left to remove",
                 have as f64 / GIB as f64,
                 self.config.disk_floor_gb
             )
@@ -438,7 +407,8 @@ impl Placer {
         // A slot, and the floor, under the one lock: two jobs never take the same slot.
         let slot = {
             let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
-            let Some(slot) = slots.iter().position(Option::is_none) else {
+            let active: Vec<bool> = slots.iter().map(Option::is_some).collect();
+            let Some(slot) = active.iter().position(|busy| !busy) else {
                 return Err((
                     "busy",
                     format!("all {} job slots of this node are in use", slots.len()),
@@ -450,7 +420,7 @@ impl Placer {
                     format!("the job root cannot be made: {e}"),
                 )
             })?;
-            self.keep_floor(&slots)
+            self.keep_floor(&active)
                 .map_err(|why| ("disk_floor", why))?;
             slots[slot] = Some(job.clone());
             slot
