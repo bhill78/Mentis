@@ -190,6 +190,31 @@ def test_a_lost_answer_is_resent_by_the_bridge_before_the_next_call(world, run_w
     assert len(_children(cv, exp, "part F")) == 1
 
 
+@pytest.mark.parametrize("cut", ["drop-before", "drop-after", "503-after"])
+def test_initiate_release_is_never_resent_by_the_bridge(world, run_with, cut):
+    """rev2 N9: a write whose effect is outside the record (`worker.NOT_RESENT`:
+    initiate_release starts a TEST deploy) is sent once. A lost answer is told to
+    the agent as it is, with how the same op_key asks again safely; the next call
+    (a read) carries nothing of it, so the deploy can never start during a later,
+    unrelated call with its answer unseen."""
+    def agent(bridge, door, helper):
+        door.plan = [cut]
+        lost = bridge.call("initiate_release", release="r-1", environment="test",
+                           op_key="agent-key-n9")
+        read = bridge.call("orient")
+        return {"lost": lost, "read": read, "seen": list(door.seen)}
+    exp, kept = run_with(agent)
+    err, text = kept["lost"]
+    assert err, kept
+    assert "is NOT kept and NOT sent again" in text, text
+    assert "op_key agent-key-n9" in text, text
+    assert "KEPT BY THIS RUN'S MENTIS BRIDGE" not in text, text
+    assert not kept["read"][0], kept
+    ops = [op for _, op in kept["seen"]]
+    assert ops == ["initiate_release", "orient"], kept["seen"]
+    assert "resent initiate_release" not in kept["stderr"]
+
+
 def test_a_finding_and_a_turn_sent_again_are_recorded_once(world, run_with):
     """Not only `delegate`: every write that makes a record (`CONTENT_KEYED`)."""
     cv = world["cv"]
