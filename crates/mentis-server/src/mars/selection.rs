@@ -1029,7 +1029,7 @@ mod tests {
             "local",
             1,
             json!([{"id": "webby", "available": true, "contract": unasked.clone()},
-                   {"id": "codex", "available": true}]),
+                   {"id": "codex", "available": true, "contract": reports_none()}]),
             json!({"webby": {"state": "available"}, "codex": {"state": "available"}}),
         )];
         let asks = vec!["enforce_consent".to_owned()];
@@ -1088,6 +1088,77 @@ mod tests {
         )
         .unwrap();
         assert_eq!(got.placement.runtime, "webby");
+    }
+
+    /// A contract reporting that the runtime runs nothing unasked (`unasked: []`).
+    fn reports_none() -> Value {
+        json!({"capabilities": {"permission_enforcement": {
+            "state": "supported", "kind": "forwarded", "unasked": []}}})
+    }
+
+    /// N3 (rev2 on R1.1, 2026-12-04): a node whose MARS predates the enforcement report says
+    /// nothing about what its runtimes run unasked. That is not known to enforce, never held:
+    /// work whose consent asks is passed over there (automatic) or refused naming why (named),
+    /// whatever the runtime declares; work that asks nothing may still go there.
+    #[test]
+    fn a_runtime_whose_mars_does_not_report_enforcement_is_not_known_to_enforce_consent() {
+        let offers = vec![
+            // an older MARS: no permission_enforcement at all, or one without `unasked`
+            offer(
+                "node-old",
+                1,
+                json!([{"id": "claude", "available": true, "capabilities": ["enforce_consent"]},
+                       {"id": "codex", "available": true, "contract": {"capabilities": {
+                           "permission_enforcement": {"state": "supported", "kind": "forwarded"}}}}]),
+                json!({"claude": {"state": "available"}, "codex": {"state": "available"}}),
+            ),
+            offer(
+                "node-new",
+                2,
+                json!([{"id": "codex", "available": true, "contract": reports_none()}]),
+                json!({"codex": {"state": "available"}}),
+            ),
+        ];
+        let asks = || Request {
+            requires: vec!["enforce_consent".into()],
+            ..Request::default()
+        };
+        // automatic: only the node whose MARS reports it
+        let got = select(&offers, &asks()).unwrap();
+        assert_eq!((got.placement.node.as_str(), got.placement.runtime.as_str()), ("node-new", "codex"));
+        // named on the old node: refused, saying the report is missing
+        for runtime in ["claude", "codex"] {
+            let refused = select(
+                &offers,
+                &Request {
+                    node: Some("node-old".into()),
+                    runtime: Some(runtime.into()),
+                    ..asks()
+                },
+            )
+            .unwrap_err();
+            assert!(
+                refused.contains("does not report")
+                    && refused.contains("permission_enforcement.unasked")
+                    && refused.contains("not known to enforce"),
+                "{runtime}: {refused}"
+            );
+        }
+        let old_only = vec![offers[0].clone()];
+        assert!(declines(&old_only, "claude", &asks(), 0.0)
+            .is_some_and(|why| why.contains("does not report")));
+        assert!(declines(&offers, "codex", &asks(), 0.0).is_none());
+        // work that asks nothing may still go to the old node
+        let got = select(
+            &offers,
+            &Request {
+                node: Some("node-old".into()),
+                runtime: Some("claude".into()),
+                ..Request::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(got.placement.node, "node-old");
     }
 
     #[test]
