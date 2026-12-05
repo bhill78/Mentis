@@ -205,6 +205,24 @@ impl Brain {
             .unwrap();
     }
 
+    /// The post act `id` was written under (`turn`).
+    fn turn_of(&self, id: &str) -> Option<String> {
+        let id = id.to_owned();
+        self.with_world(move |tx, _, _| {
+            let mut turn = None;
+            tx.query(
+                "SELECT turn FROM operational WHERE id = ?1",
+                &[mentis_record::Param::Text(&id)],
+                &mut |row| {
+                    turn = row.value(0)?.text().map(str::to_owned);
+                    Ok(mentis_record::Flow::Stop)
+                },
+            )?;
+            Ok(turn)
+        })
+        .unwrap()
+    }
+
     /// Who recorded act `id`.
     fn actor_of(&self, id: &str) -> String {
         let id = id.to_owned();
@@ -226,6 +244,12 @@ impl Brain {
     /// The owner's later word on the Work widens its authority to name `submit_job` (the owner's
     /// explicit grant, rev2 F1): their own request under it, with its explicit authority.
     fn grant_jobs(&self, ids: &Value) {
+        self.grant_operations(ids, json!(["respond", "submit_job"]));
+    }
+
+    /// [`Brain::grant_jobs`] with exactly `operations` (an explicit list replaces the ordinary
+    /// organising operations: `["submit_job"]` alone holds no `respond`).
+    fn grant_operations(&self, ids: &Value, operations: Value) {
         let exp = ids["runs"]["r1"]["exp"].as_str().unwrap();
         let owner = ids["owner"].as_str().unwrap();
         assert_eq!(
@@ -245,7 +269,7 @@ impl Brain {
             owner,
             "authority-granted",
             "opr-nj-word",
-            json!({"operations": ["respond", "submit_job"], "source": "explicit"}),
+            json!({"operations": operations, "source": "explicit"}),
         );
     }
 
@@ -731,6 +755,96 @@ fn a_job_needing_asking_and_unplaceable_at_submission_is_never_started_or_asked_
 }
 
 /// Every act of kind `act` in the Brain, oldest first, read through a read-only connection.
+/// B4a (demoE probe P3): a Work whose authority names only `submit_job` holds no `respond`, so
+/// its run can author no promise post to arm from. Without an `arming_post` the job is armed on
+/// the request the run carries, under that request's own post, where its report lands. What
+/// is named is still checked (never another request's post), and the grant and per-step consent
+/// stay as they were.
+#[test]
+fn a_run_granted_only_submit_job_arms_on_the_request_it_carries() {
+    let (root, ids) = seeded("unnamed");
+    let brain = Brain::open(&root);
+    let grant = r1(&ids);
+    brain.grant_operations(&ids, json!(["submit_job"]));
+    brain.consent(&ids, 1, json!({"mode": "task"}));
+    let unnamed = |key: &str| {
+        let mut job = submitted(&ids, key);
+        job.as_object_mut().unwrap().remove("arming_post");
+        job
+    };
+
+    // Not granted `respond`: the run cannot post a promise of its own.
+    let promise = brain.op(
+        &grant,
+        "respond",
+        json!({"expectation": ids["runs"]["r1"]["exp"], "text": "I will report", "op_key": "u0"}),
+    );
+    assert!(
+        promise["forwarded"]
+            .as_str()
+            .is_some_and(|why| why.contains("not admitted by the authority in force")),
+        "{promise}"
+    );
+
+    // No arming_post: armed on the carried request, under its own post.
+    let answer = brain.op(&grant, "submit_job", unnamed("u1"));
+    assert_eq!(answer["status"], 200, "{answer}");
+    assert_eq!(answer["body"]["expectation"], ids["runs"]["r1"]["exp"]);
+    let operation = answer["body"]["operation"].as_str().unwrap().to_owned();
+    assert_eq!(
+        brain.turn_of(&operation).as_deref(),
+        ids["runs"]["r1"]["turn"].as_str(),
+        "under the carried request's own post"
+    );
+    // A null arming_post is no name either.
+    let mut null = unnamed("u2");
+    null["arming_post"] = Value::Null;
+    let second = brain.op(&grant, "submit_job", null);
+    assert_eq!(second["status"], 200, "{second}");
+    let second = second["body"]["operation"].as_str().unwrap().to_owned();
+    assert_eq!(brain.turn_of(&second), brain.turn_of(&operation));
+
+    // What is named is checked as before: another request's post, or the agent's pick of a
+    // post it did not write, is refused and nothing is armed.
+    let before = acts(&root, "detached-armed").len();
+    for post in [ids["arm"]["elsewhere"].clone(), json!("ent-ffffffffffff"), json!(7)] {
+        let mut named = unnamed("u3");
+        named["arming_post"] = post.clone();
+        let refused = brain.op(&grant, "submit_job", named);
+        assert_eq!(refused["status"], 403, "{post}: {refused}");
+    }
+    assert_eq!(acts(&root, "detached-armed").len(), before);
+    // Who may submit is unchanged: not another participant, even without a name.
+    let mut stranger = grant.clone();
+    stranger.participant = ids["builder"].as_str().map(str::to_owned);
+    let refused = brain.op(&stranger, "submit_job", unnamed("u4"));
+    assert_eq!(refused["status"], 403, "{refused}");
+    // arm_detached keeps its Python twin's words: it still needs a promise post.
+    let helper = brain.op(
+        &grant,
+        "arm_detached",
+        json!({"what": "a helper", "result_location": "/tmp/x", "op_key": "u5"}),
+    );
+    assert_eq!(helper["status"], 403, "{helper}");
+
+    // The reports land on the carried request (its resumption is the detached report's own,
+    // unchanged: this fixture's run is still live, so none is due here).
+    let end = || JobEnd {
+        result: "succeeded",
+        summary: "The job succeeded on node legion after 3 s.".into(),
+        node: Some("legion".into()),
+        said: json!({"outcome": "succeeded", "durationMs": 3000, "steps": []}),
+    };
+    let (first, _) = brain.report(&second, end());
+    assert_eq!(first["status"], 200, "{first}");
+    assert_eq!(first["body"]["expectation"], ids["runs"]["r1"]["exp"]);
+    let (last, _) = brain.report(&operation, end());
+    assert_eq!(last["status"], 200, "{last}");
+    assert_eq!(last["body"]["expectation"], ids["runs"]["r1"]["exp"]);
+    let (again, _) = brain.report(&operation, end());
+    assert_eq!(again["status"], 403, "reported once: {again}");
+}
+
 fn acts(root: &Path, act: &str) -> Vec<Value> {
     let script = "import json,sqlite3,sys\n\
         db=sqlite3.connect('file:'+sys.argv[1]+'/corpus.db?mode=ro',uri=True)\n\

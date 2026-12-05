@@ -41,6 +41,9 @@ pub(crate) struct Arming {
     pub conversation: Option<String>,
     pub post: String,
     pub arming_run: Py,
+    /// The carried request's own asking post (`turn`), where a `submit_job` without an
+    /// `arming_post` is armed (B4a), as `initiate_release` always is.
+    pub request_post: Option<String>,
 }
 
 /// Who may arm on this request and from which post: only its current carrier, from its own
@@ -71,41 +74,77 @@ pub(crate) fn arming(rec: &mut Rec<'_, '_>, grant: &Grant, op: &str) -> R<Result
         conversation: exp.conversation.clone(),
         post: String::new(),
         arming_run: Py::None,
+        request_post: exp.turn.clone(),
     }))
 }
 
+/// Where an omitted `arming_post` arms ([`armed_from`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unnamed {
+    /// Refused: `arm_detached`, as its Python twin (`operational.detached.arm`) words it.
+    Refused,
+    /// The carried request's own asking post: `submit_job` (native only). A run whose Work
+    /// grants only `submit_job` holds no `respond`, so it could never author a promise post of
+    /// its own to arm from (B4a); the request it carries is the one place its report belongs.
+    RequestPost,
+}
+
 /// The arming post and the request's state, checked once `what` has been: the post is the
-/// carrier's own promise in the request's thread, and the request is not met.
+/// carrier's own promise in the request's thread (or, where `unnamed` allows and none is named,
+/// the carried request's own asking post), and the request is not met.
 pub(crate) fn armed_from(
     rec: &mut Rec<'_, '_>,
     grant: &Grant,
     args: &Py,
     mut armed: Arming,
     placing: &str,
+    unnamed: Unnamed,
 ) -> R<Result<Arming, Answer>> {
     let promise_refused = || {
         plain_refusal("arming_post must be your promise post in this request's conversation".into())
     };
-    let Some(Py::Str(post)) = args.get("arming_post") else {
-        return Ok(Err(promise_refused()));
+    let named = args.get("arming_post");
+    let post = match named {
+        Some(Py::Str(post)) => {
+            let Some(entry) = rec.entry(post)? else {
+                return Ok(Err(promise_refused()));
+            };
+            if entry.family.as_deref() != Some("entry")
+                || entry.def_name.as_deref() != Some(CONTRIBUTION)
+                || crate::thread_placement::conversation_of(rec, post)? != armed.conversation
+                || entry.attributed_to.as_deref() != Some(armed.actor.as_str())
+            {
+                return Ok(Err(promise_refused()));
+            }
+            // AND WITHIN THE THREAD OF THE REQUEST BEING ARMED: a promise post of other work
+            // would put this operation's report under that work.
+            if let Some(misplaced) = crate::thread_placement::placement_refusal(
+                rec,
+                &armed.parent,
+                post,
+                None,
+                placing,
+            )? {
+                return Ok(Err(plain_refusal(misplaced)));
+            }
+            post.clone()
+        }
+        // NAMED BY NOBODY: only the request this run carries (never a post the agent chose), and
+        // only where the operation allows it.
+        None | Some(Py::None) if unnamed == Unnamed::RequestPost => {
+            match armed.request_post.clone().filter(|p| !p.is_empty()) {
+                Some(post) if armed.conversation.is_some() => post,
+                _ => {
+                    return Ok(Err(plain_refusal(
+                        "this request has no post of its own to arm from: give arming_post, \
+                         your promise post in this request's conversation"
+                            .into(),
+                    )));
+                }
+            }
+        }
+        _ => return Ok(Err(promise_refused())),
     };
-    let Some(entry) = rec.entry(post)? else {
-        return Ok(Err(promise_refused()));
-    };
-    if entry.family.as_deref() != Some("entry")
-        || entry.def_name.as_deref() != Some(CONTRIBUTION)
-        || crate::thread_placement::conversation_of(rec, post)? != armed.conversation
-        || entry.attributed_to.as_deref() != Some(armed.actor.as_str())
-    {
-        return Ok(Err(promise_refused()));
-    }
-    // AND WITHIN THE THREAD OF THE REQUEST BEING ARMED: a promise post of other work would put
-    // this operation's report under that work.
-    if let Some(misplaced) =
-        crate::thread_placement::placement_refusal(rec, &armed.parent, post, None, placing)?
-    {
-        return Ok(Err(plain_refusal(misplaced)));
-    }
     let own = crate::outcomes::own_acts(rec, &armed.parent)?;
     if own.iter().any(|a| a.is("expectation-met")) {
         return Ok(Err(plain_refusal(
@@ -117,7 +156,7 @@ pub(crate) fn armed_from(
         .filter(|a| a.is("execution-started") && a.execution == grant.execution)
         .max_by_key(|a| a.seq)
         .map_or(Py::None, |a| Py::str(&a.id));
-    armed.post = post.clone();
+    armed.post = post;
     Ok(Ok(armed))
 }
 
@@ -168,7 +207,8 @@ pub(crate) fn arm_detached(
         conversation,
         post,
         arming_run,
-    } = match armed_from(rec, grant, args, armed, PLACING)? {
+        ..
+    } = match armed_from(rec, grant, args, armed, PLACING, Unnamed::Refused)? {
         Ok(armed) => armed,
         Err(refused) => return Ok(refused),
     };

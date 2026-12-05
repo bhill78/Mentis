@@ -22,7 +22,9 @@ It is a minimal extension of what exists (`docs/laptop-node.md` for nodes,
 A run calls `submit_job` (MCP tool) with:
 
 - `what`: one line saying what the job is;
-- `arming_post`: the run's own promise post in its request's thread (as for `arm_detached`);
+- `arming_post` (optional): the run's own promise post in its request's thread (checked as for
+  `arm_detached`); without one the job is armed under the carried request's own asking post (as
+  `initiate_release` always is), never under a post the run chose (B4a);
 - `steps`: up to 28 of `{argv, cwd?, name?}`, run in order until one exits non-zero; `cwd` is
   relative to the job's workspace (no `..`, no absolute path);
 - `workspace` (optional): `{repo, commit}`: a repository the node declares, checked out at that
@@ -51,9 +53,10 @@ submitting run may do. Two checks, both required:
    grant). Ordinary dispatched runs and hand-started sessions do not hold it. The owner grants it
    on the Work; that grant is the consent to submit at all. An explicit authority list is the
    whole of what the Work may organise (it replaces the ordinary organising operations, it does
-   not add to them), and the run makes its promise post (`arming_post`) with `respond`: so the
-   grant names both, `["respond", "submit_job"]` (live on TEST 12-04: a Work granted only
-   `submit_job` could not make the post and never submitted).
+   not add to them). A Work granted only `submit_job` holds no `respond`, so its run cannot post a
+   promise of its own; it submits without `arming_post` and the job is armed on the request it
+   carries (B4a; before that fix such a Work never submitted, live on TEST 12-04 and in demoE's
+   probe P3). Grant `respond` too where the run should also say things in the thread.
 2. **Each step judged as the run's own shell command.** `jobs/judged.rs` spells each step's argv
    (with the job's `env` as `NAME=value` assignments before it) as one command and reads it with
    the run's own permission reader (`permissions::judge_shell`: the same classifier and verdict a

@@ -4276,8 +4276,9 @@ ACT_TOOLS = [
         "description": (
             "Run a bounded build, test or verification job on a linked execution node, as a "
             "detached operation of the request you carry; Mentis places it, runs it and "
-            "reports it under your promise post (arming_post), and that report resumes this "
-            "request, so you may end your run after submitting. steps: up to 28 of "
+            "reports it under your promise post (arming_post) or, if you give none, under the "
+            "request you carry itself, and that report resumes this request, so you may end "
+            "your run after submitting. steps: up to 28 of "
             "{argv, cwd?, name?}, run in order until one fails; cwd is relative to the job's "
             "workspace. workspace: {repo, commit} checks out that pushed commit of a repository "
             "the node declares, with a persistent build cache. wall_clock_s: the job is stopped "
@@ -4310,7 +4311,7 @@ ACT_TOOLS = [
             "node": {"type": "string"},
             "cpus": {"type": "integer"},
             "memory_mb": {"type": "integer"}},
-            "required": ["what", "arming_post", "steps", "wall_clock_s"]},
+            "required": ["what", "steps", "wall_clock_s"]},
     },
     {
         "name": "await_work",
