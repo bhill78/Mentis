@@ -67,7 +67,19 @@ MENTIS'S OWN REVIEWS (demonstration E, E-7, 2026-12-05). With `"mentis_reviews":
 a `review-verdict` act with `verdict` pass|block|incomplete and the reviewed `commit`) in the Brain
 that environment serves (`environments[<name>].brain`, opened READ-ONLY) count beside the verdicts
 file, under the same rules (the last verdict for a head is current; a block is answered only by a
-later pass of a head containing it in the same Work). Only a verdict by the assigned Reviewer of
+later pass of a head containing it in the same Work), and ONLY WHERE `reviewers` ASSIGNS "mentis"
+(the assignable name of Mentis's reviews; the lane looked up is `mentis:<the enclosing Work>`, so
+"*" or a `mentis:<Work>` key). Never wider than the file's own assignment (rev2 run 61):
+  - a head the verdicts file attributes to a lane (any verdict on it names the lane) whose
+    assignment does not include "mentis" is decided by that lane's reviewers alone: a Mentis pass or
+    incomplete of it does not count (a Mentis block still withdraws, it only refuses);
+  - a CHANGES NEEDED is never superseded by a Mentis verdict of another lane: an assigned reviewer's
+    rejection in the file is answered by that reviewer's later verdict or by the correction reviewed
+    as such, a Mentis block by a later verdict in the same Work;
+  - the commit is bound to the reviewed Work: a pass counts only when the checkout the review request
+    declares (`repository.path`, a checkout of this repository) holds the commit in its history
+    (full id or short). A block or incomplete with a full id counts without that (it only refuses).
+Only a verdict by the assigned Reviewer of
 that Work counts: it was recorded in a run carrying a review request that declares the Work it
 reviews (`repository.review_of`), by the participant that request was asked of, and neither that
 participant nor the verdict's runtime is the Work's author (the reviewed Work's and its enclosing
@@ -170,6 +182,33 @@ def _resolve(repo, ref: str) -> "str | None":
 
 def _ancestor(repo, a: str, b: str) -> bool:
     return _git(repo, "merge-base", "--is-ancestor", a, b).returncode == 0
+
+
+def _resolve_many(repo, names) -> dict:
+    """{name: full commit id} for the names that resolve to a commit in `repo` (one git call)."""
+    names = list(dict.fromkeys(n for n in names if n))
+    if not names:
+        return {}
+    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
+    r = subprocess.run(["git", "-C", str(repo), "cat-file", "--batch-check=%(objectname) %(objecttype)"],
+                       input="".join(f"{n}^{{commit}}\n" for n in names), capture_output=True, text=True,
+                       timeout=120, env=env)
+    out = {}
+    lines = r.stdout.splitlines() if r.returncode == 0 else []
+    for n, line in zip(names, lines):
+        parts = line.split()
+        if len(parts) == 2 and parts[1] == "commit" and len(parts[0]) == 40:
+            out[n] = parts[0]
+    return out
+
+
+def _history(repo, revs) -> set:
+    """Every commit reachable from `revs` in `repo` (one git call); empty when none resolve."""
+    revs = [r for r in revs if r]
+    if not revs:
+        return set()
+    r = _git(repo, "rev-list", *revs, timeout=300)
+    return set(r.stdout.split()) if r.returncode == 0 else set()
 
 
 def _clean_merge(repo, sha: str) -> bool:
@@ -364,15 +403,27 @@ def verdicts_for(s: Settings, repo) -> list:
     if not brain:
         return out
     seen: dict = {}
+    held: dict = {}                      # checkout -> its HEAD's history
+    full_ids = _resolve_many(repo, [v["head"] for v in brain])
+    # the line as it stood when the gate was installed is accepted by definition: Mentis's reviews
+    # of commits already in it (its history before the gate counted them) decide nothing now
+    line = _history(repo, [b for b in s.baseline if _resolve(repo, b)])
     for v in brain:
-        # a full commit id names one commit anywhere; a short one (agents write them) only within
-        # the repository the review declares, or another repository's prefix could land here
-        if len(v["head"]) < 40 and not _same_repository(s, v.pop("_checkout"), repo, seen):
+        checkout = v.pop("_checkout", "")
+        full = full_ids.get(v["head"])
+        if not full or full in line:
             continue
-        v.pop("_checkout", None)
-        full = _resolve(repo, v["head"])
-        if full:
-            out.append({**v, "head": full})
+        # bound to the reviewed Work: the review's declared checkout (this repository's) holds the
+        # commit in its history. Required for a pass, and for any short id (another repository's
+        # prefix could land here); a full-id block/incomplete only refuses, so it counts unbound.
+        bound = False
+        if _same_repository(s, checkout, repo, seen):
+            if checkout not in held:
+                held[checkout] = _history(checkout, ["HEAD"])
+            bound = full in held[checkout]
+        if not bound and (v["verdict"] == "ACCEPT" or len(v["head"]) < 40):
+            continue
+        out.append({**v, "head": full})
     keyed = sorted(((_when(v), i, v) for i, v in enumerate(out)), key=lambda t: (t[0], t[1]))
     merged = []
     for n, (_t, _i, v) in enumerate(keyed, 1):
@@ -380,15 +431,47 @@ def verdicts_for(s: Settings, repo) -> list:
     return merged
 
 
+#: The name `reviewers` assigns to let Mentis's own (Brain) review verdicts count for a lane.
+MENTIS_REVIEWER = "mentis"
+
+
 def current(s: Settings, verdicts: list) -> dict:
     """{head: its current verdict}: the last one written by a reviewer assigned to that lane.
-    Verdicts by anyone else (or by the lane itself) do not count either way."""
+    Verdicts by anyone else (or by the lane itself) do not count either way. A Brain verdict counts
+    only where the lane's assignment names "mentis", never decides a head the file attributes to a
+    lane not assigned to mentis (except to refuse), and never supersedes another lane's CHANGES
+    NEEDED (module docstring, rev2 run 61)."""
+    return counting(s, verdicts)[0]
+
+
+def counting(s: Settings, verdicts: list) -> tuple:
+    """(current, counted): `current` as above, and every verdict that counted when it was recorded
+    (became its head's current verdict), oldest first."""
+    claimed: dict = {}                   # head -> lanes the verdicts file names for it
+    counted = []
+    for v in verdicts:
+        if not v.get(BRAIN_MARK):
+            claimed.setdefault(v["head"], set()).add(str(v.get("lane", "")))
     cur = {}
     for v in verdicts:
-        rev, lane = str(v.get("reviewer", "")), str(v.get("lane", ""))
-        if v.get(BRAIN_MARK) or (rev and rev != lane and rev in s.assigned(lane)):
-            cur[v["head"]] = v
-    return cur
+        rev, lane, head = str(v.get("reviewer", "")), str(v.get("lane", "")), v["head"]
+        if not v.get(BRAIN_MARK):
+            if rev and rev != lane and rev in s.assigned(lane):
+                cur[head] = v
+                counted.append(v)
+            continue
+        if MENTIS_REVIEWER not in s.assigned(lane):
+            continue                     # the owner's assignment does not let Mentis review here
+        refuses = v["verdict"] == "CHANGES NEEDED"
+        if not refuses and any(MENTIS_REVIEWER not in s.assigned(x) for x in claimed.get(head, ())):
+            continue                     # another lane's head, assigned to its named reviewers
+        prior = cur.get(head)
+        if prior is not None and prior["verdict"] == "CHANGES NEEDED" and str(prior.get("lane", "")) != lane:
+            continue                     # a rejection answered only by its own lane (a block of
+                                         # another lane does not replace it: its pass would answer it)
+        cur[head] = v
+        counted.append(v)
+    return cur, counted
 
 
 def record(s: Settings, repo, head: str, lane: str, reviewer: str, verdict: str, evidence: str,
@@ -448,7 +531,7 @@ def uncovered(s: Settings, repo, commit: str, exclude=()) -> list:
         verdicts = verdicts_for(s, repo)
     except NotCovered as exc:
         return [str(exc)]
-    cur = current(s, verdicts)
+    cur, counted = counting(s, verdicts)
     # `baseline` may name one commit per repository (Mentis, MARS): this repository's are those it has
     bases = [x for x in (_resolve(repo, b) for b in s.baseline) if x]
     if s.baseline and not bases:
@@ -459,17 +542,20 @@ def uncovered(s: Settings, repo, commit: str, exclude=()) -> list:
     # 2. a current CHANGES NEEDED anywhere in the history, not answered by a later ACCEPT of a
     #    head that contains it and is itself in this history
     accepted = [v for v in cur.values() if v["verdict"] == "ACCEPT"]
+    history = _history(repo, [tip])
+    # the answering ACCEPTs: any ACCEPT that counted, of a head whose current verdict is ACCEPT
+    # (a later verdict of another assigned reviewer of that same head does not erase the answer)
+    answers = [a for a in counted if a["verdict"] == "ACCEPT" and a["head"] in history
+               and cur.get(a["head"], {}).get("verdict") == "ACCEPT"]
     for v in cur.values():
-        if v["verdict"] != "CHANGES NEEDED" or not _resolve(repo, v["head"]):
-            continue
-        if not _ancestor(repo, v["head"], tip):
+        if v["verdict"] != "CHANGES NEEDED" or v["head"] not in history:
             continue
         # the answer is the CORRECTION reviewed as such: the same lane's later accepted head, or
         # one whose verdict names the rejected head; another lane that merely branched later
         # does not launder a rejection it was never reviewed against
-        answered = [a for a in accepted if a["_n"] > v["_n"] and _resolve(repo, a["head"])
+        answered = [a for a in answers if a["_n"] > v["_n"]
                     and (a.get("lane") == v.get("lane") or v["head"][:12] in str(a.get("supersedes") or ""))
-                    and _ancestor(repo, v["head"], a["head"]) and _ancestor(repo, a["head"], tip)]
+                    and _ancestor(repo, v["head"], a["head"])]
         if not answered:
             out.append(f"{v['head'][:12]} ({v.get('lane')}) has a current CHANGES NEEDED from "
                        f"{v.get('reviewer')} ({v.get('time')}) and no later ACCEPT of a head containing it")
