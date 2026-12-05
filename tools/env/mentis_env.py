@@ -1358,7 +1358,9 @@ def cmd_build_binaries(cfg: "Config", a) -> int:
                              capture_output=True, check=True).stdout
         with tarfile.open(fileobj=io.BytesIO(tar)) as t:
             t.extractall(work / "src", filter="data")
-        env = {**os.environ, "CARGO_TARGET_DIR": str(work / "target")}
+        # The archive has no .git, so the commit is handed to build.rs (D8: a server and its linked
+        # nodes compare the commit each binary was built from; without it nothing is compared).
+        env = {**os.environ, "CARGO_TARGET_DIR": str(work / "target"), "MENTIS_BUILD_COMMIT": commit}
         run([cargo, "build", "--release", "--locked", "-p", spec["package"]],
             cwd=work / "src" / spec["dir"], env=env, timeout=7200)
         for name in spec["files"].values():

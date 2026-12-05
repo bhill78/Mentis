@@ -34,9 +34,21 @@ fn commit(root: &Path) -> Option<String> {
     })
 }
 
+/// A builder's own word for the commit, for a tree without `.git` (the release tool builds from
+/// `git archive`): 40 hex digits or nothing. A checkout's own HEAD always wins over it.
+fn given() -> Option<String> {
+    println!("cargo:rerun-if-env-changed=MENTIS_BUILD_COMMIT");
+    let value = std::env::var("MENTIS_BUILD_COMMIT").ok()?.trim().to_ascii_lowercase();
+    (value.len() == 40 && value.bytes().all(|b| b.is_ascii_hexdigit())).then_some(value)
+}
+
 fn main() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    if let Some(commit) = commit(&root).filter(|c| c.len() == 40) {
+    let found = match git_dirs(&root) {
+        Some(_) => commit(&root),
+        None => given(),
+    };
+    if let Some(commit) = found.filter(|c| c.len() == 40) {
         println!("cargo:rustc-env=MENTIS_BUILD_COMMIT={commit}");
     }
 }

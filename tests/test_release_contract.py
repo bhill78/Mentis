@@ -545,6 +545,7 @@ def test_build_binaries_archives_one_commit_and_records_what_each_file_is(w, mon
             out.mkdir(parents=True)
             (out / "mars.exe").write_bytes(b"built mars")
             built["cwd"] = cwd
+            built["commit"] = env.get("MENTIS_BUILD_COMMIT")
             return subprocess.CompletedProcess(args, 0, "", "")
         if args[0] == "cargo":
             return subprocess.CompletedProcess(args, 0, "cargo 1.0", "")
@@ -558,6 +559,8 @@ def test_build_binaries_archives_one_commit_and_records_what_each_file_is(w, mon
     entry = me.binaries(w.cfg)[sha]
     assert entry["component"] == "mars" and entry["commit"] == w.mars_commit
     assert "git archive" in entry["how"] and not pathlib.Path(built["cwd"]).exists(), "the build tree is removed"
+    # the archive has no .git: the commit is handed to build.rs, so the binary knows it (D8)
+    assert built["commit"] == w.mars_commit
     with pytest.raises(me.Refused, match="already exists"):
         me.cmd_build_binaries(w.cfg, Args(component="mars", commit="main"))
     with pytest.raises(me.Refused, match="owner-approved"):
