@@ -17,7 +17,18 @@
   "acceptance": {
     "verdicts": "C:\\Work\\evidence\\rust-first-2026-11-28\\builders\\verdicts.jsonl",
     "overrides": "C:\\Work\\evidence\\rust-first-2026-11-28\\builders\\acceptance-overrides.jsonl",
-    "reviewers": {"*": ["rev2"]},
+    "reviewers": {
+      "*": ["rev2", "mentis"],
+      "quietfix": ["rev3", "rev2"],
+      "quietfix-needsyou": ["rev3", "rev2"],
+      "distaccept": ["rev3", "rev2"],
+      "distaccept-mars": ["rev3", "rev2"],
+      "longrun": ["rev3", "rev2"],
+      "nodejobs": ["rev3", "rev2"],
+      "nodejobs-mars": ["rev3", "rev2"],
+      "accept6": ["rev3", "rev2"]
+    },
+    "mentis_reviews": {"environment": "test"},
     "baseline": ["551f5be82c7dae6c4b73972456ed2afcc7272e5d", "fd722f5912afd2b5e5df218ba42140f9366bafe9"],
     "protected_refs": ["refs/heads/test/integration", "refs/heads/main", "refs/heads/integrate/systemic-2026-11-28", "refs/heads/mars-integration"],
     "ci": {
@@ -35,6 +46,9 @@
   "qualification": {
     "records": "C:\\Work\\Mentis-env\\qualification",
     "required_for": ["test"],
+    "job": {"repo": "mentis", "platform": "linux-x86_64",
+            "steps": [{"name": "workspace tests", "argv": ["cargo", "test", "--workspace", "--locked", "--no-fail-fast", "-q"]}],
+            "how": "demonstration E item 2 (2026-12-05): a governed run qualifies a release by running exactly these steps as a node job (submit_job: workspace {repo: mentis, commit: <the release's commit>}, platform as named, no env beyond the quiet settings) and naming its operation to `release-test --qualification-job` (initiate_release action build); the report the server wrote is read from TEST's Brain and its log recorded per tree. The coordinator owns this list: changing what qualifies a release is a reviewed change of this file"},
     "how": "owner section 8 (2026-12-04): the integration entry points (integrate.coord.sh / integrate.sh) run the gate once on the merged tree, keep its log with the tree id in its header, and record it with `mentis_env.py record <release> tests --evidence <log>` before `deploy test`; one record per TREE, so an identical tree gated before (PRE_GATED_TREE) needs no second run; `deploy test` refuses a release without a passing record unless --qualification-override carries the owner's words (recorded)"
   },
   "resources": {

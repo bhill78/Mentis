@@ -98,6 +98,14 @@ impl Control {
         if state.contains_key(&run) {
             return Err(format!("native run {run} is already controlled"));
         }
+        if let Some((active, _)) = state
+            .iter()
+            .find(|(_, entry)| entry.expectation == expectation)
+        {
+            return Err(format!(
+                "request {expectation} already has active native run {active}; a request has one carrier run at a time"
+            ));
+        }
         if let Some(Charge {
             live,
             policy: Some(policy),
@@ -238,6 +246,14 @@ mod tests {
                 .err()
                 .unwrap()
                 .contains("already controlled")
+        );
+        let duplicate = control
+            .register("run-c", "work-a", Cancellation::default())
+            .err()
+            .unwrap();
+        assert!(
+            duplicate.contains("one carrier run at a time"),
+            "{duplicate}"
         );
         assert_eq!(
             control.cancel_requests(["work-a"]),

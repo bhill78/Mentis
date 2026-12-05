@@ -1062,6 +1062,14 @@ fn adopted_before(rec: &mut Rec<'_, '_>, ids: &[String], at: f64) -> R<Vec<Strin
     })?;
     let mut kept = Vec::new();
     for id in &asked {
+        // A Conversation is where work and evidence happened, not adopted guidance. Naming its
+        // ent-* id in an outcome must not manufacture an effectiveness evaluation about it.
+        if rec
+            .entry(&id.0)?
+            .is_some_and(|entry| entry.def_name.as_deref() == Some("conversation"))
+        {
+            continue;
+        }
         let Some(standing) = got.get(id).filter(|s| s.stands) else {
             continue;
         };

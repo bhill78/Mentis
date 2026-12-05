@@ -232,6 +232,80 @@ pub(crate) fn arm_detached(
     })
 }
 
+/// The governed release operation is itself a detached operation of the Work that called it.
+/// Unlike `arm_detached`, its placement is fixed by the operation: the request's asking post, the
+/// TEST deploy log, and this front's stable report address. The report token is returned only to
+/// the release supervisor, never to the agent. A switched deploy reaches the replacement front;
+/// a refused deploy reaches the front that stayed serving.
+#[derive(Clone)]
+pub(crate) struct ReleaseArm {
+    pub operation: String,
+    pub token: String,
+    pub report_url: String,
+}
+
+pub(crate) fn arm_release(
+    rec: &mut Rec<'_, '_>,
+    grant: &Grant,
+    release: &str,
+    result_location: &str,
+    world: &mut World<'_>,
+) -> R<Result<ReleaseArm, Answer>> {
+    let armed = match arming(rec, grant, "initiate_release")? {
+        Ok(armed) => armed,
+        Err(refused) => return Ok(Err(refused)),
+    };
+    let Some(exp) = rec.act(Some(&armed.parent))? else {
+        return fwd("a release whose request is not in the record");
+    };
+    let (Some(conversation), Some(post), Some(report_to), Some(token)) = (
+        exp.conversation.clone(),
+        exp.turn.clone(),
+        world
+            .report_at
+            .map(|at| at.trim_matches(is_py_space).trim_end_matches('/'))
+            .filter(|at| !at.is_empty()),
+        (world.token)(),
+    ) else {
+        return fwd("a release whose report cannot be placed or addressed");
+    };
+    let digest: String = Sha256::digest(token.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let what = format!("deploy TEST release {release}");
+    let operation = act(
+        rec,
+        world,
+        &armed.actor,
+        ARMED,
+        Some(&conversation),
+        Some(&post),
+        Some((&grant.execution, &grant.runtime)),
+        Py::str(&what),
+        Some(&armed.parent),
+        vec![Py::str(&armed.parent), Py::str(&post)],
+        pyjson::dict([
+            ("what", Py::str(&what)),
+            ("result_location", Py::str(result_location)),
+            ("pid", Py::None),
+            ("arming_run", Py::opt_str(grant.run.as_deref())),
+            (
+                "expires_at",
+                Py::Float(world.now + f64::from(DEADLINE_MOST_S)),
+            ),
+            ("report_to", Py::str(report_to)),
+            ("token_hash", Py::str(digest)),
+            ("release", Py::str(release)),
+        ]),
+    )?;
+    Ok(Ok(ReleaseArm {
+        report_url: format!("{report_to}/api/detached/{operation}/report"),
+        operation,
+        token,
+    }))
+}
+
 /// What a helper's report did: its answer, and the resumed work the door starts once it is
 /// durable.
 pub struct Reported {

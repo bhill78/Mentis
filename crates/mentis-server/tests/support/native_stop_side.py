@@ -1,4 +1,5 @@
-"""Seed one owner request, a child request, and an unrelated request for native owner-stop tests."""
+"""Seed one owner request, a child request, a grandchild request dispatched but not yet started,
+and an unrelated request for native owner-stop tests."""
 
 from __future__ import annotations
 
@@ -25,6 +26,11 @@ def seed(root: str) -> None:
     child_turn = cv.say(conversation, agent, [text("@Agent continue below it")])
     child_request = cv.expect(
         child_turn, of=agent, kind="result", by=agent, caused_by=root_request
+    )
+    # Dispatched below the child but not started: its run is registered before any durable start.
+    pending_turn = cv.say(conversation, agent, [text("@Agent and then this")])
+    pending_request = cv.expect(
+        pending_turn, of=agent, kind="result", by=agent, caused_by=child_request
     )
     other_turn = cv.say(conversation, owner, [text("@Agent unrelated work")])
     other_request = cv.expect(other_turn, of=agent, kind="result", by=owner)
@@ -53,6 +59,7 @@ def seed(root: str) -> None:
                 "root_request": root_request,
                 "child_turn": child_turn,
                 "child_request": child_request,
+                "pending_request": pending_request,
                 "other_turn": other_turn,
                 "other_request": other_request,
                 "root_run": root_run,

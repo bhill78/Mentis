@@ -628,6 +628,16 @@ pub(crate) fn delegate(
     let Some(asked) = rec.expectation(Some(&parent))? else {
         return fwd("a run whose request the record does not hold");
     };
+    // A governed grant belongs to the Work. A task this Work delegates receives the GOVERNED
+    // operations in force here (`initiate_release`, `submit_job`) and nothing else: organising
+    // authority and `coordinate` are given per request by its requester, never handed down by a
+    // delegation (a delegated specialist returns organising needs rather than doing them). The
+    // ordinary ancestor narrowing keeps a later parent word from leaving the child with more
+    // than its parent. `worker._operation`'s `inherited` is the same rule.
+    let inherited_authority: Vec<String> = crate::turns::authority_in_force(rec, &parent)?
+        .into_iter()
+        .filter(|op| crate::agent_post_reply::GOVERNED.contains(&op.as_str()))
+        .collect();
     // THE OWNER'S LATER WORD COMES FIRST. A follow-up handed to this work since this run was
     // given its instructions is shown here, once, instead of the delegation; nothing is
     // delegated, and asking again proceeds (`_show_follow_ups`). Marked seen with the op key, in
@@ -2069,6 +2079,26 @@ pub(crate) fn delegate(
         vec![Py::str(&target)],
         detail,
     )?;
+    if !inherited_authority.is_empty() {
+        act(
+            rec,
+            world,
+            &w.actor,
+            "authority-granted",
+            Some(&conversation),
+            Some(&turn),
+            // `Conversations.grant_authority`'s columns: no run, about its origin only.
+            None,
+            Py::str("inherited from the explicit governed grant on the Work that delegated this task"),
+            Some(&child),
+            vec![Py::str(&parent)],
+            pyjson::dict([
+                ("operations", Py::List(inherited_authority.iter().map(Py::str).collect())),
+                ("source", Py::str("delegated")),
+                ("origin", Py::str(&parent)),
+            ]),
+        )?;
+    }
     if restricted {
         let id = (world.new_id)("opr");
         crate::artifacts::restrict(rec, &child, &w.actor, &restricted_because, world.now, id)?;

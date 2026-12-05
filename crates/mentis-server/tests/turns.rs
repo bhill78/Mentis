@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use mentis_ops::window::Window;
 use mentis_record::pyjson;
 use mentis_record::write::{Writer, WriterConfig};
+use mentis_record::{Flow, Param};
 use mentis_server::artifacts::Grant;
 use mentis_server::leases::Answer;
 use mentis_server::turns::{self, World};
@@ -474,6 +475,12 @@ fn steps(ids: &Value) -> Vec<Value> {
                            "body": {"text": "tried the cache", "result": "partial",
                                     "attempted": true},
                            "outcome_of": s("workflow"), "in_context": c1, "op_key": "m4"}));
+    // A Conversation is where an outcome happened, never the material ordinary work evaluated.
+    step(&plain, op, json!({"kind": "outcome",
+                           "body": {"text": "tried the conversation", "result": "partial",
+                                    "attempted": true},
+                           "outcome_of": c1, "in_context": ids["runs"]["r1"]["turn"],
+                           "op_key": "m-conversation"}));
 
     // `propose_suitability`: validation, held evidence and caller provenance are decided in the
     // same keyed writer transaction. A proposal never establishes suitability.
@@ -1632,6 +1639,11 @@ empty:
     step(&waiter, op, awaited(json!(s("fu_child")), "aw_running_piece"));
     // `delegate`: a run hands part of the work it carries to another Participant.
     let op = "delegate";
+    let mut coordinating = grant(&s("coach"), "E-coord", Some(&s("coord_req")), &c1);
+    coordinating["scope"] = json!("organising");
+    coordinating["operations"] = json!(["coordinate"]);
+    step(&coordinating, op, json!({"participant": s("builder"),
+        "work": "Carry the governed part", "op_key": "dl_governed"}));
     let mut handing = answering(ids, "dg");
     handing["delivered"] = json!([s("build_workflow")]);
     let builder = s("builder");
@@ -4070,6 +4082,30 @@ fn a_delegation_that_continues_another_inherits_from_it() {
     let first = rust_answer(&writer, &w, &step("first", 1, json!({"solution": "open",
         "reasoning": "deep"})));
     assert_eq!(first["status"], 200, "{first}");
+    let child = first["body"]["expectation"].as_str().unwrap().to_owned();
+    let inherited = writer
+        .run(move |tx| {
+            let mut got = None;
+            tx.query(
+                "SELECT detail FROM operational WHERE act = 'authority-granted' AND caused_by = ?1 ORDER BY seq DESC LIMIT 1",
+                &[Param::Text(&child)],
+                &mut |row| {
+                    got = row
+                        .value(0)?
+                        .text()
+                        .and_then(|detail| serde_json::from_str::<Value>(detail).ok());
+                    Ok(Flow::Stop)
+                },
+            )?;
+            Ok(got)
+        })
+        .unwrap()
+        .expect("the delegated Work inherits its parent's governed grant");
+    assert_eq!(
+        inherited["operations"],
+        json!(["initiate_release", "submit_job"]),
+        "the child receives exactly the parent's in-force authority: {inherited}"
+    );
     let second = rust_answer(&writer, &w, &step("second", 2, json!({})));
     drop(writer);
     task.join();
@@ -4081,6 +4117,80 @@ fn a_delegation_that_continues_another_inherits_from_it() {
             && warned.contains("solution 'open' and reasoning 'deep'"),
         "{second}"
     );
+}
+
+/// E-4, bounded: a delegation hands down only the GOVERNED operations in force on the Work that
+/// delegates (here `initiate_release`), never `coordinate` or organising authority, and never a
+/// governed operation the parent was not granted. Refusal rows at the door for each.
+#[test]
+fn a_delegation_passes_on_only_the_governed_authority_its_parent_holds() {
+    let (base, ids) = seeded("delegate-governed-only");
+    let s = |k: &str| ids[k].as_str().unwrap().to_owned();
+    let mut g = answering(&ids, "dgm");
+    g["delivered"] = json!([ids["build_workflow"]]);
+    let parent = ids["runs"]["dgm"]["exp"].as_str().unwrap().to_owned();
+    let w = window(&base);
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let mut n = 0;
+    let mut ask = |g: &Value, op: &str, args: Value| {
+        n += 1;
+        rust_answer(&writer, &w, &json!({"grant": g, "op": op, "args": args, "at": T0 + n as f64,
+            "ids": (0..20).map(|i| format!("go{n}-{i}")).collect::<Vec<_>>()}))
+    };
+    let first = ask(&g, "delegate", json!({"participant": s("builder"), "work": "build it",
+        "activity": format!("{}#build", s("build_workflow")), "op_key": "go-first"}));
+    assert_eq!(first["status"], 200, "{first}");
+    let child = first["body"]["expectation"].as_str().unwrap().to_owned();
+    let of_child = child.clone();
+    let rows = writer
+        .run(move |tx| {
+            let mut got = Vec::new();
+            tx.query(
+                "SELECT detail, execution, runtime, about FROM operational WHERE act = 'authority-granted' AND caused_by = ?1",
+                &[Param::Text(&of_child)],
+                &mut |row| {
+                    let col = |i| row.value(i).map(|v| v.text().map(str::to_owned));
+                    got.push((col(0)?, col(1)?, col(2)?, col(3)?));
+                    Ok(Flow::Continue)
+                },
+            )?;
+            Ok(got)
+        })
+        .unwrap();
+    assert_eq!(rows.len(), 1, "exactly one inherited grant: {rows:?}");
+    let (detail, execution, runtime, about) = &rows[0];
+    let detail: Value = serde_json::from_str(detail.as_deref().unwrap()).unwrap();
+    assert_eq!(detail["operations"], json!(["initiate_release"]),
+        "only the governed operation in force is handed down: {detail}");
+    assert_eq!(detail["origin"], json!(parent), "{detail}");
+    assert_eq!((execution, runtime), (&None, &None), "Conversations.grant_authority's columns");
+    let about: Value = serde_json::from_str(about.as_deref().unwrap()).unwrap();
+    assert_eq!(about, json!([parent]), "about its origin only");
+
+    // The child's run: whatever its grant claims, the door reads the authority in force.
+    let mut run = grant(&s("builder"), "E-go-child", Some(&child), &s("c1"));
+    run["scope"] = json!("organising");
+    run["operations"] = json!(["coordinate", "open_conversation", "initiate_release", "submit_job"]);
+    let boundary = |got: &Value| got["body"]["refusal"]["boundary"].as_str().map(str::to_owned);
+    // `coordinate` is not handed down: the child's run may not organise its own lineage's
+    // coordination (its parent, holding `coordinate`, does).
+    let got = ask(&run, "transfer_coordination",
+        json!({"to": s("builder"), "because": "b", "op_key": "go-t"}));
+    assert_eq!(got["status"], 403, "{got}");
+    assert!(matches!(boundary(&got).as_deref(), Some("coordination" | "lineage")), "{got}");
+    // Organising authority (`open_conversation`) is not handed down: not admitted, so the refusal
+    // is left to Python's words (the Python door's refusal row is in
+    // `test_a_delegation_passes_on_only_the_governed_authority_its_parent_holds`).
+    let got = ask(&run, "open_conversation", json!({"name": "elsewhere", "op_key": "go-o"}));
+    assert!(got["forwarded"].as_str().unwrap_or_default()
+        .contains("open_conversation not admitted by the authority in force"), "{got}");
+    // A governed operation the parent never held is not handed down either.
+    let got = ask(&run, "submit_job", json!({"command": "true", "op_key": "go-j"}));
+    assert_eq!(got["status"], 403, "{got}");
+    assert!(got["body"]["error"].as_str().unwrap_or_default().contains("submit_job is held only"),
+        "{got}");
+    drop(writer);
+    task.join();
 }
 
 #[test]

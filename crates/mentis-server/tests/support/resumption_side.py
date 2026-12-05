@@ -505,6 +505,10 @@ def seed(root, raising=False):
                       detail={"own": ["magnet", "magnet-x"], "managed_context_version": 1,
                               "managed_context": {"changed": True}})
 
+    # A newest, otherwise untouched request for the supervision credential-failure boundary.
+    # Keeping it unstarted makes it inert in every other resumption fixture case.
+    work("credential", ran=False)
+
     corpus.close()
     print(json.dumps(out, default=str))
 

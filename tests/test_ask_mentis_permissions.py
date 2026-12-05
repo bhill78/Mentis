@@ -349,3 +349,120 @@ def test_resume_and_delegation_use_recorded_values_without_defaults(
     assert C.of_request(cv, exp)["mode"] == "task"
     assert len([a for a in cv.history(caused_by=exp)
                 if a["act"] == "authority-granted"]) == 1
+
+
+def test_a_delegation_passes_on_only_the_governed_authority_its_parent_holds(world, crew):
+    """E-4, bounded: the Work's explicit governed grant reaches the run it delegates, and
+    nothing else does -- not `coordinate`, not organising operations, and no governed operation
+    the parent was not granted (the door's refusal rows are the Rust door test's)."""
+    from tests.test_work_continuation import _ask, _op, _run, _run_child
+    from tests.test_delegate_coordinate import _present
+    from mentis.worker import GOVERNED
+    cv = world["cv"]
+    cid = a_conversation(world)
+    carer, reviewer = _present(world, cid, "@Carer"), _present(world, cid, "@Reviewer")
+    exp = _ask(world, cid, carer, "Organise this and release it.",
+               authority=["coordinate", "open_conversation", "initiate_release"])
+    assert set(cv.authority_in_force(exp)["operations"]) == {
+        "coordinate", "open_conversation", "initiate_release"}
+    crew["on_run"][exp] = [lambda g: _op(
+        world, g, "delegate", participant=reviewer, work="review it")]
+    _run(world, exp)
+    child = crew["results"][-1]
+    assert "error" not in child, child
+    child_exp = child["expectation"]
+    inherited = [a for a in cv.history(caused_by=child_exp)
+                 if a["act"] == "authority-granted"]
+    assert len(inherited) == 1, inherited
+    assert inherited[0]["detail"] == {"operations": ["initiate_release"],
+                                      "source": "delegated", "origin": exp}
+    assert cv.authority_in_force(child_exp)["operations"] == ["initiate_release"]
+    assert set(cv.authority_in_force(child_exp)["operations"]) <= set(GOVERNED)
+
+    rows = {}
+    svc = world["state"].agents
+    from mentis.worker import CAPABILITY_HEADER
+
+    def door(token, op, args):
+        req = urllib.request.Request(
+            world["base"] + "/api/worker", method="POST",
+            data=json.dumps({"op": op, "args": args}).encode(),
+            headers={"Content-Type": "application/json", CAPABILITY_HEADER: token})
+        try:
+            with urllib.request.urlopen(req, timeout=15) as response:
+                return response.status, json.load(response)
+        except urllib.error.HTTPError as response:
+            return response.code, json.load(response)
+
+    def child_run(g):
+        # THE ACTUAL CHILD RUN, while it runs: the grant it holds, what it is shown, and the
+        # door's answers to its own token.
+        rows["grant"] = g
+        rows["shown"] = svc.authority.permits_for(g["instance"])
+        token = svc.authority.grant_of(g["instance"])
+        rows["door"] = {op: door(token, op, {}) for op in (
+            "initiate_release", "submit_job", "open_conversation")}
+        return {}
+    crew["on_run"][child_exp] = [child_run]
+    _run_child(world, child)
+    held = rows["grant"]
+    # The inherited governed operation IS on the child's run grant (the same complete allowed
+    # set Rust's native start reads, `turns::authority_for_start`), and the run is shown it.
+    assert held["operations"] == ["initiate_release"], held
+    assert held["scope"] == "organising", held
+    assert "initiate_release" in rows["shown"], rows["shown"]
+    # Neither `coordinate` nor organising operations reach the child's run, and nothing the
+    # parent was not granted (`submit_job`).
+    assert may_coordinate(held) is False, held
+    for op in ("coordinate", "open_conversation", "submit_job"):
+        assert op not in (held.get("operations") or ()), held
+        assert op not in rows["shown"], rows["shown"]
+        assert op not in cv.authority_in_force(child_exp)["operations"]
+    # AT THE CHILD'S DOOR, with its own token: the inherited op passes the scope boundary
+    # (Python serves no release, so what it answers is not a scope refusal); the two it never
+    # received are refused at the scope boundary. The native door's rows, including the
+    # release itself, are `tests/turns.rs`
+    # `a_delegation_passes_on_only_the_governed_authority_its_parent_holds`.
+    status, answer = rows["door"]["initiate_release"]
+    assert answer.get("boundary") != "scope", (status, answer)
+    assert "is not admissible for this execution" not in json.dumps(answer), answer
+    for op in ("submit_job", "open_conversation"):
+        status, answer = rows["door"][op]
+        assert status == 403, (op, status, answer)
+        assert "is not admissible for this execution" in json.dumps(answer), (op, answer)
+
+
+def test_an_explicit_governed_grant_reaches_the_run_python_dispatches(world, crew):
+    """The same rule without a delegation: a Work the owner granted `initiate_release` directly
+    is dispatched holding it (Rust's native start reads the same set,
+    `turns::authority_for_start`), and a Work granted only organising operations holds no
+    governed one. Before the dispatch seam read the complete allowed set, the first run held
+    `operations: []` in worker scope."""
+    from tests.test_work_continuation import _ask, _run
+    from tests.test_delegate_coordinate import _present
+    svc = world["state"].agents
+    cid = a_conversation(world)
+    carer = _present(world, cid, "@Carer")
+    held = {}
+
+    def seen(name):
+        def run(g):
+            held[name] = (g, svc.authority.permits_for(g["instance"]))
+            return {}
+        return run
+    governed = _ask(world, cid, carer, "Release it.", authority=["initiate_release"])
+    crew["on_run"][governed] = [seen("governed")]
+    _run(world, governed)
+    grant, shown = held["governed"]
+    assert grant["operations"] == ["initiate_release"], grant
+    assert grant["scope"] == "organising", grant
+    assert "initiate_release" in shown and "submit_job" not in shown, shown
+    assert may_coordinate(grant) is False, grant
+    assert not set(shown) & {"open_conversation", "open_topic", "respond"}, shown
+
+    plain = _ask(world, cid, carer, "Open a thread for it.", authority=["open_conversation"])
+    crew["on_run"][plain] = [seen("plain")]
+    _run(world, plain)
+    grant, shown = held["plain"]
+    assert grant["operations"] == ["open_conversation"], grant
+    assert not set(shown) & {"initiate_release", "submit_job"}, shown

@@ -4465,31 +4465,46 @@ ACT_TOOLS = [
     {
         "name": "initiate_release",
         "description": (
-            "Initiate an existing mechanical release deployment from this run. The carried "
-            "Work must hold the explicit `initiate_release` authority in the record. Only TEST "
-            "deployment is available: it invokes tools/env/mentis_env.py deploy test and lets "
-            "that versioned tool perform every preflight, drain, switch, smoke and recovery "
-            "check. Production promotion is owner-only and is always refused here; so is a "
-            "release without a recorded passing gate, in words saying what is missing. This "
-            "starts the mechanical process and returns its process id and log. YOUR OWN RUN "
-            "HOLDS THE DEPLOY: the tool switches TEST only when no run is in flight there, and "
-            "this run is in flight until it ends; it waits at most wait_for_runs_s (default 900) "
-            "for every run, yours included, and otherwise refuses, stopping nothing. So once it "
-            "has started, record in your answer what you asked (release, op_key, pid, log) "
-            "without claiming the request met, and END YOUR RUN AT ONCE: do not wait, sleep or "
-            "watch the log. A later run verifies the outcome: the log's last lines say TEST "
-            "switched or what refused it, and `mentis_env.py status` / the release lifecycle "
-            "record say what TEST serves. Mentis starts that later run by itself only when the "
-            "request carries a continuation contract (coordinate_work action='bound', recorded "
-            "by its Work's coordinator or the owner, pause_s at least 600); otherwise say in your "
-            "answer that the verification is owed. Your bridge does not resend this call by "
-            "itself; to learn whether a call whose answer was lost started, send it again with "
-            "the same op_key."
+            "Initiate a step of the existing mechanical TEST release process from this run. The "
+            "carried Work must hold the explicit `initiate_release` authority in the record. "
+            "Each action is the versioned release tool's own command, which performs every "
+            "check itself; production promotion is owner-only and is always refused here. "
+            "`action: integrate` with `commit`: fast-forward TEST's integration branch to that "
+            "commit, which must be accepted (a reviewer's ACCEPT; or, where the reviewer "
+            "assignment lets Mentis's reviews count, your Work's assigned Reviewer's pass recorded "
+            "with a commit its review checkout holds) and contain the branch's head; waited for, "
+            "its answer is the outcome. `action: build` with `commit` (on the integration branch, "
+            "accepted) and optional `qualification_jobs` (node jobs that ran the configured "
+            "qualification gate on that commit): build or reuse its release and record its "
+            "qualification; started, returns its process id and log; the lifecycle record is its "
+            "outcome. `action: deploy` (the default) with `release` (a release id, or the commit a "
+            "release was built from): deploy it to TEST, with every preflight, drain, switch, smoke "
+            "and recovery check; a release without a recorded passing gate is refused, in words "
+            "saying what is missing. It starts the mechanical process and returns its process id "
+            "and log. YOUR OWN RUN HOLDS THE DEPLOY: the tool switches TEST only when no run is in "
+            "flight there, and this run is in flight until it ends; it waits at most "
+            "wait_for_runs_s (default 900) for every run, yours included, and otherwise refuses, "
+            "stopping nothing. So once a deploy has started, record in your answer what you asked "
+            "(release, op_key, pid, log) without claiming the request met, and END YOUR RUN AT "
+            "ONCE: do not wait, sleep or watch the log. A later run verifies the outcome: the log's "
+            "last lines say TEST switched or what refused it, and `mentis_env.py status` / the "
+            "release lifecycle record say what TEST serves. Mentis starts that later run by itself "
+            "only when the request carries a continuation contract (coordinate_work "
+            "action='bound', recorded by its Work's coordinator or the owner, pause_s at least "
+            "600); otherwise say in your answer that the verification is owed. Your bridge does "
+            "not resend this call by itself; to learn whether a call whose answer was lost "
+            "started, send it again with the same op_key."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "release": {"type": "string", "description": "existing release id"},
+                "action": {"type": "string", "enum": ["deploy", "build", "integrate"]},
+                "release": {"type": "string",
+                            "description": "deploy: an existing release id, or the commit it was built from"},
+                "commit": {"type": "string", "description": "build, integrate: the commit (7 to 40 hex digits)"},
+                "qualification_jobs": {"type": "array", "items": {"type": "string"}, "maxItems": 8,
+                                       "description": "build: node jobs' operation ids that ran the "
+                                                      "qualification gate on this commit"},
                 "environment": {"type": "string", "enum": ["test", "production"]},
                 "wait_for_runs_s": {
                     "type": "integer", "minimum": 0, "maximum": 3600,
@@ -4499,7 +4514,7 @@ ACT_TOOLS = [
                         "refuses when your run has not ended in time"),
                 },
             },
-            "required": ["release", "environment"],
+            "required": ["environment"],
         },
     },
     {
@@ -8490,6 +8505,19 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
                                       # execution: only `sandboxed` (`execution.mode`).
                                       **({"execution_mode": child_mode}
                                          if child_mode else {})})
+            # WHAT A DELEGATION PASSES ON: only the GOVERNED operations in force on
+            # the delegating Work. Organising authority and `coordinate` are given
+            # per request by its requester and are never handed down, so a child
+            # never holds more than its parent was granted and a delegation may pass
+            # on (the Rust door's `delegate` is the same rule).
+            inherited = [o for o in (cv.authority_in_force(parent).get("operations")
+                                     or []) if o in GOVERNED]
+            if inherited:
+                cv.grant_authority(
+                    child, inherited, by=actor, source="delegated",
+                    because=("inherited from the explicit governed grant on "
+                             "the Work that delegated this task"),
+                    origin=parent)
             if args.get("restricted"):
                 from mentis import artifacts
                 artifacts.restrict(cv, child, by=actor,
@@ -8557,6 +8585,14 @@ def _operation(surface: Surface, name: str, args: dict, grant: dict) -> dict:
                                            here=here, actor=actor)
             if misplaced:
                 raise NotPermitted(misplaced)
+            outcome_of = args.get("outcome_of")
+            target = surface.corpus.read([outcome_of]) if outcome_of else []
+            authority = (cv.authority_in_force(parent).get("operations") or [])
+            if (target and (target[0].get("definition") or {}).get("name") == "conversation"
+                    and "coordinate" not in authority):
+                raise NotPermitted(
+                    "recording an outcome of a Conversation is organising: ordinary work "
+                    "records the Conversation as in_context and names the adopted material in outcome_of")
         try:
             with surface.corpus.atomic():
                 if name in ("record_material", "propose_material"):

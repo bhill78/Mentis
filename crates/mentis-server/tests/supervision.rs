@@ -197,6 +197,148 @@ fn a_run_this_process_holds_or_began_is_never_abandoned() {
     task.join();
 }
 
+/// P2a: process ownership is not proof of liveness forever. A run whose runtime feed has emitted
+/// nothing within the bound is shown in Activity / Needs You and cancelled after that report.
+#[test]
+fn a_held_run_with_no_runtime_event_is_reported_stale_and_cancelled() {
+    let (base, ids) = seeded("held-stale");
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let work = ids["credential"].as_str().unwrap().to_owned();
+    let at = 1_700_010_000.0;
+    append(&writer, "opr-held-stale", at, "execution-started", "E-held-stale", &work,
+        serde_json::json!({}));
+    let probe = work.clone();
+    writer.run(move |tx| {
+        let mut recent = false;
+        tx.query(supervision::RECENT, &[], &mut |row| {
+            recent |= row.value(0)?.text() == Some(probe.as_str());
+            Ok(Flow::Continue)
+        })?;
+        assert!(recent, "stale probe request is in the bounded candidate set");
+        Ok(())
+    }).unwrap();
+    let now = at + supervision::HELD_STALE_S + 1.0;
+    let done = supervision::pass(&writer, &base, now, at - 1.0, &[supervision::HeldRun {
+        start: "opr-held-stale".into(), last_event_at: at,
+    }], &fresh).unwrap();
+    assert_eq!(done.cancel, ["opr-held-stale"], "{done:?}");
+    assert!(supervised(&writer).iter().any(|(request, action)|
+        request == &work && action == "asked"));
+    drop(writer);
+    task.join();
+}
+
+/// A process-owned run is a bounded candidate in its own right. It cannot disappear merely
+/// because 200 later requests displaced its request from the ordinary recent-work scan.
+#[test]
+fn a_stale_held_run_is_checked_after_its_request_leaves_the_newest_200() {
+    let (base, ids) = seeded("held-stale-displaced");
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let work = ids["credential"].as_str().unwrap().to_owned();
+    let at = 1_700_010_000.0;
+    append(&writer, "opr-held-displaced", at, "execution-started", "E-held-displaced", &work,
+        serde_json::json!({}));
+    writer.run(move |tx| {
+        for n in 0..supervision::READ_MOST {
+            tx.append_act(&mentis_record::write::ActRecord {
+                id: format!("opr-later-{n:03}"),
+                at: at + 1.0 + n as f64,
+                actor: "mentis".into(),
+                act: "expectation-recorded".into(),
+                detail: mentis_record::pyjson::loads(r#"{"expects":"result"}"#),
+                ..mentis_record::write::ActRecord::default()
+            })?;
+        }
+        Ok(())
+    }).unwrap();
+    let probe = work.clone();
+    writer.run(move |tx| {
+        let mut recent = false;
+        tx.query(supervision::RECENT, &[], &mut |row| {
+            recent |= row.value(0)?.text() == Some(probe.as_str());
+            Ok(Flow::Continue)
+        })?;
+        assert!(!recent, "the test must displace the held run's request");
+        Ok(())
+    }).unwrap();
+    let done = supervision::pass(
+        &writer,
+        &base,
+        at + supervision::HELD_STALE_S + supervision::READ_MOST as f64 + 2.0,
+        at - 1.0,
+        &[supervision::HeldRun {
+            start: "opr-held-displaced".into(),
+            last_event_at: at,
+        }],
+        &fresh,
+    ).unwrap();
+    assert_eq!(done.cancel, ["opr-held-displaced"], "{done:?}");
+    assert!(supervised(&writer).iter().any(|(request, action)|
+        request == &work && action == "asked"));
+    drop(writer);
+    task.join();
+}
+
+/// The recent-work time window bounds ordinary recovery, never process liveness. A held run is
+/// still reported and cancelled when its request is older than that window.
+#[test]
+fn a_stale_held_run_is_checked_after_its_request_leaves_the_72_hour_window() {
+    let (base, ids) = seeded("held-stale-old");
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let work = ids["credential"].as_str().unwrap().to_owned();
+    let now = 1_700_000_000.0 + supervision::WINDOW_S + 10_000.0;
+    let last_event = now - supervision::HELD_STALE_S - 1.0;
+    append(&writer, "opr-held-old", last_event, "execution-started", "E-held-old", &work,
+        serde_json::json!({}));
+    let done = supervision::pass(
+        &writer,
+        &base,
+        now,
+        last_event - 1.0,
+        &[supervision::HeldRun {
+            start: "opr-held-old".into(),
+            last_event_at: last_event,
+        }],
+        &fresh,
+    ).unwrap();
+    assert_eq!(done.cancel, ["opr-held-old"], "{done:?}");
+    assert!(supervised(&writer).iter().any(|(request, action)|
+        request == &work && action == "asked"));
+    drop(writer);
+    task.join();
+}
+
+/// P2b: a learning evaluation is a small bounded reading, so an idle carrier is reported and
+/// ended sooner than ordinary work instead of lingering as a running evaluation.
+#[test]
+fn an_idle_learning_evaluation_does_not_linger_as_a_running_run() {
+    let (base, ids) = seeded("learning-stale");
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    let at = 1_700_010_000.0;
+    let actor = ids["coach"].as_str().unwrap().to_owned();
+    let conversation = ids["c1"].as_str().unwrap().to_owned();
+    let parent = ids["bare"].as_str().unwrap().to_owned();
+    let turn = ids["bare_turn"].as_str().unwrap().to_owned();
+    writer.run(move |tx| tx.append_act(&mentis_record::write::ActRecord {
+        id: "opr-learning-stale".into(), at, actor, act: "expectation-recorded".into(),
+        conversation: Some(conversation), turn: Some(turn), caused_by: Some(parent),
+        detail: mentis_record::pyjson::loads(r#"{"expects":"result","learning_evaluation":true}"#),
+        ..mentis_record::write::ActRecord::default()
+    })).unwrap();
+    append(&writer, "opr-learning-run", at + 1.0, "execution-started", "E-learning",
+        "opr-learning-stale", serde_json::json!({}));
+    let now = at + 1.0 + supervision::LEARNING_STALE_S + 1.0;
+    let done = supervision::pass(&writer, &base, now, at, &[supervision::HeldRun {
+        start: "opr-learning-run".into(), last_event_at: at + 1.0,
+    }], &fresh).unwrap();
+    assert_eq!(done.cancel, ["opr-learning-run"], "{done:?}");
+    assert!(supervised(&writer).iter().any(|(work, action)|
+        work == "opr-learning-stale" && action == "asked"));
+    assert!(supervision::LEARNING_STALE_S < supervision::HELD_STALE_S);
+    drop(writer);
+    task.join();
+}
+
 #[test]
 fn a_pass_is_never_sooner_than_its_cadence() {
     assert!(supervision::due(None, 0.0));
@@ -266,6 +408,32 @@ fn append(writer: &Writer, id: &str, at: f64, act: &str, exe: &str, caused_by: &
             })
         })
         .unwrap();
+}
+
+/// E-7b: authentication is not a transient interruption. Once quiet, it is shown in Activity and
+/// asked of the coordinator/owner immediately; retrying the same unusable credential is forbidden.
+#[test]
+fn a_credential_failure_is_reported_instead_of_silently_retried() {
+    let (base, ids) = seeded("credential-failure");
+    let (writer, task) = Writer::open(&base, WriterConfig::default()).unwrap();
+    // The fixture keeps this otherwise untouched request newest, so the bounded pass must inspect
+    // this real request before spending its action budget on older abandoned work.
+    let work = ids["credential"].as_str().unwrap().to_owned();
+    let at = 1_700_100_000.0;
+    append(&writer, "opr-auth-start", at, "execution-started", "E-auth", &work,
+        serde_json::json!({}));
+    append(&writer, "opr-auth-end", at + 1.0, "delivery-failed", "E-auth", "opr-auth-start",
+        serde_json::json!({"error": {"kind": "auth_required", "message": "OAuth expired"},
+                           "runtime_evidence": {"error_kind": "auth_required"}}));
+    let now = at + supervision::QUIET_S + 2.0;
+    let done = supervision::pass(&writer, &base, now, now, &[], &fresh).unwrap();
+    assert!(done.relaunch.iter().all(|(request, _, _)| request != &work), "{work}: {done:?}");
+    // A question to an agent coordinator is dispatched; this request has none, so its question
+    // goes to the human owner as Needs You and intentionally is not in `done.dispatch`.
+    assert!(supervised(&writer).iter().any(|(request, action)|
+        request == &work && action == "asked"));
+    drop(writer);
+    task.join();
 }
 
 /// rev2 F2: a bounded continuation whose start was lost (the server restarted during its pause)
@@ -376,7 +544,9 @@ fn an_ended_earlier_run_is_never_called_abandoned() {
     let bare = ids["bare"].as_str().unwrap().to_owned();
     let now = 1_700_000_000.0 + 10_000.0;
     append(&writer, "opr-bare-second", now - 10.0, "execution-started", "E-bare-2", &bare, serde_json::json!({}));
-    let done = supervision::pass(&writer, &base, now, now + 100.0, &["opr-bare-second".to_owned()], &fresh)
+    let done = supervision::pass(&writer, &base, now, now + 100.0, &[supervision::HeldRun {
+        start: "opr-bare-second".to_owned(), last_event_at: now,
+    }], &fresh)
         .unwrap();
     assert!(done.relaunch.iter().all(|(r, _, _)| *r != bare), "{done:?}");
     assert!(supervised(&writer).iter().all(|(r, _)| *r != bare), "the earlier run ended; the second is held");

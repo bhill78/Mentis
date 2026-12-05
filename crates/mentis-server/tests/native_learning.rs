@@ -67,6 +67,7 @@ fn a_run_end_reads_and_opens_as_python_does() {
         .map(|id| id.as_str().unwrap())
         .collect();
     let execution = seeded["execution"].as_str().unwrap();
+    let conversation = seeded["conversation"].as_str().unwrap();
     let seq = seeded["seq"].to_string();
     let native = seed.with_extension("native");
     let python = seed.with_extension("python");
@@ -115,6 +116,10 @@ fn a_run_end_reads_and_opens_as_python_does() {
             requests[at]
         );
     }
+    assert!(answers.iter().all(|answer| answer["fired"]
+        .as_array().unwrap().iter().all(|signal|
+            signal["facts"]["lesson"].as_str() != Some(conversation))),
+        "a Conversation is context, not adopted material");
     let wrote = side(&["rows", native.to_str().unwrap(), &seq]);
     let written = side(&["rows", python.to_str().unwrap(), &seq]);
     let (wrote, written) = (wrote.as_array().unwrap(), written.as_array().unwrap());

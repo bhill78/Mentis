@@ -21,10 +21,17 @@
 //! never lingers (no zombie on Unix).
 
 use std::ffi::OsString;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use mentis_record::write::WriteError;
 use serde_json::{Map, Value, json};
+
+use super::Shared;
+use super::door::DoorGrant;
 
 pub const OP: &str = "initiate_release";
 /// How long the release tool waits, by default, for every run on TEST to end -- the asking run
@@ -48,8 +55,9 @@ pub const TOOLING_VARS: [&str; 4] = [
 /// from a job when one allows it. Elsewhere: a new session.
 const DETACH: &str = r#"import os, subprocess, sys
 log, cwd, argv = sys.argv[1], sys.argv[2], sys.argv[3:]
+secret = sys.stdin.buffer.read()
 out = open(log, "ab")
-kw = {"cwd": cwd, "stdin": subprocess.DEVNULL, "stdout": out, "stderr": subprocess.STDOUT, "close_fds": True}
+kw = {"cwd": cwd, "stdin": subprocess.PIPE if secret else subprocess.DEVNULL, "stdout": out, "stderr": subprocess.STDOUT, "close_fds": True}
 if os.name == "nt":
     flags = 0x00000008 | 0x00000200
     try:
@@ -58,7 +66,34 @@ if os.name == "nt":
         p = subprocess.Popen(argv, creationflags=flags, **kw)
 else:
     p = subprocess.Popen(argv, start_new_session=True, **kw)
+if secret:
+    p.stdin.write(secret)
+    p.stdin.close()
 print(p.pid, flush=True)
+"#;
+
+/// Runs outside the front's process tree. The deploy's exit is the event: a switch reports to the
+/// replacement front at TEST's stable address; a refusal reports to the front which stayed up.
+const SUPERVISE: &str = r#"import json, subprocess, sys, urllib.request
+cwd, report_url, release, log, argv = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5:]
+token = sys.stdin.buffer.read().decode('utf-8')
+print('starting mechanical TEST deploy:', ' '.join(argv), flush=True)
+try:
+    child = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL)
+    print('mechanical TEST deploy pid', child.pid, flush=True)
+    code = child.wait()
+    result = 'succeeded' if code == 0 else 'failed'
+    disposition = 'switched' if code == 0 else ('refused' if code == 2 else 'failed')
+    summary = 'TEST release %s %s (deployment tool exit %s)' % (release, disposition, code)
+except BaseException as exc:
+    result, summary = 'failed', 'TEST release %s could not run: %s' % (release, exc)
+payload = json.dumps({'token': token, 'result': result, 'summary': summary, 'evidence': [log]}).encode('utf-8')
+request = urllib.request.Request(report_url, data=payload, headers={'Content-Type': 'application/json', 'X-Mentis-Client': '1'}, method='POST')
+try:
+    with urllib.request.urlopen(request, timeout=60) as response:
+        print('Mentis accepted deployment completion:', response.status, response.read().decode('utf-8', 'replace'), flush=True)
+except BaseException as exc:
+    print('Mentis could not accept deployment completion:', exc, flush=True)
 "#;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -69,13 +104,50 @@ pub struct Tooling {
     pub logs: PathBuf,
 }
 
+/// What a run asks of the release process (demonstration E, 2026-12-05). One operation, one
+/// authority (the Work's `initiate_release` grant), three mechanical steps of the same TEST
+/// release process, each the release tool's own command:
+/// - `deploy` (the default): `deploy test <release>`, detached (it stops this very front);
+///   `release` may be the commit a release was built from (`release_of`);
+/// - `build`: `release-test --commit C [--qualification-job OP]...`, detached (it builds);
+/// - `integrate`: `integrate-test --commit C`, waited for (bounded): a fast-forward of TEST's
+///   integration branch to an accepted commit, through the installed pre-push hook.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::front) enum Action {
+    Deploy { release: String, wait: u64 },
+    Build { commit: String, jobs: Vec<String> },
+    Integrate { commit: String },
+}
+
+impl Action {
+    fn word(&self) -> &'static str {
+        match self {
+            Action::Deploy { .. } => "deploy",
+            Action::Build { .. } => "build",
+            Action::Integrate { .. } => "integrate",
+        }
+    }
+
+    /// The release (deploy) or commit (build, integrate) it is about: a log's name.
+    fn target(&self) -> &str {
+        match self {
+            Action::Deploy { release, .. } => release,
+            Action::Build { commit, .. } | Action::Integrate { commit } => commit,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct Invocation {
     tooling: Tooling,
-    release: String,
+    action: Action,
     /// The release tool's arguments after the tool itself.
     args: Vec<String>,
 }
+
+/// How long an `integrate` is waited for: a fetch, the gate's check and one push.
+const INTEGRATE_MOST_S: u64 = 240;
+const JOBS_MOST: usize = 8;
 
 fn refusal(status: u16, kind: &str, error: String) -> (u16, Value) {
     (
@@ -129,17 +201,53 @@ fn tooling_from(get: impl Fn(&str) -> Option<OsString>) -> Result<Tooling, (u16,
     })
 }
 
-fn invocation(args: &Map<String, Value>) -> Result<(Invocation, Option<String>), (u16, Value)> {
-    let (release, wait, key) = checked(args)?;
-    Ok((invocation_with(tooling()?, release, wait)?, key))
+fn invocation(
+    args: &Map<String, Value>,
+    initiator: Option<&Value>,
+) -> Result<(Invocation, Option<String>), (u16, Value)> {
+    let (action, key) = checked(args)?;
+    Ok((invocation_with(tooling()?, action, initiator)?, key))
 }
 
-/// The operation's own arguments, checked before anything about the tool is read: the release,
-/// the environment, the wait, and the `op_key` every run's bridge adds to every write it sends
-/// (`mentis-mcp` `write_key`; E-19). Nothing else: no words, no authority.
+/// E-22: who initiated the deploy, for its record: the calling run as the door's grant names it
+/// (never anything the run sends). Provenance only: the release tool records it and it waives
+/// nothing. `None` when the grant names neither the run's execution nor its participant.
+pub fn initiator(identity: Option<&super::grants::Identity>) -> Option<Value> {
+    let identity = identity?;
+    let mut out = Map::new();
+    for (field, value) in [
+        ("execution", &identity.instance),
+        ("participant", &identity.participant),
+        ("runtime", &identity.runtime),
+        ("work", &identity.expectation),
+        ("conversation", &identity.conversation),
+        ("run", &identity.run),
+        ("persona", &identity.persona),
+    ] {
+        if let Some(value) = value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+            out.insert(
+                field.into(),
+                Value::String(value.chars().take(200).collect()),
+            );
+        }
+    }
+    (out.contains_key("execution") || out.contains_key("participant")).then_some(Value::Object(out))
+}
+
+fn is_commit(text: &str) -> bool {
+    (7..=40).contains(&text.len())
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// The operation's own arguments, checked before anything about the tool is read: the action,
+/// the release or commit, the environment, the wait, the qualification jobs, and the `op_key`
+/// every run's bridge adds to every write it sends (`mentis-mcp` `write_key`; E-19). Nothing
+/// else: no words, no authority.
 pub(in crate::front) fn checked(
     args: &Map<String, Value>,
-) -> Result<(String, u64, Option<String>), (u16, Value)> {
+) -> Result<(Action, Option<String>), (u16, Value)> {
     if args.contains_key("authorized_by") {
         // A hand-started session's note of who authorized a write it records (contribute.rs).
         // This operation records no act and its only authority is the grant the door checked:
@@ -156,7 +264,13 @@ pub(in crate::front) fn checked(
     if let Some(field) = args.keys().find(|field| {
         !matches!(
             field.as_str(),
-            "release" | "environment" | "wait_for_runs_s" | "op_key"
+            "release"
+                | "environment"
+                | "wait_for_runs_s"
+                | "op_key"
+                | "action"
+                | "commit"
+                | "qualification_jobs"
         )
     }) {
         return Err(refusal(
@@ -189,6 +303,92 @@ pub(in crate::front) fn checked(
                 .into(),
         ));
     }
+    let action = match args.get("action") {
+        None | Some(Value::Null) => "deploy",
+        Some(Value::String(word)) if matches!(word.as_str(), "deploy" | "build" | "integrate") => {
+            word.as_str()
+        }
+        Some(_) => {
+            return Err(refusal(
+                400,
+                "arguments",
+                "action is deploy (the default), build or integrate".into(),
+            ));
+        }
+    };
+    let only = |allowed: &[&str]| -> Result<(), (u16, Value)> {
+        match args.keys().find(|field| {
+            !allowed.contains(&field.as_str())
+                && !matches!(field.as_str(), "environment" | "op_key" | "action")
+        }) {
+            Some(field) => Err(refusal(
+                400,
+                "arguments",
+                format!("{field:?} is not an argument of initiate_release action {action}"),
+            )),
+            None => Ok(()),
+        }
+    };
+    if action != "deploy" {
+        only(if action == "build" {
+            &["commit", "qualification_jobs"]
+        } else {
+            &["commit"]
+        })?;
+        let commit = args
+            .get("commit")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if !is_commit(&commit) {
+            return Err(refusal(
+                400,
+                "arguments",
+                format!("action {action} takes commit: a commit id, 7 to 40 hex digits"),
+            ));
+        }
+        if action == "integrate" {
+            return Ok((Action::Integrate { commit }, key));
+        }
+        let jobs = match args.get("qualification_jobs") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(jobs)) if jobs.len() <= JOBS_MOST => {
+                let mut out = Vec::new();
+                for job in jobs {
+                    match job.as_str() {
+                        Some(op)
+                            if !op.is_empty()
+                                && op.len() <= 200
+                                && op.as_bytes()[0].is_ascii_alphanumeric()
+                                && op.bytes().all(|b| {
+                                    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')
+                                }) =>
+                        {
+                            out.push(op.to_string())
+                        }
+                        _ => {
+                            return Err(refusal(
+                                400,
+                                "arguments",
+                                "qualification_jobs are node jobs' operation ids (opr-...)".into(),
+                            ));
+                        }
+                    }
+                }
+                out
+            }
+            Some(_) => {
+                return Err(refusal(
+                    400,
+                    "arguments",
+                    format!("qualification_jobs is a list of at most {JOBS_MOST} operation ids"),
+                ));
+            }
+        };
+        return Ok((Action::Build { commit, jobs }, key));
+    }
+    only(&["release", "wait_for_runs_s"])?;
     let release = args
         .get("release")
         .and_then(Value::as_str)
@@ -221,26 +421,49 @@ pub(in crate::front) fn checked(
             }
         },
     };
-    Ok((release.to_string(), wait, key))
+    Ok((
+        Action::Deploy {
+            release: release.to_string(),
+            wait,
+        },
+        key,
+    ))
 }
 
 fn invocation_with(
     tooling: Tooling,
-    release: String,
-    wait: u64,
+    action: Action,
+    initiator: Option<&Value>,
 ) -> Result<Invocation, (u16, Value)> {
-    let args = vec![
+    let mut args = vec![
         "--config".into(),
         tooling.config.to_string_lossy().into_owned(),
-        "deploy".into(),
-        "test".into(),
-        release.clone(),
-        "--wait-for-runs".into(),
-        wait.to_string(),
     ];
+    match &action {
+        Action::Deploy { release, wait } => args.extend([
+            "deploy".into(),
+            "test".into(),
+            release.clone(),
+            "--wait-for-runs".into(),
+            wait.to_string(),
+        ]),
+        Action::Build { commit, jobs } => {
+            args.extend(["release-test".into(), "--commit".into(), commit.clone()]);
+            for job in jobs {
+                args.extend(["--qualification-job".into(), job.clone()]);
+            }
+        }
+        Action::Integrate { commit } => {
+            args.extend(["integrate-test".into(), "--commit".into(), commit.clone()])
+        }
+    }
+    if let Some(initiator) = initiator {
+        args.push("--initiated-by".into());
+        args.push(initiator.to_string());
+    }
     Ok(Invocation {
         tooling,
-        release,
+        action,
         args,
     })
 }
@@ -329,11 +552,12 @@ fn preflight(call: &Invocation) -> Result<(), (u16, Value)> {
 /// Start `program args` outside the calling process's tree (see the module comment), its output
 /// appended to `log`, its working folder `cwd`. Returns the started program's pid once the
 /// intermediate that started it has exited.
-pub fn start_detached(
+fn start_detached(
     python: &Path,
     program: &[OsString],
     cwd: &Path,
     log: &Path,
+    input: Option<&[u8]>,
 ) -> Result<u32, String> {
     let mut command = Command::new(python);
     command
@@ -343,13 +567,28 @@ pub fn start_detached(
         .arg(log)
         .arg(cwd)
         .args(program)
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     hidden(&mut command);
-    let output = command
-        .output()
+    let mut child = command
+        .spawn()
         .map_err(|error| format!("its starter could not run: {error}"))?;
+    if let Some(input) = input {
+        child
+            .stdin
+            .take()
+            .ok_or_else(|| "its starter did not open its secret input".to_owned())?
+            .write_all(input)
+            .map_err(|error| format!("its starter could not receive its secret input: {error}"))?;
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|error| format!("its starter could not be waited for: {error}"))?;
     let pid = String::from_utf8_lossy(&output.stdout)
         .trim()
         .parse::<u32>();
@@ -363,7 +602,7 @@ pub fn start_detached(
     }
 }
 
-fn launch(call: &Invocation) -> Result<(u32, PathBuf), String> {
+fn release_log(call: &Invocation) -> Result<PathBuf, String> {
     std::fs::create_dir_all(&call.tooling.logs).map_err(|error| {
         format!(
             "its log folder {} could not be made: {error}",
@@ -374,26 +613,280 @@ fn launch(call: &Invocation) -> Result<(u32, PathBuf), String> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|since| since.as_millis())
         .unwrap_or(0);
-    let log = call
-        .tooling
-        .logs
-        .join(format!("deploy-test-{}-{stamp}.log", call.release));
+    Ok(call.tooling.logs.join(format!(
+        "{}-test-{}-{stamp}.log",
+        call.action.word(),
+        call.action.target()
+    )))
+}
+
+fn supervisor_program(
+    call: &Invocation,
+    log: &Path,
+    arm: &crate::detached::ReleaseArm,
+) -> Vec<OsString> {
+    let root = tool_root(&call.tooling.tool);
+    let mut deploy: Vec<OsString> = vec![
+        call.tooling.python.clone().into(),
+        call.tooling.tool.clone().into(),
+    ];
+    deploy.extend(call.args.iter().map(OsString::from));
+    let mut program = vec![
+        call.tooling.python.clone().into(),
+        "-I".into(),
+        "-c".into(),
+        SUPERVISE.into(),
+        root.clone().into(),
+        arm.report_url.clone().into(),
+        call.action.target().into(),
+        log.into(),
+    ];
+    program.extend(deploy);
+    program
+}
+
+fn launch(call: &Invocation, log: &Path, arm: &crate::detached::ReleaseArm) -> Result<u32, String> {
+    // TEST SEAM, DEBUG BUILDS ONLY: compiled out of every release build (the release tool builds
+    // `--release`), so no product server can be made to take it. The one test that uses it sets
+    // it only in the environment of the separate helper front process it starts
+    // (`tests/governed_release_front.rs`), never in a shared test process.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("MENTIS_TEST_RELEASE_START_FAILURE").is_some() {
+        return Err("test-only supervisor starter failure".into());
+    }
+    let root = tool_root(&call.tooling.tool);
+    let program = supervisor_program(call, log, arm);
+    let pid = start_detached(
+        &call.tooling.python,
+        &program,
+        &root,
+        log,
+        Some(arm.token.as_bytes()),
+    )?;
+    Ok(pid)
+}
+
+/// Build is detached like every release-tool build, but it is not a deployment event and does
+/// not suspend or resume the asking Work. Only deploy arms that event-driven continuation.
+fn launch_build(call: &Invocation, log: &Path) -> Result<u32, String> {
     let mut program: Vec<OsString> = vec![
         call.tooling.python.clone().into(),
         call.tooling.tool.clone().into(),
     ];
     program.extend(call.args.iter().map(OsString::from));
-    let pid = start_detached(
+    start_detached(
         &call.tooling.python,
         &program,
         &tool_root(&call.tooling.tool),
-        &log,
-    )?;
-    Ok((pid, log))
+        log,
+        None,
+    )
 }
 
-pub async fn answer(args: &Map<String, Value>) -> (u16, String) {
-    let (call, key) = match invocation(args) {
+fn launch_failure_report(error: &str, log: &Path, token: &str) -> Value {
+    json!({
+        "token": token,
+        "result": "failed",
+        "summary": format!("TEST release could not start: {error}"),
+        "evidence": [log.to_string_lossy()],
+    })
+}
+
+/// Closing the arm is part of a failed launch, not best-effort cleanup: the Work must never wait
+/// on a detached operation whose supervisor did not start.
+async fn close_failed_launch(
+    arm: &crate::detached::ReleaseArm,
+    error: &str,
+    log: &Path,
+    shared: &Shared,
+) -> Result<(), String> {
+    let window = Arc::clone(&shared.context.window);
+    let bundle = window
+        .bundle()
+        .map_err(|why| format!("the failed release could not be rendered: {why}"))?;
+    let writer = shared
+        .writer()
+        .ok_or_else(|| "there is no writer to close the failed release".to_owned())?;
+    let root = shared.mirror.brain().to_path_buf();
+    let operation = arm.operation.clone();
+    let body =
+        mentis_record::pyjson::loads(&launch_failure_report(error, log, &arm.token).to_string())
+            .ok_or_else(|| "the failed release report could not be represented".to_owned())?;
+    let ran = tokio::task::spawn_blocking(move || {
+        writer.run(move |tx| {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0.0, |since| since.as_secs_f64());
+            let mut next = super::door::new_id;
+            let token = || None;
+            let mut world = crate::turns::World {
+                now,
+                new_id: &mut next,
+                window: &window,
+                bundle: &bundle,
+                report_at: None,
+                token: &token,
+                offers: None,
+                exact: None,
+                job_nodes: None,
+            };
+            crate::detached::report(tx, &root, &operation, &body, &mut world)
+        })
+    })
+    .await
+    .map_err(|why| format!("the failed release report job failed: {why}"))?
+    .map_err(|why| format!("the failed release could not be closed: {why}"))?;
+    if ran.answer.status != 200 {
+        return Err(format!(
+            "the failed release close was refused: {}",
+            ran.answer.body.dumps()
+        ));
+    }
+    if let Some(asked) = ran.dispatch {
+        match shared.writer() {
+            Some(writer) => super::dispatch::hand_off_asked(shared, writer, asked),
+            None => {
+                return Err("the failed release closed but its resumed Work could not start".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn arm(
+    call: &Invocation,
+    log: &Path,
+    granted: &DoorGrant,
+    shared: &Shared,
+) -> Result<crate::detached::ReleaseArm, (u16, String)> {
+    super::door::check_grant(granted, shared).map_err(|why| {
+        let (status, body) = refusal(
+            403,
+            "governance",
+            format!("the run's grant no longer stands: {why}. Nothing was started"),
+        );
+        (status, body.to_string())
+    })?;
+    let (_, allowed) = super::door::authority_now(granted, shared)
+        .await
+        .map_err(|why| {
+            let (status, body) = refusal(
+                503,
+                "record",
+                format!(
+                    "the Work's release authority could not be read: {why}. Nothing was started"
+                ),
+            );
+            (status, body.to_string())
+        })?;
+    if !allowed.contains(&OP) {
+        let (status, body) = refusal(
+            403,
+            "governance",
+            "the Work no longer has initiate_release authority. Nothing was started".into(),
+        );
+        return Err((status, body.to_string()));
+    }
+    let identity = granted.grant().identity.clone().ok_or_else(|| {
+        let (status, body) = refusal(
+            403,
+            "governance",
+            "the run has no Work identity. Nothing was started".into(),
+        );
+        (status, body.to_string())
+    })?;
+    let grant = crate::artifacts::Grant {
+        scope: granted.grant().scope.clone(),
+        participant: identity.participant,
+        execution: identity.instance,
+        runtime: identity.runtime,
+        expectation: identity.expectation,
+        conversation: identity.conversation,
+        delivered: granted.grant().delivered.clone(),
+        operations: granted.grant().operations.clone(),
+        run: identity.run,
+        persona: identity.persona,
+        host: identity.host,
+    };
+    let window = Arc::clone(&shared.context.window);
+    let bundle = window.bundle().map_err(|why| {
+        let (status, body) = refusal(
+            503,
+            "record",
+            format!("the release event could not be rendered: {why}. Nothing was started"),
+        );
+        (status, body.to_string())
+    })?;
+    let writer = shared.writer().ok_or_else(|| {
+        let (status, body) = refusal(
+            503,
+            "record",
+            "there is no writer to record the release event. Nothing was started".into(),
+        );
+        (status, body.to_string())
+    })?;
+    let root = shared.mirror.brain().to_path_buf();
+    let report_at = shared.native_via.clone();
+    let release = call.action.target().to_string();
+    let location = log.to_string_lossy().into_owned();
+    let ran = tokio::task::spawn_blocking(move || {
+        writer.run(move |tx| {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0.0, |since| since.as_secs_f64());
+            let mut next = super::door::new_id;
+            let token = || crate::session_grant::token().ok();
+            let mut world = crate::turns::World {
+                now,
+                new_id: &mut next,
+                window: &window,
+                bundle: &bundle,
+                report_at: Some(&report_at),
+                token: &token,
+                offers: None,
+                exact: None,
+                job_nodes: None,
+            };
+            let mut rec = crate::artifacts::Rec::new(tx, &root);
+            match crate::detached::arm_release(&mut rec, &grant, &release, &location, &mut world) {
+                Ok(answer) => Ok(answer),
+                Err(crate::artifacts::Stop::Write(error)) => Err(error),
+                Err(crate::artifacts::Stop::Forward(why)) => Err(WriteError::Refused {
+                    detail: format!("release event forwarded: {why}"),
+                }),
+            }
+        })
+    })
+    .await;
+    match ran {
+        Ok(Ok(Ok(arm))) => Ok(arm),
+        Ok(Ok(Err(answer))) => Err((answer.status, answer.body.dumps())),
+        Ok(Err(error)) => {
+            let (status, body) = refusal(
+                503,
+                "record",
+                format!("the release event could not be recorded: {error}. Nothing was started"),
+            );
+            Err((status, body.to_string()))
+        }
+        Err(error) => {
+            let (status, body) = refusal(
+                503,
+                "record",
+                format!("the release event job failed: {error}. Nothing was started"),
+            );
+            Err((status, body.to_string()))
+        }
+    }
+}
+
+pub async fn answer(
+    args: &Map<String, Value>,
+    granted: &DoorGrant,
+    shared: &Shared,
+) -> (u16, String) {
+    let initiator = initiator(granted.grant().identity.as_ref());
+    let (call, key) = match invocation(args, initiator.as_ref()) {
         Ok(called) => called,
         Err((status, body)) => return (status, body.to_string()),
     };
@@ -406,6 +899,9 @@ pub async fn answer(args: &Map<String, Value>) -> (u16, String) {
             Ok(None) => {}
             Ok(Some((status, body))) | Err((status, body)) => return (status, body.to_string()),
         }
+    }
+    if let Action::Integrate { .. } = call.action {
+        return integrate(call, kept).await;
     }
     let checked = call.clone();
     match tokio::task::spawn_blocking(move || preflight(&checked)).await {
@@ -441,12 +937,73 @@ pub async fn answer(args: &Map<String, Value>) -> (u16, String) {
             .to_string(),
         );
     }
+    let log = match release_log(&call) {
+        Ok(log) => log,
+        Err(error) => {
+            if let Some(kept) = &kept {
+                kept.forget();
+            }
+            return (503, refusal(503, "deployment-tool", error).1.to_string());
+        }
+    };
+    if let Action::Build { commit, .. } = &call.action {
+        let started = call.clone();
+        let launched = log.clone();
+        let result = tokio::task::spawn_blocking(move || launch_build(&started, &launched))
+            .await
+            .unwrap_or_else(|error| Err(error.to_string()));
+        return match result {
+            Ok(pid) => {
+                let body = json!({
+                    "ok": true,
+                    "operation": OP,
+                    "action": "build",
+                    "environment": "test",
+                    "commit": commit,
+                    "pid": pid,
+                    "log": log.to_string_lossy(),
+                    "note": "the release tool's release-test was started outside this server's process tree: it builds (or reuses) the release of this commit and records its qualification from the named node jobs; its log and the release lifecycle record are the outcome. Deploy it with action deploy and release = this commit once it is qualified",
+                });
+                if let Some(kept) = &kept {
+                    let _ = kept.started(&body);
+                }
+                (202, body.to_string())
+            }
+            Err(error) => {
+                if let Some(kept) = &kept {
+                    kept.forget();
+                }
+                (
+                    503,
+                    refusal(
+                        503,
+                        "deployment-tool",
+                        format!("the mechanical release build could not be started: {error}"),
+                    )
+                    .1
+                    .to_string(),
+                )
+            }
+        };
+    }
+    let arm = match arm(&call, &log, granted, shared).await {
+        Ok(arm) => arm,
+        Err(answer) => {
+            if let Some(kept) = &kept {
+                kept.forget();
+            }
+            return answer;
+        }
+    };
+    let waiting_on = arm.operation.clone();
     let started = call.clone();
-    let launched = tokio::task::spawn_blocking(move || launch(&started))
+    let launch_log = log.clone();
+    let launch_arm = arm.clone();
+    let launched = tokio::task::spawn_blocking(move || launch(&started, &launch_log, &launch_arm))
         .await
         .unwrap_or_else(|error| Err(error.to_string()));
     match launched {
-        Ok((pid, log)) => {
+        Ok(pid) => {
             let wait = call
                 .args
                 .iter()
@@ -458,11 +1015,12 @@ pub async fn answer(args: &Map<String, Value>) -> (u16, String) {
                 "ok": true,
                 "operation": OP,
                 "environment": "test",
-                "release": call.release,
+                "release": call.action.target(),
                 "pid": pid,
                 "log": log.to_string_lossy(),
+                "waiting_on": waiting_on,
                 "wait_for_runs_s": wait,
-                "note": "the existing mechanical deployment tool was started outside this server's process tree; it repeats every check under the environment's lock, waits for runs as the tool's rules say, and its lifecycle record is the outcome",
+                "note": "the existing mechanical deployment tool was started outside this server's process tree; it repeats every check under the environment's lock, waits for runs as the tool's rules say, and its switched or refused completion reports once to Mentis and resumes this waiting Work",
                 "your_run_holds_it": your_run_holds_it(wait),
                 "next": NEXT,
                 "verify_later": verify_later(&log, &call.tooling.config),
@@ -474,6 +1032,7 @@ pub async fn answer(args: &Map<String, Value>) -> (u16, String) {
             (202, body.to_string())
         }
         Err(error) => {
+            let close_error = close_failed_launch(&arm, &error, &log, shared).await.err();
             if let Some(kept) = &kept {
                 kept.forget();
             }
@@ -482,13 +1041,161 @@ pub async fn answer(args: &Map<String, Value>) -> (u16, String) {
                 refusal(
                     503,
                     "deployment-tool",
-                    format!("the mechanical deployment tool could not be started: {error}"),
+                    match close_error {
+                        None => format!(
+                            "the mechanical deployment tool could not be started: {error}. Its waiting Work was told and resumed"
+                        ),
+                        Some(close) => format!(
+                            "the mechanical deployment tool could not be started: {error}; its waiting Work could not be closed: {close}"
+                        ),
+                    },
                 )
                 .1
                 .to_string(),
             )
         }
     }
+}
+
+/// `integrate`: the release tool's `integrate-test`, waited for (at most INTEGRATE_MOST_S), its
+/// output kept in a log beside the deploy logs. Exit 0: integrated (or already there), its answer
+/// is the tool's. Exit 2: refused, nothing pushed, the key is not kept (a resend checks again).
+/// Anything else (a failure, the bound passed): whether the push happened is not known here, the
+/// key stays as it is (a resend is refused, never repeated) and the answer says where to look.
+async fn integrate(call: Invocation, kept: Option<Kept>) -> (u16, String) {
+    if let Some(kept) = &kept
+        && let Err(error) = kept.starting()
+    {
+        return (
+            503,
+            refusal(
+                503,
+                "deployment-tool",
+                format!(
+                    "this op_key could not be kept before the integration, so a resend could push twice: {error}. Nothing was pushed"
+                ),
+            )
+            .1
+            .to_string(),
+        );
+    }
+    let ran = call.clone();
+    let done = tokio::task::spawn_blocking(move || run_bounded(&ran, INTEGRATE_MOST_S))
+        .await
+        .unwrap_or_else(|error| Err(error.to_string()));
+    let target = call.action.target().to_string();
+    match done {
+        Ok((Some(0), out, log)) => {
+            let mut body = serde_json::from_str::<Value>(out.trim()).unwrap_or(json!({}));
+            if !body.is_object() {
+                body = json!({});
+            }
+            body["ok"] = json!(true);
+            body["operation"] = json!(OP);
+            body["action"] = json!("integrate");
+            body["commit"] = json!(target);
+            body["log"] = json!(log.to_string_lossy());
+            if let Some(kept) = &kept {
+                let _ = kept.started(&body);
+            }
+            (200, body.to_string())
+        }
+        Ok((Some(2), out, _log)) => {
+            if let Some(kept) = &kept {
+                kept.forget();
+            }
+            (
+                409,
+                refusal(409, "integration-gate", out.trim().to_string())
+                    .1
+                    .to_string(),
+            )
+        }
+        Ok((code, out, log)) => (
+            503,
+            refusal(
+                503,
+                "deployment-tool",
+                format!(
+                    "the integration of {target} did not finish cleanly (exit {code:?}): whether it was pushed is in {} and the integration branch itself; this op_key is not used again. {}",
+                    log.display(),
+                    out.trim().chars().rev().take(1500).collect::<Vec<_>>().into_iter().rev().collect::<String>()
+                ),
+            )
+            .1
+            .to_string(),
+        ),
+        Err(error) => {
+            if let Some(kept) = &kept {
+                kept.forget();
+            }
+            (
+                503,
+                refusal(
+                    503,
+                    "deployment-tool",
+                    format!("the integration tool could not be run: {error}. Nothing was pushed"),
+                )
+                .1
+                .to_string(),
+            )
+        }
+    }
+}
+
+/// Run the release tool as `call` says, wait at most `most_s`, keep its output in a log beside
+/// the deploy logs. (exit code -- None when it was ended at the bound --, stdout + stderr, log).
+fn run_bounded(call: &Invocation, most_s: u64) -> Result<(Option<i32>, String, PathBuf), String> {
+    std::fs::create_dir_all(&call.tooling.logs)
+        .map_err(|error| format!("its log folder could not be made: {error}"))?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_millis())
+        .unwrap_or(0);
+    let log = call.tooling.logs.join(format!(
+        "{}-test-{}-{stamp}.log",
+        call.action.word(),
+        call.action.target()
+    ));
+    let out = std::fs::File::create(&log).map_err(|error| format!("its log: {error}"))?;
+    let err = out
+        .try_clone()
+        .map_err(|error| format!("its log: {error}"))?;
+    let mut command = Command::new(&call.tooling.python);
+    command
+        .arg(&call.tooling.tool)
+        .args(&call.args)
+        .current_dir(tool_root(&call.tooling.tool))
+        .stdin(Stdio::null())
+        .stdout(out)
+        .stderr(err);
+    hidden(&mut command);
+    let mut child = command.spawn().map_err(|error| error.to_string())?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(most_s);
+    let code = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.code(),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(100))
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    };
+    let said = std::fs::read_to_string(&log).unwrap_or_default();
+    // the tool prints its JSON answer on stdout and its refusal on stderr: the answer is the
+    // JSON object, else the words
+    let answer = match (said.find("{\n"), said.rfind("\n}")) {
+        (Some(start), Some(end)) if code == Some(0) && end > start => {
+            said[start..end + 2].to_string()
+        }
+        _ => said,
+    };
+    Ok((code, answer, log))
 }
 
 /// E-20 (demonstration E, live on TEST): the run that asked waited to watch its deploy, and the
@@ -556,20 +1263,26 @@ impl Kept {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
-        let wait = call
-            .args
-            .iter()
-            .skip_while(|arg| *arg != "--wait-for-runs")
-            .nth(1)
-            .cloned()
-            .unwrap_or_default();
+        // a deploy's key is kept as it always was (keys sent before the other actions existed
+        // replay unchanged); the other actions name themselves
+        let asked = match &call.action {
+            Action::Deploy { release, wait } => {
+                json!({"release": release, "environment": "test", "wait_for_runs_s": wait.to_string()})
+            }
+            Action::Build { commit, jobs } => {
+                json!({"action": "build", "commit": commit, "environment": "test", "qualification_jobs": jobs})
+            }
+            Action::Integrate { commit } => {
+                json!({"action": "integrate", "commit": commit, "environment": "test"})
+            }
+        };
         Kept {
             file: call
                 .tooling
                 .logs
                 .join("op-keys")
                 .join(format!("{digest}.json")),
-            asked: json!({"release": call.release, "environment": "test", "wait_for_runs_s": wait}),
+            asked,
         }
     }
 
@@ -665,6 +1378,47 @@ impl Kept {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_detached_report_token_is_never_a_supervisor_argument() {
+        let call = invocation_with(
+            tooling_under_test(),
+            Action::Deploy {
+                release: "r1".into(),
+                wait: 30,
+            },
+            None,
+        )
+        .unwrap();
+        let arm = crate::detached::ReleaseArm {
+            operation: "opr-release".into(),
+            token: "bearer-secret".into(),
+            report_url: "http://127.0.0.1/api/detached/opr-release/report".into(),
+        };
+        let program = supervisor_program(&call, Path::new("C:/logs/release.log"), &arm);
+        assert!(
+            program.iter().all(|word| word != "bearer-secret"),
+            "a same-user process can inspect supervisor argv: {program:?}"
+        );
+    }
+
+    #[test]
+    fn a_starter_failure_has_a_terminal_detached_report() {
+        let report = launch_failure_report(
+            "starter refused",
+            Path::new("C:/logs/release.log"),
+            "bearer-secret",
+        );
+        assert_eq!(report["token"], "bearer-secret");
+        assert_eq!(report["result"], "failed");
+        assert!(
+            report["summary"]
+                .as_str()
+                .unwrap()
+                .contains("starter refused")
+        );
+        assert_eq!(report["evidence"], json!(["C:/logs/release.log"]));
+    }
+
     fn tooling_under_test() -> Tooling {
         Tooling {
             python: "C:/py/python.exe".into(),
@@ -676,7 +1430,7 @@ mod tests {
 
     #[test]
     fn test_is_exactly_the_existing_mechanical_deploy_path_with_the_live_config() {
-        let (release, wait, key) = checked(
+        let (action, key) = checked(
             json!({"release": "20261204-abc", "environment": "test", "wait_for_runs_s": 45,
                    "op_key": "k-1"})
             .as_object()
@@ -684,7 +1438,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(key.as_deref(), Some("k-1"));
-        let call = invocation_with(tooling_under_test(), release, wait).unwrap();
+        let call = invocation_with(tooling_under_test(), action, None).unwrap();
         assert_eq!(
             call.args,
             [
@@ -709,6 +1463,7 @@ mod tests {
             json!({"release": "r1", "environment": "production"})
                 .as_object()
                 .unwrap(),
+            None,
         )
         .unwrap_err();
         assert_eq!(status, 403);
@@ -780,7 +1535,15 @@ mod tests {
         let mut tooling = tooling_under_test();
         tooling.logs = logs.clone();
         let call = |release: &str, wait: u64| {
-            invocation_with(tooling.clone(), release.into(), wait).unwrap()
+            invocation_with(
+                tooling.clone(),
+                Action::Deploy {
+                    release: release.into(),
+                    wait,
+                },
+                None,
+            )
+            .unwrap()
         };
         let kept = Kept::of(&call("r1", 30), "key-a");
         assert_eq!(kept.earlier().unwrap(), None, "a new key was never sent");
@@ -823,5 +1586,205 @@ mod tests {
         kept.forget();
         assert_eq!(kept.earlier().unwrap(), None);
         let _ = std::fs::remove_dir_all(&logs);
+    }
+
+    /// E-22: the deploy's record names the run that initiated it. The initiator comes from the
+    /// door's grant only, rides into both the checks-only preflight and the deploy, and changes
+    /// nothing about what is checked or which deploy runs (the op_key's arguments are the same).
+    #[test]
+    fn the_initiating_run_from_the_grant_reaches_the_release_tool_as_provenance() {
+        use super::super::grants::Identity;
+        let identity = Identity {
+            instance: Some("exe-1".into()),
+            participant: Some("ent-carrier".into()),
+            runtime: Some("claude".into()),
+            expectation: Some("opr-work".into()),
+            conversation: Some("ent-conv".into()),
+            run: None,
+            persona: Some("  ".into()),
+            host: Some("a claimed host is not provenance of a deploy".into()),
+        };
+        let who = initiator(Some(&identity)).unwrap();
+        assert_eq!(
+            who,
+            json!({"execution": "exe-1", "participant": "ent-carrier", "runtime": "claude",
+                   "work": "opr-work", "conversation": "ent-conv"})
+        );
+        assert_eq!(initiator(None), None);
+        assert_eq!(
+            initiator(Some(&Identity {
+                runtime: Some("claude".into()),
+                ..Identity::default()
+            })),
+            None,
+            "a grant that names no run names no initiator"
+        );
+        let deploy = || Action::Deploy {
+            release: "r1".into(),
+            wait: 30,
+        };
+        let call = invocation_with(tooling_under_test(), deploy(), Some(&who)).unwrap();
+        assert_eq!(&call.args[7], "--initiated-by");
+        let carried: Value = serde_json::from_str(&call.args[8]).unwrap();
+        assert_eq!(carried, who);
+        assert_eq!(call.args.len(), 9);
+        let plain = invocation_with(tooling_under_test(), deploy(), None).unwrap();
+        assert_eq!(Kept::of(&call, "k").asked, Kept::of(&plain, "k").asked);
+    }
+
+    /// Demonstration E: the same operation, granted the same way, starts the other mechanical
+    /// steps of the TEST release process -- build (and qualify) a release of an accepted commit,
+    /// and integrate an accepted commit into TEST's line -- each the release tool's own command,
+    /// with only the arguments that action takes.
+    #[test]
+    fn build_and_integrate_are_the_release_tools_own_commands_with_their_own_arguments() {
+        let asked = |args: Value| checked(args.as_object().unwrap());
+        let (build, key) = asked(json!({"action": "build", "environment": "test",
+            "commit": "3B6EE60C8CB3", "qualification_jobs": ["opr-gate-1"], "op_key": "k"}))
+        .unwrap();
+        assert_eq!(key.as_deref(), Some("k"));
+        assert_eq!(
+            build,
+            Action::Build {
+                commit: "3b6ee60c8cb3".into(),
+                jobs: vec!["opr-gate-1".into()]
+            }
+        );
+        let who = json!({"execution": "exe-1"});
+        let call = invocation_with(tooling_under_test(), build, Some(&who)).unwrap();
+        assert_eq!(
+            call.args,
+            [
+                "--config",
+                "C:/live/tools/env/environments.json",
+                "release-test",
+                "--commit",
+                "3b6ee60c8cb3",
+                "--qualification-job",
+                "opr-gate-1",
+                "--initiated-by",
+                &who.to_string()
+            ]
+        );
+        let (integrate, _) =
+            asked(json!({"action": "integrate", "environment": "test", "commit": "3b6ee60c"}))
+                .unwrap();
+        let call = invocation_with(tooling_under_test(), integrate, None).unwrap();
+        assert_eq!(
+            call.args,
+            [
+                "--config",
+                "C:/live/tools/env/environments.json",
+                "integrate-test",
+                "--commit",
+                "3b6ee60c"
+            ]
+        );
+        // each action takes only its own arguments; production and an unknown action never start
+        for (args, status, words) in [
+            (
+                json!({"action": "integrate", "environment": "test", "commit": "3b6ee60c",
+                    "release": "r1"}),
+                400,
+                "not an argument of initiate_release action integrate",
+            ),
+            (
+                json!({"action": "integrate", "environment": "test", "commit": "3b6ee60c",
+                    "qualification_jobs": []}),
+                400,
+                "not an argument of initiate_release action integrate",
+            ),
+            (
+                json!({"action": "build", "environment": "test", "commit": "3b6ee60c",
+                    "wait_for_runs_s": 5}),
+                400,
+                "not an argument of initiate_release action build",
+            ),
+            (
+                json!({"action": "deploy", "environment": "test", "release": "r1",
+                    "commit": "3b6ee60c"}),
+                400,
+                "not an argument of initiate_release action deploy",
+            ),
+            (
+                json!({"action": "build", "environment": "test", "commit": "--help"}),
+                400,
+                "7 to 40 hex",
+            ),
+            (
+                json!({"action": "integrate", "environment": "test", "commit": "main"}),
+                400,
+                "7 to 40 hex",
+            ),
+            (
+                json!({"action": "build", "environment": "test", "commit": "3b6ee60c",
+                    "qualification_jobs": ["--force"]}),
+                400,
+                "operation ids",
+            ),
+            (
+                json!({"action": "build", "environment": "test", "commit": "3b6ee60c",
+                    "qualification_jobs": "opr-1"}),
+                400,
+                "a list of at most",
+            ),
+            (
+                json!({"action": "promote", "environment": "test", "release": "r1"}),
+                400,
+                "deploy (the default), build or integrate",
+            ),
+            (
+                json!({"action": "integrate", "environment": "production", "commit": "3b6ee60c"}),
+                403,
+                "only the mechanical TEST",
+            ),
+            (
+                json!({"action": "integrate", "environment": "test", "commit": "3b6ee60c",
+                    "authorized_by": {"source": "owner"}}),
+                400,
+                "authorized only by",
+            ),
+        ] {
+            let (got, body) = asked(args.clone()).unwrap_err();
+            assert_eq!(got, status, "{args}: {body}");
+            assert!(body.to_string().contains(words), "{args}: {body}");
+        }
+    }
+
+    /// An op_key keeps what each action asked; a deploy's key keeps the shape it always had, so a
+    /// key sent before the other actions existed still replays.
+    #[test]
+    fn an_op_key_is_bound_to_its_action_and_a_deploy_key_keeps_its_old_shape() {
+        let call = |action| invocation_with(tooling_under_test(), action, None).unwrap();
+        let deploy = Kept::of(
+            &call(Action::Deploy {
+                release: "r1".into(),
+                wait: 30,
+            }),
+            "k",
+        );
+        assert_eq!(
+            deploy.asked,
+            json!({"release": "r1", "environment": "test", "wait_for_runs_s": "30"})
+        );
+        let integrate = Kept::of(
+            &call(Action::Integrate {
+                commit: "abcdef1".into(),
+            }),
+            "k",
+        );
+        let build = Kept::of(
+            &call(Action::Build {
+                commit: "abcdef1".into(),
+                jobs: vec![],
+            }),
+            "k",
+        );
+        assert_ne!(integrate.asked, build.asked);
+        assert_eq!(integrate.asked["action"], "integrate");
+        assert_eq!(
+            deploy.file, integrate.file,
+            "the key names the file; the arguments must match"
+        );
     }
 }
